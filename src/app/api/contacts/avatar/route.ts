@@ -29,12 +29,14 @@ export async function GET(request: Request) {
 	const db = getDb(env);
 	const access = await getMailboxAccessLevel(db, user, mailboxId);
 	if (!access?.canRead) return new Response("Not found", { status: 404 });
-	const account = await getPersonalIdentityForAddress(db, access.mailbox.userId, email);
-	const [contact] = await db
-		.select({ avatarKey: contacts.avatarKey })
-		.from(contacts)
-		.where(and(eq(contacts.userId, access.mailbox.userId), eq(contacts.email, email)))
-		.limit(1);
+	const [account, [contact]] = await Promise.all([
+		getPersonalIdentityForAddress(db, access.mailbox.userId, email),
+		db
+			.select({ avatarKey: contacts.avatarKey })
+			.from(contacts)
+			.where(and(eq(contacts.userId, access.mailbox.userId), eq(contacts.email, email)))
+			.limit(1),
+	]);
 	const avatarKey = account ? account.avatarKey : contact?.avatarKey;
 	if (!avatarKey) return new Response("Not found", { status: 404 });
 

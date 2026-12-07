@@ -155,12 +155,15 @@ function unsavedAgentProviderConfig(
 
 export async function getAgentProviderPublicConfig(env: CloudflareEnv): Promise<AgentProviderPublicConfig> {
 	const { apiKey, effectiveRates: _effectiveRates, ...config } = await getAgentProviderConfig(env);
-	return {
-		...config,
-		hasApiKey: !!apiKey,
-		configured:
-			config.provider === "cloudflare"
-				? !!env.AI && config.models.length > 0
-				: !!apiKey && !!config.baseUrl && config.models.length > 0,
-	};
+	return { ...config, hasApiKey: !!apiKey, configured: agentProviderConfigured(env, { ...config, apiKey }) };
+}
+
+/** Whether requests can use this provider: a model, and for a compatible one a key and a base URL. */
+export function agentProviderConfigured(
+	env: CloudflareEnv,
+	config: Pick<AgentProviderConfig, "provider" | "apiKey" | "baseUrl" | "models">,
+): boolean {
+	return config.provider === "cloudflare"
+		? !!env.AI && config.models.length > 0
+		: !!config.apiKey && !!config.baseUrl && config.models.length > 0;
 }

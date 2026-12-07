@@ -8,7 +8,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { newId } from "@/lib/ids";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
 import { mailboxSchema } from "@/lib/validators";
-import { ensureMailboxDomainRouting, getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { ensureMailboxDomainRouting, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { isAddressDelivered, isAssistantAddressTaken } from "@/lib/email/routing";
 import { listScreenerSettings, enableScreenerForNewMailbox } from "@/lib/screener/settings";
 import { aiOffMailboxIds } from "@/lib/agent/mailbox-ai";
@@ -49,36 +49,31 @@ export async function GET(request: Request) {
 	if (error) return error;
 	const db = getDb(env);
 	const rows = await ensurePersonalMailbox(env, db, user);
-	const screener = await listScreenerSettings(
-		db,
-		rows.map((mailbox) => mailbox.id),
-	);
-	// "No AI for this mailbox": the UI hides or explains its AI features there; the server refuses them either way.
-	const aiOff = await aiOffMailboxIds(
-		db,
-		rows.map((mailbox) => mailbox.id),
-	);
-	// The user's own connected addresses, offered as From after each mailbox's own (spec §7.3).
-	const identities = await listSendIdentities(env, user.id);
-	// Whether the By meaning search chip has anything to do: the feature's install switch and the assistant kill
-	// switch, not a transient provider failure (a search still attempts meaning and reports that per request).
-	const [semanticSettings, assistantEnabled] = await Promise.all([
+	const mailboxIds = rows.map((mailbox) => mailbox.id);
+	// Everything below depends only on the mailbox list, so it is read in one round.
+	const [screener, aiOff, identities, semanticSettings, assistantEnabled, senderAddresses] = await Promise.all([
+		listScreenerSettings(db, mailboxIds),
+		// "No AI for this mailbox": the UI hides or explains its AI features there; the server refuses them either way.
+		aiOffMailboxIds(db, mailboxIds),
+		// The user's own connected addresses, offered as From after each mailbox's own (spec §7.3).
+		listSendIdentities(env, user.id),
+		// Whether the By meaning search chip has anything to do: the feature's install switch and the assistant kill
+		// switch, not a transient provider failure (a search still attempts meaning and reports that per request).
 		getSemanticInstallSettings(env),
 		getAgentEnabled(env),
+		getMailboxesDomainAddresses(db, rows),
 	]);
 	return NextResponse.json({
-		mailboxes: await Promise.all(
-			rows.map(async (mailbox) => ({
-				...mailbox,
-				...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
-					? { displayName: user.name, hasAvatar: !!user.avatarKey }
-					: {}),
-				senderAddresses: await getMailboxDomainAddresses(db, mailbox),
-				externalIdentities: identities.get(mailbox.id) ?? [],
-				screener: screener.get(mailbox.id) ?? null,
-				aiDisabled: aiOff.has(mailbox.id),
-			})),
-		),
+		mailboxes: rows.map((mailbox) => ({
+			...mailbox,
+			...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
+				? { displayName: user.name, hasAvatar: !!user.avatarKey }
+				: {}),
+			senderAddresses: senderAddresses.get(mailbox.id) ?? [],
+			externalIdentities: identities.get(mailbox.id) ?? [],
+			screener: screener.get(mailbox.id) ?? null,
+			aiDisabled: aiOff.has(mailbox.id),
+		})),
 		canCreateShared: user.role === "admin",
 		semanticSearchAvailable: semanticSettings.enabled && assistantEnabled,
 	});

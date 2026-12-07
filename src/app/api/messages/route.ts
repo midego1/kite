@@ -36,6 +36,7 @@ import { decodeMessageCursor, getNextMessageCursor } from "@/lib/messages/cursor
 import { ownedStatusCondition } from "@/lib/modules/message-status";
 import { loadRowSuggestions } from "@/lib/agent/auto-read/message-suggestions";
 import { loadRowLines } from "@/lib/agent/summaries/lines";
+import { readListAgentSettings } from "@/lib/agent/list-agent-settings";
 import { suggestionVisibilityFor } from "@/lib/agent/auto-read/suggestion-visibility";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { loadSendStates, statusFilterCondition } from "@/lib/messages/send-state";
@@ -200,6 +201,67 @@ async function loadScopedThreads(
 	return groupThreadMembers(members);
 }
 
+const NO_SCOPED_THREADS: ScopedThreads = { ids: new Map(), unread: new Map(), inbound: new Map() };
+
+/** Message and unread counts of the conversations the page's rows belong to, by conversation key. */
+async function loadThreadCounts(
+	db: AppDatabase,
+	scope: SQL,
+	rows: readonly ListMessage[],
+): Promise<Map<string, { total: number; unread: number }>> {
+	const threadIds = Array.from(new Set(rows.map((row) => row.threadId).filter((id): id is string => !!id)));
+	const threadCounts = new Map<string, { total: number; unread: number }>();
+	if (threadIds.length === 0) return threadCounts;
+	const countRows = await queryInChunks(threadIds, (chunk) =>
+		db
+			.select({
+				mailboxId: messages.mailboxId,
+				threadId: messages.threadId,
+				total: count(),
+				unread: sum(sql`case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end`),
+			})
+			.from(messages)
+			.where(
+				and(
+					scope,
+					inArray(messages.threadId, chunk),
+					isNotNull(messages.threadId),
+					notInArray(messages.status, ["draft", "trash", SCREENING_STATUS]),
+				),
+			)
+			.groupBy(messages.mailboxId, messages.threadId),
+	);
+	for (const row of countRows) {
+		if (row.threadId)
+			threadCounts.set(rowConversationKey({ ...row, id: row.threadId }), {
+				total: row.total,
+				unread: Number(row.unread ?? 0),
+			});
+	}
+	return threadCounts;
+}
+
+/** Each row owner's contact names for the page's senders and first recipients. */
+async function loadContactMaps(env: CloudflareEnv, rows: readonly ListMessage[]) {
+	return new Map(
+		await Promise.all(
+			Array.from(new Set(rows.map((message) => message.userId))).map(
+				async (userId) =>
+					[
+						userId,
+						await getContactDisplayNameMap(
+							env,
+							userId,
+							rows
+								.filter((message) => message.userId === userId)
+								.flatMap((message) => [message.fromAddr, getFirstEmailAddressEntry(message.toAddr)]),
+						),
+					] as const,
+			),
+		),
+	);
+}
+
 export async function GET(request: Request) {
 	const env = getEnv();
 	const user = await getCurrentUser(env, request);
@@ -305,7 +367,7 @@ export async function GET(request: Request) {
 	let keywordRowsShown = 0;
 	// Which stored messages each visible row stands for, so acting on a
 	// conversation row acts on the whole conversation within this folder.
-	let scopedThreads: ScopedThreads = { ids: new Map(), unread: new Map(), inbound: new Map() };
+	let scopedThreadsLoad: Promise<ScopedThreads> = Promise.resolve(NO_SCOPED_THREADS);
 	if (groupByThread && hybridIds) {
 		// Hybrid results have no cursor, in conversation view too (N-1 of review round 4: a date cursor keyed on
 		// the oldest of these relevance-ordered rows skipped most keyword matches newer than it, and the UI pager
@@ -319,19 +381,14 @@ export async function GET(request: Request) {
 		total = rows.length;
 		nextCursor = null;
 		keywordRowsShown = keywordThreadCount(hybridIds, loaded, matchByMessageId);
-		scopedThreads = await loadScopedThreads(db, where, threadKey, rows);
+		scopedThreadsLoad = loadScopedThreads(db, where, threadKey, rows);
 	} else if (groupByThread) {
-		const page = await loadConversationPage({ db, where, offset, limit, cursor });
+		const page = await loadConversationPage({ db, where, offset, limit, cursor, columns: messageListColumns });
 		total = page.total;
-		// The ids already satisfy `where`; repeating it would only add bound parameters.
-		rows = await queryInChunks(page.ids, (ids) =>
-			db.select(messageListColumns).from(messages).where(inArray(messages.id, ids)),
-		);
-		const rowById = new Map(rows.map((row) => [row.id, row]));
-		rows = page.ids.map((id) => rowById.get(id)).filter((row): row is ListMessage => !!row);
+		rows = page.rows ?? [];
 		nextCursor = getNextMessageCursor(rows, limit);
 		keywordRowsShown = total;
-		scopedThreads = await loadScopedThreads(db, where, threadKey, rows);
+		scopedThreadsLoad = loadScopedThreads(db, where, threadKey, rows);
 	} else if (hybridIds) {
 		// The D1 re-check already applied `where`; repeating it would only add bound parameters. Hybrid results
 		// have no cursor (N-1 of review round 4): an honest cap, not a cursor that silently skips most keyword
@@ -361,38 +418,6 @@ export async function GET(request: Request) {
 		nextCursor = getNextMessageCursor(rows, limit);
 		keywordRowsShown = total;
 	}
-	// Conversation sizes for the rows on this page, so the list can show "(3)"
-	// next to a subject the way threaded clients do.
-	const threadIds = Array.from(new Set(rows.map((row) => row.threadId).filter((id): id is string => !!id)));
-	const threadCounts = new Map<string, { total: number; unread: number }>();
-	if (threadIds.length > 0) {
-		const countRows = await queryInChunks(threadIds, (chunk) =>
-			db
-				.select({
-					mailboxId: messages.mailboxId,
-					threadId: messages.threadId,
-					total: count(),
-					unread: sum(sql`case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end`),
-				})
-				.from(messages)
-				.where(
-					and(
-						scope,
-						inArray(messages.threadId, chunk),
-						isNotNull(messages.threadId),
-						notInArray(messages.status, ["draft", "trash", SCREENING_STATUS]),
-					),
-				)
-				.groupBy(messages.mailboxId, messages.threadId),
-		);
-		for (const row of countRows) {
-			if (row.threadId)
-				threadCounts.set(rowConversationKey({ ...row, id: row.threadId }), {
-					total: row.total,
-					unread: Number(row.unread ?? 0),
-				});
-		}
-	}
 	const mailboxNameMap = new Map(
 		accessibleMailboxes.map((mailbox) => [
 			mailbox.id,
@@ -401,42 +426,52 @@ export async function GET(request: Request) {
 				: (mailbox.displayName ?? mailbox.localPart),
 		]),
 	);
-	const contactMapsByUserId = new Map(
-		await Promise.all(
-			Array.from(new Set(rows.map((message) => message.userId))).map(
-				async (userId) =>
-					[
-						userId,
-						await getContactDisplayNameMap(
-							env,
-							userId,
-							rows
-								.filter((message) => message.userId === userId)
-								.flatMap((message) => [message.fromAddr, getFirstEmailAddressEntry(message.toAddr)]),
-						),
-					] as const,
+	// Every loader below needs only the page's rows (and, for a conversation row, the messages it stands for in this
+	// folder), so they run side by side instead of one after another.
+	const settingsLoad = readListAgentSettings(db, [
+		...accessibleMailboxes.filter((mailbox) => mailbox.permission === "full_access").map(({ id }) => id),
+		...rows.map((row) => row.mailboxId).filter((id): id is string => !!id),
+	]);
+	// A conversation row stands for every message of its conversation in this folder.
+	const rowMembers = (threads: ScopedThreads) => (row: ListMessage) =>
+		groupByThread ? (threads.ids.get(rowConversationKey(row)) ?? [row.id]) : [row.id];
+	const [
+		threadCounts,
+		contactMapsByUserId,
+		screenerPending,
+		sendStates,
+		via,
+		scopedThreads,
+		rowSuggestions,
+		withAttachments,
+		rowLines,
+	] = await Promise.all([
+		// Conversation sizes for the rows on this page, so the list can show "(3)" next to a subject the way
+		// threaded clients do.
+		loadThreadCounts(db, scope, rows),
+		loadContactMaps(env, rows),
+		screenerPendingRows(db, rows),
+		loadSendStates(db, rows, user.id),
+		// The connected account a row came in by, for its "via" chip.
+		loadMessageVia(env, rows),
+		scopedThreadsLoad,
+		Promise.all([scopedThreadsLoad, suggestionVisibilityFor(env, user)]).then(([threads, visibility]) =>
+			loadRowSuggestions(
+				db,
+				accessibleMailboxes,
+				rows,
+				threads.ids,
+				visibility,
+				settingsLoad.then((settings) => settings.aiOff),
 			),
 		),
-	);
-	const rowSuggestions = await loadRowSuggestions(
-		db,
-		accessibleMailboxes,
-		rows,
-		scopedThreads.ids,
-		await suggestionVisibilityFor(env, user),
-	);
-	const screenerPending = await screenerPendingRows(db, rows);
-	const sendStates = await loadSendStates(db, rows, user.id);
-	// The connected account a row came in by, for its "via" chip.
-	const via = await loadMessageVia(env, rows);
-	// A conversation row has an attachment when any message it stands for in this folder does.
-	const withAttachments = await loadRowsWithAttachments(db, rows, (row) =>
-		groupByThread ? (scopedThreads.ids.get(rowConversationKey(row)) ?? [row.id]) : [row.id],
-	);
-	// One-line summaries, for mailboxes that have them on; a conversation row shows its newest message's line.
-	const rowLines = await loadRowLines(db, rows, (row) =>
-		groupByThread ? (scopedThreads.ids.get(rowConversationKey(row)) ?? [row.id]) : [row.id],
-	);
+		// A conversation row has an attachment when any message it stands for in this folder does.
+		scopedThreadsLoad.then((threads) => loadRowsWithAttachments(db, rows, rowMembers(threads))),
+		// One-line summaries, for mailboxes that have them on; a conversation row shows its newest message's line.
+		Promise.all([scopedThreadsLoad, settingsLoad]).then(([threads, settings]) =>
+			loadRowLines(db, rows, rowMembers(threads), settings),
+		),
+	]);
 	// `Message.textBody`/`htmlBody` are optional on the wire type and the
 	// reading pane loads them from /api/messages/[id]/thread, so they are
 	// neither selected nor sent here.

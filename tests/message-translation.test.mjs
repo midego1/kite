@@ -119,11 +119,7 @@ test("detection stays quiet when it is not sure", () => {
 
 test("a script two languages share stays undecided, and so does mail in two scripts", () => {
 	assert.equal(detectMessageLanguage("नमस्कार, तुमचा संदेश मिळाला आहे आणि आम्ही लवकरच संपर्क करू."), null, "Marathi");
-	assert.equal(
-		detectMessageLanguage("नमस्ते, तपाईंको सन्देश प्राप्त भयो र हामी चाँडै सम्पर्क गर्नेछौं।"),
-		null,
-		"Nepali",
-	);
+	assert.equal(detectMessageLanguage("नमस्ते, तपाईंको सन्देश प्राप्त भयो र हामी चाँडै सम्पर्क गर्नेछौं।"), null, "Nepali");
 	const thai = "สวัสดีครับ ขอบคุณมาก ".repeat(2);
 	const greek = "Καλημέρα σας ευχαριστώ πολύ ".repeat(2);
 	assert.equal(detectMessageLanguage(`${thai}${greek}`), null);

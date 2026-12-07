@@ -329,10 +329,7 @@ test.describe("Translating a message", () => {
 
 	test("long mail stops at the cap and says so", async ({ browser }) => {
 		const account = await newAccount("translatelong");
-		const paragraphs = Array.from(
-			{ length: 900 },
-			(_, index) => `<p>ย่อหน้าที่ ${index} ${"ข้อความยาวมาก ".repeat(4)}</p>`,
-		);
+		const paragraphs = Array.from({ length: 900 }, (_, index) => `<p>ย่อหน้าที่ ${index} ${"ข้อความยาวมาก ".repeat(4)}</p>`);
 		const message = await deliver(account, { text: THAI, html: paragraphs.join("") });
 		const { context, page } = await signedInPage(browser, account);
 		try {

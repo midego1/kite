@@ -2,9 +2,10 @@
  * What a message holds beyond what the database itself said. Drizzle's wrapper (`Failed query: <sql>\nparams:
  * <values>`) repeats the statement and its bound values, which can hold any text a user typed, so a value reading
  * "no such column: x" could pass a real failure off as a pending migration: the wrapper says nothing of its own (its
- * cause carries the database's error), and any other message is read only up to a `params:` list.
+ * cause carries the database's error), and any other message is read only up to a `params:` list. Only spaces and
+ * tabs may stand before `params:` on its line, so the match stays linear on a message full of newlines.
  */
-const NOT_FROM_THE_DATABASE = /^Failed query:[\s\S]*|(?:^|\n)\s*params:[\s\S]*/;
+const NOT_FROM_THE_DATABASE = /^Failed query:[\s\S]*|(?:^|\n)[^\S\n]*params:[\s\S]*/;
 
 /**
  * The column a "no such column" error names, if any. D1 and better-sqlite3 phrase it as

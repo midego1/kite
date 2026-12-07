@@ -27,8 +27,9 @@ export type SkyActivityHost = {
 };
 
 /**
- * Reports whether the sky should pause: while the tab is hidden and after `idleMs` without input. Input only notes
- * the time; one timer checks it, so a moving pointer costs nothing. Returns the function that stops watching.
+ * Reports whether the sky should pause: while the tab is hidden and after `idleMs` without input. It reports once at
+ * the start (a watcher that replaces a paused one must clear that pause), then on each change. Input only notes the
+ * time; one timer checks it, so a moving pointer costs nothing. Returns the function that stops watching.
  */
 export function watchSkyActivity(
 	host: SkyActivityHost,
@@ -37,7 +38,7 @@ export function watchSkyActivity(
 ): () => void {
 	let lastInput = host.now();
 	let timer: number | undefined;
-	let paused = false;
+	let paused: boolean | undefined;
 	const set = (next: boolean) => {
 		if (next === paused) return;
 		paused = next;

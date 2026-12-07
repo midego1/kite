@@ -292,24 +292,32 @@ test("the sky pauses in a hidden tab and after a minute without input", () => {
 	advance(59_000);
 	listeners.get("pointermove")();
 	advance(59_000);
-	assert.deepEqual(seen, [], "input in the last minute keeps it moving");
+	assert.deepEqual(seen, [false], "input in the last minute keeps it moving");
 	advance(1_000);
-	assert.deepEqual(seen, [true]);
+	assert.deepEqual(seen, [false, true]);
 	listeners.get("keydown")();
-	assert.deepEqual(seen, [true, false]);
+	assert.deepEqual(seen, [false, true, false]);
 
 	document.visibilityState = "hidden";
 	listeners.get("visibilitychange")();
-	assert.deepEqual(seen, [true, false, true], "a hidden tab pauses at once");
+	assert.deepEqual(seen, [false, true, false, true], "a hidden tab pauses at once");
 	listeners.get("scroll")();
-	assert.equal(seen.length, 3, "nothing resumes it while hidden");
+	assert.equal(seen.length, 4, "nothing resumes it while hidden");
 	document.visibilityState = "visible";
 	listeners.get("visibilitychange")();
-	assert.deepEqual(seen, [true, false, true, false]);
+	assert.deepEqual(seen, [false, true, false, true, false]);
 
+	advance(60_000);
+	assert.equal(seen.at(-1), true);
 	stop();
 	assert.equal(listeners.size, 0);
 	assert.equal(timers.size, 0);
+
+	// Reduced motion on and off again replaces the watcher: the new one clears the pause the old one left.
+	const restarted = [];
+	const stopAgain = watchSkyActivity(host, (paused) => restarted.push(paused));
+	assert.deepEqual(restarted, [false]);
+	stopAgain();
 });
 
 test("glass.css scopes every rule to the glass design and exposes only tokens it defines", async () => {

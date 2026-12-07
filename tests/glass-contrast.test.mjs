@@ -98,7 +98,8 @@ function papers(night) {
 
 function atLeast(ratio, ink, paper, label) {
 	const got = contrast(ink, paper.color);
-	if (got < ratio) assert.fail(`${label} on ${paper.name}: ${got.toFixed(2)}, needs ${ratio}`);
+	// Negated, so a ratio that cannot be worked out (NaN, as with a missing token) fails too.
+	if (!(got >= ratio)) assert.fail(`${label} on ${paper.name}: ${got.toFixed(2)}, needs ${ratio}`);
 }
 
 test("the colour arithmetic matches known WCAG ratios", () => {

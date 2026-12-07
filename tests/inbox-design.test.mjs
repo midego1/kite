@@ -22,7 +22,6 @@ const {
 	readInboxDesignChoice,
 	appearanceBootstrapScript,
 	themeBootstrapScript,
-	applyTheme,
 	skyMoves,
 	watchSkyActivity,
 	SKY_IDLE_MS,
@@ -38,7 +37,7 @@ const {
 		"src/components/inbox-design-utils.ts",
 	],
 	["appearanceBootstrapScript", "src/components/appearance-preferences.ts"],
-	["themeBootstrapScript, applyTheme", "src/components/theme-utils.ts"],
+	["themeBootstrapScript", "src/components/theme-utils.ts"],
 	["skyMoves, watchSkyActivity, SKY_IDLE_MS", "src/components/glass/sky-motion-utils.ts"],
 ]);
 
@@ -163,7 +162,7 @@ test("?inbox= chooses the design for this browser, ?view= only for this page loa
 
 test("a layout arriving later is applied, but the address of this page load still wins", (t) => {
 	const plain = boot();
-	useDocument(t, plain.dom);
+	bindDocument(t, plain.dom);
 	plain.dom.window.localStorage.setItem("kite-inbox-design", "glass");
 	plain.dom.window.localStorage.setItem("kite-inbox-view", "lanes");
 	applyStoredInboxDesign();
@@ -175,7 +174,7 @@ test("a layout arriving later is applied, but the address of this page load stil
 
 test("the address of this page load wins over a layout arriving later", (t) => {
 	const asked = boot({ search: "?inbox=glass&view=lanes" });
-	useDocument(t, asked.dom);
+	bindDocument(t, asked.dom);
 	asked.dom.window.localStorage.setItem("kite-inbox-design", "classic");
 	asked.dom.window.localStorage.setItem("kite-inbox-view", "list");
 	applyStoredInboxDesign();
@@ -201,17 +200,24 @@ test("the glass design is for the mail views only", () => {
 	}
 });
 
-test("the glass mail views are light, whatever the theme says, and only they are", () => {
-	for (const theme of ["dark", "system"]) {
-		const { html } = boot({ saved: { "kite-inbox-design": "glass", "kite-theme": theme } });
-		assert.deepEqual([html.classList.contains("dark"), html.classList.contains("light")], [false, true], theme);
+test("the glass design follows the theme, and the bootstrap script leaves the theme to the theme script", () => {
+	for (const [theme, dark] of [
+		["dark", true],
+		["light", false],
+		[undefined, true],
+	]) {
+		const saved = { "kite-inbox-design": "glass", ...(theme ? { "kite-theme": theme } : {}) };
+		const { html } = boot({ saved });
+		assert.deepEqual(
+			[html.getAttribute("data-inbox"), html.classList.contains("dark"), html.classList.contains("light")],
+			["glass", dark, !dark],
+			String(theme),
+		);
 	}
-	const classic = boot({ saved: { "kite-theme": "dark" } }).html;
-	assert.equal(classic.classList.contains("dark"), true);
 });
 
 /** Runs the client's helpers against a jsdom page. */
-function useDocument(t, dom) {
+function bindDocument(t, dom) {
 	const globals = ["window", "document", "localStorage"];
 	const previous = globals.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
 	t.after(() => {
@@ -226,21 +232,19 @@ function useDocument(t, dom) {
 		});
 }
 
-test("navigating between a mail view and another page turns the design and the forced light on and off", (t) => {
-	const { dom, html } = boot({ saved: { "kite-inbox-design": "glass" }, path: "/settings" });
-	useDocument(t, dom);
-	const dark = () => html.classList.contains("dark");
-	applyStoredInboxDesign("/inbox");
-	assert.deepEqual(attributes(html), ["glass", "list"]);
-	assert.equal(dark(), false);
-	// A theme change on the mail view does not bring the dark theme back.
-	applyTheme("dark");
-	assert.equal(dark(), false);
-	applyStoredInboxDesign("/settings");
-	assert.deepEqual(attributes(html), [null, null]);
-	assert.equal(dark(), true);
-	assert.equal(readInboxDesignChoice(), "glass");
-});
+for (const theme of ["dark", "light"])
+	test(`navigating in and out of the mail views turns the design on and off and leaves the ${theme} theme`, (t) => {
+		const { dom, html } = boot({ saved: { "kite-inbox-design": "glass", "kite-theme": theme }, path: "/settings" });
+		bindDocument(t, dom);
+		const classes = html.className;
+		applyStoredInboxDesign("/inbox");
+		assert.deepEqual(attributes(html), ["glass", "list"]);
+		assert.equal(html.className, classes);
+		applyStoredInboxDesign("/settings");
+		assert.deepEqual(attributes(html), [null, null]);
+		assert.equal(html.className, classes);
+		assert.equal(readInboxDesignChoice(), "glass");
+	});
 
 test("the sky moves on a desktop by default, holds still on phones and for saved data, and never under reduced motion", () => {
 	const still = { preference: "auto", phone: false, saveData: false, reducedMotion: false };
@@ -357,6 +361,25 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 
 	const globals = await readFile(join(root, "src/app/globals.css"), "utf8");
 	assert.match(globals, /@import "\.\/glass\.css";/);
+
+	// The second block reroutes only the text and border utilities of the classic greys, falling back to the classic
+	// colour, so fills (tracks, skeletons, dots) never change and neither does anything outside a sheet.
+	const reroute = [...css.matchAll(/@theme inline\s*\{([^}]*)\}/g)][1][1];
+	const entries = [...reroute.matchAll(/(--[\w-]+):\s*([^;]+);/g)];
+	assert.equal(entries.length, 6);
+	for (const [, name, value] of entries) {
+		const [, kind, shade] = name.match(/^--(text|border)-color-neutral-([345]00)$/);
+		assert.equal(value, `var(--glass-${kind}-neutral-${shade}, var(--color-neutral-${shade}))`);
+		assert.ok(defined.has(`--glass-${kind}-neutral-${shade}`));
+	}
+	assert.doesNotMatch(rules, /--color-neutral-/, "no palette-wide remap");
+
+	// Reduced motion stills the sky and the sheets only: spinners and skeletons keep moving.
+	const reduced = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([^{}]*)\{/)[1];
+	assert.deepEqual(
+		reduced.split(",").map((selector) => selector.trim().replace(':root[data-inbox="glass"] ', "")),
+		[".glass-sky *", "[data-glass-sheet]", "[data-glass-sheet]::before"],
+	);
 	assert.match(
 		css,
 		/:root\[data-inbox="glass"\]:not\(\[data-font\]\),\s*:root\[data-inbox="glass"\]\[data-font="opendyslexic"\]:not\(\[data-font-scope="everywhere"\]\)\s*\{\s*--font-ui:\s*var\(--sans\);/,

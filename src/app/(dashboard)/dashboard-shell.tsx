@@ -50,8 +50,13 @@ import { AssistantCommand } from "./assistant-command";
 import { FloatingAssistant } from "./floating-assistant-window";
 import { RouteTitle } from "@/components/route-title";
 import { BootStep } from "@/components/boot-step";
+import { GlassSheet } from "@/components/glass/glass-sheet";
+import { GlassSky } from "@/components/glass/sky-backdrop-lazy";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 
 type DockedAssistantProps = {
+	/** The glass design: the shell already keeps the gap around the page. */
+	glass: boolean;
 	visible: boolean;
 	fullSize: boolean;
 	width: number;
@@ -67,6 +72,7 @@ type DockedAssistantProps = {
 
 /** The assistant beside the page: a column at the end of the line that resizes, or the whole width when it is full size. */
 function DockedAssistant({
+	glass,
 	visible,
 	fullSize,
 	width,
@@ -83,8 +89,10 @@ function DockedAssistant({
 			className={clsx(
 				// Beside the page the panel sits where the list and the reader do: the page's 8px inset,
 				// plus the 1px their transparent border adds while the split view is showing.
-				fullSize ? "ps-0 pb-2" : "ps-2 md:py-2 md:group-has-[[data-reading-pane]]/page:py-[9px]",
-				"relative min-h-0 min-w-0 shrink-0 overflow-hidden pe-2 max-md:p-0",
+				!glass && (fullSize ? "ps-0 pb-2" : "ps-2 md:py-2 md:group-has-[[data-reading-pane]]/page:py-[9px]"),
+				!glass && "pe-2",
+				glass && visible && !fullSize && "ps-glass-gap",
+				"relative min-h-0 min-w-0 shrink-0 overflow-hidden max-md:p-0",
 				!resizing && "transition-[width] duration-300 ease-in-out motion-reduce:transition-none",
 				visible ? "" : "opacity-0",
 			)}
@@ -126,6 +134,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 	const assistantEnabled = useAssistantAvailability();
 	const assistantVisible = assistantEnabled === true && assistantOpen;
 	useAppBadge();
+	// The mail views in the glass design: the sky behind, and a gap around and between the sheets (`glass.css`).
+	const glass = useGlassInbox();
 	// An assistant-by-email reply's deep link (`?assistant=<conversationId>`); the panel itself takes the id once open.
 	useEffect(() => {
 		if (consumeAssistantConversationParam()) setAssistantOpen(true);
@@ -180,6 +190,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 		toggle: toggleAssistant,
 	};
 
+	const pageHidden = assistantVisible && assistantFullSize && assistantLayout === "sidebar";
+
 	return (
 		<AuthGuard>
 			<SidebarProvider mobileOverlay>
@@ -193,79 +205,114 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 								{/* viewport-fit=cover (src/app/layout.tsx) makes env(safe-area-inset-*) resolve app-wide, not just
 							at the bottom the tab bar and the compose button already account for: a landscape phone or a
 							device with rounded corners can have a real left/right inset too. */}
-								<div className="h-dvh overflow-hidden bg-[#f6f8fc] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+								<div
+									className={clsx(
+										"h-dvh overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]",
+										glass ? "md:py-glass-gap" : "bg-[#f6f8fc]",
+									)}
+								>
+									<GlassSky />
 									<SkipToContent />
-									<SidebarFrame
-										sidebar={
-											<SidebarAside className="md:w-full">
-												<div className="h-full min-h-0">
-													<BootStep name="sidebar" />
-													<DashboardNav
-														assistantToggle={<AssistantNavItem assistant={assistantToggleState} />}
-														accountMenu={<MailboxSelector placement="sidebar" />}
-														notices={<DashboardNotices slot="sidebar" />}
-													/>
+									{/* Only a box in the glass design: the gap beside the safe-area insets above. */}
+									<div className={glass ? "h-full min-h-0 md:px-glass-gap" : "contents"}>
+										<SidebarFrame
+											sidebar={
+												<SidebarAside className="md:w-full">
+													<div className="h-full min-h-0">
+														<BootStep name="sidebar" />
+														<DashboardNav
+															assistantToggle={<AssistantNavItem assistant={assistantToggleState} />}
+															accountMenu={<MailboxSelector placement="sidebar" />}
+															notices={<DashboardNotices slot="sidebar" />}
+														/>
+													</div>
+												</SidebarAside>
+											}
+										>
+											<div className="flex h-full min-h-0 min-w-0 flex-col">
+												{/* Phones only: the desktop keeps search in the list panel and the rest in the sidebar. */}
+												<GlassSheet
+													as="header"
+													depth="middle"
+													className="flex h-14 shrink-0 items-center gap-2 px-2 text-sm md:hidden"
+													classicClassName="w-full"
+													glassClassName="mx-glass-gap mt-glass-gap h-12"
+												>
+													<MobileMenuButton />
+													<span className="flex-1" />
+													<AssistantIconButton assistant={assistantToggleState} />
+													<MailboxSelector />
+												</GlassSheet>
+												<DashboardNotices slot="page" />
+												<div
+													className={clsx(
+														"group/page flex min-h-0 min-w-0 flex-1 overflow-hidden",
+														glass && "max-md:p-glass-gap",
+													)}
+												>
+													<AssistantOpenContext.Provider value={assistantVisible && assistantLayout === "sidebar"}>
+														{/* Without the glass design this wrapper has no box (`contents`). */}
+														<GlassSheet
+															depth="middle"
+															enabled={!pageHidden}
+															classicClassName="contents"
+															glassClassName="flex min-h-0 min-w-0 flex-1 flex-col"
+														>
+															<main
+																id={MAIN_CONTENT_ID}
+																tabIndex={-1}
+																// One bordered panel for the page; the split mail views (`data-reading-pane`) and the pages with panels of
+																// their own (`data-page-panels`: Calendar, Booking) draw them on the page background, and then the page
+																// is a flex column that never scrolls: the list and the reader scroll inside their panels.
+																className={clsx(
+																	"focus:outline-none min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-stable has-[[data-reading-pane]]:flex has-[[data-reading-pane]]:flex-col has-[[data-reading-pane]]:overflow-hidden has-[[data-reading-pane]]:border-transparent has-[[data-reading-pane]]:bg-transparent has-[[data-reading-pane]]:shadow-none has-[[data-reading-pane]]:[scrollbar-gutter:auto] md:has-[[data-page-panels]]:overflow-hidden md:has-[[data-page-panels]]:border-transparent md:has-[[data-page-panels]]:bg-transparent md:has-[[data-page-panels]]:shadow-none md:has-[[data-page-panels]]:[scrollbar-gutter:auto] has-[[data-panel-header]]:[scrollbar-gutter:auto]",
+																	// In the glass design the sheet around it is the panel.
+																	glass
+																		? "rounded-[inherit]"
+																		: "bg-white md:mt-2 md:mb-2 md:rounded-xl md:border md:border-neutral-200 md:shadow-xs",
+																)}
+																aria-hidden={pageHidden}
+																inert={pageHidden}
+															>
+																<AssistantToggleContext.Provider value={assistantToggleState}>
+																	<BootStep name="page" />
+																	{children}
+																</AssistantToggleContext.Provider>
+															</main>
+														</GlassSheet>
+													</AssistantOpenContext.Provider>
+													{assistantLayout === "sidebar" && (
+														<DockedAssistant
+															glass={glass}
+															visible={assistantVisible}
+															fullSize={assistantFullSize}
+															width={assistantWidth}
+															resizing={resizingAssistant}
+															loaded={assistantEnabled === true && assistantLoaded}
+															onResizeStart={() => {
+																assistantResizeStart.current = assistantWidth;
+																setResizingAssistant(true);
+															}}
+															onResize={(delta) =>
+																setAssistantWidth(clampAssistantWidth(assistantResizeStart.current - delta))
+															}
+															onResizeEnd={() => {
+																setResizingAssistant(false);
+																saveColumnWidth(userId, "assistant", assistantWidthRef.current);
+															}}
+															onToggleFullSize={() => setAssistantFullSize((current) => !current)}
+															onClose={() => {
+																setAssistantOpen(false);
+																setAssistantFullSize(false);
+															}}
+														/>
+													)}
 												</div>
-											</SidebarAside>
-										}
-									>
-										<div className="flex h-full min-h-0 min-w-0 flex-col">
-											{/* Phones only: the desktop keeps search in the list panel and the rest in the sidebar. */}
-											<header className="flex h-14 w-full shrink-0 items-center gap-2 px-2 text-sm md:hidden">
-												<MobileMenuButton />
-												<span className="flex-1" />
-												<AssistantIconButton assistant={assistantToggleState} />
-												<MailboxSelector />
-											</header>
-											<DashboardNotices slot="page" />
-											<div className="group/page flex min-h-0 min-w-0 flex-1 overflow-hidden">
-												<AssistantOpenContext.Provider value={assistantVisible && assistantLayout === "sidebar"}>
-													<main
-														id={MAIN_CONTENT_ID}
-														tabIndex={-1}
-														// One bordered panel for the page; the split mail views (`data-reading-pane`) and the pages with panels of
-														// their own (`data-page-panels`: Calendar, Booking) draw them on the page background, and then the page
-														// is a flex column that never scrolls: the list and the reader scroll inside their panels.
-														className="focus:outline-none min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-stable bg-white md:mt-2 md:mb-2 md:rounded-xl md:border md:border-neutral-200 md:shadow-xs has-[[data-reading-pane]]:flex has-[[data-reading-pane]]:flex-col has-[[data-reading-pane]]:overflow-hidden has-[[data-reading-pane]]:border-transparent has-[[data-reading-pane]]:bg-transparent has-[[data-reading-pane]]:shadow-none has-[[data-reading-pane]]:[scrollbar-gutter:auto] md:has-[[data-page-panels]]:overflow-hidden md:has-[[data-page-panels]]:border-transparent md:has-[[data-page-panels]]:bg-transparent md:has-[[data-page-panels]]:shadow-none md:has-[[data-page-panels]]:[scrollbar-gutter:auto] has-[[data-panel-header]]:[scrollbar-gutter:auto]"
-														aria-hidden={assistantVisible && assistantFullSize && assistantLayout === "sidebar"}
-														inert={assistantVisible && assistantFullSize && assistantLayout === "sidebar"}
-													>
-														<AssistantToggleContext.Provider value={assistantToggleState}>
-															<BootStep name="page" />
-															{children}
-														</AssistantToggleContext.Provider>
-													</main>
-												</AssistantOpenContext.Provider>
-												{assistantLayout === "sidebar" && (
-													<DockedAssistant
-														visible={assistantVisible}
-														fullSize={assistantFullSize}
-														width={assistantWidth}
-														resizing={resizingAssistant}
-														loaded={assistantEnabled === true && assistantLoaded}
-														onResizeStart={() => {
-															assistantResizeStart.current = assistantWidth;
-															setResizingAssistant(true);
-														}}
-														onResize={(delta) =>
-															setAssistantWidth(clampAssistantWidth(assistantResizeStart.current - delta))
-														}
-														onResizeEnd={() => {
-															setResizingAssistant(false);
-															saveColumnWidth(userId, "assistant", assistantWidthRef.current);
-														}}
-														onToggleFullSize={() => setAssistantFullSize((current) => !current)}
-														onClose={() => {
-															setAssistantOpen(false);
-															setAssistantFullSize(false);
-														}}
-													/>
-												)}
+												<MobileTabBar />
+												<MobileComposeFab />
 											</div>
-											<MobileTabBar />
-											<MobileComposeFab />
-										</div>
-									</SidebarFrame>
+										</SidebarFrame>
+									</div>
 									{assistantLayout === "floating" && assistantEnabled === true && (
 										<FloatingAssistant
 											open={assistantOpen}

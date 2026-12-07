@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
+import { usePathname } from "next/navigation";
+import { useEffect, useLayoutEffect } from "react";
 import {
 	applyStyle,
 	applyTheme,
@@ -15,6 +16,11 @@ import { applyStoredInboxDesign } from "@/components/inbox-design-utils";
 
 // Keeps the html class, style and inbox design in step with the saved preferences and, for "system", with the OS setting.
 export function ThemeSync() {
+	const pathname = usePathname();
+	// The glass design is for the mail views only, so a navigation can turn it on or off; before paint.
+	useLayoutEffect(() => {
+		applyStoredInboxDesign(pathname);
+	}, [pathname]);
 	useEffect(() => {
 		const media = window.matchMedia("(prefers-color-scheme: dark)");
 		const sync = () => {

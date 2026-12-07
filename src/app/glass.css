@@ -189,65 +189,367 @@
 	:root[data-inbox="glass"] {
 		--gap: 0.5rem;
 		--r-pane: 1rem;
+		/* The phone's one sheet lies over more of the sky. */
+		--glass-list: oklch(1 0 0 / 0.8);
 	}
 }
 
+/* ---------- the sky ---------- */
+
+/* The sky lies on a negative layer, behind the app's frame, whose own colour would hide it and the sheets. */
+:root[data-inbox="glass"] [data-app-frame] {
+	background-color: transparent !important;
+}
+
+/* Behind everything on the page: the sheets' negative layers come after it and the content after those. */
+:root[data-inbox="glass"] .glass-sky {
+	position: fixed;
+	inset: 0;
+	z-index: -10;
+	overflow: hidden;
+	pointer-events: none;
+	background: var(--sky-base);
+	color: #fff;
+}
+
+:root[data-inbox="glass"] .glass-sky-gradient {
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(
+		112deg,
+		var(--sky-1) 0%,
+		var(--sky-2) 20%,
+		var(--sky-3) 40%,
+		var(--sky-4) 58%,
+		var(--sky-5) 73%,
+		var(--sky-6) 89%,
+		var(--sky-7) 100%
+	);
+}
+
+:root[data-inbox="glass"] .glass-sky-warm {
+	position: absolute;
+	inset-inline-end: -18vmax;
+	bottom: -22vmax;
+	width: 70vmax;
+	height: 62vmax;
+	border-radius: 50%;
+	background: radial-gradient(closest-side, var(--sky-warm), var(--sky-warm-edge) 55%, transparent);
+	animation: glass-drift-a 46s ease-in-out infinite alternate;
+}
+
+:root[data-inbox="glass"] .glass-sky-deep {
+	position: absolute;
+	inset-inline-start: -22vmax;
+	top: -26vmax;
+	width: 68vmax;
+	height: 68vmax;
+	border-radius: 50%;
+	background: radial-gradient(closest-side, var(--sky-deep), var(--sky-deep-edge) 60%, transparent);
+	animation: glass-drift-b 58s ease-in-out infinite alternate;
+}
+
+:root[data-inbox="glass"] .glass-sky-drift {
+	position: absolute;
+	inset: -4%;
+	animation: glass-drift-c 80s ease-in-out infinite alternate;
+}
+
+:root[data-inbox="glass"] .glass-sky-chart {
+	display: block;
+	width: 100%;
+	height: 100%;
+	direction: ltr;
+}
+
+:root[data-inbox="glass"] .glass-isobars path {
+	fill: none;
+	stroke: #fff;
+	stroke-opacity: 0.3;
+	stroke-width: 1;
+	vector-effect: non-scaling-stroke;
+}
+
+:root[data-inbox="glass"] .glass-isobars path:nth-child(2n) {
+	stroke-opacity: 0.16;
+}
+
+:root[data-inbox="glass"] .glass-pressures text {
+	fill: currentColor;
+	fill-opacity: 0.62;
+	font: 500 12px var(--cond);
+	font-variant-numeric: tabular-nums;
+}
+
+:root[data-inbox="glass"] .glass-sky-kite {
+	--kw: clamp(84px, 9vw, 128px);
+	position: absolute;
+	inset-inline-end: 0;
+	bottom: 0;
+	width: min(40vw, 560px);
+	height: 80vh;
+}
+
+/* Drawn left to right and flipped as a whole when the interface mirrors. */
+:root[data-inbox="glass"] .glass-sky-mirror {
+	position: absolute;
+	inset: 0;
+	direction: ltr;
+}
+
+:root[data-inbox="glass"][dir="rtl"] .glass-sky-gradient,
+:root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror {
+	scale: -1 1;
+}
+
+:root[data-inbox="glass"] .glass-sky-sway {
+	position: absolute;
+	inset: 0;
+	transform-origin: 100% 100%;
+	animation: glass-sway 9s ease-in-out infinite alternate;
+}
+
+:root[data-inbox="glass"] .glass-kite-line {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+:root[data-inbox="glass"] .glass-kite-line path {
+	fill: none;
+	stroke: #fff;
+	stroke-opacity: 0.7;
+	stroke-width: 1.1;
+}
+
+/* The kite's bridle point (49, 38 of its view box) sits on the line's upper end (8%, 9%). */
+:root[data-inbox="glass"] .glass-kite-body {
+	position: absolute;
+	inset-inline-start: calc(8% - var(--kw) * 0.507);
+	top: calc(9% - var(--kw) * 0.279);
+	width: var(--kw);
+	overflow: visible;
+	transform-origin: 50.7% 22.4%;
+	filter: drop-shadow(0 10px 14px rgb(30 25 90 / 0.3));
+	animation: glass-tilt 5.5s ease-in-out infinite alternate;
+}
+
+/* Held still by choice, on this device, or for now (hidden tab, a minute without input). */
+:root[data-inbox="glass"] .glass-sky[data-motion="off"] * {
+	animation: none;
+}
+
+:root[data-inbox="glass"] .glass-sky[data-paused] * {
+	animation-play-state: paused;
+}
+
+/* The sky flies its own kite. The command center's would keep every sheet's blur being redrawn while the sky is
+   still or paused. */
+:root[data-inbox="glass"] .command-center-kite,
+:root[data-inbox="glass"] .command-center-tail {
+	animation: none;
+}
+
+@keyframes glass-drift-a {
+	to {
+		transform: translate(-6vmax, -4vmax) scale(1.08);
+	}
+}
+
+@keyframes glass-drift-b {
+	to {
+		transform: translate(5vmax, 6vmax) scale(1.1);
+	}
+}
+
+@keyframes glass-drift-c {
+	from {
+		transform: translate(-1.5%, 0.6%);
+	}
+	to {
+		transform: translate(1.5%, -0.8%);
+	}
+}
+
+@keyframes glass-sway {
+	from {
+		transform: rotate(-2.2deg);
+	}
+	to {
+		transform: rotate(1.8deg);
+	}
+}
+
+@keyframes glass-tilt {
+	from {
+		transform: rotate(-5deg);
+	}
+	to {
+		transform: rotate(6deg);
+	}
+}
+
+/* ---------- sheets of glass, far to near (`glass-sheet.tsx`) ---------- */
+
+:root[data-inbox="glass"] [data-glass-sheet] {
+	--sheet-fill: var(--glass-list);
+	--sheet-backdrop: blur(var(--blur)) saturate(1.6);
+	--sheet-light: inset 0 1px 0 oklch(1 0 0 / 0.85);
+	position: relative;
+	border: 1px solid var(--edge);
+	border-radius: var(--r-pane);
+	box-shadow: 0 22px 44px -22px var(--shade);
+}
+
+/* The classic content's light greys are too faint on glass over the dark part of the sky: its secondary text and
+   outlines take the design's inks until the content is drawn for the glass itself. */
+:root[data-inbox="glass"] [data-glass-sheet] {
+	--color-neutral-300: var(--hair-strong);
+	--color-neutral-400: var(--ink-2);
+	--color-neutral-500: var(--ink-2);
+}
+
+/* The surface lies on its own layer under the content, so the blur does not turn the sheet into the containing
+   block of the fixed menus and overlays inside it. */
+:root[data-inbox="glass"] [data-glass-sheet]::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	border-radius: inherit;
+	background-color: var(--sheet-fill);
+	box-shadow: var(--sheet-light);
+	-webkit-backdrop-filter: var(--sheet-backdrop);
+	backdrop-filter: var(--sheet-backdrop);
+	pointer-events: none;
+}
+
+:root[data-inbox="glass"] [data-glass-sheet="far"] {
+	--sheet-fill: var(--glass-rail);
+	--sheet-light: inset 0 1px 0 oklch(1 0 0 / 0.26);
+	border-color: var(--edge-dark);
+}
+
+:root[data-inbox="glass"] [data-glass-sheet="near"] {
+	--sheet-fill: var(--glass-reader);
+}
+
+:root[data-inbox="glass"] [data-glass-sheet="clear"] {
+	--sheet-fill: var(--glass-clear);
+	--sheet-backdrop: saturate(1.2) brightness(1.03);
+	--sheet-light: inset 0 1px 0 oklch(1 0 0 / 0.6), inset 0 0 60px oklch(1 0 0 / 0.1);
+	border-color: oklch(1 0 0 / 0.34);
+}
+
+:root[data-inbox="glass"] [data-glass-sheet="float"] {
+	--sheet-fill: var(--glass-float);
+	--sheet-backdrop: blur(36px) saturate(1.7);
+	--sheet-light: inset 0 1px 0 #fff;
+	box-shadow:
+		0 30px 60px -20px var(--shade-float),
+		0 8px 18px -10px var(--shade-float);
+}
+
+/* A page that draws panes of its own (the split list and reader) is not a sheet itself. */
+:root[data-inbox="glass"] [data-glass-sheet]:has([data-reading-pane], [data-page-panels]) {
+	border-width: 0;
+	box-shadow: none;
+}
+
+:root[data-inbox="glass"] [data-glass-sheet]:has([data-reading-pane], [data-page-panels])::before {
+	content: none;
+}
+
+/* Near-opaque fills where glass cannot be glass. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+	:root[data-inbox="glass"] {
+		--glass-rail: oklch(0.24 0.08 270 / 0.92);
+		--glass-list: oklch(0.97 0.012 272 / 0.96);
+		--glass-reader: oklch(1 0 0 / 0.98);
+	}
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	:root[data-inbox="glass"] {
+		--glass-rail: oklch(0.24 0.08 270 / 0.92);
+		--glass-list: oklch(0.97 0.012 272 / 0.96);
+		--glass-reader: oklch(1 0 0 / 0.98);
+	}
+
+	:root[data-inbox="glass"] [data-glass-sheet]::before {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-inbox="glass"] *,
+	:root[data-inbox="glass"] *::before,
+	:root[data-inbox="glass"] *::after {
+		animation: none !important;
+		transition: none !important;
+	}
+}
+
+/* Tailwind names of the tokens (`bg-glass-list`, `text-glass-ink`, `rounded-glass-pane`), all prefixed `glass-` so
+   none of them can be taken for a utility of the classic design. They have no value outside the glass design. */
 @theme inline {
-	--color-ink: var(--ink);
-	--color-ink-2: var(--ink-2);
-	--color-indigo: var(--indigo);
-	--color-on-dark: var(--on-dark);
-	--color-on-dark-2: var(--on-dark-2);
-	--color-kite-a: var(--kite-a);
-	--color-kite-b: var(--kite-b);
-	--color-kite-a-hover: var(--kite-a-hover);
-	--color-kite-b-hover: var(--kite-b-hover);
+	--color-glass-ink: var(--ink);
+	--color-glass-ink-2: var(--ink-2);
+	--color-glass-indigo: var(--indigo);
+	--color-glass-on-dark: var(--on-dark);
+	--color-glass-on-dark-2: var(--on-dark-2);
+	--color-glass-kite-a: var(--kite-a);
+	--color-glass-kite-b: var(--kite-b);
+	--color-glass-kite-a-hover: var(--kite-a-hover);
+	--color-glass-kite-b-hover: var(--kite-b-hover);
 	--color-glass-rail: var(--glass-rail);
 	--color-glass-list: var(--glass-list);
 	--color-glass-reader: var(--glass-reader);
 	--color-glass-clear: var(--glass-clear);
 	--color-glass-float: var(--glass-float);
 	--color-glass-toast: var(--glass-toast);
-	--color-chip: var(--chip);
-	--color-chip-hover: var(--chip-hover);
-	--color-row-hover: var(--row-hover);
-	--color-row-open: var(--row-open);
-	--color-edge: var(--edge);
-	--color-edge-dark: var(--edge-dark);
-	--color-hair: var(--hair);
-	--color-hair-strong: var(--hair-strong);
-	--color-mark: var(--mark);
-	--color-shade: var(--shade);
-	--color-shade-float: var(--shade-float);
-	--color-scrim: var(--scrim);
-	--color-notice-wash: var(--notice-wash);
-	--color-selection: var(--selection);
-	--color-warn: var(--warn);
-	--color-warn-wash: var(--warn-wash);
-	--color-star: var(--star);
-	--color-star-edge: var(--star-edge);
-	--color-sky-base: var(--sky-base);
-	--color-sky-1: var(--sky-1);
-	--color-sky-2: var(--sky-2);
-	--color-sky-3: var(--sky-3);
-	--color-sky-4: var(--sky-4);
-	--color-sky-5: var(--sky-5);
-	--color-sky-6: var(--sky-6);
-	--color-sky-7: var(--sky-7);
-	--color-sky-warm: var(--sky-warm);
-	--color-sky-warm-edge: var(--sky-warm-edge);
-	--color-sky-deep: var(--sky-deep);
-	--color-sky-deep-edge: var(--sky-deep-edge);
-	--radius-pane: var(--r-pane);
-	--radius-float: var(--r-float);
-	--radius-ctl: var(--r-ctl);
-	--radius-seg: var(--r-seg);
-	--radius-key: var(--r-key);
-	--radius-swatch: var(--r-swatch);
-	--spacing-pane-gap: var(--gap);
-	--spacing-control: var(--control);
-	--spacing-control-touch: var(--control-touch);
+	--color-glass-chip: var(--chip);
+	--color-glass-chip-hover: var(--chip-hover);
+	--color-glass-row-hover: var(--row-hover);
+	--color-glass-row-open: var(--row-open);
+	--color-glass-edge: var(--edge);
+	--color-glass-edge-dark: var(--edge-dark);
+	--color-glass-hair: var(--hair);
+	--color-glass-hair-strong: var(--hair-strong);
+	--color-glass-mark: var(--mark);
+	--color-glass-shade: var(--shade);
+	--color-glass-shade-float: var(--shade-float);
+	--color-glass-scrim: var(--scrim);
+	--color-glass-notice-wash: var(--notice-wash);
+	--color-glass-selection: var(--selection);
+	--color-glass-warn: var(--warn);
+	--color-glass-warn-wash: var(--warn-wash);
+	--color-glass-star: var(--star);
+	--color-glass-star-edge: var(--star-edge);
+	--color-glass-sky-base: var(--sky-base);
+	--color-glass-sky-1: var(--sky-1);
+	--color-glass-sky-2: var(--sky-2);
+	--color-glass-sky-3: var(--sky-3);
+	--color-glass-sky-4: var(--sky-4);
+	--color-glass-sky-5: var(--sky-5);
+	--color-glass-sky-6: var(--sky-6);
+	--color-glass-sky-7: var(--sky-7);
+	--color-glass-sky-warm: var(--sky-warm);
+	--color-glass-sky-warm-edge: var(--sky-warm-edge);
+	--color-glass-sky-deep: var(--sky-deep);
+	--color-glass-sky-deep-edge: var(--sky-deep-edge);
+	--radius-glass-pane: var(--r-pane);
+	--radius-glass-float: var(--r-float);
+	--radius-glass-ctl: var(--r-ctl);
+	--radius-glass-seg: var(--r-seg);
+	--radius-glass-key: var(--r-key);
+	--radius-glass-swatch: var(--r-swatch);
+	--spacing-glass-gap: var(--gap);
+	--spacing-glass-control: var(--control);
+	--spacing-glass-control-touch: var(--control-touch);
 	--blur-glass: var(--blur);
 	--ease-glass: var(--ease);
-	--font-condensed: var(--cond);
+	--font-glass-condensed: var(--cond);
 }

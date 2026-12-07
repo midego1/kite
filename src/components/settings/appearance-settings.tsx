@@ -20,6 +20,7 @@ import {
 	EMAIL_FONT_PREFERENCE,
 	FOLD_LAYOUT_PREFERENCE,
 	LIST_SUMMARIES_PREFERENCE,
+	SKY_MOTION_PREFERENCE,
 	FONT_PREFERENCE,
 	FONT_SCOPE_PREFERENCE,
 	isDyslexiaFont,
@@ -29,7 +30,8 @@ import {
 import { useAppearancePreference } from "@/components/use-appearance-preference";
 import { SettingRow, SettingRows, SettingsCard, SettingsCardSection } from "@/components/ui/page";
 import { isLayoutSyncEnabled } from "@/components/layout-preferences-client";
-import { LAYOUT_SYNC_CHANGE_EVENT } from "@/components/layout-preferences-utils";
+import { LAYOUT_PREFERENCES_APPLIED_EVENT, LAYOUT_SYNC_CHANGE_EVENT } from "@/components/layout-preferences-utils";
+import { readInboxDesignChoice } from "@/components/inbox-design-utils";
 
 const OPTIONS: { value: ThemePreference; label: string }[] = [
 	{ value: "system", label: "Match system" },
@@ -68,6 +70,7 @@ export function AppearanceSettings() {
 					<ThemeSetting />
 					<StyleSetting />
 					<FontSettings />
+					<SkyMotionSetting />
 					<PreferenceRow
 						preference={TEXT_SIZE_PREFERENCE}
 						label="Text size"
@@ -108,6 +111,32 @@ export function AppearanceSettings() {
 				</SettingRows>
 			</SettingsCardSection>
 		</SettingsCard>
+	);
+}
+
+function subscribeToInboxDesign(onChange: () => void) {
+	window.addEventListener(LAYOUT_PREFERENCES_APPLIED_EVENT, onChange);
+	window.addEventListener("storage", onChange);
+	return () => {
+		window.removeEventListener(LAYOUT_PREFERENCES_APPLIED_EVENT, onChange);
+		window.removeEventListener("storage", onChange);
+	};
+}
+
+/** Shown only where the glass inbox design is chosen: the classic design has no sky. */
+function SkyMotionSetting() {
+	const glass = useSyncExternalStore(
+		subscribeToInboxDesign,
+		() => readInboxDesignChoice() === "glass",
+		() => false,
+	);
+	if (!glass) return null;
+	return (
+		<PreferenceRow
+			preference={SKY_MOTION_PREFERENCE}
+			label="Animate the sky"
+			description="The drifting sky and kite behind the new inbox design. Automatic keeps it still on phones and when the browser asks to save data. It is always still when your system reduces motion. Kept in this browser."
+		/>
 	);
 }
 

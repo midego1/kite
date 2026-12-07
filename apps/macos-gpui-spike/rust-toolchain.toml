@@ -1,0 +1,5 @@
+[toolchain]
+# The Rust release GPUI at the pinned Zed tag is built with (Zed v1.31.0 uses 1.100.0).
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

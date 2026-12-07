@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+default-members = ["core", "app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.1"
+publish = false
+license = "AGPL-3.0-only"
+
+[profile.release]
+# Speed is what the spike measures; keep debug symbols so Instruments can name frames.
+debug = "line-tables-only"
+codegen-units = 16
+lto = "thin"
+
+[profile.dev.package."*"]
+# GPUI and SQLite are unusably slow unoptimised even in a debug build of the app.
+opt-level = 2

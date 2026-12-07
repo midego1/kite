@@ -1,0 +1,15 @@
+[package]
+name = "kite-spike-core"
+description = "The UI-free half of the Kite GPUI spike: store, generator, timing log and results table"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Bundled SQLite (3.46, compiled with FTS5), so macOS and Linux run the same engine.
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+libc = "0.2"

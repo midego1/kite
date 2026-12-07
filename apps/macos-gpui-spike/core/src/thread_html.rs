@@ -1,0 +1,71 @@
+//! The HTML document the `webview` build loads into WKWebView: the Swift spike's `ThreadHTML.document`, byte for
+//! byte in structure (earlier messages folded in `<details>`, the newest open, bodies inserted as stored, plain text
+//! escaped, a Content-Security-Policy that refuses every remote load). Links are made inert here (the spike has no
+//! navigation delegate for link clicks), which the Swift spike does with `decidePolicyFor`.
+
+use crate::dates;
+use crate::html_bodies::escape;
+use crate::models::MessageDetail;
+
+pub const CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
+
+pub fn head() -> String {
+	format!(
+		"<!doctype html><html><head><meta charset=\"utf-8\">\n\
+		<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\n\
+		<meta name=\"color-scheme\" content=\"light\">\n\
+		<style>\n\
+		body{{margin:0;padding:8px 28px 40px;font:15px/1.55 -apple-system,system-ui,sans-serif;color:#1c2147;background:#fbfbfe}}\n\
+		details,article{{border-bottom:1px solid rgba(40,50,110,.1);padding:12px 0}}\n\
+		summary{{cursor:default;list-style:none;display:flex;gap:12px;color:#3d4470;font-size:13.5px}}\n\
+		summary::-webkit-details-marker{{display:none}}\n\
+		summary b{{color:#1c2147;min-width:9em}}\n\
+		summary span{{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}\n\
+		dl{{display:grid;grid-template-columns:3.5em 1fr;gap:2px 8px;margin:0 0 14px;font-size:13px;color:#3d4470}}\n\
+		dt{{font-weight:600}}dd{{margin:0}}\n\
+		.body{{max-width:46em;overflow-x:auto}}\n\
+		.plain{{white-space:pre-wrap}}\n\
+		img{{max-width:100%;height:auto}}\n\
+		a{{pointer-events:none}}\n\
+		</style></head><body>\n"
+	)
+}
+
+pub fn blank() -> String {
+	head() + "</body></html>"
+}
+
+fn time_of_day(timestamp: i64) -> String {
+	dates::list_date(timestamp, timestamp)
+}
+
+pub fn document(messages: &[MessageDetail]) -> String {
+	let mut html = head();
+	html.reserve(messages.iter().map(|m| m.html.as_ref().map_or(m.text.len(), String::len) + 600).sum::<usize>());
+	for (index, message) in messages.iter().enumerate() {
+		let is_last = index == messages.len() - 1;
+		let body = match &message.html {
+			Some(stored) => stored.clone(),
+			None => format!("<div class=\"plain\">{}</div>", escape(&message.text)),
+		};
+		let section = format!(
+			"<dl><dt>From</dt><dd>{} &lt;{}&gt;</dd><dt>To</dt><dd>{}</dd><dt>Date</dt><dd>{}</dd></dl><div class=\"body\">{body}</div>",
+			escape(&message.from_name),
+			escape(&message.from_addr),
+			escape(&message.to_addr),
+			escape(&dates::full_date(message.received_at))
+		);
+		if is_last {
+			html += &format!("<article>{section}</article>");
+		} else {
+			let preview: String = message.text.replace('\n', " ").chars().take(140).collect();
+			html += &format!(
+				"<details><summary><b>{}</b><span>{}</span><time>{}</time></summary>{section}</details>",
+				escape(&message.from_name),
+				escape(&preview),
+				escape(&time_of_day(message.received_at))
+			);
+		}
+	}
+	html + "</body></html>"
+}

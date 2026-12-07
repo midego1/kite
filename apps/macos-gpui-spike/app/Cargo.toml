@@ -1,0 +1,37 @@
+[package]
+name = "kite-spike-app"
+description = "The Kite macOS spike in Rust + GPUI"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kite-gpui-spike"
+path = "src/main.rs"
+
+[features]
+default = []
+# The reader shows HTML mail in a WKWebView composited into the GPUI window (gpui::NativeView, macOS only),
+# measured like the Swift spike's reader. Without it the reader draws a simplified plain-text rendering natively.
+webview = ["dep:objc2", "dep:objc2-core-foundation"]
+# Compiles the Metal shaders at launch instead of at build time: only for a Mac without the Metal toolchain
+# (`xcodebuild -downloadComponent MetalToolchain`). It slows the launch, so do not use it for the launch numbers.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+
+[dependencies]
+kite-spike-core = { path = "../core" }
+libc = "0.2"
+anyhow = "1"
+futures = "0.3"
+# GPUI pinned to the Zed v1.31.0 release tag (7 December 2026). Bump only on purpose: GPUI is pre-1.0 and its API
+# changes between releases.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", features = ["font-kit"] }
+objc2 = { version = "0.6", optional = true }
+objc2-core-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CFCGTypes", "objc2"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", features = ["x11", "wayland"] }

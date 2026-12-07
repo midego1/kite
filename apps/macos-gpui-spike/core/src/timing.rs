@@ -1,0 +1,197 @@
+//! The metrics the spike measures, with the budgets from docs/notes/macos-app-plan.md section 3, and the timing log.
+//! The names, budgets and the `timings.csv` format (`iso_time,run,metric,value,detail`, detail `key=value;...`) are
+//! the Swift spike's, so `kite-gpui-report` prints the same table and both logs can be compared line by line.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use crate::paths;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+	/// Process start to the first list rows drawn. `kind=cold` (after `sudo purge`) or `kind=warm`.
+	LaunchFirstRows,
+	/// Selection to the thread's rows and bodies read from SQLite and the reader content built.
+	ThreadOpenData,
+	/// Selection to the reader drawn: the frame with the thread presented (`kind=native`), or WebKit reporting the
+	/// document loaded (`kind=webview`, the `webview` build only).
+	ThreadOpenRendered,
+	/// One keystroke: FTS5 query, list replaced and the visible rows drawn.
+	SearchKeystroke,
+	/// List or folder switch to the new rows drawn (V, a folder in the rail).
+	ViewSwitch,
+	/// Average frames per second during a scroll (bench or live), with the display's maximum in the detail.
+	ScrollFps,
+	/// The longest frame during that scroll, in milliseconds.
+	ScrollWorstFrame,
+	/// Frames that took longer than 1.5 display intervals, as a percentage of the frames in the scroll.
+	ScrollHitchPercent,
+	/// Headless (no UI): open the database and read the first screen of ids and rows (`kite-gpui-bench-core`).
+	DbOpen,
+	/// Headless: one FTS5 query for a prefix, as typed (`kite-gpui-bench-core`).
+	SearchQuery,
+}
+
+impl Metric {
+	pub const ALL: [Metric; 10] = [
+		Metric::LaunchFirstRows,
+		Metric::ThreadOpenData,
+		Metric::ThreadOpenRendered,
+		Metric::SearchKeystroke,
+		Metric::ViewSwitch,
+		Metric::ScrollFps,
+		Metric::ScrollWorstFrame,
+		Metric::ScrollHitchPercent,
+		Metric::DbOpen,
+		Metric::SearchQuery,
+	];
+
+	pub fn name(self) -> &'static str {
+		match self {
+			Metric::LaunchFirstRows => "launch_first_rows",
+			Metric::ThreadOpenData => "thread_open_data",
+			Metric::ThreadOpenRendered => "thread_open_rendered",
+			Metric::SearchKeystroke => "search_keystroke",
+			Metric::ViewSwitch => "view_switch",
+			Metric::ScrollFps => "scroll_fps",
+			Metric::ScrollWorstFrame => "scroll_worst_frame_ms",
+			Metric::ScrollHitchPercent => "scroll_hitch_pct",
+			Metric::DbOpen => "db_open_first_screen",
+			Metric::SearchQuery => "search_query",
+		}
+	}
+
+	pub fn from_name(name: &str) -> Option<Metric> {
+		Metric::ALL.into_iter().find(|metric| metric.name() == name)
+	}
+
+	/// Budget in milliseconds (lower is better), or None when it is not a time budget (fps, hitches, info rows).
+	pub fn budget_ms(self) -> Option<f64> {
+		match self {
+			Metric::LaunchFirstRows => Some(400.0),
+			Metric::ThreadOpenData => Some(16.0),
+			Metric::ThreadOpenRendered => Some(50.0),
+			Metric::SearchKeystroke => Some(30.0),
+			Metric::ViewSwitch => Some(100.0),
+			Metric::ScrollWorstFrame => Some(25.0),
+			Metric::SearchQuery => Some(30.0),
+			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
+		}
+	}
+}
+
+/// One line per measurement in `timings.csv`. Safe from any thread.
+pub struct TimingLog {
+	pub run_id: String,
+	file: Mutex<Option<File>>,
+	quiet: bool,
+}
+
+fn base36(mut value: u64) -> String {
+	const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+	if value == 0 {
+		return "0".into();
+	}
+	let mut out = Vec::new();
+	while value > 0 {
+		out.push(DIGITS[(value % 36) as usize]);
+		value /= 36;
+	}
+	out.reverse();
+	String::from_utf8(out).unwrap_or_default()
+}
+
+/// UTC time as `2026-12-07T10:15:30.123Z`, like Swift's ISO8601DateFormatter with fractional seconds.
+pub fn iso_now() -> String {
+	let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+	let seconds = now.as_secs() as i64;
+	let millis = now.subsec_millis();
+	let days = seconds.div_euclid(86_400);
+	let rest = seconds.rem_euclid(86_400);
+	// Civil-from-days (Howard Hinnant's algorithm).
+	let z = days + 719_468;
+	let era = z.div_euclid(146_097);
+	let doe = z - era * 146_097;
+	let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+	let y = yoe + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let d = doy - (153 * mp + 2) / 5 + 1;
+	let m = if mp < 10 { mp + 3 } else { mp - 9 };
+	let y = if m <= 2 { y + 1 } else { y };
+	format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z", rest / 3600, (rest % 3600) / 60, rest % 60)
+}
+
+impl TimingLog {
+	pub fn new() -> TimingLog {
+		let millis = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+		TimingLog {
+			run_id: base36(millis & 0xFFFF_FFFF),
+			file: Mutex::new(None),
+			quiet: std::env::var("KITE_SPIKE_QUIET").is_ok_and(|v| v == "1"),
+		}
+	}
+
+	fn open(slot: &mut Option<File>) -> Option<&mut File> {
+		if slot.is_none() {
+			let result = (|| -> std::io::Result<File> {
+				paths::ensure_directory()?;
+				let path = paths::timings();
+				let fresh = !path.exists();
+				let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+				if fresh {
+					file.write_all(b"time,run,metric,value,detail\n")?;
+				}
+				Ok(file)
+			})();
+			match result {
+				Ok(file) => *slot = Some(file),
+				Err(error) => {
+					eprintln!("timing log unavailable: {error}");
+					return None;
+				}
+			}
+		}
+		slot.as_mut()
+	}
+
+	pub fn record(&self, metric: Metric, value: f64, detail: &str) {
+		self.record_name(metric.name(), value, detail);
+	}
+
+	pub fn record_name(&self, name: &str, value: f64, detail: &str) {
+		let line = format!("{},{},{name},{value:.3},{}\n", iso_now(), self.run_id, detail.replace(',', " "));
+		if let Ok(mut slot) = self.file.lock()
+			&& let Some(file) = Self::open(&mut slot)
+		{
+			let _ = file.write_all(line.as_bytes());
+		}
+		if !self.quiet {
+			println!("[kite-gpui-spike] {name} = {value:.2} {detail}");
+		}
+	}
+}
+
+impl Default for TimingLog {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+/// A measured interval on the monotonic clock.
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+	pub start: Instant,
+}
+
+impl Span {
+	pub fn begin() -> Span {
+		Span { start: Instant::now() }
+	}
+
+	pub fn elapsed_ms(&self) -> f64 {
+		self.start.elapsed().as_secs_f64() * 1000.0
+	}
+}

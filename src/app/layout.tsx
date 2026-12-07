@@ -7,6 +7,7 @@ import { sidebarBootstrapScript } from "@/components/sidebar-state-utils";
 import { themeBootstrapScript } from "@/components/theme-utils";
 import { appearanceBootstrapScript } from "@/components/appearance-preferences";
 import { foldPostureBootstrapScript } from "@/components/fold-posture-utils";
+import { inboxDesignBootstrapScript } from "@/components/inbox-design-utils";
 import { interfaceDirectionBootstrapScript } from "@/components/interface-direction-utils";
 import { assetRecoveryScript } from "@/components/asset-recovery-utils";
 import { bootTraceScript } from "@/components/boot-trace-utils";
@@ -110,6 +111,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 				{/* After the theme, so the kite's return (reload-return-utils.ts) paints in the right colours from the first frame. */}
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: reloadReturnBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: appearanceBootstrapScript }} />
+				{/* After the appearance script: a chosen Font decides whether the glass design's own font is preloaded. */}
+				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: inboxDesignBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: foldPostureBootstrapScript }} />
 				<link rel="icon" href="/api/branding/icon"></link>
 			</head>

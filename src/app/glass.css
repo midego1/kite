@@ -1,0 +1,253 @@
+/* The glass inbox (design preview, chosen by the `inboxDesign` layout preference): its fonts and design tokens.
+   `data-inbox="glass"` is on <html> only while it is chosen (inbox-design-utils.ts), and every rule here is scoped
+   to it, so the classic design is untouched. Components use the Tailwind names from the @theme block at the end
+   (`bg-glass-list`, `text-ink`, `rounded-pane`, `p-pane-gap`, `font-condensed`), which have no value elsewhere. */
+
+/* Fira Sans and Fira Sans Condensed (SIL OFL 1.1, public/fonts/fira-sans/, see NOTICE). A browser fetches a face
+   only once text uses it, so nothing is requested in the classic design. */
+@font-face {
+	font-family: "Fira Sans";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-400-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-400-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: "Fira Sans";
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-500-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans";
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-500-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: "Fira Sans";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-700-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-700-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: "Fira Sans Condensed";
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-condensed-500-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Condensed";
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-condensed-500-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: "Fira Sans Condensed";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-condensed-700-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Condensed";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-condensed-700-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root[data-inbox="glass"] {
+	/* Ink */
+	--ink: oklch(0.24 0.06 272);
+	--ink-2: oklch(0.39 0.055 272);
+	--indigo: oklch(0.42 0.17 268);
+	--on-dark: oklch(0.97 0.012 268);
+	--on-dark-2: oklch(0.86 0.045 268);
+	/* The kite gradient: the mark and the one primary action */
+	--kite-a: #8fb0ff;
+	--kite-b: #a98df8;
+	--kite-a-hover: #a3beff;
+	--kite-b-hover: #b9a1fa;
+	/* Glass, far to near, and what floats above it */
+	--glass-rail: oklch(0.22 0.075 270 / 0.48);
+	--glass-list: oklch(1 0 0 / 0.72);
+	--glass-reader: oklch(1 0 0 / 0.9);
+	--glass-clear: oklch(1 0 0 / 0.1);
+	--glass-float: oklch(1 0 0 / 0.96);
+	--glass-toast: oklch(0.2 0.07 272 / 0.84);
+	/* Fills, edges, lines and shadow tints */
+	--chip: oklch(1 0 0 / 0.62);
+	--chip-hover: oklch(1 0 0 / 0.88);
+	--row-hover: oklch(1 0 0 / 0.5);
+	--row-open: oklch(1 0 0 / 0.94);
+	--edge: oklch(1 0 0 / 0.62);
+	--edge-dark: oklch(1 0 0 / 0.18);
+	--hair: oklch(0.3 0.08 270 / 0.1);
+	--hair-strong: oklch(0.3 0.08 270 / 0.56);
+	--mark: oklch(0.3 0.08 270 / 0.7);
+	--shade: oklch(0.14 0.015 272 / 0.4);
+	--shade-float: oklch(0.12 0.015 272 / 0.55);
+	--scrim: oklch(0.2 0.08 272 / 0.5);
+	--notice-wash: oklch(0.96 0.02 272 / 0.8);
+	--selection: oklch(0.78 0.13 285 / 0.5);
+	/* State. Mailbox swatches keep the label colours the user chose (label-colors-utils.ts) */
+	--warn: oklch(0.48 0.19 27);
+	--warn-wash: oklch(0.95 0.035 27 / 0.86);
+	--star: oklch(0.82 0.15 78);
+	--star-edge: oklch(0.56 0.13 62);
+	/* The sky behind the glass */
+	--sky-base: #1b2668;
+	--sky-1: #141c52;
+	--sky-2: #22379a;
+	--sky-3: #4a6ade;
+	--sky-4: #8690f4;
+	--sky-5: #b58ae8;
+	--sky-6: #f09a90;
+	--sky-7: #ffc8a2;
+	--sky-warm: rgb(255 205 160 / 0.7);
+	--sky-warm-edge: rgb(255 160 150 / 0.28);
+	--sky-deep: rgb(15 20 70 / 0.75);
+	--sky-deep-edge: rgb(25 40 130 / 0.3);
+	/* Shape */
+	--r-pane: 1.125rem;
+	--r-float: 0.875rem;
+	--r-ctl: 0.625rem;
+	--r-seg: 0.4375rem;
+	--r-key: 0.375rem;
+	--r-swatch: 2px;
+	/* Spacing: one gap around and between every sheet; the heights of a control */
+	--gap: 0.75rem;
+	--control: 2.25rem;
+	--control-touch: 2.75rem;
+	/* Depth and motion */
+	--blur: 28px;
+	--ease: cubic-bezier(0.16, 1, 0.3, 1);
+	/* Type */
+	--sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+	--cond: "Fira Sans Condensed", "Fira Sans", system-ui, sans-serif;
+}
+
+/* "Match style" means Fira Sans here, also for the interface around a "Text only" dyslexia-friendly font. Any
+   other Font choice, and that one used "Everywhere", still wins. */
+:root[data-inbox="glass"]:not([data-font]),
+:root[data-inbox="glass"][data-font="opendyslexic"]:not([data-font-scope="everywhere"]) {
+	--font-ui: var(--sans);
+}
+
+/* Kite's phone breakpoint (`md`), not the prototype's 700px. */
+@media (max-width: 767px) {
+	:root[data-inbox="glass"] {
+		--gap: 0.5rem;
+		--r-pane: 1rem;
+	}
+}
+
+@theme inline {
+	--color-ink: var(--ink);
+	--color-ink-2: var(--ink-2);
+	--color-indigo: var(--indigo);
+	--color-on-dark: var(--on-dark);
+	--color-on-dark-2: var(--on-dark-2);
+	--color-kite-a: var(--kite-a);
+	--color-kite-b: var(--kite-b);
+	--color-kite-a-hover: var(--kite-a-hover);
+	--color-kite-b-hover: var(--kite-b-hover);
+	--color-glass-rail: var(--glass-rail);
+	--color-glass-list: var(--glass-list);
+	--color-glass-reader: var(--glass-reader);
+	--color-glass-clear: var(--glass-clear);
+	--color-glass-float: var(--glass-float);
+	--color-glass-toast: var(--glass-toast);
+	--color-chip: var(--chip);
+	--color-chip-hover: var(--chip-hover);
+	--color-row-hover: var(--row-hover);
+	--color-row-open: var(--row-open);
+	--color-edge: var(--edge);
+	--color-edge-dark: var(--edge-dark);
+	--color-hair: var(--hair);
+	--color-hair-strong: var(--hair-strong);
+	--color-mark: var(--mark);
+	--color-shade: var(--shade);
+	--color-shade-float: var(--shade-float);
+	--color-scrim: var(--scrim);
+	--color-notice-wash: var(--notice-wash);
+	--color-selection: var(--selection);
+	--color-warn: var(--warn);
+	--color-warn-wash: var(--warn-wash);
+	--color-star: var(--star);
+	--color-star-edge: var(--star-edge);
+	--color-sky-base: var(--sky-base);
+	--color-sky-1: var(--sky-1);
+	--color-sky-2: var(--sky-2);
+	--color-sky-3: var(--sky-3);
+	--color-sky-4: var(--sky-4);
+	--color-sky-5: var(--sky-5);
+	--color-sky-6: var(--sky-6);
+	--color-sky-7: var(--sky-7);
+	--color-sky-warm: var(--sky-warm);
+	--color-sky-warm-edge: var(--sky-warm-edge);
+	--color-sky-deep: var(--sky-deep);
+	--color-sky-deep-edge: var(--sky-deep-edge);
+	--radius-pane: var(--r-pane);
+	--radius-float: var(--r-float);
+	--radius-ctl: var(--r-ctl);
+	--radius-seg: var(--r-seg);
+	--radius-key: var(--r-key);
+	--radius-swatch: var(--r-swatch);
+	--spacing-pane-gap: var(--gap);
+	--spacing-control: var(--control);
+	--spacing-control-touch: var(--control-touch);
+	--blur-glass: var(--blur);
+	--ease-glass: var(--ease);
+	--font-condensed: var(--cond);
+}

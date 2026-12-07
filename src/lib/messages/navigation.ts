@@ -281,7 +281,9 @@ export async function loadNavigationNeighbours(request: NavigationRequest): Prom
 	try {
 		return await neighbours(request);
 	} catch (error) {
-		if (conversationIndexMissing || !isMissingConversationIndex(error)) throw error;
+		// Every request that ran with the hint retries once, so one started before another found the index missing
+		// does not fail; the retry has no hint, so it cannot fail this way again.
+		if (!isMissingConversationIndex(error)) throw error;
 		conversationIndexMissing = true;
 		return neighbours(request);
 	}

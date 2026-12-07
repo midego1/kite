@@ -12,6 +12,10 @@ export type LayoutFontScope = "text" | "everywhere";
 export type LayoutInterfaceDirection = "auto" | "ltr" | "rtl";
 /** The interface language: `auto` follows the browser language (`src/lib/i18n/language-utils.ts`). */
 export type LayoutInterfaceLanguage = "auto" | "en" | "nl" | "ar";
+/** The look of the mail views (`inbox-design-utils.ts`): `classic` unless the glass design was chosen. */
+export type LayoutInboxDesign = "classic" | "glass";
+/** In the glass design: one list of conversations, or the mailboxes side by side. */
+export type LayoutInboxView = "list" | "lanes";
 
 /** The colours a label dot or icon can be given (`LABEL_COLORS` in `src/components/messages/label-colors-utils.ts`). */
 export type LayoutLabelColor = "blue" | "purple" | "pink" | "red" | "orange" | "amber" | "green" | "teal";
@@ -40,6 +44,8 @@ export interface LayoutPreferences {
 	fontScope?: LayoutFontScope;
 	interfaceDirection?: LayoutInterfaceDirection;
 	interfaceLanguage?: LayoutInterfaceLanguage;
+	inboxDesign?: LayoutInboxDesign;
+	inboxView?: LayoutInboxView;
 	/** The language the reader translates mail into, an ISO 639-1 code. */
 	translateTo?: string;
 	/** Languages the reader no longer offers to translate, as ISO 639-1 codes. */

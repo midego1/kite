@@ -78,7 +78,7 @@ export function DnsSkippedBanner() {
 				)}
 			</p>
 			<div className="mt-1.5 flex items-center gap-3">
-				<Link href="/domains" className={NOTICE_LINK_CLASS}>
+				<Link prefetch={false} href="/domains" className={NOTICE_LINK_CLASS}>
 					Review
 				</Link>
 				<button

@@ -2,6 +2,8 @@
 	"gated": [
 		"src/lib/notes/note-utils.ts",
 		"src/components/messages/conversation-notes-utils.ts",
+		"src/components/messages/client-message-open-utils.ts",
+		"src/components/messages/reader-thread-utils.ts",
 		"src/lib/auth/passkey-utils.ts",
 		"src/lib/auth/webauthn/base64url-utils.ts",
 		"src/lib/auth/webauthn/cbor-utils.ts",

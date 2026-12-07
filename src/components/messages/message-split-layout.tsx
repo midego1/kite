@@ -37,6 +37,8 @@ import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } 
 import { useSurvivingSelection } from "./use-surviving-selection";
 import { BootStep } from "@/components/boot-step";
 import { useT } from "@/lib/i18n/use-t";
+import { MessageReader } from "@/app/(dashboard)/inbox/[messageId]/message-reader";
+import { ListLayoutContext } from "./client-message-open";
 
 // The list and the reader are separate rounded panels on the page background, a few pixels apart.
 const PANEL_CLASS = "rounded-xl border border-neutral-200 shadow-xs";
@@ -82,8 +84,12 @@ function useUpdateReader(
  * Arranges the message list and reading pane using the user's layout and sizing preferences: resizable
  * panels side by side or stacked, or one column. Manages checkbox selection and clears it when a new
  * message is opened.
+ *
+ * The list and the open message are drawn from the address, not from the route's page: opening a message, moving
+ * to the next one and leaving it only change the address (`useOpenMessageHref`), and a deep link or a reload of
+ * `/inbox/<id>` draws the same thing. The routes under the folder exist so those addresses load.
  */
-export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps) {
+export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	const t = useT();
 	const glass = useGlassInbox();
 	const pathname = usePathname();
@@ -187,10 +193,12 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 
 	if (!split && !selectedMessageId && !updateReaderOpen)
 		return (
-			<UpdateReaderHostContext.Provider value>
-				{measure}
-				{children}
-			</UpdateReaderHostContext.Provider>
+			<ListLayoutContext.Provider value={config.hrefPrefix}>
+				<UpdateReaderHostContext.Provider value>
+					{measure}
+					<MessageFolderPage config={config} />
+				</UpdateReaderHostContext.Provider>
+			</ListLayoutContext.Provider>
 		);
 
 	function setListVisible(visible: boolean) {
@@ -254,7 +262,8 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 							{updateReaderOpen ? (
 								<UpdateNoticeReader />
 							) : visibleMessageId ? (
-								children
+								// One reader per message, as a route segment of its own would be.
+								<MessageReader key={visibleMessageId} messageId={visibleMessageId} />
 							) : (
 								<ReadingPaneEmptyState config={config} />
 							)}
@@ -267,89 +276,91 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 
 	if (!split)
 		return (
-			<>
+			<ListLayoutContext.Provider value={config.hrefPrefix}>
 				{measure}
 				<div className="h-full min-h-0 overflow-hidden">
 					<MessageFolderTitle config={config} />
 					{detail}
 				</div>
-			</>
+			</ListLayoutContext.Provider>
 		);
 
 	return (
-		<UpdateReaderHostContext.Provider value>
-			{measure}
-			<ResizablePanelGroup
-				key={groupKey}
-				id={`kite-message-layout-${mode}`}
-				orientation={below ? "vertical" : "horizontal"}
-				data-reading-pane={mode}
-				data-fold-hinge={hinge ? hinge.orientation : undefined}
-				// The page panel is a flex column while the split view shows (dashboard layout), so the group fills it by
-				// stretching as well as by its height, and the list can never grow the page.
-				className={clsx("min-h-0 flex-1 overflow-hidden", hinge && "fold-hinge")}
-				style={foldHingeStyle(hinge, groupEdges, listVisible, rtl)}
-				onLayoutChanged={(layout, meta) => {
-					if (meta.isUserInteraction) storeListSize(layoutPixels(layout[LIST_PANEL_ID], groupScale.current));
-				}}
-			>
-				<ResizablePanel
-					id={LIST_PANEL_ID}
-					panelRef={listPanelRef}
-					collapsible
-					collapsedSize={0}
-					collapsedThreshold={listLimits.min}
-					minSize={listMinSize}
-					maxSize={listMaxSize}
-					defaultSize={listVisible ? listSize : 0}
-					groupResizeBehavior="preserve-pixel-size"
-					onResize={(size) => {
-						groupScale.current = pixelsPerPercent(size) ?? groupScale.current;
+		<ListLayoutContext.Provider value={config.hrefPrefix}>
+			<UpdateReaderHostContext.Provider value>
+				{measure}
+				<ResizablePanelGroup
+					key={groupKey}
+					id={`kite-message-layout-${mode}`}
+					orientation={below ? "vertical" : "horizontal"}
+					data-reading-pane={mode}
+					data-fold-hinge={hinge ? hinge.orientation : undefined}
+					// The page panel is a flex column while the split view shows (dashboard layout), so the group fills it by
+					// stretching as well as by its height, and the list can never grow the page.
+					className={clsx("min-h-0 flex-1 overflow-hidden", hinge && "fold-hinge")}
+					style={foldHingeStyle(hinge, groupEdges, listVisible, rtl)}
+					onLayoutChanged={(layout, meta) => {
+						if (meta.isUserInteraction) storeListSize(layoutPixels(layout[LIST_PANEL_ID], groupScale.current));
 					}}
 				>
-					<GlassSheet
-						as="aside"
-						depth="middle"
-						className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-						classicClassName={clsx("bg-white", PANEL_CLASS)}
-						aria-hidden={!listVisible}
-						inert={!listVisible}
+					<ResizablePanel
+						id={LIST_PANEL_ID}
+						panelRef={listPanelRef}
+						collapsible
+						collapsedSize={0}
+						collapsedThreshold={listLimits.min}
+						minSize={listMinSize}
+						maxSize={listMaxSize}
+						defaultSize={listVisible ? listSize : 0}
+						groupResizeBehavior="preserve-pixel-size"
+						onResize={(size) => {
+							groupScale.current = pixelsPerPercent(size) ?? groupScale.current;
+						}}
 					>
-						<BootStep name="message-list" />
-						<MessageFolderPage
-							config={config}
-							compact={!below}
-							listVisible={listVisible}
-							selectedMessageId={selectedMessageId}
-							selection={{
-								selectedMessages,
-								setSelectedMessages,
-								claimList: claimSelectionList,
-								leaveOpenMessage,
-								registerRowLookup: rowLookup.register,
-							}}
-						/>
-					</GlassSheet>
-				</ResizablePanel>
-				<ResizableHandle
-					aria-label={below ? t("Resize message list height") : t("Resize message list")}
-					// A hidden list has no handle: it is not a tab stop, and arrow keys cannot drag the list back open.
-					disabled={handleOff}
-					aria-hidden={handleOff ? true : undefined}
-					className={clsx(
-						// The handle sits in the gap between the two panels.
-						"bg-transparent",
-						glass
-							? "aria-[orientation=horizontal]:my-[calc((var(--gap)-1px)/2)] aria-[orientation=vertical]:mx-[calc((var(--gap)-1px)/2)]"
-							: "aria-[orientation=horizontal]:my-1 aria-[orientation=vertical]:mx-1",
-						handleOff && "pointer-events-none opacity-0",
-					)}
-				/>
-				<ResizablePanel id="kite-reader-panel" minSize={listLimits.reserved}>
-					<BootStep name="reading-pane" />
-					{detail}
-				</ResizablePanel>
-			</ResizablePanelGroup>
-		</UpdateReaderHostContext.Provider>
+						<GlassSheet
+							as="aside"
+							depth="middle"
+							className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+							classicClassName={clsx("bg-white", PANEL_CLASS)}
+							aria-hidden={!listVisible}
+							inert={!listVisible}
+						>
+							<BootStep name="message-list" />
+							<MessageFolderPage
+								config={config}
+								compact={!below}
+								listVisible={listVisible}
+								selectedMessageId={selectedMessageId}
+								selection={{
+									selectedMessages,
+									setSelectedMessages,
+									claimList: claimSelectionList,
+									leaveOpenMessage,
+									registerRowLookup: rowLookup.register,
+								}}
+							/>
+						</GlassSheet>
+					</ResizablePanel>
+					<ResizableHandle
+						aria-label={below ? t("Resize message list height") : t("Resize message list")}
+						// A hidden list has no handle: it is not a tab stop, and arrow keys cannot drag the list back open.
+						disabled={handleOff}
+						aria-hidden={handleOff ? true : undefined}
+						className={clsx(
+							// The handle sits in the gap between the two panels.
+							"bg-transparent",
+							glass
+								? "aria-[orientation=horizontal]:my-[calc((var(--gap)-1px)/2)] aria-[orientation=vertical]:mx-[calc((var(--gap)-1px)/2)]"
+								: "aria-[orientation=horizontal]:my-1 aria-[orientation=vertical]:mx-1",
+							handleOff && "pointer-events-none opacity-0",
+						)}
+					/>
+					<ResizablePanel id="kite-reader-panel" minSize={listLimits.reserved}>
+						<BootStep name="reading-pane" />
+						{detail}
+					</ResizablePanel>
+				</ResizablePanelGroup>
+			</UpdateReaderHostContext.Provider>
+		</ListLayoutContext.Provider>
 	);
 }

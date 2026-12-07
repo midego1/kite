@@ -100,7 +100,6 @@ export type MessageFolderPageProps = {
 };
 
 export type MessageSplitLayoutProps = {
-	children: ReactNode;
 	config: MessageFolderConfig;
 };
 

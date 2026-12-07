@@ -166,6 +166,7 @@ export function MessageListHeader({
 						<Tooltip label={t("List settings")}>
 							<Link
 								href="/settings/inbox"
+								prefetch={false}
 								aria-label={t("List settings")}
 								className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
 							>

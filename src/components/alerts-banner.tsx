@@ -74,7 +74,12 @@ export function AlertsBanner() {
 			<ul className="flex flex-col gap-0.5">
 				{data.alerts.map((alert) => (
 					<li key={alert.rule} className="flex min-w-0 items-center gap-1.5">
-						<Link href={alert.href} title={alert.name} className={`min-w-0 truncate ${NOTICE_LINK_CLASS}`}>
+						<Link
+							prefetch={false}
+							href={alert.href}
+							title={alert.name}
+							className={`min-w-0 truncate ${NOTICE_LINK_CLASS}`}
+						>
 							{alert.name}
 						</Link>
 						<span className="shrink-0 tabular-nums opacity-80">{alert.count}</span>

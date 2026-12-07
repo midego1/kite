@@ -7,6 +7,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { getAgentEnabled, getAgentProviderPublicConfig } from "@/lib/agent/provider";
 import { AGENT_SETTINGS_ID } from "@/lib/agent/provider-constants";
+import { clearSummaryAvailabilityCache } from "@/lib/agent/summaries/availability";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { auditAgentProvider, prepareAgentProviderValues, providerSchema } from "@/lib/agent/provider-admin";
 import {
@@ -67,6 +68,7 @@ async function saveAssistantEnabled(env: CloudflareEnv, enabled: boolean) {
 			target: appSettings.id,
 			set: { agentEnabled: enabled, updatedAt: new Date() },
 		});
+	clearSummaryAvailabilityCache();
 	if (!enabled) {
 		const pending = eq(agentJobs.status, "pending");
 		await db

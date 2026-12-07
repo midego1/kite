@@ -57,7 +57,7 @@ function FooterLink({ href, icon: Icon, label }: { href: string; icon: LucideIco
 			{content}
 		</a>
 	) : (
-		<Link href={href} className={className}>
+		<Link href={href} prefetch={false} className={className}>
 			{content}
 		</Link>
 	);

@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useViewHref } from "@/components/mail-search/use-view-href";
 import { useEffect, useRef, useState } from "react";
 import { leavesList, MESSAGES_LEFT_VIEW_EVENT, type MessagesLeftView } from "./left-view-utils";
@@ -21,7 +20,6 @@ export function useLeaveOpenMessage(
 	config: Pick<MessageFolderConfig, "hrefPrefix" | "folder" | "folderId">,
 ) {
 	const listHref = config.hrefPrefix;
-	const router = useRouter();
 	const viewHref = useViewHref();
 	const [leavingMessageId, setLeavingMessageId] = useState<string | null>(null);
 	// The latest values for the event listener, and the message already being left, so it is left once.
@@ -38,8 +36,9 @@ export function useLeaveOpenMessage(
 		if (latest.current.leavingMessageId === messageId) return;
 		latest.current.leavingMessageId = messageId;
 		setLeavingMessageId(messageId);
-		// Back to the list the message was opened from, inside the account view if that is where it was opened.
-		router.replace(latest.current.viewHref(href));
+		// Back to the list the message was opened from, inside the account view if that is where it was opened. The
+		// folder layout draws the list from the address, so this is no navigation (useOpenMessageHref).
+		window.history.replaceState(null, "", latest.current.viewHref(href));
 	}
 
 	useEffect(() => {
@@ -51,8 +50,7 @@ export function useLeaveOpenMessage(
 		}
 		window.addEventListener(MESSAGES_LEFT_VIEW_EVENT, onLeftView);
 		return () => window.removeEventListener(MESSAGES_LEFT_VIEW_EVENT, onLeftView);
-		// `leave` reads everything through `latest`; the router is stable.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
+		// `leave` reads everything through `latest`.
 	}, []);
 
 	function leaveOpenMessage() {

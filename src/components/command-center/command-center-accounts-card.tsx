@@ -54,6 +54,7 @@ export function CommandCenterAccountsCard({ accounts }: { accounts: AccountLine[
 								</span>
 								{line.action ? (
 									<Link
+										prefetch={false}
 										href={line.action.href}
 										className="ms-auto inline-flex h-7 shrink-0 items-center rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-900 transition-colors hover:bg-neutral-100"
 									>

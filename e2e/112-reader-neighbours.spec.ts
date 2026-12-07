@@ -90,9 +90,11 @@ test("j pressed twice before the neighbours are known moves two messages", async
 	const [oldest, , newest] = await deliverThree("Queued steps");
 	await page.goto("/inbox");
 	await expect(page.getByRole("main").getByText(newest.subject, { exact: true })).toBeVisible();
-	// Every answer takes a moment, so both presses come before the first one is in.
+	// The newest one's neighbours are held back until both presses are made, so both come before the answer.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
 	await page.route("**/api/messages/navigation?*", async (route) => {
-		await new Promise((resolve) => setTimeout(resolve, 700));
+		if (new URL(route.request().url()).searchParams.get("messageId") === newest.id) await held;
 		await route.continue();
 	});
 	// What the reader was told comes after the oldest one. It may be told twice: an answer from a server that had
@@ -108,9 +110,11 @@ test("j pressed twice before the neighbours are known moves two messages", async
 	await expect(heading(page, newest.subject)).toBeVisible();
 	await page.keyboard.press("j");
 	await page.keyboard.press("j");
-	// The first press steps to the next unread message, the second from there to whatever comes after it.
-	await expect(heading(page, oldest.subject)).toBeVisible();
-	await expect(page).not.toHaveURL(new RegExp(`/inbox/${oldest.id}$`));
+	// Still on the newest one: nothing is known yet.
+	await expect(page).toHaveURL(new RegExp(`/inbox/${newest.id}$`));
+	release();
+	// The first press steps to the next unread message, the oldest one, and the second from there to whatever its
+	// neighbours say comes after it.
 	await expect
 		.poll(() => afterOldest.some((id) => page.url().endsWith(`/inbox/${id}`)), {
 			message: "moved on from the oldest one",

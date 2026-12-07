@@ -8,6 +8,11 @@ export function liveSteps(steps: QueuedSteps | null, messageId: string | null): 
 	return steps && messageId && (steps.at === messageId || steps.from === messageId) ? steps : null;
 }
 
+/** Once the step's target is open, presses from the message it left no longer join its queue (Back, then j). */
+export function arrivedAt(steps: QueuedSteps | null, messageId: string | null): QueuedSteps | null {
+	return steps?.from && steps.at === messageId ? { ...steps, from: null } : steps;
+}
+
 /** A j or k press, queued behind the earlier ones; each is carried out once the message it starts from knows its neighbours. */
 export function queueStep(steps: QueuedSteps | null, messageId: string, direction: ReaderDirection): QueuedSteps {
 	const live = liveSteps(steps, messageId);

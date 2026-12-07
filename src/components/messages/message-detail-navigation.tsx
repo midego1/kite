@@ -19,7 +19,7 @@ import type {
 } from "./message-detail-navigation-types";
 import { readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
 import { useNavigationNeighbours } from "./use-navigation-neighbours";
-import { liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
+import { arrivedAt, liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useOpenMessageHref } from "./client-message-open";
 import { useT } from "@/lib/i18n/use-t";
@@ -63,7 +63,10 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 	// j and k pressed before the neighbours they need are known: each is carried out in turn, also across messages.
 	const [steps, setSteps] = useState<QueuedSteps | null>(null);
 	const openId = messageId ?? null;
-	const queued = liveSteps(steps, openId);
+	// Adjusted while rendering, as React suggests for state that follows a prop: the step's target is open now.
+	const settled = arrivedAt(steps, openId);
+	if (settled !== steps) setSteps(settled);
+	const queued = liveSteps(settled, openId);
 	const step = useCallback(
 		(direction: ReaderDirection) => {
 			if (openId) setSteps((current) => queueStep(current, openId, direction));

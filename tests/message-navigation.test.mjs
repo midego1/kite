@@ -481,6 +481,12 @@ test("j and k pressed before the neighbours are known are carried out one per me
 	assert.equal(m.liveSteps(steps, "A"), steps);
 	steps = m.queueStep(steps, "A", "newer");
 	assert.deepEqual(steps.directions, ["older", "newer"]);
+	// Once B is open, a press from A (after going Back) no longer joins B's queue; the steps waiting at B stay.
+	const atB = m.arrivedAt(steps, "B");
+	assert.deepEqual(atB, { at: "B", from: null, directions: ["older", "newer"] });
+	assert.equal(m.arrivedAt(atB, "B"), atB);
+	assert.equal(m.arrivedAt(steps, "A"), steps);
+	assert.deepEqual(m.queueStep(atB, "A", "older"), { at: "A", from: null, directions: ["older"] });
 	// Another message opened meanwhile (a click in the list) drops the queue, and a press there starts afresh.
 	assert.equal(m.liveSteps(steps, "C"), null);
 	assert.deepEqual(m.queueStep(steps, "C", "newer"), { at: "C", from: null, directions: ["newer"] });

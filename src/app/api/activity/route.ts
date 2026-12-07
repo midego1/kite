@@ -7,6 +7,7 @@ import { authorizeActivityRead } from "@/lib/auth/activity-access";
 import { MODULE_AUDIT_ACTIONS } from "@/lib/modules/admin-utils";
 import { TELEMETRY_AUDIT_ACTIONS } from "@/lib/telemetry/telemetry-utils";
 import { AGENT_PROVIDER_AUDIT_ACTIONS } from "@/lib/agent/provider-constants";
+import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 
 export async function GET(request: Request) {
 	const access = await authorizeActivityRead(request);
@@ -29,9 +30,13 @@ export async function GET(request: Request) {
 			inArray(auditLogs.action, [
 				"auth.login",
 				"auth.logout",
+				"auth.passkey_added",
+				"auth.passkey_removed",
+				"auth.mfa_reset",
 				...MODULE_AUDIT_ACTIONS,
 				...TELEMETRY_AUDIT_ACTIONS,
 				...AGENT_PROVIDER_AUDIT_ACTIONS,
+				UNSUBSCRIBE_ONE_CLICK_ACTION,
 			]),
 		)
 		.orderBy(desc(auditLogs.createdAt))

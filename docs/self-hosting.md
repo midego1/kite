@@ -144,7 +144,7 @@ and the DNS page shows what to set by hand.
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
 | `DATA_DIR` | `/data` | SQLite database, blobs and backups |
-| `APP_URL` | request origin | Public URL behind a proxy; also the only origin used in password reset links (no reset mail is sent without it) |
+| `APP_URL` | request origin | Public URL behind a proxy; also the only origin used in password reset links (no reset mail is sent without it), and the address passkeys are bound to (without it, passkeys fail behind a proxy that terminates TLS; see [Passkeys](passkeys.md#for-administrators)) |
 | `TRUST_PROXY` | unset | Set to `true` behind a reverse proxy so the client IP is read from `X-Forwarded-For`; otherwise forwarded headers are ignored for rate limiting |
 | `SETUP_TOKEN` | generated | Token required to create the first admin. When unset in production a random one is generated at start and printed in the log with the `/setup?setup_token=…` link |
 | `APP_ENCRYPTION_KEY` | unset | Encrypts provider keys and webhook secrets stored in the database. Plaintext values keep working and are encrypted when next saved; losing the key makes them unreadable |
@@ -179,7 +179,7 @@ and the DNS page shows what to set by hand.
 
 Files live in `DATA_DIR/blobs` unless you route them elsewhere. **Admin → Storage** adds S3-compatible stores and picks, per class (Mail, Drive, Backups), where new objects go, with the same checks, CORS help and migrations as on Workers (see [Deployment](deployment.md#object-storage-optional)). It needs `APP_ENCRYPTION_KEY`.
 
-MinIO (or another S3 service) next to Kite usually has a private address, which the endpoint guard refuses unless `STORAGE_ALLOW_PRIVATE_ENDPOINTS=1` is set. Use path-style addressing for MinIO. For Drive, the browser must reach the store too: its address must be one the users' browsers can open, and its CORS rule must allow Kite's origin (**Apply CORS** sets it on MinIO).
+MinIO (or another S3 service) next to Kite usually has a private address, which the endpoint guard refuses unless `STORAGE_ALLOW_PRIVATE_ENDPOINTS=1` is set. Requests to an address a user or admin entered (stores, linked WebDAV folders, webhooks, alert webhooks and remote images) resolve the host once, check every address it resolves to under the same rules, and connect to the checked address, so a name that later resolves to a private address (DNS rebinding) is refused at the connection too. Use path-style addressing for MinIO. For Drive, the browser must reach the store too: its address must be one the users' browsers can open, and its CORS rule must allow Kite's origin (**Apply CORS** sets it on MinIO).
 
 To set a store without the UI, define it in the environment:
 

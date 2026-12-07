@@ -3,6 +3,7 @@ import * as coreTables from "@/db/schema";
 import * as assistantEmailTables from "@/db/schema/assistant-email";
 import * as autoReadTables from "@/db/schema/agent-auto-read";
 import * as backupTables from "@/db/schema/backups";
+import * as conversationNoteTables from "@/db/schema/conversation-notes";
 import * as agentProviderTables from "@/db/schema/agent-providers";
 import * as summaryTables from "@/db/schema/agent-summaries";
 import * as writingTables from "@/db/schema/agent-writing";
@@ -19,6 +20,7 @@ import {
 } from "@/db/schema/external-accounts";
 import * as financeTables from "@/db/schema/finance";
 import * as moduleTables from "@/db/schema/modules";
+import * as passkeyTables from "@/db/schema/passkeys";
 import * as screenerTables from "@/db/schema/screener";
 import * as semanticTables from "@/db/schema/semantic";
 import * as storageTables from "@/db/schema/storage";
@@ -40,6 +42,8 @@ const schema = {
 	...summaryTables,
 	...spamReportTables,
 	...moduleTables,
+	...passkeyTables,
+	...conversationNoteTables,
 	...financeTables,
 	...driveSchemaTables,
 	...storageTables,

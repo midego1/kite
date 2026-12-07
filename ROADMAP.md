@@ -40,25 +40,27 @@ A feature is done only when all three pass and it has a new or updated test: a `
 
 Make the app usable for Arabic, Hebrew, Persian and Urdu mail and users.
 
-1. **RTL message content**
+All five items have shipped: item 1 in [#352](https://github.com/midego1/kite/pull/352), item 2 in [#355](https://github.com/midego1/kite/pull/355), item 3 in [#359](https://github.com/midego1/kite/pull/359), item 4 in [#360](https://github.com/midego1/kite/pull/360) and item 5 in [#378](https://github.com/midego1/kite/pull/378) (Dutch, with Arabic as an opt-in draft; wording fixes in [#393](https://github.com/midego1/kite/pull/393)). An audit on 2026-11-10 checked every acceptance criterion below against the code and the tests and found them met; it added `dir="auto"` to the few places that still showed text from mail without it: attachment names on their cards and in the viewer, the subject in the undo-send bar, From, To and Subject in the message source dialog, template subjects, the assistant's recent requests by email, and the search fields and results. What is still English (Settings, Admin, the modules' own pages, signed-out pages) is listed in [Translations](docs/translations.md).
+
+1. **RTL message content (shipped in [#352](https://github.com/midego1/kite/pull/352))**
    - Message bodies, subjects, previews and sender names render with `dir="auto"`, so an Arabic email reads right to left inside an English UI.
    - The sandboxed email frame sets `dir="auto"` on its body and keeps the sender's own `dir` attributes.
    - Plain-text messages with RTL text align right.
    - Test: an e2e spec delivers an Arabic and a Hebrew message (inbound helper in `e2e/support/helpers.ts`) and asserts the computed `direction` in the list, the reader and the frame.
-2. **RTL composer**
+2. **RTL composer (shipped in [#355](https://github.com/midego1/kite/pull/355))**
    - The rich-text editor and subject field use `dir="auto"` per paragraph; a toolbar button switches the current paragraph's direction.
    - Sent HTML keeps the `dir` attributes; `htmlToPlainText` output is unchanged for LTR text.
    - Test: unit tests for the HTML helpers in `rich-text-utils.ts`, and an e2e spec that types Arabic, sends it and checks the sent HTML.
-3. **Logical CSS throughout**
+3. **Logical CSS throughout (shipped in [#359](https://github.com/midego1/kite/pull/359))**
    - Replace physical Tailwind utilities (`ml-`, `mr-`, `pl-`, `pr-`, `left-`, `right-`, `text-left`, `rounded-l-` and similar, in about 37 files) with logical ones (`ms-`, `me-`, `ps-`, `pe-`, `start-`, `end-`, `text-start`).
    - Directional icons (chevrons, arrows, the reply icon) flip with `rtl:` variants.
    - Test: a lint rule or unit test that fails on new physical utilities in `src/`.
-4. **RTL interface setting**
+4. **RTL interface setting (shipped in [#360](https://github.com/midego1/kite/pull/360))**
    - A setting in the account menu (next to Reading layout) for interface direction: Automatic (from the browser language), Left to right, Right to left. Stored like the reading layout.
    - The root `<html>` gets `dir` before first paint, with no layout flash.
    - The reading pane divider, sidebar, dropdowns, toasts and dialogs mirror correctly.
    - Test: e2e spec switches to RTL and checks the sidebar sits on the right, the divider still resizes, and the account menu opens in place.
-5. **Interface translations (foundation)** (see [Translations](docs/translations.md))
+5. **Interface translations (foundation) (shipped in [#378](https://github.com/midego1/kite/pull/378))** (see [Translations](docs/translations.md))
    - Introduce a small message catalog (no heavy dependency) with English as the source and one RTL language as the first translation.
    - Start with the shell: sidebar, account menu, message list, reader toolbar, composer.
    - Dates and times use `Intl` with the user's locale.
@@ -85,6 +87,7 @@ All three items have shipped. A fourth pass added readable names for the waiting
 1. **HTML sanitizing with an allowlist (shipped in [#51](https://github.com/midego1/kite/pull/51))**: sanitize stored and displayed email HTML with DOMPurify (or an equivalent that runs on Workers) in addition to the sandboxed frame. Test: unit tests with known XSS payloads. Stored mail is cleaned with htmlparser2 in `parseRawMime`, display goes through DOMPurify; see [SECURITY.md](SECURITY.md#email-html).
 2. **Secret scan before going public (done)**: scan the full git history for keys and personal data; document the result in `SECURITY.md`. Result: no secrets on `main`, two known synthetic test values on old pull request refs, and the maintainer's address only in commit metadata; see [SECURITY.md](SECURITY.md#history-scan).
 3. **MCP over OAuth (built, November 2026, migration 0106)**: MCP clients can connect with OAuth 2.1 instead of a pasted API key, with the same per-scope tool filtering. `/mcp` answers `401` with the Protected Resource Metadata (RFC 9728), Kite is its own authorization server (RFC 8414) with Dynamic Client Registration for public clients (RFC 7591, https or loopback redirect URIs, exact match except the loopback port, per-network caps), the authorization-code flow with PKCE S256 only and a consent screen for the signed-in user (only **Read mail** ticked), hour-long access tokens and rotating 30-day refresh tokens (a one-minute grace window for parallel refreshes) stored as hashes and bound to `/mcp` (RFC 8707), revocation (RFC 7009) and **Settings → MCP apps** with **Revoke**. A connection is an `api_keys` row of kind `oauth`, so tool filtering, mailbox access, audit rows and send requests are those of an MCP key. Docs: [Connecting an MCP app with OAuth](docs/email-assistant-and-mcp.md#connecting-an-mcp-app-with-oauth). Tests: `tests/mcp-oauth.test.mjs`, `e2e/106-mcp-oauth.spec.ts`. Still open: a check with Claude Desktop against a public install, private-use redirect schemes (`cursor://`) and the admin scopes over OAuth, which stay on admin MCP keys.
+4. **Passkeys (built, November 2026, migration 0112)**: sign in with a passkey (WebAuthn) instead of the password, offered as autofill on the email field and with a **Sign in with a passkey** button. Passkeys are discoverable, user verification is always required, so a passkey sign-in counts as two-factor and no TOTP code is asked for. Settings → Security lists them (name, added, last used, synced) and adding or removing one re-checks the password or a TOTP code; an admin's **Reset two-factor and passkeys** removes them with TOTP and the recovery codes. Verification is hand-written on Web Crypto (CBOR and COSE parsing in-repo, ES256, RS256 and EdDSA, attestation "none", single-use five-minute challenges bound to the session or the browser, origin and RP ID from `APP_URL`, signature counter regressions refused) and runs the same on Workers and Node. Docs: [Passkeys](docs/passkeys.md), [spec](docs/specs/passkeys.md). Tests: `tests/passkeys.test.mjs` (real browser vectors), `e2e/107-passkeys.spec.ts` (CDP virtual authenticator).
 
 ## Milestone 5: Agents
 
@@ -112,14 +115,14 @@ Phases 1 to 3 are specified in [docs/specs/external-accounts.md](docs/specs/exte
 
 | Provider | Sign-in | Works today |
 | --- | --- | --- |
-| Gmail (personal) | App password, needs 2-Step Verification | Yes |
+| Gmail (personal) | App password, needs 2-Step Verification; or OAuth | Yes; also with **Sign in with Google** once the owner sets up the install's Google OAuth client (item 4) |
 | iCloud, Yahoo, AOL, Fastmail | App-specific password | Yes |
 | Other IMAP hosts | Account password | Yes |
-| Google Workspace | OAuth. Password sign-in ended in 2025; app passwords work only where the admin allows them | Partly |
+| Google Workspace | OAuth. Password sign-in ended in 2025; app passwords work only where the admin allows them | Yes, with **Sign in with Google** once the owner sets up the install's Google OAuth client (item 4); with an app password where allowed |
 | Outlook.com and Microsoft 365 | OAuth only. Microsoft retired password sign-in for IMAP (Outlook.com in 2024) | Yes, with **Sign in with Microsoft** once the owner registers the install's Entra app (item 4) |
 | Proton Mail | Proton Mail Bridge, which runs on the user's own computer and cannot be reached from a Worker | No, out of scope |
 
-Google treats full Gmail access (`https://mail.google.com/`) as a restricted scope: a public app needs Google's verification and a yearly security assessment. Kite does not ship one shared Google app. Each install registers its own in Google Cloud, which needs no verification when it is internal to a Workspace organisation or used by a few test users.
+Google treats full Gmail access (`https://mail.google.com/`) as a restricted scope: a public app needs Google's verification and a yearly security assessment. Kite does not ship one shared Google app. Each install registers its own in Google Cloud, which needs no verification when it is internal to a Workspace organisation or used by a few test users; see [Google sign-in for connected accounts](docs/providers.md#google-sign-in-for-connected-accounts).
 
 1. **Better import** (about 2 to 4 days)
    - Keep the read and starred state from the IMAP `\Seen` and `\Flagged` flags.
@@ -139,7 +142,8 @@ Google treats full Gmail access (`https://mail.google.com/`) as a restricted sco
    - Sign in with Microsoft (Outlook.com and Microsoft 365) or Google, then use XOAUTH2 for IMAP and SMTP. Refresh tokens are encrypted with `APP_ENCRYPTION_KEY` like the other stored secrets.
    - Admin settings take the client ID and secret of the install's own app registration, with setup steps in `docs/providers.md`.
    - Test: unit tests for the XOAUTH2 string and token refresh; manual check against a real test account, since CI has no provider credentials.
-   - **Microsoft: built (November 2026, migration 0105).** Admin → General → Connected accounts → Microsoft sign-in takes the Entra registration (checked with Microsoft, sealed; `MICROSOFT_OAUTH_*` variables win); **Sign in with Microsoft** in the connect dialog uses the authorization-code flow with PKCE and a single-use state; tokens are renewed before they expire with compare-and-swap, a revoked sign-in shows **Reconnect**; sync, import, send-as and Test connection sign in with XOAUTH2 on Workers and Node. Tests: `tests/external-oauth.test.mjs`, `tests/external-oauth-node.test.mjs`, `e2e/100-microsoft-oauth.spec.ts` against `tests/support/fake-microsoft-oauth.mjs`. Still open: a check against a real Outlook.com and Microsoft 365 account, and Google.
+   - **Microsoft: built (November 2026, migration 0105).** Admin → General → Connected accounts → Microsoft sign-in takes the Entra registration (checked with Microsoft, sealed; `MICROSOFT_OAUTH_*` variables win); **Sign in with Microsoft** in the connect dialog uses the authorization-code flow with PKCE and a single-use state; tokens are renewed before they expire with compare-and-swap, a revoked sign-in shows **Reconnect**; sync, import, send-as and Test connection sign in with XOAUTH2 on Workers and Node. Tests: `tests/external-oauth.test.mjs`, `tests/external-oauth-node.test.mjs`, `e2e/100-microsoft-oauth.spec.ts` against `tests/support/fake-microsoft-oauth.mjs`. Still open: a check against a real Outlook.com and Microsoft 365 account.
+   - **Google: built (November 2026, migration 0111).** Admin → General → Connected accounts → Google sign-in takes the install's own Google Cloud OAuth client (Client ID, secret, optional Workspace domain; checked with Google by redeeming a made-up code, sealed; `GOOGLE_OAUTH_*` variables win). **Sign in with Google** for Gmail and Google Workspace accounts asks for `https://mail.google.com/`, `openid` and `email` with `access_type=offline`, `prompt=consent` and PKCE S256; the ID token must be Google's, for this client, current and with a verified address (and the Workspace domain's `hd` when one is set); the account is keyed by Google's `sub`, and Reconnect must match both `sub` and address. App-password accounts keep working and can switch either way. The flow, tokens and admin card are shared with Microsoft through a small provider layer (`oauth-app.ts`, `oauth-provider-utils.ts`). Docs: [Google sign-in for connected accounts](docs/providers.md#google-sign-in-for-connected-accounts), with the Internal, Testing (100 test users, 7-day refresh tokens) and verification trade-offs. Tests: `tests/external-google-oauth.test.mjs`, `tests/external-google-oauth-node.test.mjs`, `e2e/107-google-oauth.spec.ts` against `tests/support/fake-google-oauth.mjs`. Still open: a check against a real Gmail and Google Workspace account.
 
 **Two-way sync is opt-in and bounded.** Mirroring reads, moves and deletes back to the provider is a per-account choice ([Two-way sync](docs/external-accounts.md#two-way-sync), since November 2026): it polls like the rest of sync, needs no always-open connection, and stops at the settings it lists instead of mirroring every folder.
 
@@ -218,24 +222,20 @@ Taken ahead of the proposed milestones 9–18 in the [complete-suite roadmap](do
 
 ## Milestone 20: Unified mailbox
 
-One Inbox, Sent, Drafts and Archive for every mailbox you can open, so someone with several addresses (their own, shared ones and, after milestone 6, external accounts) reads and answers everything in one place. A single mailbox stays one click away.
+Shipped in [#125](https://github.com/midego1/kite/pull/125), with follow-ups in [#146](https://github.com/midego1/kite/pull/146), [#176](https://github.com/midego1/kite/pull/176), [#373](https://github.com/midego1/kite/pull/373), [#434](https://github.com/midego1/kite/pull/434) and [#450](https://github.com/midego1/kite/pull/450), and finished in [#488](https://github.com/midego1/kite/pull/488) (read-only shared mail is never answered or forwarded). One Inbox, Sent, Drafts and Archive for every mailbox you can open, so someone with several addresses (their own, shared ones and external accounts) reads and answers everything in one place. A single mailbox stays one click away. User docs: [All mailboxes](docs/all-mailboxes.md).
 
-**Where it stands today.** Done: the mailbox selector's **All mailboxes** entry ([docs](docs/all-mailboxes.md)). The list, counts and navigation APIs take `mailboxIds` for the filter, and the browser keeps the view and the filter (`kite-all-mailboxes`, `kite-all-mailboxes-hidden`).
-
-1. **All mailboxes view**
-   - An **All mailboxes** entry at the top of the mailbox selector. It opens combined folders: Inbox, Starred, Snoozed, Sent, Drafts, Archive, Spam and Trash, with the sidebar counts summed across mailboxes. User folders stay per mailbox and are grouped under each mailbox's name.
-   - Each row shows which mailbox it belongs to, as a small coloured label with the mailbox name or avatar (`src/lib/avatar-colors.ts`), so mail from different addresses is easy to tell apart. Conversation view groups threads per mailbox, never across them.
-   - A filter narrows the view to some mailboxes, and the choice is remembered per browser (`appearance-preferences.ts`). Search, the command palette and keyboard navigation work in the combined view.
-   - Test: e2e seeds two mailboxes, opens All mailboxes and checks both mailboxes' messages, labels and summed counts; filters to one mailbox and checks the other disappears.
-2. **Acting on mail**
-   - Reply, reply all and forward go out from the mailbox the message arrived in. A new message from the combined view asks for the From address, defaulting to the last one used. Bulk actions (read, archive, move, delete) work across mailboxes and move mail only within its own mailbox.
-   - Moving to a user folder offers only the folders of that message's mailbox.
-   - Test: e2e replies from the combined view and checks the From address and the Sent copy land in the right mailbox; a bulk archive over two mailboxes.
-3. **Access and the rest of Kite**
-   - The view contains only mailboxes the user can open (`listAccessibleMailboxes`), with each mailbox's access level applied per message: read-only shared mail cannot be moved or deleted from the combined view either. Admins see only the mailboxes they could open one by one.
-   - Realtime updates, notifications, the For you page, automatic reading suggestions and rules keep working per mailbox. JMAP already lists every mailbox and needs no change.
-   - No new table: the selection and filter are browser preferences. Works on Workers and the Node runtime.
-   - Test: unit tests for the count summing and the per-message permission rules; an e2e test with a read-only shared mailbox.
+1. **All mailboxes view (shipped)**
+   - An **All mailboxes** entry at the top of the mailbox selector opens combined Inbox, Starred, Snoozed, Sent, Drafts, Archive, Spam and Trash, with the sidebar counts summed across mailboxes (`sumMailboxCounts`, `buildMessageCounts`). User folders stay per mailbox and are grouped under each mailbox's name.
+   - Each row carries a mailbox mark (a coloured square by default, or the full label; colours from `src/lib/avatar-colors.ts`). Conversation view groups threads per mailbox, never across them.
+   - The **Show** filter narrows the view and is remembered per browser (`kite-all-mailboxes`, `kite-all-mailboxes-hidden`). The list, counts and navigation APIs take `mailboxIds` (`resolveMailboxScope`, bound as one JSON parameter so 120 mailboxes stay under D1's 100-parameter limit). Search, the command palette and keyboard navigation work in the combined view.
+   - Tests: `e2e/56-all-mailboxes.spec.ts` (three mailboxes, labels, summed counts, the filter, `j`/`k`/`e`/`#`, phone layout); `tests/unified-mailbox.test.mjs` (scope, counts, conversations, navigation, held mail, D1 limit).
+2. **Acting on mail (shipped)**
+   - Reply, reply all and forward go out from the mailbox the message arrived in and land in its Sent. A new message from the combined view asks for the From address, defaulting to the last one used (`kite-compose-last-from`). Bulk read, archive, move and delete work across mailboxes and move mail only within its own mailbox; Move to offers only the folders of the selection's one mailbox (`singleMailboxOf`), in the reader too. Empty Trash and Empty Spam empty only the mailboxes the user may manage.
+   - Tests: e2e reply, reply all and forward from the combined view (From and Sent copy per mailbox), Move to listing only one mailbox's folders, bulk archive, mark read and delete over two mailboxes.
+3. **Access and the rest of Kite (shipped)**
+   - Only mailboxes the user can open (`listAccessibleMailboxes`); admins get no extra mailboxes. Each mailbox's access level applies per message (`splitByMailboxAccess`, `useMessageAccess`): read-only shared mail is never moved, deleted, answered or forwarded, from the list, the reader, its keys or a conversation's per-message menu, and the server refuses the same (bulk 404, draft 403). Send as and Send on behalf answer but do not move.
+   - Realtime updates, notifications, the For you page, automatic reading suggestions and rules keep working per mailbox. JMAP already lists every mailbox. No new table or migration; works on Workers and the Node runtime.
+   - Tests: unit tests for the count summing and the per-message permission rules; e2e with a read-only shared mailbox (bulk actions skip it, the reader cannot archive, delete, answer or forward it).
 
 ## Milestone 27: AI writing (proposed)
 

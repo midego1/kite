@@ -2,6 +2,7 @@ import { INTERFACE_LANGUAGE_STORAGE_KEY } from "@/lib/i18n/language-utils";
 import type { LayoutPreferences } from "@/lib/preferences/layout-types";
 import { EMAIL_FONT_PREFERENCE, FONT_PREFERENCE, FONT_SCOPE_PREFERENCE } from "./appearance-preferences";
 import { columnWidthStorageKeys } from "./column-width-preferences";
+import { INBOX_DESIGN_STORAGE_KEY, INBOX_VIEW_STORAGE_KEY } from "./inbox-design-utils";
 import { INTERFACE_DIRECTION_STORAGE_KEY } from "./interface-direction-utils";
 import { CONVERSATION_VIEW_STORAGE_KEY } from "./messages/conversation-view-utils";
 import { LABEL_COLORS_STORAGE_KEY } from "./messages/label-colors-utils";
@@ -32,6 +33,8 @@ const WORD_CHOICES: readonly (readonly [keyof LayoutPreferences, string])[] = [
 	["interfaceDirection", INTERFACE_DIRECTION_STORAGE_KEY],
 	["interfaceLanguage", INTERFACE_LANGUAGE_STORAGE_KEY],
 	["translateTo", TRANSLATE_TO_STORAGE_KEY],
+	["inboxDesign", INBOX_DESIGN_STORAGE_KEY],
+	["inboxView", INBOX_VIEW_STORAGE_KEY],
 ];
 
 /** The browser storage entries that hold a layout, in the formats the views read. */

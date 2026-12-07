@@ -49,6 +49,18 @@ export const PUBLIC_ROUTES: PublicRoute[] = [
 	},
 	{
 		method: "POST",
+		path: "/api/auth/passkey/options",
+		status: 200,
+		reason: "Starts a passkey sign-in: a single-use challenge, bound to the browser by an httpOnly cookie",
+	},
+	{
+		method: "POST",
+		path: "/api/auth/passkey/verify",
+		status: 400,
+		reason: "Passkey sign-in, authenticated by the signed assertion; an empty body is a validation error",
+	},
+	{
+		method: "POST",
 		path: "/api/auth/password-reset/request",
 		status: 400,
 		reason: "Anonymous by definition; an empty body is a validation error",
@@ -66,6 +78,12 @@ export const PUBLIC_ROUTES: PublicRoute[] = [
 		path: "/api/public/booking/e2e_probe",
 		status: 404,
 		reason: "Public booking request; unknown slug",
+	},
+	{
+		method: "GET",
+		path: "/api/public/calendar/feed/e2e_probe",
+		status: 404,
+		reason: "Calendar subscription feed; the token in the path is the credential",
 	},
 	{ method: "GET", path: "/api/public/drive/e2e_probe", status: 404, reason: "Drive public link; unknown token" },
 	{

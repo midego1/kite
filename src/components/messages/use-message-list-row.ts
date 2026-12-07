@@ -1,7 +1,8 @@
 "use client";
 
 import { useViewHref } from "@/components/mail-search/use-view-href";
-import type { MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
+import type { Message } from "@/hooks/types";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { LIST_SUMMARIES_PREFERENCE } from "@/components/appearance-preferences";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
@@ -31,8 +32,11 @@ export function useMessageListRow({
 	MessageListRowProps,
 	"message" | "config" | "currentAccountName" | "canManage" | "onMessageAction" | "onRowClick"
 >) {
-	const [read, setRead] = useSyncedState(message.read);
-	const [threadUnread, setThreadUnread] = useSyncedState(message.threadUnread);
+	// The row's own read state, for the row object it was set on. A bulk change or a fresh answer from the server hands
+	// the row a new object, which that copy does not outlive. Comparing values is not enough: a row opened here is read
+	// while the list still says unread, so "marked unread" would change nothing it could see.
+	const [ownRead, setOwnRead] = useState<{ row: Message; read: boolean; threadUnread: number | undefined }>();
+	const { read, threadUnread } = ownRead?.row === message ? ownRead : message;
 	const [starred, setStarred] = useSyncedState(message.starred);
 	const [listSummaries] = useAppearancePreference(LIST_SUMMARIES_PREFERENCE);
 	const rowMessage = { ...message, read, starred, threadUnread };
@@ -44,8 +48,7 @@ export function useMessageListRow({
 	const hasRowActions = (config.folder === "inbox" || config.folder === "snoozed") && inbound && canManage;
 
 	function setReadState(value: boolean, unread: number | undefined) {
-		setRead(value);
-		setThreadUnread(unread);
+		setOwnRead({ row: message, read: value, threadUnread: unread });
 	}
 
 	async function runRowAction(action: RowMessageAction, folderId?: string) {

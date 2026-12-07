@@ -55,6 +55,8 @@ type Shot = {
 	name: string;
 	theme?: Theme;
 	viewport?: { width: number; height: number };
+	/** A touch screen, so controls for a coarse pointer are there. */
+	phone?: boolean;
 	open: (page: Page) => Promise<Locator | Page>;
 };
 
@@ -1992,6 +1994,39 @@ const SHOTS: Shot[] = [
 			return page.locator("[data-selection-scope]").first();
 		},
 	},
+	{
+		// The new design on a phone: a row's ⋯ menu names the mailbox the message is in.
+		name: "2026-12-07-phone-row-menu-mailbox",
+		theme: "light",
+		viewport: { width: 390, height: 720 },
+		phone: true,
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page
+				.getByRole("button", { name: /^More actions for/ })
+				.first()
+				.click();
+			await expect(page.getByRole("dialog").getByTestId("message-mailbox-label")).toBeVisible();
+			return page;
+		},
+	},
+	{
+		// The Kite classic style in dark mode, every row selected: the ticks are dark on the lavender boxes.
+		name: "2026-12-07-kite-classic-dark-tick",
+		theme: "dark",
+		viewport: { width: 1280, height: 520 },
+		open: async (page) => {
+			await page.addInitScript(() => localStorage.setItem("kite-style", "lavender"));
+			await page.goto("/inbox");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("checkbox", { name: "Select all visible messages" }).click();
+			await expect(page.getByText(/\d+ selected/)).toBeVisible();
+			return page.locator("[data-selection-scope]").first();
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */
@@ -2055,11 +2090,12 @@ async function openReadOnlyMessage(page: Page): Promise<void> {
 	await expect(page.getByText("You can read this shared mailbox but not reply or forward from it.")).toBeVisible();
 }
 
-async function openPage(browser: Browser, { theme = "light", viewport }: Shot) {
+async function openPage(browser: Browser, { theme = "light", viewport, phone }: Shot) {
 	const context = await browser.newContext({
 		storageState: STORAGE_STATE,
 		viewport: viewport ?? { width: 1280, height: 800 },
 		colorScheme: theme,
+		...(phone ? { isMobile: true, hasTouch: true } : {}),
 	});
 	await context.addInitScript((nextTheme) => {
 		localStorage.removeItem("kite-style");

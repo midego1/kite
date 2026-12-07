@@ -102,6 +102,22 @@ test("the Select button only shows on a touch device; a pointer relies on the al
 	await pointerContext.close();
 });
 
+test("a row opened from the list looks unread again as soon as it is marked unread", async ({ page }) => {
+	const [first] = await deliverMany(["Unread again"]);
+	await page.goto("/inbox");
+	const row = rowFor(page, first);
+	const unread = row.getByText("Unread", { exact: true });
+	await expect(unread).toHaveCount(1);
+
+	await openMessage(page, first);
+	await expect(page.getByRole("heading", { level: 1, name: first })).toBeVisible();
+	await expect(unread).toHaveCount(0);
+	// The list still holds "unread" for this row, so only the new answer itself tells the row to drop its copy.
+	const toolbar = page.locator("div:has(> [data-reader-toolbar-spacer])");
+	await toolbar.getByRole("button", { name: "Mark as unread", exact: true }).click();
+	await expect(unread).toHaveCount(1);
+});
+
 test("a touch long press selects a row without opening it, and a trailing click never opens it either", async ({
 	browser,
 }) => {

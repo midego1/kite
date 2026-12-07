@@ -485,6 +485,40 @@ button.glass-row-star:hover {
 	}
 }
 
+/* A finger has no title to point at, and not every folder's rows have the ⋯ sheet: a checked row, which a long press
+   makes, says its mailbox in words again. */
+@container list (max-width: 28rem) {
+	@media (pointer: coarse) {
+		.glass-row[data-selected] .glass-row-link .glass-row-text {
+			grid-area: text;
+			padding-inline-end: 0;
+		}
+
+		.glass-row[data-selected] .glass-row-box {
+			grid-area: box;
+			padding: 0;
+		}
+
+		.glass-row[data-selected] .glass-row-box-name {
+			position: static;
+			width: auto;
+			height: auto;
+			clip-path: none;
+		}
+	}
+}
+
+/* The mailbox at the top of a row's ⋯ sheet, which is outside the list and so always in words. */
+.row-sheet-mailbox {
+	padding: 0.5rem 1.25rem 0;
+}
+
+.row-sheet-mailbox .glass-row-box {
+	max-width: 100%;
+	gap: 0.75rem;
+	font-size: 0.875rem;
+}
+
 @container list (min-width: 44rem) {
 	.glass-row {
 		--row-height: 2.5rem;

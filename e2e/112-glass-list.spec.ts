@@ -272,7 +272,7 @@ test("j, k, x, s, Shift+I, Shift+U, e and # work on the rows, and g s only goes 
 	// The bulk action closes the open message itself, as the toolbar's buttons do; the reader's "u" stays out of it.
 	await expect(page).toHaveURL(/\/inbox$/);
 	await expect(root).not.toHaveAttribute("data-went-back");
-	await page.reload();
+	// Without a reload: the row was opened, so it drops its own "read" when the list marks it unread.
 	await expect(row(page, "delta").locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "8");
 	expect(errors).toEqual([]);
 	await page.context().close();
@@ -342,11 +342,25 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 	expect(starBox!.height).toBeGreaterThanOrEqual(44);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 	await expect(page.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+	// A finger has no title to point at: the narrow tag's mailbox is in words in the ⋯ sheet and on a checked row.
+	const name = first.getByTestId("message-mailbox-label").locator(".glass-row-box-name");
+	const nameWidth = async (locator: Locator) => (await locator.boundingBox())!.width;
+	expect(await nameWidth(name)).toBeLessThanOrEqual(1);
 	// The ⋯ sheet lists every row action, the star among them.
 	await first.getByRole("button", { name: /^More actions for/ }).click();
 	await expect(page.getByRole("dialog").getByRole("button", { name: /^(Star|Unstar)$/ })).toBeVisible();
+	const inSheet = page.getByRole("dialog").getByTestId("message-mailbox-label");
+	await expect(inSheet).toContainText(address.split("@")[0]);
+	expect(await nameWidth(inSheet.locator(".glass-row-box-name"))).toBeGreaterThan(10);
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
+	// Every folder's rows can be checked, by long press or the Select button, with or without a ⋯ sheet.
+	await page.getByRole("button", { name: "Select", exact: true }).click();
+	await first.getByRole("checkbox").click();
+	await expect.poll(() => nameWidth(name)).toBeGreaterThan(10);
+	expect(
+		await nameWidth(rows.nth(1).getByTestId("message-mailbox-label").locator(".glass-row-box-name")),
+	).toBeLessThanOrEqual(1);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

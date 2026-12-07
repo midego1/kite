@@ -75,12 +75,15 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		)
 		.orderBy(asc(messages.createdAt))
 		.limit(200);
-	const [message] = await messageLoad.catch((error) => {
-		conversationLoad.catch(() => {});
-		throw error;
-	});
-	if (!message?.mailboxId || isHiddenDraft(message, user.id)) return notFound([conversationLoad]);
-	const listed = await conversationLoad;
+	// Drizzle runs a query only when it is awaited, so both are awaited together. The message decides first: a
+	// failed lookup fails the request, and a message that is not found answers null whatever the conversation read
+	// did, as when the conversation was read after it.
+	const [messageRead, conversationRead] = await Promise.allSettled([messageLoad, conversationLoad]);
+	if (messageRead.status === "rejected") throw messageRead.reason;
+	const [message] = messageRead.value;
+	if (!message?.mailboxId || isHiddenDraft(message, user.id)) return null;
+	if (conversationRead.status === "rejected") throw conversationRead.reason;
+	const listed = conversationRead.value;
 
 	// Everything else the reader shows needs only the conversation's ids and addresses, so it is read next to the
 	// access check; nothing of it is returned, and no body object is read, unless the check passes.

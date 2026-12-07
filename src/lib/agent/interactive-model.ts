@@ -24,6 +24,8 @@ export class InteractiveModelRefusedError extends Error {
 export type InteractiveChecks = {
 	enabled: Promise<boolean>;
 	config: Promise<AgentProviderConfig>;
+	/** The external-provider opt-in for that config, read once however often the checks are asked. */
+	externalRefused?: Promise<boolean>;
 };
 
 /**
@@ -62,7 +64,8 @@ export async function interactiveRefusal(
 	if (aiOff && (await aiOff)) return "mailbox_ai_off";
 	const config = await checks.config;
 	if (config.keyUnreadable) return "provider_key_unreadable";
-	if (await externalProviderRefused(env, config.provider)) return "external_provider_not_allowed";
+	checks.externalRefused ??= externalProviderRefused(env, config.provider);
+	if (await checks.externalRefused) return "external_provider_not_allowed";
 	return null;
 }
 

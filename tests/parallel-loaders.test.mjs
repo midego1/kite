@@ -8,6 +8,7 @@ import { build } from "esbuild";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
 import { copyMigrationsBefore, migrationsDir } from "./support/module-database.mjs";
 import { root } from "./support/modules-bundle.mjs";
+import { countWaves } from "./support/d1-waves.mjs";
 
 // The message list, the conversation view, the summary state, the avatar route and the mailbox list read what they
 // need side by side (or in one query) instead of one read after another. These tests pin that the answers did not
@@ -28,6 +29,11 @@ await build({
 			export { getMessageThreadForUser } from "./src/lib/email/thread-view.ts";
 			export { interactiveRefusal } from "./src/lib/agent/interactive-model.ts";
 			export { loadRowSuggestions } from "./src/lib/agent/auto-read/message-suggestions.ts";
+			export { getSummaryState } from "./src/lib/agent/summaries/service.ts";
+			export { createSession } from "./src/lib/auth/session.ts";
+			export { GET as listMessages } from "./src/app/api/messages/route.ts";
+			export { GET as listMailboxes } from "./src/app/api/mailboxes/route.ts";
+			export { GET as contactAvatar } from "./src/app/api/contacts/avatar/route.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "parallel-loaders-entry.ts",
@@ -43,6 +49,7 @@ await build({
 	packages: "external",
 	alias: {
 		"next/headers": "next/headers.js",
+		"next/server": "next/server.js",
 		"cloudflare:workers": "./server/runtime/cloudflare-workers.ts",
 	},
 	logLevel: "silent",
@@ -300,4 +307,100 @@ test("a refused request answers with the first refusal, whatever the reads after
 	await assert.rejects(refusal(failing(), Promise.resolve(false), config()), /read failed/);
 	await assert.rejects(refusal(Promise.resolve(true), failing(), config()), /read failed/);
 	await assert.rejects(refusal(Promise.resolve(true), Promise.resolve(false), failing()), /read failed/);
+});
+
+// Round trips: each loader below is measured against a stand-in database that holds every call as long as a round
+// trip, so calls issued together share a wave and a call waiting on another's answer starts a new one. Caches that
+// live for an isolate are warmed by a first request, as they are on a server that has answered before.
+async function waveHarness(t) {
+	const { database, env } = await harness(t);
+	seedConversation(database);
+	const waves = countWaves(database);
+	const traced = { DB: waves.database, KITE_RUNTIME: "node" };
+	globalThis.__kiteNodeEnv = traced;
+	t.after(() => {
+		delete globalThis.__kiteNodeEnv;
+	});
+	const session = await kite.createSession(env, "owner");
+	const get = (handler, path) => () =>
+		handler(new Request(`https://kite.test${path}`, { headers: { Authorization: `Bearer ${session}` } }));
+	const measure = async (work) => {
+		await work();
+		return waves.measure(work);
+	};
+	return { database, env: traced, get, measure };
+}
+
+const atDepth = (measured, depth) => measured.log.filter((entry) => entry.depth === depth).map((entry) => entry.sql);
+const trips = (measured) => {
+	if (process.env.KITE_SHOW_ROUND_TRIPS) console.log(JSON.stringify(measured.log, null, 1));
+	return measured.roundTrips;
+};
+
+test("round trips: the conversation view reads the message and its conversation together", async (t) => {
+	const { env, measure } = await waveHarness(t);
+	// The opened message and its conversation, then the access check with everything else.
+	const opened = await measure(() => kite.getMessageThreadForUser(env, OWNER, "t-1"));
+	assert.deepEqual(ids(opened.result), ["t-1", "t-2", "t-3"]);
+	assert.equal(trips(opened), 2);
+	const [message, conversation, ...more] = atDepth(opened, 1);
+	assert.equal(more.length, 0);
+	assert.match(message, /^select "mailbox_id", "user_id", "thread_id", "status" from "messages"/);
+	assert.match(conversation, /^select "messages"\."id".* from "messages" inner join "messages" "opened"/);
+	// A message that is not found answers after that first round trip, and one in a mailbox the user cannot read
+	// after the second, with no body object read.
+	const missing = await measure(() => kite.getMessageThreadForUser(env, OWNER, "missing"));
+	assert.equal(missing.result, null);
+	assert.deepEqual([trips(missing), missing.calls], [1, 2]);
+	const denied = await measure(() => kite.getMessageThreadForUser(env, OTHER, "t-1"));
+	assert.equal(denied.result, null);
+	assert.equal(trips(denied), 2);
+});
+
+test("round trips: the message list", async (t) => {
+	const { database, get, measure } = await waveHarness(t);
+	const list = async (query) => {
+		const measured = await measure(get(kite.listMessages, `/api/messages?${query}`));
+		assert.equal(measured.result.status, 200);
+		return trips(measured);
+	};
+	// Session, mailbox scope, the page (with its rows), then every loader together.
+	assert.equal(await list("status=received&mailboxId=team"), 4);
+	// In conversation view attachments and suggestions also wait for the members of each conversation.
+	assert.equal(await list("status=received&mailboxId=team&group=thread"), 5);
+	assert.equal(await list("status=received&group=thread"), 5);
+	// With one-line summaries on, the lines wait for the switch that turns them on.
+	database.db.exec("INSERT INTO mailbox_agent_settings (mailbox_id, list_summaries, updated_at) VALUES ('team', 1, 1)");
+	assert.equal(await list("status=received&mailboxId=team"), 5);
+});
+
+test("round trips: the mailbox list and a sender picture", async (t) => {
+	const { get, measure } = await waveHarness(t);
+	// Session, mailbox scope, then every mailbox's settings and addresses together.
+	const mailboxes = await measure(get(kite.listMailboxes, "/api/mailboxes"));
+	assert.equal(mailboxes.result.status, 200);
+	assert.equal(trips(mailboxes), 3);
+	// Session, access, the account with its personal mailboxes and the contact, then their addresses.
+	const avatar = await measure(
+		get(kite.contactAvatar, "/api/contacts/avatar?mailboxId=team&address=sam%40partner.test"),
+	);
+	assert.equal(avatar.result.status, 404);
+	assert.equal(trips(avatar), 4);
+});
+
+test("round trips: the summary state", async (t) => {
+	const { env, measure } = await waveHarness(t);
+	const state = (target) =>
+		measure(() => kite.getSummaryState(target, OWNER, "t-1", { scope: "thread", language: null }));
+	// The message with the settings, the access check with the mailbox's AI switch, then the covered messages
+	// with the cached summary.
+	const unconfigured = await state(env);
+	assert.equal(unconfigured.result.reason, "no_provider");
+	assert.equal(trips(unconfigured), 3);
+	// A compatible provider also needs the external-provider opt-in, read once after the provider.
+	const compatible = { ...env, AI_BASE_URL: "https://models.example.test/v1", AI_API_KEY: "test-key" };
+	globalThis.__kiteNodeEnv = compatible;
+	const external = await state(compatible);
+	assert.equal(external.result.reason, "external_provider_not_allowed");
+	assert.equal(trips(external), 4);
 });

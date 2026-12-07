@@ -18,7 +18,7 @@
     "lint:src/app/(calendar)/calendar/page.tsx:complexity:Async function 'addEvent' has a complexity. Maximum allowed is 20.:occurrence=1": 33,
     "lint:src/app/(calendar)/calendar/page.tsx:complexity:Async function 'saveEventTimes' has a complexity. Maximum allowed is 20.:occurrence=1": 24,
     "lint:src/app/(calendar)/calendar/page.tsx:max-lines:File has too many lines (lines). Maximum allowed is 500.:occurrence=1": 1074,
-    "lint:src/app/(dashboard)/inbox/[messageId]/page.tsx:complexity:Function 'MessageDetailPage' has a complexity. Maximum allowed is 20.:occurrence=1": 50,
+    "lint:src/app/(dashboard)/inbox/[messageId]/message-reader.tsx:complexity:Function 'MessageReader' has a complexity. Maximum allowed is 20.:occurrence=1": 50,
     "lint:src/app/(dashboard)/layout.tsx:complexity:Function 'DashboardLayout' has a complexity. Maximum allowed is 20.:occurrence=1": 26,
     "lint:src/app/(import)/settings/import/page.tsx:complexity:Function 'SettingsImportPage' has a complexity. Maximum allowed is 20.:occurrence=1": 23,
     "lint:src/app/api/accounts/[id]/route.ts:complexity:Async function 'PATCH' has a complexity. Maximum allowed is 20.:occurrence=1": 21,

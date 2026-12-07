@@ -1,5 +1,6 @@
 import { clearModuleStateCache } from "@/lib/modules/state";
 import { clearStorageConfigCache } from "@/lib/storage/config";
+import { clearSummaryAvailabilityCache } from "@/lib/agent/summaries/availability";
 import type { DatabaseRecord } from "./types";
 import { fillBookingEventSlug, isDatabaseRecord } from "./utils";
 import { detachMissingExternalAccount, restoredBackupRow } from "./external-accounts-utils";
@@ -192,10 +193,11 @@ export async function executeDatabaseRestore(
 		await writer.flush();
 		return context.reached;
 	} finally {
-		// The restore rewrites the module and storage tables behind the isolate's 30-second caches, even when it
-		// fails part way.
+		// The restore rewrites the module, storage and assistant settings behind the isolate's 30-second caches, even
+		// when it fails part way.
 		clearModuleStateCache();
 		clearStorageConfigCache();
+		clearSummaryAvailabilityCache();
 	}
 }
 

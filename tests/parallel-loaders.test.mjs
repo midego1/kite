@@ -27,9 +27,12 @@ await build({
 			export { getPersonalIdentityForAddress } from "./src/lib/profile/sync.ts";
 			export { readListAgentSettings } from "./src/lib/agent/list-agent-settings.ts";
 			export { getMessageThreadForUser } from "./src/lib/email/thread-view.ts";
+			export { getMessageWithBodyForUser } from "./src/lib/email/inbound.ts";
+			export { detailFromThread } from "./src/components/messages/reader-thread-utils.ts";
 			export { interactiveRefusal } from "./src/lib/agent/interactive-model.ts";
 			export { loadRowSuggestions } from "./src/lib/agent/auto-read/message-suggestions.ts";
 			export { getSummaryState } from "./src/lib/agent/summaries/service.ts";
+			export { clearSummaryAvailabilityCache } from "./src/lib/agent/summaries/availability.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { GET as listMessages } from "./src/app/api/messages/route.ts";
 			export { GET as listMailboxes } from "./src/app/api/mailboxes/route.ts";
@@ -309,6 +312,26 @@ test("a refused request answers with the first refusal, whatever the reads after
 	await assert.rejects(refusal(Promise.resolve(true), Promise.resolve(false), failing()), /read failed/);
 });
 
+test("round trips: a slow step outside the database never adds one, and a real chain is never hidden", async () => {
+	const statement = { bind: () => statement, all: async () => [] };
+	const held = countWaves({ prepare: () => statement }, { latency: 5 });
+	const read = (sql) => held.database.prepare(sql).bind().all();
+	let busy = 2;
+	// Two reads issued together, with something slow between them in two of the three runs (a busy CI machine): in
+	// those the second read starts after the first answered and looks like a second round trip.
+	const together = await held.measure(async () => {
+		const first = read("select 1");
+		if (busy-- > 0) await new Promise((resolve) => setTimeout(resolve, 30));
+		await Promise.all([first, read("select 2")]);
+	});
+	assert.deepEqual([together.roundTrips, together.calls], [1, 2]);
+	const chain = await held.measure(async () => {
+		await read("select 1");
+		await read("select 2");
+	});
+	assert.equal(chain.roundTrips, 2);
+});
+
 // Round trips: each loader below is measured against a stand-in database that holds every call as long as a round
 // trip, so calls issued together share a wave and a call waiting on another's answer starts a new one. Caches that
 // live for an isolate are warmed by a first request, as they are on a server that has answered before.
@@ -337,6 +360,55 @@ const trips = (measured) => {
 	return measured.roundTrips;
 };
 
+test("with detail, the reader's one request answers what the separate detail call answered", async (t) => {
+	const { database, env } = await harness(t);
+	seedConversation(database);
+	database.db.exec(`
+		INSERT INTO contacts (id, user_id, email, display_name, avatar_key, source, created_at) VALUES
+			('c-sam', 'owner', 'sam@partner.test', 'Sam Partner', 'avatars/sam', 'manual', 1);
+		INSERT INTO outbound_jobs (id, message_id, user_id, status, payload, error, created_at, updated_at) VALUES
+			('job-2', 't-2', 'owner', 'failed', '{}', 'Refused', 1, 1);
+		UPDATE messages SET status = 'failed' WHERE id = 't-2';
+	`);
+	const compare = async (user, id) => {
+		const detail = await kite.getMessageWithBodyForUser(env, user, id);
+		const thread = await kite.getMessageThreadForUser(env, user, id, { detail: true });
+		const plain = await kite.getMessageThreadForUser(env, user, id);
+		// The conversation is the one the plain request lists.
+		assert.deepEqual(ids(thread), ids(plain));
+		const built = kite.detailFromThread(id, thread);
+		assert.equal(built.message.id, id);
+		for (const key of ["subject", "status", "fromContactName", "toContactName", "spoofedContact", "sendState"])
+			assert.deepEqual(built.message[key], detail.message[key], key);
+		assert.deepEqual(built.body, { textBody: detail.body.textBody, htmlBody: detail.body.htmlBody });
+		assert.deepEqual(
+			built.attachments.map((attachment) => attachment.id),
+			detail.attachments.map((attachment) => attachment.id),
+		);
+		assert.equal(built.unsubscribeUrl, detail.unsubscribeUrl);
+		assert.deepEqual(built.mailingList, detail.mailingList);
+		return thread;
+	};
+	const opened = await compare(OWNER, "t-1");
+	assert.equal(opened.opened.message, undefined);
+	assert.equal(opened.messages[0].fromContactHasAvatar, true);
+	await compare(MEMBER, "t-3");
+	// A failed send carries its state, as the detail call does.
+	assert.equal((await compare(OWNER, "t-2")).opened.sendState?.status, "failed");
+	// Trash is no part of its conversation, so the trashed message comes back on its own.
+	const trashed = await compare(OWNER, "t-trash");
+	assert.equal(trashed.opened.message.id, "t-trash");
+	await compare(OWNER, "alone-trash");
+	await compare(MEMBER, "member-draft");
+	// What the plain request does not find, the detail request does not either.
+	for (const [user, id] of [
+		[MEMBER, "t-draft"],
+		[OTHER, "t-1"],
+		[OWNER, "missing"],
+	])
+		assert.equal(await kite.getMessageThreadForUser(env, user, id, { detail: true }), null);
+});
+
 test("round trips: the conversation view reads the message and its conversation together", async (t) => {
 	const { env, measure } = await waveHarness(t);
 	// The opened message and its conversation, then the access check with everything else.
@@ -345,7 +417,7 @@ test("round trips: the conversation view reads the message and its conversation 
 	assert.equal(trips(opened), 2);
 	const [message, conversation, ...more] = atDepth(opened, 1);
 	assert.equal(more.length, 0);
-	assert.match(message, /^select "mailbox_id", "user_id", "thread_id", "status" from "messages"/);
+	assert.match(message, /^select "mailbox_id", "user_id", "thread_id", "status", .* from "messages"/);
 	assert.match(conversation, /^select "messages"\."id".* from "messages" inner join "messages" "opened"/);
 	// A message that is not found answers after that first round trip, and one in a mailbox the user cannot read
 	// after the second, with no body object read.
@@ -355,6 +427,10 @@ test("round trips: the conversation view reads the message and its conversation 
 	const denied = await measure(() => kite.getMessageThreadForUser(env, OTHER, "t-1"));
 	assert.equal(denied.result, null);
 	assert.equal(trips(denied), 2);
+	// The reader's request with the rest of the opened message is no longer: its reads join the second round trip.
+	const detail = await measure(() => kite.getMessageThreadForUser(env, OWNER, "t-1", { detail: true }));
+	assert.ok(detail.result.opened);
+	assert.equal(trips(detail), 2);
 });
 
 test("round trips: the message list", async (t) => {
@@ -389,14 +465,39 @@ test("round trips: the mailbox list and a sender picture", async (t) => {
 });
 
 test("round trips: the summary state", async (t) => {
-	const { env, measure } = await waveHarness(t);
-	const state = (target) =>
-		measure(() => kite.getSummaryState(target, OWNER, "t-1", { scope: "thread", language: null }));
-	// The message with the settings, the access check with the mailbox's AI switch, then the covered messages
-	// with the cached summary.
+	const { database, env, measure } = await waveHarness(t);
+	const state = (target, id = "t-1") =>
+		measure(() => kite.getSummaryState(target, OWNER, id, { scope: "thread", language: null }));
+	// No provider and no summary ever made: the message with the settings, then the access check with the mailbox's
+	// AI switch, and nothing more to read.
 	const unconfigured = await state(env);
 	assert.equal(unconfigured.result.reason, "no_provider");
-	assert.equal(trips(unconfigured), 3);
+	assert.equal(unconfigured.result.summary, null);
+	assert.equal(trips(unconfigured), 2);
+	// Once a summary is stored (the isolate's flag is cleared here; it lives 30 seconds), the cached one is read too,
+	// after the covered messages.
+	database.db.exec(`
+		INSERT INTO ai_summaries (id, mailbox_id, kind, thread_key, text, coverage_digest, source, created_at, updated_at)
+		VALUES ('s-1', 'plain', 'thread', 'other-thread', '{}', 'digest', 'model', 1, 1)
+	`);
+	kite.clearSummaryAvailabilityCache();
+	const stored = await state(env);
+	assert.equal(stored.result.reason, "no_provider");
+	assert.equal(trips(stored), 3);
+	// With the assistant off nothing about the message is read, from a flag the isolate keeps: every id, even an
+	// unknown one, gets the same answer, so it tells nothing.
+	database.db.exec(`
+		INSERT OR IGNORE INTO app_settings (id, updated_at) VALUES ('default', 1);
+		UPDATE app_settings SET agent_enabled = 0 WHERE id = 'default';
+	`);
+	kite.clearSummaryAvailabilityCache();
+	for (const id of ["t-1", "missing"]) {
+		const off = await state(env, id);
+		assert.equal(off.result.reason, "assistant_off");
+		assert.deepEqual([trips(off), off.calls], [0, 0]);
+	}
+	database.db.exec("UPDATE app_settings SET agent_enabled = 1 WHERE id = 'default'");
+	kite.clearSummaryAvailabilityCache();
 	// A compatible provider also needs the external-provider opt-in, read once after the provider.
 	const compatible = { ...env, AI_BASE_URL: "https://models.example.test/v1", AI_API_KEY: "test-key" };
 	globalThis.__kiteNodeEnv = compatible;

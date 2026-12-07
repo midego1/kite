@@ -5,6 +5,7 @@ import type { MouseEvent } from "react";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { LIST_SUMMARIES_PREFERENCE } from "@/components/appearance-preferences";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
+import { noteLocalRead } from "@/lib/messages/detail-cache";
 import { affectsInboxUnreadCount, getInboxUnreadDelta, withReadState } from "@/lib/messages/thread-unread-utils";
 import { reportListActionError } from "./list-action-toast";
 import { rememberOpenedUnreadMessage } from "./message-detail-navigation-utils";
@@ -78,11 +79,14 @@ export function useMessageListRow({
 
 	function markOpenedRead() {
 		rememberOpenedUnreadMessage(message.id);
+		// The reader's request starts with this click and may answer before the change lands.
+		noteLocalRead(message.id, true);
 		const previousThreadUnread = threadUnread;
 		setReadState(true, previousThreadUnread === undefined ? undefined : Math.max(0, previousThreadUnread - 1));
 		const inboxUnreadDelta = getInboxUnreadDelta([{ direction: message.direction, read }], true, affectsInboxCount);
 		if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
 		void runBulkMessageAction([message.id], "read", false).catch(() => {
+			noteLocalRead(message.id, false);
 			setReadState(false, previousThreadUnread);
 			if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -inboxUnreadDelta });
 		});

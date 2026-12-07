@@ -29,6 +29,7 @@ import {
 	summaryText,
 } from "./summary-prompt-utils";
 import { checkedModelAnswer, SummaryRefusal } from "./model-answer";
+import { summariesStored, summariesSwitchedOn } from "./availability";
 import { readCachedSummary, saveSummary, saveTranslation, storedContent, type SummaryKey } from "./store";
 import type { SummaryContent, SummaryMessage, SummaryPrompt, SummaryScope, SummaryState } from "./summary-types";
 import {
@@ -227,11 +228,15 @@ export async function getSummaryState(
 	messageId: string,
 	request: SummaryRequest,
 ): Promise<SummaryState> {
+	// The assistant switch first, from a flag this isolate keeps: with the assistant off the answer is the same for
+	// every message (an unknown id too, so it tells nothing), and no message is read.
+	if (!(await summariesSwitchedOn(env))) return switchedOff("assistant_off");
 	const db = getDb(env);
 	// The settings are read next to the message and its access check rather than after them.
 	const checks = startInteractiveChecks(env);
 	const personalLoad = personalInstructionsFor(db, user);
 	personalLoad.catch(() => {});
+	const storedLoad = summariesStored(env);
 	let mailboxAiOff: Promise<boolean> | undefined;
 	const anchor = await loadAnchor(db, user, messageId, (mailboxId) => {
 		mailboxAiOff = startMailboxAiCheck(env, mailboxId);
@@ -241,6 +246,9 @@ export async function getSummaryState(
 	const refusal = await interactiveRefusal(env, anchor.mailboxId, started);
 	if (refusal === "assistant_disabled") return switchedOff("assistant_off");
 	if (refusal === "mailbox_ai_off") return switchedOff(refusal);
+	// No provider set up and no summary ever made (only a provider makes one): nothing more to read for this message.
+	if (!refusal && !agentProviderConfigured(env, await checks.config) && (await storedLoad) === false)
+		return { summary: null, translation: null, translatable: false, eligible: false, reason: "no_provider" };
 	// The cached summary needs only the instructions digest, so it is read next to the covered ids.
 	const cachedLoad = personalLoad
 		.then(instructionsDigest)

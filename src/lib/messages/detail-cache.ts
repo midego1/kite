@@ -19,9 +19,36 @@ export function getCachedMessageDetail(messageId: string): CachedMessageDetail |
 	return readRecent(detailCache, messageId);
 }
 
+/**
+ * Read states this tab changed lately. Opening a message starts its request with the click that marks it read, so
+ * the answer can still say unread; the change made here wins over an answer that may predate it.
+ */
+const localReads = new Map<string, { read: boolean; at: number }>();
+const LOCAL_READ_MS = 60_000;
+
+export function noteLocalRead(messageId: string, read: boolean): void {
+	const now = Date.now();
+	for (const [id, entry] of localReads) if (now - entry.at >= LOCAL_READ_MS) localReads.delete(id);
+	localReads.set(messageId, { read, at: now });
+}
+
+/** The detail with a read state this tab changed in the last minute applied over the server's. */
+export function withLocalRead<T extends CachedMessageDetail>(messageId: string, detail: T): T {
+	const local = localReads.get(messageId);
+	if (!local || Date.now() - local.at >= LOCAL_READ_MS || !detail.message || detail.message.read === local.read)
+		return detail;
+	return { ...detail, message: { ...detail.message, read: local.read } };
+}
+
 export function setCachedMessageRead(messageId: string, read: boolean): void {
+	noteLocalRead(messageId, read);
 	const cached = detailCache.get(messageId);
 	if (cached?.message) detailCache.set(messageId, { ...cached, message: { ...cached.message, read } });
+}
+
+/** Keeps a detail the reader got from elsewhere (the thread response), for the assistant and the next open. */
+export function rememberMessageDetail(messageId: string, detail: CachedMessageDetail): void {
+	remember(messageId, detail);
 }
 
 export function primeMessageDetail(message: Message): void {

@@ -1,4 +1,3 @@
-import { authFetch } from "@/lib/auth/client";
 import { fetchCachedMessageDetail, getCachedMessageDetail } from "@/lib/messages/detail-cache";
 import { getEmailAddress, getEmailAddressList, normalizeEmailAddress } from "@/lib/email/address";
 import { formatRecipientAddressList } from "@/lib/email/recipient-display";
@@ -15,12 +14,6 @@ export async function fetchMessageDetail(messageId: string): Promise<MessageDeta
 
 export function getCachedMessageDetailForDisplay(messageId: string): MessageDetailResponse | undefined {
 	return getCachedMessageDetail(messageId) as MessageDetailResponse | undefined;
-}
-
-export async function fetchMessageMetadata(
-	messageId: string,
-): Promise<Pick<MessageDetailResponse, "attachments" | "unsubscribeUrl" | "mailingList">> {
-	return (await authFetch(`/api/messages/${messageId}/metadata`)).json();
 }
 
 export function getMessageHeaderParties(message: Message, currentAccountName?: string) {

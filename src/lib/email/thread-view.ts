@@ -13,6 +13,11 @@ import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { loadMessageVia } from "@/lib/external-accounts/via";
+import { findSpoofedSenderContact } from "@/lib/contacts/spoofed-sender";
+import { SPOOFED_SENDER_LOOKUP_TIMEOUT_MS, settleWithin } from "@/lib/contacts/spoofed-sender-utils";
+import { readerMailingList } from "@/lib/email/mailing-list-utils";
+import { getMailingListHeadersFromRawR2Key } from "@/lib/email/unsubscribe";
+import { loadSendStates } from "@/lib/messages/send-state";
 
 /**
  * The conversation a message belongs to: every stored message in the same
@@ -37,8 +42,81 @@ function notFound(started: readonly Promise<unknown>[]): null {
 	return null;
 }
 
-export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionUser, messageId: string) {
+/**
+ * What the reader shows of the opened message beyond its row, which `GET /api/messages/[id]` used to answer: the
+ * display-name check, a pending or failed send, and the list it came from. Read only with `detail`.
+ */
+function startOpenedDetail(
+	env: CloudflareEnv,
+	user: SessionUser,
+	message: {
+		id: string;
+		userId: string;
+		status: string;
+		direction: string;
+		fromAddr: string;
+	},
+) {
 	const db = getDb(env);
+	return {
+		sendStates: loadSendStates(db, [message], user.id),
+		// A failed or slow contact scan must never keep the message itself from opening.
+		spoofed:
+			message.direction === "inbound"
+				? settleWithin(
+						findSpoofedSenderContact(env, message.userId, message.fromAddr),
+						SPOOFED_SENDER_LOOKUP_TIMEOUT_MS,
+						null,
+						() => console.warn("Display-name contact check timed out; opening the message without it"),
+					)
+				: Promise.resolve(null),
+	};
+}
+
+/**
+ * The detail answer: the conversation as it is without `detail` (a draft or trashed message in a conversation is not
+ * part of it, so it comes back as `opened.message` instead) and what the reader shows of the opened message.
+ */
+function withOpened<Row extends { id: string }, SendState>(
+	message: { threadId: string | null; status: string; direction: string; spamSignals: string | null },
+	messageId: string,
+	shown: Row[],
+	found: {
+		canManage: boolean;
+		sendState: SendState | undefined;
+		spoofedMatch: Awaited<ReturnType<typeof findSpoofedSenderContact>> | null;
+		listHeaders: Awaited<ReturnType<typeof getMailingListHeadersFromRawR2Key>> | null;
+	},
+) {
+	const { canManage, sendState, spoofedMatch, listHeaders } = found;
+	const listsOpened = !message.threadId || !["draft", "trash"].includes(message.status);
+	return {
+		threadId: message.threadId,
+		messages: listsOpened ? shown : shown.filter((row) => row.id !== messageId),
+		opened: {
+			...(listsOpened ? {} : { message: shown.find((row) => row.id === messageId) }),
+			...(sendState ? { sendState } : {}),
+			// The matched address is the mailbox owner's own contact: a delegate without full access learns only that a
+			// name matched one (as GET /api/messages/[id] answers).
+			spoofedContact: spoofedMatch === null ? null : canManage ? spoofedMatch : true,
+			unsubscribeUrl: listHeaders?.unsubscribeUrl ?? null,
+			mailingList: readerMailingList(message, listHeaders, canManage),
+		},
+	};
+}
+
+export async function getMessageThreadForUser(
+	env: CloudflareEnv,
+	user: SessionUser,
+	messageId: string,
+	/**
+	 * With `detail`, `opened` carries what the reader needs of the opened message beyond its row (and the row itself
+	 * when the conversation leaves it out), so opening a message takes this one request.
+	 */
+	options: { detail?: boolean } = {},
+) {
+	const db = getDb(env);
+	const detail = options.detail === true;
 	// The opened message and its conversation in one wave: the conversation is found through the opened row itself.
 	const opened = alias(messages, "opened");
 	const messageLoad = db
@@ -47,6 +125,10 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 			userId: messages.userId,
 			threadId: messages.threadId,
 			status: messages.status,
+			direction: messages.direction,
+			fromAddr: messages.fromAddr,
+			rawR2Key: messages.rawR2Key,
+			spamSignals: messages.spamSignals,
 		})
 		.from(messages)
 		.where(eq(messages.id, messageId))
@@ -59,8 +141,9 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 			and(
 				eq(opened.id, messageId),
 				or(
-					// A message outside any conversation is shown on its own, whatever its status.
-					and(isNull(opened.threadId), eq(messages.id, opened.id)),
+					// A message outside any conversation is shown on its own, whatever its status, and so is the opened
+					// message itself when the reader asks for it.
+					detail ? eq(messages.id, opened.id) : and(isNull(opened.threadId), eq(messages.id, opened.id)),
 					and(
 						eq(messages.mailboxId, opened.mailboxId),
 						eq(messages.threadId, opened.threadId),
@@ -116,7 +199,9 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		listed.map((row) => row.fromAddr),
 	);
 	const viaLoad = loadMessageVia(env, listed);
-	const rest = [storedLoad, offloadedLoad, attachmentLoad, contactLoad, avatarLoad, viaLoad];
+	const openedLoad = detail ? startOpenedDetail(env, user, { ...message, id: messageId }) : null;
+	const rest: Promise<unknown>[] = [storedLoad, offloadedLoad, attachmentLoad, contactLoad, avatarLoad, viaLoad];
+	if (openedLoad) rest.push(openedLoad.sendStates, openedLoad.spoofed);
 	const access = await accessLoad.catch((error) => {
 		notFound(rest);
 		throw error;
@@ -130,7 +215,14 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		avatarLoad,
 		viaLoad,
 	]);
-	const rows = await loadMessageBodies(env, stored, { offloaded });
+	// Objects are read only now, once the check has passed: the bodies, and the opened message's list headers.
+	const [rows, listHeaders] = await Promise.all([
+		loadMessageBodies(env, stored, { offloaded }),
+		detail ? getMailingListHeadersFromRawR2Key(env, message.rawR2Key) : null,
+	]);
+	const [sendStates, spoofedMatch] = openedLoad
+		? await Promise.all([openedLoad.sendStates, openedLoad.spoofed])
+		: [null, null];
 
 	const attachmentsByMessage = new Map<string, typeof attachmentRows>();
 	for (const attachment of attachmentRows) {
@@ -139,18 +231,22 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		attachmentsByMessage.set(attachment.messageId, list);
 	}
 
-	return {
-		threadId: message.threadId,
-		messages: rows.map((row) => {
-			const firstTo = getFirstEmailAddressEntry(row.toAddr);
-			return {
-				...withoutRawKey(row),
-				fromContactName: getPartyDisplayName(row.fromAddr, contactMap.get(normalizeEmailAddress(row.fromAddr))),
-				fromContactHasAvatar: contactAvatarMap.get(normalizeEmailAddress(row.fromAddr)) ?? false,
-				toContactName: getPartyDisplayName(firstTo, contactMap.get(normalizeEmailAddress(firstTo))),
-				attachments: attachmentsByMessage.get(row.id) ?? [],
-				...(via.has(row.id) ? { via: via.get(row.id) } : {}),
-			};
-		}),
-	};
+	const shown = rows.map((row) => {
+		const firstTo = getFirstEmailAddressEntry(row.toAddr);
+		return {
+			...withoutRawKey(row),
+			fromContactName: getPartyDisplayName(row.fromAddr, contactMap.get(normalizeEmailAddress(row.fromAddr))),
+			fromContactHasAvatar: contactAvatarMap.get(normalizeEmailAddress(row.fromAddr)) ?? false,
+			toContactName: getPartyDisplayName(firstTo, contactMap.get(normalizeEmailAddress(firstTo))),
+			attachments: attachmentsByMessage.get(row.id) ?? [],
+			...(via.has(row.id) ? { via: via.get(row.id) } : {}),
+		};
+	});
+	if (!detail) return { threadId: message.threadId, messages: shown };
+	return withOpened(message, messageId, shown, {
+		canManage: access.canManage,
+		sendState: sendStates?.get(messageId),
+		spoofedMatch,
+		listHeaders,
+	});
 }

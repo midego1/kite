@@ -23,6 +23,7 @@ export function useModuleSidebarLinks() {
 		count: counts[item.id],
 	}));
 	return {
+		links,
 		after(main: NavLink[]): NavLink[] {
 			if (links.length === 0) return main;
 			const anchor = main.findIndex((link) => link.href === FOR_YOU_HREF);

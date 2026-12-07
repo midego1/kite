@@ -1,0 +1,344 @@
+import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+import { createSignedInAccount } from "./support/auto-read";
+import { STORAGE_STATE } from "./support/constants";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { turnScreenerOff } from "./support/screener";
+
+// The glass design's rail: smoked glass at the start edge, folders that mark the place and mailboxes that filter it,
+// and below 1024px a drawer that opens from the list's header.
+
+test.describe.configure({ mode: "serial" });
+
+let user: Awaited<ReturnType<typeof createSignedInAccount>>;
+let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
+let homeAddress: string;
+let workId: string;
+let subjects: { home: string; work: string; second: string };
+
+test.beforeAll(async () => {
+	test.setTimeout(240_000);
+	const token = uniqueToken("rail");
+	subjects = { home: `${token} at home`, work: `${token} for work`, second: `${token} more work` };
+	const admin = await apiContext(STORAGE_STATE);
+	user = await createSignedInAccount(admin, `rl${token.slice(-8)}`);
+	const { domains } = (await (await admin.get("/api/domains")).json()) as { domains: { id: string }[] };
+	const created = await admin.post("/api/mailboxes", {
+		data: { domainId: domains[0]!.id, localPart: `desk${token}`, displayName: "Work desk", ownerUserId: user.id },
+	});
+	expect(created.ok(), await created.text()).toBe(true);
+	workId = ((await created.json()) as { id: string }).id;
+	await admin.dispose();
+	await turnScreenerOff(user.api, workId);
+	const folder = await user.api.post("/api/folders", {
+		data: { mailboxId: user.mailboxId, name: "Receipts", color: "#dc2626" },
+	});
+	expect(folder.ok(), await folder.text()).toBe(true);
+	const { mailboxes } = (await (await user.api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string; hostname: string }[];
+	};
+	const address = (id: string) => {
+		const mailbox = mailboxes.find((item) => item.id === id)!;
+		return `${mailbox.localPart}@${mailbox.hostname}`;
+	};
+	homeAddress = address(user.mailboxId);
+	for (const [subject, to] of [
+		[subjects.home, homeAddress],
+		[subjects.work, address(workId)],
+		[subjects.second, address(workId)],
+	] as const)
+		await deliverInbound(user.api, { from: `"Outside Sender" <sender@outside.test>`, to, subject });
+	storageState = await user.api.storageState();
+});
+
+test.afterAll(async () => {
+	await user?.api.dispose();
+});
+
+async function openPage(
+	browser: Browser,
+	{ width = 1400, height = 900, theme = "light", phone = false } = {},
+): Promise<{ page: Page; errors: string[] }> {
+	const context = await browser.newContext({
+		storageState,
+		viewport: { width, height },
+		...(phone ? { isMobile: true, hasTouch: true } : {}),
+	});
+	await context.addInitScript((value) => localStorage.setItem("kite-theme", value), theme);
+	const page = await context.newPage();
+	await suppressMailboxTour(page);
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	page.on("console", (message) => {
+		if (message.type() === "error") errors.push(message.text());
+	});
+	return { page, errors };
+}
+
+const rail = (page: Page) => page.locator('[data-glass-sheet="far"]');
+const mailboxes = (page: Page) => rail(page).getByRole("group", { name: "Mailboxes", exact: true });
+const mailbox = (page: Page, name: RegExp) => mailboxes(page).getByRole("button", { name });
+const folderLink = (page: Page, name: string) => rail(page).getByRole("link", { name: new RegExp(`^${name}`) });
+const listed = (page: Page, subject: string) => page.getByRole("main").getByText(subject, { exact: true });
+
+async function openInbox(page: Page, query = "?inbox=glass") {
+	await page.goto(`/inbox${query}`);
+	await expect(listed(page, subjects.home)).toBeVisible({ timeout: 60_000 });
+}
+
+/**
+ * The rail's texts and icons that are not in the ink their surface calls for: light on the smoked glass, dark on the
+ * two light surfaces (the current folder's pill and the New email button). A classic colour left behind shows up here.
+ * An element on a solid fill of its own (an avatar) only has to stand out from that.
+ */
+const strayInks = (page: Page) =>
+	page.evaluate(() => {
+		const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+		const luminance = (color: string) => {
+			canvas.clearRect(0, 0, 1, 1);
+			canvas.fillStyle = color;
+			canvas.fillRect(0, 0, 1, 1);
+			const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data.slice(0, 3), (value) => {
+				const c = value / 255;
+				return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+			});
+			return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+		};
+		const stray: string[] = [];
+		let checked = 0;
+		for (const zone of document.querySelectorAll('[data-glass-sheet="far"] [data-rail-ink]'))
+			for (const element of [zone, ...zone.querySelectorAll("*")]) {
+				const text = [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent?.trim());
+				if (!text && element.tagName.toLowerCase() !== "svg") continue;
+				if (!element.checkVisibility() || element.closest(".sr-only")) continue;
+				const onLight = element.closest('a[aria-current="page"], [data-rail-primary]');
+				const { color, backgroundColor } = getComputedStyle(element);
+				const value = luminance(color);
+				checked++;
+				canvas.clearRect(0, 0, 1, 1);
+				canvas.fillStyle = backgroundColor;
+				canvas.fillRect(0, 0, 1, 1);
+				if (canvas.getImageData(0, 0, 1, 1).data[3] === 255) {
+					const [high, low] = [value, luminance(backgroundColor)].sort((a, b) => b - a);
+					if ((high! + 0.05) / (low! + 0.05) < 3) stray.push(`${element.tagName} ${color} on ${backgroundColor}`);
+					continue;
+				}
+				if (onLight ? value > 0.2 : value < 0.4)
+					stray.push(`${element.tagName} "${element.textContent?.trim().slice(0, 40)}" ${color}`);
+			}
+		return { stray, checked };
+	});
+
+test("folders mark the place, mailboxes filter it, and their counts are the API's", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+	await expect(rail(page)).toHaveCount(1);
+	await expect(rail(page).getByRole("navigation")).toBeVisible();
+	await expect(folderLink(page, "Inbox")).toHaveAttribute("aria-current", "page");
+	await expect(folderLink(page, "Sent")).not.toHaveAttribute("aria-current", /.*/);
+
+	const { counts } = (await (await user.api.get("/api/messages/counts")).json()) as {
+		counts: { mailboxes: { mailboxId: string; unread: number }[] };
+	};
+	const workUnread = counts.mailboxes.find((count) => count.mailboxId === workId)!.unread;
+	expect(workUnread).toBe(2);
+	await expect(mailbox(page, /Work desk/)).toContainText(`${workUnread} unread`);
+	await expect(mailboxes(page).locator('[aria-pressed="true"]')).toHaveCount(1);
+
+	// Module links sit below the mailboxes in this design.
+	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toBeVisible();
+
+	// The mailbox filters the folder on screen rather than leaving it.
+	await folderLink(page, "Sent").click();
+	await expect(folderLink(page, "Sent")).toHaveAttribute("aria-current", "page");
+	await expect(folderLink(page, "Inbox")).not.toHaveAttribute("aria-current", /.*/);
+	await mailbox(page, /Work desk/).click();
+	await expect(mailbox(page, /Work desk/)).toHaveAttribute("aria-pressed", "true");
+	await expect(page).toHaveURL(/\/sent$/);
+
+	await folderLink(page, "Inbox").click();
+	await expect(listed(page, subjects.work)).toBeVisible();
+	await expect(listed(page, subjects.home)).toHaveCount(0);
+
+	await mailbox(page, /^All mailboxes/).click();
+	await expect(mailbox(page, /^All mailboxes/)).toHaveAttribute("aria-pressed", "true");
+	await expect(listed(page, subjects.home)).toBeVisible();
+	await expect(listed(page, subjects.work)).toBeVisible();
+
+	await mailboxes(page).getByRole("button", { name: "Show in All mailboxes" }).click();
+	const include = page.getByRole("checkbox", { name: `Show ${homeAddress} in All mailboxes` });
+	await include.click();
+	await expect(listed(page, subjects.home)).toHaveCount(0);
+	await include.click();
+	await expect(listed(page, subjects.home)).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(include).toHaveCount(0);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+for (const theme of ["light", "dark"]) {
+	test(`${theme}: nothing on the smoked glass is left in a classic colour`, async ({ browser }) => {
+		const { page, errors } = await openPage(browser, { theme });
+		await openInbox(page);
+		await rail(page).getByRole("button", { name: "Management" }).click();
+		await expect(folderLink(page, "Trash")).toBeVisible();
+		await expect(rail(page).getByRole("link", { name: /^Receipts/ })).toBeVisible();
+		const inks = await strayInks(page);
+		expect(inks.checked).toBeGreaterThan(20);
+		expect(inks.stray).toEqual([]);
+
+		// A user folder as the current place: its colour is taken towards black on the bright pill.
+		await rail(page)
+			.getByRole("link", { name: /^Receipts/ })
+			.click();
+		await expect(rail(page).getByRole("link", { name: /^Receipts/ })).toHaveAttribute("aria-current", "page");
+		await expect.poll(async () => (await strayInks(page)).stray).toEqual([]);
+
+		// The account menu opens inside the rail but is a surface of the theme, outside the rail's inks.
+		await rail(page)
+			.getByRole("button", { name: /^Open account menu/ })
+			.click();
+		const menu = page.locator('[data-placement="sidebar"]');
+		await expect(menu).toBeVisible();
+		expect(await menu.evaluate((element) => !element.closest("[data-rail-ink]"))).toBe(true);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+}
+
+test("a short window shows the mailboxes, with Settings further down the same menu", async ({ browser }) => {
+	const { page } = await openPage(browser, { width: 1024, height: 720 });
+	await openInbox(page);
+	for (const row of [/^All mailboxes/, /Work desk/]) await expect(mailbox(page, row)).toBeInViewport({ ratio: 1 });
+	const settings = rail(page).getByRole("link", { name: "Settings", exact: true });
+	await settings.scrollIntoViewIfNeeded();
+	await expect(settings).toBeInViewport({ ratio: 1 });
+	await expect(rail(page).getByRole("button", { name: /^Open account menu/ })).toBeInViewport({ ratio: 1 });
+	await page.context().close();
+});
+
+test("the rail is walked by Tab in the order it is read, with a ring that shows on the glass", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openInbox(page);
+	const compose = rail(page).getByRole("button", { name: "Compose new email", exact: true });
+	await compose.focus();
+	await page.keyboard.press("Tab");
+	await expect(folderLink(page, "Inbox")).toBeFocused();
+	await expect(folderLink(page, "Inbox")).toHaveCSS("outline-style", "solid");
+	await expect(folderLink(page, "Inbox")).toHaveCSS("outline-width", "2px");
+	await page.keyboard.press("Shift+Tab");
+	await expect(compose).toBeFocused();
+	await expect(compose).toHaveCSS("outline-style", "solid");
+
+	const work = mailbox(page, /Work desk/);
+	await work.focus();
+	await page.keyboard.press("Enter");
+	await expect(work).toHaveAttribute("aria-pressed", "true");
+	await page.context().close();
+});
+
+test("below 1024px the rail is a drawer that opens and closes by keyboard", async ({ browser }) => {
+	const { page, errors } = await openPage(browser, { width: 900 });
+	await openInbox(page);
+	await expect(rail(page)).toHaveCount(0);
+	const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
+	const drawer = page.getByRole("dialog", { name: "Menu" });
+	await expect(menu).toHaveCount(1);
+	// New message is in the rail, so the list's header offers it while the rail is away.
+	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
+
+	await menu.focus();
+	await page.keyboard.press("Enter");
+	await expect(drawer).toBeVisible();
+	await expect(drawer.locator('[data-glass-sheet="far"]')).toHaveCount(1);
+	await expect.poll(() => drawer.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+	await page.keyboard.press("Escape");
+	await expect(drawer).toHaveCount(0);
+	await expect(menu).toBeFocused();
+
+	await page.keyboard.press("Enter");
+	await drawer.getByRole("button", { name: "Close menu" }).click();
+	await expect(drawer).toHaveCount(0);
+
+	// The scrim beside the drawer closes it too.
+	await menu.click();
+	await expect(drawer).toBeVisible();
+	await page.mouse.click(880, 450);
+	await expect(drawer).toHaveCount(0);
+
+	await menu.click();
+	await mailbox(page, /Work desk/).click();
+	await expect(drawer).toHaveCount(0);
+	await expect(listed(page, subjects.work)).toBeVisible();
+	await expect(listed(page, subjects.home)).toHaveCount(0);
+
+	// Every mail view keeps the way to the drawer in its header.
+	for (const path of ["/starred", "/snoozed", "/sent", "/drafts", "/archived", "/spam", "/trash"]) {
+		await page.goto(path);
+		await expect(menu).toHaveCount(1);
+		await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
+	}
+
+	// The drawer is modal, so it closes for the assistant it opens.
+	await menu.click();
+	await drawer.getByRole("button", { name: "Open email assistant" }).click();
+	await expect(drawer).toHaveCount(0);
+	const assistant = page.getByRole("region", { name: "Email assistant" });
+	await assistant.getByRole("button", { name: "Close assistant" }).click();
+	await expect(assistant).toHaveCount(0);
+
+	// A classic page in the same shell has its sidebar beside it again, and back on a mail view it is a drawer.
+	await menu.click();
+	await drawer.getByRole("button", { name: /^Open account menu/ }).click();
+	await drawer.getByRole("link", { name: "Calendar", exact: true }).click();
+	await expect(page).toHaveURL(/\/calendar/);
+	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
+	await expect(page.locator("[data-glass-sheet]")).toHaveCount(0);
+	await page
+		.getByRole("link", { name: /^Inbox/ })
+		.first()
+		.click();
+	await expect(page).toHaveURL(/\/inbox/);
+	await expect(menu).toHaveCount(1);
+	await expect(rail(page)).toHaveCount(0);
+
+	// Wide again: the rail is beside the list.
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await expect(rail(page)).toHaveCount(1);
+	await expect(menu).toHaveCount(0);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("on a phone the same drawer has touch-sized rows, and a wide setting goes under its text", async ({ browser }) => {
+	const { page, errors } = await openPage(browser, { width: 390, height: 844, phone: true });
+	await openInbox(page);
+	await page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true }).click();
+	const drawer = page.getByRole("dialog", { name: "Menu" });
+	await expect(drawer.locator('[data-glass-sheet="far"]')).toHaveCount(1);
+	const row = await mailbox(page, /Work desk/).boundingBox();
+	expect(row!.height).toBeGreaterThanOrEqual(44);
+	await page.keyboard.press("Escape");
+	await expect(drawer).toHaveCount(0);
+
+	await page.goto("/settings/appearance");
+	const select = page.getByRole("combobox", { name: "Animate the sky" });
+	await expect(select).toBeVisible({ timeout: 60_000 });
+	const text = (await page.getByText(/^The drifting sky and kite/).boundingBox())!;
+	const control = (await select.boundingBox())!;
+	expect(text.width).toBeGreaterThanOrEqual(190);
+	expect(control.y).toBeGreaterThanOrEqual(text.y + text.height);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("the classic design keeps its sidebar, beside the list on a narrow window too", async ({ browser }) => {
+	const { page } = await openPage(browser, { width: 900 });
+	await openInbox(page, "?inbox=classic");
+	await expect(page.locator("[data-glass-sheet]")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true })).toHaveCount(0);
+	await expect(page.getByRole("group", { name: "Mailboxes", exact: true })).toHaveCount(0);
+	await page.context().close();
+});

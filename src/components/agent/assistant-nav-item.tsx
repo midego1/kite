@@ -16,8 +16,13 @@ import { useT } from "@/lib/i18n/use-t";
  */
 export function AssistantNavItem({ assistant }: { assistant: AssistantToggleState }) {
 	const t = useT();
-	const { minimal } = useSidebar();
+	const { minimal, drawer, setMobileOpen } = useSidebar();
 	if (!assistant.available) return null;
+	const toggle = () => {
+		// The rail's drawer is modal: left open, it would lie over the assistant it just opened.
+		if (drawer) setMobileOpen(false);
+		assistant.toggle();
+	};
 	const label = assistant.open ? t("Close email assistant") : t("Open email assistant");
 	const button = (
 		<Button
@@ -31,7 +36,7 @@ export function AssistantNavItem({ assistant }: { assistant: AssistantToggleStat
 					: "h-9 w-full justify-start gap-3 rounded-lg px-3 text-sm font-normal pointer-coarse:h-11",
 			)}
 			onPointerEnter={() => void preloadAgentPanel().catch(() => undefined)}
-			onClick={assistant.toggle}
+			onClick={toggle}
 			aria-label={label}
 			aria-expanded={assistant.open}
 			aria-controls="email-assistant-panel"

@@ -3,7 +3,8 @@
 import clsx from "clsx";
 import Link from "next/link";
 import { useLayoutEffect } from "react";
-import { Check, PanelLeft, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Check, Menu, PanelLeft, SlidersHorizontal, SquarePen, Trash2 } from "lucide-react";
+import { useCompose } from "@/components/compose/compose-context";
 import { MailSearchInput } from "@/components/mail-search/mail-search-input";
 import { useSidebar } from "@/components/sidebar-state";
 import { Button } from "@/components/ui/button";
@@ -44,19 +45,63 @@ function EmptyFolderButton({ emptyFolder }: { emptyFolder: NonNullable<MessageLi
 	);
 }
 
+/** The rail's menu button where it is a drawer on a window wider than a phone (glass design, below 1024px). */
+function DrawerMenuButton() {
+	const t = useT();
+	const { mobileOpen, toggle } = useSidebar();
+	return (
+		<Button
+			type="button"
+			variant="ghost"
+			size="sm"
+			data-mobile-menu=""
+			aria-label={t("Open menu")}
+			aria-expanded={mobileOpen}
+			onClick={toggle}
+			className="h-8 w-8 shrink-0 p-0 text-neutral-500 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11 max-md:hidden"
+		>
+			<Menu className="h-4 w-4" />
+		</Button>
+	);
+}
+
+/** New message beside the list while the rail, which holds it, is a drawer. Phones have the floating button instead. */
+function DrawerComposeButton() {
+	const t = useT();
+	const { drawer } = useSidebar();
+	const { openComposer } = useCompose();
+	if (!drawer) return null;
+	return (
+		<Tooltip label={t("Compose new email")}>
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				data-glass-compose=""
+				aria-label={t("Compose new email")}
+				onClick={() => openComposer()}
+				className="h-8 w-8 shrink-0 p-0 pointer-coarse:h-11 pointer-coarse:w-11 max-md:hidden"
+			>
+				<SquarePen className="h-4 w-4" />
+			</Button>
+		</Tooltip>
+	);
+}
+
 /**
  * Zero's panel icon at the left of the title: collapses the expanded sidebar to its icon rail (desktop only). It
  * tells the sidebar header to drop its own button while it is here; the collapsed rail keeps its Expand button.
  */
 function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
 	const t = useT();
-	const { minimal, mobile, toggle, setToggleInListHeader } = useSidebar();
+	const { minimal, mobile, drawer, toggle, setToggleInListHeader } = useSidebar();
 	// A hidden list panel stays mounted, so it must not claim a toggle nobody can see.
 	const shown = !minimal && !mobile && listVisible;
 	useLayoutEffect(() => {
 		setToggleInListHeader(shown);
 		return () => setToggleInListHeader(false);
 	}, [shown, setToggleInListHeader]);
+	if (drawer) return <DrawerMenuButton />;
 	if (!shown) return null;
 	return (
 		<Tooltip label={t("Collapse menu")}>
@@ -172,6 +217,7 @@ export function MessageListHeader({
 								<SlidersHorizontal className="h-4 w-4" />
 							</Link>
 						</Tooltip>
+						<DrawerComposeButton />
 					</div>
 				)}
 			</div>

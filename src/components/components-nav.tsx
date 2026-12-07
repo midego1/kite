@@ -9,6 +9,8 @@ import { getMessageDragData } from "@/lib/messages/drag-utils";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useSelectedMailbox } from "./mailbox-provider";
 import { useSidebar } from "./sidebar-state";
+import { useGlassInbox } from "./glass/use-glass-inbox";
+import { railTint } from "./glass/rail-utils";
 import { useCompose } from "./compose/compose-context";
 import { Tooltip } from "./ui/tooltip";
 import { preloadMailboxPage } from "./components-nav-utils";
@@ -41,9 +43,12 @@ function changesRoute(link: NavLink, active: boolean, pathname: string, event: M
 	return !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
 }
 
-/** Only a link that says it is the current place marks itself; the others keep the markup they always had. */
-function ariaCurrentOf(link: NavLink): "page" | undefined {
-	return link.active ? "page" : undefined;
+/**
+ * A link that says it is the current place marks itself; the others keep the markup they always had. In the glass
+ * design every current link does, since its look hangs on it.
+ */
+function ariaCurrentOf(link: NavLink, active: boolean, glass: boolean): "page" | undefined {
+	return link.active || (glass && active) ? "page" : undefined;
 }
 
 type Props = {
@@ -59,6 +64,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const { openComposer } = useCompose();
 	const { mailboxScope } = useSelectedMailbox();
 	const { minimal, setMobileOpen } = useSidebar();
+	const glass = useGlassInbox();
 	const [dragOver, setDragOver] = useState(false);
 	const [navigationProgress, setNavigationProgress] = useState<number | null>(null);
 
@@ -86,6 +92,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const Icon = link.icon;
 	if (!Icon) return null;
 	const active = isNavLinkActive(link, pathname);
+	const iconColor = minimal ? link.railIconColor : link.iconColor;
 	const classes = cn(
 		"flex h-9 items-center gap-3 rounded-lg text-sm text-neutral-700 transition-colors",
 		// The rail keeps its 40px squares on a narrow window; only the phone sheet (never minimal) grows its rows.
@@ -126,6 +133,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 					openComposer();
 				}}
 				className={cn(!minimal && "ms-3", classes)}
+				data-rail-primary={link.primary ? "" : undefined}
 				// "Compose" stays in the name, which is what the shortcut help, tests and screen reader users know.
 				aria-label={t("Compose new email")}
 				{...dropProps}
@@ -185,13 +193,13 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 			onFocus={preload}
 			aria-label={minimal ? link.label : undefined}
 			title={link.title}
-			aria-current={ariaCurrentOf(link)}
+			aria-current={ariaCurrentOf(link, active, glass)}
 			className={cn(!minimal && "ms-3 px-3", classes)}
 			{...dropProps}
 		>
 			<Icon
 				// className={minimal ? "h-4 w-4" : "h-5 w-5"}
-				style={{ color: minimal ? link.railIconColor : link.iconColor }}
+				style={{ color: glass ? railTint(iconColor) : iconColor }}
 				size={minimal ? RAIL_ICON_SIZE : 16}
 				className={cn(!minimal && "max-md:h-5 max-md:w-5", wrap && !minimal && "mt-0.5 shrink-0", iconClassName)}
 			/>

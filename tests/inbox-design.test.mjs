@@ -372,7 +372,9 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 		assert.equal(value, `var(--glass-${kind}-neutral-${shade}, var(--color-neutral-${shade}))`);
 		assert.ok(defined.has(`--glass-${kind}-neutral-${shade}`));
 	}
-	assert.doesNotMatch(rules, /--color-neutral-/, "no palette-wide remap");
+	// The palette itself is remapped for the rail's content only, which is drawn for dark glass.
+	for (const [, selector, body] of rules.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+		if (/--color-[\w-]+\s*:/.test(body)) assert.match(selector, /\[data-rail-ink\]/, "no palette-wide remap");
 
 	// Reduced motion stills the sky and the sheets only: spinners and skeletons keep moving.
 	const reduced = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([^{}]*)\{/)[1];

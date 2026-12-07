@@ -31,17 +31,15 @@ import { folderSectionState, getFolderNavCount, moveMessagesToSystemFolder } fro
 import { AllMailboxesFolders, FolderMailboxField } from "./all-mailboxes-folders";
 import { useAllMailboxesNav } from "./use-all-mailboxes-nav";
 import { FOLDERS_CHANGED_EVENT } from "./messages/use-mailbox-folders";
-import { NavSectionHeader, NavSectionLabel, useSectionOpen } from "./nav-section-header";
+import { NavSectionHeader, useSectionOpen } from "./nav-section-header";
 import { ReorderableList } from "./reorderable-list";
 import { useStoredState } from "@/hooks/use-stored-state";
 import { useKeyChanged } from "@/hooks/use-synced-state";
-import { SidebarFooter } from "./sidebar-footer";
-import { SidebarAccounts } from "./sidebar-accounts";
-import { SidebarAccountViews } from "./sidebar-account-views";
 import { useAccountViews } from "./use-account-views";
 import { SidebarScaffold } from "./sidebar-scaffold";
-import { SidebarMailboxSwitcher } from "./sidebar-mailbox-switcher";
+import { NavAfterFolders, NavAfterLinks, NavHeader, NavIntro, navFooter } from "./dashboard-nav-sections";
 import { useSidebar } from "./sidebar-state";
+import { useGlassInbox } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
 import { msg } from "@/lib/i18n/translator";
 
@@ -105,6 +103,8 @@ export function DashboardNav({
 }) {
 	const t = useT();
 	const { minimal } = useSidebar();
+	// The glass design's rail has its own order (`dashboard-nav-sections.tsx`).
+	const glass = useGlassInbox();
 	const pathname = usePathname();
 	const [moreOpen, setMoreOpen] = useStoredState(MORE_OPEN_KEY, false);
 	const [foldersOpen, setFoldersOpen] = useStoredState(FOLDERS_OPEN_KEY, false);
@@ -180,13 +180,12 @@ export function DashboardNav({
 
 	const isActiveHref = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 	const composeLink = linksWithCounts.find((link) => link.href === "/compose");
-	const mainLinks = moduleLinks.after(
-		forYou.withLink(
-			screener.withLink(
-				linksWithCounts.filter((link) => link.href !== "/compose" && !MORE_LINK_HREFS.includes(link.href!)),
-			),
+	const mailLinks = forYou.withLink(
+		screener.withLink(
+			linksWithCounts.filter((link) => link.href !== "/compose" && !MORE_LINK_HREFS.includes(link.href!)),
 		),
 	);
+	const mainLinks = glass ? mailLinks : moduleLinks.after(mailLinks);
 	const moreLinks = linksWithCounts.filter((link) => MORE_LINK_HREFS.includes(link.href!));
 	// The icon rail has no room for text toggles. When collapsed, the page you are on stays listed on its own.
 	const showAllMoreLinks = minimal || moreOpen;
@@ -261,16 +260,17 @@ export function DashboardNav({
 		}
 	}
 
+	const sections = { glass, minimal, accountViews };
+	const footer = navFooter(glass && !minimal, assistantToggle, notices);
+
 	return (
 		<SidebarScaffold
 			className={className}
-			header={<SidebarAccounts />}
-			footer={<SidebarFooter extra={assistantToggle} notices={notices} />}
+			header={<NavHeader glass={glass} />}
+			footer={footer.pinned}
 			account={accountMenu}
 		>
-			<SidebarMailboxSwitcher />
-			{composeLink && <NavItem link={composeLink} />}
-			{minimal ? <hr className="mx-6 my-2 border-neutral-200/70" /> : <NavSectionLabel label={t("Core")} />}
+			<NavIntro {...sections} compose={composeLink} />
 			<ReorderableList
 				storageKey="kite:nav:layout"
 				enabled={!minimal}
@@ -291,7 +291,7 @@ export function DashboardNav({
 					},
 				]}
 			/>
-			{!minimal && <SidebarAccountViews entries={accountViews.entries} active={accountViews.active} />}
+			<NavAfterLinks {...sections} />
 			{minimal && <hr className="mx-6 my-2 border-neutral-200/70" />}
 			{!minimal && (
 				<NavSectionHeader label={t("Folders")} open={foldersSectionOpen} onToggle={toggleFoldersSection}>
@@ -400,6 +400,8 @@ export function DashboardNav({
 				/>
 			)}
 			{folderSection.toggle && <NavToggle expanded={foldersOpen} onClick={toggleFolders} />}
+			<NavAfterFolders {...sections} moduleLinks={moduleLinks.links} />
+			{footer.menu}
 		</SidebarScaffold>
 	);
 }

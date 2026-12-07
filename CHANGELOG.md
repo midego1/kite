@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.07.0] - 2026-12-07
+
+### Security
+
+- Next.js, part of the software Kite is built on, is updated to 16.4.6, which includes fixes for seven published security issues.
+
 ## [2026.11.17.2] - 2026-11-17
 
 ### Changed

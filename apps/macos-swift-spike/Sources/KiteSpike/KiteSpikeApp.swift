@@ -29,10 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		// WebKit is warmed up after the first rows are drawn (AppModel.afterLaunch), so it does not slow the launch.
 		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
 			// The monitor runs on the main thread; the event never leaves it.
-			nonisolated(unsafe) let event = event
-			return MainActor.assumeIsolated {
-				AppModel.shared.handleKey(event) ? nil : event
-			}
+			nonisolated(unsafe) let key = event
+			let handled = MainActor.assumeIsolated { AppModel.shared.handleKey(key) }
+			return handled ? nil : event
 		}
 	}
 

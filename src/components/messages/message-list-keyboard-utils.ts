@@ -43,7 +43,7 @@ export function listShortcuts(actions: Record<ListKeyId, () => void>): ShortcutD
 
 /** Keys only the glass list binds, on top of the ones above. */
 export const GLASS_LIST_KEYS = [
-	{ id: "star", key: "s", label: "Star or unstar email", category: "Actions" },
+	{ id: "star", key: "s", unshifted: true, label: "Star or unstar email", category: "Actions" },
 	{ id: "read", key: "i", modifiers: ["shift"] as ModifierKey[], label: "Mark as read", category: "Actions" },
 	{ id: "unread", key: "u", modifiers: ["shift"] as ModifierKey[], label: "Mark as unread", category: "Actions" },
 ] as const satisfies ReadonlyArray<{ id: string } & Omit<ShortcutDefinition, "action">>;

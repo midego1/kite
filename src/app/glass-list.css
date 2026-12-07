@@ -456,6 +456,34 @@ button.glass-row-star:hover {
 	}
 }
 
+/* Narrower than 28rem, which the default list width is, the tag is its swatch alone and the subject and preview run
+   under the time. The name stays for assistive technology and in the tag's title. */
+@container list (max-width: 28rem) {
+	.glass-row-text {
+		grid-area: 2 / 2 / 3 / -1;
+	}
+
+	.glass-row-link:has(.glass-row-box) .glass-row-text {
+		padding-inline-end: 1.25rem;
+	}
+
+	/* At the end of that line, with room around the swatch to point at for its title. */
+	.glass-row-box {
+		grid-area: 2 / 4;
+		position: relative;
+		padding: 0.25rem 0 0.25rem 0.375rem;
+	}
+
+	.glass-row-box-name {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+}
+
 @container list (min-width: 44rem) {
 	.glass-row {
 		--row-height: 2.5rem;

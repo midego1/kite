@@ -7,18 +7,21 @@ import { useMailboxLabelColor } from "./use-label-colors";
 
 /**
  * Which mailbox a glass row belongs to, in every view: a square swatch in the mailbox's label colour and its short
- * name. The colour is mixed towards black or white so it holds on the glass (`.glass-row-swatch`, `glass-list.css`).
+ * name, which a narrow list keeps for assistive technology and the title only. The colour is mixed towards black or white so it holds on the glass (`.glass-row-swatch`, `glass-list.css`).
  */
 export function GlassMailboxTag({ mailbox }: { mailbox: MailboxOption | undefined }) {
 	const t = useT();
 	const colorOf = useMailboxLabelColor();
 	if (!mailbox) return null;
 	const color = colorOf(mailbox.id).value;
+	const name = getMailboxName(mailbox);
+	const address = getMailboxAddress(mailbox);
 	return (
 		<span
 			data-testid="message-mailbox-label"
 			data-label-variant="tag"
-			title={getMailboxAddress(mailbox)}
+			// A narrow list shows the swatch alone, so the title names the mailbox too.
+			title={name === address ? address : `${name} (${address})`}
 			className="glass-row-box"
 		>
 			<span
@@ -27,9 +30,9 @@ export function GlassMailboxTag({ mailbox }: { mailbox: MailboxOption | undefine
 				className="glass-row-swatch"
 				style={{ "--label": color } as React.CSSProperties}
 			/>
-			<span className="truncate">
+			<span className="glass-row-box-name truncate">
 				<span className="sr-only">{t("Mailbox:")} </span>
-				{getMailboxName(mailbox)}
+				{name}
 			</span>
 		</span>
 	);

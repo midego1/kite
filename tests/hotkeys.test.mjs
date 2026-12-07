@@ -23,6 +23,25 @@ await build({
 	logLevel: "silent",
 });
 const { useHotkeys } = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).href);
+await build({
+	stdin: {
+		contents: [
+			'export { messageShortcuts } from "./src/components/message-actions/message-shortcuts";',
+			'export { glassListShortcuts } from "./src/components/messages/message-list-keyboard-utils";',
+		].join("\n"),
+		resolveDir: root,
+		loader: "ts",
+	},
+	outfile: join(bundleDirectory, "mail.mjs"),
+	bundle: true,
+	platform: "node",
+	format: "esm",
+	target: "node22",
+	packages: "external",
+	tsconfig: join(root, "tsconfig.json"),
+	logLevel: "silent",
+});
+const { messageShortcuts, glassListShortcuts } = await import(pathToFileURL(join(bundleDirectory, "mail.mjs")).href);
 
 async function mount(t, shortcuts) {
 	const dom = new JSDOM("<div id='root'></div>");
@@ -227,4 +246,56 @@ test("bare keys stay with the composer, dialogs and comboboxes that have the foc
 	const event = new window.KeyboardEvent("keydown", { key: "e", bubbles: true, cancelable: true });
 	outside.dispatchEvent(event);
 	assert.equal(calls, 1, "a focused button elsewhere still gets the shortcut");
+});
+
+test("Shift+U and Shift+S are not the reader's Back to List or the list's star", async (t) => {
+	const ran = [];
+	const reader = messageShortcuts({
+		status: "received",
+		direction: "inbound",
+		runAction: () => {},
+		handleReply: () => {},
+		forward: () => {},
+		canReplyAll: false,
+		back: () => ran.push("back"),
+	});
+	const list = glassListShortcuts({
+		star: () => ran.push("star"),
+		read: () => ran.push("read"),
+		unread: () => ran.push("unread"),
+	});
+	const press = await mount(t, [...list, ...reader]);
+
+	press("U", { shiftKey: true });
+	assert.deepEqual(ran.splice(0), ["unread"]);
+	press("S", { shiftKey: true });
+	assert.deepEqual(ran.splice(0), []);
+	press("u");
+	press("s");
+	assert.deepEqual(ran.splice(0), ["back", "star"]);
+	// Caps Lock types capitals without Shift.
+	press("U");
+	press("S");
+	assert.deepEqual(ran.splice(0), ["back", "star"]);
+});
+
+test("the reader's Back to List ignores Shift+U on its own listener too", async (t) => {
+	let backs = 0;
+	const press = await mount(
+		t,
+		messageShortcuts({
+			status: "received",
+			direction: "inbound",
+			runAction: () => {},
+			handleReply: () => {},
+			forward: () => {},
+			canReplyAll: false,
+			back: () => (backs += 1),
+		}),
+	);
+	assert.equal(press("U", { shiftKey: true }), false);
+	assert.equal(backs, 0);
+	// Symbols typed with Shift still work.
+	assert.equal(press("#", { shiftKey: true }), true);
+	assert.equal(press("!", { shiftKey: true }), true);
 });

@@ -35,6 +35,7 @@ function mailKeyHints(glass: boolean): ShortcutHint[] {
 			forward: noop,
 			canReplyAll: true,
 			back: noop,
+			close: glass ? noop : undefined,
 			print: noop,
 		}),
 	];

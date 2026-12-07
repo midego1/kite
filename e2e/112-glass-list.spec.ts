@@ -349,7 +349,9 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 	// The ⋯ sheet lists every row action, the star among them.
 	await first.getByRole("button", { name: /^More actions for/ }).click();
 	await expect(page.getByRole("dialog").getByRole("button", { name: /^(Star|Unstar)$/ })).toBeVisible();
-	const inSheet = page.getByRole("dialog").getByTestId("message-mailbox-label");
+	// The row's tag alone carries the test id; the sheet's copy of it must not answer to it too.
+	await expect(page.getByRole("dialog").getByTestId("message-mailbox-label")).toHaveCount(0);
+	const inSheet = page.getByRole("dialog").locator(".row-sheet-mailbox [data-label-variant='tag']");
 	await expect(inSheet).toContainText(address.split("@")[0]);
 	expect(await nameWidth(inSheet.locator(".glass-row-box-name"))).toBeGreaterThan(10);
 	await page.keyboard.press("Escape");

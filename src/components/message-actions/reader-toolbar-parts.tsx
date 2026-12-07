@@ -73,6 +73,8 @@ export function NotesMoreItem({
 
 type LeadItemsProps = {
 	isMobile: boolean;
+	/** The glass reader's phone bar keeps Archive and Mark itself, and leaves Report spam to this menu. */
+	glass?: boolean;
 	/** Whether a toolbar action moved into the menu because the row had no room for it. */
 	overflowed: (id: string) => boolean;
 	canReplyAll: boolean;
@@ -88,15 +90,24 @@ type LeadItemsProps = {
 	onAction: (action: BulkMessageAction) => void;
 };
 
+/** Which of Archive, Reply all, Mark and Report spam the menu holds for the row. */
+function leadItemFlags({ isMobile, glass, overflowed, canReplyAll }: LeadItemsProps) {
+	const classicMobile = isMobile && !glass;
+	return {
+		showArchive: classicMobile || overflowed("archive"),
+		showReplyAll: canReplyAll && (isMobile || overflowed("replyAll")),
+		showMark: classicMobile || overflowed("mark"),
+		showSpam: overflowed("spam") || (isMobile && !!glass),
+	};
+}
+
 /** The first entries of "More actions": on a phone the ones the row never holds, and on any width whichever of the
  * row's actions did not fit. */
 export function ReaderMoreLeadItems(props: LeadItemsProps) {
 	const t = useT();
-	const { isMobile, overflowed, read } = props;
-	const showArchive = isMobile || overflowed("archive");
-	const showReplyAll = props.canReplyAll && (isMobile || overflowed("replyAll"));
-	const showMark = isMobile || overflowed("mark");
-	const any = showArchive || showReplyAll || showMark || ["reply", "spam"].some(overflowed);
+	const { overflowed, read } = props;
+	const { showArchive, showReplyAll, showMark, showSpam } = leadItemFlags(props);
+	const any = showArchive || showReplyAll || showMark || showSpam || overflowed("reply");
 	return (
 		<>
 			{overflowed("reply") && (
@@ -132,7 +143,7 @@ export function ReaderMoreLeadItems(props: LeadItemsProps) {
 					{t("Reply all")}
 				</button>
 			)}
-			{isMobile && props.canForward && (
+			{props.isMobile && props.canForward && (
 				<button type="button" className={MORE_ITEM_CLASS} disabled={props.answerDisabled} onClick={props.onForward}>
 					<Forward className="h-4 w-4 rtl:-scale-x-100" />
 					{t("Forward")}
@@ -149,7 +160,7 @@ export function ReaderMoreLeadItems(props: LeadItemsProps) {
 					{read ? t("Mark as unread") : t("Mark as read")}
 				</button>
 			)}
-			{overflowed("spam") && (
+			{showSpam && (
 				<button
 					type="button"
 					className={MORE_ITEM_CLASS}

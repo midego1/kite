@@ -1,9 +1,12 @@
 "use client";
 
+import { AlertTriangle } from "lucide-react";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Notice } from "@/components/ui/notice";
 import { useT } from "@/lib/i18n/use-t";
 import type { Translate } from "@/lib/i18n/i18n-types";
 import type { SenderAuthConcern, SenderAuthWarning } from "./sender-auth-warning-types";
+import { GlassNotice } from "./glass-notice";
 
 function concernText(t: Translate, concern: SenderAuthConcern, spoofedContact: string | true | null): string {
 	switch (concern) {
@@ -40,7 +43,27 @@ export function SenderAuthWarningNotice({
 	alignWide: boolean;
 }) {
 	const t = useT();
+	const glass = useGlassInbox();
 	if (!warning) return null;
+	const concerns = (
+		<ul className="list-disc space-y-0.5 ps-5">
+			{warning.concerns.map((concern) => (
+				<li key={concern}>{concernText(t, concern, warning.spoofedContact)}</li>
+			))}
+		</ul>
+	);
+	if (glass)
+		return (
+			<GlassNotice
+				tone="warn"
+				icon={AlertTriangle}
+				term={t("This sender couldn't be fully verified")}
+				role="status"
+				data-sender-auth-warning
+			>
+				{concerns}
+			</GlassNotice>
+		);
 	return (
 		<div className={alignWide ? "px-3 sm:px-6 sm:ps-16" : "px-3 sm:px-6 sm:ps-10"}>
 			<Notice
@@ -49,11 +72,7 @@ export function SenderAuthWarningNotice({
 				className="my-2"
 				data-sender-auth-warning
 			>
-				<ul className="list-disc space-y-0.5 ps-5">
-					{warning.concerns.map((concern) => (
-						<li key={concern}>{concernText(t, concern, warning.spoofedContact)}</li>
-					))}
-				</ul>
+				{concerns}
 			</Notice>
 		</div>
 	);

@@ -60,6 +60,16 @@ export function getInboxUnreadDelta(rows: UnreadRow[], readValue: boolean | null
 	return readValue ? -flipped : flipped;
 }
 
+/**
+ * The row after its own message was opened. Opening marks that one message read, so a conversation row keeps its
+ * other unread messages. A row that is already read came from a refresh that counted this, and stays as it is.
+ */
+export function withOpenedRead<T extends { read: boolean; threadUnread?: number }>(row: T): T {
+	if (row.read) return row;
+	if (row.threadUnread === undefined) return { ...row, read: true };
+	return { ...row, read: true, threadUnread: Math.max(0, row.threadUnread - 1) };
+}
+
 /** The row after a read or unread action, with a conversation row's unread count to match. */
 export function withReadState<T extends UnreadRow>(row: T, readValue: boolean): T {
 	if (!row.threadMessageIds) return { ...row, read: readValue };

@@ -6,7 +6,12 @@ import { useSyncedState } from "@/hooks/use-synced-state";
 import { LIST_SUMMARIES_PREFERENCE } from "@/components/appearance-preferences";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
 import { revertCachedMessageRead, setCachedMessageRead } from "@/lib/messages/detail-cache";
-import { affectsInboxUnreadCount, getInboxUnreadDelta, withReadState } from "@/lib/messages/thread-unread-utils";
+import {
+	affectsInboxUnreadCount,
+	getInboxUnreadDelta,
+	withOpenedRead,
+	withReadState,
+} from "@/lib/messages/thread-unread-utils";
 import { reportListActionError } from "./list-action-toast";
 import { rememberOpenedUnreadMessage } from "./message-detail-navigation-utils";
 import { dispatchMessageCountsDelta, toggleMessageStar } from "./message-list-row-actions-utils";
@@ -28,9 +33,10 @@ export function useMessageListRow({
 	canManage = true,
 	onMessageAction,
 	onRowClick,
+	onOpenedRead,
 }: Pick<
 	MessageListRowProps,
-	"message" | "config" | "currentAccountName" | "canManage" | "onMessageAction" | "onRowClick"
+	"message" | "config" | "currentAccountName" | "canManage" | "onMessageAction" | "onRowClick" | "onOpenedRead"
 >) {
 	const { read, threadUnread, change: changeRead } = useOwnReadState(message);
 	const [starred, setStarred] = useSyncedState(message.starred);
@@ -73,14 +79,14 @@ export function useMessageListRow({
 		rememberOpenedUnreadMessage(message.id);
 		// The reader's request starts with this click and may answer before the change lands.
 		setCachedMessageRead(message.id, true);
-		const settle = changeRead({
-			read: true,
-			threadUnread: threadUnread === undefined ? undefined : Math.max(0, threadUnread - 1),
-		});
+		const settle = changeRead(withOpenedRead({ read, threadUnread }));
 		const inboxUnreadDelta = getInboxUnreadDelta([{ direction: message.direction, read }], true, affectsInboxCount);
 		if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
 		void runBulkMessageAction([message.id], "read", false).then(
-			() => settle(true),
+			() => {
+				settle(true);
+				onOpenedRead?.(message.id);
+			},
 			() => {
 				revertCachedMessageRead(message.id);
 				settle(false);

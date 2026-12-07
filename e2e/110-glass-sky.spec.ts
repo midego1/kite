@@ -61,9 +61,10 @@ test("the sky drifts behind sheets of glass, at night by default, without consol
 	// The sky is on the page itself too, so a hard load never shows white while the sky's chunk is on its way.
 	await expect(html(page)).toHaveCSS("background-image", /linear-gradient/);
 	await expect(page.locator("body")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-	// The rail is smoked, the list frosted, the reader beside them bright.
+	// The rail is smoked, the list frosted, and the reader with nothing open is clear glass.
 	await expect(sheets(page, "far").filter({ has: page.getByRole("navigation") })).toHaveCount(1);
-	await expect(sheets(page, "near")).toHaveCount(1);
+	await expect(sheets(page, "clear")).toHaveCount(1);
+	await expect(sheets(page, "near")).toHaveCount(0);
 	await expect.poll(() => running(page)).toContain("glass-drift-a");
 	expect(await running(page)).toEqual(expect.arrayContaining(["glass-sway", "glass-tilt", "glass-drift-c"]));
 
@@ -106,6 +107,7 @@ test("on a sheet the faint greys of text and borders take the design's ink, and 
 	page,
 }) => {
 	await openInbox(page);
+	await openMessage(page, "Cannot access workspace");
 	await expect(sheets(page, "near")).toHaveCount(1);
 	const read = await page.evaluate(() => {
 		const probe = (parent: Element) => {

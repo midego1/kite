@@ -67,3 +67,22 @@ test("the Notes label is part of the measure key, empty without notes", () => {
 	assert.equal(toolbarNotesLabel({ label: "2 notes" }), "2 notes");
 	assert.equal(toolbarNotesLabel(undefined), "");
 });
+
+test("the glass row keeps Reply, Archive and Snooze at every width, and a draft has no Reply", () => {
+	const phone = { isMobile: true, canReplyAll: true, snoozable: true, glass: true };
+	assert.deepEqual(readerInlineActionIds(phone), ["reply", "archive", "snooze", "mark"]);
+	assert.deepEqual(readerInlineActionIds({ ...phone, isMobile: false, notes: true }), [
+		"reply",
+		"archive",
+		"snooze",
+		"mark",
+		"replyAll",
+		"move",
+		"spam",
+		"notes",
+	]);
+	assert.deepEqual(
+		readerInlineActionIds({ isMobile: false, canReplyAll: false, snoozable: false, glass: true, draft: true }),
+		["archive", "mark", "move", "spam"],
+	);
+});

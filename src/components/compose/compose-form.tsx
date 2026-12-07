@@ -63,6 +63,7 @@ import { isPastScheduledSend } from "@/lib/email/undo-send-utils";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment, ComposeThreading } from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import { attachFilesLabel, refusedAttachments } from "./compose-attachment-utils";
+import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
 import { useInlineSendLifecycle } from "./use-inline-send-lifecycle";
@@ -452,6 +453,7 @@ export function ComposeForm({
 		}
 		rememberFrom(selectedMailbox, selectedFrom);
 		if (sent.draftId) {
+			announceDraftRemoved(sent.draftId);
 			void authFetch(`/api/drafts/${sent.draftId}`, { method: "DELETE" }).finally(() => {
 				window.dispatchEvent(new Event("kite:messages-changed"));
 			});
@@ -584,6 +586,7 @@ export function ComposeForm({
 
 		resetComposer();
 		window.dispatchEvent(new Event("kite:messages-changed"));
+		announceDraftRemoved(id);
 
 		// A deleted reply is gone; nothing may offer to resume it.
 		if (inline) return inline.finish(id);

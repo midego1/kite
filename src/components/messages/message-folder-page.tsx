@@ -73,6 +73,7 @@ import { reportListActionError, reportReadOnlySkipped, reportSelectAllTruncated 
 import { MessageMailboxLabel } from "./message-mailbox-label";
 import { useMessageAccess } from "./use-message-access";
 import { useEmailPageTitle } from "./use-email-page-title";
+import { useListOpenedRead } from "./use-list-opened-read";
 import { groupListSections } from "./message-list-sections-utils";
 import { useT } from "@/lib/i18n/use-t";
 
@@ -160,6 +161,7 @@ export function MessageFolderPage({
 	const setSelectedMessages = selection?.setSelectedMessages ?? setInternalSelectedMessages;
 	const selectedIds = useMemo(() => selectedMessages.map((message) => message.id), [selectedMessages]);
 	const hasUnreadSelection = selectedMessages.some((message) => !message.read);
+	const noteOpenedRead = useListOpenedRead(updateMessages, setSelectedMessages);
 	const allVisibleSelected = messages.length > 0 && messages.every((message) => selectedIds.includes(message.id));
 	// In conversation view a row stands for every message of its thread in this
 	// folder, so actions and drags carry all of them.
@@ -659,6 +661,7 @@ export function MessageFolderPage({
 									updateSelectedMessage(messageId, true);
 								}}
 								onRowClick={selectRow}
+								onOpenedRead={noteOpenedRead}
 								onMessageAction={async (messageId, action, folderId) => {
 									if (action === "spam" && !(await confirmReportSpam(1))) return;
 									await runBulkMessageAction(

@@ -8,12 +8,31 @@ export function readerInlineActionIds(options: {
 	canReplyAll: boolean;
 	snoozable: boolean;
 	notes?: boolean;
+	/** The glass reader's row, which keeps Reply, Archive and Snooze at every width. */
+	glass?: boolean;
+	draft?: boolean;
 }) {
 	const notes = options.notes ? ["notes"] : [];
+	if (options.glass) return [...glassInlineActionIds(options), ...notes];
 	if (options.isMobile) return ["reply", "spam", ...notes];
 	const ids = options.canReplyAll ? ["replyAll", "archive"] : ["archive"];
 	if (options.snoozable) ids.push("snooze");
 	return [...ids, "move", "spam", "mark", ...notes];
+}
+
+function glassInlineActionIds(options: {
+	isMobile: boolean;
+	canReplyAll: boolean;
+	snoozable: boolean;
+	draft?: boolean;
+}) {
+	const ids = options.draft ? ["archive"] : ["reply", "archive"];
+	if (options.snoozable) ids.push("snooze");
+	ids.push("mark");
+	// A phone's bar holds these alone; the rest are in "More actions" there.
+	if (options.isMobile) return ids;
+	if (options.canReplyAll) ids.push("replyAll");
+	return [...ids, "move", "spam"];
 }
 
 /** The Notes button's name, part of the toolbar's measure key: the count changes its width. */

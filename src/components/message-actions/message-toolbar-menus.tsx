@@ -21,12 +21,15 @@ export function SnoozeToolbarButton({
 	snoozable,
 	disabled,
 	iconSize,
+	labelled,
 }: {
 	messageId: string;
 	/** Only received mail in the Inbox can be snoozed. */
 	snoozable: boolean;
 	disabled: boolean;
 	iconSize: number;
+	/** With its word beside the icon, as the glass reader's tools. */
+	labelled?: boolean;
 }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
@@ -35,8 +38,16 @@ export function SnoozeToolbarButton({
 		<Popover.Root open={open} onOpenChange={setOpen}>
 			<Tooltip label={open ? null : t("Snooze")}>
 				<Popover.Trigger asChild>
-					<Button type="button" variant="ghost" size="roundedSM" aria-label={t("Snooze")} disabled={disabled}>
+					<Button
+						type="button"
+						variant="ghost"
+						size="roundedSM"
+						data-labelled={labelled || undefined}
+						aria-label={t("Snooze")}
+						disabled={disabled}
+					>
 						<Clock size={iconSize} />
+						{labelled && <span className="glass-tool-label">{t("Snooze")}</span>}
 					</Button>
 				</Popover.Trigger>
 			</Tooltip>

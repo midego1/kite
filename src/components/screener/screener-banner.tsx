@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { UserCheck } from "lucide-react";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Button } from "@/components/ui/button";
 import type { MailboxOption } from "@/components/mailbox-provider";
 import type { ScreenerDecision, ScreenerMessageStatus } from "@/lib/screener/screener-types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { decideScreenerSender, fetchScreenerMessageStatus } from "./screener-api";
+import { GlassScreenerNotice } from "./glass-screener-notice";
 
 /** Reader banner for a message whose sender waits for a Screener decision. */
 export function ScreenerBanner({
@@ -21,6 +23,7 @@ export function ScreenerBanner({
 	const messageId = message.id;
 	const [status, setStatus] = useState<{ messageId: string; value: ScreenerMessageStatus | null } | null>(null);
 	const [pending, setPending] = useState(false);
+	const glass = useGlassInbox();
 	// Mailboxes without the Screener have nothing to look up, so the reader makes no extra request for them.
 	const eligible =
 		message.direction === "inbound" && (message.status === SCREENING_STATUS || mailbox?.screener?.enabled === true);
@@ -48,6 +51,9 @@ export function ScreenerBanner({
 		setPending(false);
 		if (changed) setStatus({ messageId, value: { ...current!, pending: false } });
 	}
+
+	if (glass)
+		return <GlassScreenerNotice address={address} canManage={current.canManage} pending={pending} onDecide={decide} />;
 
 	return (
 		<div className={alignWide ? "px-3 sm:px-6 sm:ps-16" : "px-3 sm:px-6 sm:ps-10"}>

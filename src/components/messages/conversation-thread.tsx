@@ -270,14 +270,17 @@ export function ConversationMessageCard({
 	return (
 		<article
 			data-message-id={message.id}
+			data-expanded={expanded}
+			data-unread={!locallyRead}
 			className={cn(
+				"glass-msg",
 				// Each message is a section under a hairline, like the open one, as in Zero's reader.
 				"border-t border-neutral-200 bg-white px-4 transition-colors sm:px-7",
 				!expanded && "hover:bg-neutral-50",
 			)}
 		>
 			<div className="w-full">
-				<div className="flex w-full flex-wrap items-start gap-x-3 py-4">
+				<div className="glass-msg-line flex w-full flex-wrap items-start gap-x-3 py-4">
 					<button
 						type="button"
 						onClick={() => {
@@ -288,7 +291,7 @@ export function ConversationMessageCard({
 							void runSingleMessageAction(message.id, "read").catch(() => setLocallyRead(false));
 						}}
 						aria-expanded={expanded}
-						className="flex min-w-0 flex-1 basis-40 items-center gap-3 text-start cursor-pointer"
+						className="glass-msg-toggle flex min-w-0 flex-1 basis-40 items-center gap-3 text-start cursor-pointer"
 					>
 						<ContactAvatar
 							mailboxId={mailboxId}
@@ -296,13 +299,13 @@ export function ConversationMessageCard({
 							name={sender}
 							hasManagedAvatar={message.fromContactHasAvatar}
 							managedAvatarUrl={outbound && mailboxId ? `/api/mailboxes/${mailboxId}/avatar` : undefined}
-							className={expanded ? "mt-1" : ""}
+							className={cn("glass-msg-avatar", expanded && "mt-1")}
 						/>
-						<span className="min-w-0 flex-1">
-							<div className="flex flex-col">
+						<span className="glass-msg-text min-w-0 flex-1">
+							<div className="glass-msg-who flex flex-col">
 								<span
 									className={cn(
-										"reading-font truncate text-sm font-semibold mt-1",
+										"glass-msg-from reading-font truncate text-sm font-semibold mt-1",
 										locallyRead || outbound ? "text-neutral-900" : "font-semibold text-neutral-900",
 									)}
 								>
@@ -319,7 +322,7 @@ export function ConversationMessageCard({
 									dir="auto"
 									className={clsx(
 										!locallyRead ? "font-semibold" : "text-neutral-500",
-										"reading-font block truncate text-start text-[13px]",
+										"glass-msg-snip reading-font block truncate text-start text-[13px]",
 									)}
 								>
 									{message.snippet || t("No preview")}
@@ -328,7 +331,10 @@ export function ConversationMessageCard({
 						</span>
 					</button>
 					<span
-						className={clsx(!locallyRead ? "font-semibold" : "", "flex shrink-0 items-center gap-2 text-xs me-2 mt-2")}
+						className={clsx(
+							!locallyRead ? "font-semibold" : "",
+							"glass-msg-when flex shrink-0 items-center gap-2 text-xs me-2 mt-2",
+						)}
 					>
 						<ViaAccountChip message={message} filter className="font-medium" />
 						{attachments.length > 0 && (

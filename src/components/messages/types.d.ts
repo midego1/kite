@@ -77,6 +77,8 @@ export type RowActionsMenuProps = {
 	onAction: (action: RowMessageAction, folderId?: string) => Promise<void>;
 	/** Absent in the Snoozed folder, where a row cannot be starred. */
 	star?: { starred: boolean; icon: LucideIcon; onToggle: (event: MouseEvent<HTMLButtonElement>) => void };
+	/** Which mailbox the row belongs to, shown at the top of the sheet (the glass design). */
+	mailbox?: ReactNode;
 	/** The wide (single-line, desktop-style) row anchors the trigger differently than a stacked row. */
 	compact?: boolean;
 	/** Where a row that places the trigger itself puts it. */

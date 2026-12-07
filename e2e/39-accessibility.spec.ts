@@ -258,20 +258,27 @@ test("secondary text and the highlighted command meet AA contrast in Kite, Class
 	}
 });
 
-test("a ticked checkbox shows its tick in the default style, light and dark", async ({ page }) => {
+test("a ticked checkbox shows its tick in every style, light and dark", async ({ page }) => {
+	test.setTimeout(120_000);
 	await deliver("Ticked box");
-	for (const theme of ["light", "dark"]) {
-		await page.addInitScript((value) => {
-			localStorage.setItem("kite-theme", value);
-			localStorage.removeItem("kite-style");
-		}, theme);
-		await page.goto("/inbox");
-		const all = page.getByRole("checkbox", { name: "Select all visible messages" });
-		await expect(all).toBeEnabled();
-		await all.click();
-		await expect(all).toBeChecked();
-		// The tick is drawn in the box's own text colour, on its own fill.
-		expect(await ownContrast(all), `${theme} tick`).toBeGreaterThanOrEqual(3);
+	for (const style of ["kite", "lavender", "classic"]) {
+		for (const theme of ["light", "dark"]) {
+			await page.addInitScript(
+				([savedTheme, savedStyle]) => {
+					localStorage.setItem("kite-theme", savedTheme);
+					localStorage.setItem("kite-style", savedStyle);
+				},
+				[theme, style],
+			);
+			await page.goto("/inbox");
+			await expect(page.locator("html")).toHaveAttribute("data-style", style);
+			const all = page.getByRole("checkbox", { name: "Select all visible messages" });
+			await expect(all).toBeEnabled();
+			await all.click();
+			await expect(all).toBeChecked();
+			// The tick is drawn in the box's own text colour, on its own fill.
+			await expect.poll(() => ownContrast(all), `${style} ${theme} tick`).toBeGreaterThanOrEqual(3);
+		}
 	}
 });
 

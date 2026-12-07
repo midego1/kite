@@ -182,6 +182,8 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 					message={row.rowMessage}
 					party={row.party}
 					onAction={row.runRowAction}
+					// The row's tag can be a swatch alone; the sheet says the mailbox in words.
+					mailbox={props.mailboxLabel}
 					star={row.starToggle ? { starred: row.starred, icon: Star, onToggle: row.toggleStar } : undefined}
 					compact
 					className="glass-row-more"

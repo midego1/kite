@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, openMessage } from "./support/helpers";
 import { setScreener } from "./support/screener";
 
 // The glass design's reader: the clear and frosted pane, previous and next, Escape, the notices and their actions,
@@ -144,7 +144,7 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	await expect(sheet(page)).toHaveAttribute("data-glass-sheet", "clear", { timeout: 60_000 });
 	await expect(page.getByTestId("reading-pane-empty").getByRole("heading", { name: "No message open" })).toBeVisible();
 
-	await rowFor(page, "newest").getByRole("link").click();
+	await openMessage(page, subject("newest"));
 	await expect(heading(page, "newest")).toBeVisible();
 	await expect(sheet(page)).toHaveAttribute("data-glass-sheet", "near");
 	await expect(page.getByTestId("reader-mailbox")).toContainText(address);
@@ -166,6 +166,16 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	await page.getByRole("button", { name: "More actions", exact: true }).click();
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("button", { name: "Show original" })).toHaveCount(0);
+	await expect(page).toHaveURL(openId("newest"));
+	// Escape in an inline reply folds the reply away and leaves the message open.
+	await page
+		.locator(".glass-reply-row")
+		.getByRole("button", { name: /^Reply to/ })
+		.click();
+	const reply = page.getByRole("main").getByRole("region", { name: "Compose message" });
+	await reply.getByRole("textbox", { name: "Message body" }).click();
+	await page.keyboard.press("Escape");
+	await expect(reply).toHaveCount(0);
 	await expect(page).toHaveURL(openId("newest"));
 	// The menu hands focus back to its button, whose tooltip would take the next Escape for itself.
 	await page.mouse.move(5, 5);
@@ -298,8 +308,11 @@ test("a draft is continued from its notice or with r, never answered", async ({ 
 	await expect(notice).toContainText("Not sent yet.", { timeout: 60_000 });
 	await expect(page.getByRole("button", { name: /^Reply/ })).toHaveCount(0);
 
-	await page.keyboard.press("r");
-	await expect(page.getByLabel("Subject")).toHaveValue(subject("draft"));
+	// The notice can paint a moment before the reader's keys are bound.
+	await expect(async () => {
+		await page.keyboard.press("r");
+		await expect(page.getByLabel("Subject")).toHaveValue(subject("draft"), { timeout: 3_000 });
+	}).toPass({ timeout: 30_000 });
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -321,6 +334,19 @@ test("on a phone the actions are a bar at the bottom, and discarding the open dr
 		expect(box.y).toBeGreaterThan(844 - 90);
 	}
 	await expect(page.locator(".glass-reader-bar .reader-toolbar")).toHaveCount(0);
+	// At the narrowest phone the date of a folded message takes a line of its own, clear of the sender.
+	await page.setViewportSize({ width: 320, height: 700 });
+	await page.goto(`/inbox/${ids.get("third")}`);
+	const folded = page.locator('article.glass-msg[data-expanded="false"]').first();
+	await expect(folded).toBeVisible({ timeout: 60_000 });
+	const sender = (await folded.locator(".glass-msg-toggle").boundingBox())!;
+	const when = (await folded.locator(".glass-msg-when").boundingBox())!;
+	expect(when.y).toBeGreaterThanOrEqual(sender.y + sender.height - 1);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(`/inbox/${ids.get("newest")}`);
+	await expect(bar).toBeVisible({ timeout: 60_000 });
+
 	// In one column the reader lies on the page's glass, without the classic fill over it.
 	await expect(page.locator('[data-glass-reader="single"]')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

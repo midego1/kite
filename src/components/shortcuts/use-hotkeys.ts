@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import type { ShortcutDefinition } from "./types";
-import { findChordMatch, findSequenceMatch, isBrowserChord, isSpentKey } from "./use-hotkeys-utils";
+import { findChordMatch, findFieldEscape, findSequenceMatch, isBrowserChord, isSpentKey } from "./use-hotkeys-utils";
 
 /** Where bare-key shortcuts never fire; mark other areas that own their keys with `data-shortcuts-off`. */
 const SHORTCUT_FREE_ZONES =
@@ -92,12 +92,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 			}
 
 			if (isInput) {
-				if (e.key === "Escape") {
-					const esc = shortcutsRef.current.find(
-						(s) => s.key.toLowerCase() === "escape" || s.key.toLowerCase() === "esc",
-					);
-					if (esc) esc.action();
-				}
+				findFieldEscape(e, shortcutsRef.current, claimedByShortcut.has(e))?.action();
 				return;
 			}
 

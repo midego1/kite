@@ -62,12 +62,24 @@ export function getInboxUnreadDelta(rows: UnreadRow[], readValue: boolean | null
 
 /**
  * The row after its own message was opened. Opening marks that one message read, so a conversation row keeps its
- * other unread messages. A row that is already read came from a refresh that counted this, and stays as it is.
+ * other unread messages.
  */
 export function withOpenedRead<T extends { read: boolean; threadUnread?: number }>(row: T): T {
-	if (row.read) return row;
 	if (row.threadUnread === undefined) return { ...row, read: true };
 	return { ...row, read: true, threadUnread: Math.max(0, row.threadUnread - 1) };
+}
+
+/**
+ * A selected row once its message was opened, given what the row then has unread. A selected conversation counts as
+ * read once none of its messages is unread, whatever its own message says.
+ */
+export function selectionAfterOpen<T extends { read: boolean; threadUnread?: number }>(
+	selected: T,
+	threadUnread: number | undefined,
+): T {
+	const read = !threadUnread;
+	if (selected.threadUnread === undefined) return { ...selected, read };
+	return { ...selected, read, threadUnread: threadUnread ?? 0 };
 }
 
 /** The row after a read or unread action, with a conversation row's unread count to match. */

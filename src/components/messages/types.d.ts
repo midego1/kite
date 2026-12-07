@@ -52,7 +52,7 @@ export type MessageListRowProps = {
 	onRowClick?: (messageId: string, modifiers: RowClickModifiers | null) => void;
 	onMessageAction: (messageId: string, action: RowMessageAction, folderId?: string) => Promise<void>;
 	/** The request that marks an opened row read has landed. */
-	onOpenedRead?: (messageId: string) => void;
+	onOpenedRead?: (message: Message, threadUnread: number | undefined) => void;
 	dragMessageIds: string[];
 };
 

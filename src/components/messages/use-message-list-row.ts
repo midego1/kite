@@ -79,13 +79,14 @@ export function useMessageListRow({
 		rememberOpenedUnreadMessage(message.id);
 		// The reader's request starts with this click and may answer before the change lands.
 		setCachedMessageRead(message.id, true);
-		const settle = changeRead(withOpenedRead({ read, threadUnread }));
+		const opened = withOpenedRead({ read, threadUnread });
+		const settle = changeRead(opened);
 		const inboxUnreadDelta = getInboxUnreadDelta([{ direction: message.direction, read }], true, affectsInboxCount);
 		if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
 		void runBulkMessageAction([message.id], "read", false).then(
 			() => {
-				settle(true);
-				onOpenedRead?.(message.id);
+				// Not after a later change of this row's, such as marking it unread again.
+				if (settle(true)) onOpenedRead?.(message, opened.threadUnread);
 			},
 			() => {
 				revertCachedMessageRead(message.id);

@@ -36,6 +36,7 @@ import { ChatContext, ChatWelcome } from "./chat-welcome";
 import { AutoDraftProviderNote, ChatProviderNotice, chatProviderState, NO_PROVIDER } from "./external-provider-notice";
 import { CurrentEmailChip, useCurrentEmail } from "./current-email";
 import { useChatContentResize } from "./use-chat-content-resize";
+import { useChatsMenuDismiss } from "./use-chats-menu-dismiss";
 import { ConversationSkeleton } from "./conversation-skeleton";
 import { QueuedAgentMessages } from "./queued-messages";
 import { SendReview } from "./send-review";
@@ -263,20 +264,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 		};
 	}, [mailboxId, open, refresh]);
 
-	useEffect(() => {
-		const closeMenu = (event: PointerEvent) => {
-			if (menuRef.current && !menuRef.current.contains(event.target as Node)) menuRef.current.open = false;
-		};
-		const closeOnEscape = (event: KeyboardEvent) => {
-			if (event.key === "Escape" && menuRef.current?.open) menuRef.current.open = false;
-		};
-		document.addEventListener("pointerdown", closeMenu);
-		document.addEventListener("keydown", closeOnEscape);
-		return () => {
-			document.removeEventListener("pointerdown", closeMenu);
-			document.removeEventListener("keydown", closeOnEscape);
-		};
-	}, []);
+	useChatsMenuDismiss(menuRef);
 
 	useLayoutEffect(() => {
 		resizeAgentInput(inputRef.current);

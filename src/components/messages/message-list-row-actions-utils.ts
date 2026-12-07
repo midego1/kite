@@ -10,6 +10,7 @@ import {
 	zonedDateFields,
 } from "@/lib/time/utils";
 import { t } from "@/lib/i18n/translator";
+import { clearCachedMessageSnooze } from "@/lib/messages/detail-cache";
 
 export type SnoozePreset = {
 	label: string;
@@ -69,6 +70,7 @@ export function isMessageSnoozed(snoozedUntil?: string | null): boolean {
 export async function unsnoozeMessage(messageId: string) {
 	const response = await authFetch(`/api/messages/${messageId}/snooze`, { method: "DELETE" });
 	if (!response.ok) throw new Error("Unable to unsnooze message");
+	clearCachedMessageSnooze(messageId);
 	window.dispatchEvent(new Event("kite:messages-changed"));
 	announceMessagesLeftView({ kind: "unsnooze", ids: [messageId] });
 }

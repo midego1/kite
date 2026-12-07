@@ -12,6 +12,19 @@ export function isSpentKey(event: Pick<KeyboardEvent, "key" | "defaultPrevented"
 	return event.key === "Escape" && event.defaultPrevented && !claimedByShortcut;
 }
 
+/**
+ * The page shortcut for an Escape pressed in a field, unless the field has already used that press, such as the
+ * reply that Escape folds away.
+ */
+export function findFieldEscape(
+	event: Pick<KeyboardEvent, "key" | "defaultPrevented">,
+	shortcuts: ShortcutDefinition[],
+	claimedByShortcut = false,
+): ShortcutDefinition | undefined {
+	if (event.key !== "Escape" || isSpentKey(event, claimedByShortcut)) return undefined;
+	return shortcuts.find(({ key }) => ["escape", "esc"].includes(key.toLowerCase()));
+}
+
 /** A single printable character that is not a letter or digit, such as `#`, `/` or `€`. */
 function isTypedSymbol(key: string): boolean {
 	return [...key].length === 1 && !/[\p{L}\p{N}\s]/u.test(key);

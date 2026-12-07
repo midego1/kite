@@ -22,6 +22,7 @@ import { confirmReportSpam } from "@/components/messages/spam-report";
 import { messageShortcuts, reachableMessageShortcuts } from "./message-shortcuts";
 import { useMessageReply } from "./use-message-reply";
 import { useReadOnlyMail } from "./use-read-only-mail";
+import { useReaderActionState } from "./use-reader-action-state";
 import { ToolbarFolderButtons } from "./message-toolbar-menus";
 import { readerInlineActionIds, toolbarNotesLabel } from "./reader-toolbar-overflow-utils";
 import { useReaderToolbarOverflow } from "./use-reader-toolbar-overflow";
@@ -78,13 +79,14 @@ export function MessageActions({
 	translate,
 	print,
 	notes,
+	actionState,
 }: MessageActionsProps) {
 	const t = useT();
 	const router = useRouter();
 	const isMobile = useIsMobile();
 	const { shortcutsEnabled } = useShortcuts();
-	const [pendingAction, setPendingAction] = useState<BulkMessageAction | "unsubscribe" | "block" | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const ownActionState = useReaderActionState();
+	const { pendingAction, setPendingAction, error, setError } = actionState ?? ownActionState;
 	const [moreOpen, setMoreOpen] = useState(false);
 	const [sourceOpen, setSourceOpen] = useState(false);
 	const [snoozeExpanded, setSnoozeExpanded] = useState(false);
@@ -117,7 +119,7 @@ export function MessageActions({
 				setPendingAction(null);
 			}
 		},
-		[messageId, leaveReader, router, rowMessageIds],
+		[messageId, leaveReader, router, rowMessageIds, setPendingAction, setError],
 	);
 
 	// In Trash and Spam the delete button removes the message for good instead of

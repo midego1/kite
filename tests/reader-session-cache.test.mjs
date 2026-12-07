@@ -117,3 +117,13 @@ test("a read that did not land leaves the server's answer in charge", () => {
 	const answered = { ...detail("m-4", "Later answer"), message: { id: "m-4", subject: "Later answer", read: true } };
 	assert.equal(cache.withLocalRead("m-4", answered).message.read, true);
 });
+
+test("waking a snoozed message takes the snooze out of the cached detail", () => {
+	const snoozed = detail("m-3", "Snoozed");
+	snoozed.message.snoozedUntil = "2027-01-01T00:00:00.000Z";
+	cache.rememberMessageDetail("m-3", snoozed, "owner");
+	cache.clearCachedMessageSnooze("m-3");
+	assert.equal(cache.getCachedMessageDetail("m-3").message.snoozedUntil, null);
+	cache.clearCachedMessageSnooze("never-opened");
+	assert.equal(cache.getCachedMessageDetail("never-opened"), undefined);
+});

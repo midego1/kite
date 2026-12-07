@@ -5,6 +5,7 @@ import { useKeyChanged } from "@/hooks/use-synced-state";
 import { MarkAsRead } from "@/components/mark-read";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { MessageActions } from "@/components/message-actions/message-actions";
+import { useReaderActionState } from "@/components/message-actions/use-reader-action-state";
 import { MessageAttachmentViewer } from "@/components/message-attachment-viewer";
 import { MessageAttachmentsSection } from "@/components/messages/message-attachments-section";
 import { MessageDetailSkeleton } from "@/components/page-skeletons";
@@ -99,6 +100,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const { scrollRef, handleScroll } = useMessageContentScroll(messageId, loading);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
+	const actionState = useReaderActionState(messageId);
 	const notesAction = useReaderNotesAction(notes);
 	const hideTriageSummary = showsCurrentSummary(summary.state, summary.hidden);
 	const threadTranslationState = translationAvailability(summary.state);
@@ -231,6 +233,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			translate={translation.menu}
 			print={print}
 			notes={notesAction}
+			actionState={glass ? actionState : undefined}
 		/>
 	);
 	const messageMenu = (

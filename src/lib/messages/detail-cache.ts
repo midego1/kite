@@ -57,6 +57,12 @@ export function revertCachedMessageRead(messageId: string): void {
 	setCachedRead(messageId, false);
 }
 
+/** A snoozed message was woken: a later open from the cache must not say it is still snoozed. */
+export function clearCachedMessageSnooze(messageId: string): void {
+	const cached = detailCache.get(messageId);
+	if (cached?.message) detailCache.set(messageId, { ...cached, message: { ...cached.message, snoozedUntil: null } });
+}
+
 /**
  * Keeps a detail the reader got from elsewhere (the thread response), for the assistant and the next open, unless
  * the account changed since `sessionKey` asked for it: a switch clears the cache, and an answer that comes in later

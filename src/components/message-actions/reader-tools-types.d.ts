@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { MoveMessageActionItem, ReplyMode } from "./types";
 
@@ -28,4 +28,11 @@ export type ReaderToolsProps = {
 	/** Delete forever in Trash and Spam, a move to Trash elsewhere. */
 	trash: { forever: boolean; label: string; run: () => void };
 	notes: ReactNode;
+};
+
+export type ReaderActionState = {
+	pendingAction: BulkMessageAction | "unsubscribe" | "block" | null;
+	setPendingAction: Dispatch<SetStateAction<ReaderActionState["pendingAction"]>>;
+	error: string | null;
+	setError: Dispatch<SetStateAction<string | null>>;
 };

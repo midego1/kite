@@ -161,7 +161,7 @@ export function MessageFolderPage({
 	const setSelectedMessages = selection?.setSelectedMessages ?? setInternalSelectedMessages;
 	const selectedIds = useMemo(() => selectedMessages.map((message) => message.id), [selectedMessages]);
 	const hasUnreadSelection = selectedMessages.some((message) => !message.read);
-	const noteOpenedRead = useListOpenedRead(updateMessages, setSelectedMessages);
+	const noteOpenedRead = useListOpenedRead(messages, updateMessages, setSelectedMessages);
 	const allVisibleSelected = messages.length > 0 && messages.every((message) => selectedIds.includes(message.id));
 	// In conversation view a row stands for every message of its thread in this
 	// folder, so actions and drags carry all of them.

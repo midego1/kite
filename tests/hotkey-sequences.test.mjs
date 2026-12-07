@@ -19,7 +19,7 @@ await build({
 	target: "node22",
 	logLevel: "silent",
 });
-const { findChordMatch, findSequenceMatch, isBrowserChord, isSpentKey } = await import(
+const { findChordMatch, findFieldEscape, findSequenceMatch, isBrowserChord, isSpentKey } = await import(
 	pathToFileURL(join(bundleDirectory, "entry.mjs")).href
 );
 
@@ -104,4 +104,12 @@ test("a Cmd/Ctrl chord matches only the modifiers its shortcut names", () => {
 		]),
 		undefined,
 	);
+});
+
+test("Escape in a field reaches the page only while the field has not used it", () => {
+	const shortcuts = [{ key: "e" }, { key: "Escape" }];
+	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: false }, shortcuts), shortcuts[1]);
+	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: true }, shortcuts), undefined);
+	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: true }, shortcuts, true), shortcuts[1]);
+	assert.equal(findFieldEscape({ key: "e", defaultPrevented: false }, shortcuts), undefined);
 });

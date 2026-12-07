@@ -16,7 +16,7 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { GET as listMessages } from "./src/app/api/messages/route.ts";
-			export { affectsInboxUnreadCount, getInboxUnreadDelta, groupThreadMembers, withOpenedRead, withReadState } from "./src/lib/messages/thread-unread-utils.ts";
+			export { affectsInboxUnreadCount, getInboxUnreadDelta, groupThreadMembers, selectionAfterOpen, withOpenedRead, withReadState } from "./src/lib/messages/thread-unread-utils.ts";
 			export { assertNothingSkipped, describePermanentDeleteResult, PartialDeleteError } from "./src/lib/messages/permanent-delete-utils.ts";
 			export { clearMessageListCache, fetchMessageList, getCachedMessageList, markMessagesReadInCaches } from "./src/hooks/utils.ts";
 		`,
@@ -249,7 +249,12 @@ test("opening a row marks that one message read, not the rest of its conversatio
 	const conversation = { id: "b", read: false, threadUnread: 3, threadMessageIds: ["b", "c", "d"] };
 	assert.deepEqual(m.withOpenedRead(conversation), { ...conversation, read: true, threadUnread: 2 });
 	assert.equal(m.withOpenedRead({ read: false, threadUnread: 0 }).threadUnread, 0);
-	// A refresh that arrives before the row hears back has already counted the opened message.
-	const refreshed = { ...conversation, read: true, threadUnread: 2 };
-	assert.equal(m.withOpenedRead(refreshed), refreshed);
+});
+
+test("a selected row takes what the opened row has unread instead of counting down", () => {
+	// Selected after a refresh had already counted the opening: one older message is still unread.
+	const selected = { id: "b", read: false, threadUnread: 1 };
+	assert.deepEqual(m.selectionAfterOpen(selected, 1), selected);
+	assert.deepEqual(m.selectionAfterOpen({ ...selected, threadUnread: 3 }, 0), { id: "b", read: true, threadUnread: 0 });
+	assert.deepEqual(m.selectionAfterOpen({ id: "a", read: false }, undefined), { id: "a", read: true });
 });

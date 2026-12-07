@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.07.0] - 2026-12-07
+
+### Changed
+
+- Kite checks who you are and which mailboxes you can open with fewer trips to the database, so pages and actions start answering a little sooner, most of all when you are far from where the database runs.
+- Kite on Cloudflare now lets Cloudflare run it closer to your database when that is faster. How much this helps depends on where you and your database are; if you keep your own Cloudflare settings file, see [Worker placement](https://github.com/midego1/kite/blob/main/docs/operations.md#worker-placement).
+
+### Security
+
+- Next.js, part of the software Kite is built on, is updated to 16.4.6, which includes fixes for seven published security issues.
+- React, part of the software Kite is built on, is updated to 19.3.1, which fixes a critical published security issue in how pages are sent from the server.
+
 ## [2026.11.17.2] - 2026-11-17
 
 ### Changed

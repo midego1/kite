@@ -276,6 +276,13 @@ test("a message that takes the list's place still leaves a way to the drawer", a
 	await listed(narrow.page, subjects.home).click();
 	await expect(narrow.page.getByRole("button", { name: "Back to Inbox" })).toBeVisible();
 	await drawerWorks(narrow.page);
+	// Choosing a mailbox there closes the message, and its button with it: focus goes to the list's.
+	const menu = narrow.page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
+	await menu.click();
+	await mailbox(narrow.page, /Work desk/).click();
+	await expect(listed(narrow.page, subjects.work)).toBeVisible();
+	await expect(narrow.page.getByRole("button", { name: "Back to Inbox" })).toHaveCount(0);
+	await expect(menu).toBeFocused();
 	await narrow.page.context().close();
 
 	// A touch tablet keeps the list beside the message: the list carries the button, and once hidden the reader does.
@@ -309,6 +316,65 @@ test("the rail is walked by Tab in the order it is read, with a ring that shows 
 	await work.focus();
 	await page.keyboard.press("Enter");
 	await expect(work).toHaveAttribute("aria-pressed", "true");
+	await page.context().close();
+});
+
+test("what the rail opens lies above its drawer, or takes its place", async ({ browser }) => {
+	for (const { width, phone } of [
+		{ width: 900, phone: false },
+		{ width: 390, phone: true },
+	]) {
+		const { page, errors } = await openPage(browser, { width, height: 844, phone });
+		await openInbox(page);
+		const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
+		const drawer = page.getByRole("dialog", { name: "Menu" });
+
+		// The new folder dialog belongs to the drawer, so the drawer stays and the dialog is above it.
+		await menu.click();
+		await drawer.getByRole("button", { name: "Create folder", exact: true }).click();
+		const create = page.getByRole("dialog", { name: "Create folder" });
+		const name = create.getByRole("textbox").first();
+		await name.click();
+		await name.fill("Not kept");
+		await create.getByRole("button", { name: "Create folder", exact: true }).click({ trial: true });
+		await page.keyboard.press("Escape");
+		await expect(create).toHaveCount(0);
+		await expect(drawer).toBeVisible();
+
+		// The assistant takes the drawer's place.
+		await drawer.getByRole("button", { name: "Open email assistant" }).click();
+		await expect(drawer).toHaveCount(0);
+		const assistant = page.getByRole("region", { name: "Email assistant" });
+		await assistant.getByRole("button", { name: "Close assistant" }).click();
+		await expect(assistant).toHaveCount(0);
+
+		// So does the list of shortcuts, which keeps the focus and hands it back to the menu button.
+		await menu.click();
+		await drawer.getByRole("button", { name: /^Shortcuts/ }).click();
+		await expect(drawer).toHaveCount(0);
+		const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
+		await expect.poll(() => help.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+		await page.keyboard.press("Escape");
+		await expect(help).toHaveCount(0);
+		await expect(menu).toBeFocused();
+
+		expect(errors).toEqual([]);
+		await page.context().close();
+	}
+});
+
+test("a count on the collapsed rail keeps white digits in the dark theme", async ({ browser }) => {
+	// The tests above read what was delivered, so one more makes sure the Inbox has a count.
+	await deliverInbound(user.api, { from: "sender@outside.test", to: homeAddress, subject: `${subjects.home} again` });
+	const { page } = await openPage(browser, { theme: "dark" });
+	await openInbox(page);
+	await expect(page.locator("html")).toHaveAttribute("data-style", "kite");
+	await page.getByRole("button", { name: "Collapse menu", exact: true }).click();
+	const badge = rail(page).locator("span.bg-blue-600.text-white").first();
+	await expect(badge).toBeVisible();
+	await expect(badge).toHaveCSS("color", "rgb(255, 255, 255)");
+	await expect(badge).toHaveCSS("background-color", "rgb(66, 99, 235)");
+	await page.getByRole("button", { name: "Expand menu", exact: true }).click();
 	await page.context().close();
 });
 

@@ -316,6 +316,9 @@ test("the sky pauses in a hidden tab and after a minute without input", () => {
 	assert.equal(seen.length, 4, "nothing resumes it while hidden");
 	document.visibilityState = "visible";
 	listeners.get("visibilitychange")();
+	advance(SKY_SCROLL_QUIET_MS - 1);
+	assert.equal(seen.length, 4, "shown again straight after a scroll, it waits the quiet period out");
+	advance(1);
 	assert.deepEqual(seen, [false, true, false, true, false]);
 
 	advance(60_000);

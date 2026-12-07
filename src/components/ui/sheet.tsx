@@ -18,6 +18,7 @@ export function SheetContent({
 	closeLabel = "Close",
 	portal = true,
 	returnFocusTo,
+	afterReturnFocus,
 	...props
 }: React.ComponentPropsWithoutRef<typeof SheetPrimitive.Content> & {
 	/** The edge it slides in from, along the reading direction. */
@@ -27,6 +28,8 @@ export function SheetContent({
 	portal?: boolean;
 	/** The element focus returns to on close, for a sheet opened by a button outside its Root. */
 	returnFocusTo?: () => HTMLElement | null;
+	/** Runs once the sheet has closed and focus is back. */
+	afterReturnFocus?: () => void;
 }) {
 	const Container = portal ? SheetPrimitive.Portal : React.Fragment;
 	const returnFocus = useReturnFocus(returnFocusTo);
@@ -41,6 +44,10 @@ export function SheetContent({
 					className,
 				)}
 				{...returnFocus}
+				onCloseAutoFocus={(event) => {
+					returnFocus.onCloseAutoFocus(event);
+					afterReturnFocus?.();
+				}}
 				{...props}
 			>
 				{children}

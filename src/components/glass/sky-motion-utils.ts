@@ -79,7 +79,8 @@ export function watchSkyActivity(
 	};
 	const scroll = () => {
 		lastInput = lastScroll = host.now();
-		if (hidden() || scrolling) return;
+		// A hidden tab is already held still; the quiet period still starts, so showing it again waits the rest out.
+		if (scrolling) return;
 		scrolling = true;
 		set(true);
 		// The pending timer waits for idleness, which is much further off than the end of this scroll.

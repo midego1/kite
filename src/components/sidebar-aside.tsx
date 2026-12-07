@@ -3,6 +3,7 @@
 import { Menu } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { runDrawerHandoff } from "./glass/drawer-handoff";
 import { GlassSheet } from "./glass/glass-sheet";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
@@ -33,6 +34,7 @@ export function SidebarAside({ children, className }: { children: ReactNode; cla
 				<SheetContent
 					portal={false}
 					returnFocusTo={menuButton}
+					afterReturnFocus={runDrawerHandoff}
 					side="start"
 					closeLabel="Close menu"
 					aria-describedby={undefined}

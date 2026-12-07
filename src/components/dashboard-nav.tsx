@@ -25,6 +25,7 @@ import { DEFAULT_FOLDER_COLOR, FOLDER_COLOR_OPTIONS } from "@/lib/folders/colors
 import type { FolderColor } from "@/lib/folders/types";
 import { NavItem } from "./components-nav";
 import { FolderNavItem } from "./folders/folder-nav-item";
+import { ABOVE_SHEET } from "./folders/folder-dialogs";
 import type { NavLink } from "./components-nav-types";
 import type { CustomFolder } from "./dashboard-nav-types";
 import { folderSectionState, getFolderNavCount, moveMessagesToSystemFolder } from "./dashboard-nav-utils";
@@ -315,7 +316,7 @@ export function DashboardNav({
 									<Plus className="h-4 w-4" />
 								</button>
 							</DialogTrigger>
-							<DialogContent>
+							<DialogContent overlayClassName={ABOVE_SHEET} className={ABOVE_SHEET}>
 								<DialogHeader>
 									<DialogTitle>{t("Create folder")}</DialogTitle>
 									<DialogDescription>{folderTarget.description}</DialogDescription>

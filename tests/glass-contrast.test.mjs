@@ -235,8 +235,12 @@ for (const [theme, night] of Object.entries(THEMES)) {
 			const pill = filled(color("--rail-pill"), paper);
 			for (const ink of ["--rail-pill-ink", "--rail-pill-ink-2"]) atLeast(4.5, color(ink), pill, ink);
 		}
-		const white = parseColor("#ffffff");
-		atLeast(4.5, white, { name: "--rail-accent", color: color("--rail-accent") }, "a badge's digits");
+		atLeast(
+			4.5,
+			color("--rail-badge-ink"),
+			{ name: "--rail-accent", color: color("--rail-accent") },
+			"a badge's digits",
+		);
 		atLeast(4.5, color("--on-dark"), { name: "--rail-solid", color: color("--rail-solid") }, "the ⋯ button");
 	});
 

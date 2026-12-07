@@ -153,6 +153,7 @@
 	--rail-pill-ink-2: oklch(0.39 0.055 272);
 	--rail-solid: oklch(0.34 0.07 270);
 	--rail-accent: #4263eb;
+	--rail-badge-ink: #fff;
 	--rail-swatch-share: 40%;
 	--rail-swatch-toward: #fff;
 	--shade: oklch(0.14 0.015 272 / 0.4);
@@ -724,6 +725,14 @@
 /* A count badge and a toggle that is on. The specificity is above the dark Kite style's white primary. */
 :root[data-inbox="glass"] [data-glass-sheet="far"] [data-rail-ink] :is(.bg-blue-600, .hover\:bg-blue-600:hover) {
 	background-color: var(--rail-accent);
+}
+
+/* The badge's digits stay white there too: the dark Kite style turns a primary's label dark. */
+:root[data-inbox="glass"]
+	[data-glass-sheet="far"]
+	[data-rail-ink]
+	:is(.bg-blue-600, .hover\:bg-blue-600:hover).text-white {
+	color: var(--rail-badge-ink);
 }
 
 /* Notices keep the theme's own colours, on a solid surface. */

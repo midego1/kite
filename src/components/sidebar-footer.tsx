@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { BUILD_TIME, BUILD_VERSION_LABEL } from "@/lib/build-version";
 import { formatBuildTime } from "@/lib/build-version-utils";
 import { ChangelogDialog } from "./changelog-dialog";
+import { useDrawerHandoff } from "./glass/drawer-handoff";
 import { useSidebar } from "./sidebar-state";
 import { useShortcuts } from "./shortcuts";
 import Link from "next/link";
@@ -68,6 +69,7 @@ export function SidebarFooter({ extra, notices }: { extra?: ReactNode; notices?:
 	const t = useT();
 	const { minimal } = useSidebar();
 	const { openHelpModal, shortcutsEnabled, shortcutsPreferenceLoading } = useShortcuts();
+	const handOff = useDrawerHandoff();
 	const [changelogOpen, setChangelogOpen] = useState(false);
 	const [updatedLabel, setUpdatedLabel] = useState<string | null>(null);
 
@@ -98,7 +100,7 @@ export function SidebarFooter({ extra, notices }: { extra?: ReactNode; notices?:
 					{shortcutsEnabled && !shortcutsPreferenceLoading && (
 						<button
 							type="button"
-							onClick={openHelpModal}
+							onClick={() => handOff(openHelpModal)}
 							className="flex items-center justify-between w-full px-2.5 py-1.5 text-xs text-neutral-500 hover:text-neutral-800 hover:bg-neutral-200/60 rounded-lg transition-colors"
 						>
 							<span className="flex items-center gap-1.5">

@@ -46,6 +46,7 @@ import { useConversationView } from "@/components/messages/use-conversation-view
 import { orderForPrint } from "@/components/messages/print/print-document-utils";
 import type { MessageAttachment, MessageDetailResponse } from "./types";
 import { fetchMessageDetail, getCachedMessageDetailForDisplay, getMessageHeaderParties } from "./utils";
+import { getClientSessionKey } from "@/lib/auth/client";
 import { rememberMessageDetail, withLocalRead } from "@/lib/messages/detail-cache";
 import { fetchReaderThread } from "@/components/messages/reader-thread";
 import { detailFromThread } from "@/components/messages/reader-thread-utils";
@@ -66,16 +67,16 @@ import { SenderAuthWarningNotice } from "@/components/messages/sender-auth-warni
 import { SenderAuthBadge } from "@/components/messages/sender-auth-badge";
 import { deriveSenderAuthWarning } from "@/components/messages/sender-auth-warning-utils";
 
-/**
- * The open message, its conversation and everything around them. The folder's `MessageSplitLayout` draws it for the
- * message the address names, so opening one is a client-side change of address and no server navigation.
- */
 /** The cached message when it can be shown before its request answers: it has its body. */
 function shownFromCache(messageId: string): MessageDetailResponse | null {
 	const cached = getCachedMessageDetailForDisplay(messageId);
 	return cached?.message && cached.body ? withLocalRead(messageId, cached) : null;
 }
 
+/**
+ * The open message, its conversation and everything around them. The folder's `MessageSplitLayout` draws it for the
+ * message the address names, so opening one is a client-side change of address and no server navigation.
+ */
 export function MessageReader({ messageId }: { messageId: string }) {
 	const t = useT();
 	const { selectedMailbox, mailboxes } = useSelectedMailbox();
@@ -107,6 +108,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 
 	useEffect(() => {
 		let cancelled = false;
+		// An answer that arrives after an account switch belongs to the account that asked: it is neither shown nor kept.
+		const sessionKey = getClientSessionKey();
 		const cachedData = shownFromCache(messageId);
 		const shown = !!cachedData;
 		const complete = shown && cachedData.attachments !== undefined;
@@ -119,14 +122,14 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			const built = detailFromThread(messageId, response);
 			if (!built) return fetchMessageDetail(messageId);
 			const detail = withLocalRead(messageId, built);
-			rememberMessageDetail(messageId, detail);
+			rememberMessageDetail(messageId, detail, sessionKey);
 			return detail;
 		}
 
 		void loadMessage()
 			.catch(() => (shown ? null : fetchMessageDetail(messageId)))
 			.then((nextData) => {
-				if (cancelled || complete || !nextData) return;
+				if (cancelled || complete || !nextData || getClientSessionKey() !== sessionKey) return;
 				// The body stays usable when the rest is unavailable.
 				if (shown && nextData.error) return;
 				setData(nextData);

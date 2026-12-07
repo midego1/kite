@@ -5,7 +5,7 @@ import type { MouseEvent } from "react";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { LIST_SUMMARIES_PREFERENCE } from "@/components/appearance-preferences";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
-import { setCachedMessageRead } from "@/lib/messages/detail-cache";
+import { revertCachedMessageRead, setCachedMessageRead } from "@/lib/messages/detail-cache";
 import { affectsInboxUnreadCount, getInboxUnreadDelta, withReadState } from "@/lib/messages/thread-unread-utils";
 import { reportListActionError } from "./list-action-toast";
 import { rememberOpenedUnreadMessage } from "./message-detail-navigation-utils";
@@ -86,7 +86,7 @@ export function useMessageListRow({
 		const inboxUnreadDelta = getInboxUnreadDelta([{ direction: message.direction, read }], true, affectsInboxCount);
 		if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
 		void runBulkMessageAction([message.id], "read", false).catch(() => {
-			setCachedMessageRead(message.id, false);
+			revertCachedMessageRead(message.id);
 			setReadState(false, previousThreadUnread);
 			if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -inboxUnreadDelta });
 		});

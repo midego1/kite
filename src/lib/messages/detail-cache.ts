@@ -1,4 +1,4 @@
-import { authFetch } from "@/lib/auth/client";
+import { authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { Message } from "@/hooks/types";
 import type { CachedMessageDetail } from "./detail-cache-types";
 import { MESSAGE_DETAIL_CACHE_LIMIT, readRecent, rememberRecent } from "./detail-cache-utils";
@@ -41,15 +41,29 @@ export function withLocalRead<T extends CachedMessageDetail>(messageId: string, 
 	return { ...detail, message: { ...detail.message, read: local.read } };
 }
 
-export function setCachedMessageRead(messageId: string, read: boolean): void {
-	noteLocalRead(messageId, read);
+function setCachedRead(messageId: string, read: boolean): void {
 	const cached = detailCache.get(messageId);
 	if (cached?.message) detailCache.set(messageId, { ...cached, message: { ...cached.message, read } });
 }
 
-/** Keeps a detail the reader got from elsewhere (the thread response), for the assistant and the next open. */
-export function rememberMessageDetail(messageId: string, detail: CachedMessageDetail): void {
-	remember(messageId, detail);
+export function setCachedMessageRead(messageId: string, read: boolean): void {
+	noteLocalRead(messageId, read);
+	setCachedRead(messageId, read);
+}
+
+/** A read change this tab made did not land: the cached detail is unread again and the server's answer counts. */
+export function revertCachedMessageRead(messageId: string): void {
+	localReads.delete(messageId);
+	setCachedRead(messageId, false);
+}
+
+/**
+ * Keeps a detail the reader got from elsewhere (the thread response), for the assistant and the next open, unless
+ * the account changed since `sessionKey` asked for it: a switch clears the cache, and an answer that comes in later
+ * belongs to the account that asked.
+ */
+export function rememberMessageDetail(messageId: string, detail: CachedMessageDetail, sessionKey: string | null): void {
+	if (getClientSessionKey() === sessionKey) remember(messageId, detail);
 }
 
 export function primeMessageDetail(message: Message): void {
@@ -62,14 +76,17 @@ export function primeMessageDetail(message: Message): void {
 
 export async function fetchCachedMessageDetail(messageId: string, force = false): Promise<CachedMessageDetail> {
 	if (!force && detailCache.has(messageId)) return readRecent(detailCache, messageId) ?? {};
-	if (!force && detailRequests.has(messageId)) return detailRequests.get(messageId) ?? {};
+	// Shared and cached only within the account that asked (see rememberMessageDetail).
+	const sessionKey = getClientSessionKey();
+	const key = `${sessionKey}:${messageId}`;
+	if (!force && detailRequests.has(key)) return detailRequests.get(key) ?? {};
 	const request = authFetch(`/api/messages/${messageId}`)
 		.then((response) => response.json() as Promise<CachedMessageDetail>)
 		.then((data) => {
-			remember(messageId, data);
+			rememberMessageDetail(messageId, data, sessionKey);
 			return data;
 		})
-		.finally(() => detailRequests.delete(messageId));
-	detailRequests.set(messageId, request);
+		.finally(() => detailRequests.delete(key));
+	detailRequests.set(key, request);
 	return request;
 }

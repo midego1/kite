@@ -454,7 +454,11 @@ test("with several mailboxes every neighbour query still walks a mailbox's date 
 			children(row.id).some((child) => /^SCAN json_each\b/.test(child.detail));
 		const folderRead = (row) =>
 			/^SEARCH messages USING INDEX (?!sqlite_autoindex)/.test(row.detail) && !row.detail.includes("<expr>=?");
-		const scans = plan.filter((row) => /\bSCAN (messages|entry)\b/.test(row.detail));
+		// A common table expression read in full instead of inlined would show as a SCAN under its alias, or as
+		// MATERIALIZE.
+		const scans = plan.filter((row) =>
+			/\bSCAN (messages|entry)\b|\bMATERIALIZE (folder|conversation)\b/.test(row.detail),
+		);
 		const sortedMailboxLists = plan.filter(
 			(row) =>
 				row.detail === "USE TEMP B-TREE FOR ORDER BY" &&
@@ -497,4 +501,70 @@ test("j and k pressed before the neighbours are known are carried out one per me
 	let held = null;
 	for (let press = 0; press < 40; press++) held = m.queueStep(held, "A", "older");
 	assert.equal(held.directions.length, 5);
+});
+
+test("no neighbour statement comes near D1's 100 bound values, in any folder, account view or scope", async (t) => {
+	// The conversation-view unread statement used to repeat the folder's condition at every use, which in Sent within
+	// an account view, with opened ids, came to 96 values. Each statement now names the folder's rows once.
+	const { database, get } = await fixture(t);
+	const { traced, statements } = recordStatements(database);
+	globalThis.__kiteNodeEnv = { DB: traced, KITE_RUNTIME: "node" };
+	database.db.exec(`
+		INSERT INTO external_accounts (id, user_id, mailbox_id, label, address, preset, imap_host, imap_port, imap_security, username, created_at, updated_at)
+			VALUES ('acct', 'owner', 'home', 'Demo Gmail', 'me@gmail.com', 'gmail', 'imap.gmail.com', 993, 'tls', 'me@gmail.com', 1, 1);
+	`);
+	const future = Math.floor(Date.now() / 1000) + 86_400;
+	const folders = {
+		inbox: "'inbound', 'received', 0, NULL",
+		starred: "'inbound', 'received', 1, NULL",
+		snoozed: `'inbound', 'received', 0, ${future}`,
+		sent: "'outbound', 'sent', 0, NULL",
+		archived: "'inbound', 'archived', 0, NULL",
+		spam: "'inbound', 'spam', 0, NULL",
+		trash: "'inbound', 'trash', 0, NULL",
+		screener: "'inbound', 'screening', 0, NULL",
+	};
+	for (const [folder, values] of Object.entries(folders))
+		for (const [index, mailbox] of ["home", "home", "work", "home"].entries())
+			database.db.exec(`
+				INSERT INTO messages (id, user_id, mailbox_id, thread_id, direction, status, starred, snoozed_until, from_addr, to_addr, subject, read, created_at, external_account_id)
+				VALUES ('${folder}-${index}', 'owner', '${mailbox}', ${index % 2 ? `'${folder}-thread'` : "NULL"}, ${values},
+					'me@gmail.com', 'sam@partner.test', 'Subject', ${index % 2}, ${index + 1}, ${mailbox === "home" ? "'acct'" : "NULL"})`);
+	const someOpened = Array.from(
+		{ length: m.NAVIGATION_OPENED_LIMIT },
+		(_, index) => `msg_${String(index).padStart(64, "0")}`,
+	);
+	let largest = { values: 0 };
+	for (const folder of Object.keys(folders))
+		for (const grouped of [false, true])
+			for (const scope of ["", "&mailboxId=home", "&mailboxIds=home,work"])
+				for (const via of ["", "&via=me%40gmail.com"])
+					for (const messageId of [`${folder}-0`, `${folder}-1`, `${folder}-3`])
+						for (const opened of [new Set(), new Set([...someOpened.slice(2), `${folder}-0`, `${folder}-3`])]) {
+							statements.length = 0;
+							const query = { folder, grouped, opened, messageId, scope: `${scope}${via}` };
+							assert.equal((await get(m.navigate, path(query))).status, 200);
+							for (const { sql, params } of statements)
+								if (params.length > largest.values)
+									largest = { values: params.length, folder, grouped, scope, via, messageId, opened: opened.size, sql };
+						}
+	assert.ok(largest.values > 0);
+	assert.ok(
+		largest.values <= 40,
+		`${largest.values} bound values: ${JSON.stringify({ ...largest, sql: largest.sql.replace(/\s+/g, " ").slice(0, 300) })}`,
+	);
+});
+
+// Last in this file: the lookup remembers for the isolate (here, the test process) that the index is missing.
+test("an install whose schema lacks the conversation index (before migration 0047) still gets its neighbours", async (t) => {
+	const { database, get } = await fixture(t);
+	const rows = seedMessages(database, 5, 60);
+	database.db.exec("DROP INDEX messages_mailbox_thread_key_idx");
+	for (const grouped of [true, false])
+		for (const messageId of rows.slice(0, 12).map((row) => row.id)) {
+			const query = { folder: "inbox", grouped, opened: new Set(), messageId };
+			const answer = await get(m.navigate, path(query));
+			assert.equal(answer.status, 200);
+			assert.deepEqual({ ...answer.body, openUnread: answer.openUnread }, expectedNeighbours(rows, query));
+		}
 });

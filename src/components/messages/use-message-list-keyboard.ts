@@ -4,15 +4,23 @@ import { useEffect, useMemo, type RefObject } from "react";
 import { useHotkeys, useShortcuts, type ShortcutDefinition } from "@/components/shortcuts";
 import { isTypingInInput } from "@/components/shortcuts/use-hotkeys";
 import type { MessageFolder } from "@/hooks/types";
-import { adjacentRowIndex, LIST_KEYS, type ListKeyId } from "./message-list-keyboard-utils";
+import {
+	adjacentRowIndex,
+	GLASS_LIST_KEYS,
+	type GlassListKeyId,
+	LIST_KEYS,
+	type ListKeyId,
+} from "./message-list-keyboard-utils";
 
 type ListKeyboardOptions = {
 	listRef: RefObject<HTMLElement | null>;
 	folder: MessageFolder;
 	/** An open message has its own keys (`message-shortcuts.ts`), so the list's stay quiet while one is open. */
 	messageOpen: boolean;
-	/** Archives or trashes the selection when there is one, else the focused row. */
-	runOnRows: (action: "archive" | "trash", focusedId: string | null) => void;
+	/** The glass list also stars with s and marks read or unread with Shift+I and Shift+U. */
+	glass?: boolean;
+	/** Runs an action on the selection when there is one, else on the focused row. */
+	runOnRows: (action: "archive" | "trash" | "read" | "unread", focusedId: string | null) => void;
 	toggleRowSelection: (messageId: string) => void;
 	/** Shift+Arrow: selects from the anchor (else the focused row) to `targetId`, the row the focus moved to. */
 	extendSelection: (focusedId: string, targetId: string) => void;
@@ -97,6 +105,7 @@ function rowLink(row: HTMLElement | undefined): HTMLAnchorElement | null {
 export function useMessageListKeyboard({
 	listRef,
 	folder,
+	glass = false,
 	messageOpen,
 	runOnRows,
 	toggleRowSelection,
@@ -156,18 +165,34 @@ export function useMessageListKeyboard({
 		}));
 	}, [folder, listRef, runOnRows, toggleRowSelection, extendSelection]);
 
+	const glassKeys = useMemo(() => {
+		if (!glass) return { row: [], acts: [] };
+		const mark = (action: "read" | "unread") => {
+			// A draft has no read state.
+			if (folder !== "drafts") runOnRows(action, focusedRow(listRef.current)?.dataset.messageRow ?? null);
+		};
+		const handlers: Record<GlassListKeyId, () => void> = {
+			// The row's own star button, so the row keeps its state; a folder whose rows cannot be starred has none.
+			star: () => focusedRow(listRef.current)?.querySelector<HTMLButtonElement>("button.glass-row-star")?.click(),
+			read: () => mark("read"),
+			unread: () => mark("unread"),
+		};
+		const [star, ...acts] = GLASS_LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, action: handlers[id] }));
+		// "g s" goes to Starred (ShortcutsProvider): its s must not also star the focused row.
+		const goToStarred: ShortcutDefinition = { key: "g s", label: "", category: "Navigation", action: () => undefined };
+		return { row: [star, goToStarred], acts };
+	}, [glass, folder, listRef, runOnRows]);
+
 	// Navigation and x (select) need the list focused, which an open message's own reading pane has taken, so
 	// they stay off while one is open.
-	useHotkeys(
-		shortcuts.filter((shortcut) => !shortcut.extend && !shortcut.acts),
-		{ enabled: shortcutsEnabled && !messageOpen },
-	);
+	useHotkeys([...shortcuts.filter((shortcut) => !shortcut.extend && !shortcut.acts), ...glassKeys.row], {
+		enabled: shortcutsEnabled && !messageOpen,
+	});
 	// With a selection the list is still what the user works with even while a message is open, so Shift+Arrow
 	// and e/# (acting on the checked rows, not the open message) stay on.
-	useHotkeys(
-		shortcuts.filter((shortcut) => shortcut.extend || shortcut.acts),
-		{ enabled: shortcutsEnabled && (!messageOpen || selectionCount > 0) },
-	);
+	useHotkeys([...shortcuts.filter((shortcut) => shortcut.extend || shortcut.acts), ...glassKeys.acts], {
+		enabled: shortcutsEnabled && (!messageOpen || selectionCount > 0),
+	});
 
 	// Escape also works with a message open, where a selection takes the list over from the reader. Another
 	// handler has already claimed the key by the time it bubbles (the global "dismiss" shortcut always does),

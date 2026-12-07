@@ -190,7 +190,9 @@ test("only the mail views are glass, and Settings can hold the sky still", async
 	await chooseOption(setting, "off");
 	await openInbox(page, "");
 	await expect(sky(page)).toHaveAttribute("data-motion", "off");
-	expect((await running(page)).filter((name) => name.startsWith("glass-"))).toEqual([]);
+	// The list's loading placeholder pulses until the mail is in.
+	await expect(page.locator("[data-glass-skeleton]")).toHaveCount(0);
+	await expect.poll(async () => (await running(page)).filter((name) => name.startsWith("glass-"))).toEqual([]);
 
 	await page.getByRole("link", { name: /^Sent/ }).first().click();
 	await expect(page).toHaveURL(/\/sent/);

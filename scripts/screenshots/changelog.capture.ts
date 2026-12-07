@@ -1954,6 +1954,18 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// The new inbox design (preview): the glass list beside the rail and the start page.
+		name: "2026-12-07-new-inbox-design-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

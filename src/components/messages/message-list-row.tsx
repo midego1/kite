@@ -7,8 +7,10 @@ import { Archive, Mail, MailOpen } from "lucide-react";
 import { ContactAvatar } from "@/components/contacts/contact-avatar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScreenerRowControls } from "@/components/screener/screener-row-controls";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { splitEmailAddressList } from "@/lib/email/address";
 import { setMessageDragData } from "@/lib/messages/drag-utils";
+import { GlassMessageRow } from "./glass-message-row";
 import { MessageListRowActions } from "./message-list-row-actions";
 import { MessageNavigationProgress } from "./message-navigation";
 import { RowActionsMenu } from "./row-actions-menu";
@@ -462,7 +464,10 @@ function WideMessageRow(props: RowViewProps & { longPress: ReturnType<typeof use
 	);
 }
 
-/** One message (or conversation) in a folder list; in the stacked list a swipe marks it read or archives it. */
+/**
+ * One message (or conversation) in a folder list; in the stacked list, and in the glass list on a phone or beside the
+ * reader, a swipe marks it read or archives it.
+ */
 export function MessageListRow(props: MessageListRowProps) {
 	const t = useT();
 	const row = useMessageListRow(props);
@@ -476,14 +481,22 @@ export function MessageListRow(props: MessageListRowProps) {
 		swipeRef.current?.cancel();
 		props.onLongPressSelect?.(props.message.id);
 	});
+	const glass = useGlassInbox();
 	const { compact = false, config } = props;
-	if (!compact || config.folder === "drafts") return <WideMessageRow {...props} row={row} longPress={longPress} />;
-	const stacked = <StackedMessageRow {...props} row={row} longPress={longPress} />;
-	if (!row.hasRowActions) return stacked;
+	const wide = !compact || config.folder === "drafts";
+	if (wide && !glass) return <WideMessageRow {...props} row={row} longPress={longPress} />;
+	const swipeable = !wide && row.hasRowActions;
+	const stacked = glass ? (
+		<GlassMessageRow {...props} row={row} longPress={longPress} swipeable={swipeable} />
+	) : (
+		<StackedMessageRow {...props} row={row} longPress={longPress} />
+	);
+	if (!swipeable) return stacked;
 	return (
 		<SwipeableRow
 			ref={swipeRef}
 			role="listitem"
+			surfaceClassName={glass ? "glass-swipe-surface" : undefined}
 			onDragStart={longPress.cancel}
 			startAction={{
 				label: row.read ? t("Mark unread") : t("Mark read"),

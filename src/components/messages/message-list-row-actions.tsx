@@ -24,6 +24,7 @@ export function MessageListRowActions({
 	compact = false,
 	star,
 	hoverReveal = true,
+	className,
 }: MessageListRowActionsProps) {
 	const t = useT();
 	const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -48,6 +49,7 @@ export function MessageListRowActions({
 				compact
 					? "pointer-fine:-end-1 pointer-fine:-top-1.5 pointer-fine:h-6 pointer-fine:gap-0 pointer-fine:rounded-md pointer-fine:border pointer-fine:border-neutral-200 pointer-fine:bg-white pointer-fine:shadow-sm"
 					: "pointer-fine:end-6 pointer-fine:top-1/2 pointer-fine:-translate-y-1/2 pointer-fine:bg-[#f2f6fc] pointer-fine:ps-3",
+				className,
 			)}
 		>
 			{star && (

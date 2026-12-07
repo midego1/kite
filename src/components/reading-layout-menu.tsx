@@ -5,6 +5,8 @@ import { Columns2, List, Rows2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
+import { Switch } from "@/components/ui/switch";
+import { useInboxDesign } from "@/components/use-inbox-design";
 import { INTERFACE_DIRECTION_OPTIONS, logicalArrowKey } from "@/components/interface-direction-utils";
 import { MESSAGE_DENSITY_OPTIONS, readingPaneOptions } from "@/components/messages/reading-layout-utils";
 import {
@@ -59,6 +61,7 @@ export function ReadingLayoutMenu() {
 	const [density, setDensity] = useMessageListDensity();
 	const [directionPreference, setDirectionPreference] = useInterfaceDirectionPreference();
 	const [languagePreference, setLanguagePreference] = useInterfaceLanguagePreference();
+	const [inboxDesign, setInboxDesign] = useInboxDesign();
 	const rtl = useInterfaceDirection() === "rtl";
 	const t = useT();
 	const languageOptions: { value: LayoutInterfaceLanguage; label: string; description: string }[] = [
@@ -72,6 +75,16 @@ export function ReadingLayoutMenu() {
 
 	return (
 		<div className="mt-3 space-y-3 border-t border-neutral-100 px-3 pt-3">
+			<div className="flex items-center justify-between gap-3">
+				<span id="inbox-design-menu-label" className="text-sm text-neutral-700">
+					{t("New inbox design (preview)")}
+				</span>
+				<Switch
+					checked={inboxDesign === "glass"}
+					onCheckedChange={(on) => setInboxDesign(on ? "glass" : "classic")}
+					aria-labelledby="inbox-design-menu-label"
+				/>
+			</div>
 			<div>
 				<p
 					id="reading-pane-menu-label"

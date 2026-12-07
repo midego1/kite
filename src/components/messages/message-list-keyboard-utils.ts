@@ -40,3 +40,16 @@ export type ListKeyId = (typeof LIST_KEYS)[number]["id"];
 export function listShortcuts(actions: Record<ListKeyId, () => void>): ShortcutDefinition[] {
 	return LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, action: actions[id] }));
 }
+
+/** Keys only the glass list binds, on top of the ones above. */
+export const GLASS_LIST_KEYS = [
+	{ id: "star", key: "s", label: "Star or unstar email", category: "Actions" },
+	{ id: "read", key: "i", modifiers: ["shift"] as ModifierKey[], label: "Mark as read", category: "Actions" },
+	{ id: "unread", key: "u", modifiers: ["shift"] as ModifierKey[], label: "Mark as unread", category: "Actions" },
+] as const satisfies ReadonlyArray<{ id: string } & Omit<ShortcutDefinition, "action">>;
+
+export type GlassListKeyId = (typeof GLASS_LIST_KEYS)[number]["id"];
+
+export function glassListShortcuts(actions: Record<GlassListKeyId, () => void>): ShortcutDefinition[] {
+	return GLASS_LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, action: actions[id] }));
+}

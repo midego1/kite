@@ -28,6 +28,8 @@ const FONTS = new Set(["auto", "manrope", "geist", "inter", "system", "opendysle
 const EMAIL_FONTS = new Set(["original", "reader"]);
 const FONT_SCOPES = new Set(["text", "everywhere"]);
 const INTERFACE_DIRECTIONS = new Set(["auto", "ltr", "rtl"]);
+const INBOX_DESIGNS = new Set(["classic", "glass"]);
+const INBOX_VIEWS = new Set(["list", "lanes"]);
 /** The choices that are one of a few words, by layout key. */
 const CHOICES: readonly (readonly [keyof LayoutPreferences, ReadonlySet<string>])[] = [
 	["readingPane", READING_PANES],
@@ -37,6 +39,8 @@ const CHOICES: readonly (readonly [keyof LayoutPreferences, ReadonlySet<string>]
 	["emailFont", EMAIL_FONTS],
 	["fontScope", FONT_SCOPES],
 	["interfaceDirection", INTERFACE_DIRECTIONS],
+	["inboxDesign", INBOX_DESIGNS],
+	["inboxView", INBOX_VIEWS],
 ];
 const LANGUAGE_CODE = /^[a-z]{2}$/;
 const MAX_LANGUAGES_NEVER_OFFERED = 40;

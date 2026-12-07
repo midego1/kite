@@ -60,5 +60,7 @@ Fontsource package @fontsource/opendyslexic 5.3.0.
 The fonts in public/fonts/fira-sans/ are the typeface of the glass inbox design and are licensed
 under the SIL Open Font License 1.1 (the full text is in that folder's LICENSE.txt): Fira Sans and
 Fira Sans Condensed, digitized data copyright 2012-2016 The Mozilla Foundation and Telefonica S.A.
-The latin-ext WOFF2 files are from the Fontsource packages @fontsource/fira-sans and
-@fontsource/fira-sans-condensed 5.3.0; the latin ones are the subsets of the design prototype.
+All ten WOFF2 files are Fira Sans version 4.203. The latin-ext files are byte-identical to those of
+the Fontsource packages @fontsource/fira-sans and @fontsource/fira-sans-condensed 5.3.0. The latin
+files are the design prototype's subsets: they cover the same code points as the latin files of those
+packages but are unhinted.

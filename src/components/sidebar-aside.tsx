@@ -3,6 +3,7 @@
 import { Menu } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { GlassSheet } from "./glass/glass-sheet";
 import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
 import { useSidebar } from "./sidebar-state";
 import { useT } from "@/lib/i18n/use-t";
@@ -35,10 +36,17 @@ export function SidebarAside({ children, className }: { children: ReactNode; cla
 			</Sheet>
 		);
 
+	// In the glass design the rail is a sheet of its own. It stays frosted, not smoked, until its content is drawn for
+	// dark glass.
 	return (
-		<aside className={cn("relative z-30 h-full min-h-0 min-w-0 bg-[#f6f8fc] md:w-[var(--sidebar-width)]", className)}>
+		<GlassSheet
+			as="aside"
+			depth="middle"
+			className={cn("relative z-30 h-full min-h-0 min-w-0 md:w-[var(--sidebar-width)]", className)}
+			classicClassName="bg-[#f6f8fc]"
+		>
 			{children}
-		</aside>
+		</GlassSheet>
 	);
 }
 

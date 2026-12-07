@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebar } from "@/components/sidebar-state";
 import { useAssistantOpen } from "@/components/agent/assistant-open-state";
+import { GlassSheet } from "@/components/glass/glass-sheet";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { readColumnWidth, readInitialColumnWidth, saveColumnWidth } from "@/components/column-width-preferences";
 import { queueLayoutSave } from "@/components/layout-preferences-client";
 import { LAYOUT_PREFERENCES_APPLIED_EVENT } from "@/components/layout-preferences-utils";
@@ -83,6 +85,7 @@ function useUpdateReader(
  */
 export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps) {
 	const t = useT();
+	const glass = useGlassInbox();
 	const pathname = usePathname();
 	const [selectedMessages, setSelectedMessages] = useState<SelectedMessage[]>([]);
 	const selectionListIdentity = useRef<string | null>(null);
@@ -239,12 +242,14 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 			<ListSelectionContext.Provider value={selectedMessages.length}>
 				<MessageDetailNavigationProvider config={config}>
 					<OpenRowContext.Provider value={rowLookup.lookup}>
-						<section
+						<GlassSheet
+							as="section"
+							depth="near"
+							// In one column it lies on the page's own sheet.
+							enabled={split}
 							// A flex item of its panel: it fills the panel's height by stretching, without a percentage height to resolve.
-							className={clsx(
-								"flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white",
-								split && PANEL_CLASS,
-							)}
+							className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+							classicClassName={clsx("bg-white", split && PANEL_CLASS)}
 						>
 							{updateReaderOpen ? (
 								<UpdateNoticeReader />
@@ -253,7 +258,7 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 							) : (
 								<ReadingPaneEmptyState config={config} />
 							)}
-						</section>
+						</GlassSheet>
 					</OpenRowContext.Provider>
 				</MessageDetailNavigationProvider>
 			</ListSelectionContext.Provider>
@@ -302,8 +307,11 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 						groupScale.current = pixelsPerPercent(size) ?? groupScale.current;
 					}}
 				>
-					<aside
-						className={clsx("flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white", PANEL_CLASS)}
+					<GlassSheet
+						as="aside"
+						depth="middle"
+						className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+						classicClassName={clsx("bg-white", PANEL_CLASS)}
 						aria-hidden={!listVisible}
 						inert={!listVisible}
 					>
@@ -321,7 +329,7 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 								registerRowLookup: rowLookup.register,
 							}}
 						/>
-					</aside>
+					</GlassSheet>
 				</ResizablePanel>
 				<ResizableHandle
 					aria-label={below ? t("Resize message list height") : t("Resize message list")}
@@ -330,7 +338,10 @@ export function MessageSplitLayout({ children, config }: MessageSplitLayoutProps
 					aria-hidden={handleOff ? true : undefined}
 					className={clsx(
 						// The handle sits in the gap between the two panels.
-						"bg-transparent aria-[orientation=horizontal]:my-1 aria-[orientation=vertical]:mx-1",
+						"bg-transparent",
+						glass
+							? "aria-[orientation=horizontal]:my-[calc((var(--gap)-1px)/2)] aria-[orientation=vertical]:mx-[calc((var(--gap)-1px)/2)]"
+							: "aria-[orientation=horizontal]:my-1 aria-[orientation=vertical]:mx-1",
 						handleOff && "pointer-events-none opacity-0",
 					)}
 				/>

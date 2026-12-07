@@ -18,7 +18,14 @@ const {
 	applyStoredInboxDesign,
 	inboxDesignBootstrapScript,
 	GLASS_FONT_PRELOAD,
+	isMailViewPath,
+	readInboxDesignChoice,
 	appearanceBootstrapScript,
+	themeBootstrapScript,
+	applyTheme,
+	skyMoves,
+	watchSkyActivity,
+	SKY_IDLE_MS,
 } = await bundleModules("kite-inbox-design-", [
 	["SqliteDatabase", "server/runtime/sqlite-database.ts"],
 	["applyMigrations", "server/runtime/migrate.ts"],
@@ -26,15 +33,20 @@ const {
 	["readLayoutPreferences, saveLayoutPreferences", "src/lib/preferences/layout.ts"],
 	["parseLayoutPatch, parseStoredLayout", "src/lib/preferences/layout-utils.ts"],
 	["layoutStorageEntries", "src/components/layout-preferences-utils.ts"],
-	["applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD", "src/components/inbox-design-utils.ts"],
+	[
+		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, readInboxDesignChoice",
+		"src/components/inbox-design-utils.ts",
+	],
 	["appearanceBootstrapScript", "src/components/appearance-preferences.ts"],
+	["themeBootstrapScript, applyTheme", "src/components/theme-utils.ts"],
+	["skyMoves, watchSkyActivity, SKY_IDLE_MS", "src/components/glass/sky-motion-utils.ts"],
 ]);
 
 /** A page as the server sends it, with the head scripts that run before paint, in the layout's order. */
-function boot({ saved = {}, search = "", blockStorage = false } = {}) {
+function boot({ saved = {}, search = "", path = "/inbox", blockStorage = false } = {}) {
 	const dom = new JSDOM('<!doctype html><html lang="en" data-style="kite"><head></head><body></body></html>', {
 		runScripts: "outside-only",
-		url: `https://kite.test/inbox${search}`,
+		url: `https://kite.test${path}${search}`,
 	});
 	for (const [key, value] of Object.entries(saved)) dom.window.localStorage.setItem(key, value);
 	if (blockStorage)
@@ -43,6 +55,8 @@ function boot({ saved = {}, search = "", blockStorage = false } = {}) {
 				throw new Error("blocked");
 			},
 		});
+	dom.window.matchMedia = () => ({ matches: false });
+	dom.window.eval(themeBootstrapScript);
 	dom.window.eval(appearanceBootstrapScript);
 	const before = dom.serialize();
 	dom.window.eval(inboxDesignBootstrapScript);
@@ -91,6 +105,7 @@ test("without the glass design the bootstrap script leaves the document exactly 
 		{ saved: { "kite-inbox-design": "neon" } },
 		{ search: "?inbox=neon&view=lanes" },
 		{ blockStorage: true },
+		{ saved: { "kite-inbox-design": "glass" }, path: "/settings/appearance" },
 	]) {
 		const { dom, before } = boot(options);
 		assert.equal(dom.serialize(), before, JSON.stringify(options));
@@ -147,23 +162,8 @@ test("?inbox= chooses the design for this browser, ?view= only for this page loa
 });
 
 test("a layout arriving later is applied, but the address of this page load still wins", (t) => {
-	const globals = ["window", "document", "localStorage"];
-	const previous = globals.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-	t.after(() => {
-		for (const [name, descriptor] of previous)
-			if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-			else delete globalThis[name];
-	});
-	const use = (dom) => {
-		for (const name of globals)
-			Object.defineProperty(globalThis, name, {
-				configurable: true,
-				value: name === "window" ? dom.window : dom.window[name],
-			});
-	};
-
 	const plain = boot();
-	use(plain.dom);
+	useDocument(t, plain.dom);
 	plain.dom.window.localStorage.setItem("kite-inbox-design", "glass");
 	plain.dom.window.localStorage.setItem("kite-inbox-view", "lanes");
 	applyStoredInboxDesign();
@@ -171,13 +171,145 @@ test("a layout arriving later is applied, but the address of this page load stil
 	plain.dom.window.localStorage.setItem("kite-inbox-design", "classic");
 	applyStoredInboxDesign();
 	assert.deepEqual(attributes(plain.html), [null, null]);
+});
 
+test("the address of this page load wins over a layout arriving later", (t) => {
 	const asked = boot({ search: "?inbox=glass&view=lanes" });
-	use(asked.dom);
+	useDocument(t, asked.dom);
 	asked.dom.window.localStorage.setItem("kite-inbox-design", "classic");
 	asked.dom.window.localStorage.setItem("kite-inbox-view", "list");
 	applyStoredInboxDesign();
 	assert.deepEqual(attributes(asked.html), ["glass", "lanes"]);
+});
+
+test("the glass design is for the mail views only", () => {
+	for (const path of ["/inbox", "/inbox/abc", "/starred", "/snoozed", "/sent", "/drafts", "/drafts/abc", "/archived"])
+		assert.equal(isMailViewPath(path), true, path);
+	for (const path of ["/spam", "/trash", "/folders/abc", "/folders/abc/def"]) assert.equal(isMailViewPath(path), true);
+	for (const path of ["/", "/settings", "/admin", "/calendar", "/drive", "/finance", "/for-you", "/screener"])
+		assert.equal(isMailViewPath(path), false, path);
+	for (const path of ["/d/token", "/book/x", "/c/x", "/login", "/inboxes", "/spamfilter", "/compose", "/rules"])
+		assert.equal(isMailViewPath(path), false, path);
+
+	for (const path of ["/settings", "/calendar", "/d/token", "/book/x"]) {
+		const { html, head, dom } = boot({ search: "?inbox=glass", path });
+		assert.deepEqual(attributes(html), [null, null], path);
+		assert.deepEqual(preloads(head), [], path);
+		assert.equal(html.classList.contains("dark"), true, path);
+		// The choice is still remembered for the mail views.
+		assert.equal(dom.window.localStorage.getItem("kite-inbox-design"), "glass", path);
+	}
+});
+
+test("the glass mail views are light, whatever the theme says, and only they are", () => {
+	for (const theme of ["dark", "system"]) {
+		const { html } = boot({ saved: { "kite-inbox-design": "glass", "kite-theme": theme } });
+		assert.deepEqual([html.classList.contains("dark"), html.classList.contains("light")], [false, true], theme);
+	}
+	const classic = boot({ saved: { "kite-theme": "dark" } }).html;
+	assert.equal(classic.classList.contains("dark"), true);
+});
+
+/** Runs the client's helpers against a jsdom page. */
+function useDocument(t, dom) {
+	const globals = ["window", "document", "localStorage"];
+	const previous = globals.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+	t.after(() => {
+		for (const [name, descriptor] of previous)
+			if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+			else delete globalThis[name];
+	});
+	for (const name of globals)
+		Object.defineProperty(globalThis, name, {
+			configurable: true,
+			value: name === "window" ? dom.window : dom.window[name],
+		});
+}
+
+test("navigating between a mail view and another page turns the design and the forced light on and off", (t) => {
+	const { dom, html } = boot({ saved: { "kite-inbox-design": "glass" }, path: "/settings" });
+	useDocument(t, dom);
+	const dark = () => html.classList.contains("dark");
+	applyStoredInboxDesign("/inbox");
+	assert.deepEqual(attributes(html), ["glass", "list"]);
+	assert.equal(dark(), false);
+	// A theme change on the mail view does not bring the dark theme back.
+	applyTheme("dark");
+	assert.equal(dark(), false);
+	applyStoredInboxDesign("/settings");
+	assert.deepEqual(attributes(html), [null, null]);
+	assert.equal(dark(), true);
+	assert.equal(readInboxDesignChoice(), "glass");
+});
+
+test("the sky moves on a desktop by default, holds still on phones and for saved data, and never under reduced motion", () => {
+	const still = { preference: "auto", phone: false, saveData: false, reducedMotion: false };
+	assert.equal(skyMoves(still), true);
+	assert.equal(skyMoves({ ...still, phone: true }), false);
+	assert.equal(skyMoves({ ...still, saveData: true }), false);
+	assert.equal(skyMoves({ ...still, preference: "off" }), false);
+	assert.equal(skyMoves({ ...still, preference: "on", phone: true, saveData: true }), true);
+	for (const preference of ["auto", "on", "off"])
+		assert.equal(skyMoves({ ...still, preference, reducedMotion: true }), false, preference);
+});
+
+test("the sky pauses in a hidden tab and after a minute without input", () => {
+	let time = 0;
+	const timers = new Map();
+	let nextTimer = 1;
+	const listeners = new Map();
+	const listen = {
+		addEventListener: (type, listener) => listeners.set(type, listener),
+		removeEventListener: (type) => listeners.delete(type),
+	};
+	const document = { ...listen, visibilityState: "visible" };
+	const host = {
+		now: () => time,
+		document,
+		window: {
+			...listen,
+			setTimeout: (callback, delay) => {
+				timers.set(nextTimer, { callback, at: time + delay });
+				return nextTimer++;
+			},
+			clearTimeout: (id) => timers.delete(id),
+		},
+	};
+	const advance = (ms) => {
+		const end = time + ms;
+		for (;;) {
+			const due = [...timers].find(([, timer]) => timer.at <= end);
+			if (!due) break;
+			timers.delete(due[0]);
+			time = due[1].at;
+			due[1].callback();
+		}
+		time = end;
+	};
+	const seen = [];
+	const stop = watchSkyActivity(host, (paused) => seen.push(paused));
+	assert.equal(SKY_IDLE_MS, 60_000);
+	advance(59_000);
+	listeners.get("pointermove")();
+	advance(59_000);
+	assert.deepEqual(seen, [], "input in the last minute keeps it moving");
+	advance(1_000);
+	assert.deepEqual(seen, [true]);
+	listeners.get("keydown")();
+	assert.deepEqual(seen, [true, false]);
+
+	document.visibilityState = "hidden";
+	listeners.get("visibilitychange")();
+	assert.deepEqual(seen, [true, false, true], "a hidden tab pauses at once");
+	listeners.get("scroll")();
+	assert.equal(seen.length, 3, "nothing resumes it while hidden");
+	document.visibilityState = "visible";
+	listeners.get("visibilitychange")();
+	assert.deepEqual(seen, [true, false, true, false]);
+
+	stop();
+	assert.equal(listeners.size, 0);
+	assert.equal(timers.size, 0);
 });
 
 test("glass.css scopes every rule to the glass design and exposes only tokens it defines", async () => {
@@ -195,7 +327,15 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	);
 
 	const theme = css.match(/@theme inline\s*\{([^}]*)\}/)[1];
-	const rules = css.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, "").replace(/@media[^{]*\{/g, "");
+	// Keyframes cannot be scoped, so their names carry the prefix instead.
+	const keyframes = /@keyframes\s+([\w-]+)\s*\{(?:[^{}]*\{[^}]*\})*\s*\}/g;
+	const names = [...css.matchAll(keyframes)].map((frame) => frame[1]);
+	assert.ok(names.length > 0);
+	for (const name of names) assert.match(name, /^glass-/);
+	const rules = css
+		.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, "")
+		.replace(keyframes, "")
+		.replace(/@(?:media|supports)[^{]*\{/g, "");
 	const selectors = [...rules.matchAll(/([^{}]+)\{/g)].flatMap((rule) => rule[1].split(/,\s*(?=:root)/));
 	assert.ok(selectors.length >= 4);
 	for (const selector of selectors) assert.match(selector.trim(), /^:root\[data-inbox="glass"\]/);
@@ -203,6 +343,9 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	const defined = new Set([...rules.matchAll(/(--[\w-]+)\s*:/g)].map((token) => token[1]));
 	const exposed = [...theme.matchAll(/var\((--[\w-]+)\)/g)].map((token) => token[1]);
 	for (const token of exposed) assert.ok(defined.has(token), `${token} is defined for the glass design`);
+	// No Tailwind name that could be taken for one of the classic design's.
+	for (const [, kind, name] of theme.matchAll(/--(color|radius|spacing|font)-([\w-]+)\s*:/g))
+		assert.match(name, /^glass-/, `--${kind}-${name}`);
 
 	const globals = await readFile(join(root, "src/app/globals.css"), "utf8");
 	assert.match(globals, /@import "\.\/glass\.css";/);

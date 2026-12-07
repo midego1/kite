@@ -1,6 +1,7 @@
 // No "use client" and no React: the root layout (a Server Component) imports inboxDesignBootstrapScript as a string.
 
 import { FONT_LINK_ATTRIBUTE } from "@/components/font-assets-utils";
+import { applyTheme, readThemePreference } from "@/components/theme-utils";
 import type { LayoutInboxDesign, LayoutInboxView } from "@/lib/preferences/layout-types";
 
 export const INBOX_DESIGN_STORAGE_KEY = "kite-inbox-design";
@@ -14,6 +15,17 @@ export const GLASS_FONT_PRELOAD = "/fonts/fira-sans/fira-sans-400-latin.woff2";
 const DESIGNS: readonly LayoutInboxDesign[] = ["classic", "glass"];
 const VIEWS: readonly LayoutInboxView[] = ["list", "lanes"];
 
+/**
+ * The mail views: the glass design applies to these paths only. Settings, Admin, module, sign-in and public pages
+ * keep the classic look, so `data-inbox` is absent there.
+ */
+const MAIL_VIEW_PATH = /^\/(?:inbox|starred|snoozed|sent|drafts|archived|spam|trash|folders)(?:\/|$)/;
+
+/** @public Exercised by the unit tests. */
+export function isMailViewPath(pathname: string): boolean {
+	return MAIL_VIEW_PATH.test(pathname);
+}
+
 /** What the address of this page load asked for (`?inbox=`, `?view=`), kept by the bootstrap script. */
 type InboxUrlChoices = { design: LayoutInboxDesign | null; view: LayoutInboxView | null };
 type InboxWindow = Window & { __kiteInboxUrl?: InboxUrlChoices };
@@ -26,27 +38,39 @@ function readItem(key: string): string | null {
 	}
 }
 
-/**
- * Puts the stored choices on <html> again, after the account's layout arrived or another tab changed them. The
- * address of this page load still wins. `data-inbox` and `data-inbox-view` exist only in the glass design.
- */
-export function applyStoredInboxDesign(): void {
-	if (typeof document === "undefined") return;
-	const url = (window as InboxWindow).__kiteInboxUrl;
-	const root = document.documentElement;
-	if ((url?.design ?? readItem(INBOX_DESIGN_STORAGE_KEY)) !== "glass") {
-		root.removeAttribute("data-inbox");
-		root.removeAttribute("data-inbox-view");
-		return;
-	}
-	root.setAttribute("data-inbox", "glass");
-	root.setAttribute("data-inbox-view", (url?.view ?? readItem(INBOX_VIEW_STORAGE_KEY)) === "lanes" ? "lanes" : "list");
+/** The design chosen for this browser, whatever page is open: the address of this page load, else what is stored. */
+export function readInboxDesignChoice(): LayoutInboxDesign {
+	if (typeof window === "undefined") return "classic";
+	const choice = (window as InboxWindow).__kiteInboxUrl?.design ?? readItem(INBOX_DESIGN_STORAGE_KEY);
+	return choice === "glass" ? "glass" : "classic";
 }
 
 /**
- * Runs in <head> before paint, after the appearance script (it reads `data-font`). `?inbox=glass` or
- * `?inbox=classic` is also remembered for this browser; `?view=` only counts for this page load. In the classic
- * design nothing is added to the document. Keep it in step with applyStoredInboxDesign.
+ * Puts the stored choices on <html> again: after a navigation, after the account's layout arrived or another tab
+ * changed them. The address of this page load still wins. `data-inbox` and `data-inbox-view` exist only on the mail
+ * views in the glass design, which is light until it has a night variant (`applyTheme`).
+ */
+export function applyStoredInboxDesign(pathname?: string): void {
+	if (typeof document === "undefined") return;
+	const root = document.documentElement;
+	if (readInboxDesignChoice() !== "glass" || !isMailViewPath(pathname ?? window.location.pathname)) {
+		if (!root.hasAttribute("data-inbox")) return;
+		root.removeAttribute("data-inbox");
+		root.removeAttribute("data-inbox-view");
+	} else {
+		const url = (window as InboxWindow).__kiteInboxUrl;
+		root.setAttribute("data-inbox", "glass");
+		const view = url?.view ?? readItem(INBOX_VIEW_STORAGE_KEY);
+		root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
+	}
+	applyTheme(readThemePreference());
+}
+
+/**
+ * Runs in <head> before paint, after the theme script (it overrides a dark theme) and the appearance script (it
+ * reads `data-font`). `?inbox=glass` or `?inbox=classic` is also remembered for this browser; `?view=` only counts
+ * for this page load. In the classic design, and outside the mail views, nothing is added to the document. Keep it
+ * in step with applyStoredInboxDesign.
  */
 export const inboxDesignBootstrapScript = `(() => {
 	try {
@@ -64,8 +88,10 @@ export const inboxDesignBootstrapScript = `(() => {
 			else design = localStorage.getItem(${JSON.stringify(INBOX_DESIGN_STORAGE_KEY)});
 			view = view || localStorage.getItem(${JSON.stringify(INBOX_VIEW_STORAGE_KEY)});
 		} catch {}
-		if (design !== "glass") return;
+		if (design !== "glass" || !new RegExp(${JSON.stringify(MAIL_VIEW_PATH.source)}).test(location.pathname)) return;
 		const root = document.documentElement;
+		root.classList.remove("dark");
+		root.classList.add("light");
 		root.setAttribute("data-inbox", "glass");
 		root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
 		const font = root.getAttribute("data-font");

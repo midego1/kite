@@ -25,6 +25,7 @@ const {
 	skyMoves,
 	watchSkyActivity,
 	SKY_IDLE_MS,
+	SKY_SCROLL_QUIET_MS,
 } = await bundleModules("kite-inbox-design-", [
 	["SqliteDatabase", "server/runtime/sqlite-database.ts"],
 	["applyMigrations", "server/runtime/migrate.ts"],
@@ -38,7 +39,7 @@ const {
 	],
 	["appearanceBootstrapScript", "src/components/appearance-preferences.ts"],
 	["themeBootstrapScript", "src/components/theme-utils.ts"],
-	["skyMoves, watchSkyActivity, SKY_IDLE_MS", "src/components/glass/sky-motion-utils.ts"],
+	["skyMoves, watchSkyActivity, SKY_IDLE_MS, SKY_SCROLL_QUIET_MS", "src/components/glass/sky-motion-utils.ts"],
 ]);
 
 /** A page as the server sends it, with the head scripts that run before paint, in the layout's order. */
@@ -257,7 +258,8 @@ test("the sky moves on a desktop by default, holds still on phones and for saved
 		assert.equal(skyMoves({ ...still, preference, reducedMotion: true }), false, preference);
 });
 
-test("the sky pauses in a hidden tab and after a minute without input", () => {
+/** A window, document and clock for `watchSkyActivity`, with timers that run when the clock is advanced. */
+function skyHost() {
 	let time = 0;
 	const timers = new Map();
 	let nextTimer = 1;
@@ -290,6 +292,11 @@ test("the sky pauses in a hidden tab and after a minute without input", () => {
 		}
 		time = end;
 	};
+	return { host, document, listeners, timers, advance };
+}
+
+test("the sky pauses in a hidden tab and after a minute without input", () => {
+	const { host, document, listeners, timers, advance } = skyHost();
 	const seen = [];
 	const stop = watchSkyActivity(host, (paused) => seen.push(paused));
 	assert.equal(SKY_IDLE_MS, 60_000);
@@ -322,6 +329,53 @@ test("the sky pauses in a hidden tab and after a minute without input", () => {
 	const stopAgain = watchSkyActivity(host, (paused) => restarted.push(paused));
 	assert.deepEqual(restarted, [false]);
 	stopAgain();
+});
+
+test("the sky holds still from a scroll until the scrolling has been quiet for a moment", () => {
+	const { host, document, listeners, timers, advance } = skyHost();
+	const seen = [];
+	const stop = watchSkyActivity(host, (paused) => seen.push(paused));
+	assert.equal(SKY_SCROLL_QUIET_MS, 1_200);
+	for (const type of ["scroll", "wheel", "touchmove"]) {
+		listeners.get(type)();
+		assert.equal(seen.at(-1), true, `${type} holds it at once`);
+		advance(SKY_SCROLL_QUIET_MS - 1);
+		assert.equal(seen.at(-1), true);
+		advance(1);
+		assert.equal(seen.at(-1), false, `${type}: it drifts again after the quiet`);
+	}
+	assert.equal(seen.length, 7);
+
+	// A long scroll stays one pause, and a pointer moving meanwhile does not end it.
+	for (let step = 0; step < 10; step++) {
+		listeners.get("scroll")();
+		listeners.get("pointermove")();
+		advance(500);
+		assert.equal(timers.size, 1);
+	}
+	assert.deepEqual(seen.slice(7), [true]);
+	advance(700);
+	assert.deepEqual(seen.slice(7), [true, false]);
+
+	// A tab hidden during a scroll stays paused when the quiet period ends.
+	listeners.get("scroll")();
+	document.visibilityState = "hidden";
+	listeners.get("visibilitychange")();
+	advance(SKY_SCROLL_QUIET_MS);
+	assert.equal(seen.at(-1), true);
+	document.visibilityState = "visible";
+	listeners.get("visibilitychange")();
+	assert.equal(seen.at(-1), false);
+
+	// The idle minute counts from the last scroll.
+	listeners.get("scroll")();
+	advance(59_999);
+	assert.equal(seen.at(-1), false);
+	advance(1);
+	assert.equal(seen.at(-1), true);
+	stop();
+	assert.equal(listeners.size, 0);
+	assert.equal(timers.size, 0);
 });
 
 test("glass.css scopes every rule to the glass design and exposes only tokens it defines", async () => {

@@ -161,6 +161,18 @@ test("the sky holds still in a hidden tab and moves again when it is back", asyn
 	await expect.poll(() => running(page)).toContain("glass-drift-a");
 });
 
+test("the sky holds still while something scrolls and drifts again after a quiet moment", async ({ page }) => {
+	await openInbox(page);
+	await expect.poll(() => running(page)).toContain("glass-drift-a");
+	for (const type of ["wheel", "touchmove", "scroll"]) {
+		// A scroll inside a pane does not bubble to the window, which is why it is listened for on the way down.
+		await page.evaluate((name) => document.querySelector("main")!.dispatchEvent(new Event(name)), type);
+		await expect(sky(page), type).toHaveAttribute("data-paused", "");
+		await expect(sky(page), type).not.toHaveAttribute("data-paused", "");
+		await expect.poll(() => running(page)).toContain("glass-drift-a");
+	}
+});
+
 test("only the mail views are glass, and Settings can hold the sky still", async ({ page }) => {
 	await openInbox(page);
 	await expect(sky(page)).toHaveCount(1);

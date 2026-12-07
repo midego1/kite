@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.07.0] - 2026-12-07
+
+### Changed
+
+- Kite on Cloudflare now lets Cloudflare run it closer to your database when that is faster. How much this helps depends on where you and your database are; if you keep your own Cloudflare settings file, see [Worker placement](https://github.com/midego1/kite/blob/main/docs/operations.md#worker-placement).
+
+### Security
+
+- Next.js, part of the software Kite is built on, is updated to 16.4.6, which includes fixes for seven published security issues.
+
 ## [2026.11.17.2] - 2026-11-17
 
 ### Changed

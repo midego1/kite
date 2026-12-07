@@ -15,6 +15,8 @@ const eslintConfig = [
 			"playwright-report/**",
 			"data/**",
 			"deploy/**/node_modules/**",
+			// The inbox design proof of concept: static reference files, not app code.
+			"docs/kite-inbox/**",
 			"cloudflare-env.d.ts",
 			"next-env.d.ts",
 		],

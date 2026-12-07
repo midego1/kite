@@ -30,8 +30,9 @@ import {
 import { useAppearancePreference } from "@/components/use-appearance-preference";
 import { SettingRow, SettingRows, SettingsCard, SettingsCardSection } from "@/components/ui/page";
 import { isLayoutSyncEnabled } from "@/components/layout-preferences-client";
-import { LAYOUT_PREFERENCES_APPLIED_EVENT, LAYOUT_SYNC_CHANGE_EVENT } from "@/components/layout-preferences-utils";
-import { readInboxDesignChoice } from "@/components/inbox-design-utils";
+import { LAYOUT_SYNC_CHANGE_EVENT } from "@/components/layout-preferences-utils";
+import { useInboxDesign } from "@/components/use-inbox-design";
+import { Switch } from "@/components/ui/switch";
 
 const OPTIONS: { value: ThemePreference; label: string }[] = [
 	{ value: "system", label: "Match system" },
@@ -70,7 +71,7 @@ export function AppearanceSettings() {
 					<ThemeSetting />
 					<StyleSetting />
 					<FontSettings />
-					<SkyMotionSetting />
+					<InboxDesignSetting />
 					<PreferenceRow
 						preference={TEXT_SIZE_PREFERENCE}
 						label="Text size"
@@ -114,29 +115,34 @@ export function AppearanceSettings() {
 	);
 }
 
-function subscribeToInboxDesign(onChange: () => void) {
-	window.addEventListener(LAYOUT_PREFERENCES_APPLIED_EVENT, onChange);
-	window.addEventListener("storage", onChange);
-	return () => {
-		window.removeEventListener(LAYOUT_PREFERENCES_APPLIED_EVENT, onChange);
-		window.removeEventListener("storage", onChange);
-	};
-}
-
-/** Shown only where the glass inbox design is chosen: the classic design has no sky. */
-function SkyMotionSetting() {
-	const glass = useSyncExternalStore(
-		subscribeToInboxDesign,
-		() => readInboxDesignChoice() === "glass",
-		() => false,
-	);
-	if (!glass) return null;
+/** The opt-in to the new look of the mail views, and, with it on, how its sky behaves. */
+function InboxDesignSetting() {
+	const [design, saveDesign] = useInboxDesign();
+	const synced = useSyncExternalStore(subscribeToLayoutSync, isLayoutSyncEnabled, () => false);
+	const description =
+		"A new look for the mail views: glass panels over a sky, and a redrawn message list. Settings, Admin and the other pages stay as they are. You can switch back at any time.";
 	return (
-		<PreferenceRow
-			preference={SKY_MOTION_PREFERENCE}
-			label="Animate the sky"
-			description="The drifting sky and kite behind the new inbox design. Automatic keeps it still on phones and when the browser asks to save data. It is always still when your system reduces motion. Kept in this browser."
-		/>
+		<>
+			<SettingRow
+				label="New inbox design (preview)"
+				description={synced ? `${description} Follows your account to your other devices.` : description}
+				control={
+					<Switch
+						checked={design === "glass"}
+						onCheckedChange={(on) => saveDesign(on ? "glass" : "classic")}
+						aria-label="New inbox design (preview)"
+					/>
+				}
+			/>
+			{/* The classic design has no sky. */}
+			{design === "glass" && (
+				<PreferenceRow
+					preference={SKY_MOTION_PREFERENCE}
+					label="Animate the sky"
+					description="The drifting sky and kite behind the new inbox design. Automatic keeps it still on phones and when the browser asks to save data. It is always still when your system reduces motion. Kept in this browser."
+				/>
+			)}
+		</>
 	);
 }
 

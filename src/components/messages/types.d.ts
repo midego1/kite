@@ -66,6 +66,8 @@ export type MessageListRowActionsProps = {
 	star?: { starred: boolean; icon: LucideIcon; onToggle: (event: MouseEvent<HTMLButtonElement>) => void };
 	/** Show the pill on mouse hover, below the narrowest compact rows even with a mouse. Default true. */
 	hoverReveal?: boolean;
+	/** Where a row that places the pill itself puts it. */
+	className?: string;
 };
 
 export type RowActionsMenuProps = {
@@ -77,6 +79,8 @@ export type RowActionsMenuProps = {
 	star?: { starred: boolean; icon: LucideIcon; onToggle: (event: MouseEvent<HTMLButtonElement>) => void };
 	/** The wide (single-line, desktop-style) row anchors the trigger differently than a stacked row. */
 	compact?: boolean;
+	/** Where a row that places the trigger itself puts it. */
+	className?: string;
 };
 
 export type SnoozePickerProps = {

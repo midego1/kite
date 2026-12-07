@@ -1,0 +1,331 @@
+import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+import { createSignedInAccount } from "./support/auto-read";
+import { STORAGE_STATE } from "./support/constants";
+import { apiContext, deliverInbound, postInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+
+// The glass design's list view: the opt-in switch, two-line and one-line rows with their read marks and mailbox tags,
+// one Tab stop for the list, the list keys, bulk actions, the pager, empty states and the phone list.
+
+test.describe.configure({ mode: "serial" });
+
+let user: Awaited<ReturnType<typeof createSignedInAccount>>;
+let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
+let address: string;
+let token: string;
+
+const subject = (name: string) => `${token} ${name}`;
+
+async function deliver(name: string) {
+	await deliverInbound(user.api, {
+		from: `"List Sender" <list@outside.test>`,
+		to: address,
+		subject: subject(name),
+		text: `Body of ${name}.`,
+	});
+}
+
+test.beforeAll(async () => {
+	test.setTimeout(240_000);
+	token = uniqueToken("list");
+	const admin = await apiContext(STORAGE_STATE);
+	const username = `gl${token.slice(-8)}`;
+	user = await createSignedInAccount(admin, username);
+	await admin.dispose();
+	const { mailboxes } = (await (await user.api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string; hostname: string }[];
+	};
+	const mailbox = mailboxes.find((item) => item.id === user.mailboxId)!;
+	address = `${mailbox.localPart}@${mailbox.hostname}`;
+	// Delivered oldest first, so the list shows them newest first.
+	for (const name of ["alpha", "bravo", "charlie", "delta"]) await deliver(name);
+	storageState = await user.api.storageState();
+});
+
+test.afterAll(async () => {
+	await user?.api.dispose();
+});
+
+async function openPage(
+	browser: Browser,
+	{ width = 1400, height = 900, phone = false, glass = true } = {},
+): Promise<{ page: Page; errors: string[] }> {
+	const context = await browser.newContext({
+		storageState,
+		viewport: { width, height },
+		...(phone ? { isMobile: true, hasTouch: true } : {}),
+	});
+	// The account's choice wins over the browser's, so both are set.
+	const design = glass ? "glass" : "classic";
+	const saved = await user.api.patch("/api/settings/layout", { data: { layout: { inboxDesign: design } } });
+	expect(saved.ok(), await saved.text()).toBe(true);
+	if (glass) await context.addInitScript(() => localStorage.setItem("kite-inbox-design", "glass"));
+	const page = await context.newPage();
+	await suppressMailboxTour(page);
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	page.on("console", (message) => {
+		if (message.type() === "error") errors.push(message.text());
+	});
+	return { page, errors };
+}
+
+const list = (page: Page, name = "Inbox") => page.getByRole("list", { name, exact: true });
+const row = (page: Page, name: string) =>
+	list(page)
+		.locator("[data-message-row]")
+		.filter({ has: page.getByText(subject(name), { exact: true }) });
+const rowLink = (page: Page, name: string) => row(page, name).getByRole("link");
+const star = (page: Page, name: string) => row(page, name).getByRole("button", { name: "Star", exact: true });
+const countsLine = (page: Page) => page.locator("[data-counts-line]");
+
+async function openInbox(page: Page, newest = "delta") {
+	await page.goto("/inbox");
+	await expect(rowLink(page, newest)).toBeVisible({ timeout: 60_000 });
+}
+
+test("the design is off until switched on, from the account menu or Settings, and follows the account", async ({
+	browser,
+}) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser, { glass: false });
+	await openInbox(page);
+	await expect(page.locator("html")).not.toHaveAttribute("data-inbox", /.*/);
+	await expect(page.locator(".glass-row")).toHaveCount(0);
+	await expect(countsLine(page)).toHaveCount(0);
+
+	await page.getByRole("button", { name: "Open account menu" }).click();
+	const menu = page.locator('[data-placement="sidebar"]');
+	const toggle = menu.getByRole("switch", { name: "New inbox design (preview)" });
+	await expect(toggle).not.toBeChecked();
+	await toggle.click();
+	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
+	await expect(row(page, "delta")).toHaveClass(/glass-row/);
+	await expect
+		.poll(async () => ((await (await user.api.get("/api/settings/layout")).json()) as { layout?: object }).layout)
+		.toMatchObject({ inboxDesign: "glass" });
+
+	await page.goto("/settings/appearance");
+	const setting = page.getByRole("switch", { name: "New inbox design (preview)" });
+	await expect(setting).toBeChecked();
+	await setting.click();
+	await expect(setting).not.toBeChecked();
+	await openInbox(page);
+	await expect(page.locator("html")).not.toHaveAttribute("data-inbox", /.*/);
+	await expect(page.locator(".glass-row")).toHaveCount(0);
+	await expect
+		.poll(async () => ((await (await user.api.get("/api/settings/layout")).json()) as { layout?: object }).layout)
+		.toMatchObject({ inboxDesign: "classic" });
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("rows say what is read, name their mailbox, and the header counts them", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+	await expect(countsLine(page)).toHaveText(/^4 conversations, 4 unread\. Checked .+\.$/);
+	for (const name of ["alpha", "bravo", "charlie", "delta"]) {
+		await expect(row(page, name).getByTestId("message-mailbox-label")).toContainText("Mailbox:");
+		await expect(row(page, name).locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "8");
+	}
+	await expect(rowLink(page, "delta")).toHaveAccessibleName(new RegExp(`^Unread\\. List Sender`));
+
+	const views = page.getByRole("group", { name: "View" });
+	await expect(views.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+	await expect(views.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-disabled", "true");
+	await page.getByRole("button", { name: "Refresh", exact: true }).click();
+	await expect(countsLine(page)).toHaveText(/^4 conversations/);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("the list is one Tab stop; the arrow keys move between rows and a row's controls", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+	const tabbable = list(page).locator(
+		'[data-message-row] :is(a[href], button, input, [tabindex]):not([tabindex="-1"])',
+	);
+	await expect(tabbable).toHaveCount(1);
+
+	// The skip link goes to the list on screen, and Tab from there to its current row.
+	const skip = page.getByRole("link", { name: "Skip to main content" });
+	await skip.focus();
+	await page.keyboard.press("Enter");
+	await expect(list(page)).toBeFocused();
+	await page.keyboard.press("Tab");
+	await expect(rowLink(page, "delta")).toBeFocused();
+
+	await page.keyboard.press("ArrowDown");
+	await expect(rowLink(page, "charlie")).toBeFocused();
+	await expect(tabbable).toHaveCount(1);
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("ArrowRight");
+	await expect(star(page, "charlie")).toBeFocused();
+	await rowLink(page, "charlie").focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(row(page, "charlie").getByRole("checkbox")).toBeFocused();
+	await page.keyboard.press("ArrowRight");
+	await expect(rowLink(page, "charlie")).toBeFocused();
+
+	// Tab leaves the list instead of walking its rows.
+	await page.keyboard.press("Tab");
+	await expect.poll(() => list(page).evaluate((element) => element.contains(document.activeElement))).toBe(false);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("j, k, x, s, Shift+I, Shift+U, e and # work on the rows, and g s only goes to Starred", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+
+	await page.keyboard.press("j");
+	await expect(rowLink(page, "delta")).toBeFocused();
+	await page.keyboard.press("s");
+	await expect(star(page, "delta")).toHaveAttribute("aria-pressed", "true");
+	await page.keyboard.press("s");
+	await expect(star(page, "delta")).toHaveAttribute("aria-pressed", "false");
+
+	await page.keyboard.press("Shift+I");
+	await expect(row(page, "delta").locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "0");
+	await expect(countsLine(page)).toHaveText(/^4 conversations, 3 unread\./);
+	await rowLink(page, "delta").focus();
+	await page.keyboard.press("Shift+U");
+	await expect(row(page, "delta").locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "8");
+
+	await rowLink(page, "delta").focus();
+	await page.keyboard.press("x");
+	await expect(page.getByText("1 selected")).toBeVisible();
+	await page.keyboard.press("x");
+	await expect(page.getByText("1 selected")).toHaveCount(0);
+
+	await page.keyboard.press("j");
+	await expect(rowLink(page, "charlie")).toBeFocused();
+	await page.keyboard.press("e");
+	await expect(row(page, "charlie")).toHaveCount(0);
+	await rowLink(page, "bravo").focus();
+	await page.keyboard.press("#");
+	await expect(row(page, "bravo")).toHaveCount(0);
+
+	await rowLink(page, "delta").focus();
+	await page.keyboard.press("g");
+	await page.keyboard.press("s");
+	await expect(page).toHaveURL(/\/starred/);
+	await expect(page.getByRole("heading", { name: "No starred mail" })).toBeVisible();
+
+	await page.goto("/inbox");
+	await expect(star(page, "delta")).toHaveAttribute("aria-pressed", "false");
+	await rowLink(page, "delta").focus();
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("heading", { level: 1, name: subject("delta") })).toBeVisible();
+	await expect(rowLink(page, "delta")).toHaveAttribute("aria-current", "true");
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("the star, the bulk actions and the pager work by pointer", async ({ browser }) => {
+	test.setTimeout(240_000);
+	// Enough for a second page of 25.
+	const extra = Array.from({ length: 25 }, (_, index) => subject(`page ${index}`));
+	for (const name of extra)
+		await postInbound(user.api, { from: "list@outside.test", to: address, subject: name, text: "More." });
+	await expect
+		.poll(
+			async () => {
+				const response = await user.api.get(`/api/messages?status=received&mailboxId=${user.mailboxId}&limit=1`);
+				return ((await response.json()) as { total: number }).total;
+			},
+			{ timeout: 120_000 },
+		)
+		.toBe(27);
+
+	const { page, errors } = await openPage(browser);
+	await page.goto("/inbox");
+	const rows = list(page).locator("[data-message-row]");
+	await expect(rows).toHaveCount(25);
+	const first = rows.first();
+	await first.getByRole("button", { name: "Star", exact: true }).click();
+	await expect(first.getByRole("button", { name: "Star", exact: true })).toHaveAttribute("aria-pressed", "true");
+	await first.hover();
+	await first.getByRole("button", { name: "Mark as read", exact: true }).click();
+	await expect(first.locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "0");
+
+	await page.getByRole("button", { name: "Next page" }).click();
+	await expect(rows).toHaveCount(2);
+	await page.getByRole("button", { name: "Previous page" }).click();
+	await expect(rows).toHaveCount(25);
+
+	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	await expect(page.getByText("25 selected")).toBeVisible();
+	await expect(rows.first()).toHaveAttribute("data-selected", "");
+	// A narrow list folds what does not fit into "More actions".
+	const toolbar = page.getByTestId("bulk-toolbar");
+	await toolbar.getByRole("button", { name: "More actions" }).click();
+	await page.getByRole("menuitem", { name: "Mark as read" }).click();
+	await expect(list(page).locator('[data-read-mark="8"]')).toHaveCount(0);
+	await expect(countsLine(page)).toHaveText(/Checked .+\.$/);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("an empty folder says so in a heading, and the phone list fits with 44px controls", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const wide = await openPage(browser);
+	await wide.page.goto("/spam");
+	await expect(wide.page.getByRole("heading", { name: "No spam" })).toBeVisible();
+	await wide.page.context().close();
+
+	const { page, errors } = await openPage(browser, { width: 390, height: 844, phone: true });
+	await page.goto("/inbox");
+	const rows = list(page).locator("[data-message-row]");
+	await expect(rows).toHaveCount(25);
+	const first = rows.first();
+	await expect(first.getByTestId("message-mailbox-label")).toBeVisible();
+	await expect(first.getByRole("button", { name: /^More actions for/ })).toBeVisible();
+	const starBox = await first.getByRole("button", { name: "Star", exact: true }).boundingBox();
+	expect(starBox!.width).toBeGreaterThanOrEqual(44);
+	expect(starBox!.height).toBeGreaterThanOrEqual(44);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+	await expect(page.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+	// The ⋯ sheet lists every row action, the star among them.
+	await first.getByRole("button", { name: /^More actions for/ }).click();
+	await expect(page.getByRole("dialog").getByRole("button", { name: /^(Star|Unstar)$/ })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("an action waiting for the drawer is dropped when the window leaves the drawer's width", async ({ browser }) => {
+	const { page, errors } = await openPage(browser, { width: 900 });
+	await page.goto("/inbox");
+	const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
+	const drawer = page.getByRole("dialog", { name: "Menu" });
+	const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
+	await menu.click();
+	await expect(drawer).toBeVisible();
+	// The drawer never finishes leaving by itself, so only the window growing under it can end the close.
+	const held = await page.addStyleTag({
+		content: '[role="dialog"][data-state="closed"] { animation-duration: 600s !important; }',
+	});
+	await drawer.getByRole("button", { name: /^Shortcuts/ }).click();
+	await page.setViewportSize({ width: 1400, height: 900 });
+	await expect(page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true })).toHaveCount(0);
+	// The unmounting drawer still hands focus back a task later; nothing may open with it.
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
+	await expect(help).toHaveCount(0);
+	await held.evaluate((element) => (element as Element).remove());
+
+	// Back in a narrow window, closing the drawer must not open what was asked for earlier.
+	await page.setViewportSize({ width: 900, height: 900 });
+	await menu.click();
+	await expect(drawer).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(drawer).toHaveCount(0, { timeout: 15_000 });
+	await expect(menu).toBeFocused();
+	await expect(help).toHaveCount(0);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});

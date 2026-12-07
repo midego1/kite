@@ -1,6 +1,6 @@
 import { messageShortcuts } from "@/components/message-actions/message-shortcuts";
 import { readerNavigationShortcuts } from "@/components/messages/message-detail-navigation-utils";
-import { listShortcuts } from "@/components/messages/message-list-keyboard-utils";
+import { glassListShortcuts, listShortcuts } from "@/components/messages/message-list-keyboard-utils";
 import type { ShortcutDefinition, ShortcutHint } from "./types";
 
 const noop = () => undefined;
@@ -13,7 +13,7 @@ function hint({ key, label, category, modifiers }: ShortcutDefinition): Shortcut
  * The mail keys, read from the bindings the message list (`use-message-list-keyboard.ts`) and the reader
  * (`message-shortcuts.ts`, `message-detail-navigation.tsx`) make while they are on screen.
  */
-function mailKeyHints(): ShortcutHint[] {
+function mailKeyHints(glass: boolean): ShortcutHint[] {
 	const bindings = [
 		...listShortcuts({
 			next: noop,
@@ -25,6 +25,7 @@ function mailKeyHints(): ShortcutHint[] {
 			archive: noop,
 			trash: noop,
 		}),
+		...(glass ? glassListShortcuts({ star: noop, read: noop, unread: noop }) : []),
 		...readerNavigationShortcuts(noop),
 		...messageShortcuts({
 			status: "received",
@@ -46,8 +47,11 @@ function mailKeyHints(): ShortcutHint[] {
 	});
 }
 
-/** The provider's bindings followed by the mail keys, without a key and label the provider already lists. */
-export function withMailKeyHints(bindings: ShortcutHint[]): ShortcutHint[] {
+/**
+ * The provider's bindings followed by the mail keys (with the glass list's own while it is on screen), without a key
+ * and label the provider already lists.
+ */
+export function withMailKeyHints(bindings: ShortcutHint[], glass = false): ShortcutHint[] {
 	const listed = new Set(bindings.map((binding) => `${binding.key.toLowerCase()}\u0000${binding.label}`));
-	return [...bindings, ...mailKeyHints().filter((item) => !listed.has(`${item.key}\u0000${item.label}`))];
+	return [...bindings, ...mailKeyHints(glass).filter((item) => !listed.has(`${item.key}\u0000${item.label}`))];
 }

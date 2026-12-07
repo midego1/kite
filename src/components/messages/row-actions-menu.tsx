@@ -98,7 +98,7 @@ function MoveToMenuItem({
  * hovering, and without halving the list's density the way an always-on action bar under every row would
  * (see docs/foldable-layout.md#touch-reachability). Used for both the stacked and the wide row.
  */
-export function RowActionsMenu({ message, party, onAction, star, compact = false }: RowActionsMenuProps) {
+export function RowActionsMenu({ message, party, onAction, star, compact = false, className }: RowActionsMenuProps) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	const [snoozeExpanded, setSnoozeExpanded] = useState(false);
@@ -135,6 +135,7 @@ export function RowActionsMenu({ message, party, onAction, star, compact = false
 						compact
 							? cn("absolute bottom-0 z-10", star ? "end-11" : "end-0")
 							: "absolute end-2 top-1/2 z-10 -translate-y-1/2",
+						className,
 					)}
 				>
 					<MoreVertical className="h-4 w-4" aria-hidden="true" />

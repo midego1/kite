@@ -81,6 +81,7 @@ export function getMessageQueryParams(
 const messageCountsCache = new Map<string, MessageCounts>();
 const messageCountsRequests = new Map<string, Promise<MessageCounts | undefined>>();
 const messageListCache = new Map<string, MessageListResponse>();
+const messageListFetchedAt = new WeakMap<MessageListResponse, number>();
 const messageListRequests = new Map<string, Promise<MessageListResponse>>();
 let messageCacheGeneration = 0;
 let messageCountsGeneration = 0;
@@ -105,13 +106,17 @@ export function markMessagesReadInCaches(messageIds: string[], read: boolean) {
 	const ids = new Set(messageIds);
 	for (const [key, response] of messageListCache) {
 		if (!response.messages?.some((message) => ids.has(message.id))) continue;
-		messageListCache.set(key, {
+		const next = {
 			...response,
 			messages: response.messages.map((message) => {
 				if (!ids.has(message.id)) return message;
 				return withReadState(message, read);
 			}),
-		});
+		};
+		// The rewritten copy is still as fresh as the response it came from.
+		const fetchedAt = messageListFetchedAt.get(response);
+		if (fetchedAt) messageListFetchedAt.set(next, fetchedAt);
+		messageListCache.set(key, next);
 	}
 	for (const id of ids) setCachedMessageRead(id, read);
 }
@@ -178,6 +183,11 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	return request;
 }
 
+/** When a list response came from the server, in milliseconds; null for one this tab did not fetch. */
+export function getMessageListFetchedAt(response: MessageListResponse): number | null {
+	return messageListFetchedAt.get(response) ?? null;
+}
+
 export function getCachedMessageList(params: URLSearchParams): MessageListResponse | undefined {
 	return messageListCache.get(params.toString());
 }
@@ -192,6 +202,7 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 		.then((res) => res.json())
 		.then((data) => {
 			const response = data as MessageListResponse;
+			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);
 			}

@@ -1,16 +1,8 @@
 "use client";
 
 import { useSidebar } from "@/components/sidebar-state";
+import { holdDrawerHandoff } from "./drawer-handoff-utils";
 import { useGlassInbox } from "./use-glass-inbox";
-
-let waiting: (() => void) | null = null;
-
-/** Called by the drawer once it has closed and given focus back to its menu button. */
-export function runDrawerHandoff() {
-	const action = waiting;
-	waiting = null;
-	action?.();
-}
 
 /**
  * For an item in the rail that opens something over the page. The glass drawer is modal and above everything else, so
@@ -21,7 +13,7 @@ export function useDrawerHandoff() {
 	const glass = useGlassInbox();
 	return (action: () => void) => {
 		if (!glass || !mobile) return action();
-		waiting = action;
+		holdDrawerHandoff(action);
 		setMobileOpen(false);
 	};
 }

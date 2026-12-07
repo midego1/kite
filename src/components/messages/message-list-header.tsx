@@ -23,7 +23,11 @@ import { MessageListChips } from "./message-list-chips";
 import { folderTitle, getSelectionToolbarFolder } from "./utils";
 import { useT } from "@/lib/i18n/use-t";
 
-function EmptyFolderButton({ emptyFolder }: { emptyFolder: NonNullable<MessageListHeaderProps["emptyFolder"]> }) {
+export function EmptyFolderButton({
+	emptyFolder,
+}: {
+	emptyFolder: NonNullable<MessageListHeaderProps["emptyFolder"]>;
+}) {
 	const t = useT();
 	const label = getEmptyFolderLabel(emptyFolder.folder);
 	return (
@@ -47,7 +51,7 @@ function EmptyFolderButton({ emptyFolder }: { emptyFolder: NonNullable<MessageLi
 }
 
 /** New message beside the list while the rail, which holds it, is a drawer. Phones have the floating button instead. */
-function DrawerComposeButton() {
+export function DrawerComposeButton() {
 	const t = useT();
 	const { drawer } = useSidebar();
 	const { openComposer } = useCompose();
@@ -73,7 +77,7 @@ function DrawerComposeButton() {
  * Zero's panel icon at the left of the title: collapses the expanded sidebar to its icon rail (desktop only). It
  * tells the sidebar header to drop its own button while it is here; the collapsed rail keeps its Expand button.
  */
-function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
+export function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
 	const t = useT();
 	const { minimal, mobile, drawer, toggle, setToggleInListHeader } = useSidebar();
 	// A hidden list panel stays mounted, so it must not claim a toggle nobody can see.
@@ -97,6 +101,93 @@ function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
 				<PanelLeft className="h-4 w-4 rtl:-scale-x-100" />
 			</Button>
 		</Tooltip>
+	);
+}
+
+/** The bulk actions of the selected rows. */
+export function SelectionToolbar({ config, selection }: Pick<MessageListHeaderProps, "config" | "selection">) {
+	return (
+		<BulkMessageToolbar
+			selectedCount={selection.count}
+			hasUnreadSelection={selection.hasUnread}
+			onAction={selection.run}
+			onClearSelection={selection.clear}
+			pending={selection.pending}
+			folder={getSelectionToolbarFolder(config)}
+			mailboxIds={selection.mailboxIds}
+			hasDraftSelection={selection.hasDrafts}
+			hasPendingSendSelection={selection.hasPendingSend}
+		/>
+	);
+}
+
+/** "Select", which shows every row's checkbox for a finger that gets no hover. */
+export function SelectModeButton({ selecting }: Pick<MessageListHeaderProps, "selecting">) {
+	const t = useT();
+	return (
+		<Tooltip label={t("Select messages")}>
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				aria-label={t("Select")}
+				aria-pressed={selecting.value}
+				onClick={() => selecting.onChange(!selecting.value)}
+				className={clsx(
+					"h-8 gap-1.5 px-2 text-sm font-normal pointer-coarse:h-11",
+					selecting.value ? "bg-neutral-100 text-neutral-900" : "text-neutral-500 hover:text-neutral-900",
+				)}
+			>
+				<Check className="h-4 w-4" />
+				<span data-select-label="" className="@max-[20rem]:hidden">
+					{t("Select")}
+				</span>
+			</Button>
+		</Tooltip>
+	);
+}
+
+export function ListSettingsLink() {
+	const t = useT();
+	return (
+		<Tooltip label={t("List settings")}>
+			<Link
+				href="/settings/inbox"
+				prefetch={false}
+				aria-label={t("List settings")}
+				className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
+			>
+				<SlidersHorizontal className="h-4 w-4" />
+			</Link>
+		</Tooltip>
+	);
+}
+
+/** What a search says under its field when it shows less than everything. */
+export function SearchNotes({
+	semanticUnavailable,
+	showAllKeywordMatches,
+}: Pick<MessageListHeaderProps, "semanticUnavailable" | "showAllKeywordMatches">) {
+	const t = useT();
+	return (
+		<>
+			{semanticUnavailable && (
+				<p className="text-xs text-neutral-500">
+					{t("Showing keyword matches only — search by meaning is unavailable right now.")}
+				</p>
+			)}
+			{showAllKeywordMatches && (
+				<p className="text-xs text-neutral-500">
+					<button
+						type="button"
+						onClick={showAllKeywordMatches.run}
+						className="font-medium text-blue-700 underline-offset-2 hover:underline"
+					>
+						{t("Show all {count} keyword matches", { count: showAllKeywordMatches.count })}
+					</button>
+				</p>
+			)}
+		</>
 	);
 }
 
@@ -143,17 +234,7 @@ export function MessageListHeader({
 					/>
 				</Tooltip>
 				{bulk ? (
-					<BulkMessageToolbar
-						selectedCount={selection.count}
-						hasUnreadSelection={selection.hasUnread}
-						onAction={selection.run}
-						onClearSelection={selection.clear}
-						pending={selection.pending}
-						folder={getSelectionToolbarFolder(config)}
-						mailboxIds={selection.mailboxIds}
-						hasDraftSelection={selection.hasDrafts}
-						hasPendingSendSelection={selection.hasPendingSend}
-					/>
+					<SelectionToolbar config={config} selection={selection} />
 				) : view ? (
 					<AccountViewTitle view={view} folder={folderTitle(config)} />
 				) : (
@@ -169,58 +250,16 @@ export function MessageListHeader({
 					<div className="ms-auto flex shrink-0 items-center gap-1">
 						{emptyFolder && <EmptyFolderButton emptyFolder={emptyFolder} />}
 						{!compact && headerIcons.map((Icon, index) => <Icon key={index} className="h-4 w-4 text-neutral-500" />)}
-						{touch && (
-							<Tooltip label={t("Select messages")}>
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									aria-label={t("Select")}
-									aria-pressed={selecting.value}
-									onClick={() => selecting.onChange(!selecting.value)}
-									className={clsx(
-										"h-8 gap-1.5 px-2 text-sm font-normal pointer-coarse:h-11",
-										selecting.value ? "bg-neutral-100 text-neutral-900" : "text-neutral-500 hover:text-neutral-900",
-									)}
-								>
-									<Check className="h-4 w-4" />
-									<span className="@max-[20rem]:hidden">{t("Select")}</span>
-								</Button>
-							</Tooltip>
-						)}
+						{touch && <SelectModeButton selecting={selecting} />}
 						<Separator orientation="vertical" className="mx-1 h-4" />
-						<Tooltip label={t("List settings")}>
-							<Link
-								href="/settings/inbox"
-								prefetch={false}
-								aria-label={t("List settings")}
-								className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
-							>
-								<SlidersHorizontal className="h-4 w-4" />
-							</Link>
-						</Tooltip>
+						<ListSettingsLink />
 						<DrawerComposeButton />
 					</div>
 				)}
 			</div>
 			<div className="flex flex-col gap-3 px-3 pb-2 pt-3">
 				<MailSearchInput variant="panel" />
-				{semanticUnavailable && (
-					<p className="text-xs text-neutral-500">
-						{t("Showing keyword matches only — search by meaning is unavailable right now.")}
-					</p>
-				)}
-				{showAllKeywordMatches && (
-					<p className="text-xs text-neutral-500">
-						<button
-							type="button"
-							onClick={showAllKeywordMatches.run}
-							className="font-medium text-blue-700 underline-offset-2 hover:underline"
-						>
-							{t("Show all {count} keyword matches", { count: showAllKeywordMatches.count })}
-						</button>
-					</p>
-				)}
+				<SearchNotes semanticUnavailable={semanticUnavailable} showAllKeywordMatches={showAllKeywordMatches} />
 				<MessageListChips config={config} filter={filter} screenerVisible={screenerVisible} />
 			</div>
 		</div>

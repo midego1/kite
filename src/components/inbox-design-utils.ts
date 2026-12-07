@@ -45,6 +45,21 @@ export function readInboxDesignChoice(): LayoutInboxDesign {
 }
 
 /**
+ * Records a choice made in the interface for this browser. It also replaces what the address of this page load asked
+ * for, which would otherwise keep winning until the page is reloaded.
+ */
+export function chooseInboxDesign(design: LayoutInboxDesign): void {
+	const url = (window as InboxWindow).__kiteInboxUrl;
+	if (url) url.design = null;
+	try {
+		localStorage.setItem(INBOX_DESIGN_STORAGE_KEY, design);
+	} catch {
+		// Blocked storage keeps the choice for this page load only.
+		if (url) url.design = design;
+	}
+}
+
+/**
  * Puts the stored choices on <html> again: after a navigation, after the account's layout arrived or another tab
  * changed them. The address of this page load still wins. `data-inbox` and `data-inbox-view` exist only on the mail
  * views in the glass design. The design follows the theme: `.dark` selects its night variant (glass.css).

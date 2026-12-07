@@ -1,9 +1,9 @@
 "use client";
 
 import { Menu } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { runDrawerHandoff } from "./glass/drawer-handoff";
+import { dropDrawerHandoff, runDrawerHandoff } from "./glass/drawer-handoff-utils";
 import { GlassSheet } from "./glass/glass-sheet";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
@@ -27,6 +27,13 @@ export function SidebarAside({ children, className }: { children: ReactNode; cla
 	const t = useT();
 	const { mobile, mobileOpen, setMobileOpen } = useSidebar();
 	const glass = useGlassInbox();
+
+	// An action waits only for the drawer that is closing: not past an unmount or a change between overlay and column,
+	// and not once the drawer is open again.
+	useEffect(() => dropDrawerHandoff, [mobile]);
+	useEffect(() => {
+		if (mobileOpen) dropDrawerHandoff();
+	}, [mobileOpen]);
 
 	if (mobile)
 		return (

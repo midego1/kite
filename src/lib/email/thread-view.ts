@@ -58,20 +58,26 @@ function startOpenedDetail(
 	},
 ) {
 	const db = getDb(env);
-	return {
-		sendStates: loadSendStates(db, [message], user.id),
+	const both = Promise.all([
+		loadSendStates(db, [message], user.id),
 		// A failed or slow contact scan must never keep the message itself from opening.
-		spoofed:
-			message.direction === "inbound"
-				? settleWithin(
-						findSpoofedSenderContact(env, message.userId, message.fromAddr),
-						SPOOFED_SENDER_LOOKUP_TIMEOUT_MS,
-						null,
-						() => console.warn("Display-name contact check timed out; opening the message without it"),
-					)
-				: Promise.resolve(null),
-	};
+		message.direction === "inbound"
+			? settleWithin(
+					findSpoofedSenderContact(env, message.userId, message.fromAddr),
+					SPOOFED_SENDER_LOOKUP_TIMEOUT_MS,
+					null,
+					() => console.warn("Display-name contact check timed out; opening the message without it"),
+				)
+			: Promise.resolve(null),
+	]);
+	// Handled at once, so a read that fails while others are awaited is never an unhandled rejection (which ends the
+	// Node runtime); awaiting it still fails the request.
+	both.catch(() => undefined);
+	return both;
 }
+
+/** The most messages a conversation lists. */
+const CONVERSATION_LIMIT = 200;
 
 /**
  * The detail answer: the conversation as it is without `detail` (a draft or trashed message in a conversation is not
@@ -92,7 +98,7 @@ function withOpened<Row extends { id: string }, SendState>(
 	const listsOpened = !message.threadId || !["draft", "trash"].includes(message.status);
 	return {
 		threadId: message.threadId,
-		messages: listsOpened ? shown : shown.filter((row) => row.id !== messageId),
+		messages: (listsOpened ? shown : shown.filter((row) => row.id !== messageId)).slice(0, CONVERSATION_LIMIT),
 		opened: {
 			...(listsOpened ? {} : { message: shown.find((row) => row.id === messageId) }),
 			...(sendState ? { sendState } : {}),
@@ -157,7 +163,8 @@ export async function getMessageThreadForUser(
 			),
 		)
 		.orderBy(asc(messages.createdAt))
-		.limit(200);
+		// With detail, a draft or trashed opened message comes on top of the conversation's own rows.
+		.limit(detail ? CONVERSATION_LIMIT + 1 : CONVERSATION_LIMIT);
 	// Drizzle runs a query only when it is awaited, so both are awaited together. The message decides first: a
 	// failed lookup fails the request, and a message that is not found answers null whatever the conversation read
 	// did, as when the conversation was read after it.
@@ -201,7 +208,7 @@ export async function getMessageThreadForUser(
 	const viaLoad = loadMessageVia(env, listed);
 	const openedLoad = detail ? startOpenedDetail(env, user, { ...message, id: messageId }) : null;
 	const rest: Promise<unknown>[] = [storedLoad, offloadedLoad, attachmentLoad, contactLoad, avatarLoad, viaLoad];
-	if (openedLoad) rest.push(openedLoad.sendStates, openedLoad.spoofed);
+	if (openedLoad) rest.push(openedLoad);
 	const access = await accessLoad.catch((error) => {
 		notFound(rest);
 		throw error;
@@ -220,9 +227,7 @@ export async function getMessageThreadForUser(
 		loadMessageBodies(env, stored, { offloaded }),
 		detail ? getMailingListHeadersFromRawR2Key(env, message.rawR2Key) : null,
 	]);
-	const [sendStates, spoofedMatch] = openedLoad
-		? await Promise.all([openedLoad.sendStates, openedLoad.spoofed])
-		: [null, null];
+	const [sendStates, spoofedMatch] = (await openedLoad) ?? [null, null];
 
 	const attachmentsByMessage = new Map<string, typeof attachmentRows>();
 	for (const attachment of attachmentRows) {

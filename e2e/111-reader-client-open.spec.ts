@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
 
 // Opening a message is only a new address: the folder layout draws the reader for it, with one request for the
 // message and its conversation, and no server navigation (no RSC payload). Deep links, reloads, Back and Forward,
@@ -26,11 +26,14 @@ async function deliverMany(label: string, count: number): Promise<Delivered[]> {
 	return delivered;
 }
 
+/** An RSC payload, or a full page load of the main frame. */
 function isServerNavigation(request: Request): boolean {
 	const url = new URL(request.url());
 	return (
-		request.resourceType() !== "document" &&
-		(!!request.headers()["rsc"] || url.searchParams.has("_rsc") || url.pathname.endsWith(".rsc"))
+		!!request.headers()["rsc"] ||
+		url.searchParams.has("_rsc") ||
+		url.pathname.endsWith(".rsc") ||
+		(request.isNavigationRequest() && request.frame().parentFrame() === null)
 	);
 }
 
@@ -65,7 +68,7 @@ test("a message opens with one request and no server navigation, and Back and Fo
 	await page.waitForLoadState("networkidle");
 	const watched = watchRequests(page);
 
-	await row(page, older.subject).click();
+	await openMessage(page, older.subject);
 	await expect(page).toHaveURL(new RegExp(`/inbox/${older.id}$`));
 	await expect(heading(page, older.subject)).toBeVisible();
 	await expect(page.getByRole("main").getByText(`Body of ${older.subject}.`)).toBeVisible();
@@ -80,7 +83,7 @@ test("a message opens with one request and no server navigation, and Back and Fo
 	expect(ownCalls).not.toContain(`/api/messages/${older.id}/read`);
 	expect(watched.messageCalls.filter((call) => call.startsWith("/api/contacts/avatar"))).toEqual([]);
 
-	await row(page, newer.subject).click();
+	await openMessage(page, newer.subject);
 	await expect(page).toHaveURL(new RegExp(`/inbox/${newer.id}$`));
 	await expect(heading(page, newer.subject)).toBeVisible();
 
@@ -104,7 +107,7 @@ test("a deep link and a reload open the message, and the list opens the next one
 	await expect(row(page, second.subject)).toBeVisible();
 	const watched = watchRequests(page);
 
-	await row(page, second.subject).click();
+	await openMessage(page, second.subject);
 	await expect(heading(page, second.subject)).toBeVisible();
 	await page.goBack();
 	await expect(heading(page, first.subject)).toBeVisible();
@@ -141,7 +144,7 @@ test.describe("phone", () => {
 		await page.waitForLoadState("networkidle");
 		const watched = watchRequests(page);
 
-		await row(page, message.subject).click();
+		await openMessage(page, message.subject);
 		await expect(heading(page, message.subject)).toBeVisible();
 		await expect(row(page, other.subject)).toHaveCount(0);
 		await page.goBack();

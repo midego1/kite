@@ -6,19 +6,6 @@ import { MESSAGE_DETAIL_CACHE_LIMIT, readRecent, rememberRecent } from "./detail
 const detailCache = new Map<string, CachedMessageDetail>();
 const detailRequests = new Map<string, Promise<CachedMessageDetail>>();
 
-function remember(messageId: string, detail: CachedMessageDetail): void {
-	rememberRecent(detailCache, messageId, detail, MESSAGE_DETAIL_CACHE_LIMIT);
-}
-
-export function clearMessageDetailCache() {
-	detailCache.clear();
-	detailRequests.clear();
-}
-
-export function getCachedMessageDetail(messageId: string): CachedMessageDetail | undefined {
-	return readRecent(detailCache, messageId);
-}
-
 /**
  * Read states this tab changed lately. Opening a message starts its request with the click that marks it read, so
  * the answer can still say unread; the change made here wins over an answer that may predate it.
@@ -26,7 +13,21 @@ export function getCachedMessageDetail(messageId: string): CachedMessageDetail |
 const localReads = new Map<string, { read: boolean; at: number }>();
 const LOCAL_READ_MS = 60_000;
 
-export function noteLocalRead(messageId: string, read: boolean): void {
+function remember(messageId: string, detail: CachedMessageDetail): void {
+	rememberRecent(detailCache, messageId, detail, MESSAGE_DETAIL_CACHE_LIMIT);
+}
+
+export function clearMessageDetailCache() {
+	detailCache.clear();
+	detailRequests.clear();
+	localReads.clear();
+}
+
+export function getCachedMessageDetail(messageId: string): CachedMessageDetail | undefined {
+	return readRecent(detailCache, messageId);
+}
+
+function noteLocalRead(messageId: string, read: boolean): void {
 	const now = Date.now();
 	for (const [id, entry] of localReads) if (now - entry.at >= LOCAL_READ_MS) localReads.delete(id);
 	localReads.set(messageId, { read, at: now });

@@ -1,4 +1,4 @@
-import { authFetch } from "@/lib/auth/client";
+import { authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { ReaderThreadResponse } from "./reader-thread-types";
 
 type ReaderThreadResult = { ok: boolean; data: ReaderThreadResponse & { error?: string } };
@@ -8,6 +8,9 @@ const WARM_FOR_MS = 10_000;
 
 const requests = new Map<string, Promise<ReaderThreadResult>>();
 const warmed = new Map<string, { at: number; request: Promise<ReaderThreadResult> }>();
+
+/** Requests are shared within the session that started them: an account switch never reuses another's answer. */
+const requestKey = (messageId: string) => `${getClientSessionKey()}:${messageId}`;
 
 function load(messageId: string): Promise<ReaderThreadResult> {
 	return authFetch(`/api/messages/${encodeURIComponent(messageId)}/thread?detail=1`).then(async (response) => ({
@@ -21,12 +24,13 @@ function load(messageId: string): Promise<ReaderThreadResult> {
  * over once (a later open asks again, so it never shows an older answer).
  */
 export function warmReaderThread(messageId: string): void {
-	if (requests.has(messageId)) return;
+	const key = requestKey(messageId);
+	if (requests.has(key)) return;
 	const now = Date.now();
 	for (const [id, entry] of warmed) if (now - entry.at >= WARM_FOR_MS) warmed.delete(id);
 	const request = load(messageId);
 	request.catch(() => undefined);
-	warmed.set(messageId, { at: now, request });
+	warmed.set(key, { at: now, request });
 }
 
 /**
@@ -35,13 +39,14 @@ export function warmReaderThread(messageId: string): void {
  * share the request in flight.
  */
 export function fetchReaderThread(messageId: string): Promise<ReaderThreadResult> {
-	const pending = requests.get(messageId);
+	const key = requestKey(messageId);
+	const pending = requests.get(key);
 	if (pending) return pending;
-	const warm = warmed.get(messageId);
-	warmed.delete(messageId);
+	const warm = warmed.get(key);
+	warmed.delete(key);
 	const request = warm && Date.now() - warm.at < WARM_FOR_MS ? warm.request : load(messageId);
-	requests.set(messageId, request);
-	const done = () => requests.delete(messageId);
+	requests.set(key, request);
+	const done = () => requests.delete(key);
 	request.then(done, done);
 	return request;
 }

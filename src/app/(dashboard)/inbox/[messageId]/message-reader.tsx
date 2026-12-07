@@ -73,7 +73,7 @@ import { deriveSenderAuthWarning } from "@/components/messages/sender-auth-warni
 /** The cached message when it can be shown before its request answers: it has its body. */
 function shownFromCache(messageId: string): MessageDetailResponse | null {
 	const cached = getCachedMessageDetailForDisplay(messageId);
-	return cached?.message && cached.body ? cached : null;
+	return cached?.message && cached.body ? withLocalRead(messageId, cached) : null;
 }
 
 export function MessageReader({ messageId }: { messageId: string }) {
@@ -114,7 +114,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		async function loadMessage(): Promise<MessageDetailResponse | null> {
 			// One request for the message and its conversation; the conversation hook shares it.
 			const { ok, data: response } = await fetchReaderThread(messageId);
-			if (!ok) return { error: response.error };
+			// The detail call answers on its own (and says why it cannot).
+			if (!ok) return fetchMessageDetail(messageId);
 			const built = detailFromThread(messageId, response);
 			if (!built) return fetchMessageDetail(messageId);
 			const detail = withLocalRead(messageId, built);

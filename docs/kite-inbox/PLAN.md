@@ -80,6 +80,22 @@ The POC uses 700/900/1200 px. Kite uses 768 (phone, `useIsMobile`, mobile tab ba
 - `origin/feat/inbox-zero-look` (27 Oct 2026): the Zero look (neutral zinc, dark first, list chips, reader sections, inline reply). **Already merged** as #128 (with #120 three-pane inbox); its later restyles shipped in #160, #163, #170, #174. 357 commits behind main.
 - Nothing reusable that main does not already have; rebasing either would only revert later work. Both remote branches were deleted on 7 December 2026 (question 6). The lesson for this project: long-lived UI branches went stale within weeks, which argues for small PRs to `main` behind a flag.
 
+### 2.8 Known flaws in the POC: do not copy them
+
+The POC files stay as handed over (a reference, not code to port). Review of PR 0 found these flaws in the prototype; the implementation must get them right, and the PR named after each one checks it:
+
+- **One Tab stop per list** (`HANDOFF.md` claims it, but the cursor row's star is a second stop): the star is reached by `s` and by arrow keys inside the row, not by Tab (PR 5).
+- **Skip link** must target the visible collection: the list in List view, the lanes in Side by side (PR 5, PR 9).
+- **Reader scroll position** is kept when the open conversation re-renders (star, read toggle, expanding an earlier message) and reset only when another conversation opens (PR 6).
+- **Reply only where there is something to reply to:** `r` on an outgoing-only or draft conversation does nothing (or opens the draft), as the hidden Reply button does (PR 6).
+- **Removing the open draft** (discard or send) returns a phone to the list instead of an empty reader (PR 6, PR 7).
+- **A second "New message"** never throws away a composition in progress: Kite's composer already keeps drafts; the glass sheet must not bypass that (PR 7).
+- **Undo send belongs to its send:** another toast must not remove the Undo of a send still in its delay; Kite's existing undo-send path already tracks each send (PR 7).
+- **A queued send and its draft:** editing the draft during the undo delay must not lose the newer text or remove the wrong conversation; Kite's server-side send queue owns this (PR 7).
+- **Compose in short viewports** (a phone in landscape, 844×390): the fields scroll and Send stays visible (PR 7).
+- **Renaming:** the standalone `kite-inbox-poc.html` has its own inline `BRAND`; in Kite the name comes from `appName` (branding), so this does not carry over.
+- **Interface languages:** `PRODUCT.md` says "English only"; Kite ships English and Dutch, with Arabic as an opt-in draft (`docs/translations.md`). New strings need both catalogs (section 5).
+
 ## 3. Gaps: POC behaviour versus what the backend supports
 
 | POC behaviour | Status | Notes |

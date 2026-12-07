@@ -14,10 +14,12 @@ import type {
 	MessageDetailNavigationProps,
 	MessageDetailNavigationProviderProps,
 	OpenedUnreadMessages,
+	QueuedSteps,
 	ReaderDirection,
 } from "./message-detail-navigation-types";
 import { readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
 import { useNavigationNeighbours } from "./use-navigation-neighbours";
+import { liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useOpenMessageHref } from "./client-message-open";
 import { useT } from "@/lib/i18n/use-t";
@@ -58,9 +60,31 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		opened,
 		recordUnread,
 	});
+	// j and k pressed before the neighbours they need are known: each is carried out in turn, also across messages.
+	const [steps, setSteps] = useState<QueuedSteps | null>(null);
+	const openId = messageId ?? null;
+	const queued = liveSteps(steps, openId);
+	const step = useCallback(
+		(direction: ReaderDirection) => {
+			if (openId) setSteps((current) => queueStep(current, openId, direction));
+		},
+		[openId],
+	);
+	const tookStep = useCallback(
+		(at: string, target: string | null) => setSteps((current) => takeStep(current, at, target)),
+		[],
+	);
 	const value = useMemo(
-		() => ({ messageId: messageId ?? null, neighbours, hrefPrefix: config.hrefPrefix, recordUnread }),
-		[config.hrefPrefix, messageId, neighbours, recordUnread],
+		() => ({
+			messageId: openId,
+			neighbours,
+			hrefPrefix: config.hrefPrefix,
+			recordUnread,
+			queued,
+			step,
+			tookStep,
+		}),
+		[config.hrefPrefix, openId, neighbours, recordUnread, queued, step, tookStep],
 	);
 	return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
@@ -76,29 +100,34 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 	const openHref = useOpenMessageHref();
 	const viewHref = useViewHref();
 	const { shortcutsEnabled } = useShortcuts();
+	const recordUnread = context?.recordUnread;
 	useEffect(() => {
-		if (unread) context?.recordUnread(messageId);
-	}, [context?.recordUnread, messageId, unread]);
+		if (unread) recordUnread?.(messageId);
+	}, [recordUnread, messageId, unread]);
 	const neighbours = context?.messageId === messageId ? context.neighbours : null;
 	const previousId = neighbours?.previousId ?? null;
 	const nextId = neighbours?.nextId ?? null;
 	const open = (id: string | null) => {
 		if (id && context) openHref(viewHref(`${context.hrefPrefix}/${id}`));
 	};
-	// A key pressed before the neighbours are known is kept and carried out once they are.
-	const [pending, setPending] = useState<ReaderDirection | null>(null);
-	const go = (direction: ReaderDirection) => {
-		if (!neighbours) setPending(direction);
-		else open(direction === "older" ? nextId : previousId);
-	};
-	const goWhenKnown = useEffectEvent((direction: ReaderDirection) => go(direction));
+	// j and k go through the provider's queue, so a press before the neighbours are known (here, or on the message
+	// a step is still on its way to) is carried out once they are, one step per message.
+	const queued = context?.queued ?? null;
+	const waiting = queued?.at === messageId ? queued.directions[0] : undefined;
+	const carryOut = useEffectEvent((direction: ReaderDirection) => {
+		const target = direction === "older" ? nextId : previousId;
+		context?.tookStep(messageId, target);
+		open(target);
+	});
 	useEffect(() => {
-		if (!pending || !neighbours) return;
-		// eslint-disable-next-line react-hooks/set-state-in-effect
-		setPending(null);
-		goWhenKnown(pending);
-	}, [neighbours, pending]);
-	useHotkeys(readerNavigationShortcuts(go), { enabled: shortcutsEnabled && !!context });
+		if (waiting && neighbours) carryOut(waiting);
+	}, [neighbours, waiting, queued]);
+	useHotkeys(
+		readerNavigationShortcuts((direction) => context?.step(direction)),
+		{
+			enabled: shortcutsEnabled && !!context,
+		},
+	);
 	if (!context) return null;
 
 	return (

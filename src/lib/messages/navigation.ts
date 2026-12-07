@@ -50,10 +50,11 @@ const candidate = (alias: string) => ({
 /**
  * Rows ordered by `created_at, id` strictly after (below) or before (above) the anchor, as the list orders them. The
  * outer `<=` (or `>=`) is what lets SQLite walk the folder's date index from the anchor in order, instead of
- * collecting every row on that side and sorting them.
+ * collecting every row on that side and sorting them. Without a bound, every row but the anchor: a message is never
+ * its own neighbour, even when it was read (or marked unread) between the open entry's query and this one.
  */
 function keyset(bound: NavigationCandidate["bound"], anchor: Anchor): SQL {
-	if (!bound) return sql`1`;
+	if (!bound) return sql`"messages"."id" <> ${anchor.id}`;
 	return bound === "below"
 		? sql`("messages"."created_at" <= ${anchor.created_at} and ("messages"."created_at" < ${anchor.created_at} or "messages"."id" < ${anchor.id}))`
 		: sql`("messages"."created_at" >= ${anchor.created_at} and ("messages"."created_at" > ${anchor.created_at} or "messages"."id" > ${anchor.id}))`;
@@ -88,9 +89,9 @@ const UNREAD_WALK_ROWS = 200;
 /**
  * How a conversation-view query finds its entry. `walk` reads the folder from the anchor in the list's order and
  * stops at the first match: read entries, which are many. `window` does the same for unread entries but reads at most
- * `UNREAD_WALK_ROWS` rows, which finds the next one at once where unread mail is common; `keys` then looks only among
- * the conversations of the folder's unread (or opened) messages, so a few unread ones among thousands of read ones are
- * found without reading the folder through.
+ * `UNREAD_WALK_ROWS` rows, which finds the next one at once where unread mail is common; `keys` looks only among the
+ * conversations of the folder's unread (or opened) messages, so a few unread ones among thousands of read ones are
+ * found without reading the folder through (`groupedUnread` combines the two).
  */
 type GroupedStrategy = "walk" | "window" | "keys";
 
@@ -126,12 +127,24 @@ function groupedCandidate(
 		)
 		and ${query.group === "unread" ? unread : sql`not (${unread})`}
 		order by h.created_at ${order}, h.id ${order} limit 1`;
-	if (strategy !== "keys") return entry;
-	// Only worth it past the window: when fewer rows than the window lie beyond the anchor, the window read them all,
-	// and the set of unread conversations (most of the folder where most mail is unread) is never built. The `case`
-	// makes SQLite count first; as a plain condition it would build the set to drive the query before checking it.
-	const beyondWindow = sql`(select count(*) from (select 1 from "messages" where ${where} and ${keyset(query.bound, anchor)}${window}))`;
-	return sql`select case when ${beyondWindow} = ${UNREAD_WALK_ROWS} then (${entry}) end as id`;
+	return entry;
+}
+
+/**
+ * An unread conversation-view entry: the window first, and the unread conversations only when the window found none
+ * and was full (with fewer rows beyond the anchor than the window holds, the window read them all, and the set of
+ * unread conversations, most of the folder where most mail is unread, is never built). `coalesce` and `case` make
+ * SQLite run them in that order; as plain conditions it would build the set to drive the query first. One statement,
+ * so with several mailboxes each mailbox settles its own fallback before the mailboxes' answers are compared.
+ */
+function groupedUnread(where: SQL, opened: Opened, anchor: Anchor, query: NavigationCandidate): SQL {
+	const order = direction(query.order);
+	const beyondWindow = sql`(select count(*) from (select 1 from "messages" where ${where} and ${keyset(query.bound, anchor)}
+		order by "messages"."created_at" ${order}, "messages"."id" ${order} limit ${UNREAD_WALK_ROWS}))`;
+	return sql`select coalesce(
+		(${groupedCandidate(where, opened, anchor, query, "window")}),
+		case when ${beyondWindow} = ${UNREAD_WALK_ROWS} then (${groupedCandidate(where, opened, anchor, query, "keys")}) end
+	) as id`;
 }
 
 /**
@@ -146,28 +159,32 @@ function acrossMailboxes(folder: Folder, build: (where: SQL) => SQL, order: Navi
 		order by "entry"."created_at" ${direction(order)}, "entry"."id" ${direction(order)} limit 1`;
 }
 
-/** The queries that find one candidate, cheapest first: each later one runs only when the ones before found nothing. */
-function attempts(folder: Folder, opened: Opened, anchor: Anchor, grouped: boolean, query: NavigationCandidate) {
-	const across = (build: (where: SQL) => SQL) => acrossMailboxes(folder, build, query.order);
-	if (!grouped) return [across((where) => flatCandidate(where, opened, anchor, query))];
-	if (query.group === "read") return [across((where) => groupedCandidate(where, opened, anchor, query, "walk"))];
-	return (["window", "keys"] as const).map((strategy) =>
-		across((where) => groupedCandidate(where, opened, anchor, query, strategy)),
+/** The query that finds one candidate. */
+function candidateQuery(folder: Folder, opened: Opened, anchor: Anchor, grouped: boolean, query: NavigationCandidate) {
+	return acrossMailboxes(
+		folder,
+		(where) =>
+			!grouped
+				? flatCandidate(where, opened, anchor, query)
+				: query.group === "read"
+					? groupedCandidate(where, opened, anchor, query, "walk")
+					: groupedUnread(where, opened, anchor, query),
+		query.order,
 	);
 }
 
+type ChainLink = { query: SQL; deferred: boolean };
+
 /**
- * The first entry a chain of candidates finds, in order. Every candidate's first query runs at once; a later query
- * of a candidate runs only when its first one found nothing and no candidate before it found an entry.
+ * The first entry a chain of candidates finds, in order. The candidates' queries run at once, except a deferred one,
+ * which runs only when every candidate before it found nothing: a conversation-view unread candidate that is not the
+ * first, whose lookup among the unread conversations is the one costly query (O(unread)) and usually not needed.
  */
-async function firstOfChain(db: AppDatabase, chain: SQL[][]): Promise<string | null> {
-	const first = await Promise.all(chain.map((queries) => firstId(db, queries[0])));
-	for (const [index, queries] of chain.entries()) {
-		if (first[index]) return first[index];
-		for (const query of queries.slice(1)) {
-			const id = await firstId(db, query);
-			if (id) return id;
-		}
+async function firstOfChain(db: AppDatabase, chain: ChainLink[]): Promise<string | null> {
+	const found = await Promise.all(chain.map((link) => (link.deferred ? null : firstId(db, link.query))));
+	for (const [index, link] of chain.entries()) {
+		const id = link.deferred ? await firstId(db, link.query) : found[index];
+		if (id) return id;
 	}
 	return null;
 }
@@ -191,9 +208,9 @@ function currentQuery(where: SQL, opened: Opened, messageId: string, grouped: bo
 
 /**
  * The entries before and after the open message in the reader's order (`navigationPlan`), for the folder rows
- * `where` selects. Two round trips whatever the folder's size: the open entry, then the first query of every
- * candidate at once; only in conversation view, when no unread entry lies near the open one, a third looks among the
- * unread conversations. A message outside the folder has no neighbours.
+ * `where` selects. Two round trips whatever the folder's size: the open entry, then the candidates' queries at once;
+ * only for the newest read entry in conversation view, a third looks for the oldest unread one. A message outside the
+ * folder has no neighbours.
  */
 export async function loadNavigationNeighbours({
 	db,
@@ -235,7 +252,10 @@ export async function loadNavigationNeighbours({
 	const chain = (queries: NavigationCandidate[]) =>
 		firstOfChain(
 			db,
-			queries.map((query) => attempts(folder, opened, anchor, grouped, query)),
+			queries.map((query, index) => ({
+				query: candidateQuery(folder, opened, anchor, grouped, query),
+				deferred: index > 0 && grouped && query.group === "unread",
+			})),
 		);
 	const [nextId, previousId] = await Promise.all([chain(plan.next), chain(plan.previous)]);
 	return { previousId, nextId, openUnread: group === "unread" };

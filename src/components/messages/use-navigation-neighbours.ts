@@ -69,6 +69,13 @@ export function useNavigationNeighbours({
 	useEffect(() => {
 		if (!enabled || !messageId) return;
 		let timer: number | null = null;
+		// A change while the tab is hidden is asked about when it is shown again: the revision check that reported it
+		// has already moved on, so no second event will come.
+		let missed = false;
+		const refreshNow = () => {
+			if (document.visibilityState !== "visible") missed = true;
+			else setRefresh((value) => value + 1);
+		};
 		const onMessagesChanged = (event: Event) => {
 			// Reading the open message moves nothing: it already keeps its place among the unread ones.
 			const readIds = (event as CustomEvent<{ readIds?: string[] } | null>).detail?.readIds;
@@ -76,15 +83,25 @@ export function useNavigationNeighbours({
 			if (timer) window.clearTimeout(timer);
 			timer = window.setTimeout(() => {
 				timer = null;
-				if (document.visibilityState === "visible") setRefresh((value) => value + 1);
+				refreshNow();
 			}, REFRESH_DEBOUNCE_MS);
 		};
+		const onShown = () => {
+			if (!missed || document.visibilityState !== "visible") return;
+			missed = false;
+			refreshNow();
+		};
 		window.addEventListener("kite:messages-changed", onMessagesChanged);
+		document.addEventListener("visibilitychange", onShown);
+		window.addEventListener("focus", onShown);
 		return () => {
 			if (timer) window.clearTimeout(timer);
 			window.removeEventListener("kite:messages-changed", onMessagesChanged);
+			document.removeEventListener("visibilitychange", onShown);
+			window.removeEventListener("focus", onShown);
 		};
 	}, [enabled, messageId]);
 
-	return current?.response ?? null;
+	// An answer about to be asked again is held back, so a j pressed meanwhile waits for the corrected one.
+	return stale ? null : (current?.response ?? null);
 }

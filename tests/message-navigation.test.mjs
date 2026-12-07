@@ -24,6 +24,7 @@ await build({
 			export { GET as navigate } from "./src/app/api/messages/navigation/route.ts";
 			export { GET as listMessages } from "./src/app/api/messages/route.ts";
 			export * from "./src/lib/messages/navigation-utils.ts";
+			export * from "./src/components/messages/reader-step-queue-utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "message-navigation-entry.ts",
@@ -261,28 +262,113 @@ test("the answer is two ids and two round trips after the session, whatever the 
 		const query = { folder: "inbox", grouped, opened: new Set(), messageId, scope: "&mailboxId=home" };
 		const measured = await waves.measure(() => get(m.navigate, path(query)));
 		assert.ok(measured.result.bytes < 80, `${measured.result.bytes} bytes`);
-		return { body: measured.result.body, roundTrips: measured.roundTrips };
+		// Whether a statement may look among the unread conversations (O(unread), the one costly query). For an unread
+		// entry in conversation view it is part of the neighbour query, guarded so it runs only past a full window; for a
+		// read entry it is the fallback for the newest one, and no statement holds it unless needed.
+		const unreadKeys = measured.log.some(({ sql }) => /case when .* then \(select h\.id/.test(sql));
+		return { body: measured.result.body, roundTrips: measured.roundTrips, unreadKeys };
 	};
 	// The session, the mailbox scope, the open entry, then every neighbour query at once.
 	for (const grouped of [false, true])
 		assert.deepEqual(await measure(grouped, "big-02996"), {
 			body: { previousId: "big-02997", nextId: "big-02995" },
 			roundTrips: 4,
+			unreadKeys: grouped,
 		});
-	// The last unread one at the top steps to the old unread one; in conversation view that takes one more round trip,
-	// which looks among the unread conversations once the rows near the open one hold none.
-	assert.deepEqual(await measure(false, "big-02995"), {
-		body: { previousId: "big-02996", nextId: "big-00005" },
+	// The last unread one at the top steps to the old unread one; in conversation view the same statement looks among
+	// the unread conversations once the rows near the open one hold none, so it takes no more round trips.
+	for (const [grouped, nextId] of [
+		[false, "big-00005"],
+		[true, "big-02405"],
+	])
+		assert.deepEqual(await measure(grouped, "big-02995"), {
+			body: { previousId: "big-02996", nextId },
+			roundTrips: 4,
+			unreadKeys: grouped,
+		});
+	// A read entry in the middle finds its Newer among the read ones; the oldest unread one, its fallback, is not looked
+	// for. Only the newest read entry needs it, one round trip later.
+	assert.deepEqual(await measure(true, "big-02000"), {
+		body: { previousId: "big-02001", nextId: "big-01999" },
 		roundTrips: 4,
+		unreadKeys: false,
 	});
-	assert.deepEqual(await measure(true, "big-02995"), {
-		body: { previousId: "big-02996", nextId: "big-02405" },
+	assert.deepEqual(await measure(true, "big-02994"), {
+		body: { previousId: "big-02405", nextId: "big-02993" },
 		roundTrips: 5,
+		unreadKeys: true,
 	});
 	// The last unread one steps to the newest read one, and the oldest read one has nothing older.
 	assert.deepEqual((await measure(false, "big-00005")).body, { previousId: "big-02995", nextId: "big-02994" });
 	assert.deepEqual((await measure(true, "big-01205")).body, { previousId: "big-02995", nextId: "big-02994" });
 	assert.deepEqual((await measure(false, "big-00000")).body, { previousId: "big-00001", nextId: null });
+});
+
+test("with several mailboxes each mailbox looks past its own window before their answers are compared", async (t) => {
+	// The open unread entry is dated 1000. Home's next unread one is dated 100, right below it in Home; Work's is dated
+	// 799, behind 200 read ones. Work's is the nearer, so it is Older, though only Home's is inside a window.
+	const { database, get } = await fixture(t);
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, 'owner', ?, 'inbound', 'sam@partner.test', 'owner@example.test', 'Subject', 'received', ?, ?)`);
+	database.db.transaction(() => {
+		insert.run("home-open", "home", 0, 1000);
+		insert.run("home-unread", "home", 0, 100);
+		for (let created = 999; created >= 800; created--) insert.run(`work-read-${created}`, "work", 1, created);
+		insert.run("work-unread", "work", 0, 799);
+	})();
+	for (const grouped of [false, true]) {
+		const answer = await get(m.navigate, path({ folder: "inbox", grouped, opened: new Set(), messageId: "home-open" }));
+		assert.deepEqual(answer.body, { previousId: null, nextId: "work-unread" }, grouped ? "conversations" : "flat");
+	}
+});
+
+test("a message read while its neighbours are looked up is never its own neighbour", async (t) => {
+	const { database, get } = await fixture(t);
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, 'owner', 'home', 'inbound', 'sam@partner.test', 'owner@example.test', 'Subject', 'received', ?, ?)`);
+	insert.run("newest", 0, 3);
+	insert.run("older", 1, 2);
+	insert.run("oldest", 1, 1);
+	// The open entry is read as unread; the mark-read lands before the neighbour queries, which then see it read and,
+	// past the last unread one, look for the newest read entry: the open message itself unless it is left out.
+	const env = globalThis.__kiteNodeEnv;
+	const markReadAfterOpenEntry = (statement, sql) =>
+		new Proxy(statement, {
+			get(object, key) {
+				const value = Reflect.get(object, key);
+				if (key === "bind") return (...values) => markReadAfterOpenEntry(value.apply(object, values), sql);
+				if ((key === "all" || key === "raw") && sql.includes(" as unread"))
+					return async (...args) => {
+						const result = await value.apply(object, args);
+						database.db.prepare("UPDATE messages SET read = 1 WHERE id = 'newest'").run();
+						return result;
+					};
+				return typeof value === "function" ? value.bind(object) : value;
+			},
+		});
+	const traced = new Proxy(database, {
+		get(object, key) {
+			const value = Reflect.get(object, key);
+			if (key === "prepare") return (sql) => markReadAfterOpenEntry(value.call(object, sql), sql);
+			if (key === "withSession") return () => traced;
+			return typeof value === "function" ? value.bind(object) : value;
+		},
+	});
+	globalThis.__kiteNodeEnv = { ...env, DB: traced };
+	for (const grouped of [false, true]) {
+		database.db.prepare("UPDATE messages SET read = 0 WHERE id = 'newest'").run();
+		const answer = await get(
+			m.navigate,
+			path({ folder: "inbox", grouped, opened: new Set(), messageId: "newest", scope: "&mailboxId=home" }),
+		);
+		assert.deepEqual(
+			{ ...answer.body, openUnread: answer.openUnread },
+			{ previousId: null, nextId: "older", openUnread: true },
+			grouped ? "conversations" : "flat",
+		);
+	}
 });
 
 test("the request names the open message, and only well-formed opened ids count", async (t) => {
@@ -382,4 +468,27 @@ test("with several mailboxes every neighbour query still walks a mailbox's date 
 		plans.some((plan) => plan.sql.includes("json_each") && plan.sql.includes(" as mb")),
 		"ran per mailbox",
 	);
+});
+
+test("j and k pressed before the neighbours are known are carried out one per message, and dropped elsewhere", () => {
+	// Two presses on A: the first waits at A, the second joins it.
+	let steps = m.queueStep(null, "A", "older");
+	steps = m.queueStep(steps, "A", "older");
+	assert.deepEqual(steps, { at: "A", from: null, directions: ["older", "older"] });
+	// A's neighbours arrive: one step to B, the other waits at B; a press while still on A (on the way) joins it.
+	steps = m.takeStep(steps, "A", "B");
+	assert.deepEqual(steps, { at: "B", from: "A", directions: ["older"] });
+	assert.equal(m.liveSteps(steps, "A"), steps);
+	steps = m.queueStep(steps, "A", "newer");
+	assert.deepEqual(steps.directions, ["older", "newer"]);
+	// Another message opened meanwhile (a click in the list) drops the queue, and a press there starts afresh.
+	assert.equal(m.liveSteps(steps, "C"), null);
+	assert.deepEqual(m.queueStep(steps, "C", "newer"), { at: "C", from: null, directions: ["newer"] });
+	// A step taken from another message than the queue waits at changes nothing; the end of the list empties it.
+	assert.equal(m.takeStep(steps, "A", "Z"), steps);
+	assert.equal(m.takeStep(steps, "B", null), null);
+	// Holding a key down queues a few presses (five), not hundreds.
+	let held = null;
+	for (let press = 0; press < 40; press++) held = m.queueStep(held, "A", "older");
+	assert.equal(held.directions.length, 5);
 });

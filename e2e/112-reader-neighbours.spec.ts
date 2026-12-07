@@ -86,6 +86,38 @@ test("Newer and Older ask for two neighbours only, unread first, and keep an ope
 	expect(last).toEqual(expect.arrayContaining([newest.id, oldest.id]));
 });
 
+test("j pressed twice before the neighbours are known moves two messages", async ({ page }) => {
+	const [oldest, , newest] = await deliverThree("Queued steps");
+	await page.goto("/inbox");
+	await expect(page.getByRole("main").getByText(newest.subject, { exact: true })).toBeVisible();
+	// Every answer takes a moment, so both presses come before the first one is in.
+	await page.route("**/api/messages/navigation?*", async (route) => {
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		await route.continue();
+	});
+	// What the reader was told comes after the oldest one. It may be told twice: an answer from a server that had
+	// already counted the message read is asked again, and only the second is used.
+	const afterOldest: string[] = [];
+	page.on("response", async (response) => {
+		const url = new URL(response.url());
+		if (url.pathname !== "/api/messages/navigation" || url.searchParams.get("messageId") !== oldest.id) return;
+		const { nextId } = (await response.json()) as { nextId: string | null };
+		if (nextId) afterOldest.push(nextId);
+	});
+	await openMessage(page, newest.subject);
+	await expect(heading(page, newest.subject)).toBeVisible();
+	await page.keyboard.press("j");
+	await page.keyboard.press("j");
+	// The first press steps to the next unread message, the second from there to whatever comes after it.
+	await expect(heading(page, oldest.subject)).toBeVisible();
+	await expect(page).not.toHaveURL(new RegExp(`/inbox/${oldest.id}$`));
+	await expect
+		.poll(() => afterOldest.some((id) => page.url().endsWith(`/inbox/${id}`)), {
+			message: "moved on from the oldest one",
+		})
+		.toBe(true);
+});
+
 test.describe("phone", () => {
 	test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 

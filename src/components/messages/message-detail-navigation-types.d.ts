@@ -27,6 +27,23 @@ export type MessageDetailNavigationContextValue = {
 	neighbours: MessageNavigationResponse | null;
 	hrefPrefix: string;
 	recordUnread: (messageId: string) => void;
+	/** j and k presses not carried out yet, while they belong to the open message (`liveSteps`). */
+	queued: QueuedSteps | null;
+	/** Queues a press from the open message. */
+	step: (direction: ReaderDirection) => void;
+	/** Records that the first queued step was taken from `at` to `target`. */
+	tookStep: (at: string, target: string | null) => void;
+};
+
+/**
+ * Presses waiting for the neighbours of `at`, oldest first. `from` is the message being left while the step to `at`
+ * is under way, so a press in between joins the queue instead of stepping from the old message again. The queue lives
+ * in the provider, so it outlasts the reader of each message.
+ */
+export type QueuedSteps = {
+	at: string;
+	from: string | null;
+	directions: readonly ReaderDirection[];
 };
 
 /** j and the Older button go down the list, k and Newer up. */

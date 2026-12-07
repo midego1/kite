@@ -89,9 +89,9 @@ The POC files stay as handed over (a reference, not code to port). Review of PR 
 - **Reader scroll position** is kept when the open conversation re-renders (star, read toggle, expanding an earlier message) and reset only when another conversation opens (PR 6).
 - **Reply only where there is something to reply to:** `r` on an outgoing-only or draft conversation does nothing (or opens the draft), as the hidden Reply button does (PR 6).
 - **Removing the open draft** (discard or send) returns a phone to the list instead of an empty reader (PR 6, PR 7).
-- **A second "New message"** never throws away a composition in progress: Kite's composer already keeps drafts; the glass sheet must not bypass that (PR 7).
-- **Undo send belongs to its send:** another toast must not remove the Undo of a send still in its delay; Kite's existing undo-send path already tracks each send (PR 7).
-- **A queued send and its draft:** editing the draft during the undo delay must not lose the newer text or remove the wrong conversation; Kite's server-side send queue owns this (PR 7).
+- **A second "New message"** never throws away a composition in progress: the glass sheet keeps Kite's draft saving and asks or reuses the open composer (PR 7).
+- **Undo send belongs to its send:** another toast must not remove the Undo of a send still in its delay; check Kite's undo-send toast for the same case and add an e2e for two sends in a row (PR 7).
+- **A queued send and its draft:** editing the draft during the undo delay must not lose the newer text or remove the wrong conversation; the glass sheet reuses Kite's draft and send queue, and PR 7 adds an e2e for editing a draft during the delay.
 - **Compose in short viewports** (a phone in landscape, 844×390): the fields scroll and Send stays visible (PR 7).
 - **Renaming:** the standalone `kite-inbox-poc.html` has its own inline `BRAND`; in Kite the name comes from `appName` (branding), so this does not carry over.
 - **Interface languages:** `PRODUCT.md` says "English only"; Kite ships English and Dutch, with Arabic as an opt-in draft (`docs/translations.md`). New strings need both catalogs (section 5).

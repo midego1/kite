@@ -9,6 +9,7 @@ A design proof of concept for the inbox, built as static HTML, CSS and JavaScrip
 - `index.html?view=lanes` opens straight into the side-by-side view.
 - `DESIGN.md` and `.impeccable/design.json`: the design system (colours, type, spacing, components) taken from this build.
 - `PRODUCT.md`: the product facts this design assumes, all from the project README.
+- `assets/fonts/OFL.txt`: the SIL Open Font License 1.1 for Fira Sans and Fira Sans Condensed. It covers the `.woff2` files in `assets/fonts/` and the same fonts inlined as base64 in `kite-inbox-poc.html`.
 
 ## The two views
 

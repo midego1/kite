@@ -1,6 +1,6 @@
 # Plan: the glass inbox in Kite
 
-Status: proposal, 7 December 2026. Nothing here is built yet. Source of the design: this folder (`HANDOFF.md`, `DESIGN.md`, `PRODUCT.md`, `.impeccable/design.json`, `kite-inbox-poc.html`). Screenshots of the POC at 1440, 1000, 800 and 390 px, both views, with and without a message open, are in `screenshots/` (`list-*.webp`, `lanes-*.webp`, `*-open.webp`).
+Status: approved, 7 December 2026 (all open questions decided, section 7). Nothing here is built yet. Source of the design: this folder (`HANDOFF.md`, `DESIGN.md`, `PRODUCT.md`, `.impeccable/design.json`, `kite-inbox-poc.html`). Screenshots of the POC at 1440, 1000, 800 and 390 px, both views, with and without a message open, are in `screenshots/` (`list-*.webp`, `lanes-*.webp`, `*-open.webp`).
 
 We take over the design and the behaviour of the POC, not its code. Everything is rebuilt on Kite's stack: Next.js App Router on vinext, React, Tailwind v4, the shadcn/Radix primitives in `src/components/ui/`, the existing hooks and API routes.
 
@@ -78,7 +78,7 @@ The POC uses 700/900/1200 px. Kite uses 768 (phone, `useIsMobile`, mobile tab ba
 
 - `origin/feat/inbox-restyle-primitives` (last commit 26 Oct 2026): shadcn/Radix Select, Checkbox, Switch, Tooltip, Separator, Tabs. **Already merged** as #116 (squash); main has since moved on (#428 finished the Radix migration). 365 commits behind main.
 - `origin/feat/inbox-zero-look` (27 Oct 2026): the Zero look (neutral zinc, dark first, list chips, reader sections, inline reply). **Already merged** as #128 (with #120 three-pane inbox); its later restyles shipped in #160, #163, #170, #174. 357 commits behind main.
-- Nothing reusable that main does not already have; rebasing either would only revert later work. Recommendation: delete both remote branches (question 6). The lesson for this project: long-lived UI branches went stale within weeks, which argues for small PRs to `main` behind a flag.
+- Nothing reusable that main does not already have; rebasing either would only revert later work. Both remote branches were deleted on 7 December 2026 (question 6). The lesson for this project: long-lived UI branches went stale within weeks, which argues for small PRs to `main` behind a flag.
 
 ## 3. Gaps: POC behaviour versus what the backend supports
 
@@ -149,9 +149,9 @@ Every PR: `npm run check`, `npm run build`, `npm run build:node`, the e2e specs 
 9. **Naming.** "Kite" is a working name; a rename later should not touch code or Cloudflare resources (AGENTS.md forbids renaming those). The visible name already comes from branding (`appName`, Admin → branding), which is the POC's `BRAND`.
 10. **Bundle and CSS size**: a parallel set of components and styles grows the client; the classic code is removed only at the end.
 
-## 7. Open questions for Michiel
+## 7. Open questions for Michiel (decided)
 
-Each can be answered in one line. My recommendation is after the arrow.
+**Decided 7 December 2026:** Michiel accepted every recommendation below (the answer after each arrow). He also decided that he reviews and merges every Kite pull request to `main` himself, and the branches `feat/inbox-restyle-primitives` and `feat/inbox-zero-look` have been deleted (question 6).
 
 1. Target branch and release flow: there is no development branch, every merge to `main` deploys production. Small PRs to `main` behind a flag, or a long-lived `feature/glass-inbox` branch? → Small PRs to `main` behind the flag; no long-lived branch (the two earlier UI branches went stale within weeks).
 2. Feature flag or replace the old inbox outright? → Flag: per-account preference `inboxDesign`, opt-in "preview" from PR 5, default after your sign-off, classic removed two releases later.

@@ -1,17 +1,17 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { DrawerMenuButton } from "@/components/glass/drawer-menu-button";
 import { useViewHref } from "@/components/mail-search/use-view-href";
 import { useSidebar } from "@/components/sidebar-state";
 import { ArrowLeft, PanelLeftClose, PanelLeftOpen, PanelTopClose, PanelTopOpen } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useMessageListVisibility } from "./message-list-visibility";
+import { useOpenMessageHref } from "./client-message-open";
 import { useT } from "@/lib/i18n/use-t";
 
 export function MessageReadingHeaderButton() {
 	const t = useT();
-	const router = useRouter();
+	const openHref = useOpenMessageHref();
 	const viewHref = useViewHref();
 	const { drawer } = useSidebar();
 	const { visible, toggle, singleColumn, stacked, backHref, backLabel } = useMessageListVisibility();
@@ -23,7 +23,7 @@ export function MessageReadingHeaderButton() {
 	const PanelIcon = stacked ? (visible ? PanelTopClose : PanelTopOpen) : visible ? PanelLeftClose : PanelLeftOpen;
 
 	function handleClick() {
-		if (singleColumn) router.push(viewHref(backHref));
+		if (singleColumn) openHref(viewHref(backHref));
 		else toggle();
 	}
 

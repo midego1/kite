@@ -214,6 +214,8 @@ function StackedMessageRow(props: RowViewProps & { longPress: ReturnType<typeof 
 			<div className="relative min-w-0">
 				<Link
 					href={row.href}
+					// The reader opens without the route's server payload (useOpenMessageHref), so it is never prefetched.
+					prefetch={false}
 					onClick={row.onNavigate}
 					onMouseDown={row.onMouseDown}
 					aria-current={active ? "true" : undefined}
@@ -401,6 +403,7 @@ function WideMessageRow(props: RowViewProps & { longPress: ReturnType<typeof use
 					<ScreenerRowControls message={row.rowMessage} />
 					<Link
 						href={row.href}
+						prefetch={false}
 						onClick={config.folder === "drafts" ? row.onSelectClick : row.onNavigate}
 						onMouseDown={row.onMouseDown}
 						aria-current={active ? "true" : undefined}

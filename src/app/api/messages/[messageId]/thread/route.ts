@@ -7,7 +7,10 @@ type MessageRouteParams = {
 	params: Promise<{ messageId: string }>;
 };
 
-/** Every message in the same conversation as `messageId`, oldest first, with bodies. */
+/**
+ * Every message in the same conversation as `messageId`, oldest first, with bodies. With `?detail=1` it adds
+ * `opened`, the rest of what the reader shows of the opened message, so opening one takes this request alone.
+ */
 export async function GET(request: Request, { params }: MessageRouteParams) {
 	const env = getEnv();
 	const user = await getCurrentUser(env, request);
@@ -16,7 +19,8 @@ export async function GET(request: Request, { params }: MessageRouteParams) {
 	}
 
 	const { messageId } = await params;
-	const data = await getMessageThreadForUser(env, user, messageId);
+	const detail = new URL(request.url).searchParams.get("detail") === "1";
+	const data = await getMessageThreadForUser(env, user, messageId, { detail });
 	if (!data) {
 		return NextResponse.json({ error: "Not found" }, { status: 404 });
 	}

@@ -60,7 +60,7 @@ export function ConnectedAccountsBanner() {
 		>
 			<p className="line-clamp-2 opacity-90">{content.body}</p>
 			<div className="mt-1.5 flex items-center gap-3">
-				<Link href="/settings/connected-accounts" className={NOTICE_LINK_CLASS}>
+				<Link prefetch={false} href="/settings/connected-accounts" className={NOTICE_LINK_CLASS}>
 					{data.some((account) => account.status === "auth_failed") ? "Reconnect" : "Review"}
 				</Link>
 			</div>

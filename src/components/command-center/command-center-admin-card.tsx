@@ -52,6 +52,7 @@ export function CommandCenterAdminCard({ primary }: { primary: boolean }) {
 								<>
 									{item.why && <AiFailuresWhy />}
 									<Link
+										prefetch={false}
 										href={attentionHref(item.href)}
 										className="text-sm font-medium underline underline-offset-2 hover:opacity-80"
 									>

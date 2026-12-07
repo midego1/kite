@@ -24,7 +24,7 @@ function QuickActionTile({ action }: { action: QuickAction }) {
 		</>
 	);
 	return action.href ? (
-		<Link href={action.href} className={COMMAND_CENTER_TILE_CLASS} data-quick-action={action.id}>
+		<Link prefetch={false} href={action.href} className={COMMAND_CENTER_TILE_CLASS} data-quick-action={action.id}>
 			{content}
 		</Link>
 	) : (

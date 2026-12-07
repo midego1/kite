@@ -56,7 +56,13 @@ export function FilterChip({
 	);
 	if (href)
 		return (
-			<Link href={href} aria-label={label} aria-current={active ? "page" : undefined} className={classes}>
+			<Link
+				href={href}
+				prefetch={false}
+				aria-label={label}
+				aria-current={active ? "page" : undefined}
+				className={classes}
+			>
 				{content}
 			</Link>
 		);

@@ -187,6 +187,8 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const navLink = (
 		<Link
 			href={link.href}
+			// No prefetch on sight: a mail folder warms on intent (preload), and the other links are seldom followed.
+			prefetch={false}
 			onClick={navigate}
 			onPointerEnter={preload}
 			onPointerDown={preload}

@@ -144,6 +144,7 @@ function AccountMenuActions({
 			{isAdmin && (
 				<Link
 					href="/admin"
+					prefetch={false}
 					onClick={() => onNavigate()}
 					className={`flex items-center gap-3 border-t border-neutral-100 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc] ${adminActive ? "bg-blue-50" : ""}`}
 				>

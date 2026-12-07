@@ -104,7 +104,7 @@ export function CommandCenterEmpty({
 			</span>
 			<p className="text-sm text-neutral-700">{children}</p>
 			{action && (
-				<Link href={action.href} className={COMMAND_CENTER_LINK_CLASS}>
+				<Link prefetch={false} href={action.href} className={COMMAND_CENTER_LINK_CLASS}>
 					{action.label}
 				</Link>
 			)}
@@ -149,7 +149,7 @@ export function CommandCenterCard({
 				)}
 				<span className="flex-1" aria-hidden="true" />
 				{action && (
-					<Link href={action.href} className={COMMAND_CENTER_LINK_CLASS}>
+					<Link prefetch={false} href={action.href} className={COMMAND_CENTER_LINK_CLASS}>
 						{action.label}
 					</Link>
 				)}

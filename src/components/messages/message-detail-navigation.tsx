@@ -3,7 +3,6 @@
 import { useOptionalMailSearch } from "@/components/mail-search/mail-search-context";
 import { useViewHref } from "@/components/mail-search/use-view-href";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -25,6 +24,7 @@ import {
 	takeOpenedUnreadMessage,
 } from "./message-detail-navigation-utils";
 import { useConversationView } from "./use-conversation-view";
+import { useOpenMessageHref } from "./client-message-open";
 import { useT } from "@/lib/i18n/use-t";
 
 const NavigationContext = createContext<MessageDetailNavigationContextValue | null>(null);
@@ -101,7 +101,7 @@ export function useMessageListHref(): string | null {
 export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavigationProps) {
 	const t = useT();
 	const context = useContext(NavigationContext);
-	const router = useRouter();
+	const openHref = useOpenMessageHref();
 	const viewHref = useViewHref();
 	const { shortcutsEnabled } = useShortcuts();
 	useEffect(() => {
@@ -109,7 +109,7 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 	}, [context?.recordUnread, messageId, unread]);
 	const { previousId, nextId } = getMessageDetailNavigationState(context?.entries ?? [], messageId);
 	const open = (id: string | null) => {
-		if (id && context) router.push(viewHref(`${context.hrefPrefix}/${id}`));
+		if (id && context) openHref(viewHref(`${context.hrefPrefix}/${id}`));
 	};
 	useHotkeys(
 		readerNavigationShortcuts((direction) => open(direction === "older" ? nextId : previousId)),

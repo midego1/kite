@@ -30,6 +30,7 @@ export function CommandCenterStats({ chips, countsLoading }: { chips: StatusChip
 				const Icon = CHIP_ICON[chip.id];
 				return (
 					<Link
+						prefetch={false}
 						key={chip.id}
 						href={chip.href}
 						data-chip={chip.id}

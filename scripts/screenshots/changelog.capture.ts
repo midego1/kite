@@ -55,6 +55,8 @@ type Shot = {
 	name: string;
 	theme?: Theme;
 	viewport?: { width: number; height: number };
+	/** The `data-style` to take the shot in; the default style without it. */
+	style?: "lavender" | "classic";
 	/** A touch screen, so controls for a coarse pointer are there. */
 	phone?: boolean;
 	open: (page: Page) => Promise<Locator | Page>;
@@ -2016,10 +2018,11 @@ const SHOTS: Shot[] = [
 		// The Kite classic style in dark mode, every row selected: the ticks are dark on the lavender boxes.
 		name: "2026-12-07-kite-classic-dark-tick",
 		theme: "dark",
+		style: "lavender",
 		viewport: { width: 1280, height: 520 },
 		open: async (page) => {
-			await page.addInitScript(() => localStorage.setItem("kite-style", "lavender"));
 			await page.goto("/inbox");
+			await expect(page.locator("html")).toHaveAttribute("data-style", "lavender");
 			await expect(page.locator("[data-message-row]").first()).toBeVisible();
 			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.getByRole("checkbox", { name: "Select all visible messages" }).click();
@@ -2090,17 +2093,22 @@ async function openReadOnlyMessage(page: Page): Promise<void> {
 	await expect(page.getByText("You can read this shared mailbox but not reply or forward from it.")).toBeVisible();
 }
 
-async function openPage(browser: Browser, { theme = "light", viewport, phone }: Shot) {
+async function openPage(browser: Browser, { theme = "light", viewport, phone, style }: Shot) {
 	const context = await browser.newContext({
 		storageState: STORAGE_STATE,
 		viewport: viewport ?? { width: 1280, height: 800 },
 		colorScheme: theme,
 		...(phone ? { isMobile: true, hasTouch: true } : {}),
 	});
-	await context.addInitScript((nextTheme) => {
-		localStorage.removeItem("kite-style");
-		localStorage.setItem("kite-theme", nextTheme);
-	}, theme);
+	// One script for both: Playwright does not define the order of several.
+	await context.addInitScript(
+		([nextTheme, nextStyle]) => {
+			if (nextStyle) localStorage.setItem("kite-style", nextStyle);
+			else localStorage.removeItem("kite-style");
+			localStorage.setItem("kite-theme", nextTheme);
+		},
+		[theme, style ?? ""] as const,
+	);
 	return context.newPage();
 }
 

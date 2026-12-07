@@ -504,6 +504,9 @@ button.glass-row-star:hover {
 			width: auto;
 			height: auto;
 			clip-path: none;
+			/* A long name wraps: a finger has no other way to read the rest of it. */
+			white-space: normal;
+			overflow-wrap: anywhere;
 		}
 	}
 }
@@ -517,6 +520,11 @@ button.glass-row-star:hover {
 	max-width: 100%;
 	gap: 0.75rem;
 	font-size: 0.875rem;
+}
+
+.row-sheet-mailbox .glass-row-box-name {
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 @container list (min-width: 44rem) {

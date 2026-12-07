@@ -227,15 +227,27 @@ test("reordering the rail leaves the classic sidebar's saved order alone", async
 	const classic = JSON.stringify({ main: ["/drive", "/inbox", "/starred", "/snoozed", "/sent", "/drafts"], more: [] });
 	await page.context().addInitScript((value) => localStorage.setItem("kite:nav:layout", value), classic);
 	await openInbox(page);
+	// The startup screen lies over the app until it has faded, and the rows are measured once the menu has settled.
+	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+	await expect(rail(page).getByRole("link", { name: /^Receipts/ })).toBeVisible();
+	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toBeVisible();
+	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 	const from = (await folderLink(page, "Sent").boundingBox())!;
 	const to = (await folderLink(page, "Inbox").boundingBox())!;
-	await page.mouse.move(from.x + 40, from.y + from.height / 2);
+	await folderLink(page, "Sent").hover({ position: { x: 40, y: from.height / 2 } });
 	await page.mouse.down();
 	// A press held still for a moment picks the link up; only then may the pointer move.
 	const ghost = page.locator(".cursor-grabbing");
 	await expect(ghost).toHaveCount(1);
-	await page.mouse.move(from.x + 40, to.y + 4, { steps: 5 });
-	await expect(ghost).toHaveCount(1);
+	// Release only once the blue line marks the place above Inbox: it follows the pointer a render later.
+	const line = page.locator("div[aria-hidden].pointer-events-none.fixed.bg-blue-600");
+	await expect(async () => {
+		await page.mouse.move(from.x + 40, to.y + 6);
+		await page.mouse.move(from.x + 40, to.y + 4);
+		const mark = await line.boundingBox({ timeout: 500 });
+		const row = await folderLink(page, "Inbox").boundingBox();
+		expect(Math.abs(mark!.y + 1 - row!.y)).toBeLessThanOrEqual(1);
+	}).toPass();
 	await page.mouse.up();
 	const saved = () =>
 		page.evaluate(() => [localStorage.getItem("kite:nav:layout"), localStorage.getItem("kite:nav:layout:rail")]);

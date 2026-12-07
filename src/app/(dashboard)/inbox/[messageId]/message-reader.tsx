@@ -83,6 +83,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	// A message the list or an earlier open already holds shows at once; the request below fills in the rest.
 	const [data, setData] = useState<MessageDetailResponse | null>(() => shownFromCache(messageId));
 	const [loading, setLoading] = useState(() => !shownFromCache(messageId));
+	// Asks again when the account changed while the request was out (its answer belongs to the account that asked).
+	const [sessionRetry, setSessionRetry] = useState(0);
 	const [previewAttachment, setPreviewAttachment] = useState<MessageAttachment | null>(null);
 	const [threadExpanded, setThreadExpanded] = useState(false);
 	// Earlier and later messages whose remote images were shown; the open message keeps its own in useOpenMessageBody.
@@ -129,7 +131,9 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		void loadMessage()
 			.catch(() => (shown ? null : fetchMessageDetail(messageId)))
 			.then((nextData) => {
-				if (cancelled || complete || !nextData || getClientSessionKey() !== sessionKey) return;
+				if (cancelled || complete || !nextData) return;
+				// Dropped, and asked again for the account signed in now, instead of leaving the skeleton up.
+				if (getClientSessionKey() !== sessionKey) return setSessionRetry((value) => value + 1);
 				// The body stays usable when the rest is unavailable.
 				if (shown && nextData.error) return;
 				setData(nextData);
@@ -138,7 +142,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		return () => {
 			cancelled = true;
 		};
-	}, [messageId]);
+	}, [messageId, sessionRetry]);
 
 	if (useKeyChanged(messageId)) {
 		const cachedData = shownFromCache(messageId);

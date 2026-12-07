@@ -248,7 +248,7 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	const detail = (
 		<MessageListVisibilityContext.Provider value={visibility}>
 			<ListSelectionContext.Provider value={selectedMessages.length}>
-				<MessageDetailNavigationProvider config={config}>
+				<MessageDetailNavigationProvider config={config} messageId={visibleMessageId}>
 					<OpenRowContext.Provider value={rowLookup.lookup}>
 						<GlassSheet
 							as="section"

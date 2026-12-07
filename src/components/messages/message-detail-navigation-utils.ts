@@ -1,7 +1,7 @@
 import type { ShortcutDefinition } from "@/components/shortcuts/types";
-import type { MessageNavigationEntry } from "@/app/api/messages/navigation/types";
-import type { MessageDetailNavigationState } from "./message-detail-navigation-types";
+import { NAVIGATION_OPENED_LIMIT } from "@/lib/messages/navigation-utils";
 import { t } from "@/lib/i18n/translator";
+import type { ReaderDirection } from "./message-detail-navigation-types";
 
 const openedUnreadKey = "kite-navigation-opened-unread";
 
@@ -23,21 +23,22 @@ export function takeOpenedUnreadMessage(): string | null {
 	}
 }
 
-export function getMessageDetailNavigationState(
-	entries: MessageNavigationEntry[],
-	currentId: string,
-): MessageDetailNavigationState {
-	const unread = entries.filter((entry) => entry.unread);
-	const ordered = [...unread, ...entries.filter((entry) => !entry.unread)];
-	const index = ordered.findIndex((entry) => entry.id === currentId);
-	return {
-		previousId: index > 0 ? ordered[index - 1].id : null,
-		nextId: index >= 0 ? (ordered[index + 1]?.id ?? null) : null,
-	};
+/** Adds a message opened while unread to the visit's list, newest last and at most `NAVIGATION_OPENED_LIMIT` long. */
+export function withOpenedUnread(ids: readonly string[], messageId: string): readonly string[] {
+	if (ids.includes(messageId)) return ids;
+	return [...ids, messageId].slice(-NAVIGATION_OPENED_LIMIT);
+}
+
+/** The neighbours request: the folder's parameters (`base`), the open message and the visit's opened unread ones. */
+export function navigationRequestPath(base: string, messageId: string, opened: readonly string[]): string {
+	const params = new URLSearchParams(base);
+	params.set("messageId", messageId);
+	if (opened.length) params.set("unread", opened.slice(-NAVIGATION_OPENED_LIMIT).join(","));
+	return `/api/messages/navigation?${params.toString()}`;
 }
 
 /** The reader's j and k, Gmail's keys: j for the older email below in the list, k for the newer one above. */
-export function readerNavigationShortcuts(open: (direction: "older" | "newer") => void): ShortcutDefinition[] {
+export function readerNavigationShortcuts(open: (direction: ReaderDirection) => void): ShortcutDefinition[] {
 	return [
 		{ key: "j", label: t("Older email"), category: "Navigation", action: () => open("older") },
 		{ key: "k", label: t("Newer email"), category: "Navigation", action: () => open("newer") },

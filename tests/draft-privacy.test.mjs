@@ -220,7 +220,7 @@ test("another user's draft answers 404 by id; its author still reads it", async 
 });
 
 test("lists, search, counts and navigation show each user only their own drafts", async (t) => {
-	const { as } = await fixture(t);
+	const { as, database } = await fixture(t);
 	const list = async (who, query) => (await m.listMessages(as(who, `/api/messages?mailboxId=shared&${query}`))).json();
 	assert.deepEqual(ids(await list("bob", "status=draft")), ["draft-bob"]);
 	assert.deepEqual(ids(await list("alice", "status=draft")), ["draft-alice", "draft-alice-alone"]);
@@ -238,10 +238,33 @@ test("lists, search, counts and navigation show each user only their own drafts"
 	assert.equal((await counts("bob")).folders.inbox.total, 1);
 	assert.equal((await counts("bob")).mailboxes[0].total, 2);
 
-	const navigation = await (
-		await m.getNavigation(as("bob", "/api/messages/navigation?folder=drafts&mailboxId=shared"))
-	).json();
-	assert.doesNotMatch(JSON.stringify(navigation), /draft-alice/);
+	// Newer and Older in a folder that holds drafts: Alice's draft is no entry, no conversation's newest message, and
+	// naming it among the opened unread ones changes nothing.
+	database.db.exec("UPDATE messages SET starred = 1, read = 1");
+	const navigation = async (query) =>
+		(await m.getNavigation(as("bob", `/api/messages/navigation?folder=starred&mailboxId=shared&${query}`))).json();
+	for (const group of ["", "&group=thread"]) {
+		assert.deepEqual(await navigation(`messageId=draft-bob${group}`), {
+			previousId: null,
+			nextId: "mail-1",
+			openUnread: false,
+		});
+		assert.deepEqual(await navigation(`messageId=draft-bob&unread=draft-alice${group}`), {
+			previousId: null,
+			nextId: "mail-1",
+			openUnread: false,
+		});
+		assert.deepEqual(await navigation(`messageId=mail-1&unread=draft-alice${group}`), {
+			previousId: "draft-bob",
+			nextId: null,
+			openUnread: false,
+		});
+		assert.deepEqual(await navigation(`messageId=draft-alice${group}`), {
+			previousId: null,
+			nextId: null,
+			openUnread: false,
+		});
+	}
 });
 
 test("another user's draft cannot be changed, forwarded or exported", async (t) => {

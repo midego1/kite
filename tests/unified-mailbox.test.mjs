@@ -198,6 +198,16 @@ async function fixture(t) {
 
 const ids = (body) => body.messages.map((message) => message.id).sort();
 
+/** Every entry Newer and Older reach from `from` (an entry of the folder), in the reader's order. */
+async function walk(get, query, from) {
+	const at = async (id) => (await get(m.navigateMessages, `/api/messages/navigation?messageId=${id}&${query}`)).body;
+	let first = from;
+	for (let answer = await at(from); answer.previousId; answer = await at(first)) first = answer.previousId;
+	const order = [first];
+	for (let answer = await at(first); answer.nextId; answer = await at(order.at(-1))) order.push(answer.nextId);
+	return order;
+}
+
 test("All mailboxes lists every accessible mailbox and nothing else; the filter narrows it", async (t) => {
 	const { get } = await fixture(t);
 	const inbox = "/api/messages?direction=inbound&status=received";
@@ -218,11 +228,14 @@ test("conversation view groups a thread per mailbox, never across them", async (
 		assert.deepEqual(message.threadMessageIds, [message.id]);
 		assert.equal(message.threadCount, 1, "the other mailbox's copy is not counted");
 	}
-	const navigation = await get(m.navigateMessages, "/api/messages/navigation?folder=inbox&group=thread");
-	assert.equal(navigation.body.messages.length, 4);
-	const narrowed = await get(m.navigateMessages, "/api/messages/navigation?folder=inbox&mailboxIds=work,support");
-	assert.deepEqual(navigation.status, 200);
-	assert.deepEqual(narrowed.body.messages.map((entry) => entry.id).sort(), ["support-1", "work-1", "work-2"]);
+	assert.deepEqual((await walk(get, "folder=inbox&group=thread", "work-2")).sort(), [
+		"home-1",
+		"support-1",
+		"work-1",
+		"work-2",
+	]);
+	const narrowed = await walk(get, "folder=inbox&mailboxIds=work,support", "work-2");
+	assert.deepEqual(narrowed.sort(), ["support-1", "work-1", "work-2"]);
 });
 
 test("sidebar counts add up the listed mailboxes", async (t) => {
@@ -289,7 +302,9 @@ test("malformed and oversized mailboxIds never widen the scope", async (t) => {
 	const junk = Array.from({ length: 500 }, (_, index) => `mbx_${index}`).join(",");
 	for (const route of [m.listMessages, m.countMessages, m.navigateMessages]) {
 		const path =
-			route === m.navigateMessages ? "/api/messages/navigation?folder=inbox" : "/api/messages?status=received";
+			route === m.navigateMessages
+				? "/api/messages/navigation?folder=inbox&messageId=work-2"
+				: "/api/messages?status=received";
 		assert.equal((await get(route, `${path}&mailboxIds=${junk}`)).status, 404);
 		assert.equal((await get(route, `${path}&mailboxIds=home,'%20OR%201=1`)).status, 404);
 		assert.equal((await get(route, `${path}&mailboxIds=home,home,work,`)).status, 200);
@@ -303,15 +318,17 @@ test("Newer and Older stay inside an open account view", async (t) => {
 			VALUES ('acct', 'owner', 'work', 'Demo Gmail', 'me@gmail.com', 'gmail', 'imap.gmail.com', 993, 'tls', 'me@gmail.com', 1, 1);
 		UPDATE messages SET external_account_id = 'acct' WHERE id = 'work-2';
 	`);
-	const navigation = async (query) =>
-		(await get(m.navigateMessages, `/api/messages/navigation?folder=inbox${query}`)).body.messages.map(
-			(entry) => entry.id,
-		);
-	assert.deepEqual(await navigation("&mailboxId=work"), ["work-2", "work-1"]);
+	// Unread first: work-1, then the read work-2.
+	const navigation = (query) => walk(get, `folder=inbox${query}`, "work-2");
+	assert.deepEqual(await navigation("&mailboxId=work"), ["work-1", "work-2"]);
 	assert.deepEqual(await navigation("&mailboxId=work&via=me%40gmail.com"), ["work-2"]);
 	assert.deepEqual(await navigation("&via=%20Me%40Gmail.com%20"), ["work-2"], "trimmed, in any case");
-	assert.deepEqual(await navigation("&via=other%40gmail.com"), [], "another account's view has none of it");
-	assert.deepEqual(await navigation("&mailboxId=work&via="), ["work-2", "work-1"], "an empty value is no view");
+	assert.deepEqual(
+		(await get(m.navigateMessages, "/api/messages/navigation?folder=inbox&messageId=work-1&via=me%40gmail.com")).body,
+		{ previousId: null, nextId: null, openUnread: false },
+		"outside the view a message has no neighbours",
+	);
+	assert.deepEqual(await navigation("&mailboxId=work&via="), ["work-1", "work-2"], "an empty value is no view");
 });
 
 test("held mail stays out of the counts and navigation outside the Screener", async (t) => {
@@ -320,13 +337,15 @@ test("held mail stays out of the counts and navigation outside the Screener", as
 	assert.deepEqual(counts.folders.starred, { total: 1, unread: 1 }, "the starred held message is not counted");
 	assert.equal(counts.folders.inbox.total, 3);
 	assert.equal(counts.folders.screener.total, 1);
-	const navigation = async (folder) =>
-		(await get(m.navigateMessages, `/api/messages/navigation?folder=${folder}&mailboxIds=home,work`)).body.messages.map(
-			(entry) => entry.id,
-		);
-	assert.equal((await navigation("inbox")).includes("held"), false);
-	assert.deepEqual(await navigation("starred"), ["home-1"]);
-	assert.deepEqual(await navigation("screener"), ["held"]);
+	const navigation = async (folder, from) => walk(get, `folder=${folder}&mailboxIds=home,work`, from);
+	assert.deepEqual((await navigation("inbox", "home-1")).sort(), ["home-1", "work-1", "work-2"]);
+	assert.deepEqual(await navigation("starred", "home-1"), ["home-1"]);
+	assert.deepEqual(await navigation("screener", "held"), ["held"]);
+	const held = await get(
+		m.navigateMessages,
+		"/api/messages/navigation?folder=starred&mailboxIds=home,work&messageId=held",
+	);
+	assert.equal(held.body.openUnread, false, "the starred held message is no entry of Starred");
 });
 
 test("a reply or draft from a read-only shared mailbox is refused", async (t) => {
@@ -381,11 +400,8 @@ test("every list, count and navigation query stays within D1's 100 bound paramet
 	assert.equal((await get(m.listMessages, `/api/messages?status=received&mailboxIds=${subset}`)).body.total, 110);
 	const counts = await get(m.countMessages, `/api/messages/counts?mailboxIds=${subset}`);
 	assert.equal(counts.body.counts.folders.inbox.total, 110);
-	const navigation = await get(
-		m.navigateMessages,
-		`/api/messages/navigation?folder=inbox&group=thread&mailboxIds=${subset}`,
-	);
-	assert.equal(navigation.body.messages.length, 110);
+	const navigation = await walk(get, `folder=inbox&group=thread&mailboxIds=${subset}`, "msg-box-50");
+	assert.equal(navigation.length, 110, "one conversation per mailbox");
 	assert.ok(most <= 100, `a statement bound ${most} parameters`);
 });
 

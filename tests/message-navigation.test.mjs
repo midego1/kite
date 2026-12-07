@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test, { after } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+import { countWaves } from "./support/d1-waves.mjs";
+
+// The reader's Newer and Older come from the open message's neighbours, never from the whole folder. These tests
+// compare every answer with the order the whole folder used to give (unread entries first, then read ones, each
+// newest first, one entry per conversation in conversation view), and pin that the answer stays two ids and two
+// database round trips after the session, however large the folder is.
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const directory = makeBundleDirectory("kite-message-navigation-");
+after(() => rmSync(directory, { recursive: true, force: true }));
+await build({
+	stdin: {
+		contents: `
+			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
+			export { applyMigrations } from "./server/runtime/migrate.ts";
+			export { createSession } from "./src/lib/auth/session.ts";
+			export { GET as navigate } from "./src/app/api/messages/navigation/route.ts";
+			export { GET as listMessages } from "./src/app/api/messages/route.ts";
+			export * from "./src/lib/messages/navigation-utils.ts";
+		`,
+		resolveDir: root,
+		sourcefile: "message-navigation-entry.ts",
+	},
+	outfile: join(directory, "entry.mjs"),
+	bundle: true,
+	sourcemap: "inline",
+	absWorkingDir: root,
+	platform: "node",
+	format: "esm",
+	target: "node24",
+	tsconfig: join(root, "tsconfig.json"),
+	packages: "external",
+	alias: {
+		"next/headers": "next/headers.js",
+		"next/server": "next/server.js",
+		"cloudflare:workers": "./server/runtime/cloudflare-workers.ts",
+	},
+	logLevel: "silent",
+});
+const m = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+
+async function fixture(t, { trace = false } = {}) {
+	const database = new m.SqliteDatabase(":memory:");
+	t.after(() => database.db.close());
+	await m.applyMigrations(database, join(root, "drizzle/migrations"));
+	database.db.exec(`
+		INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES
+			('owner', 'owner@example.test', 'hash', 'Owner', 'user', 1),
+			('other', 'other@example.test', 'hash', 'Other', 'user', 1);
+		INSERT INTO domains (id, user_id, hostname, zone_id, status, created_at) VALUES ('domain', 'owner', 'example.test', 'zone', 'active', 1);
+		INSERT INTO mailboxes (id, user_id, domain_id, local_part, type, created_at) VALUES
+			('home', 'owner', 'domain', 'owner', 'personal', 1),
+			('work', 'owner', 'domain', 'work', 'personal', 1),
+			('private', 'other', 'domain', 'other', 'personal', 1);
+	`);
+	const waves = trace ? countWaves(database) : null;
+	const env = { DB: waves ? waves.database : database, KITE_RUNTIME: "node" };
+	globalThis.__kiteNodeEnv = env;
+	t.after(() => {
+		delete globalThis.__kiteNodeEnv;
+	});
+	const session = await m.createSession({ DB: database, KITE_RUNTIME: "node" }, "owner");
+	const request = (path) =>
+		new Request(`https://kite.test${path}`, { headers: { Authorization: `Bearer ${session}` } });
+	const get = async (handler, path) => {
+		const response = await handler(request(path));
+		const text = await response.text();
+		const body = JSON.parse(text);
+		// The neighbours; how the open entry was counted is checked on its own below.
+		const neighbours =
+			response.ok && "previousId" in body ? { previousId: body.previousId, nextId: body.nextId } : body;
+		return { status: response.status, bytes: text.length, body: neighbours, openUnread: body.openUnread };
+	};
+	return { database, get, request, waves };
+}
+
+/** A small pseudo-random generator, so a failure can be replayed from its seed. */
+function random(seed) {
+	let state = seed >>> 0;
+	return () => {
+		state = (state * 1664525 + 1013904223) >>> 0;
+		return state / 2 ** 32;
+	};
+}
+
+function seedMessages(database, seed, count, { unread = 0.5, dates = 25, threads = 6 } = {}) {
+	const next = random(seed);
+	const threadIds = Array.from({ length: threads }, (_, index) => `t${index + 1}`);
+	const pick = (values) => values[Math.floor(next() * values.length)];
+	const rows = Array.from({ length: count }, (_, index) => ({
+		// Ids out of the order of their dates, and dates with ties, so both halves of the order are exercised.
+		id: `msg-${String(Math.floor(next() * 1e6)).padStart(6, "0")}-${index}`,
+		mailbox: pick(["home", "home", "work", "private"]),
+		thread: next() < 0.66 ? pick(threadIds) : null,
+		direction: next() < 0.85 ? "inbound" : "outbound",
+		read: next() < unread ? 0 : 1,
+		status: next() < 0.8 ? "received" : "archived",
+		created: 1 + Math.floor(next() * dates),
+	}));
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, thread_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, ?, ?, ?, ?, 'sam@partner.test', 'owner@example.test', 'Subject', ?, ?, ?)`);
+	for (const row of rows)
+		insert.run(
+			row.id,
+			row.mailbox === "private" ? "other" : "owner",
+			row.mailbox,
+			row.thread,
+			row.direction,
+			row.status,
+			row.read,
+			row.created,
+		);
+	return database.db
+		.prepare(
+			"SELECT rowid AS r, id, mailbox_id, thread_id, direction, read, status, folder_id, created_at FROM messages",
+		)
+		.all();
+}
+
+const FOLDERS = {
+	inbox: (row) => row.direction === "inbound" && row.status === "received" && row.folder_id === null,
+	archived: (row) => row.status === "archived",
+};
+
+/** The reader's order as the whole folder gave it, and the open message's neighbours in it. */
+function expectedNeighbours(rows, { folder, grouped, opened, messageId }) {
+	const inScope = (row) => row.mailbox_id !== "private" && FOLDERS[folder](row);
+	const unreadState = (row) => row.direction === "inbound" && row.read === 0;
+	const key = (row) => `${row.thread_id ?? row.id}|${row.mailbox_id}`;
+	const newer = (a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+	const inFolder = rows.filter(inScope);
+	let entries;
+	if (!grouped) {
+		entries = inFolder.map((row) => ({ id: row.id, row, key: row.id, unread: unreadState(row) || opened.has(row.id) }));
+	} else {
+		const byKey = new Map();
+		for (const row of inFolder) {
+			const members = byKey.get(key(row)) ?? [];
+			members.push(row);
+			byKey.set(key(row), members);
+		}
+		entries = [...byKey].map(([conversation, members]) => {
+			// The list's conversation row: the newest message, the one stored last on a tie.
+			const head = members.reduce((best, row) =>
+				row.created_at > best.created_at || (row.created_at === best.created_at && row.r > best.r) ? row : best,
+			);
+			const openedHere = rows.some((row) => opened.has(row.id) && key(row) === conversation);
+			return { id: head.id, row: head, key: conversation, unread: members.some(unreadState) || openedHere };
+		});
+	}
+	entries.sort((a, b) => newer(b.row, a.row));
+	const ordered = [...entries.filter((entry) => entry.unread), ...entries.filter((entry) => !entry.unread)];
+	const open = rows.find((row) => row.id === messageId);
+	const index =
+		open && inScope(open) ? ordered.findIndex((entry) => entry.key === (grouped ? key(open) : open.id)) : -1;
+	if (index < 0) return { previousId: null, nextId: null, openUnread: false };
+	return {
+		previousId: ordered[index - 1]?.id ?? null,
+		nextId: ordered[index + 1]?.id ?? null,
+		openUnread: ordered[index].unread,
+	};
+}
+
+const path = ({ folder, grouped, opened, messageId, scope = "" }) => {
+	const params = new URLSearchParams({ folder, messageId });
+	if (grouped) params.set("group", "thread");
+	if (opened.size) params.set("unread", [...opened].join(","));
+	return `/api/messages/navigation?${params}${scope}`;
+};
+
+test("the neighbours are the ones the whole folder's order gave, in both views, with opened mail kept unread", async (t) => {
+	for (const seed of [1, 7, 42]) {
+		const { database, get } = await fixture(t);
+		const rows = seedMessages(database, seed, 70);
+		const next = random(seed + 1);
+		const someOpened = new Set(rows.filter(() => next() < 0.15).map((row) => row.id));
+		for (const folder of Object.keys(FOLDERS))
+			for (const grouped of [false, true])
+				for (const opened of [new Set(), someOpened])
+					for (const messageId of [...rows.map((row) => row.id), "missing"]) {
+						const query = { folder, grouped, opened, messageId };
+						const answer = await get(m.navigate, path(query));
+						assert.equal(answer.status, 200);
+						assert.deepEqual(
+							{ ...answer.body, openUnread: answer.openUnread },
+							expectedNeighbours(rows, query),
+							`seed ${seed}, ${folder}, ${grouped ? "conversations" : "flat"}, ${opened.size} opened, ${messageId}`,
+						);
+					}
+	}
+});
+
+test("unread entries far from the open one are found too, past the conversation view's first rows", async (t) => {
+	// Few unread among many read ones: the next unread conversation usually lies further than one window of rows.
+	const { database, get } = await fixture(t);
+	const rows = seedMessages(database, 11, 600, { unread: 0.02, dates: 500, threads: 120 });
+	const next = random(12);
+	const sample = rows.filter((row) => row.read === 0 || next() < 0.06).map((row) => row.id);
+	const someOpened = new Set(sample.filter(() => next() < 0.3));
+	for (const grouped of [false, true])
+		for (const opened of [new Set(), someOpened])
+			for (const messageId of sample) {
+				const query = { folder: "inbox", grouped, opened, messageId };
+				const answer = await get(m.navigate, path(query));
+				assert.deepEqual(
+					{ ...answer.body, openUnread: answer.openUnread },
+					expectedNeighbours(rows, query),
+					`${grouped ? "conversations" : "flat"}, ${opened.size} opened, ${messageId}`,
+				);
+			}
+});
+
+test("conversation view steps between the list's conversation rows", async (t) => {
+	const { database, get } = await fixture(t);
+	seedMessages(database, 3, 60);
+	const list = await get(m.listMessages, "/api/messages?direction=inbound&status=received&group=thread&limit=100");
+	const listed = list.body.messages.map((message) => message.id);
+	// From any row, Newer leads to the first entry and Older from there visits every row of the list once.
+	const start = listed[Math.floor(listed.length / 2)];
+	let at = start;
+	for (;;) {
+		const { body } = await get(m.navigate, path({ folder: "inbox", grouped: true, opened: new Set(), messageId: at }));
+		if (!body.previousId) break;
+		at = body.previousId;
+	}
+	const visited = [at];
+	for (;;) {
+		const { body } = await get(m.navigate, path({ folder: "inbox", grouped: true, opened: new Set(), messageId: at }));
+		if (!body.nextId) break;
+		at = body.nextId;
+		visited.push(at);
+	}
+	assert.deepEqual([...visited].sort(), [...listed].sort());
+});
+
+test("the answer is two ids and two round trips after the session, whatever the folder's size", async (t) => {
+	const { database, get, waves } = await fixture(t, { trace: true });
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, thread_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, 'owner', 'home', ?, 'inbound', 'sam@partner.test', 'owner@example.test', 'Subject', 'received', ?, ?)`);
+	// A large Inbox, nearly all of it read, with a few unread conversations at the top and one old unread message deep
+	// down, whose conversation (thread-5: big-00005, big-01205, big-02405) is listed by its newest, read, message.
+	database.db.transaction(() => {
+		for (let index = 0; index < 3000; index++)
+			insert.run(
+				`big-${String(index).padStart(5, "0")}`,
+				`thread-${index % 1200}`,
+				index >= 2995 || index === 5 ? 0 : 1,
+				index,
+			);
+	})();
+	const measure = async (grouped, messageId) => {
+		const query = { folder: "inbox", grouped, opened: new Set(), messageId, scope: "&mailboxId=home" };
+		const measured = await waves.measure(() => get(m.navigate, path(query)));
+		assert.ok(measured.result.bytes < 80, `${measured.result.bytes} bytes`);
+		return { body: measured.result.body, roundTrips: measured.roundTrips };
+	};
+	// The session, the mailbox scope, the open entry, then every neighbour query at once.
+	for (const grouped of [false, true])
+		assert.deepEqual(await measure(grouped, "big-02996"), {
+			body: { previousId: "big-02997", nextId: "big-02995" },
+			roundTrips: 4,
+		});
+	// The last unread one at the top steps to the old unread one; in conversation view that takes one more round trip,
+	// which looks among the unread conversations once the rows near the open one hold none.
+	assert.deepEqual(await measure(false, "big-02995"), {
+		body: { previousId: "big-02996", nextId: "big-00005" },
+		roundTrips: 4,
+	});
+	assert.deepEqual(await measure(true, "big-02995"), {
+		body: { previousId: "big-02996", nextId: "big-02405" },
+		roundTrips: 5,
+	});
+	// The last unread one steps to the newest read one, and the oldest read one has nothing older.
+	assert.deepEqual((await measure(false, "big-00005")).body, { previousId: "big-02995", nextId: "big-02994" });
+	assert.deepEqual((await measure(true, "big-01205")).body, { previousId: "big-02995", nextId: "big-02994" });
+	assert.deepEqual((await measure(false, "big-00000")).body, { previousId: "big-00001", nextId: null });
+});
+
+test("the request names the open message, and only well-formed opened ids count", async (t) => {
+	const { get } = await fixture(t);
+	assert.equal((await get(m.navigate, "/api/messages/navigation?folder=inbox")).status, 400);
+	assert.deepEqual(m.parseOpenedIds(" a ,b,a,,'x' OR 1=1,c-1 "), ["a", "b", "c-1"]);
+	// Delivered mail has ids of 68 characters.
+	const delivered = `msg_${"0123456789abcdef".repeat(4)}`;
+	assert.deepEqual(m.parseOpenedIds(`${delivered},${"x".repeat(200)}`), [delivered]);
+	const many = Array.from({ length: 80 }, (_, index) => `m${index}`).join(",");
+	assert.deepEqual(m.parseOpenedIds(many).length, m.NAVIGATION_OPENED_LIMIT);
+	assert.equal(m.parseOpenedIds(many).at(-1), "m79", "the newest are kept");
+});

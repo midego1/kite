@@ -8,6 +8,11 @@
 		"nodejs_compat",
 		"global_fetch_strictly_public"
 	],
+	// Smart Placement: Cloudflare may run request handlers closer to the database when that is faster than running
+	// them next to the visitor. Only the fetch handler moves (docs/operations.md#worker-placement).
+	"placement": {
+		"mode": "smart",
+	},
 	"assets": {
 		"binding": "ASSETS",
 		"not_found_handling": "none",

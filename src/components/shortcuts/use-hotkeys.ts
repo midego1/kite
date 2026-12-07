@@ -23,16 +23,20 @@ export function isTypingInInput(target: EventTarget | null): boolean {
 	return isInputOrTextarea || isContentEditable || isCombobox;
 }
 
+/** An extra Shift is refused only where a shortcut asks for that: `?`, `#` and `!` are typed with Shift. */
+function matchShift(e: KeyboardEvent, shortcut: ShortcutDefinition): boolean {
+	if (shortcut.modifiers?.includes("shift")) return e.shiftKey;
+	return !(shortcut.unshifted && e.shiftKey);
+}
+
 function matchModifiers(e: KeyboardEvent, shortcut: ShortcutDefinition): boolean {
 	const requiresCtrl = shortcut.modifiers?.includes("ctrl");
 	const requiresMeta = shortcut.modifiers?.includes("meta");
 	const requiresAlt = shortcut.modifiers?.includes("alt");
-	const requiresShift = shortcut.modifiers?.includes("shift");
 
 	const hasCtrl = e.ctrlKey;
 	const hasMeta = e.metaKey;
 	const hasAlt = e.altKey;
-	const hasShift = e.shiftKey;
 
 	if (requiresCtrl && requiresMeta) {
 		if (!hasCtrl && !hasMeta) return false;
@@ -43,7 +47,7 @@ function matchModifiers(e: KeyboardEvent, shortcut: ShortcutDefinition): boolean
 	}
 
 	if (requiresAlt && !hasAlt) return false;
-	if (requiresShift && !hasShift) return false;
+	if (!matchShift(e, shortcut)) return false;
 
 	if (!requiresCtrl && !requiresMeta && (hasCtrl || hasMeta)) return false;
 	if (!requiresAlt && hasAlt) return false;

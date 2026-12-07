@@ -58,7 +58,8 @@ export function messageShortcuts({
 				if (status !== "spam" && direction === "inbound") void runAction("spam");
 			},
 		},
-		{ key: "u", label: t("Back to List"), category: "Navigation", action: back },
+		// Shift+U is "mark as unread" in the list beside the reader.
+		{ key: "u", unshifted: true, label: t("Back to List"), category: "Navigation", action: back },
 	];
 	// Ctrl+P on Windows and Linux, Cmd+P on a Mac: the reader prints the message, not the app around it.
 	if (print)

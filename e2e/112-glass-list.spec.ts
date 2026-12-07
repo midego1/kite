@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, deliverInbound, postInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
@@ -138,6 +138,33 @@ test("rows say what is read, name their mailbox, and the header counts them", as
 	await page.context().close();
 });
 
+test("a narrow list marks the mailbox with its swatch, and a wide one with its name", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+	const first = row(page, "delta");
+	const tag = first.getByTestId("message-mailbox-label");
+	const name = tag.locator(".glass-row-box-name");
+	const width = async (locator: Locator) => (await locator.boundingBox())!.width;
+	// The default list width: the name is only for assistive technology and the title.
+	expect(await width(name)).toBeLessThanOrEqual(1);
+	await expect(tag).toContainText("Mailbox:");
+	await expect(tag).toHaveAttribute("title", /\S+@\S+/);
+	await expect(tag.locator("[data-label-dot]")).toBeVisible();
+	// The subject's line runs under the time.
+	const text = (await first.locator(".glass-row-text").boundingBox())!;
+	const when = (await first.locator("time").boundingBox())!;
+	expect(text.x + text.width).toBeGreaterThan(when.x + when.width / 2);
+
+	const handle = page.getByRole("separator", { name: "Resize message list" });
+	await handle.focus();
+	await expect(async () => {
+		await page.keyboard.press("ArrowRight");
+		expect(await width(name)).toBeGreaterThan(10);
+	}).toPass();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
 test("the list is one Tab stop; the arrow keys move between rows and a row's controls", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await openInbox(page);
@@ -183,6 +210,8 @@ test("j, k, x, s, Shift+I, Shift+U, e and # work on the rows, and g s only goes 
 
 	await page.keyboard.press("j");
 	await expect(rowLink(page, "delta")).toBeFocused();
+	// Shift+S is not the star key: were it, the s after it would take the star off again.
+	await page.keyboard.press("Shift+S");
 	await page.keyboard.press("s");
 	await expect(star(page, "delta")).toHaveAttribute("aria-pressed", "true");
 	await page.keyboard.press("s");
@@ -221,6 +250,30 @@ test("j, k, x, s, Shift+I, Shift+U, e and # work on the rows, and g s only goes 
 	await page.keyboard.press("Enter");
 	await expect(page.getByRole("heading", { level: 1, name: subject("delta") })).toBeVisible();
 	await expect(rowLink(page, "delta")).toHaveAttribute("aria-current", "true");
+
+	// With a message open, Shift+U is never the reader's "u" (Back to List), with or without checked rows.
+	await page.evaluate(() => {
+		const back = history.back.bind(history);
+		history.back = () => {
+			document.documentElement.dataset.wentBack = "yes";
+			back();
+		};
+	});
+	const root = page.locator("html");
+	const reading = page.url();
+	await page.keyboard.press("Shift+U");
+	await expect(root).not.toHaveAttribute("data-went-back");
+	expect(page.url()).toBe(reading);
+	await row(page, "delta").getByRole("checkbox").click();
+	await expect(page.getByText("1 selected")).toBeVisible();
+	const marked = page.waitForResponse((response) => response.url().endsWith("/api/messages/bulk"));
+	await page.keyboard.press("Shift+U");
+	expect((await marked).ok()).toBe(true);
+	// The bulk action closes the open message itself, as the toolbar's buttons do; the reader's "u" stays out of it.
+	await expect(page).toHaveURL(/\/inbox$/);
+	await expect(root).not.toHaveAttribute("data-went-back");
+	await page.reload();
+	await expect(row(page, "delta").locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "8");
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

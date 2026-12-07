@@ -258,6 +258,23 @@ test("secondary text and the highlighted command meet AA contrast in Kite, Class
 	}
 });
 
+test("a ticked checkbox shows its tick in the default style, light and dark", async ({ page }) => {
+	await deliver("Ticked box");
+	for (const theme of ["light", "dark"]) {
+		await page.addInitScript((value) => {
+			localStorage.setItem("kite-theme", value);
+			localStorage.removeItem("kite-style");
+		}, theme);
+		await page.goto("/inbox");
+		const all = page.getByRole("checkbox", { name: "Select all visible messages" });
+		await expect(all).toBeEnabled();
+		await all.click();
+		await expect(all).toBeChecked();
+		// The tick is drawn in the box's own text colour, on its own fill.
+		expect(await ownContrast(all), `${theme} tick`).toBeGreaterThanOrEqual(3);
+	}
+});
+
 test("the calendar event editor keeps focus inside, closes on Escape and gives focus back", async ({ page }) => {
 	await page.goto("/calendar");
 	const opener = page.getByRole("button", { name: "New event" });

@@ -1966,6 +1966,32 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// Dark mode, every row selected: each ticked box shows its tick.
+		name: "2026-12-07-dark-checkbox-tick",
+		theme: "dark",
+		viewport: { width: 1280, height: 620 },
+		open: async (page) => {
+			await page.goto("/inbox");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("checkbox", { name: "Select all visible messages" }).click();
+			await expect(page.getByText(/\d+ selected/)).toBeVisible();
+			return page.locator("[data-selection-scope]").first();
+		},
+	},
+	{
+		// The new design's list at its default width: each row's mailbox is a colour mark beside the subject.
+		name: "2026-12-07-narrow-list-mailbox-marks",
+		theme: "light",
+		viewport: { width: 1280, height: 620 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			return page.locator("[data-selection-scope]").first();
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

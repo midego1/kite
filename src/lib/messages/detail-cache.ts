@@ -57,10 +57,10 @@ export function revertCachedMessageRead(messageId: string): void {
 	setCachedRead(messageId, false);
 }
 
-/** A snoozed message was woken: a later open from the cache must not say it is still snoozed. */
-export function clearCachedMessageSnooze(messageId: string): void {
+/** A message was snoozed or woken (`null`): a later open from the cache must say the same. */
+export function setCachedMessageSnooze(messageId: string, snoozedUntil: string | null): void {
 	const cached = detailCache.get(messageId);
-	if (cached?.message) detailCache.set(messageId, { ...cached, message: { ...cached.message, snoozedUntil: null } });
+	if (cached?.message) detailCache.set(messageId, { ...cached, message: { ...cached.message, snoozedUntil } });
 }
 
 /**

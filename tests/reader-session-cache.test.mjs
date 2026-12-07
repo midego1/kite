@@ -118,12 +118,12 @@ test("a read that did not land leaves the server's answer in charge", () => {
 	assert.equal(cache.withLocalRead("m-4", answered).message.read, true);
 });
 
-test("waking a snoozed message takes the snooze out of the cached detail", () => {
-	const snoozed = detail("m-3", "Snoozed");
-	snoozed.message.snoozedUntil = "2027-01-01T00:00:00.000Z";
-	cache.rememberMessageDetail("m-3", snoozed, "owner");
-	cache.clearCachedMessageSnooze("m-3");
-	assert.equal(cache.getCachedMessageDetail("m-3").message.snoozedUntil, null);
-	cache.clearCachedMessageSnooze("never-opened");
+test("snoozing and waking a message change the snooze in the cached detail", () => {
+	cache.rememberMessageDetail("m-3", detail("m-3", "Snoozed"), "owner");
+	for (const snoozedUntil of ["2027-01-01T00:00:00.000Z", null, "2027-02-01T00:00:00.000Z"]) {
+		cache.setCachedMessageSnooze("m-3", snoozedUntil);
+		assert.equal(cache.getCachedMessageDetail("m-3").message.snoozedUntil, snoozedUntil);
+	}
+	cache.setCachedMessageSnooze("never-opened", null);
 	assert.equal(cache.getCachedMessageDetail("never-opened"), undefined);
 });

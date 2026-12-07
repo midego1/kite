@@ -32,6 +32,7 @@ await build({
 const {
 	expandSelectedThreadIds,
 	getInboxUnreadDelta,
+	hasUnreadSelected,
 	isApplePlatform,
 	openIdFromPath,
 	planRowSelection,
@@ -262,4 +263,19 @@ test("the open message or draft is read from its route", () => {
 	assert.equal(openIdFromPath("/drafts/msg_2/", "/drafts"), "msg_2");
 	assert.equal(openIdFromPath("/drafts", "/drafts"), undefined);
 	assert.equal(openIdFromPath("/sent/msg_3", "/inbox"), undefined);
+});
+
+test("what the toolbar offers follows the loaded row, not the snapshot taken when it was checked", () => {
+	const snapshot = (read) => [{ id: "a", read, direction: "inbound" }];
+	// Opened or refreshed after it was checked.
+	assert.equal(hasUnreadSelected([{ id: "a", direction: "inbound", read: true }], snapshot(false)), false);
+	assert.equal(hasUnreadSelected([{ id: "a", direction: "inbound", read: false }], snapshot(true)), true);
+	// A conversation is unread while any of its messages is.
+	assert.equal(
+		hasUnreadSelected([{ id: "a", direction: "inbound", read: true, threadUnread: 1 }], snapshot(true)),
+		true,
+	);
+	// Past the loaded page only the snapshot is left.
+	assert.equal(hasUnreadSelected([], snapshot(false)), true);
+	assert.equal(hasUnreadSelected([], snapshot(true)), false);
 });

@@ -69,19 +69,6 @@ export function withOpenedRead<T extends { read: boolean; threadUnread?: number 
 	return { ...row, read: true, threadUnread: Math.max(0, row.threadUnread - 1) };
 }
 
-/**
- * A selected row once its message was opened, given what the row then has unread. A selected conversation counts as
- * read once none of its messages is unread, whatever its own message says.
- */
-export function selectionAfterOpen<T extends { read: boolean; threadUnread?: number }>(
-	selected: T,
-	threadUnread: number | undefined,
-): T {
-	const read = !threadUnread;
-	if (selected.threadUnread === undefined) return { ...selected, read };
-	return { ...selected, read, threadUnread: threadUnread ?? 0 };
-}
-
 /** The row after a read or unread action, with a conversation row's unread count to match. */
 export function withReadState<T extends UnreadRow>(row: T, readValue: boolean): T {
 	if (!row.threadMessageIds) return { ...row, read: readValue };

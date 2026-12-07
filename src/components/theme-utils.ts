@@ -76,8 +76,7 @@ export function resolveTheme(preference: ThemePreference): "light" | "dark" {
 
 export function applyTheme(preference: ThemePreference): void {
 	if (typeof document === "undefined") return;
-	// The glass mail views (`data-inbox`, inbox-design-utils.ts) are light until the design has a night variant.
-	const dark = !document.documentElement.hasAttribute("data-inbox") && resolveTheme(preference) === "dark";
+	const dark = resolveTheme(preference) === "dark";
 	document.documentElement.classList.toggle("dark", dark);
 	document.documentElement.classList.toggle("light", !dark);
 }

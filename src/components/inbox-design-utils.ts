@@ -1,7 +1,6 @@
 // No "use client" and no React: the root layout (a Server Component) imports inboxDesignBootstrapScript as a string.
 
 import { FONT_LINK_ATTRIBUTE } from "@/components/font-assets-utils";
-import { applyTheme, readThemePreference } from "@/components/theme-utils";
 import type { LayoutInboxDesign, LayoutInboxView } from "@/lib/preferences/layout-types";
 
 export const INBOX_DESIGN_STORAGE_KEY = "kite-inbox-design";
@@ -48,13 +47,12 @@ export function readInboxDesignChoice(): LayoutInboxDesign {
 /**
  * Puts the stored choices on <html> again: after a navigation, after the account's layout arrived or another tab
  * changed them. The address of this page load still wins. `data-inbox` and `data-inbox-view` exist only on the mail
- * views in the glass design, which is light until it has a night variant (`applyTheme`).
+ * views in the glass design. The design follows the theme: `.dark` selects its night variant (glass.css).
  */
 export function applyStoredInboxDesign(pathname?: string): void {
 	if (typeof document === "undefined") return;
 	const root = document.documentElement;
 	if (readInboxDesignChoice() !== "glass" || !isMailViewPath(pathname ?? window.location.pathname)) {
-		if (!root.hasAttribute("data-inbox")) return;
 		root.removeAttribute("data-inbox");
 		root.removeAttribute("data-inbox-view");
 	} else {
@@ -63,12 +61,10 @@ export function applyStoredInboxDesign(pathname?: string): void {
 		const view = url?.view ?? readItem(INBOX_VIEW_STORAGE_KEY);
 		root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
 	}
-	applyTheme(readThemePreference());
 }
 
 /**
- * Runs in <head> before paint, after the theme script (it overrides a dark theme) and the appearance script (it
- * reads `data-font`). `?inbox=glass` or `?inbox=classic` is also remembered for this browser; `?view=` only counts
+ * Runs in <head> before paint, after the appearance script (it reads `data-font`). `?inbox=glass` or `?inbox=classic` is also remembered for this browser; `?view=` only counts
  * for this page load. In the classic design, and outside the mail views, nothing is added to the document. Keep it
  * in step with applyStoredInboxDesign.
  */
@@ -90,8 +86,6 @@ export const inboxDesignBootstrapScript = `(() => {
 		} catch {}
 		if (design !== "glass" || !new RegExp(${JSON.stringify(MAIL_VIEW_PATH.source)}).test(location.pathname)) return;
 		const root = document.documentElement;
-		root.classList.remove("dark");
-		root.classList.add("light");
 		root.setAttribute("data-inbox", "glass");
 		root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
 		const font = root.getAttribute("data-font");

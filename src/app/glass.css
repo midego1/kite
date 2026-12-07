@@ -1,7 +1,9 @@
 /* The glass inbox (design preview, chosen by the `inboxDesign` layout preference): its fonts and design tokens.
    `data-inbox="glass"` is on <html> only while it is chosen (inbox-design-utils.ts), and every rule here is scoped
    to it, so the classic design is untouched. Components use the Tailwind names from the @theme block at the end
-   (`bg-glass-list`, `text-ink`, `rounded-pane`, `p-pane-gap`, `font-condensed`), which have no value elsewhere. */
+   (`bg-glass-list`, `text-glass-ink`, `rounded-glass-pane`), which have no value elsewhere. The design follows the
+   theme: the light values come first, the night variant overrides them under `.dark` (theme-utils.ts).
+   `tests/glass-contrast.test.mjs` computes the contrast of the inks on every sheet in both from these values. */
 
 /* Fira Sans and Fira Sans Condensed (SIL OFL 1.1, public/fonts/fira-sans/, see NOTICE). A browser fetches a face
    only once text uses it, so nothing is requested in the classic design. */
@@ -113,13 +115,15 @@
 	--indigo: oklch(0.42 0.17 268);
 	--on-dark: oklch(0.97 0.012 268);
 	--on-dark-2: oklch(0.86 0.045 268);
+	/* Text on the kite gradient, the same in both themes */
+	--on-kite: oklch(0.24 0.06 272);
 	/* The kite gradient: the mark and the one primary action */
 	--kite-a: #8fb0ff;
 	--kite-b: #a98df8;
 	--kite-a-hover: #a3beff;
 	--kite-b-hover: #b9a1fa;
 	/* Glass, far to near, and what floats above it */
-	--glass-rail: oklch(0.22 0.075 270 / 0.48);
+	--glass-rail: oklch(0.22 0.075 270 / 0.5);
 	--glass-list: oklch(1 0 0 / 0.72);
 	--glass-reader: oklch(1 0 0 / 0.9);
 	--glass-clear: oklch(1 0 0 / 0.1);
@@ -140,11 +144,21 @@
 	--scrim: oklch(0.2 0.08 272 / 0.5);
 	--notice-wash: oklch(0.96 0.02 272 / 0.8);
 	--selection: oklch(0.78 0.13 285 / 0.5);
-	/* State. Mailbox swatches keep the label colours the user chose (label-colors-utils.ts) */
+	/* The lit top edge inside each depth of glass, and the clear sheet's border */
+	--lit: inset 0 1px 0 oklch(1 0 0 / 0.85);
+	--lit-rail: inset 0 1px 0 oklch(1 0 0 / 0.26);
+	--lit-clear: inset 0 1px 0 oklch(1 0 0 / 0.6), inset 0 0 60px oklch(1 0 0 / 0.1);
+	--lit-float: inset 0 1px 0 #fff;
+	--edge-clear: oklch(1 0 0 / 0.34);
+	/* State. A mailbox swatch keeps the label colour the user chose (label-colors-utils.ts), taken this far towards
+	   black or white so it holds 3:1 on the glass: color-mix(in srgb, <label> var(--swatch-share),
+	   var(--swatch-toward)). */
+	--swatch-share: 72%;
+	--swatch-toward: #000;
 	--warn: oklch(0.48 0.19 27);
 	--warn-wash: oklch(0.95 0.035 27 / 0.86);
 	--star: oklch(0.82 0.15 78);
-	--star-edge: oklch(0.56 0.13 62);
+	--star-edge: oklch(0.5 0.12 62);
 	/* The sky behind the glass */
 	--sky-base: #1b2668;
 	--sky-1: #141c52;
@@ -158,6 +172,22 @@
 	--sky-warm-edge: rgb(255 160 150 / 0.28);
 	--sky-deep: rgb(15 20 70 / 0.75);
 	--sky-deep-edge: rgb(25 40 130 / 0.3);
+	--sky-angle: 112deg;
+	--sky-gradient: linear-gradient(
+		var(--sky-angle),
+		var(--sky-1) 0%,
+		var(--sky-2) 20%,
+		var(--sky-3) 40%,
+		var(--sky-4) 58%,
+		var(--sky-5) 73%,
+		var(--sky-6) 89%,
+		var(--sky-7) 100%
+	);
+	/* The chart's lines and figures and the kite's line, all white */
+	--chart-line: 0.3;
+	--chart-line-2: 0.16;
+	--chart-figure: 0.62;
+	--kite-line: 0.7;
 	/* Shape */
 	--r-pane: 1.125rem;
 	--r-float: 0.875rem;
@@ -177,6 +207,22 @@
 	--cond: "Fira Sans Condensed", "Fira Sans", system-ui, sans-serif;
 }
 
+/* The sky on the page itself, so it is there from the first paint: the drifting layers arrive with their own chunk.
+   The body's own colour would lie over the sky's negative layer. */
+:root[data-inbox="glass"] {
+	background-color: var(--sky-base);
+	background-image: var(--sky-gradient);
+	background-attachment: fixed;
+}
+
+:root[data-inbox="glass"][dir="rtl"] {
+	--sky-angle: 248deg;
+}
+
+:root[data-inbox="glass"] body {
+	background: transparent;
+}
+
 /* "Match style" means Fira Sans here, also for the interface around a "Text only" dyslexia-friendly font. Any
    other Font choice, and that one used "Everywhere", still wins. */
 :root[data-inbox="glass"]:not([data-font]),
@@ -191,6 +237,69 @@
 		--r-pane: 1rem;
 		/* The phone's one sheet lies over more of the sky. */
 		--glass-list: oklch(1 0 0 / 0.8);
+	}
+}
+
+/* ---------- night ---------- */
+
+/* The dark theme: the same sheets as smoked glass at stepped opacity, light ink, and the sky after dusk (deep indigo
+   to violet, no coral). HTML mail keeps its own white card. */
+:root[data-inbox="glass"].dark {
+	--ink: oklch(0.96 0.012 272);
+	--ink-2: oklch(0.82 0.035 272);
+	--indigo: oklch(0.77 0.12 272);
+	--on-dark-2: oklch(0.84 0.04 268);
+	--glass-rail: oklch(0.15 0.045 275 / 0.66);
+	--glass-list: oklch(0.21 0.045 275 / 0.74);
+	--glass-reader: oklch(0.24 0.04 275 / 0.9);
+	--glass-clear: oklch(0.2 0.05 275 / 0.14);
+	--glass-float: oklch(0.28 0.045 275 / 0.96);
+	--glass-toast: oklch(0.32 0.06 275 / 0.92);
+	--chip: oklch(1 0 0 / 0.08);
+	--chip-hover: oklch(1 0 0 / 0.14);
+	--row-hover: oklch(1 0 0 / 0.06);
+	--row-open: oklch(1 0 0 / 0.12);
+	--edge: oklch(1 0 0 / 0.14);
+	--edge-dark: oklch(1 0 0 / 0.12);
+	--hair: oklch(1 0 0 / 0.1);
+	--hair-strong: oklch(1 0 0 / 0.36);
+	--mark: oklch(1 0 0 / 0.55);
+	--shade: oklch(0.05 0.02 272 / 0.6);
+	--shade-float: oklch(0.04 0.02 272 / 0.75);
+	--scrim: oklch(0.08 0.03 272 / 0.65);
+	--notice-wash: oklch(0.34 0.06 275 / 0.8);
+	--selection: oklch(0.55 0.15 285 / 0.5);
+	--lit: inset 0 1px 0 oklch(1 0 0 / 0.12);
+	--lit-rail: inset 0 1px 0 oklch(1 0 0 / 0.1);
+	--lit-clear: inset 0 1px 0 oklch(1 0 0 / 0.18), inset 0 0 60px oklch(1 0 0 / 0.04);
+	--lit-float: inset 0 1px 0 oklch(1 0 0 / 0.16);
+	--edge-clear: oklch(1 0 0 / 0.16);
+	--swatch-share: 70%;
+	--swatch-toward: #fff;
+	--warn: oklch(0.8 0.12 25);
+	--warn-wash: oklch(0.3 0.08 25 / 0.86);
+	--star-edge: oklch(0.82 0.15 78);
+	--sky-base: #0b1138;
+	--sky-1: #060919;
+	--sky-2: #0b1138;
+	--sky-3: #171f5c;
+	--sky-4: #26297a;
+	--sky-5: #3b2d80;
+	--sky-6: #4e347f;
+	--sky-7: #624083;
+	--sky-warm: rgb(150 110 220 / 0.35);
+	--sky-warm-edge: rgb(120 90 200 / 0.14);
+	--sky-deep: rgb(3 5 20 / 0.8);
+	--sky-deep-edge: rgb(10 16 60 / 0.35);
+	--chart-line: 0.17;
+	--chart-line-2: 0.09;
+	--chart-figure: 0.42;
+	--kite-line: 0.45;
+}
+
+@media (max-width: 767px) {
+	:root[data-inbox="glass"].dark {
+		--glass-list: oklch(0.21 0.045 275 / 0.82);
 	}
 }
 
@@ -215,16 +324,7 @@
 :root[data-inbox="glass"] .glass-sky-gradient {
 	position: absolute;
 	inset: 0;
-	background: linear-gradient(
-		112deg,
-		var(--sky-1) 0%,
-		var(--sky-2) 20%,
-		var(--sky-3) 40%,
-		var(--sky-4) 58%,
-		var(--sky-5) 73%,
-		var(--sky-6) 89%,
-		var(--sky-7) 100%
-	);
+	background: var(--sky-gradient);
 }
 
 :root[data-inbox="glass"] .glass-sky-warm {
@@ -265,18 +365,18 @@
 :root[data-inbox="glass"] .glass-isobars path {
 	fill: none;
 	stroke: #fff;
-	stroke-opacity: 0.3;
+	stroke-opacity: var(--chart-line);
 	stroke-width: 1;
 	vector-effect: non-scaling-stroke;
 }
 
 :root[data-inbox="glass"] .glass-isobars path:nth-child(2n) {
-	stroke-opacity: 0.16;
+	stroke-opacity: var(--chart-line-2);
 }
 
 :root[data-inbox="glass"] .glass-pressures text {
 	fill: currentColor;
-	fill-opacity: 0.62;
+	fill-opacity: var(--chart-figure);
 	font: 500 12px var(--cond);
 	font-variant-numeric: tabular-nums;
 }
@@ -290,14 +390,13 @@
 	height: 80vh;
 }
 
-/* Drawn left to right and flipped as a whole when the interface mirrors. */
+/* Drawn left to right and flipped as a whole when the interface mirrors (the gradient turns with --sky-angle). */
 :root[data-inbox="glass"] .glass-sky-mirror {
 	position: absolute;
 	inset: 0;
 	direction: ltr;
 }
 
-:root[data-inbox="glass"][dir="rtl"] .glass-sky-gradient,
 :root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror {
 	scale: -1 1;
 }
@@ -319,7 +418,7 @@
 :root[data-inbox="glass"] .glass-kite-line path {
 	fill: none;
 	stroke: #fff;
-	stroke-opacity: 0.7;
+	stroke-opacity: var(--kite-line);
 	stroke-width: 1.1;
 }
 
@@ -395,19 +494,31 @@
 :root[data-inbox="glass"] [data-glass-sheet] {
 	--sheet-fill: var(--glass-list);
 	--sheet-backdrop: blur(var(--blur)) saturate(1.6);
-	--sheet-light: inset 0 1px 0 oklch(1 0 0 / 0.85);
+	--sheet-light: var(--lit);
 	position: relative;
 	border: 1px solid var(--edge);
 	border-radius: var(--r-pane);
 	box-shadow: 0 22px 44px -22px var(--shade);
 }
 
-/* The classic content's light greys are too faint on glass over the dark part of the sky: its secondary text and
-   outlines take the design's inks until the content is drawn for the glass itself. */
+/* The classic content's faint greys do not carry on glass: its secondary text and outlines take the design's inks
+   until the content is drawn for the glass itself. Text and border utilities only (see the @theme block at the end),
+   so tracks, skeletons and dots keep their fills. */
 :root[data-inbox="glass"] [data-glass-sheet] {
-	--color-neutral-300: var(--hair-strong);
-	--color-neutral-400: var(--ink-2);
-	--color-neutral-500: var(--ink-2);
+	--glass-text-neutral-300: var(--hair-strong);
+	--glass-text-neutral-400: var(--ink-2);
+	--glass-text-neutral-500: var(--ink-2);
+	--glass-border-neutral-300: var(--hair-strong);
+	--glass-border-neutral-400: var(--ink-2);
+	--glass-border-neutral-500: var(--ink-2);
+}
+
+/* An unchecked switch keeps its pale classic track, which on its own is lost against the glass: it gets an edge.
+   `outline`, so the focus ring (a shadow) is still drawn. The rail's own toggle marks its track. */
+:root[data-inbox="glass"] [data-glass-sheet] [role="switch"][data-state="unchecked"],
+:root[data-inbox="glass"] [data-glass-sheet] [role="switch"][aria-checked="false"] > [data-switch-track] {
+	outline: 1px solid var(--mark);
+	outline-offset: -1px;
 }
 
 /* The surface lies on its own layer under the content, so the blur does not turn the sheet into the containing
@@ -427,7 +538,7 @@
 
 :root[data-inbox="glass"] [data-glass-sheet="far"] {
 	--sheet-fill: var(--glass-rail);
-	--sheet-light: inset 0 1px 0 oklch(1 0 0 / 0.26);
+	--sheet-light: var(--lit-rail);
 	border-color: var(--edge-dark);
 }
 
@@ -438,14 +549,14 @@
 :root[data-inbox="glass"] [data-glass-sheet="clear"] {
 	--sheet-fill: var(--glass-clear);
 	--sheet-backdrop: saturate(1.2) brightness(1.03);
-	--sheet-light: inset 0 1px 0 oklch(1 0 0 / 0.6), inset 0 0 60px oklch(1 0 0 / 0.1);
-	border-color: oklch(1 0 0 / 0.34);
+	--sheet-light: var(--lit-clear);
+	border-color: var(--edge-clear);
 }
 
 :root[data-inbox="glass"] [data-glass-sheet="float"] {
 	--sheet-fill: var(--glass-float);
 	--sheet-backdrop: blur(36px) saturate(1.7);
-	--sheet-light: inset 0 1px 0 #fff;
+	--sheet-light: var(--lit-float);
 	box-shadow:
 		0 30px 60px -20px var(--shade-float),
 		0 8px 18px -10px var(--shade-float);
@@ -468,6 +579,12 @@
 		--glass-list: oklch(0.97 0.012 272 / 0.96);
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
+
+	:root[data-inbox="glass"].dark {
+		--glass-rail: oklch(0.15 0.045 275 / 0.94);
+		--glass-list: oklch(0.21 0.045 275 / 0.97);
+		--glass-reader: oklch(0.24 0.04 275 / 0.98);
+	}
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -477,18 +594,26 @@
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
+	:root[data-inbox="glass"].dark {
+		--glass-rail: oklch(0.15 0.045 275 / 0.94);
+		--glass-list: oklch(0.21 0.045 275 / 0.97);
+		--glass-reader: oklch(0.24 0.04 275 / 0.98);
+	}
+
 	:root[data-inbox="glass"] [data-glass-sheet]::before {
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
 	}
 }
 
+/* Reduced motion stills what the design itself moves: the sky and the sheets. Progress indicators (spinners,
+   skeletons, bars) keep moving, or the app would look hung. */
 @media (prefers-reduced-motion: reduce) {
-	:root[data-inbox="glass"] *,
-	:root[data-inbox="glass"] *::before,
-	:root[data-inbox="glass"] *::after {
-		animation: none !important;
-		transition: none !important;
+	:root[data-inbox="glass"] .glass-sky *,
+	:root[data-inbox="glass"] [data-glass-sheet],
+	:root[data-inbox="glass"] [data-glass-sheet]::before {
+		animation: none;
+		transition: none;
 	}
 }
 
@@ -500,6 +625,7 @@
 	--color-glass-indigo: var(--indigo);
 	--color-glass-on-dark: var(--on-dark);
 	--color-glass-on-dark-2: var(--on-dark-2);
+	--color-glass-on-kite: var(--on-kite);
 	--color-glass-kite-a: var(--kite-a);
 	--color-glass-kite-b: var(--kite-b);
 	--color-glass-kite-a-hover: var(--kite-a-hover);
@@ -552,4 +678,15 @@
 	--blur-glass: var(--blur);
 	--ease-glass: var(--ease);
 	--font-glass-condensed: var(--cond);
+}
+
+/* The classic greys' text and border utilities read a glass value first, which only the sheets set (above); everywhere
+   else they are the classic colour, as before. */
+@theme inline {
+	--text-color-neutral-300: var(--glass-text-neutral-300, var(--color-neutral-300));
+	--text-color-neutral-400: var(--glass-text-neutral-400, var(--color-neutral-400));
+	--text-color-neutral-500: var(--glass-text-neutral-500, var(--color-neutral-500));
+	--border-color-neutral-300: var(--glass-border-neutral-300, var(--color-neutral-300));
+	--border-color-neutral-400: var(--glass-border-neutral-400, var(--color-neutral-400));
+	--border-color-neutral-500: var(--glass-border-neutral-500, var(--color-neutral-500));
 }

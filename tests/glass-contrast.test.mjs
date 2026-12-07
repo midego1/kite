@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { bundleModules } from "./support/modules-bundle.mjs";
+import { contrast, over, parseColor, saturate } from "./support/css-color.mjs";
+
+// Contrast of the glass inbox (src/app/glass.css), light and night, worked out from the token values: every sheet is
+// composited over every part of the sky that can lie behind it, with and without the blur's saturation. Text needs
+// 4.5:1 (WCAG AA); swatches, read marks, stars and flags need 3:1.
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const css = (await readFile(join(root, "src/app/glass.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+const { LABEL_COLORS } = await bundleModules("kite-glass-contrast-", [
+	["LABEL_COLORS", "src/components/messages/label-colors-utils.ts"],
+]);
+
+/** The style rules of the stylesheet, each with the `@media` or `@supports` condition it sits in (or ""). */
+function flatten(source) {
+	const found = [];
+	let depth = 0;
+	let start = 0;
+	let at = "";
+	let selector = "";
+	for (let i = 0; i < source.length; i++) {
+		if (source[i] === "{") {
+			const head = source.slice(start, i).trim();
+			if (depth === 0 && /^@(media|supports)/.test(head)) at = head;
+			else selector = head;
+			depth++;
+			start = i + 1;
+		} else if (source[i] === "}") {
+			depth--;
+			if (selector) found.push({ at, selector, body: source.slice(start, i) });
+			selector = "";
+			if (depth === 0) at = "";
+			start = i + 1;
+		} else if (source[i] === ";" && depth === 0) start = i + 1;
+	}
+	return found;
+}
+
+const parsed = flatten(css.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, ""));
+const LIGHT = ':root[data-inbox="glass"]';
+const NIGHT = `${LIGHT}.dark`;
+
+/** The custom properties in force for a theme, with the phone or fallback overrides on top when asked. */
+function tokens(night, at = []) {
+	const values = {};
+	const wanted = night ? [LIGHT, NIGHT] : [LIGHT];
+	// Cascade order: the night selector outranks the light one wherever they stand.
+	for (const selector of wanted)
+		for (const context of ["", ...at])
+			for (const rule of parsed)
+				if (rule.selector === selector && (context ? rule.at.includes(context) : rule.at === ""))
+					for (const [, name, value] of rule.body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) values[name] = value.trim();
+	return values;
+}
+
+const THEMES = { light: false, night: true };
+const PHONE = "max-width: 767px";
+const OPAQUE = "prefers-reduced-transparency";
+
+/** What can lie behind a sheet: the gradient's stops, the page colour and the two soft fields in their corners. */
+function backdrops(t, stops = [1, 2, 3, 4, 5, 6, 7]) {
+	const sky = (n) => parseColor(t[`--sky-${n}`]);
+	const list = stops.map((n) => [`sky-${n}`, sky(n)]);
+	list.push(["sky-base", parseColor(t["--sky-base"])]);
+	for (const n of [1, 2, 3])
+		if (stops.includes(n)) list.push([`deep over sky-${n}`, over(parseColor(t["--sky-deep"]), sky(n))]);
+	for (const n of [6, 7])
+		if (stops.includes(n)) list.push([`warm over sky-${n}`, over(parseColor(t["--sky-warm"]), sky(n))]);
+	return list.flatMap(([name, color]) => [
+		[name, color],
+		[`${name}, saturated`, saturate(color, 1.6)],
+	]);
+}
+
+/** Every light-ink-bearing paper: the frosted, bright and floating sheets, bare and with the fills laid on them. */
+function papers(night) {
+	const found = [];
+	const variants = [
+		["", tokens(night)],
+		[" on a phone", tokens(night, [PHONE])],
+		[" without transparency", tokens(night, [OPAQUE])],
+	];
+	for (const [variant, t] of variants)
+		for (const sheet of ["--glass-list", "--glass-reader", "--glass-float"])
+			for (const [behind, color] of backdrops(t)) {
+				const glass = over(parseColor(t[sheet]), color);
+				found.push({ name: `${sheet}${variant} over ${behind}`, color: glass });
+				for (const fill of ["--chip", "--chip-hover", "--row-hover", "--row-open"])
+					found.push({ name: `${fill} on ${sheet}${variant} over ${behind}`, color: over(parseColor(t[fill]), glass) });
+			}
+	return found;
+}
+
+function atLeast(ratio, ink, paper, label) {
+	const got = contrast(ink, paper.color);
+	if (got < ratio) assert.fail(`${label} on ${paper.name}: ${got.toFixed(2)}, needs ${ratio}`);
+}
+
+test("the colour arithmetic matches known WCAG ratios", () => {
+	const ratio = (a, b) => Math.round(contrast(parseColor(a), { ...parseColor(b), alpha: 1 }) * 100) / 100;
+	assert.equal(ratio("#000", "#fff"), 21);
+	assert.equal(ratio("#777777", "#ffffff"), 4.48);
+	assert.equal(ratio("oklch(1 0 0)", "oklch(0 0 0)"), 21);
+	assert.equal(ratio("rgb(255 255 255 / 0)", "#123456"), 1);
+	assert.throws(() => parseColor("hsl(0 0% 0%)"));
+});
+
+test("the night variant overrides every colour that has to change, and keeps the shape", () => {
+	const light = tokens(false);
+	const night = tokens(true);
+	for (const name of ["--ink", "--ink-2", "--glass-rail", "--glass-list", "--glass-reader", "--sky-1", "--sky-7"])
+		assert.notEqual(night[name], light[name], name);
+	for (const name of ["--gap", "--r-pane", "--blur", "--sans", "--on-kite", "--kite-a"])
+		assert.equal(night[name], light[name], name);
+	// Phones and the opaque fallbacks have values of their own at night too, not the light ones.
+	for (const at of [PHONE, OPAQUE])
+		assert.notEqual(tokens(true, [at])["--glass-list"], tokens(false, [at])["--glass-list"], at);
+	for (const night of Object.values(THEMES))
+		for (const sheet of ["--glass-rail", "--glass-list", "--glass-reader"])
+			assert.ok(parseColor(tokens(night, [OPAQUE])[sheet]).alpha >= 0.92, `${night} ${sheet}`);
+});
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+
+	test(`${theme}: ink and soft ink are readable text on every sheet and fill`, () => {
+		for (const paper of papers(night)) for (const ink of ["--ink", "--ink-2"]) atLeast(4.5, color(ink), paper, ink);
+	});
+
+	test(`${theme}: read marks, the accent, stars and flags stand out at 3:1`, () => {
+		for (const paper of papers(night))
+			for (const mark of ["--indigo", "--mark", "--star-edge", "--warn"]) atLeast(3, color(mark), paper, mark);
+	});
+
+	test(`${theme}: every mailbox swatch stands out at 3:1 in the glass shade of its label colour`, () => {
+		const share = Number.parseFloat(t["--swatch-share"]) / 100;
+		const toward = color("--swatch-toward").rgb;
+		const surfaces = papers(night);
+		for (const label of LABEL_COLORS) {
+			// color-mix(in srgb, <label> var(--swatch-share), var(--swatch-toward))
+			const swatch = { rgb: parseColor(label.value).rgb.map((v, i) => v * share + toward[i] * (1 - share)), alpha: 1 };
+			for (const paper of surfaces) atLeast(3, swatch, paper, `the ${label.id} swatch`);
+		}
+	});
+
+	test(`${theme}: warnings, notices and selected text stay readable`, () => {
+		for (const sheet of ["--glass-list", "--glass-reader"])
+			for (const [behind, back] of backdrops(t)) {
+				const glass = over(color(sheet), back);
+				const on = (wash) => ({ name: `${wash} on ${sheet} over ${behind}`, color: over(color(wash), glass) });
+				atLeast(4.5, color("--warn"), on("--warn-wash"), "--warn");
+				atLeast(4.5, color("--ink"), on("--warn-wash"), "--ink");
+				atLeast(4.5, color("--ink"), on("--notice-wash"), "--ink");
+				atLeast(4.5, color("--ink"), on("--selection"), "--ink");
+			}
+	});
+
+	test(`${theme}: text on the smoked rail and toast, and on the kite gradient`, () => {
+		// The light rail lies at the start edge, over the first half of the gradient; the night sky is dark all over.
+		const behindRail = backdrops(t, night ? undefined : [1, 2, 3, 4]).filter(
+			([name]) => night || !name.startsWith("warm"),
+		);
+		for (const [sheet, list] of [
+			["--glass-rail", behindRail],
+			["--glass-toast", backdrops(t)],
+		])
+			for (const [behind, back] of list) {
+				const paper = { name: `${sheet} over ${behind}`, color: over(color(sheet), back) };
+				for (const ink of ["--on-dark", "--on-dark-2"]) atLeast(4.5, color(ink), paper, ink);
+			}
+		for (const stop of ["--kite-a", "--kite-b", "--kite-a-hover", "--kite-b-hover"])
+			atLeast(4.5, color("--on-kite"), { name: stop, color: color(stop) }, "--on-kite");
+	});
+}
+
+test("the rail drawn as a frosted sheet keeps its soft text readable over the darkest sky corner", () => {
+	// Until the rail has its smoked content, it is a middle sheet with classic text in the soft ink (sidebar-aside.tsx).
+	for (const night of Object.values(THEMES)) {
+		const t = tokens(night);
+		const corner = saturate(over(parseColor(t["--sky-deep"]), parseColor(t["--sky-1"])), 1.6);
+		const ratio = contrast(parseColor(t["--ink-2"]), over(parseColor(t["--glass-list"]), corner));
+		assert.ok(ratio >= 4.5, `${night ? "night" : "light"}: ${ratio.toFixed(2)}`);
+	}
+});

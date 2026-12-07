@@ -31,6 +31,7 @@ function StyleToggle() {
 			</span>
 			<span
 				aria-hidden
+				data-switch-track
 				className={`relative h-4 w-7 rounded-full transition-colors ${lavender ? "bg-blue-600" : "bg-neutral-300"}`}
 			>
 				<span

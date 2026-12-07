@@ -1,12 +1,20 @@
-import { sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
+import { mailboxScopeCondition, visibleDraftsCondition } from "./mailbox-scope";
 import type { NavigationCandidate, NavigationGroup, NavigationNeighbours } from "./navigation-types";
 import { navigationPlan } from "./navigation-utils";
 
 type Anchor = { id: string; created_at: number };
 /** The visit's opened ids as a subquery of rows (`openedRows`), or null when there are none. */
 type Opened = SQL | null;
+
+/**
+ * The folder's rows. With several mailboxes in scope, a mailbox list bound as one JSON value keeps SQLite from walking
+ * any mailbox's date index in order: every query would read the whole folder and sort it. So each neighbour query then
+ * runs once per mailbox (`perMailbox`, the rows of the mailbox `mb.value`) and the best of those answers wins.
+ */
+type Folder = { where: SQL; mailboxes: { ids: string; perMailbox: SQL } | null };
 
 const NONE: NavigationNeighbours = { previousId: null, nextId: null, openUnread: false };
 
@@ -23,6 +31,13 @@ const openedRows = (ids: readonly string[], visible: SQL): Opened =>
 		: null;
 
 /** Rows of the conversation of `row` (an alias or a subquery naming its columns), in the same mailbox. */
+/**
+ * The table, read through the conversation index. Without table statistics (D1 keeps none unless asked) SQLite can
+ * prefer an index on the folder's columns for a conversation's rows, which reads the whole folder for every entry the
+ * query looks at; a conversation's rows are few, and this index finds them in any folder.
+ */
+const CONVERSATION_ROWS = sql.raw(`"messages" indexed by "messages_mailbox_thread_key_idx"`);
+
 const sameConversation = (row: { threadId: SQL; id: SQL; mailboxId: SQL }) =>
 	sql`coalesce("messages"."thread_id", "messages"."id") = coalesce(${row.threadId}, ${row.id}) and "messages"."mailbox_id" is ${row.mailboxId}`;
 
@@ -62,7 +77,7 @@ function flatCandidate(where: SQL, opened: Opened, anchor: Anchor, query: Naviga
 
 /** Whether the conversation of `row` has an unread message in the folder, or one the visit opened while unread. */
 function conversationUnread(where: SQL, opened: Opened, row: ReturnType<typeof candidate>): SQL {
-	const state = sql`exists (select 1 from "messages" where ${where} and ${sameConversation(row)} and ${UNREAD_STATE})`;
+	const state = sql`exists (select 1 from ${CONVERSATION_ROWS} where ${where} and ${sameConversation(row)} and ${UNREAD_STATE})`;
 	if (!opened) return state;
 	return sql`(${state} or exists (select 1 from "messages" where "messages"."id" in ${opened} and ${sameConversation(row)}))`;
 }
@@ -99,25 +114,46 @@ function groupedCandidate(
 		${opened ? sql`union select coalesce("messages"."thread_id", "messages"."id") from "messages" where "messages"."id" in ${opened}` : sql``}
 	)`;
 	const window = sql` order by "messages"."created_at" ${order}, "messages"."id" ${order} limit ${UNREAD_WALK_ROWS}`;
-	return sql`select h.id as id from (
+	const entry = sql`select h.id as id from (
 			select "messages"."id" as id, "messages"."created_at" as created_at, "messages".rowid as r,
 				"messages"."thread_id" as thread_id, "messages"."mailbox_id" as mailbox_id
 			from "messages"
 			where ${where} and ${keyset(query.bound, anchor)}${strategy === "keys" ? unreadKeys : sql``}${strategy === "window" ? window : sql``}
 		) as h
 		where not exists (
-			select 1 from "messages" where ${where} and ${sameConversation(h)}
+			select 1 from ${CONVERSATION_ROWS} where ${where} and ${sameConversation(h)}
 				and ("messages"."created_at" > h.created_at or ("messages"."created_at" = h.created_at and "messages".rowid > h.r))
 		)
 		and ${query.group === "unread" ? unread : sql`not (${unread})`}
 		order by h.created_at ${order}, h.id ${order} limit 1`;
+	if (strategy !== "keys") return entry;
+	// Only worth it past the window: when fewer rows than the window lie beyond the anchor, the window read them all,
+	// and the set of unread conversations (most of the folder where most mail is unread) is never built. The `case`
+	// makes SQLite count first; as a plain condition it would build the set to drive the query before checking it.
+	const beyondWindow = sql`(select count(*) from (select 1 from "messages" where ${where} and ${keyset(query.bound, anchor)}${window}))`;
+	return sql`select case when ${beyondWindow} = ${UNREAD_WALK_ROWS} then (${entry}) end as id`;
+}
+
+/**
+ * A candidate query over every mailbox in scope: the query runs once per mailbox, each walking that mailbox's own
+ * date index from the anchor, and the first of their answers in the query's order is the entry. A conversation never
+ * spans mailboxes, so each mailbox's entries are the folder's entries in that mailbox.
+ */
+function acrossMailboxes(folder: Folder, build: (where: SQL) => SQL, order: NavigationCandidate["order"]): SQL {
+	if (!folder.mailboxes) return build(folder.where);
+	return sql`select "entry"."id" as id from json_each(${folder.mailboxes.ids}) as mb
+		join "messages" as "entry" on "entry"."id" = (${build(folder.mailboxes.perMailbox)})
+		order by "entry"."created_at" ${direction(order)}, "entry"."id" ${direction(order)} limit 1`;
 }
 
 /** The queries that find one candidate, cheapest first: each later one runs only when the ones before found nothing. */
-function attempts(where: SQL, opened: Opened, anchor: Anchor, grouped: boolean, query: NavigationCandidate) {
-	if (!grouped) return [flatCandidate(where, opened, anchor, query)];
-	if (query.group === "read") return [groupedCandidate(where, opened, anchor, query, "walk")];
-	return (["window", "keys"] as const).map((strategy) => groupedCandidate(where, opened, anchor, query, strategy));
+function attempts(folder: Folder, opened: Opened, anchor: Anchor, grouped: boolean, query: NavigationCandidate) {
+	const across = (build: (where: SQL) => SQL) => acrossMailboxes(folder, build, query.order);
+	if (!grouped) return [across((where) => flatCandidate(where, opened, anchor, query))];
+	if (query.group === "read") return [across((where) => groupedCandidate(where, opened, anchor, query, "walk"))];
+	return (["window", "keys"] as const).map((strategy) =>
+		across((where) => groupedCandidate(where, opened, anchor, query, strategy)),
+	);
 }
 
 /**
@@ -147,7 +183,7 @@ function currentQuery(where: SQL, opened: Opened, messageId: string, grouped: bo
 	}
 	const open = candidate("open");
 	return sql`select "messages"."id" as id, "messages"."created_at" as created_at, ${conversationUnread(where, opened, open)} as unread
-		from "messages", (select "messages"."id" as id, "messages"."thread_id" as thread_id, "messages"."mailbox_id" as mailbox_id
+		from ${CONVERSATION_ROWS}, (select "messages"."id" as id, "messages"."thread_id" as thread_id, "messages"."mailbox_id" as mailbox_id
 			from "messages" where ${where} and "messages"."id" = ${messageId}) as open
 		where ${where} and ${sameConversation(open)}
 		order by "messages"."created_at" desc, "messages".rowid desc limit 1`;
@@ -161,20 +197,35 @@ function currentQuery(where: SQL, opened: Opened, messageId: string, grouped: bo
  */
 export async function loadNavigationNeighbours({
 	db,
-	where,
+	rows,
+	mailboxIds,
+	userId,
 	messageId,
 	opened: openedIds,
-	visible,
 	grouped,
 }: {
 	db: AppDatabase;
-	where: SQL;
+	/** The folder's rows, whatever the mailbox (the folder, an account view). */
+	rows: SQL;
+	/** The mailboxes in scope (`resolveMailboxScope`). */
+	mailboxIds: readonly string[];
+	userId: string;
 	messageId: string;
 	opened: readonly string[];
-	/** The rows the user may see, whatever the folder (the mailbox scope). */
-	visible: SQL;
 	grouped: boolean;
 }): Promise<NavigationNeighbours> {
+	const visible = mailboxScopeCondition(mailboxIds, userId);
+	const where = and(visible, rows)!;
+	const folder: Folder = {
+		where,
+		mailboxes:
+			mailboxIds.length > 1
+				? {
+						ids: JSON.stringify(mailboxIds),
+						perMailbox: and(sql`"messages"."mailbox_id" = mb.value`, visibleDraftsCondition(userId), rows)!,
+					}
+				: null,
+	};
 	const opened = openedRows(openedIds, visible);
 	const [current] = await db.all<CurrentRow>(currentQuery(where, opened, messageId, grouped));
 	if (!current) return NONE;
@@ -184,7 +235,7 @@ export async function loadNavigationNeighbours({
 	const chain = (queries: NavigationCandidate[]) =>
 		firstOfChain(
 			db,
-			queries.map((query) => attempts(where, opened, anchor, grouped, query)),
+			queries.map((query) => attempts(folder, opened, anchor, grouped, query)),
 		);
 	const [nextId, previousId] = await Promise.all([chain(plan.next), chain(plan.previous)]);
 	return { previousId, nextId, openUnread: group === "unread" };

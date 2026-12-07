@@ -9,7 +9,6 @@ import { viaSearchAvailable } from "@/lib/external-accounts/via";
 import { viaSearchQuery } from "@/lib/external-accounts/via-utils";
 import { listAccessibleMailboxIds } from "@/lib/mailboxes/access";
 import { resolveMailboxScope } from "@/lib/mailboxes/scope-utils";
-import { mailboxScopeCondition } from "@/lib/messages/mailbox-scope";
 import { SENT_FOLDER_STATUSES } from "@/lib/messages/send-state-utils";
 import { buildSearchConditions } from "@/lib/search/conditions";
 import type { MessageFolder } from "@/hooks/types";
@@ -71,10 +70,7 @@ export async function GET(request: Request) {
 		await listAccessibleMailboxIds(db, user),
 	);
 	if (!scope.ok) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
-	const visible = mailboxScopeCondition(scope.ids, user.id);
-	const conditions: SQL[] = [visible];
-
-	conditions.push(...folderConditions(folder, folderId));
+	const conditions: SQL[] = folderConditions(folder, folderId);
 	// An open account view (`?via=`) narrows the list to that account's mail, so Newer and Older stay inside it too.
 	const view = params.get("via")?.trim();
 	if (view) {
@@ -86,10 +82,11 @@ export async function GET(request: Request) {
 
 	const neighbours = await loadNavigationNeighbours({
 		db,
-		where: and(...conditions)!,
+		rows: and(...conditions)!,
+		mailboxIds: scope.ids,
+		userId: user.id,
 		messageId,
 		opened: parseOpenedIds(params.get("unread")),
-		visible,
 		grouped,
 	});
 	return NextResponse.json(neighbours satisfies MessageNavigationResponse);

@@ -296,3 +296,90 @@ test("the request names the open message, and only well-formed opened ids count"
 	assert.deepEqual(m.parseOpenedIds(many).length, m.NAVIGATION_OPENED_LIMIT);
 	assert.equal(m.parseOpenedIds(many).at(-1), "m79", "the newest are kept");
 });
+
+/** Every statement the work runs, with the values bound to it, for EXPLAIN QUERY PLAN. */
+function recordStatements(database) {
+	const statements = [];
+	const statement = (target, sql) =>
+		new Proxy(target, {
+			get(object, key) {
+				const value = Reflect.get(object, key);
+				if (key === "bind")
+					return (...values) => {
+						const bound = value.apply(object, values);
+						statements.push({ sql, params: bound.params });
+						return statement(bound, sql);
+					};
+				return typeof value === "function" ? value.bind(object) : value;
+			},
+		});
+	const traced = new Proxy(database, {
+		get(object, key) {
+			const value = Reflect.get(object, key);
+			if (key === "prepare") return (sql) => statement(value.call(object, sql), sql);
+			if (key === "withSession") return () => traced;
+			return typeof value === "function" ? value.bind(object) : value;
+		},
+	});
+	return { traced, statements };
+}
+
+test("with several mailboxes every neighbour query still walks a mailbox's date index, never the whole folder", async (t) => {
+	const { database, get } = await fixture(t);
+	const { traced, statements } = recordStatements(database);
+	globalThis.__kiteNodeEnv = { DB: traced, KITE_RUNTIME: "node" };
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, thread_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, 'owner', ?, ?, 'inbound', 'sam@partner.test', 'owner@example.test', 'Subject', 'received', ?, ?)`);
+	database.db.transaction(() => {
+		for (let index = 0; index < 2000; index++)
+			insert.run(
+				`many-${String(index).padStart(5, "0")}`,
+				index % 2 ? "home" : "work",
+				`thread-${index % 700}`,
+				index % 9 === 0 ? 0 : 1,
+				index,
+			);
+	})();
+	const plans = [];
+	const scopes = ["", "&mailboxIds=home,work", "&mailboxId=home"];
+	for (const scope of scopes)
+		for (const grouped of [false, true])
+			for (const opened of [new Set(), new Set(["many-01998", "many-00500"])])
+				for (const messageId of ["many-01999", "many-01998", "many-01000", "many-00009", "many-00000"]) {
+					statements.length = 0;
+					const answer = await get(m.navigate, path({ folder: "inbox", grouped, opened, messageId, scope }));
+					assert.equal(answer.status, 200);
+					for (const { sql, params } of statements.filter(({ sql }) => /"messages"/.test(sql))) {
+						const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
+						plans.push({ scope, grouped, messageId, sql, plan });
+					}
+				}
+	// What made All mailboxes slow: with the mailboxes bound as one list, a query read every folder row of those
+	// mailboxes on its side of the open message and sorted them (a SEARCH on the list beside a sort), and a conversation
+	// check could read a whole folder per row. Each query now walks one mailbox's date index from the open message and
+	// stops at its first match; the sorts left order one answer per mailbox, one conversation's rows or a bounded window.
+	const problems = plans.flatMap(({ scope, grouped, messageId, plan }) => {
+		const label = `${scope || "all"} ${grouped ? "conversations" : "flat"} ${messageId}`;
+		const steps = plan.map((step) => step.detail).join(" | ");
+		const children = (parent) => plan.filter((row) => row.parent === parent);
+		const listOfMailboxes = (row) =>
+			row.detail.startsWith("LIST SUBQUERY") &&
+			children(row.id).some((child) => /^SCAN json_each\b/.test(child.detail));
+		const folderRead = (row) =>
+			/^SEARCH messages USING INDEX (?!sqlite_autoindex)/.test(row.detail) && !row.detail.includes("<expr>=?");
+		const scans = plan.filter((row) => /\bSCAN (messages|entry)\b/.test(row.detail));
+		const sortedMailboxLists = plan.filter(
+			(row) =>
+				row.detail === "USE TEMP B-TREE FOR ORDER BY" &&
+				children(row.parent).some(folderRead) &&
+				children(row.parent).some(listOfMailboxes),
+		);
+		return [...scans, ...sortedMailboxLists].map((row) => `${label}: ${row.detail} in ${steps}`);
+	});
+	assert.deepEqual(problems, []);
+	assert.ok(
+		plans.some((plan) => plan.sql.includes("json_each") && plan.sql.includes(" as mb")),
+		"ran per mailbox",
+	);
+});

@@ -3,7 +3,7 @@ import { newId } from "@/lib/ids";
 import { getDb } from "@/db";
 import { primaryDatabase } from "@/lib/d1-session-utils";
 import { apiKeys, sessions, users } from "@/db/schema";
-import { findUser } from "./user-lookup";
+import { findUserBySession } from "./user-lookup";
 
 export const SESSION_COOKIE = "ep_session";
 const SESSION_DAYS = 30;
@@ -42,15 +42,15 @@ export async function getUserFromSession(
 	if (!token) return null;
 	// Always the primary: a read replica could still accept a session another device just revoked, or an account
 	// an admin just disabled; no bookmark of this browser covers those writes.
+	// One query, so authentication costs one round trip to the primary instead of two in a row.
 	const db = getDb({ DB: primaryDatabase(env.DB) });
 	const tokenHash = await hashSessionToken(token);
-	const [session] = await db
-		.select()
-		.from(sessions)
-		.where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, new Date())))
-		.limit(1);
-	if (!session) return null;
-	return (await findUser(db, eq(users.id, session.userId))) ?? null;
+	const user = await findUserBySession(
+		db,
+		eq(sessions.userId, users.id),
+		and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, new Date())),
+	);
+	return user ?? null;
 }
 
 export async function deleteSession(env: CloudflareEnv, token: string): Promise<void> {

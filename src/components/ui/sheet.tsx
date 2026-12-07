@@ -18,6 +18,7 @@ export function SheetContent({
 	closeLabel = "Close",
 	portal = true,
 	returnFocusTo,
+	afterReturnFocus,
 	...props
 }: React.ComponentPropsWithoutRef<typeof SheetPrimitive.Content> & {
 	/** The edge it slides in from, along the reading direction. */
@@ -27,12 +28,14 @@ export function SheetContent({
 	portal?: boolean;
 	/** The element focus returns to on close, for a sheet opened by a button outside its Root. */
 	returnFocusTo?: () => HTMLElement | null;
+	/** Runs once the sheet has closed and focus is back. */
+	afterReturnFocus?: () => void;
 }) {
 	const Container = portal ? SheetPrimitive.Portal : React.Fragment;
 	const returnFocus = useReturnFocus(returnFocusTo);
 	return (
 		<Container>
-			<SheetPrimitive.Overlay className="dialog-overlay fixed inset-0 z-[100] bg-black/40" />
+			<SheetPrimitive.Overlay data-sheet-overlay="" className="dialog-overlay fixed inset-0 z-[100] bg-black/40" />
 			<SheetPrimitive.Content
 				data-side={side}
 				className={cn(
@@ -41,10 +44,17 @@ export function SheetContent({
 					className,
 				)}
 				{...returnFocus}
+				onCloseAutoFocus={(event) => {
+					returnFocus.onCloseAutoFocus(event);
+					afterReturnFocus?.();
+				}}
 				{...props}
 			>
 				{children}
-				<SheetPrimitive.Close className="absolute end-3 top-3 flex items-center justify-center rounded-full p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 pointer-coarse:end-2 pointer-coarse:top-2 pointer-coarse:h-11 pointer-coarse:w-11">
+				<SheetPrimitive.Close
+					data-sheet-close=""
+					className="absolute end-3 top-3 flex items-center justify-center rounded-full p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 pointer-coarse:end-2 pointer-coarse:top-2 pointer-coarse:h-11 pointer-coarse:w-11"
+				>
 					<X className="h-4 w-4" />
 					<span className="sr-only">{closeLabel}</span>
 				</SheetPrimitive.Close>

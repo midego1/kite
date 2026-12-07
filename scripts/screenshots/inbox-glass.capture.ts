@@ -57,6 +57,15 @@ for (const { theme, size } of THEMES.flatMap((theme) => SIZES.map((size) => ({ t
 		await page.goto(`/inbox?inbox=${DESIGN}`);
 		await expect(page.getByRole("main").getByText(OPENED.subject).first()).toBeVisible();
 		await shot("list");
+		// Where the menu is an overlay (a phone, and in the glass design a narrow window), it is shot open too.
+		const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
+		if ((await menu.count()) > 0) {
+			await menu.first().click();
+			await expect(page.getByRole("dialog", { name: "Menu" })).toBeVisible();
+			await shot("menu");
+			await page.keyboard.press("Escape");
+			await expect(page.getByRole("dialog", { name: "Menu" })).toHaveCount(0);
+		}
 		await openMessage(page, OPENED.subject);
 		await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
 		await shot("open");

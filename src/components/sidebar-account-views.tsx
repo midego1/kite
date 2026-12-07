@@ -50,6 +50,7 @@ function AccountViewItem({ entry, active, onOpen }: { entry: AccountViewEntry; a
 				<Popover.Trigger asChild>
 					<button
 						type="button"
+						data-rail-more=""
 						aria-label={t("Colour for {name}", { name: entry.label })}
 						className="absolute end-1 top-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-neutral-100 text-neutral-600 opacity-0 transition-opacity hover:bg-neutral-200 hover:text-neutral-900 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 group-hover/account:opacity-100 pointer-coarse:opacity-100 data-[state=open]:opacity-100 max-md:top-2.5 max-md:h-7 max-md:w-7"
 					>

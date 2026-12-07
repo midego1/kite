@@ -5,7 +5,8 @@ import { usePathname } from "next/navigation";
 import { useAuthMe } from "@/hooks/use-auth-me";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { readColumnWidth, readInitialColumnWidth, saveColumnWidth } from "./column-width-preferences";
-import { isMobileViewport, useIsMobile } from "./sidebar-mobile-utils";
+import { isMobileViewport, useIsDrawerWidth, useIsMobile } from "./sidebar-mobile-utils";
+import { useGlassInbox } from "./glass/use-glass-inbox";
 import { readInitialSidebarMinimal, saveInitialSidebarMinimal, syncInitialSidebarWidth } from "./sidebar-state-utils";
 import type { SidebarProviderProps, SidebarState } from "./sidebar-state-types";
 
@@ -17,6 +18,7 @@ const SidebarContext = createContext<SidebarState>({
 	setMinimal: () => undefined,
 	setWidth: () => undefined,
 	mobile: false,
+	drawer: false,
 	mobileOpen: false,
 	setMobileOpen: () => undefined,
 	toggleInListHeader: false,
@@ -36,13 +38,17 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const [toggleInListHeader, setToggleInListHeader] = useState(false);
 	const [menuOverResizeHandle, setMenuOverResizeHandle] = useState(false);
-	// Overlay layouts have no minified rail on phones: the menu is either fully shown over the page or hidden.
-	const overlay = mobileOverlay && mobile;
+	const glass = useGlassInbox();
+	const narrow = useIsDrawerWidth();
+	const drawer = mobileOverlay && !mobile && glass && narrow;
+	// Overlay layouts have no minified rail: the menu is either fully shown over the page or hidden.
+	const overlay = (mobileOverlay && mobile) || drawer;
 
 	// Collapse on first load and after every navigation on phones, so the overlay never sticks open.
 	const mobileChanged = useKeyChanged(mobile);
 	const navigationChanged = useKeyChanged(pathname);
-	if (mobileChanged || navigationChanged) {
+	const overlayChanged = useKeyChanged(overlay);
+	if (mobileChanged || navigationChanged || overlayChanged) {
 		setMobileOpen(false);
 		if (mobile) setMinimal(true);
 		else if (mobileChanged) setMinimal(readInitialSidebarMinimal());
@@ -126,6 +132,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 				setMinimal: changeMinimal,
 				setWidth,
 				mobile: overlay,
+				drawer,
 				mobileOpen,
 				setMobileOpen,
 				toggleInListHeader,

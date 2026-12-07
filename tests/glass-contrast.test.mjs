@@ -12,9 +12,12 @@ import { contrast, over, parseColor, saturate } from "./support/css-color.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const css = (await readFile(join(root, "src/app/glass.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
-const { LABEL_COLORS } = await bundleModules("kite-glass-contrast-", [
-	["LABEL_COLORS", "src/components/messages/label-colors-utils.ts"],
-]);
+const { LABEL_COLORS, FOLDER_COLOR_VALUES, WARNING_TONE_CLASS, SUCCESS_TONE_CLASS, ERROR_TONE_CLASS } =
+	await bundleModules("kite-glass-contrast-", [
+		["LABEL_COLORS", "src/components/messages/label-colors-utils.ts"],
+		["FOLDER_COLOR_VALUES", "src/lib/folders/colors.ts"],
+		["WARNING_TONE_CLASS, SUCCESS_TONE_CLASS, ERROR_TONE_CLASS", "src/components/notice-styles.ts"],
+	]);
 
 /** The style rules of the stylesheet, each with the `@media` or `@supports` condition it sits in (or ""). */
 function flatten(source) {
@@ -180,12 +183,95 @@ for (const [theme, night] of Object.entries(THEMES)) {
 	});
 }
 
-test("the rail drawn as a frosted sheet keeps its soft text readable over the darkest sky corner", () => {
-	// Until the rail has its smoked content, it is a middle sheet with classic text in the soft ink (sidebar-aside.tsx).
-	for (const night of Object.values(THEMES)) {
-		const t = tokens(night);
-		const corner = saturate(over(parseColor(t["--sky-deep"]), parseColor(t["--sky-1"])), 1.6);
-		const ratio = contrast(parseColor(t["--ink-2"]), over(parseColor(t["--glass-list"]), corner));
-		assert.ok(ratio >= 4.5, `${night ? "night" : "light"}: ${ratio.toFixed(2)}`);
-	}
+/** What the rail can be: the sheet at the start edge over the sky, or the drawer over the scrim over any page. */
+function railPapers(night) {
+	const t = tokens(night);
+	// As for the toast test above: the light sky is only the first half of the gradient behind the rail.
+	const behind = backdrops(t, night ? undefined : [1, 2, 3, 4]).filter(([name]) => night || !name.startsWith("warm"));
+	const found = behind.map(([name, color]) => ({
+		name: `rail over ${name}`,
+		color: over(parseColor(t["--glass-rail"]), color),
+	}));
+	for (const page of ["#ffffff", "#000000"])
+		found.push({
+			name: `drawer over the scrim over ${page}`,
+			color: over(parseColor(t["--glass-drawer"]), over(parseColor(t["--scrim"]), parseColor(page))),
+		});
+	return found;
+}
+
+/** `color-mix(in srgb, <color> <share>, <toward>)` */
+function mix(color, share, toward) {
+	const part = Number.parseFloat(share) / 100;
+	const other = parseColor(toward).rgb;
+	return { rgb: parseColor(color).rgb.map((v, i) => v * part + other[i] * (1 - part)), alpha: 1 };
+}
+
+/** The tokens the current folder's pill sets for itself. */
+const PILL = Object.fromEntries(
+	[
+		...parsed
+			.find((rule) => rule.selector.endsWith('[data-rail-ink] a[aria-current="page"]'))
+			.body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g),
+	].map(([, name, value]) => [name, value.trim()]),
+);
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+	// The row hover is the classic `hover:bg-neutral-200/60`, with the rail's line fill as that grey.
+	const hover = { ...color("--rail-line"), alpha: color("--rail-line").alpha * 0.6 };
+	const filled = (fill, paper) => ({ name: `a fill on ${paper.name}`, color: over(fill, paper.color) });
+
+	test(`${theme}: the rail's text, fills, marks and badges are readable`, () => {
+		for (const paper of railPapers(night)) {
+			for (const surface of [paper, filled(color("--rail-fill"), paper), filled(hover, paper)])
+				for (const ink of ["--on-dark", "--on-dark-2"]) atLeast(4.5, color(ink), surface, ink);
+			// The chosen mailbox's fill takes the bright ink only.
+			atLeast(4.5, color("--on-dark"), filled(color("--rail-chosen"), paper), "--on-dark on the chosen fill");
+			// Swatch edges, switch edges and focus rings.
+			for (const surface of [paper, filled(color("--rail-chosen"), paper)])
+				for (const mark of ["--rail-mark", "--on-dark"]) atLeast(3, color(mark), surface, mark);
+			const pill = filled(color("--rail-pill"), paper);
+			for (const ink of ["--rail-pill-ink", "--rail-pill-ink-2"]) atLeast(4.5, color(ink), pill, ink);
+		}
+		atLeast(
+			4.5,
+			color("--rail-badge-ink"),
+			{ name: "--rail-accent", color: color("--rail-accent") },
+			"a badge's digits",
+		);
+		atLeast(4.5, color("--on-dark"), { name: "--rail-solid", color: color("--rail-solid") }, "the ⋯ button");
+	});
+
+	test(`${theme}: folder icons stand out at 3:1 in their rail shade, and in the current folder's pill`, () => {
+		const colors = [...FOLDER_COLOR_VALUES, ...LABEL_COLORS.map((label) => label.value)];
+		for (const paper of railPapers(night))
+			for (const value of colors) {
+				const icon = mix(value, t["--rail-swatch-share"], t["--rail-swatch-toward"]);
+				for (const surface of [paper, filled(hover, paper)]) atLeast(3, icon, surface, `a ${value} icon`);
+				const pill = filled(color("--rail-pill"), paper);
+				atLeast(3, mix(value, PILL["--rail-swatch-share"], PILL["--rail-swatch-toward"]), pill, `a ${value} icon`);
+			}
+	});
+
+	test(`${theme}: the classic notice colours stay readable on their surface in the rail`, () => {
+		// The surface is the float sheet; the notices keep the theme's own text and tint (notice-styles.ts).
+		for (const tone of [WARNING_TONE_CLASS, SUCCESS_TONE_CLASS, ERROR_TONE_CLASS]) {
+			const [, tint, share] = tone.match(/(?:^| )bg-\[(#[0-9a-f]{6})\]\/(\d+)/);
+			const pattern = night ? /dark:text-\[(#[0-9a-f]{6})\]/ : /(?:^| )text-\[(#[0-9a-f]{6})\]/;
+			const ink = parseColor(tone.match(pattern)[1]);
+			for (const paper of railPapers(night)) {
+				const surface = over(color("--glass-float"), paper.color);
+				const card = { rgb: parseColor(tint).rgb, alpha: Number(share) / 100 };
+				atLeast(4.5, ink, { name: `a notice on ${paper.name}`, color: over(card, surface) }, tone.split(" ")[0]);
+			}
+		}
+	});
+}
+
+test("on a light surface the classic 300 grey takes the mark colour, which holds 3:1", () => {
+	const sheet = parsed.find((rule) => rule.selector === `${LIGHT} [data-glass-sheet]` && rule.body.includes("neutral"));
+	for (const kind of ["text", "border"])
+		assert.match(sheet.body, new RegExp(`--glass-${kind}-neutral-300:\\s*var\\(--mark\\);`));
 });

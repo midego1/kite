@@ -201,6 +201,7 @@ function AccountTrigger({
 		<button
 			type="button"
 			onClick={onClick}
+			data-rail-ink={inSidebar ? "" : undefined}
 			className={
 				row
 					? "flex w-full items-center gap-2 rounded-lg p-1 pe-2 text-start transition-colors hover:bg-neutral-200/60"

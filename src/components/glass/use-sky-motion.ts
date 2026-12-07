@@ -26,7 +26,7 @@ function useMediaQuery(query: string): boolean {
 	);
 }
 
-/** Whether the sky drifts at all on this device, and whether it is holding still for now (hidden tab, idle). */
+/** Whether the sky drifts at all on this device, and whether it is holding still for now (scroll, hidden tab, idle). */
 export function useSkyMotion(): { moves: boolean; paused: boolean } {
 	const [preference] = useAppearancePreference(SKY_MOTION_PREFERENCE);
 	const phone = useMediaQuery(PHONE_QUERY);

@@ -123,7 +123,9 @@
 	--kite-a-hover: #a3beff;
 	--kite-b-hover: #b9a1fa;
 	/* Glass, far to near, and what floats above it */
-	--glass-rail: oklch(0.22 0.075 270 / 0.5);
+	--glass-rail: oklch(0.22 0.075 270 / 0.64);
+	/* The rail as a drawer over the page, which is bright behind it */
+	--glass-drawer: oklch(0.22 0.075 270 / 0.8);
 	--glass-list: oklch(1 0 0 / 0.72);
 	--glass-reader: oklch(1 0 0 / 0.9);
 	--glass-clear: oklch(1 0 0 / 0.1);
@@ -139,6 +141,21 @@
 	--hair: oklch(0.3 0.08 270 / 0.1);
 	--hair-strong: oklch(0.3 0.08 270 / 0.56);
 	--mark: oklch(0.3 0.08 270 / 0.7);
+	/* The smoked rail, dark in both themes: fills, edges, the bright pill of the current folder, and how much of a
+	   chosen colour a swatch or folder icon keeps on it (the rest is white). */
+	--rail-fill: rgb(255 255 255 / 0.1);
+	--rail-line: rgb(255 255 255 / 0.16);
+	--rail-chosen: rgb(255 255 255 / 0.2);
+	--rail-edge: rgb(255 255 255 / 0.34);
+	--rail-mark: rgb(255 255 255 / 0.6);
+	--rail-pill: rgb(255 255 255 / 0.92);
+	--rail-pill-ink: oklch(0.24 0.06 272);
+	--rail-pill-ink-2: oklch(0.39 0.055 272);
+	--rail-solid: oklch(0.34 0.07 270);
+	--rail-accent: #4263eb;
+	--rail-badge-ink: #fff;
+	--rail-swatch-share: 40%;
+	--rail-swatch-toward: #fff;
 	--shade: oklch(0.14 0.015 272 / 0.4);
 	--shade-float: oklch(0.12 0.015 272 / 0.55);
 	--scrim: oklch(0.2 0.08 272 / 0.5);
@@ -250,6 +267,7 @@
 	--indigo: oklch(0.77 0.12 272);
 	--on-dark-2: oklch(0.84 0.04 268);
 	--glass-rail: oklch(0.15 0.045 275 / 0.66);
+	--glass-drawer: oklch(0.15 0.045 275 / 0.8);
 	--glass-list: oklch(0.21 0.045 275 / 0.74);
 	--glass-reader: oklch(0.24 0.04 275 / 0.9);
 	--glass-clear: oklch(0.2 0.05 275 / 0.14);
@@ -505,10 +523,10 @@
    until the content is drawn for the glass itself. Text and border utilities only (see the @theme block at the end),
    so tracks, skeletons and dots keep their fills. */
 :root[data-inbox="glass"] [data-glass-sheet] {
-	--glass-text-neutral-300: var(--hair-strong);
+	--glass-text-neutral-300: var(--mark);
 	--glass-text-neutral-400: var(--ink-2);
 	--glass-text-neutral-500: var(--ink-2);
-	--glass-border-neutral-300: var(--hair-strong);
+	--glass-border-neutral-300: var(--mark);
 	--glass-border-neutral-400: var(--ink-2);
 	--glass-border-neutral-500: var(--ink-2);
 }
@@ -572,16 +590,201 @@
 	content: none;
 }
 
+/* ---------- the smoked rail (`dashboard-nav.tsx`) ---------- */
+
+/* The rail's own content is drawn for dark glass in both themes: inside `data-rail-ink` the classic palette is
+   remapped to light inks and white fills, the way the dark theme remaps it. Light surfaces that open inside the rail
+   (the account menu, the notices) are left outside it and keep the theme's colours. */
+:root[data-inbox="glass"] [data-rail-ink] {
+	color: var(--on-dark);
+	color-scheme: dark;
+	--color-neutral-50: var(--rail-fill);
+	--color-neutral-100: var(--rail-fill);
+	--color-neutral-200: var(--rail-line);
+	--color-neutral-300: var(--rail-edge);
+	--color-neutral-400: var(--on-dark-2);
+	--color-neutral-500: var(--on-dark-2);
+	--color-neutral-600: var(--on-dark-2);
+	--color-neutral-700: var(--on-dark);
+	--color-neutral-800: var(--on-dark);
+	--color-neutral-900: var(--on-dark);
+	--color-neutral-950: var(--on-dark);
+	--color-blue-50: var(--rail-fill);
+	--color-blue-100: var(--rail-chosen);
+	--color-blue-200: var(--rail-edge);
+	--color-blue-400: var(--rail-accent);
+	--color-blue-500: var(--rail-accent);
+	--color-blue-600: var(--rail-accent);
+	--color-blue-700: var(--on-dark);
+	--color-blue-800: var(--on-dark);
+	--color-blue-900: var(--on-dark);
+	--color-blue-950: var(--on-dark);
+	--glass-text-neutral-300: var(--rail-edge);
+	--glass-text-neutral-400: var(--on-dark-2);
+	--glass-text-neutral-500: var(--on-dark-2);
+	--glass-border-neutral-300: var(--rail-edge);
+	--glass-border-neutral-400: var(--rail-mark);
+	--glass-border-neutral-500: var(--rail-mark);
+	--mark: var(--rail-mark);
+}
+
+:root[data-inbox="glass"] [data-rail-ink]:focus-visible,
+:root[data-inbox="glass"] [data-rail-ink] :focus-visible {
+	outline: 2px solid var(--on-dark);
+	outline-offset: 2px;
+}
+
+/* The one primary action: the kite gradient. */
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-primary] {
+	height: var(--control-touch);
+	border-color: rgb(255 255 255 / 0.7);
+	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	color: var(--on-kite);
+	font-weight: 700;
+}
+
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-primary]:hover {
+	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
+}
+
+/* The same primary action in the list's header, while the rail is a drawer. */
+:root[data-inbox="glass"] [data-glass-compose] {
+	border: 1px solid rgb(255 255 255 / 0.7);
+	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	color: var(--on-kite);
+}
+
+:root[data-inbox="glass"] [data-glass-compose]:hover {
+	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
+}
+
+/* The folder on screen is the one bright pill. */
+:root[data-inbox="glass"] [data-rail-ink] a[aria-current="page"] {
+	background-color: var(--rail-pill);
+	box-shadow: 0 6px 14px -8px var(--shade-float);
+	color: var(--rail-pill-ink);
+	font-weight: 700;
+	--color-neutral-700: var(--rail-pill-ink);
+	--color-neutral-900: var(--rail-pill-ink);
+	--glass-text-neutral-500: var(--rail-pill-ink-2);
+	/* The pill is light, so a chosen colour is taken towards black there. */
+	--rail-swatch-share: 80%;
+	--rail-swatch-toward: #000;
+}
+
+:root[data-inbox="glass"] [data-rail-ink] a[aria-current="page"] > span {
+	font-weight: inherit;
+}
+
+/* A mailbox is a filter on what is listed, not a place: the chosen one is a lighter fill with an edge. */
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-mailbox] {
+	border: 1px solid transparent;
+}
+
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-mailbox]:hover {
+	background-color: var(--rail-fill);
+}
+
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-mailbox][aria-pressed="true"] {
+	border-color: var(--rail-edge);
+	background-color: var(--rail-chosen);
+	font-weight: 700;
+	/* The soft ink is not enough on this fill. */
+	--glass-text-neutral-500: var(--on-dark);
+}
+
+/* A swatch keeps a light edge, which carries its 3:1 whatever colour was chosen. */
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-swatch] {
+	border-radius: var(--r-swatch);
+	box-shadow: 0 0 0 1px var(--rail-mark);
+}
+
+/* The list's mailbox marks, in their on-dark shade: white laid over the chosen colour. */
+:root[data-inbox="glass"] [data-rail-ink] [data-label-dot] {
+	background-image: linear-gradient(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.5));
+	box-shadow: 0 0 0 1px var(--rail-mark);
+}
+
+/* The "⋯" buttons lie over a row, bright pill or not, so they carry a solid fill of their own. */
+:root[data-inbox="glass"] [data-rail-ink] [data-rail-more] {
+	background-color: var(--rail-solid);
+	color: var(--on-dark);
+}
+
+:root[data-inbox="glass"] [data-rail-ink] kbd {
+	border-color: var(--rail-edge);
+	background-color: var(--rail-fill);
+	box-shadow: none;
+}
+
+:root[data-inbox="glass"] [data-rail-ink] [data-switch-track] {
+	outline: 1px solid var(--mark);
+	outline-offset: -1px;
+}
+
+/* A count badge and a toggle that is on. The specificity is above the dark Kite style's white primary. */
+:root[data-inbox="glass"] [data-glass-sheet="far"] [data-rail-ink] :is(.bg-blue-600, .hover\:bg-blue-600:hover) {
+	background-color: var(--rail-accent);
+}
+
+/* The badge's digits stay white there too: the dark Kite style turns a primary's label dark. */
+:root[data-inbox="glass"]
+	[data-glass-sheet="far"]
+	[data-rail-ink]
+	:is(.bg-blue-600, .hover\:bg-blue-600:hover).text-white {
+	color: var(--rail-badge-ink);
+}
+
+/* Notices keep the theme's own colours, on a solid surface. */
+:root[data-inbox="glass"] [data-glass-sheet="far"] [data-rail-surface] {
+	border-radius: var(--r-ctl);
+	background-color: var(--glass-float);
+	padding: 0.25rem;
+	color: var(--ink);
+}
+
+/* The drawer on a narrow window: the same smoked sheet over a scrim, a gap in from the edges. */
+:root[data-inbox="glass"] [data-glass-sheet="far"][data-glass-drawer] {
+	--sheet-fill: var(--glass-drawer);
+}
+
+:root[data-inbox="glass"] .glass-drawer {
+	background: transparent;
+	box-shadow: none;
+	padding: var(--gap);
+}
+
+:root[data-inbox="glass"] .glass-drawer [data-sheet-close] {
+	top: calc(var(--gap) + 0.625rem);
+	inset-inline-end: calc(var(--gap) + 0.5rem);
+	color: var(--on-dark);
+}
+
+:root[data-inbox="glass"] .glass-drawer [data-sheet-close]:hover {
+	background-color: var(--rail-fill);
+}
+
+:root[data-inbox="glass"] .glass-drawer [data-sheet-close]:focus-visible {
+	outline: 2px solid var(--on-dark);
+	outline-offset: 2px;
+}
+
+:root[data-inbox="glass"] [data-sheet-overlay] {
+	background-color: var(--scrim);
+}
+
 /* Near-opaque fills where glass cannot be glass. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
 	:root[data-inbox="glass"] {
 		--glass-rail: oklch(0.24 0.08 270 / 0.92);
+		--glass-drawer: oklch(0.24 0.08 270 / 0.94);
 		--glass-list: oklch(0.97 0.012 272 / 0.96);
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
 	:root[data-inbox="glass"].dark {
 		--glass-rail: oklch(0.15 0.045 275 / 0.94);
+		--glass-drawer: oklch(0.15 0.045 275 / 0.96);
 		--glass-list: oklch(0.21 0.045 275 / 0.97);
 		--glass-reader: oklch(0.24 0.04 275 / 0.98);
 	}
@@ -590,12 +793,14 @@
 @media (prefers-reduced-transparency: reduce) {
 	:root[data-inbox="glass"] {
 		--glass-rail: oklch(0.24 0.08 270 / 0.92);
+		--glass-drawer: oklch(0.24 0.08 270 / 0.94);
 		--glass-list: oklch(0.97 0.012 272 / 0.96);
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
 	:root[data-inbox="glass"].dark {
 		--glass-rail: oklch(0.15 0.045 275 / 0.94);
+		--glass-drawer: oklch(0.15 0.045 275 / 0.96);
 		--glass-list: oklch(0.21 0.045 275 / 0.97);
 		--glass-reader: oklch(0.24 0.04 275 / 0.98);
 	}
@@ -631,6 +836,7 @@
 	--color-glass-kite-a-hover: var(--kite-a-hover);
 	--color-glass-kite-b-hover: var(--kite-b-hover);
 	--color-glass-rail: var(--glass-rail);
+	--color-glass-drawer: var(--glass-drawer);
 	--color-glass-list: var(--glass-list);
 	--color-glass-reader: var(--glass-reader);
 	--color-glass-clear: var(--glass-clear);

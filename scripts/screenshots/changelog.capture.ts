@@ -1941,6 +1941,19 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// Settings → Appearance on a phone (375 px): a drop-down sits under its description instead of beside it.
+		name: "2026-12-07-settings-narrow-mobile-light",
+		theme: "light",
+		viewport: { width: 375, height: 760 },
+		open: async (page) => {
+			await page.goto("/settings/appearance");
+			const font = page.getByRole("combobox", { name: "Font", exact: true });
+			await expect(font).toBeVisible();
+			await font.evaluate((element) => element.scrollIntoView({ block: "center" }));
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

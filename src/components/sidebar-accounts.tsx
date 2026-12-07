@@ -18,7 +18,7 @@ import { useT } from "@/lib/i18n/use-t";
 /** Mailboxes shown as squares at the top of the sidebar; the rest stay in the switcher's list. */
 const MAX_MAILBOX_SQUARES = 4;
 
-function CollapseButton() {
+export function CollapseButton() {
 	const t = useT();
 	const { minimal, toggle, mobile, toggleInListHeader } = useSidebar();
 	// On phones the sidebar is a sheet with its own close button; a message list header carries the toggle itself

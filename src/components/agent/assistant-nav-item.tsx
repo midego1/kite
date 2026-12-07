@@ -2,6 +2,7 @@
 
 import clsx from "clsx";
 import { Sparkles } from "lucide-react";
+import { useDrawerHandoff } from "@/components/glass/drawer-handoff";
 import { useSidebar } from "@/components/sidebar-state";
 import { Button } from "@/components/ui/button";
 import { RAIL_ICON_SIZE, RAIL_ITEM_CLASS, RAIL_TOOLTIP_CLASS } from "@/components/sidebar-rail-utils";
@@ -17,6 +18,7 @@ import { useT } from "@/lib/i18n/use-t";
 export function AssistantNavItem({ assistant }: { assistant: AssistantToggleState }) {
 	const t = useT();
 	const { minimal } = useSidebar();
+	const handOff = useDrawerHandoff();
 	if (!assistant.available) return null;
 	const label = assistant.open ? t("Close email assistant") : t("Open email assistant");
 	const button = (
@@ -31,7 +33,7 @@ export function AssistantNavItem({ assistant }: { assistant: AssistantToggleStat
 					: "h-9 w-full justify-start gap-3 rounded-lg px-3 text-sm font-normal pointer-coarse:h-11",
 			)}
 			onPointerEnter={() => void preloadAgentPanel().catch(() => undefined)}
-			onClick={assistant.toggle}
+			onClick={() => handOff(assistant.toggle)}
 			aria-label={label}
 			aria-expanded={assistant.open}
 			aria-controls="email-assistant-panel"

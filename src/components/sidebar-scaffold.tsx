@@ -18,9 +18,12 @@ export function SidebarScaffold({ header, footer, account, children, className }
 	const edges = useOverflowEdges(scroller);
 	return (
 		<nav aria-label={appName} className={cn("flex h-full min-h-0 flex-col overflow-hidden", className)}>
-			<div className="shrink-0 px-4 pt-4">{header}</div>
+			<div data-rail-ink="" className="shrink-0 px-4 pt-4">
+				{header}
+			</div>
 			<div
 				ref={scroller}
+				data-rail-ink=""
 				className={cn(
 					"flex min-h-0 flex-1 flex-col gap-px overflow-y-auto [&>*]:shrink-0 overscroll-contain py-3",
 					minimal ? "px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "ps-1 pe-4 [scrollbar-gutter:stable]",

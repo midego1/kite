@@ -8,7 +8,10 @@ export type SidebarState = {
 	/** Collapses the sidebar to its icon rail or expands it, and remembers the choice. */
 	setMinimal(minimal: boolean): void;
 	setWidth(width: number): void;
+	/** The sidebar is an overlay that opens from a menu button: on phones, and below 1024px in the glass design. */
 	mobile: boolean;
+	/** The overlay on a window wider than a phone, whose menu button is in the message list's header. */
+	drawer: boolean;
 	mobileOpen: boolean;
 	setMobileOpen(open: boolean): void;
 	/** True while a message list header on the page carries the collapse toggle, so the sidebar header drops it. */

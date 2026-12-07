@@ -18,6 +18,7 @@ export function DashboardNotices({ slot }: { slot: "sidebar" | "page" }) {
 	if ((slot === "sidebar") !== inSidebar) return null;
 	return (
 		<div
+			data-rail-surface={slot === "sidebar" ? "" : undefined}
 			className={
 				slot === "sidebar"
 					? "mb-2 flex min-w-0 flex-col gap-2 empty:hidden"

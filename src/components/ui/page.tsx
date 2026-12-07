@@ -115,6 +115,7 @@ export function SettingsCardSection({
  * One setting: its name and line on the left, the switch or select on the right, on the muted fill. The row is a
  * `label`, so clicking the text reaches the control; give the control its own `aria-label` when the name should be
  * shorter than the text. `children` render under the row, full width (an error, or the fields a switch reveals).
+ * Where a wide control would leave the text less than 12rem (a select on a phone), the control goes under the text.
  */
 export function SettingRow({
 	label,
@@ -136,8 +137,8 @@ export function SettingRow({
 	const Text = htmlFor === undefined ? "span" : "label";
 	return (
 		<div className={className}>
-			<Row className={SETTING_ROW_CLASS}>
-				<Text htmlFor={htmlFor} className="min-w-0 flex-1">
+			<Row className={cn(SETTING_ROW_CLASS, "flex-wrap")}>
+				<Text htmlFor={htmlFor} className="min-w-[min(12rem,100%)] flex-1">
 					<span className="block text-sm font-medium text-neutral-900">{label}</span>
 					{description && <span className="mt-0.5 block text-sm text-neutral-500">{description}</span>}
 				</Text>

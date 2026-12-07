@@ -61,8 +61,8 @@ test("the sky drifts behind sheets of glass, at night by default, without consol
 	// The sky is on the page itself too, so a hard load never shows white while the sky's chunk is on its way.
 	await expect(html(page)).toHaveCSS("background-image", /linear-gradient/);
 	await expect(page.locator("body")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-	// Rail and list are frosted, the reader beside them bright.
-	await expect(sheets(page, "middle").filter({ has: page.getByRole("navigation") })).not.toHaveCount(0);
+	// The rail is smoked, the list frosted, the reader beside them bright.
+	await expect(sheets(page, "far").filter({ has: page.getByRole("navigation") })).toHaveCount(1);
 	await expect(sheets(page, "near")).toHaveCount(1);
 	await expect.poll(() => running(page)).toContain("glass-drift-a");
 	expect(await running(page)).toEqual(expect.arrayContaining(["glass-sway", "glass-tilt", "glass-drift-c"]));
@@ -116,7 +116,7 @@ test("on a sheet the faint greys of text and borders take the design's ink, and 
 			element.remove();
 			return { color, backgroundColor, borderTopColor };
 		};
-		return { sheet: probe(document.querySelector("[data-glass-sheet]")!), page: probe(document.body) };
+		return { sheet: probe(document.querySelector('[data-glass-sheet="near"]')!), page: probe(document.body) };
 	});
 	expect(read.sheet.color).not.toBe(read.page.color);
 	expect(read.sheet.borderTopColor).not.toBe(read.page.borderTopColor);
@@ -159,6 +159,18 @@ test("the sky holds still in a hidden tab and moves again when it is back", asyn
 	await setHidden(false);
 	await expect(sky(page)).not.toHaveAttribute("data-paused", "");
 	await expect.poll(() => running(page)).toContain("glass-drift-a");
+});
+
+test("the sky holds still while something scrolls and drifts again after a quiet moment", async ({ page }) => {
+	await openInbox(page);
+	await expect.poll(() => running(page)).toContain("glass-drift-a");
+	for (const type of ["wheel", "touchmove", "scroll"]) {
+		// A scroll inside a pane does not bubble to the window, which is why it is listened for on the way down.
+		await page.evaluate((name) => document.querySelector("main")!.dispatchEvent(new Event(name)), type);
+		await expect(sky(page), type).toHaveAttribute("data-paused", "");
+		await expect(sky(page), type).not.toHaveAttribute("data-paused", "");
+		await expect.poll(() => running(page)).toContain("glass-drift-a");
+	}
 });
 
 test("only the mail views are glass, and Settings can hold the sky still", async ({ page }) => {

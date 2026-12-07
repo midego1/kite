@@ -23,7 +23,16 @@ const SIDEBAR_PANEL_ID = "kite-sidebar-panel";
  * dragged narrower than its minimum or toggled from its header; width and rail state are the same
  * preferences the sidebar always used (`kite-column-width:sidebar`, `kite-sidebar-minimal`).
  */
-export function SidebarPanels({ sidebar, children }: { sidebar: ReactNode; children: ReactNode }) {
+export function SidebarPanels({
+	sidebar,
+	drawer = false,
+	children,
+}: {
+	sidebar: ReactNode;
+	/** The sidebar lies over the page instead of beside it; the page's panel stays where it was. */
+	drawer?: boolean;
+	children: ReactNode;
+}) {
 	const t = useT();
 	const { minimal, width, userId, setMinimal, setWidth, menuOverResizeHandle } = useSidebar();
 	const rtl = useInterfaceDirection() === "rtl";
@@ -40,7 +49,7 @@ export function SidebarPanels({ sidebar, children }: { sidebar: ReactNode; child
 		setWidth(next);
 	};
 
-	return (
+	const panels = (
 		<ResizablePanelGroup
 			id="kite-sidebar-layout"
 			orientation="horizontal"
@@ -48,35 +57,46 @@ export function SidebarPanels({ sidebar, children }: { sidebar: ReactNode; child
 				if (meta.isUserInteraction) saveWidth(layoutPixels(layout[SIDEBAR_PANEL_ID], groupScale.current));
 			}}
 		>
-			<ResizablePanel
-				id={SIDEBAR_PANEL_ID}
-				panelRef={panelRef}
-				collapsible
-				collapsedSize={RAIL_WIDTH}
-				minSize={SIDEBAR_WIDTH.min}
-				maxSize={SIDEBAR_WIDTH.max}
-				defaultSize={minimal ? RAIL_WIDTH : width}
-				groupResizeBehavior="preserve-pixel-size"
-				onResize={(size) => {
-					groupScale.current = pixelsPerPercent(size) ?? groupScale.current;
-					// The navigation switches to its rail as soon as a drag snaps the panel shut, not only on release.
-					const collapsed = size.inPixels <= RAIL_WIDTH + 1;
-					if (collapsed === minimal) return;
-					changedByPanel();
-					setMinimal(collapsed);
-				}}
-			>
-				{sidebar}
-			</ResizablePanel>
-			<ResizableHandle
-				aria-label={rtl ? t("Resize right menu") : t("Resize left menu")}
-				// In the glass design the handle sits in the middle of the gap between the two sheets.
-				className={cn("bg-transparent", glass && "mx-[calc((var(--gap)-1px)/2)]")}
-				disabled={menuOverResizeHandle}
-			/>
-			<ResizablePanel id="kite-page-panel" minSize={PAGE_MIN_WIDTH}>
+			{drawer ? null : (
+				<ResizablePanel
+					id={SIDEBAR_PANEL_ID}
+					panelRef={panelRef}
+					collapsible
+					collapsedSize={RAIL_WIDTH}
+					minSize={SIDEBAR_WIDTH.min}
+					maxSize={SIDEBAR_WIDTH.max}
+					defaultSize={minimal ? RAIL_WIDTH : width}
+					groupResizeBehavior="preserve-pixel-size"
+					onResize={(size) => {
+						groupScale.current = pixelsPerPercent(size) ?? groupScale.current;
+						// The navigation switches to its rail as soon as a drag snaps the panel shut, not only on release.
+						const collapsed = size.inPixels <= RAIL_WIDTH + 1;
+						if (collapsed === minimal) return;
+						changedByPanel();
+						setMinimal(collapsed);
+					}}
+				>
+					{sidebar}
+				</ResizablePanel>
+			)}
+			{drawer ? null : (
+				<ResizableHandle
+					aria-label={rtl ? t("Resize right menu") : t("Resize left menu")}
+					// In the glass design the handle sits in the middle of the gap between the two sheets.
+					className={cn("bg-transparent", glass && "mx-[calc((var(--gap)-1px)/2)]")}
+					disabled={menuOverResizeHandle}
+				/>
+			)}
+			<ResizablePanel id="kite-page-panel" minSize={drawer ? undefined : PAGE_MIN_WIDTH}>
 				{children}
 			</ResizablePanel>
 		</ResizablePanelGroup>
+	);
+
+	return (
+		<>
+			{drawer ? sidebar : null}
+			{panels}
+		</>
 	);
 }

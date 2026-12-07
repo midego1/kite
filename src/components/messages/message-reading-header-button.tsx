@@ -1,6 +1,8 @@
 "use client";
 
+import { DrawerMenuButton } from "@/components/glass/drawer-menu-button";
 import { useViewHref } from "@/components/mail-search/use-view-href";
+import { useSidebar } from "@/components/sidebar-state";
 import { ArrowLeft, PanelLeftClose, PanelLeftOpen, PanelTopClose, PanelTopOpen } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useMessageListVisibility } from "./message-list-visibility";
@@ -11,6 +13,7 @@ export function MessageReadingHeaderButton() {
 	const t = useT();
 	const openHref = useOpenMessageHref();
 	const viewHref = useViewHref();
+	const { drawer } = useSidebar();
 	const { visible, toggle, singleColumn, stacked, backHref, backLabel } = useMessageListVisibility();
 	const label = singleColumn
 		? t("Back to {backLabel}", { backLabel })
@@ -24,7 +27,7 @@ export function MessageReadingHeaderButton() {
 		else toggle();
 	}
 
-	return (
+	const button = (
 		<Tooltip label={label} className="inline-flex">
 			<button
 				type="button"
@@ -36,5 +39,14 @@ export function MessageReadingHeaderButton() {
 				{singleColumn ? <ArrowLeft size={18} className="rtl:-scale-x-100" /> : <PanelIcon size={18} />}
 			</button>
 		</Tooltip>
+	);
+	// With the list off screen, so is its header's menu button: the reader offers the drawer itself.
+	return drawer && !visible ? (
+		<>
+			<DrawerMenuButton />
+			{button}
+		</>
+	) : (
+		button
 	);
 }

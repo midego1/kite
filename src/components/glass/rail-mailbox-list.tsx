@@ -11,7 +11,7 @@ import { useSidebar } from "@/components/sidebar-state";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useT } from "@/lib/i18n/use-t";
-import { sumMailboxCounts } from "@/lib/mailboxes/scope-utils";
+import { sumMailboxCounts, visibleMailboxIds } from "@/lib/mailboxes/scope-utils";
 import type { RailMailboxRowProps } from "./rail-mailbox-list-types";
 import { mailboxFilterHref, railTint, splitSwatch } from "./rail-utils";
 
@@ -53,7 +53,8 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
  */
 export function RailMailboxList() {
 	const t = useT();
-	const { selectedMailbox, setSelectedMailbox, mailboxes, allMailboxes, setAllMailboxes } = useSelectedMailbox();
+	const { selectedMailbox, setSelectedMailbox, mailboxes, allMailboxes, setAllMailboxes, hiddenMailboxIds } =
+		useSelectedMailbox();
 	const { setMobileOpen } = useSidebar();
 	const user = useCurrentUser();
 	const router = useRouter();
@@ -96,7 +97,8 @@ export function RailMailboxList() {
 							pressed={allMailboxes}
 							swatch={splitSwatch(ids.map((id) => colorOf(id).value))}
 							name={t("All mailboxes")}
-							unread={sumMailboxCounts(counts.mailboxes, ids).unread}
+							// What the view lists: a mailbox left out of it is not counted.
+							unread={sumMailboxCounts(counts.mailboxes, visibleMailboxIds(ids, hiddenMailboxIds)).unread}
 							onSelect={() => choose(null)}
 						/>
 						{allMailboxes && (

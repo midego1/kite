@@ -9,11 +9,13 @@ import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
 import { useSidebar } from "./sidebar-state";
 import { useT } from "@/lib/i18n/use-t";
 
-// The sheet opens from a menu button outside its Root, so focus goes back there on close. A phone's header and a list's
-// header each carry one; the one on screen is the one that was used.
+// The sheet opens from a menu button outside its Root, so focus goes back there on close. A phone's header, a list's
+// header and the reader's toolbar can each carry one; the one on screen is the one that was used. A hidden list stays
+// mounted and inert, with its button still laid out.
 const menuButton = () =>
-	[...document.querySelectorAll<HTMLElement>("[data-mobile-menu]")].find((button) => button.getClientRects().length) ??
-	null;
+	[...document.querySelectorAll<HTMLElement>("[data-mobile-menu]")].find(
+		(button) => button.getClientRects().length && !button.closest("[inert]"),
+	) ?? null;
 
 /**
  * The sidebar column; as an overlay a Sheet that slides in from the start of the line. The sheet stays in place in the

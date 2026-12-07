@@ -37,6 +37,12 @@ export function navFooter(rail: boolean, extra: ReactNode, notices: ReactNode) {
 	};
 }
 
+/**
+ * The saved order of the main links. The rail keeps its own: it lists the module links apart, so a drag there would
+ * write the classic order back without their places.
+ */
+export const navLayoutKey = (glass: boolean) => (glass ? "kite:nav:layout:rail" : "kite:nav:layout");
+
 /** What comes before the folder links. */
 export function NavIntro({ glass, minimal, compose }: DashboardNavSectionProps & { compose: NavLink | undefined }) {
 	const t = useT();

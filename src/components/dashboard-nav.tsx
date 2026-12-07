@@ -37,7 +37,7 @@ import { useStoredState } from "@/hooks/use-stored-state";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useAccountViews } from "./use-account-views";
 import { SidebarScaffold } from "./sidebar-scaffold";
-import { NavAfterFolders, NavAfterLinks, NavHeader, NavIntro, navFooter } from "./dashboard-nav-sections";
+import { NavAfterFolders, NavAfterLinks, NavHeader, NavIntro, navFooter, navLayoutKey } from "./dashboard-nav-sections";
 import { useSidebar } from "./sidebar-state";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
@@ -272,7 +272,7 @@ export function DashboardNav({
 		>
 			<NavIntro {...sections} compose={composeLink} />
 			<ReorderableList
-				storageKey="kite:nav:layout"
+				storageKey={navLayoutKey(glass)}
 				enabled={!minimal}
 				lists={[
 					{

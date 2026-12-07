@@ -166,9 +166,14 @@ test("folders mark the place, mailboxes filter it, and their counts are the API'
 
 	await mailboxes(page).getByRole("button", { name: "Show in All mailboxes" }).click();
 	const include = page.getByRole("checkbox", { name: `Show ${homeAddress} in All mailboxes` });
+	const all = mailbox(page, /^All mailboxes/);
+	const everything = await all.textContent();
 	await include.click();
 	await expect(listed(page, subjects.home)).toHaveCount(0);
+	// A mailbox left out of the view is not counted either.
+	await expect(all).not.toHaveText(everything!);
 	await include.click();
+	await expect(all).toHaveText(everything!);
 	await expect(listed(page, subjects.home)).toBeVisible();
 	await page.keyboard.press("Escape");
 	await expect(include).toHaveCount(0);
@@ -215,6 +220,64 @@ test("a short window shows the mailboxes, with Settings further down the same me
 	await expect(settings).toBeInViewport({ ratio: 1 });
 	await expect(rail(page).getByRole("button", { name: /^Open account menu/ })).toBeInViewport({ ratio: 1 });
 	await page.context().close();
+});
+
+test("reordering the rail leaves the classic sidebar's saved order alone", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	const classic = JSON.stringify({ main: ["/drive", "/inbox", "/starred", "/snoozed", "/sent", "/drafts"], more: [] });
+	await page.context().addInitScript((value) => localStorage.setItem("kite:nav:layout", value), classic);
+	await openInbox(page);
+	const from = (await folderLink(page, "Sent").boundingBox())!;
+	const to = (await folderLink(page, "Inbox").boundingBox())!;
+	await page.mouse.move(from.x + 40, from.y + from.height / 2);
+	await page.mouse.down();
+	// A press held still for a moment picks the link up; only then may the pointer move.
+	const ghost = page.locator(".cursor-grabbing");
+	await expect(ghost).toHaveCount(1);
+	await page.mouse.move(from.x + 40, to.y + 4, { steps: 5 });
+	await expect(ghost).toHaveCount(1);
+	await page.mouse.up();
+	const saved = () =>
+		page.evaluate(() => [localStorage.getItem("kite:nav:layout"), localStorage.getItem("kite:nav:layout:rail")]);
+	await expect.poll(async () => JSON.parse((await saved())[1] ?? "{}").main?.[0]).toBe("/sent");
+	expect((await saved())[0]).toBe(classic);
+	await page.context().close();
+});
+
+test("a message that takes the list's place still leaves a way to the drawer", async ({ browser }) => {
+	const drawerWorks = async (page: Page) => {
+		const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
+		await expect(menu).toHaveCount(1);
+		await menu.focus();
+		await page.keyboard.press("Enter");
+		const drawer = page.getByRole("dialog", { name: "Menu" });
+		await expect(drawer).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(drawer).toHaveCount(0);
+		await expect(menu).toBeFocused();
+	};
+
+	const crashes: string[] = [];
+	const narrow = await openPage(browser, { width: 800 });
+	narrow.page.on("pageerror", (error) => crashes.push(error.message));
+	await openInbox(narrow.page);
+	await listed(narrow.page, subjects.home).click();
+	await expect(narrow.page.getByRole("button", { name: "Back to Inbox" })).toBeVisible();
+	await drawerWorks(narrow.page);
+	await narrow.page.context().close();
+
+	// A touch tablet keeps the list beside the message: the list carries the button, and once hidden the reader does.
+	const tablet = await openPage(browser, { width: 900, phone: true });
+	tablet.page.on("pageerror", (error) => crashes.push(error.message));
+	await openInbox(tablet.page);
+	await listed(tablet.page, subjects.home).click();
+	await expect(tablet.page.getByRole("button", { name: "Hide email list" })).toBeVisible();
+	await drawerWorks(tablet.page);
+	await tablet.page.getByRole("button", { name: "Hide email list" }).click();
+	await expect(tablet.page.getByRole("button", { name: "Show email list" })).toBeVisible();
+	await drawerWorks(tablet.page);
+	await tablet.page.context().close();
+	expect(crashes).toEqual([]);
 });
 
 test("the rail is walked by Tab in the order it is read, with a ring that shows on the glass", async ({ browser }) => {

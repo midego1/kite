@@ -19,6 +19,8 @@ type ListKeyboardOptions = {
 	messageOpen: boolean;
 	/** The glass list also stars with s and marks read or unread with Shift+I and Shift+U. */
 	glass?: boolean;
+	/** v: List or Side by side, in the glass design; it works with a message open too. */
+	toggleView?: () => void;
 	/** Runs an action on the selection when there is one, else on the focused row. */
 	runOnRows: (action: "archive" | "trash" | "read" | "unread", focusedId: string | null) => void;
 	toggleRowSelection: (messageId: string) => void;
@@ -106,6 +108,7 @@ export function useMessageListKeyboard({
 	listRef,
 	folder,
 	glass = false,
+	toggleView,
 	messageOpen,
 	runOnRows,
 	toggleRowSelection,
@@ -166,7 +169,7 @@ export function useMessageListKeyboard({
 	}, [folder, listRef, runOnRows, toggleRowSelection, extendSelection]);
 
 	const glassKeys = useMemo(() => {
-		if (!glass) return { row: [], acts: [] };
+		if (!glass) return { row: [], acts: [], view: [] };
 		const mark = (action: "read" | "unread") => {
 			// A draft has no read state.
 			if (folder !== "drafts") runOnRows(action, focusedRow(listRef.current)?.dataset.messageRow ?? null);
@@ -176,12 +179,14 @@ export function useMessageListKeyboard({
 			star: () => focusedRow(listRef.current)?.querySelector<HTMLButtonElement>("button.glass-row-star")?.click(),
 			read: () => mark("read"),
 			unread: () => mark("unread"),
+			view: () => toggleView?.(),
 		};
-		const [star, ...acts] = GLASS_LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, action: handlers[id] }));
+		const keys = GLASS_LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, id, action: handlers[id] }));
+		const [star, ...acts] = keys.filter((key) => key.id !== "view");
 		// "g s" goes to Starred (ShortcutsProvider): its s must not also star the focused row.
 		const goToStarred: ShortcutDefinition = { key: "g s", label: "", category: "Navigation", action: () => undefined };
-		return { row: [star, goToStarred], acts };
-	}, [glass, folder, listRef, runOnRows]);
+		return { row: [star, goToStarred], acts, view: toggleView ? keys.filter((key) => key.id === "view") : [] };
+	}, [glass, folder, listRef, runOnRows, toggleView]);
 
 	// Navigation and x (select) need the list focused, which an open message's own reading pane has taken, so
 	// they stay off while one is open.
@@ -193,6 +198,8 @@ export function useMessageListKeyboard({
 	useHotkeys([...shortcuts.filter((shortcut) => shortcut.extend || shortcut.acts), ...glassKeys.acts], {
 		enabled: shortcutsEnabled && (!messageOpen || selectionCount > 0),
 	});
+
+	useHotkeys(glassKeys.view, { enabled: shortcutsEnabled });
 
 	// Escape also works with a message open, where a selection takes the list over from the reader. Another
 	// handler has already claimed the key by the time it bubbles (the global "dismiss" shortcut always does),

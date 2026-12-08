@@ -18,12 +18,34 @@ function linkOf(row: HTMLElement | undefined): HTMLElement | null {
 	return row?.querySelector<HTMLElement>("a[href]") ?? null;
 }
 
+/** The visible control of `row` that `step` away from `target`, or null at either end of the row. */
+function controlBeside(row: HTMLElement, target: HTMLElement, step: 1 | -1): HTMLElement | null {
+	const controls = controlsOf(row).filter((control) => control.getClientRects().length > 0);
+	const index = controls.indexOf(target);
+	return index < 0 ? null : (controls[index + step] ?? null);
+}
+
+/** Tab and Shift+Tab between a row's controls; past the first or the last one the browser moves on as usual. */
+function tabInRow(event: KeyboardEvent, row: HTMLElement, target: HTMLElement) {
+	const control = controlBeside(row, target, event.shiftKey ? -1 : 1);
+	if (!control) return;
+	event.preventDefault();
+	control.focus();
+}
+
 /**
  * One Tab stop for the whole list (roving tabindex): only the link of the current row is in the tab order. Up and Down
  * move between rows, Left and Right between a row's own controls (checkbox, link, actions, star), mirrored with the
  * interface. The current row is the focused one, else the one last focused, else the open message's, else the first.
+ *
+ * `tabWithinRow` is for Side by side's lanes, where Left and Right go to the next lane instead: there Tab and
+ * Shift+Tab move between the row's controls, and leave the row as usual past its first or last one.
  */
-export function useRovingRows(listRef: RefObject<HTMLElement | null>, enabled: boolean) {
+export function useRovingRows(
+	listRef: RefObject<HTMLElement | null>,
+	enabled: boolean,
+	{ tabWithinRow = false }: { tabWithinRow?: boolean } = {},
+) {
 	useEffect(() => {
 		const list = listRef.current;
 		if (!enabled || !list) return;
@@ -47,11 +69,13 @@ export function useRovingRows(listRef: RefObject<HTMLElement | null>, enabled: b
 		};
 
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
 			const target = event.target;
 			if (!(target instanceof HTMLElement)) return;
 			const row = target.closest<HTMLElement>("[data-message-row]");
 			if (!row) return;
+			if (tabWithinRow && event.key === "Tab") return tabInRow(event, row, target);
+			if (event.shiftKey) return;
 			const key = logicalArrowKey(event.key);
 			if (key === "ArrowUp" || key === "ArrowDown") {
 				const rows = rowsOf(list);
@@ -87,5 +111,5 @@ export function useRovingRows(listRef: RefObject<HTMLElement | null>, enabled: b
 			list.removeEventListener("focusin", apply);
 			list.removeEventListener("keydown", onKeyDown);
 		};
-	}, [enabled, listRef]);
+	}, [enabled, listRef, tabWithinRow]);
 }

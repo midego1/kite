@@ -54,6 +54,22 @@ async function shootList(page: Page, shot: (name: string) => Promise<void>, word
 	await field.blur();
 }
 
+/** Side by side: the lanes, and a message open beside them (or in their place below 1200px). */
+async function shootLanes(page: Page, shot: (name: string) => Promise<void>) {
+	if (DESIGN === "classic") return;
+	await page.goto(DESIGN === "poc" ? `${POC}?view=lanes` : "/inbox?inbox=glass&view=lanes");
+	const rows =
+		DESIGN === "poc"
+			? page.locator(".row-main")
+			: page.getByRole("group", { name: "Mailboxes side by side" }).locator("[data-message-row] a[href]");
+	await expect(rows.first()).toBeVisible();
+	if (DESIGN === "glass") await expect(page.locator("[data-lane-count]").first()).toBeVisible();
+	await shot("lanes");
+	await rows.first().click();
+	if (DESIGN === "glass") await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+	await shot("lanes-open");
+}
+
 /** The composer with an address problem, the send bar over a snooze notice, and the help dialog. */
 async function composeShots(page: Page, shot: (name: string) => Promise<void>) {
 	const api = await apiContext(STORAGE_STATE);
@@ -143,6 +159,7 @@ for (const { theme, size } of THEMES.flatMap((theme) => SIZES.map((size) => ({ t
 			await shootList(page, shot, "invoice");
 			await page.locator(".row-main").first().click();
 			await shot("open");
+			await shootLanes(page, shot);
 		} else {
 			await page.goto(`/inbox?inbox=${DESIGN}`);
 			await expect(page.getByRole("main").getByText(OPENED.subject).first()).toBeVisible();
@@ -151,6 +168,7 @@ for (const { theme, size } of THEMES.flatMap((theme) => SIZES.map((size) => ({ t
 			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
 			await shot("open");
 			if (DESIGN === "glass") await composeShots(page, shot);
+			await shootLanes(page, shot);
 		}
 		await context.close();
 	});

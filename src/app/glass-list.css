@@ -11,7 +11,7 @@
 	--list-solid: oklch(0.21 0.045 275);
 }
 
-/* The list sheet is the `list` container: rows take one line from 44rem. */
+/* The list sheet is the `list` container: rows take one line from 44rem, the view switch drops its words at 26rem. */
 .glass-list {
 	container: list / inline-size;
 	color: var(--ink);
@@ -30,8 +30,12 @@
 	z-index: 2;
 }
 
+/* Title and view switch share the first line; the counts line runs the full width below them. */
 .glass-head-titles {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	column-gap: 0.75rem;
 	padding: 0.75rem 1rem 0.625rem;
 }
 
@@ -53,10 +57,33 @@
 }
 
 .glass-head-meta {
+	grid-column: 1 / -1;
 	margin-block-start: 0.125rem;
 	color: var(--ink-2);
 	font-size: 0.8125rem;
 	font-variant-numeric: tabular-nums;
+}
+
+.glass-head-actions {
+	display: flex;
+	flex: none;
+	align-items: center;
+}
+
+/* Side by side's frame, here because it is drawn while the lanes' chunk and its stylesheet (glass-lanes.css) load. */
+.glass-lanes-layout {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	gap: var(--gap);
+}
+
+/* A message alone in one column lies on the page's sheet, which then scrolls as a block: the layout keeps to its
+   height, as the list view's one column does, so only the reader's own scroll area scrolls. */
+.glass-lanes-layout:not([data-reading-pane]) {
+	height: 100%;
+	overflow: hidden;
 }
 
 .glass-head > p {

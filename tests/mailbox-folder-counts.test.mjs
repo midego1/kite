@@ -18,7 +18,7 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { GET as countMessages } from "./src/app/api/messages/counts/route.ts";
-			export { buildMessageCounts } from "./src/app/api/messages/counts/utils.ts";
+			export { buildMessageCounts, parseCountsBreakdown } from "./src/app/api/messages/counts/utils.ts";
 			export * from "./src/lib/mailboxes/mailbox-counts-utils.ts";
 			export { getInboxUnreadChange, reverseCountsDelta } from "./src/lib/messages/thread-unread-utils.ts";
 		`,
@@ -72,20 +72,23 @@ test("each mailbox gets its own folders, and they add up to the top-level ones",
 		total,
 		...fields,
 	});
-	const counts = m.buildMessageCounts([
-		row("a", {}, 3),
-		row("a", { read: true }, 2),
-		row("a", { starred: true }, 1),
-		row("a", { direction: "outbound", status: "sent", read: true }, 4),
-		row("a", { direction: "outbound", status: "draft", read: true }, 2),
-		row("b", {}, 5),
-		row("b", { status: "spam" }, 2),
-		row("b", { status: "trash", read: true }, 1),
-		row("b", { status: "archived" }, 1),
-		row("b", { snoozedUntil: later }, 1),
-		row("b", { folderId: "f" }, 6),
-		row("c", { status: "screening" }, 2),
-	]);
+	const counts = m.buildMessageCounts(
+		[
+			row("a", {}, 3),
+			row("a", { read: true }, 2),
+			row("a", { starred: true }, 1),
+			row("a", { direction: "outbound", status: "sent", read: true }, 4),
+			row("a", { direction: "outbound", status: "draft", read: true }, 2),
+			row("b", {}, 5),
+			row("b", { status: "spam" }, 2),
+			row("b", { status: "trash", read: true }, 1),
+			row("b", { status: "archived" }, 1),
+			row("b", { snoozedUntil: later }, 1),
+			row("b", { folderId: "f" }, 6),
+			row("c", { status: "screening" }, 2),
+		],
+		new Set(FOLDERS),
+	);
 	const [a, b, c] = ["a", "b", "c"].map((id) => counts.mailboxes.find((count) => count.mailboxId === id));
 	assert.deepEqual(a.folders, {
 		inbox: { total: 6, unread: 4 },
@@ -120,6 +123,59 @@ test("each mailbox gets its own folders, and they add up to the top-level ones",
 		false,
 		"sparse: a folder the mailbox has no mail in is left out of the answer",
 	);
+	for (const count of counts.mailboxes)
+		for (const value of Object.values(count.folders)) assert.ok(value.total > 0, "no folder with a total of 0");
+});
+
+test("the breakdown is opt-in, per folder", () => {
+	const rows = [
+		{
+			mailboxId: "a",
+			folderId: null,
+			direction: "inbound",
+			status: "received",
+			read: false,
+			starred: false,
+			snoozedUntil: null,
+			total: 2,
+		},
+		{
+			mailboxId: "a",
+			folderId: null,
+			direction: "outbound",
+			status: "sent",
+			read: true,
+			starred: false,
+			snoozedUntil: null,
+			total: 3,
+		},
+		{
+			mailboxId: "c",
+			folderId: null,
+			direction: "inbound",
+			status: "screening",
+			read: false,
+			starred: false,
+			snoozedUntil: null,
+			total: 1,
+		},
+	];
+	const plain = m.buildMessageCounts(rows);
+	assert.equal(
+		plain.mailboxes.some((count) => "folders" in count),
+		false,
+		"nothing asked for, no breakdown at all",
+	);
+	const inbox = m.buildMessageCounts(rows, m.parseCountsBreakdown("inbox"));
+	assert.deepEqual(inbox.mailboxes.find((count) => count.mailboxId === "a").folders, {
+		inbox: { total: 2, unread: 2 },
+	});
+	// A mailbox with only held mail: no Inbox entry, so its Inbox reads as nothing unread.
+	const held = inbox.mailboxes.find((count) => count.mailboxId === "c");
+	assert.deepEqual(held, { mailboxId: "c", total: 0, unread: 0, inbox: 0, folders: {} });
+	assert.deepEqual(m.mailboxFolderCount(inbox.mailboxes, "c", "inbox"), { total: 0, unread: 0 });
+	assert.deepEqual([...m.parseCountsBreakdown("sent, inbox,nope,,drafts")].sort(), ["drafts", "inbox", "sent"]);
+	assert.equal(m.parseCountsBreakdown(null).size, 0);
 });
 
 test("the helpers read a mailbox's folder, several mailboxes added up, and nothing for one left out", () => {
@@ -201,6 +257,22 @@ test("a read or unread change in the Inbox moves each mailbox's Inbox unread wit
 	assert.deepEqual(m.applyMessageCountsDelta(counts, { inboxUnreadDelta: -2 }).mailboxes, counts.mailboxes);
 });
 
+test("a read moves a mailbox's unread when the answer carries no breakdown", () => {
+	// The breakdown is opt-in, so the classic switcher's answer has no `folders`: its per-mailbox unread must still move.
+	const counts = {
+		folders: { inbox: { total: 4, unread: 3 } },
+		mailboxes: [
+			{ mailboxId: "a", total: 3, unread: 2 },
+			{ mailboxId: "b", total: 1, unread: 1 },
+		],
+	};
+	const after = m.applyMessageCountsDelta(counts, { inboxUnreadDelta: -1, mailboxInboxUnreadDeltas: { a: -1 } });
+	assert.equal(after.folders.inbox.unread, 2);
+	assert.deepEqual(after.mailboxes[0], { mailboxId: "a", total: 3, unread: 1 });
+	assert.equal("folders" in after.mailboxes[0], false, "no breakdown is invented");
+	assert.equal(after.mailboxes[1], counts.mailboxes[1]);
+});
+
 /** Every statement a request runs, with its bound values, for EXPLAIN QUERY PLAN. */
 function recordStatements(database) {
 	const statements = [];
@@ -265,7 +337,7 @@ const byId = (counts) => Object.fromEntries(counts.mailboxes.map((count) => [cou
 
 test("the endpoint's breakdown counts only the user's own drafts, per mailbox too", async (t) => {
 	const { get } = await fixture(t);
-	const { status, body } = await get("/api/messages/counts");
+	const { status, body } = await get(`/api/messages/counts?breakdown=${FOLDERS.join(",")}`);
 	assert.equal(status, 200);
 	const mailboxes = byId(body.counts);
 	assert.deepEqual(mailboxes.home.folders, {
@@ -301,7 +373,10 @@ test("a mailbox the user cannot open is never counted, and asking for it is not 
 test("the breakdown adds no query: the mail is still grouped straight off messages_counts_idx", async (t) => {
 	const { get, database } = await fixture(t);
 	const statements = recordStatements(database);
-	for (const path of ["/api/messages/counts", "/api/messages/counts?mailboxIds=home,support"]) {
+	for (const path of [
+		"/api/messages/counts?breakdown=inbox",
+		"/api/messages/counts?mailboxIds=home,support&breakdown=inbox,sent",
+	]) {
 		statements.length = 0;
 		assert.equal((await get(path)).status, 200);
 		const counted = statements.filter(({ sql }) => /from "messages"/i.test(sql) && /group by/i.test(sql));

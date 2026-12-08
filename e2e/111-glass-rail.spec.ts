@@ -150,7 +150,7 @@ test("folders mark the place, mailboxes filter it, and their counts are the API'
 	await expect(folderLink(page, "Inbox")).toHaveAttribute("aria-current", "page");
 	await expect(folderLink(page, "Sent")).not.toHaveAttribute("aria-current", /.*/);
 
-	const { counts } = (await (await user.api.get("/api/messages/counts")).json()) as {
+	const { counts } = (await (await user.api.get("/api/messages/counts?breakdown=inbox")).json()) as {
 		counts: { mailboxes: { mailboxId: string; unread: number; folders: { inbox?: { unread: number } } }[] };
 	};
 	const work = counts.mailboxes.find((count) => count.mailboxId === workId)!;

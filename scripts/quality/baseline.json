@@ -52,7 +52,6 @@
     "lint:src/components/messages/message-folder-page.tsx:complexity:Function 'MessageFolderPage' has a complexity. Maximum allowed is 20.:occurrence=1": 51,
     "lint:src/components/messages/message-folder-page.tsx:max-lines:File has too many lines (lines). Maximum allowed is 500.:occurrence=1": 625,
     "lint:src/components/messages/message-source-utils.ts:complexity:Function 'authResult' has a complexity. Maximum allowed is 20.:occurrence=1": 24,
-    "lint:src/components/messages/message-split-layout.tsx:complexity:Function 'MessageSplitLayout' has a complexity. Maximum allowed is 20.:occurrence=1": 28,
     "lint:src/components/settings/api-keys-settings.tsx:complexity:Function 'ApiKeysSettings' has a complexity. Maximum allowed is 20.:occurrence=1": 25,
     "lint:src/components/settings/domain-routing/domain-routing.tsx:complexity:Function 'DomainRouting' has a complexity. Maximum allowed is 20.:occurrence=1": 48,
     "lint:src/components/shortcuts/use-hotkeys.ts:complexity:Function 'matchModifiers' has a complexity. Maximum allowed is 20.:occurrence=1": 23,

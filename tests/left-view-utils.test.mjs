@@ -111,3 +111,17 @@ test("a neighbour the list does not show (a search, Unread only) closes the read
 	assert.equal(readerAdvanceTarget("a"), null);
 	withdraw();
 });
+
+test("Side by side goes on within the open message's lane, not to the folder's neighbour", () => {
+	const withdraw = publishReaderAdvance("a", { previousId: null, nextId: "other-mailbox" });
+	const withdrawLanes = publishListedMessages(
+		(id) => id === "other-mailbox" || id === "below",
+		(openId) => (openId === "a" ? "below" : null),
+	);
+	assert.equal(readerAdvanceTarget("a"), "below");
+	// Still only while the open message's neighbours are published (j or k waiting withdraws them).
+	assert.equal(readerAdvanceTarget("b"), null);
+	withdrawLanes();
+	withdraw();
+	assert.equal(readerAdvanceTarget("a"), null);
+});

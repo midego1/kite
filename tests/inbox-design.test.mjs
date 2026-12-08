@@ -20,6 +20,7 @@ const {
 	GLASS_FONT_PRELOAD,
 	isMailViewPath,
 	readInboxDesignChoice,
+	chooseInboxView,
 	appearanceBootstrapScript,
 	themeBootstrapScript,
 	skyMoves,
@@ -34,7 +35,7 @@ const {
 	["parseLayoutPatch, parseStoredLayout", "src/lib/preferences/layout-utils.ts"],
 	["layoutStorageEntries", "src/components/layout-preferences-utils.ts"],
 	[
-		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, readInboxDesignChoice",
+		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, readInboxDesignChoice, chooseInboxView",
 		"src/components/inbox-design-utils.ts",
 	],
 	["appearanceBootstrapScript", "src/components/appearance-preferences.ts"],
@@ -178,6 +179,18 @@ test("the address of this page load wins over a layout arriving later", (t) => {
 	bindDocument(t, asked.dom);
 	asked.dom.window.localStorage.setItem("kite-inbox-design", "classic");
 	asked.dom.window.localStorage.setItem("kite-inbox-view", "list");
+	applyStoredInboxDesign();
+	assert.deepEqual(attributes(asked.html), ["glass", "lanes"]);
+});
+
+test("the view switch replaces what the address asked for and is stored for this browser", (t) => {
+	const asked = boot({ saved: { "kite-inbox-design": "glass" }, search: "?view=lanes" });
+	bindDocument(t, asked.dom);
+	chooseInboxView("list");
+	applyStoredInboxDesign();
+	assert.deepEqual(attributes(asked.html), ["glass", "list"]);
+	assert.equal(asked.dom.window.localStorage.getItem("kite-inbox-view"), "list");
+	chooseInboxView("lanes");
 	applyStoredInboxDesign();
 	assert.deepEqual(attributes(asked.html), ["glass", "lanes"]);
 });

@@ -136,7 +136,9 @@ test("rows say what is read, name their mailbox, and the header counts them", as
 	}
 	await expect(rowLink(page, "delta")).toHaveAccessibleName(new RegExp(`^Unread\\. List Sender`));
 
-	await expect(page.getByRole("group", { name: "View" })).toHaveCount(0);
+	const views = page.getByRole("group", { name: "View" });
+	await expect(views.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+	await expect(views.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-pressed", "false");
 	// Every chip shows its whole word.
 	for (const chip of await page.getByRole("group", { name: "Show" }).getByRole("button").all()) {
 		await expect(chip).toHaveAccessibleName(/^(Unread|Starred)$/);

@@ -1,6 +1,6 @@
 import { messageShortcuts } from "@/components/message-actions/message-shortcuts";
 import { readerNavigationShortcuts } from "@/components/messages/message-detail-navigation-utils";
-import { glassListShortcuts, listShortcuts } from "@/components/messages/message-list-keyboard-utils";
+import { glassListShortcuts, laneShortcuts, listShortcuts } from "@/components/messages/message-list-keyboard-utils";
 import type { ShortcutDefinition, ShortcutHint } from "./types";
 
 const noop = () => undefined;
@@ -9,11 +9,18 @@ function hint({ key, label, category, modifiers }: ShortcutDefinition): Shortcut
 	return { key, label, category, modifiers };
 }
 
+/** The physical key a mirrored interface binds for a logical Left or Right (`logicalArrowKey` the other way). */
+function mirrored(key: string): string {
+	if (key === "ArrowLeft") return "ArrowRight";
+	if (key === "ArrowRight") return "ArrowLeft";
+	return key;
+}
+
 /**
  * The mail keys, read from the bindings the message list (`use-message-list-keyboard.ts`) and the reader
  * (`message-shortcuts.ts`, `message-detail-navigation.tsx`) make while they are on screen.
  */
-function mailKeyHints(glass: boolean): ShortcutHint[] {
+function mailKeyHints(glass: boolean, rtl: boolean): ShortcutHint[] {
 	const bindings = [
 		...listShortcuts({
 			next: noop,
@@ -25,7 +32,15 @@ function mailKeyHints(glass: boolean): ShortcutHint[] {
 			archive: noop,
 			trash: noop,
 		}),
-		...(glass ? glassListShortcuts({ star: noop, read: noop, unread: noop }) : []),
+		...(glass
+			? [
+					...glassListShortcuts({ star: noop, read: noop, unread: noop, view: noop }),
+					// The lanes bind logical keys, so a mirrored interface shows the arrow pointing that way.
+					...laneShortcuts({ previousLane: noop, nextLane: noop }).map((binding) =>
+						rtl ? { ...binding, key: mirrored(binding.key) } : binding,
+					),
+				]
+			: []),
 		...readerNavigationShortcuts(noop),
 		...messageShortcuts({
 			status: "received",
@@ -50,9 +65,9 @@ function mailKeyHints(glass: boolean): ShortcutHint[] {
 
 /**
  * The provider's bindings followed by the mail keys (with the glass list's own while it is on screen), without a key
- * and label the provider already lists.
+ * and label the provider already lists. `rtl` mirrors the lane keys as a mirrored interface binds them.
  */
-export function withMailKeyHints(bindings: ShortcutHint[], glass = false): ShortcutHint[] {
+export function withMailKeyHints(bindings: ShortcutHint[], glass = false, rtl = false): ShortcutHint[] {
 	const listed = new Set(bindings.map((binding) => `${binding.key.toLowerCase()}\u0000${binding.label}`));
-	return [...bindings, ...mailKeyHints(glass).filter((item) => !listed.has(`${item.key}\u0000${item.label}`))];
+	return [...bindings, ...mailKeyHints(glass, rtl).filter((item) => !listed.has(`${item.key}\u0000${item.label}`))];
 }

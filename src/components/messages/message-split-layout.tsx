@@ -1,9 +1,12 @@
 "use client";
 
 import clsx from "clsx";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebar } from "@/components/sidebar-state";
+import { useSelectedMailbox } from "@/components/mailbox-provider";
+import { wantCountsBreakdown } from "@/hooks/utils";
 import { useAssistantOpen } from "@/components/agent/assistant-open-state";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
@@ -20,16 +23,12 @@ import { LAYOUT_PREFERENCES_APPLIED_EVENT } from "@/components/layout-preference
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup, usePanelRef } from "@/components/ui/resizable";
 import { layoutPixels, pixelsPerPercent } from "@/components/ui/resizable-utils";
 import { useSyncedPanel } from "@/components/ui/use-synced-panel";
-import { UpdateNoticeReader } from "@/components/update-notice-reader";
-import { UpdateReaderHostContext, closeUpdateReader, useUpdateReaderOpen } from "@/components/update-notice-store";
-import { ListSelectionContext } from "./list-selection-context";
-import { OpenRowContext, useRowLookupHolder } from "./open-row-context";
+import { UpdateReaderHostContext } from "@/components/update-notice-store";
+import { useRowLookupHolder } from "./open-row-context";
 import { MessageFolderPage } from "./message-folder-page";
 import { setListBesideReader } from "./list-beside-reader";
 import { MessageFolderTitle } from "./message-folder-title";
 import { useLeaveOpenMessage } from "./use-leave-open-message";
-import { MessageDetailNavigationProvider } from "./message-detail-navigation";
-import { MessageListVisibilityContext } from "./message-list-visibility";
 import {
 	MESSAGE_LIST_VISIBILITY_EVENT,
 	readInitialMessageListVisible,
@@ -37,19 +36,36 @@ import {
 	saveMessageListVisible,
 	saveMessageListWithAssistant,
 } from "./message-list-visibility-utils";
-import { ReadingPaneEmptyState } from "./reading-pane-empty-state";
 import { LIST_HEIGHT, LIST_WIDTH, foldHingeStyle, foldListBounds, useFoldSplit } from "./use-fold-split";
 import { shownListWidth } from "./glass-list-width-utils";
 import { folderTitle } from "./utils";
 import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } from "./types";
+import { PANEL_CLASS, ReaderPane, useCloseUpdateReaderOnLeave, useUpdateReader } from "./reader-pane";
+import { useSideBySideActive } from "./use-side-by-side";
+import { openIdFromPath } from "./message-range-selection-utils";
 import { useSurvivingSelection } from "./use-surviving-selection";
 import { BootStep } from "@/components/boot-step";
 import { useT } from "@/lib/i18n/use-t";
-import { MessageReader } from "@/app/(dashboard)/inbox/[messageId]/message-reader";
+// The reader is drawn by `ReaderPane`, but imported here as well, as it was before that file existed: under the dev
+// server each module arrives separately, and found one import deeper the reader's large graph arrived late enough
+// that the start evaluated it in one task long enough for the boot watchdog to count a freeze (CI's
+// boot.auto_reloaded_after_freeze; reproduced at 6x CPU throttling, gone with this import).
+import "@/app/(dashboard)/inbox/[messageId]/message-reader";
 import { ListLayoutContext } from "./client-message-open";
 
-// The list and the reader are separate rounded panels on the page background, a few pixels apart.
-const PANEL_CLASS = "rounded-xl border border-neutral-200 shadow-xs";
+/**
+ * Side by side, with the lanes and their stylesheet, is a chunk of its own, loaded the first time the view is on, so the
+ * list view never downloads it. Its frame (`.glass-lanes-layout`, in glass-list.css) holds the place meanwhile. The
+ * inline `typeof window` check is what lets the server build drop the chunk; a helper around `import()` would not.
+ */
+const SideBySideLayout = dynamic(
+	() =>
+		typeof window === "undefined"
+			? new Promise<never>(() => {})
+			: import("./side-by-side-layout").then((module) => module.SideBySideLayout),
+	{ ssr: false, loading: () => <div className="glass-lanes-layout" aria-busy="true" /> },
+);
+
 // Panel ids are DOM ids too, so they carry a prefix.
 const LIST_PANEL_ID = "kite-message-list-panel";
 
@@ -61,31 +77,42 @@ function readSavedListSize(
 	return readColumnWidth(userId, column, limits.fallback, limits.min, limits.max);
 }
 
+/** Beside a hinge the list takes the first screen, whatever width was saved; the saved width stays for other devices. */
+function pickListSize(sizes: {
+	hingeListWidth: number | null;
+	below: boolean;
+	listHeight: number;
+	besideWidth: number;
+	listMaxSize: number;
+}) {
+	if (sizes.hingeListWidth !== null) return sizes.listMaxSize;
+	return sizes.below ? sizes.listHeight : sizes.besideWidth;
+}
+
 /**
- * "What's new" from the "Kite was updated" row takes the reader, as opening a message would: it leaves the open
- * message and ends a checkbox selection. Opening a message closes it again, and so does leaving this list, so it
- * never waits in another folder's reader.
+ * The list view, or the mailboxes side by side (`SideBySideLayout`) when that view is on: the glass design only, and
+ * never for a user folder, which belongs to one mailbox.
  */
-function useUpdateReader(
-	selectedMessageId: string | undefined,
-	visibleMessageId: string | undefined,
-	leave: { leaveOpenMessage: () => void; clearSelection: () => void },
-) {
-	const open = useUpdateReaderOpen();
-	const latest = useRef(leave);
-	useEffect(() => {
-		latest.current = leave;
-	});
-	useEffect(() => {
-		if (!open) return;
-		latest.current.clearSelection();
-		latest.current.leaveOpenMessage();
-	}, [open]);
-	useEffect(() => {
-		if (selectedMessageId) closeUpdateReader();
-	}, [selectedMessageId]);
-	useEffect(() => closeUpdateReader, []);
-	return open && !visibleMessageId;
+export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
+	const { active } = useSideBySideActive(config);
+	useCloseUpdateReaderOnLeave(config.hrefPrefix);
+	if (!active) return <ListSplitLayout config={config} />;
+	return (
+		<>
+			<LanesCountsBreakdown folder={config.folder} />
+			<SideBySideLayout config={config} />
+		</>
+	);
+}
+
+/**
+ * The lane heads' numbers ride on the first counts request of the page, before the lanes' chunk has arrived. Its own
+ * component, so only Side by side reads the mailbox context here and the list view never re-renders for it.
+ */
+function LanesCountsBreakdown({ folder }: { folder: MessageSplitLayoutProps["config"]["folder"] }) {
+	const { mailboxScope } = useSelectedMailbox();
+	useLayoutEffect(() => wantCountsBreakdown(mailboxScope, folder), [mailboxScope, folder]);
+	return null;
 }
 
 /**
@@ -97,7 +124,7 @@ function useUpdateReader(
  * to the next one and leaving it only change the address (`useOpenMessageHref`), and a deep link or a reload of
  * `/inbox/<id>` draws the same thing. The routes under the folder exist so those addresses load.
  */
-export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
+function ListSplitLayout({ config }: MessageSplitLayoutProps) {
 	const t = useT();
 	const glass = useGlassInbox();
 	const pathname = usePathname();
@@ -120,10 +147,7 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	const listPanelRef = usePanelRef();
 	const { userId } = useSidebar();
 	const assistantOpen = useAssistantOpen();
-	const detailPrefix = `${config.hrefPrefix}/`;
-	const selectedMessageId = pathname.startsWith(detailPrefix)
-		? pathname.slice(detailPrefix.length).split("/")[0]
-		: undefined;
+	const selectedMessageId = openIdFromPath(pathname, config.hrefPrefix);
 	const { visibleMessageId, leaveOpenMessage } = useLeaveOpenMessage(selectedMessageId, config);
 	// The list's lookup of the ids each row stands for, read by the reader when it moves the open message.
 	const rowLookup = useRowLookupHolder();
@@ -152,8 +176,7 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 		compact: compactWindow,
 		roomWidth,
 	});
-	// Beside a hinge the list takes the first screen, whatever width was saved; the saved width stays for other devices.
-	const listSize = hingeListWidth === null ? (below ? listHeight : besideWidth) : listMaxSize;
+	const listSize = pickListSize({ hingeListWidth, below, listHeight, besideWidth, listMaxSize });
 	const changedByPanel = useSyncedPanel(listPanelRef, !listVisible, listSize);
 	// Pixels per percent of the group, as the list last reported, to read pixel sizes from a layout.
 	const groupScale = useRef(1);
@@ -276,34 +299,15 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	};
 
 	const detail = (
-		<MessageListVisibilityContext.Provider value={visibility}>
-			<ListSelectionContext.Provider value={selectedMessages.length}>
-				<MessageDetailNavigationProvider config={config} messageId={visibleMessageId}>
-					<OpenRowContext.Provider value={rowLookup.lookup}>
-						<GlassSheet
-							as="section"
-							// Frosted while there is something to read, clear glass with nothing open (`glass-reader.css`).
-							depth={visibleMessageId || updateReaderOpen ? "near" : "clear"}
-							data-glass-reader={split ? "split" : "single"}
-							// In one column it lies on the page's own sheet.
-							enabled={split}
-							// A flex item of its panel: it fills the panel's height by stretching, without a percentage height to resolve.
-							className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-							classicClassName={clsx("bg-white", split && PANEL_CLASS)}
-						>
-							{updateReaderOpen ? (
-								<UpdateNoticeReader />
-							) : visibleMessageId ? (
-								// One reader per message, as a route segment of its own would be.
-								<MessageReader key={visibleMessageId} messageId={visibleMessageId} />
-							) : (
-								<ReadingPaneEmptyState config={config} />
-							)}
-						</GlassSheet>
-					</OpenRowContext.Provider>
-				</MessageDetailNavigationProvider>
-			</ListSelectionContext.Provider>
-		</MessageListVisibilityContext.Provider>
+		<ReaderPane
+			config={config}
+			visibility={visibility}
+			selectedCount={selectedMessages.length}
+			visibleMessageId={visibleMessageId}
+			updateReaderOpen={updateReaderOpen}
+			rowLookup={rowLookup.lookup}
+			split={split}
+		/>
 	);
 
 	if (!split)

@@ -93,10 +93,6 @@ test("a light theme gets the light glass, and changing the theme changes the she
 	await openInbox(page);
 	await expect(html(page)).toHaveClass(/\blight\b/);
 	expect(await token(page, "--sky-1")).toBe("#141c52");
-	// The pale track of a toggle that is off gets an edge, or it is lost against the glass.
-	const toggle = page.getByRole("switch", { name: "Kite classic" });
-	await expect(toggle).toHaveAttribute("aria-checked", "false");
-	await expect(toggle.locator("[data-switch-track]")).toHaveCSS("outline-style", "solid");
 	const ink = await token(page, "--ink");
 	await page.evaluate(() => document.documentElement.classList.replace("light", "dark"));
 	expect(await token(page, "--ink")).not.toBe(ink);

@@ -12,8 +12,9 @@ import type { AssistantToggleState } from "./assistant-open-state";
 import { useT } from "@/lib/i18n/use-t";
 
 /**
- * The Assistant item in the sidebar footer. In the collapsed icon rail it is an icon with a tooltip, like the
- * rail's other items, so the assistant stays reachable from every list view; absent while the assistant is off.
+ * The Assistant item in the sidebar's More section, listed only while keyboard shortcuts are off (otherwise `.` and
+ * the command palette open the assistant). In the collapsed icon rail it is an icon with a tooltip, like the rail's
+ * other items; absent while the assistant is off.
  */
 export function AssistantNavItem({ assistant }: { assistant: AssistantToggleState }) {
 	const t = useT();
@@ -26,6 +27,7 @@ export function AssistantNavItem({ assistant }: { assistant: AssistantToggleStat
 			type="button"
 			variant="ghost"
 			size="sm"
+			data-nav-item=""
 			className={clsx(
 				assistant.open ? "bg-blue-50 text-blue-700" : "text-neutral-600",
 				minimal

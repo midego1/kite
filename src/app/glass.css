@@ -658,12 +658,8 @@
 }
 
 /* An unchecked switch keeps its pale classic track, which on its own is lost against the glass: it gets an edge.
-   `outline`, so the focus ring (a shadow) is still drawn. The rail's own toggle marks its track. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] [role="switch"][data-state="unchecked"],
-:is(:root[data-inbox="glass"], [data-glass-scope])
-	[data-glass-sheet]
-	[role="switch"][aria-checked="false"]
-	> [data-switch-track] {
+   `outline`, so the focus ring (a shadow) is still drawn. */
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] [role="switch"][data-state="unchecked"] {
 	outline: 1px solid var(--mark);
 	outline-offset: -1px;
 }
@@ -829,8 +825,8 @@
 	box-shadow: 0 0 0 1px var(--rail-mark);
 }
 
-/* The expanded rail's measures. The menu is the classic one, so its utilities for the inset, the gap and the icon size
-   are overridden here. */
+/* The expanded rail's measures. The menu is the classic one; what it insets, spaces or sizes differently is named by
+   data attributes (`data-nav-*`), so a changed utility class cannot silently drop a rule. */
 :root[data-inbox="glass"] .glass-brand {
 	display: flex;
 	align-items: center;
@@ -878,7 +874,7 @@
 }
 
 /* The menu starts right under the brand, which has its own space below it. */
-:root[data-inbox="glass"] nav[data-rail="full"] > [data-rail-ink].overflow-y-auto {
+:root[data-inbox="glass"] nav[data-rail="full"] > [data-rail-scroll] {
 	padding-block-start: 0;
 	row-gap: 0;
 }
@@ -888,36 +884,36 @@
 	stroke-width: 1.6;
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] :is(.ms-3, .ps-3, .ps-1) {
+:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-inset] {
 	margin-inline-start: 0;
 	padding-inline-start: 0;
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] :is(a, button).h-9 {
+:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-item] {
 	gap: 0.625rem;
 	padding-inline: 0.625rem;
 	border-radius: var(--r-ctl);
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] :is(a, button).h-9 > svg:first-child {
+:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-item] > svg:first-child {
 	width: 1.125rem;
 	height: 1.125rem;
 }
 
 /* Counts are condensed figures in the row's own ink. */
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] :is(a, button) > .tabular-nums {
+:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-count] {
 	margin-inline-end: 0;
 	color: inherit;
 	font: 500 0.8125rem/1 var(--cond);
 }
 
-/* Section labels ("Mailboxes", "Folders") */
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] .h-7.mt-3 {
+/* Section labels ("More", "Folders", "Mailboxes") */
+:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-section] {
 	margin-block-start: 1rem;
 	padding-inline: 0.625rem 0.25rem;
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] .h-7.mt-3 :is(p, button.text-xs) {
+:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-section-label] {
 	font: 500 0.8125rem/1.3 var(--cond);
 }
 
@@ -949,11 +945,6 @@
 	border-color: var(--rail-edge);
 	background-color: var(--rail-fill);
 	box-shadow: none;
-}
-
-:root[data-inbox="glass"] [data-rail-ink] [data-switch-track] {
-	outline: 1px solid var(--mark);
-	outline-offset: -1px;
 }
 
 /* A count badge and a toggle that is on. The specificity is above the dark Kite style's white primary. */

@@ -107,6 +107,8 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/auth/password-reset/confirm`                           | POST                   | [source](../src/app/api/auth/password-reset/confirm/route.ts)                           |
 | `/api/auth/password-reset/request`                           | POST                   | [source](../src/app/api/auth/password-reset/request/route.ts)                           |
 | `/api/auth/register`                                         | POST                   | [source](../src/app/api/auth/register/route.ts)                                         |
+| `/api/auth/step-up/passkey`                                  | POST                   | [source](../src/app/api/auth/step-up/passkey/route.ts)                                  |
+| `/api/auth/step-up`                                          | POST                   | [source](../src/app/api/auth/step-up/route.ts)                                          |
 | `/api/auth/switch`                                           | POST                   | [source](../src/app/api/auth/switch/route.ts)                                           |
 | `/api/backups/[id]/download`                                 | GET                    | [source](../src/app/api/backups/[id]/download/route.ts)                                 |
 | `/api/backups/[id]/objects/retry`                            | POST                   | [source](../src/app/api/backups/[id]/objects/retry/route.ts)                            |

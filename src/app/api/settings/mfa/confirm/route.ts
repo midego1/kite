@@ -6,7 +6,10 @@ import { getSessionTokenFromRequestHeaders } from "@/lib/auth/session";
 import { confirmMfaEnrollment } from "@/lib/auth/mfa";
 import { mfaConfirmSchema } from "@/lib/validators";
 
-/** Proves the authenticator has the secret; turns MFA on and returns recovery codes once. */
+/**
+ * Proves the authenticator has the secret; turns MFA on and returns recovery codes once, with what the change ended
+ * (every other session and every API key).
+ */
 export async function POST(request: Request) {
 	const env = getEnv();
 	const auth = await requireSessionUser(env, request);
@@ -21,7 +24,7 @@ export async function POST(request: Request) {
 	);
 	if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
 	return NextResponse.json(
-		{ ok: true, recoveryCodes: result.recoveryCodes },
+		{ ok: true, recoveryCodes: result.recoveryCodes, revoked: result.revoked },
 		{ headers: { "Cache-Control": "no-store" } },
 	);
 }

@@ -3,6 +3,7 @@ import { createSharedMailbox, createSignedInAccount, okJson, selectMailbox, shar
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
 import {
 	apiContext,
+	confirmIdentity,
 	deliverInbound,
 	openMessage,
 	setSendingSettings,
@@ -252,6 +253,7 @@ test.describe("composer From and signature of a reopened draft", () => {
 	test("an assistant draft cannot be moved to another mailbox from the From menu", async ({ browser }) => {
 		const setup = await setUp(api, OWN_SIGNATURE);
 		const { account } = setup;
+		await confirmIdentity(account.api);
 		const created = await account.api.post("/api/agent/mcp-keys", {
 			data: { name: "From pin", mailboxIds: [account.mailboxId], scopes: ["mcp:read", "mcp:draft"] },
 		});

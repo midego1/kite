@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { requireStepUp } from "@/lib/auth/step-up";
 import { requireAccountAdmin } from "../../utils";
 import type { AccountRouteParams } from "../types";
 import { selectAccountById } from "../utils";
@@ -33,6 +34,9 @@ export async function POST(request: Request, { params }: AccountRouteParams) {
 			{ status: 400 },
 		);
 	}
+	// Handing over the install needs a fresh proof, not just the session (GHSA-8xf8-rgr9-gjmv).
+	const stepUp = await requireStepUp(access.env, request, actor);
+	if (stepUp) return stepUp;
 	// One atomic switch: the old owner steps down exactly as the new one steps up.
 	await db.batch([
 		db.update(users).set({ isPrimaryAdmin: false }).where(eq(users.id, actor.id)),

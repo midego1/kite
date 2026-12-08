@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
+import { ADMIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, uniqueToken } from "./support/helpers";
 
 type ListedKey = { id: string; name: string; scopes: string; mailboxIds: string[] };
@@ -46,9 +46,19 @@ test("an app password is created for the chosen mailbox, listed and usable over 
 
 	await page.getByLabel("Device or app name").fill(name);
 	const created = page.waitForResponse(
-		(response) => response.url().endsWith("/api/api-keys") && response.request().method() === "POST",
+		(response) =>
+			response.url().endsWith("/api/api-keys") && response.request().method() === "POST" && response.status() !== 403,
 	);
 	await create.click();
+	// A new credential needs a fresh proof: the shared dialog asks for the password once, then the request goes again.
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await expect(confirm).toBeVisible();
+	await confirm.getByLabel("Password").fill("not-the-password");
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	await expect(confirm.getByRole("alert")).toHaveText("Password is incorrect");
+	await confirm.getByLabel("Password").fill(ADMIN.password);
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	await expect(confirm).toBeHidden();
 	const response = await created;
 	expect(response.status(), await response.text()).toBe(200);
 	expect(((await response.json()) as { mailboxIds: string[] }).mailboxIds).toEqual([supportId]);

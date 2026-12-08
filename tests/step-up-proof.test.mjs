@@ -23,6 +23,7 @@ await build({
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { hashPassword } from "./src/lib/auth/password.ts";
 			export { totp } from "./src/lib/auth/totp.ts";
+			export * as utils from "./src/lib/auth/step-up-utils.ts";
 			export { revokedAccessText, parseStepUpCookie, addressChangeNeedsProof } from "./src/lib/auth/step-up-utils.ts";
 			export { POST as stepUp } from "./src/app/api/auth/step-up/route.ts";
 			export { POST as createApiKey } from "./src/app/api/api-keys/route.ts";
@@ -261,5 +262,67 @@ test("turning two-step sign-in off ends every other session and every API key to
 	assert.equal(
 		m.revokedAccessText({ sessions: 0, apiKeys: 0, apps: 0, calendarLinks: 0 }),
 		"No other sessions or keys were active.",
+	);
+});
+
+test("the pure rules: who may prove how, what a cookie and a 403 look like, and the one-line summary", () => {
+	const u = m.utils;
+	assert.deepEqual(u.stepUpChallenge({ totpEnabled: false, hasPasskeys: false }, false), {
+		methods: ["password"],
+		secondFactor: false,
+	});
+	assert.deepEqual(u.stepUpChallenge({ totpEnabled: true, hasPasskeys: true }, true).methods, ["totp", "passkey"]);
+	assert.equal(u.proofSatisfies("password", false), true);
+	assert.equal(u.proofSatisfies("password", true), false);
+	assert.equal(u.proofSatisfies("totp", true), true);
+	assert.equal(u.proofSatisfies("passkey", true), true);
+	for (const method of ["password", "totp", "passkey"]) assert.equal(u.isStepUpMethod(method), true);
+	assert.equal(u.isStepUpMethod("recovery"), false);
+
+	assert.equal(u.parseStepUpCookie(undefined), null);
+	assert.equal(u.parseStepUpCookie("aud_short.secret"), null);
+	assert.deepEqual(u.parseStepUpCookie(`aud_${"a".repeat(21)}.${"b".repeat(43)}`), {
+		id: `aud_${"a".repeat(21)}`,
+		secret: "b".repeat(43),
+	});
+
+	const created = new Date(1_000_000_000);
+	assert.equal(u.stepUpIsFresh(created, created.getTime() + u.STEP_UP_WINDOW_MS - 1), true);
+	assert.equal(u.stepUpIsFresh(created, created.getTime() + u.STEP_UP_WINDOW_MS), false);
+	assert.equal(u.stepUpIsFresh(created, created.getTime() - 120_000), false, "dated in the future");
+
+	assert.equal(u.addressChangeNeedsProof(null, null), false);
+	assert.equal(u.addressChangeNeedsProof(null, "new@example.net"), true);
+
+	const body = {
+		error: "x",
+		code: u.STEP_UP_REQUIRED,
+		stepUp: { methods: ["password", "passkey"], secondFactor: false },
+	};
+	assert.equal(u.isStepUpRequired(body), true);
+	assert.equal(u.isStepUpRequired(null), false);
+	assert.equal(u.isStepUpRequired("STEP_UP_REQUIRED"), false);
+	assert.equal(u.isStepUpRequired({ ...body, code: "FORBIDDEN" }), false);
+	assert.equal(u.isStepUpRequired({ ...body, stepUp: undefined }), false);
+	assert.equal(u.isStepUpRequired({ ...body, stepUp: { methods: "password", secondFactor: false } }), false);
+	assert.equal(u.isStepUpRequired({ ...body, stepUp: { methods: ["recovery"], secondFactor: false } }), false);
+	assert.equal(u.isStepUpRequired({ ...body, stepUp: { methods: [], secondFactor: "no" } }), false);
+
+	assert.deepEqual(
+		u.countRevokedKeys([{ kind: "legacy" }, { kind: "mcp" }, { kind: "oauth" }, { kind: "calendar_feed" }]),
+		{
+			apiKeys: 2,
+			apps: 1,
+			calendarLinks: 1,
+		},
+	);
+	assert.equal(
+		u.revokedAccessText({ sessions: 1, apiKeys: 0, apps: 0, calendarLinks: 0 }),
+		"Signed out 1 other session.",
+	);
+	assert.equal(u.revokedAccessText({ sessions: 0, apiKeys: 1, apps: 0, calendarLinks: 0 }), "Removed 1 API key.");
+	assert.equal(
+		u.revokedAccessText({ sessions: 0, apiKeys: 3, apps: 2, calendarLinks: 1 }),
+		"Removed 3 API keys, 2 connected apps and 1 calendar link.",
 	);
 });

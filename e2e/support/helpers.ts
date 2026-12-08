@@ -21,6 +21,15 @@ export async function waitForHydration(page: Page, selector = "form"): Promise<v
 }
 
 /**
+ * Waits until the startup screen has faded. It lies over the app while the app is already drawn behind it, so rows
+ * count as visible and can be measured before a pointer reaches anything: a press on a resize handle in that moment
+ * is ignored.
+ */
+export async function waitForStartupScreen(page: Page): Promise<void> {
+	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0", { timeout: 30_000 });
+}
+
+/**
  * Almost every spec that signs in as a fresh account is testing something else entirely, not the mailbox
  * tour, and the tour's first-login modal would otherwise sit in front of the very first thing each of them
  * does. This makes this one page's own view of its layout answer as already dismissed, without writing

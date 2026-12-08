@@ -11,6 +11,7 @@ import {
 	uniqueToken,
 	waitForMessage,
 } from "./support/helpers";
+import { chooseWindowOption, dockedComposer } from "./support/composer";
 
 // Files dropped on or pasted into the composer become attachments, in the floating composer, the docked reply and the
 // full-screen one; pasted text keeps going in as plain text.
@@ -121,10 +122,7 @@ async function openDockedReply(page: Page) {
 	await openMessage(page, subject);
 	await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 	await page.getByRole("button", { name: /^Reply to Drop Sender/ }).click();
-	const composer = page
-		.getByRole("main")
-		.getByRole("region", { name: "Compose message" })
-		.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
+	const composer = dockedComposer(page);
 	await expect(body(composer)).toBeFocused();
 	return { composer, subject };
 }
@@ -178,7 +176,7 @@ test.describe("files dropped on and pasted into the composer", () => {
 
 		await page.goto("/inbox");
 		const popup = await openFloating(page);
-		await popup.getByRole("button", { name: "Open composer as modal" }).click();
+		await chooseWindowOption(popup, "Open composer as modal");
 		const modal = page.getByRole("dialog", { name: "Compose message" });
 		await dropFile(page, body(modal), [fileOnDisk(files, AGENDA)]);
 		await expect(modal.getByText("agenda.txt")).toBeVisible();

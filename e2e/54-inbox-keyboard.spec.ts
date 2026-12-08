@@ -189,7 +189,7 @@ test("mail keys stay out of the search field, the composer and its buttons", asy
 	await expect(composer).toHaveCount(1);
 
 	// A focused button in the composer does not pass `e` or `#` to the open message behind it.
-	await page.getByRole("button", { name: "Bold (⌘B)" }).focus();
+	await page.getByRole("button", { name: "Formatting", exact: true }).focus();
 	await page.keyboard.press("e");
 	await page.keyboard.press("#");
 	// The reader's archive would navigate back to the list; give a wrongly fired shortcut time to do so.

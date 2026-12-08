@@ -52,16 +52,8 @@ export function affectsInboxUnreadCount(config: { folder: string; folderId?: str
 }
 
 /**
- * The change to the sidebar Inbox unread count when these rows are marked read
- * (`readValue` true) or unread; `null` is any other action.
- */
-export function getInboxUnreadDelta(rows: UnreadRow[], readValue: boolean | null, affectsInbox: boolean): number {
-	return getInboxUnreadChange(rows, readValue, affectsInbox)?.inboxUnreadDelta ?? 0;
-}
-
-/**
- * The same change as a counts delta, split by mailbox too so the rail's per-mailbox Inbox unread moves with it; null
- * when nothing changes.
+ * The change to the sidebar Inbox unread count when these rows are marked read (`readValue` true) or unread, split by
+ * mailbox too so the rail's per-mailbox Inbox unread moves with it; null for any other action or when nothing changes.
  */
 export function getInboxUnreadChange(
 	rows: Array<UnreadRow & { mailboxId?: string | null }>,

@@ -20,7 +20,7 @@ await build({
 			export { GET as countMessages } from "./src/app/api/messages/counts/route.ts";
 			export { buildMessageCounts } from "./src/app/api/messages/counts/utils.ts";
 			export * from "./src/lib/mailboxes/mailbox-counts-utils.ts";
-			export { getInboxUnreadChange, getInboxUnreadDelta, reverseCountsDelta } from "./src/lib/messages/thread-unread-utils.ts";
+			export { getInboxUnreadChange, reverseCountsDelta } from "./src/lib/messages/thread-unread-utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "mailbox-folder-counts-test-entry.ts",
@@ -163,7 +163,6 @@ test("a read or unread change in the Inbox moves each mailbox's Inbox unread wit
 	];
 	const read = m.getInboxUnreadChange(rows, true, true);
 	assert.deepEqual(read, { inboxUnreadDelta: -4, mailboxInboxUnreadDeltas: { a: -1, b: -3 } });
-	assert.equal(m.getInboxUnreadDelta(rows, true, true), -4, "the old single number is unchanged");
 	assert.deepEqual(m.getInboxUnreadChange(rows, false, true), {
 		inboxUnreadDelta: 2,
 		mailboxInboxUnreadDeltas: { b: 2 },

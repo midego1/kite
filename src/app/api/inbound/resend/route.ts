@@ -7,8 +7,13 @@ import { resendDelivery, resendRecipients } from "@/lib/email/provider-intake-ut
 import { getReceivedEmail } from "@/lib/email/resend-api";
 import { verifySvixSignature } from "@/lib/email/svix";
 import { getResendWebhookSecret } from "@/lib/domains/resend-receiving";
+import { RequestBodyTooLargeError } from "@/lib/http/errors";
+import { readTextBody } from "@/lib/http/request";
 
 export const dynamic = "force-dynamic";
+
+/** The event names the message; its content is fetched separately, so the body is small. */
+const MAX_EVENT_BYTES = 256 * 1024;
 
 type ReceivedEvent = { type?: string; data?: { email_id?: string; id?: string } };
 
@@ -21,7 +26,15 @@ export async function POST(request: Request) {
 	const env = getEnv();
 	const secret = await getResendWebhookSecret(env);
 	if (!secret) return NextResponse.json({ error: "Resend receiving is not set up" }, { status: 503 });
-	const body = await request.text();
+	let body: string;
+	try {
+		// Capped while reading, before the signature is checked: a chunked body declares no length.
+		body = await readTextBody(request, MAX_EVENT_BYTES);
+	} catch (error) {
+		if (error instanceof RequestBodyTooLargeError)
+			return NextResponse.json({ error: "Body too large" }, { status: 413 });
+		throw error;
+	}
 	const valid = await verifySvixSignature(
 		secret,
 		{

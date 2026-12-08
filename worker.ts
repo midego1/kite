@@ -29,6 +29,7 @@ import { isMailboxPurgeMessage } from "./src/lib/mailboxes/delete-utils";
 import { resolveIncomingMail, forwardMessage, NO_ROUTE, NO_ROUTE_REJECT_REASON } from "./src/lib/email/incoming";
 import { getUserFromSession } from "./src/lib/auth/session";
 import { getSessionTokenFromRequest } from "./src/lib/realtime/utils";
+import { realtimeSessionKey } from "./src/lib/realtime/sessions";
 import { inboundAttachmentLimitReasonFromRaw } from "./src/lib/email/inbound-attachments";
 import { hasValidSessionMutationOrigin } from "./src/lib/auth/origin";
 import { checkCsrf } from "./src/lib/security/csrf";
@@ -59,6 +60,7 @@ import { runSemanticBackfillTick } from "./src/lib/semantic/backfill";
 import { runTrashRetention } from "./src/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
 import { pruneMcpToolCallAudit, runDatabasePruning } from "./src/lib/maintenance/pruning";
+import { refreshPlannerStatistics } from "./src/lib/maintenance/planner-statistics";
 import { clearMcpOAuthSuccessors } from "./src/lib/mcp/oauth/service";
 import { runOperationalAlerts } from "./src/lib/alerts/run";
 import { runTelemetryHeartbeat } from "./src/lib/telemetry/heartbeat";
@@ -127,14 +129,17 @@ async function handleFetch(request: Request, env: CloudflareEnv, ctx: ExecutionC
 			return new Response("Invalid origin", { status: 403 });
 		}
 
-		const user = await getUserFromSession(env, getSessionTokenFromRequest(request));
-		if (!user || user.disabled) {
+		const token = getSessionTokenFromRequest(request);
+		const user = await getUserFromSession(env, token);
+		if (!token || !user || user.disabled) {
 			return new Response("Unauthorized", { status: 401 });
 		}
 
 		const hub = env.REALTIME.getByName(user.id);
 		const hubRequest = new Request("https://kite-realtime/connect", request);
 		hubRequest.headers.set("X-Kite-Realtime-User", user.id);
+		// The hub checks this session is still live before it sends the socket anything.
+		hubRequest.headers.set("X-Kite-Realtime-Session", await realtimeSessionKey(token));
 		return hub.fetch(hubRequest);
 	}
 
@@ -324,7 +329,9 @@ export default {
 				runScheduledDatabaseBackup(env, now)
 					.catch((error) => logger.error("backup.scheduled_failed", { error }))
 					.then(() => runDatabasePruning(env, now))
-					.catch((error) => logger.error("database.pruning_failed", { error })),
+					.catch((error) => logger.error("database.pruning_failed", { error }))
+					// Query planner statistics, after the deletes they should describe. Never throws.
+					.then(() => refreshPlannerStatistics(env)),
 			);
 			// Usage statistics: does nothing unless the owner kept them on (at setup, on the notice or after its start
 			// day). Never throws.

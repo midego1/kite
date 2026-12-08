@@ -143,6 +143,7 @@ and the DNS page shows what to set by hand.
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
+| `MAX_HTTP_HEADER_SIZE` | `65536` | Largest request header block the HTTP server accepts, in bytes (at least 16384). The relay Worker sends each message's headers in one request header, and long Gmail header chains pass Node's 16 KiB default, which would refuse the mail |
 | `DATA_DIR` | `/data` | SQLite database, blobs and backups |
 | `APP_URL` | request origin | Public URL behind a proxy; also the only origin used in password reset links (no reset mail is sent without it), and the address passkeys are bound to (without it, passkeys fail behind a proxy that terminates TLS; see [Passkeys](passkeys.md#for-administrators)) |
 | `TRUST_PROXY` | unset | Set to `true` behind a reverse proxy so the client IP is read from `X-Forwarded-For`; otherwise forwarded headers are ignored for rate limiting |

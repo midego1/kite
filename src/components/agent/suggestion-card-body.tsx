@@ -172,12 +172,12 @@ export function SuggestionBlock({
 export function SuggestionCardBody({ sections, onChanged }: SuggestionCardBodyProps) {
 	const { summary, blocks, answered } = sections;
 	return (
-		<div className="px-4 pb-5 sm:px-7">
+		<div className="px-4 pb-4 sm:px-7">
 			<section
 				aria-label="Kite suggestions"
 				data-suggestion-card
-				// Zero's "AI Summary" box: an indigo outline on the panel, the summary first.
-				className="rounded-xl border border-indigo-400/60 bg-indigo-500/[0.04] p-4 text-sm"
+				// A quiet box, the summary first: safety warnings are the reader's own notice and never live in here.
+				className="rounded-xl border border-neutral-200 p-3 text-sm"
 			>
 				<p className="mb-2 flex items-center gap-1.5 text-sm text-neutral-500">
 					<Sparkles aria-hidden className="h-3.5 w-3.5" />

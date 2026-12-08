@@ -3,7 +3,7 @@ import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
 import { createSharedMailbox, createSignedInAccount, shareMailbox } from "./support/auto-read";
 
-// The reader's sender authentication warning and its thread badge read only signals Kite already
+// The reader's sender authentication warning (an item of its one notice) and its thread badge read only signals Kite already
 // stores on messages.spam_signals (plus the display-name match the message detail route looks up
 // the same way automatic reading does) — nothing here re-checks authentication. Invented domains only.
 
@@ -54,7 +54,8 @@ test("failed SPF, DKIM and DMARC are shown as one calm warning, most serious fir
 	await expect(items.nth(0)).toContainText("DMARC");
 	await expect(items.nth(1)).toContainText("SPF");
 	await expect(items.nth(2)).toContainText("DKIM");
-	await expect(badge(page)).toBeVisible();
+	// The notice says it, so the sender line does not say it again.
+	await expect(badge(page)).toHaveCount(0);
 });
 
 test("a plain message with nothing to flag shows neither the warning nor the badge", async ({ page }) => {
@@ -111,9 +112,7 @@ test("a Reply-To on a subdomain of the sender's own domain is not a different do
 	await expect(badge(page)).toHaveCount(0);
 });
 
-test("the open message's badge is a labelled image and a focus stop; a long sender name does not clip it at 375px", async ({
-	page,
-}) => {
+test("at 375px a long sender name and the warning fit, and the reasons open under Why?", async ({ page }) => {
 	const token = uniqueToken("longname");
 	const domain = `${token}.invalid`;
 	const subject = `Account notice ${token}`;
@@ -132,25 +131,17 @@ test("the open message's badge is a labelled image and a focus stop; a long send
 
 	await page.setViewportSize({ width: 375, height: 812 });
 	await page.goto(`/inbox/${messageId}`);
-	const pill = badge(page);
-	await expect(pill).toBeVisible();
-	await expect(pill).toHaveAttribute("role", "img");
-	await expect(pill).toHaveAttribute("tabindex", "0");
-	await expect(pill).toHaveAttribute("aria-label", /sender authentication/);
-	const box = await pill.boundingBox();
-	expect(box, "badge has a box").not.toBeNull();
+	const banner = warningBanner(page);
+	await expect(banner).toBeVisible();
+	await expect(badge(page)).toHaveCount(0);
+	const box = await banner.boundingBox();
 	expect(box!.x).toBeGreaterThanOrEqual(0);
 	expect(box!.x + box!.width).toBeLessThanOrEqual(375);
-	// And inside the sender line's own clipping box, which is what cut it off before.
-	const inLine = await pill.evaluate((element) => {
-		const line = element.closest("p")!.getBoundingClientRect();
-		const own = element.getBoundingClientRect();
-		return own.left >= line.left - 0.5 && own.right <= line.right + 0.5;
-	});
-	expect(inLine, "badge inside the sender line").toBe(true);
-	// The pill keeps its full width; the name gives way, not the badge.
-	const text = await pill.locator("span").last().boundingBox();
-	expect(text!.width).toBeGreaterThan(40);
+	// The first reason shows; the others are there for a screen reader until Why? opens them.
+	await expect(banner.locator("li")).toHaveCount(3);
+	await expect(banner.locator("li.sr-only")).toHaveCount(2);
+	await banner.getByRole("button", { name: /^Why\?/ }).click();
+	await expect(banner.locator("li.sr-only")).toHaveCount(0);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
 		true,
 	);
@@ -177,6 +168,8 @@ test("a display name reused from a trusted contact is named with the contact it 
 	const banner = warningBanner(page);
 	await expect(banner).toBeVisible();
 	await expect(banner).toContainText(contactAddress);
+	// Posing as a contact is danger on its own, with no phishing warning behind it.
+	await expect(banner).toHaveAttribute("data-notice-tone", "danger");
 });
 
 test("a passing DMARC check outweighs a failed SPF check, as for a forwarder or a mailing list", async ({ page }) => {

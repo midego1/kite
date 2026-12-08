@@ -31,13 +31,7 @@ async function takeBackSend(messageId: string): Promise<string | null> {
  * Reader banner for a message that is still waiting to go out or failed to: when it goes out and, for its author,
  * Cancel send (back into Drafts, private again) and Edit (the same, opened in the composer).
  */
-export function SendStateBanner({
-	message,
-	alignWide,
-}: {
-	message: Pick<Message, "id" | "sendState" | "createdAt">;
-	alignWide: boolean;
-}) {
+export function SendStateBanner({ message }: { message: Pick<Message, "id" | "sendState" | "createdAt"> }) {
 	const t = useT();
 	const router = useRouter();
 	const [pending, setPending] = useState(false);
@@ -83,34 +77,32 @@ export function SendStateBanner({
 				: t("Scheduled send");
 
 	return (
-		<div className={alignWide ? "px-3 sm:px-6 sm:ps-16" : "px-3 sm:px-6 sm:ps-10"}>
-			<div
-				role="region"
-				aria-label={regionName}
-				className={
-					alarming
-						? "my-2 flex flex-wrap items-center gap-3 rounded-2xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-neutral-800"
-						: "my-2 flex flex-wrap items-center gap-3 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-neutral-800"
-				}
-			>
-				<Icon
-					className={alarming ? "h-4 w-4 shrink-0 text-red-700" : "h-4 w-4 shrink-0 text-blue-700"}
-					aria-hidden="true"
-				/>
-				<p className="min-w-0 flex-1">{text}</p>
-				{actions && (
-					<div className="flex gap-2">
-						{!stuck && (
-							<Button type="button" size="sm" disabled={pending} onClick={() => void takeBack(true)}>
-								{failed ? t("Edit and resend") : t("Edit")}
-							</Button>
-						)}
-						<Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void takeBack(false)}>
-							{canCancel ? t("Cancel send") : t("Move to Drafts")}
+		<div
+			role="region"
+			aria-label={regionName}
+			className={
+				alarming
+					? "mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-neutral-800"
+					: "mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-neutral-800"
+			}
+		>
+			<Icon
+				className={alarming ? "h-4 w-4 shrink-0 text-red-700" : "h-4 w-4 shrink-0 text-blue-700"}
+				aria-hidden="true"
+			/>
+			<p className="min-w-0 flex-1">{text}</p>
+			{actions && (
+				<div className="flex gap-2">
+					{!stuck && (
+						<Button type="button" size="sm" disabled={pending} onClick={() => void takeBack(true)}>
+							{failed ? t("Edit and resend") : t("Edit")}
 						</Button>
-					</div>
-				)}
-			</div>
+					)}
+					<Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void takeBack(false)}>
+						{canCancel ? t("Cancel send") : t("Move to Drafts")}
+					</Button>
+				</div>
+			)}
 		</div>
 	);
 }

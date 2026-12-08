@@ -2076,6 +2076,30 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// The new design composer: an address that is not complete, explained under its field.
+		name: "2026-12-08-new-inbox-compose-light",
+		theme: "light",
+		viewport: { width: 1280, height: 780 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("button", { name: "Compose new email" }).click();
+			const composer = page.getByRole("region", { name: "Compose message" });
+			const to = composer.getByLabel("To", { exact: true });
+			await to.fill("sofia@northwind");
+			await to.press("Enter");
+			await composer.getByLabel("Subject").fill("Notes from Thursday");
+			await composer
+				.getByRole("textbox", { name: "Message body" })
+				.fill("Hi Sofia, here are the notes. The venue is booked for the 14th.");
+			await composer.getByRole("button", { name: "Send", exact: true }).click();
+			await expect(composer.getByRole("alert")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

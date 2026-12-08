@@ -24,6 +24,7 @@ export function RecipientInput({
 	disabled,
 	required,
 	autoFocus,
+	errorId,
 	trailing,
 }: RecipientInputProps) {
 	const t = useT();
@@ -52,10 +53,11 @@ export function RecipientInput({
 
 	return (
 		<div
+			data-compose-field=""
 			className="flex min-h-9 items-center gap-2 border-b border-neutral-100 px-4 py-1"
 			onClick={() => inputRef.current?.focus()}
 		>
-			<Label htmlFor={id} className="w-8 shrink-0 text-sm text-neutral-500">
+			<Label htmlFor={id} data-compose-label="" className="w-8 shrink-0 text-sm text-neutral-500">
 				{label}
 			</Label>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -109,6 +111,8 @@ export function RecipientInput({
 					disabled={disabled}
 					// Native `required` would block submit while chips exist; the form checks itself.
 					aria-required={required}
+					aria-invalid={errorId ? true : undefined}
+					aria-describedby={errorId}
 					className="h-7 min-w-32 flex-1 border-0 bg-transparent p-0 text-sm outline-none placeholder:text-neutral-400 disabled:cursor-not-allowed"
 				/>
 			</div>

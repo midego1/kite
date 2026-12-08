@@ -98,7 +98,7 @@
 }
 
 :root[data-design="glass"] [data-area="calendar"] .cal-now > * {
-	background-color: var(--indigo);
+	background-color: var(--indigo) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] .cal-month-day {
@@ -120,8 +120,8 @@
 }
 
 :root[data-design="glass"] [data-area="calendar"] .cal-date[aria-current="date"] {
-	background-color: var(--indigo);
-	color: var(--glass-float);
+	background-color: var(--indigo) !important;
+	color: var(--glass-float) !important;
 	font-weight: 700;
 }
 
@@ -138,36 +138,38 @@
 /* ---------- events ---------- */
 
 /* A wash of the event's colour with the page's ink, and the colour itself in the bar: it reads in both themes,
-   whatever colour was chosen. A past event is fainter. A tentative one keeps its dashed outline. */
+   whatever colour was chosen. A past event is fainter. A tentative one keeps its dashed outline.
+   `!important`: the blocks keep their classic fill utilities, which the dark theme and the Kite style recolour with
+   selectors no reasonable one here would outrank (globals.css). */
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip) {
 	border-radius: var(--r-seg);
-	background-color: color-mix(in srgb, var(--event) 20%, var(--field-focus));
-	color: var(--ink);
+	background-color: color-mix(in srgb, var(--event) 20%, var(--field-focus)) !important;
+	color: var(--ink) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip) * {
-	color: inherit;
+	color: inherit !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip):not(.border-dashed) {
-	border-color: color-mix(in srgb, var(--event) 34%, transparent);
+	border-color: color-mix(in srgb, var(--event) 34%, transparent) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip).border-dashed {
-	border-color: color-mix(in srgb, var(--event) 70%, var(--ink));
+	border-color: color-mix(in srgb, var(--event) 70%, var(--ink)) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip)[data-past] {
-	background-color: color-mix(in srgb, var(--event) 8%, var(--field-focus));
-	color: var(--ink-2);
+	background-color: color-mix(in srgb, var(--event) 8%, var(--field-focus)) !important;
+	color: var(--ink-2) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] .cal-event-bar {
-	background-color: color-mix(in srgb, var(--event) var(--swatch-share), var(--swatch-toward));
+	background-color: color-mix(in srgb, var(--event) var(--swatch-share), var(--swatch-toward)) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] .cal-chip:hover {
-	background-color: color-mix(in srgb, var(--event) 30%, var(--field-focus));
+	background-color: color-mix(in srgb, var(--event) 30%, var(--field-focus)) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip):focus-visible {
@@ -200,8 +202,8 @@
 }
 
 :root[data-design="glass"] [data-area="calendar"].cal-picker .cal-picker-day[aria-pressed="true"] {
-	background-color: var(--indigo);
-	color: var(--glass-float);
+	background-color: var(--indigo) !important;
+	color: var(--glass-float) !important;
 }
 
 /* ---------- the event editor ---------- */
@@ -251,7 +253,12 @@
 
 /* ---------- upcoming ---------- */
 
+/* It stays at the top of the list while its day scrolls under it, so it is solid; as wide as a row, so it reads as a
+   label of the rows and not as a stripe across the sheet. */
 :root[data-design="glass"] [data-area="calendar"] .cal-day-label {
+	margin-inline: -0.5rem;
+	padding-inline: 0.5rem;
+	border-radius: var(--r-ctl);
 	background-color: var(--glass-float);
 	color: var(--ink-2);
 	font-family: var(--cond);
@@ -313,8 +320,8 @@
 
 :root[data-design="glass"] [data-area="calendar"] .cal-check[data-on] {
 	border-color: var(--indigo);
-	background-color: var(--indigo);
-	color: var(--glass-float);
+	background-color: var(--indigo) !important;
+	color: var(--glass-float) !important;
 }
 
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-name:hover, .cal-link) {

@@ -517,6 +517,14 @@
 	font-variant-numeric: tabular-nums;
 }
 
+/*
+ * The chart's figures sit at fixed places in the sky, so behind the mail views' panes one ends up cut in half in the
+ * gap between two sheets. The lines stay; the figures are left to pages without panes over them.
+ */
+:root[data-inbox="glass"] .glass-pressures {
+	display: none;
+}
+
 :is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-kite {
 	--kw: clamp(84px, 9vw, 128px);
 	position: absolute;

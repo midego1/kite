@@ -2,6 +2,7 @@ import { expect, type APIRequestContext, type Page } from "@playwright/test";
 // Renamed: called from a plain function, the `use` prefix would read as a React hook to the linter.
 import { fakeProviderSettings, useFakeProvider as switchToFakeProvider } from "../../e2e/support/agent";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
+import { sql } from "../../e2e/support/drive";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import { FAKE_SCENARIOS } from "../../e2e/support/fake-model-scenarios";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
@@ -99,6 +100,51 @@ const READ_SUBJECTS = [
 	NEWSLETTER.subject,
 ];
 
+/**
+ * What the shots and the tour take as now: lunchtime today, in the one hour no demo event covers, so the calendar's
+ * now line crosses no title. Their browser clock stands still there, in UTC.
+ */
+export const DEMO_NOW = new Date(new Date().setUTCHours(12, 36, 0, 0));
+
+/** When each message arrived: days before today and the UTC time, newest first, which is the order of the list. */
+const ARRIVED: [subjectOrMessageId: string, daysAgo: number, time: string][] = [
+	[THREAD[2]!.messageId, 0, "12:14"],
+	[WARNING_MAIL.subject, 0, "11:52"],
+	["Signed pilot agreement", 0, "11:03"],
+	[THREAD[1]!.messageId, 0, "09:41"],
+	[NEWSLETTER.subject, 0, "09:15"],
+	["Photos from the Lisbon offsite", 0, "08:07"],
+	["Standup notes and who is on call", 1, "17:36"],
+	[THREAD[0]!.messageId, 1, "16:05"],
+	["Is there a plan for small teams?", 1, "15:12"],
+	["Partnership idea for spring", 1, "11:48"],
+	["Quick question about API rate limits", 1, "09:21"],
+	["Design review notes for the new onboarding flow", 2, "16:44"],
+	["Offsite agenda and travel details", 2, "10:05"],
+	["Scheduled maintenance this Saturday", 3, "14:30"],
+	["Quarterly support metrics", 3, "09:55"],
+	["Your order #4821 has shipped", 4, "18:20"],
+	["Your October invoice is ready", 5, "08:02"],
+];
+
+/**
+ * Delivery stamps mail with the moment it arrives, which would date the whole demo inbox to one minute. This spreads
+ * it over the last days in the local database, and moves the e2e seed's own mail a week back, below it. Safe to run
+ * again on a server that is already seeded.
+ */
+function spreadArrivalTimes(): void {
+	const day = 86_400;
+	const now = Math.floor(DEMO_NOW.getTime() / 1000);
+	const midnight = now - (now % day);
+	const updates = ARRIVED.map(([key, daysAgo, time]) => {
+		const [hours, minutes] = time.split(":").map(Number);
+		const at = midnight - daysAgo * day + hours! * 3600 + minutes! * 60;
+		const column = key.startsWith("<") ? "provider_message_id" : "subject";
+		return `UPDATE messages SET created_at = ${at} WHERE ${column} = '${key}'`;
+	});
+	sql([`UPDATE messages SET created_at = created_at - ${7 * day} WHERE created_at > ${now - 6 * day}`, ...updates].join("; "));
+}
+
 const plain = (html: string) =>
 	html
 		.replace(/<[^>]*>/g, " ")
@@ -119,6 +165,7 @@ export async function seedHeroData(): Promise<void> {
 		for (const mail of SHARED_MAIL) await deliver(api, mail);
 		for (const mail of [...EXTRA_MAIL, WARNING_MAIL]) await deliver(api, { ...mail, to: SUPPORT_TO });
 	});
+	spreadArrivalTimes();
 }
 
 /**
@@ -216,7 +263,7 @@ function connectedAccount(id: string, preset: "gmail" | "icloud", label: string,
 	const presetLabel = preset === "gmail" ? "Gmail" : "iCloud Mail";
 	const host = preset === "gmail" ? "imap.gmail.com" : "imap.mail.me.com";
 	const smtp = preset === "gmail" ? "smtp.gmail.com" : "smtp.mail.me.com";
-	const now = Date.now();
+	const now = DEMO_NOW.getTime();
 	return {
 		id,
 		label,

@@ -11,6 +11,7 @@ const SETTINGS_ROUTES: { path: string; heading: string }[] = [
 	{ path: "/settings/composing", heading: "Composing" },
 	{ path: "/settings/notifications", heading: "Notifications" },
 	{ path: "/settings/rules", heading: "Rules & routing" },
+	{ path: "/settings/bounced-addresses", heading: "Bounced addresses" },
 	{ path: "/settings/connected-accounts", heading: "Connected accounts" },
 	{ path: "/settings/app-passwords", heading: "App passwords" },
 	{ path: "/settings/api-keys", heading: "API keys" },

@@ -59,6 +59,7 @@ test("Settings holds the Account, Mail, Integrations and Data groups, and no adm
 		"/settings/composing",
 		"/settings/notifications",
 		"/settings/rules",
+		"/settings/bounced-addresses",
 		"/settings/mailboxes",
 		"/settings/connected-accounts",
 		"/settings/app-passwords",

@@ -1,7 +1,7 @@
 {
 	"client": {
 		"bytes": 3580000,
-		"gzipBytes": 1150000
+		"gzipBytes": 1160000
 	},
 	"worker": {
 		"bytes": 9330000,

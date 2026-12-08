@@ -19,7 +19,7 @@ Only people with full access to the mailbox can change the settings or decide on
 - **Hold in the Screener** (the default). Mail from new senders is held out of the Inbox and appears only under **Screener** in the sidebar's **More** section (whose heading shows the count while it is folded), with a count of waiting messages. The Screener item appears only while the mailbox has the Screener on in this mode, or while mail is still waiting there.
 - **Deliver to the Inbox**. Mail from new senders arrives in the Inbox as usual, with a **New sender** mark and **Approve** and **Deny** buttons in the row. Approving removes the mark from every message from that sender.
 
-In both modes the reader shows a **New sender** bar above a waiting message with **Approve** and **Deny**.
+In both modes the reader's notice offers **Approve** and **Deny** for a waiting message (**New sender**), under **Why?** when something more serious leads the notice.
 
 ## Approving and denying
 
@@ -65,6 +65,6 @@ The Screener is managed through the signed-in session API; it is not part of `/a
 | `POST` | `/api/screener/senders` | `{ mailboxId, address, decision }` with decision `approved` or `denied` |
 | `DELETE` | `/api/screener/senders` | `{ mailboxId, address, restoreMessageIds? }` forgets a decision; the ids put mail an approval released back |
 | `POST` | `/api/screener/approve-sent` | Approve everyone the mailbox has written to |
-| `GET` | `/api/screener/message?messageId=` | Whether the reader shows the New sender bar for a message |
+| `GET` | `/api/screener/message?messageId=` | Whether the reader shows the New sender notice for a message |
 
 Mailbox lists (`GET /api/mailboxes`) include each mailbox's `screener` settings, or `null` when it has none, and message lists mark waiting rows with `screenerPending: true`.

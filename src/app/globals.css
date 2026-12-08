@@ -1655,3 +1655,76 @@ html[data-composer="docked-aside"] {
 html[lang="ar"] [class*="tracking-"] {
 	letter-spacing: normal;
 }
+
+/* The reader's one notice, in both designs: an icon, then the sentence with its actions beside it or, where they
+   would squeeze it, below; what is folded under "Why?" takes the full width. */
+.reader-notice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: start;
+	gap: 0.5rem 0.75rem;
+}
+
+.reader-notice-main {
+	display: flex;
+	min-width: 0;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 0.75rem;
+}
+
+.reader-notice-main > .reader-notice-text,
+.reader-notice-main > .glass-notice-text {
+	min-width: 0;
+	flex: 1 1 24rem;
+	overflow-wrap: anywhere;
+}
+
+.reader-notice-text > p {
+	display: inline;
+}
+
+.reader-notice-actions,
+.reader-notice-main > .glass-notice-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem;
+}
+
+.reader-notice-fold {
+	flex-basis: 100%;
+}
+
+.reader-notice-reasons {
+	margin-block-start: 0.125rem;
+}
+
+.reader-notice-why {
+	display: flex;
+	align-items: baseline;
+	gap: 0.375rem;
+	margin-block-start: 0.25rem;
+	font-weight: 600;
+	text-align: start;
+}
+
+.reader-notice-also {
+	min-width: 0;
+	font-weight: 400;
+}
+
+.reader-notice-why > svg {
+	align-self: center;
+}
+
+.reader-notice-item {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.375rem 0.75rem;
+	margin-block-start: 0.5rem;
+	padding-block-start: 0.5rem;
+	border-block-start: 1px solid color-mix(in srgb, currentcolor 18%, transparent);
+}

@@ -2098,6 +2098,23 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// Side by side below 1200px has no reader column, so its sky has clouds and no kite behind a lane.
+		name: "2026-12-08-side-by-side-narrow-sky",
+		theme: "light",
+		viewport: { width: 1100, height: 760 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass&view=lanes");
+			const lanes = page.getByRole("group", { name: "Mailboxes side by side" });
+			await expect(lanes.locator("[data-message-row]").first()).toBeVisible();
+			await expect(lanes.locator("[data-lane-count]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await expect(page.locator("canvas.pixel-sky")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page.locator("body");
+		},
+	},
+	{
 		// The new design's rail: each mailbox with its own Inbox unread, All mailboxes with theirs added up.
 		name: "2026-12-08-rail-mailbox-inbox-counts",
 		theme: "light",

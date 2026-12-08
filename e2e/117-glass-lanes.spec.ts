@@ -444,6 +444,13 @@ test("the sky's kite flies in the reader's column beside the lanes, not behind o
 	await expect.poll(async () => (await kite()).first).toBeGreaterThanOrEqual(reader.x);
 	expect((await kite()).last).toBeLessThanOrEqual(reader.x + reader.width);
 
+	// Below 1200px there is no reader column, so the lanes' sky has no kite at all.
+	const wide = page.viewportSize()!;
+	await page.setViewportSize({ width: 1100, height: wide.height });
+	await expect.poll(async () => (await kite()).last).toBe(0);
+	await page.setViewportSize(wide);
+	await expect.poll(async () => (await kite()).first).toBeGreaterThanOrEqual(reader.x);
+
 	// The list view keeps the sky's own place for it, further from the end edge.
 	await page.locator("body").press("v");
 	await expect(lanes(page)).toHaveCount(0);

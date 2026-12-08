@@ -145,6 +145,34 @@ function spreadArrivalTimes(): void {
 	sql([`UPDATE messages SET created_at = created_at - ${7 * day} WHERE created_at > ${now - 6 * day}`, ...updates].join("; "));
 }
 
+/** When each Drive folder and file was last changed, in days before today and the UTC time. */
+const DRIVE_CHANGED: [name: string, daysAgo: number, time: string][] = [
+	["Brand assets", 19, "14:10"],
+	["Contracts", 33, "09:24"],
+	["Offsite Lisbon", 6, "17:02"],
+	["Receipts 2026", 12, "11:37"],
+	["Launch plan.pdf", 0, "10:18"],
+	["Onboarding flow review.pdf", 2, "15:46"],
+	["Offsite agenda.docx", 5, "09:12"],
+	["Product walkthrough.mp4", 9, "16:30"],
+	["Quarterly support metrics.xlsx", 3, "10:41"],
+	["Team photo.jpg", 26, "13:05"],
+	["Welcome email draft.txt", 1, "11:20"],
+];
+
+/** The uploads all happen at seeding time, which would give every Drive row the same date. Safe to run again. */
+function spreadDriveDates(): void {
+	const day = 86_400;
+	const now = Math.floor(DEMO_NOW.getTime() / 1000);
+	const midnight = now - (now % day);
+	const updates = DRIVE_CHANGED.map(([name, daysAgo, time]) => {
+		const [hours, minutes] = time.split(":").map(Number);
+		const at = midnight - daysAgo * day + hours! * 3600 + minutes! * 60;
+		return `UPDATE drive_items SET created_at = ${at}, updated_at = ${at} WHERE name = '${name}'`;
+	});
+	sql(updates.join("; "));
+}
+
 const plain = (html: string) =>
 	html
 		.replace(/<[^>]*>/g, " ")
@@ -166,6 +194,7 @@ export async function seedHeroData(): Promise<void> {
 		for (const mail of [...EXTRA_MAIL, WARNING_MAIL]) await deliver(api, { ...mail, to: SUPPORT_TO });
 	});
 	spreadArrivalTimes();
+	spreadDriveDates();
 }
 
 /**

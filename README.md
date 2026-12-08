@@ -20,7 +20,7 @@ The tour and the mail screenshots below show the new inbox design, a preview you
 
 <!-- Inline video: to play the tour on this page, drag docs/assets/readme/tour.mp4 onto the empty line below in the github.com editor. -->
 
-[Download the full tour (MP4, 1.8 MB)](docs/assets/readme/tour.mp4)
+[Download the full tour (MP4, 1.8 MB)](docs/assets/readme/tour.mp4?raw=true)
 
 </div>
 
@@ -344,7 +344,7 @@ The images in this README are in `docs/assets/readme/` and are made by scripts, 
 
 - `npm run screenshots -- readme.capture` takes the screenshots in light and dark (`scripts/screenshots/readme.capture.ts`), in a 1440x900 window at 2x, saved as WebP 1600 px wide. The assistant's chat and the connected accounts come from fixed demo data (`demo-mocks.ts`, `demo-hero-data.ts`).
 - `npm run demo:record` records the tour at the top: `scripts/screenshots/demo.capture.ts` plays the scenes once in light and once in dark, `screencast.ts` captures sharp frames and leaves out the waits for the app, and `encode-demo.mjs` writes `tour.mp4` and the two animated previews. It needs ffmpeg 5 or newer on the path or in `FFMPEG_PATH` (for example the binary of the `ffmpeg-static` npm package). Change a scene in `demo.capture.ts`, run the command and check the printed timeline.
-- `npm run social:preview` renders the 1280x640 repository social preview (`docs/assets/social-preview.png`).
+- `npm run social:preview` renders the 1280x640 repository social preview (`docs/assets/social-preview.png`) and the smaller copy the app serves for link previews (`public/social-preview.jpg`). The card's inbox picture is `docs/assets/readme/inbox-light.webp`, so run it after the screenshots.
 
 ### Checks and CI
 

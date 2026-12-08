@@ -11,6 +11,12 @@ import { listAccessibleMailboxIdSet } from "./access";
 import type { JmapContext } from "./types";
 
 const UPLOAD_PREFIX = "jmap-uploads";
+/** The ids `storeUpload` hands out (`newId("upl")`); anything else, such as a `../` segment, could name a key outside the user's prefix. */
+const UPLOAD_ID = /^upl_[\w-]+$/;
+
+function isUploadId(uploadId: string): boolean {
+	return UPLOAD_ID.test(uploadId);
+}
 
 /** Uploads are namespaced by user, so only the account that stored one can read it. */
 function uploadKey(ctx: JmapContext, uploadId: string): string {
@@ -29,6 +35,7 @@ export async function storeUpload(ctx: JmapContext, body: ArrayBuffer, type: str
 }
 
 export async function readUpload(ctx: JmapContext, uploadId: string) {
+	if (!isUploadId(uploadId)) return null;
 	const object = await ctx.env.BUCKET.get(uploadKey(ctx, uploadId));
 	if (!object) return null;
 	return {
@@ -40,6 +47,7 @@ export async function readUpload(ctx: JmapContext, uploadId: string) {
 
 /** Drop an upload once a message owns its bytes. */
 export async function deleteUpload(ctx: JmapContext, uploadId: string): Promise<void> {
+	if (!isUploadId(uploadId)) return;
 	await ctx.env.BUCKET.delete(uploadKey(ctx, uploadId));
 }
 

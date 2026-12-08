@@ -29,6 +29,7 @@ import { isMailboxPurgeMessage } from "./src/lib/mailboxes/delete-utils";
 import { resolveIncomingMail, forwardMessage, NO_ROUTE, NO_ROUTE_REJECT_REASON } from "./src/lib/email/incoming";
 import { getUserFromSession } from "./src/lib/auth/session";
 import { getSessionTokenFromRequest } from "./src/lib/realtime/utils";
+import { realtimeSessionKey } from "./src/lib/realtime/sessions";
 import { inboundAttachmentLimitReasonFromRaw } from "./src/lib/email/inbound-attachments";
 import { hasValidSessionMutationOrigin } from "./src/lib/auth/origin";
 import { checkCsrf } from "./src/lib/security/csrf";
@@ -127,14 +128,17 @@ async function handleFetch(request: Request, env: CloudflareEnv, ctx: ExecutionC
 			return new Response("Invalid origin", { status: 403 });
 		}
 
-		const user = await getUserFromSession(env, getSessionTokenFromRequest(request));
-		if (!user || user.disabled) {
+		const token = getSessionTokenFromRequest(request);
+		const user = await getUserFromSession(env, token);
+		if (!token || !user || user.disabled) {
 			return new Response("Unauthorized", { status: 401 });
 		}
 
 		const hub = env.REALTIME.getByName(user.id);
 		const hubRequest = new Request("https://kite-realtime/connect", request);
 		hubRequest.headers.set("X-Kite-Realtime-User", user.id);
+		// The hub checks this session is still live before it sends the socket anything.
+		hubRequest.headers.set("X-Kite-Realtime-Session", await realtimeSessionKey(token));
 		return hub.fetch(hubRequest);
 	}
 

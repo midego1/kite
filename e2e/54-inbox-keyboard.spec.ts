@@ -99,7 +99,9 @@ test("e archives and # trashes the focused row or the open email", async ({ page
 	await rowLink(page, open).click();
 	await expect(page.getByRole("heading", { level: 1, name: open })).toBeVisible();
 	await page.keyboard.press("e");
-	await expect(page).toHaveURL(/\/inbox$/);
+	// The reader goes on to the next message instead of closing (auto-advance).
+	await expect(page.getByRole("heading", { level: 1, name: open })).toHaveCount(0);
+	await expect(page).toHaveURL(/\/inbox(\/msg_[\w-]+)?$/);
 	await expect(rowLink(page, open)).toHaveCount(0);
 
 	await page.goto("/archived");

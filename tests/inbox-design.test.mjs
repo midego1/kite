@@ -452,7 +452,6 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	// Keyframes cannot be scoped, so their names carry the prefix instead.
 	const keyframes = /@keyframes\s+([\w-]+)\s*\{(?:[^{}]*\{[^}]*\})*\s*\}/g;
 	const names = [...css.matchAll(keyframes)].map((frame) => frame[1]);
-	assert.ok(names.length > 0);
 	for (const name of names) assert.match(name, /^glass-/);
 	const rules = css
 		.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, "")
@@ -495,11 +494,12 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	for (const [, selector, body] of rules.matchAll(/([^{}]+)\{([^{}]*)\}/g))
 		if (/--color-[\w-]+\s*:/.test(body)) assert.match(selector, /\[data-rail-ink\]/, "no palette-wide remap");
 
-	// Reduced motion stills the sky and the sheets only: spinners and skeletons keep moving.
+	// Reduced motion stills the sheets only (the sky's canvas draws one frame by itself): spinners and skeletons keep
+	// moving.
 	const reduced = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([^{}]*)\{/)[1];
 	assert.deepEqual(
 		splitSelectors(reduced).map((selector) => selector.replace(SCOPED, "").trim()),
-		[".glass-sky *", "[data-glass-sheet]", "[data-glass-sheet]::before"],
+		["[data-glass-sheet]", "[data-glass-sheet]::before"],
 	);
 	assert.match(
 		css,

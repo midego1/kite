@@ -8,6 +8,16 @@ import { apiContext } from "./support/helpers";
 /** The blur of the sheet's surface, which sits on its ::before layer. */
 const blurOf = (sheet: Locator) => sheet.evaluate((element) => getComputedStyle(element, "::before").backdropFilter);
 
+/** Where the still sky's kite starts, in CSS pixels, or -1: only the kite, its tail and its bows are painted opaque. */
+const kiteStart = (page: Page) =>
+	page.locator(".glass-sky canvas.pixel-sky").evaluate((element: HTMLCanvasElement) => {
+		const { data } = element.getContext("2d")!.getImageData(0, 0, element.width, element.height);
+		let first = element.width;
+		for (let i = 3; i < data.length; i += 4) if (data[i] === 255) first = Math.min(first, (i >> 2) % element.width);
+		const box = element.getBoundingClientRect();
+		return first === element.width ? -1 : box.left + (first * box.width) / element.width;
+	});
+
 const fitsWidth = (page: Page) =>
 	page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
@@ -32,6 +42,27 @@ test("a missing page is a sheet of glass, fits a narrow phone and drops the blur
 			features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
 		});
 		await expect.poll(() => blurOf(sheet)).toBe("none");
+	} finally {
+		await visitor.close();
+	}
+});
+
+test("a public page has no rail, so its pixel clouds reach the start edge", async ({ browser }) => {
+	const visitor = await browser.newContext({ baseURL: BASE_URL, storageState: { cookies: [], origins: [] } });
+	try {
+		const page = await visitor.newPage();
+		await page.goto("/no-such-page");
+		const canvas = page.locator(".glass-sky canvas.pixel-sky");
+		await expect(canvas).toBeAttached();
+		// Behind the app's rail nothing is painted in the first 270px; here cloud is.
+		await expect
+			.poll(() =>
+				canvas.evaluate((element: HTMLCanvasElement) => {
+					const { data } = element.getContext("2d")!.getImageData(0, 0, 40, element.height);
+					return data.some((value, index) => index % 4 === 3 && value > 0);
+				}),
+			)
+			.toBe(true);
 	} finally {
 		await visitor.close();
 	}
@@ -119,6 +150,11 @@ test("a booking page keeps its brand in place while it loads, and the time zone 
 		release();
 		await expect(page.getByRole("link", { name: /Short call/ })).toBeVisible();
 		expect((await brand.boundingBox())?.y).toBeCloseTo(whileLoading!.y, 0);
+
+		// At 1000px the 672px sheet leaves just room for the kite: all of it flies beside the sheet, none under its edge.
+		await page.setViewportSize({ width: 1000, height: 800 });
+		const sheet = (await page.getByRole("main").boundingBox())!;
+		await expect.poll(() => kiteStart(page)).toBeGreaterThanOrEqual(sheet.x + sheet.width);
 
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto(`/c/${username}/short-call`);

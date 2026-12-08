@@ -57,7 +57,6 @@
 		"src/lib/email/mime-index-utils.ts",
 		"src/lib/storage/object-classes-utils.ts",
 		"src/lib/storage/s3-utils.ts",
-		"src/lib/storage/object-key-utils.ts",
 		"src/lib/storage/s3-presets-utils.ts",
 		"src/lib/storage/endpoint-utils.ts",
 		"src/lib/storage/config-utils.ts",
@@ -343,6 +342,7 @@
 		"src/lib/semantic/fusion-utils.ts"
 	],
 	"ungated": {
+		"src/lib/storage/object-key-utils.ts": "one-function guard; Node's lcov omits the function in runs that call it but lists it at 0 in runs that only bundle it through the S3 client, so the merged function count reads 0% (tests/jmap-upload-ids.test.mjs and tests/file-bucket-multipart.test.mjs cover both outcomes)",
 		"src/lib/auth/passkey-client-utils.ts": "Browser WebAuthn glue around navigator.credentials and ArrayBuffers; covered by e2e/107-passkeys.spec.ts with the virtual authenticator.",
 		"src/lib/finance/payment-keywords-utils.ts": "Only phrase lists and regular expressions; tests/finance-payments-detect.test.mjs runs them through detectPayment.",
 		"src/lib/agent/fixed-rules-utils.ts": "Only the two prompt rule strings; the prompt fixture tests pin their text byte for byte.",

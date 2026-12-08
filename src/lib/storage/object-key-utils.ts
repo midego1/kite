@@ -4,6 +4,7 @@
  * segments, so the key would name a different object (adapted from Mailflare 26c461ca).
  */
 export function assertPlainObjectKey(key: string): void {
-	// One regex and no callback, so every test bundle reports this as one function with one branch.
-	if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(key)) throw new Error("Object key has a . or .. segment");
+	if (key.split("/").some((part) => part === "." || part === "..")) {
+		throw new Error("Object key has a . or .. segment");
+	}
 }

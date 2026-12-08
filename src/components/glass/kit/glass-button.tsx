@@ -7,22 +7,22 @@ import type { GlassButtonProps, GlassIconButtonProps } from "./glass-button-type
  * until it is pointed at.
  */
 export const GlassButton = forwardRef<HTMLButtonElement, GlassButtonProps>(function GlassButton(
-	{ variant = "default", type = "button", className, ...props },
+	{ variant = "default", className, ...props },
 	ref,
 ) {
-	return <button {...props} ref={ref} type={type} data-variant={variant} className={clsx("glass-btn", className)} />;
+	return <button {...props} ref={ref} type="button" data-variant={variant} className={clsx("glass-btn", className)} />;
 });
 
 /** A square button holding one icon. `label` is its name for assistive technology; the icon itself is decorative. */
 export const GlassIconButton = forwardRef<HTMLButtonElement, GlassIconButtonProps>(function GlassIconButton(
-	{ label, variant = "quiet", type = "button", className, ...props },
+	{ label, variant = "quiet", className, ...props },
 	ref,
 ) {
 	return (
 		<button
 			{...props}
 			ref={ref}
-			type={type}
+			type="button"
 			aria-label={label}
 			data-variant={variant}
 			className={clsx("glass-tool", className)}

@@ -25,7 +25,7 @@ added to `isMailViewPath` (`src/components/inbox-design-utils.ts`) or get its ow
 | Component | What it is | Props worth knowing |
 | --- | --- | --- |
 | `GlassSheet` | A pane of glass over the sky; the same element with classic classes when the design is off | `depth` (`far` rail, `middle` list, `near` reading, `clear` empty, `float` above), `as`, `classicClassName`, `glassClassName`, `enabled` |
-| `GlassButton` | A button with words | `variant`: `default`, `primary`, `quiet`; all button attributes |
+| `GlassButton` | A button with words | `variant`: `default`, `primary`, `quiet`; button attributes except `type` (always `button`) |
 | `GlassIconButton` | A square button with one icon | `label` (required, read aloud), `variant`: `quiet`, `primary` |
 | `GlassIcon` | One line icon of the design | `name`, `size` in rem |
 | `GlassKey` | A key cap | children |
@@ -46,6 +46,7 @@ There is no toast in the kit yet: the smoked toasts are part of the compose work
 - Put content on a sheet, and pick the depth by how much someone reads there.
 - Pass words in, already translated. No component here calls `t()` or knows about mail, mailboxes or routes.
 - Give every icon button a `label`, and put a name next to every swatch (or in hidden text).
+- Don't submit a form with a kit button. Use `Button` from `@/components/ui/button`, which waits for the page to be interactive.
 - Use logical properties and utilities (`ms-`, `pe-`, `inset-inline-start`), so the screen mirrors.
 - Add a part to the preview page and this table when you add one, and run `tests/glass-contrast.test.mjs` after
   changing a token.

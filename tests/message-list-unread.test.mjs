@@ -16,7 +16,11 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { GET as listMessages } from "./src/app/api/messages/route.ts";
-			export { affectsInboxUnreadCount, getInboxUnreadDelta, groupThreadMembers, withOpenedRead, withReadState } from "./src/lib/messages/thread-unread-utils.ts";
+			export { affectsInboxUnreadCount, groupThreadMembers, withOpenedRead, withReadState } from "./src/lib/messages/thread-unread-utils.ts";
+			import { getInboxUnreadChange } from "./src/lib/messages/thread-unread-utils.ts";
+			// The Inbox count's change as one number, as the list moved it before the per-mailbox split.
+			export const getInboxUnreadDelta = (rows, readValue, affectsInbox) =>
+				getInboxUnreadChange(rows, readValue, affectsInbox)?.inboxUnreadDelta ?? 0;
 			export { assertNothingSkipped, describePermanentDeleteResult, PartialDeleteError } from "./src/lib/messages/permanent-delete-utils.ts";
 			export { clearMessageListCache, fetchMessageList, getCachedMessageList, markMessagesReadInCaches } from "./src/hooks/utils.ts";
 		`,

@@ -1,6 +1,14 @@
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, openMessage, setSendingSettings, signIn, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	openMessage,
+	setSendingSettings,
+	signIn,
+	uniqueToken,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { chooseFromPalette, expectLayoutSettings } from "./support/layout";
 import { chooseOption, expectSelectValue } from "./support/select";
 import { openAssistant } from "./support/assistant";
@@ -41,6 +49,8 @@ async function openInbox(page: Page) {
 	await page.goto("/inbox");
 	await expect(page.locator(SIDEBAR)).toBeVisible();
 	await expect(page.locator("[data-message-row]").first()).toBeVisible();
+	// The rows are drawn behind the fading startup screen, and a press on a resize handle under it is ignored.
+	await waitForStartupScreen(page);
 }
 
 /** A drag along the x axis on an element's centre. */

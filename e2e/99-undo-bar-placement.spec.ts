@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, setSendingSettings, uniqueToken } from "./support/helpers";
+import { chooseWindowOption } from "./support/composer";
 import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 // Sending closes the composer; the undo-send bar outlives it and Undo opens the held message again. While a composer
@@ -112,7 +113,7 @@ test.describe("the undo-send bar", () => {
 			await page.setViewportSize({ width: 1700, height: 900 });
 			await page.goto("/inbox");
 			await openComposer(page);
-			if (mode === "expanded") await page.getByRole("button", { name: "Open composer as modal" }).click();
+			if (mode === "expanded") await chooseWindowOption(page, "Open composer as modal");
 			const subject = await fillAndSend(page);
 
 			await expect(popup(page)).toHaveCount(0);
@@ -193,7 +194,7 @@ test.describe("the undo-send bar", () => {
 				await openComposer(page);
 				await fillAndSend(page);
 				await openComposer(page);
-				await page.getByRole("button", { name: "Open composer as modal" }).click();
+				await chooseWindowOption(page, "Open composer as modal");
 				await expectBarClear(page, [popup(page)]);
 			});
 

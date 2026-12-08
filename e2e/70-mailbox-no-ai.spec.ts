@@ -131,7 +131,7 @@ test.describe("No AI for this mailbox", () => {
 			);
 			expect(fake.requests().some((request) => request.kind === "summary")).toBe(true);
 
-			// The reader and the composer say why instead of offering the features.
+			// The reader and the assistant panel say why instead of offering the features.
 			const context = await browser.newContext({ storageState: await off.api.storageState() });
 			const page = await context.newPage();
 			await suppressMailboxTour(page);

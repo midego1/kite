@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { mockAssistant } from "./support/assistant-mock";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, uniqueToken } from "./support/helpers";
+import { apiContext, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { chooseListAction, listActionsButton, selectAllCheckbox } from "./support/list-header";
 import { PALETTE_PLACEHOLDER } from "./support/module-flows";
 import { turnShortcutsOff } from "./support/nav";
@@ -42,7 +42,7 @@ async function openList(
 	await expect(page.locator("html")).toHaveAttribute("data-style", style);
 	await expect(listActionsButton(page)).toBeVisible({ timeout: 60_000 });
 	// The boot overlay fades out over 300 ms; measure and photograph only the settled page.
-	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+	await waitForStartupScreen(page);
 	return { page, context };
 }
 

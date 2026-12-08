@@ -65,7 +65,12 @@ import {
 	getPermanentDeleteConfirmText,
 	supportsPermanentDelete,
 } from "@/lib/messages/permanent-delete-utils";
-import { affectsInboxUnreadCount, getInboxUnreadDelta, withReadState } from "@/lib/messages/thread-unread-utils";
+import {
+	affectsInboxUnreadCount,
+	getInboxUnreadChange,
+	reverseCountsDelta,
+	withReadState,
+} from "@/lib/messages/thread-unread-utils";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { showProgressToast } from "@/components/ui/progress-toast";
 import { confirmReportPhishing } from "./phishing-report";
@@ -410,13 +415,13 @@ export function MessageFolderPage({
 		// Falls back to the selection's own snapshot for a row "Select all in folder" reached past the loaded
 		// page, so a folder-wide mark read/unread still moves the sidebar Inbox count by the right amount.
 		const selectedRows = resolveSelectedRows(actionIds, messages, selectedMessages);
-		const inboxUnreadDelta = getInboxUnreadDelta(selectedRows, readValue, affectsInboxUnreadCount(config));
+		const inboxUnreadChange = getInboxUnreadChange(selectedRows, readValue, affectsInboxUnreadCount(config));
 		if (readValue !== null) {
 			updateMessages((current) =>
 				current.map((message) => (actionIds.includes(message.id) ? withReadState(message, readValue) : message)),
 			);
 			setSelectedMessages((current) => current.map((message) => ({ ...message, read: readValue })));
-			if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
+			if (inboxUnreadChange) dispatchMessageCountsDelta(inboxUnreadChange);
 		}
 		/**
 		 * Only the rows a later batch did not reach are rolled back and kept selected: a row whose action
@@ -432,12 +437,12 @@ export function MessageFolderPage({
 				updateMessages((current) =>
 					current.map((message) => (notDoneIds.has(message.id) ? (previousById.get(message.id) ?? message) : message)),
 				);
-				const revertedDelta = getInboxUnreadDelta(
+				const reverted = getInboxUnreadChange(
 					selectedRows.filter((row) => notDoneIds.has(row.id)),
 					readValue,
 					affectsInboxUnreadCount(config),
 				);
-				if (revertedDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -revertedDelta });
+				if (reverted) dispatchMessageCountsDelta(reverseCountsDelta(reverted));
 			}
 			setSelectedMessages((current) => current.filter((message) => notDoneIds.has(message.id)));
 		}
@@ -451,7 +456,7 @@ export function MessageFolderPage({
 				rollBackUnfinishedRows(error);
 			} else if (readValue !== null) {
 				updateMessages(previousMessages);
-				if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -inboxUnreadDelta });
+				if (inboxUnreadChange) dispatchMessageCountsDelta(reverseCountsDelta(inboxUnreadChange));
 			}
 			reportListActionError(error);
 		} finally {

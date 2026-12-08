@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, setSendingSettings, uniqueToken, waitForMessage } from "./support/helpers";
+import { chooseWindowOption, dockedComposer } from "./support/composer";
 import { listActionsButton } from "./support/list-header";
 
 // The reader after Zero's: replies open docked under the message instead of in a separate window, the
@@ -31,14 +32,6 @@ async function openMessage(page: Page, subject: string) {
 	await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 }
 
-/** The reply composer docked in the reader, not the floating window (which has a Minimize button). */
-function inlineComposer(page: Page) {
-	return page
-		.getByRole("main")
-		.getByRole("region", { name: "Compose message" })
-		.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
-}
-
 async function draftsFor(subject: string): Promise<{ subject: string | null; textBody?: string | null }[]> {
 	const api = await apiContext(STORAGE_STATE);
 	const params = new URLSearchParams({ status: "draft", q: subject, limit: "10" });
@@ -58,7 +51,7 @@ test("the reply box expands into the composer under the message, and a reply sen
 	await openMessage(page, subject);
 
 	await page.getByRole("button", { name: /^Reply to Inline Sender/ }).click();
-	const composer = inlineComposer(page);
+	const composer = dockedComposer(page);
 	await expect(composer).toBeVisible();
 	await expect(page.getByRole("button", { name: "Minimize composer" })).toHaveCount(0);
 	await expect(composer.getByRole("button", { name: /^Remove .*inline@outside\.test/ })).toBeVisible();
@@ -71,7 +64,7 @@ test("the reply box expands into the composer under the message, and a reply sen
 	);
 	await composer.getByRole("button", { name: "Send", exact: true }).click();
 	expect((await sent).ok()).toBe(true);
-	await expect(inlineComposer(page)).toHaveCount(0);
+	await expect(dockedComposer(page)).toHaveCount(0);
 	await expect(page.getByRole("button", { name: /^Reply to Inline Sender/ })).toBeVisible();
 
 	await waitForMessage(api, `Re: ${subject}`, { status: "sent" });
@@ -92,7 +85,7 @@ test("r, a and f open the reply, reply all and forward docked in the reader with
 		["f", `Fwd: ${subject}`, false],
 	] as const) {
 		await page.keyboard.press(key);
-		const composer = inlineComposer(page);
+		const composer = dockedComposer(page);
 		await expect(composer).toBeVisible();
 		await expect(composer.getByLabel("Subject")).toHaveValue(expected);
 		await expect(composer.getByRole("textbox", { name: "Message body" })).toBeFocused();
@@ -109,7 +102,7 @@ test("Esc collapses the reply and keeps its draft, the reply box resumes it, and
 	await openMessage(page, subject);
 
 	await page.getByRole("button", { name: /^Reply to Inline Sender/ }).click();
-	const composer = inlineComposer(page);
+	const composer = dockedComposer(page);
 	const body = composer.getByRole("textbox", { name: "Message body" });
 	await expect(body).toBeFocused();
 	await body.pressSequentially("Kept after Escape");
@@ -121,10 +114,10 @@ test("Esc collapses the reply and keeps its draft, the reply box resumes it, and
 
 	// The reply box picks the same draft up again.
 	await page.getByRole("button", { name: /^Reply to Inline Sender/ }).click();
-	await expect(inlineComposer(page).getByRole("textbox", { name: "Message body" })).toContainText("Kept after Escape");
+	await expect(dockedComposer(page).getByRole("textbox", { name: "Message body" })).toContainText("Kept after Escape");
 
-	await inlineComposer(page).getByRole("button", { name: "Pop out composer" }).click();
-	await expect(inlineComposer(page)).toHaveCount(0);
+	await chooseWindowOption(dockedComposer(page), "Pop out composer");
+	await expect(dockedComposer(page)).toHaveCount(0);
 	const window = page.getByRole("region", { name: "Compose message" });
 	await expect(window.getByRole("button", { name: "Minimize composer" })).toBeVisible();
 	await expect(window.getByRole("textbox", { name: "Message body" })).toContainText("Kept after Escape");
@@ -156,7 +149,7 @@ function replyBox(page: Page) {
 /** Opens the docked reply from the reply box and waits until its body has the focus, ready to type in. */
 async function openReply(page: Page) {
 	await replyBox(page).click();
-	const body = inlineComposer(page).getByRole("textbox", { name: "Message body" });
+	const body = dockedComposer(page).getByRole("textbox", { name: "Message body" });
 	await expect(body).toBeFocused();
 	return body;
 }
@@ -178,15 +171,15 @@ test("opening another message collapses the docked reply with its draft, and the
 	const second = await deliverOne("Inline switch two");
 	await openMessage(page, first);
 	await openReply(page);
-	await inlineComposer(page).getByRole("textbox", { name: "Message body" }).pressSequentially("Kept across messages");
+	await dockedComposer(page).getByRole("textbox", { name: "Message body" }).pressSequentially("Kept across messages");
 
 	await openRow(page, second);
-	await expect(inlineComposer(page)).toHaveCount(0);
+	await expect(dockedComposer(page)).toHaveCount(0);
 	await expect(replyBox(page)).toBeVisible();
 
 	await openRow(page, first);
 	await openReply(page);
-	await expect(inlineComposer(page).getByRole("textbox", { name: "Message body" })).toContainText(
+	await expect(dockedComposer(page).getByRole("textbox", { name: "Message body" })).toContainText(
 		"Kept across messages",
 	);
 	await page.keyboard.press("Escape");
@@ -199,7 +192,7 @@ test("leaving the reader while a reply is docked closes it, keeps the draft, and
 	const subject = await deliverOne("Inline leave");
 	await openMessage(page, subject);
 	await openReply(page);
-	await inlineComposer(page).getByRole("textbox", { name: "Message body" }).pressSequentially("Kept while away");
+	await dockedComposer(page).getByRole("textbox", { name: "Message body" }).pressSequentially("Kept while away");
 
 	await page
 		.getByRole("navigation", { name: "Kite" })
@@ -215,7 +208,7 @@ test("leaving the reader while a reply is docked closes it, keeps the draft, and
 		.click();
 	await openRow(page, subject);
 	await openReply(page);
-	await expect(inlineComposer(page).getByRole("textbox", { name: "Message body" })).toContainText("Kept while away");
+	await expect(dockedComposer(page).getByRole("textbox", { name: "Message body" })).toContainText("Kept while away");
 	await page.keyboard.press("Escape");
 });
 
@@ -223,15 +216,15 @@ test("r, Esc and r again resume one draft, and Esc gives the focus to the reply 
 	const subject = await deliverOne("Inline resume");
 	await openMessage(page, subject);
 	await page.keyboard.press("r");
-	const body = inlineComposer(page).getByRole("textbox", { name: "Message body" });
+	const body = dockedComposer(page).getByRole("textbox", { name: "Message body" });
 	await expect(body).toBeFocused();
 	await body.pressSequentially("One draft only");
 	await page.keyboard.press("Escape");
-	await expect(inlineComposer(page)).toHaveCount(0);
+	await expect(dockedComposer(page)).toHaveCount(0);
 	await expect(replyBox(page)).toBeFocused();
 
 	await page.keyboard.press("r");
-	await expect(inlineComposer(page).getByRole("textbox", { name: "Message body" })).toContainText("One draft only");
+	await expect(dockedComposer(page).getByRole("textbox", { name: "Message body" })).toContainText("One draft only");
 	await page.keyboard.press("Escape");
 	await expect
 		.poll(async () => (await draftsFor(subject)).filter((draft) => draft.subject === `Re: ${subject}`).length)
@@ -248,7 +241,7 @@ test("a docked reply can be undone after opening another message, and the reply 
 		const second = await deliverOne("Inline undo two");
 		await openMessage(page, first);
 		await openReply(page);
-		const composer = inlineComposer(page);
+		const composer = dockedComposer(page);
 		await composer.getByRole("textbox", { name: "Message body" }).pressSequentially("Undo me later");
 		await composer.getByRole("button", { name: "Send", exact: true }).click();
 		const undoBar = page.getByRole("status").filter({ hasText: /Sending in \d+s/ });
@@ -268,16 +261,16 @@ test("a docked reply can be undone after opening another message, and the reply 
 		// Sent, then the window runs out: nothing offers the sent draft again.
 		await openRow(page, first);
 		await openReply(page);
-		await inlineComposer(page).getByRole("textbox", { name: "Message body" }).pressSequentially("Sent for real");
-		await inlineComposer(page).getByRole("button", { name: "Send", exact: true }).click();
+		await dockedComposer(page).getByRole("textbox", { name: "Message body" }).pressSequentially("Sent for real");
+		await dockedComposer(page).getByRole("button", { name: "Send", exact: true }).click();
 		await expect(undoBar).toBeVisible();
 		await expect(undoBar).toHaveCount(0, { timeout: 20_000 });
 		await waitForMessage(api, `Re: ${first}`, { status: "sent" });
 		await openReply(page);
-		const fresh = inlineComposer(page).getByRole("textbox", { name: "Message body" });
+		const fresh = dockedComposer(page).getByRole("textbox", { name: "Message body" });
 		await expect(fresh).toBeFocused();
 		await expect(fresh).not.toContainText("Sent for real");
-		await inlineComposer(page).getByRole("button", { name: "Delete draft" }).click();
+		await dockedComposer(page).getByRole("button", { name: "Delete draft" }).click();
 	} finally {
 		await setSendingSettings(api, { previewEnabled: false, undoSeconds: 0 });
 		await api.dispose();
@@ -293,19 +286,19 @@ test("with the preview on, a docked reply goes out through the preview and the r
 		const subject = await deliverOne("Inline preview");
 		await openMessage(page, subject);
 		await openReply(page);
-		const composer = inlineComposer(page);
+		const composer = dockedComposer(page);
 		await composer.getByRole("textbox", { name: "Message body" }).pressSequentially("Through the preview");
 		await composer.getByRole("button", { name: "Review send" }).click();
 		const dialog = page.getByRole("dialog", { name: "Preview email before sending" });
 		await expect(dialog.getByText(`Re: ${subject}`)).toBeVisible();
 		await dialog.getByRole("button", { name: "Confirm and send" }).click();
-		await expect(inlineComposer(page)).toHaveCount(0);
+		await expect(dockedComposer(page)).toHaveCount(0);
 		await waitForMessage(api, `Re: ${subject}`, { status: "sent" });
 		await openReply(page);
-		await expect(inlineComposer(page).getByRole("textbox", { name: "Message body" })).not.toContainText(
+		await expect(dockedComposer(page).getByRole("textbox", { name: "Message body" })).not.toContainText(
 			"Through the preview",
 		);
-		await inlineComposer(page).getByRole("button", { name: "Delete draft" }).click();
+		await dockedComposer(page).getByRole("button", { name: "Delete draft" }).click();
 	} finally {
 		await setSendingSettings(api, { previewEnabled: false, undoSeconds: 0 });
 		await api.dispose();

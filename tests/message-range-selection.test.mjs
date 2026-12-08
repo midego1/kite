@@ -14,7 +14,10 @@ await build({
 	stdin: {
 		contents: `
 			export * from "./src/components/messages/message-range-selection-utils.ts";
-			export { getInboxUnreadDelta } from "./src/lib/messages/thread-unread-utils.ts";
+			import { getInboxUnreadChange } from "./src/lib/messages/thread-unread-utils.ts";
+			// The Inbox count's change as one number, as the list moved it before the per-mailbox split.
+			export const getInboxUnreadDelta = (rows, readValue, affectsInbox) =>
+				getInboxUnreadChange(rows, readValue, affectsInbox)?.inboxUnreadDelta ?? 0;
 		`,
 		resolveDir: root,
 		sourcefile: "message-range-selection-test-entry.ts",

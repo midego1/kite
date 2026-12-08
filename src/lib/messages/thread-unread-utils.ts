@@ -1,3 +1,5 @@
+import type { MessageCountsDelta } from "@/hooks/types";
+
 type ThreadMember = { id: string; key: string; read: boolean; direction: string };
 
 type UnreadRow = {
@@ -50,14 +52,37 @@ export function affectsInboxUnreadCount(config: { folder: string; folderId?: str
 }
 
 /**
- * The change to the sidebar Inbox unread count when these rows are marked read
- * (`readValue` true) or unread; `null` is any other action.
+ * The change to the sidebar Inbox unread count when these rows are marked read (`readValue` true) or unread, split by
+ * mailbox too so the rail's per-mailbox Inbox unread moves with it; null for any other action or when nothing changes.
  */
-export function getInboxUnreadDelta(rows: UnreadRow[], readValue: boolean | null, affectsInbox: boolean): number {
-	if (!affectsInbox || readValue === null) return 0;
-	const flipped = rows.reduce((total, row) => total + getUnreadFlipCount(row, readValue), 0);
-	if (flipped === 0) return 0;
-	return readValue ? -flipped : flipped;
+export function getInboxUnreadChange(
+	rows: Array<UnreadRow & { mailboxId?: string | null }>,
+	readValue: boolean | null,
+	affectsInbox: boolean,
+): MessageCountsDelta | null {
+	if (!affectsInbox || readValue === null) return null;
+	const sign = readValue ? -1 : 1;
+	let flipped = 0;
+	const byMailbox: Record<string, number> = {};
+	for (const row of rows) {
+		const count = getUnreadFlipCount(row, readValue);
+		if (count === 0) continue;
+		flipped += count;
+		if (row.mailboxId) byMailbox[row.mailboxId] = (byMailbox[row.mailboxId] ?? 0) + sign * count;
+	}
+	if (flipped === 0) return null;
+	return { inboxUnreadDelta: sign * flipped, mailboxInboxUnreadDeltas: byMailbox };
+}
+
+/** A counts delta undone, for a change that did not go through. */
+export function reverseCountsDelta(delta: MessageCountsDelta): MessageCountsDelta {
+	const byMailbox = delta.mailboxInboxUnreadDeltas;
+	return {
+		...(delta.inboxUnreadDelta ? { inboxUnreadDelta: -delta.inboxUnreadDelta } : {}),
+		...(byMailbox
+			? { mailboxInboxUnreadDeltas: Object.fromEntries(Object.entries(byMailbox).map(([id, n]) => [id, -n])) }
+			: {}),
+	};
 }
 
 /**

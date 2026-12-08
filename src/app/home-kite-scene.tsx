@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 
-// The pixel sky in a chunk of its own, like the page's sky (home-sky.tsx); the window's gradient is there without it.
+// The pixel sky in a chunk of its own, like the page's sky (public-sky.tsx); the window's gradient is there without it.
 const PixelSkyWindow = dynamic(
 	() =>
 		(typeof window === "undefined" ? new Promise<never>(() => {}) : import("@/components/glass/pixel-sky-window")).then(

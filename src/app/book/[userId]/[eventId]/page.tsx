@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useBranding } from "@/components/branding-provider";
+import { Button } from "@/components/ui/button";
 import { PublicGlassPage } from "@/components/glass/public-glass-page";
 import { RouteLoadingBar } from "@/components/route-loading-bar";
 import { getUserTimeZone } from "@/lib/time/utils";
@@ -315,14 +316,14 @@ export default function PublicBookingEventPage() {
 										{error}
 									</p>
 								)}
-								<button
+								<Button
 									type="submit"
 									disabled={submitting || !name.trim() || !email.trim()}
 									className="glass-btn"
 									data-variant="primary"
 								>
 									{submitting ? "Booking…" : "Schedule Event"}
-								</button>
+								</Button>
 							</form>
 						) : (
 							<>

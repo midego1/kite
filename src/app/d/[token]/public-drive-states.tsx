@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { useBranding } from "@/components/branding-provider";
 import { PublicGlassPage } from "@/components/glass/public-glass-page";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 /** The page frame: the install's name and icon, nothing about the owner or any account. */
@@ -102,9 +103,9 @@ export function PublicDrivePassword({ token, onUnlocked }: { token: string; onUn
 						{error}
 					</p>
 				)}
-				<button type="submit" disabled={busy || !password} className="glass-btn w-full" data-variant="primary">
+				<Button type="submit" disabled={busy || !password} className="glass-btn w-full" data-variant="primary">
 					{busy ? "Checking…" : "Open"}
-				</button>
+				</Button>
 			</form>
 		</PublicDriveFrame>
 	);

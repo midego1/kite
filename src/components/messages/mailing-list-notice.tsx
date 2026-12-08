@@ -18,7 +18,7 @@ import {
 	shouldOfferMailingListNotice,
 	updateDismissedKeys,
 } from "./mailing-list-notice-utils";
-import { GlassNotice } from "./glass-notice";
+import { GlassNotice } from "@/components/glass/kit/glass-notice";
 import { oneClickFailureText, runOneClickUnsubscribe, useUnsubscribed } from "./one-click-unsubscribe";
 import type { OneClickRun } from "./one-click-unsubscribe-types";
 
@@ -113,7 +113,7 @@ function NoticeActions({
 					type="button"
 					variant="ghost"
 					size="icon"
-					className={glass ? "glass-icon-btn" : "h-8 w-8"}
+					className={glass ? "glass-tool" : "h-8 w-8"}
 					aria-label={hideLabel}
 					title={hideLabel}
 					onClick={onDismiss}

@@ -7,7 +7,7 @@ import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import type { Message } from "@/hooks/types";
 import { useT } from "@/lib/i18n/use-t";
 import { formatUserDate } from "@/lib/time/utils";
-import { GlassNotice } from "./glass-notice";
+import { GlassNotice } from "@/components/glass/kit/glass-notice";
 import { reportListActionError } from "./list-action-toast";
 import { isMessageSnoozed, unsnoozeMessage } from "./message-list-row-actions-utils";
 import { useMessageAccess } from "./use-message-access";

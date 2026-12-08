@@ -3,8 +3,8 @@
 import type { GlassNoticeProps } from "./glass-notice-types";
 
 /**
- * A notice above the messages of the glass reader: an icon, one sentence that begins with a bold term, and the
- * actions at the end of the line, under the text when the reader is narrow (`glass-reader.css`).
+ * A notice: an icon, one sentence that begins with a bold term, and the
+ * actions at the end of the line, under the text where the nearest `reader` container is narrow.
  */
 export function GlassNotice({ tone = "neutral", icon: Icon, term, children, actions, ...props }: GlassNoticeProps) {
 	return (

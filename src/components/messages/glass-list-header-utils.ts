@@ -11,6 +11,8 @@ export type CountsLineInput = {
 	loading: boolean;
 	/** When the list on screen was last fetched, in milliseconds. */
 	checkedAt: number | null;
+	/** The folder being searched; the line then counts matches in it. */
+	searchIn?: string;
 };
 
 function countText(unit: CountsLineInput["unit"], count: number): string {
@@ -19,10 +21,14 @@ function countText(unit: CountsLineInput["unit"], count: number): string {
 		: t("{count, plural, one {# message} other {# messages}}", { count });
 }
 
-/** The line under the list's title: "20 conversations, 6 unread. Checked 10:05." */
-export function countsLine({ unit, total, unread, loading, checkedAt }: CountsLineInput): string {
+/**
+ * The line under the list's title: "20 conversations, 6 unread. Checked 10:05.", or "3 conversations in Inbox" for a
+ * search.
+ */
+export function countsLine({ unit, total, unread, loading, checkedAt, searchIn }: CountsLineInput): string {
 	if (loading) return t("Checking for mail…");
 	const items = countText(unit, total);
+	if (searchIn) return t("{items} in {folder}", { items, folder: searchIn });
 	const counts = unread > 0 ? t("{items}, {count} unread.", { items, count: unread }) : t("{items}.", { items });
 	if (checkedAt === null) return counts;
 	const time = formatUserDate(new Date(checkedAt), { hour: "2-digit", minute: "2-digit" });

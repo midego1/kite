@@ -1,0 +1,60 @@
+# The glass kit
+
+The parts of the glass design (`docs/kite-inbox/DESIGN.md`), without anything about mail in them. The inbox is built
+from them; other screens can be.
+
+See every part in light and dark at `/dev/glass-kit` while `npm run dev` runs. The page does not exist in a production
+build.
+
+## Where things are
+
+| What | Where |
+| --- | --- |
+| Tokens (colours, inks, radii, gaps, fonts), the sky, the sheets, their fallbacks | `src/app/glass.css` |
+| The kit's classes | `src/app/glass-kit.css` |
+| The components | this folder; `index.ts` lists them |
+| The sheet itself | `../glass-sheet.tsx` |
+
+Tokens are CSS variables (`--ink`, `--ink-2`, `--hair`, `--chip`, `--r-ctl`, …) and Tailwind names with a `glass-`
+prefix (`text-glass-ink`, `rounded-glass-pane`, `p-glass-gap`). **They only have values under
+`<html data-inbox="glass">`**, which today is set on the mail views only. A screen that adopts the kit has to be
+added to `isMailViewPath` (`src/components/inbox-design-utils.ts`) or get its own switch.
+
+## Parts
+
+| Component | What it is | Props worth knowing |
+| --- | --- | --- |
+| `GlassSheet` | A pane of glass over the sky; the same element with classic classes when the design is off | `depth` (`far` rail, `middle` list, `near` reading, `clear` empty, `float` above), `as`, `classicClassName`, `glassClassName`, `enabled` |
+| `GlassButton` | A button with words | `variant`: `default`, `primary`, `quiet`; all button attributes |
+| `GlassIconButton` | A square button with one icon | `label` (required, read aloud), `variant`: `quiet`, `primary` |
+| `GlassIcon` | One line icon of the design | `name`, `size` in rem |
+| `GlassKey` | A key cap | children |
+| `GlassSearchField` | Search box with key cap and clear button | `value`, `onClear`, `clearLabel`, `shortcutKey`, `extra`, `children` (results), input attributes |
+| `GlassSegmented` | A row of choices with one on | `label`, `value`, `options` (`value`, `label`, `icon`, `disabled`, `wrap`), `onChange` |
+| `GlassToolbar` | The 3.5rem bar at the top of a sheet | `divided` |
+| `GlassListRow` | A two-line row | `lead`, `title`, `text`, `meta`, `aside`, `trailing`, `selected`, `open`, `href` or `onClick` |
+| `GlassSwatch`, `GlassTag` | A picked colour, alone or with a name | `color`, `prefix` (read aloud only) |
+| `GlassNotice` | An inline notice with actions | `tone` (`neutral`, `warn`), `icon`, `term`, `actions` |
+| `GlassCard` | A card floating on clear glass or the sky | children (`h2`, `p`) |
+| `GlassEmptyState` | What an empty list says | `title`, children, `actions` |
+| `GlassBone` | One bar of a loading placeholder | `className` for the width |
+
+There is no toast in the kit yet: the smoked toasts are part of the compose work.
+
+## Do
+
+- Put content on a sheet, and pick the depth by how much someone reads there.
+- Pass words in, already translated. No component here calls `t()` or knows about mail, mailboxes or routes.
+- Give every icon button a `label`, and put a name next to every swatch (or in hidden text).
+- Use logical properties and utilities (`ms-`, `pe-`, `inset-inline-start`), so the screen mirrors.
+- Add a part to the preview page and this table when you add one, and run `tests/glass-contrast.test.mjs` after
+  changing a token.
+
+## Don't
+
+- Don't make a sheet a scroll container (its blur lies on a pseudo-element, which would scroll away); scroll a child.
+- Don't nest blurred sheets or add more blur than the tokens have: every repaint under a sheet is paid for twice.
+- Don't add endless animations to a screen with sheets.
+- Don't write colours in a component. A new colour is a token with a light and a night value.
+- Don't put screen logic in a kit component; wrap it in the screen instead, as `messages/glass-view-switch.tsx` does
+  with `GlassSegmented`.

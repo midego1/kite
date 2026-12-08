@@ -1,7 +1,7 @@
 "use client";
 
 import { UserCheck } from "lucide-react";
-import { GlassNotice } from "@/components/messages/glass-notice";
+import { GlassNotice } from "@/components/glass/kit/glass-notice";
 import { useT } from "@/lib/i18n/use-t";
 import type { ScreenerDecision } from "@/lib/screener/screener-types";
 

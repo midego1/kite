@@ -25,6 +25,7 @@ import {
 	seedSenderAuthDemo,
 	seedMailingListDemo,
 	MAILING_LIST_MAIL,
+	OPENED,
 	seedThaiMail,
 	SENDER_AUTH_MAIL,
 	THAI_MAIL,
@@ -2043,6 +2044,21 @@ const SHOTS: Shot[] = [
 			await page.getByRole("checkbox", { name: "Select all visible messages" }).click();
 			await expect(page.getByText(/\d+ selected/)).toBeVisible();
 			return page.locator("[data-selection-scope]").first();
+		},
+	},
+	{
+		// The new design after its fidelity pass: the search field, the list and an open message in the larger type.
+		name: "2026-12-08-glass-inbox-design",
+		theme: "light",
+		viewport: { width: 1440, height: 860 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await page.getByRole("main").getByText(OPENED.subject).first().click();
+			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
 		},
 	},
 ];

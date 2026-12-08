@@ -1,5 +1,6 @@
 "use client";
 
+import { GlassSwatch } from "@/components/glass/kit/glass-tag";
 import { getMailboxAddress } from "@/components/mailbox-selector-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { useMailboxLabelColor } from "./use-label-colors";
@@ -28,12 +29,7 @@ export function GlassThreadHeader({
 			<p className="glass-thread-meta">
 				{mailbox && color && (
 					<span className="glass-thread-box" data-testid="reader-mailbox">
-						<span
-							aria-hidden="true"
-							data-label-dot={color}
-							className="glass-row-swatch"
-							style={{ "--label": color } as React.CSSProperties}
-						/>
+						<GlassSwatch color={color} />
 						<span className="sr-only">{t("Mailbox:")} </span>
 						<bdi>{getMailboxAddress(mailbox)}</bdi>
 					</span>

@@ -6,7 +6,7 @@ import { Notice } from "@/components/ui/notice";
 import { useT } from "@/lib/i18n/use-t";
 import type { Translate } from "@/lib/i18n/i18n-types";
 import type { SenderAuthConcern, SenderAuthWarning } from "./sender-auth-warning-types";
-import { GlassNotice } from "./glass-notice";
+import { GlassNotice } from "@/components/glass/kit/glass-notice";
 
 function concernText(t: Translate, concern: SenderAuthConcern, spoofedContact: string | true | null): string {
 	switch (concern) {

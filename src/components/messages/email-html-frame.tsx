@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ImageOff } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useReaderFont } from "@/components/messages/use-reader-font";
+import { useGlassReadingType, useReaderFont } from "@/components/messages/use-reader-font";
 import { useDarkTheme } from "./use-dark-theme";
 import { buildEmailFrameDocument, EMAIL_FRAME_SANDBOX, emailFrameColorScheme } from "./email-html-frame-utils";
 import type { EmailHtmlFrameProps, RemoteImagesNoticeProps } from "./email-html-frame-types";
@@ -25,9 +25,18 @@ export function EmailHtmlFrame({
 	const neutral = colours?.neutral ?? false;
 	const scheme = emailFrameColorScheme({ dark, original, colours: { background, unreadable, neutral } });
 	const font = useReaderFont();
+	const glass = useGlassReadingType();
 	const srcDoc = useMemo(
-		() => buildEmailFrameDocument(html, { dark, muted, original, font, colours: { background, unreadable, neutral } }),
-		[html, dark, muted, original, font, background, unreadable, neutral],
+		() =>
+			buildEmailFrameDocument(html, {
+				dark,
+				muted,
+				original,
+				font,
+				glass,
+				colours: { background, unreadable, neutral },
+			}),
+		[html, dark, muted, original, font, glass, background, unreadable, neutral],
 	);
 
 	const pendingFrame = useRef(0);

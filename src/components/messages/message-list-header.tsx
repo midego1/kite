@@ -77,7 +77,7 @@ export function DrawerComposeButton() {
  * Zero's panel icon at the left of the title: collapses the expanded sidebar to its icon rail (desktop only). It
  * tells the sidebar header to drop its own button while it is here; the collapsed rail keeps its Expand button.
  */
-export function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
+function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
 	const t = useT();
 	const { minimal, mobile, drawer, toggle, setToggleInListHeader } = useSidebar();
 	// A hidden list panel stays mounted, so it must not claim a toggle nobody can see.

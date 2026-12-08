@@ -800,7 +800,6 @@
 	"{count} min ago": "قبل {count} د",
 	"{count} more": "{count} أخرى",
 	"{count} selected": "المحدد: {count}",
-	"{count} unread": "{count} غير مقروءة",
 	"{count} unread in {folder}": "{count} غير مقروءة في {folder}",
 	"{filed} filed so far, {skipped} skipped": "تم حفظ {filed} حتى الآن، وتخطّي {skipped}",
 	"{done} of {total} drafts deleted. The rest could not be deleted; please try again.": "حُذفت {done} من {total} مسودات. تعذّر حذف البقية؛ يُرجى المحاولة مرة أخرى.",

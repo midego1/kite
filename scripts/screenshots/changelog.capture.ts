@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
-import { ADMIN, FAKE_MICROSOFT_OAUTH_PORT, STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
+import { ADMIN, DOMAIN, FAKE_MICROSOFT_OAUTH_PORT, STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
 import { useFakeProvider as connectFakeProvider } from "../../e2e/support/agent";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
@@ -1972,6 +1972,22 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// The new design's rail: each mailbox with its own Inbox unread, All mailboxes with theirs added up.
+		name: "2026-12-08-rail-mailbox-inbox-counts",
+		theme: "light",
+		viewport: { width: 1440, height: 900 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			const mailboxes = page.locator('[data-glass-sheet="far"]').getByRole("group", { name: "Mailboxes", exact: true });
+			await expect(mailboxes.getByRole("button", { name: /^Hello\b.*unread in Inbox/ })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page.locator('[data-glass-sheet="far"]');
+		},
+	},
+	{
 		// Dark mode, every row selected: each ticked box shows its tick.
 		name: "2026-12-07-dark-checkbox-tick",
 		theme: "dark",
@@ -2211,6 +2227,28 @@ async function openReadOnlyMessage(page: Page): Promise<void> {
 	await page.goto(`/inbox/${message.id}`);
 	await expect(page.getByRole("heading", { level: 1, name: READ_ONLY_SUBJECT })).toBeVisible();
 	await expect(page.getByText("You can read this shared mailbox but not reply or forward from it.")).toBeVisible();
+}
+
+/** Unread mail in the demo's Hello and Team mailboxes, so the rail has a count beside each; delivered once. */
+async function deliverRailCountsMail() {
+	const api = await apiContext(STORAGE_STATE);
+	const mail = [
+		["hello", "Priya Raman <priya@acme.test>", "Welcome pack for new customers"],
+		["hello", "Wingtip Toys <orders@wingtip.test>", "Partnership enquiry"],
+		["team", "Tom Okafor <tom@adventure-works.test>", "Rota for the long weekend"],
+	] as const;
+	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string }[];
+	};
+	// Straight into the Inbox, not held for the Screener.
+	for (const box of mailboxes.filter((item) => item.localPart === "hello" || item.localPart === "team"))
+		await turnScreenerOff(api, box.id);
+	for (const [localPart, from, subject] of mail) {
+		const found = await api.get(`/api/messages?${new URLSearchParams({ q: subject, limit: "1" })}`);
+		if (((await found.json()) as { messages: unknown[] }).messages.length > 0) continue;
+		await deliverInbound(api, { from, to: `${localPart}@${DOMAIN}`, subject, text: `${subject}.` });
+	}
+	await api.dispose();
 }
 
 async function openPage(browser: Browser, { theme = "light", viewport, phone, style }: Shot) {

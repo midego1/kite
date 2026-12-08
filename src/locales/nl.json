@@ -800,7 +800,6 @@
 	"{count} min ago": "{count} min geleden",
 	"{count} more": "nog {count}",
 	"{count} selected": "{count} geselecteerd",
-	"{count} unread": "{count} ongelezen",
 	"{count} unread in {folder}": "{count} ongelezen in {folder}",
 	"{filed} filed so far, {skipped} skipped": "{filed} tot nu toe opgeslagen, {skipped} overgeslagen",
 	"{done} of {total} drafts deleted. The rest could not be deleted; please try again.": "{done} van {total} concepten verwijderd. De rest kon niet worden verwijderd; probeer het opnieuw.",

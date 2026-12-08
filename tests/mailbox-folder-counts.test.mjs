@@ -257,6 +257,22 @@ test("a read or unread change in the Inbox moves each mailbox's Inbox unread wit
 	assert.deepEqual(m.applyMessageCountsDelta(counts, { inboxUnreadDelta: -2 }).mailboxes, counts.mailboxes);
 });
 
+test("a read moves a mailbox's unread when the answer carries no breakdown", () => {
+	// The breakdown is opt-in, so the classic switcher's answer has no `folders`: its per-mailbox unread must still move.
+	const counts = {
+		folders: { inbox: { total: 4, unread: 3 } },
+		mailboxes: [
+			{ mailboxId: "a", total: 3, unread: 2 },
+			{ mailboxId: "b", total: 1, unread: 1 },
+		],
+	};
+	const after = m.applyMessageCountsDelta(counts, { inboxUnreadDelta: -1, mailboxInboxUnreadDeltas: { a: -1 } });
+	assert.equal(after.folders.inbox.unread, 2);
+	assert.deepEqual(after.mailboxes[0], { mailboxId: "a", total: 3, unread: 1 });
+	assert.equal("folders" in after.mailboxes[0], false, "no breakdown is invented");
+	assert.equal(after.mailboxes[1], counts.mailboxes[1]);
+});
+
 /** Every statement a request runs, with its bound values, for EXPLAIN QUERY PLAN. */
 function recordStatements(database) {
 	const statements = [];

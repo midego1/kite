@@ -36,7 +36,7 @@ export function sumMailboxFolderCount(
 
 /**
  * The counts after an optimistic read or unread change in the Inbox list: the Inbox's own unread and, per mailbox, the
- * Inbox unread of each mailbox the change touched. Never below zero; the next answer from the server replaces it.
+ * unread of each mailbox the change touched (and its Inbox entry when the answer carried the breakdown). Never below zero; the next answer from the server replaces it.
  */
 export function applyMessageCountsDelta(counts: MessageCounts, delta: MessageCountsDelta): MessageCounts {
 	const inboxUnreadDelta = delta.inboxUnreadDelta ?? 0;
@@ -53,12 +53,16 @@ export function applyMessageCountsDelta(counts: MessageCounts, delta: MessageCou
 		mailboxes: byMailbox
 			? counts.mailboxes.map((count) => {
 					const change = byMailbox[count.mailboxId];
+					if (!change) return count;
+					// The mailbox's own unread moves whether or not the answer carried a breakdown (it is opt-in); the
+					// breakdown's Inbox entry only when it is there.
 					const inbox = count.folders?.inbox;
-					if (!change || !inbox) return count;
 					return {
 						...count,
 						unread: Math.max(0, count.unread + change),
-						folders: { ...count.folders, inbox: { ...inbox, unread: Math.max(0, inbox.unread + change) } },
+						...(inbox
+							? { folders: { ...count.folders, inbox: { ...inbox, unread: Math.max(0, inbox.unread + change) } } }
+							: {}),
 					};
 				})
 			: counts.mailboxes,

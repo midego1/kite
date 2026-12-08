@@ -11,6 +11,7 @@ import { useT } from "@/lib/i18n/use-t";
 import { AccountViewTitle } from "./account-view-title";
 import { FolderHeading } from "./folder-heading";
 import { countsLine, type CountsLineInput } from "./glass-list-header-utils";
+import { GlassViewSwitch } from "./glass-view-switch";
 import { ListActionsMenu } from "./list-actions-menu";
 import { MessageListChips } from "./message-list-chips";
 import { withoutChipTerms } from "./message-list-chips-utils";
@@ -25,14 +26,14 @@ import type { MessageListHeaderProps } from "./message-list-header-types";
 import { folderTitle } from "./utils";
 
 /** The rail's menu button while the rail is a drawer. The collapse button of the wide rail stays in the rail. */
-function DrawerMenu() {
+export function DrawerMenu() {
 	const { drawer } = useSidebar();
 	return drawer ? <DrawerMenuButton /> : null;
 }
 
 /**
- * The top of a glass folder list: the search field with the list's menu beside it, the title with its counts line, and
- * the chips. While selecting, the row starts with the select-all checkbox, and the bulk actions take it over once
+ * The top of a glass folder list: the search field with the list's menu beside it, the title with the view switch and
+ * its counts line, and the chips. While selecting, the row starts with the select-all checkbox, and the bulk actions take it over once
  * something is selected.
  */
 export function GlassListHeader(props: MessageListHeaderProps & { counts: CountsLineInput }) {
@@ -63,6 +64,9 @@ export function GlassListHeader(props: MessageListHeaderProps & { counts: Counts
 							{searched ? t("Results for “{query}”", { query: searched }) : title}
 						</p>
 					)}
+				</div>
+				<div className="glass-head-actions">
+					<GlassViewSwitch config={config} />
 				</div>
 				<p className="glass-head-meta" data-counts-line="">
 					{countsLine({ ...props.counts, searchIn: searched ? title : undefined })}

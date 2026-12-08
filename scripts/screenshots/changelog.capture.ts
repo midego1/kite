@@ -2056,6 +2056,22 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// The new design's Side by side: one lane per mailbox, each with its own count, the reader beside them.
+		name: "2026-12-08-side-by-side-mailboxes",
+		theme: "light",
+		viewport: { width: 1440, height: 900 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass&view=lanes");
+			const lanes = page.getByRole("group", { name: "Mailboxes side by side" });
+			await expect(lanes.locator("[data-message-row]").first()).toBeVisible();
+			await expect(lanes.locator("[data-lane-count]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page.locator("[data-reading-pane]");
+		},
+	},
+	{
 		// The new design's rail: each mailbox with its own Inbox unread, All mailboxes with theirs added up.
 		name: "2026-12-08-rail-mailbox-inbox-counts",
 		theme: "light",

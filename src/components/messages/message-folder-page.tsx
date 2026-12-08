@@ -42,6 +42,7 @@ import { dispatchMessageCountsDelta } from "./message-list-row-actions-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useMessageListDensity, useMessageListLabels } from "./use-reading-layout";
 import { useMessageListKeyboard } from "./use-message-list-keyboard";
+import { useSideBySide } from "./use-side-by-side";
 import { resolveAllMatchingMessages, SELECT_ALL_MAX_MESSAGES } from "./select-all-utils";
 import { SelectAllBanner } from "./select-all-banner";
 import type { MessageFolderPageProps, SelectedMessage } from "./types";
@@ -470,12 +471,14 @@ export function MessageFolderPage({
 		count: messages.length,
 		compact: compact || isMobile,
 	});
+	const sideBySide = useSideBySide(config);
 	// While this list is on screen the "Kite was updated" notice is its first row instead of a toast.
 	useRegisterUpdateList(listVisible);
 	useMessageListKeyboard({
 		listRef,
 		folder: config.folder,
 		glass,
+		toggleView: sideBySide.toggle,
 		messageOpen: !!selectedMessageId,
 		runOnRows: (action, focusedId) => {
 			if (selectedIds.length > 0) void runSelectedAction(action);

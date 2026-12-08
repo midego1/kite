@@ -46,10 +46,26 @@ export const GLASS_LIST_KEYS = [
 	{ id: "star", key: "s", unshifted: true, label: "Star or unstar email", category: "Actions" },
 	{ id: "read", key: "i", modifiers: ["shift"] as ModifierKey[], label: "Mark as read", category: "Actions" },
 	{ id: "unread", key: "u", modifiers: ["shift"] as ModifierKey[], label: "Mark as unread", category: "Actions" },
+	{ id: "view", key: "v", unshifted: true, label: "Switch between list and side by side", category: "Navigation" },
 ] as const satisfies ReadonlyArray<{ id: string } & Omit<ShortcutDefinition, "action">>;
 
 export type GlassListKeyId = (typeof GLASS_LIST_KEYS)[number]["id"];
 
 export function glassListShortcuts(actions: Record<GlassListKeyId, () => void>): ShortcutDefinition[] {
 	return GLASS_LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, action: actions[id] }));
+}
+
+/**
+ * Keys of the side-by-side view: Left and Right move to the lane before or after the focused row's, mirrored with the
+ * interface. `MailboxLanes` handles them on the lanes themselves; the shortcuts sheet lists them from here.
+ */
+export const LANE_KEYS = [
+	{ id: "previousLane", key: "ArrowLeft", label: "Previous mailbox, side by side", category: "Navigation" },
+	{ id: "nextLane", key: "ArrowRight", label: "Next mailbox, side by side", category: "Navigation" },
+] as const satisfies ReadonlyArray<{ id: string } & Omit<ShortcutDefinition, "action">>;
+
+export type LaneKeyId = (typeof LANE_KEYS)[number]["id"];
+
+export function laneShortcuts(actions: Record<LaneKeyId, () => void>): ShortcutDefinition[] {
+	return LANE_KEYS.map(({ id, ...meta }) => ({ ...meta, action: actions[id] }));
 }

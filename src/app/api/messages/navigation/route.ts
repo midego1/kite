@@ -91,8 +91,13 @@ export async function GET(request: Request) {
 	};
 	// `count=1` asks where the open message stands ("3 of 20") instead of for its neighbours: it reads the whole
 	// folder, so the glass reader asks for it on its own, after the message is on screen.
-	if (params.get("count") === "1")
-		return NextResponse.json((await loadNavigationPosition(navigation)) satisfies MessageNavigationPositionResponse);
+	// `current=unread` counts the open message among the unread ones without adding it to `unread`, whose ids stay the
+	// ones the neighbours were asked with.
+	if (params.get("count") === "1") {
+		const countOpenUnread = params.get("current") === "unread";
+		const place = await loadNavigationPosition({ ...navigation, countOpenUnread });
+		return NextResponse.json(place satisfies MessageNavigationPositionResponse);
+	}
 	const neighbours = await loadNavigationNeighbours(navigation);
 	return NextResponse.json(neighbours satisfies MessageNavigationResponse);
 }

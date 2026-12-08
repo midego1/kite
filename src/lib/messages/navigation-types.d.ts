@@ -42,4 +42,6 @@ export type NavigationRequest = {
 	messageId: string;
 	opened: readonly string[];
 	grouped: boolean;
+	/** For the position: count the open entry among the unread ones, as the neighbours on screen did. */
+	countOpenUnread?: boolean;
 };

@@ -165,11 +165,12 @@ test("the classic design asks for no count and shows none", async ({ browser }) 
 	await page.goto("/inbox");
 	await openMessage(page, subject("newest"));
 	await expect(heading(page, "newest")).toBeVisible();
+	// A count would be asked the moment a message's neighbours are in, so by the third message one would have shown.
 	await older(page).click();
 	await expect(heading(page, "middle")).toBeVisible();
-	await expect(newer(page)).toBeEnabled();
-	// A count would follow the neighbours' answer at once; give it time to show.
-	await page.waitForTimeout(2_000);
+	await older(page).click();
+	await expect(heading(page, "oldest")).toBeVisible();
+	await expect(older(page)).toBeEnabled();
 	expect(requests.length).toBeGreaterThan(0);
 	expect(requests.filter((url) => url.searchParams.has("count"))).toEqual([]);
 	await expect(counter(page)).toHaveCount(0);

@@ -622,24 +622,33 @@ test("the count is one query after the open entry, through an index, whatever th
 	assert.deepEqual(problems, []);
 });
 
-test("the reader asks for the count with the open message counted as its neighbours counted it", () => {
-	const params = (path) => new URL(path, "https://kite.test").searchParams;
-	// Unread to the neighbours: it goes along, last, even when the reader had already listed it among the others.
-	const unread = params(m.positionRequestPath("folder=inbox&mailboxId=home", "b", ["b", "a"], true));
-	assert.equal(unread.get("unread"), "a,b");
-	assert.equal(unread.get("count"), "1");
-	assert.equal(unread.get("messageId"), "b");
-	assert.equal(unread.get("mailboxId"), "home");
-	// Read to them: left out, so the count does not move it among the unread ones.
-	assert.equal(params(m.positionRequestPath("folder=inbox", "b", ["a", "b"], false)).get("unread"), "a");
-	assert.equal(params(m.positionRequestPath("folder=inbox", "b", [], false)).has("unread"), false);
-	// The open message keeps its place among at most the newest opened ids.
-	const many = Array.from({ length: m.NAVIGATION_OPENED_LIMIT + 5 }, (_, index) => `m${index}`);
-	const kept = params(m.positionRequestPath("folder=inbox", "open", many, true))
-		.get("unread")
-		.split(",");
-	assert.equal(kept.length, m.NAVIGATION_OPENED_LIMIT);
-	assert.equal(kept.at(-1), "open");
+test("the reader asks for the count with its neighbours' own request, and the group they found the message in", () => {
+	const neighbours = "/api/messages/navigation?folder=inbox&messageId=b&unread=a";
+	assert.equal(m.positionRequestPath(neighbours, false), `${neighbours}&count=1`);
+	assert.equal(m.positionRequestPath(neighbours, true), `${neighbours}&count=1&current=unread`);
+});
+
+test("current=unread keeps the open entry in its group without touching the opened ids", async (t) => {
+	const { database, get } = await fixture(t);
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, thread_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, 'owner', 'home', ?, 'inbound', 'sam@partner.test', 'owner@example.test', 'Subject', 'received', ?, ?)`);
+	// The open conversation was found unread through an older message, read by the time of the count. The visit's
+	// opened list is full, and its oldest entry is the newest message, which stays ahead of the open one.
+	const opened = new Set(["newest"]);
+	insert.run("newest", null, 1, 1000);
+	insert.run("head", "talk", 1, 500);
+	insert.run("child", "talk", 1, 400);
+	for (let index = 1; index < m.NAVIGATION_OPENED_LIMIT; index++) {
+		insert.run(`seen-${index}`, null, 1, index);
+		opened.add(`seen-${index}`);
+	}
+	const query = { folder: "inbox", grouped: true, opened, messageId: "head" };
+	const total = m.NAVIGATION_OPENED_LIMIT + 1;
+	const kept = await get(m.navigate, `${path(query)}&count=1&current=unread`);
+	assert.deepEqual(kept.body, { position: 2, total, openUnread: true });
+	const read = await get(m.navigate, `${path(query)}&count=1`);
+	assert.deepEqual(read.body, { position: total, total, openUnread: false });
 });
 
 test("j and k pressed before the neighbours are known are carried out one per message, and dropped elsewhere", () => {

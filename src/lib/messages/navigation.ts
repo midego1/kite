@@ -407,7 +407,8 @@ export function loadNavigationPosition(request: NavigationRequest): Promise<Navi
 		const [row] = await request.db.all<PositionRow>(positionQuery(open.scope, open.anchor));
 		// Moved out of the folder between the two queries.
 		if (!row || !Number(row.open)) return NOWHERE;
-		const openUnread = open.group === "unread";
+		// Read since its neighbours were found: it keeps the group they were found in.
+		const openUnread = request.countOpenUnread || open.group === "unread";
 		const before = openUnread ? Number(row.unread_above) : Number(row.unread_others) + Number(row.read_above);
 		return { position: before + 1, total: Number(row.total), openUnread };
 	});

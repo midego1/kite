@@ -18,7 +18,7 @@ import type {
 	QueuedSteps,
 	ReaderDirection,
 } from "./message-detail-navigation-types";
-import { readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
+import { positionRequestPath, readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
 import { useNavigationNeighbours } from "./use-navigation-neighbours";
 import { ReaderPosition } from "./reader-position";
 import { arrivedAt, liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
@@ -55,13 +55,15 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		},
 		[base],
 	);
-	const neighbours = useNavigationNeighbours({
+	const answer = useNavigationNeighbours({
 		base,
 		enabled: !mailboxesLoading,
 		messageId: messageId ?? null,
 		opened,
 		recordUnread,
 	});
+	const neighbours = answer?.response ?? null;
+	const positionPath = answer?.response ? positionRequestPath(answer.path, answer.response.openUnread) : null;
 	// j and k pressed before the neighbours they need are known: each is carried out in turn, also across messages.
 	const [steps, setSteps] = useState<QueuedSteps | null>(null);
 	const openId = messageId ?? null;
@@ -84,14 +86,14 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 			messageId: openId,
 			neighbours,
 			base,
-			opened,
+			positionPath,
 			hrefPrefix: config.hrefPrefix,
 			recordUnread,
 			queued,
 			step,
 			tookStep,
 		}),
-		[config.hrefPrefix, openId, neighbours, base, opened, recordUnread, queued, step, tookStep],
+		[config.hrefPrefix, openId, neighbours, base, positionPath, recordUnread, queued, step, tookStep],
 	);
 	return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
@@ -143,7 +145,8 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 
 	return (
 		<div className="flex shrink-0 items-center gap-1 text-neutral-500" data-reader-nav>
-			<ReaderPosition messageId={messageId} base={context.base} opened={context.opened} neighbours={neighbours} />
+			{/* Keyed by the folder view, so another view's number is never shown for this one. */}
+			<ReaderPosition key={context.base} path={context.positionPath} neighbours={neighbours} />
 			<Tooltip label={shortcutsEnabled ? t("Newer email (k)") : t("Newer email")}>
 				<Button
 					type="button"

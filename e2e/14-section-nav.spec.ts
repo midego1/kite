@@ -144,6 +144,7 @@ test("an admin's Settings menu has the mode switch and only the Account, Mail, I
 		"Composing",
 		"Notifications",
 		"Rules & routing",
+		"Bounced addresses",
 	]);
 	await expect(menu.getByRole("navigation", { name: "Integrations" }).getByRole("link")).toHaveText([
 		"Connected accounts",

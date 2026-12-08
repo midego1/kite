@@ -43,6 +43,8 @@ export const sendEmailSchema = z.object({
 		.optional(),
 	mailboxId: z.string().min(1).max(200),
 	scheduledAt: z.string().datetime().optional(),
+	/** Addresses on the sender's bounce and complaint list that the sender confirmed after a refusal named them. */
+	confirmedSuppressed: z.array(z.string().max(320)).max(50).optional(),
 	attachments: z
 		.array(
 			z.object({

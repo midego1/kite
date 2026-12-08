@@ -296,6 +296,41 @@ async function openComposeCutOff(page: Page) {
 	return panel;
 }
 
+/**
+ * The composer with a recipient whose mail bounced before: the list answer is the invented demo address, so the
+ * seeded server needs no returned mail.
+ */
+async function openBouncedRecipient(page: Page): Promise<Locator> {
+	const listed = "old.address@northwind.example";
+	await page.route("**/api/suppressions", (route) =>
+		route.fulfill({
+			json: {
+				suppressions: [
+					{
+						id: "sup_demo",
+						address: listed,
+						reason: "bounce",
+						detail: "5.1.1",
+						reportCount: 1,
+						createdAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+					},
+				],
+			},
+		}),
+	);
+	await page.goto("/inbox");
+	await page.getByRole("button", { name: "Compose" }).click();
+	const to = page.getByLabel("To", { exact: true });
+	for (const address of ["maya.chen@northwind.example", listed]) {
+		await to.fill(address);
+		await to.press("Enter");
+	}
+	await expect(page.locator("[data-recipient-warning]")).toBeVisible();
+	await page.getByLabel("Subject").fill("Quarterly numbers");
+	return page.locator("[data-compose-sheet]");
+}
+
 async function openThaiMail(page: Page) {
 	await ensureDemoModel();
 	await seedThaiMail();
@@ -527,6 +562,13 @@ async function openCalendarSubscribe(page: Page): Promise<Locator> {
 }
 
 const SHOTS: Shot[] = [
+	{
+		// The composer marks an address that bounced before; Send asks once before sending to it.
+		name: "2026-12-08-bounced-address-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: openBouncedRecipient,
+	},
 	...(["light", "dark"] as const).map(
 		(theme): Shot => ({
 			// A new API key, a new recovery address or a password change first asks the person to confirm it is them.
@@ -2198,6 +2240,21 @@ const SHOTS: Shot[] = [
 			}).toPass();
 			await expect(page.getByRole("tab", { name: /^This message\b/ })).toBeVisible();
 			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The home page as a visitor sees it, drawn like the new inbox design.
+		name: "2026-12-08-glass-home-page",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.context().clearCookies();
+			await page.goto("/#sample-launch-plan");
+			await page.locator('[data-hydrated="true"]').waitFor();
+			await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+			await expect(page.getByRole("button", { name: "Review draft" })).toBeVisible();
+			await expect(page.locator(".glass-sky")).toBeAttached();
 			return page;
 		},
 	},

@@ -54,7 +54,7 @@ export function HomeCopyPrompt({ text }: { text: string }) {
 				<button
 					type="button"
 					onClick={copyPrompt}
-					className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+					className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-glass-hair bg-[var(--reader-solid)] px-3 text-xs font-medium text-glass-ink hover:bg-glass-chip-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-glass-indigo"
 				>
 					{result === "copied" ? (
 						<Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -68,7 +68,7 @@ export function HomeCopyPrompt({ text }: { text: string }) {
 			</div>
 			<pre
 				ref={preRef}
-				className={`${MONO} max-w-full overflow-x-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-100 p-4 text-start leading-5 text-neutral-700`}
+				className={`${MONO} max-w-full overflow-x-auto whitespace-pre-wrap rounded-lg border border-glass-hair bg-glass-chip p-4 text-start leading-5 text-glass-ink`}
 			>
 				{text}
 			</pre>

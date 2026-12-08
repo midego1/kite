@@ -4,6 +4,7 @@ import * as assistantEmailTables from "@/db/schema/assistant-email";
 import * as autoReadTables from "@/db/schema/agent-auto-read";
 import * as backupTables from "@/db/schema/backups";
 import * as conversationNoteTables from "@/db/schema/conversation-notes";
+import * as emailSuppressionTables from "@/db/schema/email-suppressions";
 import * as agentProviderTables from "@/db/schema/agent-providers";
 import * as summaryTables from "@/db/schema/agent-summaries";
 import * as writingTables from "@/db/schema/agent-writing";
@@ -44,6 +45,7 @@ const schema = {
 	...moduleTables,
 	...passkeyTables,
 	...conversationNoteTables,
+	...emailSuppressionTables,
 	...financeTables,
 	...driveSchemaTables,
 	...storageTables,

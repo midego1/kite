@@ -25,7 +25,7 @@ Kite is for developers, indie founders and small teams who already keep domains 
 - **No server to run.** It deploys with one button to Cloudflare Workers. Receiving through Email Routing is free, and sending uses the free tiers of Resend or Amazon SES, or Cloudflare's own sending on a paid Workers plan. A Docker and SQLite path exists if you would rather run it on a box ([Self-host with Docker](#self-host-with-docker)).
 - **A real inbox, not just forwarding.** Shared mailboxes, search, folders, snooze, undo send, routing rules, a calendar with booking pages, Drive for files, JMAP, an API, webhooks and MCP.
 
-**Not for you (yet) if** you need a native mobile app, an interface in another language, a standard IMAP/SMTP server for desktop mail clients, or a setup with no manual steps. Teams with strict compliance needs should evaluate Kite carefully first.
+**Not for you (yet) if** you need a native mobile app, an interface in a language other than English, Dutch or draft Arabic, a standard IMAP/SMTP server for desktop mail clients, or a setup with no manual steps. Teams with strict compliance needs should evaluate Kite carefully first.
 
 ### Kite compared with the alternatives
 
@@ -36,11 +36,11 @@ Kite is for developers, indie founders and small teams who already keep domains 
 | Sending as your domain | Cloudflare, Resend or Amazon SES, per domain | Cloudflare, Resend or Amazon SES | No sending inbox | Yes |
 | Where your mail lives | Your D1 database and R2 bucket, or an S3-compatible store for files (SQLite and local files with Docker) | Your Cloudflare account | Passes through, then lives wherever you forward it | The provider's servers |
 | Price model | Free software, every feature included. You pay your own Cloudflare and provider usage | AGPL-3.0 core, with Pro and Team features behind a paid license key | Free | Per user per month |
-| Interface languages | English only | Lists 33 languages in its README | Not applicable | Usually many |
+| Interface languages | English and Dutch, with Arabic as a draft; not every page yet ([translations](docs/translations.md)) | Lists 33 languages in its README | Not applicable | Usually many |
 | Community and maturity | Young project, small community | The original, with a much larger community and its own project site | A Cloudflare product | Established products with support teams |
 | You run it | Yes: you deploy, update and back it up | Yes | Nothing to run | Nothing to run |
 | Deliverability help | Documentation only ([guide](docs/sending-and-deliverability.md)) | Documentation | Not applicable | The strongest of these: support, reputation management and spam filtering at scale |
-| Best when | You want an inbox you control, with an API and no license keys | You want the original project or a multilingual interface | You only need forwarding | You want polish, mobile apps and someone else on call |
+| Best when | You want an inbox you control, with an API and no license keys | You want the original project or many more interface languages | You only need forwarding | You want polish, mobile apps and someone else on call |
 
 Kite builds on Email Routing rather than replacing it: Cloudflare still delivers inbound mail and manages your DNS. Choose Email Routing alone if forwarding is enough, a hosted inbox if you value polish, mobile apps and support over control, and Mailflare if you want the upstream project. The feature-by-feature differences from Mailflare are under [How this version differs](#how-this-version-differs).
 
@@ -48,13 +48,13 @@ Kite builds on Email Routing rather than replacing it: Cloudflare still delivers
 
 Kite is **early beta**. It is tested, but it has not had the time in the field that older mail software has, and you run it, so you are responsible for updates, backups and your domains' reputation. What the code does and does not do today:
 
-- **English-only interface.** There is no translation support yet; only right-to-left rendering of message content is planned first ([roadmap](ROADMAP.md)). Mailflare ships a multilingual interface.
+- **Few interface languages.** English and Dutch, with Arabic as an opt-in draft; Settings, Admin, module pages and public pages are still English ([translations](docs/translations.md)). Mailflare ships many more languages.
 - **Cloudflare is required for the default install.** Kite manages DNS only on Cloudflare, even when you send or receive through Resend or Amazon SES, so the domain's DNS should be there. You need an API token with several permissions, and the Worker must be named `kite`. For a domain whose DNS is elsewhere, **Skip DNS setup** adds it without checking or changing any record: you create the records yourself and mail does not arrive until you do. The Docker build can run without Cloudflare credentials, but then you add DNS records by hand.
 - **Cloudflare's own sending has limits.** It needs a paid Workers plan; messages are capped at 5 MiB including attachments (Kite sends larger files as download links), 50 recipients, with daily quotas that start low on new accounts, and Cloudflare describes it as intended for transactional mail. See [sending and deliverability](docs/sending-and-deliverability.md#provider-limits). Use Resend or Amazon SES for heavier sending. New Amazon SES accounts start in a sandbox that only delivers to verified addresses.
 - **A per-user sending allowance.** By default 100 messages an hour and 500 a day per user, so a stolen session or key cannot send unlimited mail. It is configurable with `SEND_LIMIT_PER_HOUR` and `SEND_LIMIT_PER_DAY`.
 - **One service owns a domain's MX records.** Receiving through Cloudflare, Resend or Amazon SES is a per-domain choice, and Kite asks before it replaces existing MX records.
 - **Resend and SES receiving are more limited than Cloudflare's.** Mail that a routing rule would reject is dropped rather than bounced, and forward rules are not applied. Inbound messages are capped at 25 MiB.
-- **No IMAP or SMTP server for desktop clients.** Standard mail apps cannot connect. Kite offers a web app, [JMAP](docs/api.md), an API, webhooks and MCP. IMAP is used only to import mail.
+- **No IMAP or SMTP server for desktop clients.** Standard mail apps cannot connect. Kite offers a web app, [JMAP](docs/api.md), an API, webhooks and MCP. IMAP is used to import mail and to read [accounts you connect](docs/external-accounts.md).
 - **No native mobile app.** The web interface has a mobile layout.
 - **Updates and migrations are manual.** Nothing updates itself: you deploy a new version, then apply database migrations from the Admin overview (or set `AUTO_APPLY_MIGRATIONS=1` to apply them automatically).
 - **No Wrangler D1 export.** `wrangler d1 export` does not work because of the search index; use the in-app backups.
@@ -165,6 +165,10 @@ Kite has a light and a dark theme, and this page shows both: GitHub serves the d
 - **Mailboxes**: Create personal or shared mailboxes and give other people access to them.
 - **All mailboxes**: Read and answer the mail of every mailbox you can open in one Inbox, with a label on each email, added-up counts and a filter to leave some mailboxes out. Replies go out from the mailbox the email arrived in, and read-only shared mail stays read-only. See [All mailboxes](docs/all-mailboxes.md).
 - **Email**: Send and receive mail with attachments, rich text, signatures, and automatic replies.
+- **Connected accounts**: Connect a mail account you keep elsewhere so that its new Inbox mail arrives in Kite, and answer from that address. See [Connected accounts](docs/external-accounts.md).
+- **Conversation notes**: Leave internal notes on a conversation for everyone who can open the mailbox. They are never sent. See [Notes on conversations](docs/conversation-notes.md).
+- **Passkeys**: Sign in with your device or a security key instead of your password. See [Passkeys](docs/passkeys.md).
+- **New inbox design (preview)**: A glass look for the mail views, in light and dark, that you switch on under Settings → Appearance. The classic look stays the default.
 - **Calendar**: Day, week and month views. Schedule repeating events with time zones and attendees, who receive email invitations. Subscribe to it from Google Calendar, Outlook or a phone with a private, read-only link; see [Subscribing from another calendar app](docs/api.md#subscribing-from-another-calendar-app).
 - **Booking pages**: Share a public link so anyone can book a free time on your calendar.
 - **Reading layout**: Read with the list beside or above the open email, or full width, in default, comfortable or compact density. The layout follows your account to your other devices, unless a browser keeps its own.
@@ -180,6 +184,7 @@ Kite has a light and a dark theme, and this page shows both: GitHub serves the d
 - **Import, export, contacts**: Move mail in and out, manage contacts, and block unwanted senders.
 - **Admin**: Manage users, permissions, API keys, webhooks, audit logs, and backups. Admin pages share the Settings layout, with the mail sidebar and one side menu that switches between Settings and Admin; there, the top-bar search field finds pages in both menus (on phones, the menu sheet has its own search), and audit logs are under Activity.
 - **AI assistant**: Ask about your mail, have it draft and revise replies, and manage calendar events. It never sends on its own: you confirm each send in Kite.
+- **Summaries, translation and search by meaning**: Summarize a conversation or translate an email when you ask; search by meaning is optional and off by default. See [Assistant](docs/assistant.md).
 - **Automatic reading**: Let Kite read new mail and suggest replies, calendar answers, summaries, phishing warnings and subscriptions. Off by default, suggestions only, with spend caps and undo. See [Assistant: automatic reading](docs/assistant.md).
 - **MCP access**: Connect AI clients over MCP, with separate permissions for each key.
 - **Money Watch**: With automatic reading on, Kite spots subscriptions in receipts and invoices (including PDF invoices) and offers to track them on a card only the mailbox's reviewer sees. You can also add one by hand or from a message's menu. The Subscriptions page (`/finance`) lists them with monthly and yearly totals per currency, keeps each one's invoices, payments, credits and refunds, and opens the vendor's cancel page when the mail names one. A reminder arrives before a renewal or the end of a trial as a notification, a sidebar count and, with Calendar on, a calendar event. Every change can be undone. See [Modules](docs/modules.md).

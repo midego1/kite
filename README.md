@@ -14,11 +14,13 @@ Shared mailboxes, calendar, Drive and an AI assistant that asks first. Open sour
 
 [Features](#features) · [Deploy](#deploy) · [Privacy and security](#privacy-and-security) · [Known limitations](#known-limitations) · [Documentation](#documentation)
 
+The tour and the mail screenshots below show the new inbox design, a preview you switch on under **Settings → Appearance**; the classic design is still the default.
+
 <a href="docs/assets/readme/tour.mp4"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tour-preview-dark.webp"><img src="docs/assets/readme/tour-preview-light.webp" width="900" alt="Kite in motion: opening a conversation in the inbox, the command palette, an AI summary, a warning on a suspicious email, the calendar, an upload to Drive and the switch between light and dark"></picture></a>
 
 <!-- Inline video: to play the tour on this page, drag docs/assets/readme/tour.mp4 onto the empty line below in the github.com editor. -->
 
-[Watch the full tour with captions](docs/assets/readme/tour.mp4) (MP4, 42 seconds, no sound)
+[Download the full tour (MP4, 1.8 MB)](docs/assets/readme/tour.mp4)
 
 </div>
 
@@ -29,8 +31,6 @@ Kite receives mail through Cloudflare Email Routing and sends through Cloudflare
 > **Based on [Mailflare](https://github.com/hieunc229/mailflare) by hieunc229.** Kite is an independent fork under the same AGPL-3.0 license. The foundation is theirs, and the original copyright notices and credits are kept in [NOTICE](NOTICE) and [Credits](#credits). See [How this version differs](#how-this-version-differs).
 
 ## Features
-
-The mail screenshots and the tour show the new inbox design, a preview you switch on under **Settings → Appearance**; the classic design is still the default.
 
 <p align="center">
 	<a href="docs/assets/readme/inbox-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/inbox-dark.webp"><img src="docs/assets/readme/inbox-light.webp" width="900" alt="The inbox with all mailboxes in one list and a conversation open in the reader"></picture></a>

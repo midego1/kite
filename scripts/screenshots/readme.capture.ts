@@ -3,7 +3,7 @@ import sharp from "sharp";
 import { STORAGE_STATE } from "../../e2e/support/constants";
 import { openMessage } from "../../e2e/support/helpers";
 import { OPENED, THREAD } from "./demo-data";
-import { WARNING_MAIL, mockConnectedAccounts, resetDemoState, seedHeroData } from "./demo-hero-data";
+import { DEMO_NOW, WARNING_MAIL, mockConnectedAccounts, resetDemoState, seedHeroData } from "./demo-hero-data";
 import { mockAssistant } from "./demo-mocks";
 
 // The README screenshots: one per feature, in light and in dark, as docs/assets/readme/<name>-<theme>.webp (the
@@ -26,7 +26,9 @@ async function open(browser: Browser, theme: Theme) {
 		colorScheme: theme,
 		// The glass design's sky drifts; a still sky makes the shot the same every time.
 		reducedMotion: "reduce",
+		timezoneId: "UTC",
 	});
+	await context.clock.setFixedTime(DEMO_NOW);
 	await context.addInitScript((appearance) => {
 		localStorage.removeItem("kite-style");
 		localStorage.setItem("kite-theme", appearance);

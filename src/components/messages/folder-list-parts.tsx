@@ -4,6 +4,7 @@ import type { MessageFolder } from "@/hooks/types";
 import { useT } from "@/lib/i18n/use-t";
 import type { MessageKey } from "@/lib/i18n/i18n-types";
 import { GlassListHeader } from "./glass-list-header";
+import { countedTotal } from "./glass-list-header-utils";
 import { GlassListEmpty, GlassListSkeleton } from "./glass-list-states";
 import { MessageListHeader } from "./message-list-header";
 import type { MessageListHeaderProps } from "./message-list-header-types";
@@ -36,7 +37,7 @@ export function FolderListHeader({
 			{...header}
 			counts={{
 				unit: grouped ? "conversations" : "messages",
-				total: filtered ? total : folderTotal,
+				total: countedTotal({ grouped, filtered, total, folderTotal }),
 				unread: filtered ? 0 : folderUnread,
 				loading,
 				checkedAt,

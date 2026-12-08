@@ -33,9 +33,8 @@ export function useMessageMenuSlots(
 
 	return {
 		items:
-			ready.length > 0 ? (
-				<>
-					{ready.map(({ slot }) => (
+			ready.length > 0
+				? ready.map(({ slot }) => (
 						<button
 							key={slot.id}
 							type="button"
@@ -48,10 +47,8 @@ export function useMessageMenuSlots(
 							{createElement(resolveNavIcon(slot.icon ?? ""), { className: "h-4 w-4 shrink-0" })}
 							{t(slot.label)}
 						</button>
-					))}
-					<hr className="my-1 border-neutral-100" />
-				</>
-			) : null,
+					))
+				: null,
 		overlays: ready.map(({ slot, entry }) => (
 			<entry.Overlay
 				key={slot.id}

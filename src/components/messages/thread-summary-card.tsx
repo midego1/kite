@@ -13,68 +13,65 @@ import { MAILBOX_AI_OFF_TEXT } from "@/lib/agent/mailbox-ai-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { t } from "@/lib/i18n/translator";
 
-/** The reader toolbar's Summarize button, shown only where a summary can be made. */
-export function SummarizeButton({ controller }: { controller: ThreadSummaryController }) {
+const MENU_ITEM =
+	"flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3";
+const MENU_ITEM_OFF = "cursor-default opacity-50 hover:bg-transparent";
+
+/**
+ * Summarize in the reader's "More actions", shown only where a summary can be made. With no AI for the mailbox it
+ * stays, greyed out, and says why.
+ */
+export function SummarizeMenuItem({
+	controller,
+	onSelect,
+}: {
+	controller: ThreadSummaryController;
+	/** Closes the menu. */
+	onSelect: () => void;
+}) {
 	const t = useT();
-	// No AI for this mailbox: the button stays where people look for it and says why it does nothing.
+	const reasonId = useId();
 	if (controller.state?.reason === "mailbox_ai_off")
 		return (
 			<Tooltip label={t(MAILBOX_AI_OFF_TEXT)}>
-				<Button
-					variant="ghost"
-					size="sm"
+				<button
+					type="button"
 					aria-label={t("Summarize: {reason}", { reason: t(MAILBOX_AI_OFF_TEXT) })}
 					aria-disabled="true"
 					data-testid="summarize-ai-off"
-					className="cursor-not-allowed gap-1.5 pointer-coarse:h-11 text-neutral-400 hover:bg-transparent"
+					className={clsx(MENU_ITEM, MENU_ITEM_OFF)}
 				>
 					<Sparkles aria-hidden className="h-4 w-4" />
-					<span className="hidden sm:inline @max-[26rem]:hidden">{t("Summarize")}</span>
-				</Button>
+					{t("Summarize")}
+				</button>
 			</Tooltip>
 		);
 	if (!canSummarize(controller.state)) return null;
-	return <EnabledSummarizeButton controller={controller} />;
-}
-
-function EnabledSummarizeButton({ controller }: { controller: ThreadSummaryController }) {
-	const t = useT();
-	const reasonId = useId();
 	const label = controller.scope === "thread" ? t("Summarize conversation") : t("Summarize message");
-	// aria-disabled, not disabled: the button keeps focus while a request runs and can be reached to read why it is off.
+	// aria-disabled, not disabled: the entry can still be reached to read why it is off.
 	const off = controller.busy !== null || !!controller.blocked;
 	return (
 		<>
-			<Tooltip label={controller.blocked ?? label}>
-				<Button
-					data-summarize-button
-					variant="ghost"
-					size="sm"
-					aria-label={label}
-					aria-disabled={off || undefined}
-					aria-describedby={controller.blocked ? reasonId : undefined}
-					onClick={() => {
-						if (!off) controller.summarize();
-					}}
-					className={clsx(
-						"gap-1.5 pointer-coarse:h-11 text-neutral-700",
-						off && "cursor-default opacity-50 hover:bg-transparent",
-					)}
-				>
-					<Sparkles aria-hidden className="h-4 w-4" />
-					<span className="hidden sm:inline @max-[26rem]:hidden">
-						{controller.busy === "summarize" ? t("Summarizing…") : t("Summarize")}
-					</span>
-				</Button>
-			</Tooltip>
+			<button
+				type="button"
+				aria-disabled={off || undefined}
+				aria-describedby={controller.blocked ? reasonId : undefined}
+				title={controller.blocked ?? undefined}
+				onClick={() => {
+					if (off) return;
+					onSelect();
+					controller.summarize();
+				}}
+				className={clsx(MENU_ITEM, off && MENU_ITEM_OFF)}
+			>
+				<Sparkles aria-hidden className="h-4 w-4" />
+				{controller.busy === "summarize" ? t("Summarizing…") : label}
+			</button>
 			{controller.blocked && (
 				<span id={reasonId} className="sr-only">
 					{controller.blocked}
 				</span>
 			)}
-			<span role="status" aria-live="polite" className="sr-only" data-summary-announcement>
-				{controller.announcement}
-			</span>
 		</>
 	);
 }
@@ -199,10 +196,17 @@ export function ThreadSummaryCard({ controller }: { controller: ThreadSummaryCon
 	const [original, setOriginal] = useState(false);
 	const { state, busy, error, hidden } = controller;
 	const summary = state?.summary ?? null;
-	if (hidden || (!summary && !error && busy !== "summarize")) return null;
+	// Mounted whether or not the card is: a screen reader hears that a request started and finished.
+	const announcement = (
+		<span role="status" aria-live="polite" className="sr-only" data-summary-announcement>
+			{controller.announcement}
+		</span>
+	);
+	if (hidden || (!summary && !error && busy !== "summarize")) return announcement;
 	const shown: Shown | null = (!original && state?.translation) || summary;
 	return (
 		<div className="px-4 pb-5 sm:px-7">
+			{announcement}
 			<section
 				aria-label={t("AI summary")}
 				data-thread-summary

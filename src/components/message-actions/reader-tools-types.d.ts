@@ -4,6 +4,7 @@ import type { MoveMessageActionItem, ReplyMode } from "./types";
 
 /** What the reader's toolbar actions need, in either design. */
 export type ReaderToolsProps = {
+	glass: boolean;
 	isMobile: boolean;
 	shortcutsEnabled: boolean;
 	/** A toolbar action that may move into "More actions". */
@@ -12,22 +13,15 @@ export type ReaderToolsProps = {
 	fixedSlot: (node: ReactNode) => ReactNode;
 	/** A draft is continued, never answered. */
 	draft: boolean;
-	canReplyAll: boolean;
 	answerDisabled: boolean;
 	onReply: (mode: ReplyMode) => void;
 	messageId: string;
-	mailboxId: string | null;
 	status: string;
-	direction: "inbound" | "outbound";
-	read: boolean;
-	disabled: boolean;
 	manageDisabled: boolean;
 	snoozable: boolean;
-	moveActions: MoveMessageActionItem[];
-	onAction: (action: BulkMessageAction, folderId?: string) => void;
+	onAction: (action: BulkMessageAction) => void;
 	/** Delete forever in Trash and Spam, a move to Trash elsewhere. */
 	trash: { forever: boolean; label: string; run: () => void };
-	notes: ReactNode;
 };
 
 export type ReaderActionState = {
@@ -35,4 +29,31 @@ export type ReaderActionState = {
 	setPendingAction: Dispatch<SetStateAction<ReaderActionState["pendingAction"]>>;
 	error: string | null;
 	setError: Dispatch<SetStateAction<string | null>>;
+};
+
+/** What the reader's "More actions" needs. */
+export type ReaderMoreMenuProps = {
+	/** Whether a toolbar action moved into the menu because the row had no room for it. */
+	overflowed: (id: string) => boolean;
+	messageId: string;
+	mailboxId: string | null;
+	status: string;
+	direction: "inbound" | "outbound";
+	read: boolean;
+	disabled: boolean;
+	/** Reply, reply all and forward: off while busy and for mail the user may only read. */
+	answerDisabled: boolean;
+	archiveDisabled: boolean;
+	manageDisabled: boolean;
+	canReplyAll: boolean;
+	canForward: boolean;
+	hasUnsubscribeUrl: boolean;
+	moveActions: MoveMessageActionItem[];
+	onReply: (mode: ReplyMode) => void;
+	onForward: () => void;
+	onAction: (action: BulkMessageAction, folderId?: string) => void;
+	onReportPhishing: () => void;
+	onUnsubscribe: () => void;
+	onBlock: () => void;
+	onClose: () => void;
 };

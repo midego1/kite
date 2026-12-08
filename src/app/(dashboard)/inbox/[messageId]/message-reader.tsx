@@ -14,7 +14,6 @@ import { PreviousMessage } from "@/components/previous-message";
 import { ConversationThread } from "@/components/messages/conversation-thread";
 import { MessageDetailNavigation } from "@/components/messages/message-detail-navigation";
 import { QuickReply } from "@/components/message-actions/quick-reply";
-import { AssistantButton } from "@/components/agent/assistant-button";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { GlassReaderSkeleton } from "@/components/messages/glass-reader-skeleton";
 import { GlassStateNotices } from "@/components/messages/glass-state-notices";
@@ -57,7 +56,7 @@ import { useMessageContentScroll } from "./use-message-content-scroll";
 import { MessageTranslationBar } from "@/components/messages/message-translation-bar";
 import { translationAvailability } from "@/components/messages/message-translation-utils";
 import { useMessageTranslation } from "@/components/messages/use-message-translation";
-import { SummarizeButton, ThreadSummaryCard } from "@/components/messages/thread-summary-card";
+import { ThreadSummaryCard } from "@/components/messages/thread-summary-card";
 import { ConversationNotes, useReaderNotesAction } from "@/components/messages/conversation-notes";
 import { useConversationNotes } from "@/components/messages/use-conversation-notes";
 import { useThreadSummary } from "@/components/messages/use-thread-summary";
@@ -230,6 +229,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			message={message}
 			messageMeta={message}
 			bodyHtml={body?.htmlBody}
+			summary={summary}
 			onSummarizeMessage={summary.summarizeMessage}
 			translate={translation.menu}
 			print={print}
@@ -260,9 +260,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 				navigation={
 					<MessageDetailNavigation messageId={message.id} unread={message.direction === "inbound" && !message.read} />
 				}
-				summarize={<SummarizeButton controller={summary} />}
 				actions={actions}
-				assistant={<AssistantButton testId="assistant-button-reader" />}
 			/>
 
 			<div

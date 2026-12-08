@@ -12,16 +12,12 @@ export function ReaderBar({
 	glass,
 	actionsBelow,
 	navigation,
-	summarize,
 	actions,
-	assistant,
 }: {
 	glass: boolean;
 	actionsBelow: boolean;
 	navigation: ReactNode;
-	summarize: ReactNode;
 	actions: ReactNode;
-	assistant: ReactNode;
 }) {
 	/* On a phone the classic toolbar takes this space itself (message-actions.tsx is `max-md:flex-1` there). On
 	desktop its width is the room the toolbar may still use (use-reader-toolbar-overflow.ts). */
@@ -33,19 +29,13 @@ export function ReaderBar({
 				<>
 					{!actionsBelow && actions}
 					{spacer}
-					{summarize}
-					<span data-reader-assistant="" className="contents">
-						{assistant}
-					</span>
 					{navigation}
 				</>
 			) : (
 				<>
 					{navigation}
 					{spacer}
-					{summarize}
 					{actions}
-					{assistant}
 				</>
 			)}
 		</div>

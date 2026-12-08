@@ -1,39 +1,28 @@
 "use client";
 
-import { createElement, useState, useCallback, type ReactNode } from "react";
+import { useState, useCallback, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
-import { FileCode2, Sparkles, MoreVertical } from "lucide-react";
-import { MessageTranslateItem } from "@/components/messages/message-translate-item";
+import { MoreVertical } from "lucide-react";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
 import { useMessageListHref } from "@/components/messages/message-detail-navigation";
 import { useRowMessageIds } from "@/components/messages/open-row-context";
 import { useListSelectionCount } from "@/components/messages/list-selection-context";
-import { SnoozeMenuItem } from "@/components/messages/snooze-picker";
 import { printShortcutAction } from "@/components/messages/print/print-actions";
-import { PrintMenuItems } from "@/components/messages/print/print-menu-items";
 import { useMessageMenuSlots } from "./message-menu-slots";
-import { GlassReaderTools } from "./glass-reader-tools";
-import { ClassicReaderTools, ClassicTrashButton } from "./classic-reader-tools";
+import { ReaderTools } from "./reader-tools";
+import { ReaderMoreMenu } from "./reader-more-menu";
+import { ReaderExtraItems } from "./reader-extra-items";
 import { useGlassReaderMode } from "./use-glass-reader-mode";
-import type { ReaderToolsProps } from "./reader-tools-types";
 import { confirmReportPhishing } from "@/components/messages/phishing-report";
 import { confirmReportSpam } from "@/components/messages/spam-report";
 import { messageShortcuts, reachableMessageShortcuts } from "./message-shortcuts";
 import { useMessageReply } from "./use-message-reply";
 import { useReadOnlyMail } from "./use-read-only-mail";
 import { useReaderActionState } from "./use-reader-action-state";
-import { ToolbarFolderButtons } from "./message-toolbar-menus";
-import { readerInlineActionIds, toolbarNotesLabel } from "./reader-toolbar-overflow-utils";
+import { readerInlineActionIds } from "./reader-toolbar-overflow-utils";
 import { useReaderToolbarOverflow } from "./use-reader-toolbar-overflow";
-import {
-	MORE_ITEM_CLASS,
-	NotesMoreItem,
-	NotesToolbarSlot,
-	ReaderMoreLeadItems,
-	ReaderSenderItems,
-	ToolbarSlot,
-} from "./reader-toolbar-parts";
+import { ToolbarSlot } from "./reader-toolbar-parts";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
 import { useHotkeys, useShortcuts } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
@@ -75,6 +64,7 @@ export function MessageActions({
 	message,
 	messageMeta,
 	bodyHtml,
+	summary,
 	onSummarizeMessage,
 	translate,
 	print,
@@ -89,7 +79,6 @@ export function MessageActions({
 	const { pendingAction, setPendingAction, error, setError } = actionState ?? ownActionState;
 	const [moreOpen, setMoreOpen] = useState(false);
 	const [sourceOpen, setSourceOpen] = useState(false);
-	const [snoozeExpanded, setSnoozeExpanded] = useState(false);
 	const moduleSlots = useMessageMenuSlots({ messageId, mailboxId }, moreOpen, () => setMoreOpen(false));
 	const layoutListHref = useMessageListHref();
 	const listHref = layoutListHref ?? getMessageBackHref(direction, status);
@@ -160,7 +149,7 @@ export function MessageActions({
 		message,
 		messageMeta,
 	});
-	const { glass, draft, canReplyAll, handleReply, close } = useGlassReaderMode({
+	const { glass, canReplyAll, handleReply, close } = useGlassReaderMode({
 		messageId,
 		status,
 		listHref: layoutListHref,
@@ -243,15 +232,15 @@ export function MessageActions({
 		if (await confirmReportPhishing(rowMessageIds(messageId).length)) await runAction("phishing");
 	};
 	const shownError = error ?? replyActions.error;
-	const moveActions = getMoveMessageActions(status, direction);
 
 	const snoozable = direction === "inbound" && status === "received";
-	const replyAllLabel = t("Reply all");
+	const isDraft = status === "draft";
 	// Priority order: what is dropped first is last. Whatever does not fit moves into "More actions".
-	const inlineIds = readerInlineActionIds({ isMobile, canReplyAll, snoozable, notes: !!notes, glass, draft });
+	const inlineIds = readerInlineActionIds({ snoozable, draft: isDraft });
 	const { rootRef, visibleIds } = useReaderToolbarOverflow(
 		inlineIds,
-		[isMobile, inlineIds.join(), replyAllLabel, read, shownError ?? "", toolbarNotesLabel(notes)].join("|"),
+		// `t("Reply")` stands in for a language switch, which changes every label's width.
+		[isMobile, glass, inlineIds.join(), t("Reply"), shownError ?? ""].join("|"),
 	);
 	const overflowed = (id: string) => inlineIds.includes(id) && !visibleIds.has(id);
 	const slot = (id: string, node: ReactNode) => (
@@ -260,28 +249,7 @@ export function MessageActions({
 		</ToolbarSlot>
 	);
 	const fixedSlot = (node: ReactNode) => <ToolbarSlot fixed>{node}</ToolbarSlot>;
-	const tools: ReaderToolsProps = {
-		isMobile,
-		shortcutsEnabled,
-		slot,
-		fixedSlot,
-		draft,
-		canReplyAll,
-		answerDisabled,
-		onReply: (mode) => void handleReply(mode),
-		messageId,
-		mailboxId,
-		status,
-		direction,
-		read,
-		disabled,
-		manageDisabled,
-		snoozable,
-		moveActions,
-		onAction: (action, folderId) => void runAction(action, folderId),
-		trash: { forever: canDeleteForever, label: trashLabel, run: onTrashClick },
-		notes: <NotesToolbarSlot notes={notes} visible={visibleIds.has("notes")} />,
-	};
+	const closeMore = () => setMoreOpen(false);
 
 	return (
 		<div
@@ -304,19 +272,35 @@ export function MessageActions({
 				</span>
 			)}
 
-			{createElement(glass ? GlassReaderTools : ClassicReaderTools, tools)}
-			<Popover.Root
-				open={moreOpen}
-				onOpenChange={(open) => {
-					setSnoozeExpanded(false);
-					setMoreOpen(open);
-				}}
-			>
+			<ReaderTools
+				glass={glass}
+				isMobile={isMobile}
+				shortcutsEnabled={shortcutsEnabled}
+				slot={slot}
+				fixedSlot={fixedSlot}
+				draft={isDraft}
+				answerDisabled={answerDisabled}
+				onReply={(mode) => void handleReply(mode)}
+				messageId={messageId}
+				status={status}
+				manageDisabled={manageDisabled}
+				snoozable={snoozable}
+				onAction={(action) => void runAction(action)}
+				trash={{ forever: canDeleteForever, label: trashLabel, run: onTrashClick }}
+			/>
+			<Popover.Root open={moreOpen} onOpenChange={setMoreOpen}>
 				{fixedSlot(
 					<Tooltip label={moreOpen ? null : t("More actions")}>
 						<Popover.Trigger asChild>
-							<Button type="button" variant="ghost" size="roundedSM" aria-label={t("More actions")} disabled={disabled}>
-								<MoreVertical size={iconSize} />
+							<Button
+								type="button"
+								variant="ghost"
+								size="roundedSM"
+								data-reader-more
+								aria-label={t("More actions")}
+								disabled={disabled}
+							>
+								<MoreVertical size={16} />
 							</Button>
 						</Popover.Trigger>
 					</Tooltip>,
@@ -329,103 +313,50 @@ export function MessageActions({
 						aria-label={t("More actions")}
 						className="z-50 max-h-(--radix-popover-content-available-height) w-54 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg has-[[data-snooze-expanded=true]]:w-72"
 					>
-						<ReaderMoreLeadItems
-							isMobile={isMobile}
-							glass={glass}
+						<ReaderMoreMenu
 							overflowed={overflowed}
-							canReplyAll={canReplyAll}
-							canForward={canForward}
+							messageId={messageId}
+							mailboxId={mailboxId}
+							status={status}
+							direction={direction}
 							read={read}
 							disabled={disabled}
 							answerDisabled={answerDisabled}
 							archiveDisabled={archiveDisabled}
-							spamDisabled={manageDisabled || status === "spam" || direction !== "inbound"}
+							manageDisabled={manageDisabled}
+							canReplyAll={canReplyAll && !isDraft}
+							canForward={canForward && !isDraft}
+							hasUnsubscribeUrl={!!unsubscribeUrl}
+							moveActions={getMoveMessageActions(status, direction)}
 							onReply={(mode) => {
-								setMoreOpen(false);
+								closeMore();
 								void handleReply(mode);
 							}}
 							onForward={() => {
-								setMoreOpen(false);
+								closeMore();
 								void handleForward();
 							}}
-							onAction={(action) => void runAction(action)}
+							onAction={(action, folderId) => void runAction(action, folderId)}
+							onReportPhishing={() => void reportPhishing()}
+							onUnsubscribe={() => void onUnsubscribe()}
+							onBlock={() => void onBlockContact()}
+							onClose={closeMore}
 						/>
-						<NotesMoreItem notes={notes} overflowed={overflowed("notes")} onSelect={() => setMoreOpen(false)} />
-						{direction === "inbound" && status === "received" && (
-							<SnoozeMenuItem
-								messageId={messageId}
-								expanded={snoozeExpanded}
-								onExpandedChange={setSnoozeExpanded}
-								onSnoozed={() => setMoreOpen(false)}
-							/>
-						)}
-						{direction === "inbound" && (
-							<ReaderSenderItems
-								manageDisabled={manageDisabled}
-								hasUnsubscribeUrl={!!unsubscribeUrl}
-								trashed={status === "trash"}
-								onUnsubscribe={() => void onUnsubscribe()}
-								onBlock={() => void onBlockContact()}
-								onReportPhishing={() => void reportPhishing()}
-							/>
-						)}
-						{onSummarizeMessage && (
-							<button
-								type="button"
-								className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3"
-								onClick={() => {
-									setMoreOpen(false);
-									onSummarizeMessage();
-								}}
-							>
-								<Sparkles className="h-4 w-4" />
-								{t("Summarize this message")}
-							</button>
-						)}
-						{translate && <MessageTranslateItem menu={translate} onClose={() => setMoreOpen(false)} />}
-						<button
-							type="button"
-							className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3"
-							onClick={() => {
-								setMoreOpen(false);
-								setSourceOpen(true);
-							}}
-						>
-							<FileCode2 className="h-4 w-4" />
-							{t("Show original")}
-						</button>
-						<PrintMenuItems print={print} onSelect={() => setMoreOpen(false)} />
-						<hr className="my-1 border-neutral-100" />
-						{moduleSlots.items}
-						<p className="mt-1 px-3 pb-1 pt-2 text-sm font-medium text-neutral-500">{t("Move to")}</p>
-						{moveActions.map((item) => (
-							<button
-								key={item.action}
-								type="button"
-								className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3 disabled:cursor-not-allowed disabled:text-neutral-400 disabled:hover:bg-transparent"
-								disabled={manageDisabled}
-								onClick={() => void runAction(item.action)}
-							>
-								{createElement(item.icon, { size: 16 })}
-								{item.label}
-							</button>
-						))}
-						{overflowed("move") && (
-							<ToolbarFolderButtons
-								disabled={manageDisabled}
-								mailboxId={mailboxId}
-								onMove={(folderId) => void runAction("folder", folderId)}
-								className={MORE_ITEM_CLASS}
-							/>
-						)}
+						<ReaderExtraItems
+							summary={summary}
+							onSummarizeMessage={onSummarizeMessage}
+							translate={translate}
+							notes={notes}
+							print={print}
+							onShowOriginal={() => setSourceOpen(true)}
+							moduleItems={moduleSlots.items}
+							onClose={closeMore}
+						/>
 					</Popover.Content>
 				</Popover.Portal>
 			</Popover.Root>
-			{!glass && <ClassicTrashButton {...tools} />}
 			<MessageSourceDialog messageId={messageId} open={sourceOpen} onOpenChange={setSourceOpen} />
 			{moduleSlots.overlays}
 		</div>
 	);
 }
-
-const iconSize = 16;

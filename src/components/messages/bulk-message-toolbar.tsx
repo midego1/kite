@@ -20,7 +20,7 @@ import {
 	X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { forwardRef, type ReactNode } from "react";
+import { forwardRef } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -66,24 +66,15 @@ function ToolbarButton({
 	icon: Icon,
 	onClick,
 	disabled,
-	destructive,
 }: {
 	label: string;
 	icon: LucideIcon;
 	onClick: () => void;
 	disabled?: boolean;
-	destructive?: boolean;
 }) {
 	return (
 		<Tooltip label={label}>
-			<Button
-				variant="ghost"
-				size="sm"
-				onClick={onClick}
-				disabled={disabled}
-				aria-label={label}
-				className={clsx("gap-1.5", destructive && "text-red-600 hover:text-red-700")}
-			>
+			<Button variant="ghost" size="sm" onClick={onClick} disabled={disabled} aria-label={label} className="gap-1.5">
 				<Icon className="h-4 w-4" />
 				<span className="text-xs font-medium">{label}</span>
 			</Button>
@@ -134,13 +125,11 @@ type MoveMenuFolder = { id: string; name: string; color: string };
  */
 function MoveMenuItems({
 	moveOptions,
-	phishingItem,
 	spansMailboxes,
 	folders,
 	onAction,
 }: {
 	moveOptions: MoveTarget[];
-	phishingItem: ReactNode;
 	spansMailboxes: boolean;
 	folders: MoveMenuFolder[];
 	onAction: (action: BulkMessageAction, folderId?: string) => void;
@@ -154,7 +143,6 @@ function MoveMenuItems({
 					{label}
 				</DropdownMenu.Item>
 			))}
-			{phishingItem}
 			<CrossMailboxFolderHint show={spansMailboxes} />
 			{folders.length > 0 && (
 				<>
@@ -262,35 +250,21 @@ function MailSelectionToolbar({
 			: { action: "trash", label: t("Delete"), Icon: Trash2 };
 	// Trash and Spam also offer the irreversible delete; the page confirms before running it.
 	const canDeleteForever = supportsPermanentDelete(folder);
+	// Spam is not a destination here: "Report spam" in More actions does it.
 	const moveOptions = [
 		{ value: "inbox", label: t("Inbox"), Icon: Inbox, hidden: folder === "inbox" },
 		{ value: "archive", label: t("Archived"), Icon: Archive, hidden: folder === "archived" },
-		{ value: "spam", label: t("Spam"), Icon: ShieldAlert, hidden: folder === "spam" },
 		{ value: "trash", label: t("Trash"), Icon: Trash2, hidden: folder === "trash" },
 	].filter((option) => !option.hidden);
 	// Only received mail can be reported; the server skips anything else.
 	const canReportPhishing = folder !== "sent" && folder !== "drafts";
-	const phishingItem = canReportPhishing && (
-		<DropdownMenu.Item className={`${menuItemClass} text-red-600`} onSelect={() => onAction("phishing")}>
-			<ShieldX className="h-4 w-4" />
-			{t("Report phishing")}
-		</DropdownMenu.Item>
-	);
 	const { folders, spansMailboxes, manageDisabled: accessDisabled } = useBulkSelectionAccess(mailboxIds, pending);
 	// A message waiting to be sent goes out wherever it is filed, so nothing that moves it is offered.
 	const manageDisabled = accessDisabled || hasPendingSendSelection;
 	const trashDisabled = manageDisabled && !canDeleteOwnDrafts({ hasDraftSelection, hasPendingSendSelection, pending });
 
-	// Priority order, highest first: the single most useful action (get rid of the mail) leads, the rest
-	// follow roughly by how often they are reached for; "Move to" is last since it is also the widest.
+	// The buttons of the row, in the order shown, which is also the priority when the row is narrow.
 	const items: ActionItem[] = [
-		{
-			id: "trash",
-			label: trash.label,
-			Icon: trash.Icon,
-			action: trash.action as BulkMessageAction,
-			disabled: trashDisabled,
-		},
 		{
 			id: "archive",
 			label: archive.label,
@@ -299,12 +273,41 @@ function MailSelectionToolbar({
 			disabled: manageDisabled,
 		},
 		{
+			id: "trash",
+			label: trash.label,
+			Icon: trash.Icon,
+			action: trash.action as BulkMessageAction,
+			disabled: trashDisabled,
+		},
+		{
 			id: "markRead",
 			label: hasUnreadSelection ? t("Mark as read") : t("Mark as unread"),
 			Icon: hasUnreadSelection ? MailOpen : Mail,
 			action: (hasUnreadSelection ? "read" : "unread") as BulkMessageAction,
 			disabled: pending,
 		},
+	];
+	// Always in More actions, never a button of the row.
+	const menuOnly: ActionItem[] = [
+		{
+			id: "spam",
+			label: spam.label,
+			Icon: spam.Icon,
+			action: spam.action as BulkMessageAction,
+			disabled: manageDisabled,
+		},
+		...(canReportPhishing
+			? [
+					{
+						id: "phishing",
+						label: t("Report phishing"),
+						Icon: ShieldX,
+						action: "phishing" as BulkMessageAction,
+						disabled: manageDisabled,
+						destructive: true,
+					},
+				]
+			: []),
 		...(canDeleteForever
 			? [
 					{
@@ -317,13 +320,6 @@ function MailSelectionToolbar({
 					},
 				]
 			: []),
-		{
-			id: "spam",
-			label: spam.label,
-			Icon: spam.Icon,
-			action: spam.action as BulkMessageAction,
-			disabled: manageDisabled,
-		},
 	];
 	const priorityIds = [...items.map((item) => item.id), MOVE_TO_ID];
 	// Recomputed whenever any of these can change an item's natural width, not just on resize.
@@ -331,7 +327,6 @@ function MailSelectionToolbar({
 		selectedCount,
 		folder,
 		hasUnreadSelection,
-		canDeleteForever,
 		manageDisabled,
 		trashDisabled,
 		pending,
@@ -339,10 +334,19 @@ function MailSelectionToolbar({
 		t("More actions"),
 	].join("|");
 	const { containerRef, headRef, tailRef, measureRef, visibleIds } = useBulkToolbarOverflow(priorityIds, measureKey);
-	const overflowIds = priorityIds.filter((id) => !visibleIds.has(id));
-	const hasOverflow = overflowIds.length > 0;
-	const overflowItems = items.filter((item) => overflowIds.includes(item.id));
-	const moveToOverflowed = overflowIds.includes(MOVE_TO_ID);
+	const overflowItems = items.filter((item) => !visibleIds.has(item.id));
+	const moveToOverflowed = !visibleIds.has(MOVE_TO_ID);
+	const renderMenuItem = (item: ActionItem) => (
+		<DropdownMenu.Item
+			key={item.id}
+			className={clsx(menuItemClass, item.destructive && "text-red-600")}
+			disabled={item.disabled}
+			onSelect={() => onAction(item.action)}
+		>
+			<item.Icon className="h-4 w-4" />
+			{item.label}
+		</DropdownMenu.Item>
+	);
 
 	return (
 		<div
@@ -364,7 +368,6 @@ function MailSelectionToolbar({
 						icon={item.Icon}
 						onClick={() => onAction(item.action)}
 						disabled={item.disabled}
-						destructive={item.destructive}
 					/>
 				))}
 			{visibleIds.has(MOVE_TO_ID) && (
@@ -378,7 +381,6 @@ function MailSelectionToolbar({
 						<DropdownMenu.Content align="end" sideOffset={4} className={menuContentClass}>
 							<MoveMenuItems
 								moveOptions={moveOptions}
-								phishingItem={phishingItem}
 								spansMailboxes={spansMailboxes}
 								folders={folders}
 								onAction={onAction}
@@ -387,11 +389,52 @@ function MailSelectionToolbar({
 					</DropdownMenu.Portal>
 				</DropdownMenu.Root>
 			)}
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger asChild>
+					<Button variant="ghost" size="sm" className="shrink-0" disabled={pending} aria-label={t("More actions")}>
+						<MoreVertical className="h-4 w-4" />
+					</Button>
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Portal>
+					<DropdownMenu.Content
+						align="end"
+						sideOffset={4}
+						className="z-[130] min-w-44 rounded-xl border border-neutral-200 bg-white p-1 shadow-xl"
+					>
+						{/* First whatever the row had no room for, then what is never a button of the row. */}
+						{overflowItems.map(renderMenuItem)}
+						{moveToOverflowed && (
+							<DropdownMenu.Sub>
+								<DropdownMenu.SubTrigger className={clsx(menuItemClass, "justify-between")} disabled={manageDisabled}>
+									<span className="flex items-center gap-2">
+										<FolderInput className="h-4 w-4" />
+										{t("Move to")}
+									</span>
+									<ChevronRight aria-hidden className="h-4 w-4 text-neutral-400 rtl:-scale-x-100" />
+								</DropdownMenu.SubTrigger>
+								<DropdownMenu.Portal>
+									<DropdownMenu.SubContent sideOffset={4} className={menuContentClass}>
+										<MoveMenuItems
+											moveOptions={moveOptions}
+											spansMailboxes={spansMailboxes}
+											folders={folders}
+											onAction={onAction}
+										/>
+									</DropdownMenu.SubContent>
+								</DropdownMenu.Portal>
+							</DropdownMenu.Sub>
+						)}
+						{(overflowItems.length > 0 || moveToOverflowed) && (
+							<DropdownMenu.Separator className="my-1 h-px bg-neutral-100" />
+						)}
+						{menuOnly.map(renderMenuItem)}
+					</DropdownMenu.Content>
+				</DropdownMenu.Portal>
+			</DropdownMenu.Root>
 			<span className="flex-1" />
 			<div ref={tailRef} className="flex shrink-0 items-center gap-2">
 				{/* Small enough that it always has room: dismissing the toolbar is too common a thing to do to
-				    hide behind "More actions" just because the row is narrow. The overflow menu still repeats
-				    it for the touch target it gives a coarse pointer. */}
+				    hide behind "More actions" just because the row is narrow. */}
 				<Tooltip label={t("Clear selection")}>
 					<Button
 						variant="ghost"
@@ -404,63 +447,6 @@ function MailSelectionToolbar({
 					</Button>
 				</Tooltip>
 			</div>
-			{hasOverflow && (
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger asChild>
-						<Button variant="ghost" size="sm" className="shrink-0" disabled={pending} aria-label={t("More actions")}>
-							<MoreVertical className="h-4 w-4" />
-						</Button>
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Portal>
-						<DropdownMenu.Content
-							align="end"
-							sideOffset={4}
-							className="z-[130] min-w-44 rounded-xl border border-neutral-200 bg-white p-1 shadow-xl"
-						>
-							{overflowItems.map((item) => (
-								<DropdownMenu.Item
-									key={item.id}
-									className={clsx(menuItemClass, item.destructive && "text-red-600")}
-									disabled={item.disabled}
-									onSelect={() => onAction(item.action)}
-								>
-									<item.Icon className="h-4 w-4" />
-									{item.label}
-								</DropdownMenu.Item>
-							))}
-							{moveToOverflowed && (
-								<DropdownMenu.Sub>
-									<DropdownMenu.SubTrigger className={clsx(menuItemClass, "justify-between")} disabled={manageDisabled}>
-										<span className="flex items-center gap-2">
-											<FolderInput className="h-4 w-4" />
-											{t("Move to")}
-										</span>
-										<ChevronRight aria-hidden className="h-4 w-4 text-neutral-400 rtl:-scale-x-100" />
-									</DropdownMenu.SubTrigger>
-									<DropdownMenu.Portal>
-										<DropdownMenu.SubContent sideOffset={4} className={menuContentClass}>
-											<MoveMenuItems
-												moveOptions={moveOptions}
-												phishingItem={phishingItem}
-												spansMailboxes={spansMailboxes}
-												folders={folders}
-												onAction={onAction}
-											/>
-										</DropdownMenu.SubContent>
-									</DropdownMenu.Portal>
-								</DropdownMenu.Sub>
-							)}
-							{/* "Report phishing" always lives inside the Move-to menu (inline or, here, its submenu), as it
-							    does for the inline dropdown above: never duplicated as a standalone entry too. */}
-							<DropdownMenu.Separator className="my-1 h-px bg-neutral-100" />
-							<DropdownMenu.Item className={menuItemClass} onSelect={onClearSelection}>
-								<X className="h-4 w-4" />
-								{t("Clear selection")}
-							</DropdownMenu.Item>
-						</DropdownMenu.Content>
-					</DropdownMenu.Portal>
-				</DropdownMenu.Root>
-			)}
 			{/* Hidden measurement clone: every action at its real, unclipped width (an absolutely positioned,
 			    max-content row no layout ever sees), so the hook can tell what actually fits before anything
 			    renders into the visible row above. "__more__" stands in for the overflow trigger so its width

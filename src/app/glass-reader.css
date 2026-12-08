@@ -142,14 +142,6 @@
 	opacity: 0.4;
 }
 
-/* Summarize drops its word before the tools drop theirs: with the position counter, a reader of the usual width
-   would otherwise lose Snooze to the More menu. */
-@container reader (max-width: 52rem) {
-	:root[data-inbox="glass"] .glass-reader-bar :is([data-summarize-button], [data-testid="summarize-ai-off"]) > span {
-		display: none;
-	}
-}
-
 @container reader (max-width: 38.4rem) {
 	:root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
 		width: var(--control);
@@ -166,14 +158,7 @@
 	}
 }
 
-/* The tightest reader: less air, and the Assistant is left to the menu column, which holds it too. */
-@container reader (max-width: 27rem) {
-	:root[data-inbox="glass"] .glass-reader-bar [data-reader-assistant] {
-		display: none;
-	}
-}
-
-/* With a mouse there, Summarize and previous and next close up too, so Snooze keeps its place beside the other three. */
+/* With a mouse in the tightest reader, previous and next close up so Snooze keeps its place beside the other three. */
 @media (pointer: fine) {
 	@container reader (max-width: 27rem) {
 		:root[data-inbox="glass"] .glass-reader-bar [data-reader-nav] {
@@ -182,11 +167,6 @@
 
 		:root[data-inbox="glass"] .glass-reader-bar [data-reader-nav] button {
 			width: 1.75rem;
-		}
-
-		:root[data-inbox="glass"] .glass-reader-bar :is([data-summarize-button], [data-testid="summarize-ai-off"]) {
-			width: 1.875rem;
-			padding-inline: 0;
 		}
 	}
 }

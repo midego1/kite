@@ -22,67 +22,16 @@ await build({
 	logLevel: "silent",
 });
 
-const { readerInlineActionIds, toolbarNotesLabel } = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
+const { readerInlineActionIds } = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 
-test("a phone's row holds Reply and Report spam only", () => {
-	assert.deepEqual(readerInlineActionIds({ isMobile: true, canReplyAll: true, snoozable: true }), ["reply", "spam"]);
+test("the row holds Reply, Archive and Snooze in the order they are dropped last to first", () => {
+	assert.deepEqual(readerInlineActionIds({ snoozable: true }), ["reply", "archive", "snooze"]);
 });
 
-test("a wide row lists every action in priority order", () => {
-	assert.deepEqual(readerInlineActionIds({ isMobile: false, canReplyAll: true, snoozable: true }), [
-		"replyAll",
-		"archive",
-		"snooze",
-		"move",
-		"spam",
-		"mark",
-	]);
+test("Snooze only exists where the message can be snoozed", () => {
+	assert.deepEqual(readerInlineActionIds({ snoozable: false }), ["reply", "archive"]);
 });
 
-test("Reply all and Snooze only exist when the message can use them", () => {
-	assert.deepEqual(readerInlineActionIds({ isMobile: false, canReplyAll: false, snoozable: false }), [
-		"archive",
-		"move",
-		"spam",
-		"mark",
-	]);
-});
-
-test("Notes, where the conversation offers them, is the first action to move into More actions", () => {
-	assert.deepEqual(readerInlineActionIds({ isMobile: true, canReplyAll: true, snoozable: true, notes: true }), [
-		"reply",
-		"spam",
-		"notes",
-	]);
-	assert.deepEqual(readerInlineActionIds({ isMobile: false, canReplyAll: false, snoozable: false, notes: true }), [
-		"archive",
-		"move",
-		"spam",
-		"mark",
-		"notes",
-	]);
-});
-
-test("the Notes label is part of the measure key, empty without notes", () => {
-	assert.equal(toolbarNotesLabel({ label: "2 notes" }), "2 notes");
-	assert.equal(toolbarNotesLabel(undefined), "");
-});
-
-test("the glass row keeps Reply, Archive and Snooze at every width, and a draft has no Reply", () => {
-	const phone = { isMobile: true, canReplyAll: true, snoozable: true, glass: true };
-	assert.deepEqual(readerInlineActionIds(phone), ["reply", "archive", "snooze", "mark"]);
-	assert.deepEqual(readerInlineActionIds({ ...phone, isMobile: false, notes: true }), [
-		"reply",
-		"archive",
-		"snooze",
-		"mark",
-		"replyAll",
-		"move",
-		"spam",
-		"notes",
-	]);
-	assert.deepEqual(
-		readerInlineActionIds({ isMobile: false, canReplyAll: false, snoozable: false, glass: true, draft: true }),
-		["archive", "mark", "move", "spam"],
-	);
+test("a draft has no Reply", () => {
+	assert.deepEqual(readerInlineActionIds({ snoozable: false, draft: true }), ["archive"]);
 });

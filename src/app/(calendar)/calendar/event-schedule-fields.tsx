@@ -49,7 +49,7 @@ export const EventScheduleFields = memo(function EventScheduleFields({
 								onFocus={() => setDurationsOpen(true)}
 								onChange={(event) => onChange({ startsAt: event.target.value })}
 								aria-label="From date and time"
-								className={`${EVENT_FIELD_CLASS} ps-14 rtl:[&::-webkit-calendar-picker-indicator]:hidden`}
+								className={`${EVENT_FIELD_CLASS} cal-when ps-14 rtl:[&::-webkit-calendar-picker-indicator]:hidden`}
 							/>
 						</label>
 						<div aria-hidden="true" className="cal-rule h-px w-full self-center bg-neutral-200 sm:h-6 sm:w-px" />
@@ -61,7 +61,7 @@ export const EventScheduleFields = memo(function EventScheduleFields({
 								onFocus={() => setDurationsOpen(true)}
 								onChange={(event) => onChange({ endsAt: event.target.value })}
 								aria-label="To date and time"
-								className={`${EVENT_FIELD_CLASS} ps-14 rtl:[&::-webkit-calendar-picker-indicator]:hidden`}
+								className={`${EVENT_FIELD_CLASS} cal-when ps-14 rtl:[&::-webkit-calendar-picker-indicator]:hidden`}
 							/>
 						</label>
 					</div>

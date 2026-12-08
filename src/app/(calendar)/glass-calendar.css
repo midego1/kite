@@ -229,6 +229,14 @@
 	color: var(--ink-2);
 }
 
+/* The two date and time fields stand side by side, and Fira Sans is wider than the classic font: they give up a
+   little size and room before the label, so the whole value shows. */
+:root[data-design="glass"] [data-area="calendar"] .cal-when {
+	padding-inline: 3rem 0.25rem;
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+}
+
 :root[data-design="glass"] [data-area="calendar"] .cal-title-field {
 	border-color: var(--hair-strong);
 	color: var(--ink);

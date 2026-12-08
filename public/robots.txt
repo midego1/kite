@@ -54,3 +54,45 @@ Disallow: /
 
 User-agent: Diffbot
 Disallow: /
+
+# Link previews. These fetch a page only when someone shares its address, and may read the home page and its
+# preview picture, nothing else: no shared file, booking page or mail.
+User-agent: Twitterbot
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: LinkedInBot
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: Slackbot
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: facebookexternalhit
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: Facebot
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: Discordbot
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: WhatsApp
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /
+
+User-agent: TelegramBot
+Allow: /$
+Allow: /social-preview.jpg$
+Disallow: /

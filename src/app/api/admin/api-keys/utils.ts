@@ -10,6 +10,7 @@ import { generateApiKey, parseScopes, scopesToJson } from "@/lib/api-keys";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import { newId } from "@/lib/ids";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { requireStepUp } from "@/lib/auth/step-up";
 
 const adminScopes = new Set<string>(ADMIN_API_KEY_SCOPES);
 const createKeySchema = z.object({
@@ -58,6 +59,8 @@ export async function POST(request: Request) {
 	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const parsed = createKeySchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+	const stepUp = await requireStepUp(access.env, request, access.user!);
+	if (stepUp) return stepUp;
 	const db = getDb(access.env);
 	const { fullKey, prefix, hash } = generateApiKey();
 	const id = newId("key");

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ClipboardEvent, FormEvent, KeyboardEvent } from "react";
 import {
 	Bold,
+	CaseSensitive,
 	Italic,
 	Link2,
 	List,
@@ -16,7 +17,9 @@ import {
 	Strikethrough,
 	Underline,
 } from "lucide-react";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useStoredState } from "@/hooks/use-stored-state";
 import { autolinkBeforeCaret, linkHtml } from "@/lib/email/linkify-dom-utils";
 import { cn } from "@/lib/utils";
 import {
@@ -30,10 +33,12 @@ import {
 	wrapLooseRuns,
 } from "./rich-text-direction-utils";
 import type { ParagraphDirection } from "./rich-text-direction-utils";
+import { ComposeToolButton } from "./compose-tool-button";
 import type { RichTextEditorProps, ToolbarCommand } from "./rich-text-editor-types";
 import { useT } from "@/lib/i18n/use-t";
 import type { MessageKey } from "@/lib/i18n/i18n-types";
 import { msg } from "@/lib/i18n/translator";
+import { isApplePlatform } from "@/components/messages/message-range-selection-utils";
 
 const COMMANDS: ToolbarCommand[] = [
 	{ command: "bold", label: msg("Bold (⌘B)"), icon: Bold },
@@ -45,11 +50,22 @@ const COMMANDS: ToolbarCommand[] = [
 	{ command: "formatBlock", label: msg("Quote"), icon: Quote, value: "blockquote" },
 ];
 
+/** "⌘" on Apple devices, "Ctrl+" elsewhere, as the editor accepts either. */
+function modifierLabel(): string {
+	const platform = typeof navigator === "undefined" ? "" : navigator.platform || navigator.userAgent;
+	return isApplePlatform(platform) ? "⌘" : "Ctrl+";
+}
+
 const DIRECTIONS: Record<ParagraphDirection, { name: MessageKey; icon: ToolbarCommand["icon"] }> = {
 	auto: { name: msg("paragraph|automatic"), icon: Pilcrow },
 	rtl: { name: msg("right to left"), icon: PilcrowLeft },
 	ltr: { name: msg("left to right"), icon: PilcrowRight },
 };
+
+/** Whether this device shows the formatting row (a browser preference). */
+const FORMATTING_OPEN_KEY = "kite-compose-formatting";
+
+const PRESSED = "bg-neutral-200 text-neutral-900";
 
 /** How many characters of the editor's text come before a selection point. */
 function characterOffset(root: HTMLElement, node: Node | null, offset: number): number {
@@ -105,6 +121,9 @@ export function RichTextEditor({
 	footerContent,
 }: RichTextEditorProps) {
 	const t = useT();
+	const glass = useGlassInbox();
+	const formattingId = useId();
+	const [formattingOpen, setFormattingOpen] = useStoredState(FORMATTING_OPEN_KEY, false);
 	const editorRef = useRef<HTMLDivElement | null>(null);
 	const [active, setActive] = useState<Record<string, boolean>>({});
 	const [direction, setDirection] = useState<ParagraphDirection>("auto");
@@ -284,7 +303,11 @@ export function RichTextEditor({
 	});
 
 	return (
-		<div data-compose-editor="" className={cn("flex min-h-0 flex-1 flex-col", className)}>
+		<div
+			data-compose-editor=""
+			data-formatting-open={formattingOpen || undefined}
+			className={cn("flex min-h-0 flex-1 flex-col", className)}
+		>
 			<div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
 				<div
 					ref={editorRef}
@@ -327,62 +350,83 @@ export function RichTextEditor({
 				)}
 			</div>
 			{footerContent}
-			<div data-compose-toolbar="" className="relative flex items-center gap-0.5 border-t border-neutral-100 px-4 py-3">
-				{toolbarStart}
+			{/* Mounted while closed, so opening it costs nothing; the editor's key shortcuts work either way. */}
+			<div
+				id={formattingId}
+				data-compose-formatting=""
+				role="group"
+				aria-label={t("Formatting")}
+				className={cn(
+					"flex-wrap items-center gap-0.5 border-t border-neutral-100 px-4 py-1.5",
+					formattingOpen ? "flex" : "hidden",
+				)}
+			>
 				{COMMANDS.map((item) => (
 					<Tooltip key={item.command} label={t(item.label)}>
-						<button
-							type="button"
-							aria-label={t(item.label)}
+						<ComposeToolButton
+							glass={glass}
+							label={t(item.label)}
 							aria-pressed={!!active[item.command]}
 							disabled={disabled}
 							onMouseDown={(event) => event.preventDefault()}
 							onClick={() => run(item.command, item.value)}
-							className={cn(
-								"rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900",
-								active[item.command] && "bg-neutral-200 text-neutral-900",
-							)}
+							classicClassName={active[item.command] ? PRESSED : undefined}
 						>
 							<item.icon className="h-4 w-4" />
-						</button>
+						</ComposeToolButton>
 					</Tooltip>
 				))}
 				<Tooltip label={directionLabel}>
-					<button
-						type="button"
+					<ComposeToolButton
+						glass={glass}
 						disabled={disabled}
 						onMouseDown={(event) => event.preventDefault()}
 						onClick={cycleDirection}
-						className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
 					>
 						<DirectionIcon className="h-4 w-4" aria-hidden="true" />
 						{/* The name is the button's content, not an aria-label: a label lookup for "To" would find it. */}
 						<span className="sr-only">{directionLabel}</span>
-					</button>
+					</ComposeToolButton>
 				</Tooltip>
 				<Tooltip label={t("Insert link (⌘K)")}>
-					<button
-						type="button"
-						aria-label={t("Insert link")}
+					<ComposeToolButton
+						glass={glass}
+						label={t("Insert link")}
 						disabled={disabled}
 						onMouseDown={(event) => event.preventDefault()}
 						onClick={openLink}
-						className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
 					>
 						<Link2 className="h-4 w-4" />
-					</button>
+					</ComposeToolButton>
 				</Tooltip>
 				<Tooltip label={t("Clear formatting")}>
-					<button
-						type="button"
-						aria-label={t("Clear formatting")}
+					<ComposeToolButton
+						glass={glass}
+						label={t("Clear formatting")}
 						disabled={disabled}
 						onMouseDown={(event) => event.preventDefault()}
 						onClick={() => run("removeFormat")}
-						className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
 					>
 						<RemoveFormatting className="h-4 w-4" />
-					</button>
+					</ComposeToolButton>
+				</Tooltip>
+			</div>
+			<div data-compose-toolbar="" className="relative flex items-center gap-0.5 border-t border-neutral-100 px-4 py-3">
+				{toolbarStart}
+				<Tooltip
+					label={t("Formatting (bold {mod}B, italic {mod}I, underline {mod}U, link {mod}K)", { mod: modifierLabel() })}
+				>
+					<ComposeToolButton
+						glass={glass}
+						label={t("Formatting")}
+						aria-expanded={formattingOpen}
+						aria-controls={formattingId}
+						onMouseDown={(event) => event.preventDefault()}
+						onClick={() => setFormattingOpen(!formattingOpen)}
+						classicClassName={formattingOpen ? PRESSED : undefined}
+					>
+						<CaseSensitive className="h-4 w-4" />
+					</ComposeToolButton>
 				</Tooltip>
 				{toolbarEnd}
 				{/* Not a <form>: the editor sits inside the compose form, and a nested form's submit

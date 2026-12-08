@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ImageOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useGlassReadingType, useReaderFont } from "@/components/messages/use-reader-font";
+import { useT } from "@/lib/i18n/use-t";
 import { useDarkTheme } from "./use-dark-theme";
 import { buildEmailFrameDocument, EMAIL_FRAME_SANDBOX, emailFrameColorScheme } from "./email-html-frame-utils";
 import type { EmailHtmlFrameProps, RemoteImagesNoticeProps } from "./email-html-frame-types";
@@ -99,13 +100,15 @@ export function EmailHtmlFrame({
 	);
 }
 
+/** One quiet line above the body, not a banner: what is hidden and the way to show it. */
 export function RemoteImagesNotice({ onShow }: RemoteImagesNoticeProps) {
+	const t = useT();
 	return (
-		<div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
+		<div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-500" data-remote-images>
 			<ImageOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-			<span className="flex-1">Remote images are hidden to protect your privacy.</span>
-			<button type="button" className="font-medium text-blue-600 hover:underline" onClick={onShow}>
-				Show images
+			<span>{t("Remote images are hidden to protect your privacy.")}</span>
+			<button type="button" className="font-medium text-blue-700 hover:underline" onClick={onShow}>
+				{t("Show images")}
 			</button>
 		</div>
 	);

@@ -214,8 +214,9 @@ test("Block contact shows Blocked even when the contact failed to load", async (
 		(url) => url.pathname === "/api/contacts",
 		(route) => (route.request().method() === "GET" ? route.abort() : route.continue()),
 	);
-	const chips = await openThread(page, undefined, decoySubject);
-	const card = await openCard(page, chips.getByRole("button", { name: /Decoy/ }));
+	// A single message has no participant chips: its sender line opens the card.
+	await openThread(page, undefined, decoySubject);
+	const card = await openCard(page, page.locator("article").getByRole("button", { name: "Decoy", exact: true }));
 	await card.getByRole("button", { name: "Block contact" }).click();
 	const confirm = card.getByRole("button", { name: "Confirm: block this contact" });
 	const blocked = page.waitForResponse((response) => response.url().endsWith("/api/contacts/block"));
@@ -262,7 +263,7 @@ for (const { permission, newEmail } of [
 	}) => {
 		const { context, page, member } = await openSharedAs(browser, permission);
 		try {
-			const chip = page.getByRole("list", { name: "Participants" }).getByRole("button", { name: /Shared Sender/ });
+			const chip = page.locator("article").getByRole("button", { name: "Shared Sender", exact: true });
 			const card = await openCard(page, chip);
 			await expect(card.getByRole("button", { name: "Copy address" })).toBeVisible();
 			await expect(card.getByRole("button", { name: /Search Inbox for mail from/ })).toBeVisible();

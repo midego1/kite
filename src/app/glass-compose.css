@@ -144,6 +144,27 @@
 	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
 }
 
+/* The formatting row, behind the toolbar's Aa button; the kit's icon buttons in both rows. */
+:root[data-inbox="glass"] [data-compose-sheet] [data-compose-formatting] {
+	padding: 0.25rem 0.75rem;
+	border-color: var(--hair);
+}
+
+:root[data-inbox="glass"] [data-compose-sheet] .glass-tool:is([aria-pressed="true"], [aria-expanded="true"]) {
+	background: var(--chip-hover);
+	color: var(--ink);
+}
+
+/* As specific as the pressed rule above, so the button keeps its indigo while its panel is open. */
+:root[data-inbox="glass"] [data-compose-sheet] .glass-tool[data-compose-kite] {
+	color: var(--indigo);
+}
+
+:root[data-inbox="glass"] [data-compose-sheet] [data-compose-delete]:hover:not(:disabled) {
+	background: var(--warn-wash);
+	color: var(--warn);
+}
+
 :root[data-inbox="glass"] .glass-compose-hint {
 	padding: 0 0.875rem 0.625rem;
 	color: var(--ink-2);
@@ -166,9 +187,14 @@
 		height: 2.5rem;
 	}
 
-	/* The editor holds the toolbar too, so this leaves about a hundred pixels to write in; the rows above scroll. */
+	/* The editor holds the toolbar too, so this leaves about a hundred pixels to write in; the rows above scroll.
+	   Never taller than the room there is, so Send stays on screen in the shortest windows and the docked reply. */
 	:root[data-inbox="glass"] [data-compose-sheet] [data-compose-editor] {
-		min-height: 10.5rem;
+		min-height: min(10.5rem, 100%);
+	}
+
+	:root[data-inbox="glass"] [data-compose-sheet] [data-compose-editor][data-formatting-open] {
+		min-height: min(13.5rem, 100%);
 	}
 
 	:root[data-inbox="glass"] [data-compose-sheet] [data-compose-field] {

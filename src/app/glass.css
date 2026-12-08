@@ -185,6 +185,9 @@
 	--swatch-toward: #000;
 	--warn: oklch(0.48 0.19 27);
 	--warn-wash: oklch(0.95 0.035 27 / 0.86);
+	/* Short of danger: a sender that could not be verified. Red stays for phishing. */
+	--caution: oklch(0.47 0.1 65);
+	--caution-wash: oklch(0.95 0.05 85 / 0.86);
 	--star: oklch(0.82 0.15 78);
 	--star-edge: oklch(0.5 0.12 62);
 	/* The sky behind the glass */
@@ -315,6 +318,8 @@
 	--swatch-toward: #fff;
 	--warn: oklch(0.8 0.12 25);
 	--warn-wash: oklch(0.3 0.08 25 / 0.86);
+	--caution: oklch(0.83 0.11 80);
+	--caution-wash: oklch(0.31 0.055 75 / 0.86);
 	--star-edge: oklch(0.82 0.15 78);
 	--sky-base: #0b1138;
 	--sky-1: #060919;
@@ -995,6 +1000,8 @@
 	--color-glass-edge-open: var(--edge-open);
 	--color-glass-warn: var(--warn);
 	--color-glass-warn-wash: var(--warn-wash);
+	--color-glass-caution: var(--caution);
+	--color-glass-caution-wash: var(--caution-wash);
 	--color-glass-star: var(--star);
 	--color-glass-star-edge: var(--star-edge);
 	--color-glass-sky-base: var(--sky-base);

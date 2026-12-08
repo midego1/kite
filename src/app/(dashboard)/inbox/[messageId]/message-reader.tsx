@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import clsx from "clsx";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { MarkAsRead } from "@/components/mark-read";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
@@ -17,7 +18,9 @@ import { QuickReply } from "@/components/message-actions/quick-reply";
 import { AssistantButton } from "@/components/agent/assistant-button";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { GlassReaderSkeleton } from "@/components/messages/glass-reader-skeleton";
-import { GlassStateNotices } from "@/components/messages/glass-state-notices";
+import { GlassDraftNotice } from "@/components/messages/glass-state-notices";
+import { ReaderNotices } from "@/components/messages/reader-notices";
+import { SuggestionCard } from "@/components/agent/suggestion-card";
 import { GlassThreadHeader } from "@/components/messages/glass-thread-header";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
 import { CloudFilesSection } from "./cloud-files-section";
@@ -29,7 +32,6 @@ import { LinkifiedText } from "@/components/messages/linkified-text";
 import { ThreadMessageActions } from "@/components/messages/thread-message-actions";
 import { useMessageThread } from "@/components/messages/use-message-thread";
 import { useLatestMessagesFirst } from "@/components/messages/use-latest-messages-first";
-import { useMessageListVisibility } from "@/components/messages/message-list-visibility";
 import { getEmailAddress, getEmailDisplayName, splitEmailAddressList } from "@/lib/email/address";
 import {
 	getConversationSender,
@@ -41,7 +43,6 @@ import { MessageReplyButtons } from "@/components/message-actions/message-reply-
 import { InlineComposerHost, InlineReplyComposer } from "@/components/compose/inline-reply-composer";
 import { OneTimeCodeChip } from "@/components/messages/one-time-code-chip";
 import { SendStateBanner } from "@/components/messages/send-state-banner";
-import { ScreenerBanner } from "@/components/screener/screener-banner";
 import { useShowFullRecipientAddresses } from "@/components/messages/use-show-full-recipient-addresses";
 import { useConversationView } from "@/components/messages/use-conversation-view";
 import { orderForPrint } from "@/components/messages/print/print-document-utils";
@@ -52,7 +53,6 @@ import { rememberMessageDetail, withLocalRead } from "@/lib/messages/detail-cach
 import { fetchReaderThread } from "@/components/messages/reader-thread";
 import { detailFromThread } from "@/components/messages/reader-thread-utils";
 import { useOpenMessageBody } from "./use-open-message-body";
-import { useAssistantOpen } from "@/components/agent/assistant-open-state";
 import { useMessageContentScroll } from "./use-message-content-scroll";
 import { MessageTranslationBar } from "@/components/messages/message-translation-bar";
 import { translationAvailability } from "@/components/messages/message-translation-utils";
@@ -63,8 +63,6 @@ import { useConversationNotes } from "@/components/messages/use-conversation-not
 import { useThreadSummary } from "@/components/messages/use-thread-summary";
 import { showsCurrentSummary } from "@/components/messages/thread-summary-utils";
 import { useT } from "@/lib/i18n/use-t";
-import { MailingListNotice } from "@/components/messages/mailing-list-notice";
-import { SenderAuthWarningNotice } from "@/components/messages/sender-auth-warning";
 import { deriveSenderAuthWarning } from "@/components/messages/sender-auth-warning-utils";
 
 /** The cached message when it can be shown before its request answers: it has its body. */
@@ -93,11 +91,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const [remoteImagesShownIds, setRemoteImagesShownIds] = useState<ReadonlySet<string>>(() => new Set());
 	const [latestMessagesFirst] = useLatestMessagesFirst();
 	const { enabled: showFullRecipientAddresses } = useShowFullRecipientAddresses();
-	const { visible: messageListVisible } = useMessageListVisibility();
 	usePageLoading(loading);
 	const thread = useMessageThread(messageId);
-	const assistantVisible = useAssistantOpen();
-	const isAnyPanelVisible = messageListVisible || assistantVisible;
 	const { scrollRef, handleScroll } = useMessageContentScroll(messageId, loading);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
@@ -273,8 +268,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			>
 				{!message.read && <MarkAsRead messageId={message.id} />}
 
-				{/* In the glass design this is the reading column; classic draws no box for it. */}
-				<div className={glass ? "glass-thread" : "contents"}>
+				{/* The reading column: header, notice and body share its one width. */}
+				<div className={glass ? "glass-thread" : "mx-auto w-full max-w-3xl"}>
 					{glass ? (
 						<GlassThreadHeader subject={subject} count={threadSize} mailboxId={message.mailboxId} />
 					) : (
@@ -298,32 +293,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 							ownAddresses={ownAddresses}
 						/>
 					)}
-					<OneTimeCodeChip code={oneTimeCode} alignWide={!isAnyPanelVisible} />
-					<ScreenerBanner message={message} mailbox={messageMailbox} alignWide={!isAnyPanelVisible} />
-					<SendStateBanner message={message} alignWide={!isAnyPanelVisible} />
-					<GlassStateNotices message={message} />
-					<ThreadSummaryCard key={message.id} controller={summary} />
-					<ConversationNotes
-						controller={notes}
-						emails={[
-							...thread.messages.map((threadMessage) => ({
-								id: threadMessage.id,
-								sender: getConversationSender(threadMessage, currentAccountName),
-								createdAt: threadMessage.createdAt,
-							})),
-							{ id: message.id, sender: fromName, createdAt: message.createdAt },
-						]}
-					/>
-					<SenderAuthWarningNotice warning={senderAuthWarning} alignWide={!isAnyPanelVisible} />
-					<MailingListNotice
-						message={message}
-						mailingList={data.mailingList}
-						unsubscribeUrl={data.unsubscribeUrl}
-						alignWide={!isAnyPanelVisible}
-					/>
 					<ConversationThread
 						currentMessageId={message.id}
-						threadId={message.threadId}
 						position={latestMessagesFirst ? "after" : "before"}
 						messages={thread.messages}
 						mailboxId={message.mailboxId}
@@ -334,13 +305,12 @@ export function MessageReader({ messageId }: { messageId: string }) {
 						showFullRecipientAddresses={showFullRecipientAddresses}
 						expandedAll={threadExpanded}
 						onExpandedAllChange={setThreadExpanded}
-						hideTriageSummary={hideTriageSummary}
 						remoteImagesShownIds={remoteImagesShownIds}
 						onShowRemoteImages={showThreadRemoteImages}
 						translationAvailability={threadTranslationState}
 					/>
 					{/* Every message of the conversation is a section under a hairline, as in Zero's reader. */}
-					<article data-message-id={message.id} className="border-t border-neutral-200 px-4 py-6 sm:px-7">
+					<article data-message-id={message.id} className="border-t border-neutral-200 px-4 py-4 sm:px-7">
 						<div className="w-full">
 							<ReaderMessageHead
 								glass={glass}
@@ -351,10 +321,42 @@ export function MessageReader({ messageId }: { messageId: string }) {
 								toEntries={toEntries}
 								ownAddress={ownAddress}
 								ownAddresses={ownAddresses}
-								warning={senderAuthWarning}
 								fullRecipientAddresses={showFullRecipientAddresses}
 								menu={messageMenu}
 							/>
+							<ReaderNotices
+								key={message.id}
+								message={message}
+								mailbox={messageMailbox}
+								mailingList={data.mailingList}
+								unsubscribeUrl={data.unsubscribeUrl}
+								senderWarning={senderAuthWarning}
+							/>
+							<SendStateBanner message={message} />
+							<GlassDraftNotice message={message} />
+							<OneTimeCodeChip code={oneTimeCode} />
+							{/* What Kite and the team say about the conversation. It has this one place whatever the order of the
+							    conversation, so it never moves or loads again when the other messages arrive. */}
+							<div className={clsx("reader-overview", !glass && "-mx-4 sm:-mx-7")}>
+								<ThreadSummaryCard key={message.id} controller={summary} />
+								<ConversationNotes
+									controller={notes}
+									emails={[
+										...thread.messages.map((threadMessage) => ({
+											id: threadMessage.id,
+											sender: getConversationSender(threadMessage, currentAccountName),
+											createdAt: threadMessage.createdAt,
+										})),
+										{ id: message.id, sender: fromName, createdAt: message.createdAt },
+									]}
+								/>
+								<SuggestionCard
+									mailboxId={message.mailboxId}
+									messageId={message.id}
+									threadId={message.threadId}
+									hideSummary={hideTriageSummary}
+								/>
+							</div>
 							<div className="prose mt-1 max-w-none text-neutral-900">
 								<MessageTranslationBar controller={translation} />
 								{shownBody.blockedRemoteImages > 0 && <RemoteImagesNotice onShow={showRemoteImages} />}
@@ -403,7 +405,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 					</article>
 					<ConversationThread
 						currentMessageId={message.id}
-						threadId={message.threadId}
 						position={latestMessagesFirst ? "before" : "after"}
 						messages={thread.messages}
 						mailboxId={message.mailboxId}
@@ -414,7 +415,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 						showFullRecipientAddresses={showFullRecipientAddresses}
 						expandedAll={threadExpanded}
 						onExpandedAllChange={setThreadExpanded}
-						hideTriageSummary={hideTriageSummary}
 						remoteImagesShownIds={remoteImagesShownIds}
 						onShowRemoteImages={showThreadRemoteImages}
 						translationAvailability={threadTranslationState}

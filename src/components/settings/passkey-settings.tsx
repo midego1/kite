@@ -10,8 +10,8 @@ import { SETTING_ROW_CLASS } from "@/components/ui/page-utils";
 import { passkeysSupported } from "@/lib/auth/passkey-client-utils";
 import type { PasskeySummary } from "@/lib/auth/passkeys-types";
 import { formatUserDate } from "@/lib/time/utils";
-import type { PasskeyList, PasskeyReauth } from "./passkey-settings-types";
-import { addPasskey, loadPasskeys, loadTotpEnabled, removePasskey } from "./passkey-settings-utils";
+import type { PasskeyList } from "./passkey-settings-types";
+import { addPasskey, loadPasskeys, removePasskey } from "./passkey-settings-utils";
 
 const subscribeNever = () => () => {};
 
@@ -21,11 +21,10 @@ function formatDate(value: string): string {
 
 /**
  * Settings > Security card for passkeys: the list (name, added, last used, remove) and the add dialog. Adding or
- * removing one asks for the password again, or a code from the authenticator app when two-factor is on.
+ * removing one first asks the person to confirm it is them, through the shared step-up dialog that `authFetch` opens.
  */
 export function PasskeySettings() {
 	const [list, setList] = useState<PasskeyList | null>(null);
-	const [totpEnabled, setTotpEnabled] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [adding, setAdding] = useState(false);
 	const [removing, setRemoving] = useState<PasskeySummary | null>(null);
@@ -35,7 +34,6 @@ export function PasskeySettings() {
 		loadPasskeys()
 			.then(setList)
 			.catch((err) => setError(err instanceof Error ? err.message : "Failed to load"));
-		void loadTotpEnabled().then(setTotpEnabled);
 	}, []);
 
 	async function refresh() {
@@ -92,66 +90,8 @@ export function PasskeySettings() {
 				<p className="text-sm text-neutral-500">This browser cannot create passkeys.</p>
 			)}
 
-			<AddPasskeyDialog open={adding} onOpenChange={setAdding} totpEnabled={totpEnabled} onDone={refresh} />
-			<RemovePasskeyDialog
-				passkey={removing}
-				onOpenChange={(open) => !open && setRemoving(null)}
-				totpEnabled={totpEnabled}
-				onDone={refresh}
-			/>
-		</div>
-	);
-}
-
-/** Password, or a code from the authenticator app when two-factor is on. */
-function ReauthFields({
-	idPrefix,
-	totpEnabled,
-	value,
-	onChange,
-}: {
-	idPrefix: string;
-	totpEnabled: boolean;
-	value: PasskeyReauth;
-	onChange: (value: PasskeyReauth) => void;
-}) {
-	const usingCode = "code" in value;
-	return (
-		<div className="space-y-2">
-			{usingCode ? (
-				<>
-					<Label htmlFor={`${idPrefix}-code`}>Code from your authenticator app</Label>
-					<Input
-						id={`${idPrefix}-code`}
-						inputMode="numeric"
-						autoComplete="one-time-code"
-						value={value.code}
-						onChange={(event) => onChange({ code: event.target.value })}
-						required
-					/>
-				</>
-			) : (
-				<>
-					<Label htmlFor={`${idPrefix}-password`}>Password</Label>
-					<Input
-						id={`${idPrefix}-password`}
-						type="password"
-						autoComplete="current-password"
-						value={value.password}
-						onChange={(event) => onChange({ password: event.target.value })}
-						required
-					/>
-				</>
-			)}
-			{totpEnabled && (
-				<button
-					type="button"
-					className="text-xs font-medium text-blue-600 hover:underline [@media(pointer:coarse)]:min-h-11"
-					onClick={() => onChange(usingCode ? { password: "" } : { code: "" })}
-				>
-					{usingCode ? "Use your password instead" : "Use an authenticator code instead"}
-				</button>
-			)}
+			<AddPasskeyDialog open={adding} onOpenChange={setAdding} onDone={refresh} />
+			<RemovePasskeyDialog passkey={removing} onOpenChange={(open) => !open && setRemoving(null)} onDone={refresh} />
 		</div>
 	);
 }
@@ -168,16 +108,13 @@ function DialogError({ error }: { error: string | null }) {
 function AddPasskeyDialog({
 	open,
 	onOpenChange,
-	totpEnabled,
 	onDone,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	totpEnabled: boolean;
 	onDone: () => Promise<void>;
 }) {
 	const [name, setName] = useState("");
-	const [reauth, setReauth] = useState<PasskeyReauth>({ password: "" });
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -185,7 +122,6 @@ function AddPasskeyDialog({
 		onOpenChange(next);
 		if (!next) {
 			setName("");
-			setReauth({ password: "" });
 			setError(null);
 		}
 	}
@@ -195,7 +131,7 @@ function AddPasskeyDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			const passkey = await addPasskey(reauth, name);
+			const passkey = await addPasskey(name);
 			if (!passkey) {
 				setError("The passkey was not created. Try again when you are ready.");
 				return;
@@ -216,8 +152,7 @@ function AddPasskeyDialog({
 					<DialogHeader>
 						<DialogTitle>Add a passkey</DialogTitle>
 						<DialogDescription>
-							Confirm it is you, then follow your browser&apos;s prompt to save the passkey on this device or in your
-							password manager.
+							Follow your browser&apos;s prompt to save the passkey on this device or in your password manager.
 						</DialogDescription>
 					</DialogHeader>
 					<div className="space-y-2">
@@ -230,7 +165,6 @@ function AddPasskeyDialog({
 							onChange={(event) => setName(event.target.value)}
 						/>
 					</div>
-					<ReauthFields idPrefix="passkey-add" totpEnabled={totpEnabled} value={reauth} onChange={setReauth} />
 					<DialogError error={error} />
 					<Button type="submit" disabled={busy}>
 						{busy ? "Waiting for your device..." : "Continue"}
@@ -244,24 +178,18 @@ function AddPasskeyDialog({
 function RemovePasskeyDialog({
 	passkey,
 	onOpenChange,
-	totpEnabled,
 	onDone,
 }: {
 	passkey: PasskeySummary | null;
 	onOpenChange: (open: boolean) => void;
-	totpEnabled: boolean;
 	onDone: () => Promise<void>;
 }) {
-	const [reauth, setReauth] = useState<PasskeyReauth>({ password: "" });
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
 	function close(next: boolean) {
 		onOpenChange(next);
-		if (!next) {
-			setReauth({ password: "" });
-			setError(null);
-		}
+		if (!next) setError(null);
 	}
 
 	async function submit(event: React.FormEvent) {
@@ -270,7 +198,7 @@ function RemovePasskeyDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			await removePasskey(passkey.id, reauth);
+			await removePasskey(passkey.id);
 			await onDone();
 			close(false);
 		} catch (err) {
@@ -290,7 +218,6 @@ function RemovePasskeyDialog({
 							It will no longer sign you in. Also delete it from your device or password manager.
 						</DialogDescription>
 					</DialogHeader>
-					<ReauthFields idPrefix="passkey-remove" totpEnabled={totpEnabled} value={reauth} onChange={setReauth} />
 					<DialogError error={error} />
 					<Button type="submit" variant="destructive" disabled={busy}>
 						{busy ? "Please wait..." : "Remove passkey"}

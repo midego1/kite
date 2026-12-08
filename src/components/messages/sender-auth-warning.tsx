@@ -1,12 +1,11 @@
 "use client";
 
 import { AlertTriangle } from "lucide-react";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
-import { Notice } from "@/components/ui/notice";
-import { useT } from "@/lib/i18n/use-t";
 import type { Translate } from "@/lib/i18n/i18n-types";
+import type { ReaderNoticeItem } from "./reader-notice-types";
 import type { SenderAuthConcern, SenderAuthWarning } from "./sender-auth-warning-types";
-import { GlassNotice } from "@/components/glass/kit/glass-notice";
+
+const DANGER_CONCERNS: ReadonlySet<SenderAuthConcern> = new Set(["dmarc_failed", "display_name_spoof"]);
 
 function concernText(t: Translate, concern: SenderAuthConcern, spoofedContact: string | true | null): string {
 	switch (concern) {
@@ -31,49 +30,21 @@ function concernText(t: Translate, concern: SenderAuthConcern, spoofedContact: s
 }
 
 /**
- * Reader banner for a message whose stored authentication signals (or display-name match) have
+ * The reader's notice item for a message whose stored authentication signals (or display-name match) have
  * something to flag — nothing is re-checked here, `warning` is read straight from the message.
- * `null` renders nothing, including every clean message from a known contact.
+ * `null` for every clean message, including one from a known contact.
  */
-export function SenderAuthWarningNotice({
-	warning,
-	alignWide,
-}: {
-	warning: SenderAuthWarning | null;
-	alignWide: boolean;
-}) {
-	const t = useT();
-	const glass = useGlassInbox();
+export function senderAuthNotice(t: Translate, warning: SenderAuthWarning | null): ReaderNoticeItem | null {
 	if (!warning) return null;
-	const concerns = (
-		<ul className="list-disc space-y-0.5 ps-5">
-			{warning.concerns.map((concern) => (
-				<li key={concern}>{concernText(t, concern, warning.spoofedContact)}</li>
-			))}
-		</ul>
-	);
-	if (glass)
-		return (
-			<GlassNotice
-				tone="warn"
-				icon={AlertTriangle}
-				term={t("This sender couldn't be fully verified")}
-				role="status"
-				data-sender-auth-warning
-			>
-				{concerns}
-			</GlassNotice>
-		);
-	return (
-		<div className={alignWide ? "px-3 sm:px-6 sm:ps-16" : "px-3 sm:px-6 sm:ps-10"}>
-			<Notice
-				tone="warning"
-				title={t("This sender couldn't be fully verified")}
-				className="my-2"
-				data-sender-auth-warning
-			>
-				{concerns}
-			</Notice>
-		</div>
-	);
+	return {
+		kind: "sender",
+		// Pretending to be a contact, or failing the sender's own domain check, is danger even without a phishing
+		// warning (which needs automatic reading); the softer concerns stay a caution.
+		tone: warning.concerns.some((concern) => DANGER_CONCERNS.has(concern)) ? "danger" : "caution",
+		icon: AlertTriangle,
+		term: t("This sender couldn't be fully verified"),
+		name: t("unverified sender"),
+		reasons: warning.concerns.map((concern) => concernText(t, concern, warning.spoofedContact)),
+		attributes: { role: "status", "data-sender-auth-warning": true },
+	};
 }

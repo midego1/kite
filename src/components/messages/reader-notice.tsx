@@ -8,6 +8,7 @@ import { useT } from "@/lib/i18n/use-t";
 import { currentLocale } from "@/lib/i18n/translator";
 import { cn } from "@/lib/utils";
 import type { ReaderNoticeItem, ReaderNoticeTone } from "./reader-notice-types";
+import { useKeptNoticeFocus } from "./use-kept-notice-focus";
 
 const CLASSIC_TONE: Record<ReaderNoticeTone, { box: string; accent: string }> = {
 	danger: { box: `border-[#ef4444]/40 ${ERROR_FILL_CLASS}`, accent: ERROR_TEXT_CLASS },
@@ -70,6 +71,7 @@ export function ReaderNotice({ glass, items }: { glass: boolean; items: readonly
 	const foldId = useId();
 	const [open, setOpen] = useState(false);
 	const [top, ...rest] = items;
+	const focus = useKeptNoticeFocus(top?.kind);
 	if (!top) return null;
 	const foldable = rest.length > 0 || !!top.note || (top.reasons?.length ?? 0) > 1;
 	const also = rest.length
@@ -112,7 +114,7 @@ export function ReaderNotice({ glass, items }: { glass: boolean; items: readonly
 		</div>
 	) : null;
 	// Both boxes are keyed by the leading item: one that arrives later is a new element, so an alert is announced.
-	const marks = { ...top.attributes, "data-reader-notice": top.kind };
+	const marks = { ...top.attributes, ...focus, "data-reader-notice": top.kind };
 
 	if (glass)
 		return (

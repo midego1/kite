@@ -30,14 +30,13 @@ import { EmailBody } from "@/components/messages/email-body";
 import { RemoteImagesNotice } from "@/components/messages/email-html-frame";
 import { LinkifiedText } from "@/components/messages/linkified-text";
 import { ThreadMessageActions } from "@/components/messages/thread-message-actions";
-import { useMessageThread } from "@/components/messages/use-message-thread";
+import { useMessageThread, useOlderAbove } from "@/components/messages/use-message-thread";
 import { useLatestMessagesFirst } from "@/components/messages/use-latest-messages-first";
 import { getEmailAddress, getEmailDisplayName, splitEmailAddressList } from "@/lib/email/address";
 import {
 	getConversationSender,
 	getThreadDateRange,
 	getThreadParticipants,
-	partitionThread,
 } from "@/components/messages/conversation-thread-utils";
 import { ReaderThreadHeader } from "@/components/messages/reader-thread-header";
 import { MessageReplyButtons } from "@/components/message-actions/message-reply-buttons";
@@ -94,6 +93,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const { enabled: showFullRecipientAddresses } = useShowFullRecipientAddresses();
 	usePageLoading(loading);
 	const thread = useMessageThread(messageId);
+	const olderAbove = useOlderAbove(messageId, thread.messages, latestMessagesFirst);
 	const { scrollRef, handleScroll } = useMessageContentScroll(messageId, loading);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
@@ -250,8 +250,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const subject = translation.shown?.subject ?? message.subject ?? "(no subject)";
 	// What Kite and the team say about the conversation. It follows the open message's header, so the sender and date
 	// stay directly under the subject; with older messages shown first it stays above them, where it is still seen.
-	const olderAbove =
-		!latestMessagesFirst && partitionThread(thread.messages, message.id, "before", latestMessagesFirst).length > 0;
 	const overview = (
 		<div className={clsx("reader-overview", !glass && !olderAbove && "-mx-4 sm:-mx-7")}>
 			<ThreadSummaryCard key={message.id} controller={summary} />

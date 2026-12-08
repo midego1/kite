@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
 import { BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
 import { useFakeProvider } from "./support/agent";
 import {
@@ -71,13 +71,14 @@ const notice = (page: Page) => page.locator("[data-reader-notice]");
 for (const design of ["classic", "glass"] as const) {
 	test(`${design}: every warning at once is one notice between the sender and the body`, async ({ browser }) => {
 		const restore = await useFakeProvider(api, fake);
-		const { account, message, subject, address } = await loudMessage(`rn${design[0]}`);
-		const context = await browser.newContext({
-			baseURL: BASE_URL,
-			storageState: await account.api.storageState(),
-			viewport: { width: 1440, height: 900 },
-		});
+		let context: BrowserContext | undefined;
 		try {
+			const { account, message, subject, address } = await loudMessage(`rn${design[0]}`);
+			context = await browser.newContext({
+				baseURL: BASE_URL,
+				storageState: await account.api.storageState(),
+				viewport: { width: 1440, height: 900 },
+			});
 			const page = await context.newPage();
 			await suppressMailboxTour(page);
 			await selectMailbox(page, account.mailboxId);
@@ -88,7 +89,21 @@ for (const design of ["classic", "glass"] as const) {
 				},
 				[account.id, design],
 			);
+			// Kite's list is held back, so the phishing warning arrives while a keyboard user is already in the notice.
+			let release = () => {};
+			const held = new Promise<void>((resolve) => (release = resolve));
+			await page.route("**/api/agent/suggestions?*", async (route) => {
+				await held;
+				await route.continue();
+			});
 			await page.goto(`/inbox/${message.id}`);
+			await expect(notice(page)).toHaveAttribute("data-reader-notice", "sender");
+			await notice(page)
+				.getByRole("button", { name: /^Why\?/ })
+				.focus();
+			release();
+			await expect(notice(page)).toHaveAttribute("data-reader-notice", "phishing");
+			await expect(notice(page).getByRole("button", { name: /^Why\?/ })).toBeFocused();
 
 			await expect(notice(page)).toHaveCount(1);
 			await expect(notice(page)).toHaveAttribute("data-reader-notice", "phishing");
@@ -146,7 +161,7 @@ for (const design of ["classic", "glass"] as const) {
 			await expect(notice(page)).toHaveCount(1);
 			await expect(notice(page)).toHaveAttribute("role", "status");
 		} finally {
-			await context.close();
+			await context?.close();
 			await restore();
 		}
 	});

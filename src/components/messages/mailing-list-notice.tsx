@@ -60,31 +60,27 @@ function NoticeStatus({ unsubscribed, failed }: { unsubscribed: boolean; failed:
 	let text: string | null = null;
 	if (unsubscribed) text = t("You're unsubscribed. The sender may take a few days to stop.");
 	else if (failed) text = oneClickFailureText(failed);
-	const link = !unsubscribed && failed && failed.limited !== "rate" ? failed.url : null;
 	return (
 		<p aria-live="polite" dir="auto">
 			{text}
-			{link && (
-				<>
-					{" "}
-					<a href={link} target="_blank" rel="noopener noreferrer">
-						{t("Open the unsubscribe page")}
-					</a>
-				</>
-			)}
 		</p>
 	);
 }
 
-/** Unsubscribe and the notice's own close button; the glass reader draws them as its notice buttons. */
+/**
+ * Unsubscribe, the sender's own page after a failed attempt, and the notice's own close button; the glass reader draws
+ * the buttons as its notice buttons.
+ */
 function NoticeActions({
 	glass,
+	fallbackUrl,
 	onUnsubscribe,
 	pending,
 	onDismiss,
 	hideLabel,
 }: {
 	glass: boolean;
+	fallbackUrl: string | null;
 	onUnsubscribe: (() => void) | null;
 	pending: boolean;
 	onDismiss: (() => void) | null;
@@ -93,6 +89,11 @@ function NoticeActions({
 	const t = useT();
 	return (
 		<>
+			{fallbackUrl && (
+				<a href={fallbackUrl} target="_blank" rel="noopener noreferrer" className="font-semibold underline">
+					{t("Open the unsubscribe page")}
+				</a>
+			)}
 			{onUnsubscribe && (
 				<Button
 					type="button"
@@ -191,6 +192,7 @@ export function useMailingListNotice({
 		actions: (
 			<NoticeActions
 				glass={glass}
+				fallbackUrl={!unsubscribed && failed && failed.limited !== "rate" ? failed.url : null}
 				onUnsubscribe={canUnsubscribe ? () => void unsubscribe() : null}
 				pending={current === "pending"}
 				onDismiss={key ? dismiss : null}

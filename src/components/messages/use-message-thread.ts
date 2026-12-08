@@ -8,6 +8,17 @@ import type { ReaderThreadResponse } from "./reader-thread-types";
 import { conversationOf } from "./reader-thread-utils";
 
 /**
+ * Whether older messages are shown above the open one, which puts the summary and notes above them too. Once true for
+ * a message it stays so: a refresh that fails empties the list, and moving the notes then would lose what is typed.
+ */
+export function useOlderAbove(messageId: string, messages: ThreadMessage[], latestMessagesFirst: boolean): boolean {
+	const [seenFor, setSeenFor] = useState<string | null>(null);
+	const older = messages.findIndex((message) => message.id === messageId) > 0;
+	if (older && seenFor !== messageId) setSeenFor(messageId);
+	return !latestMessagesFirst && (older || seenFor === messageId);
+}
+
+/**
  * Loads every message in the conversation of `messageId`; refetches when mail changes. The first load is the
  * reader's own request for the message (shared, not repeated), so the conversation never waits for the message.
  */

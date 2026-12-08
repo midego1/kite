@@ -4,6 +4,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { Plus, SlidersHorizontal, UsersRound } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { AllMailboxesFilter } from "@/components/all-mailboxes-option";
+import { inboxViewNow, saveInboxView } from "@/components/glass/use-inbox-view";
 import { useSelectedMailbox, type MailboxOption } from "@/components/mailbox-provider";
 import { getMailboxAddress, getMailboxName } from "@/components/mailbox-selector-utils";
 import { useMailboxLabelColor } from "@/components/messages/use-label-colors";
@@ -70,6 +71,9 @@ export function RailMailboxList() {
 	function choose(mailbox: MailboxOption | null) {
 		// Choosing what is already chosen changes no route, so the drawer has to close itself.
 		setMobileOpen(false);
+		// Side by side is the All mailboxes view, so one mailbox is its list: also the one already chosen (an account
+		// with one mailbox) and from a user folder, whose way back to the Inbox would otherwise open the lanes again.
+		if (mailbox && inboxViewNow() === "lanes") saveInboxView("list");
 		if (mailbox ? !allMailboxes && mailbox.id === selectedMailbox?.id : allMailboxes) return;
 		if (mailbox) setSelectedMailbox(mailbox);
 		setAllMailboxes(!mailbox);

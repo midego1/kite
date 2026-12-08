@@ -15,6 +15,11 @@ function readView(): LayoutInboxView {
 	return document.documentElement.getAttribute("data-inbox-view") === "lanes" ? "lanes" : "list";
 }
 
+/** The view `data-inbox-view` says right now, for a handler that must not subscribe (list off the glass mail views). */
+export function inboxViewNow(): LayoutInboxView {
+	return typeof document === "undefined" ? "list" : readView();
+}
+
 /** Saves the view for this browser and the account, and puts it on <html> (`data-inbox-view`). */
 export function saveInboxView(view: LayoutInboxView): void {
 	chooseInboxView(view);

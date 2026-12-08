@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { GlassBone } from "@/components/glass/kit/glass-bone";
 import { GlassButton } from "@/components/glass/kit/glass-button";
@@ -75,14 +75,22 @@ function LaneSkeleton() {
 }
 
 /** The lane's head: the mailbox's swatch and address, and its one count. */
-function LaneHead({ mailbox, headCount }: { mailbox: MailboxOption; headCount: string | null }) {
+function LaneHead({
+	mailbox,
+	headCount,
+	titleId,
+}: {
+	mailbox: MailboxOption;
+	headCount: string | null;
+	titleId: string;
+}) {
 	const colorOf = useMailboxLabelColor();
 	const address = getMailboxAddress(mailbox);
 	const name = getMailboxName(mailbox);
 	return (
 		<div className="glass-lane-head">
 			<GlassSwatch color={colorOf(mailbox.id).value} />
-			<h2 className="glass-lane-title" title={name === address ? address : `${name} (${address})`}>
+			<h2 id={titleId} className="glass-lane-title" title={name === address ? address : `${name} (${address})`}>
 				{address}
 			</h2>
 			{headCount && (
@@ -102,6 +110,7 @@ function LaneHead({ mailbox, headCount }: { mailbox: MailboxOption; headCount: s
 export function MailboxLane(props: MailboxLaneProps) {
 	const { mailbox, config, query, grouped, semantic, selectedMessageId, onRows } = props;
 	const t = useT();
+	const titleId = useId();
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const seen = useSeenOnce(scrollRef);
@@ -131,18 +140,13 @@ export function MailboxLane(props: MailboxLaneProps) {
 			depth="middle"
 			className="glass-lane glass-list"
 			data-lane={mailbox.id}
-			aria-label={getMailboxAddress(mailbox)}
+			// The head names the lane and its list, so the address is said once.
+			aria-labelledby={titleId}
 			aria-busy={loading || undefined}
 		>
-			<LaneHead mailbox={mailbox} headCount={headCount} />
+			<LaneHead mailbox={mailbox} headCount={headCount} titleId={titleId} />
 			<div ref={scrollRef} className="glass-lane-scroll" data-density={density}>
-				<div
-					ref={listRef}
-					role="list"
-					data-lane-list=""
-					aria-label={getMailboxAddress(mailbox)}
-					className="outline-none"
-				>
+				<div ref={listRef} role="list" data-lane-list="" aria-labelledby={titleId} className="outline-none">
 					{messages.map((message) => (
 						<MessageListRow
 							key={message.id}

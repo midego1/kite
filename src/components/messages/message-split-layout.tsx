@@ -41,11 +41,16 @@ import { shownListWidth } from "./glass-list-width-utils";
 import { folderTitle } from "./utils";
 import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } from "./types";
 import { PANEL_CLASS, ReaderPane, useUpdateReader } from "./reader-pane";
-import { useSideBySide } from "./use-side-by-side";
+import { useSideBySideActive } from "./use-side-by-side";
 import { openIdFromPath } from "./message-range-selection-utils";
 import { useSurvivingSelection } from "./use-surviving-selection";
 import { BootStep } from "@/components/boot-step";
 import { useT } from "@/lib/i18n/use-t";
+// The reader is drawn by `ReaderPane`, but imported here as well, as it was before that file existed: under the dev
+// server each module arrives separately, and found one import deeper the reader's large graph arrived late enough
+// that the start evaluated it in one task long enough for the boot watchdog to count a freeze (CI's
+// boot.auto_reloaded_after_freeze; reproduced at 6x CPU throttling, gone with this import).
+import "@/app/(dashboard)/inbox/[messageId]/message-reader";
 import { ListLayoutContext } from "./client-message-open";
 
 /**
@@ -89,15 +94,24 @@ function pickListSize(sizes: {
  * never for a user folder, which belongs to one mailbox.
  */
 export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
-	const sideBySide = useSideBySide(config);
-	const { mailboxScope } = useSelectedMailbox();
-	// The lane heads' numbers ride on the first counts request of the page, before the lanes' chunk has arrived.
-	const lanesFolder = sideBySide.active ? config.folder : null;
-	useLayoutEffect(
-		() => (lanesFolder ? wantCountsBreakdown(mailboxScope, lanesFolder) : undefined),
-		[mailboxScope, lanesFolder],
+	const { active } = useSideBySideActive(config);
+	if (!active) return <ListSplitLayout config={config} />;
+	return (
+		<>
+			<LanesCountsBreakdown folder={config.folder} />
+			<SideBySideLayout config={config} />
+		</>
 	);
-	return sideBySide.active ? <SideBySideLayout config={config} /> : <ListSplitLayout config={config} />;
+}
+
+/**
+ * The lane heads' numbers ride on the first counts request of the page, before the lanes' chunk has arrived. Its own
+ * component, so only Side by side reads the mailbox context here and the list view never re-renders for it.
+ */
+function LanesCountsBreakdown({ folder }: { folder: MessageSplitLayoutProps["config"]["folder"] }) {
+	const { mailboxScope } = useSelectedMailbox();
+	useLayoutEffect(() => wantCountsBreakdown(mailboxScope, folder), [mailboxScope, folder]);
+	return null;
 }
 
 /**

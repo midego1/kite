@@ -22,11 +22,20 @@ export function saveInboxView(view: LayoutInboxView): void {
 	applyStoredInboxDesign();
 }
 
+function subscribeNever() {
+	return () => {};
+}
+
+function readList(): LayoutInboxView {
+	return "list";
+}
+
 /**
  * The glass mail view's layout as `data-inbox-view` on <html> says (the address of this page load, else this browser's
- * choice, else the account's), and the switch that changes it here and on the account.
+ * choice, else the account's), and the switch that changes it here and on the account. With `watch` off (the classic
+ * design, a user folder) it is "list" and nothing is observed, so the classic mail views carry no extra subscription.
  */
-export function useInboxView(): [LayoutInboxView, (view: LayoutInboxView) => void] {
-	const view = useSyncExternalStore(subscribe, readView, () => "list" as const);
+export function useInboxView(watch = true): [LayoutInboxView, (view: LayoutInboxView) => void] {
+	const view = useSyncExternalStore(watch ? subscribe : subscribeNever, watch ? readView : readList, readList);
 	return [view, saveInboxView];
 }

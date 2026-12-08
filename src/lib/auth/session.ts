@@ -1,8 +1,8 @@
-import { and, eq, gt, ne, type SQL } from "drizzle-orm";
+import { and, eq, gt, isNull, ne, type SQL } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { getDb } from "@/db";
 import { primaryDatabase } from "@/lib/d1-session-utils";
-import { apiKeys, sessions, users } from "@/db/schema";
+import { apiKeys, passwordResetTokens, sessions, users } from "@/db/schema";
 import { findUserBySession } from "./user-lookup";
 import { countRevokedKeys, type RevokedAccess } from "./step-up-utils";
 
@@ -89,15 +89,33 @@ export function revokeApiCredentials(db: ReturnType<typeof getDb>, userId: strin
 }
 
 /**
+ * Deletes the account's password reset links that were not used yet. A link mailed before a security change (a new
+ * password, two-step sign-in on or off, a new recovery address, an admin's reset) must not outlive it: whoever could
+ * read the recovery mailbox then could otherwise take the account for up to 30 minutes afterwards (adapted from
+ * Mailflare 9ab817bc). Redeemed links stay, since their hash is already replaced. `condition` narrows it like
+ * `revokeApiCredentials`.
+ */
+export function revokeResetLinks(db: ReturnType<typeof getDb>, userId: string, condition?: SQL) {
+	return db
+		.delete(passwordResetTokens)
+		.where(and(eq(passwordResetTokens.userId, userId), isNull(passwordResetTokens.usedAt), condition));
+}
+
+/**
  * The statements that end access after a new password or a two-step change: every session except `keepToken` (the one
- * that made the change) and every API credential (`revokeApiCredentials`). Callers put them in the batch that makes the
- * change, so a failure leaves the old password, the sessions and the keys as they were.
+ * that made the change), every API credential (`revokeApiCredentials`) and every unused reset link
+ * (`revokeResetLinks`). Callers put them in the batch that makes the change, so a failure leaves the old password, the
+ * sessions, the keys and the links as they were. The first two results are what `revokedAccess` reads.
  */
 export async function endAccessStatements(db: ReturnType<typeof getDb>, userId: string, keepToken?: string) {
 	const ended = keepToken
 		? and(eq(sessions.userId, userId), ne(sessions.tokenHash, await hashSessionToken(keepToken)))
 		: eq(sessions.userId, userId);
-	return [db.delete(sessions).where(ended).returning({ id: sessions.id }), revokeApiCredentials(db, userId)] as const;
+	return [
+		db.delete(sessions).where(ended).returning({ id: sessions.id }),
+		revokeApiCredentials(db, userId),
+		revokeResetLinks(db, userId),
+	] as const;
 }
 
 /** What `endAccessStatements` ended, from its two results, for the one line the person is told. */

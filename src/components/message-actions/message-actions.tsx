@@ -14,13 +14,13 @@ import { useMessageMenuSlots } from "./message-menu-slots";
 import { ReaderTools } from "./reader-tools";
 import { AllCommandsItem, ReaderMoreMenu } from "./reader-more-menu";
 import { usePaletteOpener } from "./use-palette-opener";
-import { ReaderExtraItems } from "./reader-extra-items";
 import { useGlassReaderMode } from "./use-glass-reader-mode";
 import { confirmReportPhishing } from "@/components/messages/phishing-report";
 import { confirmReportSpam } from "@/components/messages/spam-report";
 import { messageShortcuts, reachableMessageShortcuts } from "./message-shortcuts";
 import { useMessageReply } from "./use-message-reply";
 import { useReadOnlyMail } from "./use-read-only-mail";
+import { useReaderPaletteSource } from "./use-reader-palette-source";
 import { useReaderActionState } from "./use-reader-action-state";
 import { readerInlineActionIds } from "./reader-toolbar-overflow-utils";
 import { useReaderToolbarOverflow } from "./use-reader-toolbar-overflow";
@@ -50,29 +50,26 @@ import { announceOneClickFailure, runOneClickUnsubscribe } from "@/components/me
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { useT } from "@/lib/i18n/use-t";
 
-export function MessageActions({
-	messageId,
-	mailboxId,
-	senderAddress,
-	direction,
-	status,
-	read,
-	unsubscribeUrl,
-	mailingList,
-	subject,
-	bodyText,
-	ownAddress,
-	ownAddresses = [],
-	message,
-	messageMeta,
-	bodyHtml,
-	summary,
-	onSummarizeMessage,
-	translate,
-	print,
-	notes,
-	actionState,
-}: MessageActionsProps) {
+export function MessageActions(props: MessageActionsProps) {
+	const {
+		messageId,
+		mailboxId,
+		senderAddress,
+		direction,
+		status,
+		read,
+		unsubscribeUrl,
+		mailingList,
+		subject,
+		bodyText,
+		ownAddress,
+		ownAddresses = [],
+		message,
+		messageMeta,
+		bodyHtml,
+		print,
+		actionState,
+	} = props;
 	const t = useT();
 	const router = useRouter();
 	const isMobile = useIsMobile();
@@ -81,7 +78,7 @@ export function MessageActions({
 	const { pendingAction, setPendingAction, error, setError } = actionState ?? ownActionState;
 	const [moreOpen, setMoreOpen] = useState(false);
 	const [sourceOpen, setSourceOpen] = useState(false);
-	const moduleSlots = useMessageMenuSlots({ messageId, mailboxId }, moreOpen, () => setMoreOpen(false));
+	const moduleSlots = useMessageMenuSlots({ messageId, mailboxId });
 	const layoutListHref = useMessageListHref();
 	const listHref = layoutListHref ?? getMessageBackHref(direction, status);
 	// Inside a folder layout the layout closes the reader once the message leaves the list
@@ -151,7 +148,7 @@ export function MessageActions({
 		message,
 		messageMeta,
 	});
-	const { glass, canReplyAll, handleReply, close } = useGlassReaderMode({
+	const { glass, canReplyAll, handleReply, close, editDraft } = useGlassReaderMode({
 		messageId,
 		status,
 		listHref: layoutListHref,
@@ -236,6 +233,34 @@ export function MessageActions({
 	const shownError = error ?? replyActions.error;
 
 	const snoozable = direction === "inbound" && status === "received";
+	const moveActions = getMoveMessageActions(status, direction);
+	useReaderPaletteSource(
+		props,
+		{
+			busy: disabled,
+			readOnly: manageDisabled && !disabled,
+			// As the toolbar: nothing is answered while an action is running either.
+			cannotAnswer: answerDisabled,
+			canReplyAll,
+			canForward,
+			glass,
+			listSelectionCount,
+			moduleSlots: moduleSlots.slots,
+		},
+		{
+			editDraft,
+			reply: (mode) => void handleReply(mode),
+			forward: () => void handleForward(),
+			run: (action, folderId) => void runAction(action, folderId),
+			trash: onTrashClick,
+			unsubscribe: () => void onUnsubscribe(),
+			block: () => void onBlockContact(),
+			reportPhishing: () => void reportPhishing(),
+			showOriginal: () => setSourceOpen(true),
+			openModuleSlot: moduleSlots.open,
+			moveActions,
+		},
+	);
 	const isDraft = status === "draft";
 	// Priority order: what is dropped first is last. Whatever does not fit moves into "More actions".
 	const inlineIds = readerInlineActionIds({ snoozable, draft: isDraft });
@@ -335,7 +360,7 @@ export function MessageActions({
 							canReplyAll={canReplyAll && !isDraft}
 							canForward={canForward && !isDraft}
 							hasUnsubscribeUrl={!!unsubscribeUrl}
-							moveActions={getMoveMessageActions(status, direction)}
+							moveActions={moveActions}
 							onReply={(mode) => {
 								closeMore();
 								void handleReply(mode);
@@ -348,16 +373,6 @@ export function MessageActions({
 							onReportPhishing={() => void reportPhishing()}
 							onUnsubscribe={() => void onUnsubscribe()}
 							onBlock={() => void onBlockContact()}
-							onClose={closeMore}
-						/>
-						<ReaderExtraItems
-							summary={summary}
-							onSummarizeMessage={onSummarizeMessage}
-							translate={translate}
-							notes={notes}
-							print={print}
-							onShowOriginal={() => setSourceOpen(true)}
-							moduleItems={moduleSlots.items}
 							onClose={closeMore}
 						/>
 						<AllCommandsItem onSelect={openAllCommands} />

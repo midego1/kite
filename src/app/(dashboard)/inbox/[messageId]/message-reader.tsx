@@ -57,7 +57,7 @@ import { MessageTranslationBar } from "@/components/messages/message-translation
 import { translationAvailability } from "@/components/messages/message-translation-utils";
 import { useMessageTranslation } from "@/components/messages/use-message-translation";
 import { ThreadSummaryCard } from "@/components/messages/thread-summary-card";
-import { ConversationNotes, useReaderNotesAction } from "@/components/messages/conversation-notes";
+import { ConversationNotes } from "@/components/messages/conversation-notes";
 import { useConversationNotes } from "@/components/messages/use-conversation-notes";
 import { useThreadSummary } from "@/components/messages/use-thread-summary";
 import { showsCurrentSummary } from "@/components/messages/thread-summary-utils";
@@ -101,7 +101,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
 	const actionState = useReaderActionState(messageId);
-	const notesAction = useReaderNotesAction(notes);
 	const hideTriageSummary = showsCurrentSummary(summary.state, summary.hidden);
 	const threadTranslationState = translationAvailability(summary.state);
 	const translation = useMessageTranslation({
@@ -229,11 +228,9 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			message={message}
 			messageMeta={message}
 			bodyHtml={body?.htmlBody}
-			summary={summary}
 			onSummarizeMessage={summary.summarizeMessage}
 			translate={translation.menu}
 			print={print}
-			notes={notesAction}
 			actionState={glass ? actionState : undefined}
 		/>
 	);

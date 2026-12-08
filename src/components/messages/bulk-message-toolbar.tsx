@@ -14,7 +14,6 @@ import {
 	MoreVertical,
 	ShieldAlert,
 	ShieldCheck,
-	ShieldX,
 	Trash2,
 	Undo2,
 	X,
@@ -25,8 +24,15 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useBulkSelectionAccess } from "./use-bulk-selection-access";
+import {
+	menuOnlyActions,
+	useMailSelectionPalette,
+	type ActionItem,
+	type MoveMenuFolder,
+	type MoveTarget,
+} from "./bulk-selection-actions";
+import { useSelectionPaletteSource } from "./use-selection-palette-source";
 import { COMPACT_PREFIX, useBulkToolbarOverflow } from "./use-bulk-toolbar-overflow";
-import { supportsPermanentDelete } from "@/lib/messages/permanent-delete-utils";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { BulkMessageToolbarProps } from "./types";
 import { useT } from "@/lib/i18n/use-t";
@@ -132,9 +138,6 @@ function CrossMailboxFolderHint({ show }: { show: boolean }) {
 	);
 }
 
-type MoveTarget = { value: string; label: string; Icon: LucideIcon };
-type MoveMenuFolder = { id: string; name: string; color: string };
-
 /**
  * The folder destinations of "Move to", shared between its own dropdown (shown inline when there is room)
  * and the "Move to" entry of "More actions" (a submenu, reached when there is not): the choices themselves
@@ -189,6 +192,15 @@ function DraftSelectionToolbar({
 	pending,
 }: Pick<BulkMessageToolbarProps, "selectedCount" | "hideSelectedCount" | "onAction" | "onClearSelection" | "pending">) {
 	const t = useT();
+	useSelectionPaletteSource({
+		count: selectedCount,
+		actions: [{ id: "trash", action: "trash", label: t("Delete"), icon: Trash2, disabled: !!pending }],
+		moveTargets: [],
+		folders: [],
+		phishing: false,
+		run: onAction,
+		clear: onClearSelection,
+	});
 	return (
 		<div
 			data-testid="bulk-toolbar"
@@ -228,54 +240,7 @@ function canDeleteOwnDrafts(
 	return !!selection.hasDraftSelection && !selection.hasPendingSendSelection && !selection.pending;
 }
 
-type ActionItem = {
-	id: string;
-	label: string;
-	Icon: LucideIcon;
-	action: BulkMessageAction;
-	disabled?: boolean;
-	destructive?: boolean;
-};
-
 const MOVE_TO_ID = "moveTo";
-
-/** Always in More actions, never a button of the row: spam (or its way back), phishing and Delete forever. */
-function menuOnlyActions({
-	t,
-	spam,
-	folder,
-	disabled,
-}: {
-	t: ReturnType<typeof useT>;
-	spam: { action: string; label: string; Icon: LucideIcon };
-	folder: BulkMessageToolbarProps["folder"];
-	disabled?: boolean;
-}): ActionItem[] {
-	const items: ActionItem[] = [
-		{ id: "spam", label: spam.label, Icon: spam.Icon, action: spam.action as BulkMessageAction, disabled },
-	];
-	// Only received mail can be reported; the server skips anything else.
-	if (folder !== "sent" && folder !== "drafts")
-		items.push({
-			id: "phishing",
-			label: t("Report phishing"),
-			Icon: ShieldX,
-			action: "phishing",
-			disabled,
-			destructive: true,
-		});
-	// Trash and Spam also offer the irreversible delete; the page confirms before running it.
-	if (supportsPermanentDelete(folder))
-		items.push({
-			id: "deleteForever",
-			label: t("Delete forever"),
-			Icon: Trash2,
-			action: "delete",
-			disabled,
-			destructive: true,
-		});
-	return items;
-}
 
 function MailSelectionToolbar({
 	selectedCount,
@@ -339,6 +304,17 @@ function MailSelectionToolbar({
 		},
 	];
 	const menuOnly = menuOnlyActions({ t, spam, folder, disabled: manageDisabled });
+	useMailSelectionPalette({
+		count: selectedCount,
+		// The row's buttons and what only More actions holds; phishing is listed once, by its own flag.
+		actions: [...items, ...menuOnly],
+		moveOptions,
+		folders,
+		immovable: !!manageDisabled,
+		run: onAction,
+		clear: onClearSelection,
+	});
+
 	const priorityIds = [...items.map((item) => item.id), MOVE_TO_ID];
 	// Recomputed whenever any of these can change an item's natural width, not just on resize.
 	const measureKey = [

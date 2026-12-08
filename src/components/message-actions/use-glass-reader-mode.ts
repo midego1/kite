@@ -23,11 +23,13 @@ export function useGlassReaderMode({
 	const close = useReaderClose(glass ? (listHref ?? null) : null);
 	// A draft is continued, never answered: `r` opens it in the composer, and there is nobody to "Reply all".
 	const draft = glass && status === "draft";
+	const editDraft = () => openDraftComposer(messageId);
 	return {
 		glass,
+		editDraft,
 		draft,
 		close,
 		canReplyAll: replyActions.canReplyAll && !draft,
-		handleReply: draft ? () => openDraftComposer(messageId) : replyActions.reply,
+		handleReply: draft ? editDraft : replyActions.reply,
 	};
 }

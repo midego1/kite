@@ -7,7 +7,14 @@ import { useSidebar } from "@/components/sidebar-state";
 import { useAssistantOpen } from "@/components/agent/assistant-open-state";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
-import { readColumnWidth, readInitialColumnWidth, saveColumnWidth } from "@/components/column-width-preferences";
+import {
+	isColumnWidthChosen,
+	readColumnWidth,
+	readInitialColumnWidth,
+	saveColumnWidth,
+	setColumnWidthChosen,
+} from "@/components/column-width-preferences";
+import { useIsCompactWidth } from "@/components/sidebar-mobile-utils";
 import { queueLayoutSave } from "@/components/layout-preferences-client";
 import { LAYOUT_PREFERENCES_APPLIED_EVENT } from "@/components/layout-preferences-utils";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup, usePanelRef } from "@/components/ui/resizable";
@@ -103,9 +110,13 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 		return true;
 	}, []);
 	const [listWidth, setListWidth] = useState(LIST_WIDTH.fallback);
+	// Whether that width was set by hand; until then the glass design uses its own.
+	const [widthChosen, setWidthChosen] = useState(false);
 	const [listHeight, setListHeight] = useState(LIST_HEIGHT.fallback);
 	const [manualListVisible, setManualListVisible] = useState(true);
-	const { mode, groupKey, split, below, hinge, groupEdges, rtl, setMeasured, hingeListWidth } = useFoldSplit();
+	const { mode, groupKey, split, below, hinge, groupEdges, rtl, setMeasured, roomWidth, hingeListWidth } =
+		useFoldSplit();
+	const compactWindow = useIsCompactWidth();
 	const listPanelRef = usePanelRef();
 	const { userId } = useSidebar();
 	const assistantOpen = useAssistantOpen();
@@ -136,8 +147,10 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 		glass,
 		below,
 		hinged: hingeListWidth !== null,
+		chosen: widthChosen,
 		saved: listWidth,
-		classicDefault: LIST_WIDTH.fallback,
+		compact: compactWindow,
+		roomWidth,
 	});
 	// Beside a hinge the list takes the first screen, whatever width was saved; the saved width stays for other devices.
 	const listSize = hingeListWidth === null ? (below ? listHeight : besideWidth) : listMaxSize;
@@ -149,6 +162,7 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 		// Persisted preferences are only readable in the browser and must apply before paint.
 		// eslint-disable-next-line react-hooks/set-state-in-effect
 		setListWidth(readInitialColumnWidth("message-list", LIST_WIDTH.fallback, LIST_WIDTH.min, LIST_WIDTH.max));
+		setWidthChosen(isColumnWidthChosen(null, "message-list", LIST_WIDTH.fallback));
 		setListHeight(
 			readInitialColumnWidth("message-list-height", LIST_HEIGHT.fallback, LIST_HEIGHT.min, LIST_HEIGHT.max),
 		);
@@ -166,6 +180,7 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 		const readSaved = () => {
 			// The account's sizes arrive in localStorage once the session is known, or later from another device.
 			setListWidth(readSavedListSize(userId, "message-list", LIST_WIDTH));
+			setWidthChosen(isColumnWidthChosen(userId, "message-list", LIST_WIDTH.fallback));
 			setListHeight(readSavedListSize(userId, "message-list-height", LIST_HEIGHT));
 		};
 		window.addEventListener(LAYOUT_PREFERENCES_APPLIED_EVENT, readSaved);
@@ -188,11 +203,15 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 			LIST_HEIGHT.min,
 			LIST_HEIGHT.max,
 		);
+		// Read before the sizes are written under the account, while it may still have none of its own.
+		const chosen = isColumnWidthChosen(userId, "message-list", LIST_WIDTH.fallback);
 		// The per-account sizes live in localStorage and are known only once the session loads.
 		// eslint-disable-next-line react-hooks/set-state-in-effect
 		setListWidth(savedWidth);
+		setWidthChosen(chosen);
 		setListHeight(savedHeight);
 		saveColumnWidth(userId, "message-list", savedWidth);
+		setColumnWidthChosen(userId, "message-list", chosen);
 		saveColumnWidth(userId, "message-list-height", savedHeight);
 	}, [userId]);
 
@@ -229,19 +248,19 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 			} else if (!selectedMessageId) listPanelRef.current?.expand();
 			return;
 		}
-		// The glass design's own starting width is never saved: the classic list keeps its default.
-		if (below || next !== besideWidth || besideWidth === listWidth) {
-			saveColumnWidth(userId, below ? "message-list-height" : "message-list", next);
-			queueLayoutSave(below ? { listHeight: next } : { listWidth: next });
-		}
 		if (!listVisible) {
 			changedByPanel();
 			setListVisible(true);
 		}
+		// A handle that moved nothing is no choice: the size on screen may be the design's own, which is never saved.
 		if (next === listSize) return;
+		saveColumnWidth(userId, below ? "message-list-height" : "message-list", next);
+		queueLayoutSave(below ? { listHeight: next } : { listWidth: next });
 		changedByPanel();
-		if (below) setListHeight(next);
-		else setListWidth(next);
+		if (below) return setListHeight(next);
+		setColumnWidthChosen(userId, "message-list", true);
+		setWidthChosen(true);
+		setListWidth(next);
 	}
 
 	// A hidden list has no handle, and neither does a list that fills the first screen beside a hinge.

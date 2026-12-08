@@ -1,8 +1,7 @@
 "use client";
 
 import { lazy, Suspense } from "react";
-import type { ReaderNotesAction } from "@/components/message-actions/types";
-import { useT } from "@/lib/i18n/use-t";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import type { ConversationNotesController, NoteEmail } from "./conversation-notes-types";
 
 /** The band's list, editor and actions load only once a conversation has notes or someone writes one. */
@@ -14,21 +13,6 @@ function openNotes(controller: ConversationNotesController) {
 	else if (!controller.open) controller.toggle();
 }
 
-/**
- * The reader menu's Notes entry, which shows the band above the conversation. None before the database update, or for
- * read-only access to a conversation without notes, where there is nothing to show and nothing to do. A conversation
- * with notes shows its band by itself.
- */
-export function useReaderNotesAction(controller: ConversationNotesController): ReaderNotesAction | undefined {
-	const t = useT();
-	const { notes, loaded, unavailable, canWrite } = controller;
-	if (!loaded || unavailable || (!canWrite && notes.length === 0)) return undefined;
-	const label = notes.length
-		? t("{count, plural, one {# note} other {# notes}}", { count: notes.length })
-		: t("Add a note");
-	return { label, onOpen: () => openNotes(controller) };
-}
-
 /** The notes band above the conversation, when it is open. */
 export function ConversationNotes({
 	controller,
@@ -37,6 +21,12 @@ export function ConversationNotes({
 	controller: ConversationNotesController;
 	emails: readonly NoteEmail[];
 }) {
+	// The command palette's "Add a note" or "Notes". A conversation with notes shows its band by itself; there is
+	// nothing to offer before the database update, or for read-only access to a conversation without notes.
+	const { loaded, unavailable, canWrite } = controller;
+	const count = controller.notes.length;
+	const offered = loaded && !unavailable && (canWrite || count > 0);
+	usePaletteSource("notes", offered ? { count, open: () => openNotes(controller) } : null, `${offered}|${count}`);
 	if (!controller.open || controller.unavailable) return null;
 	return (
 		<Suspense fallback={null}>

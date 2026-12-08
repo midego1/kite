@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
 import { sql } from "./support/drive";
 import { FAKE_ABUSE_CH_KEYS, startFakeAbuseCh, type FakeAbuseCh } from "./support/fake-abuse-ch";
-import { apiContext, uniqueToken, waitForHydration } from "./support/helpers";
+import { apiContext, signInFromOwnAddress, uniqueToken, waitForHydration } from "./support/helpers";
 
 type Checklist = { dismissed: boolean; items: { id: string; done: boolean }[] };
 
@@ -140,6 +140,7 @@ test.describe("reaching the checklist after first registration", () => {
 					expect(response.ok(), JSON.stringify(body)).toBe(true);
 					expect(body.redirect).toBe("/login?setup=1");
 
+					await signInFromOwnAddress(page);
 					await page.goto(body.redirect!);
 					await waitForHydration(page);
 					await page.getByLabel("Email").fill(`${username}@${domain}`);

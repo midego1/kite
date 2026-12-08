@@ -4,19 +4,25 @@ import { createContext, useContext, useEffect, useLayoutEffect, useState } from 
 import { usePathname } from "next/navigation";
 import { useAuthMe } from "@/hooks/use-auth-me";
 import { useKeyChanged } from "@/hooks/use-synced-state";
-import { readColumnWidth, readInitialColumnWidth, saveColumnWidth } from "./column-width-preferences";
+import {
+	isColumnWidthChosen,
+	readColumnWidth,
+	readInitialColumnWidth,
+	saveColumnWidth,
+	setColumnWidthChosen,
+} from "./column-width-preferences";
 import { isMobileViewport, useIsCompactWidth, useIsDrawerWidth, useIsMobile } from "./sidebar-mobile-utils";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { readInitialSidebarMinimal, saveInitialSidebarMinimal, syncInitialSidebarWidth } from "./sidebar-state-utils";
 import type { SidebarProviderProps, SidebarState } from "./sidebar-state-types";
 
-/** The glass rail's width under 1200px until someone drags it. */
+/** The glass rail's width under 1200px until someone sets one. It is never saved. */
 const GLASS_COMPACT_WIDTH = 220;
 
-/** The width on screen: the chosen one, or the glass design's narrower rail while the default stands. */
-function useShownSidebarWidth(glass: boolean, width: number, expandedWidth: number): number {
+/** The width on screen: the chosen one, or the glass design's narrower rail while none was chosen. */
+function useShownSidebarWidth(glass: boolean, width: number, chosen: boolean): number {
 	const compact = useIsCompactWidth();
-	return glass && compact && width === expandedWidth ? GLASS_COMPACT_WIDTH : width;
+	return glass && compact && !chosen ? GLASS_COMPACT_WIDTH : width;
 }
 
 const SidebarContext = createContext<SidebarState>({
@@ -39,6 +45,7 @@ const SidebarContext = createContext<SidebarState>({
 export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay = false }: SidebarProviderProps) {
 	const [minimal, setMinimal] = useState(false);
 	const [width, setWidth] = useState(expandedWidth);
+	const [widthChosen, setWidthChosen] = useState(false);
 	const [widthReady, setWidthReady] = useState(false);
 	const [userId, setUserId] = useState<string | null>(null);
 	const [storageKey, setStorageKey] = useState<string | null>(null);
@@ -50,7 +57,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 	const glass = useGlassInbox();
 	const narrow = useIsDrawerWidth();
 	const drawer = mobileOverlay && !mobile && glass && narrow;
-	const shownWidth = useShownSidebarWidth(glass, width, expandedWidth);
+	const shownWidth = useShownSidebarWidth(glass, width, widthChosen);
 	// Overlay layouts have no minified rail: the menu is either fully shown over the page or hidden.
 	const overlay = (mobileOverlay && mobile) || drawer;
 
@@ -69,6 +76,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 		// eslint-disable-next-line react-hooks/set-state-in-effect
 		setMinimal(isMobileViewport() || readInitialSidebarMinimal());
 		setWidth(readInitialColumnWidth("sidebar", expandedWidth, 200, 480));
+		setWidthChosen(isColumnWidthChosen(null, "sidebar", expandedWidth));
 		const frame = requestAnimationFrame(() => setWidthReady(true));
 		return () => cancelAnimationFrame(frame);
 	}, [expandedWidth]);
@@ -100,8 +108,12 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 				200,
 				480,
 			);
+			// Read before the width is written under the account, while it may still have none of its own.
+			const chosen = isColumnWidthChosen(sessionUserId, "sidebar", expandedWidth);
 			setWidth(savedWidth);
+			setWidthChosen(chosen);
 			saveColumnWidth(sessionUserId, "sidebar", savedWidth);
+			setColumnWidthChosen(sessionUserId, "sidebar", chosen);
 		} catch {
 			// Storage can be unavailable in private windows; keep the default.
 		}
@@ -117,6 +129,13 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 		} catch {
 			// Storage can be unavailable in private windows; the choice still applies to this page.
 		}
+	}
+
+	/** A width set by hand; the panels save it. */
+	function chooseWidth(next: number) {
+		setColumnWidthChosen(userId, "sidebar", true);
+		setWidthChosen(true);
+		setWidth(next);
 	}
 
 	function changeMinimal(next: boolean) {
@@ -140,7 +159,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 				userId,
 				toggle,
 				setMinimal: changeMinimal,
-				setWidth,
+				setWidth: chooseWidth,
 				mobile: overlay,
 				drawer,
 				mobileOpen,

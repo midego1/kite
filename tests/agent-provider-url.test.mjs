@@ -92,3 +92,20 @@ test("the flag never opens plain http to other hosts or relaxes the other URL ru
 		);
 	});
 });
+
+test("a model provider's requests never follow a redirect (adapted from Mailflare 1b3369a6)", async () => {
+	const seen = [];
+	const fetcher = utils.withoutRedirects(async (input, init) => {
+		seen.push(init);
+		return new Response(null, { status: 302, headers: { Location: "https://elsewhere.test/" } });
+	});
+	const response = await fetcher("https://models.example.test/v1/chat/completions", {
+		method: "POST",
+		body: "{}",
+		redirect: "follow",
+	});
+	assert.equal(response.status, 302);
+	assert.equal(seen[0].redirect, "manual");
+	assert.equal(seen[0].method, "POST");
+	assert.equal(seen[0].body, "{}");
+});

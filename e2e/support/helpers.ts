@@ -1,5 +1,5 @@
 import { expect, request, type APIRequestContext, type Page } from "@playwright/test";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { BASE_URL, STORAGE_STATE } from "./constants";
 import type { InboundAttachment, InboundMail, StoredMessage, BackupRow, RestoreSummary } from "./helpers-types";
 
@@ -49,6 +49,29 @@ export async function suppressMailboxTour(page: Page): Promise<void> {
 }
 
 /**
+ * A client address for one sign-in, as the `CF-Connecting-IP` header. The sign-in limiter (20 a minute) is keyed by
+ * that header, which Cloudflare's edge always sets itself and the dev server keeps as the client sent it; without one,
+ * every sign-in of an e2e slice shares the key "unknown" and a busy minute fails whichever spec signs in next. Each
+ * sign-in gets its own address from 198.18.0.0/15 (RFC 2544, set aside for benchmarking), so none is a real client's.
+ */
+export function signInAddress(): { "cf-connecting-ip": string } {
+	const value = randomInt(0, 2 ** 17 - 2) + 1;
+	return { "cf-connecting-ip": `198.${18 + (value >> 16)}.${(value >> 8) & 255}.${value & 255}` };
+}
+
+/** The requests of a sign-in in the browser that the sign-in limiter counts (`src/lib/auth/rate-limit.ts`). */
+const SIGN_IN_REQUESTS = /\/api\/auth\/(login|mfa\/verify|passkey\/options|passkey\/verify)(\?|$)/;
+
+/** Sends this page's sign-in requests from an address of their own (`signInAddress`). */
+export async function signInFromOwnAddress(page: Page): Promise<void> {
+	const address = signInAddress();
+	// `fallback`, not `continue`: a spec's own route for the same request still runs. Cookies are kept as they are.
+	await page.route(SIGN_IN_REQUESTS, (route) =>
+		route.fallback({ headers: { ...route.request().headers(), ...address } }),
+	);
+}
+
+/**
  * `skipMailboxTourSuppression` is for the rare spec that already mocks `/api/settings/layout` itself (so a
  * second route for the same URL, registered here, would only get in its way): pass `false` once that mock is
  * already registered on `page`.
@@ -60,6 +83,7 @@ export async function signIn(
 	{ skipMailboxTourSuppression = false }: { skipMailboxTourSuppression?: boolean } = {},
 ): Promise<void> {
 	if (!skipMailboxTourSuppression) await suppressMailboxTour(page);
+	await signInFromOwnAddress(page);
 	await page.goto("/login");
 	await waitForHydration(page);
 	await page.getByLabel("Email").fill(email);
@@ -86,7 +110,7 @@ export async function apiContext(
 
 export async function apiSignIn(email: string, password: string): Promise<APIRequestContext> {
 	const api = await apiContext();
-	const response = await api.post("/api/auth/login", { data: { email, password } });
+	const response = await api.post("/api/auth/login", { headers: signInAddress(), data: { email, password } });
 	expect(response.ok(), await response.text()).toBe(true);
 	return api;
 }

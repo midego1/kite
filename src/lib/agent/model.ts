@@ -7,6 +7,7 @@ import { AgentProviderKeyUnreadableError } from "./provider-connections";
 import { COMPATIBLE_PROVIDER_NAME } from "./auto-read/model-call-utils";
 import { withDedupedStreams } from "./workers-ai-stream-utils";
 import { assertMailboxAiAllowed } from "./mailbox-ai";
+import { withoutRedirects } from "./provider-url-utils";
 
 /** Whose mail a model request carries, and the model it asks for. */
 export type AgentModelRequest = { mailboxId: string; modelId?: string | null };
@@ -60,13 +61,14 @@ export async function getAgentModel(env: CloudflareEnv, request: AgentModelReque
 			: null;
 	if (config.baseUrl && config.apiKey && modelId) {
 		if (config.preset === "anthropic") {
-			const provider = createAnthropic({ apiKey: config.apiKey, baseURL: config.baseUrl });
+			const provider = createAnthropic({ apiKey: config.apiKey, baseURL: config.baseUrl, fetch: withoutRedirects() });
 			return { model: gated(env, mailboxId, provider(modelId)), ...details };
 		}
 		const provider = createOpenAICompatible({
 			name: COMPATIBLE_PROVIDER_NAME,
 			baseURL: config.baseUrl,
 			apiKey: config.apiKey,
+			fetch: withoutRedirects(),
 		});
 		return { model: gated(env, mailboxId, provider.chatModel(modelId)), ...details };
 	}

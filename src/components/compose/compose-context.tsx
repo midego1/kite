@@ -2,6 +2,8 @@
 
 import { createContext, useContext, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useSendHolds } from "./use-send-holds";
+import type { OpenRequest, SendHold } from "./use-send-holds-types";
 
 /** Where the open composer shows: the floating window, or docked in the reader under the message (Zero's reply). */
 export type ComposePlacement = "popup" | "inline";
@@ -9,7 +11,7 @@ export type ComposePlacement = "popup" | "inline";
 export type InlineDraftKind = "reply" | "replyAll" | "forward";
 /** A collapsed docked draft: the reader it was docked in, the message it answers and what it is. */
 type CollapsedDraft = { messageId: string; draftId: string; kind: InlineDraftKind; source: string | null };
-type InlineOptions = { inlineFor?: string | null; kind?: InlineDraftKind; source?: string | null };
+export type InlineOptions = { inlineFor?: string | null; kind?: InlineDraftKind; source?: string | null };
 /** The element under the open message where the docked composer is shown (inline-reply-composer.tsx). */
 export type InlineSlot = { messageId: string; element: HTMLElement };
 
@@ -32,6 +34,10 @@ type ComposeContextValue = {
 	collapsed: CollapsedDraft | null;
 	inlineSlot: InlineSlot | null;
 	setInlineSlot: (slot: InlineSlot | null) => void;
+	/** Rises when "New message" is asked for while the floating composer is already open (glass design). */
+	recall: number;
+	/** Keeps the composer slot from the Send click until the server answers (use-send-holds.ts). */
+	holdForSend: () => SendHold;
 };
 
 const ComposeContext = createContext<ComposeContextValue | null>(null);
@@ -55,6 +61,8 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 	const [inlineSource, setInlineSource] = useState<string | null>(null);
 	const [inlineSlot, setInlineSlot] = useState<InlineSlot | null>(null);
 	const opener = useRef<HTMLElement | null>(null);
+	const [recall, setRecall] = useState(0);
+	const { holdForSend, defer } = useSendHolds(show);
 
 	function rememberOpener() {
 		opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -69,6 +77,8 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		const previous = opener.current;
 		opener.current = null;
 		requestAnimationFrame(() => {
+			// A composer that was waiting for this one has opened meanwhile and keeps the focus.
+			if (document.activeElement?.closest("[data-compose-sheet]")) return;
 			// A docked reply gives the focus to the reply box that replaces it.
 			const replyBox = wasInline ? document.querySelector<HTMLElement>(REPLY_BOX_SELECTOR) : null;
 			if (replyBox) replyBox.focus();
@@ -78,6 +88,44 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 
 	function forget(...ids: (string | null | undefined)[]) {
 		setCollapsed((current) => (current && ids.includes(current.draftId) ? null : current));
+	}
+
+	/** The docked reply, if one is open, stays resumable from its reply box. */
+	function keepInline(nextDraftId: string | null) {
+		if (open && placement === "inline" && inlineFor && draftId && draftId !== nextDraftId)
+			setCollapsed({ messageId: inlineFor, draftId, kind: inlineKind, source: inlineSource });
+		else forget(nextDraftId);
+	}
+
+	function showNew() {
+		// The glass design never swaps out a message being written for an empty one: the open composer comes forward.
+		const glass = document.documentElement.dataset.inbox === "glass";
+		if (glass && open && placement === "popup") {
+			setRecall((count) => count + 1);
+			return;
+		}
+		if (glass) keepInline(null);
+		if (!open) rememberOpener();
+		setDraftId(null);
+		setPlacement("popup");
+		setInlineFor(null);
+		setOpen(true);
+	}
+
+	function showDraft(nextDraftId: string, options?: InlineOptions) {
+		if (!open) rememberOpener();
+		keepInline(nextDraftId);
+		setDraftId(nextDraftId);
+		setPlacement(options?.inlineFor ? "inline" : "popup");
+		setInlineFor(options?.inlineFor ?? null);
+		setInlineKind(options?.kind ?? "reply");
+		setInlineSource(options?.source ?? null);
+		setOpen(true);
+	}
+
+	function show({ draftId: nextDraftId, options }: OpenRequest) {
+		if (nextDraftId) showDraft(nextDraftId, options);
+		else showNew();
 	}
 
 	return (
@@ -90,25 +138,13 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 				inlineFor,
 				inlineSlot,
 				setInlineSlot,
+				recall,
+				holdForSend,
 				openComposer: () => {
-					if (!open) rememberOpener();
-					setDraftId(null);
-					setPlacement("popup");
-					setInlineFor(null);
-					setOpen(true);
+					if (!defer({ draftId: null })) showNew();
 				},
 				openDraftComposer: (nextDraftId, options) => {
-					if (!open) rememberOpener();
-					// A docked reply that another one replaces stays resumable from its reply box.
-					if (open && placement === "inline" && inlineFor && draftId && draftId !== nextDraftId)
-						setCollapsed({ messageId: inlineFor, draftId, kind: inlineKind, source: inlineSource });
-					else forget(nextDraftId);
-					setDraftId(nextDraftId);
-					setPlacement(options?.inlineFor ? "inline" : "popup");
-					setInlineFor(options?.inlineFor ?? null);
-					setInlineKind(options?.kind ?? "reply");
-					setInlineSource(options?.source ?? null);
-					setOpen(true);
+					if (!defer({ draftId: nextDraftId, options })) showDraft(nextDraftId, options);
 				},
 				popOut: (poppedDraftId) => {
 					forget(poppedDraftId, draftId);

@@ -278,8 +278,16 @@ test("a message that takes the list's place still leaves a way to the drawer", a
 	await expect(narrow.page.getByRole("button", { name: "Back to Inbox" })).toBeVisible();
 	await drawerWorks(narrow.page);
 	// Choosing a mailbox there closes the message, and its button with it: focus goes to the list's.
+	// The next page is held back until the drawer has closed, so the reader's button is still there to take focus back.
 	const menu = narrow.page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
 	await menu.click();
+	await narrow.page.route(
+		(url) => url.pathname.startsWith("/inbox"),
+		async (route) => {
+			await new Promise((resolve) => setTimeout(resolve, 1500));
+			await route.continue();
+		},
+	);
 	await mailbox(narrow.page, /Work desk/).click();
 	await expect(listed(narrow.page, subjects.work)).toBeVisible();
 	await expect(narrow.page.getByRole("button", { name: "Back to Inbox" })).toHaveCount(0);
@@ -298,6 +306,37 @@ test("a message that takes the list's place still leaves a way to the drawer", a
 	await drawerWorks(tablet.page);
 	await tablet.page.context().close();
 	expect(crashes).toEqual([]);
+});
+
+test("under 1200px the rail is 220px until someone sets a width, and that width stands, the default's too", async ({
+	browser,
+}) => {
+	const { page, errors } = await openPage(browser, { width: 1100 });
+	const panel = page.locator("#kite-sidebar-panel");
+	const width = async () => Math.round((await panel.boundingBox())!.width);
+	const stored = () => page.evaluate(() => localStorage.getItem("kite-column-width:sidebar"));
+	await openInbox(page);
+	await expect.poll(width).toBe(220);
+	// The design's own width is not written down, so a wider window gets the ordinary one.
+	await page.setViewportSize({ width: 1400, height: 900 });
+	await expect.poll(width).toBe(260);
+	await page.setViewportSize({ width: 1100, height: 900 });
+	await expect.poll(width).toBe(220);
+	expect(await stored()).not.toBe("220");
+
+	const handle = (await page.getByRole("separator", { name: "Resize left menu" }).boundingBox())!;
+	const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2];
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + 40, y, { steps: 8 });
+	await page.mouse.up();
+	await expect.poll(stored).toBe("260");
+	await expect.poll(width).toBe(260);
+	await page.reload();
+	await expect(listed(page, subjects.home)).toBeVisible();
+	await expect.poll(width).toBe(260);
+	expect(errors).toEqual([]);
+	await page.context().close();
 });
 
 test("the rail is walked by Tab in the order it is read, with a ring that shows on the glass", async ({ browser }) => {

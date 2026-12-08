@@ -1,80 +1,17 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useState } from "react";
 import clsx from "clsx";
 import { Copy, Languages, RefreshCw, Sparkles, X } from "lucide-react";
 import { AiErrorNotice } from "@/components/agent/ai-error-notice";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { SummaryPoint, SummaryScope, SummaryState } from "@/lib/agent/summaries/summary-types";
 import type { ThreadSummaryController } from "./thread-summary-types";
 import { canSummarize, summaryCopyText, translateLabel } from "./thread-summary-utils";
-import { MAILBOX_AI_OFF_TEXT } from "@/lib/agent/mailbox-ai-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { t } from "@/lib/i18n/translator";
-
-const MENU_ITEM =
-	"flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3";
-const MENU_ITEM_OFF = "cursor-default opacity-50 hover:bg-transparent";
-
-/**
- * Summarize in the reader's "More actions", shown only where a summary can be made. With no AI for the mailbox it
- * stays, greyed out, and says why.
- */
-export function SummarizeMenuItem({
-	controller,
-	onSelect,
-}: {
-	controller: ThreadSummaryController;
-	/** Closes the menu. */
-	onSelect: () => void;
-}) {
-	const t = useT();
-	const reasonId = useId();
-	if (controller.state?.reason === "mailbox_ai_off")
-		return (
-			<Tooltip label={t(MAILBOX_AI_OFF_TEXT)}>
-				<button
-					type="button"
-					aria-label={t("Summarize: {reason}", { reason: t(MAILBOX_AI_OFF_TEXT) })}
-					aria-disabled="true"
-					data-testid="summarize-ai-off"
-					className={clsx(MENU_ITEM, MENU_ITEM_OFF)}
-				>
-					<Sparkles aria-hidden className="h-4 w-4" />
-					{t("Summarize")}
-				</button>
-			</Tooltip>
-		);
-	if (!canSummarize(controller.state)) return null;
-	const label = controller.scope === "thread" ? t("Summarize conversation") : t("Summarize message");
-	// aria-disabled, not disabled: the entry can still be reached to read why it is off.
-	const off = controller.busy !== null || !!controller.blocked;
-	return (
-		<>
-			<button
-				type="button"
-				aria-disabled={off || undefined}
-				aria-describedby={controller.blocked ? reasonId : undefined}
-				title={controller.blocked ?? undefined}
-				onClick={() => {
-					if (off) return;
-					onSelect();
-					controller.summarize();
-				}}
-				className={clsx(MENU_ITEM, off && MENU_ITEM_OFF)}
-			>
-				<Sparkles aria-hidden className="h-4 w-4" />
-				{controller.busy === "summarize" ? t("Summarizing…") : label}
-			</button>
-			{controller.blocked && (
-				<span id={reasonId} className="sr-only">
-					{controller.blocked}
-				</span>
-			)}
-		</>
-	);
-}
 
 function Points({ points }: { points: SummaryPoint[] }) {
 	const t = useT();
@@ -186,6 +123,16 @@ function heading(scope: SummaryScope | undefined): string {
 	return scope === "thread" ? t("AI Summary of this conversation") : t("AI Summary of this message");
 }
 
+/** Offers Summarize to the command palette, only where a summary can be made now. */
+function useSummaryPaletteSource(controller: ThreadSummaryController) {
+	const offered = canSummarize(controller.state) && controller.busy === null && !controller.blocked;
+	usePaletteSource(
+		"summary",
+		{ scope: controller.scope, summarize: offered ? () => controller.summarize() : null },
+		`${controller.scope}|${offered}`,
+	);
+}
+
 /**
  * The summary card at the top of the reader, in the style of the automatic-reading "AI Summary" box: the
  * overview and its points, greyed with Summarize again when the conversation changed since, the translation
@@ -195,6 +142,7 @@ export function ThreadSummaryCard({ controller }: { controller: ThreadSummaryCon
 	const t = useT();
 	const [original, setOriginal] = useState(false);
 	const { state, busy, error, hidden } = controller;
+	useSummaryPaletteSource(controller);
 	const summary = state?.summary ?? null;
 	// Mounted whether or not the card is: a screen reader hears that a request started and finished.
 	const announcement = (

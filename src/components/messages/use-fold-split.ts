@@ -3,6 +3,7 @@ import { resolveFoldReadingPane, type FoldHinge } from "@/components/fold-postur
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
 import { useFoldViewport } from "@/components/use-fold-posture";
 import { LIST_HEIGHT_LIMITS, LIST_WIDTH_LIMITS } from "@/lib/preferences/layout-utils";
+import { glassListWidth } from "./glass-list-width-utils";
 import { useReadingPaneMode } from "./use-reading-layout";
 
 // What the list may be and what the reader keeps, in pixels: width beside the reader, height above it.
@@ -27,6 +28,8 @@ export function useFoldSplit() {
 	const fold = useFoldViewport();
 	const [measured, setMeasured] = useState<HTMLElement | null>(null);
 	const [fits, setFits] = useState(true);
+	// Kept as the list width itself, so a drag or a window resize renders again only when that width changes.
+	const [roomWidth, setRoomWidth] = useState(LIST_WIDTH.fallback);
 	const [groupEdges, setGroupEdges] = useState<GroupEdges | null>(null);
 	const rtl = useInterfaceDirection() === "rtl";
 	const wanted = resolveFoldReadingPane(preferredMode, fold.posture, fold.wide, fold.override);
@@ -45,7 +48,10 @@ export function useFoldSplit() {
 		const measure = () => {
 			const box = measured.getBoundingClientRect();
 			// A width of 0 is a panel that is not laid out (a full-size assistant), not a screen that is too small.
-			if (box.width > 0) setFits(box.width >= SPLIT_MIN_WIDTH);
+			if (box.width > 0) {
+				setFits(box.width >= SPLIT_MIN_WIDTH);
+				setRoomWidth(glassListWidth(box.width));
+			}
 			if (followsEdges) setGroupEdges({ left: box.left, right: box.right, viewportWidth: window.innerWidth });
 		};
 		measure();
@@ -70,6 +76,7 @@ export function useFoldSplit() {
 		groupEdges,
 		rtl,
 		setMeasured,
+		roomWidth,
 		hingeListWidth,
 	};
 }

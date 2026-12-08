@@ -5,7 +5,7 @@ import { passkeys } from "@/db/schema/passkeys";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { newId } from "@/lib/ids";
 import { hashPassword } from "@/lib/auth/password";
-import { hashSessionToken, revokeApiCredentials } from "@/lib/auth/session";
+import { hashSessionToken, revokeApiCredentials, revokeResetLinks } from "@/lib/auth/session";
 import { getBranding } from "@/lib/branding/service";
 import { sendSystemEmail } from "@/lib/email/system-mail";
 import { createAuditLog } from "@/lib/mailboxes/audit";
@@ -99,7 +99,8 @@ export async function completePasswordReset(
 /**
  * One batch, so either all of it happens or none does: claim the link (only while it is unused, by replacing its hash
  * with a value unique to this redemption), then set the password, end every session and delete every passkey, each
- * only if this batch made that claim, and end every API key and calendar subscription link the same way. A second redemption racing this one claims nothing and changes nothing.
+ * only if this batch made that claim, and end every API key, calendar subscription link and other unused reset link
+ * the same way. A second redemption racing this one claims nothing and changes nothing.
  * Someone who once had the password could have added a passkey; after a reset only the new password opens the
  * account until the owner adds their passkeys again. Before migration 0112 the batch runs without the passkeys.
  */
@@ -129,9 +130,10 @@ async function redeemResetLink(
 			.where(and(eq(users.id, row.userId), claimed)),
 		db.delete(sessions).where(and(eq(sessions.userId, row.userId), claimed)),
 		revokeApiCredentials(db, row.userId, claimed),
+		revokeResetLinks(db, row.userId, claimed),
 	] as const;
 	try {
-		const [won, , , , removed] = await db.batch([
+		const [won, , , , , removed] = await db.batch([
 			...core,
 			db
 				.delete(passkeys)

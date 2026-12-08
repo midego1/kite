@@ -43,7 +43,9 @@ Hieu Nguyen (AGPL-3.0).
 
 The step-up proof for sensitive changes and the revocation of API keys and connected apps on a
 password or two-step change (src/lib/auth/step-up.ts, src/lib/auth/session.ts) are adapted from
-Mailflare commits 9ab817b and 587f362 by Hieu Nguyen (AGPL-3.0).
+Mailflare commits 9ab817b and 587f362 by Hieu Nguyen (AGPL-3.0). Ending unused password reset links
+on those changes and on a new recovery address (revokeResetLinks in src/lib/auth/session.ts) is
+adapted from Mailflare commit 9ab817b by Hieu Nguyen (AGPL-3.0).
 
 Third-party code
 ----------------

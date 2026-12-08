@@ -72,6 +72,14 @@ export function addressChangeNeedsProof(current: string | null, next: string | n
 	return next.trim().toLowerCase() !== (current ?? "").trim().toLowerCase();
 }
 
+/**
+ * Whether a recovery address is really changing (set, replaced or cleared, ignoring case and spaces). A reset link
+ * mailed to the old address must not outlive the change, so the profile route deletes the unused ones when it does.
+ */
+export function addressChanged(current: string | null, next: string | null | undefined): boolean {
+	return (next ?? "").trim().toLowerCase() !== (current ?? "").trim().toLowerCase();
+}
+
 export function isStepUpRequired(body: unknown): body is StepUpRequiredBody {
 	if (!body || typeof body !== "object") return false;
 	const value = body as { code?: unknown; stepUp?: { methods?: unknown; secondFactor?: unknown } };

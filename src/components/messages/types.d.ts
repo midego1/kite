@@ -54,6 +54,8 @@ export type MessageListRowProps = {
 	/** The request that marks an opened row read has landed. */
 	onOpenedRead?: (message: Message, threadUnread: number | undefined) => void;
 	dragMessageIds: string[];
+	/** A row of a side-by-side lane: stacked, with no checkbox, and no swipe (a finger swipes between lanes there). */
+	lane?: boolean;
 };
 
 /** The row-level actions a single message supports; the same set `runBulkMessageAction` accepts. */
@@ -109,6 +111,18 @@ export type MessageFolderPageProps = {
 
 export type MessageSplitLayoutProps = {
 	config: MessageFolderConfig;
+};
+
+export type ReaderPaneProps = {
+	config: MessageFolderConfig;
+	visibility: MessageListVisibility;
+	/** How many rows are checked: the reader steps aside for a selection. */
+	selectedCount: number;
+	visibleMessageId: string | undefined;
+	updateReaderOpen: boolean;
+	rowLookup: RowMessageIdsLookup | null;
+	/** Beside or above the list, rather than alone in one column. */
+	split: boolean;
 };
 
 export type MessageListVisibility = {

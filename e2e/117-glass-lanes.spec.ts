@@ -1,0 +1,254 @@
+import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+import { createSignedInAccount } from "./support/auto-read";
+import { STORAGE_STATE } from "./support/constants";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { turnScreenerOff } from "./support/screener";
+
+// Side by side in the glass design: one lane per mailbox with its own list, count, search line and keys, the reader
+// beside them from 1200px and in their place below it, and lanes swiped one at a time on a phone.
+
+test.describe.configure({ mode: "serial" });
+
+let user: Awaited<ReturnType<typeof createSignedInAccount>>;
+let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
+let token: string;
+/** The four mailboxes in the sidebar's order, by address. */
+let addresses: string[];
+let ids: string[];
+
+test.beforeAll(async () => {
+	test.setTimeout(300_000);
+	token = uniqueToken("lane");
+	const admin = await apiContext(STORAGE_STATE);
+	user = await createSignedInAccount(admin, `ln${token.slice(-8)}`);
+	const { domains } = (await (await admin.get("/api/domains")).json()) as { domains: { id: string }[] };
+	for (const name of ["desk", "help", "bills"]) {
+		const created = await admin.post("/api/mailboxes", {
+			data: { domainId: domains[0]!.id, localPart: `${name}${token}`, ownerUserId: user.id },
+		});
+		expect(created.ok(), await created.text()).toBe(true);
+	}
+	await admin.dispose();
+	const { mailboxes } = (await (await user.api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string; hostname: string }[];
+	};
+	ids = mailboxes.map((mailbox) => mailbox.id);
+	addresses = mailboxes.map((mailbox) => `${mailbox.localPart}@${mailbox.hostname}`);
+	for (const id of ids) await turnScreenerOff(user.api, id);
+	const design = await user.api.patch("/api/settings/layout", { data: { layout: { inboxDesign: "glass" } } });
+	expect(design.ok(), await design.text()).toBe(true);
+	// Two unread in the second mailbox, one in the first, none in the third, and the fourth holds one read message.
+	const mail: [number, string][] = [
+		[0, `${token} first home`],
+		[1, `${token} desk one`],
+		[1, `${token} desk two`],
+		[3, `${token} bills paid`],
+	];
+	for (const [index, subject] of mail)
+		await deliverInbound(user.api, { from: `"Outside Sender" <sender@outside.test>`, to: addresses[index]!, subject });
+	const { messages } = (await (
+		await user.api.get(`/api/messages?mailboxId=${ids[3]}&status=received&direction=inbound`)
+	).json()) as { messages: { id: string }[] };
+	const read = await user.api.post("/api/messages/bulk", {
+		data: { action: "read", messageIds: messages.map((message) => message.id) },
+	});
+	expect(read.ok(), await read.text()).toBe(true);
+	storageState = await user.api.storageState();
+});
+
+test.afterAll(async () => {
+	await user?.api.dispose();
+});
+
+async function openPage(
+	browser: Browser,
+	{ width = 1440, height = 900, phone = false } = {},
+): Promise<{ page: Page; errors: string[] }> {
+	const context = await browser.newContext({
+		storageState,
+		viewport: { width, height },
+		...(phone ? { isMobile: true, hasTouch: true } : {}),
+	});
+	const page = await context.newPage();
+	await suppressMailboxTour(page);
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	page.on("console", (message) => {
+		if (message.type() === "error") errors.push(message.text());
+	});
+	return { page, errors };
+}
+
+const lanes = (page: Page) => page.getByRole("group", { name: "Mailboxes side by side" });
+const lane = (page: Page, index: number) => lanes(page).getByRole("region", { name: addresses[index], exact: true });
+const laneCount = (page: Page, index: number) => lane(page, index).locator("[data-lane-count]");
+const viewSwitch = (page: Page) => page.getByRole("group", { name: "View", exact: true });
+const row = (page: Page, subject: string) => page.locator("[data-message-row]", { hasText: subject });
+
+async function openLanes(page: Page, query = "?inbox=glass&view=lanes") {
+	await page.goto(`/inbox${query}`);
+	await expect(lanes(page)).toBeVisible({ timeout: 60_000 });
+	await expect(row(page, `${token} first home`)).toBeVisible({ timeout: 30_000 });
+}
+
+test("the switch and v turn the list into lanes and back, and the choice follows the account", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await page.goto("/inbox?inbox=glass");
+	await expect(viewSwitch(page).getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true", {
+		timeout: 60_000,
+	});
+	const saved = page.waitForRequest(
+		(request) => request.url().includes("/api/settings/layout") && request.method() === "PATCH",
+	);
+	await viewSwitch(page).getByRole("button", { name: "Side by side" }).click();
+	expect((await saved).postDataJSON()).toMatchObject({ layout: { inboxView: "lanes" } });
+	await expect(lanes(page)).toBeVisible();
+	await expect(lane(page, 0)).toBeVisible();
+	await expect(page.locator("html")).toHaveAttribute("data-inbox-view", "lanes");
+
+	// v toggles, outside a field.
+	await page.locator("body").press("v");
+	await expect(lanes(page)).toHaveCount(0);
+	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
+	const savedAgain = page.waitForRequest(
+		(request) => request.url().includes("/api/settings/layout") && request.method() === "PATCH",
+	);
+	await page.locator("body").press("v");
+	await expect(lanes(page)).toBeVisible();
+	expect((await savedAgain).postDataJSON()).toMatchObject({ layout: { inboxView: "lanes" } });
+
+	// A reload keeps it, and so does a browser that has only the account's layout.
+	await page.reload();
+	await expect(lanes(page)).toBeVisible({ timeout: 60_000 });
+	const { page: other } = await openPage(browser);
+	await other.goto("/inbox?inbox=glass");
+	await expect(lanes(other)).toBeVisible({ timeout: 60_000 });
+	await other.context().close();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("each lane has its own list and count, in the sidebar's order", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openLanes(page);
+	await expect(lanes(page).getByRole("region")).toHaveCount(4);
+	const order = await lanes(page)
+		.getByRole("region")
+		.evaluateAll((regions) => regions.map((region) => region.getAttribute("aria-label")));
+	expect(order).toEqual(addresses);
+	await expect(laneCount(page, 0)).toHaveText("1 unread");
+	await expect(laneCount(page, 1)).toHaveText("2 unread");
+	await expect(laneCount(page, 2)).toHaveText("All read");
+	await expect(lane(page, 1).getByText(`${token} desk two`)).toBeVisible();
+	await expect(lane(page, 0).getByText(`${token} desk two`)).toHaveCount(0);
+	// A lane says its mailbox in its head, so its rows carry no tag.
+	await expect(lane(page, 1).getByTestId("message-mailbox-label")).toHaveCount(0);
+	await expect(lane(page, 2).getByText("Inbox is clear")).toBeVisible();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("a search runs in every lane, each with its own matches", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openLanes(page);
+	await page.locator("[data-search-field]").fill(`${token} desk`);
+	await expect(laneCount(page, 1)).toHaveText("2 matches");
+	await expect(lane(page, 0).getByText("No mail matches")).toBeVisible();
+	await expect(row(page, `${token} first home`)).toHaveCount(0);
+	await page.context().close();
+});
+
+test("Left and Right move between lanes, j and k within one", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openLanes(page);
+	await expect(row(page, `${token} desk two`)).toBeVisible();
+	await row(page, `${token} first home`).locator("a[href]").focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(row(page, `${token} desk two`).locator("a[href]")).toBeFocused();
+	await page.keyboard.press("j");
+	await expect(row(page, `${token} desk one`).locator("a[href]")).toBeFocused();
+	// The third lane is empty, so Right goes on to the fourth.
+	await page.keyboard.press("ArrowRight");
+	await expect(row(page, `${token} bills paid`).locator("a[href]")).toBeFocused();
+	await page.keyboard.press("ArrowLeft");
+	await expect(row(page, `${token} desk two`).locator("a[href]")).toBeFocused();
+	await page.context().close();
+});
+
+test("four lanes scroll sideways, and a lane out of sight asks for nothing until it is shown", async ({ browser }) => {
+	const { page } = await openPage(browser, { width: 1200 });
+	const asked: string[] = [];
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === "/api/messages" && url.searchParams.get("mailboxId"))
+			asked.push(url.searchParams.get("mailboxId")!);
+	});
+	await openLanes(page);
+	const scroller = lanes(page);
+	expect(await scroller.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+	await expect(lane(page, 3)).not.toBeInViewport({ ratio: 0.9 });
+	expect(asked).not.toContain(ids[3]);
+	await scroller.evaluate((element) => element.scrollBy({ left: element.scrollWidth }));
+	await expect(row(page, `${token} bills paid`)).toBeVisible();
+	expect(asked).toContain(ids[3]);
+	await page.context().close();
+});
+
+test("below 1200px an open message takes the lanes' place, and Back returns to them", async ({ browser }) => {
+	const { page, errors } = await openPage(browser, { width: 1024 });
+	await openLanes(page);
+	await row(page, `${token} desk one`).locator("a[href]").click();
+	await expect(page.getByRole("heading", { name: `${token} desk one` })).toBeVisible();
+	await expect(lanes(page)).toHaveCount(0);
+	await page.getByRole("button", { name: "Back to Inbox" }).first().click();
+	await expect(lanes(page)).toBeVisible();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("choosing one mailbox in the rail returns to its list", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openLanes(page);
+	await page
+		.locator('[data-glass-sheet="far"]')
+		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
+		.click();
+	await expect(lanes(page)).toHaveCount(0);
+	await expect(viewSwitch(page).getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+	await viewSwitch(page).getByRole("button", { name: "Side by side" }).click();
+	await expect(lanes(page).getByRole("region")).toHaveCount(4);
+	await page.context().close();
+});
+
+test("on a phone the lanes are swiped one at a time", async ({ browser }) => {
+	const { page, errors } = await openPage(browser, { width: 390, height: 844, phone: true });
+	await openLanes(page);
+	const box = (await lanes(page).boundingBox())!;
+	const cdp = await page.context().newCDPSession(page);
+	// A finger drawn from the right towards the left, in small steps, as a swipe is.
+	const y = Math.round(box.y + box.height / 2);
+	const from = Math.round(box.x + box.width * 0.8);
+	const to = Math.round(box.x + box.width * 0.25);
+	await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y }] });
+	for (let step = 1; step <= 10; step++)
+		await cdp.send("Input.dispatchTouchEvent", {
+			type: "touchMove",
+			touchPoints: [{ x: Math.round(from + ((to - from) * step) / 10), y }],
+		});
+	await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+	// Mandatory snapping settles on the second lane, with the next one peeking in.
+	await expect
+		.poll(
+			() =>
+				page.evaluate(() => {
+					const scroller = document.querySelector<HTMLElement>("[data-lanes]")!;
+					const second = scroller.querySelectorAll<HTMLElement>("[data-lane]")[1]!;
+					return Math.abs(second.getBoundingClientRect().left - scroller.getBoundingClientRect().left) < 2;
+				}),
+			{ timeout: 15_000 },
+		)
+		.toBe(true);
+	await expect(row(page, `${token} desk two`)).toBeInViewport();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});

@@ -1,6 +1,6 @@
 import { messageShortcuts } from "@/components/message-actions/message-shortcuts";
 import { readerNavigationShortcuts } from "@/components/messages/message-detail-navigation-utils";
-import { glassListShortcuts, listShortcuts } from "@/components/messages/message-list-keyboard-utils";
+import { glassListShortcuts, laneShortcuts, listShortcuts } from "@/components/messages/message-list-keyboard-utils";
 import type { ShortcutDefinition, ShortcutHint } from "./types";
 
 const noop = () => undefined;
@@ -25,7 +25,12 @@ function mailKeyHints(glass: boolean): ShortcutHint[] {
 			archive: noop,
 			trash: noop,
 		}),
-		...(glass ? glassListShortcuts({ star: noop, read: noop, unread: noop }) : []),
+		...(glass
+			? [
+					...glassListShortcuts({ star: noop, read: noop, unread: noop, view: noop }),
+					...laneShortcuts({ previousLane: noop, nextLane: noop }),
+				]
+			: []),
 		...readerNavigationShortcuts(noop),
 		...messageShortcuts({
 			status: "received",

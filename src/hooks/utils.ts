@@ -153,24 +153,79 @@ export function clearMessageClientState() {
 	messageListRequests.clear();
 }
 
+/**
+ * The per-mailbox folders (`?breakdown=`) the mounted counts hooks want, per scope, counted per hook. Every request for
+ * a scope asks for all of them, so hooks reading the same scope share one request and one answer whatever each needs;
+ * hooks register in a layout effect, before any of them fetches.
+ */
+const countsBreakdowns = new Map<string, Map<MessageFolder, number>>();
+const latestCountsRequest = new Map<string, object>();
+/** The breakdown the cached answer, and the request in flight, were asked with, as sent. */
+const cachedCountsBreakdown = new Map<string, string>();
+const requestedCountsBreakdown = new Map<string, string>();
+
+function countsKey(mailboxId?: string | null) {
+	return mailboxId ?? "all";
+}
+
+function wantedBreakdown(key: string): string {
+	return Array.from(countsBreakdowns.get(key)?.keys() ?? [])
+		.sort()
+		.join(",");
+}
+
+/** Whether an answer asked with `had` carries every folder in `wanted`. */
+function coversBreakdown(had: string | undefined, wanted: string): boolean {
+	if (!wanted) return true;
+	const folders = new Set(had ? had.split(",") : []);
+	return wanted.split(",").every((folder) => folders.has(folder));
+}
+
+/** Asks for `folder`'s per-mailbox numbers in the counts of this scope until the returned function is called. */
+export function wantCountsBreakdown(mailboxId: string | null | undefined, folder: MessageFolder): () => void {
+	const key = countsKey(mailboxId);
+	const wanted = countsBreakdowns.get(key) ?? new Map<MessageFolder, number>();
+	countsBreakdowns.set(key, wanted);
+	wanted.set(folder, (wanted.get(folder) ?? 0) + 1);
+	return () => {
+		const left = (wanted.get(folder) ?? 1) - 1;
+		if (left > 0) wanted.set(folder, left);
+		else wanted.delete(folder);
+		if (wanted.size === 0 && countsBreakdowns.get(key) === wanted) countsBreakdowns.delete(key);
+	};
+}
+
 export async function fetchMessageCounts(mailboxId?: string | null, force = false): Promise<MessageCounts | undefined> {
-	const key = mailboxId ?? "all";
-	if (!force && messageCountsCache.has(key)) return messageCountsCache.get(key);
-	if (!force && messageCountsRequests.has(key)) return messageCountsRequests.get(key);
+	const key = countsKey(mailboxId);
+	const breakdown = wantedBreakdown(key);
+	if (!force && messageCountsCache.has(key) && coversBreakdown(cachedCountsBreakdown.get(key), breakdown))
+		return messageCountsCache.get(key);
+	if (!force && messageCountsRequests.has(key) && coversBreakdown(requestedCountsBreakdown.get(key), breakdown))
+		return messageCountsRequests.get(key);
 
 	const requestGeneration = messageCacheGeneration;
 	const countsGeneration = messageCountsGeneration;
+	// A newer request for the scope (one that asks for more) replaces this one's answer in the cache.
+	const sent = {};
+	latestCountsRequest.set(key, sent);
 	const request = (async () => {
 		const params = new URLSearchParams();
 		setMailboxScopeParam(params, mailboxId);
+		if (breakdown) params.set("breakdown", breakdown);
 		const query = params.toString();
 		const res = await authFetch(`/api/messages/counts${query ? `?${query}` : ""}`, {
 			headers: freshReadHeaders(),
 		});
 		const data = (await res.json()) as { counts?: MessageCounts };
 		const counts = data.counts;
-		if (counts && requestGeneration === messageCacheGeneration && countsGeneration === messageCountsGeneration) {
+		if (
+			counts &&
+			requestGeneration === messageCacheGeneration &&
+			countsGeneration === messageCountsGeneration &&
+			latestCountsRequest.get(key) === sent
+		) {
 			messageCountsCache.set(key, counts);
+			cachedCountsBreakdown.set(key, breakdown);
 		}
 		return counts;
 	})().finally(() => {
@@ -180,6 +235,7 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	});
 
 	messageCountsRequests.set(key, request);
+	requestedCountsBreakdown.set(key, breakdown);
 	return request;
 }
 

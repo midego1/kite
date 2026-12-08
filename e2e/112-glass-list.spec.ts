@@ -138,7 +138,7 @@ test("rows say what is read, name their mailbox, and the header counts them", as
 
 	const views = page.getByRole("group", { name: "View" });
 	await expect(views.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
-	await expect(views.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-disabled", "true");
+	await expect(views.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-pressed", "false");
 	await page.getByRole("button", { name: "Refresh", exact: true }).click();
 	await expect(countsLine(page)).toHaveText(/^4 conversations/);
 	expect(errors).toEqual([]);

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import type { MessageCounts, MessageCountsDelta } from "./types";
-import { clearMessageCountsCache, fetchMessageCounts } from "./utils";
+import { useEffect, useLayoutEffect, useState } from "react";
+import type { MessageCounts, MessageCountsDelta, MessageFolder } from "./types";
+import { clearMessageCountsCache, fetchMessageCounts, wantCountsBreakdown } from "./utils";
 import { createEmptyFolderCounts } from "@/app/api/messages/counts/utils";
 import { publishStartupStats } from "@/components/startup-stats";
 import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
@@ -13,9 +13,21 @@ const emptyCounts: MessageCounts = {
 	mailboxes: [],
 };
 
-export function useMessageCounts(mailboxId?: string | null, enabled = true) {
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/**
+ * The counts of a mailbox scope. `breakdown` asks for that folder's numbers per mailbox as well (`mailboxes[].folders`,
+ * read with `mailboxFolderCount`); every hook on the same scope shares one request, which carries what they all want.
+ */
+export function useMessageCounts(mailboxId?: string | null, enabled = true, breakdown?: MessageFolder) {
 	const [counts, setCounts] = useState<MessageCounts>(emptyCounts);
 	const [isLoading, setIsLoading] = useState(enabled);
+
+	// A layout effect: every hook of a render has said what it wants before the first of them fetches.
+	useIsomorphicLayoutEffect(() => {
+		if (!breakdown) return;
+		return wantCountsBreakdown(mailboxId, breakdown);
+	}, [breakdown, mailboxId]);
 
 	useEffect(() => {
 		if (!enabled) return;
@@ -84,7 +96,7 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true) {
 			document.removeEventListener("visibilitychange", onVisibilityChange);
 			if (refreshTimer) window.clearTimeout(refreshTimer);
 		};
-	}, [enabled, mailboxId]);
+	}, [breakdown, enabled, mailboxId]);
 
 	return { counts, isLoading: enabled && isLoading };
 }

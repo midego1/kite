@@ -901,7 +901,6 @@
 	"{unread} of {total} unread.": "{unread} van {total} ongelezen.",
 	"View": "Weergave",
 	"List": "Lijst",
-	"Side by side is coming soon": "Naast elkaar komt binnenkort",
 	"Side by side": "Naast elkaar",
 	"No message open": "Geen bericht geopend",
 	"Choose a message from the list.": "Kies een bericht in de lijst.",
@@ -943,5 +942,14 @@
 	"This message": "Dit bericht",
 	"Opens a list of choices": "Opent een lijst met keuzes",
 	"Choices for {page}": "Keuzes voor {page}",
-	"Back to the commands": "Terug naar de opdrachten"
+	"Back to the commands": "Terug naar de opdrachten",
+	"A folder belongs to one mailbox, so it is a list": "Een map hoort bij één mailbox, dus het is een lijst",
+	"{count, plural, one {# match} other {# matches}}": "{count, plural, one {# resultaat} other {# resultaten}}",
+	"Load more": "Meer laden",
+	"{count, plural, one {# draft} other {# drafts}}": "{count, plural, one {# concept} other {# concepten}}",
+	"{count} sent": "{count} verzonden",
+	"{count} unread": "{count} ongelezen",
+	"All read": "Alles gelezen",
+	"Results for “{query}” in each mailbox": "Resultaten voor “{query}” in elke mailbox",
+	"Mailboxes side by side": "Mailboxen naast elkaar"
 }

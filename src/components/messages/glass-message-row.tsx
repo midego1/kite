@@ -148,6 +148,7 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 			data-message-row={message.id}
 			// Not `data-density`: that one is the scroll container's, and there is one of it.
 			data-row-density={density}
+			data-lane-row={props.lane ? "" : undefined}
 			data-unread={row.unread ? "" : undefined}
 			data-open={active ? "" : undefined}
 			data-selected={selected ? "" : undefined}
@@ -164,7 +165,7 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 		>
 			<MessageNavigationProgress progress={row.navigation.progress} />
 			{/* In reading order, which Left and Right follow: checkbox, link, actions, star. */}
-			<RowCheck {...props} />
+			{!props.lane && <RowCheck {...props} />}
 			<div className="glass-row-main">
 				<RowLink {...props} />
 				<ScreenerRowControls message={row.rowMessage} compact />

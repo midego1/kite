@@ -34,7 +34,31 @@ function addTo(count: FolderCount, weight: number, unread: boolean) {
 	if (unread) count.unread += weight;
 }
 
-export function buildMessageCounts(rows: MessageCountRow[]): MessageCounts {
+const MESSAGE_FOLDERS = new Set<string>(Object.keys(createEmptyFolderCounts()));
+
+/**
+ * The folders whose per-mailbox numbers a caller asked for with `?breakdown=inbox,sent`; anything else in the list is
+ * ignored. Without the parameter the answer carries no per-mailbox breakdown at all, which keeps it small for the many
+ * callers that only read the totals.
+ */
+export function parseCountsBreakdown(value: string | null): ReadonlySet<MessageFolder> {
+	const folders = new Set<MessageFolder>();
+	for (const name of value?.split(",") ?? []) {
+		const folder = name.trim();
+		if (MESSAGE_FOLDERS.has(folder)) folders.add(folder as MessageFolder);
+	}
+	return folders;
+}
+
+/**
+ * Adds the grouped rows up per folder, per user folder and per mailbox. `breakdown` names the folders each
+ * `mailboxes[]` entry also counts on its own (`folders`); it holds only folders with mail, so a folder the mailbox has
+ * nothing in is left out, and it is absent when nothing was asked for.
+ */
+export function buildMessageCounts(
+	rows: MessageCountRow[],
+	breakdown: ReadonlySet<MessageFolder> = new Set(),
+): MessageCounts {
 	const folders = createEmptyFolderCounts();
 	const customFolders: MessageCounts["customFolders"] = {};
 	const mailboxMap = new Map<string, MailboxCount>();
@@ -48,13 +72,16 @@ export function buildMessageCounts(rows: MessageCountRow[]): MessageCounts {
 		if (row.mailboxId) {
 			mailboxCount = mailboxMap.get(row.mailboxId);
 			if (!mailboxCount) {
-				mailboxCount = { mailboxId: row.mailboxId, total: 0, unread: 0, inbox: 0, folders: {} };
+				mailboxCount = { mailboxId: row.mailboxId, total: 0, unread: 0, inbox: 0 };
+				if (breakdown.size > 0) mailboxCount.folders = {};
 				mailboxMap.set(row.mailboxId, mailboxCount);
 			}
 		}
 		const add = (name: MessageFolder) => {
 			addTo(folders[name], weight, unread);
-			if (mailboxCount) addTo((mailboxCount.folders[name] ??= { total: 0, unread: 0 }), weight, unread);
+			// A grouped row counts at least one message, so an entry made here never has a total of 0.
+			if (weight > 0 && mailboxCount?.folders && breakdown.has(name))
+				addTo((mailboxCount.folders[name] ??= { total: 0, unread: 0 }), weight, unread);
 		};
 		// Held mail counts only toward the Screener, not toward starred, folders or the mailbox totals.
 		if (folder === "screener") {

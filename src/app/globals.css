@@ -3,6 +3,7 @@
 @import "./glass-kit.css";
 @import "./glass-list.css";
 @import "./glass-reader.css";
+@import "./glass-lanes.css";
 @import "./glass-compose.css";
 
 @custom-variant dark (&:where(.dark, .dark *));

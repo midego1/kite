@@ -134,10 +134,11 @@ export type MailboxCount = {
 	/** Inbox total. */
 	inbox: number;
 	/**
-	 * The same numbers as the top-level `folders`, for this mailbox alone. Sparse: a folder the mailbox has no mail in is
-	 * left out, so read it with `mailboxFolderCount` (`src/lib/mailboxes/scope-utils.ts`). Drafts are the user's own.
+	 * The same numbers as the top-level `folders`, for this mailbox alone, only for the folders asked for with
+	 * `?breakdown=` (absent otherwise). Sparse: a folder the mailbox has no mail in is left out, so read it with
+	 * `mailboxFolderCount` (`src/lib/mailboxes/mailbox-counts-utils.ts`). Drafts are the user's own.
 	 */
-	folders: Partial<Record<MessageFolder, FolderCount>>;
+	folders?: Partial<Record<MessageFolder, FolderCount>>;
 };
 
 export type MessageCounts = {

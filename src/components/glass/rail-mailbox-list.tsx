@@ -62,7 +62,7 @@ export function RailMailboxList() {
 	const router = useRouter();
 	const pathname = usePathname();
 	const colorOf = useMailboxLabelColor();
-	const { counts } = useMessageCounts(null);
+	const { counts } = useMessageCounts(null, true, "inbox");
 	if (mailboxes.length === 0) return null;
 	const ids = mailboxes.map((mailbox) => mailbox.id);
 

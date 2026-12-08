@@ -485,7 +485,7 @@ export function MessageListRow(props: MessageListRowProps) {
 	const { compact = false, config } = props;
 	const wide = !compact || config.folder === "drafts";
 	if (wide && !glass) return <WideMessageRow {...props} row={row} longPress={longPress} />;
-	const swipeable = !wide && row.hasRowActions;
+	const swipeable = !wide && row.hasRowActions && !props.lane;
 	const stacked = glass ? (
 		<GlassMessageRow {...props} row={row} longPress={longPress} swipeable={swipeable} />
 	) : (

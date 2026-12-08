@@ -32,7 +32,7 @@ import { useIsTouchDevice } from "./use-is-touch-device";
 import { folderTitle } from "./utils";
 
 /** Asks the list and the counts again; mail normally arrives by itself, so this is about the view on screen. */
-function RefreshButton() {
+export function RefreshButton() {
 	const t = useT();
 	return (
 		<Tooltip label={t("Refresh")}>
@@ -44,7 +44,7 @@ function RefreshButton() {
 }
 
 /** The rail's menu button while the rail is a drawer. The collapse button of the wide rail stays in the rail. */
-function DrawerMenu() {
+export function DrawerMenu() {
 	const { drawer } = useSidebar();
 	return drawer ? <DrawerMenuButton /> : null;
 }
@@ -92,7 +92,7 @@ export function GlassListHeader(props: MessageListHeaderProps & { counts: Counts
 				</div>
 				<div className="glass-head-actions">
 					{phone && extras}
-					<GlassViewSwitch />
+					<GlassViewSwitch config={config} />
 				</div>
 				<p className="glass-head-meta" data-counts-line="">
 					{countsLine({ ...props.counts, searchIn: searched ? title : undefined })}

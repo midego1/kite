@@ -901,7 +901,6 @@
 	"{unread} of {total} unread.": "{unread} من {total} غير مقروءة.",
 	"View": "العرض",
 	"List": "قائمة",
-	"Side by side is coming soon": "العرض جنبًا إلى جنب سيتوفر قريبًا",
 	"Side by side": "جنبًا إلى جنب",
 	"No message open": "لا توجد رسالة مفتوحة",
 	"Choose a message from the list.": "اختر رسالة من القائمة.",
@@ -943,5 +942,14 @@
 	"This message": "هذه الرسالة",
 	"Opens a list of choices": "يفتح قائمة خيارات",
 	"Choices for {page}": "خيارات {page}",
-	"Back to the commands": "العودة إلى الأوامر"
+	"Back to the commands": "العودة إلى الأوامر",
+	"A folder belongs to one mailbox, so it is a list": "ينتمي المجلد إلى صندوق بريد واحد، لذا يُعرض قائمة",
+	"{count, plural, one {# match} other {# matches}}": "{count, plural, zero {لا نتائج} one {نتيجة واحدة} two {نتيجتان} few {# نتائج} many {# نتيجة} other {# نتيجة}}",
+	"Load more": "تحميل المزيد",
+	"{count, plural, one {# draft} other {# drafts}}": "{count, plural, zero {لا مسودات} one {مسودة واحدة} two {مسودتان} few {# مسودات} many {# مسودة} other {# مسودة}}",
+	"{count} sent": "{count} مُرسلة",
+	"{count} unread": "{count} غير مقروءة",
+	"All read": "الكل مقروء",
+	"Results for “{query}” in each mailbox": "نتائج “{query}” في كل صندوق بريد",
+	"Mailboxes side by side": "صناديق البريد جنبًا إلى جنب"
 }

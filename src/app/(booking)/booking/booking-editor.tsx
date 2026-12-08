@@ -71,7 +71,7 @@ export function BookingEditor({
 		>
 			<div
 				className={clsx(
-					"flex h-full w-[min(392px,100vw)] flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl shadow-neutral-100 transition-transform duration-300 ease-in-out motion-reduce:transition-none",
+					"cal-booking-panel flex h-full w-[min(392px,100vw)] flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl shadow-neutral-100 transition-transform duration-300 ease-in-out motion-reduce:transition-none",
 					open ? "translate-x-0" : "translate-x-full rtl:-translate-x-full",
 				)}
 			>
@@ -97,7 +97,7 @@ export function BookingEditor({
 									}}
 									placeholder="New meeting"
 									maxLength={120}
-									className="min-w-0 flex-1 cursor-text bg-neutral-100 text-xl font-semibold"
+									className="cal-name-field min-w-0 flex-1 cursor-text bg-neutral-100 text-xl font-semibold"
 								/>
 							) : (
 								<button
@@ -109,7 +109,7 @@ export function BookingEditor({
 									className={clsx(
 										"min-w-0 flex-1 break-words text-start text-xl font-semibold text-neutral-900",
 										activeSection === "event"
-											? "cursor-text rounded-lg bg-neutral-100 px-2 py-1"
+											? "cal-name-field cursor-text rounded-lg bg-neutral-100 px-2 py-1"
 											: "hover:text-blue-700",
 									)}
 								>
@@ -306,7 +306,7 @@ export function BookingEditor({
 													})
 												}
 												className={clsx(
-													"rounded-full px-3 py-1.5 text-xs font-medium",
+													"ui-chip rounded-full px-3 py-1.5 text-xs font-medium",
 													form.weekdays.includes(day.value)
 														? "bg-blue-600 text-white"
 														: "bg-neutral-100 text-neutral-600 hover:bg-neutral-200",
@@ -383,7 +383,7 @@ export function BookingEditor({
 													timeRanges: [...form.timeRanges, nextBookingTimeRange(form.timeRanges, form.durationMinutes)],
 												})
 											}
-											className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-600 disabled:opacity-50"
+											className="cal-link mt-3 inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-600 disabled:opacity-50"
 										>
 											<Plus className="h-4 w-4" />
 											Add time
@@ -425,7 +425,10 @@ export function BookingEditor({
 										const host = hosts.find((item) => item.id === id);
 										const isCurrentUser = id === currentUserId;
 										return (
-											<div key={id} className="flex items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2">
+											<div
+												key={id}
+												className="ui-setting-row flex items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2"
+											>
 												{host ? (
 													<BookingHostAvatar host={host} currentUserId={currentUserId} />
 												) : (
@@ -531,7 +534,7 @@ export function BookingEditor({
 						)}
 					</section>
 				</div>
-				<div className="relative flex shrink-0 items-center justify-end gap-2 bg-white px-4 py-3">
+				<div className="cal-booking-foot relative flex shrink-0 items-center justify-end gap-2 bg-white px-4 py-3">
 					{editingId && (
 						<div className="relative">
 							<Button
@@ -544,14 +547,14 @@ export function BookingEditor({
 								More
 							</Button>
 							{moreOpen && (
-								<div className="absolute bottom-full end-0 z-20 mb-2 w-40 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg">
+								<div className="ui-menu absolute bottom-full end-0 z-20 mb-2 w-40 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg">
 									<button
 										type="button"
 										onClick={() => {
 											setMoreOpen(false);
 											onToggleEnabled();
 										}}
-										className="block w-full rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100"
+										className="cal-menu-item block w-full rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100"
 									>
 										Turn {form.enabled ? "off" : "on"}
 									</button>
@@ -561,7 +564,7 @@ export function BookingEditor({
 											setMoreOpen(false);
 											onDelete();
 										}}
-										className="block w-full rounded-lg px-3 py-2 text-start text-sm text-red-600 hover:bg-red-50"
+										className="cal-menu-item cal-delete block w-full rounded-lg px-3 py-2 text-start text-sm text-red-600 hover:bg-red-50"
 									>
 										Delete
 									</button>

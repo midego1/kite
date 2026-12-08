@@ -1,0 +1,355 @@
+/* Calendar and Booking in the glass design. The two panels, their header, tabs, buttons, fields and menus are the
+   shared glass (glass-shell.css, glass-ui.css); this is what only these pages draw: the week and month grids, the
+   events, the date picker, the event editor, the upcoming list and the booking rows. The tokens are in glass.css.
+
+   Imported by calendar-panels.tsx, the top component of both. Unlayered, so a rule beats a utility class on the same
+   element. Every selector starts at this area's root (tests/inbox-design.test.mjs); the date picker is portaled and
+   carries the marker itself. */
+
+:root[data-design="glass"] [data-area="calendar"] {
+	--cal-line: var(--hair);
+}
+
+/* The panel's own glass shows through: on phones too, where the page is one sheet. */
+:root[data-design="glass"] [data-area="calendar"] .cal-main {
+	background-color: transparent;
+}
+
+/* ---------- the header's controls ---------- */
+
+:root[data-design="glass"] [data-area="calendar"] .cal-tool {
+	border-radius: var(--r-ctl);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-tool:hover:not(:disabled) {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-tool:focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: -2px;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-today {
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-today:hover:not(:disabled) {
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-month-title {
+	border-radius: var(--r-ctl);
+	color: var(--ink);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-month-title:is(:hover, [aria-expanded="true"]) {
+	background-color: var(--wash);
+}
+
+/* ---------- the week and month grids ---------- */
+
+/* Sticky over the scrolling grid, so solid; no blur of its own, which would be worked out on every scrolled frame. */
+:root[data-design="glass"] [data-area="calendar"] .cal-grid-head {
+	border-color: var(--hair);
+	background-color: var(--glass-float);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-grid-head * {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-day-head, .cal-weekday) {
+	color: var(--ink-2);
+	font-family: var(--cond);
+	font-weight: 500;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-day-head[data-today] {
+	color: var(--indigo);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-hour {
+	border-color: var(--hair);
+	color: var(--ink-2);
+	font-family: var(--cond);
+	font-variant-numeric: tabular-nums;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-column {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-column[data-today] {
+	background-color: color-mix(in srgb, var(--indigo) 5%, transparent);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-now,
+:root[data-design="glass"] [data-area="calendar"] .cal-now * {
+	border-color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-now > * {
+	background-color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-month-day {
+	border-color: var(--hair);
+	background-color: transparent;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-month-day[data-outside] {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-date {
+	color: var(--ink);
+	font-variant-numeric: tabular-nums;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-month-day[data-outside] .cal-date {
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-date[aria-current="date"] {
+	background-color: var(--indigo);
+	color: var(--glass-float);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-add, .cal-more) {
+	border-radius: var(--r-seg);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-add, .cal-more):hover {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+/* ---------- events ---------- */
+
+/* A wash of the event's colour with the page's ink, and the colour itself in the bar: it reads in both themes,
+   whatever colour was chosen. A past event is fainter. A tentative one keeps its dashed outline. */
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip) {
+	border-radius: var(--r-seg);
+	background-color: color-mix(in srgb, var(--event) 20%, var(--field-focus));
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip) * {
+	color: inherit;
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip):not(.border-dashed) {
+	border-color: color-mix(in srgb, var(--event) 34%, transparent);
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip).border-dashed {
+	border-color: color-mix(in srgb, var(--event) 70%, var(--ink));
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip)[data-past] {
+	background-color: color-mix(in srgb, var(--event) 8%, var(--field-focus));
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-event-bar {
+	background-color: color-mix(in srgb, var(--event) var(--swatch-share), var(--swatch-toward));
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-chip:hover {
+	background-color: color-mix(in srgb, var(--event) 30%, var(--field-focus));
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip):focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 1px;
+}
+
+/* ---------- the date picker ---------- */
+
+:root[data-design="glass"] [data-area="calendar"].cal-picker button {
+	border-radius: var(--r-seg);
+}
+
+:root[data-design="glass"] [data-area="calendar"].cal-picker button:not([aria-pressed="true"]):hover {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="calendar"].cal-picker .cal-picker-day {
+	color: var(--ink);
+	font-variant-numeric: tabular-nums;
+}
+
+:root[data-design="glass"] [data-area="calendar"].cal-picker .cal-picker-day[data-outside] {
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="calendar"].cal-picker .cal-picker-day[data-today] {
+	color: var(--indigo);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="calendar"].cal-picker .cal-picker-day[aria-pressed="true"] {
+	background-color: var(--indigo);
+	color: var(--glass-float);
+}
+
+/* ---------- the event editor ---------- */
+
+/* Quiet fields on the floating dialog: a wash under the pointer, the field's own fill while it is typed in. */
+:root[data-design="glass"] [data-area="calendar"] .cal-field {
+	border-radius: var(--r-ctl);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-field:hover {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-field:focus-within {
+	background-color: var(--field-focus);
+	box-shadow:
+		0 0 0 2px var(--indigo),
+		inset 0 1px 2px var(--field-shade);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-field::placeholder {
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-title-field {
+	border-color: var(--hair-strong);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-title-field:focus {
+	border-color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-rule {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-delete {
+	color: var(--warn);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-delete:hover:not(:disabled) {
+	background-color: var(--warn-wash);
+	color: var(--warn);
+}
+
+/* ---------- upcoming ---------- */
+
+:root[data-design="glass"] [data-area="calendar"] .cal-day-label {
+	background-color: var(--glass-float);
+	color: var(--ink-2);
+	font-family: var(--cond);
+	font-size: 0.8125rem;
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-upcoming-row {
+	border-radius: var(--r-ctl);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-upcoming-row:hover {
+	background-color: var(--row-hover);
+}
+
+/* A square swatch, as a mailbox has in the list. */
+:root[data-design="glass"] [data-area="calendar"] .cal-dot {
+	border-radius: var(--r-swatch);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-dot:not(.border-dashed) {
+	border-color: transparent;
+	--tw-ring-color: var(--mark);
+}
+
+/* ---------- booking ---------- */
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-booking-row, .cal-booking-skeleton) {
+	border-color: var(--hair);
+	background-color: var(--chip);
+}
+
+@media (min-width: 768px) {
+	:root[data-design="glass"] [data-area="calendar"] .cal-booking-row:first-child {
+		border-start-start-radius: var(--r-float);
+		border-start-end-radius: var(--r-float);
+	}
+
+	:root[data-design="glass"] [data-area="calendar"] .cal-booking-row:last-child {
+		border-end-start-radius: var(--r-float);
+		border-end-end-radius: var(--r-float);
+	}
+
+	:root[data-design="glass"] [data-area="calendar"] .cal-booking-skeleton {
+		border-radius: var(--r-float);
+	}
+}
+
+@media (max-width: 767.98px) {
+	:root[data-design="glass"] [data-area="calendar"] .cal-booking-row {
+		background-color: transparent;
+	}
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-check {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-key);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-check[data-on] {
+	border-color: var(--indigo);
+	background-color: var(--indigo);
+	color: var(--glass-float);
+}
+
+:root[data-design="glass"] [data-area="calendar"] :is(.cal-name:hover, .cal-link) {
+	color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-menu-item {
+	border-radius: var(--r-seg);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-menu-item:not(.cal-delete):hover {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-booking-panel {
+	border: 1px solid var(--edge);
+	border-radius: var(--r-pane);
+	background-color: var(--glass-float);
+	box-shadow: var(--lit-float);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-booking-panel > * {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-booking-panel section {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-booking-foot {
+	border-top: 1px solid var(--hair);
+	background-color: transparent;
+}
+
+:root[data-design="glass"] [data-area="calendar"] .cal-name-field {
+	border-radius: var(--r-ctl);
+	background-color: var(--wash);
+}

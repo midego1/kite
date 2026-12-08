@@ -1,21 +1,23 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 // Renamed: called from a plain function, the `use` prefix would read as a React hook to the linter.
-import { useFakeProvider as switchToFakeProvider } from "../../e2e/support/agent";
+import { fakeProviderSettings, useFakeProvider as switchToFakeProvider } from "../../e2e/support/agent";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import { FAKE_SCENARIOS } from "../../e2e/support/fake-model-scenarios";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
 import { apiContext, postInbound, waitForMessage } from "../../e2e/support/helpers";
-import { THREAD, seedDemoData } from "./demo-data";
+import { turnScreenerOff } from "../../e2e/support/screener";
+import { THREAD, seedDemoDataWith } from "./demo-data";
 
-// What the README animation adds to the shared demo data: a fuller inbox with attachments and a designed
-// newsletter for dark mode, model answers for the summary and Write with Kite, and two connected accounts.
-// Every name, address and domain is invented; .test and .example are reserved for documentation.
+// What the README screenshots and the tour add to the shared demo data: a fuller inbox with attachments, mail in
+// the shared mailboxes, one message that fails its sender checks, model answers for the summary and Write with
+// Kite, and two connected accounts. Every name, address and domain is invented; .test and .example are reserved
+// for documentation.
 
 const filler = (kilobytes: number) => Buffer.alloc(kilobytes * 1024, 37);
 
-/** A newsletter that brings its own colours, which dark mode adapts and "Original colours" restores. */
-export const NEWSLETTER = {
+/** A newsletter that brings its own colours. */
+const NEWSLETTER = {
 	from: `"Fourth Coffee" <hello@fourthcoffee.test>`,
 	subject: "Autumn roasts are here",
 	html: `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f6efe6"><tr><td align="center" style="padding:24px 12px">
@@ -54,31 +56,103 @@ const EXTRA_MAIL = [
 	},
 ];
 
+/** Mail in the shared mailboxes, so every mailbox in the menu has something in it. */
+const SHARED_MAIL = [
+	{
+		to: "hello@example.com",
+		from: `"Olivia Grant" <olivia@proseware.test>`,
+		subject: "Is there a plan for small teams?",
+		html: `<p>Hi,</p><p>We are five people and would like one shared address for new enquiries. How would you set that up?</p><p>Olivia</p>`,
+	},
+	{
+		to: "hello@example.com",
+		from: `"Marco Bianchi" <marco@lamna.test>`,
+		subject: "Partnership idea for spring",
+		html: `<p>Hello,</p><p>We run a newsletter for independent clinics and would love to feature you in the spring edition.</p><p>Marco</p>`,
+	},
+	{
+		to: "team@example.com",
+		from: `"Priya Raman" <priya@acme.test>`,
+		subject: "Standup notes and who is on call",
+		html: `<p>Short version: Tom is on call this week, the maintenance window is Saturday, and the beta invites go out Monday.</p>`,
+	},
+];
+
+/** Fails every sender check and shows another address than its link opens, so the reader has something to warn about. */
+export const WARNING_MAIL = {
+	from: `"Contoso Payroll" <payroll@contoso-hr.test>`,
+	subject: "Confirm your bank details before Friday",
+	html: `<p>Hello,</p><p>We are updating our payroll records. To receive this month's salary on time, please confirm your bank details before Friday.</p><p><a href="https://contoso-hr-verify.example/login">https://contoso.test/payroll</a></p><p>Contoso Payroll</p>`,
+	headers: {
+		"Authentication-Results":
+			"mx.cloudflare.net; spf=fail smtp.mailfrom=bounce@contoso-hr.test; dkim=fail header.d=contoso-hr.test; dmarc=fail header.from=contoso-hr.test policy.dmarc=none",
+	},
+};
+
+/** The older mail that shows as already read, so the list has both kinds of row. */
+const READ_SUBJECTS = [
+	"Your order #4821 has shipped",
+	"Your October invoice is ready",
+	"Scheduled maintenance this Saturday",
+	"Partnership idea for spring",
+	"Photos from the Lisbon offsite",
+	NEWSLETTER.subject,
+];
+
 const plain = (html: string) =>
 	html
 		.replace(/<[^>]*>/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();
 
-/** The shared demo data plus the animation's extra mail, delivered after it so the newest rows lead the list. */
+const SUPPORT_TO = `"Support" <${SUPPORT_ADDRESS}>`;
+
+async function deliver(api: APIRequestContext, mail: Parameters<typeof postInbound>[1]): Promise<void> {
+	await postInbound(api, { text: plain(mail.html ?? ""), ...mail });
+	await waitForMessage(api, mail.subject);
+}
+
+/** The shared demo data plus the extra mail above, delivered so that the conversation leads the list. */
 export async function seedHeroData(): Promise<void> {
-	await seedDemoData();
+	await seedDemoDataWith(async (api) => {
+		await turnScreenerOff(api);
+		for (const mail of SHARED_MAIL) await deliver(api, mail);
+		for (const mail of [...EXTRA_MAIL, WARNING_MAIL]) await deliver(api, { ...mail, to: SUPPORT_TO });
+	});
+}
+
+/**
+ * Every shot and every recording starts from the same state: the Inbox full, the older mail read and the rest
+ * unread, no stored summary, no draft and no upload from an earlier run. Opening, archiving, trashing and replying
+ * during a run would otherwise carry over to the next one.
+ */
+export async function resetDemoState(): Promise<void> {
 	const api = await apiContext(STORAGE_STATE);
-	const seeded = await api.get(`/api/messages?${new URLSearchParams({ q: NEWSLETTER.subject, limit: "1" })}`);
-	const { messages } = (await seeded.json()) as { messages: unknown[] };
-	if (messages.length === 0) {
-		for (const mail of EXTRA_MAIL) {
-			await postInbound(api, { ...mail, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plain(mail.html) });
-			await waitForMessage(api, mail.subject);
-		}
-	}
-	// The e2e setup's own support thread (global-setup.ts) would lead the list; the animation starts with the demo mail.
-	const setup = await api.get(`/api/messages?${new URLSearchParams({ q: "Cannot access workspace", limit: "100" })}`);
-	const setupIds = ((await setup.json()) as { messages: { id: string }[] }).messages.map(({ id }) => id);
-	if (setupIds.length) await api.post("/api/messages/bulk", { data: { messageIds: setupIds, action: "archive" } });
-	// A server kept across runs (E2E_REUSE_SERVER=1) still has the reply the last run drafted, and the last upload.
-	const drafts = await api.get(`/api/messages?${new URLSearchParams({ status: "draft", limit: "100" })}`);
-	for (const { id } of ((await drafts.json()) as { messages: { id: string }[] }).messages) await api.delete(`/api/drafts/${id}`);
+	const list = async (status: string) => {
+		const listed = await api.get(`/api/messages?${new URLSearchParams({ status, limit: "100" })}`);
+		expect(listed.ok(), await listed.text()).toBe(true);
+		return ((await listed.json()) as { messages: { id: string; subject: string }[] }).messages;
+	};
+	const bulk = async (messages: { id: string }[], action: string) => {
+		if (!messages.length) return;
+		const messageIds = messages.map(({ id }) => id);
+		const done = await api.post("/api/messages/bulk", { data: { messageIds, action } });
+		expect(done.ok(), await done.text()).toBe(true);
+	};
+	for (const draft of await list("draft")) await api.delete(`/api/drafts/${draft.id}`);
+	await bulk(await list("archived"), "inbox");
+	await bulk(await list("trash"), "inbox");
+	// A summary is kept with its conversation until one of its messages goes to Trash.
+	const conversation = (await list("received")).filter(({ subject }) => subject.includes(THREAD[0]!.subject));
+	await bulk(conversation, "trash");
+	await bulk(conversation, "inbox");
+	const inbox = await list("received");
+	const read = inbox.filter(({ subject }) => READ_SUBJECTS.includes(subject));
+	await bulk(
+		inbox.filter((message) => !read.includes(message)),
+		"unread",
+	);
+	await bulk(read, "read");
 	const drive = (await (await api.get("/api/drive/items")).json()) as { items: { id: string; name: string }[] };
 	const uploads = drive.items.filter(({ name }) => name === DRIVE_UPLOAD).map(({ id }) => id);
 	for (const action of ["trash", "delete"])
@@ -86,7 +160,7 @@ export async function seedHeroData(): Promise<void> {
 	await api.dispose();
 }
 
-/** The file the animation uploads to Drive. */
+/** The file the tour uploads to Drive. */
 export const DRIVE_UPLOAD = "Brand film final.mp4";
 
 /** The reply Write with Kite writes to Sofia; typed into the panel as the request. */
@@ -105,7 +179,7 @@ const SUMMARY = {
 };
 
 /**
- * Starts the loopback fake model with the animation's own answers and makes it the install's provider, so the
+ * Starts the loopback fake model with the tour's own answers and makes it the install's provider, so the
  * summary and Write with Kite run through the real app. Returns a function that restores the previous provider.
  */
 export async function startDemoModel(): Promise<() => Promise<void>> {
@@ -118,7 +192,12 @@ export async function startDemoModel(): Promise<() => Promise<void>> {
 	fake.setDefaultScenario("kite-demo");
 	const api = await apiContext(STORAGE_STATE);
 	const restore = await switchToFakeProvider(api, fake);
-	// Automatic reading stays off, so the only model requests are the ones the animation makes.
+	// The summary names the model that wrote it, so the stand-in gets a neutral name.
+	const named = await api.put("/api/admin/agent", {
+		data: { ...fakeProviderSettings(fake), model: "demo-model", rates: { "demo-model": { input: 0.05, output: 0.3 } } },
+	});
+	expect(named.ok(), await named.text()).toBe(true);
+	// Automatic reading stays off, so the only model requests are the ones the tour makes.
 	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as { mailboxes: { id: string }[] };
 	for (const { id } of mailboxes) {
 		const response = await api.put("/api/agent/settings", { data: { mailboxId: id, autonomy: "off" } });
@@ -149,6 +228,7 @@ function connectedAccount(id: string, preset: "gmail" | "icloud", label: string,
 		imap: { host, port: 993, security: "tls" },
 		smtp: { host: smtp, port: 587, security: "starttls" },
 		username: address,
+		authKind: "password",
 		status: "active",
 		statusReason: null,
 		lastError: null,
@@ -163,6 +243,8 @@ function connectedAccount(id: string, preset: "gmail" | "icloud", label: string,
 			running: false,
 		},
 		sending: { enabled: true, appendSent: preset !== "gmail", providerSavesSent: preset === "gmail", verified: true, block: null },
+		identities: [],
+		authRecheck: null,
 		createdAt: new Date(now - 30 * 24 * HOUR).toISOString(),
 		updatedAt: new Date(now - HOUR).toISOString(),
 	};
@@ -191,5 +273,3 @@ export async function mockConnectedAccounts(page: Page): Promise<void> {
 		});
 	});
 }
-
-export { THREAD };

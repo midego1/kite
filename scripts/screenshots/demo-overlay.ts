@@ -17,6 +17,7 @@ export const OVERLAY_SCRIPT = `(() => {
 			opacity: 0; transform: translate(-50%, 14px) scale(.98); transition: opacity .38s ease, transform .45s cubic-bezier(.2,.8,.2,1); }
 		#hero-caption.shown { opacity: 1; transform: translate(-50%, 0) scale(1); }
 		#hero-caption.instant { transition: none; }
+		#hero-caption.top { top: 14px; bottom: auto; }
 	\`;
 	let pointer, caption;
 	const install = () => {
@@ -34,7 +35,8 @@ export const OVERLAY_SCRIPT = `(() => {
 		const text = sessionStorage.getItem("hero-caption");
 		if (text) show(text, true);
 	};
-	const show = (text, instant) => {
+	const show = (text, instant, place) => {
+		caption.classList.toggle("top", place === "top");
 		caption.innerHTML = ${JSON.stringify(KITE_ICON)} + "<span></span>";
 		caption.lastChild.textContent = text;
 		const font = document.body && getComputedStyle(document.body).fontFamily;
@@ -42,7 +44,7 @@ export const OVERLAY_SCRIPT = `(() => {
 		caption.classList.toggle("instant", !!instant);
 		caption.classList.add("shown");
 	};
-	window.__heroCaption = (text) => {
+	window.__heroCaption = (text, place) => {
 		install();
 		if (!text) {
 			sessionStorage.removeItem("hero-caption");
@@ -52,8 +54,8 @@ export const OVERLAY_SCRIPT = `(() => {
 		sessionStorage.setItem("hero-caption", text);
 		if (caption.classList.contains("shown")) {
 			caption.classList.remove("shown", "instant");
-			setTimeout(() => show(text), 260);
-		} else show(text);
+			setTimeout(() => show(text, false, place), 260);
+		} else show(text, false, place);
 	};
 	addEventListener("mousemove", (event) => {
 		install();

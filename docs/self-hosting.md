@@ -24,6 +24,7 @@ database, raw messages, attachments and backups.
 Behind a reverse proxy, set `APP_URL=https://mail.example.com` so links in
 password-reset mail and the JMAP session point at the public address, and
 forward WebSocket upgrades for `/api/realtime`.
+Setting `APP_URL` is recommended on every install: without it the home page's canonical link and `og:url` come from the request's `Host` header.
 
 ## Receiving mail
 

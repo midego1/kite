@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowRight, Clock3, MapPin } from "lucide-react";
 import { useBranding } from "@/components/branding-provider";
+import { PublicGlassPage } from "@/components/glass/public-glass-page";
 import { RouteLoadingBar } from "@/components/route-loading-bar";
 import type { PublicBookingEvent } from "./types";
 import { BookingListSkeleton } from "./booking-list-skeleton";
@@ -43,39 +44,37 @@ export default function PublicBookingListPage() {
 		};
 	}, [query]);
 	return (
-		<main className="page-transition-enter flex min-h-dvh flex-col bg-[#f6f8fc] p-4 lg:pt-12 text-neutral-900">
+		<PublicGlassPage className="flex flex-col p-glass-gap lg:pt-12">
 			{loading && <RouteLoadingBar />}
-			<div className="mx-auto flex w-full max-w-2xl flex-1 flex-col">
+			<main data-glass-sheet="near" className="mx-auto flex w-full max-w-2xl grow flex-col p-5 sm:p-8">
 				<div className="mb-7">
-					<h1 className="text-xl font-semibold tracking-tight">Book a meeting{name ? ` with ${name}` : ""}</h1>
-					<p className="mt-1.5 text-sm text-neutral-500">Choose a meeting to see available times.</p>
+					<h1 className="text-xl font-bold tracking-tight">Book a meeting{name ? ` with ${name}` : ""}</h1>
+					<p className="mt-1.5 text-sm text-glass-ink-2">Choose a meeting to see available times.</p>
 				</div>
 				{loading ? (
 					<BookingListSkeleton />
 				) : error ? (
-					<p className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600 shadow-xs">
-						{error}
-					</p>
+					<p className="border-t border-glass-hair py-6 text-sm text-glass-ink-2">{error}</p>
 				) : events.length === 0 ? (
-					<p className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600">
+					<p className="border-t border-glass-hair py-6 text-sm text-glass-ink-2">
 						No meetings are available to book right now.
 					</p>
 				) : (
-					<div className="page-transition-enter space-y-3">
+					<div className="page-transition-enter divide-y divide-glass-hair border-y border-glass-hair">
 						{events.map((event) => (
 							<Link
 								key={event.id}
 								href={username ? `/c/${username}/${event.slug}` : `/book/${userId}/${event.id}`}
-								className="group flex items-center gap-4 rounded-xl border border-neutral-200 bg-white p-5 shadow-xs transition-colors hover:bg-neutral-50"
+								className="group flex items-center gap-4 px-2 py-5 transition-colors hover:bg-glass-row-hover"
 							>
 								<div className="min-w-0 flex-1">
-									<h2 className="font-semibold group-hover:text-blue-700">{event.name}</h2>
+									<h2 className="font-bold group-hover:text-glass-indigo">{event.name}</h2>
 									{event.description && (
-										<p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-neutral-600">
+										<p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-glass-ink-2">
 											{event.description}
 										</p>
 									)}
-									<p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-neutral-500">
+									<p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-glass-ink-2">
 										<span className="inline-flex items-center gap-1">
 											<Clock3 className="h-4 w-4" />
 											{event.durationMinutes} minutes
@@ -88,16 +87,16 @@ export default function PublicBookingListPage() {
 										)}
 									</p>
 								</div>
-								<ArrowRight className="h-5 w-5 text-neutral-400 group-hover:text-blue-700 rtl:-scale-x-100" />
+								<ArrowRight className="h-5 w-5 text-glass-ink-2 group-hover:text-glass-indigo rtl:-scale-x-100" />
 							</Link>
 						))}
 					</div>
 				)}
-				<div className="mt-auto flex min-w-0 items-center gap-3 pt-10 text-neutral-700">
+				<div className="mt-auto flex min-w-0 items-center gap-3 pt-10">
 					<img src={branding.iconUrl} width={24} height={24} alt={branding.appName || "Kite"} />
 					<span className="truncate font-semibold">{branding.appName}</span>
 				</div>
-			</div>
-		</main>
+			</main>
+		</PublicGlassPage>
 	);
 }

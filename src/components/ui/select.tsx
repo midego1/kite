@@ -66,8 +66,9 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
 						)}
 						{...props}
 					>
-						{/* Like a native select, the trigger is as wide as its longest option: a hidden copy sizes the cell. */}
-						<span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] [&>*]:col-start-1 [&>*]:row-start-1">
+						{/* Like a native select, the trigger is as wide as its longest option: a hidden copy sizes the cell. It is
+						    clipped, or in a narrower trigger the unseen text would still make the page scroll sideways. */}
+						<span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden [&>*]:col-start-1 [&>*]:row-start-1">
 							<span aria-hidden="true" className="invisible h-0 whitespace-nowrap">
 								{longestOptionText(options)}
 							</span>

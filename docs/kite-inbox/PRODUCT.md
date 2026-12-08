@@ -56,7 +56,7 @@ Out of scope for this prototype (they exist in the product, not on this screen):
 
 ## Evidence on Hand
 
-- README and screenshots in the repo (`screenshots/inbox-light.webp` and others), all showing invented demo data.
+- README and screenshots in the repo (`docs/assets/readme/inbox-light.webp` and others), all showing invented demo data.
 - No customer names, testimonials, usage numbers or benchmarks are on hand; none may be shown.
 - All mail in this prototype is synthetic sample data.
 

@@ -8,6 +8,7 @@ const {
 	readMarkLabel,
 	readMarkSector,
 	countsLine,
+	countedTotal,
 	emptyCopy,
 	holdDrawerHandoff,
 	runDrawerHandoff,
@@ -20,7 +21,7 @@ const {
 	setColumnWidthChosen,
 } = await bundleModules("kite-glass-list-", [
 	["rowReadCounts, readMarkShare, readMarkLabel, readMarkSector", "src/components/messages/glass-row-utils.ts"],
-	["countsLine", "src/components/messages/glass-list-header-utils.ts"],
+	["countsLine, countedTotal", "src/components/messages/glass-list-header-utils.ts"],
 	["emptyCopy", "src/components/messages/glass-list-states-utils.ts"],
 	["holdDrawerHandoff, runDrawerHandoff, dropDrawerHandoff", "src/components/glass/drawer-handoff-utils.ts"],
 	["withMailKeyHints", "src/components/shortcuts/mail-key-hints-utils.ts"],
@@ -75,6 +76,15 @@ test("the counts line names what a row is, the unread ones and when it was check
 		countsLine({ ...base, checkedAt: Date.UTC(2026, 0, 2, 10, 5) }),
 		/^20 conversations, 6 unread\. Checked .*05/,
 	);
+});
+
+test("a conversation view counts conversations, not the folder's messages", () => {
+	const counts = { grouped: true, filtered: false, total: 19, folderTotal: 21 };
+	assert.equal(countedTotal(counts), 19);
+	assert.equal(countedTotal({ ...counts, filtered: true }), 19);
+	// One row per message: the folder's own count follows an action before the list is fetched again.
+	assert.equal(countedTotal({ ...counts, grouped: false }), 21);
+	assert.equal(countedTotal({ ...counts, grouped: false, filtered: true }), 19);
 });
 
 test("a search counts its matches in the folder it looked in", () => {

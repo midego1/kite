@@ -3,6 +3,7 @@ import type {
 	HomeFolderId,
 	HomeMailboxAction,
 	HomeMailboxState,
+	HomePutAway,
 	HomeViewId,
 } from "./home-mailbox-types";
 
@@ -49,9 +50,14 @@ function matches(email: HomeEmailMeta, query: string, dismissed: boolean): boole
 	return text.toLowerCase().includes(query.trim().toLowerCase());
 }
 
+/** Still in the mailbox: neither denied nor put away. */
+function present(state: HomeMailboxState, id: string): boolean {
+	return !state.denied.includes(id) && !state.removed.includes(id);
+}
+
 /** The rows of a view; a search looks through every folder. */
 export function listEmails(state: HomeMailboxState, emails: HomeEmailMeta[]): HomeEmailMeta[] {
-	const shown = emails.filter((email) => !state.denied.includes(email.id));
+	const shown = emails.filter((email) => present(state, email.id));
 	if (state.search.trim())
 		return shown.filter((email) => matches(email, state.search, state.dismissed.includes(email.id)));
 	if (state.view === "starred") return shown.filter((email) => state.starred.includes(email.id));
@@ -62,7 +68,7 @@ export function unreadCount(state: HomeMailboxState, emails: HomeEmailMeta[], vi
 	return emails.filter(
 		(email) =>
 			!state.read.includes(email.id) &&
-			!state.denied.includes(email.id) &&
+			present(state, email.id) &&
 			(view === "starred" ? state.starred.includes(email.id) : email.folder === view),
 	).length;
 }
@@ -81,6 +87,7 @@ export function createMailboxState(): HomeMailboxState {
 		dismissed: [],
 		decided: [],
 		denied: [],
+		removed: [],
 		toast: null,
 		contactCard: null,
 	};
@@ -92,6 +99,8 @@ function open(state: HomeMailboxState, emails: HomeEmailMeta[], id: string): Hom
 	if (!email || state.denied.includes(id)) return state;
 	return {
 		...state,
+		// Opening an email that was put away (Back, a link or Undo) brings it back.
+		removed: state.removed.filter((removed) => removed !== id),
 		// Opening from the search or a link lands in the email's own folder, so the list and the reader agree
 		// once the search is cleared; only Starred keeps its cross-folder list.
 		view: state.view === "starred" ? state.view : email.folder,
@@ -103,6 +112,28 @@ function open(state: HomeMailboxState, emails: HomeEmailMeta[], id: string): Hom
 	};
 }
 
+const PUT_AWAY: Record<HomePutAway, string> = {
+	archive: "Archived",
+	delete: "Moved to Trash",
+	snooze: "Snoozed until tomorrow",
+};
+
+/**
+ * Where the reader goes when an email leaves the list: to its neighbour, and a phone goes back to the list. With no
+ * neighbour left (the only search result, the only starred email) it shows Welcome, or the first email still there
+ * when Welcome is the one leaving, not a blank pane.
+ */
+function leave(state: HomeMailboxState, emails: HomeEmailMeta[], id: string): Partial<HomeMailboxState> {
+	if (state.openId !== id) return {};
+	const rows = listEmails(state, emails);
+	const at = rows.findIndex((email) => email.id === id);
+	const next = rows[at + 1] ?? rows[at - 1];
+	const other = [WELCOME_ID, ...emails.map((email) => email.id)].find(
+		(candidate) => candidate !== id && present(state, candidate),
+	);
+	return { openId: next?.id ?? other ?? id, pane: "list" };
+}
+
 type Handler<T extends HomeMailboxAction["type"]> = (
 	state: HomeMailboxState,
 	action: Extract<HomeMailboxAction, { type: T }>,
@@ -112,7 +143,7 @@ type Handler<T extends HomeMailboxAction["type"]> = (
 const HANDLERS: { [T in HomeMailboxAction["type"]]: Handler<T> } = {
 	open: (state, action, emails) => open(state, emails, action.id),
 	view: (state, action, emails) => {
-		const first = emails.find((email) => email.folder === action.view);
+		const first = emails.find((email) => email.folder === action.view && present(state, email.id));
 		return {
 			...state,
 			view: action.view,
@@ -165,15 +196,16 @@ const HANDLERS: { [T in HomeMailboxAction["type"]]: Handler<T> } = {
 			: `Denied. ${name} can no longer reach your Inbox.`;
 		const decided = { ...state, decided: [...state.decided, action.id], toast: { text, n: (state.toast?.n ?? 0) + 1 } };
 		if (action.approve) return decided;
-		// A denied example leaves the list; the reader moves to its neighbour, and a phone goes back to the list.
-		const rows = listEmails(state, emails);
-		const at = rows.findIndex((email) => email.id === action.id);
-		const next = rows[at + 1] ?? rows[at - 1];
-		const denied = { ...decided, denied: [...state.denied, action.id] };
-		if (state.openId !== action.id) return denied;
-		// With no neighbour left (the only search result, the only starred email) the reader shows Welcome, not a blank pane.
-		return { ...denied, openId: next?.id ?? WELCOME_ID, pane: "list" };
+		return { ...decided, denied: [...state.denied, action.id], ...leave(state, emails, action.id) };
 	},
+	putAway: (state, action, emails) => ({
+		...state,
+		...leave(state, emails, action.id),
+		contactCard: null,
+		removed: [...state.removed, action.id],
+		toast: { text: PUT_AWAY[action.how], n: (state.toast?.n ?? 0) + 1, undo: action.id },
+	}),
+	undo: (state, action, emails) => ({ ...open(state, emails, action.id), toast: null }),
 	send: (state) => ({ ...state, composer: null, toast: { text: "Demo: nothing sent", n: (state.toast?.n ?? 0) + 1 } }),
 	toast: (state, action) => ({ ...state, toast: { text: action.text, n: (state.toast?.n ?? 0) + 1 } }),
 	dismissToast: (state) => ({ ...state, toast: null }),

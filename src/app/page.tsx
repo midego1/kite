@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import "./home.css";
 import { getHomeBranding } from "./home-server-utils";
 import { HomeAuthProvider } from "./home-auth";
 import { HomeChrome } from "./home-chrome";

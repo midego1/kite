@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { BASE_URL } from "./support/constants";
-import { contrastBetween, luminancesBetween } from "./support/contrast";
+import { luminancesBetween } from "./support/contrast";
 
 // The home page at `/` is the product: a full-viewport mailbox whose folders are the navigation and whose emails
 // are the content. The page never scrolls; the list and the reader scroll inside their panes.
@@ -13,6 +13,52 @@ const reader = (page: Page) => page.getByRole("region", { name: "Reading pane" }
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Folders" });
 /** The open email: the one article that is not hidden. */
 const openEmail = (page: Page) => page.locator('article[data-open="true"]');
+
+/** Chooses one of the actions behind the reader's ⋯ button. */
+async function moreAction(page: Page, name: "Star" | "Unstar" | "Copy link") {
+	await reader(page).getByRole("button", { name: "More actions" }).click();
+	await reader(page).locator("[data-home-toolbar]").getByRole("button", { name, exact: true }).click();
+}
+
+/**
+ * The relative luminance of a text colour and of what it lies on. A glass sheet draws its fill on its `::before` over
+ * the sky, and a button of the kit may be filled with a gradient, so neither is a `background-color` of the element:
+ * `fill` names a token to composite over the sheet instead (a gradient's stop).
+ */
+async function onSheet(text: Locator, fill?: string) {
+	return text.evaluate((element, token) => {
+		const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+		const paint = (color: string) => {
+			context.fillStyle = color;
+			context.fillRect(0, 0, 1, 1);
+		};
+		const luminance = () => {
+			const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3)).map((channel) => {
+				const c = channel / 255;
+				return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+			});
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+		};
+		const sheet = element.closest("[data-glass-sheet]")!;
+		paint(getComputedStyle(element.closest(".home-page")!).backgroundColor);
+		paint(getComputedStyle(sheet, "::before").backgroundColor);
+		// What the content lays on the sheet: the current folder's pill, a row's or a button's own fill.
+		const layers: string[] = [];
+		for (let node = element; node !== sheet; node = node.parentElement!)
+			layers.unshift(getComputedStyle(node).backgroundColor);
+		layers.forEach(paint);
+		if (token) paint(getComputedStyle(element).getPropertyValue(token));
+		const background = luminance();
+		paint(getComputedStyle(element).color);
+		return { text: luminance(), background };
+	}, fill);
+}
+
+async function sheetContrast(text: Locator, fill?: string) {
+	const luminances = await onSheet(text, fill);
+	const [high, low] = [luminances.text, luminances.background].sort((x, y) => y - x);
+	return (high + 0.05) / (low + 0.05);
+}
 
 /** Opens a folder from the sidebar and an email of it from the list (on a phone the list shows first). */
 async function openFolderEmail(page: Page, folder: string, subject: string | RegExp) {
@@ -128,12 +174,14 @@ test.describe("visitor", () => {
 		await expect(page.getByRole("complementary", { name: "Folders" })).toBeHidden();
 		await expect(page.getByRole("button", { name: /^Cost/ })).toHaveCount(0);
 		// With no script neither theme class is set and the app's look is the light one: the drawing's lines are dark.
-		const ink = await page
-			.locator(".home-page")
-			.evaluate((element) => getComputedStyle(element).getPropertyValue("--home-draw-ink"));
-		expect(ink).toContain("10 10 11");
-		const root = page.locator(".home-page");
-		expect((await luminancesBetween(root, root)).background).toBeGreaterThan(0.8);
+		await page.locator(".home-page").evaluate((element) => {
+			const probe = element.appendChild(document.createElement("span"));
+			probe.id = "ink-probe";
+			probe.style.color = "var(--home-draw-ink)";
+		});
+		expect((await luminancesBetween(page.locator("#ink-probe"))).text).toBeLessThan(0.35);
+		const welcome = await onSheet(page.locator("article#welcome h1"));
+		expect(welcome.background).toBeGreaterThan(0.7);
 		await context.close();
 	});
 
@@ -352,12 +400,11 @@ test.describe("visitor", () => {
 		await expect(page).toHaveURL(/#feature-api$/);
 	});
 
-	test("a person chip shows the address on hover and opens its contact card", async ({ page }) => {
+	test("a person's name stands by their address and opens their contact card", async ({ page }) => {
 		await visit(page);
 		const chips = openEmail(page).getByRole("list", { name: "People in this conversation" });
 		const chip = chips.getByRole("button", { name: "Kite", exact: true });
-		await chip.hover();
-		await expect(chips.getByRole("tooltip")).toHaveText("hello@kite.example");
+		await expect(chips.getByText("hello@kite.example")).toBeVisible();
 		await chip.click();
 		const card = page.getByRole("dialog", { name: "Contact card for Kite" });
 		await expect(card).toBeVisible();
@@ -411,11 +458,12 @@ test.describe("visitor", () => {
 			if (url.origin !== origin || (app && request.method() !== "GET"))
 				offending.push(`${request.method()} ${request.url()}`);
 		});
-		await page.getByRole("button", { name: "Star", exact: true }).click();
-		await expect(page.getByRole("button", { name: "Unstar" })).toHaveAttribute("aria-pressed", "true");
+		await moreAction(page, "Star");
+		const welcomeRow = page.getByRole("listitem").filter({ has: page.locator('[aria-current="true"]') });
+		await expect(welcomeRow.getByRole("button", { name: "Star" })).toHaveAttribute("aria-pressed", "true");
 		await sidebar(page).getByRole("button", { name: "Starred" }).click();
 		await expect(page.getByRole("region", { name: "Starred" }).getByRole("listitem")).toHaveCount(1);
-		await page.getByRole("button", { name: "Copy link" }).click();
+		await moreAction(page, "Copy link");
 		await expect(page.getByRole("status")).toContainText("Link copied");
 		expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/#welcome$/);
 		await page.getByRole("button", { name: "Reply" }).click();
@@ -426,6 +474,59 @@ test.describe("visitor", () => {
 		await page.waitForLoadState("networkidle");
 		expect(offending).toEqual([]);
 		await context.close();
+	});
+
+	test("the reader's toolbar is short, and what it puts away comes back with Undo", async ({ page }) => {
+		await visit(page, "/#sample-design-review");
+		const toolbar = reader(page).locator("[data-home-toolbar]");
+		await expect(toolbar.getByRole("button")).toHaveText(["Reply", "Archive", "Delete", "Snooze", ""]);
+		const rows = page.getByRole("list", { name: "Inbox messages" });
+		const subject = "Design review notes for the new onboarding";
+		for (const [action, said] of [
+			["Archive", "Archived"],
+			["Delete", "Moved to Trash"],
+			["Snooze", "Snoozed until tomorrow"],
+		]) {
+			await expect(openEmail(page)).toHaveAttribute("id", "sample-design-review");
+			await toolbar.getByRole("button", { name: action }).click();
+			// The email leaves the list, the reader moves to its neighbour and the focus follows.
+			await expect(rows.getByText(subject)).toHaveCount(0);
+			await expect(openEmail(page)).toHaveAttribute("id", "sample-api-question");
+			await expect(toolbar.getByRole("button", { name: action })).toBeFocused();
+			await expect(page.getByRole("status")).toContainText(said);
+			await page.getByRole("status").getByRole("button", { name: "Undo" }).click();
+			await expect(rows.getByText(subject)).toHaveCount(1);
+			await expect(page.getByRole("status")).toHaveCount(0);
+			await expect(rows.locator('[aria-current="true"]')).toBeFocused();
+		}
+
+		// ⋯ closes on Escape and gives the focus back to its button, and on a click elsewhere.
+		const more = toolbar.getByRole("button", { name: "More actions" });
+		await more.click();
+		await expect(more).toHaveAttribute("aria-expanded", "true");
+		await page.keyboard.press("Tab");
+		await expect(toolbar.getByRole("button", { name: "Star", exact: true })).toBeFocused();
+		await page.keyboard.press("Escape");
+		await expect(more).toHaveAttribute("aria-expanded", "false");
+		await expect(more).toBeFocused();
+		await more.click();
+		await openEmail(page).getByRole("heading").click();
+		await expect(more).toHaveAttribute("aria-expanded", "false");
+
+		// A row's own star works without opening the email.
+		const star = rows.getByRole("listitem").filter({ hasText: "Your October invoice" }).getByRole("button", {
+			name: "Star",
+		});
+		await star.click();
+		await expect(star).toHaveAttribute("aria-pressed", "true");
+		await expect(openEmail(page)).toHaveAttribute("id", "sample-design-review");
+
+		// On a phone the list comes back and takes the focus, as the toolbar is no longer on screen.
+		await page.setViewportSize({ width: 390, height: 844 });
+		await visit(page, "/#sample-design-review");
+		await toolbar.getByRole("button", { name: "Archive" }).click();
+		await expect(toolbar).toBeHidden();
+		await expect(page.getByRole("list", { name: "Inbox messages" }).locator('[aria-current="true"]')).toBeFocused();
 	});
 
 	test("asks no third party for anything", async ({ page }) => {
@@ -524,23 +625,27 @@ test.describe("visitor", () => {
 			await visitPage.goto("/");
 			await visitPage.locator('[data-hydrated="true"]').waitFor();
 			await expect(visitPage.locator("html")).toHaveClass(dark ? /dark/ : /light/);
-			const root = visitPage.locator(".home-page");
-			const luminance = (await luminancesBetween(root, root)).background;
-			if (dark) expect(luminance).toBeLessThan(0.15);
-			else expect(luminance).toBeGreaterThan(0.8);
 			const body = openEmail(visitPage);
-			expect(await contrastBetween(body.getByRole("heading", { level: 1 }), root)).toBeGreaterThanOrEqual(4.5);
-			expect(await contrastBetween(body.getByText("is a self-hosted webmail app"), root)).toBeGreaterThanOrEqual(4.5);
-			expect(await contrastBetween(body.getByText("Needs a Cloudflare account"), root)).toBeGreaterThanOrEqual(4.5);
-			expect(await contrastBetween(body.getByText("Open source · AGPL-3.0").first(), root)).toBeGreaterThanOrEqual(4.5);
-			expect(
-				await contrastBetween(visitPage.getByRole("region", { name: "Inbox" }).getByText("Built in the open"), root),
-			).toBeGreaterThanOrEqual(4.5);
-			expect(
-				await contrastBetween(sidebar(visitPage).getByRole("button", { name: /^Cost/ }), sidebar(visitPage)),
-			).toBeGreaterThanOrEqual(4.5);
+			const title = body.getByRole("heading", { level: 1 });
+			const luminance = (await onSheet(title)).background;
+			if (dark) expect(luminance).toBeLessThan(0.15);
+			else expect(luminance).toBeGreaterThan(0.7);
+			for (const text of [
+				title,
+				body.getByText("is a self-hosted webmail app"),
+				body.getByText("Needs a Cloudflare account"),
+				body.getByText("Open source · AGPL-3.0").first(),
+				visitPage.getByRole("region", { name: "Inbox" }).getByText("Built in the open"),
+				sidebar(visitPage).getByRole("button", { name: /^Cost/ }),
+				sidebar(visitPage).getByRole("button", { name: /^Inbox/ }),
+				sidebar(visitPage).getByText("free software under the AGPL-3.0"),
+			]) {
+				expect(await sheetContrast(text), `${theme} ${style} ${await text.innerText()}`).toBeGreaterThanOrEqual(4.5);
+			}
 			const deploy = visitPage.getByRole("banner").getByRole("link", { name: "Deploy to Cloudflare" });
-			expect(await contrastBetween(deploy, deploy)).toBeGreaterThanOrEqual(4.5);
+			for (const stop of ["--kite-a", "--kite-b"]) {
+				expect(await sheetContrast(deploy, stop)).toBeGreaterThanOrEqual(4.5);
+			}
 			await visitPage.close();
 		}
 
@@ -559,13 +664,13 @@ test.describe("visitor", () => {
 		await visit(page);
 		// Kite is dark-first: with nothing saved the page is dark, whatever the system says.
 		await expect(page.locator("html")).toHaveClass(/dark/);
-		const root = page.locator(".home-page");
-		expect((await luminancesBetween(root, root)).background).toBeLessThan(0.15);
+		const title = openEmail(page).getByRole("heading", { level: 1 });
+		expect((await onSheet(title)).background).toBeLessThan(0.15);
 
 		await page.getByRole("banner").getByRole("button", { name: "Switch to light mode" }).click();
 		await expect(page.locator("html")).toHaveClass(/light/);
 		expect(await page.evaluate(() => localStorage.getItem("kite-theme"))).toBe("light");
-		expect((await luminancesBetween(root, root)).background).toBeGreaterThan(0.8);
+		expect((await onSheet(title)).background).toBeGreaterThan(0.7);
 
 		await page.reload();
 		await page.locator('[data-hydrated="true"]').waitFor();
@@ -860,8 +965,8 @@ test.describe("visitor", () => {
 		await sidebar(page).getByRole("button", { name: /^Cost/ }).click();
 		await expect(openEmail(page)).toHaveAttribute("id", "cost");
 		// A toast sits in the second screen, not across the hinge.
-		await page.getByRole("button", { name: "Star", exact: true }).click();
-		await page.getByRole("button", { name: "Copy link" }).click();
+		await moreAction(page, "Star");
+		await moreAction(page, "Copy link");
 		const toast = (await page.getByRole("status").boundingBox())!;
 		expect(toast.x).toBeGreaterThanOrEqual(483);
 		expect(toast.x + toast.width).toBeLessThanOrEqual(885);
@@ -1029,7 +1134,7 @@ test.describe("visitor", () => {
 
 	test("Deny on the only starred email shows Welcome and keeps the focus", async ({ page }) => {
 		await visit(page, "/#sample-api-question");
-		await reader(page).getByRole("button", { name: "Star" }).click();
+		await moreAction(page, "Star");
 		await sidebar(page)
 			.getByRole("button", { name: /^Starred/ })
 			.click();

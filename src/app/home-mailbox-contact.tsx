@@ -14,7 +14,7 @@ import type { HomePerson } from "./home-mailbox-types";
  * the clipboard, the rest acts in the mailbox.
  */
 
-const ITEM = `flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 ${FOCUS_RING}`;
+const ITEM = `home-menu-item ${FOCUS_RING}`;
 
 type CardProps = {
 	person: HomePerson;
@@ -62,20 +62,20 @@ export function HomeContactCard({ person, icon, left, onNewEmail, onSearch, onNo
 			aria-label={`Contact card for ${person.name}`}
 			data-contact-card
 			style={{ left }}
-			className="absolute top-full z-20 mt-2 w-[min(20rem,100%)] rounded-xl border border-neutral-200 bg-white p-2 text-neutral-900 shadow-lg"
+			className="home-float absolute top-full z-30 mt-2 w-[min(20rem,100%)] p-2"
 		>
 			<div className="flex items-center gap-3 px-3 pb-2 pt-2">
-				<PersonAvatar person={person} icon={icon} size="lg" />
+				<PersonAvatar person={person} icon={icon} />
 				<div className="min-w-0 flex-1">
 					<p className="flex items-center gap-2 text-sm font-medium">
 						<span className="truncate">{person.name}</span>
 						{person.own && (
-							<span className="shrink-0 rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600">
+							<span className="shrink-0 rounded-full bg-glass-chip px-2 py-0.5 text-xs font-medium text-glass-ink-2">
 								You
 							</span>
 						)}
 					</p>
-					<p ref={addressRef} className="break-all text-xs text-neutral-500">
+					<p ref={addressRef} className="break-all text-xs text-glass-ink-2">
 						{person.address}
 					</p>
 				</div>
@@ -83,7 +83,7 @@ export function HomeContactCard({ person, icon, left, onNewEmail, onSearch, onNo
 					type="button"
 					onClick={copy}
 					aria-label={copied ? "Address copied" : "Copy address"}
-					className={`flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 px-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100 ${FOCUS_RING}`}
+					className="home-chip-box flex h-8 shrink-0 items-center gap-1.5 px-2 text-xs font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-glass-indigo"
 				>
 					{copied ? (
 						<Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -95,7 +95,7 @@ export function HomeContactCard({ person, icon, left, onNewEmail, onSearch, onNo
 			</div>
 			{!person.own && (
 				<>
-					<hr className="my-1 border-neutral-100" />
+					<hr className="my-1 border-glass-hair" />
 					<button type="button" onClick={onNewEmail} className={ITEM}>
 						<PenSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
 						New email

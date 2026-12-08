@@ -56,7 +56,11 @@ function tokens(night, at = []) {
 	for (const selector of wanted)
 		for (const context of ["", ...at])
 			for (const rule of parsed)
-				if (rule.selector === selector && (context ? rule.at.includes(context) : rule.at === ""))
+				// A token block also names the scope a public page opts in with, so the selector is one of a list.
+				if (
+					rule.selector.split(",").some((part) => part.trim() === selector) &&
+					(context ? rule.at.includes(context) : rule.at === "")
+				)
 					for (const [, name, value] of rule.body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) values[name] = value.trim();
 	return values;
 }
@@ -271,7 +275,9 @@ for (const [theme, night] of Object.entries(THEMES)) {
 }
 
 test("on a light surface the classic 300 grey takes the mark colour, which holds 3:1", () => {
-	const sheet = parsed.find((rule) => rule.selector === `${LIGHT} [data-glass-sheet]` && rule.body.includes("neutral"));
+	const sheet = parsed.find(
+		(rule) => rule.selector === `:is(${LIGHT}, [data-glass-scope]) [data-glass-sheet]` && rule.body.includes("neutral"),
+	);
 	for (const kind of ["text", "border"])
 		assert.match(sheet.body, new RegExp(`--glass-${kind}-neutral-300:\\s*var\\(--mark\\);`));
 });

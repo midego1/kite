@@ -381,6 +381,16 @@ test("the sky holds still from a scroll until the scrolling has been quiet for a
 	assert.equal(timers.size, 0);
 });
 
+const SCOPED =
+	/^(:is\(:root\[data-inbox="glass"\], \[data-glass-scope\]\)|:root\[data-inbox="glass"\]|:root\.dark \[data-glass-scope\]|\[data-glass-scope\])/;
+
+/** A selector list, split at the commas that are not inside parentheses, with its whitespace made plain. */
+function splitSelectors(list) {
+	return list
+		.split(/,(?![^()]*\))/)
+		.map((selector) => selector.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim());
+}
+
 test("glass.css scopes every rule to the glass design and exposes only tokens it defines", async () => {
 	const css = (await readFile(join(root, "src/app/glass.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
 	const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((face) => face[1]);
@@ -405,9 +415,18 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 		.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, "")
 		.replace(keyframes, "")
 		.replace(/@(?:media|supports)[^{]*\{/g, "");
-	const selectors = [...rules.matchAll(/([^{}]+)\{/g)].flatMap((rule) => rule[1].split(/,\s*(?=:root)/));
-	assert.ok(selectors.length >= 4);
-	for (const selector of selectors) assert.match(selector.trim(), /^:root\[data-inbox="glass"\]/);
+	// Rules apply to the glass mail views, and the tokens, sky and sheets also to a public page that opts in with
+	// `data-glass-scope`. Nothing else, so the classic design never sees them.
+	const blocks = [...rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, list, body]) => [splitSelectors(list), body]);
+	assert.ok(blocks.length >= 4);
+	for (const selector of blocks.flatMap(([list]) => list)) assert.match(selector, SCOPED);
+	// A public page gets the same values as the mail views: every block of tokens for the design names both.
+	for (const [list, body] of blocks) {
+		if (!/(^|;)\s*--[\w-]+\s*:/.test(body)) continue;
+		if (list.includes(':root[data-inbox="glass"]')) assert.ok(list.includes("[data-glass-scope]"), list.join(", "));
+		if (list.includes(':root[data-inbox="glass"].dark'))
+			assert.ok(list.includes(":root.dark [data-glass-scope]"), list.join(", "));
+	}
 
 	const defined = new Set([...rules.matchAll(/(--[\w-]+)\s*:/g)].map((token) => token[1]));
 	const exposed = [...theme.matchAll(/var\((--[\w-]+)\)/g)].map((token) => token[1]);
@@ -436,7 +455,7 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	// Reduced motion stills the sky and the sheets only: spinners and skeletons keep moving.
 	const reduced = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([^{}]*)\{/)[1];
 	assert.deepEqual(
-		reduced.split(",").map((selector) => selector.trim().replace(':root[data-inbox="glass"] ', "")),
+		splitSelectors(reduced).map((selector) => selector.replace(SCOPED, "").trim()),
 		[".glass-sky *", "[data-glass-sheet]", "[data-glass-sheet]::before"],
 	);
 	assert.match(

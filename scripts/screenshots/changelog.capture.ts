@@ -2076,6 +2076,21 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// The home page as a visitor sees it, drawn like the new inbox design.
+		name: "2026-12-08-glass-home-page",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.context().clearCookies();
+			await page.goto("/#sample-launch-plan");
+			await page.locator('[data-hydrated="true"]').waitFor();
+			await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+			await expect(page.getByRole("button", { name: "Review draft" })).toBeVisible();
+			await expect(page.locator(".glass-sky")).toBeAttached();
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

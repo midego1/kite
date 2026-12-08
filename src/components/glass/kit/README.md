@@ -17,8 +17,10 @@ build.
 
 Tokens are CSS variables (`--ink`, `--ink-2`, `--hair`, `--chip`, `--r-ctl`, …) and Tailwind names with a `glass-`
 prefix (`text-glass-ink`, `rounded-glass-pane`, `p-glass-gap`). **They only have values under
-`<html data-inbox="glass">`**, which today is set on the mail views only. A screen that adopts the kit has to be
-added to `isMailViewPath` (`src/components/inbox-design-utils.ts`) or get its own switch.
+`<html data-inbox="glass">`**, which is set on the mail views only, **or inside an element with `data-glass-scope`**,
+which a public page puts on its outermost element (the home page does). A signed-in screen that adopts the kit has to
+be added to `isMailViewPath` (`src/components/inbox-design-utils.ts`) or get its own switch. Under `data-glass-scope`
+a sheet is a plain element with `data-glass-sheet`: `GlassSheet` itself follows the visitor's inbox design.
 
 ## Parts
 

@@ -1,9 +1,9 @@
 import type { Page } from "@playwright/test";
 import { SUPPORT_ADDRESS } from "../../e2e/support/constants";
 
-// Network-level stand-ins for the parts of the README shots that need a model or weeks of history: what the
-// assistant said, what automatic reading suggested and what AI usage recorded. Everything else on screen is the
-// real app over the seeded e2e database. All names are invented (.test and example.com are reserved).
+// Network-level stand-ins for the parts of the README and changelog shots that need a model or history: what the
+// assistant said and what automatic reading suggested. Everything else on screen is the real app over the seeded
+// e2e database. All names are invented (.test and example.com are reserved).
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -225,63 +225,6 @@ export async function mockForYouPreview(
 		const id = new URL(route.request().url()).pathname.split("/").pop() ?? "";
 		return route.fulfill({ json: { body: { textBody: texts[id] ?? "", htmlBody: null } } });
 	});
-}
-
-const USAGE_MODELS = [
-	{ provider: "anthropic", model: "claude-sonnet-5-5", source: "chat", input: 5400, output: 380, cost: 21_900 },
-	{ provider: "anthropic", model: "claude-haiku-4-5", source: "triage", input: 1900, output: 140, cost: 2_600 },
-	{ provider: "openai", model: "gpt-4.1-mini", source: "summary", input: 3100, output: 220, cost: 2_100 },
-];
-
-/** Two weeks of requests, a few a day, so the chart and the table have something believable to show. */
-export async function mockAiUsage(page: Page): Promise<void> {
-	const daily = Array.from({ length: 14 }, (_, index) => {
-		const day = new Date(Date.now() - (13 - index) * DAY);
-		const requests = [14, 22, 18, 9, 4, 26, 31, 24, 19, 12, 5, 29, 34, 21][index]!;
-		return {
-			date: day.toISOString().slice(0, 10),
-			requests,
-			inputTokens: requests * 3400,
-			outputTokens: requests * 240,
-		};
-	});
-	const rows = Array.from({ length: 12 }, (_, index) => {
-		const entry = USAGE_MODELS[index % USAGE_MODELS.length]!;
-		const jitter = 1 + ((index * 7) % 5) / 10;
-		return {
-			id: `usage-${index}`,
-			createdAt: ago(index * 47 * 60_000 + 12 * 60_000),
-			provider: entry.provider,
-			model: entry.model,
-			source: entry.source,
-			inputTokens: Math.round(entry.input * jitter),
-			outputTokens: Math.round(entry.output * jitter),
-			costUsdMicros: Math.round(entry.cost * jitter),
-		};
-	});
-	const requests = daily.reduce((sum, day) => sum + day.requests, 0);
-	const inputTokens = daily.reduce((sum, day) => sum + day.inputTokens, 0);
-	const outputTokens = daily.reduce((sum, day) => sum + day.outputTokens, 0);
-	await page.route("**/api/admin/ai-usage?*", (route) =>
-		route.fulfill({
-			json: {
-				totals: {
-					requests,
-					inputTokens,
-					outputTokens,
-					totalTokens: inputTokens + outputTokens,
-					costUsdMicros: Math.round(requests * 6_200),
-					pricedRequests: requests,
-				},
-				daily,
-				timeZone: "UTC",
-				rows,
-				page: 1,
-				pageSize: 12,
-				totalPages: 1,
-			},
-		}),
-	);
 }
 
 /**

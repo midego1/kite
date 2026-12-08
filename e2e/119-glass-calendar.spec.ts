@@ -82,6 +82,9 @@ async function openWeek(page: Page) {
 async function createEvent(page: Page, title: string, from: string, to: string, repeat?: string) {
 	await page.getByRole("button", { name: "New event" }).click();
 	const dialog = editor(page, "Create event");
+	// Wait for the dialog to finish opening: a list opened while it still grows is measured twice in one frame, and the
+	// browser's notice about that puts the dev server's error overlay over the page.
+	await dialog.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
 	await dialog.getByLabel("Event name").fill(title);
 	await dialog.getByLabel("From date and time").fill(from);
 	await dialog.getByLabel("To date and time").fill(to);

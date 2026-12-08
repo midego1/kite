@@ -139,6 +139,11 @@ test("a layout maps to the browser storage the views read", () => {
 		["kite-column-width:message-list-height:user-1", "300"],
 	]);
 	assert.deepEqual(layoutStorageEntries({}, "user-1"), []);
+	// The classic default in the account's layout does not count as a width someone chose.
+	assert.deepEqual(layoutStorageEntries({ listWidth: 360 }, "user-1"), [
+		["kite-column-width:message-list", "360"],
+		["kite-column-width:message-list:user-1", "360"],
+	]);
 	// Each choice stands alone, and turning one off or emptying it is a value too.
 	assert.deepEqual(layoutStorageEntries({ conversationView: true }, "user-1"), [["kite-conversation-view", "on"]]);
 	assert.deepEqual(layoutStorageEntries({ translateTo: "th" }, "user-1"), [["kite-translate-to", "th"]]);

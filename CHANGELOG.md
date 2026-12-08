@@ -6,6 +6,101 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.08.0] - 2026-12-08
+
+### Added
+
+- Addresses that bounced for good or reported your mail as spam are now marked in the composer, and sending to one asks first. Remove one in [Settings → Bounced addresses](/settings/bounced-addresses). Apply the database update from the [Admin overview](/admin) first; see [Bounced addresses](https://github.com/midego1/kite/blob/main/docs/api.md#bounced-addresses).
+  ![The composer with a recipient marked as an address that bounced before](/changelog/2026-12-08-bounced-address-light.webp)
+- A new inbox design you can try: switch on "New inbox design (preview)" in [Settings → Appearance](/settings/appearance). Mail views get a new look and a redrawn message list, and you can switch back at any time.
+  ![The Inbox in the new design, with a two-line message list beside the menu](/changelog/2026-12-07-new-inbox-design-light.webp)
+- The command palette (Ctrl or Cmd+K) now has the actions of the open email and of selected emails, such as snooze, move, print and report spam, and your display settings.
+  ![The command palette listing the actions of the open email](/changelog/2026-12-08-palette-message-actions.webp)
+- Reading pane, density, direction and language can now also be set in [Settings → Appearance](/settings/appearance).
+- In the new inbox design, a message opened from a mail folder shows its place, such as "3 of 20", beside the previous and next arrows. It counts in the order those arrows step: unread mail first.
+  ![An open message in the new design, with "3 of 11" beside the previous and next arrows](/changelog/2026-12-08-reader-position-counter-light.webp)
+
+### Changed
+
+- Message lists, conversations, summaries, sender pictures and the mailbox list now fetch what they need at the same time instead of one piece after another, so they open sooner, most of all when you are far from where the database runs.
+- Opening an email from the list is quicker: the email and its conversation arrive in one request, the page no longer reloads its layout from the server, and the app no longer loads every email and page in the sidebar ahead of time when it opens. Links to an email, reloading and Back and Forward work as before.
+- Opening a folder no longer downloads a list of every email in it for the Newer and Older buttons. They now ask only for the emails on either side of the one you are reading, which saves the most in large mailboxes. The order of Newer and Older, and of j and k, is unchanged.
+- Kite checks who you are and which mailboxes you can open with fewer trips to the database, so pages and actions start answering a little sooner, most of all when you are far from where the database runs.
+- The home page now looks like the new inbox design. Its example mailbox has a short row of buttons (Reply, Archive, Delete, Snooze and ⋯) to try, and the page's list of features and limits is up to date.
+  ![The Kite home page drawn as the new inbox design, with an example mail open](/changelog/2026-12-08-glass-home-page.webp)
+- The new inbox design now matches its original more closely: a roomier search field with its own results heading, a calmer menu and list, and an easier-to-read open message that appears without a grey flash.
+  ![The Inbox in the new design with an open message in larger type](/changelog/2026-12-08-glass-inbox-design.webp)
+- Booking pages, shared file links and the "Page not found" page now have the new design, with the sky behind them.
+  ![A shared folder on a public link, drawn on the new design's sky](/changelog/2026-12-08-glass-public-pages.webp)
+- Apps that show link previews, such as Slack, WhatsApp, X and LinkedIn, may now read the home page and its new preview picture, and nothing else. An install with its own name or icon has no picture.
+- In the new inbox design, writing a message, pop-up notices and the keyboard help have the new look, with a key to the read marks. A wrong address is explained under its field, and snoozing offers Undo.
+  ![A new message in the new design, with a wrong address explained under the To field](/changelog/2026-12-08-new-inbox-compose-light.webp)
+- In that design, "New message" brings back the message you are already writing instead of replacing it.
+- In the new inbox design, the open message has its new look, with clearer notices, a row to reply or forward under the message and, on phones, a bar of actions at the bottom.
+  ![An open conversation in the new design beside the message list](/changelog/2026-12-07-new-inbox-reader-light.webp)
+- In that design Escape closes the open message, and discarding an open draft takes you back to the list.
+- Mail sent to name+anything@ one of your addresses reaches that mailbox, and when the message itself does not show the tagged address, its original source now does, so a mailbox rule or a look at the source tells you which one it came to. New mailbox, alias and account names can no longer contain a plus sign.
+- In the new inbox design, the number beside each mailbox in the menu is now its unread mail in the Inbox, the same number the Inbox shows, and it drops as soon as you open a message.
+  ![The menu of the new inbox design with an Inbox unread count beside each mailbox](/changelog/2026-12-08-rail-mailbox-inbox-counts.webp)
+- After you archive, delete, move or report a message from the reader, the next message in the list opens right away instead of the reader closing. On a phone, or with the reading pane set to No split, you go back to the list as before.
+- An open message shows its sender and date right under the subject, then at most one notice with everything Kite has to say about it, then the message itself. The other warnings and their buttons are under "Why?".
+  ![An open message with one notice for an unverified sender and a mailing list, above the text](/changelog/2026-12-08-reader-one-notice-light.webp)
+- "Kite was updated" is now a slim bar above your mail list instead of a card over the messages.
+- Simpler menus: writing a message now shows Send, attach, Aa for the formatting buttons, Write with Kite while AI is on, and delete. Pop out and the large window are under ⋯ in the title bar.
+  ![The composer with a short row of buttons and the formatting row opened with Aa](/changelog/2026-12-08-simpler-compose.webp)
+- Simpler menus: the message list, the sidebar and your account menu now show only everyday actions. More are in the list's ⋯ menu, under More and Folders in the sidebar, and in the command palette, where the module pages are too.
+  ![The Inbox with a short sidebar and a message list header with two filters](/changelog/2026-12-08-simpler-menus.webp)
+- The layout and language choices moved to [Settings → Appearance](/settings/appearance). Support, release notes and the source code are under [Settings → Help & about](/settings/about).
+- The Attachments filter above the message list is now a search: type has:attachment in the search box.
+- Simpler menus: an open email and a selection now show only the main actions, with the rest under More actions or in the command palette (Ctrl or Cmd+K, or All commands in the menu).
+  ![An open email with its few buttons and the shorter More actions menu](/changelog/2026-12-08-simpler-reader-menus.webp)
+- Kite on Cloudflare now lets Cloudflare run it closer to your database when that is faster. How much this helps depends on where you and your database are; if you keep your own Cloudflare settings file, see [Worker placement](https://github.com/midego1/kite/blob/main/docs/operations.md#worker-placement).
+- Kite reads less of the database when a mail app syncs over JMAP and when mail arrives, which keeps large mailboxes quick.
+
+### Fixed
+
+- Pressing ⌘K or Ctrl+K while writing now only asks for the link address. The search window no longer opens on top of it.
+- In dark mode, a ticked checkbox shows its tick again instead of a plain white square.
+  ![A ticked select-all box with its tick in dark mode](/changelog/2026-12-07-dark-checkbox-tick.webp)
+- Pressing Shift+U is no longer also read as the U key, which goes back from a message to the list.
+- In the new inbox design a narrow list shows each mailbox as a colour mark, which leaves more room for subjects.
+  ![A narrow message list with a small colour mark for the mailbox on each row](/changelog/2026-12-07-narrow-list-mailbox-marks.webp)
+- Pressing / and the Search button now reach the search field in every interface language.
+- In the new inbox design, a width you set for the menu or message list now stays, long subjects no longer push the For you card off the screen, and closing the menu keeps keyboard focus.
+- In the new inbox design on a wide screen, the message list takes its wider width again for accounts that never chose one themselves.
+- On a narrow phone, a drop-down list with a long choice no longer makes the page scroll sideways.
+- Sending two messages in a row now keeps an Undo for each. A message that is still going out can no longer close the next one you start, and its draft stays closed until you undo the send.
+- The command palette opens without loading your folders, keeps the same number keys when an email is open, and finds Translate by its English name in other languages.
+- Screen readers now hear which commands open a list of choices, and when that list opens or closes.
+- On a phone, a setting with a wide drop-down now puts it under the description instead of squeezing the text into a thin column.
+  ![Appearance settings on a phone, with the drop-down under its description](/changelog/2026-12-07-settings-narrow-mobile-light.webp)
+- A message you opened and then marked unread looks unread in the list again straight away, without a reload.
+- In dark mode, the tick in a ticked checkbox is easier to see in the Kite classic and original styles too.
+  ![Selected messages with dark ticks in lavender boxes](/changelog/2026-12-07-kite-classic-dark-tick.webp)
+- In the new inbox design on a phone, you no longer need the colour to tell mailboxes apart: a message's menu names its mailbox, and so does a row you have selected.
+  ![The menu of a message on a phone, with the mailbox name at the top](/changelog/2026-12-07-phone-row-menu-mailbox.webp)
+- Receiving through Resend can be set up again now that Resend uses its own mail servers for incoming mail.
+- An exported mailbox file keeps lines that start with "From" exactly as written, also after importing it again. A mailbox file from an older Kite or another app can lose one ">" on lines that start with ">>From"; see [Modules](https://github.com/midego1/kite/blob/main/docs/modules.md#what-an-import-keeps).
+- Self-hosted servers now accept mail with very long headers, such as some Gmail messages, from the email relay.
+- The email relay passes on headers written in other scripts; deploy the relay again to get it, as described in [Self-hosting](https://github.com/midego1/kite/blob/main/docs/self-hosting.md).
+
+### Security
+
+- Creating an API key, an MCP key or an app password, connecting an app, changing a recovery or forwarding address, and changing passkeys or two-factor settings now ask you to confirm it is you with your password, an authenticator code or a passkey, once every 10 minutes.
+  ![The Confirm it's you dialog, asking for the password before a new API key is made](/changelog/2026-12-08-confirm-its-you-light.webp)
+- Changing your password or turning two-factor on or off now also removes your API keys, app passwords, connected apps and calendar links, besides signing out your other sessions. Kite tells you in one line what was removed.
+- Next.js, part of the software Kite is built on, is updated to 16.4.6, which includes fixes for seven published security issues.
+- React, part of the software Kite is built on, is updated to 19.3.1, which fixes a critical published security issue in how pages are sent from the server.
+- A password reset link you had not used yet stops working once you change your password, turn two-factor sign-in on or off, or set a new recovery address, and when an administrator resets your sign-in.
+- With two-factor sign-in on, adding or removing a passkey or making new recovery codes now asks for a code from your authenticator app or a passkey; your password alone is no longer enough.
+- On a self-hosted server, search by meaning no longer follows a redirect from your own embeddings service, so message text only goes to the address you set.
+- Summarize answers another member's template in a shared mailbox as not found, like everything else that opens it.
+- A disabled account no longer forwards mail or calls its webhooks; its mail is still stored.
+- Saved templates are private to the person who saved them, in a shared mailbox too.
+- A device that signs out, or whose account is disabled, stops receiving live updates.
+- Two-step sign-in allows only a few wrong codes per account, wherever they come from.
+- Public booking is refused when its abuse limit cannot be checked, and a subdomain or parent of another account's domain can no longer be added.
+
 ## [2026.11.17.2] - 2026-11-17
 
 ### Changed

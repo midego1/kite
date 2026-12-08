@@ -15,10 +15,6 @@ export type ConversationThreadProps = {
 	expandedAll: boolean;
 	onExpandedAllChange: (expanded: boolean) => void;
 	showFullRecipientAddresses?: boolean;
-	/** The current message's thread; the Kite suggestion card covers the whole conversation. */
-	threadId?: string | null;
-	/** Hides the suggestion card's summary line while a current Summarize summary is shown. */
-	hideTriageSummary?: boolean;
 	/** Messages whose remote images the reader was asked to show; kept by the page so Print follows them too. */
 	remoteImagesShownIds: ReadonlySet<string>;
 	onShowRemoteImages: (messageId: string) => void;

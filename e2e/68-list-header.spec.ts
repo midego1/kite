@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { mockAssistant } from "./support/assistant-mock";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, uniqueToken } from "./support/helpers";
+import { apiContext, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // The list header at the narrowest and the default list width: the title stays readable in every style and
 // theme next to the sidebar toggle, the Kite AI button stays gone, and the sidebar still comes back from its
@@ -40,7 +40,7 @@ async function openList(
 	await expect(page.locator("html")).toHaveAttribute("data-style", style);
 	await expect(page.getByRole("link", { name: "List settings" })).toBeVisible({ timeout: 60_000 });
 	// The boot overlay fades out over 300 ms; measure and photograph only the settled page.
-	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+	await waitForStartupScreen(page);
 	return { page, context };
 }
 

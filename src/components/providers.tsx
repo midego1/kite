@@ -16,6 +16,7 @@ import { FoldPostureSync } from "@/components/fold-posture-sync";
 import { InterfaceDirectionProvider } from "@/components/interface-direction-provider";
 import { InterfaceLanguageSync } from "@/components/interface-language-sync";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
+import { StepUpDialogHost } from "@/components/step-up/step-up-dialog-host";
 import { toasterProps } from "@/components/ui/toast-styles";
 import { useToastsAtTop } from "@/components/ui/toast-zone";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -82,6 +83,7 @@ export function Providers({ children, initialBranding }: { children: React.React
 					<ThemeSync />
 					<FoldPostureSync />
 					<ConfirmDialogHost />
+					<StepUpDialogHost />
 					<CopyCodeHost />
 					<Toaster {...toasterProps(toastsAtTop)} />
 					<ModuleNoticeHost />

@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type APIResponse } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { openFormatting } from "./support/composer";
 
 type Detail = { attachments: { id: string; filename: string }[] };
 type Risk = { level: "ok" | "warning" | "danger"; reasons: string[] };
@@ -154,6 +155,7 @@ test("Insert link with a hostile address adds one plain link and no markup", asy
 		const body = page.getByRole("textbox", { name: "Message body" });
 		await body.fill("Read this: ");
 
+		await openFormatting(page);
 		await page.getByRole("button", { name: "Insert link", exact: true }).click();
 		await page.getByPlaceholder("https://example.com").fill(address);
 		await page.getByRole("button", { name: "Apply", exact: true }).click();

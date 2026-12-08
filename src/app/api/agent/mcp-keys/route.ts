@@ -10,6 +10,7 @@ import { creatableKeyScopes, keyScopesNeedMailbox, refuseDisabledKeyScopes } fro
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { newId } from "@/lib/ids";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { requireStepUp } from "@/lib/auth/step-up";
 
 const createSchema = z.object({
 	name: z.string().trim().min(1).max(100),
@@ -70,6 +71,8 @@ export async function POST(request: Request) {
 	for (const mailboxId of mailboxIds)
 		if (!(await getMailboxAccessLevel(db, user, mailboxId))?.canRead)
 			return Response.json({ error: "Mailbox not found" }, { status: 403 });
+	const stepUp = await requireStepUp(env, request, user);
+	if (stepUp) return stepUp;
 	const { fullKey, prefix, hash } = generateApiKey();
 	const id = newId("key");
 	await db.insert(apiKeys).values({

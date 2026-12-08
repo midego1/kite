@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { primaryDatabase } from "@/lib/d1-session-utils";
 import { apiKeys, sessions, users } from "@/db/schema";
 import { findUserBySession } from "./user-lookup";
+import { countRevokedKeys, type RevokedAccess } from "./step-up-utils";
 
 export const SESSION_COOKIE = "ep_session";
 const SESSION_DAYS = 30;
@@ -74,24 +75,34 @@ export async function deleteUserSessions(env: CloudflareEnv, userId: string, kee
 }
 
 /**
- * Deletes the user's calendar subscription links (`api_keys` of kind `calendar_feed`): credentials that outlive a
- * session but must not outlive a password change, a password reset or an admin's sign-in reset. A statement, so a
- * caller can add it to the batch that ends the sessions; `condition` narrows it the same way that batch does.
+ * Deletes every credential the account handed out besides its sessions: API keys, MCP keys, apps connected with OAuth
+ * (deleting the `api_keys` row revokes their tokens) and calendar subscription links. They outlive a session but must
+ * not outlive a password change, a password reset, a two-step change or an admin's sign-in reset (adapted from
+ * Mailflare 587f3629, GHSA-rg7w-93gf-m7vg). A statement, so a caller can add it to the batch that ends the sessions;
+ * `condition` narrows it the same way that batch does. It returns each deleted key's kind for `revokedAccess`.
  */
-export function revokeSubscriptionLinks(db: ReturnType<typeof getDb>, userId: string, condition?: SQL) {
-	return db.delete(apiKeys).where(and(eq(apiKeys.userId, userId), eq(apiKeys.kind, "calendar_feed"), condition));
+export function revokeApiCredentials(db: ReturnType<typeof getDb>, userId: string, condition?: SQL) {
+	return db
+		.delete(apiKeys)
+		.where(and(eq(apiKeys.userId, userId), condition))
+		.returning({ kind: apiKeys.kind });
 }
 
 /**
- * The statements that end access after a new password: every session except `keepToken` (the one that made the
- * change) and every subscription link. Callers put them in the batch that sets the password, so a failure leaves
- * the old password, the sessions and the links as they were.
+ * The statements that end access after a new password or a two-step change: every session except `keepToken` (the one
+ * that made the change) and every API credential (`revokeApiCredentials`). Callers put them in the batch that makes the
+ * change, so a failure leaves the old password, the sessions and the keys as they were.
  */
 export async function endAccessStatements(db: ReturnType<typeof getDb>, userId: string, keepToken?: string) {
 	const ended = keepToken
 		? and(eq(sessions.userId, userId), ne(sessions.tokenHash, await hashSessionToken(keepToken)))
 		: eq(sessions.userId, userId);
-	return [db.delete(sessions).where(ended), revokeSubscriptionLinks(db, userId)] as const;
+	return [db.delete(sessions).where(ended).returning({ id: sessions.id }), revokeApiCredentials(db, userId)] as const;
+}
+
+/** What `endAccessStatements` ended, from its two results, for the one line the person is told. */
+export function revokedAccess(sessionRows: readonly unknown[], keyRows: readonly { kind: string }[]): RevokedAccess {
+	return { sessions: sessionRows.length, ...countRevokedKeys(keyRows) };
 }
 
 /** Sets a new password hash and ends access (see endAccessStatements) in one batch. */
@@ -100,12 +111,13 @@ export async function setPasswordAndEndAccess(
 	userId: string,
 	passwordHash: string,
 	keepToken?: string,
-): Promise<void> {
+): Promise<RevokedAccess> {
 	const db = getDb(env);
-	await db.batch([
+	const [, ended, keys] = await db.batch([
 		db.update(users).set({ passwordHash }).where(eq(users.id, userId)),
 		...(await endAccessStatements(db, userId, keepToken)),
 	]);
+	return revokedAccess(ended, keys);
 }
 
 /** The session token a request carries, from the Bearer header or the cookie. */

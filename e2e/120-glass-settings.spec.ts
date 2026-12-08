@@ -60,7 +60,7 @@ const token = (locator: Locator, name: string) =>
 	locator.evaluate((element, variable) => {
 		const probe = document.createElement("span");
 		probe.style.backgroundColor = `var(${variable})`;
-		(element.parentElement ?? element).append(probe);
+		(element.parentElement ?? element).appendChild(probe);
 		const value = getComputedStyle(probe).backgroundColor;
 		probe.remove();
 		return value;

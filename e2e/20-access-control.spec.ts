@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
-import { apiContext, apiSignIn, deliverInbound, signIn, uniqueToken } from "./support/helpers";
+import { apiContext, apiSignIn, confirmIdentity, deliverInbound, signIn, uniqueToken } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 
 const PASSWORD = "access-control-password-123";
@@ -186,6 +186,7 @@ test("JMAP delegates without full access cannot change, delete or rename shared 
 
 	const mate = await apiSignIn(`${username}@${DOMAIN}`, PASSWORD);
 	const own = await ownMailbox(mate, `${username}@${DOMAIN}`);
+	await confirmIdentity(mate);
 	const { key } = await json<{ key: string }>(
 		await mate.post("/api/api-keys", {
 			data: { name: `jmap ${token}`, scopes: ["jmap"], mailboxIds: [sharedId, own.id] },

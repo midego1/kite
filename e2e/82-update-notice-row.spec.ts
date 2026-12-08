@@ -3,8 +3,8 @@ import { STORAGE_STATE, SUPPORT_ADDRESS, VERSION_ROUTE } from "./support/constan
 import { contrastBetween } from "./support/contrast";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
 
-// "Kite was updated" is the first row of a message list, styled like mail but never part of it. Pages without a
-// list keep the toast.
+// "Kite was updated" is a slim bar between a list's header and its rows, never part of the list and never over
+// mail. Pages without a list keep the toast.
 
 let subject: string;
 
@@ -69,9 +69,7 @@ function toast(page: Page) {
 	return page.getByRole("status").filter({ hasText: "Kite was updated. Reload to get the latest version." });
 }
 
-/** The row's own Reload and Dismiss show on hover, like a message's row actions. */
-async function rowAction(page: Page, name: "Reload" | "Dismiss") {
-	await row(page).hover();
+function rowAction(page: Page, name: "Reload" | "Dismiss") {
 	return row(page).getByRole("button", { name, exact: true });
 }
 
@@ -94,33 +92,29 @@ const NOTES = {
 	],
 };
 
-test("the notice is the first row of the list, drawn like a message from Kite", async ({ page }) => {
+test("the notice is a slim bar above the list that covers no mail", async ({ page }) => {
 	await announceNewVersion(page, "/inbox");
 	const notice = row(page);
 	await expect(notice).toBeVisible();
-	await expect(notice).toContainText("Kite");
 	await expect(notice).toContainText("Kite was updated");
 	await expect(notice).toContainText("Reload to get the latest version");
-	await expect(notice.locator("time")).toHaveCount(1);
 	await expect(notice.locator("img")).toHaveCount(1);
-	// Unread until opened, like new mail, and no tinted card at rest.
+	// Unread until opened, like new mail.
 	await expect(opener(page)).toHaveAccessibleName(/^Unread, Kite was updated, from Kite/);
-	expect(await notice.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
-	await expect(await rowAction(page, "Reload")).toBeVisible();
-	await expect(notice.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
-	// The list has a toast-free page and the notice sits above every message.
+	await expect(rowAction(page, "Reload")).toBeVisible();
+	await expect(rowAction(page, "Dismiss")).toBeVisible();
 	await expect(toast(page)).toHaveCount(0);
+	// Outside the list, above its first message, and no taller than one line of controls.
+	await expect(page.getByRole("list").locator("[data-update-notice]")).toHaveCount(0);
 	const first = page.locator("[data-message-row]").first();
 	await expect(first).toBeVisible();
 	const noticeBox = await notice.boundingBox();
 	const firstBox = await first.boundingBox();
-	expect(noticeBox!.y).toBeLessThan(firstBox!.y);
-	// Same row anatomy as the message beside it; the preview line makes it at most one line taller.
-	expect(noticeBox!.height).toBeGreaterThanOrEqual(firstBox!.height - 2);
-	expect(noticeBox!.height).toBeLessThan(firstBox!.height + 24);
+	expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(firstBox!.y);
+	expect(noticeBox!.height).toBeLessThan(40);
 	await expect(notice.locator("[data-message-row]")).toHaveCount(0);
 	await expect(notice.getByRole("checkbox")).toHaveCount(0);
-	await page.screenshot({ path: test.info().outputPath("update-row.png") });
+	await page.screenshot({ path: test.info().outputPath("update-bar.png") });
 });
 
 test("it is skipped by selection and the j/k keys", async ({ page }) => {
@@ -205,7 +199,7 @@ test("Reload in the row reloads the page", async ({ page }) => {
 	await page.evaluate(() => {
 		(window as unknown as { __beforeReload?: boolean }).__beforeReload = true;
 	});
-	await Promise.all([page.waitForEvent("load"), (await rowAction(page, "Reload")).click()]);
+	await Promise.all([page.waitForEvent("load"), rowAction(page, "Reload").click()]);
 	await expect(page.getByRole("main")).toBeVisible();
 	expect(await page.evaluate(() => (window as unknown as { __beforeReload?: boolean }).__beforeReload)).toBe(undefined);
 });
@@ -230,26 +224,24 @@ test("one live region announces the notice once, and the row has none of its own
 	await expect(row(page).getByRole("status")).toHaveCount(0);
 	const live = page.locator("[aria-live=polite]").filter({ hasText: "A new version of Kite is available." });
 	await expect(live).toHaveCount(1);
-	await (await rowAction(page, "Dismiss")).click();
+	await rowAction(page, "Dismiss").click();
 	await expect(live).toHaveCount(0);
 });
 
-test("Drafts keep their wide rows, so the notice is wide there even on a phone", async ({ page }) => {
+test("Drafts show the bar too, with nothing to open", async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 800 });
 	await announceNewVersion(page, "/drafts");
 	const notice = row(page);
 	await expect(notice).toBeVisible();
-	const subject = await notice.getByText("Kite was updated", { exact: true }).boundingBox();
-	const preview = await notice.getByText(/Reload to get the latest version/).boundingBox();
-	// Wide rows hold subject and preview on one line.
-	expect(Math.abs(subject!.y - preview!.y)).toBeLessThan(6);
-	// Drafts have no reader, so the row opens nothing there.
+	await expect(notice).toContainText("Kite was updated");
+	await expect(rowAction(page, "Reload")).toBeVisible();
+	// Drafts have no reader, so the bar opens nothing there.
 	await expect(opener(page)).toHaveCount(0);
 });
 
 test("Dismiss hides the row, also when the list changes", async ({ page }) => {
 	await announceNewVersion(page, "/inbox");
-	await (await rowAction(page, "Dismiss")).click();
+	await rowAction(page, "Dismiss").click();
 	await expect(row(page)).toHaveCount(0);
 	await expect(toast(page)).toHaveCount(0);
 	await page.getByRole("link", { name: "Sent", exact: true }).first().click();
@@ -285,7 +277,7 @@ test("a page without a message list keeps the toast", async ({ page }) => {
 	await expect(row(page)).toHaveCount(0);
 });
 
-test("on a phone the notice is a stacked row that opens a full-screen reader with Back", async ({ page }) => {
+test("on a phone the bar opens a full-screen reader with Back", async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 800 });
 	await announceNewVersion(page, "/inbox");
 	const notice = row(page);
@@ -312,13 +304,13 @@ for (const look of [
 	{ label: "light", theme: "light" },
 	{ label: "dark", theme: "dark" },
 ]) {
-	test(`${look.label}: the row's text, Reload and Dismiss are readable`, async ({ page }) => {
+	test(`${look.label}: the bar's text, Reload and Dismiss are readable`, async ({ page }) => {
 		await page.addInitScript((theme) => localStorage.setItem("kite-theme", theme), look.theme);
 		await announceNewVersion(page, "/inbox");
 		const notice = row(page);
 		await expect(notice).toBeVisible();
 		await expect(page.locator("[data-message-row]").first()).toBeVisible();
-		// The rows have no background of their own; the list panel has it.
+		// The bar has no background of its own; the list panel has it.
 		const list = page.locator("aside").filter({ has: notice });
 		expect(
 			await contrastBetween(notice.getByText("Kite was updated"), list),
@@ -328,16 +320,11 @@ for (const look of [
 			await contrastBetween(notice.getByText(/Reload to get the latest/), list),
 			`${look.label} preview`,
 		).toBeGreaterThanOrEqual(4.5);
-		// The actions show on hover, on the pill's own background.
 		const actions = notice.locator("[data-update-actions]");
-		expect(
-			await contrastBetween(await rowAction(page, "Reload"), actions),
-			`${look.label} Reload`,
-		).toBeGreaterThanOrEqual(3);
-		expect(
-			await contrastBetween(notice.getByRole("button", { name: "Dismiss", exact: true }), actions),
-			`${look.label} Dismiss`,
-		).toBeGreaterThanOrEqual(3);
+		expect(await contrastBetween(rowAction(page, "Reload"), actions), `${look.label} Reload`).toBeGreaterThanOrEqual(3);
+		expect(await contrastBetween(rowAction(page, "Dismiss"), actions), `${look.label} Dismiss`).toBeGreaterThanOrEqual(
+			3,
+		);
 		await page.screenshot({ path: `test-results/screenshots/update-row-${look.label}.png` });
 		await opener(page).click();
 		const pane = reader(page);

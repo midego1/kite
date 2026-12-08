@@ -3,6 +3,7 @@ import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount } from "./support/aut
 import { STORAGE_STATE } from "./support/constants";
 import {
 	apiContext,
+	confirmIdentity,
 	openMessage,
 	setSendingSettings,
 	suppressMailboxTour,
@@ -175,6 +176,7 @@ test("an API key cannot send as a connected account, even when it asks to", asyn
 	test.setTimeout(120_000);
 	const { token, address, fakes, user, close } = await setUp("saapi");
 	try {
+		await confirmIdentity(user.api);
 		const created = await user.api.post("/api/api-keys", {
 			data: { name: `send ${token}`, scopes: ["send"], mailboxIds: [user.mailboxId] },
 		});

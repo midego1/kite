@@ -1,10 +1,11 @@
 import { authFetch, getClientSessionKey } from "@/lib/auth/client";
-import type { Message } from "@/hooks/types";
+import type { Message, ThreadMessage } from "@/hooks/types";
 import type { CachedMessageDetail } from "./detail-cache-types";
-import { MESSAGE_DETAIL_CACHE_LIMIT, readRecent, rememberRecent } from "./detail-cache-utils";
+import { CONVERSATION_CACHE_LIMIT, MESSAGE_DETAIL_CACHE_LIMIT, readRecent, rememberRecent } from "./detail-cache-utils";
 
 const detailCache = new Map<string, CachedMessageDetail>();
 const detailRequests = new Map<string, Promise<CachedMessageDetail>>();
+const conversationCache = new Map<string, ThreadMessage[]>();
 
 /**
  * Read states this tab changed lately. Opening a message starts its request with the click that marks it read, so
@@ -20,6 +21,7 @@ function remember(messageId: string, detail: CachedMessageDetail): void {
 export function clearMessageDetailCache() {
 	detailCache.clear();
 	detailRequests.clear();
+	conversationCache.clear();
 	localReads.clear();
 }
 
@@ -70,6 +72,17 @@ export function setCachedMessageSnooze(messageId: string, snoozedUntil: string |
  */
 export function rememberMessageDetail(messageId: string, detail: CachedMessageDetail, sessionKey: string | null): void {
 	if (getClientSessionKey() === sessionKey) remember(messageId, detail);
+}
+
+/** The conversation the reader last listed around a message, so opening it again draws it whole at once. */
+export function getCachedConversation(messageId: string): ThreadMessage[] | undefined {
+	return readRecent(conversationCache, messageId);
+}
+
+/** Like `rememberMessageDetail`: kept only for the account that asked. */
+export function rememberConversation(messageId: string, messages: ThreadMessage[], sessionKey: string | null): void {
+	if (getClientSessionKey() === sessionKey)
+		rememberRecent(conversationCache, messageId, messages, CONVERSATION_CACHE_LIMIT);
 }
 
 export function primeMessageDetail(message: Message): void {

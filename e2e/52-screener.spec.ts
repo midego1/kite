@@ -4,6 +4,7 @@ import { okJson, selectMailbox, shareMailbox } from "./support/auto-read";
 import {
 	apiContext,
 	apiSignIn,
+	confirmIdentity,
 	postInbound,
 	suppressMailboxTour,
 	uniqueToken,
@@ -114,6 +115,7 @@ test("a new mailbox holds mail from a new sender out of the Inbox, search, count
 	expect(counts.folders.screener).toEqual({ total: 1, unread: 1 });
 	expect(counts.folders.inbox.total).toBe(0);
 
+	await confirmIdentity(account.api);
 	const { key } = await okJson<{ key: string }>(
 		await account.api.post("/api/api-keys", {
 			data: { name: `jmap ${subject}`, scopes: ["jmap"], mailboxIds: [account.mailboxId] },

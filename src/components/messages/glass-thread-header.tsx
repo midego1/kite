@@ -6,7 +6,7 @@ import { useT } from "@/lib/i18n/use-t";
 import { useMailboxLabelColor } from "./use-label-colors";
 import { useMessageAccess } from "./use-message-access";
 
-/** The top of the glass reader: the subject, then which mailbox the conversation is in and how long it is. */
+/** The top of the glass reader: the subject, then which mailbox the conversation is in and, past one, how long it is. */
 export function GlassThreadHeader({
 	subject,
 	count,
@@ -34,7 +34,7 @@ export function GlassThreadHeader({
 						<bdi>{getMailboxAddress(mailbox)}</bdi>
 					</span>
 				)}
-				<span>{t("{count, plural, one {# message} other {# messages}}", { count })}</span>
+				{count > 1 && <span>{t("{count, plural, one {# message} other {# messages}}", { count })}</span>}
 			</p>
 		</header>
 	);

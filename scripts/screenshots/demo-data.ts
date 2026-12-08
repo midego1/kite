@@ -202,6 +202,34 @@ export const SENDER_AUTH_MAIL = {
 	html: `<p>Hello,</p><p>Your invoice for December is attached. Thanks for your business.</p>`,
 };
 
+/** A mailing-list mail that also fails sender authentication, so the reader's one notice has two things to say. */
+export const ONE_NOTICE_MAIL = {
+	from: `"Northwind Offers" <offers@northwind-offers.test>`,
+	subject: "Your reward points expire on Friday",
+	html: `<p>Hello,</p><p>You have 4,200 reward points waiting. Use them before Friday to keep them.</p><p>Kind regards,<br>The Northwind team</p>`,
+};
+
+export async function seedOneNoticeDemo(): Promise<void> {
+	const api = await apiContext(STORAGE_STATE);
+	const found = await api.get(`/api/messages?${new URLSearchParams({ q: ONE_NOTICE_MAIL.subject, limit: "20" })}`);
+	const { messages: existing } = (await found.json()) as { messages: { subject?: string }[] };
+	if (!existing.some((message) => message.subject === ONE_NOTICE_MAIL.subject)) {
+		await postInbound(api, {
+			...ONE_NOTICE_MAIL,
+			to: `"Support" <${SUPPORT_ADDRESS}>`,
+			text: plainText(ONE_NOTICE_MAIL.html),
+			headers: {
+				"Authentication-Results":
+					"mx.cloudflare.net; spf=fail smtp.mailfrom=bounce@northwind-offers.test; dkim=fail header.d=northwind-offers.test; dmarc=fail header.from=northwind-offers.test policy.dmarc=none",
+				"List-Id": "Northwind Offers <offers.northwind-offers.test>",
+				"List-Unsubscribe": "<https://northwind-offers.test/unsubscribe?u=demo>",
+			},
+		});
+		await waitForMessage(api, ONE_NOTICE_MAIL.subject);
+	}
+	await api.dispose();
+}
+
 /** A newsletter with a list name and an unsubscribe link, for the reader's mailing-list notice. */
 export const MAILING_LIST_MAIL = {
 	from: `"Northwind Weekly" <news@northwind-weekly.test>`,

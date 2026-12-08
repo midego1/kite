@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bundleModules } from "./support/modules-bundle.mjs";
 
-const { listMessageCommands, listSelectionCommands, createPaletteRegistry, listCategories, matchesQuery } =
-	await bundleModules("kite-command-palette-context-", [
-		["listMessageCommands, listSelectionCommands", "src/components/shortcuts/context-command-utils.ts"],
-		["createPaletteRegistry", "src/components/shortcuts/palette-registry-utils.ts"],
-		["listCategories, matchesQuery", "src/components/shortcuts/palette-utils.ts"],
-	]);
+const {
+	listMessageCommands,
+	listSelectionCommands,
+	createPaletteRegistry,
+	categoryDigit,
+	categoryForDigit,
+	listCategories,
+	matchesQuery,
+} = await bundleModules("kite-command-palette-context-", [
+	["listMessageCommands, listSelectionCommands", "src/components/shortcuts/context-command-utils.ts"],
+	["createPaletteRegistry", "src/components/shortcuts/palette-registry-utils.ts"],
+	["categoryDigit, categoryForDigit, listCategories, matchesQuery", "src/components/shortcuts/palette-utils.ts"],
+]);
 
 /** An inbound message in the Inbox of the user's own mailbox, with everything on offer. */
 const message = (overrides = {}) => ({
@@ -110,7 +117,8 @@ test("AI commands appear only while AI can be used on the message", () => {
 	const off = list({ translateLabel: null }, { summary: { scope: "message", available: false } });
 	for (const id of ["summarize", "summarize-message", "translate"]) assert.ok(!off.includes(id), id);
 	assert.ok(!list({}, { summary: null }).includes("summarize"));
-	assert.ok(list({ canSummarizeMessage: true }).includes("summarize-message"));
+	const thread = { summary: { scope: "thread", available: true } };
+	assert.ok(list({ canSummarizeMessage: true }, thread).includes("summarize-message"));
 });
 
 test("Unsubscribe needs a list header", () => {
@@ -255,4 +263,37 @@ test("a row is found by its words or its keywords", () => {
 	assert.ok(matchesQuery(row, "archiv"));
 	assert.ok(matchesQuery(row, "  "));
 	assert.ok(!matchesQuery(row, "delete"));
+});
+
+test("a running action takes Reply, Reply all and Forward away, as on the toolbar", () => {
+	const commands = list({ busy: true });
+	for (const id of ["reply", "reply-all", "forward"]) assert.ok(!commands.includes(id), id);
+});
+
+test("a one-message conversation lists Summarize once", () => {
+	const one = list({ canSummarizeMessage: true });
+	assert.ok(one.includes("summarize"));
+	assert.ok(!one.includes("summarize-message"));
+	const thread = list({ canSummarizeMessage: true }, { summary: { scope: "thread", available: true } });
+	assert.ok(thread.includes("summarize"));
+	assert.ok(thread.includes("summarize-message"));
+});
+
+test("Translate is found by its English word whatever the interface language", () => {
+	const { translate } = byId(listMessageCommands(message({ translateLabel: "Vertalen" }), extras()));
+	assert.ok(matchesQuery({ title: translate.text, keywords: translate.keywords }, "translate"));
+});
+
+test("a category keeps its number key when a message is open or rows are checked", () => {
+	const plain = listCategories([], [], [], () => null);
+	const context = [
+		{ id: "selection", label: "Selected messages", icon: null },
+		{ id: "message", label: "This message", icon: null },
+	];
+	const open = listCategories([], [], [], () => null, context);
+	for (let digit = 1; digit <= 9; digit += 1)
+		assert.equal(categoryForDigit(open, digit), categoryForDigit(plain, digit), String(digit));
+	assert.equal(categoryDigit(open, "pages"), 2);
+	assert.equal(categoryDigit(open, "selection"), null);
+	assert.equal(categoryDigit(open, "message"), null);
 });

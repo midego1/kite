@@ -931,5 +931,8 @@
 	"On": "مفعَّل",
 	"Style": "النمط",
 	"Selected messages": "الرسائل المحددة",
-	"This message": "هذه الرسالة"
+	"This message": "هذه الرسالة",
+	"Opens a list of choices": "يفتح قائمة خيارات",
+	"Choices for {page}": "خيارات {page}",
+	"Back to the commands": "العودة إلى الأوامر"
 }

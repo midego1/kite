@@ -2,9 +2,12 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "@playwright/test";
+import sharp from "sharp";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const output = path.resolve(here, "../../docs/assets/social-preview.png");
+// The same card as a smaller file, served by the app for link previews of the home page (home-metadata-utils.ts).
+const served = path.resolve(here, "../../public/social-preview.jpg");
 
 await mkdir(path.dirname(output), { recursive: true });
 const browser = await chromium.launch();
@@ -20,4 +23,5 @@ try {
 } finally {
 	await browser.close();
 }
-console.log(`Wrote ${path.relative(process.cwd(), output)}`);
+await sharp(output).jpeg({ quality: 86, mozjpeg: true }).toFile(served);
+for (const file of [output, served]) console.log(`Wrote ${path.relative(process.cwd(), file)}`);

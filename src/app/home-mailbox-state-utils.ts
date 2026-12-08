@@ -202,7 +202,8 @@ const HANDLERS: { [T in HomeMailboxAction["type"]]: Handler<T> } = {
 		...state,
 		...leave(state, emails, action.id),
 		contactCard: null,
-		removed: [...state.removed, action.id],
+		// With nothing else left the email stays in the reader, where it can be put away again.
+		removed: state.removed.includes(action.id) ? state.removed : [...state.removed, action.id],
 		toast: { text: PUT_AWAY[action.how], n: (state.toast?.n ?? 0) + 1, undo: action.id },
 	}),
 	undo: (state, action, emails) => ({ ...open(state, emails, action.id), toast: null }),

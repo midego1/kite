@@ -5,13 +5,10 @@ import { Sparkles } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { authFetch } from "@/lib/auth/client";
 import type { WriteWithKiteComposer, WriteWithKiteSelection } from "./write-with-kite-types";
-import { MAILBOX_AI_OFF_REASON, MAILBOX_AI_OFF_TEXT } from "@/lib/agent/mailbox-ai-utils";
 import { MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
 import { useT } from "@/lib/i18n/use-t";
-import { msg } from "@/lib/i18n/translator";
-
-/** No AI provider is set up for the install at all, so chat, Write with Kite and auto-drafts all refuse. */
-const NOT_CONFIGURED_TEXT = msg("No AI provider is set up.");
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { ComposeToolButton } from "./compose-tool-button";
 
 // The panel, its requests and HTML handling load only when the button is used.
 const WriteWithKitePanel = lazy(() => import("./write-with-kite-panel"));
@@ -42,7 +39,8 @@ function shortcutLabel(): string {
 
 /**
  * The composer's Write with Kite button. It shows only when the assistant may write for this mailbox (assistant on,
- * a provider configured, an external provider allowed by the primary admin, and send access), and opens with ⌘J.
+ * a provider configured, AI on for the mailbox, an external provider allowed by the primary admin, and send access),
+ * and opens with ⌘J.
  */
 export function WriteWithKite({
 	editorId,
@@ -55,20 +53,14 @@ export function WriteWithKite({
 	composer: WriteWithKiteComposer;
 }) {
 	const t = useT();
+	const glass = useGlassInbox();
 	// The composer's own mailbox (its From), not the sidebar's. The answer is kept per mailbox, so changing From hides
 	// the button until that mailbox's answer arrives.
-	const [checked, setChecked] = useState<{
-		mailboxId: string;
-		available: boolean;
-		aiOff?: boolean;
-		notConfigured?: boolean;
-	} | null>(null);
+	const [checked, setChecked] = useState<{ mailboxId: string; available: boolean } | null>(null);
 	const [openState, setOpen] = useState<{ mailboxId: string; selection: WriteWithKiteSelection | null } | null>(null);
 	// A panel belongs to the mailbox it was opened for: changing From closes it, and it does not come back with the answer.
 	const open = openState?.mailboxId === mailboxId ? openState : null;
 	const available = !!mailboxId && checked?.mailboxId === mailboxId && checked.available;
-	const aiOff = !!mailboxId && checked?.mailboxId === mailboxId && !!checked.aiOff;
-	const notConfigured = !!mailboxId && checked?.mailboxId === mailboxId && !!checked.notConfigured;
 
 	// Checked again when the mailbox list changes, which is how "No AI for this mailbox" announces itself.
 	const [listVersion, setListVersion] = useState(0);
@@ -83,14 +75,8 @@ export function WriteWithKite({
 		if (!mailboxId) return;
 		void authFetch(`/api/agent/compose?mailboxId=${encodeURIComponent(mailboxId)}`, { redirectOnUnauthorized: false })
 			.then(async (response) => {
-				const data = (await response.json().catch(() => ({}))) as { available?: boolean; reason?: string };
-				if (active)
-					setChecked({
-						mailboxId,
-						available: response.ok && data.available === true,
-						aiOff: data.reason === MAILBOX_AI_OFF_REASON,
-						notConfigured: data.reason === "not_configured",
-					});
+				const data = (await response.json().catch(() => ({}))) as { available?: boolean };
+				if (active) setChecked({ mailboxId, available: response.ok && data.available === true });
 			})
 			.catch(() => undefined);
 		return () => {
@@ -115,52 +101,21 @@ export function WriteWithKite({
 		return () => editor.removeEventListener("keydown", onKeyDown);
 	}, [available, editorId, mailboxId]);
 
-	// No AI for this mailbox: the button stays where people look for it and says why it does nothing.
-	if (aiOff)
-		return (
-			<Tooltip label={t(MAILBOX_AI_OFF_TEXT)}>
-				<button
-					type="button"
-					aria-label={t("Write with Kite: {reason}", { reason: t(MAILBOX_AI_OFF_TEXT) })}
-					aria-disabled="true"
-					data-testid="write-with-kite-ai-off"
-					onMouseDown={(event) => event.preventDefault()}
-					className="cursor-not-allowed rounded-md p-1.5 text-neutral-400"
-				>
-					<Sparkles className="h-4 w-4" />
-				</button>
-			</Tooltip>
-		);
-	// No AI provider is set up at all: same disabled affordance, so the button is never just gone.
-	if (notConfigured)
-		return (
-			<Tooltip label={t(NOT_CONFIGURED_TEXT)}>
-				<button
-					type="button"
-					aria-label={t("Write with Kite: {reason}", { reason: t(NOT_CONFIGURED_TEXT) })}
-					aria-disabled="true"
-					data-testid="write-with-kite-not-configured"
-					onMouseDown={(event) => event.preventDefault()}
-					className="cursor-not-allowed rounded-md p-1.5 text-neutral-400"
-				>
-					<Sparkles className="h-4 w-4" />
-				</button>
-			</Tooltip>
-		);
 	if (!available) return null;
 	return (
 		<>
 			<Tooltip label={t("Write with Kite ({shortcutLabel})", { shortcutLabel: shortcutLabel() })}>
-				<button
-					type="button"
-					aria-label={t("Write with Kite")}
+				<ComposeToolButton
+					glass={glass}
+					data-compose-kite=""
+					label={t("Write with Kite")}
 					aria-expanded={!!open}
 					onMouseDown={(event) => event.preventDefault()}
 					onClick={() => (open ? setOpen(null) : openPanel())}
-					className="rounded-md p-1.5 text-blue-600 hover:bg-blue-50 hover:text-blue-700 disabled:pointer-events-none disabled:opacity-50"
+					classicClassName="text-blue-600 hover:bg-blue-50 hover:text-blue-700"
 				>
 					<Sparkles className="h-4 w-4" />
-				</button>
+				</ComposeToolButton>
 			</Tooltip>
 			{open && (
 				<Suspense fallback={null}>

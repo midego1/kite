@@ -78,3 +78,34 @@ test("a shared folder is listed on glass, and the password field has an outline"
 		await admin.dispose();
 	}
 });
+
+test("the home page names its own address and a card for link previews, and still asks not to be indexed", async ({
+	browser,
+}) => {
+	// A link-preview crawler gets the tags in <head>; a browser may get them streamed later in the page.
+	const visitor = await browser.newContext({
+		baseURL: BASE_URL,
+		storageState: { cookies: [], origins: [] },
+		userAgent: "Twitterbot/1.0",
+		javaScriptEnabled: false,
+	});
+	try {
+		const page = await visitor.newPage();
+		await page.goto("/");
+		const meta = (name: string) => page.locator(`head meta[${name}]`);
+		await expect(page.locator('head link[rel="canonical"]')).toHaveAttribute("href", /^https?:\/\/[^/]+\/?$/);
+		await expect(meta('property="og:url"')).toHaveAttribute("content", /^https?:\/\/[^/]+\/?$/);
+		await expect(meta('name="robots"')).toHaveAttribute("content", /noindex/);
+		// The picture carries Kite's name, so an install another spec has renamed shows none.
+		const branding = await (await visitor.request.get("/api/branding")).json();
+		if (branding.appName !== "Kite" || branding.hasCustomIcon) return;
+		await expect(meta('name="twitter:card"')).toHaveAttribute("content", "summary_large_image");
+		const image = await meta('property="og:image"').getAttribute("content");
+		expect(image).toMatch(/^https?:\/\/[^/]+\/social-preview\.jpg$/);
+		const file = await visitor.request.get(new URL(image!).pathname);
+		expect(file.ok()).toBe(true);
+		expect(file.headers()["content-type"]).toContain("image/jpeg");
+	} finally {
+		await visitor.close();
+	}
+});

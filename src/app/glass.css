@@ -110,6 +110,91 @@
 		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* What is drawn until Fira Sans has arrived: a system font stretched to Fira's width and line height, so nothing
+   moves when it does. The sizes were measured against Fira's 400 and 700; the bold ones are
+   a hair narrower, because a line that just fits in Fira must also fit before it arrives. Latin only: other scripts keep falling
+   through to the system's own font at its own size. */
+@font-face {
+	font-family: "Fira Sans Fallback";
+	font-style: normal;
+	font-weight: 100 500;
+	src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"), local("Arimo");
+	size-adjust: 100.51%;
+	ascent-override: 93.03%;
+	descent-override: 26.37%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback";
+	font-style: normal;
+	font-weight: 600 900;
+	src:
+		local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"), local("LiberationSans-Bold"),
+		local("Arimo Bold"), local("Arimo-Bold");
+	size-adjust: 93.5%;
+	ascent-override: 100%;
+	descent-override: 28.34%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback Roboto";
+	font-style: normal;
+	font-weight: 100 500;
+	src: local("Roboto"), local("Roboto-Regular");
+	size-adjust: 101.54%;
+	ascent-override: 92.08%;
+	descent-override: 26.1%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback Roboto";
+	font-style: normal;
+	font-weight: 600 900;
+	src: local("Roboto Bold"), local("Roboto-Bold");
+	size-adjust: 99.3%;
+	ascent-override: 94.16%;
+	descent-override: 26.69%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback DejaVu";
+	font-style: normal;
+	font-weight: 100 500;
+	src: local("DejaVu Sans"), local("DejaVuSans");
+	size-adjust: 89.67%;
+	ascent-override: 104.27%;
+	descent-override: 29.55%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback DejaVu";
+	font-style: normal;
+	font-weight: 600 900;
+	src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
+	size-adjust: 79.97%;
+	ascent-override: 116.92%;
+	descent-override: 33.14%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root[data-inbox="glass"],
 [data-glass-scope] {
 	/* Ink */
@@ -234,7 +319,9 @@
 	--blur: 28px;
 	--ease: cubic-bezier(0.16, 1, 0.3, 1);
 	/* Type */
-	--sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+	--sans:
+		"Fira Sans", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu", system-ui,
+		-apple-system, "Segoe UI", sans-serif;
 	--cond: "Fira Sans Condensed", "Fira Sans", system-ui, sans-serif;
 }
 
@@ -246,7 +333,8 @@
 	background-attachment: fixed;
 }
 
-:root[data-inbox="glass"][dir="rtl"] {
+:root[data-inbox="glass"][dir="rtl"],
+:root[dir="rtl"] [data-glass-scope] {
 	--sky-angle: 248deg;
 }
 
@@ -440,7 +528,8 @@
 	direction: ltr;
 }
 
-:root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror {
+:root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror,
+:root[dir="rtl"] [data-glass-scope] .glass-sky-mirror {
 	scale: -1 1;
 }
 

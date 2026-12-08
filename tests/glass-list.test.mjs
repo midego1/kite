@@ -123,8 +123,13 @@ test("a size set by hand is told from one that was only written down", (t) => {
 	assert.equal(chosen("ben"), true);
 	saveColumnWidth("ben", "sidebar", 260);
 	assert.equal(chosen("ben"), false);
+	// One account taking its mark back leaves the device's and the other account's.
+	setColumnWidthChosen("ben", "sidebar", true);
 	setColumnWidthChosen("ben", "sidebar", false);
-	assert.equal(chosen(null), false);
+	assert.equal(chosen("ben"), false);
+	assert.equal(values.get("kite-column-width-chosen:sidebar"), "true");
+	assert.equal(values.has("kite-column-width-chosen:sidebar:ben"), false);
+	assert.equal(chosen(null), true);
 	assert.equal(chosen("ann"), true);
 	// A size saved before the mark was kept counts when it is not the default.
 	saveColumnWidth("cy", "sidebar", 300);

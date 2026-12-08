@@ -151,6 +151,13 @@
 	color: inherit !important;
 }
 
+/* The time on a dragged or resized event keeps a fill of its own, so it needs its own text colour too: the pair of
+   the today mark. */
+:root[data-design="glass"] [data-area="calendar"] .cal-preview .cal-preview-time {
+	background-color: var(--indigo) !important;
+	color: var(--glass-float) !important;
+}
+
 :root[data-design="glass"] [data-area="calendar"] :is(.cal-event, .cal-chip):not(.border-dashed) {
 	border-color: color-mix(in srgb, var(--event) 34%, transparent) !important;
 }

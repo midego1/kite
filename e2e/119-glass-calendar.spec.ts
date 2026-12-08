@@ -59,6 +59,24 @@ async function openPage(
 const style = (locator: Locator, property: string) =>
 	locator.evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property);
 
+/** The WCAG contrast of an element's text on its own fill, whatever colour space the styles are written in. */
+const contrast = (locator: Locator) =>
+	locator.evaluate((element) => {
+		const luminance = (color: string) => {
+			const context = document.createElement("canvas").getContext("2d")!;
+			context.fillStyle = color;
+			context.fillRect(0, 0, 1, 1);
+			const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map((value) => {
+				const part = value / 255;
+				return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+			});
+			return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+		};
+		const { color, backgroundColor } = getComputedStyle(element);
+		const [dark, light] = [luminance(color), luminance(backgroundColor)].sort((a, b) => a - b);
+		return (light! + 0.05) / (dark! + 0.05);
+	});
+
 const block = (page: Page, title: string) => page.locator(`button.cal-event[title^="${title} ·"]`).first();
 /** The day columns of the week, Sunday first. */
 const column = (page: Page, index: number) => page.locator(".cal-column").nth(index);
@@ -137,6 +155,8 @@ test("an event is created, edited, moved, resized and deleted in glass", async (
 	const top = (await column(page, 4).boundingBox())!.y;
 	await page.mouse.move(grip.x + grip.width / 2, top + 13 * HOUR, { steps: 6 });
 	await expect(page.locator("[data-drag-preview]")).toHaveCount(1);
+	// The new time reads on its own label, which keeps a fill while the rest of the block takes the page's ink.
+	expect(await contrast(page.locator("[data-drag-preview] > span").first())).toBeGreaterThanOrEqual(4.5);
 	await page.mouse.up();
 	await expect.poll(async () => (await stored("Roadmap"))?.endsAt).toBe("2027-03-11T13:00:00.000Z");
 

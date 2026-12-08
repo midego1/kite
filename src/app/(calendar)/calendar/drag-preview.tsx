@@ -33,7 +33,7 @@ export function DayDragPreview({ store, day, currentTime }: { store: GestureStor
 			className={`cal-event cal-preview pointer-events-none absolute start-1 end-1 z-20 rounded-lg border-2 border-dashed border-white ${past ? PAST_EVENT_COLOR_CLASSES[color] : EVENT_COLOR_CLASSES[color]}`}
 			style={{ top: position.top, height: position.height, ["--event" as string]: color }}
 		>
-			<span className="absolute start-1 top-0 z-10 whitespace-nowrap rounded bg-neutral-900 px-1.5 py-0.5 text-[10px] font-medium text-white">
+			<span className="cal-preview-time absolute start-1 top-0 z-10 whitespace-nowrap rounded bg-neutral-900 px-1.5 py-0.5 text-[10px] font-medium text-white">
 				{formatEventRange(event)}
 			</span>
 			{position.height >= 50 && (

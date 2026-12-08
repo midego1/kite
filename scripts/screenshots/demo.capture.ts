@@ -5,6 +5,7 @@ import { STORAGE_STATE } from "../../e2e/support/constants";
 import { OPENED, THREAD } from "./demo-data";
 import {
 	DRIVE_UPLOAD,
+	DEMO_NOW,
 	WARNING_MAIL,
 	WRITE_REQUEST,
 	mockConnectedAccounts,
@@ -67,7 +68,9 @@ async function newContext(browser: Browser, theme: Theme, scale: number) {
 		colorScheme: theme,
 		// The glass design's sky drifts all the time; held still, the preview stays small and the text sharp.
 		reducedMotion: "reduce",
+		timezoneId: "UTC",
 	});
+	await context.clock.setFixedTime(DEMO_NOW);
 	await context.addInitScript((appearance) => {
 		if (sessionStorage.getItem("hero-started")) return;
 		sessionStorage.setItem("hero-started", "1");

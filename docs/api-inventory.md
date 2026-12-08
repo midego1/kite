@@ -293,6 +293,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/setup/prepare`                                         | POST                   | [source](../src/app/api/setup/prepare/route.ts)                                         |
 | `/api/setup/status`                                          | GET                    | [source](../src/app/api/setup/status/route.ts)                                          |
 | `/api/shared-files/[id]`                                     | GET                    | [source](../src/app/api/shared-files/[id]/route.ts)                                     |
+| `/api/suppressions`                                          | DELETE, GET            | [source](../src/app/api/suppressions/route.ts)                                          |
 | `/api/templates/[id]`                                        | DELETE                 | [source](../src/app/api/templates/[id]/route.ts)                                        |
 | `/api/templates`                                             | GET, POST              | [source](../src/app/api/templates/route.ts)                                             |
 | `/api/v1/accounts/[id]`                                      | GET, PATCH             | [source](../src/app/api/v1/accounts/[id]/route.ts)                                      |

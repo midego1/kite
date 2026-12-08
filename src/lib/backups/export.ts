@@ -46,6 +46,9 @@ const BACKUP_TABLES: DatabaseBackupTable[] = [
 	"outbound_jobs",
 	// Notes on conversations (migration 0115), after `messages` and `users`, which they reference.
 	"conversation_notes",
+	// Addresses a user's mail bounced from or was reported as spam by (migration 0116), after `messages`: a row names
+	// the report it came from.
+	"email_suppressions",
 	"routing_rules",
 	// One assistant address per domain (migration 0096), after routing_rules since it references domains the same way.
 	"assistant_addresses",

@@ -945,5 +945,10 @@
 	"This message": "هذه الرسالة",
 	"Opens a list of choices": "يفتح قائمة خيارات",
 	"Choices for {page}": "خيارات {page}",
-	"Back to the commands": "العودة إلى الأوامر"
+	"Back to the commands": "العودة إلى الأوامر",
+	"Send to an address that bounced?": "هل تريد الإرسال إلى عنوان تعذّر التسليم إليه؟",
+	"Mail to {addresses} bounced or was reported as spam before. Sending again can hurt how your mail is delivered. Send anyway?": "تعذّر تسليم البريد إلى {addresses} من قبل أو أُبلغ عنه كبريد عشوائي. قد يضرّ الإرسال مرة أخرى بتسليم بريدك. هل تريد الإرسال على أي حال؟",
+	"Send anyway": "الإرسال على أي حال",
+	"This address reported your mail as spam": "أبلغ هذا العنوان عن بريدك كبريد عشوائي",
+	"Mail to this address bounced before": "تعذّر تسليم البريد إلى هذا العنوان من قبل"
 }

@@ -61,6 +61,7 @@ export type DatabaseBackupTable =
 	| "login_challenges"
 	| "passkeys"
 	| "conversation_notes"
+	| "email_suppressions"
 	| "mailbox_agent_settings"
 	| "user_ai_settings"
 	| "writing_style_profiles"

@@ -57,13 +57,21 @@ import { buildDraftSnapshot } from "./draft-snapshot-utils";
 import { useDraftAutosave } from "./use-draft-autosave";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
 import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
-import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment, ComposeThreading } from "./types";
+import type {
+	ComposeAttachment,
+	ComposeDraftSnapshot,
+	ComposeSendOptions,
+	ComposeStoredAttachment,
+	ComposeThreading,
+} from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import { refusedAttachments } from "./compose-attachment-utils";
 import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
 import { useInlineSendLifecycle } from "./use-inline-send-lifecycle";
+import { suppressedAddresses, suppressedSendConfirmation } from "./suppressed-recipients-utils";
+import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { t as translate } from "@/lib/i18n/translator";
 import { useT } from "@/lib/i18n/use-t";
 
@@ -315,11 +323,14 @@ export function ComposeForm({
 		void startSend();
 	}
 
-	function startSend(options: { skipPreview?: boolean } = {}) {
+	function startSend(options: ComposeSendOptions = {}) {
 		return releasingHold(holdForSend, (takeHold) => submitMessage(takeHold, options));
 	}
 
-	async function submitMessage(takeHold: () => SendHold, { skipPreview = false }: { skipPreview?: boolean }) {
+	async function submitMessage(
+		takeHold: () => SendHold,
+		{ skipPreview = false, confirmedSuppressed }: ComposeSendOptions,
+	) {
 		const found = composeProblem({ to, cc, bcc, html, quotedHtml, scheduleInvalid, scheduledAt });
 		if (found) {
 			showProblem(found);
@@ -421,6 +432,7 @@ export function ComposeForm({
 			draftId: currentDraftId,
 			scheduledAt,
 			aiAssisted,
+			confirmedSuppressed,
 		});
 		undoRequested.current = false;
 		setUndoRequestedWhileSending(false);
@@ -430,12 +442,14 @@ export function ComposeForm({
 		sentDraftId.current = currentDraftId;
 		resetComposer();
 
-		let data: SentAnswer & { error?: string };
+		let data: SentAnswer & { error?: string; code?: string; addresses?: unknown };
 		let ok = false;
+		let status = 0;
 		try {
 			const res = await authFetch("/api/send", { method: "POST", body });
 			data = (await res.json()) as typeof data;
 			ok = res.ok;
+			status = res.status;
 		} catch (cause) {
 			data = { error: cause instanceof Error ? cause.message : t("Send failed") };
 		}
@@ -448,6 +462,14 @@ export function ComposeForm({
 			setAttachments(sent.attachments);
 			void loadStoredAttachments(sent.draftId);
 			setScheduledAt(sent.scheduledAt);
+			// An address that bounced or complained before: asked once, then sent again with it confirmed.
+			const listed = suppressedAddresses(status, data);
+			if (listed) {
+				hold?.done(false);
+				if (await requestConfirmation(suppressedSendConfirmation(listed)))
+					void startSend({ skipPreview: true, confirmedSuppressed: listed });
+				return;
+			}
 			setToast({ type: "error", message: data.error ?? t("Send failed") });
 			hold?.done(false);
 			return;

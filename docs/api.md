@@ -224,6 +224,38 @@ The dashboard composer accepts up to 10 attachments. An administrator sets the o
 The limits below apply to domains that send through Cloudflare. Resend and Amazon SES take attachments directly, within the same administrator limit. Cloudflare Email Sending limits the entire encoded message, including attachments, to 5 MiB for general recipients, or 25 MiB for verified destination addresses. To stay under the general limit, files over 3 MB and smaller files that would exceed the message budget are sent as R2 download links. The recipient can download them for 30 days; anyone with the link can access the file during that time, always as `application/octet-stream`. A link stops working early while its message is in Trash, Spam or the Screener, or while its mailbox, the message's owner or the mailbox's owner is disabled. The outgoing cap still applies to those files. Cloudflare also limits recipient count to 50, subject length to 998 characters, and headers to 16 KB.
 Incoming mail that exceeds the attachment count or 25 MB decoded attachment limit is rejected during delivery, so the sender's mail provider can report a delivery failure. Cloudflare Email Routing also limits the entire raw message to 25 MiB, including MIME encoding, and may reject it before Kite runs.
 
+### Bounced addresses
+
+Kite keeps a list per user of addresses that mail must not go to without asking (migration 0116, ported from the idea
+of upstream Mailflare #376). An address is added only from returned mail that arrives in a mailbox: a delivery status
+notification (RFC 3464) whose recipient failed for good (`Action: failed` with a `5.x.x` status), or a spam complaint
+(RFC 5965, `Feedback-Type: abuse`). The report must name the Message-ID of a message sent from that mailbox in the last
+30 days, and the address must be one of its recipients; it then lands on the list of the user who sent it. A report
+that is itself judged spam or fails DMARC is ignored, so a forged bounce cannot block an address. Nothing is read
+from provider webhooks.
+
+`POST /api/send` and `POST /api/v1/send` refuse a message to a listed address with HTTP 409:
+
+```json
+{
+  "error": "old.address@example.net has bounced or reported your mail as spam before. Confirm to send anyway.",
+  "code": "SUPPRESSED_RECIPIENT",
+  "addresses": ["old.address@example.net"]
+}
+```
+
+Send again with `confirmedSuppressed: ["old.address@example.net"]` (a form field on `/api/send`, repeated per address)
+to send anyway. The check runs again when a scheduled, undo-delayed or queued send is delivered, so an address added
+in the meantime fails that send with a message that says so; auto-replies skip listed addresses. JMAP
+`EmailSubmission/set` answers `invalidRecipients` with the addresses. The composer marks listed recipients and asks
+once before sending.
+
+`GET /api/suppressions` (session) lists the signed-in user's entries (`id`, `address`, `reason` `bounce` or
+`complaint`, `detail` such as the status code, `reportCount`, `createdAt`, `updatedAt`); before the migration it
+answers an empty list with `migrationPending: true`. `DELETE /api/suppressions?id=` removes one of the user's own
+entries (audit `suppression.removed`; 409 `MIGRATION_PENDING` before the migration). In the app this is
+**Settings → Bounced addresses**.
+
 ## JMAP
 
 Kite serves [JMAP](https://jmap.io) (RFC 8620 core and RFC 8621 mail, plus submission) so external mail apps can read and send mail. Discovery is at `/.well-known/jmap`, which redirects to `/jmap/session`. Authenticate with an API key that has the `jmap` scope, either as `Authorization: Bearer <key>` or as the password of HTTP Basic auth (the username is ignored). Settings > Account > App passwords mints such a key.

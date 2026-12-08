@@ -2,7 +2,10 @@
 
 import { Fragment } from "react";
 import { useT } from "@/lib/i18n/use-t";
+import { getEmailAddress } from "@/lib/email/address";
 import { RecipientInput } from "./recipient-input";
+import { recipientWarning } from "./suppressed-recipients-utils";
+import { useSuppressedRecipients } from "./use-suppressed-recipients";
 import type { ComposeProblem } from "./compose-validation-types";
 
 type Field = {
@@ -26,6 +29,9 @@ type Props = {
 /** To, and Cc and Bcc once asked for. */
 export function ComposeRecipients({ mode, to, cc, bcc, disabled, autoFocusTo, problem, onEdited }: Props) {
 	const t = useT();
+	// Addresses that bounced or complained before are marked on their chips; the server asks before sending to them.
+	const listed = useSuppressedRecipients(to.value.length + cc.value.length + bcc.value.length > 0);
+	const warningFor = (entry: string) => recipientWarning(listed.get(getEmailAddress(entry).trim().toLowerCase()));
 	const edit = (field: Field) => (next: string[]) => {
 		onEdited();
 		field.onChange(next);
@@ -75,6 +81,7 @@ export function ComposeRecipients({ mode, to, cc, bcc, disabled, autoFocusTo, pr
 				disabled={disabled}
 				errorId={errorId("to")}
 				trailing={toggles}
+				warningFor={warningFor}
 			/>
 			{error("to")}
 			{extra.map(
@@ -90,6 +97,7 @@ export function ComposeRecipients({ mode, to, cc, bcc, disabled, autoFocusTo, pr
 								disabled={disabled}
 								autoFocus={!disabled && field.value.length === 0}
 								errorId={errorId(name)}
+								warningFor={warningFor}
 							/>
 							{error(name)}
 						</Fragment>

@@ -280,6 +280,7 @@
 	"/api/setup/prepare",
 	"/api/setup/status",
 	"/api/shared-files/[id]",
+	"/api/suppressions",
 	"/api/templates/[id]",
 	"/api/templates",
 	"/api/v1/accounts/[id]",

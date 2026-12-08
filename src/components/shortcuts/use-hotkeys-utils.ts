@@ -2,9 +2,27 @@ import type { ShortcutDefinition } from "./types";
 
 const MODIFIER_KEYS = new Set(["shift", "control", "alt", "meta", "altgraph", "capslock", "os"]);
 
-/** Pressing a modifier on its own (Shift before `!`, for example) is not a step of a key sequence. */
-export function isModifierKey(key: string): boolean {
-	return MODIFIER_KEYS.has(key.toLowerCase());
+/**
+ * Whether a key press is not for page shortcuts at all: a modifier on its own (Shift before `!`, for example), which
+ * is not a step of a key sequence, or an Escape that a popup has already taken to close itself. Several shortcut
+ * listeners share a press, so one that another of them has claimed is not spent.
+ */
+export function isSpentKey(event: Pick<KeyboardEvent, "key" | "defaultPrevented">, claimedByShortcut = false): boolean {
+	if (MODIFIER_KEYS.has(event.key.toLowerCase())) return true;
+	return event.key === "Escape" && event.defaultPrevented && !claimedByShortcut;
+}
+
+/**
+ * The page shortcut for an Escape pressed in a field, unless the field has already used that press, such as the
+ * reply that Escape folds away.
+ */
+export function findFieldEscape(
+	event: Pick<KeyboardEvent, "key" | "defaultPrevented">,
+	shortcuts: ShortcutDefinition[],
+	claimedByShortcut = false,
+): ShortcutDefinition | undefined {
+	if (event.key !== "Escape" || isSpentKey(event, claimedByShortcut)) return undefined;
+	return shortcuts.find(({ key }) => ["escape", "esc"].includes(key.toLowerCase()));
 }
 
 /** A single printable character that is not a letter or digit, such as `#`, `/` or `€`. */

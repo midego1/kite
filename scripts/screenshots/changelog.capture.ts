@@ -2010,7 +2010,22 @@ const SHOTS: Shot[] = [
 				.getByRole("button", { name: /^More actions for/ })
 				.first()
 				.click();
-			await expect(page.getByRole("dialog").getByTestId("message-mailbox-label")).toBeVisible();
+			await expect(page.getByRole("dialog").locator(".row-sheet-mailbox")).toBeVisible();
+			return page;
+		},
+	},
+	{
+		// The new design's reader: a conversation with its mailing-list notice, the labelled tools and the reply row.
+		name: "2026-12-07-new-inbox-reader-light",
+		theme: "light",
+		viewport: { width: 1440, height: 860 },
+		open: async (page) => {
+			const message = await deliverDigest();
+			await page.goto(`/inbox/${message}?inbox=glass`);
+			await expect(page.getByRole("region", { name: "Mailing list" })).toBeVisible();
+			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
 			return page;
 		},
 	},
@@ -2061,6 +2076,37 @@ const READ_ONLY_SUBJECT = "Shift handover for the weekend";
  * to every mailbox: the shot borrows that session and only marks the Team mailbox read-only in the mailbox list,
  * which is all the reader's buttons look at (the server refuses the same actions for a real read-only share).
  */
+/** A two-message conversation from an invented mailing list; answers with the newest message's id. */
+async function deliverDigest(): Promise<string> {
+	const api = await apiContext(STORAGE_STATE);
+	const first = `<digest-1-${Date.now()}@northwind.test>`;
+	const mail = {
+		from: `"Open Source Weekly" <digest@northwind.test>`,
+		to: SUPPORT_ADDRESS,
+		headers: {
+			"List-Id": "Open Source Weekly <weekly.northwind.test>",
+			"List-Unsubscribe": "<https://northwind.test/leave>",
+		},
+	};
+	await deliverInbound(api, {
+		...mail,
+		subject: "Self-hosting notes",
+		messageId: first,
+		text: "Last week: how to check that a backup can be restored.",
+	});
+	const latest = await deliverInbound(api, {
+		...mail,
+		subject: "Re: Self-hosting notes",
+		inReplyTo: first,
+		text: "This week: moving a mail domain without losing a message.\n\nLower the TTL on your MX records a day before the move, keep the old server accepting mail until the new one answers, and check the sending records twice.",
+	});
+	// Read already: a cold dev server can leave the reader's own first "mark as read" unanswered, and the shot waits.
+	const read = await api.post("/api/messages/bulk", { data: { messageIds: [latest.id], action: "read" } });
+	expect(read.ok(), await read.text()).toBe(true);
+	await api.dispose();
+	return latest.id;
+}
+
 async function openReadOnlyMessage(page: Page): Promise<void> {
 	const api = await apiContext(STORAGE_STATE);
 	const found = await api.get(`/api/messages?${new URLSearchParams({ q: READ_ONLY_SUBJECT, limit: "1" })}`);

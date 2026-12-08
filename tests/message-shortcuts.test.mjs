@@ -22,7 +22,7 @@ await build({
 	logLevel: "silent",
 });
 
-const { reachableMessageShortcuts } = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
+const { messageShortcuts, reachableMessageShortcuts } = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 
 const shortcuts = [{ key: "e" }, { key: "y" }, { key: "#" }, { key: "r" }, { key: "a" }, { key: "f" }, { key: "u" }];
 
@@ -36,4 +36,16 @@ test("with rows checked in the list, archive (e/y) and trash (#) belong to that 
 		reachable.map((shortcut) => shortcut.key),
 		["r", "a", "f", "u"],
 	);
+});
+
+test("Escape closes the message only where the reader asks for it, and is the list's while rows are checked", () => {
+	const input = { status: "received", direction: "inbound", canReplyAll: false };
+	for (const name of ["runAction", "handleReply", "forward", "back"]) input[name] = () => {};
+	const keys = (items) => items.map((shortcut) => shortcut.key);
+	assert.equal(keys(messageShortcuts(input)).includes("Escape"), false);
+	let closed = 0;
+	const withClose = messageShortcuts({ ...input, close: () => closed++ });
+	withClose.find((shortcut) => shortcut.key === "Escape").action();
+	assert.equal(closed, 1);
+	assert.equal(keys(reachableMessageShortcuts(withClose, 1)).includes("Escape"), false);
 });

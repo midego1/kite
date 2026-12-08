@@ -19,7 +19,7 @@ await build({
 	target: "node22",
 	logLevel: "silent",
 });
-const { findChordMatch, findSequenceMatch, isBrowserChord, isModifierKey } = await import(
+const { findChordMatch, findFieldEscape, findSequenceMatch, isBrowserChord, isSpentKey } = await import(
 	pathToFileURL(join(bundleDirectory, "entry.mjs")).href
 );
 
@@ -40,9 +40,18 @@ test("a single key matches only when it is the whole buffer", () => {
 	assert.equal(findSequenceMatch([], shortcuts), undefined);
 });
 
+const spent = (key, defaultPrevented = false) => isSpentKey({ key, defaultPrevented });
+
 test("modifier keys are not steps of a sequence", () => {
-	for (const key of ["Shift", "control", "Alt", "meta", "AltGraph", "CapsLock"]) assert.equal(isModifierKey(key), true);
-	for (const key of ["g", "!", "?", "escape"]) assert.equal(isModifierKey(key), false);
+	for (const key of ["Shift", "control", "Alt", "meta", "AltGraph", "CapsLock"]) assert.equal(spent(key), true);
+	for (const key of ["g", "!", "?", "Escape"]) assert.equal(spent(key), false);
+});
+
+test("an Escape a popup has taken is not a shortcut; other handled keys still are", () => {
+	assert.equal(spent("Escape", true), true);
+	assert.equal(spent("e", true), false);
+	// Another shortcut listener claiming the press does not take it from the rest.
+	assert.equal(isSpentKey({ key: "Escape", defaultPrevented: true }, true), false);
 });
 
 test("a bare key is handled only when no Cmd, Ctrl or Alt chord is held", () => {
@@ -95,4 +104,12 @@ test("a Cmd/Ctrl chord matches only the modifiers its shortcut names", () => {
 		]),
 		undefined,
 	);
+});
+
+test("Escape in a field reaches the page only while the field has not used it", () => {
+	const shortcuts = [{ key: "e" }, { key: "Escape" }];
+	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: false }, shortcuts), shortcuts[1]);
+	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: true }, shortcuts), undefined);
+	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: true }, shortcuts, true), shortcuts[1]);
+	assert.equal(findFieldEscape({ key: "e", defaultPrevented: false }, shortcuts), undefined);
 });

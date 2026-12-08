@@ -1,15 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Cloud, ExternalLink } from "lucide-react";
-import { formatUserDate } from "@/lib/time/utils";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { MarkAsRead } from "@/components/mark-read";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
-import { ContactCard } from "@/components/contacts/contact-card";
-import { ContactAvatar } from "@/components/contacts/contact-avatar";
 import { MessageActions } from "@/components/message-actions/message-actions";
-import { READER_TOOLBAR_SPACER_ATTR } from "@/components/message-actions/use-reader-toolbar-overflow";
+import { useReaderActionState } from "@/components/message-actions/use-reader-action-state";
 import { MessageAttachmentViewer } from "@/components/message-attachment-viewer";
 import { MessageAttachmentsSection } from "@/components/messages/message-attachments-section";
 import { MessageDetailSkeleton } from "@/components/page-skeletons";
@@ -19,12 +15,17 @@ import { ConversationThread } from "@/components/messages/conversation-thread";
 import { MessageDetailNavigation } from "@/components/messages/message-detail-navigation";
 import { QuickReply } from "@/components/message-actions/quick-reply";
 import { AssistantButton } from "@/components/agent/assistant-button";
-import { MessageReadingHeaderButton } from "@/components/messages/message-reading-header-button";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { GlassStateNotices } from "@/components/messages/glass-state-notices";
+import { GlassThreadHeader } from "@/components/messages/glass-thread-header";
+import { useIsMobile } from "@/components/sidebar-mobile-utils";
+import { CloudFilesSection } from "./cloud-files-section";
+import { ReaderBar } from "./reader-bar";
+import { ReaderMessageHead } from "./reader-message-head";
 import { EmailBody } from "@/components/messages/email-body";
 import { RemoteImagesNotice } from "@/components/messages/email-html-frame";
 import { LinkifiedText } from "@/components/messages/linkified-text";
 import { ThreadMessageActions } from "@/components/messages/thread-message-actions";
-import { ViaAccountChip } from "@/components/messages/via-account-chip";
 import { useMessageThread } from "@/components/messages/use-message-thread";
 import { useLatestMessagesFirst } from "@/components/messages/use-latest-messages-first";
 import { useMessageListVisibility } from "@/components/messages/message-list-visibility";
@@ -40,7 +41,6 @@ import { InlineComposerHost, InlineReplyComposer } from "@/components/compose/in
 import { OneTimeCodeChip } from "@/components/messages/one-time-code-chip";
 import { SendStateBanner } from "@/components/messages/send-state-banner";
 import { ScreenerBanner } from "@/components/screener/screener-banner";
-import { RecipientList } from "@/components/messages/recipient-list";
 import { useShowFullRecipientAddresses } from "@/components/messages/use-show-full-recipient-addresses";
 import { useConversationView } from "@/components/messages/use-conversation-view";
 import { orderForPrint } from "@/components/messages/print/print-document-utils";
@@ -64,7 +64,6 @@ import { showsCurrentSummary } from "@/components/messages/thread-summary-utils"
 import { useT } from "@/lib/i18n/use-t";
 import { MailingListNotice } from "@/components/messages/mailing-list-notice";
 import { SenderAuthWarningNotice } from "@/components/messages/sender-auth-warning";
-import { SenderAuthBadge } from "@/components/messages/sender-auth-badge";
 import { deriveSenderAuthWarning } from "@/components/messages/sender-auth-warning-utils";
 
 /** The cached message when it can be shown before its request answers: it has its body. */
@@ -79,6 +78,8 @@ function shownFromCache(messageId: string): MessageDetailResponse | null {
  */
 export function MessageReader({ messageId }: { messageId: string }) {
 	const t = useT();
+	const glass = useGlassInbox();
+	const isMobile = useIsMobile();
 	const { selectedMailbox, mailboxes } = useSelectedMailbox();
 	// A message the list or an earlier open already holds shows at once; the request below fills in the rest.
 	const [data, setData] = useState<MessageDetailResponse | null>(() => shownFromCache(messageId));
@@ -99,6 +100,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const { scrollRef, handleScroll } = useMessageContentScroll(messageId, loading);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
+	const actionState = useReaderActionState(messageId);
 	const notesAction = useReaderNotesAction(notes);
 	const hideTriageSummary = showsCurrentSummary(summary.state, summary.hidden);
 	const threadTranslationState = translationAvailability(summary.state);
@@ -189,8 +191,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	// spamSignals and spoofedContact are only ever set on inbound mail, so a sent or draft message derives no warning.
 	const senderAuthWarning = deriveSenderAuthWarning(message.spamSignals, message.spoofedContact);
 	const toEntries = splitEmailAddressList(message.toAddr);
-	const ccEntries = splitEmailAddressList(message.ccAddr);
-	const bccEntries = splitEmailAddressList(message.bccAddr);
 	// The thread may or may not list the open message itself.
 	const threadSize = new Set([message.id, ...thread.messages.map((threadMessage) => threadMessage.id)]).size;
 	const bodyDisplay = shownBody.display;
@@ -210,38 +210,59 @@ export function MessageReader({ messageId }: { messageId: string }) {
 					])
 				: [printSource],
 	};
+	// The glass reader on a phone: the actions are a bar at the foot of the reader instead of in its toolbar.
+	const actionsBelow = glass && isMobile;
+	const actions = (
+		<MessageActions
+			messageId={message.id}
+			mailboxId={message.mailboxId}
+			senderAddress={message.fromAddr}
+			direction={message.direction}
+			status={message.status}
+			read={message.read}
+			unsubscribeUrl={data.unsubscribeUrl}
+			mailingList={data.mailingList}
+			subject={message.subject}
+			bodyText={body?.textBody}
+			ownAddress={ownAddress}
+			ownAddresses={ownAddresses}
+			message={message}
+			messageMeta={message}
+			bodyHtml={body?.htmlBody}
+			onSummarizeMessage={summary.summarizeMessage}
+			translate={translation.menu}
+			print={print}
+			notes={notesAction}
+			actionState={glass ? actionState : undefined}
+		/>
+	);
+	const messageMenu = (
+		<ThreadMessageActions
+			message={currentThreadMessage}
+			mailboxId={message.mailboxId}
+			ownAddress={ownAddress}
+			ownAddresses={ownAddresses}
+			starOnly={
+				!thread.messages.some((threadMessage) => threadMessage.id === message.id) ||
+				!thread.messages.some((threadMessage) => threadMessage.id !== message.id)
+			}
+			remoteImagesShown={!blockRemoteImages}
+			translate={translation.menu}
+		/>
+	);
+	const subject = translation.shown?.subject ?? message.subject ?? "(no subject)";
 	return (
 		<InlineComposerHost messageId={message.id}>
-			<div className="@container sticky top-0 z-40 flex min-h-14 items-center gap-1 border-b border-neutral-200 bg-white px-3">
-				<MessageReadingHeaderButton />
-				<MessageDetailNavigation messageId={message.id} unread={message.direction === "inbound" && !message.read} />
-				{/* On a phone this space goes to the reader toolbar instead (message-actions.tsx is `max-md:flex-1`
-				there). On desktop its width is the room the toolbar may still use (use-reader-toolbar-overflow.ts). */}
-				<span {...{ [READER_TOOLBAR_SPACER_ATTR]: "" }} className="min-w-0 flex-1 max-md:hidden" />
-				<SummarizeButton controller={summary} />
-				<MessageActions
-					messageId={message.id}
-					mailboxId={message.mailboxId}
-					senderAddress={message.fromAddr}
-					direction={message.direction}
-					status={message.status}
-					read={message.read}
-					unsubscribeUrl={data.unsubscribeUrl}
-					mailingList={data.mailingList}
-					subject={message.subject}
-					bodyText={body?.textBody}
-					ownAddress={ownAddress}
-					ownAddresses={ownAddresses}
-					message={message}
-					messageMeta={message}
-					bodyHtml={body?.htmlBody}
-					onSummarizeMessage={summary.summarizeMessage}
-					translate={translation.menu}
-					print={print}
-					notes={notesAction}
-				/>
-				<AssistantButton testId="assistant-button-reader" />
-			</div>
+			<ReaderBar
+				glass={glass}
+				actionsBelow={actionsBelow}
+				navigation={
+					<MessageDetailNavigation messageId={message.id} unread={message.direction === "inbound" && !message.read} />
+				}
+				summarize={<SummarizeButton controller={summary} />}
+				actions={actions}
+				assistant={<AssistantButton testId="assistant-button-reader" />}
+			/>
 
 			<div
 				ref={scrollRef}
@@ -251,255 +272,153 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			>
 				{!message.read && <MarkAsRead messageId={message.id} />}
 
-				<ReaderThreadHeader
-					subject={translation.shown?.subject ?? message.subject ?? "(no subject)"}
-					count={threadSize}
-					range={getThreadDateRange([
-						message.createdAt,
-						...thread.messages.map((threadMessage) => threadMessage.createdAt),
-					])}
-					participants={getThreadParticipants([
-						{ name: fromName, address: fromAddress },
-						...thread.messages.map((threadMessage) => ({
-							name: getConversationSender(threadMessage, currentAccountName),
-							address: getEmailAddress(threadMessage.fromAddr),
-						})),
-						...toEntries.map((entry) => ({ name: getEmailDisplayName(entry), address: getEmailAddress(entry) })),
-					])}
-					mailboxId={message.mailboxId}
-					ownAddress={ownAddress}
-					ownAddresses={ownAddresses}
-				/>
-				<OneTimeCodeChip code={oneTimeCode} alignWide={!isAnyPanelVisible} />
-				<ScreenerBanner message={message} mailbox={messageMailbox} alignWide={!isAnyPanelVisible} />
-				<SendStateBanner message={message} alignWide={!isAnyPanelVisible} />
-				<ThreadSummaryCard key={message.id} controller={summary} />
-				<ConversationNotes
-					controller={notes}
-					emails={[
-						...thread.messages.map((threadMessage) => ({
-							id: threadMessage.id,
-							sender: getConversationSender(threadMessage, currentAccountName),
-							createdAt: threadMessage.createdAt,
-						})),
-						{ id: message.id, sender: fromName, createdAt: message.createdAt },
-					]}
-				/>
-				<SenderAuthWarningNotice warning={senderAuthWarning} alignWide={!isAnyPanelVisible} />
-				<MailingListNotice
-					message={message}
-					mailingList={data.mailingList}
-					unsubscribeUrl={data.unsubscribeUrl}
-					alignWide={!isAnyPanelVisible}
-				/>
-				<ConversationThread
-					currentMessageId={message.id}
-					threadId={message.threadId}
-					position={latestMessagesFirst ? "after" : "before"}
-					messages={thread.messages}
-					mailboxId={message.mailboxId}
-					currentAccountName={currentAccountName}
-					ownAddress={ownAddress}
-					ownAddresses={ownAddresses}
-					latestMessagesFirst={latestMessagesFirst}
-					showFullRecipientAddresses={showFullRecipientAddresses}
-					expandedAll={threadExpanded}
-					onExpandedAllChange={setThreadExpanded}
-					hideTriageSummary={hideTriageSummary}
-					remoteImagesShownIds={remoteImagesShownIds}
-					onShowRemoteImages={showThreadRemoteImages}
-					translationAvailability={threadTranslationState}
-				/>
-				{/* Every message of the conversation is a section under a hairline, as in Zero's reader. */}
-				<article data-message-id={message.id} className="border-t border-neutral-200 px-4 py-6 sm:px-7">
-					<div className="w-full">
-						<div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 pb-5">
-							<div className="flex min-w-0 items-start gap-3">
-								<ContactAvatar
-									mailboxId={message.mailboxId}
-									address={message.fromAddr}
-									name={fromName}
-									// No avatar request for a sender who has none; a reply without the flag (an older server) still tries.
-									hasManagedAvatar={message.direction === "inbound" && message.fromContactHasAvatar !== false}
-									managedAvatarUrl={
-										message.direction === "outbound" && message.mailboxId
-											? `/api/mailboxes/${message.mailboxId}/avatar`
-											: undefined
-									}
-									className="mt-2"
-								/>
-								<div className="flex-1 min-w-0">
-									<p className="text-sm text-neutral-900 mt-1.25 flex flex-row items-center gap-1 w-full  overflow-hidden">
-										<b dir="auto" className="min-w-0 whitespace-nowrap">
-											<ContactCard
-												mailboxId={message.mailboxId}
-												address={message.fromAddr}
-												name={fromName}
-												ownAddress={ownAddress}
-												ownAddresses={ownAddresses}
-												tooltip={false}
-												triggerClassName="block max-w-full truncate rounded-sm text-start hover:underline"
-											>
-												{fromName}
-											</ContactCard>
-										</b>{" "}
-										<span dir="ltr" className="text-neutral-500 text-xs flex-1 overflow-hidden text-ellipsis min-w-0">
-											&lt;{fromAddress}&gt;
-										</span>
-										<SenderAuthBadge warning={senderAuthWarning} className="shrink-0" />
-									</p>
-									<p className="text-xs text-neutral-500">
-										{t("to")}{" "}
-										<RecipientList
-											entries={toEntries}
-											mailboxId={message.mailboxId}
-											style={showFullRecipientAddresses ? "full" : "address"}
-										/>
-									</p>
-									{ccEntries.length > 0 && (
-										<p className="text-xs text-neutral-500">
-											{t("cc")}{" "}
-											<RecipientList
-												entries={ccEntries}
-												mailboxId={message.mailboxId}
-												style={showFullRecipientAddresses ? "full" : "address"}
-											/>
-										</p>
-									)}
-									{bccEntries.length > 0 && (
-										<p className="text-xs text-neutral-500">
-											{t("bcc")}{" "}
-											<RecipientList
-												entries={bccEntries}
-												mailboxId={message.mailboxId}
-												style={showFullRecipientAddresses ? "full" : "address"}
-											/>
-										</p>
-									)}
-								</div>
-							</div>
-							<div className="flex shrink-0 items-center gap-2">
-								<ViaAccountChip
-									message={{
-										direction: message.direction,
-										via: message.via ?? thread.messages.find((entry) => entry.id === message.id)?.via,
-									}}
-									filter
-								/>
-								<p className="text-xs">
-									{formatUserDate(message.createdAt, {
-										month: "short",
-										day: "2-digit",
-										year: "numeric",
-										hour: "2-digit",
-										minute: "2-digit",
-									})}
-								</p>
-								<ThreadMessageActions
-									message={currentThreadMessage}
-									mailboxId={message.mailboxId}
-									ownAddress={ownAddress}
-									ownAddresses={ownAddresses}
-									starOnly={
-										!thread.messages.some((threadMessage) => threadMessage.id === message.id) ||
-										!thread.messages.some((threadMessage) => threadMessage.id !== message.id)
-									}
-									remoteImagesShown={!blockRemoteImages}
-									translate={translation.menu}
-								/>
-							</div>
-						</div>
-						<div className="prose mt-1 max-w-none text-neutral-900">
-							<MessageTranslationBar controller={translation} />
-							{shownBody.blockedRemoteImages > 0 && <RemoteImagesNotice onShow={showRemoteImages} />}
-							<EmailBody
-								key={message.id}
-								html={shownBody.html}
-								colours={shownBody.colours}
-								quotedHtml={shownBody.quotedHtml}
-								quotedColours={shownBody.quotedColours}
-								className="email-body mx-auto"
-								fallback={
-									<pre dir="auto" className="reading-text whitespace-pre-wrap text-sm text mx-auto">
-										<LinkifiedText text={shownText} />
-									</pre>
-								}
-							/>
-							{bodyDisplay.quotedContent.map((quotedContent) => (
-								<PreviousMessage
-									key={`${quotedContent.dateLine}-${quotedContent.content.slice(0, 24)}`}
-									message={quotedContent}
-								/>
-							))}
-						</div>
-						{cloudAttachmentResult.attachments.length > 0 && (
-							<section className="mt-6">
-								<h2 className="mb-2 text-sm text-neutral-500">
-									{t("Cloud files ({count})", { count: cloudAttachmentResult.attachments.length })}
-								</h2>
-								<div className="grid gap-2 sm:grid-cols-2">
-									{cloudAttachmentResult.attachments.map((attachment) => (
-										<a
-											key={attachment.id}
-											href={attachment.url}
-											target="_blank"
-											rel="noreferrer"
-											className="flex items-center gap-3 rounded-lg border border-neutral-200 p-3 text-start hover:border-blue-200 hover:bg-blue-50/40"
-										>
-											<Cloud className="h-5 w-5 shrink-0 text-blue-600" />
-											<span className="min-w-0 flex-1">
-												<span className="block truncate text-sm font-medium text-neutral-900">
-													{attachment.filename}
-												</span>
-												<span className="block text-xs text-neutral-500">
-													{t("Open from {provider}", { provider: attachment.provider })}
-												</span>
-											</span>
-											<ExternalLink className="h-4 w-4 shrink-0 text-neutral-400" aria-hidden="true" />
-											<span className="sr-only"> {t("(opens in a new tab)")}</span>
-										</a>
-									))}
-								</div>
-							</section>
-						)}
-						<MessageAttachmentsSection
-							attachments={attachments}
-							messageId={message.id}
-							mailboxId={message.mailboxId ?? null}
-							onPreview={setPreviewAttachment}
-						/>
-						<MessageReplyButtons
+				{/* In the glass design this is the reading column; classic draws no box for it. */}
+				<div className={glass ? "glass-thread" : "contents"}>
+					{glass ? (
+						<GlassThreadHeader subject={subject} count={threadSize} mailboxId={message.mailboxId} />
+					) : (
+						<ReaderThreadHeader
+							subject={subject}
+							count={threadSize}
+							range={getThreadDateRange([
+								message.createdAt,
+								...thread.messages.map((threadMessage) => threadMessage.createdAt),
+							])}
+							participants={getThreadParticipants([
+								{ name: fromName, address: fromAddress },
+								...thread.messages.map((threadMessage) => ({
+									name: getConversationSender(threadMessage, currentAccountName),
+									address: getEmailAddress(threadMessage.fromAddr),
+								})),
+								...toEntries.map((entry) => ({ name: getEmailDisplayName(entry), address: getEmailAddress(entry) })),
+							])}
 							mailboxId={message.mailboxId}
-							senderAddress={message.fromAddr}
-							direction={message.direction}
-							subject={message.subject}
-							bodyText={body?.textBody}
-							bodyHtml={body?.htmlBody}
 							ownAddress={ownAddress}
 							ownAddresses={ownAddresses}
-							message={message}
-							messageMeta={message}
 						/>
-					</div>
-				</article>
-				<ConversationThread
-					currentMessageId={message.id}
-					threadId={message.threadId}
-					position={latestMessagesFirst ? "before" : "after"}
-					messages={thread.messages}
-					mailboxId={message.mailboxId}
-					currentAccountName={currentAccountName}
-					ownAddress={ownAddress}
-					ownAddresses={ownAddresses}
-					latestMessagesFirst={latestMessagesFirst}
-					showFullRecipientAddresses={showFullRecipientAddresses}
-					expandedAll={threadExpanded}
-					onExpandedAllChange={setThreadExpanded}
-					hideTriageSummary={hideTriageSummary}
-					remoteImagesShownIds={remoteImagesShownIds}
-					onShowRemoteImages={showThreadRemoteImages}
-					translationAvailability={threadTranslationState}
-				/>
+					)}
+					<OneTimeCodeChip code={oneTimeCode} alignWide={!isAnyPanelVisible} />
+					<ScreenerBanner message={message} mailbox={messageMailbox} alignWide={!isAnyPanelVisible} />
+					<SendStateBanner message={message} alignWide={!isAnyPanelVisible} />
+					<GlassStateNotices message={message} />
+					<ThreadSummaryCard key={message.id} controller={summary} />
+					<ConversationNotes
+						controller={notes}
+						emails={[
+							...thread.messages.map((threadMessage) => ({
+								id: threadMessage.id,
+								sender: getConversationSender(threadMessage, currentAccountName),
+								createdAt: threadMessage.createdAt,
+							})),
+							{ id: message.id, sender: fromName, createdAt: message.createdAt },
+						]}
+					/>
+					<SenderAuthWarningNotice warning={senderAuthWarning} alignWide={!isAnyPanelVisible} />
+					<MailingListNotice
+						message={message}
+						mailingList={data.mailingList}
+						unsubscribeUrl={data.unsubscribeUrl}
+						alignWide={!isAnyPanelVisible}
+					/>
+					<ConversationThread
+						currentMessageId={message.id}
+						threadId={message.threadId}
+						position={latestMessagesFirst ? "after" : "before"}
+						messages={thread.messages}
+						mailboxId={message.mailboxId}
+						currentAccountName={currentAccountName}
+						ownAddress={ownAddress}
+						ownAddresses={ownAddresses}
+						latestMessagesFirst={latestMessagesFirst}
+						showFullRecipientAddresses={showFullRecipientAddresses}
+						expandedAll={threadExpanded}
+						onExpandedAllChange={setThreadExpanded}
+						hideTriageSummary={hideTriageSummary}
+						remoteImagesShownIds={remoteImagesShownIds}
+						onShowRemoteImages={showThreadRemoteImages}
+						translationAvailability={threadTranslationState}
+					/>
+					{/* Every message of the conversation is a section under a hairline, as in Zero's reader. */}
+					<article data-message-id={message.id} className="border-t border-neutral-200 px-4 py-6 sm:px-7">
+						<div className="w-full">
+							<ReaderMessageHead
+								glass={glass}
+								message={message}
+								via={message.via ?? thread.messages.find((entry) => entry.id === message.id)?.via}
+								fromName={fromName}
+								fromAddress={fromAddress}
+								toEntries={toEntries}
+								ownAddress={ownAddress}
+								ownAddresses={ownAddresses}
+								warning={senderAuthWarning}
+								fullRecipientAddresses={showFullRecipientAddresses}
+								menu={messageMenu}
+							/>
+							<div className="prose mt-1 max-w-none text-neutral-900">
+								<MessageTranslationBar controller={translation} />
+								{shownBody.blockedRemoteImages > 0 && <RemoteImagesNotice onShow={showRemoteImages} />}
+								<EmailBody
+									key={message.id}
+									html={shownBody.html}
+									colours={shownBody.colours}
+									quotedHtml={shownBody.quotedHtml}
+									quotedColours={shownBody.quotedColours}
+									className="email-body mx-auto"
+									fallback={
+										<pre dir="auto" className="reading-text whitespace-pre-wrap text-sm text mx-auto">
+											<LinkifiedText text={shownText} />
+										</pre>
+									}
+								/>
+								{bodyDisplay.quotedContent.map((quotedContent) => (
+									<PreviousMessage
+										key={`${quotedContent.dateLine}-${quotedContent.content.slice(0, 24)}`}
+										message={quotedContent}
+									/>
+								))}
+							</div>
+							<CloudFilesSection attachments={cloudAttachmentResult.attachments} />
+							<MessageAttachmentsSection
+								attachments={attachments}
+								messageId={message.id}
+								mailboxId={message.mailboxId ?? null}
+								onPreview={setPreviewAttachment}
+							/>
+							<MessageReplyButtons
+								senderName={fromName}
+								draft={message.status === "draft"}
+								mailboxId={message.mailboxId}
+								senderAddress={message.fromAddr}
+								direction={message.direction}
+								subject={message.subject}
+								bodyText={body?.textBody}
+								bodyHtml={body?.htmlBody}
+								ownAddress={ownAddress}
+								ownAddresses={ownAddresses}
+								message={message}
+								messageMeta={message}
+							/>
+						</div>
+					</article>
+					<ConversationThread
+						currentMessageId={message.id}
+						threadId={message.threadId}
+						position={latestMessagesFirst ? "before" : "after"}
+						messages={thread.messages}
+						mailboxId={message.mailboxId}
+						currentAccountName={currentAccountName}
+						ownAddress={ownAddress}
+						ownAddresses={ownAddresses}
+						latestMessagesFirst={latestMessagesFirst}
+						showFullRecipientAddresses={showFullRecipientAddresses}
+						expandedAll={threadExpanded}
+						onExpandedAllChange={setThreadExpanded}
+						hideTriageSummary={hideTriageSummary}
+						remoteImagesShownIds={remoteImagesShownIds}
+						onShowRemoteImages={showThreadRemoteImages}
+						translationAvailability={threadTranslationState}
+					/>
+				</div>
 				<MessageAttachmentViewer
 					attachment={previewAttachment}
 					messageId={message.id}
@@ -521,6 +440,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 					/>
 				}
 			/>
+			{actionsBelow && <div className="glass-reader-bottom">{actions}</div>}
 		</InlineComposerHost>
 	);
 }

@@ -899,5 +899,22 @@
 	"View": "العرض",
 	"List": "قائمة",
 	"Side by side is coming soon": "العرض جنبًا إلى جنب سيتوفر قريبًا",
-	"Side by side": "جنبًا إلى جنب"
+	"Side by side": "جنبًا إلى جنب",
+	"No message open": "لا توجد رسالة مفتوحة",
+	"Choose a message from the list.": "اختر رسالة من القائمة.",
+	"With the keyboard, J and K move through the list and Enter opens a message.": "باستخدام لوحة المفاتيح، يتنقل المفتاحان J وK في القائمة ويفتح مفتاح Enter الرسالة.",
+	"Draft.": "مسودة.",
+	"Continue writing": "متابعة الكتابة",
+	"Not sent yet.": "لم تُرسل بعد.",
+	"Snoozed.": "مؤجّلة.",
+	"Move to Inbox now": "نقل إلى البريد الوارد الآن",
+	"Returns to the Inbox on {date}.": "تعود إلى البريد الوارد في {date}.",
+	"Mailing list.": "قائمة بريدية.",
+	"New sender.": "مرسل جديد.",
+	"New sender": "مرسل جديد",
+	"Approve": "موافقة",
+	"Deny": "رفض",
+	"{address} has not written to this mailbox before.": "لم يسبق أن راسل {address} صندوق البريد هذا.",
+	"Approve them to let their mail into the Inbox, or deny them to block it.": "وافق على المرسل ليصل بريده إلى البريد الوارد، أو ارفضه لحظره.",
+	"Someone with full access to this mailbox can approve or deny them.": "يمكن لشخص لديه وصول كامل إلى صندوق البريد هذا أن يوافق على المرسل أو يرفضه."
 }

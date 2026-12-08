@@ -5,8 +5,11 @@ import type { MailingListInfo } from "@/lib/email/mailing-list-types";
 import type { ReactNode } from "react";
 import type { ReaderPrint } from "@/components/messages/print/print-menu-types";
 import type { MessageTranslateMenu } from "@/components/messages/message-translation-types";
+import type { ReaderActionState } from "./reader-tools-types";
 
 export type MessageActionsProps = {
+	/** Held by the reader where these actions can move between two places; otherwise they hold it themselves. */
+	actionState?: ReaderActionState;
 	messageId: string;
 	mailboxId: string | null;
 	senderAddress: string;

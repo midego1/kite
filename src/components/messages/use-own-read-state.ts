@@ -16,6 +16,7 @@ type ReadState = { read: boolean; threadUnread?: number };
 export function useOwnReadState<Row extends ReadState>(row: Row) {
 	const [own, setOwn] = useState<ReadState & { row: Row; request: object | null }>();
 	const latestRow = useRef(row);
+	const latestRequest = useRef<object | null>(null);
 	useLayoutEffect(() => {
 		latestRow.current = row;
 	});
@@ -24,10 +25,11 @@ export function useOwnReadState<Row extends ReadState>(row: Row) {
 
 	/**
 	 * Shows `next` at once. Call what it returns when the request has answered: `false` puts the earlier value back.
-	 * A request that answers after a later change of this row's changes nothing.
+	 * A request that answers after a later change of this row's changes nothing, and is told so with `false`.
 	 */
 	function change(next: ReadState) {
 		const request = {};
+		latestRequest.current = request;
 		const previous = { read, threadUnread };
 		setOwn({ read: next.read, threadUnread: next.threadUnread, row, request });
 		return (landed: boolean) => {
@@ -35,6 +37,7 @@ export function useOwnReadState<Row extends ReadState>(row: Row) {
 			setOwn((current) =>
 				current?.request === request ? { ...(landed ? current : previous), row: settledOn, request: null } : current,
 			);
+			return latestRequest.current === request;
 		};
 	}
 

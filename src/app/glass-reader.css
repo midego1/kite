@@ -1,0 +1,606 @@
+/* The reader of the glass inbox: the sheet's two states, the toolbar and phone bar, the reading column, notices,
+   messages, the reply row and the empty pane. The tokens are in glass.css. Unlayered, so these rules win over utility
+   classes on the same element.
+
+   The toolbar and the reading column are both `reader` containers: tools drop their words at 38.4rem, notices stack
+   their actions at 32rem, and the column tightens at 27rem. */
+
+/* ---------- the sheet: clear with nothing open, frosted while there is something to read ---------- */
+
+:root[data-inbox="glass"] [data-glass-reader] {
+	color: var(--ink);
+}
+
+:root[data-inbox="glass"] [data-glass-reader="split"] {
+	transition:
+		border-color 0.35s var(--ease),
+		box-shadow 0.35s var(--ease);
+}
+
+:root[data-inbox="glass"] [data-glass-reader="split"]::before {
+	transition:
+		background-color 0.35s var(--ease),
+		box-shadow 0.35s var(--ease),
+		-webkit-backdrop-filter 0.35s var(--ease),
+		backdrop-filter 0.35s var(--ease);
+}
+
+/* The same functions in both states, so the frost can be eased in and out. */
+:root[data-inbox="glass"] [data-glass-reader][data-glass-sheet="near"] {
+	--sheet-backdrop: blur(var(--blur)) saturate(1.6) brightness(1);
+}
+
+:root[data-inbox="glass"] [data-glass-reader][data-glass-sheet="clear"] {
+	--sheet-backdrop: blur(0px) saturate(1.2) brightness(1.03);
+}
+
+/* In one column the reader lies on the page's own sheet, which then reads as bright as the reader's. Its classic
+   fill would cover that glass. */
+:root[data-inbox="glass"] [data-glass-sheet="middle"]:has([data-glass-reader="single"]) {
+	--sheet-fill: var(--glass-reader);
+}
+
+:root[data-inbox="glass"] [data-glass-reader="single"] {
+	background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-inbox="glass"] [data-glass-reader="split"],
+	:root[data-inbox="glass"] [data-glass-reader="split"]::before {
+		transition: none;
+	}
+}
+
+/* ---------- toolbar and phone bar ---------- */
+
+:root[data-inbox="glass"] .glass-reader-bar {
+	container: reader / inline-size;
+	min-height: 3.5rem;
+	gap: 0.25rem;
+	padding-inline: 0.625rem;
+	border-width: 0;
+	background: transparent;
+	box-shadow: 0 1px 0 var(--hair);
+}
+
+/* The room the toolbar may still use, also where the classic row hides it. */
+:root[data-inbox="glass"] .glass-reader-bar > [data-reader-toolbar-spacer] {
+	display: block;
+}
+
+/* On a phone the actions are below, so the spacer alone pushes previous and next to the end. */
+:root[data-inbox="glass"] .glass-reader-bar [data-reader-nav] {
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .reader-toolbar {
+	color: var(--ink-2);
+	gap: 0.25rem;
+}
+
+:root[data-inbox="glass"] .reader-toolbar button {
+	position: relative;
+	height: var(--control);
+	min-width: var(--control);
+	border: 1px solid transparent;
+	border-radius: var(--r-ctl);
+	background-color: transparent;
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .reader-toolbar button:not([data-labelled]) {
+	width: var(--control);
+}
+
+:root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
+	gap: 0.4375rem;
+	padding-inline: 0.5625rem;
+	border-color: var(--hair-strong);
+	background-color: var(--chip);
+	color: var(--ink);
+	font-size: 0.9375rem;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+:root[data-inbox="glass"] .reader-toolbar button:hover:not(:disabled) {
+	background-color: var(--chip-hover);
+	color: var(--ink);
+}
+
+:root[data-inbox="glass"] .reader-toolbar button[data-tone="danger"],
+:root[data-inbox="glass"] .reader-toolbar button[data-tone="danger"]:hover:not(:disabled) {
+	color: var(--warn);
+}
+
+:root[data-inbox="glass"] .reader-toolbar button:disabled {
+	opacity: 0.4;
+}
+
+@container reader (max-width: 38.4rem) {
+	:root[data-inbox="glass"] .glass-reader-bar :is([data-summarize-button], [data-testid="summarize-ai-off"]) > span {
+		display: none;
+	}
+
+	:root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
+		width: var(--control);
+		justify-content: center;
+		padding-inline: 0;
+	}
+
+	:root[data-inbox="glass"] .glass-tool-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+/* The tightest reader: less air, and the Assistant is left to the menu column, which holds it too. */
+@container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-reader-bar [data-reader-assistant] {
+		display: none;
+	}
+}
+
+/* With a mouse there, Summarize and previous and next close up too, so Snooze keeps its place beside the other three. */
+@media (pointer: fine) {
+	@container reader (max-width: 27rem) {
+		:root[data-inbox="glass"] .glass-reader-bar [data-reader-nav] {
+			gap: 0;
+		}
+
+		:root[data-inbox="glass"] .glass-reader-bar [data-reader-nav] button {
+			width: 1.75rem;
+		}
+
+		:root[data-inbox="glass"] .glass-reader-bar :is([data-summarize-button], [data-testid="summarize-ai-off"]) {
+			width: 1.875rem;
+			padding-inline: 0;
+		}
+	}
+}
+
+:root[data-inbox="glass"] .glass-reader-bottom {
+	display: flex;
+	flex-shrink: 0;
+	padding-block: 0.25rem calc(0.25rem + env(safe-area-inset-bottom));
+	padding-inline: 0.25rem;
+	border-block-start: 1px solid var(--hair);
+}
+
+:root[data-inbox="glass"] .glass-reader-bottom .reader-toolbar {
+	flex: 1;
+	justify-content: space-around;
+}
+
+:root[data-inbox="glass"] .glass-reader-bottom .reader-toolbar button[data-labelled] {
+	width: var(--control-touch);
+	justify-content: center;
+	padding-inline: 0;
+	border-color: transparent;
+	background-color: transparent;
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .glass-reader-bottom .glass-tool-label {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+:root[data-inbox="glass"] .glass-reader-bottom .reader-toolbar button:not([data-labelled]),
+:root[data-inbox="glass"] .glass-reader-bottom .reader-toolbar button[data-labelled] {
+	width: var(--control-touch);
+	height: var(--control-touch);
+}
+
+@media (pointer: coarse) {
+	:root[data-inbox="glass"] .reader-toolbar button {
+		height: var(--control-touch);
+		min-width: var(--control-touch);
+	}
+
+	:root[data-inbox="glass"] .reader-toolbar button:not([data-labelled]) {
+		width: var(--control-touch);
+	}
+}
+
+/* ---------- the reading column ---------- */
+
+:root[data-inbox="glass"] [data-glass-reader] [data-reader-scroll] {
+	scrollbar-color: var(--hair-strong) transparent;
+}
+
+/* A newly opened conversation settles into place. */
+:root[data-inbox="glass"] .glass-thread {
+	container: reader / inline-size;
+	max-width: 44rem;
+	padding-block: 1.75rem 3rem;
+	animation: glass-settle 0.35s var(--ease);
+}
+
+@keyframes glass-settle {
+	from {
+		opacity: 0.35;
+		transform: translateY(0.5rem);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-inbox="glass"] .glass-thread {
+		animation: none;
+	}
+}
+
+/* Every block of the reader keeps one margin: its own horizontal padding is for the classic, full-width pane. */
+:root[data-inbox="glass"] .glass-thread > * {
+	margin-inline: 2.25rem;
+}
+
+:root[data-inbox="glass"] .glass-thread > :not([data-glass-notice]) {
+	padding-inline: 0;
+}
+
+@container reader (max-width: 32rem) {
+	:root[data-inbox="glass"] .glass-thread > * {
+		margin-inline: 1.5rem;
+	}
+}
+
+@container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-thread > * {
+		margin-inline: 1rem;
+	}
+}
+
+:root[data-inbox="glass"] .glass-thread-head {
+	margin-block-end: 1.25rem;
+}
+
+:root[data-inbox="glass"] .glass-thread-subject {
+	font-size: 1.625rem;
+	font-weight: 700;
+	line-height: 1.2;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+
+@container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-thread-subject {
+		font-size: 1.375rem;
+	}
+}
+
+:root[data-inbox="glass"] .glass-thread-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem 0.875rem;
+	margin-block-start: 0.5rem;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+}
+
+:root[data-inbox="glass"] .glass-thread-box {
+	display: inline-flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.375rem;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+/* ---------- notices and buttons ---------- */
+
+:root[data-inbox="glass"] .glass-notice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin-block-end: 1rem;
+	padding: 0.625rem 0.75rem;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background: var(--notice-wash);
+	color: var(--ink);
+	font-size: 0.9375rem;
+	line-height: 1.5;
+}
+
+:root[data-inbox="glass"] .glass-notice-icon {
+	width: 1.125rem;
+	height: 1.125rem;
+	color: var(--indigo);
+}
+
+:root[data-inbox="glass"] .glass-notice-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+:root[data-inbox="glass"] .glass-notice-text > p {
+	display: inline;
+}
+
+:root[data-inbox="glass"] .glass-notice-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+}
+
+:root[data-inbox="glass"] .glass-notice[data-glass-notice="warn"] {
+	border-color: var(--warn);
+	background: var(--warn-wash);
+}
+
+:root[data-inbox="glass"] .glass-notice[data-glass-notice="warn"] :is(.glass-notice-icon, strong) {
+	color: var(--warn);
+}
+
+@container reader (max-width: 32rem) {
+	:root[data-inbox="glass"] .glass-notice {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+
+	:root[data-inbox="glass"] .glass-notice-actions {
+		grid-column: 2;
+		justify-self: start;
+	}
+}
+
+:root[data-inbox="glass"] .glass-btn {
+	display: inline-flex;
+	max-width: 100%;
+	height: var(--control);
+	align-items: center;
+	justify-content: center;
+	gap: 0.5rem;
+	padding-inline: 0.875rem;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	box-shadow: none;
+	color: var(--ink);
+	font-size: 0.9375rem;
+	font-weight: 500;
+	white-space: nowrap;
+	transition: background-color 0.15s;
+}
+
+:root[data-inbox="glass"] .glass-btn:hover:not(:disabled) {
+	background-color: var(--chip-hover);
+	color: var(--ink);
+}
+
+:root[data-inbox="glass"] .glass-btn:disabled {
+	opacity: 0.5;
+}
+
+:root[data-inbox="glass"] .glass-icon-btn {
+	width: var(--control);
+	height: var(--control);
+	border-radius: var(--r-ctl);
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .glass-icon-btn:hover {
+	background-color: var(--chip-hover);
+	color: var(--ink);
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+	:root[data-inbox="glass"] .glass-btn {
+		height: var(--control-touch);
+	}
+
+	:root[data-inbox="glass"] .glass-icon-btn {
+		width: var(--control-touch);
+		height: var(--control-touch);
+	}
+}
+
+/* ---------- messages ---------- */
+
+:root[data-inbox="glass"] .glass-thread > article {
+	border-block-start-color: var(--hair);
+	padding-block: 1rem 1.25rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 0.25rem 0.75rem;
+	margin-block-end: 1rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-head dl {
+	display: grid;
+	min-width: 0;
+	flex: 1 1 14rem;
+	gap: 0.125rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-head dl > div {
+	display: grid;
+	grid-template-columns: 3rem minmax(0, 1fr);
+	align-items: baseline;
+	gap: 0.5rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-head dt {
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-head dd {
+	font-size: 0.9375rem;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+:root[data-inbox="glass"] .glass-msg-head [data-head-row="from"] dd > b {
+	display: inline-block;
+	max-width: 100%;
+	vertical-align: bottom;
+}
+
+:root[data-inbox="glass"] .glass-msg-head [data-head-row="from"] dd > span[dir="ltr"] {
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .glass-msg-aside {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+/* Earlier and later messages: folded to one line of sender, preview and time. */
+:root[data-inbox="glass"] .glass-msg {
+	border-block-start-color: var(--hair);
+	background: transparent;
+	padding-inline: 0;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"]:hover {
+	background: var(--row-hover);
+}
+
+:root[data-inbox="glass"] .glass-msg-avatar {
+	display: none;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-line {
+	min-height: 2.75rem;
+	flex-wrap: nowrap;
+	align-items: center;
+	padding-block: 0;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-toggle {
+	min-height: 2.75rem;
+	flex-basis: 0;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-text {
+	display: grid;
+	grid-template-columns: 8.5rem minmax(0, 1fr);
+	align-items: baseline;
+	gap: 0.75rem;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-who {
+	min-width: 0;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-from {
+	margin: 0;
+	font-weight: 500;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"][data-unread="true"] .glass-msg-from {
+	font-weight: 700;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-snip {
+	font-size: 0.9375rem;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-when {
+	margin: 0;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+}
+
+@container reader (max-width: 32rem) {
+	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-text {
+		grid-template-columns: 6rem minmax(0, 1fr);
+	}
+}
+
+/* Too narrow for the sender, the preview and the date on one line: the date takes a line of its own. */
+@container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-line {
+		flex-wrap: wrap;
+	}
+
+	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-toggle {
+		flex-basis: 70%;
+	}
+
+	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-when {
+		order: 1;
+		flex-basis: 100%;
+		padding-block-end: 0.5rem;
+	}
+}
+
+:root[data-inbox="glass"] .glass-reply-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-block-start: 1.5rem;
+	padding-block-start: 1.25rem;
+	border-block-start: 1px solid var(--hair);
+}
+
+/* ---------- nothing open ---------- */
+
+:root[data-inbox="glass"] .glass-reader-empty {
+	display: flex;
+	height: 100%;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 1rem;
+	overflow-y: auto;
+	padding: 1rem;
+}
+
+:root[data-inbox="glass"] .glass-reader-cards {
+	display: grid;
+	width: 100%;
+	max-width: 30rem;
+	gap: 0.75rem;
+	align-self: flex-end;
+}
+
+:root[data-inbox="glass"] .glass-float-card:empty {
+	display: none;
+}
+
+/* A card on clear glass carries its own near-solid fill: the sky behind it would not hold its text. */
+:root[data-inbox="glass"] .glass-float-card > * {
+	border: 1px solid var(--edge);
+	border-radius: var(--r-float);
+	background-color: var(--glass-float);
+	box-shadow: 0 14px 30px -16px var(--shade);
+}
+
+:root[data-inbox="glass"] .glass-reader-hint {
+	max-width: 23rem;
+	margin-block-start: auto;
+	padding: 0.875rem 1rem 1rem;
+	border: 1px solid var(--edge);
+	border-radius: var(--r-float);
+	background: var(--glass-float);
+	box-shadow: 0 14px 30px -16px var(--shade);
+}
+
+:root[data-inbox="glass"] .glass-reader-hint h2 {
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.3;
+}
+
+:root[data-inbox="glass"] .glass-reader-hint p {
+	margin-block-start: 0.25rem;
+	color: var(--ink-2);
+	line-height: 1.6;
+}

@@ -51,6 +51,8 @@ export type MessageListRowProps = {
 	 */
 	onRowClick?: (messageId: string, modifiers: RowClickModifiers | null) => void;
 	onMessageAction: (messageId: string, action: RowMessageAction, folderId?: string) => Promise<void>;
+	/** The request that marks an opened row read has landed. */
+	onOpenedRead?: (message: Message, threadUnread: number | undefined) => void;
 	dragMessageIds: string[];
 };
 

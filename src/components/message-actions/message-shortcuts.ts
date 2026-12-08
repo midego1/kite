@@ -13,6 +13,8 @@ type MessageShortcutInput = {
 	forward: () => unknown;
 	canReplyAll: boolean;
 	back: () => void;
+	/** Escape, bound by the glass reader only. */
+	close?: () => void;
 	/** Prints the open message (or its conversation) instead of the app page. */
 	print?: () => void;
 };
@@ -26,6 +28,7 @@ export function messageShortcuts({
 	forward,
 	canReplyAll,
 	back,
+	close,
 	print,
 }: MessageShortcutInput): ShortcutDefinition[] {
 	const archive = () => {
@@ -61,6 +64,8 @@ export function messageShortcuts({
 		// Shift+U is "mark as unread" in the list beside the reader.
 		{ key: "u", unshifted: true, label: t("Back to List"), category: "Navigation", action: back },
 	];
+	// With rows checked, Escape is the list's: it clears the selection.
+	if (close) shortcuts.push({ key: "Escape", label: t("Back to List"), category: "Navigation", action: close });
 	// Ctrl+P on Windows and Linux, Cmd+P on a Mac: the reader prints the message, not the app around it.
 	if (print)
 		shortcuts.push({
@@ -73,10 +78,10 @@ export function messageShortcuts({
 	return shortcuts;
 }
 
-const LIST_SELECTION_SHORTCUT_KEYS = ["e", "y", "#"];
+const LIST_SELECTION_SHORTCUT_KEYS = ["e", "y", "#", "Escape"];
 
 /**
- * With rows checked in the list beside it, e/y (archive) and # (trash) belong to that selection (the list's
+ * With rows checked in the list beside it, e/y (archive), # (trash) and Escape belong to that selection (the list's
  * own hotkeys), not to this one open, unchecked message; reply/forward/report spam/print/back stay on.
  */
 export function reachableMessageShortcuts(

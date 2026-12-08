@@ -252,7 +252,9 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 					<OpenRowContext.Provider value={rowLookup.lookup}>
 						<GlassSheet
 							as="section"
-							depth="near"
+							// Frosted while there is something to read, clear glass with nothing open (`glass-reader.css`).
+							depth={visibleMessageId || updateReaderOpen ? "near" : "clear"}
+							data-glass-reader={split ? "split" : "single"}
 							// In one column it lies on the page's own sheet.
 							enabled={split}
 							// A flex item of its panel: it fills the panel's height by stretching, without a percentage height to resolve.

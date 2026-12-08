@@ -2,11 +2,19 @@
 
 import { useEffect, useRef } from "react";
 import type { ShortcutDefinition } from "./types";
-import { findChordMatch, findSequenceMatch, isBrowserChord, isModifierKey } from "./use-hotkeys-utils";
+import { findChordMatch, findFieldEscape, findSequenceMatch, isBrowserChord, isSpentKey } from "./use-hotkeys-utils";
 
 /** Where bare-key shortcuts never fire; mark other areas that own their keys with `data-shortcuts-off`. */
 const SHORTCUT_FREE_ZONES =
 	'[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-shortcuts-off]';
+
+/** Presses a shortcut has already acted on, which every other listener may still act on too. */
+const claimedByShortcut = new WeakSet<KeyboardEvent>();
+
+function claim(event: KeyboardEvent) {
+	claimedByShortcut.add(event);
+	event.preventDefault();
+}
 
 interface UseHotkeysOptions {
 	enabled?: boolean;
@@ -84,16 +92,11 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 			}
 
 			if (isInput) {
-				if (e.key === "Escape") {
-					const esc = shortcutsRef.current.find(
-						(s) => s.key.toLowerCase() === "escape" || s.key.toLowerCase() === "esc",
-					);
-					if (esc) esc.action();
-				}
+				findFieldEscape(e, shortcutsRef.current, claimedByShortcut.has(e))?.action();
 				return;
 			}
 
-			if (isModifierKey(key)) return;
+			if (isSpentKey(e, claimedByShortcut.has(e))) return;
 
 			// Sequences match on bare keys, so the `g` of Cmd+G must not start `g i`.
 			if (isBrowserChord(e)) {
@@ -129,7 +132,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 			const sequenceMatch = findSequenceMatch(sequenceBufferRef.current, shortcutsRef.current);
 
 			if (sequenceMatch && matchModifiers(e, sequenceMatch)) {
-				e.preventDefault();
+				claim(e);
 				sequenceBufferRef.current = [];
 				sequenceMatch.action();
 				return;
@@ -145,7 +148,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 			});
 
 			if (singleMatch) {
-				e.preventDefault();
+				claim(e);
 				sequenceBufferRef.current = [];
 				singleMatch.action();
 			}

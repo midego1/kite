@@ -9,6 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip } from "@/components/ui/tooltip";
 import { setMessageDragData } from "@/lib/messages/drag-utils";
 import { useT } from "@/lib/i18n/use-t";
+import { GlassSheetMailboxTag } from "./glass-mailbox-tag";
 import { GlassReadMark } from "./glass-read-mark";
 import { readMarkLabel, rowReadCounts } from "./glass-row-utils";
 import { MessageListRowActions } from "./message-list-row-actions";
@@ -183,7 +184,7 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 					party={row.party}
 					onAction={row.runRowAction}
 					// The row's tag can be a swatch alone; the sheet says the mailbox in words.
-					mailbox={props.mailboxLabel}
+					mailbox={props.mailboxLabel ? <GlassSheetMailboxTag mailboxId={message.mailboxId} /> : null}
 					star={row.starToggle ? { starred: row.starred, icon: Star, onToggle: row.toggleStar } : undefined}
 					compact
 					className="glass-row-more"

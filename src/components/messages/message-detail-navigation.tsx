@@ -3,7 +3,8 @@
 import { useOptionalMailSearch } from "@/components/mail-search/mail-search-context";
 import { useViewHref } from "@/components/mail-search/use-view-href";
 import { createContext, useCallback, useContext, useEffect, useEffectEvent, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
@@ -103,6 +104,7 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 	const openHref = useOpenMessageHref();
 	const viewHref = useViewHref();
 	const { shortcutsEnabled } = useShortcuts();
+	const glass = useGlassInbox();
 	const recordUnread = context?.recordUnread;
 	useEffect(() => {
 		if (unread) recordUnread?.(messageId);
@@ -132,9 +134,12 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 		},
 	);
 	if (!context) return null;
+	// The glass reader steps up and down the list; the classic one left and right.
+	const Newer = glass ? ChevronUp : ChevronLeft;
+	const Older = glass ? ChevronDown : ChevronRight;
 
 	return (
-		<div className="flex shrink-0 items-center gap-1 text-neutral-500">
+		<div className="flex shrink-0 items-center gap-1 text-neutral-500" data-reader-nav>
 			<Tooltip label={shortcutsEnabled ? t("Newer email (k)") : t("Newer email")}>
 				<Button
 					type="button"
@@ -144,7 +149,7 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 					disabled={!previousId}
 					onClick={() => open(previousId)}
 				>
-					<ChevronLeft size={18} className="rtl:-scale-x-100" />
+					<Newer size={18} className={glass ? undefined : "rtl:-scale-x-100"} />
 				</Button>
 			</Tooltip>
 			<Tooltip label={shortcutsEnabled ? t("Older email (j)") : t("Older email")}>
@@ -156,7 +161,7 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 					disabled={!nextId}
 					onClick={() => open(nextId)}
 				>
-					<ChevronRight size={18} className="rtl:-scale-x-100" />
+					<Older size={18} className={glass ? undefined : "rtl:-scale-x-100"} />
 				</Button>
 			</Tooltip>
 		</div>

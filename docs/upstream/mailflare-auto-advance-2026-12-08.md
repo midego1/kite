@@ -27,6 +27,9 @@ Differences from upstream:
 - Only to a message the list shows. Newer and Older walk the folder without the list's search, Unread only or search
   by meaning, so the reader goes on only when the next message is among the list's loaded rows (or a message one of
   them stands for, `useOpenRowBridge`) and closes otherwise: a second e must never archive mail the person never saw.
+- Only where the list and the reader are on screen together. In one column (phones, and the **No split** reading
+  pane) the list is not mounted while a message is open, so nothing publishes its loaded rows and the reader closes
+  back to the list as before, which is also where the person sees what is next.
 - Only the reader's own actions advance (they mark the left-view event `fromReader`). A row's buttons, a selection,
   a drop on a folder and the phishing warning still close the reader, and Snooze and Block close it too.
 - The address is replaced, not pushed, so Back does not lead to the message that left. Undo puts the message back in

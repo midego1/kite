@@ -7,7 +7,7 @@ A passkey counts as both steps of a sign-in. Your device always checks it is you
 ## Adding a passkey
 
 1. Open [Settings → Security](/settings/security) and find **Passkeys**.
-2. Click **Add a passkey**, give it a name if you like (for example "Work laptop"), and click **Continue**. Kite asks you to confirm it is you with your password, a code from your authenticator app when two-factor authentication is on, or a passkey you already have, unless you did so in the last 10 minutes.
+2. Click **Add a passkey**, give it a name if you like (for example "Work laptop"), and click **Continue**. Kite asks you to confirm it is you with your password or a passkey you already have, unless you did so in the last 10 minutes. When two-factor authentication is on, the password is not enough: confirm with a code from your authenticator app or a passkey, because a passkey signs you in without the code.
 3. Follow your browser's prompt. It saves the passkey on this device, in your password manager, or on a security key you plug in or tap.
 
 You can add up to 20 passkeys, for example one per device. Kite emails you whenever a passkey is added or removed (to your recovery address when you set one), so a change you did not make stands out. Passkeys saved in iCloud Keychain, Google Password Manager or a password manager are synced to your other devices and are marked **Synced** in the list.
@@ -20,13 +20,13 @@ Passkeys belong to the address you open Kite at. When an administrator sets the 
 
 ## Removing a passkey
 
-In [Settings → Security](/settings/security), click **Remove** next to the passkey and confirm it is you (password, authenticator code or a passkey). It stops working at once. Also delete it from your device or password manager, which Kite cannot do for you.
+In [Settings → Security](/settings/security), click **Remove** next to the passkey and confirm it is you (password or a passkey; with two-factor authentication on, an authenticator code or a passkey). It stops working at once. Also delete it from your device or password manager, which Kite cannot do for you.
 
 The list shows when each passkey was added and last used, so you can spot and remove ones you no longer recognise.
 
 ## Lost your devices?
 
-Sign in with your password. Resetting your password with a reset link also removes all your passkeys, so only the new password opens your account; add your passkeys again afterwards. If two-factor authentication is on and you lost your authenticator app and recovery codes as well, ask an administrator: under **Accounts → (your account) → Password**, **Reset two-factor and passkeys** turns off your authenticator app, deletes your recovery codes and passkeys, and signs you out everywhere. The administrator confirms with their own password, and you get an email about it. You then sign in with your password and set things up again.
+Sign in with your password. Resetting your password with a reset link also removes all your passkeys, so only the new password opens your account; add your passkeys again afterwards. If two-factor authentication is on and you lost your authenticator app and recovery codes as well, ask an administrator: under **Accounts → (your account) → Password**, **Reset two-factor and passkeys** turns off your authenticator app, deletes your recovery codes and passkeys, and signs you out everywhere. The administrator confirms with their own password (or, when their own account uses two-factor authentication, their authenticator code or a passkey), and you get an email about it. You then sign in with your password and set things up again.
 
 ## For administrators
 

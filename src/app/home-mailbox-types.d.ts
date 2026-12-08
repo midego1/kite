@@ -34,6 +34,8 @@ export type HomePerson = {
 
 export type HomeSample = {
 	sender: HomePerson;
+	/** The time the list shows, as an invented example. */
+	when: string;
 	/** A drafted reply the app suggests; nothing is sent. */
 	suggestion?: { title: string; text: string; action: string };
 	/** The sender is new: the Screener holds them until you decide. */
@@ -54,6 +56,8 @@ export type HomeMailboxProps = {
 	headline: string;
 };
 
+export type HomePutAway = "archive" | "delete" | "snooze";
+
 export type HomeMailboxState = {
 	view: HomeViewId;
 	openId: string | null;
@@ -69,8 +73,10 @@ export type HomeMailboxState = {
 	decided: string[];
 	/** Denied senders' example mails: they leave the Inbox. */
 	denied: string[];
-	/** The counter makes every toast a new value, so a repeated text still restarts the expiry timer. */
-	toast: { text: string; n: number } | null;
+	/** Emails archived, deleted or snoozed: gone from the lists until Undo or until they are opened by their link. */
+	removed: string[];
+	/** The counter makes every toast a new value, so a repeated text still restarts the expiry timer. `undo` is the email it can bring back. */
+	toast: { text: string; n: number; undo?: string } | null;
 	contactCard: { address: string; left: number } | null;
 };
 
@@ -84,6 +90,8 @@ export type HomeMailboxAction =
 	  }
 	| { type: "search"; text: string }
 	| { type: "star"; id: string }
+	| { type: "putAway"; id: string; how: HomePutAway }
+	| { type: "undo"; id: string }
 	| { type: "back" }
 	| { type: "toggleMenu" }
 	| { type: "closeMenu" }

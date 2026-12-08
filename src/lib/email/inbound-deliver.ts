@@ -34,6 +34,7 @@ import { scheduleAgentWork } from "@/lib/agent/auto-read/schedule";
 import { applyScreener } from "@/lib/screener/inbound";
 import { screenerPendingRows } from "@/lib/screener/views";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
+import { recordReturnedMail } from "@/lib/email/suppression";
 
 /** The mailbox a message is delivered into, and whose it is. */
 export type DeliveryTarget = { mailboxId: string; userId: string };
@@ -553,6 +554,9 @@ export async function deliverInboundMessage(env: CloudflareEnv, input: InboundDe
 	const row = { id: messageId, snippet, fromAddr, toAddr, threadId };
 	if (!(await storeDelivered(env, input, parsed, row, placement, offloadHtml)))
 		return { delivered: false, reason: "stored" };
+	// A returned message (a hard bounce or a complaint) puts the address on its sender's list.
+	const spamVerdict = spamAnalysis?.verdict ?? null;
+	await recordReturnedMail(env, target.mailboxId, input, parsed, { id: messageId, status, spamVerdict, fromAddr });
 
 	// Mail from a sender waiting in the Screener gets no auto-reply and no notification.
 	if (!placement.awaiting)

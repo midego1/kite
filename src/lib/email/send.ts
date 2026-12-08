@@ -25,6 +25,8 @@ import { assertWithinProviderLimit } from "@/lib/external-accounts/submit-utils"
 import { recordConnectedSend, requeueAfterRefusal, submissionFor } from "@/lib/email/send-connected";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
 import { rekeyConversationNotes } from "@/lib/notes/service";
+import { assertNotSuppressed } from "@/lib/email/suppression";
+import { SuppressedRecipientError, suppressedAtDeliveryMessage } from "@/lib/email/suppression-utils";
 
 export type SendEmailInput = {
 	userId: string;
@@ -57,6 +59,11 @@ export type SendEmailInput = {
 	 * as contacts. Auto-replies (an `Auto-Submitted` header) never are either.
 	 */
 	recordContacts?: boolean;
+	/**
+	 * Listed addresses (`src/lib/email/suppression.ts`) the user confirmed sending to after a refusal named them. Any
+	 * other listed recipient refuses the send, when it is accepted and again when it is delivered.
+	 */
+	confirmedSuppressed?: string[];
 };
 
 /** What an outbound job stores: the send as it was authorized, with the connected account it goes through. */
@@ -80,6 +87,8 @@ export type PreparedDelivery = {
 	externalAccountId: string | null;
 	/** Which try this is; only a send through an account is tried again (after a 4xx). */
 	attempt: number;
+	/** Read back from a queued job (scheduled, held for Undo, or retried): the list is checked again before delivery. */
+	queued?: true;
 };
 
 function toRecipientList(value: string | string[] | undefined): string[] {
@@ -127,6 +136,8 @@ export async function sendEmail(
 	if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) {
 		throw new Error(`A message can have at most ${MAX_RECIPIENTS} recipients`);
 	}
+	// An address that bounced or complained is refused before anything is stored, unless the user confirmed it.
+	await assertNotSuppressed(env, input.userId, [...to, ...cc, ...bcc], input.confirmedSuppressed);
 	const inReplyTo = normalizeMessageId(input.inReplyTo);
 	const references = Array.isArray(input.references)
 		? input.references.map((id) => normalizeMessageId(id)).filter((id): id is string => !!id)
@@ -275,6 +286,8 @@ async function deliverEmail(
 				.set({ textBody: prepared.text ?? null, htmlBody: prepared.html ?? null })
 				.where(and(eq(messages.id, messageId), eq(messages.status, "queued")));
 		}
+		// A send that waited (scheduled, held for Undo) is refused when an address bounced or complained meanwhile.
+		if (delivery.queued) await assertStillDeliverable(env, input, [...to, ...cc, ...bcc]);
 		// Just before the provider call: a send taken back (moved to Drafts after it stalled) is not delivered.
 		if (!(await isJobClaimed(db, jobId))) {
 			console.warn(`Outbound job ${jobId} for ${messageId} is no longer claimed; not delivering`);
@@ -504,7 +517,18 @@ export function preparedDeliveryFromJob(
 		attachments: [],
 		externalAccountId: input.externalAccountId ?? null,
 		attempt: Math.max(1, Math.floor(Number(attempt) || 1)),
+		queued: true,
 	};
+}
+
+/** The list check at delivery: the refusal says why the message was not sent and what to do. */
+async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput, recipients: string[]) {
+	try {
+		await assertNotSuppressed(env, input.userId, recipients, input.confirmedSuppressed);
+	} catch (error) {
+		if (error instanceof SuppressedRecipientError) throw new Error(suppressedAtDeliveryMessage(error.addresses));
+		throw error;
+	}
 }
 
 /**

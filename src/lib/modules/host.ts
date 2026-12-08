@@ -3,7 +3,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { importModuleMessages } from "@/lib/email/module-import";
 import { getModuleMessage, readModuleAttachment } from "@/lib/email/module-read";
 import { recentModuleMessagesFromSender } from "@/lib/email/module-recent";
-import { sendModuleMail } from "@/lib/email/module-send";
+import { listedModuleRecipients, sendModuleMail } from "@/lib/email/module-send";
 import { dispatchModuleWebhook } from "@/lib/email/module-webhooks";
 import { externalSourceLogin } from "@/lib/external-accounts/source-login";
 import { aiHiddenSources } from "@/lib/agent/mailbox-ai";
@@ -115,6 +115,7 @@ export const moduleHost: ModuleHost = {
 		readAttachment: (ctx, messageId, attachmentId, options) =>
 			readModuleAttachment(getEnv(), ctx, messageId, attachmentId, options),
 		send: (ctx, draft) => sendModuleMail(getEnv(), ctx, draft),
+		listedRecipients: (ctx, addresses) => listedModuleRecipients(getEnv(), ctx, addresses),
 		aiHidden: async (ctx, sources) =>
 			ctx.trigger === "chat" ? aiHiddenSources(getEnv(), sources) : sources.map(() => false),
 		backfillMessages: (ctx, moduleId, query) => boundAgentServices().backfillMessages(ctx, moduleId, query),

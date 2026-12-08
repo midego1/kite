@@ -993,6 +993,11 @@
 	"All read": "Alles gelezen",
 	"Results for “{query}” in each mailbox": "Resultaten voor “{query}” in elke mailbox",
 	"Mailboxes side by side": "Mailboxen naast elkaar",
+	"Send to an address that bounced?": "Versturen naar een adres dat onbestelbaar was?",
+	"Mail to {addresses} bounced or was reported as spam before. Sending again can hurt how your mail is delivered. Send anyway?": "Mail aan {addresses} was eerder onbestelbaar of werd als spam gemeld. Opnieuw versturen kan de bezorging van je mail schaden. Toch versturen?",
+	"Send anyway": "Toch versturen",
+	"This address reported your mail as spam": "Dit adres heeft je mail als spam gemeld",
+	"Mail to this address bounced before": "Mail aan dit adres was eerder onbestelbaar",
 	"Reload": "Opnieuw laden",
 	"{subject}, from {sender}. Open what's new": "{subject}, van {sender}. Bekijk wat er nieuw is",
 	"Unread, {subject}, from {sender}. Open what's new": "Ongelezen, {subject}, van {sender}. Bekijk wat er nieuw is"

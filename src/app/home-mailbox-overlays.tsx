@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { GlassButton, GlassIconButton } from "@/components/glass/kit/glass-button";
 import { FOCUS_RING } from "./home-mailbox-sidebar";
 import type { HomeMailboxAction, HomeMailboxState } from "./home-mailbox-types";
 
@@ -14,13 +15,23 @@ export function HomeToast({
 	secondScreen?: boolean;
 }) {
 	if (!state.toast) return null;
+	const undo = state.toast.undo;
 	return (
 		<div
 			role="status"
 			style={secondScreen ? { gridColumn: 3 } : undefined}
-			className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-3 rounded-lg bg-neutral-900 px-4 py-2.5 text-sm text-white shadow-lg"
+			className="home-toast absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-3 px-4 py-2.5 text-sm"
 		>
 			<span className="min-w-0">{state.toast.text}</span>
+			{undo && (
+				<button
+					type="button"
+					onClick={() => dispatch({ type: "undo", id: undo })}
+					className={`shrink-0 rounded px-1.5 py-0.5 font-bold underline underline-offset-2 ${FOCUS_RING}`}
+				>
+					Undo
+				</button>
+			)}
 			<button
 				type="button"
 				aria-label="Dismiss"
@@ -50,32 +61,27 @@ export function HomeComposer({
 			role="dialog"
 			aria-label="New message"
 			style={secondScreen ? { gridColumn: 3 } : undefined}
-			className="absolute inset-x-0 bottom-0 z-40 flex max-h-[85%] flex-col pb-[env(safe-area-inset-bottom)] rounded-t-2xl border border-neutral-200 bg-white shadow-2xl split:inset-x-auto split:bottom-4 split:end-4 split:w-[min(440px,calc(100%_-_2rem))] split:rounded-2xl"
+			className="home-float absolute inset-x-0 bottom-0 z-40 flex max-h-[85%] flex-col pb-[env(safe-area-inset-bottom)] split:inset-x-auto split:bottom-4 split:end-4 split:w-[min(440px,calc(100%_-_2rem))]"
 		>
-			<div className="flex items-center justify-between border-b border-neutral-200 px-4 py-2.5 text-sm font-semibold text-neutral-900">
+			<div className="flex items-center justify-between border-b border-glass-hair px-4 py-2 text-sm font-bold">
 				New message
-				<button
-					type="button"
-					aria-label="Close"
-					onClick={() => dispatch({ type: "closeComposer" })}
-					className={`-me-1 rounded-md p-1 ${FOCUS_RING}`}
-				>
+				<GlassIconButton label="Close" onClick={() => dispatch({ type: "closeComposer" })} className="-me-2">
 					<X className="h-4 w-4" aria-hidden="true" />
-				</button>
+				</GlassIconButton>
 			</div>
 			<div className="flex min-h-0 flex-col gap-2 overflow-y-auto px-4 py-3 text-sm">
-				<label className="flex items-center gap-2 border-b border-neutral-200 pb-2 focus-within:border-blue-500">
-					<span className="w-14 text-neutral-500">To</span>
+				<label className="flex items-center gap-2 home-field pb-2">
+					<span className="w-14 text-glass-ink-2">To</span>
 					<input
 						defaultValue={composer.to}
-						className="min-w-0 flex-1 bg-transparent text-neutral-900 focus:outline-none"
+						className="min-w-0 flex-1 bg-transparent text-glass-ink focus:outline-none"
 					/>
 				</label>
-				<label className="flex items-center gap-2 border-b border-neutral-200 pb-2 focus-within:border-blue-500">
-					<span className="w-14 text-neutral-500">Subject</span>
+				<label className="flex items-center gap-2 home-field pb-2">
+					<span className="w-14 text-glass-ink-2">Subject</span>
 					<input
 						defaultValue={composer.subject}
-						className="min-w-0 flex-1 bg-transparent text-neutral-900 focus:outline-none"
+						className="min-w-0 flex-1 bg-transparent text-glass-ink focus:outline-none"
 					/>
 				</label>
 				<label className="flex flex-col gap-1">
@@ -83,18 +89,14 @@ export function HomeComposer({
 					<textarea
 						rows={6}
 						defaultValue={composer.body}
-						className="resize-none bg-transparent text-neutral-900 focus:outline-none"
+						className="resize-none bg-transparent text-glass-ink focus:outline-none"
 					/>
 				</label>
 				<div className="flex items-center justify-between gap-3">
-					<p className="text-xs text-neutral-500">Nothing leaves this page.</p>
-					<button
-						type="button"
-						onClick={() => dispatch({ type: "send" })}
-						className={`rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 ${FOCUS_RING}`}
-					>
+					<p className="text-xs text-glass-ink-2">Nothing leaves this page.</p>
+					<GlassButton variant="primary" onClick={() => dispatch({ type: "send" })}>
 						Send
-					</button>
+					</GlassButton>
 				</div>
 			</div>
 		</div>

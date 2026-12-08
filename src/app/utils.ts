@@ -29,7 +29,11 @@ export const featureThemes: HomeFeatureTheme[] = [
 		title: "A real inbox, not just forwarding",
 		summary:
 			"Threads, search, folders, stars, snooze, archive, and personal or shared mailboxes, all in one unified inbox.",
-		points: ["Resizable panes, Gmail-style keys and a Cmd+K palette."],
+		points: [
+			"Resizable panes, Gmail-style keys and a Cmd+K palette.",
+			"Read every mailbox in one view, bring in mail from accounts you keep elsewhere, and add notes to a conversation that are never sent.",
+			"This page is drawn like Kite's new inbox design, a preview you switch on under Settings → Appearance.",
+		],
 	},
 	{
 		id: "providers",
@@ -43,6 +47,7 @@ export const featureThemes: HomeFeatureTheme[] = [
 		summary: "Day, week and month views, invitations by email, and public booking links.",
 		points: [
 			"Files and folders sit next to your mail, with sharing and expiring public links.",
+			"Money Watch lists your subscriptions and their invoices, added by hand or suggested by automatic reading.",
 			"Each module can be switched off.",
 		],
 	},
@@ -53,6 +58,7 @@ export const featureThemes: HomeFeatureTheme[] = [
 			"Email HTML renders in a sandboxed frame with no scripts. Remote images stay blocked until you allow them.",
 		points: [
 			"Sessions live in HttpOnly cookies, and provider keys are encrypted with AES-GCM.",
+			"Sign in with a passkey, or a password with codes from an authenticator app.",
 			"A local spam filter learns from you, phishing warnings flag risky mail, and a Screener holds first-time senders.",
 			"Undo send gives you a moment to take a message back.",
 		],
@@ -63,6 +69,7 @@ export const featureThemes: HomeFeatureTheme[] = [
 		summary: "Ask about your mail and get reply drafts. You confirm every send.",
 		points: [
 			"Automatic reading is off by default and has spend caps. You bring your own provider.",
+			"Summarize or translate an email when you ask, and turn on search by meaning if you want it.",
 			"AI clients connect over MCP, with scoped keys that only see the tools they are allowed.",
 		],
 	},

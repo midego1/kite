@@ -414,12 +414,13 @@ test("opening a message, Newer and Older, archiving it and the phone's back arro
 	await expect(page.getByRole("heading", { level: 1, name: subjects.second })).toBeVisible({ timeout: 30_000 });
 	await inView();
 
-	// Archiving the open message leaves it for the list of the view, not for the whole Inbox.
+	// Archiving the open message goes on to the next message of the view, not of the whole Inbox.
 	await page
 		.getByRole("button", { name: /^Archive/ })
 		.last()
 		.click();
-	await expect(page).toHaveURL(/\/inbox\?via=/, { timeout: 30_000 });
+	await expect(page.getByRole("heading", { level: 1, name: subjects.second })).toHaveCount(0, { timeout: 30_000 });
+	await expect(page).toHaveURL(/\/inbox(\/[^?]+)?\?via=/);
 	await inView();
 	await expect(row(page, subjects.second)).toHaveCount(0);
 	await expect(row(page, subjects.synced)).toBeVisible();

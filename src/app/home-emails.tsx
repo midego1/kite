@@ -87,7 +87,7 @@ function welcome(appName: string): Email {
 				<Para>{intro}</Para>
 				<Quiet>{SETUP_NOTE}</Quiet>
 				<Mono>{BETA_LINE}</Mono>
-				<ul aria-label="Facts" className={`${MONO} space-y-2 border-y border-neutral-200 py-4 text-neutral-600`}>
+				<ul aria-label="Facts" className={`${MONO} space-y-2 border-y border-glass-hair py-4 text-glass-ink-2`}>
 					{proofChips.map((chip) => (
 						<li key={chip}>{chip}</li>
 					))}
@@ -135,7 +135,7 @@ function featureEmails(): Email[] {
 			<ol className="space-y-1.5 text-[15px] leading-7">
 				{featureThemes.map((theme, index) => (
 					<li key={theme.id} className="flex gap-3">
-						<span className={`${MONO} w-5 pt-1 text-neutral-500`}>{index + 1}</span>
+						<span className={`${MONO} w-5 pt-1 text-glass-ink-2`}>{index + 1}</span>
 						<a href={`#feature-${theme.id}`} className={LINK}>
 							{theme.title}
 						</a>
@@ -169,7 +169,7 @@ const person = (name: string, address: string, avatarClassName: string): HomePer
 	own: false,
 	avatarClassName,
 });
-const sofia = person("Sofia Marchetti", "sofia@northwind.test", "bg-neutral-200 text-neutral-700");
+const sofia = person("Sofia Marchetti", "sofia@northwind.test", "bg-neutral-200 text-glass-ink");
 const lena = person("Lena Fischer", "lena@northwind.test", "bg-blue-100 text-blue-800");
 const ava = person("Ava Lindqvist", "ava@lindqvist.example", "bg-amber-100 text-amber-800");
 const fabrikam = person("Fabrikam Billing", "billing@fabrikam.example", "bg-violet-100 text-violet-800");
@@ -177,16 +177,16 @@ const fabrikam = person("Fabrikam Billing", "billing@fabrikam.example", "bg-viol
 function Attachments({ files }: { files: { name: string; size: string; color: string }[] }) {
 	return (
 		<div>
-			<p className="text-sm text-neutral-500">Attachments ({files.length})</p>
+			<p className="text-sm text-glass-ink-2">Attachments ({files.length})</p>
 			<ul className="mt-2 flex flex-wrap gap-2">
 				{files.map((file) => (
 					<li
 						key={file.name}
-						className="inline-flex max-w-full flex-wrap items-center gap-x-2 rounded-lg border border-neutral-200 bg-[#f6f8fc] px-3 py-2 text-sm text-neutral-800 [overflow-wrap:anywhere]"
+						className="inline-flex max-w-full flex-wrap items-center gap-x-2 rounded-lg border border-glass-hair bg-glass-chip px-3 py-2 text-sm text-glass-ink [overflow-wrap:anywhere]"
 					>
 						<FileText className={`h-4 w-4 ${file.color}`} aria-hidden="true" />
 						{file.name}
-						<span className="text-neutral-500">{file.size}</span>
+						<span className="text-glass-ink-2">{file.size}</span>
 					</li>
 				))}
 			</ul>
@@ -231,6 +231,7 @@ function sampleEmails(): Email[] {
 			</>,
 			{
 				sender: sofia,
+				when: "09:14",
 				suggestion: {
 					title: "Reply drafted",
 					text: "Thanks Sofia, both files are in. The checklist still needs the DNS step from Daniel. We will confirm Monday morning.",
@@ -247,6 +248,7 @@ function sampleEmails(): Email[] {
 			<>{paragraphs(review)}</>,
 			{
 				sender: lena,
+				when: "08:47",
 			},
 		),
 		email(
@@ -258,6 +260,7 @@ function sampleEmails(): Email[] {
 			<>{paragraphs(question)}</>,
 			{
 				sender: ava,
+				when: "Yesterday",
 				screening: true,
 			},
 		),
@@ -271,7 +274,7 @@ function sampleEmails(): Email[] {
 				{paragraphs(invoice)}
 				<Attachments files={[{ name: "fabrikam-invoice-2026-10.pdf", size: "31 KB", color: "text-red-600" }]} />
 			</>,
-			{ sender: fabrikam },
+			{ sender: fabrikam, when: "Mon" },
 		),
 	];
 }
@@ -300,13 +303,13 @@ function deployEmail(appName: string): Email {
 					<li key={step.title} className="flex gap-3">
 						<span
 							aria-hidden="true"
-							className={`${MONO} flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-neutral-600`}
+							className={`${MONO} flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-glass-hair-strong text-glass-ink-2`}
 						>
 							{index + 1}
 						</span>
 						<div>
-							<h3 className="pt-0.5 text-base font-semibold text-neutral-900">{step.title}</h3>
-							<p className="mt-1 max-w-[68ch] text-[15px] leading-7 text-neutral-700">{step.text}</p>
+							<h3 className="pt-0.5 text-base font-semibold text-glass-ink">{step.title}</h3>
+							<p className="mt-1 max-w-[68ch] text-[15px] leading-7 text-glass-ink">{step.text}</p>
 						</div>
 					</li>
 				))}
@@ -317,7 +320,7 @@ function deployEmail(appName: string): Email {
 			<Heading>Prefer a box?</Heading>
 			<Para>{DOCKER_TEXT}</Para>
 			<pre
-				className={`${MONO} overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-100 px-4 py-3 text-sm text-neutral-900`}
+				className={`${MONO} overflow-x-auto rounded-lg border border-glass-hair bg-glass-chip px-4 py-3 text-sm text-glass-ink`}
 			>
 				{DOCKER_COMMAND}
 			</pre>
@@ -423,7 +426,7 @@ function limitsEmail(): Email {
 		limitations[0],
 		limitations,
 		<>
-			<ol className="max-w-[68ch] list-decimal space-y-2 ps-6 text-[15px] leading-7 text-neutral-800 marker:text-neutral-500">
+			<ol className="max-w-[68ch] list-decimal space-y-2 ps-6 text-[15px] leading-7 text-glass-ink marker:text-glass-ink-2">
 				{limitations.map((item) => (
 					<li key={item}>{item}</li>
 				))}

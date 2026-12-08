@@ -5,6 +5,7 @@ import { useSyncedState } from "@/hooks/use-synced-state";
 import { Ban, FileCode2, Forward, Mail, MailOpen, MoreVertical, Reply, ReplyAll, Star } from "lucide-react";
 import { useCompose } from "@/components/compose/compose-context";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { useDismissible } from "@/components/use-dismissible";
 import { getOwnAddressForMessage } from "@/app/(dashboard)/inbox/[messageId]/utils";
 import { Button } from "@/components/ui/button";
@@ -145,6 +146,12 @@ export function ThreadMessageActions({
 			setPending(false);
 		}
 	}
+
+	usePaletteSource(
+		"star",
+		{ messageId: message.id, starred, toggle: () => void onToggleStar() },
+		`${message.id}|${starred}`,
+	);
 
 	return (
 		<div className="flex items-center gap-0.5">

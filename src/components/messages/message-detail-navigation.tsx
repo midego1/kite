@@ -149,7 +149,7 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 	const Older = glass ? ChevronDown : ChevronRight;
 
 	return (
-		<div className="flex shrink-0 items-center gap-1 text-neutral-500" data-reader-nav>
+		<div className="flex shrink-0 items-center gap-1 text-neutral-500 max-md:gap-0.5" data-reader-nav>
 			{/* Keyed by the folder view, so another view's number is never shown for this one. */}
 			<ReaderPosition key={context.base} path={context.positionPath} neighbours={neighbours} />
 			<Tooltip label={shortcutsEnabled ? t("Newer email (k)") : t("Newer email")}>

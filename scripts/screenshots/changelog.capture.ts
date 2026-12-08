@@ -2290,6 +2290,21 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// The reader's few buttons and its More actions menu, in the new inbox design.
+		name: "2026-12-08-simpler-reader-menus",
+		theme: "light",
+		viewport: { width: 1200, height: 640 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await page.locator("[data-message-row]").first().getByRole("link").click();
+			await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+			await page.locator(".reader-toolbar").getByRole("button", { name: "More actions" }).click();
+			await expect(page.getByRole("button", { name: "All commands" })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

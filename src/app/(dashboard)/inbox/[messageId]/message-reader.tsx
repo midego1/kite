@@ -15,7 +15,6 @@ import { PreviousMessage } from "@/components/previous-message";
 import { ConversationThread } from "@/components/messages/conversation-thread";
 import { MessageDetailNavigation } from "@/components/messages/message-detail-navigation";
 import { QuickReply } from "@/components/message-actions/quick-reply";
-import { AssistantButton } from "@/components/agent/assistant-button";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { GlassReaderSkeleton } from "@/components/messages/glass-reader-skeleton";
 import { GlassDraftNotice } from "@/components/messages/glass-state-notices";
@@ -57,8 +56,8 @@ import { useMessageContentScroll } from "./use-message-content-scroll";
 import { MessageTranslationBar } from "@/components/messages/message-translation-bar";
 import { translationAvailability } from "@/components/messages/message-translation-utils";
 import { useMessageTranslation } from "@/components/messages/use-message-translation";
-import { SummarizeButton, ThreadSummaryCard } from "@/components/messages/thread-summary-card";
-import { ConversationNotes, useReaderNotesAction } from "@/components/messages/conversation-notes";
+import { ThreadSummaryCard } from "@/components/messages/thread-summary-card";
+import { ConversationNotes } from "@/components/messages/conversation-notes";
 import { useConversationNotes } from "@/components/messages/use-conversation-notes";
 import { useThreadSummary } from "@/components/messages/use-thread-summary";
 import { showsCurrentSummary } from "@/components/messages/thread-summary-utils";
@@ -97,7 +96,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
 	const actionState = useReaderActionState(messageId);
-	const notesAction = useReaderNotesAction(notes);
 	const hideTriageSummary = showsCurrentSummary(summary.state, summary.hidden);
 	const threadTranslationState = translationAvailability(summary.state);
 	const translation = useMessageTranslation({
@@ -228,7 +226,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			onSummarizeMessage={summary.summarizeMessage}
 			translate={translation.menu}
 			print={print}
-			notes={notesAction}
 			actionState={glass ? actionState : undefined}
 		/>
 	);
@@ -255,9 +252,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 				navigation={
 					<MessageDetailNavigation messageId={message.id} unread={message.direction === "inbound" && !message.read} />
 				}
-				summarize={<SummarizeButton controller={summary} />}
 				actions={actions}
-				assistant={<AssistantButton testId="assistant-button-reader" />}
 			/>
 
 			<div

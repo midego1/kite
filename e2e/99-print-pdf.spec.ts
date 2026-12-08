@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
+import { runPaletteCommand } from "./support/palette-commands";
 
 // Print renders a clean document in a hidden, sandboxed frame and calls print() on it; Download PDF saves a text PDF
 // named after the subject. print() is stubbed in every frame (init scripts also run in the print frame), so a test
@@ -18,12 +19,6 @@ async function stubPrint(page: Page) {
 
 const printCount = (page: Page) =>
 	page.evaluate(() => (window as Window & { __kitePrints?: number }).__kitePrints ?? 0);
-
-async function openMoreActions(page: Page) {
-	// The reader's toolbar menu, not the per-message menu under the header.
-	await page.getByRole("main").getByRole("button", { name: "More actions" }).first().click();
-	return page.getByRole("dialog", { name: "More actions" });
-}
 
 test("Print shows the message's headers, attachments and sanitized body without the app", async ({ page }) => {
 	await stubPrint(page);
@@ -46,8 +41,7 @@ test("Print shows the message's headers, attachments and sanitized body without 
 	});
 	await page.goto("/inbox");
 	await openMessage(page, subject);
-	const menu = await openMoreActions(page);
-	await menu.getByRole("button", { name: "Print", exact: true }).click();
+	await runPaletteCommand(page, "Print");
 	await expect.poll(() => printCount(page)).toBe(1);
 
 	const frame = page.frameLocator("#kite-print-frame");
@@ -98,8 +92,7 @@ test("Print conversation prints every message of the thread, oldest first", asyn
 	await page.goto("/inbox");
 	await openMessage(page, `Re: Print plan ${token}`);
 	await expect(page.getByRole("region", { name: "Earlier messages in this conversation" })).toBeVisible();
-	const menu = await openMoreActions(page);
-	await menu.getByRole("button", { name: "Print conversation" }).click();
+	await runPaletteCommand(page, "Print conversation");
 	await expect.poll(() => printCount(page)).toBe(1);
 
 	const frame = page.frameLocator("#kite-print-frame");
@@ -141,13 +134,13 @@ test("Print conversation shows an earlier message's remote images only after Sho
 	await expect(earlier.getByRole("button", { name: "Show images" })).toBeVisible();
 
 	const frame = page.frameLocator("#kite-print-frame");
-	await (await openMoreActions(page)).getByRole("button", { name: "Print conversation" }).click();
+	await runPaletteCommand(page, "Print conversation");
 	await expect.poll(() => printCount(page)).toBe(1);
 	await expect(frame.locator("article.print-message").nth(0)).toContainText(`Earlier with an image ${token}`);
 	await expect(frame.locator("img")).toHaveCount(0);
 
 	await earlier.getByRole("button", { name: "Show images" }).click();
-	await (await openMoreActions(page)).getByRole("button", { name: "Print conversation" }).click();
+	await runPaletteCommand(page, "Print conversation");
 	await expect.poll(() => printCount(page)).toBe(2);
 	const image = frame.locator("article.print-message").nth(0).locator("img");
 	await expect(image).toHaveCount(1);
@@ -171,9 +164,8 @@ test("Download PDF saves a PDF named after the subject", async ({ page }) => {
 
 	await page.goto("/inbox");
 	await openMessage(page, subject);
-	const menu = await openMoreActions(page);
 	const downloadPromise = page.waitForEvent("download");
-	await menu.getByRole("button", { name: "Download PDF" }).click();
+	await runPaletteCommand(page, "Download PDF");
 	const download = await downloadPromise;
 	expect(download.suggestedFilename()).toBe(`Invoice October ${token}.pdf`);
 	const bytes = await readFile((await download.path())!);

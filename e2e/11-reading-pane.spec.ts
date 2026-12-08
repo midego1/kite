@@ -170,7 +170,7 @@ test("the list can be shown next to the open assistant", async ({ page }) => {
 
 	// The choice survives a reload while the assistant stays open.
 	await page.reload();
-	await expect(page.locator("#email-assistant-panel")).toBeVisible();
+	await expect(page.getByRole("region", { name: "Email assistant" })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Hide email list" })).toBeVisible();
 
 	// Closing the assistant keeps the list.

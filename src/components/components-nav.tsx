@@ -51,6 +51,9 @@ function ariaCurrentOf(link: NavLink, active: boolean, glass: boolean): "page" |
 	return link.active || (glass && active) ? "page" : undefined;
 }
 
+/** What `glass.css` finds a menu item by; the icon rail's items have no inset. */
+const navItemData = (minimal: boolean) => ({ "data-nav-item": "", "data-nav-inset": minimal ? undefined : "" });
+
 type Props = {
 	link: NavLink;
 	iconClassName?: string;
@@ -133,6 +136,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 					openComposer();
 				}}
 				className={cn(!minimal && "ms-3", classes)}
+				{...navItemData(minimal)}
 				data-rail-primary={link.primary ? "" : undefined}
 				// "Compose" stays in the name, which is what the shortcut help, tests and screen reader users know.
 				aria-label={t("Compose new email")}
@@ -145,7 +149,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 				/>
 				{!minimal && <span>{link.label}</span>}
 				{!minimal && typeof link.count === "number" && link.count > 0 && (
-					<span className="ms-auto me-1 text-xs font-medium tabular-nums text-neutral-500">
+					<span data-nav-count="" className="ms-auto me-1 text-xs font-medium tabular-nums text-neutral-500">
 						{link.count > 99 ? "99+" : link.count}
 					</span>
 				)}
@@ -196,6 +200,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 			aria-label={minimal ? link.label : undefined}
 			title={link.title}
 			aria-current={ariaCurrentOf(link, active, glass)}
+			{...navItemData(minimal)}
 			className={cn(!minimal && "ms-3 px-3", classes)}
 			{...dropProps}
 		>
@@ -219,6 +224,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 			)}
 			{!minimal && typeof link.count === "number" && link.count > 0 && (
 				<span
+					data-nav-count=""
 					className={cn(
 						// Counts are right-aligned and muted, as in Zero's sidebar.
 						"ms-auto me-0.5 text-xs font-medium tabular-nums text-neutral-500",

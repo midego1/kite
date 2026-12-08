@@ -2,6 +2,9 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import { mockAssistant } from "./support/assistant-mock";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, uniqueToken, waitForStartupScreen } from "./support/helpers";
+import { chooseListAction, listActionsButton, selectAllCheckbox } from "./support/list-header";
+import { PALETTE_PLACEHOLDER } from "./support/module-flows";
+import { turnShortcutsOff } from "./support/nav";
 
 // The list header at the narrowest and the default list width: the title stays readable in every style and
 // theme next to the sidebar toggle, the Kite AI button stays gone, and the sidebar still comes back from its
@@ -12,8 +15,7 @@ const MIN_WIDTH = 250;
 const DEFAULT_WIDTH = 360;
 const LONG_FOLDER = "Quarterly tax receipts and invoices";
 
-const headerOf = (page: Page) =>
-	page.locator("div.h-14").filter({ has: page.getByRole("link", { name: "List settings" }) });
+const headerOf = (page: Page) => page.locator("[data-list-title-row]");
 
 /** A fresh page per look and width: the list remembers the width it was last resized to per account. */
 async function openList(
@@ -38,7 +40,7 @@ async function openList(
 	);
 	await page.goto(path);
 	await expect(page.locator("html")).toHaveAttribute("data-style", style);
-	await expect(page.getByRole("link", { name: "List settings" })).toBeVisible({ timeout: 60_000 });
+	await expect(listActionsButton(page)).toBeVisible({ timeout: 60_000 });
 	// The boot overlay fades out over 300 ms; measure and photograph only the settled page.
 	await waitForStartupScreen(page);
 	return { page, context };
@@ -74,8 +76,9 @@ test.describe("message list header", () => {
 				] as const) {
 					const { page, context } = await openList(browser, path, width, style, theme);
 					const header = headerOf(page);
-					// The select-all checkbox is always in the header; a pointer never sees "Select" at all.
-					await expect(header.getByRole("checkbox", { name: "Select all visible messages" })).toBeVisible();
+					// One menu beside the title, and no "Select all" before anything is being selected.
+					await expect(listActionsButton(header)).toBeVisible();
+					await expect(selectAllCheckbox(header)).toHaveCount(0);
 					const clipped = await header.locator("p.truncate").evaluate((node) => node.scrollWidth > node.clientWidth);
 					// A folder name longer than the list is wide ends in an ellipsis, with the full name on hover.
 					if (name !== "Long folder") expect.soft(clipped, `${name} at ${width}px in ${style} ${theme}`).toBe(false);
@@ -128,12 +131,13 @@ test.describe("message list header", () => {
 			["Folder", longFolderPath],
 		] as const) {
 			await page.goto(path);
-			await expect(page.getByRole("link", { name: "List settings" })).toBeVisible({ timeout: 60_000 });
+			await expect(listActionsButton(page)).toBeVisible({ timeout: 60_000 });
 			await expectToggleBeforeTitle(view);
 		}
 		await page.goto("/inbox");
-		await page.getByRole("button", { name: "Open All mailboxes" }).click();
-		await expect(page.getByRole("button", { name: "Open All mailboxes" })).toHaveAttribute("aria-pressed", "true");
+		await sidebar.getByRole("button", { name: /^Switch mailbox/ }).click();
+		await page.getByRole("option", { name: /^All mailboxes/ }).click();
+		await expect(sidebar.getByRole("button", { name: "Switch mailbox, current: All mailboxes" })).toBeVisible();
 		await expectToggleBeforeTitle("All mailboxes");
 		await context.close();
 	});
@@ -186,9 +190,13 @@ test.describe("message list header", () => {
 		await context.close();
 	});
 
-	test("with the sidebar collapsed to the icon rail the assistant opens from the rail", async ({ browser }) => {
+	test("with keyboard shortcuts off, the icon rail lists the assistant", async ({ browser }) => {
 		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light", undefined, true);
 		const sidebar = page.locator("#kite-sidebar-layout > [data-panel]").first();
+		// With shortcuts on, the assistant is the palette's and the "." key's; the menu does not repeat it.
+		await expect(sidebar.getByRole("button", { name: "Open email assistant" })).toHaveCount(0);
+		await page.route("**/api/settings/shortcuts", (route) => route.fulfill({ json: { enabled: false } }));
+		await page.reload();
 		await headerOf(page).getByRole("button", { name: "Collapse menu" }).click();
 		await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(80);
 		await expect(page.getByText("Assistant", { exact: true })).toHaveCount(0);
@@ -209,21 +217,58 @@ test.describe("message list header", () => {
 		await context.close();
 	});
 
+	test("with keyboard shortcuts off the list menu still opens the command palette and gets focus back", async ({
+		browser,
+	}) => {
+		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light");
+		await turnShortcutsOff(page);
+		await Promise.all([page.waitForResponse("**/api/settings/shortcuts"), page.reload()]);
+		await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+		await chooseListAction(page, "Command palette");
+		const search = page.getByPlaceholder(PALETTE_PLACEHOLDER);
+		await expect(search).toBeFocused();
+		await page.keyboard.press("Escape");
+		await expect(search).toHaveCount(0);
+		await expect(listActionsButton(page)).toBeFocused();
+		await context.close();
+	});
+
+	test("mail dragged over a folded sidebar section unfolds it for the drag only", async ({ browser }) => {
+		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light");
+		const sidebar = page.getByRole("navigation", { name: "Kite" });
+		for (const name of ["More", "Folders"]) {
+			const header = sidebar.getByRole("button", { name, exact: true });
+			await expect(header).toHaveAttribute("aria-expanded", "false");
+			await header.evaluate((element) => {
+				const transfer = new DataTransfer();
+				transfer.setData("application/x-kite-message-ids", "[]");
+				element.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+			});
+			await expect(header).toHaveAttribute("aria-expanded", "true");
+			await header.evaluate((element) => element.dispatchEvent(new DragEvent("dragend", { bubbles: true })));
+			await expect(header).toHaveAttribute("aria-expanded", "false");
+		}
+		await page.reload();
+		await expect(sidebar.getByRole("button", { name: "More", exact: true })).toHaveAttribute("aria-expanded", "false");
+		await context.close();
+	});
+
 	test("the account menu opens upward from the bottom of the expanded sidebar", async ({ browser }, testInfo) => {
 		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light");
 		const sidebar = page.getByRole("navigation", { name: "Kite" });
 		const button = sidebar.getByRole("button", { name: "Open account menu" });
 		await expect(button).toBeVisible();
-		// The mailbox avatar row stays at the top; the account is the last item, under Settings, Support and the build info.
-		await expect(sidebar.getByRole("button", { name: /^Open .*@/ }).first()).toBeVisible();
-		const [accountBox, supportBox, buildBox, sidebarBox] = await Promise.all([
+		// The mailbox switcher stays at the top; the account is the last item, under Settings alone.
+		await expect(sidebar.getByRole("button", { name: /^Switch mailbox/ })).toBeVisible();
+		for (const gone of ["Support", "Source code"]) {
+			await expect(sidebar.getByRole("link", { name: gone })).toHaveCount(0);
+		}
+		const [accountBox, settingsBox, sidebarBox] = await Promise.all([
 			button.boundingBox(),
-			sidebar.getByRole("link", { name: "Support" }).boundingBox(),
-			sidebar.getByText(/Kite v/).boundingBox(),
+			sidebar.getByRole("link", { name: "Settings", exact: true }).boundingBox(),
 			sidebar.boundingBox(),
 		]);
-		expect(accountBox!.y).toBeGreaterThan(supportBox!.y + supportBox!.height - 1);
-		expect(accountBox!.y).toBeGreaterThan(buildBox!.y + buildBox!.height - 1);
+		expect(accountBox!.y).toBeGreaterThan(settingsBox!.y + settingsBox!.height - 1);
 		expect(accountBox!.y + accountBox!.height).toBeLessThanOrEqual(sidebarBox!.y + sidebarBox!.height + 1);
 		await expect(button).toContainText(/\S+@\S+/);
 		// The accessible name keeps the visible name and address (WCAG 2.5.3), and the old name still matches.
@@ -236,11 +281,15 @@ test.describe("message list header", () => {
 		await page.keyboard.press("Enter");
 		await expect(button).toHaveAttribute("aria-expanded", "true");
 		const menu = page.locator('[data-placement="sidebar"]');
-		await expect(menu.getByRole("link", { name: "Inbox", exact: true })).toBeVisible();
+		await expect(menu.getByRole("link", { name: "Inbox", exact: true })).toHaveCount(0);
 		await expect(menu.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
 		await expect(menu.getByRole("link", { name: "Admin" })).toBeVisible();
 		await expect(menu.getByRole("link", { name: "Add another account" })).toBeVisible();
 		await expect(menu.getByRole("button", { name: "Sign out" })).toBeVisible();
+		await expect(menu.getByRole("link", { name: "Source code" })).toHaveAttribute(
+			"href",
+			"https://github.com/midego1/kite",
+		);
 		const menuBox = (await menu.boundingBox())!;
 		expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(accountBox!.y);
 		expect(menuBox.y).toBeGreaterThanOrEqual(0);
@@ -311,11 +360,11 @@ test.describe("message list header", () => {
 		await expect(sheet).toBeVisible();
 		const account = sheet.getByRole("button", { name: "Open account menu" });
 		await expect(account).toBeVisible();
-		const [accountBox, supportBox] = await Promise.all([
+		const [accountBox, settingsBox] = await Promise.all([
 			account.boundingBox(),
-			sheet.getByRole("link", { name: "Support" }).boundingBox(),
+			sheet.getByRole("link", { name: "Settings", exact: true }).boundingBox(),
 		]);
-		expect(accountBox!.y).toBeGreaterThan(supportBox!.y);
+		expect(accountBox!.y).toBeGreaterThan(settingsBox!.y);
 		await page.screenshot({ path: testInfo.outputPath("account-bottom-phone-sheet.png") });
 
 		await account.click();

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
 import { BULK_ACTION_BATCH_SIZE } from "../src/components/messages/bulk-action-batch-utils";
+import { selectAllVisible } from "./support/list-header";
 
 // Reporting spam trains the filter, so every route to it asks first, and the toast that follows can undo it.
 
@@ -197,7 +198,7 @@ test("reporting more than a batch of selected messages trains every one, over se
 	await search.fill(token);
 	await expect(page.getByText(subjects.at(-1)!, { exact: true })).toBeVisible();
 
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	await selectAllVisible(page);
 	const banner = page.getByRole("button", { name: new RegExp(`Select all ${count} in Inbox`) });
 	await expect(banner).toBeVisible();
 	await banner.click();

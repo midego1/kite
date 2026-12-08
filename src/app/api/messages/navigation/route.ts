@@ -13,9 +13,9 @@ import { SENT_FOLDER_STATUSES } from "@/lib/messages/send-state-utils";
 import { buildSearchConditions } from "@/lib/search/conditions";
 import type { MessageFolder } from "@/hooks/types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
-import { loadNavigationNeighbours } from "@/lib/messages/navigation";
+import { loadNavigationNeighbours, loadNavigationPosition } from "@/lib/messages/navigation";
 import { parseOpenedIds } from "@/lib/messages/navigation-utils";
-import type { MessageNavigationResponse } from "./types";
+import type { MessageNavigationPositionResponse, MessageNavigationResponse } from "./types";
 
 const folders: MessageFolder[] = ["inbox", "starred", "snoozed", "sent", "archived", "spam", "trash", "screener"];
 
@@ -80,7 +80,7 @@ export async function GET(request: Request) {
 		);
 	}
 
-	const neighbours = await loadNavigationNeighbours({
+	const navigation = {
 		db,
 		rows: and(...conditions)!,
 		mailboxIds: scope.ids,
@@ -88,6 +88,16 @@ export async function GET(request: Request) {
 		messageId,
 		opened: parseOpenedIds(params.get("unread")),
 		grouped,
-	});
+	};
+	// `count=1` asks where the open message stands ("3 of 20") instead of for its neighbours: it reads the whole
+	// folder, so the glass reader asks for it on its own, after the message is on screen.
+	// `current=unread` counts the open message among the unread ones without adding it to `unread`, whose ids stay the
+	// ones the neighbours were asked with.
+	if (params.get("count") === "1") {
+		const countOpenUnread = params.get("current") === "unread";
+		const place = await loadNavigationPosition({ ...navigation, countOpenUnread });
+		return NextResponse.json(place satisfies MessageNavigationPositionResponse);
+	}
+	const neighbours = await loadNavigationNeighbours(navigation);
 	return NextResponse.json(neighbours satisfies MessageNavigationResponse);
 }

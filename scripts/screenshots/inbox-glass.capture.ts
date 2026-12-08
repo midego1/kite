@@ -13,7 +13,8 @@ import { OPENED, seedDemoData } from "./demo-data";
 //   KITE_GLASS_SHOTS=1 npx playwright test -c playwright.screenshots.config.ts scripts/screenshots/inbox-glass.capture.ts
 // Both themes are shot (`glass-light-…`, `glass-dark-…`). KITE_GLASS_SHOTS_DESIGN=classic takes the same shots of
 // the classic design, to compare two branches, and KITE_GLASS_SHOTS_DESIGN=poc of the original prototype
-// (docs/kite-inbox, light only), to compare the app with the design.
+// (docs/kite-inbox, light only), to compare the app with the design. The glass run also shoots the list, a message
+// and the lanes right to left, in Arabic (`glass-arabic-…`).
 const RECORD = process.env.KITE_GLASS_SHOTS === "1";
 const ASKED = process.env.KITE_GLASS_SHOTS_DESIGN;
 const DESIGN = ASKED === "classic" || ASKED === "poc" ? ASKED : "glass";
@@ -170,6 +171,49 @@ for (const { theme, size } of THEMES.flatMap((theme) => SIZES.map((size) => ({ t
 			if (DESIGN === "glass") await composeShots(page, shot);
 			await shootLanes(page, shot);
 		}
+		await context.close();
+	});
+}
+
+// Selectors by data attribute: the interface's own words are Arabic here.
+for (const size of DESIGN === "glass" ? SIZES : []) {
+	test(`glass arabic at ${size.width}`, async ({ browser }) => {
+		const phone = size.width < 768;
+		const context = await browser.newContext({
+			storageState: STORAGE_STATE,
+			viewport: size,
+			...(phone ? { isMobile: true, hasTouch: true } : {}),
+		});
+		await context.addInitScript(() => {
+			localStorage.setItem("kite-layout-sync", "off");
+			localStorage.setItem("kite-interface-language", "ar");
+			localStorage.setItem("kite-theme", "light");
+		});
+		const page = await context.newPage();
+		await page.route("**/api/admin/alerts/active", (route) =>
+			route.fulfill({ json: { enabled: false, alerts: [], signature: null } }),
+		);
+		mkdirSync(OUT_DIR, { recursive: true });
+		const shot = async (name: string) => {
+			await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+			await page.evaluate(() => document.fonts.ready);
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.waitForTimeout(1_000);
+			const png = await page.screenshot({ animations: "disabled" });
+			await sharp(png)
+				.webp({ quality: 82 })
+				.toFile(path.join(OUT_DIR, `glass-arabic-${size.width}-${name}.webp`));
+		};
+		const row = page.locator("[data-message-row]", { hasText: OPENED.subject }).first();
+		await page.goto("/inbox?inbox=glass&view=list");
+		await expect(row).toBeVisible();
+		await shot("list");
+		await row.locator("a[href]").click();
+		await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+		await shot("open");
+		await page.goto("/inbox?inbox=glass&view=lanes");
+		await expect(page.locator("[data-lane-count]").first()).toBeVisible();
+		await shot("lanes");
 		await context.close();
 	});
 }

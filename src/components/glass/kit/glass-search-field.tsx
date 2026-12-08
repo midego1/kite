@@ -20,7 +20,6 @@ export const GlassSearchField = forwardRef<HTMLInputElement, GlassSearchFieldPro
 				{...input}
 				ref={ref}
 				type="text"
-				dir={input.dir ?? "auto"}
 				autoComplete="off"
 				spellCheck={false}
 				value={value}

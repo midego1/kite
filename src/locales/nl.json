@@ -998,5 +998,10 @@
 	"Mail to this address bounced before": "Mail aan dit adres was eerder onbestelbaar",
 	"Reload": "Opnieuw laden",
 	"{subject}, from {sender}. Open what's new": "{subject}, van {sender}. Bekijk wat er nieuw is",
-	"Unread, {subject}, from {sender}. Open what's new": "Ongelezen, {subject}, van {sender}. Bekijk wat er nieuw is"
+	"Unread, {subject}, from {sender}. Open what's new": "Ongelezen, {subject}, van {sender}. Bekijk wat er nieuw is",
+	"Skip to main content": "Naar de hoofdinhoud",
+	"Compose message": "Bericht opstellen",
+	"Close menu": "Menu sluiten",
+	"{count, plural, one {# open suggestion} other {# open suggestions}}": "{count, plural, one {# open suggestie} other {# open suggesties}}",
+	"Message list": "Berichtenlijst"
 }

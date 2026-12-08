@@ -17,6 +17,7 @@ import { AllMailboxesFilter, AllMailboxesOption } from "./all-mailboxes-option";
 import { LabelDot } from "./messages/label-dot";
 import { useMailboxLabelColor } from "./messages/use-label-colors";
 import { ALL_MAILBOXES_LABEL } from "./messages/utils";
+import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
 import { documentDirection } from "@/components/interface-direction-utils";
 import { useT } from "@/lib/i18n/use-t";
 
@@ -171,6 +172,7 @@ export function SidebarMailboxSwitcher() {
 										aria-selected={active}
 										onClick={() => {
 											setOpen(false);
+											showOneMailboxAsList();
 											if (active) return;
 											setSelectedMailbox(mailbox);
 											setAllMailboxes(false);

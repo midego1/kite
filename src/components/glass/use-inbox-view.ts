@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { applyStoredInboxDesign, chooseInboxView } from "@/components/inbox-design-utils";
+import { applyStoredInboxDesign, chooseInboxView, oneMailboxLeavesLanes } from "@/components/inbox-design-utils";
 import { queueLayoutSave } from "@/components/layout-preferences-client";
 import type { LayoutInboxView } from "@/lib/preferences/layout-types";
 
@@ -15,16 +15,20 @@ function readView(): LayoutInboxView {
 	return document.documentElement.getAttribute("data-inbox-view") === "lanes" ? "lanes" : "list";
 }
 
-/** The view `data-inbox-view` says right now, for a handler that must not subscribe (list off the glass mail views). */
-export function inboxViewNow(): LayoutInboxView {
-	return typeof document === "undefined" ? "list" : readView();
-}
-
 /** Saves the view for this browser and the account, and puts it on <html> (`data-inbox-view`). */
 export function saveInboxView(view: LayoutInboxView): void {
 	chooseInboxView(view);
 	queueLayoutSave({ inboxView: view });
 	applyStoredInboxDesign();
+}
+
+/**
+ * For every way of choosing one mailbox (the rail, the account menu, the classic switcher, the command palette):
+ * Side by side gives way to that mailbox's list, also from a user folder, whose way back to the Inbox would
+ * otherwise open the lanes again.
+ */
+export function showOneMailboxAsList(): void {
+	if (oneMailboxLeavesLanes()) saveInboxView("list");
 }
 
 function subscribeNever() {

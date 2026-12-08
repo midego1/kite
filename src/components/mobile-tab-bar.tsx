@@ -103,7 +103,10 @@ export function MobileTabBar() {
 							<span className="max-w-full truncate">{t(meta.label)}</span>
 							{badge > 0 && (
 								<span className="sr-only">
-									, {badge} {id === "for-you" ? "open suggestions" : "unread"}
+									,{" "}
+									{id === "for-you"
+										? t("{count, plural, one {# open suggestion} other {# open suggestions}}", { count: badge })
+										: t("{count} unread", { count: badge })}
 								</span>
 							)}
 						</>

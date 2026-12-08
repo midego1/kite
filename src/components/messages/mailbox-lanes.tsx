@@ -19,9 +19,8 @@ import { DrawerMenu } from "./glass-list-header";
 import { ListActionsMenu } from "./list-actions-menu";
 import { GlassViewSwitch } from "./glass-view-switch";
 import { reportListActionError, reportReadOnlySkipped } from "./list-action-toast";
-import { neighbourAfterLeaving } from "./left-view-utils";
 import { MailboxLane } from "./mailbox-lane";
-import { adjacentLaneIndex, laneRowFor } from "./mailbox-lanes-utils";
+import { adjacentLaneIndex, laneNeighbour, laneRowFor, rowMessageIds } from "./mailbox-lanes-utils";
 import { LANE_KEYS } from "./message-list-keyboard-utils";
 import { DrawerComposeButton } from "@/components/glass/drawer-compose-button";
 import type { RowMessageIdsLookup } from "./open-row-context";
@@ -46,10 +45,6 @@ type MailboxLanesProps = {
 	registerRowLookup: (lookup: RowMessageIdsLookup | null) => void;
 };
 
-function rowMessageIds(row: Message): string[] {
-	return row.threadMessageIds ?? [row.id];
-}
-
 /**
  * Every message a loaded row stands for, to that row: a conversation row is found by any of its messages (a link to
  * an older one of them), and a row's own id wins over another row's conversation.
@@ -60,20 +55,6 @@ function indexLaneRows(lanes: Iterable<readonly Message[]>): Map<string, Message
 	for (const row of rows) for (const id of rowMessageIds(row)) if (!byId.has(id)) byId.set(id, row);
 	for (const row of rows) byId.set(row.id, row);
 	return byId;
-}
-
-/** The row after the open message's row in its own lane, else the one before, else none. */
-function laneNeighbour(lanes: Iterable<readonly Message[]>, openId: string): string | null {
-	for (const rows of lanes) {
-		const byId = new Map(rows.map((row) => [row.id, row]));
-		const idsOfRow = (rowId: string) => {
-			const row = byId.get(rowId);
-			return row ? rowMessageIds(row) : [rowId];
-		};
-		if (!rows.some((row) => idsOfRow(row.id).includes(openId))) continue;
-		return neighbourAfterLeaving([...byId.keys()], openId, [], idsOfRow);
-	}
-	return null;
 }
 
 function lanesOf(container: HTMLElement | null): HTMLElement[] {

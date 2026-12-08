@@ -3,9 +3,10 @@
 import clsx from "clsx";
 import { useEffect, useRef } from "react";
 import { GlassSheet } from "@/components/glass/glass-sheet";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { UpdateNoticeReader } from "@/components/update-notice-reader";
 import { closeUpdateReader, useUpdateReaderOpen } from "@/components/update-notice-store";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useT } from "@/lib/i18n/use-t";
 import { MessageReader } from "@/app/(dashboard)/inbox/[messageId]/message-reader";
 import { ListSelectionContext } from "./list-selection-context";
 import { MessageDetailNavigationProvider } from "./message-detail-navigation";
@@ -65,8 +66,9 @@ export function ReaderPane({
 	split,
 }: ReaderPaneProps) {
 	const open = !!visibleMessageId || updateReaderOpen;
+	const t = useT();
 	// Only the redrawn mail views have an empty state made for clear glass; elsewhere the classic one needs the frost.
-	const redrawn = useGlassInbox();
+	const glass = useGlassInbox();
 	return (
 		<MessageListVisibilityContext.Provider value={visibility}>
 			<ListSelectionContext.Provider value={selectedCount}>
@@ -75,8 +77,9 @@ export function ReaderPane({
 						<GlassSheet
 							as="section"
 							// Frosted while there is something to read, clear glass with nothing open (`glass-reader.css`).
-							depth={open || !redrawn ? "near" : "clear"}
+							depth={open || !glass ? "near" : "clear"}
 							data-glass-reader={split ? "split" : "single"}
+							aria-label={glass ? t("Reading pane") : undefined}
 							// In one column it lies on the page's own sheet.
 							enabled={split}
 							// A flex item of its panel: it fills the panel's height by stretching, without a percentage height to resolve.

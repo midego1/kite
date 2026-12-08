@@ -54,6 +54,22 @@ export function readInboxDesignChoice(): LayoutInboxDesign {
 	return choice === "glass" ? "glass" : "classic";
 }
 
+/** The view chosen for this browser, whatever page is open: the address of this page load, else what is stored. */
+function readInboxViewChoice(): LayoutInboxView {
+	if (typeof window === "undefined") return "list";
+	const choice = (window as InboxWindow).__kiteInboxUrl?.view ?? readItem(INBOX_VIEW_STORAGE_KEY);
+	return choice === "lanes" ? "lanes" : "list";
+}
+
+/**
+ * Whether choosing one mailbox must also leave Side by side, which is the All mailboxes view: it would choose All
+ * mailboxes again as soon as it showed. Read from the stored choice, not from <html>, because a mailbox is also
+ * chosen on pages that carry no `data-inbox-view` (Settings, Admin).
+ */
+export function oneMailboxLeavesLanes(): boolean {
+	return readInboxDesignChoice() === "glass" && readInboxViewChoice() === "lanes";
+}
+
 /**
  * Records a choice made in the interface for this browser. It also replaces what the address of this page load asked
  * for, which would otherwise keep winning until the page is reloaded.

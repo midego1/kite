@@ -9,14 +9,8 @@ import { useDarkTheme } from "./use-dark-theme";
 import { buildEmailFrameDocument, EMAIL_FRAME_SANDBOX, emailFrameColorScheme } from "./email-html-frame-utils";
 import type { EmailHtmlFrameProps, RemoteImagesNoticeProps } from "./email-html-frame-types";
 
-export function EmailHtmlFrame({
-	html,
-	colours,
-	title = "Message body",
-	muted,
-	original = false,
-	className,
-}: EmailHtmlFrameProps) {
+export function EmailHtmlFrame({ html, colours, title, muted, original = false, className }: EmailHtmlFrameProps) {
+	const t = useT();
 	const frame = useRef<HTMLIFrameElement | null>(null);
 	const [height, setHeight] = useState(0);
 	const dark = useDarkTheme();
@@ -89,7 +83,7 @@ export function EmailHtmlFrame({
 		<>
 			<iframe
 				ref={frame}
-				title={title}
+				title={title ?? t("Message body")}
 				sandbox={EMAIL_FRAME_SANDBOX}
 				referrerPolicy="no-referrer"
 				srcDoc={srcDoc}

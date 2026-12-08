@@ -1,5 +1,6 @@
-import type { FolderCount, MessageFolder } from "@/hooks/types";
+import type { FolderCount, Message, MessageFolder } from "@/hooks/types";
 import { t } from "@/lib/i18n/translator";
+import { neighbourAfterLeaving } from "./left-view-utils";
 
 /** Rows a lane loads at first, and how many more each "Load more" asks for. */
 export const LANE_PAGE = 25;
@@ -46,4 +47,29 @@ export function adjacentLaneIndex(rowCounts: readonly (number | null)[], current
 /** The row of the next lane that takes the focus: the same position as far as it goes, else its last row. */
 export function laneRowFor(position: number, rowCount: number): number {
 	return Math.max(0, Math.min(position, rowCount - 1));
+}
+
+/** Every message a row stands for: its whole conversation when rows are grouped. */
+export function rowMessageIds(row: Pick<Message, "id" | "threadMessageIds">): string[] {
+	return row.threadMessageIds ?? [row.id];
+}
+
+/**
+ * Where the reader goes after the open message leaves (auto-advance): the row after its row in its own lane, else the
+ * one before, else nowhere. It never crosses into another lane, which is another mailbox.
+ */
+export function laneNeighbour(
+	lanes: Iterable<readonly Pick<Message, "id" | "threadMessageIds">[]>,
+	openId: string,
+): string | null {
+	for (const rows of lanes) {
+		const byId = new Map(rows.map((row) => [row.id, row]));
+		const idsOfRow = (rowId: string) => {
+			const row = byId.get(rowId);
+			return row ? rowMessageIds(row) : [rowId];
+		};
+		if (!rows.some((row) => idsOfRow(row.id).includes(openId))) continue;
+		return neighbourAfterLeaving([...byId.keys()], openId, [], idsOfRow);
+	}
+	return null;
 }

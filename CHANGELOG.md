@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.08.0] - 2026-12-08
+
+### Added
+
+- A new inbox design you can try: switch on "New inbox design (preview)" in [Settings → Appearance](/settings/appearance) or your account menu. Mail views get a new look and a redrawn message list, and you can switch back at any time.
+  ![The Inbox in the new design, with a two-line message list beside the menu](/changelog/2026-12-07-new-inbox-design-light.webp)
+- In the new inbox design, a message opened from a mail folder shows its place, such as "3 of 20", beside the previous and next arrows. It counts in the order those arrows step: unread mail first.
+  ![An open message in the new design, with "3 of 11" beside the previous and next arrows](/changelog/2026-12-08-reader-position-counter-light.webp)
+
+### Changed
+
+- Message lists, conversations, summaries, sender pictures and the mailbox list now fetch what they need at the same time instead of one piece after another, so they open sooner, most of all when you are far from where the database runs.
+- Opening an email from the list is quicker: the email and its conversation arrive in one request, the page no longer reloads its layout from the server, and the app no longer loads every email and page in the sidebar ahead of time when it opens. Links to an email, reloading and Back and Forward work as before.
+- Opening a folder no longer downloads a list of every email in it for the Newer and Older buttons. They now ask only for the emails on either side of the one you are reading, which saves the most in large mailboxes. The order of Newer and Older, and of j and k, is unchanged.
+- Kite checks who you are and which mailboxes you can open with fewer trips to the database, so pages and actions start answering a little sooner, most of all when you are far from where the database runs.
+- The new inbox design now matches its original more closely: a roomier search field with its own results heading, a calmer menu and list, and an easier-to-read open message that appears without a grey flash.
+  ![The Inbox in the new design with an open message in larger type](/changelog/2026-12-08-glass-inbox-design.webp)
+- In the new inbox design, the open message has its new look, with clearer notices, a row to reply or forward under the message and, on phones, a bar of actions at the bottom.
+  ![An open conversation in the new design beside the message list](/changelog/2026-12-07-new-inbox-reader-light.webp)
+- In that design Escape closes the open message, and discarding an open draft takes you back to the list.
+- Kite on Cloudflare now lets Cloudflare run it closer to your database when that is faster. How much this helps depends on where you and your database are; if you keep your own Cloudflare settings file, see [Worker placement](https://github.com/midego1/kite/blob/main/docs/operations.md#worker-placement).
+- Kite reads less of the database when a mail app syncs over JMAP and when mail arrives, which keeps large mailboxes quick.
+
+### Fixed
+
+- In dark mode, a ticked checkbox shows its tick again instead of a plain white square.
+  ![A ticked select-all box with its tick in dark mode](/changelog/2026-12-07-dark-checkbox-tick.webp)
+- Pressing Shift+U is no longer also read as the U key, which goes back from a message to the list.
+- In the new inbox design a narrow list shows each mailbox as a colour mark, which leaves more room for subjects.
+  ![A narrow message list with a small colour mark for the mailbox on each row](/changelog/2026-12-07-narrow-list-mailbox-marks.webp)
+- On a phone, a setting with a wide drop-down now puts it under the description instead of squeezing the text into a thin column.
+  ![Appearance settings on a phone, with the drop-down under its description](/changelog/2026-12-07-settings-narrow-mobile-light.webp)
+- A message you opened and then marked unread looks unread in the list again straight away, without a reload.
+- In dark mode, the tick in a ticked checkbox is easier to see in the Kite classic and original styles too.
+  ![Selected messages with dark ticks in lavender boxes](/changelog/2026-12-07-kite-classic-dark-tick.webp)
+- In the new inbox design on a phone, you no longer need the colour to tell mailboxes apart: a message's menu names its mailbox, and so does a row you have selected.
+  ![The menu of a message on a phone, with the mailbox name at the top](/changelog/2026-12-07-phone-row-menu-mailbox.webp)
+- Receiving through Resend can be set up again now that Resend uses its own mail servers for incoming mail.
+- An exported mailbox file keeps lines that start with "From" exactly as written, also after importing it again. A mailbox file from an older Kite or another app can lose one ">" on lines that start with ">>From"; see [Modules](https://github.com/midego1/kite/blob/main/docs/modules.md#what-an-import-keeps).
+- Self-hosted servers now accept mail with very long headers, such as some Gmail messages, from the email relay.
+- The email relay passes on headers written in other scripts; deploy the relay again to get it, as described in [Self-hosting](https://github.com/midego1/kite/blob/main/docs/self-hosting.md).
+
+### Security
+
+- Next.js, part of the software Kite is built on, is updated to 16.4.6, which includes fixes for seven published security issues.
+- React, part of the software Kite is built on, is updated to 19.3.1, which fixes a critical published security issue in how pages are sent from the server.
+- On a self-hosted server, search by meaning no longer follows a redirect from your own embeddings service, so message text only goes to the address you set.
+- Summarize answers another member's template in a shared mailbox as not found, like everything else that opens it.
+- A disabled account no longer forwards mail or calls its webhooks; its mail is still stored.
+- Saved templates are private to the person who saved them, in a shared mailbox too.
+- A device that signs out, or whose account is disabled, stops receiving live updates.
+- Two-step sign-in allows only a few wrong codes per account, wherever they come from.
+- Public booking is refused when its abuse limit cannot be checked, and a subdomain or parent of another account's domain can no longer be added.
+
 ## [2026.11.17.2] - 2026-11-17
 
 ### Changed

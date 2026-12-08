@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 import { openNavFolders, openNavMore, turnShortcutsOff } from "./support/nav";
 
@@ -230,8 +230,8 @@ test("reordering the rail leaves the classic sidebar's saved order alone", async
 	const classic = JSON.stringify({ main: ["/drafts", "/inbox", "/starred", "/snoozed", "/sent"], more: [] });
 	await page.context().addInitScript((value) => localStorage.setItem("kite:nav:layout:2", value), classic);
 	await openInbox(page);
-	// The startup screen lies over the app until it has faded, and the rows are measured once the menu has settled.
-	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+	// The rows are measured once the menu has settled.
+	await waitForStartupScreen(page);
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 	const from = (await folderLink(page, "Sent").boundingBox())!;
 	const to = (await folderLink(page, "Inbox").boundingBox())!;
@@ -324,6 +324,7 @@ test("under 1200px the rail is 220px until someone sets a width, and that width 
 	await expect.poll(width).toBe(220);
 	expect(await stored()).not.toBe("220");
 
+	await waitForStartupScreen(page);
 	const handle = (await page.getByRole("separator", { name: "Resize left menu" }).boundingBox())!;
 	const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2];
 	await page.mouse.move(x, y);

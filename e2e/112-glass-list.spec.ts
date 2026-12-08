@@ -1,7 +1,14 @@
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, postInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	postInbound,
+	suppressMailboxTour,
+	uniqueToken,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { chooseListAction, listActionsButton, selectAllVisible } from "./support/list-header";
 import { openNavMore, turnShortcutsOff } from "./support/nav";
 
@@ -444,6 +451,7 @@ test("on a wide window the list takes the design's width until someone sets one,
 	// Whatever mail the tests above left in the Inbox.
 	const rows = list(page).locator("[data-message-row]");
 	await expect(rows.first()).toBeVisible({ timeout: 60_000 });
+	await waitForStartupScreen(page);
 	await expect.poll(width).toBeGreaterThan(500);
 
 	const handle = (await page.getByRole("separator", { name: "Resize message list" }).boundingBox())!;

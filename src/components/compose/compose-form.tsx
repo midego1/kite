@@ -31,6 +31,8 @@ import { ComposeFromRow } from "./compose-from-row";
 import { ComposeRecipients } from "./compose-recipients";
 import { ComposeSendButtons, ComposeToolbarEnd, ComposeUndoHint } from "./compose-toolbar";
 import { useComposerRecall } from "./use-composer-recall";
+import { releasingHold } from "./use-send-holds-utils";
+import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
 import { ComposeToast, type ComposeToastState } from "./compose-toast";
@@ -310,10 +312,14 @@ export function ComposeForm({
 
 	function onSubmit(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		void submitMessage();
+		void startSend();
 	}
 
-	async function submitMessage({ skipPreview = false }: { skipPreview?: boolean } = {}) {
+	function startSend(options: { skipPreview?: boolean } = {}) {
+		return releasingHold(holdForSend, (takeHold) => submitMessage(takeHold, options));
+	}
+
+	async function submitMessage(takeHold: () => SendHold, { skipPreview = false }: { skipPreview?: boolean }) {
 		const found = composeProblem({ to, cc, bcc, html, quotedHtml, scheduleInvalid, scheduledAt });
 		if (found) {
 			showProblem(found);
@@ -326,7 +332,7 @@ export function ComposeForm({
 			return;
 		}
 		// An assistant draft goes to its review instead; anything else keeps the composer slot until the server answers.
-		const hold = isAgentDraft ? null : holdForSend();
+		const hold = isAgentDraft ? null : takeHold();
 		hold?.draft(draftSaves.draftId ?? draftId);
 		setLoading(true);
 		// A save still running may be the POST that creates the draft, or may be storing its files.
@@ -679,7 +685,7 @@ export function ComposeForm({
 					onClose={() => setAgentReview(null)}
 					onReviewAgain={() => {
 						setAgentReview(null);
-						void submitMessage();
+						void startSend();
 					}}
 					onSent={() => {
 						setAgentReview(null);
@@ -706,7 +712,7 @@ export function ComposeForm({
 					busy={loading}
 					onCancel={() => setPreviewOpen(false)}
 					onConfirm={() => {
-						void submitMessage({ skipPreview: true }).finally(() => setPreviewOpen(false));
+						void startSend({ skipPreview: true }).finally(() => setPreviewOpen(false));
 					}}
 				/>
 			)}

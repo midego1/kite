@@ -921,7 +921,7 @@
 	"Sending can be undone for {seconds} seconds.": "Verzenden kan {seconds} seconden lang ongedaan worden gemaakt.",
 	"Close this message to start another. It is kept in Drafts.": "Sluit dit bericht om een nieuw bericht te beginnen. Het blijft bewaard in Concepten.",
 	"This draft is on its way. Undo the send to edit it.": "Dit concept is onderweg. Maak het verzenden ongedaan om het te bewerken.",
-	"Sending first. The new message opens in a moment.": "Eerst wordt verzonden. Het nieuwe bericht opent zo meteen.",
+	"Sending first. The new message opens if the send goes through.": "Eerst wordt verzonden. Het nieuwe bericht opent als het verzenden lukt.",
 	"Snoozed until {time}": "Uitgesteld tot {time}",
 	"Could not undo. Please try again.": "Ongedaan maken is niet gelukt. Probeer het opnieuw.",
 	"Read marks": "Leesmarkeringen",

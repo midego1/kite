@@ -921,7 +921,7 @@
 	"Sending can be undone for {seconds} seconds.": "يمكن التراجع عن الإرسال خلال {seconds} ثانية.",
 	"Close this message to start another. It is kept in Drafts.": "أغلق هذه الرسالة لبدء رسالة أخرى. ستبقى محفوظة في المسودات.",
 	"This draft is on its way. Undo the send to edit it.": "هذه المسودة في طريقها إلى الإرسال. تراجع عن الإرسال لتعديلها.",
-	"Sending first. The new message opens in a moment.": "يجري الإرسال أولاً. ستُفتح الرسالة الجديدة بعد لحظة.",
+	"Sending first. The new message opens if the send goes through.": "يجري الإرسال أولاً. ستُفتح الرسالة الجديدة إذا نجح الإرسال.",
 	"Snoozed until {time}": "مؤجّلة حتى {time}",
 	"Could not undo. Please try again.": "تعذّر التراجع. حاول مرة أخرى.",
 	"Read marks": "علامات القراءة",

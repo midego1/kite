@@ -8,8 +8,8 @@ import type { OpenRequest, SendHold } from "./use-send-holds-types";
 /**
  * Keeps the composer slot while a send is on its way. Without this, a composer opened before the server answers would
  * replace the sending one, which then closes the new composer when its answer arrives, and loses its message without
- * a word if the send failed. A composer asked for meanwhile opens once the send is accepted; after a failure the
- * sending composer comes back instead. The draft being sent is never opened for editing: it is deleted once the send
+ * a word if the send failed. A composer asked for meanwhile opens only if the send is accepted, which its notice says;
+ * after a failure or an early Undo the sending composer comes back instead. The draft being sent is never opened for editing: it is deleted once the send
  * is accepted, along with anything typed into it.
  */
 export function useSendHolds(open: (request: OpenRequest) => void) {
@@ -60,7 +60,10 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 		}
 		if (current.sending === 0) return false;
 		current.waiting = request;
-		toast(t("Sending first. The new message opens in a moment."), { id: "compose-waiting", duration: 2500 });
+		toast(t("Sending first. The new message opens if the send goes through."), {
+			id: "compose-waiting",
+			duration: 2500,
+		});
 		return true;
 	}, []);
 

@@ -168,7 +168,7 @@ test("a draft being sent stays closed, a new message waits, and nothing typed is
 	await expect(page.getByText("This draft is on its way. Undo the send to edit it.")).toBeVisible();
 	await expect(composer(page)).toHaveCount(0);
 	await newMessage(page).click();
-	await expect(page.getByText("Sending first. The new message opens in a moment.")).toBeVisible();
+	await expect(page.getByText("Sending first. The new message opens if the send goes through.")).toBeVisible();
 
 	release();
 	await expect(bar(page, "on its way")).toBeVisible();

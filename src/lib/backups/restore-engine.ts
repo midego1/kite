@@ -3,7 +3,7 @@ import { clearStorageConfigCache } from "@/lib/storage/config";
 import { clearSummaryAvailabilityCache } from "@/lib/agent/summaries/availability";
 import type { DatabaseRecord } from "./types";
 import { fillBookingEventSlug, isDatabaseRecord } from "./utils";
-import { detachMissingExternalAccount, restoredBackupRow } from "./external-accounts-utils";
+import { detachMissingExternalAccount, detachMissingReportMessage, restoredBackupRow } from "./external-accounts-utils";
 import { BackupDocumentScanner, INVALID_BACKUP_MESSAGE, parseJsonBytes, readSourcePages } from "./backup-reader-utils";
 import {
 	legacyBodyStatement,
@@ -29,16 +29,19 @@ import type {
 export const RESTORE_START: RestorePosition = { segment: 0, offset: null, rows: 0 };
 
 /**
- * A backup row as it is inserted: older rows get the fields later releases added, credentials are dropped, and a
- * message whose connected account the backup does not restore loses that link (`externalAccountIds`).
+ * A backup row as it is inserted: older rows get the fields later releases added, credentials are dropped, a
+ * message whose connected account the backup does not restore loses that link (`externalAccountIds`), and a bounced
+ * address whose report message the restore did not write loses that one (`reportMessageIds`).
  */
 export function restoredRow(
 	table: string,
 	row: DatabaseRecord,
 	externalAccountIds: ReadonlySet<string> | null = null,
+	reportMessageIds: ReadonlySet<string> | null = null,
 ): DatabaseRecord {
 	if (table === "booking_events") fillBookingEventSlug(row);
-	return detachMissingExternalAccount(table, restoredBackupRow(table, row), externalAccountIds);
+	const restored = detachMissingExternalAccount(table, restoredBackupRow(table, row), externalAccountIds);
+	return detachMissingReportMessage(table, restored, reportMessageIds);
 }
 
 type RangeRow = { value: unknown; end: number };
@@ -75,11 +78,38 @@ type SegmentContext = {
 	checkDeadline: () => void;
 	/** The connected accounts the backup restores, or null when the plan predates recording them. */
 	externalAccountIds: ReadonlySet<string> | null;
+	/**
+	 * The report messages the bounced addresses name (null when the plan predates recording them), and those this
+	 * run wrote in the messages segment, which a single-batch restore has not committed yet.
+	 */
+	reportMessages: { named: ReadonlySet<string>; written: Set<string> } | null;
+	db: D1Database;
 };
+
+/**
+ * The named report messages the restore wrote: the ones this run passed in the messages segment, and any an earlier
+ * run of a continued restore committed (after the deletes, every message in the database is a restored one).
+ */
+async function restoredReportMessages(context: SegmentContext): Promise<ReadonlySet<string> | null> {
+	const reports = context.reportMessages;
+	if (!reports) return null;
+	const restored = new Set(reports.written);
+	const unseen = [...reports.named].filter((id) => !restored.has(id));
+	if (unseen.length) {
+		const { results } = await context.db
+			.prepare("SELECT id FROM messages WHERE id IN (SELECT value FROM json_each(?))")
+			.bind(JSON.stringify(unseen))
+			.all<{ id: string }>();
+		for (const row of results) restored.add(row.id);
+	}
+	return restored;
+}
 
 async function writeRows(table: PreparedRestoreTable, context: SegmentContext): Promise<void> {
 	const { writer, index, from } = context;
 	if (!table.range?.rows) return;
+	const reportMessageIds = table.name === "email_suppressions" ? await restoredReportMessages(context) : null;
+	const reports = table.name === "messages" ? context.reportMessages : null;
 	const columns = new Set(table.columns);
 	const builder = new TableInsertBuilder<RestorePosition>(table.name, columns, { ignoreConflicts: table.merge });
 	const emit = async (built: ReturnType<typeof builder.finish>) => {
@@ -99,8 +129,9 @@ async function writeRows(table: PreparedRestoreTable, context: SegmentContext): 
 	for await (const row of readRange(context.source, table.range, from.segment === index ? from.offset : null)) {
 		if (!isDatabaseRecord(row.value)) throw new Error(INVALID_BACKUP_MESSAGE);
 		rows++;
+		if (reports?.named.has(String(row.value.id))) reports.written.add(String(row.value.id));
 		await emit(
-			builder.add(restoredRow(table.name, row.value, context.externalAccountIds), {
+			builder.add(restoredRow(table.name, row.value, context.externalAccountIds, reportMessageIds), {
 				segment: index,
 				offset: row.end,
 				rows,
@@ -165,6 +196,10 @@ export async function executeDatabaseRestore(
 			if (deadline !== undefined && Date.now() >= deadline) throw new Deadline();
 		},
 		externalAccountIds: prepared.externalAccountIds ? new Set(prepared.externalAccountIds) : null,
+		reportMessages: prepared.reportMessageIds
+			? { named: new Set(prepared.reportMessageIds), written: new Set() }
+			: null,
+		db,
 	};
 	try {
 		for (; context.index < segments.length; context.index++) {

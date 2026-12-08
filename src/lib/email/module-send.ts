@@ -29,11 +29,6 @@ async function mailboxAddress(env: CloudflareEnv, mailboxId: string): Promise<st
 	return `${row.localPart}@${row.hostname}`.toLowerCase();
 }
 
-/**
- * The module send path: `sendEmail` for the acting user, so the sender check, the send limits, the
- * Sent copy, threading, the outbound job and the `message.outbound` webhook apply exactly as for a
- * composer send. A module never chooses whose limits are used; the viewer in the context is the sender.
- */
 /** The acting user's listed addresses among `addresses` (see `ModuleHost.mail.listedRecipients`). */
 export async function listedModuleRecipients(
 	env: CloudflareEnv,
@@ -44,6 +39,11 @@ export async function listedModuleRecipients(
 	return refusedRecipients(addresses, await listedAddresses(env, ctx.viewer.userId, addresses));
 }
 
+/**
+ * The module send path: `sendEmail` for the acting user, so the sender check, the send limits, the
+ * Sent copy, threading, the outbound job and the `message.outbound` webhook apply exactly as for a
+ * composer send. A module never chooses whose limits are used; the viewer in the context is the sender.
+ */
 export async function sendModuleMail(
 	env: CloudflareEnv,
 	ctx: CapabilityCallContext,

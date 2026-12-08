@@ -18,10 +18,14 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 /**
  * The counts of a mailbox scope. `breakdown` asks for that folder's numbers per mailbox as well (`mailboxes[].folders`,
  * read with `mailboxFolderCount`); every hook on the same scope shares one request, which carries what they all want.
+ * `answered` says the counts are of this scope and breakdown: after a change of scope the previous answer stays on
+ * screen until the next lands, and a refresh of the same scope keeps it true.
  */
 export function useMessageCounts(mailboxId?: string | null, enabled = true, breakdown?: MessageFolder) {
 	const [counts, setCounts] = useState<MessageCounts>(emptyCounts);
 	const [isLoading, setIsLoading] = useState(enabled);
+	const key = `${mailboxId ?? ""}\u0000${breakdown ?? ""}`;
+	const [answeredKey, setAnsweredKey] = useState<string | null>(null);
 
 	// A layout effect: every hook of a render has said what it wants before the first of them fetches.
 	useIsomorphicLayoutEffect(() => {
@@ -44,6 +48,7 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 				const nextCounts = await fetchMessageCounts(mailboxId, force);
 				if (!cancelled && currentRequest === requestNumber) {
 					setCounts(nextCounts ?? emptyCounts);
+					setAnsweredKey(key);
 					// The startup screen's mail line reads the Inbox unread count of the first answer.
 					if (nextCounts) publishStartupStats({ unread: nextCounts.folders.inbox.unread });
 				}
@@ -96,7 +101,7 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 			document.removeEventListener("visibilitychange", onVisibilityChange);
 			if (refreshTimer) window.clearTimeout(refreshTimer);
 		};
-	}, [breakdown, enabled, mailboxId]);
+	}, [breakdown, enabled, key, mailboxId]);
 
-	return { counts, isLoading: enabled && isLoading };
+	return { counts, isLoading: enabled && isLoading, answered: answeredKey === key };
 }

@@ -124,7 +124,7 @@ export function MailboxLane(props: MailboxLaneProps) {
 		seen,
 	);
 	const noteOpenedRead = useListOpenedRead(messages, updateMessages, noop);
-	useRovingRows(listRef, true);
+	useRovingRows(listRef, true, { tabWithinRow: true });
 	useEffect(() => onRows(mailbox.id, messages), [mailbox.id, messages, onRows]);
 	const loading = !seen || isLoading;
 	const headCount = props.searching

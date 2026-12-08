@@ -19,11 +19,13 @@ import { DrawerMenu } from "./glass-list-header";
 import { ListActionsMenu } from "./list-actions-menu";
 import { GlassViewSwitch } from "./glass-view-switch";
 import { reportListActionError, reportReadOnlySkipped } from "./list-action-toast";
+import { neighbourAfterLeaving } from "./left-view-utils";
 import { MailboxLane } from "./mailbox-lane";
 import { adjacentLaneIndex, laneRowFor } from "./mailbox-lanes-utils";
 import { LANE_KEYS } from "./message-list-keyboard-utils";
 import { DrawerComposeButton } from "./message-list-header";
 import type { RowMessageIdsLookup } from "./open-row-context";
+import { publishListedMessages } from "./reader-advance";
 import type { MessageFolderConfig } from "./types";
 import { useConversationView } from "./use-conversation-view";
 import { useMessageAccess } from "./use-message-access";
@@ -43,6 +45,36 @@ type MailboxLanesProps = {
 	hidden: boolean;
 	registerRowLookup: (lookup: RowMessageIdsLookup | null) => void;
 };
+
+function rowMessageIds(row: Message): string[] {
+	return row.threadMessageIds ?? [row.id];
+}
+
+/**
+ * Every message a loaded row stands for, to that row: a conversation row is found by any of its messages (a link to
+ * an older one of them), and a row's own id wins over another row's conversation.
+ */
+function indexLaneRows(lanes: Iterable<readonly Message[]>): Map<string, Message> {
+	const byId = new Map<string, Message>();
+	const rows = Array.from(lanes).flat();
+	for (const row of rows) for (const id of rowMessageIds(row)) if (!byId.has(id)) byId.set(id, row);
+	for (const row of rows) byId.set(row.id, row);
+	return byId;
+}
+
+/** The row after the open message's row in its own lane, else the one before, else none. */
+function laneNeighbour(lanes: Iterable<readonly Message[]>, openId: string): string | null {
+	for (const rows of lanes) {
+		const byId = new Map(rows.map((row) => [row.id, row]));
+		const idsOfRow = (rowId: string) => {
+			const row = byId.get(rowId);
+			return row ? rowMessageIds(row) : [rowId];
+		};
+		if (!rows.some((row) => idsOfRow(row.id).includes(openId))) continue;
+		return neighbourAfterLeaving([...byId.keys()], openId, [], idsOfRow);
+	}
+	return null;
+}
 
 function lanesOf(container: HTMLElement | null): HTMLElement[] {
 	return container ? Array.from(container.querySelectorAll<HTMLElement>("[data-lane-list]")) : [];
@@ -65,34 +97,65 @@ function focusRow(row: HTMLElement | undefined) {
 }
 
 /**
- * Brings a lane that has not loaded into view, which makes it load, and moves the focus to its row once one arrives,
- * unless the focus has gone somewhere else meanwhile or the lane turns out empty.
+ * Moves the focus from `source` (a row of the lane at `start`) to the lane `step` away: to its row at `position`, or,
+ * for a lane that has not loaded, once its rows arrive (`revealLane`). Returns the function that ends a reveal.
  */
-function revealLane(lane: HTMLElement, position: number, from: HTMLElement): () => void {
-	lane.closest<HTMLElement>("[data-lane]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+function goToLane(container: HTMLElement, start: number, step: 1 | -1, position: number, source: HTMLElement) {
+	const lanes = lanesOf(container);
+	const to = adjacentLaneIndex(lanes.map(rowCountOf), start, step);
+	if (to === start) return noop;
+	const rows = rowsOf(lanes[to]);
+	if (rows.length > 0) {
+		focusRow(rows[laneRowFor(position, rows.length)]);
+		return noop;
+	}
+	return revealLane(container, lanes[to], step, position, source);
+}
+
+/**
+ * Brings a lane that has not loaded into view, which makes it load, and moves the focus to its row once one arrives.
+ * A lane that turns out empty is passed over for the next one the same way, and nothing moves once the focus has
+ * left `source` meanwhile.
+ */
+function revealLane(
+	container: HTMLElement,
+	lane: HTMLElement,
+	step: 1 | -1,
+	position: number,
+	source: HTMLElement,
+): () => void {
+	const section = lane.closest<HTMLElement>("[data-lane]") ?? lane;
+	section.scrollIntoView({ block: "nearest", inline: "nearest" });
+	let onward: () => void = noop;
 	const settle = () => {
-		const rows = rowsOf(lane);
-		if (rows.length === 0) return false;
-		if (from.contains(document.activeElement)) focusRow(rows[laneRowFor(position, rows.length)]);
+		const count = rowCountOf(lane);
+		if (count === null) return false;
+		if (!source.contains(document.activeElement)) return true;
+		if (count > 0) focusRow(rowsOf(lane)[laneRowFor(position, count)]);
+		else onward = goToLane(container, lanesOf(container).indexOf(lane), step, position, source);
 		return true;
 	};
+	// The rows arriving, or the section's `aria-busy` going away on an empty answer.
 	const observer = new MutationObserver(() => {
-		if (settle()) stop();
+		if (settle()) finish();
 	});
-	const timer = window.setTimeout(() => stop(), 10_000);
-	function stop() {
+	const timer = window.setTimeout(() => finish(), 10_000);
+	function finish() {
 		observer.disconnect();
 		window.clearTimeout(timer);
 	}
-	observer.observe(lane, { childList: true });
-	return stop;
+	observer.observe(section, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy"] });
+	return () => {
+		finish();
+		onward();
+	};
 }
 
 /**
  * Left and Right from a row go to the lane before or after it, mirrored with the interface (`LANE_KEYS`): to the row
  * at the same position there, else its last. They win over the row's own Left and Right between its controls, which
- * the lanes leave to the mouse and to s (star). A lane that has not loaded yet is brought into view and takes the focus
- * once its rows arrive.
+ * in a lane Tab and Shift+Tab reach instead (`useRovingRows`, `tabWithinRow`). A lane that has not loaded yet is
+ * brought into view and takes the focus once its rows arrive.
  */
 function useLaneArrows(lanesRef: RefObject<HTMLElement | null>) {
 	useEffect(() => {
@@ -107,16 +170,10 @@ function useLaneArrows(lanesRef: RefObject<HTMLElement | null>) {
 			const row = (event.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-message-row]");
 			const lane = row?.closest<HTMLElement>("[data-lane-list]");
 			if (!row || !lane) return;
-			const lanes = lanesOf(container);
-			const from = lanes.indexOf(lane);
 			const position = rowsOf(lane).indexOf(row);
-			const to = adjacentLaneIndex(lanes.map(rowCountOf), from, key === next ? 1 : -1);
 			event.preventDefault();
 			stopRevealing();
-			if (to === from) return;
-			const rows = rowsOf(lanes[to]);
-			if (rows.length > 0) focusRow(rows[laneRowFor(position, rows.length)]);
-			else stopRevealing = revealLane(lanes[to], position, row);
+			stopRevealing = goToLane(container, lanesOf(container).indexOf(lane), key === next ? 1 : -1, position, row);
 		};
 		// Capture, so this runs before the lane's own roving rows, which skip an event already handled.
 		container.addEventListener("keydown", onKeyDown, true);
@@ -165,7 +222,7 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 	const [semanticOn] = useSemanticSearchChip();
 	const [conversationView] = useConversationView();
 	const grouped = conversationView && config.folder !== "drafts";
-	const { counts, isLoading: countsLoading } = useMessageCounts(mailboxScope, !mailboxesLoading, config.folder);
+	const { counts, answered: countsAnswered } = useMessageCounts(mailboxScope, !mailboxesLoading, config.folder);
 	const sideBySide = useSideBySide(config);
 	useLanesShowAllMailboxes();
 	// A chip's own term (is:starred) filters the lanes as a search does, but has no words to name in the strip.
@@ -178,25 +235,30 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 
 	const onRows = useCallback((mailboxId: string, rows: Message[]) => {
 		rowsByLane.current.set(mailboxId, rows);
-		rowsById.current = new Map(
-			Array.from(rowsByLane.current.values()).flatMap((list) => list.map((row) => [row.id, row])),
-		);
+		rowsById.current = indexLaneRows(rowsByLane.current.values());
 	}, []);
 	// A mailbox that leaves the view takes its rows with it, so the reader never acts on a lane that is gone.
 	useEffect(() => {
 		const shown = new Set(viewMailboxes.map((mailbox) => mailbox.id));
 		for (const id of rowsByLane.current.keys()) if (!shown.has(id)) rowsByLane.current.delete(id);
-		rowsById.current = new Map(
-			Array.from(rowsByLane.current.values()).flatMap((list) => list.map((row) => [row.id, row])),
-		);
+		rowsById.current = indexLaneRows(rowsByLane.current.values());
 	}, [viewMailboxes]);
 	useEffect(() => {
 		registerRowLookup((messageId) => {
 			const row = rowsById.current.get(messageId);
-			return row ? (row.threadMessageIds ?? [row.id]) : null;
+			return row ? rowMessageIds(row) : null;
 		});
 		return () => registerRowLookup(null);
 	}, [registerRowLookup]);
+	// Auto-advance (`reader-advance.ts`): the reader goes on only to a loaded row of the open message's own lane.
+	useEffect(
+		() =>
+			publishListedMessages(
+				(messageId) => rowsById.current.has(messageId),
+				(openId) => laneNeighbour(rowsByLane.current.values(), openId),
+			),
+		[],
+	);
 
 	// j and k move within the lane holding the focus (else the first), so the list's keys apply lane by lane.
 	const activeLane = useMemo<RefObject<HTMLElement | null>>(
@@ -221,7 +283,7 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 			const { allowed, skipped } = access.split(focused ? [focused] : [], action);
 			reportReadOnlySkipped(skipped, allowed.length === 0);
 			if (!focused || allowed.length === 0) return;
-			void runBulkMessageAction(focused.threadMessageIds ?? [focused.id], action).catch(reportListActionError);
+			void runBulkMessageAction(rowMessageIds(focused), action).catch(reportListActionError);
 		},
 		toggleRowSelection: noop,
 		extendSelection: noop,
@@ -232,8 +294,9 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 	});
 
 	const folderCount = counts.folders[config.folder];
-	// Only the first answer is waited for: a refresh keeps the heads as they are until the next one lands.
-	const countsPending = countsLoading && counts.mailboxes.length === 0;
+	// Only an answer for this scope counts: a mailbox shown from the filter has no entry in the previous one, which
+	// would read as "All read". A refresh of the same scope keeps the heads as they are until the next one lands.
+	const countsPending = !countsAnswered;
 	const line = searched
 		? t("Results for “{query}” in each mailbox", { query: searched })
 		: countsLine({

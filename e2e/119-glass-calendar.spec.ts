@@ -180,6 +180,30 @@ test("a weekly series shows in the next week too, and deleting it removes what i
 	expect(errors).toEqual([]);
 });
 
+test("a delete still going blocks the calendar after its dialog is closed", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await openWeek(page);
+	await createEvent(page, "Handover", "2027-03-09T09:00", "2027-03-09T10:00");
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/calendar/events/*", async (route) => {
+		if (route.request().method() === "DELETE") await held;
+		await route.continue();
+	});
+	await block(page, "Handover").click();
+	await editor(page, "Edit event").getByRole("button", { name: "Delete" }).click();
+	await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+	await editor(page, "Edit event").getByRole("button", { name: "Close event editor" }).click();
+	await expect(editor(page, "Edit event")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "New event" })).toBeDisabled();
+	await expect(block(page, "Handover")).toHaveAttribute("draggable", "false");
+	release();
+	await expect(page.locator("button.cal-event")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "New event" })).toBeEnabled();
+	expect(errors).toEqual([]);
+});
+
 test("the keyboard opens the editor and the date picker, and the month view is in glass", async ({ browser }) => {
 	test.setTimeout(120_000);
 	const { page, errors } = await openPage(browser);

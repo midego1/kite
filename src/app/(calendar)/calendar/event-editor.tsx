@@ -7,6 +7,7 @@ import { Trash2, X } from "lucide-react";
 import { DialogFrame } from "@/components/dialog-frame";
 import { Button } from "@/components/ui/button";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
+import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
 import { EventDetailFields } from "./event-detail-fields";
 import type { EventEditorProps, EventFieldsChange } from "./event-editor-types";
@@ -25,15 +26,24 @@ async function responseError(response: Response, fallback: string): Promise<stri
  * The dialog that creates or edits one event. What is typed lives here, so typing redraws neither the grid nor the
  * upcoming list behind it.
  */
-export function EventEditor({ session, sender, busy, onChanged, onDismissed }: EventEditorProps) {
+export function EventEditor({ session, sender, busy, onWriting, onChanged, onDismissed }: EventEditorProps) {
 	const { editing } = session;
 	const [form, setForm] = useState(session.form);
 	const [closing, setClosing] = useState(false);
 	const [pending, setPending] = useState<"save" | "delete" | null>(null);
 	const change = useCallback<EventFieldsChange>((values) => setForm((current) => ({ ...current, ...values })), []);
+	// Another event opened over this one: the same dialog takes it, so closing still returns the focus to where it was.
+	if (useKeyChanged(session.key)) {
+		setForm(session.form);
+		setClosing(false);
+	}
+	const work = (action: "save" | "delete" | null) => {
+		setPending(action);
+		onWriting(action !== null);
+	};
 
 	async function save() {
-		setPending("save");
+		work("save");
 		try {
 			const result = editorSave(editing, form, sender);
 			if ("error" in result) {
@@ -54,7 +64,7 @@ export function EventEditor({ session, sender, busy, onChanged, onDismissed }: E
 		} catch {
 			toast.error(SAVE_ERROR);
 		} finally {
-			setPending(null);
+			work(null);
 		}
 	}
 
@@ -67,7 +77,7 @@ export function EventEditor({ session, sender, busy, onChanged, onDismissed }: E
 			}))
 		)
 			return;
-		setPending("delete");
+		work("delete");
 		try {
 			const effectiveFrom = recurring ? new Date().toISOString() : undefined;
 			const response = await authFetch(`/api/calendar/events/${id}`, {
@@ -84,7 +94,7 @@ export function EventEditor({ session, sender, busy, onChanged, onDismissed }: E
 		} catch {
 			toast.error(DELETE_ERROR);
 		} finally {
-			setPending(null);
+			work(null);
 		}
 	}
 

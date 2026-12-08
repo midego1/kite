@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
+import { useT } from "@/lib/i18n/use-t";
 import { normalizeCalendarColor } from "@/lib/calendar/colors";
 import type { CalendarEvent } from "./calendar/types";
 import {
@@ -24,6 +25,8 @@ import type { UpcomingSidebarProps } from "./upcoming-sidebar-types";
  */
 export const UpcomingSidebar = memo(function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSidebarProps) {
 	const router = useRouter();
+	// Its dates are in the viewer's language, so a change of it draws this again.
+	const t = useT();
 	const [loadedEvents, setLoadedEvents] = useState<CalendarEvent[]>([]);
 	const [loadError, setLoadError] = useState(false);
 	const [loaded, setLoaded] = useState(false);
@@ -32,7 +35,9 @@ export const UpcomingSidebar = memo(function UpcomingSidebar({ events, onSelect,
 	const sentinelRef = useRef<HTMLDivElement | null>(null);
 	const today = useMemo(() => startOfDay(new Date()), []);
 	const shownEvents = events ?? loadedEvents;
-	const groups = useMemo(() => groupUpcomingEvents(shownEvents, today), [shownEvents, today]);
+	// `t` changes with the language, and the day labels with it.
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	const groups = useMemo(() => groupUpcomingEvents(shownEvents, today), [shownEvents, today, t]);
 	const total = useMemo(() => groups.reduce((count, group) => count + group.events.length, 0), [groups]);
 	const visibleGroups = useMemo(() => takeUpcomingGroups(groups, visibleCount), [groups, visibleCount]);
 

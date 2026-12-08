@@ -3,6 +3,7 @@
 import { memo } from "react";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n/use-t";
 import type { CalendarToolbarProps } from "./calendar-toolbar-types";
 import { CalendarHeaderMenu } from "./header-menu";
 import { MonthPicker } from "./month-picker";
@@ -23,6 +24,8 @@ export const CalendarToolbar = memo(function CalendarToolbar({
 	onSubscribe,
 	onNew,
 }: CalendarToolbarProps) {
+	// The month is in the viewer's language, so a change of it draws this again.
+	useT();
 	const goToday = () => onDate(new Date());
 	return (
 		<>

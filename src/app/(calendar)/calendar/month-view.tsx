@@ -1,7 +1,8 @@
 "use client";
 
-import { memo, useMemo } from "react";
+import { memo } from "react";
 import { Plus } from "lucide-react";
+import { useT } from "@/lib/i18n/use-t";
 import { normalizeCalendarColor } from "@/lib/calendar/colors";
 import {
 	dateKey,
@@ -14,11 +15,12 @@ import {
 import type { MonthViewProps } from "./month-view-types";
 
 export const MonthView = memo(function MonthView({ date, today, events, onEdit, onAdd, onShowDay }: MonthViewProps) {
-	const days = useMemo(() => monthGridDates(date), [date]);
-	const byDay = useMemo(
-		() =>
-			eventsByDay(events, days).map((daily) => daily.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))),
-		[events, days],
+	// The dates are in the viewer's language, so a change of it draws them again.
+	useT();
+	// Not memoised: the days are midnights in the viewer's time zone, which can change under an open page.
+	const days = monthGridDates(date);
+	const byDay = eventsByDay(events, days).map((daily) =>
+		daily.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)),
 	);
 	const month = dateKey(date).slice(0, 7);
 	const todayKey = dateKey(today);

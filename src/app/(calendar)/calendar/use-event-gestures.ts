@@ -16,6 +16,8 @@ type Options = {
 	sender: EventSender | null;
 	showTimes: (id: string, startsAt: Date, endsAt: Date) => () => void;
 	reload: () => void;
+	/** The editor is saving or deleting, so nothing is resized meanwhile. */
+	writing: boolean;
 };
 
 /** Dragging an event to another time or day, and resizing it by its top or bottom edge, in the week and day grids. */
@@ -111,7 +113,7 @@ export function useEventGestures(options: Options) {
 				void saveTimes(dragged, start, droppedEnd(dragged, start));
 			},
 			onResizeStart(pointerEvent, event, day, edge) {
-				if (latest.current.saving) return;
+				if (latest.current.saving || latest.current.writing) return;
 				const column = pointerEvent.currentTarget.parentElement;
 				if (!column) return;
 				pointerEvent.preventDefault();

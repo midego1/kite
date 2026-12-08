@@ -35,6 +35,8 @@ export default function CalendarPage() {
 	const [visibleDate, setVisibleDate] = useState(() => new Date());
 	const [view, setView] = useState<CalendarView>("week");
 	const [subscribeOpen, setSubscribeOpen] = useState(false);
+	// A save or delete from the editor, which runs on if the dialog is closed meanwhile.
+	const [writing, setWriting] = useState(false);
 	const router = useRouter();
 	const eventFromUrl = useSearchParams().get("event");
 	const openedEventFromUrl = useRef<string | null>(null);
@@ -50,7 +52,8 @@ export default function CalendarPage() {
 		[view, visibleDate],
 	);
 	const { events, storedRows, loading, reload, showTimes } = useCalendarEvents(today, visibleDate);
-	const { store, gestures, saving } = useEventGestures({ sender: selectedMailbox, showTimes, reload });
+	const { store, gestures, saving } = useEventGestures({ sender: selectedMailbox, showTimes, reload, writing });
+	const busy = saving || writing;
 	const { session, openNew, openEvent, dismiss } = useEventEditor(visibleDate);
 
 	const urlActionPending = useCalendarUrlActions(setVisibleDate, openNew);
@@ -83,7 +86,7 @@ export default function CalendarPage() {
 					view={view}
 					visibleDate={visibleDate}
 					today={today}
-					busy={saving}
+					busy={busy}
 					onDate={setVisibleDate}
 					onView={setView}
 					onSubscribe={subscribe}
@@ -111,7 +114,7 @@ export default function CalendarPage() {
 							today={today}
 							events={events}
 							currentTime={currentTime}
-							busy={saving}
+							busy={busy}
 							store={store}
 							gestures={gestures}
 							onAdd={openNew}
@@ -123,10 +126,10 @@ export default function CalendarPage() {
 
 			{session && (
 				<EventEditor
-					key={session.key}
 					session={session}
 					sender={selectedMailbox}
-					busy={saving}
+					busy={busy}
+					onWriting={setWriting}
 					onChanged={reload}
 					onDismissed={dismiss}
 				/>

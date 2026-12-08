@@ -425,10 +425,7 @@ export function BookingEditor({
 										const host = hosts.find((item) => item.id === id);
 										const isCurrentUser = id === currentUserId;
 										return (
-											<div
-												key={id}
-												className="ui-setting-row flex items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2"
-											>
+											<div key={id} className="flex items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2">
 												{host ? (
 													<BookingHostAvatar host={host} currentUserId={currentUserId} />
 												) : (

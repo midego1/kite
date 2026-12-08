@@ -9,7 +9,7 @@ import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from
 import { isAddressDelivered, isAssistantAddressTaken } from "@/lib/email/routing";
 import { newId } from "@/lib/ids";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
-import { createMailboxAliasSchema } from "@/lib/validators";
+import { createMailboxAliasSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import type { MailboxRouteParams } from "../types";
 
 /**
@@ -77,7 +77,10 @@ export async function POST(request: Request, { params }: MailboxRouteParams) {
 	if (error) return error;
 	const parsed = createMailboxAliasSchema.safeParse(await request.json());
 	if (!parsed.success) {
-		return NextResponse.json({ error: "Enter a valid alias username and domain" }, { status: 400 });
+		return NextResponse.json(
+			{ error: refusedPlusTag(parsed.error) ? PLUS_TAG_MESSAGE : "Enter a valid alias username and domain" },
+			{ status: 400 },
+		);
 	}
 
 	const db = getDb(env);

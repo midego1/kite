@@ -162,6 +162,18 @@ be active and owned by the admin creating the account. Duplicate addresses and c
 with existing mailboxes or aliases are rejected, including equivalent dot/plus variants.
 An alias shares its mailbox's delivery, message storage, and sending permissions.
 
+### Plus-addressing
+
+Mail to `name+anything@example.com` is delivered to the mailbox (or alias) `name@example.com`; dots in the name are
+ignored the same way. Nothing needs setting up: give out `name+shop@example.com` and filter on it with a mailbox rule.
+Because the tag tells the address apart, no new mailbox, alias or account name may contain `+`: creating one answers
+`400` with `"An address cannot contain +: mail to name+anything@ already reaches name@."`. Names created earlier
+with a `+` keep working.
+
+When a message arrives at a tagged address, Kite records it in a `Delivered-To:` field at the top of the stored
+message, so **Show original** (`GET /api/messages/{id}/original`) shows which address it was sent to even when its
+own To field does not (a Bcc or a mailing list). The To field itself is kept exactly as the sender wrote it.
+
 For backward compatibility, API/MCP requests that omit `useAllDomains` still default
 to `true`; pass `false` explicitly for primary-only or selected-alias accounts. The
 dashboard sends `false` unless the checkbox is enabled. This changes initial address

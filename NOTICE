@@ -41,6 +41,9 @@ domains and model provider redirects) are adapted from Mailflare commits 26c461c
 Synvoya, 5370748 and 28ba951 by bobmcdonald0, and abdec09, cc78f14, 19b8b19 and 1b3369a by
 Hieu Nguyen (AGPL-3.0).
 
+Plus-addressing (refusing + in new mailbox, alias and account names, src/lib/validators.ts) is
+adapted from Mailflare commit d62a895 by Simon and Hieu Nguyen (AGPL-3.0).
+
 Third-party code
 ----------------
 

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken, waitForMessage } from "./support/helpers";
 import { chooseListAction, selectAllCheckbox, selectAllVisible } from "./support/list-header";
+import { openReaderMore } from "./support/reader-menu";
 
 async function deliverMany(labels: string[]): Promise<string[]> {
 	const api = await apiContext(STORAGE_STATE);
@@ -111,8 +112,8 @@ test("a row opened from the list looks unread again as soon as it is marked unre
 	await expect(page.getByRole("heading", { level: 1, name: first })).toBeVisible();
 	await expect(unread).toHaveCount(0);
 	// The list still holds "unread" for this row, so only the new answer itself tells the row to drop its copy.
-	const toolbar = page.locator("div:has(> [data-reader-toolbar-spacer])");
-	await toolbar.getByRole("button", { name: "Mark as unread", exact: true }).click();
+	const menu = await openReaderMore(page);
+	await menu.getByRole("button", { name: "Mark as unread", exact: true }).click();
 	await expect(unread).toHaveCount(1);
 });
 
@@ -305,10 +306,7 @@ test("Select all N in the folder extends a selection past the loaded page", asyn
 	// More than a page's worth, including the one message the list never loaded.
 	await expect(page.getByText("26 selected")).toBeVisible();
 
-	// The default split-pane list has no room for Archive inline, so it is reached through "More actions".
-	const toolbar = page.getByTestId("bulk-toolbar");
-	await toolbar.getByRole("button", { name: "More actions" }).click();
-	await page.getByRole("menu").getByRole("menuitem", { name: "Archive", exact: true }).click();
+	await page.getByTestId("bulk-toolbar").getByRole("button", { name: "Archive", exact: true }).click();
 	await expect(page.getByText(newest, { exact: true })).toHaveCount(0);
 
 	const api = await apiContext(STORAGE_STATE);

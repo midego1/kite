@@ -11,6 +11,7 @@ import {
 } from "./support/fake-model-scenarios";
 import type { FakeModel, FakeRecordedRequest } from "./support/fake-model-types";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
+import { AI_MESSAGE_COMMANDS, expectNoPaletteCommand, runPaletteCommand } from "./support/palette-commands";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -205,18 +206,16 @@ test.describe("Translating a message", () => {
 			await expect(more(page)).toBeVisible();
 			await expect(bar(page)).toHaveCount(0);
 			// Plainly in the language already: no request is spent on it.
-			await more(page).click();
-			await page.getByRole("button", { name: "Translate", exact: true }).click();
+			await runPaletteCommand(page, "Translate");
 			await expect(bar(page)).toContainText("This message is already in English.");
 			await expect(bar(page).getByRole("button", { name: "Try again" })).toHaveCount(0);
 			expect(translations()).toHaveLength(0);
 
-			// Too short to tell, so the menu asks the model.
+			// Too short to tell, so the command asks the model.
 			const short = await deliver(account, { subject: "Hola", text: "Hola Sam, gracias." });
 			await page.goto(`/inbox/${short.id}`);
 			await expect(page.getByRole("heading", { name: short.subject })).toBeVisible();
-			await more(page).click();
-			await page.getByRole("button", { name: "Translate", exact: true }).click();
+			await runPaletteCommand(page, "Translate");
 			await expect(bar(page)).toContainText("Translated");
 			expect(promptOf(translations()[0])).toContain("into English");
 
@@ -248,7 +247,7 @@ test.describe("Translating a message", () => {
 		}
 	});
 
-	test("No AI for this mailbox: no request, a greyed entry, and the stored translation goes", async ({ browser }) => {
+	test("No AI for this mailbox: no request, no command, and the stored translation goes", async ({ browser }) => {
 		const account = await newAccount("translateoff");
 		const message = await deliver(account, { text: THAI });
 		await okJson(await account.api.post(`/api/messages/${message.id}/translation`, { data: { target: "en" } }));
@@ -260,10 +259,9 @@ test.describe("Translating a message", () => {
 		const { context, page } = await signedInPage(browser, account);
 		try {
 			await page.goto(`/inbox/${message.id}`);
-			await expect(page.getByTestId("summarize-ai-off")).toBeVisible();
+			await expect(page.getByRole("heading", { name: message.subject })).toBeVisible();
 			await expect(bar(page)).toHaveCount(0);
-			await more(page).click();
-			await expect(page.getByTestId("translate-ai-off")).toBeVisible();
+			await expectNoPaletteCommand(page, ...AI_MESSAGE_COMMANDS);
 
 			const refused = await account.api.post(`/api/messages/${message.id}/translation`, { data: { target: "en" } });
 			expect(refused.status()).toBe(403);
@@ -441,9 +439,8 @@ test.describe("Translating a message", () => {
 			await expect(more(page)).toBeVisible();
 			await expect(bar(page)).toHaveCount(0);
 
-			// The menu still translates, and that is where the offer comes back.
-			await more(page).click();
-			await page.getByRole("button", { name: "Translate", exact: true }).click();
+			// The command still translates, and that is where the offer comes back.
+			await runPaletteCommand(page, "Translate");
 			await bar(page).getByRole("button", { name: "Offer for Dutch again" }).click();
 			await page.reload();
 			await expect(bar(page)).toContainText("This message is in Dutch.");

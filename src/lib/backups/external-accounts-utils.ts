@@ -27,10 +27,6 @@ function withoutPendingCode(row: DatabaseRecord): DatabaseRecord {
 /** A restored connected account has no password, so it waits for its owner to reconnect it. */
 export function restoredBackupRow(table: string, row: DatabaseRecord): DatabaseRecord {
 	if (table === "external_identities") return withoutPendingCode(row);
-	// A bounced address (accounts group) may name a report message the restore does not hold: one that arrived while
-	// the backup was being read, or a restore without the mail group. The pointer is only a reference to the latest
-	// report, so it is dropped rather than failing the foreign key; the address, reason and count stay.
-	if (table === "email_suppressions") return { ...row, report_message_id: null };
 	// A linked WebDAV folder (migration 0107) comes back without its app password, waiting for its owner.
 	if (table === "drive_mounts")
 		return {
@@ -47,6 +43,25 @@ export function restoredBackupRow(table: string, row: DatabaseRecord): DatabaseR
 		last_error: "Reconnect after restore",
 		lease_until: null,
 	};
+}
+
+/**
+ * A restored bounced address, as far as its report message goes. `email_suppressions.report_message_id` (accounts
+ * group) points at `messages` (mail group), and a backup may hold a bounced address whose report it does not: one
+ * that arrived while the backup was being read (tables are read one after the other). Such a row is restored without
+ * its report, as deleting the report would have left it, so the restore never fails on the foreign key; the address,
+ * reason and count stay. `restoredMessageIds` are the named reports the restore wrote; null (a restore prepared
+ * before they were recorded) drops every link, which is always safe.
+ */
+export function detachMissingReportMessage(
+	table: string,
+	row: DatabaseRecord,
+	restoredMessageIds: ReadonlySet<string> | null,
+): DatabaseRecord {
+	if (table !== "email_suppressions") return row;
+	const reportId = row.report_message_id;
+	if (reportId == null || restoredMessageIds?.has(String(reportId))) return row;
+	return { ...row, report_message_id: null };
 }
 
 /**

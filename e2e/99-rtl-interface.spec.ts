@@ -578,8 +578,8 @@ test.describe("a mirrored interface", () => {
 		await expect(first).toBeFocused();
 		await page.keyboard.press("Escape");
 
-		// The Radix direction context reaches a dropdown, and `align="start"` lines it up with the trigger's right edge.
-		await openMessage(page, subject);
+		// The Radix direction context reaches a dropdown, and `align="end"` lines it up with the trigger's left edge.
+		await page.locator("[data-message-row]").filter({ hasText: subject }).first().getByRole("checkbox").check();
 		const trigger = page.getByRole("button", { name: "Move to", exact: true }).first();
 		const triggerBox = await box(trigger);
 		await trigger.click();
@@ -588,7 +588,7 @@ test.describe("a mirrored interface", () => {
 		await expect(async () => {
 			const found = await box(menu);
 			expect(found.x).toBeGreaterThanOrEqual(0);
-			expect(Math.abs(found.x + found.width - (triggerBox.x + triggerBox.width))).toBeLessThanOrEqual(2);
+			expect(Math.abs(found.x - triggerBox.x)).toBeLessThanOrEqual(2);
 		}).toPass();
 	});
 

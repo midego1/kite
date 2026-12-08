@@ -7,9 +7,9 @@ import { chooseWindowOption, dockedComposer } from "./support/composer";
 import { openAssistant } from "./support/assistant";
 import { openNavMore, turnShortcutsOff } from "./support/nav";
 
-// Where people find Kite AI: the button in the reader toolbar, the "." key, the command palette, the floating
+// Where people find Kite AI: the "." key, the command palette, the floating
 // bubble, which only a floating composer hides, and, with keyboard shortcuts off, an item under the sidebar's
-// "More". The list header has none.
+// "More". The reader toolbar and the list header have none.
 
 /** The sidebar's Assistant item, listed only while keyboard shortcuts are off. */
 const sidebarAssistant = (page: Page) => page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
@@ -39,24 +39,6 @@ test.describe("Kite AI entry points", () => {
 	test.beforeEach(async ({ page }) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await mockAssistant(page);
-	});
-
-	test("the reader toolbar button opens and closes the assistant", async ({ page }) => {
-		await openMessage(page);
-		const reader = page.getByTestId("assistant-button-reader");
-		const panel = page.getByRole("region", { name: "Email assistant" });
-		await expect(reader).toHaveAccessibleName("Open Kite AI");
-		await expect(reader).toHaveAttribute("aria-expanded", "false");
-		await expect(reader).toHaveAttribute("aria-controls", "email-assistant-panel");
-
-		await reader.click();
-		await expect(panel).toBeVisible();
-		await expect(reader).toHaveAccessibleName("Close Kite AI");
-		await expect(reader).toHaveAttribute("aria-expanded", "true");
-
-		await reader.click();
-		await expect(panel).toBeHidden();
-		await expect(reader).toHaveAttribute("aria-expanded", "false");
 	});
 
 	test("with shortcuts off the sidebar item opens and closes the assistant, and the list header has no button", async ({
@@ -112,7 +94,6 @@ test.describe("Kite AI entry points", () => {
 		await page.route("**/api/agent/availability", (route) => route.fulfill({ json: { enabled: false } }));
 		await page.addInitScript(() => localStorage.setItem("kite-assistant-enabled", "false"));
 		await openMessage(page);
-		await expect(page.getByTestId("assistant-button-reader")).toHaveCount(0);
 		await expect(sidebarAssistant(page)).toHaveCount(0);
 		await page.locator("body").press(".");
 		await expect(page.getByRole("region", { name: "Email assistant" })).toBeHidden();
@@ -124,7 +105,10 @@ test.describe("Kite AI entry points", () => {
 		);
 		await openMessage(page);
 		const answered = page.waitForResponse((response) => response.url().includes("/api/agent/compose?"));
-		await page.getByRole("button", { name: /^Reply( \(r\))?$/ }).click();
+		await page
+			.getByRole("button", { name: /^Reply( \(r\))?$/ })
+			.first()
+			.click();
 		await answered;
 		await expect(page.getByRole("button", { name: "Delete draft" })).toBeVisible();
 		await expect(page.getByRole("button", { name: /^Write with Kite/ })).toHaveCount(0);

@@ -351,10 +351,9 @@ test("the star, the bulk actions and the pager work by pointer", async ({ browse
 	await selectAllVisible(page);
 	await expect(page.getByText("25 selected")).toBeVisible();
 	await expect(rows.first()).toHaveAttribute("data-selected", "");
-	// A narrow list folds what does not fit into "More actions".
+	// The read mark is in the selection row itself, as an icon in a narrow list.
 	const toolbar = page.getByTestId("bulk-toolbar");
-	await toolbar.getByRole("button", { name: "More actions" }).click();
-	await page.getByRole("menuitem", { name: "Mark as read" }).click();
+	await toolbar.getByRole("button", { name: "Mark as read", exact: true }).click();
 	await expect(list(page).locator('[data-read-mark="8"]')).toHaveCount(0);
 	await expect(countsLine(page)).toHaveText(/Checked .+\.$/);
 	expect(errors).toEqual([]);

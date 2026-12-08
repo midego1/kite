@@ -173,7 +173,7 @@ export function useThreadSummary(messageId: string, defaultScope: SummaryScope):
 		hide: () => {
 			setHidden(true);
 			// The Hide button is about to disappear; keyboard focus goes back to where the card came from.
-			document.querySelector<HTMLElement>("[data-summarize-button]")?.focus();
+			document.querySelector<HTMLElement>("[data-reader-more]")?.focus();
 		},
 	};
 }

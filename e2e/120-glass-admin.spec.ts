@@ -97,7 +97,7 @@ test("an account is added, opened and given its own glass menu", async ({ browse
 	await page.context().close();
 });
 
-test("domains, storage and webhooks keep their dialogs and details in glass", async ({ browser }) => {
+test("domains, routing, storage and webhooks keep their dialogs and details in glass", async ({ browser }) => {
 	const api = await apiContext(STORAGE_STATE);
 	const url = `https://hooks.example.com/${uniqueToken("glassadmin")}`;
 	const created = await api.post("/api/webhooks", { data: { url, events: ["message.inbound"] } });
@@ -114,6 +114,12 @@ test("domains, storage and webhooks keep their dialogs and details in glass", as
 		await expect(addDomain.getByLabel("Hostname")).toHaveCSS("border-radius", "10px");
 		await page.keyboard.press("Escape");
 		await expect(addDomain).toHaveCount(0);
+
+		await visit(page, "/routing", "Routing");
+		// The list of rules comes from the Settings component and is the design's fill too, not the classic one.
+		const rules = page.locator("main .admin-routing .divide-y");
+		await expect(rules).toHaveCSS("border-radius", "14px");
+		expect(await style(rules, "background-color")).toBe(await token(rules, "--chip"));
 
 		await visit(page, "/storage", "Storage");
 		const stores = page.getByRole("region", { name: "Stores" });

@@ -54,7 +54,9 @@ test("Report spam in the reader takes the whole conversation out of the Inbox, a
 		await reportFromReader(page, subject, "Report 2 messages as spam?");
 
 		await expect.poll(() => statuses(api, [first.id, reply.id])).toEqual(["spam", "spam"]);
-		await expect(page).toHaveURL(/\/inbox$/);
+		// The reader goes on to the next message in the Inbox, never to one of the reported ones.
+		await expect(page).not.toHaveURL(new RegExp(`${first.id}|${reply.id}`));
+		await expect(page).toHaveURL(/\/inbox(\/msg_[\w-]+)?$/);
 		await expect(inboxRows(page, token)).toHaveCount(0);
 
 		const toast = page.getByRole("status").filter({ hasText: "2 messages reported as spam" });

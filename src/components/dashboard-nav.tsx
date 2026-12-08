@@ -142,7 +142,12 @@ export function DashboardNav({
 				storageKey={navLayoutKey(glass)}
 				enabled={!minimal}
 				lists={[
-					{ id: "main", items: mainLinks.map(toItem) },
+					// For you and the Screener hide in either list: someone may have dragged them up.
+					{
+						id: "main",
+						visibleIds: (ordered) => screener.visibleIds(forYou.visibleIds(ordered)),
+						items: mainLinks.map(toItem),
+					},
 					{
 						id: "more",
 						before: minimal ? undefined : (

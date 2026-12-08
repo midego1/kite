@@ -8,7 +8,6 @@ import { askAssistant, chatRequests } from "./support/chat";
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel, FakeRecordedRequest } from "./support/fake-model-types";
 import { chooseOption, expectSelectValue, readOptions } from "./support/select";
-import { openAssistant } from "./support/assistant";
 
 let api: APIRequestContext;
 
@@ -379,7 +378,10 @@ async function openEmailAssistant(page: Page, message: StoredMessage, waitForMes
 	await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
 	await page.goto(`/inbox/${message.id}`);
 	if (waitForMessage) await expect(page.getByRole("heading", { name: message.subject! })).toBeVisible();
-	await openAssistant(page);
+	// The bubble, not the "." key: it is there at once, so the panel can open while the email is still loading.
+	await page.getByRole("button", { name: /^(Ask|Minimize) Kite AI$/ }).waitFor();
+	const ask = page.getByRole("button", { name: "Ask Kite AI" });
+	if (await ask.isVisible()) await ask.click();
 	return page.getByRole("region", { name: "Email assistant" });
 }
 

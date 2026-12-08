@@ -505,7 +505,11 @@ test("the reader's account chip opens the same view, and a single mailbox lists 
 
 	// The account delivers into the first mailbox; the work mailbox lists no accounts.
 	await page.getByRole("button", { name: "Back to Inbox" }).click();
-	await page.getByRole("button", { name: /^Open work/ }).click();
+	await page.getByRole("button", { name: /^Switch mailbox, current:/ }).click();
+	await page
+		.getByRole("dialog", { name: "Switch mailbox" })
+		.getByRole("option", { name: /Work desk/ })
+		.click();
 	await expect(link).toHaveCount(0);
 	await expect(page.getByTestId("kite-sidebar-panel").getByRole("button", { name: "Connected accounts" })).toHaveCount(
 		0,

@@ -37,6 +37,9 @@ export async function generateMetadata(): Promise<Metadata> {
  * without JavaScript and each email's headings are in the HTML; the client shell (home-mailbox.tsx) shows one at
  * a time. The page never scrolls. It follows the app's own theme and look, and nothing it sets reaches the app.
  */
+/** Fira's latin regular and bold, asked for with the HTML so the text is drawn in them from the start (home.css). */
+const FONT_PRELOADS = ["/fonts/fira-sans/fira-sans-400-latin.woff2", "/fonts/fira-sans/fira-sans-700-latin.woff2"];
+
 export default async function HomePage() {
 	const branding = await getHomeBranding();
 	const icon = branding.hasCustomIcon ? "/api/branding/icon" : "/kite.svg";
@@ -44,6 +47,9 @@ export default async function HomePage() {
 
 	return (
 		<HomeAuthProvider>
+			{FONT_PRELOADS.map((href) => (
+				<link key={href} rel="preload" as="font" type="font/woff2" href={href} crossOrigin="anonymous" />
+			))}
 			<HomeMailbox
 				appName={branding.appName}
 				icon={icon}

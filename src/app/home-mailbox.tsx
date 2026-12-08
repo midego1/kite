@@ -304,7 +304,7 @@ export function HomeMailbox({ appName, icon, emails, bodies, chrome, footer, hea
 			data-glass-scope
 			className="home-page relative flex h-dvh flex-col overflow-clip pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
 		>
-			<HomeSky />
+			<HomeSky still />
 			{/* Targets the open email's article (each is focusable), so it skips the folders and the list, and the
 			    hash it sets always names an email, never a fragment the hash listener would read as Welcome. */}
 			<a

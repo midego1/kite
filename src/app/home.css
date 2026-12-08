@@ -3,6 +3,56 @@
    search field, notices and rows from the glass kit and glass-list.css. Only what the demo adds is here. Imported by
    page.tsx alone, so no other page carries it. Unlayered, so these rules win over utility classes. */
 
+/* This page loads Fira's regular and bold only (page.tsx preloads the latin ones): a first visit should not pay for
+   the 500 and condensed files, so 500 is drawn regular, 600 bold and condensed text in the normal width. */
+@font-face {
+	font-family: "Fira Sans Home";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-400-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Home";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-400-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: "Fira Sans Home";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-700-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+		U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Home";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/fonts/fira-sans/fira-sans-700-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+.home-page[data-glass-scope] {
+	--sans:
+		"Fira Sans Home", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu", system-ui,
+		-apple-system, "Segoe UI", sans-serif;
+	--cond: var(--sans);
+}
+
 .home-page {
 	/* The reader's colour without its transparency: what a sticky table header is drawn on. */
 	--reader-solid: oklch(0.99 0.003 272);

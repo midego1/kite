@@ -382,7 +382,7 @@ test("the sky holds still from a scroll until the scrolling has been quiet for a
 });
 
 const SCOPED =
-	/^(:is\(:root\[data-inbox="glass"\], \[data-glass-scope\]\)|:root\[data-inbox="glass"\]|:root\.dark \[data-glass-scope\]|\[data-glass-scope\])/;
+	/^(:is\(:root\[data-inbox="glass"\], \[data-glass-scope\]\)|:root\[data-inbox="glass"\]|:root\.dark \[data-glass-scope\]|:root\[dir="rtl"\] \[data-glass-scope\]|\[data-glass-scope\])/;
 
 /** A selector list, split at the commas that are not inside parentheses, with its whitespace made plain. */
 function splitSelectors(list) {
@@ -394,11 +394,23 @@ function splitSelectors(list) {
 test("glass.css scopes every rule to the glass design and exposes only tokens it defines", async () => {
 	const css = (await readFile(join(root, "src/app/glass.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
 	const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((face) => face[1]);
-	assert.equal(faces.length, 10, "five weights, latin and latin-ext");
-	for (const face of faces) {
+	for (const face of faces) assert.match(face, /unicode-range:/);
+	const shipped = faces.filter((face) => face.includes("url("));
+	assert.equal(shipped.length, 10, "five weights, latin and latin-ext");
+	for (const face of shipped) {
 		assert.match(face, /font-display:\s*swap/);
-		assert.match(face, /unicode-range:/);
 		await readFile(join(root, "public", face.match(/url\("([^"]+)"\)/)[1]));
+	}
+	// Everything else is a system font sized like Fira, for the moment before Fira arrives; --sans names each one.
+	const fallbacks = faces.filter((face) => !face.includes("url("));
+	assert.equal(fallbacks.length, 6, "three system fonts, regular and bold");
+	const sans = css.match(/--sans:([^;]*);/)[1];
+	for (const face of fallbacks) {
+		assert.match(face, /src:\s*local\(/);
+		for (const override of ["size-adjust", "ascent-override", "descent-override", "line-gap-override"])
+			assert.match(face, new RegExp(`${override}:`));
+		const family = face.match(/font-family:\s*"([^"]+)"/)[1];
+		assert.ok(sans.indexOf(`"${family}"`) > 0 && sans.indexOf(`"${family}"`) < sans.indexOf("system-ui"), family);
 	}
 	assert.match(
 		await readFile(join(root, "public/fonts/fira-sans/LICENSE.txt"), "utf8"),

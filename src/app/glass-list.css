@@ -577,13 +577,6 @@ button.glass-row-star:hover {
 	border-color: var(--hair);
 }
 
-/* Night: the primary is light there and `text-white` stays white, so a ticked box needs its own dark tick. */
-:root.dark[data-inbox="glass"] [role="checkbox"][data-state="checked"] {
-	border-color: var(--ink);
-	background-color: var(--ink);
-	color: var(--sky-1);
-}
-
 /* ---------- the drawer's two buttons in a toolbar ---------- */
 
 :root[data-inbox="glass"] .glass-toolbar > [data-mobile-menu],

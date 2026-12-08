@@ -98,6 +98,49 @@
 	--tw-ring-shadow: 0 0 transparent;
 }
 
+/* ---------- switches and checkboxes ---------- */
+
+/* The working accent when on. Twice the class: the styles' own fills for a checked control (globals.css) and the dark
+   theme's tick are written against several classes and attributes. The knob and the tick take the field's focus fill,
+   which is white by day and near black at night, so it always stands against the indigo. */
+:root[data-design="glass"][data-design] .ui-switch.ui-switch[data-state="checked"] {
+	background-color: var(--indigo);
+}
+
+:root[data-design="glass"][data-design] .ui-switch.ui-switch[data-state="unchecked"] {
+	background-color: var(--hair-strong);
+	box-shadow: inset 0 0 0 1px var(--mark);
+}
+
+:root[data-design="glass"][data-design] .ui-switch .ui-switch-thumb {
+	background-color: var(--field-focus);
+}
+
+/* At night the off track is a pale veil, which a dark knob would sink into. */
+:root[data-design="glass"][data-design].dark .ui-switch .ui-switch-thumb[data-state="unchecked"] {
+	background-color: var(--ink);
+}
+
+:root[data-design="glass"][data-design] .ui-checkbox.ui-checkbox {
+	border-color: var(--mark);
+	background-color: var(--field);
+}
+
+:root[data-design="glass"][data-design]
+	.ui-checkbox.ui-checkbox:is([data-state="checked"], [data-state="indeterminate"]) {
+	border-color: var(--indigo);
+	background-color: var(--indigo);
+	color: var(--field-focus);
+}
+
+/* Outlines, so the keyboard's mark does not depend on the classic ring's offset colour. The rail has its own inks. */
+:root[data-design="glass"] :is(.ui-switch, .ui-checkbox):not([data-rail-ink] *):focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 2px;
+	--tw-ring-shadow: 0 0 transparent;
+	--tw-ring-offset-shadow: 0 0 transparent;
+}
+
 /* ---------- filter chips ---------- */
 
 /* As with the search boxes, the idle chip's grey fill is recoloured per style, so this needs the weight to win. */
@@ -394,7 +437,7 @@
 /* ---------- where glass cannot be glass, and still motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-	:root[data-design="glass"] :where(.ui-btn, .ui-field, .ui-segment, .ui-chip) {
+	:root[data-design="glass"] :where(.ui-btn, .ui-field, .ui-segment, .ui-chip, .ui-switch, .ui-switch-thumb) {
 		transition: none;
 	}
 }

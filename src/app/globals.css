@@ -274,8 +274,8 @@ pre {
 	color: #18181b;
 }
 /* A ticked checkbox is filled with the primary through a state variant, which no rule on the bg classes matches, and
-   every style's dark primary is too light for a white tick. The glass design draws its own (glass-list.css). */
-:root.dark:not([data-inbox="glass"]) [role="checkbox"].data-\[state\=checked\]\:bg-blue-600[data-state="checked"] {
+   every style's dark primary is too light for a white tick. The glass design draws its own (glass-ui.css). */
+:root.dark:not([data-design="glass"]) [role="checkbox"].data-\[state\=checked\]\:bg-blue-600[data-state="checked"] {
 	color: #18181b;
 }
 :root.dark[data-style="kite"] :is(.bg-\[\#f6f8fc\], .bg-\[\#f7f9fc\]) {

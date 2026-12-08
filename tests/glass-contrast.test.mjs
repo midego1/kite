@@ -344,3 +344,19 @@ test("no other glass stylesheet redefines a token of glass.css", async () => {
 		}
 	}
 });
+
+// The switches and checkboxes of glass-ui.css: indigo when on, with the knob or tick in the field's focus fill; the off
+// switch is a hairline track edged by the mark colour, which holds 3:1 on every sheet (above), as does the indigo.
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+
+	test(`${theme}: a switch's knob and a checkbox's tick stand out at 3:1, on and off`, () => {
+		atLeast(3, color("--field-focus"), { name: "--indigo", color: color("--indigo") }, "the knob and tick");
+		// A dialog or menu is the float sheet; a page is a list or reader sheet, with or without the card's fill.
+		for (const paper of papers(night)) {
+			const track = { name: `the off track on ${paper.name}`, color: over(color("--hair-strong"), paper.color) };
+			atLeast(3, color(night ? "--ink" : "--field-focus"), track, "the off knob");
+		}
+	});
+}

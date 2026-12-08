@@ -37,6 +37,9 @@ await build({
 		runtime: join(root, "server/runtime/sqlite-database.ts"),
 		migrate: join(root, "server/runtime/migrate.ts"),
 		bucket: join(root, "server/runtime/file-bucket.ts"),
+		session: join(root, "src/lib/auth/session.ts"),
+		register: join(root, "src/app/api/auth/register/route.ts"),
+		accounts: join(root, "src/app/api/accounts/route.ts"),
 	},
 	outdir: outDir,
 	outExtension: { ".js": ".mjs" },
@@ -64,6 +67,9 @@ const { intakeIncomingMail } = await load("intake");
 const { SqliteDatabase } = await load("runtime");
 const { applyMigrations } = await load("migrate");
 const { FileBucket } = await load("bucket");
+const { createSession } = await load("session");
+const { POST: register } = await load("register");
+const { POST: createAccount } = await load("accounts");
 
 // The Worker entrypoint itself, for its email handler; the app's request handler is not part of it.
 const workerDir = makeBundleDirectory("kite-plus-addressing-worker-");
@@ -209,6 +215,11 @@ test("no new mailbox, alias or account name may hold a +, and the answer says wh
 		[validators.createAccountSchema, { domainId: "d", username: "ann+x", password: "long-enough-1" }, "username"],
 		[validators.createUserAccountSchema, { domainId: "d", username: "ann+x", password: "long-enough-1" }, "username"],
 		[
+			validators.firstRunRegisterSchema,
+			{ domain: "example.com", username: "ann+x", password: "long-enough-1", resetEmail: "ann@partner.test" },
+			"username",
+		],
+		[
 			validators.primaryDomainRegisterSchema,
 			{ username: "ann+x", password: "long-enough-1", resetEmail: "ann@partner.test" },
 			"username",
@@ -226,4 +237,35 @@ test("no new mailbox, alias or account name may hold a +, and the answer says wh
 	const spaced = validators.createMailboxAliasSchema.safeParse({ domainId: "d", localPart: "sales eu" });
 	assert.equal(spaced.success, false);
 	assert.equal(refusedPlusTag(spaced.error), false);
+});
+
+test("the setup page and Admin → Accounts answer the reason for ann+x, not a generic refusal", async (t) => {
+	await setup(t);
+	const post = (url, body, headers = {}) =>
+		new Request(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body });
+	const firstRun = await register(
+		post(
+			"https://kite.test/api/auth/register",
+			JSON.stringify({ domain: "new.test", username: "ann+x", password: "long-enough-1", resetEmail: "a@b.test" }),
+		),
+	);
+	assert.equal(firstRun.status, 400);
+	assert.equal((await firstRun.json()).error, validators.PLUS_TAG_MESSAGE);
+
+	globalThis.__kiteNodeEnv.DB.db.exec("UPDATE users SET role = 'admin', is_primary_admin = 1 WHERE id = 'owner'");
+	const session = await createSession(globalThis.__kiteNodeEnv, "owner");
+	const account = { domainId: "domain-1", username: "ann+x", password: "long-enough-1" };
+	const created = await createAccount(
+		post("https://kite.test/api/accounts", JSON.stringify(account), { Authorization: `Bearer ${session}` }),
+	);
+	assert.equal(created.status, 400);
+	assert.equal((await created.json()).error, validators.PLUS_TAG_MESSAGE);
+	// Any other refusal keeps the field details.
+	const short = await createAccount(
+		post("https://kite.test/api/accounts", JSON.stringify({ ...account, username: "" }), {
+			Authorization: `Bearer ${session}`,
+		}),
+	);
+	assert.equal(short.status, 400);
+	assert.equal(typeof (await short.json()).error, "object");
 });

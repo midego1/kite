@@ -7,9 +7,10 @@ import { bundleModules, root } from "./support/modules-bundle.mjs";
 
 // The relay Worker's header map of a Gmail message passes Node's 16 KiB default (upstream Mailflare #405).
 
-const { DEFAULT_MAX_HTTP_HEADER_SIZE, resolveMaxHeaderSize } = await bundleModules("kite-http-header-size-", [
-	["DEFAULT_MAX_HTTP_HEADER_SIZE, resolveMaxHeaderSize", "server/runtime/http-limits-utils.ts"],
+const { resolveMaxHeaderSize } = await bundleModules("kite-http-header-size-", [
+	["resolveMaxHeaderSize", "server/runtime/http-limits-utils.ts"],
 ]);
+const DEFAULT_MAX_HTTP_HEADER_SIZE = 64 * 1024;
 
 async function statusFor(serverOptions, headerBytes) {
 	const server = createServer(serverOptions, (_request, response) => response.end("ok"));

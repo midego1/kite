@@ -265,13 +265,41 @@
 			"post": {
 				"operationId": "postSend",
 				"security": [{ "bearerAuth": ["send"] }],
-				"requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
+				"requestBody": {
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"confirmedSuppressed": {
+										"type": "array",
+										"maxItems": 50,
+										"items": { "type": "string", "maxLength": 320 },
+										"description": "Addresses on the sender's bounce and complaint list to send to anyway, as named by a 409 SUPPRESSED_RECIPIENT answer. See docs/api.md#bounced-addresses."
+									}
+								}
+							}
+						}
+					}
+				},
 				"responses": {
 					"200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } },
 					"400": { "$ref": "#/components/responses/Error" },
 					"401": { "$ref": "#/components/responses/Error" },
 					"404": { "$ref": "#/components/responses/Error" },
-					"409": { "$ref": "#/components/responses/Error" }
+					"409": {
+						"description": "A recipient is on the sender's bounce and complaint list (code SUPPRESSED_RECIPIENT, with the addresses), or another conflict.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"oneOf": [
+										{ "$ref": "#/components/schemas/SuppressedRecipient" },
+										{ "$ref": "#/components/schemas/Error" }
+									]
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -298,6 +326,15 @@
 					"error": { "oneOf": [{ "type": "string" }, { "$ref": "#/components/schemas/ValidationError" }] },
 					"code": { "type": "string" },
 					"records": { "type": "array", "items": {} }
+				}
+			},
+			"SuppressedRecipient": {
+				"type": "object",
+				"required": ["error", "code", "addresses"],
+				"properties": {
+					"error": { "type": "string" },
+					"code": { "const": "SUPPRESSED_RECIPIENT" },
+					"addresses": { "type": "array", "items": { "type": "string" } }
 				}
 			},
 			"ValidationError": {

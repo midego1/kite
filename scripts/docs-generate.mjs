@@ -165,6 +165,37 @@ async function handlerFunctions(filename, source) {
 	return functions;
 }
 
+/**
+ * What the route exports cannot show, by "METHOD /path": request properties worth naming and responses with a
+ * body of their own. Everything else stays the generic object and Error.
+ */
+const OPERATION_DETAILS = {
+	"POST /api/v1/send": {
+		requestProperties: {
+			confirmedSuppressed: {
+				type: "array",
+				maxItems: 50,
+				items: { type: "string", maxLength: 320 },
+				description:
+					"Addresses on the sender's bounce and complaint list to send to anyway, as named by a 409 SUPPRESSED_RECIPIENT answer. See docs/api.md#bounced-addresses.",
+			},
+		},
+		responses: {
+			409: {
+				description:
+					"A recipient is on the sender's bounce and complaint list (code SUPPRESSED_RECIPIENT, with the addresses), or another conflict.",
+				content: {
+					"application/json": {
+						schema: {
+							oneOf: [{ $ref: "#/components/schemas/SuppressedRecipient" }, { $ref: "#/components/schemas/Error" }],
+						},
+					},
+				},
+			},
+		},
+	},
+};
+
 function operationFor(method, route, analysis, filename) {
 	if (analysis.scopes.length !== 1)
 		throw new Error(
@@ -192,9 +223,12 @@ function operationFor(method, route, analysis, filename) {
 	};
 	if (analysis.admin) operation["x-requires-admin"] = true;
 	if (params.length) operation.parameters = params;
-	if (["POST", "PUT", "PATCH"].includes(method))
-		operation.requestBody = { content: { "application/json": { schema: { type: "object" } } } };
-	operation.responses = responses;
+	const details = OPERATION_DETAILS[`${method} ${route}`];
+	if (["POST", "PUT", "PATCH"].includes(method)) {
+		const schema = { type: "object", ...(details?.requestProperties ? { properties: details.requestProperties } : {}) };
+		operation.requestBody = { content: { "application/json": { schema } } };
+	}
+	operation.responses = { ...responses, ...details?.responses };
 	return operation;
 }
 
@@ -242,6 +276,15 @@ export async function renderOpenApi() {
 						error: { oneOf: [{ type: "string" }, { $ref: "#/components/schemas/ValidationError" }] },
 						code: { type: "string" },
 						records: { type: "array", items: {} },
+					},
+				},
+				SuppressedRecipient: {
+					type: "object",
+					required: ["error", "code", "addresses"],
+					properties: {
+						error: { type: "string" },
+						code: { const: "SUPPRESSED_RECIPIENT" },
+						addresses: { type: "array", items: { type: "string" } },
 					},
 				},
 				ValidationError: {

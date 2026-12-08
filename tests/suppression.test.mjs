@@ -42,6 +42,7 @@ await build({
 			export { deliverInboundMessage } from "./src/lib/email/inbound-deliver.ts";
 			export * from "./src/lib/email/suppression.ts";
 			export * as utils from "./src/lib/email/suppression-utils.ts";
+			export { confirmAgentSend, getAgentSendRequest, requestAgentSend } from "./src/lib/agent/approvals/utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "suppression-entry.ts",
@@ -411,6 +412,37 @@ test("a report judged spam, or about mail older than 30 days, is not counted", a
 	assert.deepEqual(await returned({}), ["friend@x.test"]);
 });
 
+test("a report counts only in the mailbox that sent the original, and only for mail that went out", async (t) => {
+	const f = await fixture(t);
+	f.database.db.exec(`
+		INSERT INTO mailboxes (id, user_id, domain_id, local_part, created_at) VALUES ('mb2', 'owner', 'one', 'other', 1);
+		INSERT INTO messages (id, user_id, mailbox_id, direction, provider_message_id, from_addr, to_addr, subject, status, created_at)
+			VALUES ('in-1', 'owner', 'mb', 'inbound', '<inbound-1@x.test>', 'friend@x.test', 'friend@x.test', 'Hi', 'received', ${Date.now()});
+	`);
+	const { messageId } = await m.sendEmail(f.env, mail({ to: "friend@x.test" }));
+	const report = (originalId) => [
+		part(
+			"message/delivery-status",
+			"Reporting-MTA: dns; mx\r\n\r\nFinal-Recipient: rfc822; friend@x.test\r\nAction: failed\r\nStatus: 5.1.1",
+		),
+		part("text/rfc822-headers", `Message-ID: <${originalId}>\r\n`),
+	];
+	const returned = (mailboxId, originalId) =>
+		m.recordReturnedMail(
+			f.env,
+			mailboxId,
+			{ authenticationResults: null },
+			{ attachments: report(originalId) },
+			{ id: null, status: "received", fromAddr: "mailer-daemon@mx.x.test" },
+		);
+	// Another mailbox cannot speak for mail this one sent, even of the same owner.
+	assert.deepEqual(await returned("mb2", sentId(f, messageId)), []);
+	// A report naming a message that came in (whose recipients include the address) counts for nothing.
+	assert.deepEqual(await returned("mb", "inbound-1@x.test"), []);
+	assert.deepEqual(f.list(), []);
+	assert.deepEqual(await returned("mb", sentId(f, messageId)), ["friend@x.test"]);
+});
+
 test("removing an address takes it off the user's own list only", async (t) => {
 	const f = await fixture(t);
 	f.suppress("friend@x.test", "owner");
@@ -432,4 +464,39 @@ test("before migration 0116 the list is empty, sends go out and returned mail is
 	assert.equal(f.sent.length, 2);
 	await deliver(f, dsn({ originalId: sentId(f, messageId) }));
 	await assert.rejects(m.removeSuppression(f.env, "owner", "sup_x"), m.SuppressionsUnavailableError);
+});
+
+test("an AI draft approved for a listed address is not stuck: the approval reopens, and Send anyway sends it", async (t) => {
+	const f = await fixture(t);
+	f.suppress("friend@x.test");
+	f.database.db.exec(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, created_at)
+			VALUES ('draft-1', 'owner', 'mb', 'outbound', 'owner@one.test', 'Friend <friend@x.test>', 'Hello', 'Hi there', 'draft', 1);
+		INSERT INTO agent_draft_metadata (draft_id, mailbox_id, origin, revision, created_at) VALUES ('draft-1', 'mb', 'chat', 1, 1);
+	`);
+	const user = { id: "owner", email: "owner@one.test", role: "admin" };
+	const status = (id) => f.rows("SELECT status FROM agent_send_approvals WHERE id = ?", id)[0].status;
+
+	// The review names the listed address up front.
+	const review = await m.requestAgentSend(f.env, user, "draft-1", 1);
+	assert.deepEqual(review.suppressedRecipients, ["friend@x.test"]);
+	assert.deepEqual((await m.getAgentSendRequest(f.env, user, review.approvalId)).suppressedRecipients, [
+		"friend@x.test",
+	]);
+
+	// Confirming without the address is refused before anything is sent, and the approval is open again.
+	await assert.rejects(
+		m.confirmAgentSend(f.env, user, review.approvalId),
+		(error) => error instanceof utils.SuppressedRecipientError && error.addresses[0] === "friend@x.test",
+	);
+	assert.equal(status(review.approvalId), "pending");
+	assert.equal(f.sent.length, 0);
+	// A new review is not refused as a delivery awaiting reconciliation.
+	const again = await m.requestAgentSend(f.env, user, "draft-1", 1);
+	assert.equal(again.status, "pending_approval");
+
+	const sent = await m.confirmAgentSend(f.env, user, review.approvalId, undefined, ["friend@x.test"]);
+	assert.equal(sent.status, "sent");
+	assert.equal(status(review.approvalId), "sent");
+	assert.equal(f.sent.length, 1);
 });

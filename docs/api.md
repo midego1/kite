@@ -231,8 +231,10 @@ of upstream Mailflare #376). An address is added only from returned mail that ar
 notification (RFC 3464) whose recipient failed for good (`Action: failed` with a `5.x.x` status), or a spam complaint
 (RFC 5965, `Feedback-Type: abuse`). The report must name the Message-ID of a message sent from that mailbox in the last
 30 days, and the address must be one of its recipients; it then lands on the list of the user who sent it. A report
-that is itself judged spam or fails DMARC is ignored, so a forged bounce cannot block an address. Nothing is read
-from provider webhooks.
+that is itself judged spam or fails DMARC is ignored. These checks limit forged reports but do not prevent them: anyone
+who received the message (a co-recipient) knows its Message-ID and its other recipients and can send a convincing
+bounce. A forged entry costs one confirmation per send and can be removed in Settings, and it never blocks mail
+outright. Nothing is read from provider webhooks.
 
 `POST /api/send` and `POST /api/v1/send` refuse a message to a listed address with HTTP 409:
 
@@ -249,6 +251,14 @@ to send anyway. The check runs again when a scheduled, undo-delayed or queued se
 in the meantime fails that send with a message that says so; auto-replies skip listed addresses. JMAP
 `EmailSubmission/set` answers `invalidRecipients` with the addresses. The composer marks listed recipients and asks
 once before sending.
+
+Sends with no confirmation step are refused for a listed address: mail a module sends through Kite (Calendar
+invitations and updates, and the replies to an invitation accepted or declined from its card) fails with the same
+refusal, and the only way to send it is to remove the address in Settings first. Email templates only fill the
+composer, which asks as usual. An AI draft's send review (`POST /api/agent/approvals`, `GET` of an approval) lists
+listed recipients in `suppressedRecipients`; confirming it (`POST /api/agent/approvals/{id}/confirm`) answers the 409
+above and leaves the approval pending, and confirming again with `{ "confirmedSuppressed": [...] }` sends it. The
+review dialog shows the addresses and offers **Send anyway**.
 
 `GET /api/suppressions` (session) lists the signed-in user's entries (`id`, `address`, `reason` `bounce` or
 `complaint`, `detail` such as the status code, `reportCount`, `createdAt`, `updatedAt`); before the migration it

@@ -13,7 +13,8 @@ import { BUILD_TIME, BUILD_VERSION_LABEL } from "@/lib/build-version";
 import { formatBuildTime } from "@/lib/build-version-utils";
 import { SOURCE_CODE_URL } from "@/lib/source-code";
 
-const LINK_CLASS = "text-sm font-medium text-blue-700 underline-offset-2 hover:underline";
+// Underlined at rest: in the neutral styles the link colour is the text colour, and the source link must read as one.
+const LINK_CLASS = "text-sm font-medium text-blue-700 underline underline-offset-2";
 
 function ExternalLink({ href, children }: { href: string; children: string }) {
 	return (

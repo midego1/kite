@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
+import { chooseFromPalette, chooseLayout, type LayoutChoice } from "./support/layout";
 
 let subject: string;
 
@@ -24,13 +25,9 @@ function messageRow(page: Page) {
 		.last();
 }
 
-async function chooseSetting(page: Page, name: string) {
+async function chooseSetting(page: Page, name: LayoutChoice) {
 	if (!/\/(inbox|sent|starred)/.test(new URL(page.url()).pathname)) await page.goto("/inbox");
-	await page.getByRole("button", { name: "Open account menu" }).click();
-	const option = page.getByRole("radio", { name, exact: true });
-	await option.click();
-	await expect(option).toHaveAttribute("aria-checked", "true");
-	await page.keyboard.press("Escape");
+	await chooseLayout(page, name);
 }
 
 test("Right of inbox is the default and keeps the list beside an open message", async ({ page }) => {
@@ -149,9 +146,7 @@ test("the header button hides the list and choosing a split layout shows it agai
 	await page.reload();
 	await expect(page.getByRole("button", { name: "Show email list" })).toBeVisible();
 
-	await page.getByRole("button", { name: "Open account menu" }).click();
-	await page.getByRole("radio", { name: "Right of inbox", exact: true }).click();
-	await page.keyboard.press("Escape");
+	await chooseFromPalette(page, "reading-pane", "right");
 	await expect(page.getByRole("button", { name: "Hide email list" })).toBeVisible();
 	await expect(page.locator("[inert]").getByText(subject, { exact: true })).toHaveCount(0);
 	await expect(list.getByText(subject, { exact: true })).toBeVisible();

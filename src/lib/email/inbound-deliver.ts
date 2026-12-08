@@ -555,7 +555,8 @@ export async function deliverInboundMessage(env: CloudflareEnv, input: InboundDe
 	if (!(await storeDelivered(env, input, parsed, row, placement, offloadHtml)))
 		return { delivered: false, reason: "stored" };
 	// A returned message (a hard bounce or a complaint) puts the address on its sender's list.
-	await recordReturnedMail(env, target.mailboxId, input, parsed, { id: messageId, status, fromAddr });
+	const spamVerdict = spamAnalysis?.verdict ?? null;
+	await recordReturnedMail(env, target.mailboxId, input, parsed, { id: messageId, status, spamVerdict, fromAddr });
 
 	// Mail from a sender waiting in the Screener gets no auto-reply and no notification.
 	if (!placement.awaiting)

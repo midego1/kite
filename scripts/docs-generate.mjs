@@ -187,7 +187,7 @@ const OPERATION_DETAILS = {
 				content: {
 					"application/json": {
 						schema: {
-							oneOf: [{ $ref: "#/components/schemas/SuppressedRecipient" }, { $ref: "#/components/schemas/Error" }],
+							anyOf: [{ $ref: "#/components/schemas/SuppressedRecipient" }, { $ref: "#/components/schemas/Error" }],
 						},
 					},
 				},

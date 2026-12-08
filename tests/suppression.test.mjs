@@ -39,6 +39,8 @@ await build({
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export { processOutboundQueue, sendEmail } from "./src/lib/email/send.ts";
 			export { sendMailboxAutoReply } from "./src/lib/email/auto-reply.ts";
+			export { listedModuleRecipients } from "./src/lib/email/module-send.ts";
+			export * as composer from "./src/components/compose/suppressed-recipients-utils.ts";
 			export { deliverInboundMessage } from "./src/lib/email/inbound-deliver.ts";
 			export * from "./src/lib/email/suppression.ts";
 			export * as utils from "./src/lib/email/suppression-utils.ts";
@@ -284,6 +286,15 @@ test("rules: a listed recipient is refused unless confirmed, compared without it
 	assert.equal(utils.suppressionAddress("no address"), null);
 });
 
+test("Send anyway keeps every address confirmed before, so two listed addresses cannot take turns", () => {
+	const { composer } = m;
+	assert.equal(composer.suppressedAddresses(409, { code: "OTHER", addresses: ["a@x.test"] }), null);
+	const first = composer.suppressedAddresses(409, { code: "SUPPRESSED_RECIPIENT", addresses: ["a@x.test"] });
+	assert.deepEqual(composer.withConfirmed(undefined, first), ["a@x.test"]);
+	// B became listed before the retry was checked: A stays confirmed.
+	assert.deepEqual(composer.withConfirmed(["a@x.test"], ["b@x.test", "a@x.test"]), ["a@x.test", "b@x.test"]);
+});
+
 test("a send to a listed address is refused before anything is stored, and goes out once the user confirms it", async (t) => {
 	const f = await fixture(t);
 	f.suppress("friend@x.test");
@@ -408,8 +419,99 @@ test("a report judged spam, or about mail older than 30 days, is not counted", a
 			{ id: null, status: "received", fromAddr: "mailer-daemon@mx.x.test", ...overrides },
 		);
 	assert.deepEqual(await returned({ status: "spam" }), []);
+	// Judged spam but filed in Trash by a rule: the verdict counts, not where it was put.
+	assert.deepEqual(await returned({ status: "trash", spamVerdict: "spam" }), []);
 	assert.deepEqual(await returned({ now: new Date(Date.now() + 31 * DAY) }), []);
-	assert.deepEqual(await returned({}), ["friend@x.test"]);
+	assert.deepEqual(await returned({ status: "trash", spamVerdict: "ham" }), ["friend@x.test"]);
+});
+
+test("the 30 days count from the send, so a message scheduled long before it went out still counts", async (t) => {
+	const f = await fixture(t);
+	const { messageId } = await m.sendEmail(f.env, mail({ to: "friend@x.test" }));
+	const originalId = sentId(f, messageId);
+	const seconds = (ms) => Math.floor(ms / 1000);
+	// Scheduled 40 days ago, delivered just now.
+	f.database.db
+		.prepare("UPDATE messages SET created_at = ? WHERE id = ?")
+		.run(seconds(Date.now() - 40 * DAY), messageId);
+	const returned = () =>
+		m.recordReturnedMail(
+			f.env,
+			"mb",
+			{ authenticationResults: null },
+			{
+				attachments: [
+					part(
+						"message/delivery-status",
+						"Reporting-MTA: dns; mx\r\n\r\nFinal-Recipient: rfc822; friend@x.test\r\nAction: failed\r\nStatus: 5.1.1",
+					),
+					part("text/rfc822-headers", `Message-ID: <${originalId}>\r\n`),
+				],
+			},
+			{ id: null, status: "received", fromAddr: "mailer-daemon@mx.x.test" },
+		);
+	assert.equal(f.rows("SELECT status FROM outbound_jobs WHERE message_id = ?", messageId)[0].status, "sent");
+	assert.deepEqual(await returned(), ["friend@x.test"]);
+	f.database.db.exec("DELETE FROM email_suppressions");
+	// Delivered more than 30 days ago too: too old.
+	f.database.db
+		.prepare("UPDATE outbound_jobs SET updated_at = ? WHERE message_id = ?")
+		.run(seconds(Date.now() - 35 * DAY), messageId);
+	assert.deepEqual(await returned(), []);
+});
+
+test("a complaint that names nobody counts only when the original went to one address, Bcc included", async (t) => {
+	const f = await fixture(t);
+	const complaint = (originalId, to) =>
+		m.recordReturnedMail(
+			f.env,
+			"mb",
+			{ authenticationResults: null },
+			{
+				attachments: [
+					part("message/feedback-report", "Feedback-Type: abuse\r\nVersion: 1"),
+					// The returned headers never show Bcc.
+					part("text/rfc822-headers", `To: ${to}\r\nMessage-ID: <${originalId}>\r\n`),
+				],
+			},
+			{ id: null, status: "received", fromAddr: "fbl@x.test" },
+		);
+	const withBcc = await m.sendEmail(f.env, mail({ to: "visible@x.test", bcc: "hidden@x.test" }));
+	assert.deepEqual(await complaint(sentId(f, withBcc.messageId), "visible@x.test"), []);
+	const alone = await m.sendEmail(f.env, mail({ to: "visible@x.test" }));
+	assert.deepEqual(await complaint(sentId(f, alone.messageId), "visible@x.test"), ["visible@x.test"]);
+});
+
+test("a bounce that returns a whole large message is read from the original's headers", () => {
+	const status =
+		"Reporting-MTA: dns; mx\r\n\r\nFinal-Recipient: rfc822; friend@x.test\r\nAction: failed\r\nStatus: 5.1.1";
+	const body = "x".repeat(200 * 1024);
+	const original = `From: owner@one.test\r\nTo: friend@x.test\r\nMessage-ID: <big@one.test>\r\n\r\n${body}`;
+	const report = utils.readReturnedReport([part("message/delivery-status", status), part("message/rfc822", original)]);
+	assert.equal(report.originalMessageId, "big@one.test");
+	assert.deepEqual(
+		report.addresses.map((entry) => entry.address),
+		["friend@x.test"],
+	);
+	// Headers cut off by the limit lose their unfinished last line rather than a part of a Message-ID.
+	const longHeaders = `X-Filler: ${"y".repeat(64 * 1024 - 40)}\r\nMessage-ID: <cut-here@one.test>\r\n\r\n${body}`;
+	assert.equal(
+		utils.readReturnedReport([part("message/delivery-status", status), part("message/rfc822", longHeaders)])
+			.originalMessageId,
+		null,
+	);
+});
+
+test("modules ask which guests are listed before they save, for the acting user only", async (t) => {
+	const f = await fixture(t);
+	f.suppress("friend@x.test");
+	const ctx = (userId) => ({ viewer: { userId, role: "admin", isPrimaryAdmin: true } });
+	assert.deepEqual(
+		await m.listedModuleRecipients(f.env, ctx("owner"), ["Friend <FRIEND@x.test>", "ok@x.test", "friend@x.test"]),
+		["friend@x.test"],
+	);
+	assert.deepEqual(await m.listedModuleRecipients(f.env, ctx("mate"), ["friend@x.test"]), []);
+	assert.deepEqual(await m.listedModuleRecipients(f.env, { viewer: null }, ["friend@x.test"]), []);
 });
 
 test("a report counts only in the mailbox that sent the original, and only for mail that went out", async (t) => {

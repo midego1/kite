@@ -4,6 +4,7 @@ import { useState } from "react";
 import { authFetch } from "@/lib/auth/client";
 import { formatUserDate } from "@/lib/time/utils";
 import { htmlToPlainText } from "@/components/compose/rich-text-utils";
+import { withConfirmed } from "@/components/compose/suppressed-recipients-utils";
 import { DRAFT_CHANGED_ERROR } from "@/lib/agent/approvals/snapshot-utils";
 import type { SendReviewProps } from "./send-review-types";
 
@@ -64,7 +65,9 @@ export function SendReview({
 				addresses?: string[];
 			};
 			if (response.status === 409 && result.addresses?.length) {
-				setSuppressed(result.addresses);
+				const listed = result.addresses;
+				// Kept with the earlier ones, so two listed addresses cannot take turns refusing Send anyway.
+				setSuppressed((previous) => withConfirmed(previous, listed));
 				return;
 			}
 			if (!response.ok || result.status !== "sent" || !result.messageId)

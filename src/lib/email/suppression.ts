@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { inJsonArray } from "@/db/chunk-utils";
-import { messages } from "@/db/schema";
+import { messages, outboundJobs } from "@/db/schema";
 import { emailSuppressions } from "@/db/schema/email-suppressions";
 import { getEmailAddressList } from "@/lib/email/address";
 import { senderDmarc } from "@/lib/email/thread-join-utils";
@@ -121,8 +121,12 @@ type ReturnedMail = {
 	/** The mailbox the report arrived in and the stored report's id. */
 	mailboxId: string;
 	reportMessageId: string | null;
-	/** Where delivery placed the report: a report judged spam is not counted. */
+	/**
+	 * Where delivery placed the report and the spam filter's verdict, each on its own: a report judged spam is not
+	 * counted, also when a rule filed it in Trash.
+	 */
 	status: string;
+	spamVerdict?: string | null;
 	/** The report's From address and the intake hop's trusted `Authentication-Results`. */
 	fromAddr: string;
 	authenticationResults: string | null;
@@ -131,35 +135,65 @@ type ReturnedMail = {
 };
 
 /**
+ * The message a report returns: sent from this mailbox and delivered in the last 30 days. The window counts from
+ * the send, so a message scheduled long before it went out also counts: its row is as old as the scheduling, and its
+ * delivered outbound job says when it went.
+ */
+async function reportedOriginal(env: CloudflareEnv, mailboxId: string, messageId: string, now: Date) {
+	const db = getDb(env);
+	const since = new Date(now.getTime() - REPORT_WINDOW_MS);
+	const [original] = await db
+		.select({
+			id: messages.id,
+			userId: messages.userId,
+			to: messages.toAddr,
+			cc: messages.ccAddr,
+			bcc: messages.bccAddr,
+			createdAt: messages.createdAt,
+		})
+		.from(messages)
+		.where(
+			and(
+				eq(messages.mailboxId, mailboxId),
+				inArray(messages.providerMessageId, [messageId, `<${messageId}>`]),
+				eq(messages.direction, "outbound"),
+			),
+		)
+		.orderBy(desc(messages.createdAt))
+		.limit(1);
+	if (!original) return null;
+	if (original.createdAt >= since) return original;
+	const [delivered] = await db
+		.select({ id: outboundJobs.id })
+		.from(outboundJobs)
+		.where(
+			and(eq(outboundJobs.messageId, original.id), eq(outboundJobs.status, "sent"), gte(outboundJobs.updatedAt, since)),
+		)
+		.limit(1);
+	return delivered ? original : null;
+}
+
+/**
  * Records the hard bounces and complaints of a returned message. Only a report about a message sent from the same
  * mailbox in the last 30 days counts, only for addresses that message was sent to, and each lands on the list of the
  * user who sent it. A report judged spam, or whose From fails DMARC, counts for nothing. Returns what was recorded.
  */
 async function recordReport(env: CloudflareEnv, mail: ReturnedMail): Promise<string[]> {
-	if (mail.status === "spam") return [];
+	if (mail.status === "spam" || mail.spamVerdict === "spam") return [];
 	const report = readReturnedReport(mail.parts);
 	if (!report?.originalMessageId || !report.addresses.length) return [];
 	if (senderDmarc(mail.authenticationResults, mail.fromAddr) === "fail") return [];
 	const now = mail.now ?? new Date();
 	const db = getDb(env);
-	const id = report.originalMessageId;
-	const [original] = await db
-		.select({ userId: messages.userId, to: messages.toAddr, cc: messages.ccAddr, bcc: messages.bccAddr })
-		.from(messages)
-		.where(
-			and(
-				eq(messages.mailboxId, mail.mailboxId),
-				inArray(messages.providerMessageId, [id, `<${id}>`]),
-				eq(messages.direction, "outbound"),
-				gte(messages.createdAt, new Date(now.getTime() - REPORT_WINDOW_MS)),
-			),
-		)
-		.limit(1);
+	const original = await reportedOriginal(env, mail.mailboxId, report.originalMessageId, now);
 	if (!original?.userId) return [];
 	const sentTo = new Set([original.to, original.cc, original.bcc].flatMap((list) => getEmailAddressList(list)));
 	const recorded: string[] = [];
 	for (const entry of report.addresses) {
 		if (!sentTo.has(entry.address)) continue;
+		// A complaint that names no recipient only counts for a message that went to one address: with Cc or Bcc the
+		// visible To says nothing about who reported it.
+		if (entry.inferred && sentTo.size !== 1) continue;
 		try {
 			await db
 				.insert(emailSuppressions)
@@ -202,7 +236,7 @@ export async function recordReturnedMail(
 	mailboxId: string,
 	intake: { authenticationResults?: string | null },
 	parsed: { attachments: readonly ReportPart[] },
-	row: { id: string | null; status: string; fromAddr: string; now?: Date },
+	row: { id: string | null; status: string; spamVerdict?: string | null; fromAddr: string; now?: Date },
 ): Promise<string[]> {
 	if (!parsed.attachments.length) return [];
 	const { id, ...rest } = row;

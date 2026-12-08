@@ -8,8 +8,11 @@ import { normalizeMessageId } from "@/lib/email/thread-lookup";
 
 export type SuppressionReason = "bounce" | "complaint";
 
-/** One address a report says should not be written to again, with what the report gave as the reason. */
-type ReturnedAddress = { address: string; reason: SuppressionReason; detail: string | null };
+/**
+ * One address a report says should not be written to again, with what the report gave as the reason. `inferred`
+ * marks a complaint whose report named no recipient, taken from the returned original's single To or Cc address.
+ */
+type ReturnedAddress = { address: string; reason: SuppressionReason; detail: string | null; inferred?: true };
 
 /** What a returned message reports: the Message-ID of the original it returns, and the addresses it names. */
 export type ReturnedReport = { originalMessageId: string | null; addresses: ReturnedAddress[] };
@@ -80,10 +83,29 @@ export function refusedRecipients(
 	return refused;
 }
 
-function partText(content: ArrayBuffer | Uint8Array): string | null {
-	const bytes = content instanceof Uint8Array ? content : new Uint8Array(content);
-	if (bytes.byteLength > MAX_PART_BYTES) return null;
+function partBytes(content: ArrayBuffer | Uint8Array): Uint8Array {
+	return content instanceof Uint8Array ? content : new Uint8Array(content);
+}
+
+function decodeText(bytes: Uint8Array): string {
 	return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+function partText(content: ArrayBuffer | Uint8Array): string | null {
+	const bytes = partBytes(content);
+	return bytes.byteLength > MAX_PART_BYTES ? null : decodeText(bytes);
+}
+
+/**
+ * The header block of a returned original, read from its first `MAX_PART_BYTES` only: a bounce may return the whole
+ * message, whose body can be far larger than its headers. A prefix cut inside the headers loses its unfinished line.
+ */
+function originalText(content: ArrayBuffer | Uint8Array): string {
+	const bytes = partBytes(content);
+	if (bytes.byteLength <= MAX_PART_BYTES) return decodeText(bytes);
+	const text = decodeText(bytes.subarray(0, MAX_PART_BYTES)).replace(/^\s+/, "");
+	const end = text.search(/\r?\n\r?\n/);
+	return end >= 0 ? text.slice(0, end) : text.slice(0, text.lastIndexOf("\n") + 1);
 }
 
 /** Header-style fields, unfolded, in groups separated by blank lines (RFC 3464 §2.1, RFC 5965 §3.1). */
@@ -144,7 +166,7 @@ function hardBounces(text: string): ReturnedAddress[] {
 /**
  * The complaint of an RFC 5965 feedback report: the recipient who reported the message (`Original-Rcpt-To`), for
  * the `abuse` feedback type (the one a spam report sends) only. `fallbackRecipients` is the original's To and Cc,
- * used when the report leaves the recipient out (many do) and the original went to one address only.
+ * used when the report leaves the recipient out (many do) and the original shows one address only (`inferred`).
  */
 function complaints(text: string, fallbackRecipients: readonly string[] = []): ReturnedAddress[] {
 	const [fields] = fieldGroups(text);
@@ -153,8 +175,10 @@ function complaints(text: string, fallbackRecipients: readonly string[] = []): R
 	if (type !== "abuse") return [];
 	const named = (fields.get("original-rcpt-to") ?? []).map(typedAddress).filter((value): value is string => !!value);
 	const fallback = fallbackRecipients.map(suppressionAddress).filter((value): value is string => !!value);
-	const addresses = named.length ? named : new Set(fallback).size === 1 ? [fallback[0]] : [];
-	return addresses.map((address) => ({ address, reason: "complaint", detail: type }));
+	if (named.length) return named.map((address) => ({ address, reason: "complaint", detail: type }));
+	// The original's own headers never show Bcc, so the caller checks the stored recipients before counting this.
+	if (new Set(fallback).size !== 1) return [];
+	return [{ address: fallback[0], reason: "complaint", detail: type, inferred: true }];
 }
 
 /** The Message-ID and recipients of the returned original, read from its headers (the part before the body). */
@@ -177,9 +201,8 @@ function originalHeaders(text: string): { messageId: string | null; recipients: 
 export function readReturnedReport(parts: readonly ReportPart[]): ReturnedReport | null {
 	const typed = (types: (type: string) => boolean) =>
 		parts.filter((part) => types(part.type.toLowerCase().split(";")[0].trim()));
-	const original = typed((type) => ORIGINAL_TYPES.has(type))
-		.map((part) => partText(part.content))
-		.find((text): text is string => text !== null);
+	const [originalPart] = typed((type) => ORIGINAL_TYPES.has(type));
+	const original = originalPart ? originalText(originalPart.content) : null;
 	const headers = original ? originalHeaders(original) : { messageId: null, recipients: [] };
 	const statuses = typed((type) => DELIVERY_STATUS_TYPES.has(type));
 	const feedback = typed((type) => type === FEEDBACK_REPORT_TYPE);

@@ -23,6 +23,8 @@ import {
 export function BouncedAddressesSettings() {
 	const [addresses, setAddresses] = useState<BouncedAddress[]>([]);
 	const [loading, setLoading] = useState(true);
+	// Only a successful answer on a migrated database can say the list is empty.
+	const [listReady, setListReady] = useState(false);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [removingId, setRemovingId] = useState<string | null>(null);
@@ -34,6 +36,7 @@ export function BouncedAddressesSettings() {
 				if (cancelled) return;
 				setAddresses(loaded.addresses);
 				setPending(loaded.migrationPending);
+				setListReady(!loaded.migrationPending);
 			})
 			.catch((cause) => {
 				if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load bounced addresses");
@@ -82,7 +85,7 @@ export function BouncedAddressesSettings() {
 			)}
 			<section className="space-y-3">
 				{loading && <SectionRowSkeleton />}
-				{!loading && addresses.length === 0 && (
+				{listReady && addresses.length === 0 && (
 					<EmptyState
 						icon={MailX}
 						title="No bounced addresses"

@@ -27,6 +27,10 @@ function withoutPendingCode(row: DatabaseRecord): DatabaseRecord {
 /** A restored connected account has no password, so it waits for its owner to reconnect it. */
 export function restoredBackupRow(table: string, row: DatabaseRecord): DatabaseRecord {
 	if (table === "external_identities") return withoutPendingCode(row);
+	// A bounced address (accounts group) may name a report message the restore does not hold: one that arrived while
+	// the backup was being read, or a restore without the mail group. The pointer is only a reference to the latest
+	// report, so it is dropped rather than failing the foreign key; the address, reason and count stay.
+	if (table === "email_suppressions") return { ...row, report_message_id: null };
 	// A linked WebDAV folder (migration 0107) comes back without its app password, waiting for its owner.
 	if (table === "drive_mounts")
 		return {

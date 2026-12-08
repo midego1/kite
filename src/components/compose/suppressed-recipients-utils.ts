@@ -20,6 +20,14 @@ export function suppressedAddresses(
 	return addresses.length ? addresses : null;
 }
 
+/**
+ * The addresses to send to anyway after another refusal: the ones confirmed before and the ones just listed, each
+ * once, so two listed addresses can never take turns refusing the send.
+ */
+export function withConfirmed(confirmed: readonly string[] | undefined, listed: readonly string[]): string[] {
+	return [...new Set([...(confirmed ?? []), ...listed])];
+}
+
 /** The question asked once before sending to listed addresses anyway. */
 export function suppressedSendConfirmation(addresses: readonly string[]) {
 	return {

@@ -254,7 +254,10 @@ once before sending.
 
 Sends with no confirmation step are refused for a listed address: mail a module sends through Kite (Calendar
 invitations and updates, and the replies to an invitation accepted or declined from its card) fails with the same
-refusal, and the only way to send it is to remove the address in Settings first. Email templates only fill the
+refusal, and the only way to send it is to remove the address in Settings first. Calendar asks before it saves:
+creating or changing an event (`POST /api/calendar/events`, `PATCH /api/calendar/events/{id}`) whose invitations
+would go to a listed guest answers the same 409 (`code` `SUPPRESSED_RECIPIENT`, `addresses`) and saves nothing, so
+no event is left behind with only some invitations sent. Email templates only fill the
 composer, which asks as usual. An AI draft's send review (`POST /api/agent/approvals`, `GET` of an approval) lists
 listed recipients in `suppressedRecipients`; confirming it (`POST /api/agent/approvals/{id}/confirm`) answers the 409
 above and leaves the approval pending, and confirming again with `{ "confirmedSuppressed": [...] }` sends it. The

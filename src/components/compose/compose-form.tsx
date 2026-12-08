@@ -70,7 +70,7 @@ import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
 import { useInlineSendLifecycle } from "./use-inline-send-lifecycle";
-import { suppressedAddresses, suppressedSendConfirmation } from "./suppressed-recipients-utils";
+import { suppressedAddresses, suppressedSendConfirmation, withConfirmed } from "./suppressed-recipients-utils";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { t as translate } from "@/lib/i18n/translator";
 import { useT } from "@/lib/i18n/use-t";
@@ -467,7 +467,7 @@ export function ComposeForm({
 			if (listed) {
 				hold?.done(false);
 				if (await requestConfirmation(suppressedSendConfirmation(listed)))
-					void startSend({ skipPreview: true, confirmedSuppressed: listed });
+					void startSend({ skipPreview: true, confirmedSuppressed: withConfirmed(confirmedSuppressed, listed) });
 				return;
 			}
 			setToast({ type: "error", message: data.error ?? t("Send failed") });

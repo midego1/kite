@@ -1,11 +1,11 @@
 # Notes on conversations
 
-A note is a short internal remark on a conversation, such as "Maya is a VIP, answer within the hour" or "Refund approved by Mo". Notes are useful in a shared mailbox, where several people answer the same mail: everyone with access to the mailbox sees them above the conversation. Notes are **never sent**. They are not part of any email, the people you write to never see them, and they do not show up in search. (Ported from upstream Mailflare #237.)
+A note is a short internal remark on a conversation, such as "Maya is a VIP, answer within the hour" or "Refund approved by Mo". Notes are useful in a shared mailbox, where several people answer the same mail: everyone with access to the mailbox sees them in the reader. Notes are **never sent**. They are not part of any email, the people you write to never see them, and they do not show up in search. (Ported from upstream Mailflare #237.)
 
 ## Reading and writing notes
 
 - **Add a note** is a command in the command palette (Ctrl/Cmd+K, or **All commands** in the reader's **More actions** menu); once a conversation has notes it is called **Notes**. When a conversation has notes they are shown when you open it, with a button to hide them.
-- **The notes band** sits above the conversation. Each note shows who wrote it, when, and "(edited)" once its text changed. Notes are plain text; web and email addresses become links.
+- **The notes band** sits between the open message's sender line and its text. Each note shows who wrote it, when, and "(edited)" once its text changed. Notes are plain text; web and email addresses become links.
 - **Adding a note.** Write in the box at the bottom of the band and choose **Add note**, or press Ctrl+Enter (⌘+Enter on a Mac). Tick **About this email only** to pin the note to the email you have open; the note then shows a chip naming that email ("About the email from Maya, 13 Nov, 10:42"), and clicking the chip scrolls to it. Without it the note is about the whole conversation. A note cannot be pinned to a draft (only its writer can open one), so the option is not offered there; a note written from a draft reply is about the conversation.
 - **Editing and deleting.** Use the pencil to change a note you wrote (Escape cancels) and the bin to delete it. Deleting asks first.
 - **One conversation, every email.** The notes belong to the conversation, so you see the same notes whichever of its emails you open, and a new reply arrives with them. A note written on an email before you sent it stays with the conversation once it is sent.

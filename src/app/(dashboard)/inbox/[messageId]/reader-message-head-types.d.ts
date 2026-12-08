@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { SenderAuthWarning } from "@/components/messages/sender-auth-warning-types";
 import type { Message } from "@/hooks/types";
 
 export type ReaderMessageHeadProps = {
@@ -12,7 +11,6 @@ export type ReaderMessageHeadProps = {
 	toEntries: string[];
 	ownAddress: string;
 	ownAddresses: string[];
-	warning: SenderAuthWarning | null;
 	fullRecipientAddresses: boolean;
 	/** The message's own star and ⋯ menu. */
 	menu: ReactNode;

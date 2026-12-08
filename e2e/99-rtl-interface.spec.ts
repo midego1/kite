@@ -1,6 +1,14 @@
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, openMessage, setSendingSettings, signIn, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	openMessage,
+	setSendingSettings,
+	signIn,
+	uniqueToken,
+	waitForStartupScreen,
+} from "./support/helpers";
 
 // The interface direction setting (ROADMAP milestone 1): Left to right and Right to left are stored like the reading
 // layout, Automatic follows the interface language (Arabic only when chosen, e2e/101-interface-language), and <html dir>
@@ -38,6 +46,8 @@ async function openInbox(page: Page) {
 	await page.goto("/inbox");
 	await expect(page.locator(SIDEBAR)).toBeVisible();
 	await expect(page.locator("[data-message-row]").first()).toBeVisible();
+	// The rows are drawn behind the fading startup screen, and a press on a resize handle under it is ignored.
+	await waitForStartupScreen(page);
 }
 
 /** A drag along the x axis on an element's centre. */

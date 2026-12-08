@@ -3,6 +3,7 @@ import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { mockAssistant } from "./support/assistant-mock";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
 import { openPalette } from "./support/module-flows";
+import { chooseWindowOption, dockedComposer } from "./support/composer";
 
 // Where people find Kite AI: the Assistant item in the sidebar, the button in the reader toolbar, the "." key,
 // the command palette and the floating bubble, which only a floating composer hides. The list header has none.
@@ -96,18 +97,19 @@ test.describe("Kite AI entry points", () => {
 		await expect(page.getByRole("region", { name: "Email assistant" })).toBeHidden();
 	});
 
-	test("Write with Kite says why it does nothing when no AI provider is configured", async ({ page }) => {
+	test("Write with Kite is left out of the composer when no AI provider is configured", async ({ page }) => {
 		await page.route("**/api/agent/compose?*", (route) =>
 			route.fulfill({ json: { available: false, reason: "not_configured" } }),
 		);
 		await openMessage(page);
+		const answered = page.waitForResponse((response) => response.url().includes("/api/agent/compose?"));
 		await page
 			.getByRole("button", { name: /^Reply( \(r\))?$/ })
 			.first()
 			.click();
-		const button = page.getByRole("button", { name: "Write with Kite: No AI provider is set up." });
-		await expect(button).toBeVisible();
-		await expect(button).toHaveAttribute("aria-disabled", "true");
+		await answered;
+		await expect(page.getByRole("button", { name: "Delete draft" })).toBeVisible();
+		await expect(page.getByRole("button", { name: /^Write with Kite/ })).toHaveCount(0);
 	});
 
 	test("the assistant panel points to Admin → Agent when no AI provider is configured", async ({ page }) => {
@@ -153,12 +155,7 @@ test.describe("Kite AI entry points", () => {
 		await expect(bubble).toBeVisible();
 
 		await page.getByRole("button", { name: /^Reply to Entry Sender/ }).click();
-		await expect(
-			page
-				.getByRole("main")
-				.getByRole("region", { name: "Compose message" })
-				.filter({ has: page.getByRole("button", { name: "Pop out composer" }) }),
-		).toBeVisible();
+		await expect(dockedComposer(page)).toBeVisible();
 		await expect(bubble).toBeVisible();
 		// The docked reply's footer runs under the corner, so the bubble must not cover its buttons.
 		const bubbleBox = await bubble.boundingBox();
@@ -168,7 +165,7 @@ test.describe("Kite AI entry points", () => {
 			true,
 		);
 
-		await page.getByRole("button", { name: "Pop out composer" }).click();
+		await chooseWindowOption(page, "Pop out composer");
 		await expect(page.getByRole("button", { name: "Minimize composer" })).toBeVisible();
 		await expect(bubble).toBeHidden();
 	});

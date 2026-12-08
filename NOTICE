@@ -28,6 +28,13 @@ Hieu Nguyen (AGPL-3.0).
 The mailbox-manager domain delegation in account creation (src/app/api/accounts/create.ts,
 src/app/api/accounts/utils.ts) is adapted from Mailflare commit 638a5e6 by Hieu Nguyen (AGPL-3.0).
 
+The security fixes recorded in docs/upstream/mailflare-security-2026-12-08.md (JMAP upload ids
+and plain object keys, outbound work for disabled accounts, private templates, the booking limiter,
+the per-account second-factor limit, capped inbound bodies, session-bound realtime sockets, related
+domains and model provider redirects) are adapted from Mailflare commits 26c461c and 420142f by
+Synvoya, 5370748 and 28ba951 by bobmcdonald0, and abdec09, cc78f14, 19b8b19 and 1b3369a by
+Hieu Nguyen (AGPL-3.0).
+
 Third-party code
 ----------------
 

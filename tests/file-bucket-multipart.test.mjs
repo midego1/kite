@@ -122,8 +122,9 @@ test("list pages through keys by prefix in lexical order and skips sidecars and 
 
 test("keys cannot escape the bucket root", async () => {
 	const files = bucket();
-	await assert.rejects(files.put("../outside", "x"), /escapes the bucket root/);
-	await assert.rejects(files.createMultipartUpload("../outside"), /escapes the bucket root/);
+	// A `..` segment is refused before the path is built; the root check stays behind it.
+	await assert.rejects(files.put("../outside", "x"), /\. or \.\. segment/);
+	await assert.rejects(files.createMultipartUpload("../outside"), /\. or \.\. segment|escapes the bucket root/);
 });
 
 test("conditional puts follow R2: a stale etag or an existing object refuses the write and returns null", async () => {

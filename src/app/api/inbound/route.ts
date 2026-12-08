@@ -5,8 +5,12 @@ import { readRelayHeader, verifyInboundSignature } from "@/lib/email/intake-sign
 import { inboundAttachmentLimitReasonFromRaw } from "@/lib/email/inbound-attachments";
 import { readRelayHeaders } from "@/lib/email/relay-headers";
 import { recordRelaySignatureProblem } from "@/lib/alerts/relay-signature";
+import { RequestBodyTooLargeError } from "@/lib/http/errors";
+import { readRawBody } from "@/lib/http/request";
 
 export const dynamic = "force-dynamic";
+
+const MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
 
 /**
  * Inbound mail from the Cloudflare email relay Worker (deploy/cloudflare-email-relay).
@@ -19,13 +23,20 @@ export async function POST(request: Request) {
 	const secret = env.INBOUND_WEBHOOK_SECRET?.trim();
 	if (!secret) return NextResponse.json({ error: "INBOUND_WEBHOOK_SECRET is not configured" }, { status: 503 });
 
-	const raw = await request.arrayBuffer();
-	if (raw.byteLength > 25 * 1024 * 1024)
-		return NextResponse.json({ error: "Message exceeds the 25 MiB receiving limit" }, { status: 413 });
 	const from = readRelayHeader(request.headers, "from") ?? "";
 	const to = readRelayHeader(request.headers, "to") ?? "";
 	const signature = readRelayHeader(request.headers, "signature") ?? "";
-	if (!from || !to || !(await verifyInboundSignature(secret, signature, raw, from, to))) {
+	// An unsigned request is refused before its body is read; a signed one is read with a hard cap.
+	if (!from || !to || !signature) return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
+	let raw: ArrayBuffer;
+	try {
+		raw = await readRawBody(request, MAX_MESSAGE_BYTES);
+	} catch (error) {
+		if (error instanceof RequestBodyTooLargeError)
+			return NextResponse.json({ error: "Message exceeds the 25 MiB receiving limit" }, { status: 413 });
+		throw error;
+	}
+	if (!(await verifyInboundSignature(secret, signature, raw, from, to))) {
 		return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
 	}
 	const attachmentLimitReason = await inboundAttachmentLimitReasonFromRaw(raw);

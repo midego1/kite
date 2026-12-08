@@ -8,6 +8,7 @@ import next from "next";
 import { WebSocketServer } from "ws";
 import { getUserFromSession } from "@/lib/auth/session";
 import { getSessionTokenFromRequest } from "@/lib/realtime/utils";
+import { realtimeSessionKey } from "@/lib/realtime/sessions";
 import { hasAdminAccount } from "@/lib/auth/setup";
 import { getAllowedMutationHosts, isAllowedMutationRequest, requiresCsrfCheck } from "@/lib/security/csrf";
 import { isTrustProxyEnabled, resolveClientIp } from "@/lib/security/client-ip";
@@ -170,13 +171,19 @@ async function main() {
 		}
 		const cookie = request.headers.cookie ?? "";
 		const token = getSessionTokenFromRequest(new Request("http://localhost/", { headers: { cookie } }));
-		void getUserFromSession(env, token).then((user) => {
-			if (!user || user.disabled) {
+		void (async () => {
+			const user = await getUserFromSession(env, token);
+			if (!token || !user || user.disabled) {
 				socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
 				socket.destroy();
 				return;
 			}
-			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(user.id, ws));
+			const sessionKey = await realtimeSessionKey(token);
+			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(user.id, ws, sessionKey));
+		})().catch((error) => {
+			// A failed session lookup must not leave the socket hanging.
+			console.error("Realtime session lookup failed", error);
+			socket.destroy();
 		});
 	});
 

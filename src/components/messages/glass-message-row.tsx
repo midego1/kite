@@ -155,7 +155,7 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 			data-actions={row.hasRowActions ? "" : undefined}
 			data-pill={pill ? "" : undefined}
 			role={props.swipeable ? undefined : "listitem"}
-			className={clsx("glass-row group", row.draggable && "cursor-grab active:cursor-grabbing")}
+			className={clsx("glass-row glass-list-row group", row.draggable && "cursor-grab active:cursor-grabbing")}
 			draggable={row.draggable}
 			onDragStart={(event) => {
 				if (row.draggable) setMessageDragData(event.dataTransfer, { messageIds: props.dragMessageIds });

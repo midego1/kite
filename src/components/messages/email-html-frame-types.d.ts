@@ -20,6 +20,8 @@ export type EmailFrameDocumentOptions = {
 	muted?: boolean;
 	/** Keep the mail in its own light colours instead of adapting it to dark mode. */
 	original?: boolean;
+	/** Mail without styles of its own reads in the glass design's type. */
+	glass?: boolean;
 };
 
 export type EmailHtmlFrameProps = {

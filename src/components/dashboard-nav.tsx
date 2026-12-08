@@ -189,7 +189,8 @@ export function DashboardNav({
 	const mainLinks = glass ? mailLinks : moduleLinks.after(mailLinks);
 	const moreLinks = linksWithCounts.filter((link) => MORE_LINK_HREFS.includes(link.href!));
 	// The icon rail has no room for text toggles. When collapsed, the page you are on stays listed on its own.
-	const showAllMoreLinks = minimal || moreOpen;
+	// The glass rail lists every folder, with nothing to fold.
+	const showAllMoreLinks = glass || minimal || moreOpen;
 	const foldersOverflow = !minimal && folders.length > MAX_VISIBLE_FOLDERS;
 	const folderSection = folderSectionState({
 		allMailboxes,
@@ -283,9 +284,10 @@ export function DashboardNav({
 					},
 					{
 						id: "more",
-						before: minimal ? undefined : (
-							<NavSectionHeader label={t("Management")} open={moreOpen} onToggle={toggleMore} />
-						),
+						before:
+							minimal || glass ? undefined : (
+								<NavSectionHeader label={t("Management")} open={moreOpen} onToggle={toggleMore} />
+							),
 						visibleIds: (ordered) =>
 							forYou.visibleIds(showAllMoreLinks ? ordered : ordered.filter((id) => isActiveHref(id))),
 						items: moreLinks.map((link) => ({ id: link.href!, node: <NavItem link={link} /> })),
@@ -368,7 +370,8 @@ export function DashboardNav({
 				</NavSectionHeader>
 			)}
 			{folderSection.groups && <AllMailboxesFolders customFolderCounts={counts.customFolders} minimal={minimal} />}
-			{folderSection.empty && (
+			{/* The glass rail has no placeholder box: the "+" beside "Folders" says the same in less room. */}
+			{folderSection.empty && !glass && (
 				<div className="mx-6 rounded-lg border border-dashed border-neutral-200 px-3 py-3 text-xs text-neutral-500">
 					{t("No folders yet")}
 				</div>

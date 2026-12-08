@@ -23,12 +23,15 @@ export function useSyncedPanel(
 		}
 		const panel = panelRef.current;
 		if (!panel) return;
-		const action = panelSyncAction({
-			wantCollapsed,
-			wantSize,
-			collapsed: panel.isCollapsed(),
-			size: panel.getSize().inPixels,
-		});
+		let state: { collapsed: boolean; size: number };
+		try {
+			state = { collapsed: panel.isCollapsed(), size: panel.getSize().inPixels };
+		} catch {
+			// A panel that mounted in this same commit is not registered with its group yet, and the library throws.
+			// It starts at its default size, which is the wanted one.
+			return;
+		}
+		const action = panelSyncAction({ wantCollapsed, wantSize, ...state });
 		if (action === "collapse") panel.collapse();
 		else if (action === "expand") panel.expand();
 		if (action === "expand" || action === "resize") panel.resize(wantSize);

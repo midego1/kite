@@ -48,6 +48,30 @@ const INVERTED_STYLES = [
 	'img,video,picture,svg,iframe,[background],[style*="background-image"],[style*="background:url"],[style*="background: url"]{filter:invert(1) hue-rotate(180deg)}',
 ].join("");
 
+// The glass design's reading type, for what the mail does not style itself: its own rules and inline styles still win.
+// The faces are the app's self-hosted ones, declared again because the frame is a document of its own.
+const GLASS_FACES = [400, 700]
+	.map(
+		(weight) =>
+			`@font-face{font-family:"Fira Sans";font-style:normal;font-weight:${weight};font-display:swap;` +
+			`src:url("/fonts/fira-sans/fira-sans-${weight}-latin.woff2") format("woff2");` +
+			"unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329," +
+			"U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}" +
+			`@font-face{font-family:"Fira Sans";font-style:normal;font-weight:${weight};font-display:swap;` +
+			`src:url("/fonts/fira-sans/fira-sans-${weight}-latin-ext.woff2") format("woff2");` +
+			"unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F," +
+			"U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}",
+	)
+	.join("");
+const GLASS_STYLES = [
+	'body{font-family:"Fira Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;line-height:1.62}',
+	"p,ul,ol{margin-block:0 .875rem}",
+	"body>:last-child{margin-block-end:0}",
+	"body>p,body>ul,body>ol{max-width:68ch}",
+].join("");
+// In the light theme the design's ink and link colour; night keeps the frame's own, which the colour adaption knows.
+const GLASS_LIGHT_STYLES = "body{color:oklch(0.24 0.06 272)}a{color:oklch(0.42 0.17 268)}";
+
 // What dark mode does with mail that brings its own colours depends on the colours themselves, which the
 // reader's sanitizer reads from each element's parsed inline style (EmailColourFacts):
 //  1. A background, or a text colour that stays unreadable on the dark canvas (a #1F497D signature): the mail is
@@ -100,6 +124,7 @@ export function buildEmailFrameDocument(html: string, options: EmailFrameDocumen
 		(dark ? DARK_STYLES : LIGHT_STYLES) +
 		(inverted ? INVERTED_STYLES : "") +
 		(lightCanvas ? "html{background:#fff}body{padding:12px}" : "");
+	const glass = options.glass ? GLASS_FACES + GLASS_STYLES + (options.dark ? "" : GLASS_LIGHT_STYLES) : "";
 	const muted = options.muted ? (dark ? `body{color:${THEME_MUTED}}` : "body{color:#525252}") : "";
 	const neutral = dark && options.dark && options.colours?.neutral ? neutralTextStyles(!!options.muted) : "";
 	// The font's stylesheet is same-origin (CSP font-src 'self'); the frame has no scripts to add it. The mail's
@@ -111,7 +136,7 @@ export function buildEmailFrameDocument(html: string, options: EmailFrameDocumen
 		'<!doctype html><html><head><meta charset="utf-8">',
 		'<meta name="referrer" content="no-referrer">',
 		'<base target="_blank">',
-		`<style>${BASE_STYLES}${colorStyles}${muted}${neutral}</style>`,
+		`<style>${BASE_STYLES}${colorStyles}${glass}${muted}${neutral}</style>`,
 		font,
 		// The direction follows the first strong character of the mail, so Arabic, Hebrew, Persian and Urdu mail reads
 		// right to left in an English interface; a `dir` the sender put on an element still wins for that element.

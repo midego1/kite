@@ -17,7 +17,12 @@ export function SidebarScaffold({ header, footer, account, children, className }
 	const scroller = useRef<HTMLDivElement>(null);
 	const edges = useOverflowEdges(scroller);
 	return (
-		<nav aria-label={appName} className={cn("flex h-full min-h-0 flex-col overflow-hidden", className)}>
+		<nav
+			aria-label={appName}
+			// The glass design's rail spaces its expanded form differently (glass.css).
+			data-rail={minimal ? "minimal" : "full"}
+			className={cn("flex h-full min-h-0 flex-col overflow-hidden", className)}
+		>
 			<div data-rail-ink="" className="shrink-0 px-4 pt-4">
 				{header}
 			</div>

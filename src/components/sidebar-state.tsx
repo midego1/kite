@@ -5,10 +5,19 @@ import { usePathname } from "next/navigation";
 import { useAuthMe } from "@/hooks/use-auth-me";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { readColumnWidth, readInitialColumnWidth, saveColumnWidth } from "./column-width-preferences";
-import { isMobileViewport, useIsDrawerWidth, useIsMobile } from "./sidebar-mobile-utils";
+import { isMobileViewport, useIsCompactWidth, useIsDrawerWidth, useIsMobile } from "./sidebar-mobile-utils";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { readInitialSidebarMinimal, saveInitialSidebarMinimal, syncInitialSidebarWidth } from "./sidebar-state-utils";
 import type { SidebarProviderProps, SidebarState } from "./sidebar-state-types";
+
+/** The glass rail's width under 1200px until someone drags it. */
+const GLASS_COMPACT_WIDTH = 220;
+
+/** The width on screen: the chosen one, or the glass design's narrower rail while the default stands. */
+function useShownSidebarWidth(glass: boolean, width: number, expandedWidth: number): number {
+	const compact = useIsCompactWidth();
+	return glass && compact && width === expandedWidth ? GLASS_COMPACT_WIDTH : width;
+}
 
 const SidebarContext = createContext<SidebarState>({
 	minimal: false,
@@ -41,6 +50,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 	const glass = useGlassInbox();
 	const narrow = useIsDrawerWidth();
 	const drawer = mobileOverlay && !mobile && glass && narrow;
+	const shownWidth = useShownSidebarWidth(glass, width, expandedWidth);
 	// Overlay layouts have no minified rail: the menu is either fully shown over the page or hidden.
 	const overlay = (mobileOverlay && mobile) || drawer;
 
@@ -126,7 +136,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 		<SidebarContext.Provider
 			value={{
 				minimal: !overlay && minimal,
-				width,
+				width: shownWidth,
 				userId,
 				toggle,
 				setMinimal: changeMinimal,
@@ -146,7 +156,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 				style={
 					{
 						"--sidebar-width": widthReady
-							? `${minimal ? 72 : width}px`
+							? `${minimal ? 72 : shownWidth}px`
 							: `var(--persisted-sidebar-width, ${expandedWidth}px)`,
 						"--sidebar-transition-duration": widthReady ? "200ms" : "0ms",
 					} as React.CSSProperties

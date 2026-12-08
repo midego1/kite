@@ -1,8 +1,14 @@
 "use client";
 
 import clsx from "clsx";
-import { RotateCw } from "lucide-react";
+import { DrawerMenuButton } from "@/components/glass/drawer-menu-button";
+import { GlassIconButton } from "@/components/glass/kit/glass-button";
+import { GlassIcon } from "@/components/glass/kit/glass-icon";
+import { GlassToolbar } from "@/components/glass/kit/glass-toolbar";
+import { useMailSearch } from "@/components/mail-search/mail-search-context";
 import { MailSearchInput } from "@/components/mail-search/mail-search-input";
+import { useIsMobile } from "@/components/sidebar-mobile-utils";
+import { useSidebar } from "@/components/sidebar-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useOpenAccountView } from "@/components/use-account-views";
@@ -12,6 +18,7 @@ import { FolderHeading } from "./folder-heading";
 import { countsLine, type CountsLineInput } from "./glass-list-header-utils";
 import { GlassViewSwitch } from "./glass-view-switch";
 import { MessageListChips } from "./message-list-chips";
+import { withoutChipTerms } from "./message-list-chips-utils";
 import {
 	DrawerComposeButton,
 	EmptyFolderButton,
@@ -19,7 +26,6 @@ import {
 	SearchNotes,
 	SelectionToolbar,
 	SelectModeButton,
-	SidebarToggleButton,
 } from "./message-list-header";
 import type { MessageListHeaderProps } from "./message-list-header-types";
 import { useIsTouchDevice } from "./use-is-touch-device";
@@ -30,57 +36,68 @@ function RefreshButton() {
 	const t = useT();
 	return (
 		<Tooltip label={t("Refresh")}>
-			<button
-				type="button"
-				className="glass-tool"
-				aria-label={t("Refresh")}
-				onClick={() => window.dispatchEvent(new Event("kite:messages-changed"))}
-			>
-				<RotateCw aria-hidden="true" className="h-4 w-4" />
-			</button>
+			<GlassIconButton label={t("Refresh")} onClick={() => window.dispatchEvent(new Event("kite:messages-changed"))}>
+				<GlassIcon name="refresh" />
+			</GlassIconButton>
 		</Tooltip>
 	);
 }
 
+/** The rail's menu button while the rail is a drawer. The collapse button of the wide rail stays in the rail. */
+function DrawerMenu() {
+	const { drawer } = useSidebar();
+	return drawer ? <DrawerMenuButton /> : null;
+}
+
 /**
- * The top of a glass folder list: the title with its counts line, refresh and the view switch, the search field, and a
- * row with the select-all checkbox and the chips, which the bulk actions take over while something is selected.
+ * The top of a glass folder list: the search field with refresh beside it, then the title with its counts line and the
+ * view switch, and a row with the select-all checkbox and the chips, which the bulk actions take over while something
+ * is selected. "Select" and the list settings end that row; on a phone, which has no room there, they sit by the switch.
  */
 export function GlassListHeader(props: MessageListHeaderProps & { counts: CountsLineInput }) {
 	const t = useT();
-	const { config, selection, selecting, emptyFolder, nested, listVisible, filter, screenerVisible } = props;
+	const { config, selection, selecting, emptyFolder, nested, filter, screenerVisible } = props;
 	const bulk = selection.count > 0;
 	const touch = useIsTouchDevice();
+	const phone = useIsMobile();
 	const view = useOpenAccountView();
+	const { query } = useMailSearch();
+	// A chip's own search term is not a search someone typed; an account's view keeps its own title.
+	const searched = view ? "" : withoutChipTerms(query).trim();
 	const title = folderTitle(config);
+	const extras = (
+		<>
+			{touch && !bulk && <SelectModeButton selecting={selecting} />}
+			<ListSettingsLink />
+		</>
+	);
 	return (
 		<div className="glass-head @container shrink-0">
 			<FolderHeading title={view ? `${view.label}, ${title}` : title} nested={nested} />
-			<div className="glass-head-bar">
-				<div className="glass-head-toggle">
-					<SidebarToggleButton listVisible={listVisible} />
-				</div>
+			<GlassToolbar>
+				<DrawerMenu />
+				<MailSearchInput variant="panel" />
+				<RefreshButton />
+				<DrawerComposeButton />
+			</GlassToolbar>
+			<div className="glass-head-titles">
 				<div className="glass-head-name">
 					{view ? (
 						<AccountViewTitle view={view} folder={title} />
 					) : (
-						<p aria-hidden="true" title={title} className="glass-head-title">
-							{title}
+						<p aria-hidden="true" className="glass-head-title">
+							{searched ? t("Results for “{query}”", { query: searched }) : title}
 						</p>
 					)}
 				</div>
 				<div className="glass-head-actions">
-					<RefreshButton />
+					{phone && extras}
 					<GlassViewSwitch />
-					{touch && !bulk && <SelectModeButton selecting={selecting} />}
-					<ListSettingsLink />
-					<DrawerComposeButton />
 				</div>
 				<p className="glass-head-meta" data-counts-line="">
-					{countsLine(props.counts)}
+					{countsLine({ ...props.counts, searchIn: searched ? title : undefined })}
 				</p>
 			</div>
-			<MailSearchInput variant="panel" />
 			<SearchNotes
 				semanticUnavailable={props.semanticUnavailable}
 				showAllKeywordMatches={props.showAllKeywordMatches}
@@ -98,9 +115,12 @@ export function GlassListHeader(props: MessageListHeaderProps & { counts: Counts
 				{bulk ? (
 					<SelectionToolbar config={config} selection={selection} />
 				) : (
-					<div className="min-w-0 flex-1">
-						<MessageListChips config={config} filter={filter} screenerVisible={screenerVisible} />
-					</div>
+					<>
+						<div className="min-w-0 flex-1">
+							<MessageListChips config={config} filter={filter} screenerVisible={screenerVisible} />
+						</div>
+						{!phone && <div className="glass-head-actions">{extras}</div>}
+					</>
 				)}
 			</div>
 			{/* A row of its own, so Spam and Trash keep their chips and the button its words. */}

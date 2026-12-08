@@ -29,6 +29,7 @@ export function MessageAttachmentCard({ attachment, messageId, mailboxId, onPrev
 				type="button"
 				onClick={() => onPreview(attachment)}
 				title={[attachment.filename, t(visual.label), ...(flagged ? [t("Flagged as risky")] : [])].join(" · ")}
+				data-attachment-chip=""
 				data-attachment-risk={flagged ? risk.level : undefined}
 				className={`flex h-9 max-w-full items-center gap-2 rounded-lg bg-neutral-100 ps-2.5 text-start text-sm transition-colors hover:bg-neutral-200 ${hasMenu ? "pe-10" : "pe-3"}`}
 			>
@@ -43,7 +44,9 @@ export function MessageAttachmentCard({ attachment, messageId, mailboxId, onPrev
 				<span dir="auto" className="min-w-0 truncate text-neutral-900">
 					{attachment.filename}
 				</span>
-				<span className="shrink-0 text-neutral-500">{formatAttachmentSize(attachment.size)}</span>
+				<span data-attachment-size="" className="shrink-0 text-neutral-500">
+					{formatAttachmentSize(attachment.size)}
+				</span>
 			</button>
 			{hasMenu && (
 				<MessageAttachmentMenu

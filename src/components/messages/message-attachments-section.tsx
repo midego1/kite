@@ -20,7 +20,7 @@ export function MessageAttachmentsSection({
 	const t = useT();
 	if (!attachments.length) return null;
 	return (
-		<section className="mt-6">
+		<section className="mt-6" data-attachments="">
 			<div className="mb-2 flex items-center gap-3">
 				<h2 className="text-sm text-neutral-500">{t("Attachments ({count})", { count: attachments.length })}</h2>
 				{attachments.length > 1 && <DownloadAllAttachmentsButton messageId={messageId} />}

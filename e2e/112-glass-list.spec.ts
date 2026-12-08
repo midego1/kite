@@ -165,6 +165,34 @@ test("a narrow list marks the mailbox with its swatch, and a wide one with its n
 	await page.context().close();
 });
 
+test("search keeps to its field: results are named, Enter goes to them, Escape clears", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+	const field = page.getByTestId("mail-search-panel").getByRole("textbox", { name: "Search mail" });
+	const title = page.locator(".glass-head-title");
+	await field.fill(subject("bravo"));
+	await expect(title).toHaveText(`Results for “${subject("bravo")}”`);
+	await expect(countsLine(page)).toHaveText("1 conversation in Inbox");
+	await field.press("Enter");
+	await expect(rowLink(page, "bravo")).toBeFocused();
+
+	await field.focus();
+	// The first Escape may close the suggestions; the next one empties the field.
+	await expect(async () => {
+		await page.keyboard.press("Escape");
+		await expect(field).toHaveValue("", { timeout: 1_000 });
+	}).toPass();
+	await expect(title).toHaveText("Inbox");
+
+	await field.fill(`${token} nothing-like-this`);
+	await expect(page.getByRole("heading", { name: `No mail matches “${token} nothing-like-this”` })).toBeVisible();
+	await page.locator(".glass-empty").getByRole("button", { name: "Clear search" }).click();
+	await expect(rowLink(page, "delta")).toBeVisible();
+	await expect(field).toHaveValue("");
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
 test("the list is one Tab stop; the arrow keys move between rows and a row's controls", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await openInbox(page);

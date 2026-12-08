@@ -185,7 +185,8 @@ for (const theme of ["light", "dark"]) {
 	test(`${theme}: nothing on the smoked glass is left in a classic colour`, async ({ browser }) => {
 		const { page, errors } = await openPage(browser, { theme });
 		await openInbox(page);
-		await rail(page).getByRole("button", { name: "Management" }).click();
+		// Every folder is listed: the glass rail has no "Management" fold.
+		await expect(rail(page).getByRole("button", { name: "Management" })).toHaveCount(0);
 		await expect(folderLink(page, "Trash")).toBeVisible();
 		await expect(rail(page).getByRole("link", { name: /^Receipts/ })).toBeVisible();
 		const inks = await strayInks(page);

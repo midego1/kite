@@ -32,6 +32,7 @@ import {
 } from "./message-list-visibility-utils";
 import { ReadingPaneEmptyState } from "./reading-pane-empty-state";
 import { LIST_HEIGHT, LIST_WIDTH, foldHingeStyle, foldListBounds, useFoldSplit } from "./use-fold-split";
+import { shownListWidth } from "./glass-list-width-utils";
 import { folderTitle } from "./utils";
 import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } from "./types";
 import { useSurvivingSelection } from "./use-surviving-selection";
@@ -131,8 +132,15 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	}, [listVisible]);
 	const listLimits = below ? LIST_HEIGHT : LIST_WIDTH;
 	const { min: listMinSize, max: listMaxSize } = foldListBounds(listLimits, hingeListWidth);
+	const besideWidth = shownListWidth({
+		glass,
+		below,
+		hinged: hingeListWidth !== null,
+		saved: listWidth,
+		classicDefault: LIST_WIDTH.fallback,
+	});
 	// Beside a hinge the list takes the first screen, whatever width was saved; the saved width stays for other devices.
-	const listSize = hingeListWidth === null ? (below ? listHeight : listWidth) : listMaxSize;
+	const listSize = hingeListWidth === null ? (below ? listHeight : besideWidth) : listMaxSize;
 	const changedByPanel = useSyncedPanel(listPanelRef, !listVisible, listSize);
 	// Pixels per percent of the group, as the list last reported, to read pixel sizes from a layout.
 	const groupScale = useRef(1);
@@ -221,8 +229,11 @@ export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 			} else if (!selectedMessageId) listPanelRef.current?.expand();
 			return;
 		}
-		saveColumnWidth(userId, below ? "message-list-height" : "message-list", next);
-		queueLayoutSave(below ? { listHeight: next } : { listWidth: next });
+		// The glass design's own starting width is never saved: the classic list keeps its default.
+		if (below || next !== besideWidth || besideWidth === listWidth) {
+			saveColumnWidth(userId, below ? "message-list-height" : "message-list", next);
+			queueLayoutSave(below ? { listHeight: next } : { listWidth: next });
+		}
 		if (!listVisible) {
 			changedByPanel();
 			setListVisible(true);

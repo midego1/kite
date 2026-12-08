@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { Search, X } from "lucide-react";
+import { GlassSearchField } from "@/components/glass/kit/glass-search-field";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Input } from "@/components/ui/input";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { useMailSearch } from "./mail-search-context";
@@ -16,9 +18,38 @@ import { useModuleSearch } from "./use-module-search";
 import { useSemanticSearchChip } from "./use-semantic-search-chip";
 import { useT } from "@/lib/i18n/use-t";
 
+/** Search by meaning, on or off, for the words in the field. */
+function MeaningChip({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+	const t = useT();
+	return (
+		<button
+			type="button"
+			onMouseDown={(event) => event.preventDefault()}
+			onClick={() => onChange(!on)}
+			aria-pressed={on}
+			className={clsx(
+				"flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium transition-colors",
+				on
+					? "bg-blue-100 text-blue-700 hover:bg-blue-200"
+					: "bg-neutral-100 text-neutral-500 hover:bg-neutral-200 hover:text-neutral-900",
+			)}
+			title={t("Find mail by what it means, not only its exact words")}
+		>
+			{t("By meaning")}
+		</button>
+	);
+}
+
+/** Back to the list: the row it is on, or the list itself. */
+function focusList() {
+	const list = document.querySelector<HTMLElement>("[data-glass-collection]");
+	(list?.querySelector<HTMLElement>('[data-message-row] a[tabindex="0"]') ?? list)?.focus();
+}
+
 /**
  * The mail search. `panel` is the field inside the message list panel (Zero's "Search ⌘K"), always shown;
- * `header` is the top-bar pill that collapses to an icon on phones.
+ * `header` is the top-bar pill that collapses to an icon on phones. In the glass design the panel field is the kit's
+ * `GlassSearchField`, where Escape clears the words and then returns to the list, as Enter does.
  */
 export function MailSearchInput({ variant = "header" }: { variant?: "header" | "panel" }) {
 	const t = useT();
@@ -39,6 +70,7 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 	const open = focused && items.length > 0 && closedFor !== query;
 	const [semanticOn, setSemanticOn] = useSemanticSearchChip();
 	const { semanticSearchAvailable } = useSelectedMailbox();
+	const glass = useGlassInbox() && panel;
 
 	function pick(item: ModuleSearchItem) {
 		setClosedFor(query);
@@ -46,8 +78,20 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 		router.push(item.href);
 	}
 
+	/** The glass field's own keys while no module result list is open. */
+	function onFieldKey(event: KeyboardEvent<HTMLInputElement>) {
+		if (event.nativeEvent.isComposing || (event.key !== "Escape" && event.key !== "Enter")) return;
+		event.preventDefault();
+		if (event.key === "Escape" && query) return setQuery("");
+		inputRef.current?.blur();
+		focusList();
+	}
+
 	function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-		if (!open) return;
+		if (!open) {
+			if (glass) onFieldKey(event);
+			return;
+		}
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault();
 			setActive(nextActiveIndex(active, items.length, event.key));
@@ -63,6 +107,43 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 	useEffect(() => {
 		if (expanded) inputRef.current?.focus();
 	}, [expanded]);
+
+	const field = {
+		onFocus: () => setFocused(true),
+		onBlur: () => {
+			setFocused(false);
+			setExpanded(false);
+		},
+		onKeyDown,
+		value: query,
+		onChange: (event: ChangeEvent<HTMLInputElement>) => {
+			setActive(-1);
+			setClosedFor(null);
+			setQuery(event.target.value);
+		},
+	};
+	const results = open && (
+		<SearchDropdown sections={sections} activeKey={items[active] ? searchItemKey(items[active]) : null} onPick={pick} />
+	);
+
+	const meaning = semanticSearchAvailable && <MeaningChip on={semanticOn} onChange={setSemanticOn} />;
+
+	if (glass) {
+		return (
+			<GlassSearchField
+				{...field}
+				ref={inputRef}
+				placeholder={t("Search mail")}
+				clearLabel={t("Clear search")}
+				onClear={() => setQuery("")}
+				shortcutKey={showShortcutHints ? "/" : undefined}
+				extra={meaning}
+				containerProps={{ "data-testid": "mail-search-panel" }}
+			>
+				{results}
+			</GlassSearchField>
+		);
+	}
 
 	return (
 		<>
@@ -93,42 +174,15 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 			>
 				<Search className="h-4 w-4 shrink-0" />
 				<Input
+					{...field}
 					ref={inputRef}
-					onFocus={() => setFocused(true)}
-					onBlur={() => {
-						setFocused(false);
-						setExpanded(false);
-					}}
-					onKeyDown={onKeyDown}
 					dir="auto"
-					value={query}
-					onChange={(event) => {
-						setActive(-1);
-						setClosedFor(null);
-						setQuery(event.target.value);
-					}}
 					placeholder={showShortcutHints ? t("Search mail (press / to focus)") : t("Search mail")}
 					className={searchPillInputClass}
 				/>
 				{query ? (
 					<>
-						{semanticSearchAvailable && (
-							<button
-								type="button"
-								onMouseDown={(event) => event.preventDefault()}
-								onClick={() => setSemanticOn(!semanticOn)}
-								aria-pressed={semanticOn}
-								className={clsx(
-									"flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium transition-colors",
-									semanticOn
-										? "bg-blue-100 text-blue-700 hover:bg-blue-200"
-										: "bg-neutral-100 text-neutral-500 hover:bg-neutral-200 hover:text-neutral-900",
-								)}
-								title={t("Find mail by what it means, not only its exact words")}
-							>
-								{t("By meaning")}
-							</button>
-						)}
+						{meaning}
 						<button
 							type="button"
 							onMouseDown={(event) => event.preventDefault()}
@@ -149,13 +203,7 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 						<span className="text-[11px] font-mono">⌘K</span>
 					</button>
 				) : null}
-				{open && (
-					<SearchDropdown
-						sections={sections}
-						activeKey={items[active] ? searchItemKey(items[active]) : null}
-						onPick={pick}
-					/>
-				)}
+				{results}
 			</div>
 		</>
 	);

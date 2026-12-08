@@ -11,6 +11,7 @@ import { newId } from "@/lib/ids";
 import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
 import { enableScreenerForNewMailbox } from "@/lib/screener/settings";
 import { emitLifecycleEvent } from "@/lib/modules/lifecycle";
+import { applyDefaultInboxDesign } from "@/lib/preferences/default-inbox-design";
 import type { CreateUserAccountInput } from "./types";
 import { accountListItemFromUser, domainOwnerIdsForAdmin, getDomainForAdmin } from "./utils";
 
@@ -112,6 +113,7 @@ export async function createAccountResponse(
 		inserted = true;
 		await enableScreenerForNewMailbox(db, mailboxId);
 		await ensureMailboxDomainRouting(env, db, mailbox, changes);
+		await applyDefaultInboxDesign(db, userId);
 		// The account is complete; a failing hook is logged and must not undo it.
 		await emitLifecycleEvent({ type: "user.created", userId });
 		return NextResponse.json({ account: accountListItemFromUser(accounts[0]) }, { status: 201 });

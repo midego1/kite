@@ -77,6 +77,14 @@ function readSavedListSize(
 	return readColumnWidth(userId, column, limits.fallback, limits.min, limits.max);
 }
 
+/**
+ * In the glass design the list pane is a named region, not an unnamed "complementary" inside the main content.
+ * Attributes only: changing the element itself would remount the list.
+ */
+function listLandmark(glass: boolean, label: string) {
+	return glass ? { role: "region", "aria-label": label } : {};
+}
+
 /** Beside a hinge the list takes the first screen, whatever width was saved; the saved width stays for other devices. */
 function pickListSize(sizes: {
 	hingeListWidth: number | null;
@@ -360,6 +368,7 @@ function ListSplitLayout({ config }: MessageSplitLayoutProps) {
 							classicClassName={clsx("bg-white", PANEL_CLASS)}
 							aria-hidden={!listVisible}
 							inert={!listVisible}
+							{...listLandmark(glass, t("Message list"))}
 						>
 							<BootStep name="message-list" />
 							<MessageFolderPage

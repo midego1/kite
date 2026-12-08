@@ -43,6 +43,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/admin/external-accounts/microsoft`                     | DELETE, GET, PUT       | [source](../src/app/api/admin/external-accounts/microsoft/route.ts)                     |
 | `/api/admin/external-accounts`                               | GET, PUT               | [source](../src/app/api/admin/external-accounts/route.ts)                               |
 | `/api/admin/general`                                         | GET, PUT               | [source](../src/app/api/admin/general/route.ts)                                         |
+| `/api/admin/inbox-default`                                   | GET, PUT               | [source](../src/app/api/admin/inbox-default/route.ts)                                   |
 | `/api/admin/migrations`                                      | GET, POST              | [source](../src/app/api/admin/migrations/route.ts)                                      |
 | `/api/admin/modules`                                         | GET, PUT               | [source](../src/app/api/admin/modules/route.ts)                                         |
 | `/api/admin/onboarding-checklist`                            | GET, PATCH             | [source](../src/app/api/admin/onboarding-checklist/route.ts)                            |

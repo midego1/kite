@@ -21,6 +21,7 @@ const {
 	isMailViewPath,
 	readInboxDesignChoice,
 	chooseInboxView,
+	oneMailboxLeavesLanes,
 	appearanceBootstrapScript,
 	themeBootstrapScript,
 	skyMoves,
@@ -35,7 +36,7 @@ const {
 	["parseLayoutPatch, parseStoredLayout", "src/lib/preferences/layout-utils.ts"],
 	["layoutStorageEntries", "src/components/layout-preferences-utils.ts"],
 	[
-		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, readInboxDesignChoice, chooseInboxView",
+		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, readInboxDesignChoice, chooseInboxView, oneMailboxLeavesLanes",
 		"src/components/inbox-design-utils.ts",
 	],
 	["appearanceBootstrapScript", "src/components/appearance-preferences.ts"],
@@ -193,6 +194,23 @@ test("the view switch replaces what the address asked for and is stored for this
 	chooseInboxView("lanes");
 	applyStoredInboxDesign();
 	assert.deepEqual(attributes(asked.html), ["glass", "lanes"]);
+});
+
+test("choosing one mailbox leaves Side by side, also from a page without data-inbox-view", (t) => {
+	// A user folder is a mail view that always shows a list; Settings carries no inbox attributes at all.
+	for (const path of ["/inbox", "/folders/abc", "/settings/account"]) {
+		const stored = boot({ saved: { "kite-inbox-design": "glass", "kite-inbox-view": "lanes" }, path });
+		bindDocument(t, stored.dom);
+		assert.equal(oneMailboxLeavesLanes(), true, path);
+		chooseInboxView("list");
+		assert.equal(oneMailboxLeavesLanes(), false, path);
+	}
+	// `?view=lanes` counts for this page load.
+	bindDocument(t, boot({ saved: { "kite-inbox-design": "glass" }, search: "?view=lanes" }).dom);
+	assert.equal(oneMailboxLeavesLanes(), true);
+	// The classic design keeps whatever view is stored for the day the glass design is chosen again.
+	bindDocument(t, boot({ saved: { "kite-inbox-view": "lanes" } }).dom);
+	assert.equal(oneMailboxLeavesLanes(), false);
 });
 
 test("the glass design is for the mail views only", () => {

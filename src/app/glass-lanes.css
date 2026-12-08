@@ -168,7 +168,9 @@
 .glass-row[data-lane-row] .glass-row-text {
 	display: flex;
 	flex-direction: column;
+	flex-wrap: nowrap;
 	gap: 0.125rem;
+	height: auto;
 	white-space: normal;
 }
 
@@ -181,7 +183,7 @@
 }
 
 .glass-row[data-lane-row] .glass-row-preview {
-	margin-inline-start: 0;
+	flex: none;
 	font-size: 0.8125rem;
 	line-height: 1.4;
 }
@@ -217,5 +219,20 @@
 
 	.glass-lanes-tools > .glass-search {
 		flex: 1;
+	}
+}
+
+/* A short window (200% zoom, a phone on its side) with the lanes alone: the strip scrolls away and the lanes take the
+   whole height. */
+@media (max-height: 500px) {
+	.glass-lanes-layout:not(:has(> [data-glass-reader])) {
+		overflow-y: auto;
+	}
+
+	/* The second row is the area's full height, so the layout can scroll the strip out of sight above it. */
+	.glass-lanes-layout:not(:has(> [data-glass-reader])) > .glass-lanes-area:not([hidden]) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: max-content max(12rem, 100%);
 	}
 }

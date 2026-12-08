@@ -5,6 +5,8 @@ import { useEffect, useRef } from "react";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { UpdateNoticeReader } from "@/components/update-notice-reader";
 import { closeUpdateReader, useUpdateReaderOpen } from "@/components/update-notice-store";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useT } from "@/lib/i18n/use-t";
 import { MessageReader } from "@/app/(dashboard)/inbox/[messageId]/message-reader";
 import { ListSelectionContext } from "./list-selection-context";
 import { MessageDetailNavigationProvider } from "./message-detail-navigation";
@@ -64,6 +66,8 @@ export function ReaderPane({
 	split,
 }: ReaderPaneProps) {
 	const open = !!visibleMessageId || updateReaderOpen;
+	const t = useT();
+	const glass = useGlassInbox();
 	return (
 		<MessageListVisibilityContext.Provider value={visibility}>
 			<ListSelectionContext.Provider value={selectedCount}>
@@ -74,6 +78,7 @@ export function ReaderPane({
 							// Frosted while there is something to read, clear glass with nothing open (`glass-reader.css`).
 							depth={open ? "near" : "clear"}
 							data-glass-reader={split ? "split" : "single"}
+							aria-label={glass ? t("Reading pane") : undefined}
 							// In one column it lies on the page's own sheet.
 							enabled={split}
 							// A flex item of its panel: it fills the panel's height by stretching, without a percentage height to resolve.

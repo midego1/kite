@@ -49,7 +49,7 @@ export function SidebarAside({ children, className }: { children: ReactNode; cla
 					returnFocusTo={menuButton}
 					afterReturnFocus={afterClose}
 					side="start"
-					closeLabel="Close menu"
+					closeLabel={t("Close menu")}
 					aria-describedby={undefined}
 					className={glass ? "glass-drawer" : "bg-[#f6f8fc]"}
 				>

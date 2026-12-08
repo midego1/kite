@@ -28,6 +28,7 @@
 		"src/lib/i18n/language-utils.ts",
 		"src/lib/i18n/message-format-utils.ts",
 		"src/lib/i18n/translator-utils.ts",
+		"src/lib/export/mbox-quote-utils.ts",
 		"src/lib/import/estimate-utils.ts",
 		"src/lib/import/size-guard-utils.ts",
 		"src/lib/import/folder-size-utils.ts",

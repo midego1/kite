@@ -21,6 +21,11 @@
 	color: var(--ink);
 }
 
+/* Hidden, not unmounted, while an open message takes their place. */
+.glass-lanes-area[hidden] {
+	display: none;
+}
+
 .glass-lanes-layout > [data-glass-reader] {
 	flex: 1 1 0;
 }

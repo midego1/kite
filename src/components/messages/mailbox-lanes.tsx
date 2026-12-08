@@ -39,6 +39,8 @@ type MailboxLanesProps = {
 	selectedMessageId: string | undefined;
 	/** A message is open beside the lanes, which supplies the page's h1. */
 	nested: boolean;
+	/** A message has taken the lanes' place (below 1200px, or the reader widened over them). */
+	hidden: boolean;
 	registerRowLookup: (lookup: RowMessageIdsLookup | null) => void;
 };
 
@@ -50,16 +52,54 @@ function rowsOf(lane: HTMLElement | undefined): HTMLElement[] {
 	return lane ? Array.from(lane.querySelectorAll<HTMLElement>("[data-message-row]")) : [];
 }
 
+/** A lane still loading (or not yet scrolled into view, `aria-busy` on its section) has no known row count. */
+function rowCountOf(lane: HTMLElement): number | null {
+	const rows = rowsOf(lane).length;
+	return rows === 0 && lane.closest("[data-lane]")?.getAttribute("aria-busy") === "true" ? null : rows;
+}
+
+function focusRow(row: HTMLElement | undefined) {
+	const link = row?.querySelector<HTMLElement>("a[href]");
+	link?.focus();
+	link?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+/**
+ * Brings a lane that has not loaded into view, which makes it load, and moves the focus to its row once one arrives,
+ * unless the focus has gone somewhere else meanwhile or the lane turns out empty.
+ */
+function revealLane(lane: HTMLElement, position: number, from: HTMLElement): () => void {
+	lane.closest<HTMLElement>("[data-lane]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	const settle = () => {
+		const rows = rowsOf(lane);
+		if (rows.length === 0) return false;
+		if (from.contains(document.activeElement)) focusRow(rows[laneRowFor(position, rows.length)]);
+		return true;
+	};
+	const observer = new MutationObserver(() => {
+		if (settle()) stop();
+	});
+	const timer = window.setTimeout(() => stop(), 10_000);
+	function stop() {
+		observer.disconnect();
+		window.clearTimeout(timer);
+	}
+	observer.observe(lane, { childList: true });
+	return stop;
+}
+
 /**
  * Left and Right from a row go to the lane before or after it, mirrored with the interface (`LANE_KEYS`): to the row
  * at the same position there, else its last. They win over the row's own Left and Right between its controls, which
- * the lanes leave to the mouse and to s (star).
+ * the lanes leave to the mouse and to s (star). A lane that has not loaded yet is brought into view and takes the focus
+ * once its rows arrive.
  */
 function useLaneArrows(lanesRef: RefObject<HTMLElement | null>) {
 	useEffect(() => {
 		const container = lanesRef.current;
 		if (!container) return;
 		const [previous, next] = LANE_KEYS.map((key) => key.key);
+		let stopRevealing: () => void = noop;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 			const key = logicalArrowKey(event.key);
@@ -68,23 +108,22 @@ function useLaneArrows(lanesRef: RefObject<HTMLElement | null>) {
 			const lane = row?.closest<HTMLElement>("[data-lane-list]");
 			if (!row || !lane) return;
 			const lanes = lanesOf(container);
-			const rowLists = lanes.map(rowsOf);
 			const from = lanes.indexOf(lane);
-			const to = adjacentLaneIndex(
-				rowLists.map((rows) => rows.length),
-				from,
-				key === next ? 1 : -1,
-			);
+			const position = rowsOf(lane).indexOf(row);
+			const to = adjacentLaneIndex(lanes.map(rowCountOf), from, key === next ? 1 : -1);
 			event.preventDefault();
+			stopRevealing();
 			if (to === from) return;
-			const target = rowLists[to][laneRowFor(rowLists[from].indexOf(row), rowLists[to].length)];
-			const link = target?.querySelector<HTMLElement>("a[href]");
-			link?.focus();
-			link?.scrollIntoView({ block: "nearest", inline: "nearest" });
+			const rows = rowsOf(lanes[to]);
+			if (rows.length > 0) focusRow(rows[laneRowFor(position, rows.length)]);
+			else stopRevealing = revealLane(lanes[to], position, row);
 		};
 		// Capture, so this runs before the lane's own roving rows, which skip an event already handled.
 		container.addEventListener("keydown", onKeyDown, true);
-		return () => container.removeEventListener("keydown", onKeyDown, true);
+		return () => {
+			container.removeEventListener("keydown", onKeyDown, true);
+			stopRevealing();
+		};
 	}, [lanesRef]);
 }
 
@@ -118,7 +157,7 @@ function LanesHeader({ config, nested, line }: { config: MessageFolderConfig; ne
  * title, the counts, the search and the switch. Each lane asks for its own list once it comes into view, and the
  * heads read one counts request with the folder's per-mailbox breakdown. The lanes are the skip link's target.
  */
-export function MailboxLanes({ config, selectedMessageId, nested, registerRowLookup }: MailboxLanesProps) {
+export function MailboxLanes({ config, selectedMessageId, nested, hidden, registerRowLookup }: MailboxLanesProps) {
 	const t = useT();
 	const { viewMailboxes, mailboxScope, isLoading: mailboxesLoading } = useSelectedMailbox();
 	const access = useMessageAccess();
@@ -129,7 +168,9 @@ export function MailboxLanes({ config, selectedMessageId, nested, registerRowLoo
 	const { counts, isLoading: countsLoading } = useMessageCounts(mailboxScope, !mailboxesLoading, config.folder);
 	const sideBySide = useSideBySide(config);
 	useLanesShowAllMailboxes();
+	// A chip's own term (is:starred) filters the lanes as a search does, but has no words to name in the strip.
 	const searched = withoutChipTerms(query).trim();
+	const filtered = query.trim() !== "";
 	const lanesRef = useRef<HTMLDivElement>(null);
 	const rowsById = useRef(new Map<string, Message>());
 	const rowsByLane = useRef(new Map<string, Message[]>());
@@ -141,6 +182,14 @@ export function MailboxLanes({ config, selectedMessageId, nested, registerRowLoo
 			Array.from(rowsByLane.current.values()).flatMap((list) => list.map((row) => [row.id, row])),
 		);
 	}, []);
+	// A mailbox that leaves the view takes its rows with it, so the reader never acts on a lane that is gone.
+	useEffect(() => {
+		const shown = new Set(viewMailboxes.map((mailbox) => mailbox.id));
+		for (const id of rowsByLane.current.keys()) if (!shown.has(id)) rowsByLane.current.delete(id);
+		rowsById.current = new Map(
+			Array.from(rowsByLane.current.values()).flatMap((list) => list.map((row) => [row.id, row])),
+		);
+	}, [viewMailboxes]);
 	useEffect(() => {
 		registerRowLookup((messageId) => {
 			const row = rowsById.current.get(messageId);
@@ -188,7 +237,8 @@ export function MailboxLanes({ config, selectedMessageId, nested, registerRowLoo
 	const line = searched
 		? t("Results for “{query}” in each mailbox", { query: searched })
 		: countsLine({
-				unit: grouped ? "conversations" : "messages",
+				// The counts are of messages, whatever the lanes group.
+				unit: "messages",
 				total: folderCount.total,
 				unread: folderCount.unread,
 				loading: countsPending,
@@ -196,7 +246,7 @@ export function MailboxLanes({ config, selectedMessageId, nested, registerRowLoo
 			});
 
 	return (
-		<div className="glass-lanes-area" data-selection-scope="">
+		<div className="glass-lanes-area" data-selection-scope="" hidden={hidden}>
 			<LanesHeader config={config} nested={nested} line={line} />
 			<div
 				ref={lanesRef}
@@ -217,7 +267,7 @@ export function MailboxLanes({ config, selectedMessageId, nested, registerRowLoo
 						grouped={grouped}
 						semantic={semanticOn}
 						count={countsPending ? null : mailboxFolderCount(counts.mailboxes, mailbox.id, config.folder)}
-						searching={!!searched}
+						searching={filtered}
 						selectedMessageId={selectedMessageId}
 						canManage={access.canManage(mailbox.id)}
 						onRows={onRows}

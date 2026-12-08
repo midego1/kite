@@ -58,6 +58,8 @@ test("Left and Right step between lanes, skip empty ones and stop at the ends", 
 	assert.equal(m.adjacentLaneIndex([3, 0, 0], 0, 1), 0);
 	assert.equal(m.adjacentLaneIndex([3, 2, 4], 0, -1), 0);
 	assert.equal(m.adjacentLaneIndex([3, 2, 4], 2, -1), 1);
+	assert.equal(m.adjacentLaneIndex([3, 0, null], 0, 1), 2, "a lane not loaded yet is shown, not skipped");
+	assert.equal(m.adjacentLaneIndex([null, 0, 3], 2, -1), 0);
 	assert.equal(m.laneRowFor(1, 4), 1, "the same position");
 	assert.equal(m.laneRowFor(6, 4), 3, "else the last row");
 	assert.equal(m.laneRowFor(-1, 4), 0);

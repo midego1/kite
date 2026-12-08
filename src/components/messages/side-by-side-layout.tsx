@@ -67,17 +67,16 @@ export function SideBySideLayout({ config }: MessageSplitLayoutProps) {
 					// Panes of its own, so the page is not a sheet; a message alone in one column lies on the page's sheet.
 					data-reading-pane={lanesShown || !narrow ? "lanes" : undefined}
 				>
-					{lanesShown && (
-						<>
-							<BootStep name="message-list" />
-							<MailboxLanes
-								config={config}
-								selectedMessageId={visibleMessageId}
-								nested={open}
-								registerRowLookup={rowLookup.register}
-							/>
-						</>
-					)}
+					{/* Hidden rather than unmounted while a message takes their place, as the list is: the open row's
+					conversation, the v key and a mailbox chosen in the rail stay with them. */}
+					<BootStep name="message-list" />
+					<MailboxLanes
+						config={config}
+						selectedMessageId={visibleMessageId}
+						nested={open}
+						hidden={!lanesShown}
+						registerRowLookup={rowLookup.register}
+					/>
 					{readerShown && (
 						<>
 							<BootStep name="reading-pane" />

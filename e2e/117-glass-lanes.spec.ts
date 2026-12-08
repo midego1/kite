@@ -194,6 +194,19 @@ test("four lanes scroll sideways, and a lane out of sight asks for nothing until
 	await page.context().close();
 });
 
+test("Right into a lane that has not loaded shows it, and the focus lands there once its rows arrive", async ({
+	browser,
+}) => {
+	const { page } = await openPage(browser, { width: 1200 });
+	await openLanes(page);
+	await expect(lane(page, 3)).not.toBeInViewport({ ratio: 0.9 });
+	await row(page, `${token} desk two`).locator("a[href]").focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(row(page, `${token} bills paid`).locator("a[href]")).toBeFocused();
+	await expect(lane(page, 3)).toBeInViewport({ ratio: 0.9 });
+	await page.context().close();
+});
+
 test("below 1200px an open message takes the lanes' place, and Back returns to them", async ({ browser }) => {
 	const { page, errors } = await openPage(browser, { width: 1024 });
 	await openLanes(page);
@@ -202,6 +215,22 @@ test("below 1200px an open message takes the lanes' place, and Back returns to t
 	await expect(lanes(page)).toHaveCount(0);
 	await page.getByRole("button", { name: "Back to Inbox" }).first().click();
 	await expect(lanes(page)).toBeVisible();
+
+	// With a message in their place, v still switches the view, and one mailbox chosen in the rail is its list.
+	const html = page.locator("html");
+	await row(page, `${token} desk one`).locator("a[href]").click();
+	await expect(page.getByRole("heading", { name: `${token} desk one` })).toBeVisible();
+	await page.locator("body").press("v");
+	await expect(html).toHaveAttribute("data-inbox-view", "list");
+	await page.locator("body").press("v");
+	await expect(html).toHaveAttribute("data-inbox-view", "lanes");
+	await page
+		.locator('[data-glass-sheet="far"]')
+		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
+		.click();
+	await expect(html).toHaveAttribute("data-inbox-view", "list");
+	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
+	await expect(lanes(page)).toHaveCount(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

@@ -32,11 +32,13 @@ export function laneHasMore(shown: number, total: number, limit: number): boolea
 
 /**
  * The lane Left (`step` -1) or Right (`step` 1) moves to, in reading order: at either end the focus stays where it is.
- * Lanes with nothing to focus are skipped.
+ * A lane known to be empty is skipped; one that has not loaded yet (`null`, a lane not yet scrolled into view) is a
+ * destination, so it is shown and loads.
  */
-export function adjacentLaneIndex(rowCounts: readonly number[], current: number, step: 1 | -1): number {
+export function adjacentLaneIndex(rowCounts: readonly (number | null)[], current: number, step: 1 | -1): number {
 	for (let index = current + step; index >= 0 && index < rowCounts.length; index += step) {
-		if (rowCounts[index] > 0) return index;
+		const count = rowCounts[index];
+		if (count === null || count > 0) return index;
 	}
 	return current;
 }

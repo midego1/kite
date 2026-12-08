@@ -124,6 +124,21 @@ for (const design of ["classic", "glass"] as const) {
 	});
 }
 
+test("glass: Write with Kite keeps its colour while its panel is open", async ({ browser }) => {
+	const { page, errors } = await openPage(browser, { design: "glass" });
+	// No colour transition, so the first reading after the click is the final one.
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.goto("/inbox");
+	const kite = (await openComposer(page)).getByRole("button", { name: "Write with Kite" });
+	await expect(kite).toBeVisible();
+	const indigo = await kite.evaluate((button) => getComputedStyle(button).color);
+	await kite.click();
+	await expect(kite).toHaveAttribute("aria-expanded", "true");
+	await expect(kite).toHaveCSS("color", indigo);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
 test("the editor's key shortcuts work with the formatting row closed", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await page.goto("/inbox");

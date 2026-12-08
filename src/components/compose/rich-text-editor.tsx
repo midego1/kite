@@ -406,7 +406,7 @@ export function RichTextEditor({
 			</div>
 			<div data-compose-toolbar="" className="relative flex items-center gap-0.5 border-t border-neutral-100 px-4 py-3">
 				{toolbarStart}
-				<Tooltip label={t("Formatting")}>
+				<Tooltip label={t("Formatting (bold ⌘B, italic ⌘I, underline ⌘U, link ⌘K)")}>
 					<ComposeToolButton
 						glass={glass}
 						label={t("Formatting")}

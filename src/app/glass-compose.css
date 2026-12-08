@@ -155,7 +155,8 @@
 	color: var(--ink);
 }
 
-:root[data-inbox="glass"] [data-compose-sheet] [data-compose-kite] {
+/* As specific as the pressed rule above, so the button keeps its indigo while its panel is open. */
+:root[data-inbox="glass"] [data-compose-sheet] .glass-tool[data-compose-kite] {
 	color: var(--indigo);
 }
 

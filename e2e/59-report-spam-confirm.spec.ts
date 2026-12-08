@@ -3,6 +3,7 @@ import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
 import { BULK_ACTION_BATCH_SIZE } from "../src/components/messages/bulk-action-batch-utils";
 import { selectAllVisible } from "./support/list-header";
+import { chooseReaderReport } from "./support/reader-menu";
 
 // Reporting spam trains the filter, so every route to it asks first, and the toast that follows can undo it.
 
@@ -44,8 +45,7 @@ function selectionToolbar(page: Page) {
 
 /**
  * Runs a bulk toolbar action by its label, whether the default split-pane list has room to show it inline
- * or, too narrow for that, it only reaches through "More actions" (Report spam/Not spam and Delete forever
- * fold away there first; Delete and Mark as read always stay inline).
+ * or it only reaches through "More actions" (where Report spam, Not spam and Delete forever always are).
  */
 async function clickBulkAction(page: Page, action: string | RegExp) {
 	const inline = selectionToolbar(page).getByRole("button", { name: action });
@@ -70,14 +70,13 @@ async function openReader(page: Page, id: string, subject: string) {
 	await expect(page.getByRole("heading", { name: subject })).toBeVisible();
 }
 
-test("the reader's Report spam button asks first, Cancel and Esc do nothing, Confirm reports, and the toast undoes it", async ({
+test("Report spam in the reader's menu asks first, Cancel and Esc do nothing, Confirm reports, and the toast undoes it", async ({
 	page,
 }) => {
 	const { id, subject } = await deliver("Toolbar report");
 	await openReader(page, id, subject);
-	const button = page.getByRole("button", { name: /^Report spam/ });
 
-	await button.click();
+	await chooseReaderReport(page);
 	const confirm = dialog(page, "Report as spam?");
 	await expect(confirm).toContainText("filters future mail from this sender as spam");
 	await expect(confirm).toContainText("learns");
@@ -87,12 +86,12 @@ test("the reader's Report spam button asks first, Cancel and Esc do nothing, Con
 	await expect(confirm).toHaveCount(0);
 	await expectStill(page, subject, "received");
 
-	await button.click();
+	await chooseReaderReport(page);
 	await page.keyboard.press("Escape");
 	await expect(confirm).toHaveCount(0);
 	await expectStill(page, subject, "received");
 
-	await button.click();
+	await chooseReaderReport(page);
 	await confirm.getByRole("button", { name: "Report spam" }).click();
 	await statusOf(subject, "spam");
 	const toast = toastFor(page, "Reported as spam");
@@ -101,20 +100,14 @@ test("the reader's Report spam button asks first, Cancel and Esc do nothing, Con
 	await statusOf(subject, "received");
 });
 
-test("the ! key and the Move menu ask first too", async ({ page }) => {
+test("the ! key asks first too", async ({ page }) => {
 	const { id, subject } = await deliver("Key report");
 	await openReader(page, id, subject);
 	// The reader's keys start disabled until the stored preference has loaded, and a key pressed before that does
-	// nothing; the button's name gains its key once they are on.
-	await expect(page.getByRole("button", { name: "Report spam (!)" })).toBeVisible();
+	// nothing; a toolbar button's name gains its key once they are on.
+	await expect(page.getByRole("button", { name: "Archive (e)", exact: true })).toBeVisible();
 
 	await page.keyboard.press("!");
-	await expect(dialog(page, "Report as spam?")).toBeVisible();
-	await dialog(page, "Report as spam?").getByRole("button", { name: "Cancel" }).click();
-	await expectStill(page, subject, "received");
-
-	await page.getByRole("button", { name: "Move to", exact: true }).click();
-	await page.getByRole("menuitem", { name: "Spam" }).click();
 	await expect(dialog(page, "Report as spam?")).toBeVisible();
 	await dialog(page, "Report as spam?").getByRole("button", { name: "Cancel" }).click();
 	await expectStill(page, subject, "received");
@@ -124,14 +117,14 @@ test("the ! key and the Move menu ask first too", async ({ page }) => {
 	await statusOf(subject, "spam");
 });
 
-test("the phone toolbar's Report spam asks first", async ({ page }) => {
+test("Report spam in the phone reader's menu asks first", async ({ page }) => {
 	const { id, subject } = await deliver("Phone report");
 	await page.setViewportSize({ width: 390, height: 800 });
 	await openReader(page, id, subject);
-	await page.getByRole("button", { name: "Report spam" }).click();
+	await chooseReaderReport(page);
 	await dialog(page, "Report as spam?").getByRole("button", { name: "Cancel" }).click();
 	await expectStill(page, subject, "received");
-	await page.getByRole("button", { name: "Report spam" }).click();
+	await chooseReaderReport(page);
 	await dialog(page, "Report as spam?").getByRole("button", { name: "Report spam" }).click();
 	await statusOf(subject, "spam");
 });
@@ -223,7 +216,7 @@ test("reporting more than a batch of selected messages trains every one, over se
 test("moving mail out of Spam with Not spam asks nothing", async ({ page }) => {
 	const { id, subject } = await deliver("Not spam report");
 	await openReader(page, id, subject);
-	await page.getByRole("button", { name: /^Report spam/ }).click();
+	await chooseReaderReport(page);
 	await dialog(page, "Report as spam?").getByRole("button", { name: "Report spam" }).click();
 	await statusOf(subject, "spam");
 

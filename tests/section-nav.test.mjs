@@ -59,6 +59,7 @@ test("Settings holds the Account, Mail, Integrations, Data and Help groups, and 
 		"/settings/composing",
 		"/settings/notifications",
 		"/settings/rules",
+		"/settings/bounced-addresses",
 		"/settings/mailboxes",
 		"/settings/connected-accounts",
 		"/settings/app-passwords",

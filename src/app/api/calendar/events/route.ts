@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { calendarEvents } from "@/db/schema";
 import { getEnv } from "@/lib/cloudflare";
 import { newId } from "@/lib/ids";
-import { sendInvitationMail } from "@/lib/calendar/invitation-mail";
+import { listedAttendees, listedAttendeesBody, sendInvitationMail } from "@/lib/calendar/invitation-mail";
 import { createCalendarInvitation } from "@/lib/calendar/utils";
 import { normalizeCalendarColor } from "@/lib/calendar/colors";
 import { DEFAULT_REPEAT_DAYS, normalizeCalendarRepeat, normalizeCalendarRepeatDays } from "@/lib/calendar/recurrence";
@@ -53,11 +53,15 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 	const attendees = (input.attendees ?? [])
 		.map((email) => email.trim())
 		.filter((email) => /^\S+@\S+\.\S+$/.test(email));
-	if (attendees.length && input.mailboxId && !calendarKeyCanSendInvitations(key, input.mailboxId))
+	const invitationMailbox = attendees.length ? input.mailboxId : undefined;
+	if (invitationMailbox && !calendarKeyCanSendInvitations(key, invitationMailbox))
 		return NextResponse.json(
 			{ error: "Sending invitations requires mail send permission for this mailbox" },
 			{ status: 403 },
 		);
+	// Asked before the event is saved, so a refused invitation never leaves an event behind.
+	const listed = await listedAttendees(user, attendees, invitationMailbox);
+	if (listed.length) return NextResponse.json(listedAttendeesBody(listed), { status: 409 });
 	const event = {
 		id: newId("evt"),
 		userId: user.id,
@@ -85,9 +89,9 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 	};
 	await getDb(env).insert(calendarEvents).values(savedEvent);
 	await emitCalendarWrites(user, [["created", savedEvent]]);
-	if (attendees.length && input.mailboxId) {
+	if (invitationMailbox) {
 		await sendInvitationMail(user, {
-			mailboxId: input.mailboxId,
+			mailboxId: invitationMailbox,
 			from: input.from,
 			attendees,
 			kind: "invitation",

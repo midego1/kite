@@ -226,7 +226,7 @@ for (const folder of FOLDERS) {
 	});
 }
 
-test("at the default split-pane list width, with a message open in Spam, every action reaches through Move to's submenu", async ({
+test("at the default split-pane list width, with a message open in Spam, the row is icons and the rest is in More actions", async ({
 	page,
 }) => {
 	await page.setViewportSize({ width: 1400, height: 900 });
@@ -235,34 +235,26 @@ test("at the default split-pane list width, with a message open in Spam, every a
 
 	await page.goto(`/spam/${message.id}`);
 	await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
-	// The default split-pane list is 360px, padded to about 336px inside: narrower than what the full set of
-	// labelled buttons needs, even though the browser window itself is 1400px wide.
+	// The default split-pane list is 360px, padded to about 336px inside: too narrow for the labelled buttons,
+	// so they turn into icons under the same names instead of moving into the menu.
 	await rowFor(page, subject).getByRole("checkbox").check();
 	const bar = toolbar(page);
-	const more = bar.getByRole("button", { name: "More actions" });
-	await expect(more).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Move to", exact: true })).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Not spam" })).toHaveCount(0);
+	await expect(bar.getByRole("button", { name: "Delete forever" })).toHaveCount(0);
 
-	await more.click();
+	await bar.getByRole("button", { name: "More actions" }).click();
 	const menu = page.getByRole("menu");
-	const moveEntry = menu.getByRole("menuitem", { name: "Move to", exact: true });
-	await expect(moveEntry).toHaveAttribute("aria-expanded", "false");
-	// "Move to" was missing from this menu entirely before: expanding it reaches the same folder choices the
-	// inline button offers at a wider container width. The keyboard opens it without a pointer path across
-	// the other items first, which would close the whole menu instead.
-	await moveEntry.press("ArrowRight");
-	await expect(moveEntry).toHaveAttribute("aria-expanded", "true");
-	await expect(menu.getByRole("menuitem", { name: "Inbox", exact: true })).toBeVisible();
+	await expect(menu.getByRole("menuitem", { name: "Delete forever" })).toBeVisible();
 	await menu.getByRole("menuitem", { name: "Not spam" }).click();
 	await expect(rowFor(page, subject)).toHaveCount(0);
 });
 
-test("below the phone-shell breakpoint the single-pane list has more room than the default split-pane list, so more actions show inline", async ({
-	page,
-}) => {
+test("below the phone-shell breakpoint the single-pane list has room for every button of the row", async ({ page }) => {
 	// Just under the phone-shell breakpoint (768px): the sidebar collapses into a sheet and, with nothing open,
-	// the list is the whole window, wider than the default split-pane list the first test here is constrained
-	// to, even though it is a narrower window overall. Still not wide enough for every action: "Not spam" and
-	// "Move to", the lowest-priority and widest ones, still fold into "More actions".
+	// the list is the whole window. Spam, phishing and Delete forever are never buttons of the row.
 	await page.setViewportSize({ width: 767, height: 900 });
 	const subject = `Toolbar wide ${uniqueToken()}`;
 	await deliverTo("spam", subject);
@@ -273,42 +265,48 @@ test("below the phone-shell breakpoint the single-pane list has more room than t
 	await expect(bar.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
 	await expect(bar.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
 	await expect(bar.getByRole("button", { name: "Mark as read" })).toBeVisible();
-	await expect(bar.getByRole("button", { name: "Delete forever" })).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Move to", exact: true })).toBeVisible();
 	await expect(bar.getByRole("button", { name: "Clear selection" })).toBeVisible();
 	await expect(bar.getByRole("button", { name: "Not spam" })).toHaveCount(0);
-	await expect(bar.getByRole("button", { name: "Move to", exact: true })).toHaveCount(0);
-	await expect(bar.getByRole("button", { name: "More actions" })).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Delete forever" })).toHaveCount(0);
+	await bar.getByRole("button", { name: "More actions" }).click();
+	await expect(page.getByRole("menuitem", { name: "Not spam" })).toBeVisible();
+	await expect(page.getByRole("menuitem", { name: "Delete forever" })).toBeVisible();
 });
 
-test("on a 375px phone, a checked row in Spam still reaches Move to through More actions", async ({ page }) => {
-	await page.setViewportSize({ width: 375, height: 700 });
-	const subject = `Toolbar phone ${uniqueToken()}`;
-	await deliverTo("spam", subject);
+test.describe("on a small touch screen", () => {
+	test.use({ hasTouch: true });
 
-	await page.goto("/spam");
-	await rowFor(page, subject).getByRole("checkbox").check();
-	const bar = toolbar(page);
-	const more = bar.getByRole("button", { name: "More actions" });
-	await expect(more).toBeVisible();
-	// A phone has no separate resizable list panel (the list is the whole main pane here), so the main
-	// region itself is the container whose edge a clipped action would fall outside of.
-	expect(await isFullyWithin(page.getByRole("main"), more)).toBe(true);
-	await expect(bar.getByRole("button", { name: "Move to", exact: true })).toHaveCount(0);
+	test("a checked row in Spam still reaches Move to through More actions", async ({ page }) => {
+		await page.setViewportSize({ width: 320, height: 700 });
+		const subject = `Toolbar phone ${uniqueToken()}`;
+		await deliverTo("spam", subject);
 
-	await more.click();
-	const menu = page.getByRole("menu");
-	const moveEntry = menu.getByRole("menuitem", { name: "Move to", exact: true });
-	await expect(moveEntry).toBeVisible();
-	await moveEntry.press("ArrowRight");
-	await menu.getByRole("menuitem", { name: "Archived", exact: true }).click();
-	await expect(rowFor(page, subject)).toHaveCount(0);
-	await page.goto("/archived");
-	await expect(page.getByRole("main").getByText(subject, { exact: true })).toBeVisible();
+		await page.goto("/spam");
+		await rowFor(page, subject).getByRole("checkbox").check();
+		const bar = toolbar(page);
+		const more = bar.getByRole("button", { name: "More actions" });
+		await expect(more).toBeVisible();
+		// A phone has no separate resizable list panel (the list is the whole main pane here), so the main
+		// region itself is the container whose edge a clipped action would fall outside of.
+		expect(await isFullyWithin(page.getByRole("main"), more)).toBe(true);
+		await expect(bar.getByRole("button", { name: "Move to", exact: true })).toHaveCount(0);
+
+		await more.click();
+		const menu = page.getByRole("menu");
+		const moveEntry = menu.getByRole("menuitem", { name: "Move to", exact: true });
+		await expect(moveEntry).toBeVisible();
+		await moveEntry.press("ArrowRight");
+		await menu.getByRole("menuitem", { name: "Archived", exact: true }).click();
+		await expect(rowFor(page, subject)).toHaveCount(0);
+		await page.goto("/archived");
+		await expect(page.getByRole("main").getByText(subject, { exact: true })).toBeVisible();
+	});
 });
 
 test("the inline Move to trigger actually opens its dropdown in the single-pane list", async ({ page }) => {
-	// A single-pane list (no reading pane, nothing open) is wide enough that every action, including Move to,
-	// sits inline: the trigger forwards DropdownMenu.Trigger's injected ref and props (onClick, aria-haspopup,
+	// A single-pane list (no reading pane, nothing open) is wide enough that every button of the row sits
+	// inline with its label: the trigger forwards DropdownMenu.Trigger's injected ref and props (onClick, aria-haspopup,
 	// aria-expanded) through to the real button, or clicking it does nothing at all.
 	await page.setViewportSize({ width: 1400, height: 900 });
 	const subject = `Toolbar inline moveto ${uniqueToken()}`;
@@ -322,7 +320,11 @@ test("the inline Move to trigger actually opens its dropdown in the single-pane 
 	await moveTo.click();
 	const menu = page.getByRole("menu");
 	await expect(menu.getByRole("menuitem", { name: "Archived", exact: true })).toBeVisible();
-	await menu.getByRole("menuitem", { name: "Report phishing" }).click();
+	await expect(menu.getByRole("menuitem", { name: "Report phishing" })).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await bar.getByRole("button", { name: "More actions" }).click();
+	await page.getByRole("menuitem", { name: "Report phishing" }).click();
 	const confirm = page.getByRole("alertdialog", { name: /Report .*phishing/ });
 	await expect(confirm).toBeVisible();
 	await confirm.getByRole("button", { name: "Cancel" }).click();

@@ -54,6 +54,12 @@ export type RestorePlan = {
 	 * without it (`detachMissingExternalAccount`). Absent in a plan prepared before it was recorded.
 	 */
 	externalAccountIds?: string[];
+	/**
+	 * The report messages the backup's bounced addresses name (`email_suppressions.report_message_id`); one the
+	 * restore does not write is dropped from its row (`detachMissingReportMessage`). Absent in a plan prepared before
+	 * it was recorded, which drops every such link.
+	 */
+	reportMessageIds?: string[];
 };
 
 export type PreparedRestore = RestorePlan & { source: BackupSource };

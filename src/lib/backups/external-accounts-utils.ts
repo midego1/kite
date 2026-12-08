@@ -46,6 +46,25 @@ export function restoredBackupRow(table: string, row: DatabaseRecord): DatabaseR
 }
 
 /**
+ * A restored bounced address, as far as its report message goes. `email_suppressions.report_message_id` (accounts
+ * group) points at `messages` (mail group), and a backup may hold a bounced address whose report it does not: one
+ * that arrived while the backup was being read (tables are read one after the other). Such a row is restored without
+ * its report, as deleting the report would have left it, so the restore never fails on the foreign key; the address,
+ * reason and count stay. `restoredMessageIds` are the named reports the restore wrote; null (a restore prepared
+ * before they were recorded) drops every link, which is always safe.
+ */
+export function detachMissingReportMessage(
+	table: string,
+	row: DatabaseRecord,
+	restoredMessageIds: ReadonlySet<string> | null,
+): DatabaseRecord {
+	if (table !== "email_suppressions") return row;
+	const reportId = row.report_message_id;
+	if (reportId == null || restoredMessageIds?.has(String(reportId))) return row;
+	return { ...row, report_message_id: null };
+}
+
+/**
  * A restored message row, as far as its connected account goes. `messages.external_account_id` (mail group) points at
  * `external_accounts` (accounts group). A restore inserts both from the same document, but a message may name an
  * account the document does not hold: one connected while the backup was being read (tables are read one after the

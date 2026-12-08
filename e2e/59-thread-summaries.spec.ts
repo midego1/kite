@@ -14,6 +14,8 @@ import type { StoredMessage } from "./support/helpers-types";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
 import { setScreener } from "./support/screener";
 import { readUsageRows } from "./support/ai-usage";
+import { openPalette } from "./support/module-flows";
+import { expectNoPaletteCommand, paletteCommand, runPaletteCommand } from "./support/palette-commands";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -140,7 +142,7 @@ test.describe("Thread summaries", () => {
 		const { context, page } = await signedInPage(browser, account.api, account.mailboxId);
 		try {
 			await page.goto(`/inbox/${third.id}`);
-			await page.getByRole("button", { name: "Summarize conversation" }).click();
+			await runPaletteCommand(page, "Summarize conversation");
 			await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
 			await expect(card(page)).toContainText(SUMMARY_POINT);
 			await expect(card(page)).toContainText("Written by AI (fake-triage), may be wrong");
@@ -154,7 +156,7 @@ test.describe("Thread summaries", () => {
 			await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
 			await page.reload();
 			await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
-			await page.getByRole("button", { name: "Summarize conversation" }).click();
+			await runPaletteCommand(page, "Summarize conversation");
 			await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
 			expect(summaryRequests()).toHaveLength(1);
 			expect(await usageSources(account.mailboxId)).toEqual(["summary"]);
@@ -201,7 +203,7 @@ test.describe("Thread summaries", () => {
 				await route.fulfill({ response });
 			});
 			await page.goto(`/inbox/${first.messages[1].id}`);
-			await page.getByRole("button", { name: "Summarize conversation" }).click();
+			await runPaletteCommand(page, "Summarize conversation");
 			await expect.poll(() => summaryRequests().length).toBe(1);
 			await page.getByText(second.subject, { exact: true }).first().click();
 			await expect(page).toHaveURL(new RegExp(second.messages[0].id));
@@ -211,9 +213,11 @@ test.describe("Thread summaries", () => {
 			);
 			release();
 			await answered;
-			// The stale answer neither shows on the second message nor leaves its button busy.
-			await expect(page.getByRole("button", { name: "Summarize conversation" })).toHaveText("Summarize");
+			// The stale answer neither shows on the second message nor leaves it busy.
 			await expect(card(page)).toHaveCount(0);
+			await openPalette(page);
+			await expect(paletteCommand(page, "Summarize conversation")).toBeVisible();
+			await page.keyboard.press("Escape");
 		} finally {
 			await context.close();
 			await account.api.dispose();
@@ -235,7 +239,7 @@ test.describe("Thread summaries", () => {
 			);
 		try {
 			await page.goto(`/inbox/${thread.messages[1].id}`);
-			await page.getByRole("button", { name: "Summarize conversation" }).click();
+			await runPaletteCommand(page, "Summarize conversation");
 			await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
 
 			// A reply arrives while the reader is open: the card goes out of date without a reload.
@@ -301,7 +305,7 @@ test.describe("Thread summaries", () => {
 		const { context, page } = await signedInPage(browser, account.api, account.mailboxId, "en-GB");
 		try {
 			await page.goto(`/inbox/${id}`);
-			await page.getByRole("button", { name: "Summarize conversation" }).click();
+			await runPaletteCommand(page, "Summarize conversation");
 			await expect(card(page)).toContainText(SUMMARY_DUTCH_OVERVIEW);
 			await card(page).getByRole("button", { name: "Translate to English" }).click();
 			await expect(card(page)).toContainText(SUMMARY_TRANSLATED_OVERVIEW);
@@ -332,7 +336,7 @@ test.describe("Thread summaries", () => {
 		}
 	});
 
-	test("Spam, Trash and the Screener: no button, the route refuses, and a trashed message takes the summary along", async ({
+	test("Spam, Trash and the Screener: no command, the route refuses, and a trashed message takes the summary along", async ({
 		browser,
 	}) => {
 		const account = await newAccount("sums");
@@ -352,7 +356,7 @@ test.describe("Thread summaries", () => {
 			try {
 				await page.goto(`/spam/${spamId}`);
 				await expect(page.getByText("Cheap watches, buy now.")).toBeVisible();
-				await expect(page.getByRole("button", { name: /^Summarize/ })).toHaveCount(0);
+				await expectNoPaletteCommand(page, "Summarize conversation");
 			} finally {
 				await context.close();
 			}
@@ -408,7 +412,7 @@ test.describe("Thread summaries", () => {
 				await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
 				expect(summaryRequests()).toHaveLength(1);
 				await page.goto(`/inbox/${second.messages[0].id}`);
-				await page.getByRole("button", { name: "Summarize conversation" }).click();
+				await runPaletteCommand(page, "Summarize conversation");
 				await expect(card(page)).toContainText(SUMMARY_OVERVIEW);
 				expect(summaryRequests()).toHaveLength(2);
 			} finally {
@@ -437,7 +441,7 @@ test.describe("Thread summaries", () => {
 		}
 	});
 
-	test("over the mailbox's spend cap the card says which cap, the button turns off and nothing reaches the model", async ({
+	test("over the mailbox's spend cap the card says which cap, the command goes and nothing reaches the model", async ({
 		browser,
 	}) => {
 		const account = await newAccount("sumcap");
@@ -448,12 +452,11 @@ test.describe("Thread summaries", () => {
 		const { context, page } = await signedInPage(browser, account.api, account.mailboxId);
 		try {
 			await page.goto(`/inbox/${thread.messages[0].id}`);
-			const button = page.getByRole("button", { name: "Summarize conversation" });
-			await button.click();
+			await runPaletteCommand(page, "Summarize conversation");
 			await expect(card(page).getByRole("alert")).toHaveText(
 				/^Daily AI spend cap reached: this mailbox's \$0\.00 for today is used up\. It resets at 00:00 UTC\./,
 			);
-			await expect(button).toBeDisabled();
+			await expectNoPaletteCommand(page, "Summarize conversation");
 			const refused = await postSummary(account.api, thread.messages[0].id);
 			expect(refused.status()).toBe(429);
 			expect(await refused.json()).toMatchObject({ code: "spend_cap" });
@@ -496,7 +499,7 @@ test.describe("Thread summaries", () => {
 					BODIES[1],
 				]);
 				await page.goto(`/inbox/${thread.messages[1].id}`);
-				await page.getByRole("button", { name: "Summarize conversation" }).click();
+				await runPaletteCommand(page, "Summarize conversation");
 				await expect(card(page).getByRole("alert")).toHaveText(failure.message, { timeout: 15_000 });
 				fake.releaseDelayed();
 				const notice = card(page).locator(`[data-ai-error="${failure.code}"]`);

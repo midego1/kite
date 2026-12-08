@@ -15,7 +15,7 @@ export function useAssistantDocked() {
 	return useContext(AssistantDockedContext);
 }
 
-/** What the Kite AI button in the reader toolbar needs; null outside the dashboard. */
+/** What an entry point that opens Kite AI needs; null outside the dashboard. */
 export type AssistantToggleState = {
 	/** False while the assistant is off for this install, which hides every entry point. */
 	available: boolean;

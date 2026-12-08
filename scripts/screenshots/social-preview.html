@@ -5,7 +5,8 @@
 		<title>Kite social preview</title>
 		<style>
 			/* The glass design: its sky, its sheets and Fira Sans, which ships with the app (public/fonts/fira-sans/), so the
-			   render never depends on fonts installed on the machine. The colours are those of src/app/glass.css. */
+			   render never depends on fonts installed on the machine. The colours are those of src/app/glass.css. The
+			   pixel clouds and kite are painted on the canvas by social-preview.mjs with the app's own drawing code. */
 			@font-face {
 				font-family: "Fira Sans";
 				font-style: normal;
@@ -44,7 +45,17 @@
 					linear-gradient(112deg, #141c52 0%, #22379a 20%, #4a6ade 40%, #8690f4 58%, #b58ae8 73%, #f09a90 89%, #ffc8a2 100%);
 				position: relative;
 			}
+			/* One pixel of the canvas per 5px cell, as in the app. */
+			#sky {
+				position: absolute;
+				left: 0;
+				top: 0;
+				width: 1280px;
+				height: 640px;
+				image-rendering: pixelated;
+			}
 			.sheet {
+				backdrop-filter: blur(24px);
 				background: oklch(1 0 0 / 0.9);
 				border: 1px solid oklch(1 0 0 / 0.62);
 				box-shadow:
@@ -119,19 +130,20 @@
 			.shot {
 				position: absolute;
 				left: 682px;
-				top: 84px;
+				top: 184px;
 				width: 640px;
-				height: 500px;
+				height: 416px;
 				border-radius: 18px 0 0 18px;
 				overflow: hidden;
 			}
 			.shot img {
-				height: 500px;
+				height: 416px;
 				display: block;
 			}
 		</style>
 	</head>
 	<body>
+		<canvas id="sky" width="256" height="128"></canvas>
 		<div class="copy sheet">
 			<div class="brand">
 				<img src="../../public/kite.svg" alt="" />

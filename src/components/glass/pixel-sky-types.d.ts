@@ -54,6 +54,8 @@ export type PixelSkyScene = {
 	/** No cloud before this column, and all of it from `clearTo` on. */
 	clearFrom: number;
 	clearTo: number;
+	/** False where there is no place for the kite: no kite, string or tail is drawn. */
+	flies: boolean;
 	kite: PixelSprite;
 	/** The kite's top left cell at rest. */
 	kiteX: number;

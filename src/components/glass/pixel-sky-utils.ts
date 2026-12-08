@@ -172,7 +172,7 @@ export function buildPixelSky(options: {
 	railWidth?: number;
 	/**
 	 * A column in CSS pixels the kite is placed by: `page`'s centred content, which it flies beside, or a column at the
-	 * end edge of `sky`, which it flies in.
+	 * end edge of `sky`, which it flies in. A column of no width leaves it no place, so only the clouds are drawn.
 	 */
 	column?: number;
 	/** The scene this canvas showed before, of the same layout, whose clouds are kept where they still fit. */
@@ -192,6 +192,7 @@ export function buildPixelSky(options: {
 		...clouds,
 		clearFrom: rail ? Math.ceil(railEnd / cell) : 0,
 		clearTo: rail ? Math.ceil((railEnd + RAIL_FADE) / cell) : 0,
+		flies: column !== 0,
 		kite,
 		kiteX: bridleX - kite.bridle[0],
 		kiteY: bridleY - kite.bridle[1],
@@ -205,8 +206,11 @@ export function buildPixelSky(options: {
 /** Where everything is `seconds` into the drift, in whole cells. */
 export function pixelSkyPose(scene: PixelSkyScene, seconds: number): PixelSkyPose {
 	const at = Math.floor(seconds * scene.steps) / scene.steps;
+	const offsets = scene.bands.map((band) => Math.floor(at * band.speed) % scene.period);
+	// Without a kite only the clouds can change a frame.
+	if (!scene.flies) return { offsets, bobX: 0, bobY: 0, wave: 0 };
 	return {
-		offsets: scene.bands.map((band) => Math.floor(at * band.speed) % scene.period),
+		offsets,
 		bobX: Math.round(Math.sin(at * 0.8) * 1.2),
 		bobY: Math.round(Math.sin(at * 1.5) * 1.6),
 		// One step of the ripple per position where those are few, so the tail never jumps.
@@ -268,6 +272,8 @@ export function paintPixelSky(
 			}
 		}
 	});
+
+	if (!scene.flies) return;
 
 	const kiteX = scene.kiteX + pose.bobX;
 	const kiteY = scene.kiteY + pose.bobY;

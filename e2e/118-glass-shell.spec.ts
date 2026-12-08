@@ -105,6 +105,13 @@ test("Settings is in the same glass frame, with its menu and page as sheets", as
 	const searchBox = settingsMenu(page).locator(".ui-field-box").filter({ visible: true });
 	await expect(searchBox).toHaveCSS("background-color", /^oklch\(1 0 0 \//);
 	await expect(page.locator("main .ui-btn-primary").first()).toHaveCSS("background-image", /linear-gradient/);
+	// The keyboard's mark shows on the gradient.
+	const name = page.getByRole("textbox", { name: "Name", exact: true });
+	await name.fill("Another name");
+	await name.press("Tab");
+	const save = page.getByRole("button", { name: "Save profile" });
+	await expect(save).toBeFocused();
+	await expect(save).toHaveCSS("outline-style", "solid");
 
 	// The command palette opens over it.
 	await page.keyboard.press("Control+k");

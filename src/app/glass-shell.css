@@ -147,7 +147,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
 	:root[data-design="glass"] .section-panel::before,
-	:root[data-design="glass"] .ui-nav-pill {
+	:root[data-design="glass"] .ui-nav-pill.ui-nav-pill {
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
 	}

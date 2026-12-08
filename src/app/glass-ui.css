@@ -50,6 +50,13 @@
 	background-color: var(--wash);
 }
 
+/* The fills and shadows here stand where the classic focus ring is drawn, so the keyboard's mark is an outline.
+   The rail has its own (glass.css). */
+:root[data-design="glass"] :is(.ui-btn, .ui-chip, .ui-segment):not([data-rail-ink] *):focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 2px;
+}
+
 /* ---------- fields ---------- */
 
 :root[data-design="glass"] :where(.ui-field:not(.border-0, .border-transparent, [class*="border-none"])),
@@ -59,6 +66,12 @@
 	background-color: var(--field);
 	box-shadow: inset 0 1px 2px var(--field-shade);
 	color: var(--ink);
+}
+
+/* A field that only shows its value stays quiet. */
+:root[data-design="glass"] :is(input, textarea).ui-field[readonly] {
+	background-color: var(--wash);
+	color: var(--ink-2);
 }
 
 /* The search boxes carry a page fill, which each style and dark mode recolour with more weight than one class. */
@@ -109,6 +122,10 @@
 :root[data-design="glass"] :where(.ui-segmented) {
 	border: 1px solid var(--hair-strong);
 	border-radius: var(--r-ctl);
+}
+
+/* Twice the class, as for the search boxes: the track's page fill is recoloured per style. */
+:root[data-design="glass"][data-design] .ui-segmented.ui-segmented {
 	background-color: var(--segment-track);
 }
 
@@ -287,6 +304,11 @@
 	background-color: transparent;
 }
 
+/* The row being edited keeps a mark of its own, over the dark theme's grey for it. */
+:root[data-design="glass"] .ui-list-row.ui-list-row[aria-current="true"] {
+	background-color: var(--wash);
+}
+
 :root[data-design="glass"] :where(a.ui-list-row:hover) {
 	background-color: var(--wash);
 }
@@ -299,6 +321,9 @@
 
 :root[data-design="glass"] :where(.ui-table-head) {
 	border-color: var(--hair);
+}
+
+:root[data-design="glass"][data-design] .ui-table-head.ui-table-head {
 	background-color: var(--wash);
 }
 
@@ -315,6 +340,9 @@
 
 :root[data-design="glass"] :where(.ui-empty-icon) {
 	border-color: var(--hair-strong);
+}
+
+:root[data-design="glass"][data-design] .ui-empty-icon.ui-empty-icon {
 	background-color: var(--chip);
 }
 

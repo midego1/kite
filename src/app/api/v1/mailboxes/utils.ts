@@ -6,7 +6,7 @@ import { domains, mailboxAliases, mailboxes, users } from "@/db/schema";
 import { selectRow } from "@/lib/db/pending-columns";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { newId } from "@/lib/ids";
-import { mailboxSchema } from "@/lib/validators";
+import { mailboxSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
 import { enableScreenerForNewMailbox } from "@/lib/screener/settings";
 
@@ -38,7 +38,10 @@ export async function POST(request: Request) {
 	const auth = await authenticateAdminApiKey(env, request, "mailboxes");
 	if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 	const parsed = mailboxSchema.safeParse(await request.json().catch(() => null));
-	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+	if (!parsed.success) {
+		const error = refusedPlusTag(parsed.error) ? PLUS_TAG_MESSAGE : parsed.error.flatten();
+		return NextResponse.json({ error }, { status: 400 });
+	}
 	const db = getDb(env);
 	const mailboxType = parsed.data.type ?? "personal";
 	const ownerUserId = mailboxType === "shared" ? auth.userId : (parsed.data.ownerUserId ?? auth.userId);

@@ -6,7 +6,7 @@ import { passkeys } from "@/db/schema/passkeys";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { getBranding } from "@/lib/branding/service";
 import { consumeRecoveryCode, countUnusedRecoveryCodes, issueRecoveryCodes } from "@/lib/auth/recovery-codes";
-import { endAccessStatements, revokeApiCredentials, revokedAccess } from "@/lib/auth/session";
+import { endAccessStatements, revokeApiCredentials, revokedAccess, revokeResetLinks } from "@/lib/auth/session";
 import type { RevokedAccess } from "@/lib/auth/step-up-utils";
 import { buildOtpauthUrl, generateTotpSecret, matchTotpStep } from "@/lib/auth/totp";
 import { claimTotpStep } from "@/lib/auth/totp-steps";
@@ -82,8 +82,8 @@ export async function disableMfa(
 }
 
 /**
- * An admin's reset for someone who lost their devices: signs the account out everywhere, ends every API key and
- * calendar subscription link, turns TOTP off and deletes the recovery codes and every passkey, in one batch, so either all of it happens or none does. Before migration
+ * An admin's reset for someone who lost their devices: signs the account out everywhere, ends every API key,
+ * calendar subscription link and unused password reset link, turns TOTP off and deletes the recovery codes and every passkey, in one batch, so either all of it happens or none does. Before migration
  * 0112 there is no passkeys table and the batch runs without it.
  */
 export async function resetUserSecondFactors(env: CloudflareEnv, userId: string): Promise<{ passkeysRemoved: number }> {
@@ -93,13 +93,14 @@ export async function resetUserSecondFactors(env: CloudflareEnv, userId: string)
 		revokeApiCredentials(db, userId),
 		db.update(users).set({ totpSecret: null, totpEnabled: false, totpConfirmedAt: null }).where(eq(users.id, userId)),
 		db.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, userId)),
+		revokeResetLinks(db, userId),
 	] as const;
 	try {
 		const results = await db.batch([
 			...core,
 			db.delete(passkeys).where(eq(passkeys.userId, userId)).returning({ id: passkeys.id }),
 		]);
-		return { passkeysRemoved: results[4].length };
+		return { passkeysRemoved: results[5].length };
 	} catch (error) {
 		if (!isNoSuchTableError(error)) throw error;
 		await db.batch([...core]);

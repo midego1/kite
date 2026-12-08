@@ -11,7 +11,10 @@ import { makeBundleDirectory } from "./support/bundle-directory.mjs";
 const outDir = makeBundleDirectory("kite-left-view-");
 after(() => rmSync(outDir, { recursive: true, force: true }));
 await build({
-	entryPoints: { leftView: fileURLToPath(import.meta.resolve("../src/components/messages/left-view-utils.ts")) },
+	entryPoints: {
+		leftView: fileURLToPath(import.meta.resolve("../src/components/messages/left-view-utils.ts")),
+		readerAdvance: fileURLToPath(import.meta.resolve("../src/components/messages/reader-advance.ts")),
+	},
 	outdir: outDir,
 	outExtension: { ".js": ".mjs" },
 	bundle: true,
@@ -19,8 +22,11 @@ await build({
 	format: "esm",
 	logLevel: "silent",
 });
-const { bulkActionLeftView, leavesList, neighbourAfterLeaving } = await import(
+const { bulkActionLeftView, leavesList, neighbourAfterLeaving, readerAdvanceTargetOf } = await import(
 	pathToFileURL(join(outDir, "leftView.mjs")).href
+);
+const { publishListedMessages, publishReaderAdvance, readerAdvanceTarget } = await import(
+	pathToFileURL(join(outDir, "readerAdvance.mjs")).href
 );
 
 test("moves and Delete leave; read state and restore do not", () => {
@@ -66,4 +72,42 @@ test("an older message of a conversation finds its place by the row that stands 
 	assert.equal(neighbourAfterLeaving(["a", "b"], "b-older", ["b-older"], idsOfRow), "a");
 	// Without the rows' ids it is not found, which is what sent the focus to the list.
 	assert.equal(neighbourAfterLeaving(["a", "b", "c"], "b-older", ["b-older"]), null);
+});
+
+test("the reader goes on to the message Older opens, else the one Newer opens, else it closes", () => {
+	assert.equal(readerAdvanceTargetOf({ previousId: "newer", nextId: "older" }), "older");
+	assert.equal(readerAdvanceTargetOf({ previousId: "newer", nextId: null }), "newer");
+	assert.equal(readerAdvanceTargetOf({ previousId: null, nextId: null }), null);
+	assert.equal(readerAdvanceTargetOf(null), null);
+});
+
+test("only the open message's own published neighbours lead anywhere, and only while they are published", () => {
+	const withdrawList = publishListedMessages(() => true);
+	assert.equal(readerAdvanceTarget("a"), null);
+	const withdrawA = publishReaderAdvance("a", { previousId: "z", nextId: "b" });
+	assert.equal(readerAdvanceTarget("a"), "b");
+	// Another message's neighbours (a stale answer, or j pressed meanwhile) never move the reader.
+	assert.equal(readerAdvanceTarget("b"), null);
+	const withdrawB = publishReaderAdvance("b", { previousId: "a", nextId: null });
+	assert.equal(readerAdvanceTarget("a"), null);
+	assert.equal(readerAdvanceTarget("b"), "a");
+	// Withdrawing an entry that was replaced leaves the newer one alone.
+	withdrawA();
+	assert.equal(readerAdvanceTarget("b"), "a");
+	withdrawB();
+	assert.equal(readerAdvanceTarget("b"), null);
+	withdrawList();
+});
+
+test("a neighbour the list does not show (a search, Unread only) closes the reader instead", () => {
+	const withdraw = publishReaderAdvance("a", { previousId: null, nextId: "hidden" });
+	// No list on screen: nothing to go on to.
+	assert.equal(readerAdvanceTarget("a"), null);
+	const withdrawList = publishListedMessages((id) => id === "shown");
+	assert.equal(readerAdvanceTarget("a"), null);
+	publishReaderAdvance("a", { previousId: null, nextId: "shown" });
+	assert.equal(readerAdvanceTarget("a"), "shown");
+	withdrawList();
+	assert.equal(readerAdvanceTarget("a"), null);
+	withdraw();
 });

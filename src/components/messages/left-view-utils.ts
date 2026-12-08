@@ -6,7 +6,12 @@ export const MESSAGES_LEFT_VIEW_EVENT = "kite:messages-left-view";
 /** How the messages changed: moved to another folder, deleted for good, snoozed, or woken from a snooze. */
 export type LeftViewKind = "move" | "delete" | "snooze" | "unsnooze";
 
-export type MessagesLeftView = { kind: LeftViewKind; ids: string[] };
+export type MessagesLeftView = {
+	kind: LeftViewKind;
+	ids: string[];
+	/** The open reader's own toolbar or keys moved its message: the reader goes on to the next one (`reader-advance.ts`). */
+	fromReader?: true;
+};
 
 const movingActions = new Set<string>(["archive", "trash", "spam", "phishing", "inbox", "folder"]);
 
@@ -58,6 +63,14 @@ export function neighbourAfterLeaving(
 			.find((id) => !left.has(id)) ??
 		null
 	);
+}
+
+/**
+ * The message the reader goes on to once an action from the reader took its message out of the list: the one Older
+ * (j) opens, else the one Newer (k) opens, else none and the reader closes. The same order as Newer and Older.
+ */
+export function readerAdvanceTargetOf(neighbours: { previousId: string | null; nextId: string | null } | null) {
+	return neighbours?.nextId ?? neighbours?.previousId ?? null;
 }
 
 export function announceMessagesLeftView(change: MessagesLeftView | null) {

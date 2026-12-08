@@ -15,6 +15,25 @@ export type CountsLineInput = {
 	searchIn?: string;
 };
 
+/**
+ * The number the counts line shows. The folder's own count counts messages, so it only stands in for the list where a
+ * row is one message; a conversation view and a search or filter count what the list itself lists.
+ */
+export function countedTotal({
+	grouped,
+	filtered,
+	total,
+	folderTotal,
+}: {
+	grouped: boolean;
+	filtered: boolean;
+	/** The list's own total: conversations when it groups them. */
+	total: number;
+	folderTotal: number;
+}): number {
+	return grouped || filtered ? total : folderTotal;
+}
+
 function countText(unit: CountsLineInput["unit"], count: number): string {
 	return unit === "conversations"
 		? t("{count, plural, one {# conversation} other {# conversations}}", { count })

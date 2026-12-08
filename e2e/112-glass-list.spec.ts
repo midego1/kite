@@ -439,6 +439,26 @@ test("an action waiting for the drawer is dropped when the window leaves the dra
 	await page.context().close();
 });
 
+test("a conversation of two messages counts once in the header", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await page.goto("/inbox");
+	const line = countsLine(page);
+	await expect(line).toHaveText(/^\d+ conversations?[,.]/, { timeout: 60_000 });
+	const before = Number.parseInt((await line.textContent())!, 10);
+
+	const root = `<${token}-root@outside.test>`;
+	const from = `"List Sender" <list@outside.test>`;
+	const thread = subject("echo");
+	await deliverInbound(user.api, { from, to: address, subject: thread, text: "First.", messageId: root });
+	await deliverInbound(user.api, { from, to: address, subject: `Re: ${thread}`, text: "Second.", inReplyTo: root });
+	await page.reload();
+	await expect(line).toHaveText(new RegExp(`^${before + 1} conversations`), { timeout: 60_000 });
+	// Both messages are the one newest row.
+	await expect(list(page).locator("[data-message-row]").filter({ hasText: thread })).toHaveCount(1);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
 // Last: the width set here follows the account into later pages.
 test("on a wide window the list takes the design's width until someone sets one, the classic default too", async ({
 	browser,

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ADMIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, openMessage, signInAddress, uniqueToken } from "./support/helpers";
 
 type CapturedNotification = {
 	title: string;
@@ -72,7 +72,10 @@ async function deliverCodeMail(subject: string, code: string) {
  */
 async function seedRealtimeSession(page: Page) {
 	const api = await apiContext();
-	const response = await api.post("/api/auth/login", { data: { email: ADMIN.email, password: ADMIN.password } });
+	const response = await api.post("/api/auth/login", {
+		headers: signInAddress(),
+		data: { email: ADMIN.email, password: ADMIN.password },
+	});
 	const body = (await response.json()) as { userId?: string };
 	await api.dispose();
 	if (!body.userId) throw new Error(`Could not read the admin user id: ${response.status()}`);

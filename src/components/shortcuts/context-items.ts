@@ -39,6 +39,9 @@ import type { ContextCommandSpec, MessagePaletteSource, PaletteSources } from ".
 import type { PaletteRegistry } from "./palette-registry-utils";
 import type { PaletteItem } from "./palette-types";
 
+/** The page of the open message's "Move to" row. */
+export const MESSAGE_MOVE_PAGE = "message:move";
+
 type Category = "message" | "selection";
 type Folders = readonly { id: string; name: string }[];
 
@@ -75,7 +78,7 @@ function row(category: Category, spec: ContextCommandSpec, extra: Partial<Palett
 		category,
 		type: "ACTION",
 		title: spec.title ? t(spec.title) : (spec.text ?? ""),
-		keywords: spec.title ? [spec.title] : undefined,
+		keywords: spec.title ? [spec.title] : spec.keywords,
 		icon: ICONS[spec.id],
 		shortcut: spec.shortcut,
 		afterClose: true,

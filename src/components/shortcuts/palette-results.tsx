@@ -3,6 +3,7 @@
 import React, { useEffect } from "react";
 import clsx from "clsx";
 import { ChevronRight } from "lucide-react";
+import { useT } from "@/lib/i18n/use-t";
 import { useShortcuts } from "./shortcuts-context";
 import type { PaletteCategory, PaletteCategoryId, PaletteGroup, PaletteItem } from "./palette-types";
 import { emptyMessage, shortcutKeys } from "./palette-utils";
@@ -24,6 +25,7 @@ function PaletteOption({
 	onActivate: () => void;
 	onSelect: () => void;
 }) {
+	const t = useT();
 	const Icon = item.icon ?? FallbackIcon;
 	return (
 		// Hovering highlights like the arrow keys do; a click runs the row. The option has no tab stop of its own:
@@ -65,7 +67,11 @@ function PaletteOption({
 				)}
 			</span>
 			{item.children && (
-				<ChevronRight className="h-4 w-4 shrink-0 text-neutral-400 rtl:-scale-x-100" aria-hidden="true" />
+				<>
+					<ChevronRight className="h-4 w-4 shrink-0 text-neutral-400 rtl:-scale-x-100" aria-hidden="true" />
+					{/* The chevron in words: part of the row's name, so it is read with it. */}
+					<span className="sr-only">{t("Opens a list of choices")}</span>
+				</>
 			)}
 			{item.shortcut && (
 				<span className="hidden shrink-0 items-center gap-1 sm:flex" aria-label={`Shortcut ${item.shortcut}`}>

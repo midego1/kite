@@ -955,16 +955,15 @@ test("two redemptions of one reset link racing: one wins, the other changes noth
 		kite.completePasswordReset(env, token, "first new password", request()),
 		kite.completePasswordReset(env, token, "second new password", request()),
 	]);
-	assert.deepEqual(
-		results.map((result) => result.ok),
-		[true, false],
-	);
+	// Either may get there first; only one may win.
+	assert.deepEqual(results.map((result) => result.ok).sort(), [false, true]);
+	const winner = results[0].ok ? "first new password" : "second new password";
 	const hash = db.prepare("SELECT password_hash FROM users WHERE id = 'usr_a'").get().password_hash;
 	assert.equal(
 		await kite.verifyReauthentication(
 			env,
 			{ id: "usr_a", passwordHash: hash, totpEnabled: false, totpSecret: null },
-			{ password: "first new password" },
+			{ password: winner },
 		),
 		true,
 	);

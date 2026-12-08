@@ -1,0 +1,84 @@
+/* Admin in the glass design. The pages stay the classic ones: their cards, wells, field boxes and notices carry the
+   shared `ui-*` markers (glass-ui.css); this file adds what only Admin has. Imported by the (admin) layout, so no
+   other page downloads it. Every selector starts with the switch and the area's root (tests/inbox-design.test.mjs).
+   Dialogs are portaled out of the page, so an Admin dialog carries `data-area="admin"` itself. */
+
+/* The classic greys, in the page panel and its dialogs, become the design's ink, hairlines and washes: table rules,
+   row dividers, code chips, bar tracks and hovers follow without a mark of their own. Text at 300 to 500 is already
+   the sheet's (glass.css). */
+:root[data-design="glass"] [data-area="admin"] > .section-panel:last-child,
+:root[data-design="glass"] [data-area="admin"].ui-dialog {
+	--color-neutral-50: var(--wash);
+	--color-neutral-100: var(--wash);
+	--color-neutral-200: var(--hair);
+	--color-neutral-600: var(--ink-2);
+	--color-neutral-700: var(--ink);
+	--color-neutral-800: var(--ink);
+	--color-neutral-900: var(--ink);
+}
+
+/* Charts, meters and share bars: the accent is the design's indigo, not the classic near-black (white in the dark
+   theme, which names these two fills outright, so the variable alone would not do). */
+:root[data-design="glass"] [data-area="admin"] .admin-data :is(.bg-blue-500, .bg-blue-600) {
+	background-color: var(--indigo);
+}
+
+/* ---------- the account's own menu (Details, Password, Permissions, Mailboxes) ---------- */
+
+:root[data-design="glass"] [data-area="admin"] .admin-subnav a {
+	border: 1px solid transparent;
+	border-radius: var(--r-ctl);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="admin"] .admin-subnav a:hover {
+	background-color: var(--wash);
+}
+
+/* The page on screen is the bright pill, as in the section's menu (glass-shell.css). */
+:root[data-design="glass"] [data-area="admin"] .admin-subnav a[aria-current="page"] {
+	border-color: var(--edge-open);
+	background-color: var(--row-open);
+	box-shadow: 0 8px 18px -12px var(--shade);
+	font-weight: 700;
+}
+
+/* A light theme's white pill needs an edge on the near-white page sheet. */
+:root[data-design="glass"]:not(.dark) [data-area="admin"] .admin-subnav a[aria-current="page"] {
+	border-color: var(--hair);
+}
+
+/* ---------- a table's open and hovered row, and a choice between two ways ---------- */
+
+:root[data-design="glass"] [data-area="admin"] :is(.admin-row:hover, .admin-row-open) {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="admin"] .admin-choice {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="admin"] .admin-choice[aria-checked="true"] {
+	border-color: var(--indigo);
+	background-color: var(--segment-on);
+	box-shadow: inset 0 0 0 1px var(--indigo);
+}
+
+/* ---------- the avatar and icon pickers ---------- */
+
+:root[data-design="glass"] [data-area="admin"] .admin-drop {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-float);
+}
+
+/* ---------- phones ---------- */
+
+/* The domains have no side padding here, so a fill would end where their text starts: they lie on the page itself. */
+@media (max-width: 767px) {
+	:root[data-design="glass"] [data-area="admin"] .admin-domains {
+		background-color: transparent;
+	}
+}

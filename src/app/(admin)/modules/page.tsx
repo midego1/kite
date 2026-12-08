@@ -78,7 +78,7 @@ export default function ModulesPage() {
 					onToggle={(item, enabled) => void toggle(item, enabled)}
 				/>
 			))}
-			<section aria-labelledby="core-areas" className="rounded-xl border border-neutral-200 bg-white p-5">
+			<section aria-labelledby="core-areas" className="ui-card rounded-xl border border-neutral-200 bg-white p-5">
 				<h2 id="core-areas" className="text-lg font-semibold text-neutral-900">
 					Always on
 				</h2>

@@ -163,7 +163,7 @@ function Meter({
 export function SpendToday({ report }: { report: UsageReport }) {
 	const spend = report.spendToday;
 	return (
-		<section className={cn(CARD_CLASS, "p-5")} aria-labelledby="spend-today-title">
+		<section className={cn(CARD_CLASS, "admin-data p-5")} aria-labelledby="spend-today-title">
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div>
 					<h2 id="spend-today-title" className="text-base font-semibold text-neutral-900">
@@ -215,7 +215,7 @@ export function SpendToday({ report }: { report: UsageReport }) {
 export function UsageOutcomes({ report }: { report: UsageReport }) {
 	const total = report.totals.requests;
 	return (
-		<section className={cn(CARD_CLASS, "p-5")} aria-labelledby="outcomes-title">
+		<section className={cn(CARD_CLASS, "admin-data p-5")} aria-labelledby="outcomes-title">
 			<h2 id="outcomes-title" className="text-base font-semibold text-neutral-900">
 				Outcomes
 			</h2>

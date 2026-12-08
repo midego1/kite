@@ -26,7 +26,7 @@ export function ModelPicker({ form, selectedModelIds, catalog, setForm }: ModelP
 	return (
 		<div className="space-y-2">
 			<p className="text-sm font-medium">Models</p>
-			<div className="max-h-64 space-y-2 overflow-y-auto rounded-md border border-neutral-200 p-3">
+			<div className="ui-card max-h-64 space-y-2 overflow-y-auto rounded-md border border-neutral-200 p-3">
 				{modelsLoading && <p className="text-sm text-neutral-500">Loading models…</p>}
 				{!modelsLoading && !models.length && <p className="text-sm text-neutral-500">Models unavailable</p>}
 				{models.map((item) => (

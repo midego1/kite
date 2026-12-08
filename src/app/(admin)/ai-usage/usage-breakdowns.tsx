@@ -28,7 +28,7 @@ function BreakdownTable({
 }) {
 	const total = rows.reduce((sum, row) => sum + metricValue(row, metric), 0);
 	return (
-		<section className={cn(CARD_CLASS, "min-w-0 overflow-hidden")} aria-label={title}>
+		<section className={cn(CARD_CLASS, "admin-data min-w-0 overflow-hidden")} aria-label={title}>
 			<h3 className="px-4 pb-3 pt-4 text-sm font-semibold text-neutral-900">{title}</h3>
 			<div className="overflow-x-auto">
 				<table className="w-full min-w-[600px] text-start text-sm">

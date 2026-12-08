@@ -167,7 +167,10 @@ export default function AccountsPage() {
 				</List>
 			</div>
 			<Dialog open={createOpen} onOpenChange={setCreateOpen}>
-				<DialogContent className="max-h-[calc(100dvh-4rem)] w-[min(640px,calc(100vw-32px))] overflow-y-auto">
+				<DialogContent
+					data-area="admin"
+					className="max-h-[calc(100dvh-4rem)] w-[min(640px,calc(100vw-32px))] overflow-y-auto"
+				>
 					<DialogHeader>
 						<DialogTitle>Add user account</DialogTitle>
 						<DialogDescription>The user can sign in with this email and password.</DialogDescription>
@@ -176,7 +179,7 @@ export default function AccountsPage() {
 						<fieldset disabled={saving} className="space-y-4">
 							<div className="space-y-2">
 								<Label htmlFor="account-username">Email</Label>
-								<div className="flex h-10 overflow-hidden rounded-md border border-neutral-200 bg-white">
+								<div className="ui-field-box flex h-10 overflow-hidden rounded-md border border-neutral-200 bg-white">
 									<Input
 										id="account-username"
 										value={username}

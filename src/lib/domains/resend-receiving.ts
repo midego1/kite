@@ -2,7 +2,15 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { appSettings } from "@/db/schema";
 import { isManualZone } from "@/lib/domains/provision";
-import { hasMx, hasMxMatching, isInboundSmtpMx, MX_UNCHECKED, publishMx, removeMx } from "@/lib/domains/receiving-dns";
+import {
+	hasMx,
+	hasMxMatching,
+	isResendInboundMx,
+	isResendReceivingRecord,
+	MX_UNCHECKED,
+	publishMx,
+	removeMx,
+} from "@/lib/domains/receiving-dns";
 import { getResendApiKey, getResendKeyStatus } from "@/lib/email/outbound-provider";
 import {
 	createResendDomain,
@@ -40,13 +48,15 @@ async function storeWebhook(env: CloudflareEnv, id: string | null, secret: strin
 		.onConflictDoUpdate({ target: appSettings.id, set: values });
 }
 
-function inboundMx(records: { type: string; value: string; priority?: number; status?: string }[] | undefined) {
-	return (records ?? []).find((record) => record.type === "MX" && isInboundSmtpMx(record.value)) ?? null;
+function inboundMx(
+	records: { record?: string; type: string; value: string; priority?: number; status?: string }[] | undefined,
+) {
+	return (records ?? []).find(isResendReceivingRecord) ?? null;
 }
 
 /**
  * Live DNS evidence the domain's MX points at Resend: the exact record Resend named, or, when it named
- * none, any inbound-smtp-shaped target — except on a domain whose receiving provider is already SES,
+ * none, any Resend inbound target (`isResendInboundMx`) — except on a domain whose receiving provider is already SES,
  * where that same shape is the domain's own SES receiving, not Resend's.
  */
 async function liveMxMatchesResend(
@@ -56,7 +66,7 @@ async function liveMxMatchesResend(
 ): Promise<boolean | null> {
 	if (mx) return hasMx(env, domain, mx.value);
 	if (domain.receivingProvider === "ses") return false;
-	return hasMxMatching(env, domain, isInboundSmtpMx);
+	return hasMxMatching(env, domain, isResendInboundMx);
 }
 
 /**
@@ -193,7 +203,7 @@ export async function hasResendReceivingConfig(env: CloudflareEnv, domain: Domai
 export async function removeResendReceiving(env: CloudflareEnv, domain: DomainRow): Promise<void> {
 	const apiKey = await getResendApiKey(env);
 	const resend = await findResendDomain(apiKey, domain.hostname);
-	await removeMx(env, domain, isInboundSmtpMx);
+	await removeMx(env, domain, isResendInboundMx);
 	if (!resend) return;
 	if (domain.sendingProvider === "resend") await updateResendCapabilities(apiKey, resend.id, { receiving: false });
 	else await deleteResendDomain(apiKey, resend.id);

@@ -129,6 +129,22 @@ test("the sky drifts behind sheets of glass, at night by default, without consol
 	expect(errors).toEqual([]);
 });
 
+test("no cloud lies behind the rail, however wide it was made", async ({ page }) => {
+	await page.addInitScript(() => localStorage.setItem("kite-column-width:sidebar", "480"));
+	await openInbox(page);
+	const rail = sheets(page, "far").filter({ has: page.getByRole("navigation") });
+	await expect.poll(async () => Math.round((await rail.boundingBox())!.width)).toBe(480);
+	/** The first column of the canvas that holds anything, in CSS pixels. */
+	const firstPainted = () =>
+		canvas(page).evaluate((element: HTMLCanvasElement) => {
+			const { data } = element.getContext("2d")!.getImageData(0, 0, element.width, element.height);
+			let first = element.width;
+			for (let i = 3; i < data.length; i += 4) if (data[i]) first = Math.min(first, ((i - 3) / 4) % element.width);
+			return first * (element.clientWidth / element.width);
+		});
+	await expect.poll(firstPainted).toBeGreaterThanOrEqual(492);
+});
+
 test("a light theme gets the light glass, and changing the theme changes the sheets", async ({ page }) => {
 	const errors = watchErrors(page);
 	await page.addInitScript(() => localStorage.setItem("kite-theme", "light"));

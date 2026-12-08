@@ -7,8 +7,17 @@ import type { PixelSkyLayout } from "./pixel-sky-types";
 /**
  * The pixel clouds and kite over whatever gradient lies behind. It fills its positioned parent without taking part in
  * layout, takes no pointer events and says nothing to assistive technology. `animate` false draws one still frame.
+ * `railWidth` is the app's rail as it is on screen, which no cloud lies behind.
  */
-export function PixelSkyCanvas({ animate, layout }: { animate: boolean; layout: PixelSkyLayout }) {
+export function PixelSkyCanvas({
+	animate,
+	layout,
+	railWidth,
+}: {
+	animate: boolean;
+	layout: PixelSkyLayout;
+	railWidth?: number;
+}) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const sky = useRef<ReturnType<typeof mountPixelSky>>(null);
 
@@ -16,6 +25,10 @@ export function PixelSkyCanvas({ animate, layout }: { animate: boolean; layout: 
 		sky.current = canvas.current ? mountPixelSky(canvas.current, layout) : null;
 		return () => sky.current?.destroy();
 	}, [layout]);
+
+	useEffect(() => {
+		sky.current?.setRail(railWidth);
+	}, [railWidth, layout]);
 
 	useEffect(() => {
 		sky.current?.animate(animate);

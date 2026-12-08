@@ -1,8 +1,8 @@
 // Keeps a canvas painted with the pixel sky. The canvas holds one pixel per cell and CSS scales it up, with each cell a
-// whole number of device pixels so the squares stay sharp. It redraws at most `PIXEL_FPS` times a second, only when a
-// cell would change, and not at all while the tab is hidden or the canvas is off screen.
+// whole number of device pixels so the squares stay sharp. Its timer sleeps until the drift takes its next position, it
+// redraws only when a cell would change, and not at all while the tab is hidden or the canvas is off screen.
 
-import { buildPixelSky, paintPixelSky, PIXEL_CELL, PIXEL_FPS, pixelSkyPose, pixelSkyPoseKey } from "./pixel-sky-utils";
+import { buildPixelSky, paintPixelSky, PIXEL_CELL, pixelSkyPose, pixelSkyPoseKey } from "./pixel-sky-utils";
 import type { PixelSkyColors, PixelSkyLayout, PixelSkyScene, Rgba } from "./pixel-sky-types";
 
 /** A still sky is drawn this far into the drift, where the clouds and the tail sit well. */
@@ -23,6 +23,10 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 	let visible = true;
 	let timer: number | undefined;
 	let ticked = 0;
+	let due = 0;
+	let queued = 0;
+	let cell = PIXEL_CELL;
+	let railWidth: number | undefined;
 
 	/** Any CSS colour as the four bytes the buffer takes. */
 	const rgba = (color: string): Rgba => {
@@ -53,11 +57,17 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 		context.putImageData(image, 0, 0);
 	};
 
+	const build = (cols: number, rows: number) => {
+		scene = buildPixelSky({ cols, rows, cell, layout, railWidth, previous: scene });
+		drawn = "";
+		draw();
+	};
+
 	const resize = () => {
 		const { clientWidth: width, clientHeight: height } = host;
 		if (!width || !height) return;
 		const ratio = window.devicePixelRatio || 1;
-		const cell = Math.max(1, Math.round(PIXEL_CELL * ratio)) / ratio;
+		cell = Math.max(1, Math.round(PIXEL_CELL * ratio)) / ratio;
 		const cols = Math.ceil(width / cell);
 		const rows = Math.ceil(height / cell);
 		canvas.style.width = `${cols * cell}px`;
@@ -65,26 +75,37 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 		if (scene?.cols === cols && scene.rows === rows) return;
 		canvas.width = cols;
 		canvas.height = rows;
-		scene = buildPixelSky({ cols, rows, cell, layout });
 		image = context.createImageData(cols, rows);
-		drawn = "";
-		draw();
+		build(cols, rows);
+	};
+	// A window or a rail being dragged reports many sizes; one rebuild per frame is all that can be seen.
+	const queueResize = () => {
+		queued ||= window.requestAnimationFrame(() => {
+			queued = 0;
+			resize();
+		});
 	};
 
+	/** Until the drift's next position, and a few milliseconds past it so the step has surely come. */
+	const wait = () => {
+		const steps = scene?.steps ?? 1;
+		return ((Math.floor(seconds * steps) + 1) / steps - seconds) * 1000 + 4;
+	};
+	const sleep = () => {
+		ticked = performance.now();
+		due = wait();
+		timer = window.setTimeout(tick, due);
+	};
 	const tick = () => {
-		const now = performance.now();
 		// A late timer must not make the clouds jump.
-		seconds += Math.min(now - ticked, 250) / 1000;
-		ticked = now;
+		seconds += Math.min(performance.now() - ticked, due + 250) / 1000;
 		draw();
-		timer = window.setTimeout(tick, 1000 / PIXEL_FPS);
+		sleep();
 	};
 	const schedule = () => {
 		const run = wanted && visible && document.visibilityState !== "hidden";
-		if (run && timer === undefined) {
-			ticked = performance.now();
-			timer = window.setTimeout(tick, 1000 / PIXEL_FPS);
-		} else if (!run && timer !== undefined) {
+		if (run && timer === undefined) sleep();
+		else if (!run && timer !== undefined) {
 			window.clearTimeout(timer);
 			timer = undefined;
 		}
@@ -93,7 +114,7 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 	readColors();
 	resize();
 
-	const sizes = new ResizeObserver(resize);
+	const sizes = new ResizeObserver(queueResize);
 	sizes.observe(host);
 	// Moving to a screen of another density changes no size, only what a device pixel is.
 	let density: MediaQueryList;
@@ -121,6 +142,12 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 	document.addEventListener("visibilitychange", schedule);
 
 	return {
+		/** The rail's width changed: the clouds give way to it. */
+		setRail(width: number | undefined) {
+			if (width === railWidth) return;
+			railWidth = width;
+			if (scene) build(scene.cols, scene.rows);
+		},
 		animate(on: boolean) {
 			wanted = on;
 			schedule();
@@ -129,6 +156,7 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 			wanted = false;
 			schedule();
 			sizes.disconnect();
+			window.cancelAnimationFrame(queued);
 			density.removeEventListener("change", onDensity);
 			onScreen.disconnect();
 			theme.disconnect();

@@ -32,7 +32,11 @@ export type PixelSkyColors = {
 export type PixelSkyLayout = "sky" | "page" | "scene";
 
 export type PixelCloudBand = {
+	/** The middle of the band, as a share of the height. */
+	center: number;
 	top: number;
+	/** Where the band started at the height its tile was made for. */
+	tileTop: number;
 	rows: number;
 	/** Cells the band drifts per second. */
 	speed: number;
@@ -44,6 +48,8 @@ export type PixelSkyScene = {
 	cols: number;
 	rows: number;
 	period: number;
+	/** The height the cloud tile was made for. */
+	tileRows: number;
 	bands: PixelCloudBand[];
 	/** No cloud before this column, and all of it from `clearTo` on. */
 	clearFrom: number;

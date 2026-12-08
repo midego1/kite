@@ -2,22 +2,19 @@
 // thresholded with an ordered-dither matrix, so density becomes a dot pattern; and the pixel kite on its string.
 // Pure: one cell is one pixel of a small buffer, which the canvas scales up (pixel-sky-canvas.tsx).
 //
-// The noise is worked out once per size, into a tile that repeats sideways. A frame only reads it at the band's offset,
-// so drifting costs a lookup and a comparison per cell.
+// The noise is worked out into a tile that repeats sideways and is wider than the screen. A frame only reads it at the
+// band's offset, so drifting costs a lookup and a comparison per cell, and most resizes keep the tile.
 
 import { lineCells, pixelKite } from "./pixel-kite-utils";
 import type { PixelSkyColors, PixelSkyLayout, PixelSkyPose, PixelSkyScene, Rgba } from "./pixel-sky-types";
 
 /** CSS pixels per cell. */
 export const PIXEL_CELL = 5;
-/** Redraws per second at most; a frame that would look the same is not drawn. */
-export const PIXEL_FPS = 12;
-
 /**
- * Positions the drift takes per second. Behind the app's sheets every new frame has each blur worked out again, so the
- * sky there moves in fewer, larger steps.
+ * Positions the drift takes per second, which is also how often the canvas is redrawn at most. Behind the app's sheets
+ * every new frame has each blur worked out again, so the sky there moves in far fewer steps.
  */
-const STEPS: Record<PixelSkyLayout, number> = { sky: 4, page: 8, scene: 8 };
+const STEPS: Record<PixelSkyLayout, number> = { sky: 2, page: 8, scene: 8 };
 
 /**
  * The 8 by 8 Bayer matrix, as thresholds between 0 and 1.
@@ -89,11 +86,16 @@ const BANDS: Record<PixelSkyLayout, readonly BandPlan[]> = {
 
 /** From this width the app's rail is a column at the start edge, and its light text needs the sky without cloud. */
 const RAIL_COLUMN_WIDTH = 1024;
-const RAIL_CLEAR = 270;
+/** The rail's width where the page does not say (the home page), the gaps either side of it, and the cloud's fade in. */
+const RAIL_WIDTH = 246;
+const RAIL_GAPS = 24;
 const RAIL_FADE = 200;
 
-/** Half the width of a sign-in page's card, and the width from which the kite has room beside it. */
-const COLUMN_HALF = 240;
+/** A resize keeps the tile while the height stays within this share of the one it was made for (a phone's URL bar). */
+const TILE_HEIGHT_SLACK = 0.2;
+
+/** Half the width of the widest sign-in card (the one with steps), and the width from which the kite flies beside it. */
+const COLUMN_HALF = 288;
 const BESIDE_COLUMN_WIDTH = 900;
 
 /** The kite's width in cells and where its bridle is, per layout. */
@@ -116,14 +118,9 @@ function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLay
 	return { cells, bridleX: cols - Math.round(boxWidth * 0.92), bridleY: rows - Math.round(boxHeight * 0.91) };
 }
 
-export function buildPixelSky(options: {
-	cols: number;
-	rows: number;
-	/** CSS pixels per cell. */
-	cell: number;
-	layout: PixelSkyLayout;
-}): PixelSkyScene {
-	const { cols, rows, cell, layout } = options;
+/** The clouds of one size, from nothing: the costly part, a few milliseconds on a large screen. */
+function buildBands(cols: number, rows: number, layout: PixelSkyLayout) {
+	// Two waves wider than the screen, so a wider window still finds the tile wide enough.
 	const wraps = Math.max(1, Math.ceil(cols / WAVE_X)) + 2;
 	const period = wraps * WAVE_X;
 	const bands = BANDS[layout].map(({ center, half, speed, seed }) => {
@@ -139,20 +136,47 @@ export function buildPixelSky(options: {
 				density[j * period + i] = Math.round(Math.min(1, Math.max(0, value * envelope * 1.7)) * 255);
 			}
 		}
-		return { top, rows: height, speed, density };
+		return { center, top, tileTop: top, rows: height, speed, density };
 	});
+	return { period, tileRows: rows, bands };
+}
+
+/** An earlier scene's clouds moved to a new height, or null where they no longer fit. */
+function reuseBands(previous: PixelSkyScene, cols: number, rows: number) {
+	const { period, tileRows } = previous;
+	if (cols > period || Math.abs(rows - tileRows) > tileRows * TILE_HEIGHT_SLACK) return null;
+	const bands = previous.bands.map((band) => ({
+		...band,
+		top: band.tileTop + Math.round(band.center * (rows - tileRows)),
+	}));
+	return { period, tileRows, bands };
+}
+
+export function buildPixelSky(options: {
+	cols: number;
+	rows: number;
+	/** CSS pixels per cell. */
+	cell: number;
+	layout: PixelSkyLayout;
+	/** The rail's width in CSS pixels, as it is on screen. */
+	railWidth?: number;
+	/** The scene this canvas showed before, of the same layout, whose clouds are kept where they still fit. */
+	previous?: PixelSkyScene | null;
+}): PixelSkyScene {
+	const { cols, rows, cell, layout, railWidth = RAIL_WIDTH, previous } = options;
+	const clouds = (previous && reuseBands(previous, cols, rows)) || buildBands(cols, rows, layout);
 
 	const rail = layout === "sky" && cols * cell >= RAIL_COLUMN_WIDTH;
+	const railEnd = railWidth + RAIL_GAPS;
 	const { cells, bridleX, bridleY } = placeKite(cols, rows, cell, layout);
 	const kite = pixelKite(cells);
 
 	return {
 		cols,
 		rows,
-		period,
-		bands,
-		clearFrom: rail ? Math.round(RAIL_CLEAR / cell) : 0,
-		clearTo: rail ? Math.round((RAIL_CLEAR + RAIL_FADE) / cell) : 0,
+		...clouds,
+		clearFrom: rail ? Math.ceil(railEnd / cell) : 0,
+		clearTo: rail ? Math.ceil((railEnd + RAIL_FADE) / cell) : 0,
 		kite,
 		kiteX: bridleX - kite.bridle[0],
 		kiteY: bridleY - kite.bridle[1],
@@ -170,7 +194,8 @@ export function pixelSkyPose(scene: PixelSkyScene, seconds: number): PixelSkyPos
 		offsets: scene.bands.map((band) => Math.floor(at * band.speed) % scene.period),
 		bobX: Math.round(Math.sin(at * 0.8) * 1.2),
 		bobY: Math.round(Math.sin(at * 1.5) * 1.6),
-		wave: Math.floor(at * 6),
+		// One step of the ripple per position where those are few, so the tail never jumps.
+		wave: Math.floor(at * Math.min(6, scene.steps)),
 	};
 }
 

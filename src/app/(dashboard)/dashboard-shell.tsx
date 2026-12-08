@@ -51,7 +51,7 @@ import { FloatingAssistant } from "./floating-assistant-window";
 import { RouteTitle } from "@/components/route-title";
 import { BootStep } from "@/components/boot-step";
 import { GlassSheet } from "@/components/glass/glass-sheet";
-import { GlassSky } from "@/components/glass/sky-backdrop-lazy";
+import { GlassSky } from "@/components/glass/glass-sky";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 
 type DockedAssistantProps = {

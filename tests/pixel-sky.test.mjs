@@ -29,10 +29,10 @@ const {
 
 const COLORS = { cloud: [1, 2, 3, 200], cloudSoft: [4, 5, 6, 90], line: [7, 8, 9, 180] };
 
-function sky(width, height, layout = "sky") {
+function sky(width, height, layout = "sky", options = {}) {
 	const cols = Math.ceil(width / PIXEL_CELL);
 	const rows = Math.ceil(height / PIXEL_CELL);
-	return buildPixelSky({ cols, rows, cell: PIXEL_CELL, layout });
+	return buildPixelSky({ cols, rows, cell: PIXEL_CELL, layout, ...options });
 }
 
 function paint(scene, seconds) {
@@ -82,15 +82,42 @@ test("the sky draws dense and thin cloud, and the middle stays open", () => {
 	assert.equal(middle, 0, "no cloud between the two bands");
 });
 
-test("no cloud lies behind the app's rail, at any moment", () => {
-	for (const width of [1024, 1440, 2560]) {
-		const scene = sky(width, 900);
-		for (const seconds of [0, 7, 33, 120, 1000]) {
-			const columns = cloudColumns(scene, paint(scene, seconds));
-			assert.ok(columns.length > 0);
-			assert.ok(Math.min(...columns) * PIXEL_CELL >= 270, `${width}px at ${seconds}s`);
+test("no cloud lies behind the app's rail, at any width of it and any moment", () => {
+	// The icon rail, the design's own width, the default and the widest it can be dragged to.
+	for (const railWidth of [72, 220, undefined, 480])
+		for (const width of [1024, 1440, 2560]) {
+			const scene = sky(width, 900, "sky", { railWidth });
+			// The sheet starts one 12px gap in.
+			const railEnd = 12 + (railWidth ?? 246);
+			for (const seconds of [0, 7, 33, 120, 1000]) {
+				const columns = cloudColumns(scene, paint(scene, seconds));
+				assert.ok(columns.length > 0);
+				assert.ok(Math.min(...columns) * PIXEL_CELL >= railEnd, `${width}px, rail ${railWidth} at ${seconds}s`);
+			}
 		}
-	}
+});
+
+test("a resize keeps the cloud tile until the screen outgrows it", () => {
+	const first = sky(390, 760);
+	const tiles = (scene) => scene.bands.map((band) => band.density);
+	const same = (scene) => tiles(scene).every((tile, index) => tile === tiles(first)[index]);
+	// A phone's URL bar: only the height changes, and the lower band stays near the bottom.
+	const taller = sky(390, 844, "sky", { previous: first });
+	assert.ok(same(taller));
+	assert.ok(taller.bands[1].top > first.bands[1].top);
+	// Back again is exactly where it was, not shifted twice.
+	assert.deepEqual(
+		sky(390, 760, "sky", { previous: taller }).bands.map((band) => band.top),
+		first.bands.map((band) => band.top),
+	);
+	assert.ok(same(sky(500, 760, "sky", { previous: first })), "a little wider");
+	assert.ok(!same(sky(1440, 760, "sky", { previous: first })), "wider than the tile");
+	assert.ok(!same(sky(390, 1200, "sky", { previous: first })), "much taller");
+	// The rail's width moves no cloud, only where they begin.
+	const wide = sky(1440, 900, "sky", { railWidth: 220 });
+	const dragged = sky(1440, 900, "sky", { railWidth: 480, previous: wide });
+	assert.equal(dragged.bands[0].density, wide.bands[0].density);
+	assert.ok(dragged.clearFrom > wide.clearFrom);
 });
 
 test("without a rail column the clouds reach the start edge", () => {
@@ -105,9 +132,9 @@ test("without a rail column the clouds reach the start edge", () => {
 	}
 });
 
-test("behind the app's sheets the drift takes four positions a second, elsewhere eight", () => {
+test("behind the app's sheets the drift takes two positions a second, elsewhere eight", () => {
 	for (const [layout, steps] of [
-		["sky", 4],
+		["sky", 2],
 		["page", 8],
 		["scene", 8],
 	]) {
@@ -142,8 +169,6 @@ test("the kite is on screen at every size, and beside the sign-in card where the
 			const label = `${width}x${height} ${layout}`;
 			assert.ok(scene.kiteX >= 0 && scene.kiteX + scene.kite.width <= scene.cols, label);
 			assert.ok(scene.kiteY >= 0 && scene.kiteY + scene.kite.height <= scene.rows, label);
-			// The card is 448px wide in the middle; from 900px the kite clears it.
-			if (layout === "page" && width >= 900) assert.ok(scene.kiteX * PIXEL_CELL >= width / 2 + 224, label);
 		}
 	// On a phone the sign-in kite sits under the card with its whole tail and bows above the edge.
 	const phone = sky(390, 844, "page");
@@ -151,6 +176,31 @@ test("the kite is on screen at every size, and beside the sign-in card where the
 	const window = sky(286, 440, "scene");
 	assert.ok(window.kiteX >= 0 && window.kiteX + window.kite.width <= window.cols);
 	assert.ok(window.kiteY >= 0 && window.kiteY + window.kite.height <= window.rows);
+});
+
+test("beside the sign-in card, no part of the kite or its tail slips under it", () => {
+	// The card with steps is the widest one: 576px, in the middle.
+	for (const [width, height] of [
+		[900, 700],
+		[950, 800],
+		[1000, 900],
+		[1440, 900],
+		[2560, 1440],
+	]) {
+		const scene = sky(width, height, "page");
+		for (let seconds = 0; seconds < 12; seconds += 0.25) {
+			const pixels = paint(scene, seconds);
+			let first = scene.cols;
+			for (let i = 0; i < pixels.length; i += 4) {
+				// Anything painted that is neither cloud nor the string is the kite, its tail or a bow.
+				const [r, g, a] = [pixels[i], pixels[i + 1], pixels[i + 3]];
+				if (!a || (r === 1 && g === 2) || (r === 4 && g === 5) || (r === 7 && g === 8)) continue;
+				first = Math.min(first, (i / 4) % scene.cols);
+			}
+			assert.ok(first < scene.cols, "the kite is drawn");
+			assert.ok(first * PIXEL_CELL >= width / 2 + 288, `${width}px at ${seconds}s: ${first * PIXEL_CELL}`);
+		}
+	}
 });
 
 test("a very short or narrow canvas still paints", () => {

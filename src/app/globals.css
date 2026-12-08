@@ -1676,7 +1676,7 @@ html[lang="ar"] [class*="tracking-"] {
 .reader-notice-main > .reader-notice-text,
 .reader-notice-main > .glass-notice-text {
 	min-width: 0;
-	flex: 1 1 16rem;
+	flex: 1 1 24rem;
 	overflow-wrap: anywhere;
 }
 
@@ -1702,16 +1702,20 @@ html[lang="ar"] [class*="tracking-"] {
 
 .reader-notice-why {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.125rem 0.375rem;
+	align-items: baseline;
+	gap: 0.375rem;
 	margin-block-start: 0.25rem;
 	font-weight: 600;
 	text-align: start;
 }
 
 .reader-notice-also {
+	min-width: 0;
 	font-weight: 400;
+}
+
+.reader-notice-why > svg {
+	align-self: center;
 }
 
 .reader-notice-item {
@@ -1724,4 +1728,3 @@ html[lang="ar"] [class*="tracking-"] {
 	padding-block-start: 0.5rem;
 	border-block-start: 1px solid color-mix(in srgb, currentcolor 18%, transparent);
 }
-

@@ -25,6 +25,8 @@ import {
 	seedSenderAuthDemo,
 	seedMailingListDemo,
 	MAILING_LIST_MAIL,
+	seedOneNoticeDemo,
+	ONE_NOTICE_MAIL,
 	OPENED,
 	seedThaiMail,
 	SENDER_AUTH_MAIL,
@@ -2096,6 +2098,22 @@ const SHOTS: Shot[] = [
 				.fill("Hi Sofia, here are the notes. The venue is booked for the 14th.");
 			await composer.getByRole("button", { name: "Send", exact: true }).click();
 			await expect(composer.getByRole("alert")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// One notice between the sender and the body: the unverified sender leads, the mailing list is under Why?.
+		name: "2026-12-08-reader-one-notice-light",
+		theme: "light",
+		viewport: { width: 1440, height: 640 },
+		open: async (page) => {
+			await seedOneNoticeDemo();
+			await page.goto("/inbox?inbox=glass");
+			await page.getByRole("main").getByText(ONE_NOTICE_MAIL.subject, { exact: true }).first().click();
+			await expect(page.locator("[data-reader-notice]")).toContainText("mailing list");
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.mouse.move(0, 0);
 			return page;
 		},

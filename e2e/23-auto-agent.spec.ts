@@ -3127,7 +3127,8 @@ test.describe("reply suggestions", () => {
 		}
 	});
 
-	const phishingBlock = (page: Page) => readerCard(page).locator('[data-suggestion-block="phishing"]');
+	// The warning is the reader's own notice, never part of Kite's suggestion card or the summary.
+	const phishingBlock = (page: Page) => page.locator('[data-suggestion-block="phishing"]');
 	const LINK_MISMATCH_HTML = (text: string) =>
 		`<p>${text}</p><p><a href="https://login.evil.test/account">https://bank.example.com/account</a></p>`;
 	const PLAIN_LINK_MISMATCH = "A link shows one web address but opens a different one.";
@@ -3232,6 +3233,7 @@ test.describe("reply suggestions", () => {
 			expect(await summary.getByRole("button").allTextContents()).toEqual(["", "Why?"]);
 			await expect(summary.getByRole("button", { name: "More Kite actions" })).toHaveCount(1);
 			await expect(phishingBlock(page)).toContainText(PLAIN_LINK_MISMATCH);
+			await expect(readerCard(page).locator('[data-suggestion-block="phishing"]')).toHaveCount(0);
 			await expect(replyBlock(page)).toHaveCount(0);
 			await expect(readerCard(page).locator("a")).toHaveCount(0);
 

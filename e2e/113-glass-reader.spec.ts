@@ -236,7 +236,7 @@ test("the warning, the mailing list and the snoozed notices say their piece and 
 	test.setTimeout(120_000);
 	const { page, errors } = await openPage(browser);
 	await page.goto(`/inbox/${ids.get("phishing")}`);
-	const warning = page.locator('[data-sender-auth-warning][data-glass-notice="warn"]');
+	const warning = page.locator('[data-sender-auth-warning][data-glass-notice="caution"]');
 	await expect(warning).toContainText("This sender couldn't be fully verified", { timeout: 60_000 });
 	await expect(warning.locator("li").first()).toContainText("DMARC");
 

@@ -7,7 +7,15 @@ import type { GlassNoticeProps } from "./glass-notice-types";
  * actions at the end of the line, under the text where the nearest `reader` container is narrow.
  * With `fold`, the actions drop under the text as soon as they would squeeze it, and the fold takes the full width.
  */
-export function GlassNotice({ tone = "neutral", icon: Icon, term, children, actions, fold, ...props }: GlassNoticeProps) {
+export function GlassNotice({
+	tone = "neutral",
+	icon: Icon,
+	term,
+	children,
+	actions,
+	fold,
+	...props
+}: GlassNoticeProps) {
 	const flow = fold !== undefined;
 	const text = (
 		<div className="glass-notice-text">

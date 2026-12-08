@@ -1,6 +1,6 @@
 import type { PersonalInstructions } from "../instruction-types";
 
-/** What the Summarize button summarises: the conversation, or one message of it. */
+/** What the Summarize command summarises: the conversation, or one message of it. */
 export type SummaryScope = "thread" | "message";
 
 export type SummaryLabel = "Asks" | "Decisions" | "Dates" | "Next steps";

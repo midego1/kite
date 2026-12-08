@@ -121,15 +121,18 @@ function AnswerItems(props: ReaderMoreMenuProps) {
 					{t("Forward")}
 				</button>
 			)}
-			<button
-				type="button"
-				className={MORE_ITEM_CLASS}
-				disabled={props.disabled}
-				onClick={() => props.onAction(read ? "unread" : "read")}
-			>
-				{read ? <Mail className="h-4 w-4" /> : <MailOpen className="h-4 w-4" />}
-				{read ? t("Mark as unread") : t("Mark as read")}
-			</button>
+			{/* A draft has no read mark, as in the command palette. */}
+			{props.status !== "draft" && (
+				<button
+					type="button"
+					className={MORE_ITEM_CLASS}
+					disabled={props.disabled}
+					onClick={() => props.onAction(read ? "unread" : "read")}
+				>
+					{read ? <Mail className="h-4 w-4" /> : <MailOpen className="h-4 w-4" />}
+					{read ? t("Mark as unread") : t("Mark as read")}
+				</button>
+			)}
 		</>
 	);
 }

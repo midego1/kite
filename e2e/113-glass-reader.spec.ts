@@ -308,6 +308,13 @@ test("a draft is continued from its notice or with r, never answered", async ({ 
 	const notice = page.getByRole("region", { name: "Draft" });
 	await expect(notice).toContainText("Not sent yet.", { timeout: 60_000 });
 	await expect(page.getByRole("button", { name: /^Reply/ })).toHaveCount(0);
+	// Nor has it a read mark, in More actions as in the command palette.
+	await page.getByRole("button", { name: "More actions" }).click();
+	const menu = page.getByRole("dialog", { name: "More actions" });
+	await expect(menu.getByRole("button", { name: "All commands" })).toBeVisible();
+	await expect(menu.getByRole("button", { name: /^Mark as (un)?read$/ })).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
 
 	// The notice can paint a moment before the reader's keys are bound.
 	await expect(async () => {

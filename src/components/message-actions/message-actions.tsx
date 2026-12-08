@@ -239,8 +239,7 @@ export function MessageActions(props: MessageActionsProps) {
 		{
 			busy: disabled,
 			readOnly: manageDisabled && !disabled,
-			// As the toolbar: nothing is answered while an action is running either.
-			cannotAnswer: answerDisabled,
+			cannotAnswer: replyActions.cannotAnswer,
 			canReplyAll,
 			canForward,
 			glass,

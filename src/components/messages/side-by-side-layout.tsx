@@ -1,14 +1,13 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
-import { useLayoutEffect, useState } from "react";
+import { useState } from "react";
+import "@/app/glass-lanes.css";
 import { BootStep } from "@/components/boot-step";
-import { useSelectedMailbox } from "@/components/mailbox-provider";
-import { wantCountsBreakdown } from "@/hooks/utils";
 import { useIsCompactWidth } from "@/components/sidebar-mobile-utils";
 import { UpdateReaderHostContext } from "@/components/update-notice-store";
 import { ListLayoutContext } from "./client-message-open";
+import { MailboxLanes } from "./mailbox-lanes";
 import { MessageFolderTitle } from "./message-folder-title";
 import { useRowLookupHolder } from "./open-row-context";
 import { ReaderPane, useUpdateReader } from "./reader-pane";
@@ -18,19 +17,8 @@ import { folderTitle } from "./utils";
 import { openIdFromPath } from "./message-range-selection-utils";
 
 /**
- * The lanes are a chunk of their own, loaded the first time Side by side is on, so the list view never downloads them.
- * The inline `typeof window` check is what lets the server build drop the chunk; a helper around `import()` would not.
- */
-const MailboxLanes = dynamic(
-	() =>
-		typeof window === "undefined"
-			? new Promise<never>(() => {})
-			: import("./mailbox-lanes").then((module) => module.MailboxLanes),
-	{ ssr: false, loading: () => <div className="glass-lanes-area" aria-busy="true" /> },
-);
-
-/**
- * The mailboxes side by side: from 1200px the lanes with the reader as a narrower right column, which the reader's own
+ * The mailboxes side by side, a chunk of its own with its stylesheet (`MessageSplitLayout` loads it the first time
+ * Side by side is on, so the list view never downloads either): from 1200px the lanes with the reader as a narrower right column, which the reader's own
  * button can widen over the lanes; below that an open message takes the lanes' place, with a Back button.
  */
 export function SideBySideLayout({ config }: MessageSplitLayoutProps) {
@@ -42,9 +30,6 @@ export function SideBySideLayout({ config }: MessageSplitLayoutProps) {
 		clearSelection: () => undefined,
 	});
 	const rowLookup = useRowLookupHolder();
-	// The lane heads' numbers ride on the first counts request of the page, before the lanes' chunk has arrived.
-	const { mailboxScope } = useSelectedMailbox();
-	useLayoutEffect(() => wantCountsBreakdown(mailboxScope, config.folder), [mailboxScope, config.folder]);
 	const narrow = useIsCompactWidth();
 	const [lanesHidden, setLanesHidden] = useState(false);
 	const open = !!visibleMessageId || updateReaderOpen;

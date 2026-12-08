@@ -1,9 +1,12 @@
 "use client";
 
 import clsx from "clsx";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebar } from "@/components/sidebar-state";
+import { useSelectedMailbox } from "@/components/mailbox-provider";
+import { wantCountsBreakdown } from "@/hooks/utils";
 import { useAssistantOpen } from "@/components/agent/assistant-open-state";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
@@ -38,13 +41,25 @@ import { shownListWidth } from "./glass-list-width-utils";
 import { folderTitle } from "./utils";
 import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } from "./types";
 import { PANEL_CLASS, ReaderPane, useUpdateReader } from "./reader-pane";
-import { SideBySideLayout } from "./side-by-side-layout";
 import { useSideBySide } from "./use-side-by-side";
 import { openIdFromPath } from "./message-range-selection-utils";
 import { useSurvivingSelection } from "./use-surviving-selection";
 import { BootStep } from "@/components/boot-step";
 import { useT } from "@/lib/i18n/use-t";
 import { ListLayoutContext } from "./client-message-open";
+
+/**
+ * Side by side, with the lanes and their stylesheet, is a chunk of its own, loaded the first time the view is on, so the
+ * list view never downloads it. Its frame (`.glass-lanes-layout`, in glass-list.css) holds the place meanwhile. The
+ * inline `typeof window` check is what lets the server build drop the chunk; a helper around `import()` would not.
+ */
+const SideBySideLayout = dynamic(
+	() =>
+		typeof window === "undefined"
+			? new Promise<never>(() => {})
+			: import("./side-by-side-layout").then((module) => module.SideBySideLayout),
+	{ ssr: false, loading: () => <div className="glass-lanes-layout" aria-busy="true" /> },
+);
 
 // Panel ids are DOM ids too, so they carry a prefix.
 const LIST_PANEL_ID = "kite-message-list-panel";
@@ -75,6 +90,13 @@ function pickListSize(sizes: {
  */
 export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	const sideBySide = useSideBySide(config);
+	const { mailboxScope } = useSelectedMailbox();
+	// The lane heads' numbers ride on the first counts request of the page, before the lanes' chunk has arrived.
+	const lanesFolder = sideBySide.active ? config.folder : null;
+	useLayoutEffect(
+		() => (lanesFolder ? wantCountsBreakdown(mailboxScope, lanesFolder) : undefined),
+		[mailboxScope, lanesFolder],
+	);
 	return sideBySide.active ? <SideBySideLayout config={config} /> : <ListSplitLayout config={config} />;
 }
 

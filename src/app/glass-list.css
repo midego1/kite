@@ -70,6 +70,15 @@
 	align-items: center;
 }
 
+/* Side by side's frame, here because it is drawn while the lanes' chunk and its stylesheet (glass-lanes.css) load. */
+.glass-lanes-layout {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	gap: var(--gap);
+}
+
 .glass-head > p {
 	padding-inline: 1rem;
 }

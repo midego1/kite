@@ -1,14 +1,8 @@
 /* The side-by-side view of the glass inbox (`side-by-side-layout.tsx`, `mailbox-lanes.tsx`): a strip over one lane per
    mailbox, with the reader as a narrower right column from 1200px. The tokens are in glass.css; only components of the
-   glass design carry these classes. Unlayered, so these rules win over utility classes on the same element. */
-
-.glass-lanes-layout {
-	display: flex;
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	gap: var(--gap);
-}
+   glass design carry these classes. Unlayered, so these rules win over utility classes on the same element.
+   Imported by side-by-side-layout.tsx, so it arrives with the lanes' chunk and never with the other pages; the frame
+   it fills (`.glass-lanes-layout`) is in glass-list.css, since it is drawn while the chunk is on its way. */
 
 /* Strip and lanes take 2.2 parts, the reader one, and never less than 21rem. */
 .glass-lanes-area {

@@ -1,7 +1,7 @@
 import { authFetch } from "@/lib/auth/client";
 import { isPasskeyCancel, registrationToJson, toCreationOptions } from "@/lib/auth/passkey-client-utils";
 import type { PasskeyCreationOptionsJson, PasskeySummary } from "@/lib/auth/passkeys-types";
-import type { PasskeyList, PasskeyReauth } from "./passkey-settings-types";
+import type { PasskeyList } from "./passkey-settings-types";
 
 function errorMessage(data: { error?: unknown }, fallback: string): string {
 	return typeof data.error === "string" ? data.error : fallback;
@@ -19,15 +19,12 @@ export async function loadPasskeys(): Promise<PasskeyList> {
 }
 
 /**
- * Adds a passkey: re-checks the password or code, asks the browser to create the credential, then hands the
- * public key to Kite. Resolves null when the person closed the browser's prompt.
+ * Adds a passkey: asks for the creation options (the route wants a fresh step-up proof, which `authFetch` gets through
+ * the shared dialog), asks the browser to create the credential, then hands the public key to Kite. Resolves null
+ * when the person closed the browser's prompt.
  */
-export async function addPasskey(reauth: PasskeyReauth, name: string): Promise<PasskeySummary | null> {
-	const optionsRes = await authFetch("/api/settings/passkeys/options", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(reauth),
-	});
+export async function addPasskey(name: string): Promise<PasskeySummary | null> {
+	const optionsRes = await authFetch("/api/settings/passkeys/options", { method: "POST" });
 	const optionsData = (await optionsRes.json().catch(() => ({}))) as {
 		ceremonyId?: string;
 		options?: PasskeyCreationOptionsJson;
@@ -61,20 +58,8 @@ export async function addPasskey(reauth: PasskeyReauth, name: string): Promise<P
 	return data.passkey;
 }
 
-export async function removePasskey(id: string, reauth: PasskeyReauth): Promise<void> {
-	const res = await authFetch(`/api/settings/passkeys/${encodeURIComponent(id)}`, {
-		method: "DELETE",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(reauth),
-	});
+export async function removePasskey(id: string): Promise<void> {
+	const res = await authFetch(`/api/settings/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
 	const data = (await res.json().catch(() => ({}))) as { error?: unknown };
 	if (!res.ok) throw new Error(errorMessage(data, "Could not remove the passkey"));
-}
-
-/** Whether the account has an authenticator app, which offers a code instead of the password in the dialogs. */
-export async function loadTotpEnabled(): Promise<boolean> {
-	const res = await authFetch("/api/settings/mfa");
-	if (!res.ok) return false;
-	const data = (await res.json().catch(() => ({}))) as { enabled?: boolean };
-	return data.enabled === true;
 }

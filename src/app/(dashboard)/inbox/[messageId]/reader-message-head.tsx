@@ -4,7 +4,6 @@ import { ContactAvatar } from "@/components/contacts/contact-avatar";
 import { ContactCard } from "@/components/contacts/contact-card";
 import { GlassMessageHead } from "@/components/messages/glass-message-head";
 import { RecipientList } from "@/components/messages/recipient-list";
-import { SenderAuthBadge } from "@/components/messages/sender-auth-badge";
 import { ViaAccountChip } from "@/components/messages/via-account-chip";
 import { splitEmailAddressList } from "@/lib/email/address";
 import { useT } from "@/lib/i18n/use-t";
@@ -21,7 +20,6 @@ export function ReaderMessageHead({
 	toEntries,
 	ownAddress,
 	ownAddresses,
-	warning,
 	fullRecipientAddresses,
 	menu,
 }: ReaderMessageHeadProps) {
@@ -62,7 +60,7 @@ export function ReaderMessageHead({
 			<GlassMessageHead
 				from={
 					<>
-						<b dir="auto">{sender}</b> <span dir="ltr">{fromAddress}</span> <SenderAuthBadge warning={warning} />
+						<b dir="auto">{sender}</b> <span dir="ltr">{fromAddress}</span>
 					</>
 				}
 				to={recipients(toEntries)}
@@ -80,7 +78,7 @@ export function ReaderMessageHead({
 	}
 
 	return (
-		<div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 pb-5">
+		<div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 pb-3">
 			<div className="flex min-w-0 items-start gap-3">
 				<ContactAvatar
 					mailboxId={message.mailboxId}
@@ -103,7 +101,6 @@ export function ReaderMessageHead({
 						<span dir="ltr" className="text-neutral-500 text-xs flex-1 overflow-hidden text-ellipsis min-w-0">
 							&lt;{fromAddress}&gt;
 						</span>
-						<SenderAuthBadge warning={warning} className="shrink-0" />
 					</p>
 					<p className="text-xs text-neutral-500">
 						{t("to")} {recipients(toEntries)}

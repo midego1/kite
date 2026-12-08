@@ -1,6 +1,6 @@
 # Mailing lists and unsubscribing
 
-When you open a message that came from a mailing list or newsletter, Kite shows a small notice above it: "This message is from the mailing list Weekly News." (or "from a mailing list." when the list names itself only by an address), with an **Unsubscribe** button and a button to hide the notice. The feature is ported from upstream Mailflare #279; the one-click part is Kite's own.
+When you open a message that came from a mailing list or newsletter, Kite shows a small notice between its sender line and its text: "This message is from the mailing list Weekly News." (or "from a mailing list." when the list names itself only by an address), with an **Unsubscribe** button and a button to hide the notice. The reader shows [one notice per message](spam-protection.md#the-readers-warning), so when something more serious leads it (such as an unverified sender), the list is under **Why?** with the same buttons. The feature is ported from upstream Mailflare #279; the one-click part is Kite's own.
 
 ## When the notice appears
 

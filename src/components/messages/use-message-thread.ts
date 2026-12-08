@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { authFetch } from "@/lib/auth/client";
+import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { getCachedConversation, rememberConversation } from "@/lib/messages/detail-cache";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import type { ThreadMessage } from "@/hooks/types";
 import type { UseMessageThreadResult } from "./conversation-thread-types";
@@ -10,17 +11,20 @@ import { conversationOf } from "./reader-thread-utils";
 /**
  * Loads every message in the conversation of `messageId`; refetches when mail changes. The first load is the
  * reader's own request for the message (shared, not repeated), so the conversation never waits for the message.
+ * A message opened before starts from the conversation it had then, so its header and the messages around it do not
+ * arrive after it.
  */
 export function useMessageThread(messageId: string): UseMessageThreadResult {
-	const [messages, setMessages] = useState<ThreadMessage[]>([]);
+	const [messages, setMessages] = useState<ThreadMessage[]>(() => getCachedConversation(messageId) ?? []);
 	const [loading, setLoading] = useState(false);
-	if (useKeyChanged(messageId)) setMessages([]);
+	if (useKeyChanged(messageId)) setMessages(getCachedConversation(messageId) ?? []);
 
 	useEffect(() => {
 		let cancelled = false;
 		let refreshTimer: number | null = null;
 		async function load(first: boolean) {
 			setLoading(true);
+			const sessionKey = getClientSessionKey();
 			try {
 				const { ok, data } = first
 					? await fetchReaderThread(messageId)
@@ -28,7 +32,9 @@ export function useMessageThread(messageId: string): UseMessageThreadResult {
 							ok: response.ok,
 							data: (await response.json()) as ReaderThreadResponse,
 						}));
-				if (!cancelled) setMessages(ok ? conversationOf(data) : []);
+				const conversation = ok ? conversationOf(data) : [];
+				if (ok) rememberConversation(messageId, conversation, sessionKey);
+				if (!cancelled) setMessages(conversation);
 			} catch {
 				if (!cancelled) setMessages([]);
 			} finally {

@@ -6,6 +6,8 @@ import { endReloadReturn } from "@/components/reload-return-utils";
 import { forgetLoadedAvatars } from "@/components/progressive-avatar-image-utils";
 import { clearAppBadge } from "@/lib/app-badge-utils";
 import { changesCurrentAccount } from "./client-utils";
+import { canResend, requestStepUp } from "./step-up-client";
+import { isStepUpRequired } from "./step-up-utils";
 import type { AuthFetchOptions, AuthSessionChangedDetail, AuthSessionResponse } from "./client-types";
 
 // The session token lives only in the httpOnly ep_session cookie. The browser keeps
@@ -64,12 +66,28 @@ export function getAuthHeaders(headers?: HeadersInit): Headers {
 	return nextHeaders;
 }
 
+/** The step-up challenge a 403 carries, read from a copy so the caller can still read the body. */
+async function stepUpChallengeOf(response: Response) {
+	if (response.status !== 403 || !response.headers.get("Content-Type")?.includes("application/json")) return null;
+	const body: unknown = await response
+		.clone()
+		.json()
+		.catch(() => null);
+	return isStepUpRequired(body) ? body.stepUp : null;
+}
+
 export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions = {}): Promise<Response> {
-	const { redirectOnUnauthorized = true, headers, ...requestInit } = init;
+	const { redirectOnUnauthorized = true, stepUp = true, headers, ...requestInit } = init;
 	const response = await fetch(input, {
 		...requestInit,
 		headers: getAuthHeaders(headers),
 	});
+
+	// A sensitive change needs the person to confirm it is them first: ask once, then send the same request again.
+	if (stepUp && typeof window !== "undefined" && !(input instanceof Request) && canResend(requestInit.body)) {
+		const challenge = await stepUpChallengeOf(response);
+		if (challenge && (await requestStepUp(challenge))) return authFetch(input, { ...init, stepUp: false });
+	}
 
 	if (response.status === 401 && redirectOnUnauthorized && typeof window !== "undefined") {
 		clearClientSessionKey();

@@ -36,7 +36,7 @@ a sheet is a plain element with `data-glass-sheet`: `GlassSheet` itself follows 
 | `GlassToolbar` | The 3.5rem bar at the top of a sheet | `divided` |
 | `GlassListRow` | A two-line row | `lead`, `title`, `text`, `meta`, `aside`, `trailing`, `selected`, `open`, `href` or `onClick` |
 | `GlassSwatch`, `GlassTag` | A picked colour, alone or with a name | `color`, `prefix` (read aloud only) |
-| `GlassNotice` | An inline notice with actions | `tone` (`neutral`, `warn`), `icon`, `term`, `actions` |
+| `GlassNotice` | An inline notice with actions. `warn` (red) is for danger such as phishing, `caution` for what falls short of it. With `fold`, actions wrap under the text and the folded content takes the full width | `tone` (`neutral`, `caution`, `warn`), `icon`, `term`, `actions`, `fold` |
 | `GlassCard` | A card floating on clear glass or the sky | children (`h2`, `p`) |
 | `GlassEmptyState` | What an empty list says | `title`, children, `actions` |
 | `GlassBone` | One bar of a loading placeholder | `className` for the width |

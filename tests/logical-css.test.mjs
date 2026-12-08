@@ -62,6 +62,7 @@ const ALLOWED = [
 		"src/components/mobile-tab-bar.tsx",
 		"src/components/section-nav-sheet.tsx",
 		"src/components/ui/confirm-dialog.tsx",
+		"src/components/step-up/step-up-dialog.tsx",
 		"src/components/ui/dialog.tsx",
 		"src/components/shortcuts/command-palette.tsx",
 		"src/components/compose/compose-frame.ts",

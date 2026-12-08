@@ -163,7 +163,7 @@ export function ContactCard({
 						collisionPadding={8}
 						aria-label={`Contact card for ${displayName}`}
 						data-contact-card
-						className="z-[130] w-[min(20rem,calc(100vw-1rem))] rounded-xl border border-neutral-200 bg-white p-2 text-neutral-900 shadow-lg"
+						className="ui-menu z-[130] w-[min(20rem,calc(100vw-1rem))] rounded-xl border border-neutral-200 bg-white p-2 text-neutral-900 shadow-lg"
 					>
 						<ContactCardHeader
 							mailboxId={mailboxId}

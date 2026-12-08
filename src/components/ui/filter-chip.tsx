@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
  * row (the accent's lightest tint, as every style remaps it) instead of a solid accent.
  */
 const FILTER_CHIP_CLASS =
-	"inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 pointer-coarse:h-11";
+	"ui-chip inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 pointer-coarse:h-11";
 const FILTER_CHIP_ON_CLASS = "bg-blue-100 text-blue-900";
 const FILTER_CHIP_OFF_CLASS = "bg-neutral-100 text-neutral-600 hover:bg-neutral-200 hover:text-neutral-900";
 

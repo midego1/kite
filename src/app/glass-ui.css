@@ -1,0 +1,372 @@
+/* The shared controls and surfaces in the glass design: buttons, fields, tabs, menus, dialogs, the command palette and
+   the page primitives (src/components/ui/). They stay the classic components; each carries a `ui-*` marker class that
+   only this file reads, so the classic design is untouched. The tokens are in glass.css.
+
+   Imported before the screen stylesheets (globals.css). Unlayered, so a rule here beats a utility class on the same
+   element; it keeps a low specificity (`:where`) so that a screen's own rules win over it. A caller that asks for no
+   border, no radius or a fill of its own keeps it (the `:not` exclusions). The rail has its own inks (glass.css). */
+
+:root[data-design="glass"] {
+	/* A hover or highlight that still shows on a near-white surface, where more white would not. */
+	--wash: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+/* ---------- buttons ---------- */
+
+:root[data-design="glass"] :where(.ui-btn:not(.rounded-full, .rounded-none, .rounded-e-none, .rounded-s-none)) {
+	border-radius: var(--r-ctl);
+}
+
+/* The One Gradient Rule: only the primary action of a region. Above the dark theme's and the Kite style's colours for
+   a blue button (globals.css). */
+:root[data-design="glass"] .ui-btn.ui-btn-primary {
+	border: 1px solid var(--edge-primary);
+	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	box-shadow: var(--shadow-primary);
+	color: var(--on-kite);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] .ui-btn.ui-btn-primary:hover {
+	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
+}
+
+:root[data-design="glass"] .ui-btn.ui-btn-primary svg {
+	color: var(--on-kite);
+}
+
+:root[data-design="glass"]
+	:where(.ui-btn-outline:not([data-rail-ink] *, [class*="border-red"], [class*="border-amber"])) {
+	border-color: var(--hair-strong);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"]
+	:where(.ui-btn-outline:not([data-rail-ink] *, [class*="border-red"], [class*="border-amber"]):hover) {
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] :where(.ui-btn-ghost:not([data-rail-ink] *, [class*="bg-"]):hover) {
+	background-color: var(--wash);
+}
+
+/* ---------- fields ---------- */
+
+:root[data-design="glass"] :where(.ui-field:not(.border-0, .border-transparent, [class*="border-none"])),
+:root[data-design="glass"] :where(.ui-field-box) {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--field);
+	box-shadow: inset 0 1px 2px var(--field-shade);
+	color: var(--ink);
+}
+
+/* The search boxes carry a page fill, which each style and dark mode recolour with more weight than one class. */
+:root[data-design="glass"][data-design] .ui-field-box.ui-field-box:not(:focus-within) {
+	background-color: var(--field);
+}
+
+:root[data-design="glass"] :where(.ui-field)::placeholder {
+	color: var(--ink-2);
+	opacity: 1;
+}
+
+/* A select's field is the box around its trigger. */
+:root[data-design="glass"]
+	:where(.ui-field:not(.border-0, .border-transparent, [class*="border-none"])):is(
+		:focus-visible,
+		:has(> button:focus-visible)
+	),
+:root[data-design="glass"][data-design] .ui-field-box.ui-field-box:focus-within {
+	border-color: var(--indigo);
+	background-color: var(--field-focus);
+	outline: 2px solid var(--indigo);
+	outline-offset: 0;
+	--tw-ring-shadow: 0 0 transparent;
+}
+
+/* ---------- filter chips ---------- */
+
+/* As with the search boxes, the idle chip's grey fill is recoloured per style, so this needs the weight to win. */
+:root[data-design="glass"][data-design] .ui-chip.ui-chip {
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	box-shadow: inset 0 0 0 1px var(--hair-strong);
+	color: var(--ink);
+}
+
+:root[data-design="glass"][data-design] .ui-chip.ui-chip:hover {
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"][data-design] .ui-chip.ui-chip:is([aria-pressed="true"], [aria-current="page"]) {
+	background-color: var(--segment-on);
+	box-shadow: inset 0 0 0 1px var(--indigo);
+}
+
+/* ---------- tabs and segmented choices ---------- */
+
+:root[data-design="glass"] :where(.ui-segmented) {
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--segment-track);
+}
+
+:root[data-design="glass"] :where(.ui-segment) {
+	border-radius: var(--r-seg);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] :where(.ui-segment:hover) {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] .ui-segment:where([data-state="active"], [aria-checked="true"], [aria-current="page"]) {
+	background-color: var(--segment-on);
+	box-shadow: 0 1px 3px var(--segment-shade);
+	color: var(--ink);
+}
+
+/* ---------- surfaces that float: menus, dialogs, sheets, the palette ---------- */
+
+/* Nearly solid, so no blur of their own: nothing behind them has to be read, and a menu costs no extra repaint. */
+:root[data-design="glass"] :where([role="menu"], .ui-menu):where(:not(.rounded-t-2xl)) {
+	border-radius: var(--r-float);
+}
+
+:root[data-design="glass"] :where([role="menu"], .ui-menu) {
+	border: 1px solid var(--edge);
+	background-color: var(--glass-float);
+	box-shadow:
+		var(--lit-float),
+		0 18px 40px -16px var(--shade-float),
+		0 4px 12px -6px var(--shade-float);
+	color: var(--ink);
+	--glass-text-neutral-400: var(--ink-2);
+	--glass-text-neutral-500: var(--ink-2);
+}
+
+/* A white block inside a menu (the account menu's cards) is a shade of the menu, in the dark theme too. */
+:root[data-design="glass"] :where([role="menu"], .ui-menu) :where(.bg-white) {
+	background-color: var(--wash);
+}
+
+/* A light theme's hairline around a floating surface, so its edge shows on a white sheet too. */
+:root[data-design="glass"]:not(.dark) :where([role="menu"], .ui-menu, .ui-dialog) {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"]
+	:where([role="menu"], .ui-menu)
+	:where([role^="menuitem"], [role="option"]):is(:hover, :focus-visible, [data-highlighted]):not(
+		:disabled,
+		[data-disabled]
+	),
+:root[data-design="glass"] :where(.ui-menu [role="option"][aria-selected="true"]:not([data-state])) {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] :where(.ui-dialog) {
+	border: 1px solid var(--edge);
+	background-color: var(--glass-float);
+	box-shadow:
+		var(--lit-float),
+		0 30px 70px -20px var(--shade-float);
+	color: var(--ink);
+	--glass-text-neutral-400: var(--ink-2);
+	--glass-text-neutral-500: var(--ink-2);
+}
+
+/* A dialog drawn as a drawer keeps its square side. */
+:root[data-design="glass"] :where(.ui-dialog:not(.rounded-none)) {
+	border-radius: var(--r-pane);
+}
+
+:root[data-design="glass"] :where(.ui-dialog-title) {
+	color: var(--ink);
+	font-weight: 700;
+}
+
+/* The screenshot viewer asks for a darker one. */
+:root[data-design="glass"] :where(.dialog-overlay:not([class*="bg-black/70"])) {
+	background-color: var(--scrim);
+}
+
+/* The rail's drawer is drawn by glass.css; any other sheet is a floating one. */
+:root[data-design="glass"] :where(.sheet-content:not(.glass-drawer)) {
+	background-color: var(--glass-float);
+	box-shadow: 0 30px 70px -20px var(--shade-float);
+	color: var(--ink);
+	--glass-text-neutral-400: var(--ink-2);
+	--glass-text-neutral-500: var(--ink-2);
+}
+
+/* The command palette: the search bar and the results, each its own floating surface from 768px. */
+:root[data-design="glass"] :where(.ui-palette-bar, .ui-palette-panel) {
+	border-color: var(--edge);
+	background-color: var(--glass-float);
+	color: var(--ink);
+	--glass-text-neutral-400: var(--ink-2);
+	--glass-text-neutral-500: var(--ink-2);
+}
+
+@media (min-width: 768px) {
+	:root[data-design="glass"] :where(.ui-palette-bar, .ui-palette-panel) {
+		border-radius: var(--r-pane);
+	}
+}
+
+:root[data-design="glass"] :where(.ui-palette-side) {
+	border-color: var(--hair);
+	background-color: transparent;
+}
+
+:root[data-design="glass"] :where(.ui-palette-side) :where([role="tab"][aria-selected="true"]) {
+	border-color: var(--hair-strong);
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] :where(.ui-palette-panel [role="option"]) {
+	border-radius: var(--r-ctl);
+}
+
+:root[data-design="glass"] :where(.ui-palette-panel [role="option"][aria-selected="true"]) {
+	background-color: var(--wash);
+	box-shadow: inset 0 0 0 1px var(--hair);
+}
+
+:root[data-design="glass"] :where(.ui-palette-foot) {
+	border-color: var(--hair);
+	background-color: transparent;
+}
+
+/* ---------- page primitives ---------- */
+
+:root[data-design="glass"] :where(.ui-page-title) {
+	color: var(--ink);
+	font-size: 1.625rem;
+	font-weight: 700;
+	line-height: 1.25;
+}
+
+:root[data-design="glass"] :where(.ui-section-title) {
+	color: var(--ink);
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.3;
+}
+
+:root[data-design="glass"] :where(.ui-card:not([class*="bg-["], [class*="border-red"])) {
+	border-color: var(--hair);
+	border-radius: var(--r-float);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] :where(.ui-card, .ui-list) > * {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] :where(a.ui-card:hover) {
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] :where(.ui-list) {
+	border-color: var(--hair);
+	background-color: var(--chip);
+}
+
+@media (min-width: 768px) {
+	:root[data-design="glass"] :where(.ui-list) {
+		border-radius: var(--r-float);
+	}
+}
+
+:root[data-design="glass"] :where(.ui-list-row) {
+	background-color: transparent;
+}
+
+:root[data-design="glass"] :where(a.ui-list-row:hover) {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] :where(.ui-setting-row) {
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	box-shadow: inset 0 0 0 1px var(--hair);
+}
+
+:root[data-design="glass"] :where(.ui-table-head) {
+	border-color: var(--hair);
+	background-color: var(--wash);
+}
+
+/* Sticky, with the page scrolling under it, so it is solid. */
+:root[data-design="glass"] :where(.panel-header) {
+	border-color: var(--hair);
+	background-color: var(--glass-float);
+}
+
+:root[data-design="glass"] :where(.ui-empty) {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-float);
+}
+
+:root[data-design="glass"] :where(.ui-empty-icon) {
+	border-color: var(--hair-strong);
+	background-color: var(--chip);
+}
+
+/* Notices, in the reader notice's three washes; success keeps its green. */
+:root[data-design="glass"] :where(.ui-notice) {
+	border-radius: var(--r-ctl);
+}
+
+:root[data-design="glass"] .ui-notice:where(.ui-notice-info) {
+	border-color: var(--hair-strong);
+	background-color: var(--notice-wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] .ui-notice:where(.ui-notice-warning) {
+	border-color: var(--caution);
+	background-color: var(--caution-wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] .ui-notice:where(.ui-notice-warning) > svg {
+	color: var(--caution);
+}
+
+:root[data-design="glass"] .ui-notice:where(.ui-notice-error) {
+	border-color: var(--warn);
+	background-color: var(--warn-wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] .ui-notice:where(.ui-notice-error) > svg {
+	color: var(--warn);
+}
+
+:root[data-design="glass"] :where(.ui-badge:not(.rounded-full)) {
+	border-radius: var(--r-key);
+}
+
+:root[data-design="glass"] :where(.ui-badge-secondary:not([class*="bg-amber"])) {
+	border-color: var(--hair);
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] :where(.ui-badge-outline) {
+	border-color: var(--hair-strong);
+}
+
+/* ---------- where glass cannot be glass, and still motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-design="glass"] :where(.ui-btn, .ui-field, .ui-segment, .ui-chip) {
+		transition: none;
+	}
+}

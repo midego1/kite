@@ -17,7 +17,7 @@ import {
 	Strikethrough,
 	Underline,
 } from "lucide-react";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useStoredState } from "@/hooks/use-stored-state";
 import { autolinkBeforeCaret, linkHtml } from "@/lib/email/linkify-dom-utils";
@@ -121,7 +121,7 @@ export function RichTextEditor({
 	footerContent,
 }: RichTextEditorProps) {
 	const t = useT();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const formattingId = useId();
 	const [formattingOpen, setFormattingOpen] = useStoredState(FORMATTING_OPEN_KEY, false);
 	const editorRef = useRef<HTMLDivElement | null>(null);

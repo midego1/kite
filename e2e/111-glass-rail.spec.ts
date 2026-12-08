@@ -495,13 +495,15 @@ test("below 1024px the rail is a drawer that opens and closes by keyboard", asyn
 	await assistant.getByRole("button", { name: "Close assistant" }).click();
 	await expect(assistant).toHaveCount(0);
 
-	// A classic page in the same shell has its sidebar beside it again, and back on a mail view it is a drawer.
+	// A page outside the mail views keeps the drawer, opened from the frame's own header, which has New message too.
 	await menu.click();
 	await drawer.getByRole("link", { name: "Calendar", exact: true }).click();
 	await expect(page).toHaveURL(/\/calendar/);
+	await expect(menu).toHaveCount(1);
+	await expect(rail(page)).toHaveCount(0);
 	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
-	await expect(page.locator("[data-glass-sheet]")).toHaveCount(0);
-	await page
+	await menu.click();
+	await drawer
 		.getByRole("link", { name: /^Inbox/ })
 		.first()
 		.click();

@@ -408,7 +408,7 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 							? ({ "--menu-bottom": `${anchor.bottom}px`, "--menu-max": `${anchor.maxHeight}px` } as CSSProperties)
 							: undefined
 					}
-					className={`absolute end-0 top-14 z-90 data-[placement=sidebar]:fixed data-[placement=sidebar]:start-3 data-[placement=sidebar]:end-auto data-[placement=sidebar]:top-auto data-[placement=sidebar]:bottom-[var(--menu-bottom)] data-[placement=sidebar]:max-h-[var(--menu-max)] data-[placement=sidebar]:z-[200] w-[360px] overflow-hidden rounded-xl border border-neutral-200 bg-[#eef3fb] p-2 shadow-lg shadow-neutral-900/20 max-h-[82vh] overflow-y-auto`}
+					className={`ui-menu absolute end-0 top-14 z-90 data-[placement=sidebar]:fixed data-[placement=sidebar]:start-3 data-[placement=sidebar]:end-auto data-[placement=sidebar]:top-auto data-[placement=sidebar]:bottom-[var(--menu-bottom)] data-[placement=sidebar]:max-h-[var(--menu-max)] data-[placement=sidebar]:z-[200] w-[360px] overflow-hidden rounded-xl border border-neutral-200 bg-[#eef3fb] p-2 shadow-lg shadow-neutral-900/20 max-h-[82vh] overflow-y-auto`}
 				>
 					<div className="rounded-lg bg-white px-5 py-5">
 						<div className="flex items-center gap-4">

@@ -9,7 +9,7 @@ import { getMessageDragData } from "@/lib/messages/drag-utils";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useSelectedMailbox } from "./mailbox-provider";
 import { useSidebar } from "./sidebar-state";
-import { useGlassInbox } from "./glass/use-glass-inbox";
+import { useGlass } from "./glass/use-glass-inbox";
 import { railTint } from "./glass/rail-utils";
 import { useCompose } from "./compose/compose-context";
 import { Tooltip } from "./ui/tooltip";
@@ -67,7 +67,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const { openComposer } = useCompose();
 	const { mailboxScope } = useSelectedMailbox();
 	const { minimal, setMobileOpen } = useSidebar();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const [dragOver, setDragOver] = useState(false);
 	const [navigationProgress, setNavigationProgress] = useState<number | null>(null);
 

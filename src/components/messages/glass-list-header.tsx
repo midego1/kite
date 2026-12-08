@@ -1,6 +1,7 @@
 "use client";
 
 import clsx from "clsx";
+import { DrawerComposeButton } from "@/components/glass/drawer-compose-button";
 import { DrawerMenuButton } from "@/components/glass/drawer-menu-button";
 import { GlassToolbar } from "@/components/glass/kit/glass-toolbar";
 import { useMailSearch } from "@/components/mail-search/mail-search-context";
@@ -15,13 +16,7 @@ import { GlassViewSwitch } from "./glass-view-switch";
 import { ListActionsMenu } from "./list-actions-menu";
 import { MessageListChips } from "./message-list-chips";
 import { withoutChipTerms } from "./message-list-chips-utils";
-import {
-	DrawerComposeButton,
-	DoneSelectingButton,
-	SearchNotes,
-	SelectAllCheckbox,
-	SelectionToolbar,
-} from "./message-list-header";
+import { DoneSelectingButton, SearchNotes, SelectAllCheckbox, SelectionToolbar } from "./message-list-header";
 import type { MessageListHeaderProps } from "./message-list-header-types";
 import { folderTitle } from "./utils";
 

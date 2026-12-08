@@ -145,11 +145,11 @@ export function SectionNav({ mode: modeProp }: { mode?: NavMode }) {
 						<ArrowLeft className="h-4 w-4 rtl:-scale-x-100" />
 					</Link>
 				</Tooltip>
-				<h2 className="min-w-0 truncate text-base font-medium text-neutral-900">{title}</h2>
+				<h2 className="ui-section-title min-w-0 truncate text-base font-medium text-neutral-900">{title}</h2>
 			</div>
 			<div className="flex shrink-0 flex-col gap-2 px-3 pt-3">
 				<PageSearchInput />
-				<label className="flex h-9 md:hidden items-center gap-2 rounded-lg border border-neutral-200 bg-[#f6f8fc] px-3 text-sm text-neutral-500 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/20">
+				<label className="ui-field-box flex h-9 md:hidden items-center gap-2 rounded-lg border border-neutral-200 bg-[#f6f8fc] px-3 text-sm text-neutral-500 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/20">
 					<Search className="h-4 w-4 shrink-0" />
 					<input
 						type="search"

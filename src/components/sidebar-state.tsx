@@ -12,7 +12,7 @@ import {
 	setColumnWidthChosen,
 } from "./column-width-preferences";
 import { isMobileViewport, useIsCompactWidth, useIsDrawerWidth, useIsMobile } from "./sidebar-mobile-utils";
-import { useGlassInbox } from "./glass/use-glass-inbox";
+import { useGlass } from "./glass/use-glass-inbox";
 import { readInitialSidebarMinimal, saveInitialSidebarMinimal, syncInitialSidebarWidth } from "./sidebar-state-utils";
 import type { SidebarProviderProps, SidebarState } from "./sidebar-state-types";
 
@@ -54,7 +54,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const [toggleInListHeader, setToggleInListHeader] = useState(false);
 	const [menuOverResizeHandle, setMenuOverResizeHandle] = useState(false);
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const narrow = useIsDrawerWidth();
 	const drawer = mobileOverlay && !mobile && glass && narrow;
 	const shownWidth = useShownSidebarWidth(glass, width, widthChosen);

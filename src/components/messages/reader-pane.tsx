@@ -3,6 +3,7 @@
 import clsx from "clsx";
 import { useEffect, useRef } from "react";
 import { GlassSheet } from "@/components/glass/glass-sheet";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { UpdateNoticeReader } from "@/components/update-notice-reader";
 import { closeUpdateReader, useUpdateReaderOpen } from "@/components/update-notice-store";
 import { MessageReader } from "@/app/(dashboard)/inbox/[messageId]/message-reader";
@@ -64,6 +65,8 @@ export function ReaderPane({
 	split,
 }: ReaderPaneProps) {
 	const open = !!visibleMessageId || updateReaderOpen;
+	// Only the redrawn mail views have an empty state made for clear glass; elsewhere the classic one needs the frost.
+	const redrawn = useGlassInbox();
 	return (
 		<MessageListVisibilityContext.Provider value={visibility}>
 			<ListSelectionContext.Provider value={selectedCount}>
@@ -72,7 +75,7 @@ export function ReaderPane({
 						<GlassSheet
 							as="section"
 							// Frosted while there is something to read, clear glass with nothing open (`glass-reader.css`).
-							depth={open ? "near" : "clear"}
+							depth={open || !redrawn ? "near" : "clear"}
 							data-glass-reader={split ? "split" : "single"}
 							// In one column it lies on the page's own sheet.
 							enabled={split}

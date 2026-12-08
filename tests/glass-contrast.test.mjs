@@ -45,7 +45,7 @@ function flatten(source) {
 }
 
 const parsed = flatten(css.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, ""));
-const LIGHT = ':root[data-inbox="glass"]';
+const LIGHT = ':root[data-design="glass"]';
 const NIGHT = `${LIGHT}.dark`;
 
 /** The custom properties in force for a theme, with the phone or fallback overrides on top when asked. */

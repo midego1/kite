@@ -63,7 +63,7 @@ function AccountViewItem({ entry, active, onOpen }: { entry: AccountViewEntry; a
 						sideOffset={4}
 						collisionPadding={8}
 						aria-label={t("Colour for {name}", { name: entry.label })}
-						className="z-[130] w-56 rounded-xl border border-neutral-200 bg-white p-3 shadow-lg"
+						className="ui-menu z-[130] w-56 rounded-xl border border-neutral-200 bg-white p-3 shadow-lg"
 					>
 						<p className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">{t("Icon colour")}</p>
 						<LabelColorPicker

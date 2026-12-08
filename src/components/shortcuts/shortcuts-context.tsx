@@ -21,7 +21,7 @@ import { useHotkeys } from "./use-hotkeys";
 import { ShortcutsHelpDialog } from "./shortcuts-help-dialog";
 import { useShortcutsEnabled } from "./use-shortcuts-enabled";
 import { withMailKeyHints } from "./mail-key-hints-utils";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
 
 interface ShortcutsContextValue {
@@ -163,7 +163,7 @@ export function ShortcutsProvider({
 	}, [commands, perform, customShortcuts]);
 
 	useHotkeys(baseShortcuts, { enabled: shortcutsEnabled && !shortcutsPreferenceLoading });
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const rtl = useInterfaceDirection() === "rtl";
 	const helpShortcuts = useMemo(() => withMailKeyHints(baseShortcuts, glass, rtl), [baseShortcuts, glass, rtl]);
 

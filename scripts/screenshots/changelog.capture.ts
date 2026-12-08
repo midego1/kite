@@ -564,6 +564,18 @@ async function openCalendarSubscribe(page: Page): Promise<Locator> {
 
 const SHOTS: Shot[] = [
 	{
+		// Settings in the new design: the same sky and rail, the menu and the page as sheets of glass.
+		name: "2026-12-08-glass-settings",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/settings/appearance?inbox=glass");
+			await expect(page.getByRole("switch", { name: "New inbox design (preview)" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
 		// The composer marks an address that bounced before; Send asks once before sending to it.
 		name: "2026-12-08-bounced-address-light",
 		theme: "light",

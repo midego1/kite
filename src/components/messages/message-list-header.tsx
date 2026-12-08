@@ -1,8 +1,8 @@
 "use client";
 
 import { useLayoutEffect } from "react";
-import { PanelLeft, SquarePen } from "lucide-react";
-import { useCompose } from "@/components/compose/compose-context";
+import { PanelLeft } from "lucide-react";
+import { DrawerComposeButton } from "@/components/glass/drawer-compose-button";
 import { DrawerMenuButton } from "@/components/glass/drawer-menu-button";
 import { MailSearchInput } from "@/components/mail-search/mail-search-input";
 import { useSidebar } from "@/components/sidebar-state";
@@ -18,29 +18,6 @@ import type { MessageListHeaderProps } from "./message-list-header-types";
 import { MessageListChips } from "./message-list-chips";
 import { folderTitle, getSelectionToolbarFolder } from "./utils";
 import { useT } from "@/lib/i18n/use-t";
-
-/** New message beside the list while the rail, which holds it, is a drawer. Phones have the floating button instead. */
-export function DrawerComposeButton() {
-	const t = useT();
-	const { drawer } = useSidebar();
-	const { openComposer } = useCompose();
-	if (!drawer) return null;
-	return (
-		<Tooltip label={t("Compose new email")}>
-			<Button
-				type="button"
-				variant="ghost"
-				size="sm"
-				data-glass-compose=""
-				aria-label={t("Compose new email")}
-				onClick={() => openComposer()}
-				className="h-8 w-8 shrink-0 p-0 pointer-coarse:h-11 pointer-coarse:w-11 max-md:hidden"
-			>
-				<SquarePen className="h-4 w-4" />
-			</Button>
-		</Tooltip>
-	);
-}
 
 /**
  * Zero's panel icon at the left of the title: collapses the expanded sidebar to its icon rail (desktop only). It

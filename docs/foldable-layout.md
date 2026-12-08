@@ -172,6 +172,6 @@ Tailwind `pointer-coarse:` variant (`@media (pointer: coarse)`) is how the app t
   `appleWebApp: { capable: true }`, a phone can run the page from its home screen without browser chrome today,
   ahead of a full installable PWA (a manifest and a service worker are unplanned, see `ROADMAP.md`). It is a
   page-wide meta tag, so it also makes a left or right inset real (a landscape phone's notch, a device's rounded
-  corners) wherever Kite had none before: the dashboard shell's own root pads for `safe-area-inset-left`/`-right`
-  (`dashboard-shell.tsx`, `dashboard-section-shell.tsx`), physical by nature like the insets at the bottom
+  corners) wherever Kite had none before: the app frame's root pads for `safe-area-inset-left`/`-right`
+  (`src/app/(dashboard)/shell-frame.tsx`), physical by nature like the insets at the bottom
   (`tests/logical-css.test.mjs`'s `ALLOWED` list).

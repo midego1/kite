@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "./glass.css";
 @import "./glass-kit.css";
+@import "./glass-ui.css";
+@import "./glass-shell.css";
 @import "./glass-list.css";
 @import "./glass-reader.css";
 @import "./glass-compose.css";

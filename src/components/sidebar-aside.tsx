@@ -6,7 +6,7 @@ import { useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { dropDrawerHandoff, runDrawerHandoff } from "./glass/drawer-handoff-utils";
 import { GlassSheet } from "./glass/glass-sheet";
-import { useGlassInbox } from "./glass/use-glass-inbox";
+import { useGlass } from "./glass/use-glass-inbox";
 import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
 import { holdMenuButtonFocus, menuButton, menuButtonNavigated } from "./menu-button-focus";
 import { useSidebar } from "./sidebar-state";
@@ -28,7 +28,7 @@ function afterClose() {
 export function SidebarAside({ children, className }: { children: ReactNode; className?: string }) {
 	const t = useT();
 	const { mobile, mobileOpen, setMobileOpen } = useSidebar();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const pathname = usePathname();
 
 	// An effect on the path runs once the new page is committed.

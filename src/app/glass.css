@@ -1,6 +1,7 @@
-/* The glass inbox (design preview, chosen by the `inboxDesign` layout preference): its fonts and design tokens.
-   `data-inbox="glass"` is on <html> only while it is chosen (inbox-design-utils.ts), and every rule here is scoped
-   to it, so the classic design is untouched. Components use the Tailwind names from the @theme block at the end
+/* The glass design (preview, chosen by the `inboxDesign` layout preference): its fonts and design tokens.
+   `data-design="glass"` is on <html> only while it is chosen, on every signed-in page (inbox-design-utils.ts), and
+   every rule here is scoped to it, so the classic design is untouched. The mail views also carry `data-inbox`, which
+   their own stylesheets use (glass-list.css, glass-reader.css, glass-lanes.css). Components use the Tailwind names from the @theme block at the end
    (`bg-glass-list`, `text-glass-ink`, `rounded-glass-pane`), which have no value elsewhere. The design follows the
    theme: the light values come first, the night variant overrides them under `.dark` (theme-utils.ts).
    A public page, which has no design preference, takes the same tokens, sky and sheets by putting
@@ -195,7 +196,7 @@
 		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
 }
 
-:root[data-inbox="glass"],
+:root[data-design="glass"],
 [data-glass-scope] {
 	/* Ink */
 	--ink: oklch(0.24 0.06 272);
@@ -329,31 +330,31 @@
 
 /* The sky on the page itself, so it is there from the first paint: the drifting layers arrive with their own chunk.
    The body's own colour would lie over the sky's negative layer. */
-:root[data-inbox="glass"] {
+:root[data-design="glass"] {
 	background-color: var(--sky-base);
 	background-image: var(--sky-gradient);
 	background-attachment: fixed;
 }
 
-:root[data-inbox="glass"][dir="rtl"],
+:root[data-design="glass"][dir="rtl"],
 :root[dir="rtl"] [data-glass-scope] {
 	--sky-angle: 248deg;
 }
 
-:root[data-inbox="glass"] body {
+:root[data-design="glass"] body {
 	background: transparent;
 }
 
 /* "Match style" means Fira Sans here, also for the interface around a "Text only" dyslexia-friendly font. Any
    other Font choice, and that one used "Everywhere", still wins. */
-:root[data-inbox="glass"]:not([data-font]),
-:root[data-inbox="glass"][data-font="opendyslexic"]:not([data-font-scope="everywhere"]) {
+:root[data-design="glass"]:not([data-font]),
+:root[data-design="glass"][data-font="opendyslexic"]:not([data-font-scope="everywhere"]) {
 	--font-ui: var(--sans);
 }
 
 /* Kite's phone breakpoint (`md`), not the prototype's 700px. */
 @media (max-width: 767px) {
-	:root[data-inbox="glass"],
+	:root[data-design="glass"],
 	[data-glass-scope] {
 		--gap: 0.5rem;
 		--r-pane: 1rem;
@@ -366,7 +367,7 @@
 
 /* The dark theme: the same sheets as smoked glass at stepped opacity, light ink, and the sky after dusk (deep indigo
    to violet, no coral). HTML mail keeps its own white card. */
-:root[data-inbox="glass"].dark,
+:root[data-design="glass"].dark,
 :root.dark [data-glass-scope] {
 	--ink: oklch(0.96 0.012 272);
 	--ink-2: oklch(0.82 0.035 272);
@@ -431,7 +432,7 @@
 }
 
 @media (max-width: 767px) {
-	:root[data-inbox="glass"].dark,
+	:root[data-design="glass"].dark,
 	:root.dark [data-glass-scope] {
 		--glass-list: oklch(0.21 0.045 275 / 0.82);
 	}
@@ -440,12 +441,12 @@
 /* ---------- the sky ---------- */
 
 /* The sky lies on a negative layer, behind the app's frame, whose own colour would hide it and the sheets. */
-:root[data-inbox="glass"] [data-app-frame] {
+:root[data-design="glass"] [data-app-frame] {
 	background-color: transparent !important;
 }
 
 /* Behind everything on the page: the sheets' negative layers come after it and the content after those. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky {
+:is(:root[data-design="glass"], [data-glass-scope]) .glass-sky {
 	position: fixed;
 	inset: 0;
 	z-index: -10;
@@ -454,13 +455,13 @@
 	background: var(--sky-base);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-gradient {
+:is(:root[data-design="glass"], [data-glass-scope]) .glass-sky-gradient {
 	position: absolute;
 	inset: 0;
 	background: var(--sky-gradient);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-warm {
+:is(:root[data-design="glass"], [data-glass-scope]) .glass-sky-warm {
 	position: absolute;
 	inset-inline-end: -18vmax;
 	bottom: -22vmax;
@@ -470,7 +471,7 @@
 	background: radial-gradient(closest-side, var(--sky-warm), var(--sky-warm-edge) 55%, transparent);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-deep {
+:is(:root[data-design="glass"], [data-glass-scope]) .glass-sky-deep {
 	position: absolute;
 	inset-inline-start: -22vmax;
 	top: -26vmax;
@@ -481,21 +482,21 @@
 }
 
 /* Drawn left to right and flipped as a whole when the interface mirrors (the gradient turns with --sky-angle). */
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-mirror {
+:is(:root[data-design="glass"], [data-glass-scope]) .glass-sky-mirror {
 	position: absolute;
 	inset: 0;
 	overflow: hidden;
 	direction: ltr;
 }
 
-:root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror,
+:root[data-design="glass"][dir="rtl"] .glass-sky-mirror,
 :root[dir="rtl"] [data-glass-scope] .glass-sky-mirror {
 	scale: -1 1;
 }
 
 /* One pixel of the canvas per cell, scaled up (pixel-sky-runtime.ts sizes it from its parent). Out of the layout, so
    it can arrive late or change size without moving anything. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) .pixel-sky {
+:is(:root[data-design="glass"], [data-glass-scope]) .pixel-sky {
 	position: absolute;
 	inset-block-start: 0;
 	inset-inline-start: 0;
@@ -528,14 +529,14 @@
 
 /* The sky flies its own kite. The command center's would keep every sheet's blur being redrawn while the sky is
    still or paused. */
-:root[data-inbox="glass"] .command-center-kite,
-:root[data-inbox="glass"] .command-center-tail {
+:root[data-design="glass"] .command-center-kite,
+:root[data-design="glass"] .command-center-tail {
 	animation: none;
 }
 
 /* ---------- sheets of glass, far to near (`glass-sheet.tsx`) ---------- */
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet] {
 	--sheet-fill: var(--glass-list);
 	--sheet-backdrop: blur(var(--blur)) saturate(1.6);
 	--sheet-light: var(--lit);
@@ -548,7 +549,7 @@
 /* The classic content's faint greys do not carry on glass: its secondary text and outlines take the design's inks
    until the content is drawn for the glass itself. Text and border utilities only (see the @theme block at the end),
    so tracks, skeletons and dots keep their fills. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet] {
 	--glass-text-neutral-300: var(--mark);
 	--glass-text-neutral-400: var(--ink-2);
 	--glass-text-neutral-500: var(--ink-2);
@@ -559,14 +560,14 @@
 
 /* An unchecked switch keeps its pale classic track, which on its own is lost against the glass: it gets an edge.
    `outline`, so the focus ring (a shadow) is still drawn. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] [role="switch"][data-state="unchecked"] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet] [role="switch"][data-state="unchecked"] {
 	outline: 1px solid var(--mark);
 	outline-offset: -1px;
 }
 
 /* The surface lies on its own layer under the content, so the blur does not turn the sheet into the containing
    block of the fixed menus and overlays inside it. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 	content: "";
 	position: absolute;
 	inset: 0;
@@ -579,24 +580,24 @@
 	pointer-events: none;
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="far"] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet="far"] {
 	--sheet-fill: var(--glass-rail);
 	--sheet-light: var(--lit-rail);
 	border-color: var(--edge-dark);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="near"] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet="near"] {
 	--sheet-fill: var(--glass-reader);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="clear"] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet="clear"] {
 	--sheet-fill: var(--glass-clear);
 	--sheet-backdrop: saturate(1.2) brightness(1.03);
 	--sheet-light: var(--lit-clear);
 	border-color: var(--edge-clear);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="float"] {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet="float"] {
 	--sheet-fill: var(--glass-float);
 	--sheet-backdrop: blur(36px) saturate(1.7);
 	--sheet-light: var(--lit-float);
@@ -606,14 +607,26 @@
 }
 
 /* A page that draws panes of its own (the split list and reader) is not a sheet itself. */
-:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]:has([data-reading-pane], [data-page-panels]) {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]:has([data-reading-pane]) {
 	border-width: 0;
 	box-shadow: none;
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope])
-	[data-glass-sheet]:has([data-reading-pane], [data-page-panels])::before {
+:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]:has([data-reading-pane])::before {
 	content: none;
+}
+
+/* The same for a page with panels (Settings, Admin, Drive, Calendar), whose panels are only drawn from 768px: on a
+   phone the page keeps its sheet. */
+@media (min-width: 768px) {
+	:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]:has([data-page-panels]) {
+		border-width: 0;
+		box-shadow: none;
+	}
+
+	:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]:has([data-page-panels])::before {
+		content: none;
+	}
 }
 
 /* ---------- the smoked rail (`dashboard-nav.tsx`) ---------- */
@@ -621,7 +634,7 @@
 /* The rail's own content is drawn for dark glass in both themes: inside `data-rail-ink` the classic palette is
    remapped to light inks and white fills, the way the dark theme remaps it. Light surfaces that open inside the rail
    (the account menu, the notices) are left outside it and keep the theme's colours. */
-:root[data-inbox="glass"] [data-rail-ink] {
+:root[data-design="glass"] [data-rail-ink] {
 	color: var(--on-dark);
 	color-scheme: dark;
 	--color-neutral-50: var(--rail-fill);
@@ -654,14 +667,14 @@
 	--mark: var(--rail-mark);
 }
 
-:root[data-inbox="glass"] [data-rail-ink]:focus-visible,
-:root[data-inbox="glass"] [data-rail-ink] :focus-visible {
+:root[data-design="glass"] [data-rail-ink]:focus-visible,
+:root[data-design="glass"] [data-rail-ink] :focus-visible {
 	outline: 2px solid var(--on-dark);
 	outline-offset: 2px;
 }
 
 /* The one primary action: the kite gradient. */
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-primary] {
+:root[data-design="glass"] [data-rail-ink] [data-rail-primary] {
 	height: var(--control-touch);
 	border-color: rgb(255 255 255 / 0.7);
 	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
@@ -669,23 +682,23 @@
 	font-weight: 700;
 }
 
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-primary]:hover {
+:root[data-design="glass"] [data-rail-ink] [data-rail-primary]:hover {
 	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
 }
 
 /* The same primary action in the list's header, while the rail is a drawer. */
-:root[data-inbox="glass"] [data-glass-compose] {
+:root[data-design="glass"] [data-glass-compose] {
 	border: 1px solid rgb(255 255 255 / 0.7);
 	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
 	color: var(--on-kite);
 }
 
-:root[data-inbox="glass"] [data-glass-compose]:hover {
+:root[data-design="glass"] [data-glass-compose]:hover {
 	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
 }
 
 /* The folder on screen is the one bright pill. */
-:root[data-inbox="glass"] [data-rail-ink] a[aria-current="page"] {
+:root[data-design="glass"] [data-rail-ink] a[aria-current="page"] {
 	background-color: var(--rail-pill);
 	box-shadow: 0 6px 14px -8px var(--shade-float);
 	color: var(--rail-pill-ink);
@@ -698,20 +711,20 @@
 	--rail-swatch-toward: #000;
 }
 
-:root[data-inbox="glass"] [data-rail-ink] a[aria-current="page"] > span {
+:root[data-design="glass"] [data-rail-ink] a[aria-current="page"] > span {
 	font-weight: inherit;
 }
 
 /* A mailbox is a filter on what is listed, not a place: the chosen one is a lighter fill with an edge. */
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-mailbox] {
+:root[data-design="glass"] [data-rail-ink] [data-rail-mailbox] {
 	border: 1px solid transparent;
 }
 
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-mailbox]:hover {
+:root[data-design="glass"] [data-rail-ink] [data-rail-mailbox]:hover {
 	background-color: var(--rail-fill);
 }
 
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-mailbox][aria-pressed="true"] {
+:root[data-design="glass"] [data-rail-ink] [data-rail-mailbox][aria-pressed="true"] {
 	border-color: var(--rail-edge);
 	background-color: var(--rail-chosen);
 	font-weight: 700;
@@ -720,14 +733,14 @@
 }
 
 /* A swatch keeps a light edge, which carries its 3:1 whatever colour was chosen. */
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-swatch] {
+:root[data-design="glass"] [data-rail-ink] [data-rail-swatch] {
 	border-radius: var(--r-swatch);
 	box-shadow: 0 0 0 1px var(--rail-mark);
 }
 
 /* The expanded rail's measures. The menu is the classic one; what it insets, spaces or sizes differently is named by
    data attributes (`data-nav-*`), so a changed utility class cannot silently drop a rule. */
-:root[data-inbox="glass"] .glass-brand {
+:root[data-design="glass"] .glass-brand {
 	display: flex;
 	align-items: center;
 	gap: 0.625rem;
@@ -736,7 +749,7 @@
 	min-height: 2rem;
 }
 
-:root[data-inbox="glass"] .glass-brand-mark {
+:root[data-design="glass"] .glass-brand-mark {
 	width: 1.875rem;
 	height: 1.875rem;
 	flex: none;
@@ -745,7 +758,7 @@
 	filter: drop-shadow(0 4px 6px oklch(0.1 0.01 272 / 0.45));
 }
 
-:root[data-inbox="glass"] .glass-brand-name {
+:root[data-design="glass"] .glass-brand-name {
 	min-width: 0;
 	flex: 1;
 	overflow: hidden;
@@ -758,102 +771,102 @@
 
 /* The collapse button stays out of the way until the rail is pointed at or it has the focus. A finger sees it. */
 @media (hover: hover) {
-	:root[data-inbox="glass"] .glass-brand-toggle {
+	:root[data-design="glass"] .glass-brand-toggle {
 		opacity: 0;
 		transition: opacity 0.15s;
 	}
 
-	:root[data-inbox="glass"] nav:hover .glass-brand-toggle,
-	:root[data-inbox="glass"] .glass-brand-toggle:focus-within {
+	:root[data-design="glass"] nav:hover .glass-brand-toggle,
+	:root[data-design="glass"] .glass-brand-toggle:focus-within {
 		opacity: 1;
 	}
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] > [data-rail-ink] {
+:root[data-design="glass"] nav[data-rail="full"] > [data-rail-ink] {
 	padding-inline: 0.625rem;
 }
 
 /* The menu starts right under the brand, which has its own space below it. */
-:root[data-inbox="glass"] nav[data-rail="full"] > [data-rail-scroll] {
+:root[data-design="glass"] nav[data-rail="full"] > [data-rail-scroll] {
 	padding-block-start: 0;
 	row-gap: 0;
 }
 
 /* The design's lighter line, on every sheet. */
-:root[data-inbox="glass"] [data-glass-sheet] svg.lucide {
+:root[data-design="glass"] [data-glass-sheet] svg.lucide {
 	stroke-width: 1.6;
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-inset] {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-inset] {
 	margin-inline-start: 0;
 	padding-inline-start: 0;
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-item] {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-item] {
 	gap: 0.625rem;
 	padding-inline: 0.625rem;
 	border-radius: var(--r-ctl);
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-item] > svg:first-child {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-item] > svg:first-child {
 	width: 1.125rem;
 	height: 1.125rem;
 }
 
 /* Counts are condensed figures in the row's own ink. */
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-count] {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-count] {
 	margin-inline-end: 0;
 	color: inherit;
 	font: 500 0.8125rem/1 var(--cond);
 }
 
 /* Section labels ("More", "Folders", "Mailboxes") */
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-section] {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-section] {
 	margin-block-start: 1rem;
 	padding-inline: 0.625rem 0.25rem;
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-section-label] {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-nav-section-label] {
 	font: 500 0.8125rem/1.3 var(--cond);
 }
 
-:root[data-inbox="glass"] nav[data-rail="full"] [data-rail-ink] [data-rail-primary] {
+:root[data-design="glass"] nav[data-rail="full"] [data-rail-ink] [data-rail-primary] {
 	width: 100%;
 	margin-block-end: 1rem;
 	box-shadow: var(--shadow-primary);
 }
 
-:root[data-inbox="glass"] [data-rail-ink] a[aria-current="page"] {
+:root[data-design="glass"] [data-rail-ink] a[aria-current="page"] {
 	box-shadow:
 		inset 0 0 0 1px #fff,
 		0 6px 14px -8px var(--shade-float);
 }
 
 /* The list's mailbox marks, in their on-dark shade: white laid over the chosen colour. */
-:root[data-inbox="glass"] [data-rail-ink] [data-label-dot] {
+:root[data-design="glass"] [data-rail-ink] [data-label-dot] {
 	background-image: linear-gradient(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.5));
 	box-shadow: 0 0 0 1px var(--rail-mark);
 }
 
 /* The "⋯" buttons lie over a row, bright pill or not, so they carry a solid fill of their own. */
-:root[data-inbox="glass"] [data-rail-ink] [data-rail-more] {
+:root[data-design="glass"] [data-rail-ink] [data-rail-more] {
 	background-color: var(--rail-solid);
 	color: var(--on-dark);
 }
 
-:root[data-inbox="glass"] [data-rail-ink] kbd {
+:root[data-design="glass"] [data-rail-ink] kbd {
 	border-color: var(--rail-edge);
 	background-color: var(--rail-fill);
 	box-shadow: none;
 }
 
 /* A count badge and a toggle that is on. The specificity is above the dark Kite style's white primary. */
-:root[data-inbox="glass"] [data-glass-sheet="far"] [data-rail-ink] :is(.bg-blue-600, .hover\:bg-blue-600:hover) {
+:root[data-design="glass"] [data-glass-sheet="far"] [data-rail-ink] :is(.bg-blue-600, .hover\:bg-blue-600:hover) {
 	background-color: var(--rail-accent);
 }
 
 /* The badge's digits stay white there too: the dark Kite style turns a primary's label dark. */
-:root[data-inbox="glass"]
+:root[data-design="glass"]
 	[data-glass-sheet="far"]
 	[data-rail-ink]
 	:is(.bg-blue-600, .hover\:bg-blue-600:hover).text-white {
@@ -861,7 +874,7 @@
 }
 
 /* Notices keep the theme's own colours, on a solid surface. */
-:root[data-inbox="glass"] [data-glass-sheet="far"] [data-rail-surface] {
+:root[data-design="glass"] [data-glass-sheet="far"] [data-rail-surface] {
 	border-radius: var(--r-ctl);
 	background-color: var(--glass-float);
 	padding: 0.25rem;
@@ -869,38 +882,38 @@
 }
 
 /* The drawer on a narrow window: the same smoked sheet over a scrim, a gap in from the edges. */
-:root[data-inbox="glass"] [data-glass-sheet="far"][data-glass-drawer] {
+:root[data-design="glass"] [data-glass-sheet="far"][data-glass-drawer] {
 	--sheet-fill: var(--glass-drawer);
 }
 
-:root[data-inbox="glass"] .glass-drawer {
+:root[data-design="glass"] .glass-drawer {
 	background: transparent;
 	box-shadow: none;
 	padding: var(--gap);
 }
 
-:root[data-inbox="glass"] .glass-drawer [data-sheet-close] {
+:root[data-design="glass"] .glass-drawer [data-sheet-close] {
 	top: calc(var(--gap) + 0.625rem);
 	inset-inline-end: calc(var(--gap) + 0.5rem);
 	color: var(--on-dark);
 }
 
-:root[data-inbox="glass"] .glass-drawer [data-sheet-close]:hover {
+:root[data-design="glass"] .glass-drawer [data-sheet-close]:hover {
 	background-color: var(--rail-fill);
 }
 
-:root[data-inbox="glass"] .glass-drawer [data-sheet-close]:focus-visible {
+:root[data-design="glass"] .glass-drawer [data-sheet-close]:focus-visible {
 	outline: 2px solid var(--on-dark);
 	outline-offset: 2px;
 }
 
-:root[data-inbox="glass"] [data-sheet-overlay] {
+:root[data-design="glass"] [data-sheet-overlay] {
 	background-color: var(--scrim);
 }
 
 /* Near-opaque fills where glass cannot be glass. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-	:root[data-inbox="glass"],
+	:root[data-design="glass"],
 	[data-glass-scope] {
 		--glass-rail: oklch(0.24 0.08 270 / 0.92);
 		--glass-drawer: oklch(0.24 0.08 270 / 0.94);
@@ -908,7 +921,7 @@
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
-	:root[data-inbox="glass"].dark,
+	:root[data-design="glass"].dark,
 	:root.dark [data-glass-scope] {
 		--glass-rail: oklch(0.15 0.045 275 / 0.94);
 		--glass-drawer: oklch(0.15 0.045 275 / 0.96);
@@ -918,7 +931,7 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-	:root[data-inbox="glass"],
+	:root[data-design="glass"],
 	[data-glass-scope] {
 		--glass-rail: oklch(0.24 0.08 270 / 0.92);
 		--glass-drawer: oklch(0.24 0.08 270 / 0.94);
@@ -926,7 +939,7 @@
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
-	:root[data-inbox="glass"].dark,
+	:root[data-design="glass"].dark,
 	:root.dark [data-glass-scope] {
 		--glass-rail: oklch(0.15 0.045 275 / 0.94);
 		--glass-drawer: oklch(0.15 0.045 275 / 0.96);
@@ -934,7 +947,7 @@
 		--glass-reader: oklch(0.24 0.04 275 / 0.98);
 	}
 
-	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
+	:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
 	}
@@ -943,8 +956,8 @@
 /* Reduced motion stills what the design itself moves: the sheets here, and the sky's canvas by drawing one frame
    (use-sky-motion.ts). Progress indicators (spinners, skeletons, bars) keep moving, or the app would look hung. */
 @media (prefers-reduced-motion: reduce) {
-	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet],
-	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
+	:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet],
+	:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 		animation: none;
 		transition: none;
 	}

@@ -309,7 +309,7 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 					<div aria-live="polite" className="sr-only" data-palette-announcement>
 						{announcement}
 					</div>
-					<div className="flex h-14 shrink-0 items-center gap-3 border-b border-neutral-200 bg-white px-4 md:rounded-full md:border md:px-5 md:shadow-2xl">
+					<div className="ui-palette-bar flex h-14 shrink-0 items-center gap-3 border-b border-neutral-200 bg-white px-4 md:rounded-full md:border md:px-5 md:shadow-2xl">
 						<Search className="h-5 w-5 shrink-0 text-neutral-400" aria-hidden="true" />
 						{page && (
 							<button
@@ -363,7 +363,7 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 							<X className="h-4 w-4" aria-hidden="true" />
 						</button>
 					</div>
-					<div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white md:flex-initial md:rounded-2xl md:border md:border-neutral-200 md:shadow-2xl">
+					<div className="ui-palette-panel flex min-h-0 flex-1 flex-col overflow-hidden bg-white md:flex-initial md:rounded-2xl md:border md:border-neutral-200 md:shadow-2xl">
 						<div className="flex min-h-0 flex-1 flex-col md:flex-row">
 							<PaletteSidebar
 								categories={categories}

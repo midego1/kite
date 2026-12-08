@@ -2,9 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { openMessage } from "./support/helpers";
 import { chooseOption } from "./support/select";
 
-// The glass design's sky and sheets: pixel clouds and the pixel kite on a canvas behind sheets of glass, on the mail
-// views and the sign-in page, night or light with the theme, still under reduced motion, in a hidden tab and on phones,
-// and absent from the classic design.
+// The glass design's sky and sheets: pixel clouds and the pixel kite on a canvas behind sheets of glass, on the
+// signed-in pages and the sign-in page, night or light with the theme, still under reduced motion, in a hidden tab and on
+// phones, and absent from the classic design.
 
 const html = (page: Page) => page.locator("html");
 const sky = (page: Page) => page.locator(".glass-sky");
@@ -231,17 +231,18 @@ test("the sky holds still while something scrolls and drifts again after a quiet
 	}
 });
 
-test("only the mail views are glass, and Settings can hold the sky still", async ({ page }) => {
+test("Settings is glass too, and can hold the sky still", async ({ page }) => {
 	await openInbox(page);
 	await expect(sky(page)).toHaveCount(1);
 
-	// A navigation inside the app, away from the mail views and back.
+	// A navigation inside the app, away from the mail views and back: the design stays, the list's own part does not.
 	await page.getByRole("link", { name: "Settings", exact: true }).click();
 	await expect(page).toHaveURL(/\/settings/);
 	await expect(html(page)).not.toHaveAttribute("data-inbox", /.*/);
-	await expect(html(page)).toHaveCSS("background-image", "none");
-	await expect(sky(page)).toHaveCount(0);
-	await expect(page.locator("[data-glass-sheet]")).toHaveCount(0);
+	await expect(html(page)).toHaveAttribute("data-design", "glass");
+	await expect(html(page)).toHaveCSS("background-image", /linear-gradient/);
+	await expect(sky(page)).toHaveCount(1);
+	await expect(sheets(page, "far")).toHaveCount(1);
 
 	await page.goto("/settings/appearance");
 	const setting = page.getByRole("combobox", { name: "Animate the sky" });

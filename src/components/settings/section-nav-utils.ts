@@ -35,8 +35,10 @@ import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import type { NavItem, NavMode, NavSearchGroup, NavSection } from "./section-nav-types";
 
 // The Settings and Admin menu and the page are separate rounded panels on the page background, like the inbox's
-// list and reader; on phones the menu is a sheet and the page fills the screen.
-export const SECTION_PANEL_CLASS = "md:rounded-xl md:border md:border-neutral-200 md:bg-white md:shadow-xs";
+// list and reader; on phones the menu is a sheet and the page fills the screen. `section-panel` is what the glass design
+// styles (glass-shell.css).
+export const SECTION_PANEL_CLASS =
+	"section-panel md:rounded-xl md:border md:border-neutral-200 md:bg-white md:shadow-xs";
 
 /** Core items sit among a module's by this order; Export stays after Import, and module settings after Modules. */
 const EXPORT_ORDER = 20;

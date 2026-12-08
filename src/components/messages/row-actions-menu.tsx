@@ -146,7 +146,7 @@ export function RowActionsMenu(props: RowActionsMenuProps) {
 				<Dialog.Overlay className="dialog-overlay fixed inset-0 z-[100] bg-black/40" />
 				<Dialog.Content
 					onClick={(event) => event.stopPropagation()}
-					className="fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl focus:outline-none"
+					className="ui-menu fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl focus:outline-none"
 				>
 					<Dialog.Title className="sr-only">{t("More actions for {party}", { party })}</Dialog.Title>
 					<div aria-hidden="true" className="flex justify-center pt-3">

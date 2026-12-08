@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { DashboardSectionShell } from "@/components/dashboard-section-shell";
+import { SectionShell } from "../(dashboard)/shell-frame";
 import { requireModulePage } from "@/lib/modules/route-guard";
 
 // The module state decides what this layout renders, so it is never prerendered.
@@ -11,5 +11,5 @@ export const dynamic = "force-dynamic";
  */
 export default async function FinanceLayout({ children }: { children: ReactNode }) {
 	await requireModulePage("finance");
-	return <DashboardSectionShell>{children}</DashboardSectionShell>;
+	return <SectionShell>{children}</SectionShell>;
 }

@@ -2,7 +2,7 @@
 
 import type { ComponentProps, RefObject } from "react";
 import { Paperclip, Trash2 } from "lucide-react";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -45,7 +45,7 @@ type AttachButtonProps = {
 /** Attach files, with the file picker it opens. */
 export function ComposeAttachButton({ inputRef, buttonRef, policy, busy, onFiles }: AttachButtonProps) {
 	const t = useT();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	return (
 		<>
 			<Input ref={inputRef} type="file" multiple className="hidden" onChange={(event) => onFiles(event.target.files)} />
@@ -74,7 +74,7 @@ type ToolbarEndProps = {
 /** Write with Kite and, at the far end, Delete draft. */
 export function ComposeToolbarEnd({ busy, deleting, kite, onDelete }: ToolbarEndProps) {
 	const t = useT();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	return (
 		<>
 			<WriteWithKite {...kite} />
@@ -98,7 +98,7 @@ export function ComposeToolbarEnd({ busy, deleting, kite, onDelete }: ToolbarEnd
 /** The glass sheet's line under Send: how long a message can still be taken back. */
 export function ComposeUndoHint({ seconds, scheduled }: { seconds: number; scheduled: boolean }) {
 	const t = useT();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	if (!glass || scheduled || seconds <= 0) return null;
 	return <p className="glass-compose-hint">{t("Sending can be undone for {seconds} seconds.", { seconds })}</p>;
 }

@@ -18,7 +18,7 @@ export function PageHeader({
 	return (
 		<div className={cn("flex flex-wrap items-start justify-between gap-x-4 gap-y-3", className)}>
 			<div className="min-w-0 flex-1">
-				<h1 className="text-xl font-semibold tracking-tight text-neutral-900">{title}</h1>
+				<h1 className="ui-page-title text-xl font-semibold tracking-tight text-neutral-900">{title}</h1>
 				{description && <p className="mt-1 text-sm text-neutral-500">{description}</p>}
 			</div>
 			{actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
@@ -45,7 +45,7 @@ export function PanelHeader({
 		<header data-panel-header className={cn(PANEL_HEADER_CLASS, className)}>
 			{/* The accent: near-black (white in dark mode) in Kite, blue or indigo in Classic and Kite classic. */}
 			{Icon && <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-600" />}
-			<h1 className="min-w-0 flex-1 truncate text-base font-medium text-neutral-900">{title}</h1>
+			<h1 className="ui-section-title min-w-0 flex-1 truncate text-base font-medium text-neutral-900">{title}</h1>
 			{actions && <div className="flex min-w-0 shrink items-center justify-end gap-2">{actions}</div>}
 		</header>
 	);
@@ -69,7 +69,7 @@ export function PageSection({
 		<section className={cn("space-y-3", className)}>
 			<div className="flex flex-wrap items-end justify-between gap-3">
 				<div className="min-w-0">
-					<h2 className="text-base font-semibold text-neutral-900">{title}</h2>
+					<h2 className="ui-section-title text-base font-semibold text-neutral-900">{title}</h2>
 					{description && <p className="mt-0.5 text-sm text-neutral-500">{description}</p>}
 				</div>
 				{actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
@@ -220,12 +220,12 @@ export function EmptyState({
 	return (
 		<div
 			className={cn(
-				"flex flex-col items-center rounded-xl border border-dashed border-neutral-300 px-6 py-10 text-center",
+				"ui-empty flex flex-col items-center rounded-xl border border-dashed border-neutral-300 px-6 py-10 text-center",
 				className,
 			)}
 		>
 			{Icon && (
-				<span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-neutral-200 bg-[#f6f8fc] text-neutral-500">
+				<span className="ui-empty-icon mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-neutral-200 bg-[#f6f8fc] text-neutral-500">
 					<Icon className="h-5 w-5" aria-hidden="true" />
 				</span>
 			)}

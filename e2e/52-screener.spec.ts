@@ -11,6 +11,7 @@ import {
 	waitForMessage,
 } from "./support/helpers";
 import { setScreener } from "./support/screener";
+import { openNavMore } from "./support/nav";
 
 const PASSWORD = "screener-password-123";
 
@@ -89,6 +90,8 @@ async function openAs(browser: Browser, account: { api: APIRequestContext; id: s
 		localStorage.setItem("kite-conversation-view", "off");
 		localStorage.setItem("kite-reading-pane", "none");
 	});
+	// The Screener's item is in the menu's folding "More" section.
+	await openNavMore(page);
 	return { context, page };
 }
 
@@ -374,8 +377,10 @@ test("the seeded mailbox keeps the Screener off and shows no Screener link", asy
 	);
 	const support = mailboxes.find((item) => `${item.localPart}@${item.hostname}` === SUPPORT_ADDRESS);
 	expect(support?.screener ?? null).toBeNull();
+	await openNavMore(page);
 	await page.goto("/inbox");
 	await expect(page.locator('[data-reorder-id="/inbox"]')).toBeVisible();
+	await expect(page.locator('[data-reorder-id="/trash"]')).toBeVisible();
 	await expect(screenerLink(page)).toHaveCount(0);
 });
 

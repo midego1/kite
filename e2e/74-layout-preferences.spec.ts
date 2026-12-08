@@ -1,6 +1,7 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
 import { apiContext, apiSignIn, signIn, uniqueToken } from "./support/helpers";
+import { chooseLayout, expectLayoutSettings } from "./support/layout";
 
 const PASSWORD = "layout-preferences-123";
 const LAYOUT_API = "/api/settings/layout";
@@ -31,21 +32,6 @@ async function openDevice(browser: Browser, email: string): Promise<Page> {
 	await expect(page).toHaveURL(/\/inbox/);
 	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible({ timeout: 15_000 });
 	return page;
-}
-
-async function chooseLayout(page: Page, name: string) {
-	await page.getByRole("button", { name: "Open account menu" }).click();
-	const option = page.getByRole("radio", { name, exact: true });
-	await option.click();
-	await expect(option).toHaveAttribute("aria-checked", "true");
-	await page.keyboard.press("Escape");
-}
-
-async function expectLayoutChecked(page: Page, names: string[]) {
-	await page.getByRole("button", { name: "Open account menu" }).click();
-	for (const name of names)
-		await expect(page.getByRole("radio", { name, exact: true })).toHaveAttribute("aria-checked", "true");
-	await page.keyboard.press("Escape");
 }
 
 const stored = (page: Page, key: string) => page.evaluate((name) => localStorage.getItem(name), key);
@@ -82,7 +68,7 @@ test("layout choices follow the account to another browser", async ({ browser })
 	await expect.poll(() => stored(phone, "kite-message-density")).toBe("compact");
 	expect(await stored(phone, "kite-conversation-view")).toBe("off");
 	expect(Number(await stored(phone, "kite-column-width:message-list"))).toBe(width);
-	await expectLayoutChecked(phone, ["Right of inbox", "Compact"]);
+	await expectLayoutSettings(phone, { "reading-pane": "right", density: "compact" });
 	await expect(phone.getByRole("main").locator("[data-density]")).toHaveAttribute("data-density", "compact");
 
 	await laptop.context().close();
@@ -114,7 +100,7 @@ test("a browser can keep its own layout, and nothing it changes reaches the acco
 	await chooseLayout(page, "No split");
 	await chooseLayout(page, "Compact");
 	await page.reload();
-	await expectLayoutChecked(page, ["No split", "Compact"]);
+	await expectLayoutSettings(page, { "reading-pane": "none", density: "compact" });
 	expect(patches).toEqual([]);
 
 	const account = await apiSignIn(email, PASSWORD);
@@ -173,7 +159,7 @@ test("before the database update the layout stays in the browser", async ({ brow
 	await expect(page).toHaveURL(/\/inbox/);
 	await chooseLayout(page, "Below inbox");
 	await page.reload();
-	await expectLayoutChecked(page, ["Below inbox"]);
+	await expectLayoutSettings(page, { "reading-pane": "below" });
 	expect(patches).toEqual([]);
 	await context.close();
 });

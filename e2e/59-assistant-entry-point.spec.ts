@@ -4,11 +4,14 @@ import { mockAssistant } from "./support/assistant-mock";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
 import { openPalette } from "./support/module-flows";
 import { chooseWindowOption, dockedComposer } from "./support/composer";
+import { openAssistant } from "./support/assistant";
+import { openNavMore, turnShortcutsOff } from "./support/nav";
 
-// Where people find Kite AI: the Assistant item in the sidebar, the button in the reader toolbar, the "." key,
-// the command palette and the floating bubble, which only a floating composer hides. The list header has none.
+// Where people find Kite AI: the button in the reader toolbar, the "." key, the command palette, the floating
+// bubble, which only a floating composer hides, and, with keyboard shortcuts off, an item under the sidebar's
+// "More". The list header has none.
 
-/** The sidebar's Assistant item, which toggles the same panel as the reader toolbar button. */
+/** The sidebar's Assistant item, listed only while keyboard shortcuts are off. */
 const sidebarAssistant = (page: Page) => page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
 
 async function openMessage(page: Page): Promise<string> {
@@ -56,9 +59,11 @@ test.describe("Kite AI entry points", () => {
 		await expect(reader).toHaveAttribute("aria-expanded", "false");
 	});
 
-	test("the sidebar item opens and closes the assistant, and the list header has no button for it", async ({
+	test("with shortcuts off the sidebar item opens and closes the assistant, and the list header has no button", async ({
 		page,
 	}) => {
+		await turnShortcutsOff(page);
+		await openNavMore(page);
 		await page.goto("/inbox");
 		await expect(page.getByTestId("assistant-button-list")).toHaveCount(0);
 		await expect(page.getByRole("button", { name: /Kite AI$/ }).filter({ hasText: "Kite AI" })).toHaveCount(0);
@@ -79,9 +84,6 @@ test.describe("Kite AI entry points", () => {
 	test("the . key toggles Kite AI, and the palette and the cheat sheet list it", async ({ page }) => {
 		await page.goto("/inbox");
 		const panel = page.getByRole("region", { name: "Email assistant" });
-		const toggle = sidebarAssistant(page);
-		await expect(toggle).toBeVisible();
-		if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
 		await expect(panel).toBeHidden();
 
 		// The keys bind once the shortcut preference has loaded, which is when the cheat sheet can open.
@@ -96,7 +98,7 @@ test.describe("Kite AI entry points", () => {
 
 		await page.locator("body").press(".");
 		await expect(panel).toBeVisible();
-		await expect(toggle).toHaveAttribute("aria-expanded", "true");
+		await expect(sidebarAssistant(page)).toHaveCount(0);
 		await page.locator("body").press(".");
 		await expect(panel).toBeHidden();
 
@@ -152,8 +154,7 @@ test.describe("Kite AI entry points", () => {
 			}),
 		);
 		await page.goto("/inbox");
-		await sidebarAssistant(page).click();
-		const panel = page.getByRole("region", { name: "Email assistant" });
+		const panel = await openAssistant(page);
 		const notice = panel.getByTestId("no-provider-notice");
 		await expect(notice).toContainText("Configure an AI provider to use chat and auto-drafts.");
 		await expect(notice.getByRole("link", { name: "Set one up in Admin → Agent" })).toHaveAttribute(
@@ -188,11 +189,8 @@ test.describe("Kite AI entry points", () => {
 	test("the docked assistant is a panel level with the list and the reader", async ({ page }) => {
 		// With nothing open the list and the reader both show beside the assistant.
 		await page.goto("/inbox");
-		const toggle = sidebarAssistant(page);
-		await expect(toggle).toBeVisible();
-		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+		await openAssistant(page);
 		const panel = page.getByRole("region", { name: "Email assistant" });
-		await expect(panel).toBeVisible();
 		// The slide-in animation ends with the panel at its final width.
 		await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBe(390 - 16);
 
@@ -213,11 +211,7 @@ test.describe("Kite AI entry points", () => {
 
 		// Its header is as tall as the list's, so the bottom borders line up.
 		const headerBox = await panel.locator("header").boundingBox();
-		const listHeaderBox = await page.getByRole("link", { name: "List settings" }).evaluate((link) => {
-			const row = link.closest("div.border-b");
-			const rect = row?.getBoundingClientRect();
-			return rect ? { y: rect.y, height: rect.height } : null;
-		});
+		const listHeaderBox = await page.locator("[data-list-title-row]").boundingBox();
 		expect(headerBox && listHeaderBox).toBeTruthy();
 		expect(Math.abs(headerBox!.y + headerBox!.height - (listHeaderBox!.y + listHeaderBox!.height))).toBeLessThanOrEqual(
 			1,

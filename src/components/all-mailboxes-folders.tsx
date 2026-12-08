@@ -20,9 +20,12 @@ import { useT } from "@/lib/i18n/use-t";
 export function AllMailboxesFolders({
 	customFolderCounts,
 	minimal,
+	onlyFolderId,
 }: {
 	customFolderCounts: MessageCounts["customFolders"];
 	minimal: boolean;
+	/** While the section is folded: the open folder's id, or null for none. Absent lists every folder. */
+	onlyFolderId?: string | null;
 }) {
 	const t = useT();
 	const { viewMailboxes } = useSelectedMailbox();
@@ -30,10 +33,14 @@ export function AllMailboxesFolders({
 	const foldersByMailbox = useFoldersByMailbox(viewMailboxes.map((mailbox) => mailbox.id));
 	const groups = viewMailboxes
 		.map((mailbox) => ({ mailbox, folders: foldersByMailbox.get(mailbox.id) ?? [] }))
-		.filter((group) => group.folders.length > 0);
+		.filter((group) =>
+			onlyFolderId === undefined
+				? group.folders.length > 0
+				: group.folders.some((folder) => folder.id === onlyFolderId),
+		);
 
 	if (groups.length === 0) {
-		return minimal ? null : (
+		return minimal || onlyFolderId !== undefined ? null : (
 			<div className="mx-6 rounded-lg border border-dashed border-neutral-200 px-3 py-3 text-xs text-neutral-500">
 				{t("No folders yet")}
 			</div>
@@ -55,6 +62,8 @@ export function AllMailboxesFolders({
 						lists={[
 							{
 								id: "folders",
+								visibleIds: (ordered) =>
+									onlyFolderId === undefined ? ordered : ordered.filter((id) => id === onlyFolderId),
 								items: folders.map((folder) => ({
 									id: folder.id,
 									node: (

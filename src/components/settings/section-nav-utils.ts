@@ -4,6 +4,7 @@ import {
 	BellRing,
 	Blocks,
 	Bot,
+	CircleHelp,
 	DatabaseBackup,
 	Gauge,
 	Globe2,
@@ -113,6 +114,18 @@ const settingsNavSections: NavSection[] = [
 	{
 		label: "Data",
 		items: [{ href: "/settings/export", label: "Export", icon: Upload, keywords: "backup download mbox" }],
+	},
+	{
+		label: "Help",
+		items: [
+			{
+				href: "/settings/about",
+				label: "Help & about",
+				icon: CircleHelp,
+				keywords:
+					"support issues source code license agpl version updated what's new changelog release notes keyboard shortcuts mailbox tour",
+			},
+		],
 	},
 ];
 

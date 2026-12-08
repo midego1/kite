@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, apiSignIn, deliverInbound, uniqueToken } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
+import { openNavFolders } from "./support/nav";
 
 const PASSWORD = "folder-manage-password-123";
 
@@ -128,11 +129,10 @@ test("an empty folder is deleted without choosing where messages go, and another
 	const token = uniqueToken("fe");
 	const folder = await createFolder(`Empty ${token}`);
 
+	// Away from the folder itself, its row shows only with the Folders section open.
+	await openNavFolders(page);
 	await page.goto("/sent");
 	const row = folderRow(page, folder.id);
-	await row.scrollIntoViewIfNeeded().catch(() => undefined);
-	// Not among the first three folders: the other folders list opens with the toggle.
-	if ((await row.count()) === 0) await page.getByRole("button", { name: "More..." }).click();
 	await row.click({ button: "right" });
 	await page.getByRole("menuitem", { name: "Delete" }).click();
 	const dialog = page.getByRole("dialog", { name: `Delete folder Empty ${token}?` });

@@ -239,6 +239,7 @@
 	"For you": "لك",
 	"For you gathers suggestions worth a look: messages the assistant thinks need a reply or an action, in one place instead of spread across your folders.": "يجمع قسم لك الاقتراحات التي تستحق النظر: رسائل يرى المساعد أنها تحتاج إلى رد أو إجراء، في مكان واحد بدلاً من توزّعها بين مجلداتك.",
 	"Formatting": "التنسيق",
+	"Formatting (bold {mod}B, italic {mod}I, underline {mod}U, link {mod}K)": "التنسيق (عريض {mod}B، مائل {mod}I، تسطير {mod}U، رابط {mod}K)",
 	"Forward": "إعادة توجيه",
 	"Forward Message": "إعادة توجيه الرسالة",
 	"From": "من",

@@ -7,7 +7,8 @@ import { users } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import { syncPersonalIdentity } from "@/lib/profile/sync";
 import { requireStepUp } from "@/lib/auth/step-up";
-import { addressChangeNeedsProof } from "@/lib/auth/step-up-utils";
+import { revokeResetLinks } from "@/lib/auth/session";
+import { addressChanged, addressChangeNeedsProof } from "@/lib/auth/step-up-utils";
 import type { UpdateProfileInput } from "./types";
 import { parseUpdateProfileRequest } from "./utils";
 
@@ -39,7 +40,11 @@ export async function PATCH(request: Request) {
 		name: parsed.name,
 		avatarKey: user.avatarKey,
 	});
-	await db.update(users).set({ resetEmail: parsed.resetEmail, forwardingEmail }).where(eq(users.id, user.id));
+	// A reset link already mailed to the old recovery address stops working with the change, in the same batch.
+	await db.batch([
+		db.update(users).set({ resetEmail: parsed.resetEmail, forwardingEmail }).where(eq(users.id, user.id)),
+		...(addressChanged(user.resetEmail, parsed.resetEmail) ? [revokeResetLinks(db, user.id)] : []),
+	]);
 
 	return NextResponse.json({
 		user: {

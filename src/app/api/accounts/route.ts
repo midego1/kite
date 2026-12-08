@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { createUserAccountSchema } from "@/lib/validators";
+import { createUserAccountSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { canManageUsers, isPrimaryAdmin } from "@/lib/auth/admin";
 import { createAccountResponse } from "./create";
 import { accountListItemFromUser, listAccountsForAdmin, requireAccountAdmin } from "./utils";
@@ -19,7 +19,8 @@ export async function POST(request: Request) {
 	if (access.error) return access.error;
 	const parsed = createUserAccountSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) {
-		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+		const error = refusedPlusTag(parsed.error) ? PLUS_TAG_MESSAGE : parsed.error.flatten();
+		return NextResponse.json({ error }, { status: 400 });
 	}
 	const actor = access.user!;
 	if (!canManageUsers(actor)) {

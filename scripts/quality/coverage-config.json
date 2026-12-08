@@ -1,5 +1,6 @@
 {
 	"gated": [
+		"src/lib/email/delivered-to-utils.ts",
 		"src/lib/notes/note-utils.ts",
 		"src/components/messages/conversation-notes-utils.ts",
 		"src/components/messages/client-message-open-utils.ts",

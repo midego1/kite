@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, signIn, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, signIn, signInFromOwnAddress, uniqueToken } from "./support/helpers";
 import { chooseListAction, selectAllCheckbox } from "./support/list-header";
 
 let api: APIRequestContext;
@@ -120,6 +120,7 @@ test("the composer takes focus when it opens and gives it back when it closes", 
 
 test.describe("signed out", () => {
 	test.use({ storageState: { cookies: [], origins: [] } });
+	test.beforeEach(({ page }) => signInFromOwnAddress(page));
 
 	test("the sign-in page is titled", async ({ page }) => {
 		await page.goto("/login");

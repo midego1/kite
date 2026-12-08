@@ -275,3 +275,35 @@ test("on a light surface the classic 300 grey takes the mark colour, which holds
 	for (const kind of ["text", "border"])
 		assert.match(sheet.body, new RegExp(`--glass-${kind}-neutral-300:\\s*var\\(--mark\\);`));
 });
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+
+	// The kit's search field (on the list sheet) and the composer's address rows (on the floating sheet) share it.
+	test(`${theme}: a focused field keeps its text and its indigo mark readable`, () => {
+		for (const sheet of ["--glass-list", "--glass-float"])
+			for (const [behind, back] of backdrops(t)) {
+				const glass = over(color(sheet), back);
+				const field = {
+					name: `a focused field on ${sheet} over ${behind}`,
+					color: over(color("--field-focus"), glass),
+				};
+				for (const ink of ["--ink", "--ink-2"]) atLeast(4.5, color(ink), field, ink);
+				atLeast(3, color("--indigo"), field, "--indigo");
+			}
+	});
+}
+
+// A second definition elsewhere wins or loses by import order, and none of the checks above would see it.
+test("no other glass stylesheet redefines a token of glass.css", async () => {
+	const defined = new Set(Object.keys(tokens(true)));
+	for (const sheet of ["glass-kit.css", "glass-list.css", "glass-reader.css", "glass-compose.css"]) {
+		const source = (await readFile(join(root, "src/app", sheet), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+		for (const rule of flatten(source)) {
+			if (rule.selector !== LIGHT && rule.selector !== NIGHT) continue;
+			for (const [, name] of rule.body.matchAll(/(--[\w-]+)\s*:/g))
+				assert.ok(!defined.has(name), `${sheet} redefines ${name}`);
+		}
+	}
+});

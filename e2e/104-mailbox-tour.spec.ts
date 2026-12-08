@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { ADMIN, DOMAIN, STORAGE_STATE } from "./support/constants";
-import { apiContext, apiSignIn, signIn, uniqueToken, waitForHydration } from "./support/helpers";
+import { apiContext, apiSignIn, signIn, signInFromOwnAddress, uniqueToken, waitForHydration } from "./support/helpers";
 
 const PASSWORD = "mailbox-tour-password-1";
 
@@ -10,6 +10,7 @@ const PASSWORD = "mailbox-tour-password-1";
  * same way `signIn` does but without that step, to see the real first-login state.
  */
 async function signInWithoutDismissingTour(page: Page, email: string, password: string): Promise<void> {
+	await signInFromOwnAddress(page);
 	await page.goto("/login");
 	await waitForHydration(page);
 	await page.getByLabel("Email").fill(email);

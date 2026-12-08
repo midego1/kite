@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { LazyComposeForm, preloadComposeForm } from "@/components/compose/compose-form-lazy";
 import { useCompose } from "@/components/compose/compose-context";
 import { InlineComposerPortal } from "@/components/compose/inline-reply-composer";
@@ -9,7 +9,6 @@ import { UndoSendHost } from "@/components/compose/undo-send-host";
 
 export function FloatingComposer() {
 	const { open, draftId, placement, closeComposer } = useCompose();
-	const pathname = usePathname();
 	const router = useRouter();
 
 	// Kept out of the first paint, then fetched while idle so opening Compose is still instant.
@@ -36,7 +35,10 @@ export function FloatingComposer() {
 					draftIdToLoad={draftId}
 					onClose={() => {
 						closeComposer();
-						if (/^\/drafts\/[^/]+\/?$/.test(pathname)) router.replace("/drafts");
+						// Only the reader of this composer's own draft closes with it. A send answers late, by when the page may
+						// be showing another draft.
+						const shown = /^\/drafts\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
+						if (shown && (!draftId || shown === draftId)) router.replace("/drafts");
 					}}
 				/>
 			)}

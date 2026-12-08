@@ -79,8 +79,9 @@ test.describe("unfolded foldable or tablet", () => {
 		const token = uniqueToken();
 		const address = `${token}@example.test`;
 		const fake = await startFakeImap({ authPlain: true, users: { [address]: "app-password" }, folders: { INBOX: [] } });
+		const api = await apiContext(STORAGE_STATE);
+		let accountId: string | null = null;
 		try {
-			const api = await apiContext(STORAGE_STATE);
 			const mailboxes = (await (await api.get("/api/mailboxes")).json()) as { mailboxes: { id: string }[] };
 			const created = await api.post("/api/external-accounts", {
 				data: {
@@ -94,7 +95,7 @@ test.describe("unfolded foldable or tablet", () => {
 				},
 			});
 			expect(created.ok(), await created.text()).toBe(true);
-			await api.dispose();
+			accountId = ((await created.json()) as { account: { id: string } }).account.id;
 
 			await page.goto("/settings/connected-accounts");
 			expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
@@ -103,6 +104,9 @@ test.describe("unfolded foldable or tablet", () => {
 			await toggle.click();
 			await expect(page.getByText("When you act in Kite")).toBeVisible();
 		} finally {
+			// The admin is shared: an account left behind shows in the sidebar and the start page of every later spec.
+			if (accountId) await api.delete(`/api/external-accounts/${accountId}`);
+			await api.dispose();
 			await fake.close();
 		}
 	});

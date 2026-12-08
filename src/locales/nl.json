@@ -899,5 +899,14 @@
 	"Deny": "Afwijzen",
 	"{address} has not written to this mailbox before.": "{address} heeft niet eerder naar deze mailbox geschreven.",
 	"Approve them to let their mail into the Inbox, or deny them to block it.": "Keur de afzender goed om de mail in de Inbox toe te laten, of wijs de afzender af om die te blokkeren.",
-	"Someone with full access to this mailbox can approve or deny them.": "Iemand met volledige toegang tot deze mailbox kan de afzender goedkeuren of afwijzen."
+	"Someone with full access to this mailbox can approve or deny them.": "Iemand met volledige toegang tot deze mailbox kan de afzender goedkeuren of afwijzen.",
+	"A complete address looks like name@example.com.": "Een volledig adres ziet eruit als naam@voorbeeld.nl.",
+	"Sending can be undone for {seconds} seconds.": "Verzenden kan {seconds} seconden lang ongedaan worden gemaakt.",
+	"Close this message to start another. It is kept in Drafts.": "Sluit dit bericht om een nieuw bericht te beginnen. Het blijft bewaard in Concepten.",
+	"This draft is on its way. Undo the send to edit it.": "Dit concept is onderweg. Maak het verzenden ongedaan om het te bewerken.",
+	"Sending first. The new message opens if the send goes through.": "Eerst wordt verzonden. Het nieuwe bericht opent als het verzenden lukt.",
+	"Snoozed until {time}": "Uitgesteld tot {time}",
+	"Could not undo. Please try again.": "Ongedaan maken is niet gelukt. Probeer het opnieuw.",
+	"Read marks": "Leesmarkeringen",
+	"The disc in front of each conversation shows how much of it you have not read yet.": "Het rondje voor elk gesprek laat zien hoeveel je er nog niet van hebt gelezen."
 }

@@ -1,5 +1,6 @@
 import { INTERFACE_LANGUAGE_STORAGE_KEY } from "@/lib/i18n/language-utils";
 import type { LayoutPreferences } from "@/lib/preferences/layout-types";
+import { LIST_WIDTH_FALLBACK } from "@/lib/preferences/layout-utils";
 import { EMAIL_FONT_PREFERENCE, FONT_PREFERENCE, FONT_SCOPE_PREFERENCE } from "./appearance-preferences";
 import { columnWidthChosenKeys, columnWidthStorageKeys } from "./column-width-preferences";
 import { INBOX_DESIGN_STORAGE_KEY, INBOX_VIEW_STORAGE_KEY } from "./inbox-design-utils";
@@ -50,8 +51,10 @@ export function layoutStorageEntries(layout: LayoutPreferences, userId: string):
 	if (layout.translateNever) entries.push([TRANSLATE_NEVER_STORAGE_KEY, layout.translateNever.join(",")]);
 	if (layout.listWidth !== undefined) {
 		for (const key of columnWidthStorageKeys("message-list", userId)) entries.push([key, String(layout.listWidth)]);
-		// The account only holds a width someone set by hand.
-		for (const key of columnWidthChosenKeys("message-list", userId)) entries.push([key, "true"]);
+		// The classic default may only have been written down (a press on the handle used to save it), so it marks
+		// nothing; a mark this browser already has stays.
+		if (layout.listWidth !== LIST_WIDTH_FALLBACK)
+			for (const key of columnWidthChosenKeys("message-list", userId)) entries.push([key, "true"]);
 	}
 	if (layout.listHeight !== undefined)
 		for (const key of columnWidthStorageKeys("message-list-height", userId))

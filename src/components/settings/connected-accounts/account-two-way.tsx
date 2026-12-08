@@ -66,7 +66,7 @@ function TwoWayFields({
 	const note = supportNote(support);
 	const set = (patch: Partial<TwoWaySettings>) => onSave({ ...settings, ...patch });
 	return (
-		<div className="@container space-y-3 rounded-lg border border-neutral-200 p-3">
+		<div className="settings-rule @container space-y-3 rounded-lg border border-neutral-200 p-3">
 			<div role="group" aria-labelledby={`${id}-kite`} className="space-y-2">
 				<p id={`${id}-kite`} className="text-xs font-medium text-neutral-800">
 					When you act in Kite

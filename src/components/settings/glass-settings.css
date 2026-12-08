@@ -1,0 +1,143 @@
+/* Settings and Import in the glass design. The pages are the classic ones: the shared controls and page parts are drawn
+   by glass-ui.css, and this file covers the blocks only Settings has, each marked with a `settings-*` class that the
+   classic design does not read. Imported by the Settings and Import layouts; every rule stays inside the area's root,
+   which dialogs carry themselves. The tokens are in glass.css; unlayered, so a rule beats a utility class. */
+
+:root[data-design="glass"] [data-area="settings"] {
+	/* "Done" has no token of its own: the success notices' green, which glass keeps. */
+	--settings-ok: #166534;
+	--settings-ok-wash: rgb(34 197 94 / 0.1);
+}
+
+:root.dark[data-design="glass"] [data-area="settings"] {
+	--settings-ok: #9ad8ae;
+}
+
+/* ---------- blocks inside a page, card or dialog ---------- */
+
+/* A tint rather than a lighter fill, so it still shows on a card and on a near-white dialog. */
+:root[data-design="glass"] [data-area="settings"] .settings-inset {
+	border-color: var(--hair);
+	border-radius: var(--r-ctl);
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-code,
+:root[data-design="glass"] [data-area="settings"] .settings-pill {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-tile {
+	background-color: var(--wash);
+	color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-rule {
+	border-color: var(--hair);
+}
+
+/* A row that opens something. */
+:root[data-design="glass"] [data-area="settings"] .settings-row {
+	border-radius: var(--r-ctl);
+	background-color: transparent;
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-row:hover {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-row:focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: -2px;
+	--tw-ring-shadow: 0 0 transparent;
+}
+
+/* ---------- choices and files ---------- */
+
+:root[data-design="glass"] [data-area="settings"] .settings-choice {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-choice:has(:checked) {
+	border-color: var(--indigo);
+	background-color: var(--segment-on);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-choice:has(:focus-visible) {
+	outline: 2px solid var(--indigo);
+	outline-offset: 2px;
+	--tw-ring-shadow: 0 0 transparent;
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-file {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--field);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-file::file-selector-button {
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-seg);
+	background-color: var(--chip);
+	color: var(--ink);
+}
+
+/* ---------- import jobs ---------- */
+
+:root[data-design="glass"] [data-area="settings"] .settings-status {
+	background-color: var(--wash);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-status[data-status="running"] {
+	box-shadow: inset 0 0 0 1px var(--indigo);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-status[data-status="paused"] {
+	background-color: var(--caution-wash);
+	color: var(--caution);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-status[data-status="completed"] {
+	background-color: var(--settings-ok-wash);
+	color: var(--settings-ok);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-status[data-status="failed"] {
+	background-color: var(--warn-wash);
+	color: var(--warn);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-progress {
+	background-color: var(--hair);
+}
+
+/* The extra attribute outweighs the classic dark theme's white fill for a blue primary. */
+:root[data-design="glass"][data-design] [data-area="settings"] .settings-progress > div {
+	background-color: var(--indigo);
+}
+
+:root[data-design="glass"][data-design] [data-area="settings"] .settings-progress > div[data-status="completed"] {
+	background-color: var(--settings-ok);
+}
+
+:root[data-design="glass"][data-design] [data-area="settings"] .settings-progress > div[data-status="failed"] {
+	background-color: var(--warn);
+}
+
+/* ---------- words of warning outside a notice ---------- */
+
+/* The classic red and amber fall short of 4.5:1 on the sheets. */
+:root[data-design="glass"] [data-area="settings"] [role="alert"]:not(.ui-notice),
+:root[data-design="glass"] [data-area="settings"] .settings-error {
+	color: var(--warn);
+}
+
+:root[data-design="glass"] [data-area="settings"] .settings-caution {
+	color: var(--caution);
+}

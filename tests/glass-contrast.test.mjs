@@ -360,3 +360,39 @@ for (const [theme, night] of Object.entries(THEMES)) {
 		}
 	});
 }
+
+// Settings' own blocks (glass-settings.css): warning words straight on a page or dialog, and the import jobs' states.
+const settingsCss = (await readFile(join(root, "src/components/settings/glass-settings.css"), "utf8")).replace(
+	/\/\*[\s\S]*?\*\//g,
+	"",
+);
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+	const own = (name) => {
+		const found = flatten(settingsCss)
+			.filter((rule) => night || !rule.selector.includes(".dark"))
+			.flatMap((rule) => [...rule.body.matchAll(new RegExp(`${name}:\\s*([^;]+);`, "g"))]);
+		assert.ok(found.length, name);
+		return parseColor(found.at(-1)[1].trim());
+	};
+
+	test(`${theme}: Settings' warnings and import states stay readable`, () => {
+		// A Settings page is the panel's reading sheet and its dialogs float; the mail list's row fills never occur.
+		const settingsPapers = papers(night).filter(
+			(paper) => /--glass-(reader|float)/.test(paper.name) && !paper.name.startsWith("--row-"),
+		);
+		assert.ok(settingsPapers.length);
+		for (const paper of settingsPapers) {
+			for (const ink of ["--warn", "--caution"]) atLeast(4.5, color(ink), paper, ink);
+			const on = (name, fill) => ({ name: `${name} on ${paper.name}`, color: over(fill, paper.color) });
+			atLeast(4.5, own("--settings-ok"), on("the done wash", own("--settings-ok-wash")), "done");
+			atLeast(4.5, color("--warn"), on("--warn-wash", color("--warn-wash")), "failed");
+			atLeast(4.5, color("--caution"), on("--caution-wash", color("--caution-wash")), "paused");
+			const track = on("the progress track", color("--hair"));
+			for (const fill of [color("--indigo"), own("--settings-ok"), color("--warn")])
+				atLeast(3, fill, track, "the progress fill");
+		}
+	});
+}

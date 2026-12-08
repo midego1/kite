@@ -94,7 +94,7 @@ function RecoveryCodesList({ codes }: { codes: string[] }) {
 	const [copied, setCopied] = useState(false);
 	return (
 		<div className="space-y-3">
-			<ul className="grid grid-cols-2 gap-2 rounded-lg bg-neutral-50 p-4 font-mono text-sm text-neutral-800">
+			<ul className="settings-inset grid grid-cols-2 gap-2 rounded-lg bg-neutral-50 p-4 font-mono text-sm text-neutral-800">
 				{codes.map((code) => (
 					<li key={code}>{code}</li>
 				))}
@@ -186,7 +186,7 @@ function EnrollDialog({
 				if (!next) reset();
 			}}
 		>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
+			<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
 				{step === "start" && (
 					<form onSubmit={start} className="space-y-4">
 						<DialogHeader>
@@ -222,7 +222,7 @@ function EnrollDialog({
 						/>
 						<details className="text-xs text-neutral-500">
 							<summary className="cursor-pointer">Can&apos;t scan? Enter the key manually</summary>
-							<code className="mt-2 block break-all rounded-md bg-neutral-50 p-2 font-mono text-neutral-800">
+							<code className="settings-inset mt-2 block break-all rounded-md bg-neutral-50 p-2 font-mono text-neutral-800">
 								{secret}
 							</code>
 						</details>
@@ -298,7 +298,7 @@ function DisableDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
+			<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
 				<form onSubmit={submit} className="space-y-4">
 					<DialogHeader>
 						<DialogTitle>Turn off two-factor authentication</DialogTitle>
@@ -375,7 +375,7 @@ function RecoveryCodesDialog({
 				if (!next) setCodes(null);
 			}}
 		>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
+			<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
 				{codes ? (
 					<div className="space-y-4">
 						<DialogHeader>

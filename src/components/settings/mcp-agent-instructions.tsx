@@ -14,7 +14,7 @@ export function McpAgentInstructions(props: McpAgentInstructionsProps) {
 	const prompt = buildMcpAgentPrompt(origin, props);
 
 	return (
-		<div className="space-y-2 rounded-lg border border-neutral-200 p-3">
+		<div className="ui-card space-y-2 rounded-lg border border-neutral-200 p-3">
 			<div className="flex items-center justify-between gap-3">
 				<strong className="text-sm">Instructions for your AI agent</strong>
 				<Button
@@ -27,7 +27,7 @@ export function McpAgentInstructions(props: McpAgentInstructionsProps) {
 					{copied ? "Copied" : "Copy prompt"}
 				</Button>
 			</div>
-			<pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-neutral-50 p-3 text-xs text-neutral-700">
+			<pre className="ui-card max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-neutral-50 p-3 text-xs text-neutral-700">
 				{prompt}
 			</pre>
 		</div>

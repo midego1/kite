@@ -2,6 +2,7 @@
 
 import { useState, useCallback, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import clsx from "clsx";
 import * as Popover from "@radix-ui/react-popover";
 import { MoreVertical } from "lucide-react";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
@@ -11,7 +12,8 @@ import { useListSelectionCount } from "@/components/messages/list-selection-cont
 import { printShortcutAction } from "@/components/messages/print/print-actions";
 import { useMessageMenuSlots } from "./message-menu-slots";
 import { ReaderTools } from "./reader-tools";
-import { ReaderMoreMenu } from "./reader-more-menu";
+import { AllCommandsItem, ReaderMoreMenu } from "./reader-more-menu";
+import { usePaletteOpener } from "./use-palette-opener";
 import { ReaderExtraItems } from "./reader-extra-items";
 import { useGlassReaderMode } from "./use-glass-reader-mode";
 import { confirmReportPhishing } from "@/components/messages/phishing-report";
@@ -250,11 +252,15 @@ export function MessageActions({
 	);
 	const fixedSlot = (node: ReactNode) => <ToolbarSlot fixed>{node}</ToolbarSlot>;
 	const closeMore = () => setMoreOpen(false);
+	const { triggerRef: moreTriggerRef, open: openAllCommands, onMenuCloseAutoFocus } = usePaletteOpener(closeMore);
 
 	return (
 		<div
 			ref={rootRef}
-			className="reader-toolbar relative flex min-w-0 items-center gap-1 text-neutral-600 max-md:flex-1 md:gap-1.5"
+			className={clsx(
+				"reader-toolbar relative flex min-w-0 items-center text-neutral-600 max-md:flex-1 md:gap-1.5",
+				glass ? "gap-1" : "gap-0.5 max-md:justify-end",
+			)}
 		>
 			{/* One row at every width: the actions that do not fit move into "More actions" (use-reader-toolbar-
 			overflow.ts) instead of wrapping onto a second line, which is what growing the header did when this
@@ -293,6 +299,7 @@ export function MessageActions({
 					<Tooltip label={moreOpen ? null : t("More actions")}>
 						<Popover.Trigger asChild>
 							<Button
+								ref={moreTriggerRef}
 								type="button"
 								variant="ghost"
 								size="roundedSM"
@@ -311,6 +318,7 @@ export function MessageActions({
 						sideOffset={4}
 						collisionPadding={8}
 						aria-label={t("More actions")}
+						onCloseAutoFocus={onMenuCloseAutoFocus}
 						className="z-50 max-h-(--radix-popover-content-available-height) w-54 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg has-[[data-snooze-expanded=true]]:w-72"
 					>
 						<ReaderMoreMenu
@@ -352,6 +360,7 @@ export function MessageActions({
 							moduleItems={moduleSlots.items}
 							onClose={closeMore}
 						/>
+						<AllCommandsItem onSelect={openAllCommands} />
 					</Popover.Content>
 				</Popover.Portal>
 			</Popover.Root>

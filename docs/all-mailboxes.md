@@ -43,7 +43,7 @@ Drafts are private to the person who wrote them, in a shared mailbox too. Drafts
 Mail in a mailbox shared with you as read-only can be read, starred and marked read or unread, never archived, moved, deleted, answered or forwarded, in the combined view as anywhere else.
 
 - Its rows have no archive or delete buttons, and `e` or `#` say that read-only mail can't be moved or deleted.
-- In the reader, Reply, Reply all, Forward and the Move and Delete buttons are off, and the reply box under the message says "You can read this shared mailbox but not reply or forward from it". `r`, `a` and `f` say that read-only mail can't be answered or forwarded. Block contact, Unsubscribe and Report phishing, which act for the whole mailbox, are off too, and so are the same entries in each message's own menu inside a conversation.
+- In the reader, Reply, Reply all, Forward, Archive, Delete, Snooze and Move to are off, and the reply box under the message says "You can read this shared mailbox but not reply or forward from it". `r`, `a` and `f` say that read-only mail can't be answered or forwarded. Block contact, Unsubscribe and Report phishing, which act for the whole mailbox, are off too, and so are the same entries in each message's own menu inside a conversation.
 - When a bulk action includes read-only mail, the rest is done and a notice says how many read-only emails were left as they were.
 
 The server checks all of this on every request. Access to send as or on behalf of a shared mailbox answers its mail (from that mailbox) but, like read-only access, does not move or delete it.

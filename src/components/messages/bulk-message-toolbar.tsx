@@ -25,7 +25,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useBulkSelectionAccess } from "./use-bulk-selection-access";
-import { useBulkToolbarOverflow } from "./use-bulk-toolbar-overflow";
+import { COMPACT_PREFIX, useBulkToolbarOverflow } from "./use-bulk-toolbar-overflow";
 import { supportsPermanentDelete } from "@/lib/messages/permanent-delete-utils";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { BulkMessageToolbarProps } from "./types";
@@ -41,13 +41,14 @@ const menuContentClass =
 /**
  * "N selected" for the narrow toolbar head. Only the words truncate, never the number: "975 selected" at the
  * narrowest widths reads "975 sel…", not "97…", next to a destructive action. The message is split around its
- * number (which comes first in English and Dutch, last in Arabic) so the word order stays the catalog's.
+ * number (which comes first in English and Dutch, last in Arabic) so the word order stays the catalog's. The
+ * compact row shows the number alone; the words stay for a screen reader.
  */
-function SelectedCount({ count }: { count: number }) {
+function SelectedCount({ count, compact }: { count: number; compact?: boolean }) {
 	const t = useT();
 	const full = t("{count} selected", { count });
 	const { before, number, after } = splitCountMessage(full, t("{count} selected", { count: COUNT_MARKER }));
-	const wordsClass = "min-w-0 overflow-hidden text-ellipsis whitespace-pre";
+	const wordsClass = compact ? "sr-only" : "min-w-0 overflow-hidden text-ellipsis whitespace-pre";
 	return (
 		<span title={full} className="me-2 flex min-w-0 items-baseline text-sm font-medium text-neutral-800">
 			{before && <span className={wordsClass}>{before}</span>}
@@ -59,24 +60,33 @@ function SelectedCount({ count }: { count: number }) {
 	);
 }
 
-/** An action button of the toolbar: icon and label together, since whether it is shown inline at all (rather
- * than folded into "More actions") already accounts for the room its label needs. */
+/** An action button of the toolbar: icon and label together, or the icon alone (`compact`) where the row has no
+ * room for every label. The name is the same either way. */
 function ToolbarButton({
 	label,
 	icon: Icon,
 	onClick,
 	disabled,
+	compact,
 }: {
 	label: string;
 	icon: LucideIcon;
 	onClick: () => void;
 	disabled?: boolean;
+	compact?: boolean;
 }) {
 	return (
 		<Tooltip label={label}>
-			<Button variant="ghost" size="sm" onClick={onClick} disabled={disabled} aria-label={label} className="gap-1.5">
+			<Button
+				variant="ghost"
+				size="sm"
+				onClick={onClick}
+				disabled={disabled}
+				aria-label={label}
+				className={clsx("gap-1.5", compact && "px-2")}
+			>
 				<Icon className="h-4 w-4" />
-				<span className="text-xs font-medium">{label}</span>
+				{!compact && <span className="text-xs font-medium">{label}</span>}
 			</Button>
 		</Tooltip>
 	);
@@ -86,22 +96,29 @@ function ToolbarButton({
  * measurement clone so the two are always exactly the same width. Forwards its ref and every prop
  * (`DropdownMenu.Trigger asChild` clones onClick, aria-haspopup, aria-expanded and a ref onto it): without
  * that the trigger renders but never actually opens anything. */
-const MoveToTriggerButton = forwardRef<HTMLButtonElement, ButtonProps>(function MoveToTriggerButton(props, ref) {
-	const t = useT();
-	return (
-		<Button
-			variant="ghost"
-			size="sm"
-			className="gap-1.5 bg-white text-xs font-medium text-neutral-700"
-			ref={ref}
-			{...props}
-		>
-			<FolderInput className="h-4 w-4" />
-			{t("Move to")}
-			<ChevronDown className="h-3.5 w-3.5 text-neutral-500" />
-		</Button>
-	);
-});
+const MoveToTriggerButton = forwardRef<HTMLButtonElement, ButtonProps & { compact?: boolean }>(
+	function MoveToTriggerButton({ compact, ...props }, ref) {
+		const t = useT();
+		return (
+			<Button
+				variant="ghost"
+				size="sm"
+				className={clsx("gap-1.5 bg-white text-xs font-medium text-neutral-700", compact && "px-2")}
+				aria-label={t("Move to")}
+				ref={ref}
+				{...props}
+			>
+				<FolderInput className="h-4 w-4" />
+				{!compact && (
+					<>
+						{t("Move to")}
+						<ChevronDown className="h-3.5 w-3.5 text-neutral-500" />
+					</>
+				)}
+			</Button>
+		);
+	},
+);
 
 /** Shown in the move menu instead of folders when the selection spans mailboxes. */
 function CrossMailboxFolderHint({ show }: { show: boolean }) {
@@ -222,6 +239,44 @@ type ActionItem = {
 
 const MOVE_TO_ID = "moveTo";
 
+/** Always in More actions, never a button of the row: spam (or its way back), phishing and Delete forever. */
+function menuOnlyActions({
+	t,
+	spam,
+	folder,
+	disabled,
+}: {
+	t: ReturnType<typeof useT>;
+	spam: { action: string; label: string; Icon: LucideIcon };
+	folder: BulkMessageToolbarProps["folder"];
+	disabled?: boolean;
+}): ActionItem[] {
+	const items: ActionItem[] = [
+		{ id: "spam", label: spam.label, Icon: spam.Icon, action: spam.action as BulkMessageAction, disabled },
+	];
+	// Only received mail can be reported; the server skips anything else.
+	if (folder !== "sent" && folder !== "drafts")
+		items.push({
+			id: "phishing",
+			label: t("Report phishing"),
+			Icon: ShieldX,
+			action: "phishing",
+			disabled,
+			destructive: true,
+		});
+	// Trash and Spam also offer the irreversible delete; the page confirms before running it.
+	if (supportsPermanentDelete(folder))
+		items.push({
+			id: "deleteForever",
+			label: t("Delete forever"),
+			Icon: Trash2,
+			action: "delete",
+			disabled,
+			destructive: true,
+		});
+	return items;
+}
+
 function MailSelectionToolbar({
 	selectedCount,
 	hasUnreadSelection,
@@ -248,16 +303,12 @@ function MailSelectionToolbar({
 		folder === "trash"
 			? { action: "inbox", label: t("Restore"), Icon: Undo2 }
 			: { action: "trash", label: t("Delete"), Icon: Trash2 };
-	// Trash and Spam also offer the irreversible delete; the page confirms before running it.
-	const canDeleteForever = supportsPermanentDelete(folder);
 	// Spam is not a destination here: "Report spam" in More actions does it.
 	const moveOptions = [
 		{ value: "inbox", label: t("Inbox"), Icon: Inbox, hidden: folder === "inbox" },
 		{ value: "archive", label: t("Archived"), Icon: Archive, hidden: folder === "archived" },
 		{ value: "trash", label: t("Trash"), Icon: Trash2, hidden: folder === "trash" },
 	].filter((option) => !option.hidden);
-	// Only received mail can be reported; the server skips anything else.
-	const canReportPhishing = folder !== "sent" && folder !== "drafts";
 	const { folders, spansMailboxes, manageDisabled: accessDisabled } = useBulkSelectionAccess(mailboxIds, pending);
 	// A message waiting to be sent goes out wherever it is filed, so nothing that moves it is offered.
 	const manageDisabled = accessDisabled || hasPendingSendSelection;
@@ -287,40 +338,7 @@ function MailSelectionToolbar({
 			disabled: pending,
 		},
 	];
-	// Always in More actions, never a button of the row.
-	const menuOnly: ActionItem[] = [
-		{
-			id: "spam",
-			label: spam.label,
-			Icon: spam.Icon,
-			action: spam.action as BulkMessageAction,
-			disabled: manageDisabled,
-		},
-		...(canReportPhishing
-			? [
-					{
-						id: "phishing",
-						label: t("Report phishing"),
-						Icon: ShieldX,
-						action: "phishing" as BulkMessageAction,
-						disabled: manageDisabled,
-						destructive: true,
-					},
-				]
-			: []),
-		...(canDeleteForever
-			? [
-					{
-						id: "deleteForever",
-						label: t("Delete forever"),
-						Icon: Trash2,
-						action: "delete" as BulkMessageAction,
-						disabled: manageDisabled,
-						destructive: true,
-					},
-				]
-			: []),
-	];
+	const menuOnly = menuOnlyActions({ t, spam, folder, disabled: manageDisabled });
 	const priorityIds = [...items.map((item) => item.id), MOVE_TO_ID];
 	// Recomputed whenever any of these can change an item's natural width, not just on resize.
 	const measureKey = [
@@ -333,7 +351,7 @@ function MailSelectionToolbar({
 		// Any translated label stands in for a language switch, which changes every label's width.
 		t("More actions"),
 	].join("|");
-	const { containerRef, headRef, tailRef, measureRef, visibleIds } = useBulkToolbarOverflow(priorityIds, measureKey);
+	const { containerRef, headRef, measureRef, visibleIds, compact } = useBulkToolbarOverflow(priorityIds, measureKey);
 	const overflowItems = items.filter((item) => !visibleIds.has(item.id));
 	const moveToOverflowed = !visibleIds.has(MOVE_TO_ID);
 	const renderMenuItem = (item: ActionItem) => (
@@ -352,12 +370,15 @@ function MailSelectionToolbar({
 		<div
 			ref={containerRef}
 			data-testid="bulk-toolbar"
-			className="relative flex min-w-0 items-center gap-2 overflow-hidden text-neutral-600 w-full pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11"
+			className={clsx(
+				"relative flex min-w-0 items-center overflow-hidden text-neutral-600 w-full pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11",
+				compact ? "gap-1" : "gap-2",
+			)}
 		>
 			{/* The one part of the row that may shrink: at the narrowest list widths the count truncates so that
 			    Clear selection and More actions always stay inside the toolbar's own overflow-hidden box. */}
 			<div ref={headRef} className="flex max-w-36 min-w-0 shrink items-center">
-				{!hideSelectedCount && <SelectedCount count={selectedCount} />}
+				{!hideSelectedCount && <SelectedCount count={selectedCount} compact={compact} />}
 			</div>
 			{items
 				.filter((item) => visibleIds.has(item.id))
@@ -368,13 +389,14 @@ function MailSelectionToolbar({
 						icon={item.Icon}
 						onClick={() => onAction(item.action)}
 						disabled={item.disabled}
+						compact={compact}
 					/>
 				))}
 			{visibleIds.has(MOVE_TO_ID) && (
 				<DropdownMenu.Root>
 					<Tooltip label={t("Move selected messages")}>
 						<DropdownMenu.Trigger asChild>
-							<MoveToTriggerButton disabled={manageDisabled} />
+							<MoveToTriggerButton disabled={manageDisabled} compact={compact} />
 						</DropdownMenu.Trigger>
 					</Tooltip>
 					<DropdownMenu.Portal>
@@ -391,7 +413,13 @@ function MailSelectionToolbar({
 			)}
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger asChild>
-					<Button variant="ghost" size="sm" className="shrink-0" disabled={pending} aria-label={t("More actions")}>
+					<Button
+						variant="ghost"
+						size="sm"
+						className={clsx("shrink-0", compact && "px-2")}
+						disabled={pending}
+						aria-label={t("More actions")}
+					>
 						<MoreVertical className="h-4 w-4" />
 					</Button>
 				</DropdownMenu.Trigger>
@@ -432,7 +460,7 @@ function MailSelectionToolbar({
 				</DropdownMenu.Portal>
 			</DropdownMenu.Root>
 			<span className="flex-1" />
-			<div ref={tailRef} className="flex shrink-0 items-center gap-2">
+			<div className="flex shrink-0 items-center">
 				{/* Small enough that it always has room: dismissing the toolbar is too common a thing to do to
 				    hide behind "More actions" just because the row is narrow. */}
 				<Tooltip label={t("Clear selection")}>
@@ -442,6 +470,7 @@ function MailSelectionToolbar({
 						onClick={onClearSelection}
 						disabled={pending}
 						aria-label={t("Clear selection")}
+						className={clsx(compact && "px-2")}
 					>
 						<X className="h-4 w-4" />
 					</Button>
@@ -465,11 +494,21 @@ function MailSelectionToolbar({
 				<span data-overflow-id={MOVE_TO_ID}>
 					<MoveToTriggerButton />
 				</span>
-				<span data-overflow-id="__more__">
-					<Button variant="ghost" size="sm" aria-hidden="true">
-						<MoreVertical className="h-4 w-4" />
-					</Button>
+				{items.map((item) => (
+					<span key={item.id} data-overflow-id={`${COMPACT_PREFIX}${item.id}`}>
+						<ToolbarButton label={item.label} icon={item.Icon} onClick={() => {}} compact />
+					</span>
+				))}
+				<span data-overflow-id={`${COMPACT_PREFIX}${MOVE_TO_ID}`}>
+					<MoveToTriggerButton compact />
 				</span>
+				{["", COMPACT_PREFIX].map((prefix) => (
+					<span key={prefix} data-overflow-id={`${prefix}__more__`}>
+						<Button variant="ghost" size="sm" aria-hidden="true" className={clsx(prefix && "px-2")}>
+							<MoreVertical className="h-4 w-4" />
+						</Button>
+					</span>
+				))}
 			</div>
 		</div>
 	);

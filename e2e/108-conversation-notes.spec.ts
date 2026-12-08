@@ -3,6 +3,7 @@ import { DOMAIN, STORAGE_STATE } from "./support/constants";
 import { createSharedMailbox, createSignedInAccount, okJson, selectMailbox, shareMailbox } from "./support/auto-read";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
 import type { StoredMessage } from "./support/helpers-types";
+import { openReaderMore } from "./support/reader-menu";
 
 // Notes on conversations (ported from upstream Mailflare #237): a colleague with send access writes and edits notes
 // in a shared mailbox, a read-only member reads them without a composer, and the owner deletes one. Notes show on
@@ -59,7 +60,13 @@ async function signedInPage(
 }
 
 const band = (page: Page) => page.getByRole("region", { name: "Notes" });
-const notesButton = (page: Page) => page.getByTestId("conversation-notes-button");
+
+/** The notes entry of the reader's "More actions", opened: "Add a note", or how many notes there are. */
+async function notesEntry(page: Page, name: string) {
+	const entry = (await openReaderMore(page)).getByRole("button", { name, exact: true });
+	await expect(entry).toBeVisible();
+	return entry;
+}
 
 test("a colleague writes notes, a read-only member reads them, and the owner deletes one", async ({ browser }) => {
 	const localPart = uniqueToken("notes");
@@ -76,9 +83,9 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 		try {
 			const page = writer.page;
 			await page.goto(`/inbox/${first.id}`);
-			await expect(notesButton(page)).toHaveAccessibleName("Add a note");
+			const add = await notesEntry(page, "Add a note");
 			await expect(band(page)).toHaveCount(0);
-			await notesButton(page).click();
+			await add.click();
 			const composer = band(page).getByRole("textbox", { name: "Write a note" });
 			await expect(composer).toBeFocused();
 			await composer.fill("Maya is a VIP customer, answer within the hour.");
@@ -94,7 +101,8 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 			await band(page).getByText("About this email only").click();
 			await composer.press("Control+Enter");
 			await expect(band(page).locator("[data-note-id]")).toHaveCount(2);
-			await expect(notesButton(page)).toHaveAccessibleName("2 notes");
+			await notesEntry(page, "2 notes");
+			await page.keyboard.press("Escape");
 			await expect(band(page).getByRole("button", { name: /^About the email from Maya Lopez/ })).toBeVisible();
 
 			// Editing their own note marks it edited.
@@ -106,10 +114,10 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 			await expect(firstNote).toContainText("answer within 30 minutes");
 			await expect(firstNote).toContainText("(edited)");
 
-			// Hide and show again from the toolbar.
+			// Hide and show again from the menu.
 			await band(page).getByRole("button", { name: "Hide notes" }).click();
 			await expect(band(page)).toHaveCount(0);
-			await notesButton(page).click();
+			await (await notesEntry(page, "2 notes")).click();
 			await expect(band(page)).toBeVisible();
 		} finally {
 			await writer.context.close();
@@ -150,7 +158,7 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 			await expect(confirm).toContainText("Delete this note?");
 			await confirm.getByRole("button", { name: "Delete" }).click();
 			await expect(band(page).locator("[data-note-id]")).toHaveCount(1);
-			await expect(notesButton(page)).toHaveAccessibleName("1 note");
+			await notesEntry(page, "1 note");
 		} finally {
 			await owner.context.close();
 		}
@@ -162,9 +170,7 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 	}
 });
 
-test("on a phone the notes fit the screen, and Notes is reachable from More actions when the row is full", async ({
-	browser,
-}) => {
+test("on a phone the notes fit the screen and open again from More actions", async ({ browser }) => {
 	const localPart = uniqueToken("notesphone");
 	const mailboxId = await createSharedMailbox(api, localPart);
 	const { first } = await deliverConversation(`${localPart}@${DOMAIN}`);
@@ -178,17 +184,11 @@ test("on a phone the notes fit the screen, and Notes is reachable from More acti
 		expect(box!.x + box!.width).toBeLessThanOrEqual(375);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 
-		// On the smallest phone the row keeps Delete and More actions; Notes moves into the menu and opens the band.
 		await page.setViewportSize({ width: 320, height: 640 });
 		await band(page).getByRole("button", { name: "Hide notes" }).click();
 		await expect(band(page)).toHaveCount(0);
 		const more = page.locator(".reader-toolbar").getByRole("button", { name: "More actions" });
-		if (await notesButton(page).isVisible()) {
-			await notesButton(page).click();
-		} else {
-			await more.click();
-			await page.getByRole("dialog", { name: "More actions" }).getByRole("button", { name: "1 note" }).click();
-		}
+		await (await notesEntry(page, "1 note")).click();
 		await expect(band(page)).toContainText("Call Maya back after 3 pm.");
 		const moreBox = await more.boundingBox();
 		expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(320);

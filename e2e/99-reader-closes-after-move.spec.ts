@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { chooseReaderReport } from "./support/reader-menu";
 
 // Once the open message leaves the list (Trash, a spam report, ...), the reader goes back to the empty pane at
 // once, in list and conversation view, and Undo puts the message back in the list. The reader used to wait for
@@ -91,7 +92,7 @@ for (const view of ["conversation", "list"] as const) {
 			const { api, subject, id } = await deliver(`Reader spam ${view}`);
 			try {
 				await openFromList(page, subject);
-				await page.getByRole("button", { name: /^Report spam/ }).click();
+				await chooseReaderReport(page);
 				await page
 					.getByRole("alertdialog", { name: "Report as spam?" })
 					.getByRole("button", { name: "Report spam" })

@@ -10,6 +10,7 @@ import {
 } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 import { expectSelectValue } from "./support/select";
+import { openReaderMore } from "./support/reader-menu";
 
 // The All mailboxes view: one account with two mailboxes of its own and read-only access to a shared one
 // reads them in one Inbox, filters them, answers from the right address and cannot move the shared mail.
@@ -407,17 +408,10 @@ test("Move to offers only the folders of the selected mail's own mailbox", async
 	// The reader's Move menu lists the open message's mailbox's folders, not the other mailbox's.
 	await row(page, subjects.home).getByRole("link").first().click();
 	await expect(page.getByRole("heading", { level: 1, name: subjects.home })).toBeVisible();
-	const toolbarMove = page.locator(".reader-toolbar").getByRole("button", { name: "Move to", exact: true });
-	if (await toolbarMove.first().isVisible()) {
-		await toolbarMove.first().click();
-		await expect(page.getByRole("menuitem", { name: folders.home })).toBeVisible();
-		await expect(page.getByRole("menuitem", { name: folders.work })).toHaveCount(0);
-	} else {
-		await page.locator(".reader-toolbar").getByRole("button", { name: "More actions" }).click();
-		const more = page.getByRole("dialog", { name: "More actions" });
-		await expect(more.getByRole("button", { name: folders.home })).toBeVisible();
-		await expect(more.getByRole("button", { name: folders.work })).toHaveCount(0);
-	}
+	const more = await openReaderMore(page);
+	await more.getByRole("button", { name: "Move to", exact: true }).click();
+	await expect(more.getByRole("button", { name: folders.home })).toBeVisible();
+	await expect(more.getByRole("button", { name: folders.work })).toHaveCount(0);
 	await page.keyboard.press("Escape");
 	await page.context().close();
 });
@@ -511,7 +505,7 @@ test("read-only shared mail cannot be answered or forwarded, in the reader or it
 	await expect(page.getByRole("heading", { level: 1, name: `Re: ${first}` })).toBeVisible();
 
 	await expect(page.getByText("You can read this shared mailbox but not reply or forward from it.")).toBeVisible();
-	await expect(page.getByRole("button", { name: /^Reply \(r\)$/ })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Reply (r)", exact: true })).toBeDisabled();
 	await expect(page.getByRole("button", { name: "Forward", exact: true })).toHaveCount(0);
 	const replyButtons = page.getByRole("main").getByRole("button", { name: "Reply", exact: true });
 	await expect(replyButtons.first()).toBeVisible();
@@ -525,7 +519,7 @@ test("read-only shared mail cannot be answered or forwarded, in the reader or it
 	await page.locator(".reader-toolbar").getByRole("button", { name: "More actions" }).click();
 	const more = page.getByRole("dialog", { name: "More actions" });
 	await expect(more.getByRole("button", { name: "Block contact" })).toBeDisabled();
-	await expect(more.getByRole("button", { name: "Report phishing" })).toBeDisabled();
+	await expect(more.getByRole("button", { name: "Report spam", exact: true })).toBeDisabled();
 	await page.keyboard.press("Escape");
 
 	// The open message's own actions in the conversation say the same.

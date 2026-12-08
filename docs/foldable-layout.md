@@ -155,12 +155,10 @@ Tailwind `pointer-coarse:` variant (`@media (pointer: coarse)`) is how the app t
   reserves this corner's width on every line it has (not just the one a floating pill used to sit over), so nothing
   needs to hide under it — the previous design's `pointer-coarse:opacity-0` on a wide row's date was that same
   overlap bug from the other side: an overlay with no reserved space of its own.
-- **The reader toolbar** (Reply, Archive, Snooze, Move, Report spam, Mark read, More, Delete) wraps onto a second
-  line instead of overflowing the sticky header and pushing **More actions** off screen on a narrow phone or a
-  pinched reading pane (`message-actions.tsx`; ported from the upstream Mailflare review, item 14): the header
-  is `min-h-14`, not a fixed height, so it grows to fit (`src/app/(dashboard)/inbox/[messageId]/page.tsx`).
-  Not `overflow-x-auto` — that makes the row a clipping boundary Radix's Popper measures itself against, which
-  moves the Move-to and Snooze menus to the wrong place the moment the row has less room than its content needs.
+- **The reader toolbar** (Reply, Archive, Delete, Snooze and More actions) is one row at every width: what does
+  not fit moves into **More actions** (`use-reader-toolbar-overflow.ts`) instead of wrapping or being pushed off
+  screen. Not `overflow-x-auto` — that makes the row a clipping boundary Radix's Popper measures itself against,
+  which moves the Snooze menu to the wrong place the moment the row has less room than its content needs.
   Its buttons, and small icon buttons generally across the sidebar, the list header and the filter chips, grow
   to at least 44px on a coarse pointer (`pointer-coarse:h-11`/`w-11`, or the `.reader-toolbar` rule in
   `globals.css` for the `roundedSM` button size, which a higher-specificity rule there already sizes).

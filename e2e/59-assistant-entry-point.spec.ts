@@ -37,24 +37,6 @@ test.describe("Kite AI entry points", () => {
 		await mockAssistant(page);
 	});
 
-	test("the reader toolbar button opens and closes the assistant", async ({ page }) => {
-		await openMessage(page);
-		const reader = page.getByTestId("assistant-button-reader");
-		const panel = page.getByRole("region", { name: "Email assistant" });
-		await expect(reader).toHaveAccessibleName("Open Kite AI");
-		await expect(reader).toHaveAttribute("aria-expanded", "false");
-		await expect(reader).toHaveAttribute("aria-controls", "email-assistant-panel");
-
-		await reader.click();
-		await expect(panel).toBeVisible();
-		await expect(reader).toHaveAccessibleName("Close Kite AI");
-		await expect(reader).toHaveAttribute("aria-expanded", "true");
-
-		await reader.click();
-		await expect(panel).toBeHidden();
-		await expect(reader).toHaveAttribute("aria-expanded", "false");
-	});
-
 	test("the sidebar item opens and closes the assistant, and the list header has no button for it", async ({
 		page,
 	}) => {
@@ -109,7 +91,6 @@ test.describe("Kite AI entry points", () => {
 		await page.route("**/api/agent/availability", (route) => route.fulfill({ json: { enabled: false } }));
 		await page.addInitScript(() => localStorage.setItem("kite-assistant-enabled", "false"));
 		await openMessage(page);
-		await expect(page.getByTestId("assistant-button-reader")).toHaveCount(0);
 		await expect(sidebarAssistant(page)).toHaveCount(0);
 		await page.locator("body").press(".");
 		await expect(page.getByRole("region", { name: "Email assistant" })).toBeHidden();
@@ -120,7 +101,10 @@ test.describe("Kite AI entry points", () => {
 			route.fulfill({ json: { available: false, reason: "not_configured" } }),
 		);
 		await openMessage(page);
-		await page.getByRole("button", { name: /^Reply( \(r\))?$/ }).click();
+		await page
+			.getByRole("button", { name: /^Reply( \(r\))?$/ })
+			.first()
+			.click();
 		const button = page.getByRole("button", { name: "Write with Kite: No AI provider is set up." });
 		await expect(button).toBeVisible();
 		await expect(button).toHaveAttribute("aria-disabled", "true");

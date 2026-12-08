@@ -6,6 +6,7 @@ import {
 	Ban,
 	BellOff,
 	ChevronDown,
+	Command,
 	FolderInput,
 	Forward,
 	Mail,
@@ -237,6 +238,23 @@ export function ReaderMoreMenu(props: ReaderMoreMenuProps) {
 			{props.direction === "inbound" && (
 				<SenderItems {...props} open={group === "report"} onToggle={toggle("report")} />
 			)}
+		</>
+	);
+}
+
+/**
+ * The last row: the command palette, where everything that is not a button or a row here is listed. A phone has no
+ * Cmd+K, so this is its way there.
+ */
+export function AllCommandsItem({ onSelect }: { onSelect: () => void }) {
+	const t = useT();
+	return (
+		<>
+			<hr className="my-1 border-neutral-100" />
+			<button type="button" className={MORE_ITEM_CLASS} aria-haspopup="dialog" onClick={onSelect}>
+				<Command className="h-4 w-4 shrink-0" aria-hidden="true" />
+				{t("All commands")}
+			</button>
 		</>
 	);
 }

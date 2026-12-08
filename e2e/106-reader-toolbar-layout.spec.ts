@@ -115,6 +115,20 @@ async function expectReachable(page: Page, report: ToolbarReport, names: { inlin
 	await page.keyboard.press("Escape");
 }
 
+/** What More actions offers for a received message, whatever the width; the last row opens the command palette. */
+async function expectMenu(page: Page) {
+	await header(page).getByRole("button", { name: "More actions" }).click();
+	const menu = page.getByRole("dialog", { name: "More actions" });
+	for (const name of ["Forward", "Mark as unread", "Move to", "Report spam", "Unsubscribe", "Block contact"]) {
+		await expect(menu.getByRole("button", { name, exact: true }), `${name} in More actions`).toBeVisible();
+	}
+	await menu.getByRole("button", { name: "Report spam", exact: true }).click();
+	await expect(menu.getByRole("button", { name: "Report as spam", exact: true })).toBeVisible();
+	await expect(menu.getByRole("button", { name: "Report phishing", exact: true })).toBeVisible();
+	await expect(menu.getByRole("button").last()).toHaveAccessibleName("All commands");
+	await page.keyboard.press("Escape");
+}
+
 const DESKTOP_CASES: [number, number, number][] = [
 	[1280, 800, 300],
 	[1280, 800, 360],
@@ -142,10 +156,11 @@ test.describe("desktop", () => {
 			expect(report.labels.some((label) => label.startsWith("Move to trash"))).toBe(true);
 			expect(report.labels).toContain("More actions");
 			await expectReachable(page, report, [
+				{ inline: "Reply", menu: "Reply" },
 				{ inline: "Archive", menu: "Archive" },
-				{ inline: "Report spam", menu: "Report spam" },
-				{ inline: "Mark as", menu: "Mark as unread" },
+				{ inline: "Snooze", menu: "Snooze" },
 			]);
+			await expectMenu(page);
 
 			await expectListFits(page, context);
 			if (SHOT_DIR) {
@@ -155,20 +170,16 @@ test.describe("desktop", () => {
 		});
 	}
 
-	test("1440x900, list 700px: a wide Reply all does not leave the icon actions unused", async ({ page }) => {
+	test("1440x900, list 450px: the toolbar is Reply, Archive, Delete, Snooze and More actions", async ({ page }) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto("/inbox");
-		await applyListWidth(page, 700);
+		await applyListWidth(page, 450);
 		await openMessage(page, subject);
 		await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
-		const report = await expectSingleRow(page, "1440x900 list 700");
-		// More and Delete are always there; room for at least one icon action beyond them is used.
-		expect(report.labels.length, report.labels.join(", ")).toBeGreaterThan(2);
-		await expectReachable(page, report, [
-			{ inline: "Archive", menu: "Archive" },
-			{ inline: "Report spam", menu: "Report spam" },
-			{ inline: "Mark as", menu: "Mark as unread" },
-		]);
+		const report = await expectSingleRow(page, "1440x900 list 450");
+		expect(report.labels).toEqual(["Reply (r)", "Archive (e)", "Move to trash (#)", "Snooze", "More actions"]);
+		// Summarize, Notes and Kite AI left the bar.
+		await expect(header(page).getByRole("button", { name: /Summarize|note|Kite AI/ })).toHaveCount(0);
 	});
 
 	test("a narrow reader keeps one row and More actions holds what moved", async ({ page }) => {
@@ -177,13 +188,12 @@ test.describe("desktop", () => {
 		await applyListWidth(page, 900);
 		await openMessage(page, subject);
 		const report = await expectSingleRow(page, "narrow reader");
-		// The list is dragged near its widest, so the reader cannot hold every action.
-		expect(report.labels.length).toBeLessThan(8);
 		expect(report.labels).toContain("More actions");
-		await header(page).getByRole("button", { name: "More actions" }).click();
-		const menu = page.getByRole("dialog", { name: "More actions" });
-		await expect(menu.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
-		await page.keyboard.press("Escape");
+		await expectReachable(page, report, [
+			{ inline: "Reply", menu: "Reply" },
+			{ inline: "Archive", menu: "Archive" },
+			{ inline: "Snooze", menu: "Snooze" },
+		]);
 	});
 });
 
@@ -209,8 +219,9 @@ test.describe("right to left", () => {
 			expect(report.labels.some((label) => label.startsWith("Move to trash"))).toBe(true);
 			expect(report.labels).toContain("More actions");
 			await expectReachable(page, report, [
+				{ inline: "Reply", menu: "Reply" },
 				{ inline: "Archive", menu: "Archive" },
-				{ inline: "Report spam", menu: "Report spam" },
+				{ inline: "Snooze", menu: "Snooze" },
 			]);
 			await expectListFits(page, context);
 		});
@@ -219,7 +230,7 @@ test.describe("right to left", () => {
 
 /** Shared mail the user can only read: the toolbar's Move controls are disabled, inline and inside More actions. */
 test.describe("read-only shared mail", () => {
-	test("the Move to items in More actions are disabled like the inline Move button", async ({ browser }) => {
+	test("the toolbar's moves and the Move to and Report spam entries are disabled", async ({ browser }) => {
 		const admin = await apiContext(STORAGE_STATE);
 		const token = uniqueToken("ro");
 		const sharedId = await createSharedMailbox(admin, `shared${token}`);
@@ -247,8 +258,11 @@ test.describe("read-only shared mail", () => {
 		await expect(more).toBeVisible({ timeout: 45_000 });
 		await more.click();
 		const menu = readerPage.getByRole("dialog", { name: "More actions" });
-		for (const name of ["Archived", "Spam", "Trash"]) {
-			await expect(menu.getByRole("button", { name, exact: true }), `${name} in Move to`).toBeDisabled();
+		for (const name of ["Move to", "Report spam", "Unsubscribe", "Block contact"]) {
+			await expect(menu.getByRole("button", { name, exact: true }), `${name} in More actions`).toBeDisabled();
+		}
+		for (const name of ["Archive (e)", "Move to trash (#)", "Snooze"]) {
+			await expect(readerPage.locator(".reader-toolbar").getByRole("button", { name, exact: true })).toBeDisabled();
 		}
 		await context.close();
 		await admin.dispose();
@@ -302,19 +316,21 @@ async function expectListFits(page: Page, context: string) {
 }
 
 test.describe("phone", () => {
-	test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
+	// `isMobile` as on a real phone, whose scrollbars take no width of their own.
+	test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 
-	test("375px: one row of 44px targets with Reply, Delete and More actions", async ({ page }) => {
+	test("375px: one row of 44px targets with Reply, Archive, Delete, Snooze and More actions", async ({ page }) => {
 		await page.goto("/inbox");
 		await openMessage(page, subject);
 		await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 		const report = await expectSingleRow(page, "375px phone", 44);
-		expect(report.labels).toContain("Move to trash");
-		expect(report.labels).toContain("More actions");
+		expect(report.labels).toEqual(["Reply (r)", "Archive (e)", "Move to trash (#)", "Snooze", "More actions"]);
 		await expectReachable(page, report, [
 			{ inline: "Reply", menu: "Reply" },
-			{ inline: "Report spam", menu: "Report spam" },
+			{ inline: "Archive", menu: "Archive" },
+			{ inline: "Snooze", menu: "Snooze" },
 		]);
+		await expectMenu(page);
 		if (SHOT_DIR) {
 			mkdirSync(SHOT_DIR, { recursive: true });
 			await page.screenshot({ path: `${SHOT_DIR}/375x812.png` });
@@ -327,11 +343,12 @@ test.describe("phone", () => {
 		await openMessage(page, subject);
 		await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 		const report = await expectSingleRow(page, "320px phone", 44);
-		expect(report.labels).toContain("Move to trash");
+		expect(report.labels).toContain("Move to trash (#)");
 		expect(report.labels).toContain("More actions");
 		await expectReachable(page, report, [
 			{ inline: "Reply", menu: "Reply" },
-			{ inline: "Report spam", menu: "Report spam" },
+			{ inline: "Archive", menu: "Archive" },
+			{ inline: "Snooze", menu: "Snooze" },
 		]);
 	});
 });

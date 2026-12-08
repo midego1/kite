@@ -1,5 +1,6 @@
 "use client";
 
+import clsx from "clsx";
 import type { ReactNode } from "react";
 import { READER_TOOLBAR_SPACER_ATTR } from "@/components/message-actions/use-reader-toolbar-overflow";
 import { MessageReadingHeaderButton } from "@/components/messages/message-reading-header-button";
@@ -23,7 +24,13 @@ export function ReaderBar({
 	desktop its width is the room the toolbar may still use (use-reader-toolbar-overflow.ts). */
 	const spacer = <span {...{ [READER_TOOLBAR_SPACER_ATTR]: "" }} className="min-w-0 flex-1 max-md:hidden" />;
 	return (
-		<div className="glass-reader-bar @container sticky top-0 z-40 flex min-h-14 items-center gap-1 border-b border-neutral-200 bg-white px-3">
+		<div
+			className={clsx(
+				"glass-reader-bar @container sticky top-0 z-40 flex min-h-14 items-center gap-1 border-b border-neutral-200 bg-white px-3",
+				// A classic phone row: back, newer, older and five tools, each 44px, in 375px.
+				!glass && "max-md:gap-0 max-md:px-0.5",
+			)}
+		>
 			<MessageReadingHeaderButton />
 			{glass ? (
 				<>

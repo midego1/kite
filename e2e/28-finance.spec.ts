@@ -23,6 +23,7 @@ import { readSuggestions, waitForFinishedJob } from "./support/triage";
 import { readUsageRows } from "./support/ai-usage";
 import { chooseOption, expectSelectValue, readOptions } from "./support/select";
 import { openNavMore, turnShortcutsOff } from "./support/nav";
+import { runPaletteCommand } from "./support/palette-commands";
 
 let fake: FakeModel;
 let api: APIRequestContext;
@@ -977,11 +978,10 @@ async function openMessageMenuItem(page: Page, messageId: string, label: string)
 	return chooseMessageMenuItem(page, label);
 }
 
-/** Chooses the module entry from the overflow menu of the message already open in the reader. */
+/** Runs the module's command for the message already open in the reader, from the command palette. */
 async function chooseMessageMenuItem(page: Page, label: string) {
-	await page.getByRole("button", { name: "More actions" }).first().click();
 	const detected = page.waitForResponse((response) => response.url().endsWith("/api/finance/detect"));
-	await page.getByRole("button", { name: label, exact: true }).click();
+	await runPaletteCommand(page, label);
 	const response = await detected;
 	expect(response.status()).toBe(200);
 	return (await response.json()) as DetectAnswer;
@@ -1964,8 +1964,7 @@ test.describe("Money Watch view", () => {
 				await expectNoOverflow(page, null, `${style.name} reader`);
 			}
 
-			await page.getByRole("button", { name: "More actions" }).first().click();
-			await page.getByRole("button", { name: "Add to a tracked subscription", exact: true }).click();
+			await runPaletteCommand(page, "Add to a tracked subscription");
 			const documentDialog = page.locator("[data-finance-document-dialog]");
 			await expect(documentDialog).toBeVisible();
 			expect((await documentDialog.boundingBox())!.height).toBeLessThanOrEqual(600 - 64 + 1);

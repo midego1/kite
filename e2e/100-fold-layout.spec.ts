@@ -2,6 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
 import { chooseOption } from "./support/select";
+import { openAssistant } from "./support/assistant";
+import { mockAssistant } from "./support/assistant-mock";
 
 // Foldable layout: a folded cover screen keeps the phone's single pane, an unfolded inner screen shows the
 // list and reader side by side, and the Appearance setting can force either posture on any device.
@@ -328,16 +330,13 @@ test.describe("a mouse window", () => {
 	test("opening the docked assistant on a desktop keeps the split without rebuilding it", async ({ page }) => {
 		// Narrow enough that the assistant leaves the panes under the minimum two-pane width (539 px).
 		await page.setViewportSize({ width: 1030, height: 900 });
+		await mockAssistant(page);
 		await page.goto("/inbox");
 		await expectPosture(page, "desktop");
 		await openMessage(page, subject);
-		// The reader toolbar's own button; it is absent while the assistant is off.
-		const assistant = page.getByRole("button", { name: "Open Kite AI" });
-		test.skip((await assistant.count()) === 0, "The assistant is not enabled in this environment.");
 		const group = page.locator("[data-reading-pane]");
 		await group.evaluate((element) => ((window as unknown as { __group: Element }).__group = element));
-		await assistant.click();
-		await expect(page.getByRole("button", { name: "Close Kite AI" })).toBeVisible();
+		await openAssistant(page);
 		// The page panel narrows with a transition; check only once it is under the two-pane minimum.
 		await expect.poll(async () => (await page.getByRole("main").boundingBox())?.width ?? Infinity).toBeLessThan(539);
 		await expect(group).toHaveAttribute("data-reading-pane", "right");

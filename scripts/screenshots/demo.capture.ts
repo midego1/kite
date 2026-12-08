@@ -237,7 +237,8 @@ async function scenes(d: Director, version: { current: string }) {
 
 	// 3. AI that helps, and waits for you.
 	await d.caption("AI that summarizes and drafts, and asks before it acts");
-	await d.click(page.getByRole("button", { name: "Summarize conversation" }), 650);
+	await page.keyboard.press("Control+k");
+	await d.click(page.getByRole("option", { name: /Summarize conversation/ }), 650);
 	const summary = page.getByRole("region", { name: "AI summary" });
 	await offCamera(() => expect(summary).toContainText("Next steps"));
 	await d.glide(summary, 600, { x: 0.45, y: 0.45 });

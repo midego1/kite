@@ -149,10 +149,11 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	await expect(sheet(page)).toHaveAttribute("data-glass-sheet", "near");
 	await expect(page.getByTestId("reader-mailbox")).toContainText(address);
 	await expect(page.locator("[data-head-row] dt")).toHaveText(["From", "To", "Date"]);
-	// At this width the toolbar holds its four words and Mark beside them.
+	// The toolbar holds its four words, then More actions; marking is in that menu.
 	const bar = page.locator(".glass-reader-bar");
-	for (const name of [/^Reply/, /^Archive/, /^Snooze/, /^(Delete|Move to trash)/, /^Mark as (un)?read$/])
+	for (const name of [/^Reply/, /^Archive/, /^(Delete|Move to trash)/, /^Snooze/, /^More actions$/])
 		await expect(bar.getByRole("button", { name }).first()).toBeVisible();
+	await expect(bar.getByRole("button", { name: /^Mark as|Summarize|Kite AI/ })).toHaveCount(0);
 	await expect(page.getByRole("button", { name: /^Reply to Reader Sender/ })).toBeVisible();
 
 	// Previous and next step along the list.
@@ -188,10 +189,8 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	// The opened row is read in the list's own copy too, so the selection offers the opposite.
 	await rowFor(page, "newest").getByRole("checkbox").click();
 	const bulk = page.getByTestId("bulk-toolbar");
-	await bulk.getByRole("button", { name: "More actions" }).click();
-	await expect(page.getByRole("menuitem", { name: "Mark as unread", exact: true })).toBeVisible();
-	await expect(page.getByRole("menuitem", { name: "Mark as read", exact: true })).toHaveCount(0);
-	await page.keyboard.press("Escape");
+	await expect(bulk.getByRole("button", { name: "Mark as unread", exact: true })).toBeVisible();
+	await expect(bulk.getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -211,11 +210,13 @@ test("starring, marking and expanding an earlier message keep the reader where i
 	await reader(page).evaluate((element) => element.scrollTo({ top: 300 }));
 	await expect.poll(scrollTop).toBe(300);
 
-	const mark = page.locator(".glass-reader-bar").getByRole("button", { name: /^Mark as (un)?read$/ });
-	const before = await mark.getAttribute("aria-label");
-	await mark.click();
-	await expect(mark).toBeEnabled();
-	expect(before).toBeTruthy();
+	const more = page.locator(".glass-reader-bar").getByRole("button", { name: "More actions" });
+	await more.click();
+	await page
+		.getByRole("dialog", { name: "More actions" })
+		.getByRole("button", { name: /^Mark as (un)?read$/ })
+		.click();
+	await expect(more).toBeEnabled();
 	await reader(page)
 		.locator("article[data-message-id]")
 		.last()
@@ -307,6 +308,13 @@ test("a draft is continued from its notice or with r, never answered", async ({ 
 	const notice = page.getByRole("region", { name: "Draft" });
 	await expect(notice).toContainText("Not sent yet.", { timeout: 60_000 });
 	await expect(page.getByRole("button", { name: /^Reply/ })).toHaveCount(0);
+	// Nor has it a read mark, in More actions as in the command palette.
+	await page.getByRole("button", { name: "More actions" }).click();
+	const menu = page.getByRole("dialog", { name: "More actions" });
+	await expect(menu.getByRole("button", { name: "All commands" })).toBeVisible();
+	await expect(menu.getByRole("button", { name: /^Mark as (un)?read$/ })).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
 
 	// The notice can paint a moment before the reader's keys are bound.
 	await expect(async () => {

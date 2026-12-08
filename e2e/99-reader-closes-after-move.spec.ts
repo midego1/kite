@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { chooseReaderReport } from "./support/reader-menu";
 
 // Once the open message leaves the list (Trash, a spam report, ...), the reader changes at once, in list and
 // conversation view, and Undo puts the message back in the list. From the reader's own toolbar it goes on to the
@@ -168,7 +169,7 @@ for (const view of ["conversation", "list"] as const) {
 			const { api, newer } = await deliverPair(`Reader spam ${view}`);
 			try {
 				const nextId = await openNewerFromList(page, newer.subject, newer.id);
-				await page.getByRole("button", { name: /^Report spam/ }).click();
+				await chooseReaderReport(page);
 				await page
 					.getByRole("alertdialog", { name: "Report as spam?" })
 					.getByRole("button", { name: "Report spam" })

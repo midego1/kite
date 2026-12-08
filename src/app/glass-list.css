@@ -79,6 +79,13 @@
 	gap: var(--gap);
 }
 
+/* A message alone in one column lies on the page's sheet, which then scrolls as a block: the layout keeps to its
+   height, as the list view's one column does, so only the reader's own scroll area scrolls. */
+.glass-lanes-layout:not([data-reading-pane]) {
+	height: 100%;
+	overflow: hidden;
+}
+
 .glass-head > p {
 	padding-inline: 1rem;
 }

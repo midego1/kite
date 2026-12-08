@@ -4,6 +4,7 @@ import { getDb, type AppDatabase } from "@/db";
 import { messages } from "@/db/schema";
 import { loadMessageBodies } from "@/lib/email/bodies";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
 import { readMailboxAgentSettingsRow } from "../auto-read/mailbox-settings";
 import { aiErrorMessage } from "../ai-error-utils";
@@ -57,8 +58,8 @@ export type Anchor = {
 };
 
 /**
- * The opened message, when the user can read its mailbox; another user's draft and mail of a mailbox they cannot
- * read are not found, so ids do not leak.
+ * The opened message, when the user can read its mailbox; another user's draft or template and mail of a mailbox
+ * they cannot read are not found, so ids do not leak.
  */
 export async function loadAnchor(
 	db: AppDatabase,
@@ -81,7 +82,7 @@ export async function loadAnchor(
 		.limit(1);
 	if (row?.mailboxId) alongsideAccess?.(row.mailboxId);
 	const access = row?.mailboxId ? await getMailboxAccessLevel(db, user, row.mailboxId) : null;
-	if (!row?.mailboxId || !access?.canRead || (row.status === "draft" && row.userId !== user.id))
+	if (!row?.mailboxId || !access?.canRead || isHiddenDraft(row, user.id))
 		throw new SummaryRefusal(404, "Message not found", "not_found");
 	return {
 		id: row.id,

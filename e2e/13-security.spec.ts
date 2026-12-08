@@ -3,6 +3,7 @@ import { listRouteFiles, routeMethods, routePath } from "../scripts/docs-generat
 import { ADMIN, BASE_URL } from "./support/constants";
 import { probeUpgrade, realtimeVerdict } from "./support/realtime-probe.mjs";
 import { PUBLIC_ROUTES, SKIPPED_ROUTES } from "./support/public-routes";
+import { signInAddress } from "./support/helpers";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -125,7 +126,7 @@ test("the automatic reading routes answer 401 with no data without a session", a
 
 test("the realtime endpoint refuses plain requests and unauthenticated upgrades", async ({ request }) => {
 	const login = await request.post("/api/auth/login", {
-		headers: sameOrigin,
+		headers: { ...sameOrigin, ...signInAddress() },
 		data: { email: ADMIN.email, password: ADMIN.password },
 	});
 	expect(login.status()).toBe(200);
@@ -193,7 +194,7 @@ test.describe("security headers", () => {
 // plain http, so these cookies must not carry it here.
 test("session cookies are HttpOnly, SameSite=Lax and scoped to /", async ({ request }) => {
 	const response = await request.post("/api/auth/login", {
-		headers: sameOrigin,
+		headers: { ...sameOrigin, ...signInAddress() },
 		data: { email: ADMIN.email, password: ADMIN.password },
 	});
 	expect(response.status()).toBe(200);

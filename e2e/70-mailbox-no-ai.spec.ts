@@ -15,6 +15,7 @@ import { createSharedMailbox, shareMailbox } from "./support/auto-read";
 import { sendChat } from "./support/chat";
 import { E2E_PERSIST_DIR } from "./support/constants";
 import { execFileSync } from "node:child_process";
+import { openAssistant } from "./support/assistant";
 
 /** Writes directly to the suite's D1 database, as e2e/10-backups.spec.ts does. */
 function sql(command: string) {
@@ -139,9 +140,7 @@ test.describe("No AI for this mailbox", () => {
 				await page.goto(`/inbox/${encodeURIComponent(messageOff.id)}`);
 				await expect(page.getByTestId("summarize-ai-off")).toBeVisible({ timeout: 30_000 });
 				await expect(page.getByRole("button", { name: "Summarize conversation" })).toHaveCount(0);
-				const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-				if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click();
-				const panel = page.locator("#email-assistant-panel");
+				const panel = await openAssistant(page);
 				await expect(panel.getByTestId("mailbox-ai-off-notice")).toBeVisible();
 				await panel.getByRole("button", { name: "Assistant settings" }).click();
 				await expect(panel.getByRole("switch", { name: `No AI for ${off.address}` })).toBeChecked();

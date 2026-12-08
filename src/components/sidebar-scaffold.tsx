@@ -8,7 +8,7 @@ import { useOverflowEdges } from "./use-overflowing";
 // Header and footer stay put; only the middle scrolls, and an edge fades only while content continues past
 // it, so the last item is never dimmed once scrolled into view. The padding inside the scroller matches the
 // mask's fade length, so nothing looks faded until content scrolls under it.
-// A tall footer (notices, Settings, the version line) scrolls on its own past 45% of the sidebar, so in a
+// A tall footer (notices, Settings) scrolls on its own past 45% of the sidebar, so in a
 // short window it can never push the menu out of sight or sit over it. The account block is the last item and
 // stays pinned below the footer, so a tall footer can never scroll it away.
 export function SidebarScaffold({ header, footer, account, children, className }: SidebarScaffoldProps) {
@@ -29,6 +29,7 @@ export function SidebarScaffold({ header, footer, account, children, className }
 			<div
 				ref={scroller}
 				data-rail-ink=""
+				data-rail-scroll=""
 				className={cn(
 					"flex min-h-0 flex-1 flex-col gap-px overflow-y-auto [&>*]:shrink-0 overscroll-contain py-3",
 					minimal ? "px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "ps-1 pe-4 [scrollbar-gutter:stable]",

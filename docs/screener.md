@@ -16,7 +16,7 @@ Only people with full access to the mailbox can change the settings or decide on
 
 ## The two modes
 
-- **Hold in the Screener** (the default). Mail from new senders is held out of the Inbox and appears only under **Screener** in the sidebar, with a count of waiting messages. The Screener item appears only while the mailbox has the Screener on in this mode, or while mail is still waiting there.
+- **Hold in the Screener** (the default). Mail from new senders is held out of the Inbox and appears only under **Screener** in the sidebar's **More** section (whose heading shows the count while it is folded), with a count of waiting messages. The Screener item appears only while the mailbox has the Screener on in this mode, or while mail is still waiting there.
 - **Deliver to the Inbox**. Mail from new senders arrives in the Inbox as usual, with a **New sender** mark and **Approve** and **Deny** buttons in the row. Approving removes the mark from every message from that sender.
 
 In both modes the reader shows a **New sender** bar above a waiting message with **Approve** and **Deny**.

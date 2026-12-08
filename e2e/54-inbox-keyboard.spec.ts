@@ -198,7 +198,7 @@ test("mail keys stay out of the search field, the composer and its buttons", asy
 	await composer.click();
 });
 
-test("the All mail and Unread toggles filter the list", async ({ page }) => {
+test("the Unread toggle filters the list", async ({ page }) => {
 	const [read, unread] = await deliverMany(["Keys tab read", "Keys tab unread"]);
 	await openInbox(page, unread);
 	await rowLink(page, read).click();
@@ -209,7 +209,8 @@ test("the All mail and Unread toggles filter the list", async ({ page }) => {
 	await expect(page.getByRole("button", { name: "Unread", exact: true })).toHaveAttribute("aria-pressed", "true");
 	await expect(rowLink(page, unread)).toBeVisible();
 	await expect(rowLink(page, read)).toHaveCount(0);
-	await page.getByRole("button", { name: "Primary", exact: true }).click();
+	// Pressing it again shows everything.
+	await page.getByRole("button", { name: "Unread", exact: true }).click();
 	await expect(rowLink(page, read)).toBeVisible();
 });
 

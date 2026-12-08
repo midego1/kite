@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, setSendingSettings, uniqueToken } from "./support/helpers";
+import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 // Sending closes the composer; the undo-send bar outlives it and Undo opens the held message again. While a composer
 // is open (another one, opened during the hold) the bar must keep clear of it, in every composer mode and size.
@@ -241,6 +242,9 @@ test.describe("the undo-send bar", () => {
 			expect((await api.put("/api/admin/agent", { data: { enabled: true } })).ok()).toBe(true);
 			try {
 				await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
+				// With shortcuts off the sidebar lists the assistant, which stays clickable beside the composer.
+				await turnShortcutsOff(page);
+				await openNavMore(page);
 				await page.goto("/inbox");
 				const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
 				await expect(toggle).toBeVisible();

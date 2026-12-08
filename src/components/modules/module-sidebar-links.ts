@@ -3,32 +3,31 @@
 import { useT } from "@/lib/i18n/use-t";
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import { moduleNavItems } from "@/lib/modules/nav-utils";
+import type { ModuleNavPlacement } from "@/lib/modules/module-types";
 import type { NavLink } from "../components-nav-types";
 import { resolveNavIcon } from "./client-registry";
 import { useModules } from "./modules-context";
 import { useModuleNavCounts } from "./use-module-nav-counts";
 
-const FOR_YOU_HREF = "/for-you";
+/** Where modules declare the pages they once listed in the mail menu and the account menu. */
+const PLACEMENTS: readonly ModuleNavPlacement[] = ["mailbox-selector", "sidebar", "account-menu"];
 
-/** The `sidebar` nav items of the modules on for this user, with their counts, placed under For you. */
-export function useModuleSidebarLinks() {
+/**
+ * The pages of the modules on for this user, one link each, with their counts. The command palette lists them; the
+ * mail menu does so only while `listed`, which is when keyboard shortcuts are off and there is no palette.
+ */
+export function useModuleSidebarLinks(listed: boolean): NavLink[] {
 	const t = useT();
 	const { modules } = useModules();
-	const items = moduleNavItems(CLIENT_MODULES, "sidebar", modules);
-	const counts = useModuleNavCounts(items);
-	const links = items.map((item): NavLink => ({
+	const items = listed ? PLACEMENTS.flatMap((placement) => moduleNavItems(CLIENT_MODULES, placement, modules)) : [];
+	// A module that declares one page in two places is listed once, with the entry that has a count.
+	const byHref = new Map(items.map((item) => [item.href, item]));
+	const unique = [...byHref.values()];
+	const counts = useModuleNavCounts(unique);
+	return unique.map((item): NavLink => ({
 		href: item.href,
 		label: t(item.label),
 		icon: resolveNavIcon(item.icon),
 		count: counts[item.id],
 	}));
-	return {
-		links,
-		after(main: NavLink[]): NavLink[] {
-			if (links.length === 0) return main;
-			const anchor = main.findIndex((link) => link.href === FOR_YOU_HREF);
-			const at = anchor >= 0 ? anchor + 1 : main.findIndex((link) => link.href === "/inbox") + 1;
-			return [...main.slice(0, at), ...links, ...main.slice(at)];
-		},
-	};
 }

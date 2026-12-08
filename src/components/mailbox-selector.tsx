@@ -2,22 +2,11 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import {
-	Check,
-	ChevronDown,
-	ChevronUp,
-	Inbox,
-	LogOut,
-	Settings,
-	ShieldCheck,
-	UserPlus,
-	UsersRound,
-} from "lucide-react";
+import { Check, ChevronDown, ChevronUp, LogOut, Settings, ShieldCheck, UserPlus, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useDismissible } from "@/components/use-dismissible";
 import { useMenuAnchor } from "@/components/use-menu-anchor";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
-import { ModuleMenuLinks } from "@/components/modules/module-nav-links";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { ProgressiveAvatarImage } from "@/components/progressive-avatar-image";
 import { isIdentityMailbox } from "@/components/mailbox-provider-utils";
@@ -35,8 +24,6 @@ import { MAILBOX_AVATAR_CHANGED_EVENT } from "@/lib/mailboxes/avatar-client";
 import type { MailboxAvatarChangedDetail } from "@/lib/mailboxes/avatar-client-types";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
-import { ReadingLayoutMenu } from "@/components/reading-layout-menu";
-import { MailboxTourMenuAction } from "@/components/mailbox-tour-dialog";
 import type {
 	AccountAvatarProps,
 	MailboxAccountRowProps,
@@ -126,7 +113,7 @@ function MailboxAccountRow({ mailbox, unread, avatarUrl, onSelect }: MailboxAcco
 	);
 }
 
-/** The menu's last group: Admin (for admins), Add another account and Sign out. */
+/** The menu's last group: Settings, Admin (for admins), Add another account and Sign out. */
 function AccountMenuActions({
 	isAdmin,
 	adminActive,
@@ -141,6 +128,14 @@ function AccountMenuActions({
 	const t = useT();
 	return (
 		<div className="mt-2 overflow-hidden rounded-lg bg-white">
+			<Link
+				href="/settings/account"
+				onClick={() => onNavigate()}
+				className="flex items-center gap-3 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc]"
+			>
+				<Settings size={18} className="text-neutral-600" />
+				{t("Settings")}
+			</Link>
 			{isAdmin && (
 				<Link
 					href="/admin"
@@ -156,7 +151,7 @@ function AccountMenuActions({
 			<Link
 				href="/login?add=1"
 				onClick={() => onNavigate()}
-				className="flex items-center gap-3 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc]"
+				className="flex items-center gap-3 border-t border-neutral-100 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc]"
 			>
 				<UserPlus size={18} className="text-neutral-600" />
 				{t("Add another account")}
@@ -424,25 +419,6 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 							</div>
 							<Check className="h-5 w-5 shrink-0 text-blue-600" />
 						</div>
-						<Link
-							href="/inbox"
-							onClick={() => setOpen(false)}
-							className="mt-4 flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-[#f2f6fc]"
-						>
-							<Inbox size={18} className="text-neutral-600" />
-							{t("Inbox")}
-						</Link>
-						<ModuleMenuLinks placement="mailbox-selector" onNavigate={() => setOpen(false)} />
-						<ModuleMenuLinks placement="account-menu" onNavigate={() => setOpen(false)} />
-						<Link
-							href="/settings/account"
-							onClick={() => setOpen(false)}
-							className="mt-1 flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-[#f2f6fc]"
-						>
-							<Settings size={18} className="text-neutral-600" />
-							{t("Settings")}
-						</Link>
-						<MailboxTourMenuAction onNavigate={() => setOpen(false)} />
 						{otherMailboxes.length > 0 && (
 							<div className="mt-3 border-t border-neutral-100 pt-2">
 								<button
@@ -474,7 +450,6 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 									})}
 							</div>
 						)}
-						<ReadingLayoutMenu />
 					</div>
 
 					{otherAccounts.length > 0 && (

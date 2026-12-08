@@ -11,7 +11,7 @@
 	--list-solid: oklch(0.21 0.045 275);
 }
 
-/* The list sheet is the `list` container: rows take one line from 44rem, the view switch drops its words at 26rem. */
+/* The list sheet is the `list` container: rows take one line from 44rem. */
 .glass-list {
 	container: list / inline-size;
 	color: var(--ink);
@@ -30,12 +30,8 @@
 	z-index: 2;
 }
 
-/* Title and switch share the first line; the counts line runs the full width below them. */
 .glass-head-titles {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto;
-	align-items: center;
-	column-gap: 0.75rem;
 	padding: 0.75rem 1rem 0.625rem;
 }
 
@@ -57,28 +53,10 @@
 }
 
 .glass-head-meta {
-	grid-column: 1 / -1;
 	margin-block-start: 0.125rem;
 	color: var(--ink-2);
 	font-size: 0.8125rem;
 	font-variant-numeric: tabular-nums;
-}
-
-.glass-head-actions {
-	display: flex;
-	flex: none;
-	align-items: center;
-	gap: 0.125rem;
-}
-
-@container list (max-width: 30rem) {
-	.glass-head-actions [data-select-label] {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-	}
 }
 
 .glass-head > p {

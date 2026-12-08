@@ -331,12 +331,13 @@ test.describe("a mouse window", () => {
 		await page.goto("/inbox");
 		await expectPosture(page, "desktop");
 		await openMessage(page, subject);
-		const assistant = page.getByRole("button", { name: "Open email assistant" });
+		// The reader toolbar's own button; it is absent while the assistant is off.
+		const assistant = page.getByRole("button", { name: "Open Kite AI" });
 		test.skip((await assistant.count()) === 0, "The assistant is not enabled in this environment.");
 		const group = page.locator("[data-reading-pane]");
 		await group.evaluate((element) => ((window as unknown as { __group: Element }).__group = element));
 		await assistant.click();
-		await expect(page.getByRole("button", { name: "Close email assistant" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Close Kite AI" })).toBeVisible();
 		// The page panel narrows with a transition; check only once it is under the two-pane minimum.
 		await expect.poll(async () => (await page.getByRole("main").boundingBox())?.width ?? Infinity).toBeLessThan(539);
 		await expect(group).toHaveAttribute("data-reading-pane", "right");

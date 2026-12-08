@@ -38,7 +38,7 @@ test.describe("the mailbox tour", () => {
 	// A fresh browser: the default storage state is the suite's own owner, already signed in and past the tour.
 	test.use({ storageState: { cookies: [], origins: [] } });
 
-	test("a second user's first login opens it, skip ends it for good, and it replays from the account menu", async ({
+	test("a second user's first login opens it, skip ends it for good, and it replays from Help & about", async ({
 		page,
 	}) => {
 		const email = await createMailboxUser(`tour${uniqueToken()}`);
@@ -60,9 +60,9 @@ test.describe("the mailbox tour", () => {
 		await page.reload();
 		await expect(page.getByTestId("mailbox-tour")).toHaveCount(0);
 
-		// Replaying it from the account menu does not change the saved choice.
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		await page.getByRole("button", { name: "Mailbox tour" }).click();
+		// Replaying it from Settings, Help & about does not change the saved choice.
+		await page.goto("/settings/about");
+		await page.getByRole("button", { name: "Start tour" }).click();
 		await expect(dialog).toBeVisible();
 		await expect(dialog.getByText("Welcome to your mailbox")).toBeVisible();
 
@@ -76,12 +76,13 @@ test.describe("the mailbox tour", () => {
 		await api.dispose();
 	});
 
-	test("the owner never sees it, and the account menu offers no replay", async ({ page }) => {
+	test("the owner never sees it, and Help & about offers no replay", async ({ page }) => {
 		await signIn(page, ADMIN.email, ADMIN.password);
 		await expect(page).toHaveURL(/\/inbox/);
 		await expect(page.getByTestId("mailbox-tour")).toHaveCount(0);
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		await expect(page.getByRole("button", { name: "Mailbox tour" })).toHaveCount(0);
+		await page.goto("/settings/about");
+		await expect(page.getByRole("button", { name: "Show shortcuts" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Start tour" })).toHaveCount(0);
 	});
 
 	test("the For you step is left out while the assistant is off for the install", async ({ page }) => {

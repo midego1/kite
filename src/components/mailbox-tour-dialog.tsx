@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Info } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -12,34 +11,13 @@ import {
 	fetchMailboxTourDismissed,
 	MAILBOX_TOUR_QUERY,
 	MAILBOX_TOUR_REPLAY_EVENT,
-	requestMailboxTourReplay,
 	saveMailboxTourDismissed,
 } from "./mailbox-tour-query";
-
-/** The account menu's "Mailbox tour" entry, for everyone other than the owner (`isPrimaryAdmin`). */
-export function MailboxTourMenuAction({ onNavigate }: { onNavigate: () => void }) {
-	const t = useT();
-	const user = useCurrentUser();
-	if (!user || user.isPrimaryAdmin) return null;
-	return (
-		<button
-			type="button"
-			onClick={() => {
-				requestMailboxTourReplay();
-				onNavigate();
-			}}
-			className="mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-start text-sm font-medium text-neutral-700 hover:bg-[#f2f6fc]"
-		>
-			<Info size={18} className="text-neutral-600" />
-			{t("Mailbox tour")}
-		</button>
-	);
-}
 
 /**
  * A first-login tour of the mailbox for everyone other than the owner (`isPrimaryAdmin`), who gets the "Get
  * started" checklist instead. Opens on its own once, the first time this account's layout answers `dismissed:
- * false`, and can be replayed from the account menu (`requestMailboxTourReplay`). Finishing or skipping saves
+ * false`, and can be replayed from Settings → Help & about (`requestMailboxTourReplay`). Finishing or skipping saves
  * `mailboxTourDismissed` in the account's layout preferences, so it does not open on its own again; replaying
  * leaves that choice as it was.
  */

@@ -216,11 +216,7 @@ test.describe("Kite AI entry points", () => {
 
 		// Its header is as tall as the list's, so the bottom borders line up.
 		const headerBox = await panel.locator("header").boundingBox();
-		const listHeaderBox = await page.getByRole("link", { name: "List settings" }).evaluate((link) => {
-			const row = link.closest("div.border-b");
-			const rect = row?.getBoundingClientRect();
-			return rect ? { y: rect.y, height: rect.height } : null;
-		});
+		const listHeaderBox = await page.locator("[data-list-title-row]").boundingBox();
 		expect(headerBox && listHeaderBox).toBeTruthy();
 		expect(Math.abs(headerBox!.y + headerBox!.height - (listHeaderBox!.y + listHeaderBox!.height))).toBeLessThanOrEqual(
 			1,

@@ -22,6 +22,7 @@ import { restoreModules, setModuleState } from "./support/modules";
 import { readSuggestions, waitForFinishedJob } from "./support/triage";
 import { readUsageRows } from "./support/ai-usage";
 import { chooseOption, expectSelectValue, readOptions } from "./support/select";
+import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 let fake: FakeModel;
 let api: APIRequestContext;
@@ -1275,6 +1276,9 @@ test.describe("Money Watch manual add", () => {
 			expect(await okJson(await account.api.get("/api/finance/badge"))).toEqual({ count: 1 });
 
 			const page = await context.newPage();
+			// Without shortcuts there is no command palette, so the menu's "More" lists the module pages.
+			await turnShortcutsOff(page);
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			await selectMailbox(page, account.mailboxId);
@@ -1283,9 +1287,7 @@ test.describe("Money Watch manual add", () => {
 			const item = nav.locator('a[href="/finance"]');
 			await expect(item).toContainText("Subscriptions");
 			await expect(item).toContainText("1");
-			const hrefs = await nav.locator("a[href]").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
-			const inbox = hrefs.lastIndexOf("/inbox");
-			expect(hrefs.slice(inbox + 1, inbox + 3).filter((href) => href !== "/for-you")[0]).toBe("/finance");
+			await expect(page.locator('[data-reorder-id="/finance"]')).toHaveAttribute("data-reorder-list", "more");
 			await item.click();
 			await expect(page).toHaveURL(/\/finance$/);
 
@@ -1351,9 +1353,14 @@ function recordRealtimeFrames() {
 }
 
 /** Opens the inbox with a live realtime socket for the account, recording its frames. */
-async function openRealtimePage(browser: Browser, account: { id: string; api: APIRequestContext; mailboxId: string }) {
+async function openRealtimePage(
+	browser: Browser,
+	account: { id: string; api: APIRequestContext; mailboxId: string },
+	prepare?: (page: Page) => Promise<void>,
+) {
 	const context = await browser.newContext({ baseURL: BASE_URL, storageState: await account.api.storageState() });
 	const page = await context.newPage();
+	await prepare?.(page);
 	await suppressMailboxTour(page);
 	await page.addInitScript((userId) => localStorage.setItem("kite-session-user", userId), account.id);
 	await page.addInitScript(recordRealtimeFrames);
@@ -1416,7 +1423,10 @@ test.describe("Money Watch reminders", () => {
 		browser,
 	}) => {
 		const account = await plainAccount("frn");
-		const { context, page } = await openRealtimePage(browser, account);
+		const { context, page } = await openRealtimePage(browser, account, async (page) => {
+			await turnShortcutsOff(page);
+			await openNavMore(page);
+		});
 		try {
 			const errors = collectConsoleErrors(page);
 			const vendor = uniqueVendor("Remindflix");
@@ -1624,6 +1634,8 @@ test.describe("Money Watch view", () => {
 				};
 			});
 			await selectMailbox(page, account.mailboxId);
+			await turnShortcutsOff(page);
+			await openNavMore(page);
 			await page.goto("/inbox");
 			await page.getByRole("navigation").first().locator('a[href="/finance"]').click();
 			await expect(page).toHaveURL(/\/finance$/);

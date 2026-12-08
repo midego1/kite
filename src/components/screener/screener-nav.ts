@@ -17,10 +17,9 @@ export function useScreenerNav(mailbox: MailboxOption | null | undefined, folder
 	const visible = (mailbox?.screener?.enabled === true && mailbox.screener.mode === "screener") || held > 0;
 	const link: NavLink = { href: SCREENER_HREF, label: t("Screener"), icon: UserCheck, count: held || undefined };
 	return {
-		withLink(links: NavLink[]): NavLink[] {
-			const inbox = links.findIndex((item) => item.href === "/inbox");
-			return [...links.slice(0, inbox + 1), link, ...links.slice(inbox + 1)];
-		},
+		link,
+		/** The held messages, for the folded section's count. */
+		waiting: held,
 		visibleIds(ordered: string[]): string[] {
 			return visible ? ordered : ordered.filter((id) => id !== SCREENER_HREF);
 		},

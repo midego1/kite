@@ -161,7 +161,8 @@ test("the list can be shown next to the open assistant", async ({ page }) => {
 	await chooseSetting(page, "Right of inbox");
 	await openMessage(page, subject);
 	await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
-	const assistant = page.getByRole("button", { name: "Open email assistant" });
+	// The reader toolbar's own button; it is absent while the assistant is off.
+	const assistant = page.getByRole("button", { name: "Open Kite AI" });
 	test.skip((await assistant.count()) === 0, "The assistant is not enabled in this environment.");
 
 	await assistant.click();

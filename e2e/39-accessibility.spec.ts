@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, signIn, uniqueToken } from "./support/helpers";
+import { chooseListAction, selectAllCheckbox } from "./support/list-header";
 
 let api: APIRequestContext;
 
@@ -272,7 +273,9 @@ test("a ticked checkbox shows its tick in every style, light and dark", async ({
 			);
 			await page.goto("/inbox");
 			await expect(page.locator("html")).toHaveAttribute("data-style", style);
-			const all = page.getByRole("checkbox", { name: "Select all visible messages" });
+			const all = selectAllCheckbox(page);
+			// "Select all" shows only while selecting.
+			await chooseListAction(page, "Select messages");
 			await expect(all).toBeEnabled();
 			await all.click();
 			await expect(all).toBeChecked();

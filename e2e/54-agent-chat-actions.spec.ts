@@ -6,6 +6,7 @@ import { selectMailbox } from "./support/auto-read";
 import { askAssistant, chatRequests, firstMailboxId, openAssistantPanel } from "./support/chat";
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel } from "./support/fake-model-types";
+import { openNavFolders } from "./support/nav";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -159,6 +160,7 @@ test.describe("assistant chat organizes mail through approval and undo", () => {
 	test("a folder proposed in chat is created only on approval and lists afterwards", async ({ page }) => {
 		const message = await deliver("Create folder chat");
 		const name = `Chat folder ${uniqueToken()}`;
+		await openNavFolders(page);
 		const panel = await openPanel(page, message.mailboxId);
 		fake.scriptChat(
 			{ toolCalls: [{ name: "create_folder", arguments: { name, color: "green" } }] },

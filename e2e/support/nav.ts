@@ -1,0 +1,16 @@
+import type { Page } from "@playwright/test";
+
+/** Opens the mail menu's "More" section (Archived, Spam, Trash, Screener, For you) before the page loads. */
+export async function openNavMore(page: Page): Promise<void> {
+	await page.addInitScript(() => localStorage.setItem("kite:nav:more-open", "true"));
+}
+
+/** Opens the mail menu's "Folders" section (the user's own folders) before the page loads. */
+export async function openNavFolders(page: Page): Promise<void> {
+	await page.addInitScript(() => localStorage.setItem("kite:nav:folders-section-open", "true"));
+}
+
+/** Keyboard shortcuts off for this page: with no command palette, "More" lists the module pages and the assistant. */
+export async function turnShortcutsOff(page: Page): Promise<void> {
+	await page.route("**/api/settings/shortcuts", (route) => route.fulfill({ json: { enabled: false } }));
+}

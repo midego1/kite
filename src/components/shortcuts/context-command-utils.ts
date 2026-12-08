@@ -22,7 +22,8 @@ const listed = (specs: Spec[]): ContextCommandSpec[] => specs.filter((spec): spe
 function answerCommands(state: MessagePaletteState): Spec[] {
 	if (state.status === "draft")
 		return [{ id: "edit-draft", title: msg("Edit draft"), shortcut: state.glass ? "r" : undefined }];
-	if (state.cannotAnswer) return [];
+	// Off while an action runs, as the toolbar's own buttons are.
+	if (state.cannotAnswer || state.busy) return [];
 	return [
 		{ id: "reply", title: msg("Reply"), shortcut: "r" },
 		state.canReplyAll && { id: "reply-all", title: msg("Reply all"), shortcut: "a" },
@@ -52,8 +53,11 @@ function aiCommands(state: MessagePaletteState, extras: MessageExtras): Spec[] {
 			id: "summarize",
 			title: summary.scope === "thread" ? msg("Summarize conversation") : msg("Summarize message"),
 		},
-		state.canSummarizeMessage && { id: "summarize-message", title: msg("Summarize this message") },
-		!!state.translateLabel && { id: "translate", text: state.translateLabel },
+		// In a one-message conversation "Summarize message" above is already this command.
+		state.canSummarizeMessage &&
+			extras.summary?.scope !== "message" && { id: "summarize-message", title: msg("Summarize this message") },
+		// The words are the reader's, already translated; the English one stays searchable.
+		!!state.translateLabel && { id: "translate", text: state.translateLabel, keywords: ["Translate"] },
 	];
 }
 

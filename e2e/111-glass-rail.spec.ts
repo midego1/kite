@@ -13,12 +13,17 @@ let user: Awaited<ReturnType<typeof createSignedInAccount>>;
 let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
 let homeAddress: string;
 let workId: string;
-let subjects: { home: string; work: string; second: string };
+let subjects: { home: string; work: string; second: string; filed: string };
 
 test.beforeAll(async () => {
 	test.setTimeout(240_000);
 	const token = uniqueToken("rail");
-	subjects = { home: `${token} at home`, work: `${token} for work`, second: `${token} more work` };
+	subjects = {
+		home: `${token} at home`,
+		work: `${token} for work`,
+		second: `${token} more work`,
+		filed: `${token} filed away`,
+	};
 	const admin = await apiContext(STORAGE_STATE);
 	user = await createSignedInAccount(admin, `rl${token.slice(-8)}`);
 	const { domains } = (await (await admin.get("/api/domains")).json()) as { domains: { id: string }[] };
@@ -47,6 +52,14 @@ test.beforeAll(async () => {
 		[subjects.second, address(workId)],
 	] as const)
 		await deliverInbound(user.api, { from: `"Outside Sender" <sender@outside.test>`, to, subject });
+	// Unread but archived: counted in the mailbox's unread, never in its Inbox, which is what the rail shows.
+	const filed = await deliverInbound(user.api, {
+		from: `"Outside Sender" <sender@outside.test>`,
+		to: address(workId),
+		subject: subjects.filed,
+	});
+	const archived = await user.api.post("/api/messages/bulk", { data: { action: "archive", messageIds: [filed.id] } });
+	expect(archived.ok(), await archived.text()).toBe(true);
 	storageState = await user.api.storageState();
 });
 
@@ -137,11 +150,13 @@ test("folders mark the place, mailboxes filter it, and their counts are the API'
 	await expect(folderLink(page, "Sent")).not.toHaveAttribute("aria-current", /.*/);
 
 	const { counts } = (await (await user.api.get("/api/messages/counts")).json()) as {
-		counts: { mailboxes: { mailboxId: string; unread: number }[] };
+		counts: { mailboxes: { mailboxId: string; unread: number; folders: { inbox?: { unread: number } } }[] };
 	};
-	const workUnread = counts.mailboxes.find((count) => count.mailboxId === workId)!.unread;
-	expect(workUnread).toBe(2);
-	await expect(mailbox(page, /Work desk/)).toContainText(`${workUnread} unread`);
+	const work = counts.mailboxes.find((count) => count.mailboxId === workId)!;
+	// The mailbox's Inbox unread from the per-folder breakdown, not its unread in every folder.
+	expect(work.unread).toBe(3);
+	expect(work.folders.inbox?.unread).toBe(2);
+	await expect(mailbox(page, /Work desk/)).toContainText("2 unread in Inbox");
 	await expect(mailboxes(page).locator('[aria-pressed="true"]')).toHaveCount(1);
 
 	// Module links sit below the mailboxes in this design.
@@ -211,6 +226,22 @@ for (const theme of ["light", "dark"]) {
 		await page.context().close();
 	});
 }
+
+test("opening a mailbox's unread mail lowers that mailbox's count at once", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openInbox(page);
+	const work = mailbox(page, /Work desk/);
+	await expect(work).toContainText("2 unread in Inbox");
+	// The two mailboxes' Inbox unread added up: the archived unread message is in neither.
+	await expect(mailbox(page, /^All mailboxes/)).toContainText("3 unread in Inbox");
+	await work.click();
+	await expect(work).toHaveAttribute("aria-pressed", "true");
+	await listed(page, subjects.work).click();
+	await expect(work).toContainText("1 unread in Inbox");
+	await expect(mailbox(page, /^All mailboxes/)).toContainText("2 unread in Inbox");
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
 
 test("a short window shows the mailboxes, with Settings further down the same menu", async ({ browser }) => {
 	const { page } = await openPage(browser, { width: 1024, height: 720 });

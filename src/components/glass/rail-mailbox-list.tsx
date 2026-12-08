@@ -11,7 +11,8 @@ import { useSidebar } from "@/components/sidebar-state";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useT } from "@/lib/i18n/use-t";
-import { sumMailboxCounts, visibleMailboxIds } from "@/lib/mailboxes/scope-utils";
+import { mailboxFolderCount, sumMailboxFolderCount } from "@/lib/mailboxes/mailbox-counts-utils";
+import { visibleMailboxIds } from "@/lib/mailboxes/scope-utils";
 import type { RailMailboxRowProps } from "./rail-mailbox-list-types";
 import { mailboxFilterHref, railTint, splitSwatch } from "./rail-utils";
 
@@ -39,7 +40,7 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
 					<span aria-hidden className="text-xs font-medium tabular-nums text-neutral-500">
 						{unread > 99 ? "99+" : unread}
 					</span>
-					<span className="sr-only">{t("{count} unread", { count: unread })}</span>
+					<span className="sr-only">{t("{count} unread in {folder}", { count: unread, folder: t("Inbox") })}</span>
 				</>
 			)}
 		</button>
@@ -47,7 +48,8 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
 }
 
 /**
- * The mailboxes in the glass design's rail, each with the colour it has in the message list. Choosing one narrows what
+ * The mailboxes in the glass design's rail, each with the colour it has in the message list and its Inbox unread (the
+ * per-mailbox breakdown of `/api/messages/counts`, the number the Inbox itself shows). Choosing one narrows what
  * is listed to it (`aria-pressed`), in the folder on screen; "All mailboxes" shows them together, with its own choice
  * of which to include.
  */
@@ -98,7 +100,7 @@ export function RailMailboxList() {
 							swatch={splitSwatch(ids.map((id) => colorOf(id).value))}
 							name={t("All mailboxes")}
 							// What the view lists: a mailbox left out of it is not counted.
-							unread={sumMailboxCounts(counts.mailboxes, visibleMailboxIds(ids, hiddenMailboxIds)).unread}
+							unread={sumMailboxFolderCount(counts.mailboxes, visibleMailboxIds(ids, hiddenMailboxIds), "inbox").unread}
 							onSelect={() => choose(null)}
 						/>
 						{allMailboxes && (
@@ -130,7 +132,7 @@ export function RailMailboxList() {
 							swatch={railTint(colorOf(mailbox.id).value)}
 							name={getMailboxName(mailbox)}
 							address={getMailboxAddress(mailbox)}
-							unread={counts.mailboxes.find((count) => count.mailboxId === mailbox.id)?.unread ?? 0}
+							unread={mailboxFolderCount(counts.mailboxes, mailbox.id, "inbox").unread}
 							shared={mailbox.type === "shared"}
 							onSelect={() => choose(mailbox)}
 						/>

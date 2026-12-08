@@ -12,6 +12,7 @@ import type { ScheduleSendMenuProps } from "./schedule-send-types";
 import { attachFilesLabel } from "./compose-attachment-utils";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import { WriteWithKite } from "./write-with-kite";
+import { ComposeToolButton } from "./compose-tool-button";
 
 type SendButtonsProps = Omit<ScheduleSendMenuProps, "disabled"> & {
 	loading: boolean;
@@ -33,56 +34,62 @@ export function ComposeSendButtons({ loading, disabled, reviews, ...schedule }: 
 	);
 }
 
-type ToolbarEndProps = {
+type AttachButtonProps = {
 	inputRef: RefObject<HTMLInputElement | null>;
 	buttonRef: RefObject<HTMLButtonElement | null>;
 	policy: ComposeAttachmentPolicy;
 	busy: boolean;
-	deleting: boolean;
-	kite: ComponentProps<typeof WriteWithKite>;
 	onFiles: (files: FileList | null) => void;
-	onDelete: () => void;
 };
 
-/** Attach files, Write with Kite and, at the far end, Delete draft. */
-export function ComposeToolbarEnd({
-	inputRef,
-	buttonRef,
-	policy,
-	busy,
-	deleting,
-	kite,
-	onFiles,
-	onDelete,
-}: ToolbarEndProps) {
+/** Attach files, with the file picker it opens. */
+export function ComposeAttachButton({ inputRef, buttonRef, policy, busy, onFiles }: AttachButtonProps) {
 	const t = useT();
+	const glass = useGlassInbox();
 	return (
 		<>
 			<Input ref={inputRef} type="file" multiple className="hidden" onChange={(event) => onFiles(event.target.files)} />
 			<Tooltip label={attachFilesLabel(policy)}>
-				<button
+				<ComposeToolButton
+					glass={glass}
 					ref={buttonRef}
-					type="button"
-					aria-label={t("Attach files")}
+					label={t("Attach files")}
 					onClick={() => inputRef.current?.click()}
 					disabled={busy}
-					className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 disabled:pointer-events-none disabled:opacity-50"
 				>
 					<Paperclip className="h-4 w-4" />
-				</button>
+				</ComposeToolButton>
 			</Tooltip>
+		</>
+	);
+}
+
+type ToolbarEndProps = {
+	busy: boolean;
+	deleting: boolean;
+	kite: ComponentProps<typeof WriteWithKite>;
+	onDelete: () => void;
+};
+
+/** Write with Kite and, at the far end, Delete draft. */
+export function ComposeToolbarEnd({ busy, deleting, kite, onDelete }: ToolbarEndProps) {
+	const t = useT();
+	const glass = useGlassInbox();
+	return (
+		<>
 			<WriteWithKite {...kite} />
 			<span className="flex-1" />
 			<Tooltip label={t("Delete draft")}>
-				<button
-					type="button"
-					aria-label={t("Delete draft")}
+				<ComposeToolButton
+					glass={glass}
+					data-compose-delete=""
+					label={t("Delete draft")}
 					onClick={onDelete}
 					disabled={busy || deleting}
-					className="rounded-md p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600 disabled:pointer-events-none disabled:opacity-50"
+					classicClassName="hover:bg-red-50 hover:text-red-600"
 				>
 					<Trash2 className="h-4 w-4" />
-				</button>
+				</ComposeToolButton>
 			</Tooltip>
 		</>
 	);

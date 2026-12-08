@@ -8,7 +8,8 @@ import { useAppearancePreference } from "@/components/use-appearance-preference"
 import { revertCachedMessageRead, setCachedMessageRead } from "@/lib/messages/detail-cache";
 import {
 	affectsInboxUnreadCount,
-	getInboxUnreadDelta,
+	getInboxUnreadChange,
+	reverseCountsDelta,
 	withOpenedRead,
 	withReadState,
 } from "@/lib/messages/thread-unread-utils";
@@ -51,17 +52,17 @@ export function useMessageListRow({
 
 	async function runRowAction(action: RowMessageAction, folderId?: string) {
 		const readValue = action === "read" ? true : action === "unread" ? false : null;
-		const unreadDelta = getInboxUnreadDelta([rowMessage], readValue, affectsInboxCount);
+		const unreadChange = getInboxUnreadChange([rowMessage], readValue, affectsInboxCount);
 		// Grouped rows derive their unread styling from the thread count, so it must change with the row.
 		const settle = readValue === null ? null : changeRead(withReadState(rowMessage, readValue));
-		if (unreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: unreadDelta });
+		if (unreadChange) dispatchMessageCountsDelta(unreadChange);
 		try {
 			await onMessageAction(message.id, action, folderId);
 			settle?.(true);
 		} catch (error) {
 			if (settle) {
 				settle(false);
-				if (unreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -unreadDelta });
+				if (unreadChange) dispatchMessageCountsDelta(reverseCountsDelta(unreadChange));
 			}
 			reportListActionError(error);
 		}
@@ -81,8 +82,12 @@ export function useMessageListRow({
 		setCachedMessageRead(message.id, true);
 		const opened = withOpenedRead({ read, threadUnread });
 		const settle = changeRead(opened);
-		const inboxUnreadDelta = getInboxUnreadDelta([{ direction: message.direction, read }], true, affectsInboxCount);
-		if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
+		const inboxUnreadChange = getInboxUnreadChange(
+			[{ direction: message.direction, read, mailboxId: message.mailboxId }],
+			true,
+			affectsInboxCount,
+		);
+		if (inboxUnreadChange) dispatchMessageCountsDelta(inboxUnreadChange);
 		void runBulkMessageAction([message.id], "read", false).then(
 			() => {
 				// Not after a later change of this row's, such as marking it unread again.
@@ -91,7 +96,7 @@ export function useMessageListRow({
 			() => {
 				revertCachedMessageRead(message.id);
 				settle(false);
-				if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -inboxUnreadDelta });
+				if (inboxUnreadChange) dispatchMessageCountsDelta(reverseCountsDelta(inboxUnreadChange));
 			},
 		);
 	}

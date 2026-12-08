@@ -1,6 +1,18 @@
 "use client";
 
-import { ChevronUp, Forward, Maximize2, Minimize2, Minus, Reply, SquareArrowOutUpRight, X } from "lucide-react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import {
+	ChevronUp,
+	Ellipsis,
+	Forward,
+	Maximize2,
+	Minimize2,
+	Minus,
+	Reply,
+	SquareArrowOutUpRight,
+	X,
+} from "lucide-react";
+import type { ReactNode } from "react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { ComposeThreading } from "./types";
@@ -37,28 +49,46 @@ type ComposeHeaderProps = {
 	onClose?: () => void;
 };
 
-/** Pop out and close for the reply docked in the reader; Zero's composer header is light, not a dark bar. */
-function InlineControls({ onPopOut, onClose }: Pick<ComposeHeaderProps, "onPopOut" | "onClose">) {
+/** The window choices that are not worth a button of their own, behind a ⋯. */
+function WindowMenu({ className, children }: { className: string; children: ReactNode }) {
 	const t = useT();
 	return (
-		<div className="flex shrink-0 items-center gap-1">
-			<Tooltip label={t("Pop out")}>
-				<button
-					type="button"
-					onClick={onPopOut}
-					aria-label={t("Pop out composer")}
-					className="rounded-md p-1.5 hover:bg-neutral-100 hover:text-neutral-900"
-				>
-					<SquareArrowOutUpRight className="h-4 w-4" />
-				</button>
+		<DropdownMenu.Root>
+			<Tooltip label={t("Window options")}>
+				<DropdownMenu.Trigger type="button" aria-label={t("Window options")} className={className}>
+					<Ellipsis className="h-4 w-4" />
+				</DropdownMenu.Trigger>
 			</Tooltip>
-			<Tooltip label={t("Close (Esc); the draft is kept")}>
-				<button
-					type="button"
-					onClick={onClose}
-					aria-label={t("Close composer")}
-					className="rounded-md p-1.5 hover:bg-neutral-100 hover:text-neutral-900"
+			<DropdownMenu.Portal>
+				<DropdownMenu.Content
+					align="end"
+					sideOffset={6}
+					className="z-[60] min-w-48 rounded-lg border border-neutral-200 bg-white p-1 text-sm font-normal text-neutral-900 shadow-lg"
 				>
+					{children}
+				</DropdownMenu.Content>
+			</DropdownMenu.Portal>
+		</DropdownMenu.Root>
+	);
+}
+
+const MENU_ITEM =
+	"flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 outline-none hover:bg-neutral-100 focus:bg-neutral-100";
+
+/** Close, and Pop out in the ⋯, for the reply docked in the reader; Zero's composer header is light, not a dark bar. */
+function InlineControls({ onPopOut, onClose }: Pick<ComposeHeaderProps, "onPopOut" | "onClose">) {
+	const t = useT();
+	const button = "rounded-md p-1.5 hover:bg-neutral-100 hover:text-neutral-900";
+	return (
+		<div className="flex shrink-0 items-center gap-1">
+			<WindowMenu className={button}>
+				<DropdownMenu.Item onSelect={onPopOut} className={MENU_ITEM}>
+					<SquareArrowOutUpRight className="h-4 w-4" aria-hidden="true" />
+					{t("Pop out composer")}
+				</DropdownMenu.Item>
+			</WindowMenu>
+			<Tooltip label={t("Close (Esc); the draft is kept")}>
+				<button type="button" onClick={onClose} aria-label={t("Close composer")} className={button}>
 					<X className="h-4 w-4" />
 				</button>
 			</Tooltip>
@@ -75,7 +105,7 @@ function PopupControls({
 }: Pick<ComposeHeaderProps, "minimized" | "modalMode" | "onToggleMinimized" | "onToggleModal" | "onClose">) {
 	const t = useT();
 	const minimizeLabel = minimized ? t("Restore composer") : t("Minimize composer");
-	const modalLabel = modalMode ? t("Restore floating composer") : t("Open composer as modal");
+	const button = "rounded p-1 hover:bg-neutral-700 dark:hover:bg-neutral-200 hover:text-white";
 	return (
 		<div className="flex shrink-0 items-center gap-3 text-neutral-300 dark:text-neutral-600">
 			<button
@@ -83,25 +113,21 @@ function PopupControls({
 				onClick={onToggleMinimized}
 				aria-label={minimizeLabel}
 				title={minimizeLabel}
-				className="rounded p-1 hover:bg-neutral-700 dark:hover:bg-neutral-200 hover:text-white"
+				className={button}
 			>
 				{minimized ? <ChevronUp className="h-4 w-4" /> : <Minus className="h-4 w-4" />}
 			</button>
-			<button
-				type="button"
-				onClick={onToggleModal}
-				aria-label={modalLabel}
-				title={modalLabel}
-				className="rounded p-1 dark:hover:bg-neutral-200 hover:bg-neutral-700 hover:text-white"
-			>
-				{modalMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-			</button>
-			<button
-				type="button"
-				onClick={onClose}
-				aria-label={t("Close composer")}
-				className="rounded p-1 hover:bg-neutral-700 dark:hover:bg-neutral-200 hover:text-white"
-			>
+			<WindowMenu className={button}>
+				<DropdownMenu.Item onSelect={onToggleModal} className={MENU_ITEM}>
+					{modalMode ? (
+						<Minimize2 className="h-4 w-4" aria-hidden="true" />
+					) : (
+						<Maximize2 className="h-4 w-4" aria-hidden="true" />
+					)}
+					{modalMode ? t("Restore floating composer") : t("Open composer as modal")}
+				</DropdownMenu.Item>
+			</WindowMenu>
+			<button type="button" onClick={onClose} aria-label={t("Close composer")} className={button}>
 				<X className="h-4 w-4" />
 			</button>
 		</div>

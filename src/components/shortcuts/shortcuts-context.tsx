@@ -200,7 +200,12 @@ export function ShortcutsProvider({
 			{shortcutsEnabled && !shortcutsPreferenceLoading && (
 				<>
 					{isCommandPaletteOpen && <LazyCommandPalette isOpen onClose={closeCommandPalette} commands={allCommands} />}
-					<ShortcutsHelpDialog isOpen={isHelpModalOpen} onClose={closeHelpModal} shortcuts={helpShortcuts} />
+					<ShortcutsHelpDialog
+						isOpen={isHelpModalOpen}
+						onClose={closeHelpModal}
+						shortcuts={helpShortcuts}
+						glass={glass}
+					/>
 				</>
 			)}
 		</ShortcutsContext.Provider>

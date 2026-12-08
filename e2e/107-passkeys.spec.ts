@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ADMIN, BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
-import { apiContext, signIn, uniqueToken, waitForHydration } from "./support/helpers";
+import { apiContext, signIn, signInFromOwnAddress, uniqueToken, waitForHydration } from "./support/helpers";
 import { addVirtualAuthenticator, storedCredentials, totpCode } from "./support/passkeys";
 
 const PASSWORD = "passkey-e2e-password";
@@ -38,6 +38,7 @@ async function turnOnTotp(page: Page): Promise<void> {
 
 async function signOut(page: Page): Promise<void> {
 	await page.request.post("/api/auth/logout", { headers: { Origin: BASE_URL } });
+	await signInFromOwnAddress(page);
 	// The open page notices the session is gone and may go to /login on its own, which aborts this navigation.
 	await page.goto("/login").catch(() => undefined);
 	await expect(page).toHaveURL(/\/login/);
@@ -78,6 +79,7 @@ test("register a passkey, sign in with it instead of password and code, remove i
 	// Chromium's virtual authenticator answers on its own: signed in, without the password and, although TOTP is on,
 	// without a code.
 	await page.request.post("/api/auth/logout", { headers: { Origin: BASE_URL } });
+	await signInFromOwnAddress(page);
 	await page.goto("/login").catch(() => undefined);
 	await expect(page).toHaveURL(/\/inbox/);
 	await expect(page.getByRole("heading", { name: "Two-factor authentication" })).toHaveCount(0);

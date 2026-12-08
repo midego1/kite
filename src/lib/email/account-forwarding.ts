@@ -94,11 +94,13 @@ async function accountForwardingDestination(env: CloudflareEnv, recipient: strin
 	const decision = await resolveInboundAddress(db, recipient);
 	if (!decision?.mailbox) return null;
 	const [account] = await db
-		.select({ forwardingEmail: users.forwardingEmail })
+		.select({ forwardingEmail: users.forwardingEmail, disabled: users.disabled })
 		.from(users)
 		.where(eq(users.id, decision.mailbox.userId))
 		.limit(1);
-	const destination = account?.forwardingEmail?.trim() ?? "";
+	// A disabled or deleted account keeps receiving, but nothing leaves for an outside address (Mailflare abdec09c).
+	if (!account || account.disabled) return null;
+	const destination = account.forwardingEmail?.trim() ?? "";
 	if (!destination || getEmailAddress(destination).toLowerCase() === getEmailAddress(recipient).toLowerCase()) {
 		return null;
 	}

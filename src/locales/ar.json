@@ -921,5 +921,14 @@
 	"Deny": "رفض",
 	"{address} has not written to this mailbox before.": "لم يسبق أن راسل {address} صندوق البريد هذا.",
 	"Approve them to let their mail into the Inbox, or deny them to block it.": "وافق على المرسل ليصل بريده إلى البريد الوارد، أو ارفضه لحظره.",
-	"Someone with full access to this mailbox can approve or deny them.": "يمكن لشخص لديه وصول كامل إلى صندوق البريد هذا أن يوافق على المرسل أو يرفضه."
+	"Someone with full access to this mailbox can approve or deny them.": "يمكن لشخص لديه وصول كامل إلى صندوق البريد هذا أن يوافق على المرسل أو يرفضه.",
+	"A complete address looks like name@example.com.": "العنوان الكامل يكون على الشكل name@example.com.",
+	"Sending can be undone for {seconds} seconds.": "يمكن التراجع عن الإرسال خلال {seconds} ثانية.",
+	"Close this message to start another. It is kept in Drafts.": "أغلق هذه الرسالة لبدء رسالة أخرى. ستبقى محفوظة في المسودات.",
+	"This draft is on its way. Undo the send to edit it.": "هذه المسودة في طريقها إلى الإرسال. تراجع عن الإرسال لتعديلها.",
+	"Sending first. The new message opens if the send goes through.": "يجري الإرسال أولاً. ستُفتح الرسالة الجديدة إذا نجح الإرسال.",
+	"Snoozed until {time}": "مؤجّلة حتى {time}",
+	"Could not undo. Please try again.": "تعذّر التراجع. حاول مرة أخرى.",
+	"Read marks": "علامات القراءة",
+	"The disc in front of each conversation shows how much of it you have not read yet.": "يبيّن القرص أمام كل محادثة مقدار ما لم تقرأه منها بعد."
 }

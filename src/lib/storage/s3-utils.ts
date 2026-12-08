@@ -1,5 +1,6 @@
 import { xmlBlocks, xmlTag } from "@/lib/aws/xml";
 import type { S3Location } from "./types";
+import { assertPlainObjectKey } from "./object-key-utils";
 
 const META_PREFIX = "x-amz-meta-";
 /**
@@ -14,6 +15,8 @@ const rfc3986 = (value: string) =>
 
 /** The request path of an object key, each segment percent-encoded as S3 signs it. */
 function encodeKeyPath(key: string): string {
+	// URL parsing resolves `.` and `..` segments, so such a key would be sent as another key.
+	assertPlainObjectKey(key);
 	return `/${key.split("/").map(rfc3986).join("/")}`;
 }
 

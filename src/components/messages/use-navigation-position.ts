@@ -6,10 +6,18 @@ import type { MessageNavigationPositionResponse } from "@/app/api/messages/navig
 import type { PositionAnswer, ReaderPositionProps } from "./reader-position-types";
 
 /**
+ * How long a message has to stay open before its place is counted. A count that has been sent cannot be stopped on the
+ * server, and the database answers one query at a time (Node runs it on the only thread), so a count for a message the
+ * reader is only passing through would hold up the next one's own requests.
+ */
+const COUNT_AFTER_MS = 600;
+
+/**
  * The open message's place in the reader's order. It is a request of its own, because the count reads the whole
- * folder: it is made only once the message is on screen and its neighbours are known, so neither waits for it. A new
- * neighbours answer (mail arrived or moved) asks again, and the old number stays until the new one is in. The counter
- * is mounted per message and folder view, so an answer kept here is never another one's.
+ * folder: the counter is mounted once the message is on screen, and it asks only when the neighbours are known and the
+ * message has then stayed open for `COUNT_AFTER_MS`, so stepping through mail sends none. A new neighbours answer (mail
+ * arrived or moved) asks again, and the old number stays until the new one is in. The counter is mounted per message
+ * and folder view, so an answer kept here is never another one's.
  */
 export function useNavigationPosition({
 	path,
@@ -25,11 +33,16 @@ export function useNavigationPosition({
 			if (controller.signal.aborted || getClientSessionKey() !== sessionKey) return;
 			setAnswer({ response });
 		};
-		void authFetch(path, { signal: controller.signal })
-			.then(async (response) => (response.ok ? ((await response.json()) as MessageNavigationPositionResponse) : null))
-			.then(settle)
-			.catch(() => settle(null));
-		return () => controller.abort();
+		const timer = window.setTimeout(() => {
+			void authFetch(path, { signal: controller.signal })
+				.then(async (response) => (response.ok ? ((await response.json()) as MessageNavigationPositionResponse) : null))
+				.then(settle)
+				.catch(() => settle(null));
+		}, COUNT_AFTER_MS);
+		return () => {
+			window.clearTimeout(timer);
+			controller.abort();
+		};
 	}, [path, neighbours]);
 
 	return answer?.response ?? null;

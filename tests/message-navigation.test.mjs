@@ -623,9 +623,21 @@ test("the count is one query after the open entry, through an index, whatever th
 });
 
 test("the reader asks for the count with its neighbours' own request, and the group they found the message in", () => {
-	const neighbours = "/api/messages/navigation?folder=inbox&messageId=b&unread=a";
-	assert.equal(m.positionRequestPath(neighbours, false), `${neighbours}&count=1`);
-	assert.equal(m.positionRequestPath(neighbours, true), `${neighbours}&count=1&current=unread`);
+	const path = "/api/messages/navigation?folder=inbox&messageId=b&unread=a";
+	const answer = (openUnread) => ({ path, response: { previousId: "a", nextId: "c", openUnread } });
+	assert.equal(m.positionRequestPath(answer(false), null), `${path}&count=1`);
+	assert.equal(m.positionRequestPath(answer(true), null), `${path}&count=1&current=unread`);
+	assert.equal(m.positionRequestPath(null, null), null);
+	assert.equal(m.positionRequestPath({ path, response: null }, null), null);
+});
+
+test("the reader asks for no count while j and k presses still wait", () => {
+	const answer = { path: "/api/messages/navigation?messageId=b", response: { openUnread: false } };
+	const queued = m.queueStep(null, "b", "older");
+	assert.equal(m.positionRequestPath(answer, queued), null);
+	// The last press taken: nothing waits at the message it led to.
+	assert.equal(m.positionRequestPath(answer, m.takeStep(queued, "b", "c")), `${answer.path}&count=1`);
+	assert.equal(m.positionRequestPath(answer, m.takeStep(m.queueStep(queued, "b", "newer"), "b", "c")), null);
 });
 
 test("current=unread keeps the open entry in its group without touching the opened ids", async (t) => {

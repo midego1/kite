@@ -107,6 +107,7 @@ test("the counter follows Older and Newer, and nothing waits for it or moves whe
 	await openMessage(page, subject("newest"));
 	await expect(heading(page, "newest")).toBeVisible();
 	await expect(older(page)).toBeEnabled();
+	await expect.poll(() => requests.some((url) => url.searchParams.has("count"))).toBe(true);
 	await expect(counter(page)).toBeEmpty();
 	const before = await older(page).boundingBox();
 	const toolbar = page.locator(".glass-reader-bar .reader-toolbar");
@@ -142,6 +143,45 @@ test("the counter follows Older and Newer, and nothing waits for it or moves whe
 	await context.close();
 });
 
+test("stepping quickly through mail asks for no count until a message stays open", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, context, requests, errors } = await openPage(browser, "glass");
+	const counted = () =>
+		requests.filter((url) => url.searchParams.has("count")).map((url) => url.searchParams.get("messageId"));
+	await page.goto("/inbox");
+	await openMessage(page, subject("newest"));
+	await expectPlace(page, 1);
+	const earlier = counted().length;
+
+	// Driven from inside the page, so each step comes within a frame of its message being ready, well inside the wait.
+	await page.evaluate(
+		async ([read, oldest, middle]) => {
+			const button = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${name} email"]`);
+			const ready = async (title: string, name: string) => {
+				const shown = () =>
+					[...document.querySelectorAll("h1")].some((heading) => heading.textContent?.trim() === title) &&
+					button(name)?.disabled === false;
+				while (!shown()) await new Promise(requestAnimationFrame);
+				return button(name)!;
+			};
+			// Three presses of j at once: the reader queues them and takes one per message.
+			for (let press = 0; press < 3; press++) {
+				document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+			}
+			(await ready(read, "Newer")).click();
+			(await ready(oldest, "Newer")).click();
+			await ready(middle, "Newer");
+		},
+		[subject("read"), subject("oldest"), subject("middle")],
+	);
+
+	// Only the message the reader stayed on is counted, once.
+	await expectPlace(page, 2);
+	expect(counted().slice(earlier)).toEqual([ids.get("middle")]);
+	expect(errors).toEqual([]);
+	await context.close();
+});
+
 test("the counter is beside previous and next on a phone too", async ({ browser }) => {
 	test.setTimeout(120_000);
 	const { page, context, errors } = await openPage(browser, "glass", { width: 390, height: 844, phone: true });
@@ -165,12 +205,13 @@ test("the classic design asks for no count and shows none", async ({ browser }) 
 	await page.goto("/inbox");
 	await openMessage(page, subject("newest"));
 	await expect(heading(page, "newest")).toBeVisible();
-	// A count would be asked the moment a message's neighbours are in, so by the third message one would have shown.
 	await older(page).click();
 	await expect(heading(page, "middle")).toBeVisible();
-	await older(page).click();
-	await expect(heading(page, "oldest")).toBeVisible();
 	await expect(older(page)).toBeEnabled();
+	// The glass reader asks 600 ms after a message's neighbours are in; the classic one never does.
+	await expect(
+		page.waitForRequest((request) => request.url().includes("count=1"), { timeout: 2_000 }),
+	).rejects.toThrow();
 	expect(requests.length).toBeGreaterThan(0);
 	expect(requests.filter((url) => url.searchParams.has("count"))).toEqual([]);
 	await expect(counter(page)).toHaveCount(0);

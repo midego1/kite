@@ -63,7 +63,6 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		recordUnread,
 	});
 	const neighbours = answer?.response ?? null;
-	const positionPath = answer?.response ? positionRequestPath(answer.path, answer.response.openUnread) : null;
 	// j and k pressed before the neighbours they need are known: each is carried out in turn, also across messages.
 	const [steps, setSteps] = useState<QueuedSteps | null>(null);
 	const openId = messageId ?? null;
@@ -71,6 +70,7 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 	const settled = arrivedAt(steps, openId);
 	if (settled !== steps) setSteps(settled);
 	const queued = liveSteps(settled, openId);
+	const positionPath = positionRequestPath(answer, queued);
 	const step = useCallback(
 		(direction: ReaderDirection) => {
 			if (openId) setSteps((current) => queueStep(current, openId, direction));

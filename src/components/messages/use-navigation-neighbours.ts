@@ -20,7 +20,7 @@ export function useNavigationNeighbours({
 	messageId,
 	opened,
 	recordUnread,
-}: NavigationNeighboursInput): MessageNavigationResponse | null {
+}: NavigationNeighboursInput): NavigationAnswer | null {
 	const [answer, setAnswer] = useState<NavigationAnswer | null>(null);
 	const [refresh, setRefresh] = useState(0);
 	// The open message itself is not part of the request's identity: it joins `opened` when the reader sees it was
@@ -47,10 +47,10 @@ export function useNavigationNeighbours({
 			})
 			.then((response) => {
 				if (cancelled || getClientSessionKey() !== sessionKey) return;
-				setAnswer({ base, messageId, sentUnread: openUnread, response });
+				setAnswer({ path, base, messageId, sentUnread: openUnread, response });
 			})
 			.catch(() => {
-				if (!cancelled) setAnswer({ base, messageId, sentUnread: openUnread, response: null });
+				if (!cancelled) setAnswer({ path, base, messageId, sentUnread: openUnread, response: null });
 			});
 		return () => {
 			cancelled = true;
@@ -103,5 +103,5 @@ export function useNavigationNeighbours({
 	}, [enabled, messageId]);
 
 	// An answer about to be asked again is held back, so a j pressed meanwhile waits for the corrected one.
-	return stale ? null : (current?.response ?? null);
+	return stale ? null : current;
 }

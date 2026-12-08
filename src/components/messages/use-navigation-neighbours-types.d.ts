@@ -13,6 +13,8 @@ export type NavigationNeighboursInput = {
 };
 
 export type NavigationAnswer = {
+	/** The request that was answered. */
+	path: string;
 	base: string;
 	messageId: string;
 	/** Whether the request counted the open message among the unread ones. */

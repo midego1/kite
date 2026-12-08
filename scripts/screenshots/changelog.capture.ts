@@ -2031,6 +2031,21 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// The new design's reader with its position counter beside previous and next.
+		name: "2026-12-08-reader-position-counter-light",
+		theme: "light",
+		viewport: { width: 1440, height: 560 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await page.locator("[data-message-row]").nth(2).click();
+			await expect(page.getByTestId("reader-position")).toContainText(/\d+ of \d+/);
+			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
 		// The Kite classic style in dark mode, every row selected: the ticks are dark on the lavender boxes.
 		name: "2026-12-07-kite-classic-dark-tick",
 		theme: "dark",

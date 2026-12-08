@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,7 @@ function flatten(source) {
 }
 
 const parsed = flatten(css.replace(/@font-face\s*\{[^}]*\}|@theme inline\s*\{[^}]*\}/g, ""));
-const LIGHT = ':root[data-inbox="glass"]';
+const LIGHT = ':root[data-design="glass"]';
 const NIGHT = `${LIGHT}.dark`;
 
 /** The custom properties in force for a theme, with the phone or fallback overrides on top when asked. */
@@ -309,13 +309,36 @@ for (const [theme, night] of Object.entries(THEMES)) {
 	});
 }
 
+// glass-ui.css adds one colour of its own, the wash of a hover or the current row: the ink, mostly see-through.
+const shared = (await readFile(join(root, "src/app/glass-ui.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+const WASH = shared.match(/--wash:\s*color-mix\(in srgb, var\(--ink\) (\d+(?:\.\d+)?)%, transparent\);/);
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+
+	test(`${theme}: ink and soft ink stay readable under the wash on every sheet`, () => {
+		assert.ok(WASH, "--wash is the ink mixed with transparent");
+		const wash = { rgb: color("--ink").rgb, alpha: Number(WASH[1]) / 100 };
+		for (const sheet of papers(night).filter((paper) => paper.name.startsWith("--glass-"))) {
+			const paper = { name: `the wash on ${sheet.name}`, color: over(wash, sheet.color) };
+			for (const ink of ["--ink", "--ink-2"]) atLeast(4.5, color(ink), paper, ink);
+		}
+	});
+}
+
 // A second definition elsewhere wins or loses by import order, and none of the checks above would see it.
 test("no other glass stylesheet redefines a token of glass.css", async () => {
 	const defined = new Set(Object.keys(tokens(true)));
-	for (const sheet of ["glass-kit.css", "glass-list.css", "glass-reader.css", "glass-compose.css"]) {
-		const source = (await readFile(join(root, "src/app", sheet), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+	const sheets = (await readdir(join(root, "src"), { recursive: true })).filter((file) =>
+		/(^|[\\/])glass-[\w-]+\.css$/.test(file),
+	);
+	for (const name of ["glass-ui.css", "glass-shell.css", "glass-lanes.css"])
+		assert.ok(sheets.includes(join("app", name)), name);
+	for (const sheet of sheets) {
+		const source = (await readFile(join(root, "src", sheet), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
 		for (const rule of flatten(source)) {
-			if (rule.selector !== LIGHT && rule.selector !== NIGHT) continue;
+			if (!rule.selector.split(",").some((part) => [LIGHT, NIGHT].includes(part.trim()))) continue;
 			for (const [, name] of rule.body.matchAll(/(--[\w-]+)\s*:/g))
 				assert.ok(!defined.has(name), `${sheet} redefines ${name}`);
 		}

@@ -7,7 +7,7 @@ import { authFetch } from "@/lib/auth/client";
 import type { WriteWithKiteComposer, WriteWithKiteSelection } from "./write-with-kite-types";
 import { MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
 import { useT } from "@/lib/i18n/use-t";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { ComposeToolButton } from "./compose-tool-button";
 
 // The panel, its requests and HTML handling load only when the button is used.
@@ -53,7 +53,7 @@ export function WriteWithKite({
 	composer: WriteWithKiteComposer;
 }) {
 	const t = useT();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	// The composer's own mailbox (its From), not the sidebar's. The answer is kept per mailbox, so changing From hides
 	// the button until that mailbox's answer arrives.
 	const [checked, setChecked] = useState<{ mailboxId: string; available: boolean } | null>(null);

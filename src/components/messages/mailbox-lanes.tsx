@@ -22,7 +22,7 @@ import { reportListActionError, reportReadOnlySkipped } from "./list-action-toas
 import { MailboxLane } from "./mailbox-lane";
 import { adjacentLaneIndex, laneNeighbour, laneRowFor, rowMessageIds } from "./mailbox-lanes-utils";
 import { LANE_KEYS } from "./message-list-keyboard-utils";
-import { DrawerComposeButton } from "./message-list-header";
+import { DrawerComposeButton } from "@/components/glass/drawer-compose-button";
 import type { RowMessageIdsLookup } from "./open-row-context";
 import { publishListedMessages } from "./reader-advance";
 import type { MessageFolderConfig } from "./types";

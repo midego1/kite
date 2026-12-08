@@ -584,7 +584,7 @@ button.glass-row-star:hover {
 	color: var(--sky-1);
 }
 
-/* ---------- the drawer's two buttons in a toolbar, and the phone's floating "New email" ---------- */
+/* ---------- the drawer's two buttons in a toolbar ---------- */
 
 :root[data-inbox="glass"] .glass-toolbar > [data-mobile-menu],
 :root[data-inbox="glass"] .glass-toolbar > [data-glass-compose] {
@@ -604,15 +604,4 @@ button.glass-row-star:hover {
 		width: 2.75rem;
 		height: 2.75rem;
 	}
-}
-
-:root[data-inbox="glass"] [data-mobile-compose-fab] {
-	border: 1px solid oklch(1 0 0 / 0.7);
-	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
-	box-shadow: var(--shadow-primary);
-	color: var(--ink);
-}
-
-:root[data-inbox="glass"] [data-mobile-compose-fab]:hover {
-	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
 }

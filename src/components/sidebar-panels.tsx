@@ -3,7 +3,7 @@
 import { useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { saveColumnWidth } from "./column-width-preferences";
-import { useGlassInbox } from "./glass/use-glass-inbox";
+import { useGlass } from "./glass/use-glass-inbox";
 import { useInterfaceDirection } from "./interface-direction-provider";
 import { useSidebar } from "./sidebar-state";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup, usePanelRef } from "./ui/resizable";
@@ -36,7 +36,7 @@ export function SidebarPanels({
 	const t = useT();
 	const { minimal, width, userId, setMinimal, setWidth, menuOverResizeHandle } = useSidebar();
 	const rtl = useInterfaceDirection() === "rtl";
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const panelRef = usePanelRef();
 	const changedByPanel = useSyncedPanel(panelRef, minimal, width);
 	// Pixels per percent of the group, as the sidebar last reported, to read pixel sizes from a layout.

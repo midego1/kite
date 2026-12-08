@@ -206,7 +206,7 @@ export function ThreadMessageActions({
 							</Button>
 						</Tooltip>
 						{moreOpen && (
-							<div className="absolute end-0 z-30 mt-1 max-h-[min(70vh,24rem)] w-56 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 text-neutral-700 shadow-lg">
+							<div className="ui-menu absolute end-0 z-30 mt-1 max-h-[min(70vh,24rem)] w-56 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 text-neutral-700 shadow-lg">
 								<button
 									type="button"
 									className={MENU_ITEM_CLASS}

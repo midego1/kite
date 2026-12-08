@@ -132,7 +132,7 @@ export function MessageListRowActions({
 							sideOffset={6}
 							collisionPadding={8}
 							aria-label={t("Snooze")}
-							className="z-50 max-h-[min(70vh,24rem)] w-72 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg"
+							className="ui-menu z-50 max-h-[min(70vh,24rem)] w-72 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg"
 						>
 							<SnoozePicker messageId={message.id} onSnoozed={() => setSnoozeOpen(false)} />
 						</Popover.Content>

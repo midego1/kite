@@ -139,7 +139,7 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 		drawn = "";
 		draw();
 	});
-	theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-inbox"] });
+	theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-design"] });
 	document.addEventListener("visibilitychange", schedule);
 
 	return {

@@ -27,14 +27,16 @@ function useGlassPage(dark: boolean) {
 		const root = document.documentElement;
 		const wasDark = root.classList.contains("dark");
 		const apply = () => {
-			if (root.getAttribute("data-inbox") !== "glass") root.setAttribute("data-inbox", "glass");
+			for (const name of ["data-design", "data-inbox"])
+				if (root.getAttribute(name) !== "glass") root.setAttribute(name, "glass");
 			if (root.classList.contains("dark") !== dark) root.classList.toggle("dark", dark);
 		};
 		apply();
 		const observer = new MutationObserver(apply);
-		observer.observe(root, { attributes: true, attributeFilter: ["data-inbox", "class"] });
+		observer.observe(root, { attributes: true, attributeFilter: ["data-design", "data-inbox", "class"] });
 		return () => {
 			observer.disconnect();
+			root.removeAttribute("data-design");
 			root.removeAttribute("data-inbox");
 			root.classList.toggle("dark", wasDark);
 		};

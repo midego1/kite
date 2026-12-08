@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { JSDOM } from "jsdom";
@@ -19,6 +19,7 @@ const {
 	inboxDesignBootstrapScript,
 	GLASS_FONT_PRELOAD,
 	isMailViewPath,
+	isAppPath,
 	readInboxDesignChoice,
 	chooseInboxView,
 	oneMailboxLeavesLanes,
@@ -36,7 +37,7 @@ const {
 	["parseLayoutPatch, parseStoredLayout", "src/lib/preferences/layout-utils.ts"],
 	["layoutStorageEntries", "src/components/layout-preferences-utils.ts"],
 	[
-		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, readInboxDesignChoice, chooseInboxView, oneMailboxLeavesLanes",
+		"applyStoredInboxDesign, inboxDesignBootstrapScript, GLASS_FONT_PRELOAD, isMailViewPath, isAppPath, readInboxDesignChoice, chooseInboxView, oneMailboxLeavesLanes",
 		"src/components/inbox-design-utils.ts",
 	],
 	["appearanceBootstrapScript", "src/components/appearance-preferences.ts"],
@@ -66,6 +67,7 @@ function boot({ saved = {}, search = "", path = "/inbox", blockStorage = false }
 }
 
 const attributes = (html) => [html.getAttribute("data-inbox"), html.getAttribute("data-inbox-view")];
+const design = (html) => html.getAttribute("data-design");
 const preloads = (head) => [...head.querySelectorAll("link")].map((link) => link.getAttribute("href"));
 
 test("the layout accepts exactly the two inbox designs and views", () => {
@@ -107,7 +109,10 @@ test("without the glass design the bootstrap script leaves the document exactly 
 		{ saved: { "kite-inbox-design": "neon" } },
 		{ search: "?inbox=neon&view=lanes" },
 		{ blockStorage: true },
-		{ saved: { "kite-inbox-design": "glass" }, path: "/settings/appearance" },
+		...["/", "/login", "/oauth/authorize", "/d/token", "/book/x", "/c/x"].map((path) => ({
+			saved: { "kite-inbox-design": "glass" },
+			path,
+		})),
 	]) {
 		const { dom, before } = boot(options);
 		assert.equal(dom.serialize(), before, JSON.stringify(options));
@@ -213,7 +218,7 @@ test("choosing one mailbox leaves Side by side, also from a page without data-in
 	assert.equal(oneMailboxLeavesLanes(), false);
 });
 
-test("the glass design is for the mail views only", () => {
+test("the mail list's design is for the mail views only", () => {
 	for (const path of ["/inbox", "/inbox/abc", "/starred", "/snoozed", "/sent", "/drafts", "/drafts/abc", "/archived"])
 		assert.equal(isMailViewPath(path), true, path);
 	for (const path of ["/spam", "/trash", "/folders/abc", "/folders/abc/def"]) assert.equal(isMailViewPath(path), true);
@@ -222,14 +227,38 @@ test("the glass design is for the mail views only", () => {
 	for (const path of ["/d/token", "/book/x", "/c/x", "/login", "/inboxes", "/spamfilter", "/compose", "/rules"])
 		assert.equal(isMailViewPath(path), false, path);
 
-	for (const path of ["/settings", "/calendar", "/d/token", "/book/x"]) {
+	// The other signed-in pages are glass too, without the mail list's own attributes.
+	for (const path of ["/settings", "/calendar", "/drive/settings", "/accounts/abc"]) {
 		const { html, head, dom } = boot({ search: "?inbox=glass", path });
+		assert.equal(design(html), "glass", path);
 		assert.deepEqual(attributes(html), [null, null], path);
-		assert.deepEqual(preloads(head), [], path);
+		assert.deepEqual(preloads(head), [GLASS_FONT_PRELOAD], path);
 		assert.equal(html.classList.contains("dark"), true, path);
-		// The choice is still remembered for the mail views.
 		assert.equal(dom.window.localStorage.getItem("kite-inbox-design"), "glass", path);
 	}
+	// A public page has no design preference; the choice is still remembered.
+	for (const path of ["/d/token", "/book/x"]) {
+		const { html, head, dom } = boot({ search: "?inbox=glass", path });
+		assert.equal(design(html), null, path);
+		assert.deepEqual(attributes(html), [null, null], path);
+		assert.deepEqual(preloads(head), [], path);
+		assert.equal(dom.window.localStorage.getItem("kite-inbox-design"), "glass", path);
+	}
+});
+
+test("every signed-in route is an app page, and no public one is", async () => {
+	// Every route group but the sign-in pages sits in the app frame, so a new route must be added to `APP_PATH`.
+	const groups = (await readdir(join(root, "src/app"), { withFileTypes: true }))
+		.filter((entry) => entry.isDirectory() && /^\(.+\)$/.test(entry.name) && entry.name !== "(auth)")
+		.map((entry) => entry.name);
+	assert.ok(groups.includes("(dashboard)") && groups.includes("(settings)"), groups.join(" "));
+	for (const group of groups)
+		for (const entry of await readdir(join(root, "src/app", group), { withFileTypes: true }))
+			if (entry.isDirectory()) assert.equal(isAppPath(`/${entry.name}`), true, `${group} /${entry.name}`);
+	const publicRoutes = ["book", "c", "d"].map((name) => `/${name}/x`);
+	for (const entry of await readdir(join(root, "src/app/(auth)"), { withFileTypes: true }))
+		if (entry.isDirectory()) publicRoutes.push(`/${entry.name}`);
+	for (const path of ["/", "/inboxes", "/settingsx", ...publicRoutes]) assert.equal(isAppPath(path), false, path);
 });
 
 test("the glass design follows the theme, and the bootstrap script leaves the theme to the theme script", () => {
@@ -265,7 +294,7 @@ function bindDocument(t, dom) {
 }
 
 for (const theme of ["dark", "light"])
-	test(`navigating in and out of the mail views turns the design on and off and leaves the ${theme} theme`, (t) => {
+	test(`navigating in and out of the mail views turns the list's design on and off and leaves the ${theme} theme`, (t) => {
 		const { dom, html } = boot({ saved: { "kite-inbox-design": "glass", "kite-theme": theme }, path: "/settings" });
 		bindDocument(t, dom);
 		const classes = html.className;
@@ -274,7 +303,10 @@ for (const theme of ["dark", "light"])
 		assert.equal(html.className, classes);
 		applyStoredInboxDesign("/settings");
 		assert.deepEqual(attributes(html), [null, null]);
+		assert.equal(design(html), "glass");
 		assert.equal(html.className, classes);
+		applyStoredInboxDesign("/login");
+		assert.equal(design(html), null);
 		assert.equal(readInboxDesignChoice(), "glass");
 	});
 
@@ -413,13 +445,19 @@ test("the sky holds still from a scroll until the scrolling has been quiet for a
 });
 
 const SCOPED =
-	/^(:is\(:root\[data-inbox="glass"\], \[data-glass-scope\]\)|:root\[data-inbox="glass"\]|:root\.dark \[data-glass-scope\]|:root\[dir="rtl"\] \[data-glass-scope\]|\[data-glass-scope\])/;
+	/^(:is\(:root\[data-design="glass"\], \[data-glass-scope\]\)|:root\[data-design="glass"\]|:root\.dark \[data-glass-scope\]|:root\[dir="rtl"\] \[data-glass-scope\]|\[data-glass-scope\])/;
 
 /** A selector list, split at the commas that are not inside parentheses, with its whitespace made plain. */
 function splitSelectors(list) {
-	return list
-		.split(/,(?![^()]*\))/)
-		.map((selector) => selector.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim());
+	const parts = [""];
+	let depth = 0;
+	for (const character of list) {
+		if (character === "(") depth += 1;
+		if (character === ")") depth -= 1;
+		if (character === "," && depth === 0) parts.push("");
+		else parts[parts.length - 1] += character;
+	}
+	return parts.map((selector) => selector.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim());
 }
 
 test("glass.css scopes every rule to the glass design and exposes only tokens it defines", async () => {
@@ -465,8 +503,8 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	// A public page gets the same values as the mail views: every block of tokens for the design names both.
 	for (const [list, body] of blocks) {
 		if (!/(^|;)\s*--[\w-]+\s*:/.test(body)) continue;
-		if (list.includes(':root[data-inbox="glass"]')) assert.ok(list.includes("[data-glass-scope]"), list.join(", "));
-		if (list.includes(':root[data-inbox="glass"].dark'))
+		if (list.includes(':root[data-design="glass"]')) assert.ok(list.includes("[data-glass-scope]"), list.join(", "));
+		if (list.includes(':root[data-design="glass"].dark'))
 			assert.ok(list.includes(":root.dark [data-glass-scope]"), list.join(", "));
 	}
 
@@ -503,6 +541,99 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	);
 	assert.match(
 		css,
-		/:root\[data-inbox="glass"\]:not\(\[data-font\]\),\s*:root\[data-inbox="glass"\]\[data-font="opendyslexic"\]:not\(\[data-font-scope="everywhere"\]\)\s*\{\s*--font-ui:\s*var\(--sans\);/,
+		/:root\[data-design="glass"\]:not\(\[data-font\]\),\s*:root\[data-design="glass"\]\[data-font="opendyslexic"\]:not\(\[data-font-scope="everywhere"\]\)\s*\{\s*--font-ui:\s*var\(--sans\);/,
 	);
+});
+
+// The glass stylesheets that belong to no one area. Every other `glass-<area>.css` is an area's own.
+const SHARED_SHEETS = ["glass", "glass-kit", "glass-list", "glass-reader", "glass-lanes", "glass-compose", "glass-ui"]
+	.concat("glass-shell")
+	.map((name) => `${name}.css`);
+// Of those, the ones for every glass page. glass-kit.css holds plain classes, glass.css has its own test above, and the
+// mail list, reader and lanes key on the mail views' own attribute.
+const APP_WIDE_SHEETS = ["glass-compose.css", "glass-ui.css", "glass-shell.css"];
+
+// The areas, and where each one's root marker is set. A new area is added here with its root.
+const AREA_ROOTS = {
+	settings: ["src/components/settings/section-layout.tsx"],
+	admin: ["src/components/settings/section-layout.tsx"],
+	calendar: ["src/app/(calendar)/layout.tsx", "src/app/(booking)/layout.tsx"],
+	assistant: ["for-you", "kite-activity", "agent"].map((route) => `src/app/(dashboard)/${route}/layout.tsx`),
+	finance: ["src/app/(finance)/layout.tsx"],
+	drive: ["src/components/drive/drive-nav.tsx"],
+};
+
+/** The selectors of a stylesheet's style rules. */
+function selectorsOf(source) {
+	const css = source
+		.replace(/\/\*[\s\S]*?\*\//g, "")
+		.replace(/@keyframes\s+glass-[\w-]+\s*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, "")
+		.replace(/@(?:media|supports|container)[^{]*\{/g, "");
+	return [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap(([, list]) => splitSelectors(list));
+}
+
+/**
+ * What a selector of `glass-<area>.css` looks like: the app-wide switch on the root, then the area's own root, and
+ * nothing beside that root (`+`, `~`), which would be outside the area again.
+ */
+const areaSelector = (area) =>
+	new RegExp(`^:root[^\\s>+~]*\\[data-design="glass"\\][^\\s>+~]* \\[data-area="${area}"\\](?![^\\s>+~]*\\s*[+~])`);
+
+const glassSheets = async () =>
+	(await readdir(join(root, "src"), { recursive: true })).filter((file) =>
+		/^glass(-[\w-]+)?\.css$/.test(file.split(/[\\/]/).at(-1)),
+	);
+
+test("the shared glass stylesheets for every page apply only in the glass design", async () => {
+	for (const file of APP_WIDE_SHEETS)
+		for (const selector of selectorsOf(await readFile(join(root, "src/app", file), "utf8")))
+			assert.match(selector, /^:root(\.dark)?\[data-design="glass"\]/, `${file}: ${selector}`);
+});
+
+// A stylesheet an area imports stays in the document after a client navigation, so only the area's root marker keeps
+// its rules off the other pages (a `.ui-card` rule for Settings would otherwise restyle Admin once Settings was seen).
+test("each area's glass stylesheet applies only inside its area's root, in the glass design", async () => {
+	const globals = await readFile(join(root, "src/app/globals.css"), "utf8");
+	for (const file of await glassSheets()) {
+		const name = file.split(/[\\/]/).at(-1);
+		if (SHARED_SHEETS.includes(name)) continue;
+		const area = name.slice("glass-".length, -".css".length);
+		assert.ok(Object.hasOwn(AREA_ROOTS, area), `${file}: "${area}" is not an area with a root marker`);
+		assert.ok(!globals.includes(name), `${file} is for its area to import, not globals.css`);
+		for (const selector of selectorsOf(await readFile(join(root, "src", file), "utf8")))
+			assert.match(selector, areaSelector(area), `${file}: ${selector}`);
+	}
+});
+
+test("the area rule takes only selectors that stay inside the area", () => {
+	const rule = areaSelector("settings");
+	const start = ':root[data-design="glass"]';
+	for (const selector of [
+		`${start} [data-area="settings"] .ui-card`,
+		`${start}.dark [data-area="settings"] > .panel-header`,
+		`:root.dark[data-design="glass"][data-design] [data-area="settings"] .a + .b`,
+		`${start} [data-area="settings"].my-dialog .ui-field`,
+	])
+		assert.match(selector, rule);
+	for (const selector of [
+		`${start} .ui-card`,
+		`${start} .section-panel [data-area="settings"]`,
+		`${start} [data-area="admin"] .ui-card`,
+		`${start}[data-area="settings"] .ui-card`,
+		`[data-area="settings"] .ui-card`,
+		`:root [data-area="settings"] .ui-card`,
+		`${start} [data-area="settings"] ~ .ui-card`,
+		`${start} [data-area="settings"]+.ui-card`,
+	])
+		assert.doesNotMatch(selector, rule);
+});
+
+test("every area's root carries its marker", async () => {
+	for (const [area, files] of Object.entries(AREA_ROOTS))
+		for (const file of files) {
+			const source = await readFile(join(root, file), "utf8");
+			// Settings and Admin share one layout, which marks whichever of the two it draws.
+			const marker = file.endsWith("section-layout.tsx") ? "data-area={mode}" : `data-area="${area}"`;
+			assert.ok(source.includes(marker), `${file} sets ${marker}`);
+		}
 });

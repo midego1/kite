@@ -180,7 +180,7 @@ const FOOTER_KEYS: [string, string][] = [
 
 export function PaletteFooter() {
 	return (
-		<div className="flex items-center justify-between border-t border-neutral-200 bg-neutral-50 px-4 py-2 text-xs text-neutral-500">
+		<div className="ui-palette-foot flex items-center justify-between border-t border-neutral-200 bg-neutral-50 px-4 py-2 text-xs text-neutral-500">
 			<span className="font-medium">Kite search</span>
 			<span className="hidden items-center gap-1.5 md:flex">
 				{FOOTER_KEYS.map(([key, label]) => (

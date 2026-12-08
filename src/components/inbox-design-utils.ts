@@ -14,15 +14,25 @@ export const GLASS_FONT_PRELOAD = "/fonts/fira-sans/fira-sans-400-latin.woff2";
 const DESIGNS: readonly LayoutInboxDesign[] = ["classic", "glass"];
 const VIEWS: readonly LayoutInboxView[] = ["list", "lanes"];
 
-/**
- * The mail views: the glass design applies to these paths only. Settings, Admin, module, sign-in and public pages
- * keep the classic look, so `data-inbox` is absent there.
- */
+/** The mail views: the redrawn list and reader, so `data-inbox` and `data-inbox-view` exist on these paths only. */
 const MAIL_VIEW_PATH = /^\/(?:inbox|starred|snoozed|sent|drafts|archived|spam|trash|folders)(?:\/|$)/;
+
+/**
+ * Every signed-in page, which is what the glass design covers (`data-design="glass"`): its shell, shared controls and
+ * tokens. Sign-in and public pages are left out; they opt in with `data-glass-scope` (glass.css). A new route group in
+ * the app shell adds its first segment here (`tests/inbox-design.test.mjs` walks `src/app` and fails without it).
+ */
+const APP_PATH =
+	/^\/(?:inbox|starred|snoozed|sent|drafts|archived|spam|trash|folders|screener|for-you|kite-activity|agent|compose|rules|import-export|calendar|booking|settings|drive|finance|admin|accounts|activity|ai-usage|alerts|api-keys|audit-logs|backups|branding|domains|general|mailboxes|modules|routing|storage|webhooks)(?:\/|$)/;
 
 /** @public Exercised by the unit tests. */
 export function isMailViewPath(pathname: string): boolean {
 	return MAIL_VIEW_PATH.test(pathname);
+}
+
+/** @public Exercised by the unit tests. */
+export function isAppPath(pathname: string): boolean {
+	return APP_PATH.test(pathname);
 }
 
 /** What the address of this page load asked for (`?inbox=`, `?view=`), kept by the bootstrap script. */
@@ -91,26 +101,31 @@ export function chooseInboxView(view: LayoutInboxView): void {
 
 /**
  * Puts the stored choices on <html> again: after a navigation, after the account's layout arrived or another tab
- * changed them. The address of this page load still wins. `data-inbox` and `data-inbox-view` exist only on the mail
- * views in the glass design. The design follows the theme: `.dark` selects its night variant (glass.css).
+ * changed them. The address of this page load still wins. In the glass design `data-design` is on every signed-in
+ * page, and `data-inbox` with `data-inbox-view` on the mail views as well. The design follows the theme: `.dark`
+ * selects its night variant (glass.css).
  */
 export function applyStoredInboxDesign(pathname?: string): void {
 	if (typeof document === "undefined") return;
 	const root = document.documentElement;
-	if (readInboxDesignChoice() !== "glass" || !isMailViewPath(pathname ?? window.location.pathname)) {
-		root.removeAttribute("data-inbox");
-		root.removeAttribute("data-inbox-view");
-	} else {
+	const path = pathname ?? window.location.pathname;
+	const glass = readInboxDesignChoice() === "glass";
+	if (glass && isAppPath(path)) root.setAttribute("data-design", "glass");
+	else root.removeAttribute("data-design");
+	if (glass && isMailViewPath(path)) {
 		const url = (window as InboxWindow).__kiteInboxUrl;
 		root.setAttribute("data-inbox", "glass");
 		const view = url?.view ?? readItem(INBOX_VIEW_STORAGE_KEY);
 		root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
+	} else {
+		root.removeAttribute("data-inbox");
+		root.removeAttribute("data-inbox-view");
 	}
 }
 
 /**
  * Runs in <head> before paint, after the appearance script (it reads `data-font`). `?inbox=glass` or `?inbox=classic` is also remembered for this browser; `?view=` only counts
- * for this page load. In the classic design, and outside the mail views, nothing is added to the document. Keep it
+ * for this page load. In the classic design, and outside the signed-in pages, nothing is added to the document. Keep it
  * in step with applyStoredInboxDesign.
  */
 export const inboxDesignBootstrapScript = `(() => {
@@ -129,10 +144,13 @@ export const inboxDesignBootstrapScript = `(() => {
 			else design = localStorage.getItem(${JSON.stringify(INBOX_DESIGN_STORAGE_KEY)});
 			view = view || localStorage.getItem(${JSON.stringify(INBOX_VIEW_STORAGE_KEY)});
 		} catch {}
-		if (design !== "glass" || !new RegExp(${JSON.stringify(MAIL_VIEW_PATH.source)}).test(location.pathname)) return;
+		if (design !== "glass" || !new RegExp(${JSON.stringify(APP_PATH.source)}).test(location.pathname)) return;
 		const root = document.documentElement;
-		root.setAttribute("data-inbox", "glass");
-		root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
+		root.setAttribute("data-design", "glass");
+		if (new RegExp(${JSON.stringify(MAIL_VIEW_PATH.source)}).test(location.pathname)) {
+			root.setAttribute("data-inbox", "glass");
+			root.setAttribute("data-inbox-view", view === "lanes" ? "lanes" : "list");
+		}
 		const font = root.getAttribute("data-font");
 		if (font && (font !== "opendyslexic" || root.getAttribute("data-font-scope") === "everywhere")) return;
 		const preload = document.createElement("link");

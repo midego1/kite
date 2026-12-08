@@ -5,7 +5,7 @@ import { Paperclip } from "lucide-react";
 import { ComposeHeader, composeTitle } from "./compose-header";
 import { useRouter } from "next/navigation";
 import hotToast from "react-hot-toast";
-import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Label } from "@/components/ui/label";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
@@ -90,7 +90,7 @@ export function ComposeForm({
 }) {
 	const t = useT();
 	const router = useRouter();
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const { recall, holdForSend } = useCompose();
 	// The glass sheet says an address problem under its field; the classic composer keeps its toast.
 	const [problem, setProblem] = useState<ComposeProblem | null>(null);

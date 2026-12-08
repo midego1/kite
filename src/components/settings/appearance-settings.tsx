@@ -111,12 +111,12 @@ export function AppearanceSettings() {
 	);
 }
 
-/** The opt-in to the new look of the mail views, and, with it on, how its sky behaves. */
+/** The opt-in to the new look of the app, and, with it on, how its sky behaves. */
 function InboxDesignSetting() {
 	const [design, saveDesign] = useInboxDesign();
 	const synced = useSyncExternalStore(subscribeToLayoutSync, isLayoutSyncEnabled, () => false);
 	const description =
-		"A new look for the mail views: glass panels over a sky, and a redrawn message list. Settings, Admin and the other pages stay as they are. You can switch back at any time.";
+		"A new look: glass panels over a sky, and a redrawn message list. Other pages get the same panels and controls while their layout stays as it was. You can switch back at any time.";
 	return (
 		<>
 			<SettingRow

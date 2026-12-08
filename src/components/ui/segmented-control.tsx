@@ -38,7 +38,7 @@ export function SegmentedControl<T extends string | number>({
 			role="radiogroup"
 			aria-label={label}
 			className={cn(
-				"inline-flex max-w-full rounded-lg border border-neutral-200 bg-[#f6f8fc] p-0.5 text-sm",
+				"ui-segmented inline-flex max-w-full rounded-lg border border-neutral-200 bg-[#f6f8fc] p-0.5 text-sm",
 				className,
 			)}
 		>
@@ -58,7 +58,7 @@ export function SegmentedControl<T extends string | number>({
 						onClick={() => onChange(option.value)}
 						onKeyDown={(event) => move(event, index)}
 						className={cn(
-							"flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-60",
+							"ui-segment flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-60",
 							checked ? "bg-white text-neutral-900 shadow-sm" : "text-neutral-500 hover:text-neutral-900",
 						)}
 					>
@@ -99,7 +99,7 @@ export function SegmentedLinks({
 		<Root
 			role={landmark ? undefined : "group"}
 			aria-label={label}
-			className={cn("flex rounded-lg border border-neutral-200 bg-[#f6f8fc] p-0.5 text-sm", className)}
+			className={cn("ui-segmented flex rounded-lg border border-neutral-200 bg-[#f6f8fc] p-0.5 text-sm", className)}
 		>
 			{items.map((item) => {
 				const selected = item.href === current;
@@ -109,7 +109,7 @@ export function SegmentedLinks({
 						href={item.href}
 						aria-current={selected ? "page" : undefined}
 						className={cn(
-							"flex-1 rounded-md px-3 py-1 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1",
+							"ui-segment flex-1 rounded-md px-3 py-1 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1",
 							selected
 								? "bg-white font-medium text-neutral-900 shadow-xs ring-1 ring-neutral-200"
 								: "text-neutral-500 hover:text-neutral-900",

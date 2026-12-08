@@ -1,5 +1,5 @@
-import { DashboardSectionShell } from "@/components/dashboard-section-shell";
+import { SectionShell } from "@/app/(dashboard)/shell-frame";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-	return <DashboardSectionShell>{children}</DashboardSectionShell>;
+	return <SectionShell>{children}</SectionShell>;
 }

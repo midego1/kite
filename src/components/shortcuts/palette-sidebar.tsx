@@ -35,7 +35,7 @@ export function PaletteSidebar({ categories, counts, active, panelId, onSelect }
 		<div
 			role="tablist"
 			aria-label="Categories"
-			className="flex shrink-0 gap-2 overflow-x-auto border-b border-neutral-200 px-3 py-2 md:w-56 md:flex-col md:gap-0.5 md:overflow-y-auto md:border-b-0 md:border-e md:bg-neutral-50 md:p-2"
+			className="ui-palette-side flex shrink-0 gap-2 overflow-x-auto border-b border-neutral-200 px-3 py-2 md:w-56 md:flex-col md:gap-0.5 md:overflow-y-auto md:border-b-0 md:border-e md:bg-neutral-50 md:p-2"
 		>
 			{categories.map((category) => {
 				const Icon = category.icon;

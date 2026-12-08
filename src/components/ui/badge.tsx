@@ -3,15 +3,15 @@ import { WARNING_FILL_CLASS, WARNING_TEXT_CLASS } from "@/components/notice-styl
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-	"inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+	"ui-badge inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
 	{
 		variants: {
 			variant: {
 				success: "border-transparent bg-green-600/10 text-green-800",
 				warning: `border-transparent ${WARNING_FILL_CLASS} ${WARNING_TEXT_CLASS}`,
 				default: "border-transparent bg-neutral-900 text-neutral-50",
-				secondary: "border-transparent bg-neutral-100 text-neutral-900",
-				outline: "border-neutral-200 bg-transparent text-neutral-700",
+				secondary: "ui-badge-secondary border-transparent bg-neutral-100 text-neutral-900",
+				outline: "ui-badge-outline border-neutral-200 bg-transparent text-neutral-700",
 			},
 		},
 		defaultVariants: { variant: "default" },

@@ -1,0 +1,162 @@
+/* The app frame in the glass design, on every signed-in page: the panels of Settings, Admin and the other pages that
+   draw their own, their menu (a sheet on phones), and the phone's tab bar and compose button. The rail and the sheets
+   are in glass.css, the controls in glass-ui.css. The panels are the classic ones with marker classes. */
+
+/* ---------- panels, from 768px ---------- */
+
+/* Sheets like any other (glass.css): the blur on its own layer, so a panel never becomes the containing block of the
+   fixed menus inside it. The menu column is the middle depth, the page the near one. */
+@media (min-width: 768px) {
+	:root[data-design="glass"] .section-panel {
+		position: relative;
+		border-color: var(--edge);
+		border-radius: var(--r-pane);
+		background-color: transparent;
+		box-shadow: 0 22px 44px -22px var(--shade);
+		--glass-text-neutral-300: var(--mark);
+		--glass-text-neutral-400: var(--ink-2);
+		--glass-text-neutral-500: var(--ink-2);
+		--glass-border-neutral-300: var(--mark);
+		--glass-border-neutral-400: var(--ink-2);
+		--glass-border-neutral-500: var(--ink-2);
+		--panel-fill: var(--glass-list);
+	}
+
+	:root[data-design="glass"] [data-page-panels] > .section-panel:last-child {
+		--panel-fill: var(--glass-reader);
+	}
+
+	:root[data-design="glass"] .section-panel::before {
+		content: "";
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		border-radius: inherit;
+		background-color: var(--panel-fill);
+		box-shadow: var(--lit);
+		-webkit-backdrop-filter: blur(var(--blur)) saturate(1.6);
+		backdrop-filter: blur(var(--blur)) saturate(1.6);
+		pointer-events: none;
+	}
+
+	/* The panel header lies on the panel itself; one that sticks over scrolling rows stays solid (glass-ui.css). */
+	:root[data-design="glass"] .section-panel .panel-header:not(.sticky) {
+		background-color: transparent;
+	}
+}
+
+:root[data-design="glass"] .section-panel svg.lucide {
+	stroke-width: 1.6;
+}
+
+/* ---------- the panel's menu ---------- */
+
+:root[data-design="glass"] .ui-nav-sheet nav a:not(.ui-segment) {
+	border-radius: var(--r-ctl);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] .ui-nav-sheet nav a:not(.ui-segment):hover {
+	background-color: var(--wash);
+}
+
+/* The page on screen is the one bright pill, as in the rail. */
+:root[data-design="glass"] .ui-nav-sheet nav a:not(.ui-segment)[aria-current="page"] {
+	background-color: var(--row-open);
+	box-shadow:
+		0 8px 18px -12px var(--shade),
+		inset 0 0 0 1px var(--edge-open);
+	color: var(--ink);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] .ui-nav-sheet nav a:not(.ui-segment) svg {
+	color: var(--ink-2);
+}
+
+/* Phones: the menu is a bottom sheet over a scrim, opened by a smoked pill. */
+@media (max-width: 767px) {
+	:root[data-design="glass"] .ui-nav-sheet {
+		border-color: var(--edge);
+		border-radius: var(--r-pane) var(--r-pane) 0 0;
+		background-color: var(--glass-float);
+		color: var(--ink);
+		--glass-text-neutral-300: var(--mark);
+		--glass-text-neutral-400: var(--ink-2);
+		--glass-text-neutral-500: var(--ink-2);
+	}
+
+	:root[data-design="glass"] .ui-nav-scrim {
+		background-color: var(--scrim);
+	}
+
+	/* Twice the class: the dark theme turns a dark button with white text around, with the same weight and later. */
+	:root[data-design="glass"] .ui-nav-pill.ui-nav-pill {
+		border: 1px solid var(--edge-dark);
+		background-color: var(--glass-toast);
+		color: var(--on-dark);
+		-webkit-backdrop-filter: blur(20px) saturate(1.4);
+		backdrop-filter: blur(20px) saturate(1.4);
+	}
+}
+
+/* ---------- the phone's tab bar and compose button ---------- */
+
+/* Its own blur and a nearly solid fill: it lies over the sky, below the page's sheet. */
+:root[data-design="glass"] .ui-tabbar {
+	border-color: var(--edge);
+	background-color: var(--glass-float);
+	--glass-text-neutral-500: var(--ink-2);
+}
+
+:root[data-design="glass"] .ui-tabbar :is(a, button) {
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] .ui-tabbar :is(a[aria-current="page"], button[aria-expanded="true"]) {
+	color: var(--indigo);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] .ui-tabbar-mark {
+	background-color: var(--indigo);
+}
+
+:root[data-design="glass"] .ui-tabbar .ui-tabbar-badge {
+	background-color: var(--ink);
+	color: var(--field-focus);
+	--tw-ring-color: var(--glass-float);
+}
+
+:root[data-design="glass"] [data-mobile-compose-fab] {
+	border: 1px solid var(--edge-primary);
+	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	box-shadow: var(--shadow-primary);
+	color: var(--on-kite);
+}
+
+:root[data-design="glass"] [data-mobile-compose-fab]:hover {
+	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
+}
+
+:root[data-design="glass"] [data-mobile-compose-fab] svg {
+	color: var(--on-kite);
+}
+
+/* ---------- where glass cannot be glass ---------- */
+
+@media (prefers-reduced-transparency: reduce) {
+	:root[data-design="glass"] .section-panel::before,
+	:root[data-design="glass"] .ui-nav-pill.ui-nav-pill {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-design="glass"] .section-panel,
+	:root[data-design="glass"] .section-panel::before {
+		animation: none;
+		transition: none;
+	}
+}

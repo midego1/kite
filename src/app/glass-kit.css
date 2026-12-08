@@ -1,8 +1,8 @@
 /* The glass component kit (src/components/glass/kit/, see its README). The tokens are in glass.css and have values only
-   under <html data-inbox="glass">. Plain class selectors on purpose: a screen's own stylesheet, imported after this
+   under <html data-design="glass">. Plain class selectors on purpose: a screen's own stylesheet, imported after this
    one, can add to or change any of them. Unlayered, so these rules win over utility classes on the same element. */
 
-:root[data-inbox="glass"] ::selection {
+:root[data-design="glass"] ::selection {
 	background: var(--selection);
 	color: var(--ink);
 }

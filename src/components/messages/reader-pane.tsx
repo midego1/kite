@@ -67,6 +67,7 @@ export function ReaderPane({
 }: ReaderPaneProps) {
 	const open = !!visibleMessageId || updateReaderOpen;
 	const t = useT();
+	// Only the redrawn mail views have an empty state made for clear glass; elsewhere the classic one needs the frost.
 	const glass = useGlassInbox();
 	return (
 		<MessageListVisibilityContext.Provider value={visibility}>
@@ -76,7 +77,7 @@ export function ReaderPane({
 						<GlassSheet
 							as="section"
 							// Frosted while there is something to read, clear glass with nothing open (`glass-reader.css`).
-							depth={open ? "near" : "clear"}
+							depth={open || !glass ? "near" : "clear"}
 							data-glass-reader={split ? "split" : "single"}
 							aria-label={glass ? t("Reading pane") : undefined}
 							// In one column it lies on the page's own sheet.

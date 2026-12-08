@@ -146,7 +146,7 @@ export function SidebarMailboxSwitcher() {
 						style={{ top: anchor.top, insetInlineStart: anchor.insetInlineStart, width: anchor.width }}
 						className={cn(
 							anchor.container === document.body ? "fixed" : "absolute",
-							"z-[200] max-h-[70vh] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl shadow-neutral-900/15",
+							"ui-menu z-[200] max-h-[70vh] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl shadow-neutral-900/15",
 						)}
 						role="dialog"
 						aria-label={t("Switch mailbox")}

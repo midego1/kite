@@ -12,16 +12,34 @@ build.
 | --- | --- |
 | Tokens (colours, inks, radii, gaps, fonts), the sky, the sheets, their fallbacks | `src/app/glass.css` |
 | The kit's classes | `src/app/glass-kit.css` |
+| The shared controls and page parts (`src/components/ui/`) in the design | `src/app/glass-ui.css` |
+| The app frame: page panels, their menu, the phone's bars | `src/app/glass-shell.css` |
 | The components | this folder; `index.ts` lists them |
 | The sheet itself | `../glass-sheet.tsx` |
 
 Tokens are CSS variables (`--ink`, `--ink-2`, `--hair`, `--chip`, `--r-ctl`, …) and Tailwind names with a `glass-`
 prefix (`text-glass-ink`, `rounded-glass-pane`, `p-glass-gap`). **They only have values under
-`<html data-inbox="glass">`**, which is set on the mail views only, **or inside an element with `data-glass-scope`**,
-which a public page puts on its outermost element (the home page does; `PublicGlassPage` does it for the others).
-A signed-in screen that adopts the kit has to be added to `isMailViewPath`
-(`src/components/inbox-design-utils.ts`) or get its own switch. Under `data-glass-scope`
-a sheet is a plain element with `data-glass-sheet`: `GlassSheet` itself follows the visitor's inbox design.
+`<html data-design="glass">`**, which every signed-in page has while the design is chosen, **or inside an element with
+`data-glass-scope`**, which a public page puts on its outermost element (the home page does; `PublicGlassPage` does it
+for the others). A signed-in route outside the list in `src/components/inbox-design-utils.ts` (`APP_PATH`) has to be
+added there. Under `data-glass-scope` a sheet is a plain element with `data-glass-sheet`: `GlassSheet` itself follows
+the visitor's design.
+
+A screen's own glass rules go in its own file, `glass-<area>.css`, imported by that area's layout (not by
+`globals.css`), and **every selector starts with the switch and the area's root**:
+
+```css
+:root[data-design="glass"] [data-area="settings"] .ui-card { … }
+:root[data-design="glass"].dark [data-area="settings"] .panel-header { … }
+```
+
+A stylesheet stays in the document after a client navigation, so without `[data-area]` a rule for Settings would also
+restyle Admin or Drive afterwards. The areas are `settings`, `admin`, `calendar` (with Booking), `assistant` (For you,
+Kite activity, agent review), `finance` and `drive`; their pages already carry the marker. A wrapper made for it has no
+box (`contents`), so style what is inside. A dialog, menu or popover is portaled out of the page, and a component can
+appear on another area's page: put `data-area` on its own root, for example `<DialogContent data-area="settings">`.
+`tests/inbox-design.test.mjs` checks both the selectors and the roots. The `ui/` components already look right: use
+them, and mark nothing that only needs their glass look.
 
 ## Parts
 

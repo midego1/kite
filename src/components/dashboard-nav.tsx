@@ -25,7 +25,7 @@ import { useAccountViews } from "./use-account-views";
 import { SidebarScaffold } from "./sidebar-scaffold";
 import { NavAfterFolders, NavHeader, NavIntro, navFooter, navLayoutKey } from "./dashboard-nav-sections";
 import { useSidebar } from "./sidebar-state";
-import { useGlassInbox } from "./glass/use-glass-inbox";
+import { useGlass } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
 import { msg } from "@/lib/i18n/translator";
 
@@ -76,7 +76,7 @@ export function DashboardNav({
 	const t = useT();
 	const { minimal } = useSidebar();
 	// The glass design's rail has its own order (`dashboard-nav-sections.tsx`).
-	const glass = useGlassInbox();
+	const glass = useGlass();
 	const pathname = usePathname();
 	const [moreOpen, toggleMore, peekMore] = useSectionOpen(MORE_OPEN_KEY, false);
 	const [foldersOpen, toggleFolders, peekFolders] = useSectionOpen(FOLDERS_OPEN_KEY, false);

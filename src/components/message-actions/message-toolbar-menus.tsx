@@ -51,7 +51,7 @@ export function SnoozeToolbarButton({
 					sideOffset={6}
 					collisionPadding={8}
 					aria-label={t("Snooze")}
-					className="z-50 w-72 rounded-xl border border-neutral-200 bg-white p-2 shadow-lg"
+					className="ui-menu z-50 w-72 rounded-xl border border-neutral-200 bg-white p-2 shadow-lg"
 				>
 					<SnoozePicker messageId={messageId} onSnoozed={() => setOpen(false)} />
 				</Popover.Content>

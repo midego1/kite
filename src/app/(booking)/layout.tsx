@@ -11,5 +11,11 @@ export const dynamic = "force-dynamic";
  */
 export default async function BookingLayout({ children }: { children: ReactNode }) {
 	await requireModulePage("booking");
-	return <DashboardShell>{children}</DashboardShell>;
+	return (
+		<DashboardShell>
+			<div data-area="calendar" className="contents">
+				{children}
+			</div>
+		</DashboardShell>
+	);
 }

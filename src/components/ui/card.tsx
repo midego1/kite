@@ -4,7 +4,7 @@ import { ERROR_FILL_CLASS, ERROR_TEXT_CLASS, WARNING_FILL_CLASS, WARNING_TEXT_CL
 import { cn } from "@/lib/utils";
 
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-	return <div className={cn("rounded-xl border border-neutral-200 bg-white p-5", className)} {...props} />;
+	return <div className={cn("ui-card rounded-xl border border-neutral-200 bg-white p-5", className)} {...props} />;
 }
 
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

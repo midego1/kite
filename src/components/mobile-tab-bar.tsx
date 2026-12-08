@@ -69,7 +69,7 @@ export function MobileTabBar() {
 	return (
 		<nav
 			aria-label={t("Primary")}
-			className="shrink-0 border-t border-neutral-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+			className="ui-tabbar shrink-0 border-t border-neutral-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
 		>
 			<div className="mx-auto flex h-[3.75rem] w-full max-w-lg items-stretch gap-0.5 px-1">
 				{[...tabs, "more" as const].map((id) => {
@@ -86,7 +86,7 @@ export function MobileTabBar() {
 							{current && (
 								<span
 									aria-hidden="true"
-									className="absolute left-1/2 top-0 h-0.5 w-7 -translate-x-1/2 rounded-full bg-blue-500"
+									className="ui-tabbar-mark absolute left-1/2 top-0 h-0.5 w-7 -translate-x-1/2 rounded-full bg-blue-500"
 								/>
 							)}
 							<span className="relative flex h-[22px] w-[22px] items-center justify-center">
@@ -94,7 +94,7 @@ export function MobileTabBar() {
 								{badge > 0 && (
 									<span
 										aria-hidden="true"
-										className="pointer-events-none absolute -end-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white ring-2 ring-white"
+										className="ui-tabbar-badge pointer-events-none absolute -end-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white ring-2 ring-white"
 									>
 										{badge > 99 ? "99+" : badge}
 									</span>

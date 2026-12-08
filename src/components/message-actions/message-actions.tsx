@@ -343,7 +343,7 @@ export function MessageActions(props: MessageActionsProps) {
 						collisionPadding={8}
 						aria-label={t("More actions")}
 						onCloseAutoFocus={onMenuCloseAutoFocus}
-						className="z-50 max-h-(--radix-popover-content-available-height) w-54 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg has-[[data-snooze-expanded=true]]:w-72"
+						className="ui-menu z-50 max-h-(--radix-popover-content-available-height) w-54 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg has-[[data-snooze-expanded=true]]:w-72"
 					>
 						<ReaderMoreMenu
 							overflowed={overflowed}

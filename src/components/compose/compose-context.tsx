@@ -99,7 +99,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 
 	function showNew() {
 		// The glass design never swaps out a message being written for an empty one: the open composer comes forward.
-		const glass = document.documentElement.dataset.inbox === "glass";
+		const glass = document.documentElement.dataset.design === "glass";
 		if (glass && open && placement === "popup") {
 			setRecall((count) => count + 1);
 			return;

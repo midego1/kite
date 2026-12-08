@@ -122,7 +122,7 @@ export function RailMailboxList() {
 										sideOffset={4}
 										collisionPadding={8}
 										aria-label={t("Show in All mailboxes")}
-										className="z-[130] max-h-[60vh] w-64 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1.5 shadow-lg [&>fieldset]:mt-0 [&>fieldset]:border-t-0 [&>fieldset]:pt-1"
+										className="ui-menu z-[130] max-h-[60vh] w-64 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1.5 shadow-lg [&>fieldset]:mt-0 [&>fieldset]:border-t-0 [&>fieldset]:pt-1"
 									>
 										<AllMailboxesFilter />
 									</Popover.Content>

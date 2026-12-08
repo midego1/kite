@@ -63,11 +63,11 @@ export default function StepUpDialog({ pending }: { pending: PendingStepUp }) {
 				<DialogPrimitive.Overlay className="dialog-overlay fixed inset-0 z-[120] bg-black/35" />
 				<DialogPrimitive.Content
 					data-step-up-dialog
-					className="dialog-content fixed left-1/2 top-1/2 z-[120] max-h-[calc(100vh-4rem)] w-[min(400px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-6 shadow-lg"
+					className="dialog-content ui-dialog fixed left-1/2 top-1/2 z-[120] max-h-[calc(100vh-4rem)] w-[min(400px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-6 shadow-lg"
 				>
 					<form onSubmit={submit} className="space-y-4">
 						<div className="space-y-1.5">
-							<DialogPrimitive.Title className="text-lg font-semibold tracking-tight text-neutral-900">
+							<DialogPrimitive.Title className="ui-dialog-title text-lg font-semibold tracking-tight text-neutral-900">
 								Confirm it&apos;s you
 							</DialogPrimitive.Title>
 							<DialogPrimitive.Description className="text-sm text-neutral-600">

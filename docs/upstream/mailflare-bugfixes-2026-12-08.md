@@ -24,13 +24,16 @@ Test: `deploy/cloudflare-email-relay/tests/relay.test.mjs` ("non-ASCII header va
 
 **Upstream:** `12f7e9d` (part of #553).
 
-`refreshPlannerStatistics` (`src/lib/maintenance/planner-statistics.ts`) runs `PRAGMA optimize=0x10002` after the
-daily pruning, from the `0 2 * * *` cron in `worker.ts` and from `server/runtime/scheduler.ts`. Without
-`sqlite_stat1` the planner takes the first `mailbox_id` index for the stored-raw lookup
-(`mailbox_id = ? AND raw_r2_key = ?`, `inbound-deliver.ts`) and walks the mailbox; with statistics it uses
-`messages_raw_r2_key_idx`. Kite's threading lookup already used `messages_thread_idx`. D1 documents
-`PRAGMA optimize` as supported, and local workerd D1 accepts the `0x10002` form and writes `sqlite_stat1`. A
-database that refuses it logs `database.planner_statistics_failed` and the job carries on.
+`refreshPlannerStatistics` (`src/lib/maintenance/planner-statistics.ts`) runs after the daily pruning, from the
+`0 2 * * *` cron in `worker.ts` and from `server/runtime/scheduler.ts`. Without `sqlite_stat1` the planner takes the
+first `mailbox_id` index for the stored-raw lookup (`mailbox_id = ? AND raw_r2_key = ?`, `inbound-deliver.ts`) and
+walks the mailbox; with statistics it uses `messages_raw_r2_key_idx`. Kite's threading lookup already used
+`messages_thread_idx`. On D1 it runs the plain `PRAGMA optimize`, the only form D1 documents (upstream uses
+`0x10002`); a fresh `wrangler d1 execute --local` process that never queried the table writes `sqlite_stat1` with it,
+the same as with the mask. The Node runtime's own SQLite keeps `PRAGMA optimize=0x10002`, so a scheduler run that has
+not queried `messages` yet still analyses it. A database that refuses it logs `database.planner_statistics_failed`
+and the job carries on. The folder page and the counts query keep their plans (`messages_inbox_page_idx`, the
+covering `messages_counts_idx`) once statistics exist, and the test pins both.
 
 Test: `tests/planner-statistics.test.mjs`.
 

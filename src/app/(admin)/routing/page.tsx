@@ -55,7 +55,11 @@ export default function RoutingPage() {
 				</div>
 			</section>
 
-			{selectedDomain && <DomainRouting key={selectedDomain.id} domain={selectedDomain} />}
+			{selectedDomain && (
+				<div className="admin-routing contents">
+					<DomainRouting key={selectedDomain.id} domain={selectedDomain} />
+				</div>
+			)}
 		</div>
 	);
 }

@@ -74,6 +74,15 @@
 	border-radius: var(--r-float);
 }
 
+/* ---------- the routing rules ---------- */
+
+/* The routing rules are drawn by the Settings component, which has no marker of its own for the list of rules. */
+:root[data-design="glass"] [data-area="admin"] .admin-routing .divide-y {
+	border-color: var(--hair);
+	border-radius: var(--r-float);
+	background-color: var(--chip);
+}
+
 /* ---------- phones ---------- */
 
 /* The domains have no side padding here, so a fill would end where their text starts: they lie on the page itself. */

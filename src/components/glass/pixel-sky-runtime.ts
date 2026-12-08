@@ -27,6 +27,7 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 	let queued = 0;
 	let cell = PIXEL_CELL;
 	let railWidth: number | undefined;
+	let column: number | undefined;
 
 	/** Any CSS colour as the four bytes the buffer takes. */
 	const rgba = (color: string): Rgba => {
@@ -58,7 +59,7 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 	};
 
 	const build = (cols: number, rows: number) => {
-		scene = buildPixelSky({ cols, rows, cell, layout, railWidth, previous: scene });
+		scene = buildPixelSky({ cols, rows, cell, layout, railWidth, column, previous: scene });
 		drawn = "";
 		draw();
 	};
@@ -146,6 +147,12 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 		setRail(width: number | undefined) {
 			if (width === railWidth) return;
 			railWidth = width;
+			if (scene) build(scene.cols, scene.rows);
+		},
+		/** The width of the centred content: the kite keeps clear of it. */
+		setColumn(width: number | undefined) {
+			if (width === column) return;
+			column = width;
 			if (scene) build(scene.cols, scene.rows);
 		},
 		animate(on: boolean) {

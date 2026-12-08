@@ -14,6 +14,6 @@ const Sky = dynamic(
 );
 
 /** `page` where the content is a centred column; the home page, a mailbox with a rail, keeps `sky`. */
-export function PublicSky({ layout }: { layout?: "sky" | "page" }) {
-	return <Sky still layout={layout} />;
+export function PublicSky({ layout, column }: { layout?: "sky" | "page"; column?: number }) {
+	return <Sky still layout={layout} column={column} />;
 }

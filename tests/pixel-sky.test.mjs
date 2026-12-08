@@ -178,29 +178,48 @@ test("the kite is on screen at every size, and beside the sign-in card where the
 	assert.ok(window.kiteY >= 0 && window.kiteY + window.kite.height <= window.rows);
 });
 
-test("beside the sign-in card, no part of the kite or its tail slips under it", () => {
-	// The card with steps is the widest one: 576px, in the middle.
-	for (const [width, height] of [
-		[900, 700],
-		[950, 800],
-		[1000, 900],
-		[1440, 900],
-		[2560, 1440],
-	]) {
-		const scene = sky(width, height, "page");
-		for (let seconds = 0; seconds < 12; seconds += 0.25) {
-			const pixels = paint(scene, seconds);
-			let first = scene.cols;
-			for (let i = 0; i < pixels.length; i += 4) {
-				// Anything painted that is neither cloud nor the string is the kite, its tail or a bow.
-				const [r, g, a] = [pixels[i], pixels[i + 1], pixels[i + 3]];
-				if (!a || (r === 1 && g === 2) || (r === 4 && g === 5) || (r === 7 && g === 8)) continue;
-				first = Math.min(first, (i / 4) % scene.cols);
-			}
-			assert.ok(first < scene.cols, "the kite is drawn");
-			assert.ok(first * PIXEL_CELL >= width / 2 + 288, `${width}px at ${seconds}s: ${first * PIXEL_CELL}`);
+/** The first and last column, in CSS pixels, holding any of the kite, its tail or a bow over twelve seconds. */
+function kiteReach(scene) {
+	let first = scene.cols;
+	let last = -1;
+	for (let seconds = 0; seconds < 12; seconds += 0.25) {
+		const pixels = paint(scene, seconds);
+		for (let i = 0; i < pixels.length; i += 4) {
+			// Anything painted that is neither cloud nor the string.
+			const [r, g, a] = [pixels[i], pixels[i + 1], pixels[i + 3]];
+			if (!a || (r === 1 && g === 2) || (r === 4 && g === 5) || (r === 7 && g === 8)) continue;
+			first = Math.min(first, (i / 4) % scene.cols);
+			last = Math.max(last, (i / 4) % scene.cols);
 		}
 	}
+	assert.ok(last >= 0, "the kite is drawn");
+	return [first * PIXEL_CELL, (last + 1) * PIXEL_CELL];
+}
+
+const flies = (scene) => scene.kiteY < scene.rows / 2;
+
+test("beside a centred column, no part of the kite or its tail slips under it", () => {
+	// The sign-in card with steps, the booking list, a shared Drive folder and the booking page of one event; with the
+	// widths from which each has room for the kite beside it.
+	for (const [column, roomy] of [
+		[576, 900],
+		[672, 950],
+		[1024, 1440],
+		[1500, 1920],
+	]) {
+		let narrowest = column;
+		while (!flies(sky(narrowest, 800, "page", { column }))) narrowest += 4;
+		assert.ok(narrowest <= roomy, `${column}px column: beside only from ${narrowest}px`);
+		for (const width of [narrowest, narrowest + 20, roomy, roomy + 60, 2560]) {
+			const scene = sky(width, 800, "page", { column });
+			assert.ok(flies(scene), `${column}px column at ${width}px`);
+			const [first, last] = kiteReach(scene);
+			assert.ok(first >= width / 2 + column / 2, `${column}px column at ${width}px starts at ${first}`);
+			assert.ok(last <= scene.cols * PIXEL_CELL, `${column}px column at ${width}px ends at ${last}`);
+		}
+	}
+	// Where a page says nothing, the sign-in card is assumed.
+	assert.equal(sky(950, 800, "page").kiteX, sky(950, 800, "page", { column: 576 }).kiteX);
 });
 
 test("a very short or narrow canvas still paints", () => {

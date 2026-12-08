@@ -138,7 +138,7 @@ export default function PublicBookingEventPage() {
 	}
 
 	return (
-		<PublicGlassPage className="p-glass-gap lg:h-dvh lg:overflow-hidden">
+		<PublicGlassPage className="p-glass-gap lg:h-dvh lg:overflow-hidden" column={1500}>
 			<main data-glass-sheet="near" className="mx-auto max-w-[1500px] pt-3 lg:flex lg:h-full lg:min-h-0 lg:flex-col">
 				{loading && <RouteLoadingBar />}
 				{selectedSlot && !done ? (

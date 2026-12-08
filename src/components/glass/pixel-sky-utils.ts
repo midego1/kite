@@ -94,12 +94,17 @@ const RAIL_FADE = 200;
 /** A resize keeps the tile while the height stays within this share of the one it was made for (a phone's URL bar). */
 const TILE_HEIGHT_SLACK = 0.2;
 
-/** Half the width of the widest sign-in card (the one with steps), and the width from which the kite flies beside it. */
-const COLUMN_HALF = 288;
+/** The widest sign-in card (the one with steps): the column a `page` sky stands clear of where the page says none. */
+const COLUMN_WIDTH = 576;
+/**
+ * The kite flies beside the column from this width, where the room next to it is this many kites wide: its tail trails
+ * well to one side.
+ */
 const BESIDE_COLUMN_WIDTH = 900;
+const BESIDE_ROOM = 1.5;
 
 /** The kite's width in cells and where its bridle is, per layout. */
-function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLayout) {
+function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLayout, column: number) {
 	const width = cols * cell;
 	const cells = Math.round(Math.min(128, Math.max(84, width * 0.09)) / cell);
 	if (layout === "scene")
@@ -109,8 +114,9 @@ function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLay
 			bridleY: Math.round(rows * 0.3),
 		};
 	if (layout === "page")
-		return width >= BESIDE_COLUMN_WIDTH
-			? { cells, bridleX: Math.round((cols * 3) / 4 + COLUMN_HALF / (2 * cell)), bridleY: Math.round(rows * 0.3) }
+		return width >= BESIDE_COLUMN_WIDTH && (width - column) / 2 >= cells * cell * BESIDE_ROOM
+			? // Halfway between the column and the end edge.
+				{ cells, bridleX: Math.round((cols * 3) / 4 + column / (4 * cell)), bridleY: Math.round(rows * 0.3) }
 			: { cells, bridleX: Math.round(cols * 0.76), bridleY: Math.round(rows * 0.78) };
 	// The place of a bridle 8% in from the start of a box at the end edge, 9% down it.
 	const boxWidth = Math.round(Math.min(cols * 0.4, 560 / cell));
@@ -160,15 +166,17 @@ export function buildPixelSky(options: {
 	layout: PixelSkyLayout;
 	/** The rail's width in CSS pixels, as it is on screen. */
 	railWidth?: number;
+	/** The width of a `page` layout's centred content, in CSS pixels. */
+	column?: number;
 	/** The scene this canvas showed before, of the same layout, whose clouds are kept where they still fit. */
 	previous?: PixelSkyScene | null;
 }): PixelSkyScene {
-	const { cols, rows, cell, layout, railWidth = RAIL_WIDTH, previous } = options;
+	const { cols, rows, cell, layout, railWidth = RAIL_WIDTH, column = COLUMN_WIDTH, previous } = options;
 	const clouds = (previous && reuseBands(previous, cols, rows)) || buildBands(cols, rows, layout);
 
 	const rail = layout === "sky" && cols * cell >= RAIL_COLUMN_WIDTH;
 	const railEnd = railWidth + RAIL_GAPS;
-	const { cells, bridleX, bridleY } = placeKite(cols, rows, cell, layout);
+	const { cells, bridleX, bridleY } = placeKite(cols, rows, cell, layout, column);
 	const kite = pixelKite(cells);
 
 	return {

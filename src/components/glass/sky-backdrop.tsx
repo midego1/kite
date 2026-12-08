@@ -10,6 +10,8 @@ type SkyProps = {
 	layout?: "sky" | "page";
 	/** The app's rail as it is on screen, in CSS pixels. */
 	railWidth?: number;
+	/** The width of a `page` layout's centred content, in CSS pixels. */
+	column?: number;
 };
 
 /**
@@ -17,22 +19,22 @@ type SkyProps = {
  * over them on a canvas (pixel-sky-utils.ts). Decoration only, so it is hidden from assistive technology and takes no
  * pointer events. Only the canvas moves, and it holds still when `useSkyMotion` says so.
  */
-export function SkyBackdrop({ still = false, layout = "sky", railWidth }: SkyProps) {
+export function SkyBackdrop({ still = false, layout = "sky", railWidth, column }: SkyProps) {
 	return still ? (
-		<Sky layout={layout} moves={false} paused={false} />
+		<Sky layout={layout} column={column} moves={false} paused={false} />
 	) : (
-		<MovingSky layout={layout} railWidth={railWidth} />
+		<MovingSky layout={layout} railWidth={railWidth} column={column} />
 	);
 }
 
-type DrawnSky = { layout: "sky" | "page"; railWidth?: number };
+type DrawnSky = { layout: "sky" | "page"; railWidth?: number; column?: number };
 
 function MovingSky(props: DrawnSky) {
 	const { moves, paused } = useSkyMotion();
 	return <Sky {...props} moves={moves} paused={paused} />;
 }
 
-function Sky({ layout, railWidth, moves, paused }: DrawnSky & { moves: boolean; paused: boolean }) {
+function Sky({ layout, railWidth, column, moves, paused }: DrawnSky & { moves: boolean; paused: boolean }) {
 	return (
 		<div
 			className="glass-sky"
@@ -45,7 +47,7 @@ function Sky({ layout, railWidth, moves, paused }: DrawnSky & { moves: boolean; 
 			<div className="glass-sky-deep" />
 			{/* Painted left to right and flipped as a whole when the interface mirrors. */}
 			<div className="glass-sky-mirror">
-				<PixelSkyCanvas animate={moves && !paused} layout={layout} railWidth={railWidth} />
+				<PixelSkyCanvas animate={moves && !paused} layout={layout} railWidth={railWidth} column={column} />
 			</div>
 		</div>
 	);

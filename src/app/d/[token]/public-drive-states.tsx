@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 export function PublicDriveFrame({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
 	const branding = useBranding();
 	return (
-		<PublicGlassPage className="flex flex-col gap-glass-gap p-glass-gap">
+		<PublicGlassPage className="flex flex-col gap-glass-gap p-glass-gap" column={wide ? 1024 : undefined}>
 			<header
 				data-glass-sheet="middle"
 				className={`mx-auto flex h-14 w-full shrink-0 items-center gap-2 px-4 ${wide ? "max-w-5xl" : "max-w-md"}`}

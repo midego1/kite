@@ -44,7 +44,7 @@ export default function PublicBookingListPage() {
 		};
 	}, [query]);
 	return (
-		<PublicGlassPage className="flex flex-col p-glass-gap lg:pt-12">
+		<PublicGlassPage className="flex flex-col p-glass-gap lg:pt-12" column={672}>
 			{loading && <RouteLoadingBar />}
 			<main data-glass-sheet="near" className="mx-auto flex w-full max-w-2xl grow flex-col p-5 sm:p-8">
 				<div className="mb-7">

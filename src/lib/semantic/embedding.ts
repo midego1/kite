@@ -124,6 +124,8 @@ async function embedWithCompatible(
 			},
 			body: JSON.stringify({ model: "bge-m3", input: batch }),
 			signal: AbortSignal.timeout(timeoutMs),
+			// The URL was checked when saved; a redirect would send mail text to a host nobody checked.
+			redirect: "manual",
 		});
 		if (!response.ok) throw new Error(`Compatible embeddings endpoint answered ${response.status}`);
 		const body = (await response.json()) as {

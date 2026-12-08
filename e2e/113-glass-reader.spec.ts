@@ -360,3 +360,72 @@ test("on a phone the actions are a bar at the bottom, and discarding the open dr
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
+
+test("the For you card stays inside the empty reader, whatever its subjects", async ({ browser }) => {
+	test.setTimeout(180_000);
+	const long = "The property has a response to your inquiry about the executive suite ".repeat(3);
+	const suggestions = [1, 2, 3, 4].map((n) => ({
+		id: `overflow-${n}`,
+		mailboxId: user.mailboxId,
+		messageId: `overflow-message-${n}`,
+		kind: "summary",
+		title: long,
+		createdAt: new Date().toISOString(),
+		message: { subject: long, from: `"${long}" <sender@outside.test>` },
+		messageRef: { kind: "mail:message", id: `overflow-message-${n}` },
+		messageTarget: { href: null, label: long },
+	}));
+	// Under 1024px only a touch screen keeps the reader beside the list, so 800px is a tablet.
+	for (const { width, theme, direction } of [1440, 1024, 800].flatMap((width) => [
+		{ width, theme: "light", direction: "ltr" },
+		{ width, theme: "dark", direction: "rtl" },
+	])) {
+		const { page } = await openPage(browser, { width, phone: width < 1024 });
+		await page.addInitScript(
+			(variant) => {
+				localStorage.setItem("kite-theme", variant.theme);
+				localStorage.setItem("kite-interface-direction", variant.direction);
+				localStorage.setItem("kite-layout-sync", "off");
+			},
+			{ theme, direction },
+		);
+		await page.route("**/api/agent/suggestions?*", (route) =>
+			route.fulfill({
+				json: {
+					suggestions,
+					total: 135,
+					kindTotals: { summary: 135 },
+					mailboxes: [{ id: user.mailboxId, address, autonomy: "suggest" }],
+				},
+			}),
+		);
+		await page.route("**/api/agent/availability", (route) => route.fulfill({ json: { enabled: true } }));
+		await page.goto("/inbox");
+		const sheet = page.locator('[data-glass-reader="split"]');
+		const card = page.getByTestId("reading-pane-empty").getByTestId("command-center-for-you");
+		const inside = () =>
+			expect(async () => {
+				const outer = (await sheet.boundingBox())!;
+				const box = (await card.boundingBox())!;
+				expect(box.x - outer.x).toBeGreaterThanOrEqual(15);
+				expect(outer.x + outer.width - (box.x + box.width)).toBeGreaterThanOrEqual(15);
+				// Nothing in it runs past its own edge either: long subjects end in an ellipsis.
+				expect(await card.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+			}).toPass();
+		await expect(card.locator("[data-for-you-card-entry]")).toHaveCount(4, { timeout: 60_000 });
+		await inside();
+		// With Kite AI beside it the reader is narrower still.
+		const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
+		if (await toggle.isVisible()) {
+			await toggle.click();
+			await expect(page.getByRole("region", { name: "Email assistant" })).toBeVisible();
+			if (await card.isVisible()) {
+				await inside();
+				// However narrow, the title keeps its words.
+				const title = card.getByRole("heading", { name: "For you" });
+				expect(await title.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+			}
+		}
+		await page.context().close();
+	}
+});

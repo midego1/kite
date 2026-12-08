@@ -1,15 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Paperclip, Trash2 } from "lucide-react";
+import { Paperclip } from "lucide-react";
 import { ComposeHeader, composeTitle } from "./compose-header";
 import { useRouter } from "next/navigation";
 import hotToast from "react-hot-toast";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
-import { Tooltip } from "@/components/ui/tooltip";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
 import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
@@ -28,18 +25,24 @@ import {
 	useDraftBodyFocus,
 } from "./compose-frame";
 import { useComposerZone } from "@/components/ui/toast-zone";
-import { beginUndoSend } from "./undo-send-host";
+import { beginUndoSend, useUndoHandoff } from "./undo-send-host";
+import { useCompose } from "./compose-context";
+import { ComposeFromRow } from "./compose-from-row";
+import { ComposeRecipients } from "./compose-recipients";
+import { ComposeSendButtons, ComposeToolbarEnd, ComposeUndoHint } from "./compose-toolbar";
+import { useComposerRecall } from "./use-composer-recall";
+import { releasingHold } from "./use-send-holds-utils";
+import type { SendHold } from "./use-send-holds-types";
+import { composeProblem } from "./compose-validation-utils";
+import type { ComposeProblem } from "./compose-validation-types";
 import { ComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar, UndoSendBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { heldSend } from "./undo-send-utils";
 import type { PendingUndoSend, PendingUndoSnapshot, SentAnswer } from "./undo-send-types";
-import { RecipientInput } from "./recipient-input";
 import { SubjectField } from "./subject-field";
 import { linkifyOutgoingHtml } from "@/lib/email/linkify-dom-utils";
 import { RichTextEditor } from "./rich-text-editor";
-import { ScheduleSendMenu } from "./schedule-send-menu";
-import { WriteWithKite } from "./write-with-kite";
 import {
 	applyMailboxSignatureHtml,
 	hasMeaningfulHtml,
@@ -48,21 +51,15 @@ import {
 	resolveAutoDirections,
 	splitStoredDraftHtml,
 } from "./rich-text-utils";
-import { headerToRecipients, isValidRecipient, recipientsToHeader } from "./recipient-utils";
+import { headerToRecipients, recipientsToHeader } from "./recipient-utils";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
 import { buildDraftSnapshot } from "./draft-snapshot-utils";
 import { useDraftAutosave } from "./use-draft-autosave";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
-import {
-	mailboxSendableAddresses,
-	senderOptionLabel,
-	senderOptionsFor,
-	sentToastMessage,
-} from "./sender-options-utils";
-import { isPastScheduledSend } from "@/lib/email/undo-send-utils";
+import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment, ComposeThreading } from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
-import { attachFilesLabel, refusedAttachments } from "./compose-attachment-utils";
+import { refusedAttachments } from "./compose-attachment-utils";
 import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
@@ -85,6 +82,10 @@ export function ComposeForm({
 }) {
 	const t = useT();
 	const router = useRouter();
+	const glass = useGlassInbox();
+	const { recall, holdForSend } = useCompose();
+	// The glass sheet says an address problem under its field; the classic composer keeps its toast.
+	const [problem, setProblem] = useState<ComposeProblem | null>(null);
 	const { selectedMailbox, setSelectedMailbox, mailboxes, defaultFrom, rememberFrom } = useComposeMailbox();
 	const [draftId, setDraftId] = useState<string | null>(null);
 	const [agentRevision, setAgentRevision] = useState<number | null>(null);
@@ -233,6 +234,9 @@ export function ComposeForm({
 	});
 	useComposerZone(sentInline ? null : composerZone({ mode, minimized, modalMode }, besideAssistant));
 
+	useUndoHandoff(pendingUndo);
+	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
+
 	useEffect(() => {
 		if (!toast) return;
 		const timer = setTimeout(() => setToast(null), 3200);
@@ -308,39 +312,35 @@ export function ComposeForm({
 
 	function onSubmit(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		void submitMessage();
+		void startSend();
 	}
 
-	async function submitMessage({ skipPreview = false }: { skipPreview?: boolean } = {}) {
-		if (to.length === 0) {
-			setToast({ type: "error", message: t("Add at least one recipient") });
+	function startSend(options: { skipPreview?: boolean } = {}) {
+		return releasingHold(holdForSend, (takeHold) => submitMessage(takeHold, options));
+	}
+
+	async function submitMessage(takeHold: () => SendHold, { skipPreview = false }: { skipPreview?: boolean }) {
+		const found = composeProblem({ to, cc, bcc, html, quotedHtml, scheduleInvalid, scheduledAt });
+		if (found) {
+			showProblem(found);
 			return;
 		}
-		const invalid = [...to, ...cc, ...bcc].find((entry) => !isValidRecipient(entry));
-		if (invalid) {
-			setToast({ type: "error", message: t('"{invalid}" is not a valid email address', { invalid }) });
-			return;
-		}
-		if (!hasMeaningfulHtml(html) && !quotedHtml) {
-			setToast({ type: "error", message: t("Write a message before sending") });
-			return;
-		}
-		if (scheduleInvalid || isPastScheduledSend(scheduledAt)) {
-			setPreviewOpen(false);
-			setToast({ type: "error", message: t("That send time has already passed. Pick a later time.") });
-			return;
-		}
+		setProblem(null);
 		const isAgentDraft = !!draftId && agentRevision !== null;
 		if (!isAgentDraft && !skipPreview && sendingSettings.previewEnabled) {
 			setPreviewOpen(true);
 			return;
 		}
+		// An assistant draft goes to its review instead; anything else keeps the composer slot until the server answers.
+		const hold = isAgentDraft ? null : takeHold();
+		hold?.draft(draftSaves.draftId ?? draftId);
 		setLoading(true);
 		// A save still running may be the POST that creates the draft, or may be storing its files.
 		cancelPendingSave();
 		draftSaves.skip();
 		await draftSaves.idle();
 		const currentDraftId = draftSaves.draftId;
+		hold?.draft(currentDraftId);
 		const unsent = withoutAttachmentIds(attachments, storedUploads);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
@@ -449,6 +449,7 @@ export function ComposeForm({
 			void loadStoredAttachments(sent.draftId);
 			setScheduledAt(sent.scheduledAt);
 			setToast({ type: "error", message: data.error ?? t("Send failed") });
+			hold?.done(false);
 			return;
 		}
 		rememberFrom(selectedMailbox, selectedFrom);
@@ -460,7 +461,21 @@ export function ComposeForm({
 		}
 		window.dispatchEvent(new Event("kite:messages-changed"));
 
+		// Undo pressed before the answer: this composer takes the message back, so nothing else may replace it.
+		const takingBack = undoRequested.current;
 		finishSend(data, snapshot);
+		hold?.done(!takingBack);
+	}
+
+	function showProblem(found: ComposeProblem) {
+		if (found.closePreview) setPreviewOpen(false);
+		const field = glass ? found.field : null;
+		setProblem(field ? found : null);
+		if (!field) {
+			setToast({ type: "error", message: found.message });
+			return;
+		}
+		formRef.current?.querySelector<HTMLElement>(`#${mode}-${field}`)?.focus();
 	}
 
 	/** A docked reply keeps its own undo bar and toast; any other composer closes, and the bar or toast outlives it. */
@@ -482,6 +497,7 @@ export function ComposeForm({
 	}
 
 	function resetComposer() {
+		setProblem(null);
 		cancelPendingSave();
 		draftSaves.reset(null);
 		setDraftId(null);
@@ -669,7 +685,7 @@ export function ComposeForm({
 					onClose={() => setAgentReview(null)}
 					onReviewAgain={() => {
 						setAgentReview(null);
-						void submitMessage();
+						void startSend();
 					}}
 					onSent={() => {
 						setAgentReview(null);
@@ -696,7 +712,7 @@ export function ComposeForm({
 					busy={loading}
 					onCancel={() => setPreviewOpen(false)}
 					onConfirm={() => {
-						void submitMessage({ skipPreview: true }).finally(() => setPreviewOpen(false));
+						void startSend({ skipPreview: true }).finally(() => setPreviewOpen(false));
 					}}
 				/>
 			)}
@@ -734,6 +750,8 @@ export function ComposeForm({
 				ref={formRef}
 				// Mail shortcuts stay out of the composer, also when a button in it has the focus.
 				data-shortcuts-off=""
+				data-compose-sheet={mode}
+				data-compose-state={minimized ? "minimized" : modalMode ? "modal" : "docked"}
 				tabIndex={-1}
 				className={cn(frameClass, "focus:outline-none", sentInline && "hidden")}
 				{...composeFrameAria({ mode, minimized, modalMode })}
@@ -777,91 +795,34 @@ export function ComposeForm({
 					onClose={inline ? () => inline.collapse(draftSaves.draftId ?? draftId) : onClose}
 				/>
 				<div className={cn("flex min-h-0 flex-1 flex-col", minimized && "hidden")}>
-					{/* An inline reply shows only its recipients and body, as Zero's; From and Subject stay in the form. */}
-					<div
-						className={cn(
-							"border-b border-neutral-100 px-4 py-1 flex flex-row items-center",
-							mode === "inline" && "hidden",
-						)}
-					>
-						<Label htmlFor={`${mode}-from`} className="text-sm text-neutral-500">
-							{t("From")}
-						</Label>
-						<Select
+					{/* Scrolls on its own in a short window, so the editor and Send stay on screen (glass-compose.css). */}
+					<div data-compose-fields="" className="contents">
+						{/* An inline reply shows only its recipients and body, as Zero's; From and Subject stay in the form. */}
+						<ComposeFromRow
 							id={`${mode}-from`}
+							hidden={mode === "inline"}
 							value={selectedMailbox && selectedFrom ? `${selectedMailbox.id}|${selectedFrom}` : ""}
-							onChange={(event) => selectSender(event.target.value)}
-							// placeholder="Select a mailbox first"
-							required
-							disabled={loadingDraft || senderOptions.length === 0}
-							className="h-8 px-0 py-1 text-sm shadow-none focus-visible:ring-0"
-							containerClassName="border-0 flex-1"
+							disabled={loadingDraft}
+							options={senderOptions}
+							isOtherMailbox={isOtherMailbox}
+							onSelect={selectSender}
+						/>
+						<ComposeRecipients
+							mode={mode}
+							to={{ value: to, onChange: setTo }}
+							cc={{ value: cc, onChange: setCc, shown: showCc, show: () => setShowCc(true) }}
+							bcc={{ value: bcc, onChange: setBcc, shown: showBcc, show: () => setShowBcc(true) }}
+							disabled={loadingDraft}
+							autoFocusTo={!draftIdToLoad}
+							problem={problem}
+							onEdited={() => setProblem(null)}
+						/>
+						<div
+							data-compose-field=""
+							className={cn("border-b border-neutral-100 px-4 py-1", mode === "inline" && "hidden")}
 						>
-							{senderOptions.length === 0 && <option value="">{t("Select a mailbox first")}</option>}
-							{senderOptions.map((option) => (
-								<option
-									key={`${option.mailbox.id}|${option.address}`}
-									value={`${option.mailbox.id}|${option.address}`}
-									disabled={option.disabled || isOtherMailbox(option)}
-									title={option.identity?.hint ?? undefined}
-								>
-									{senderOptionLabel(option)}
-								</option>
-							))}
-						</Select>
-					</div>
-					<RecipientInput
-						id={`${mode}-to`}
-						label={t("To")}
-						value={to}
-						onChange={setTo}
-						placeholder={t('Recipients, or "Maya Chen" <maya@example.com>')}
-						required
-						autoFocus={!draftIdToLoad}
-						disabled={loadingDraft}
-						trailing={
-							<>
-								{!showCc && (
-									<button type="button" className="rounded px-1 hover:text-neutral-800" onClick={() => setShowCc(true)}>
-										{t("Cc")}
-									</button>
-								)}
-								{!showBcc && (
-									<button
-										type="button"
-										className="rounded px-1 hover:text-neutral-800"
-										onClick={() => setShowBcc(true)}
-									>
-										{t("Bcc")}
-									</button>
-								)}
-							</>
-						}
-					/>
-					{showCc && (
-						<RecipientInput
-							id={`${mode}-cc`}
-							label={t("Cc")}
-							value={cc}
-							onChange={setCc}
-							placeholder={t("Carbon copy")}
-							disabled={loadingDraft}
-							autoFocus={!loadingDraft && cc.length === 0}
-						/>
-					)}
-					{showBcc && (
-						<RecipientInput
-							id={`${mode}-bcc`}
-							label={t("Bcc")}
-							value={bcc}
-							onChange={setBcc}
-							placeholder={t("Blind carbon copy, hidden from other recipients")}
-							disabled={loadingDraft}
-							autoFocus={!loadingDraft && bcc.length === 0}
-						/>
-					)}
-					<div className={cn("border-b border-neutral-100 px-4 py-1", mode === "inline" && "hidden")}>
-						<SubjectField id={`${mode}-subject`} value={subject} onChange={setSubject} disabled={loadingDraft} />
+							<SubjectField id={`${mode}-subject`} value={subject} onChange={setSubject} disabled={loadingDraft} />
+						</div>
 					</div>
 					<Label htmlFor={`${mode}-text`} className="sr-only">
 						{t("Body")}
@@ -875,72 +836,35 @@ export function ComposeForm({
 						placeholder={t("Write your message")}
 						footerContent={attachmentContent}
 						toolbarStart={
-							<div className="flex items-center">
-								<Button
-									type="submit"
-									size="sm"
-									disabled={loading || loadingDraft || !fromAddr}
-									className="rounded-e-none px-4"
-								>
-									{loading
-										? t("Preparing…")
-										: scheduledAt
-											? t("Schedule")
-											: agentRevision !== null || sendingSettings.previewEnabled
-												? t("Review send")
-												: t("Send")}
-								</Button>
-								<ScheduleSendMenu
-									disabled={loading || loadingDraft || !fromAddr}
-									value={scheduledAt}
-									onChange={setScheduledAt}
-									onInvalidChange={setScheduleInvalid}
-									mailboxId={selectedMailbox?.id}
-									from={fromAddr}
-									applyContent={({ subject: contentSubject, html: contentHtml }) => {
-										setSubject((current) => (current.trim() ? current : contentSubject));
-										setHtml((current) => (hasMeaningfulHtml(current) ? `${current}${contentHtml}` : contentHtml));
-									}}
-								/>
-							</div>
+							<ComposeSendButtons
+								loading={loading}
+								disabled={loading || loadingDraft || !fromAddr}
+								reviews={agentRevision !== null || sendingSettings.previewEnabled}
+								value={scheduledAt}
+								onChange={setScheduledAt}
+								onInvalidChange={setScheduleInvalid}
+								mailboxId={selectedMailbox?.id}
+								from={fromAddr}
+								applyContent={({ subject: contentSubject, html: contentHtml }) => {
+									setSubject((current) => (current.trim() ? current : contentSubject));
+									setHtml((current) => (hasMeaningfulHtml(current) ? `${current}${contentHtml}` : contentHtml));
+								}}
+							/>
 						}
 						toolbarEnd={
-							<>
-								<Input
-									ref={attachmentInput}
-									type="file"
-									multiple
-									className="hidden"
-									onChange={(event) => addAttachments(event.target.files)}
-								/>
-								<Tooltip label={attachFilesLabel(attachmentPolicy)}>
-									<button
-										ref={attachButton}
-										type="button"
-										aria-label={t("Attach files")}
-										onClick={() => attachmentInput.current?.click()}
-										disabled={loading || loadingDraft}
-										className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 disabled:pointer-events-none disabled:opacity-50"
-									>
-										<Paperclip className="h-4 w-4" />
-									</button>
-								</Tooltip>
-								<WriteWithKite editorId={`${mode}-text`} mailboxId={selectedMailbox?.id} composer={kiteComposer} />
-								<span className="flex-1" />
-								<Tooltip label={t("Delete draft")}>
-									<button
-										type="button"
-										aria-label={t("Delete draft")}
-										onClick={() => void deleteDraftAndClose()}
-										disabled={loading || loadingDraft || deletingDraft}
-										className="rounded-md p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600 disabled:pointer-events-none disabled:opacity-50"
-									>
-										<Trash2 className="h-4 w-4" />
-									</button>
-								</Tooltip>
-							</>
+							<ComposeToolbarEnd
+								inputRef={attachmentInput}
+								buttonRef={attachButton}
+								policy={attachmentPolicy}
+								busy={loading || loadingDraft}
+								deleting={deletingDraft}
+								kite={{ editorId: `${mode}-text`, mailboxId: selectedMailbox?.id, composer: kiteComposer }}
+								onFiles={addAttachments}
+								onDelete={() => void deleteDraftAndClose()}
+							/>
 						}
 					/>
+					<ComposeUndoHint seconds={sendingSettings.undoSeconds} scheduled={!!scheduledAt} />
 				</div>
 			</form>
 		</>

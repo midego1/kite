@@ -5,7 +5,7 @@ import { useFakeProvider as pointAssistantAtFake } from "./agent";
 import { CALENDAR_TOOLS, chatRequests } from "./chat";
 import { startFakeModel } from "./fake-model";
 import { type FakeModel } from "./fake-model-types";
-import { apiContext } from "./helpers";
+import { apiContext, signInAddress } from "./helpers";
 import { turnScreenerOff } from "./screener";
 
 export async function owner(): Promise<APIRequestContext> {
@@ -42,7 +42,10 @@ export async function createMember(admin: APIRequestContext, role: "user" | "adm
 	const id = (await created.json()).account.id as string;
 	const email = `${username}@${DOMAIN}`;
 	const api = await apiContext();
-	const login = await api.post("/api/auth/login", { data: { email, password: MEMBER_PASSWORD } });
+	const login = await api.post("/api/auth/login", {
+		headers: signInAddress(),
+		data: { email, password: MEMBER_PASSWORD },
+	});
 	expect(login.ok(), await login.text()).toBe(true);
 	await turnScreenerOff(api);
 	return { id, email, api };

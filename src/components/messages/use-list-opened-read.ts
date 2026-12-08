@@ -26,7 +26,8 @@ export function useListOpenedRead(
 		const current = latest.current.find((item) => item.id === opened.id);
 		// A refresh or a bulk change since the click has replaced the row, and knows more than this answer does.
 		const row = current && current !== opened ? current : read;
-		if (row === read) updateMessages((items) => items.map((item) => (item === opened ? read : item)));
+		// A row that has left the list is not written back: mapping would only make a new array and render it again.
+		if (current === opened) updateMessages((items) => items.map((item) => (item === opened ? read : item)));
 		setSelectedMessages((selected) => withRowSnapshot(selected, row));
 	};
 }

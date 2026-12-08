@@ -4,13 +4,10 @@ import { messages } from "@/db/schema";
 import { loadMessageBodies } from "@/lib/email/bodies";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { bodyBytesColumn, withStoredBodies } from "@/lib/messages/body-batches";
+import { quoteMboxBody } from "./mbox-quote-utils";
 
 function escapeHeader(value: string | null): string {
 	return (value ?? "").replace(/\r?\n/g, " ").trim();
-}
-
-function escapeMboxBody(value: string): string {
-	return value.replace(/\nFrom /g, "\n>From ");
 }
 
 /** Messages whose metadata is listed per query; the rows carry no bodies, so a page stays small. */
@@ -119,7 +116,7 @@ export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string,
 				`Content-Type: ${contentType}; charset=utf-8`,
 				"Content-Transfer-Encoding: 8bit",
 				"",
-				escapeMboxBody(body),
+				quoteMboxBody(body),
 				"",
 			].join("\r\n");
 		})

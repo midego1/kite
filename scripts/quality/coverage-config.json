@@ -28,6 +28,7 @@
 		"src/lib/i18n/language-utils.ts",
 		"src/lib/i18n/message-format-utils.ts",
 		"src/lib/i18n/translator-utils.ts",
+		"src/lib/export/mbox-quote-utils.ts",
 		"src/lib/import/estimate-utils.ts",
 		"src/lib/import/size-guard-utils.ts",
 		"src/lib/import/folder-size-utils.ts",
@@ -181,6 +182,7 @@
 		"src/lib/db/pending-columns-utils.ts",
 		"src/lib/domains/skip-dns-utils.ts",
 		"src/lib/domains/owner-utils.ts",
+		"src/lib/domains/ownership-utils.ts",
 		"src/lib/build-version-utils.ts",
 		"src/lib/bidi-utils.ts",
 		"src/lib/backups/backup-writer-utils.ts",
@@ -281,6 +283,7 @@
 		"src/lib/email/mime-build-utils.ts",
 		"src/lib/net/host-guard-utils.ts",
 		"src/lib/jmap/email-import-utils.ts",
+		"src/lib/jmap/email-scope-utils.ts",
 		"src/lib/jmap/module-utils.ts",
 		"src/lib/jmap/pointer-utils.ts",
 		"src/lib/mailboxes/delete-utils.ts",
@@ -341,6 +344,7 @@
 		"src/lib/semantic/fusion-utils.ts"
 	],
 	"ungated": {
+		"src/lib/storage/object-key-utils.ts": "one-function guard; the test runs that bundle it name its inner arrow differently (anonymous_0 in one run, assertPlainObjectKey in another), and the merge keys functions by name and takes branches from one record because branch indices are positional, so the merged file reads lower than what the runs cover together (CI: functions 75%, branches 60%); tests/jmap-upload-ids.test.mjs and tests/file-bucket-multipart.test.mjs cover both outcomes",
 		"src/lib/auth/passkey-client-utils.ts": "Browser WebAuthn glue around navigator.credentials and ArrayBuffers; covered by e2e/107-passkeys.spec.ts with the virtual authenticator.",
 		"src/lib/finance/payment-keywords-utils.ts": "Only phrase lists and regular expressions; tests/finance-payments-detect.test.mjs runs them through detectPayment.",
 		"src/lib/agent/fixed-rules-utils.ts": "Only the two prompt rule strings; the prompt fixture tests pin their text byte for byte.",

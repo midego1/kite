@@ -1,8 +1,8 @@
-import { and, eq, ne, or } from "drizzle-orm";
+import { and, eq, notInArray, or } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { inJsonArray } from "@/db/chunk-utils";
 import { messages } from "@/db/schema";
-import { DRAFT_STATUS } from "./draft-privacy-utils";
+import { PRIVATE_STATUSES } from "./draft-privacy-utils";
 
 /**
  * Rows in the scoped mailboxes, drafts of every author included. Several mailboxes are bound as one
@@ -15,9 +15,9 @@ export function mailboxRowsCondition(mailboxIds: readonly string[], userId: stri
 	return inJsonArray(messages.mailboxId, mailboxIds);
 }
 
-/** Everything but other users' drafts, which are private to their author (`isHiddenDraft`). */
+/** Everything but other users' drafts and templates, which are private to their author (`isHiddenDraft`). */
 export function visibleDraftsCondition(userId: string): SQL {
-	return or(ne(messages.status, DRAFT_STATUS), eq(messages.userId, userId))!;
+	return or(notInArray(messages.status, [...PRIVATE_STATUSES]), eq(messages.userId, userId))!;
 }
 
 /** Messages in the scoped mailboxes that the user may see. */

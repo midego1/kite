@@ -36,6 +36,7 @@ await build({
 			export { POST as postDraft } from "./src/app/api/drafts/route.ts";
 			export { GET as getExport } from "./src/app/api/export/messages/route.ts";
 			export { GET as getV1Messages } from "./src/app/api/v1/messages/route.ts";
+			export { GET as getSummary } from "./src/app/api/messages/[messageId]/summary/route.ts";
 			export { emailGet, emailQuery, emailSet, threadGet, searchSnippetGet } from "./src/lib/jmap/emails.ts";
 			export { DELETE as deleteAccess } from "./src/app/api/mailboxes/[id]/access/route.ts";
 			export { mailboxGet } from "./src/lib/jmap/mailboxes.ts";
@@ -617,4 +618,43 @@ test("revoking a member's access deletes their drafts in that mailbox", async (t
 	assert.equal(exists("draft-bob"), false);
 	assert.equal(exists("draft-alice"), true);
 	assert.equal(exists("mail-1"), true);
+});
+
+test("a template is private to its author like a draft (adapted from Mailflare abdec09c)", async (t) => {
+	const { database, env, as, params } = await fixture(t);
+	database.db.exec(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, snippet, text_body, status, read, created_at)
+			VALUES ('tpl-alice', 'alice', 'shared', 'outbound', 'team@example.com', '', 'Pricing reply', 'Our zebra rates', 'Our zebra rates', 'template', 1, 1790000300);
+	`);
+	assert.equal(m.isHiddenDraft({ status: "template", userId: "alice" }, "bob"), true);
+	assert.equal(m.isHiddenDraft({ status: "template", userId: "alice" }, "alice"), false);
+
+	const one = { messageId: "tpl-alice" };
+	assert.equal((await m.getMessage(as("bob", "/api/messages/tpl-alice"), params(one))).status, 404);
+	assert.equal((await m.getMessage(as("carol", "/api/messages/tpl-alice"), params(one))).status, 404);
+	assert.equal((await m.getMessage(as("alice", "/api/messages/tpl-alice"), params(one))).status, 200);
+	// Summarize answers like any other reader: not found, rather than saying the message cannot be summarised.
+	const summary = await m.getSummary(as("bob", "/api/messages/tpl-alice/summary?scope=message"), params(one));
+	assert.equal(summary.status, 404);
+
+	const list = async (who, query) => (await m.listMessages(as(who, `/api/messages?mailboxId=shared&${query}`))).json();
+	assert.deepEqual(ids(await list("bob", "status=template")), []);
+	assert.deepEqual(ids(await list("alice", "status=template")), ["tpl-alice"]);
+
+	const v1 = await (
+		await m.getV1Messages(new Request(`${ORIGIN}/api/v1/messages`, { headers: { authorization: `Bearer ${API_KEY}` } }))
+	).json();
+	assert.equal(ids(v1).includes("tpl-alice"), false);
+	const get = await m.emailGet(jmap(env, "bob"), { accountId: "bob", ids: ["tpl-alice"] });
+	assert.deepEqual(get.notFound, ["tpl-alice"]);
+	assert.equal(await m.readBlob(jmap(env, "bob"), m.messageBlobId("tpl-alice")), null);
+	assert.equal(await m.getModuleMessage(env, viewer("bob"), "tpl-alice"), null);
+
+	// A template never moves into a shared folder, and nothing becomes one.
+	assert.equal(m.isDraftMoveRefused("template", "received"), true);
+	assert.equal(m.isDraftMoveRefused("template", "trash"), true);
+	assert.equal(m.isDraftMoveRefused("received", "template"), true);
+	assert.equal(m.isDraftMoveRefused("template", "template"), false);
+	assert.equal(m.bulkDraftHandling("trash", "template"), "refuse");
+	assert.equal(m.bulkDraftHandling("read", "template"), "normal");
 });

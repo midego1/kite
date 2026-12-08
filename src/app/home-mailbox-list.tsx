@@ -108,6 +108,7 @@ export function HomeList({ state, emails, appName, onOpen, dispatch, menuOnly }:
 					<GlassSearchField
 						// Empty, the field follows the page, so its placeholder stays clear of the magnifier when mirrored.
 						dir={state.search ? "auto" : direction}
+						data-search-field=""
 						placeholder="Search mail"
 						clearLabel="Clear search"
 						value={state.search}

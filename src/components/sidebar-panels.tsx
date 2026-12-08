@@ -42,9 +42,9 @@ export function SidebarPanels({
 	// Pixels per percent of the group, as the sidebar last reported, to read pixel sizes from a layout.
 	const groupScale = useRef(1);
 	const saveWidth = (next: number) => {
-		if (next <= RAIL_WIDTH + 1) return;
+		// A handle that moved nothing is no choice: the width on screen may be the design's own, which is never saved.
+		if (next <= RAIL_WIDTH + 1 || next === width) return;
 		saveColumnWidth(userId, "sidebar", next);
-		if (next === width) return;
 		changedByPanel();
 		setWidth(next);
 	};

@@ -7,7 +7,7 @@ import { ADMIN, DOMAIN, FAKE_MICROSOFT_OAUTH_PORT, STORAGE_STATE, SUPPORT_ADDRES
 import { useFakeProvider as connectFakeProvider } from "../../e2e/support/agent";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
-import { apiContext, deliverInbound, postInbound, waitForMessage } from "../../e2e/support/helpers";
+import { apiContext, confirmIdentity, deliverInbound, postInbound, waitForMessage } from "../../e2e/support/helpers";
 import { turnScreenerOff } from "../../e2e/support/screener";
 import { chooseOption } from "../../e2e/support/select";
 import { addVirtualAuthenticator } from "../../e2e/support/passkeys";
@@ -25,6 +25,8 @@ import {
 	seedSenderAuthDemo,
 	seedMailingListDemo,
 	MAILING_LIST_MAIL,
+	seedOneNoticeDemo,
+	ONE_NOTICE_MAIL,
 	OPENED,
 	seedThaiMail,
 	SENDER_AUTH_MAIL,
@@ -394,6 +396,7 @@ async function connectDemoMcpApp(name: string): Promise<void> {
 	};
 	const support = mailboxes.find((mailbox) => mailbox.localPart === "support") ?? mailboxes[0]!;
 	const { query, verifier } = await demoMcpAuthorization(name);
+	await confirmIdentity(session);
 	const decided = await session.post("/api/oauth/authorize", {
 		data: {
 			params: Object.fromEntries(query),
@@ -485,8 +488,10 @@ async function openPasskeySettings(page: Page): Promise<Locator> {
 		await page.getByRole("button", { name: "Add a passkey" }).click();
 		const dialog = page.getByRole("dialog", { name: "Add a passkey" });
 		await dialog.getByLabel("Name (optional)").fill("MacBook Pro");
-		await dialog.getByLabel("Password").fill(ADMIN.password);
 		await dialog.getByRole("button", { name: "Continue" }).click();
+		const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+		await confirm.getByLabel("Password").fill(ADMIN.password);
+		await confirm.getByRole("button", { name: "Confirm" }).click();
 		await expect(dialog).toBeHidden();
 	}
 	await expect(list.getByText("MacBook Pro").first()).toBeVisible();
@@ -494,6 +499,33 @@ async function openPasskeySettings(page: Page): Promise<Locator> {
 }
 
 /** The sign-in page as a signed-out visitor sees it, with the passkey button. */
+/**
+ * The "Confirm it's you" dialog a new API key asks for. The step-up check is mocked to always ask, so the shot does not
+ * depend on an earlier proof of the demo session, and Cancel leaves no key behind.
+ */
+async function openStepUpDialog(page: Page): Promise<Locator> {
+	await page.route("**/api/api-keys", async (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		await route.fulfill({
+			status: 403,
+			json: {
+				error: "Confirm it is you to continue.",
+				code: "STEP_UP_REQUIRED",
+				stepUp: { methods: ["password", "passkey"], secondFactor: false },
+			},
+		});
+	});
+	await page.goto("/settings/api-keys");
+	await page.getByRole("button", { name: "New API key" }).click();
+	const form = page.getByRole("dialog");
+	await form.getByLabel("Key name").fill("Backup script");
+	await form.getByRole("group", { name: "Allowed mailboxes" }).getByRole("checkbox").first().check();
+	await form.getByRole("button", { name: "Create API key" }).click();
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await expect(confirm.getByLabel("Password")).toBeVisible();
+	return confirm;
+}
+
 async function openPasskeySignIn(page: Page): Promise<Page> {
 	await page.context().clearCookies();
 	await page.goto("/login");
@@ -537,6 +569,15 @@ const SHOTS: Shot[] = [
 		viewport: { width: 1280, height: 800 },
 		open: openBouncedRecipient,
 	},
+	...(["light", "dark"] as const).map(
+		(theme): Shot => ({
+			// A new API key, a new recovery address or a password change first asks the person to confirm it is them.
+			name: `2026-12-08-confirm-its-you-${theme}`,
+			theme,
+			viewport: { width: 1280, height: 800 },
+			open: openStepUpDialog,
+		}),
+	),
 	...(["light", "dark"] as const).map(
 		(theme): Shot => ({
 			// Calendar → Subscribe: the new link with Copy and the steps for Google Calendar, Outlook and iPhone.
@@ -2198,6 +2239,22 @@ const SHOTS: Shot[] = [
 				await expect(search).toBeVisible({ timeout: 1000 });
 			}).toPass();
 			await expect(page.getByRole("tab", { name: /^This message\b/ })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// One notice between the sender and the body: the unverified sender leads, the mailing list is under Why?.
+		name: "2026-12-08-reader-one-notice-light",
+		theme: "light",
+		viewport: { width: 1440, height: 640 },
+		open: async (page) => {
+			await seedOneNoticeDemo();
+			await page.goto("/inbox?inbox=glass");
+			await page.getByRole("main").getByText(ONE_NOTICE_MAIL.subject, { exact: true }).first().click();
+			await expect(page.locator("[data-reader-notice]")).toContainText("mailing list");
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.mouse.move(0, 0);
 			return page;
 		},

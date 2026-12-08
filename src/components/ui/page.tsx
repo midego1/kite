@@ -122,6 +122,7 @@ export function SettingRow({
 	description,
 	control,
 	htmlFor,
+	ownName = false,
 	children,
 	className,
 }: {
@@ -130,10 +131,12 @@ export function SettingRow({
 	control: ReactNode;
 	/** Ties the text to a control that is not inside the row (a native input elsewhere). */
 	htmlFor?: string;
+	/** The control is named by its own text (a button), so the row must not label it. */
+	ownName?: boolean;
 	children?: ReactNode;
 	className?: string;
 }) {
-	const Row = htmlFor === undefined ? "label" : "div";
+	const Row = htmlFor === undefined && !ownName ? "label" : "div";
 	const Text = htmlFor === undefined ? "span" : "label";
 	return (
 		<div className={className}>

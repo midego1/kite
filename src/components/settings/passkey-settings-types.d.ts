@@ -7,6 +7,3 @@ export type PasskeyList = {
 	/** For admins only: why passkeys may fail with the current APP_URL. */
 	appUrlWarning: string | null;
 };
-
-/** How the dialog re-checks it is the account holder: the password, or a code from the authenticator app. */
-export type PasskeyReauth = { password: string } | { code: string };

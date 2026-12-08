@@ -14,7 +14,7 @@ import {
 	waitForRestore,
 } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
-import { bookAppointment, expectPaletteCommands, openAccountMenu, watchCoreTraffic } from "./support/module-flows";
+import { bookAppointment, expectPaletteCommands, watchCoreTraffic } from "./support/module-flows";
 import {
 	createEvent,
 	createTemplate,
@@ -100,10 +100,6 @@ test("with migration 0062 applied the owner sees every module surface as before 
 			["drive", true],
 		]);
 
-		const account = await openAccountMenu(page);
-		await expectLink(account, "Calendar", true);
-		await expectLink(account, "Booking", true);
-		await shot("account-menu");
 		await page.goto("/calendar");
 		await expect(page.getByRole("navigation", { name: "Calendar sections" }).getByRole("link")).toHaveText([
 			"Bookings",

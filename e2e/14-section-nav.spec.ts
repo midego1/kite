@@ -116,7 +116,7 @@ function currentPageLinks(page: Page): Locator {
 	return page.getByRole("complementary").getByRole("navigation").locator('a[aria-current="page"]');
 }
 
-test("an admin's Settings menu has the mode switch and only the Account, Mail, Integrations and Data groups", async ({
+test("an admin's Settings menu has the mode switch and only the Account, Mail, Integrations, Data and Help groups", async ({
 	page,
 }) => {
 	await page.goto("/settings/account");
@@ -133,7 +133,7 @@ test("an admin's Settings menu has the mode switch and only the Account, Mail, I
 	await expect(menu.getByRole("searchbox")).toBeHidden();
 	await expect(pageSearch(page)).toBeVisible();
 	await expect(pageSearch(page)).toHaveAttribute("placeholder", "Search settings");
-	await expect(menu.getByRole("navigation")).toHaveCount(4);
+	await expect(menu.getByRole("navigation")).toHaveCount(5);
 	await expect(menu.getByRole("navigation", { name: "Account" }).getByRole("link")).toHaveText([
 		"My account",
 		"Appearance",
@@ -153,6 +153,7 @@ test("an admin's Settings menu has the mode switch and only the Account, Mail, I
 		"MCP apps",
 	]);
 	await expect(menu.getByRole("navigation", { name: "Data" })).toBeVisible();
+	await expect(menu.getByRole("navigation", { name: "Help" }).getByRole("link")).toHaveText(["Help & about"]);
 	await expect(menu.getByRole("link", { name: "My account" })).toHaveAttribute("aria-current", "page");
 	await expect(menu.getByText("Workspace")).toHaveCount(0);
 	for (const href of ["/admin", "/accounts", "/mailboxes", "/domains", "/branding"])
@@ -184,7 +185,7 @@ test("the menu search finds admin pages from Settings and can be cleared", async
 	await search(page, "");
 	await expect(field).toHaveAttribute("aria-expanded", "false");
 	await expect(pageResults(page)).toBeHidden();
-	await expect(menu.getByRole("navigation")).toHaveCount(4);
+	await expect(menu.getByRole("navigation")).toHaveCount(5);
 	await expect(menu.getByRole("navigation", { name: "Account" })).toBeVisible();
 
 	await search(page, "domains");
@@ -522,7 +523,7 @@ test("the mailbox selector opens Admin and Settings in the matching mode", async
 
 	await page.goto("/inbox");
 	await page.getByRole("button", { name: "Open account menu" }).click();
-	// The account menu's own Settings link; the sidebar has one too, above Support.
+	// The account menu's own Settings link; the sidebar has one too, in its footer.
 	await page.locator('[data-placement="sidebar"]').getByRole("link", { name: "Settings", exact: true }).click();
 	await expect(page).toHaveURL(/\/settings\/account$/);
 	await expectMode(settingsMenu(page), "Settings", "My account");

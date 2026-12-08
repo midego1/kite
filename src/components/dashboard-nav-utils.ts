@@ -47,26 +47,3 @@ export function customFolderNavLink(folder: CustomFolder, unread: number | undef
 		onMessageDrop: (messageIds: string[]) => void moveMessagesToCustomFolder(messageIds, folder.id),
 	};
 }
-
-/** Which parts of the Folders section show: the one mailbox's list, or All mailboxes' groups. */
-export function folderSectionState({
-	allMailboxes,
-	minimal,
-	open,
-	count,
-	overflow,
-}: {
-	allMailboxes: boolean;
-	minimal: boolean;
-	open: boolean;
-	count: number;
-	overflow: boolean;
-}) {
-	const shown = minimal || open;
-	return {
-		groups: allMailboxes && shown,
-		list: !allMailboxes && shown,
-		empty: !allMailboxes && !minimal && open && count === 0,
-		toggle: !allMailboxes && open && overflow,
-	};
-}

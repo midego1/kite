@@ -13,8 +13,10 @@ import { SETTING_ROW_CLASS } from "@/components/ui/page-utils";
 
 /**
  * Settings > Account > Security card for TOTP. Enrolment is a three-step
- * dialog (password, scan and confirm, save recovery codes); turning it off
- * asks for both factors again.
+ * dialog (start, scan and confirm, save recovery codes) behind the shared
+ * "Confirm it's you" dialog; turning it off asks for both factors again.
+ * Turning it on or off ends every other session and every API key, and the
+ * card says so in one line.
  */
 export function MfaSettings() {
 	const [status, setStatus] = useState<MfaStatusResponse | null>(null);
@@ -22,6 +24,7 @@ export function MfaSettings() {
 	const [enrollOpen, setEnrollOpen] = useState(false);
 	const [disableOpen, setDisableOpen] = useState(false);
 	const [codesOpen, setCodesOpen] = useState(false);
+	const [notice, setNotice] = useState("");
 
 	useEffect(() => {
 		loadMfaStatus()
@@ -69,8 +72,19 @@ export function MfaSettings() {
 				)}
 			</div>
 
+			<p className="text-sm text-neutral-600" aria-live="polite">
+				{notice}
+			</p>
+
 			<EnrollDialog open={enrollOpen} onOpenChange={setEnrollOpen} onDone={refresh} />
-			<DisableDialog open={disableOpen} onOpenChange={setDisableOpen} onDone={refresh} />
+			<DisableDialog
+				open={disableOpen}
+				onOpenChange={setDisableOpen}
+				onDone={async (revoked) => {
+					setNotice(`Two-factor authentication is off. ${revoked}`.trim());
+					await refresh();
+				}}
+			/>
 			<RecoveryCodesDialog open={codesOpen} onOpenChange={setCodesOpen} onDone={refresh} />
 		</div>
 	);
@@ -112,9 +126,9 @@ function EnrollDialog({
 	onOpenChange: (open: boolean) => void;
 	onDone: () => Promise<void>;
 }) {
-	const [step, setStep] = useState<MfaDialogStep>("password");
-	const [password, setPassword] = useState("");
+	const [step, setStep] = useState<MfaDialogStep>("start");
 	const [code, setCode] = useState("");
+	const [revoked, setRevoked] = useState("");
 	const [qrSvg, setQrSvg] = useState("");
 	const [secret, setSecret] = useState("");
 	const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
@@ -122,9 +136,9 @@ function EnrollDialog({
 	const [busy, setBusy] = useState(false);
 
 	function reset() {
-		setStep("password");
-		setPassword("");
+		setStep("start");
 		setCode("");
+		setRevoked("");
 		setQrSvg("");
 		setSecret("");
 		setRecoveryCodes([]);
@@ -136,7 +150,7 @@ function EnrollDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			const enrollment = await beginMfaEnrollment(password);
+			const enrollment = await beginMfaEnrollment();
 			setQrSvg(enrollment.qrSvg);
 			setSecret(enrollment.secret);
 			setStep("scan");
@@ -152,7 +166,9 @@ function EnrollDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			setRecoveryCodes(await confirmMfaEnrollment(code));
+			const confirmed = await confirmMfaEnrollment(code);
+			setRecoveryCodes(confirmed.recoveryCodes);
+			setRevoked(confirmed.revoked);
 			setStep("codes");
 			await onDone();
 		} catch (err) {
@@ -171,24 +187,15 @@ function EnrollDialog({
 			}}
 		>
 			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
-				{step === "password" && (
+				{step === "start" && (
 					<form onSubmit={start} className="space-y-4">
 						<DialogHeader>
 							<DialogTitle>Turn on two-factor authentication</DialogTitle>
-							<DialogDescription>Confirm your password to begin.</DialogDescription>
+							<DialogDescription>
+								You will confirm it is you, then scan a code with your authenticator app. Other sessions and API keys
+								stop working when it is on.
+							</DialogDescription>
 						</DialogHeader>
-						<div className="space-y-2">
-							<Label htmlFor="mfa-password">Password</Label>
-							<Input
-								id="mfa-password"
-								type="password"
-								autoComplete="current-password"
-								value={password}
-								onChange={(e) => setPassword(e.target.value)}
-								required
-								autoFocus
-							/>
-						</div>
 						{error && (
 							<p role="alert" className="text-sm text-red-600">
 								{error}
@@ -246,9 +253,7 @@ function EnrollDialog({
 					<div className="space-y-4">
 						<DialogHeader>
 							<DialogTitle>Save your recovery codes</DialogTitle>
-							<DialogDescription>
-								Two-factor authentication is on. Other sessions have been signed out.
-							</DialogDescription>
+							<DialogDescription>Two-factor authentication is on. {revoked}</DialogDescription>
 						</DialogHeader>
 						<RecoveryCodesList codes={recoveryCodes} />
 						<Button type="button" onClick={() => onOpenChange(false)}>
@@ -268,7 +273,7 @@ function DisableDialog({
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	onDone: () => Promise<void>;
+	onDone: (revoked: string) => Promise<void>;
 }) {
 	const [password, setPassword] = useState("");
 	const [code, setCode] = useState("");
@@ -280,8 +285,7 @@ function DisableDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			await disableMfa(password, code);
-			await onDone();
+			await onDone(await disableMfa(password, code));
 			onOpenChange(false);
 			setPassword("");
 			setCode("");
@@ -345,7 +349,6 @@ function RecoveryCodesDialog({
 	onOpenChange: (open: boolean) => void;
 	onDone: () => Promise<void>;
 }) {
-	const [password, setPassword] = useState("");
 	const [codes, setCodes] = useState<string[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -355,8 +358,7 @@ function RecoveryCodesDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			setCodes(await regenerateRecoveryCodes(password));
-			setPassword("");
+			setCodes(await regenerateRecoveryCodes());
 			await onDone();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not generate codes");
@@ -390,21 +392,9 @@ function RecoveryCodesDialog({
 						<DialogHeader>
 							<DialogTitle>Generate new recovery codes</DialogTitle>
 							<DialogDescription>
-								This replaces every existing code. Confirm your password to continue.
+								This replaces every existing code. You will confirm it is you first.
 							</DialogDescription>
 						</DialogHeader>
-						<div className="space-y-2">
-							<Label htmlFor="rc-password">Password</Label>
-							<Input
-								id="rc-password"
-								type="password"
-								autoComplete="current-password"
-								value={password}
-								onChange={(e) => setPassword(e.target.value)}
-								required
-								autoFocus
-							/>
-						</div>
 						{error && (
 							<p role="alert" className="text-sm text-red-600">
 								{error}

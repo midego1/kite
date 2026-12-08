@@ -14,7 +14,15 @@ import {
 } from "./support/attachment-storage";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, buildMime, deliverInbound, openMessage, setSendingSettings, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	buildMime,
+	confirmIdentity,
+	deliverInbound,
+	openMessage,
+	setSendingSettings,
+	uniqueToken,
+} from "./support/helpers";
 
 // docs/specs/attachments-once.md §8 step 3: a send from a draft and a forward share the stored object instead of
 // copying it, and a delete removes an object only once no row names it any more.
@@ -53,6 +61,7 @@ test.describe.configure({ mode: "serial" });
 
 /** A JMAP client for the support mailbox: the session's download URL and a method caller. */
 async function jmapClient(api: APIRequestContext, mailboxId: string) {
+	await confirmIdentity(api);
 	const created = await json<{ id: string; key: string }>(
 		await api.post("/api/api-keys", { data: { name: uniqueToken("jmap"), scopes: ["jmap"], mailboxIds: [mailboxId] } }),
 	);

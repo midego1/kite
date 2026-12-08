@@ -128,10 +128,6 @@ export const mfaVerifySchema = z.object({
 	code: z.string().trim().min(6).max(32),
 });
 
-export const mfaEnrollSchema = z.object({
-	password: z.string().min(1),
-});
-
 export const mfaConfirmSchema = z.object({
 	code: z.string().trim().min(6).max(12),
 });
@@ -184,6 +180,13 @@ export const passkeySignInSchema = z.object({
 		}),
 	}),
 });
+
+/** A step-up proof: the password, a code from the authenticator app, or a passkey answering a step-up challenge. */
+export const stepUpProofSchema = z.union([
+	z.object({ password: z.string().min(1).max(128) }).strict(),
+	z.object({ code: z.string().trim().min(6).max(12) }).strict(),
+	passkeySignInSchema.extend({ ceremonyId: z.string().min(8).max(200) }).strict(),
+]);
 
 export const domainSchema = z.object({
 	hostname: z.string().min(3),

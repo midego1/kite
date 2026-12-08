@@ -94,6 +94,8 @@
 	"/api/auth/password-reset/confirm",
 	"/api/auth/password-reset/request",
 	"/api/auth/register",
+	"/api/auth/step-up/passkey",
+	"/api/auth/step-up",
 	"/api/auth/switch",
 	"/api/backups/[id]/download",
 	"/api/backups/[id]/objects/retry",

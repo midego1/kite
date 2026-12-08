@@ -7,7 +7,7 @@ A passkey counts as both steps of a sign-in. Your device always checks it is you
 ## Adding a passkey
 
 1. Open [Settings → Security](/settings/security) and find **Passkeys**.
-2. Click **Add a passkey**, give it a name if you like (for example "Work laptop"), and confirm your password. When two-factor authentication is on you can enter a code from your authenticator app instead.
+2. Click **Add a passkey**, give it a name if you like (for example "Work laptop"), and click **Continue**. Kite asks you to confirm it is you with your password, a code from your authenticator app when two-factor authentication is on, or a passkey you already have, unless you did so in the last 10 minutes.
 3. Follow your browser's prompt. It saves the passkey on this device, in your password manager, or on a security key you plug in or tap.
 
 You can add up to 20 passkeys, for example one per device. Kite emails you whenever a passkey is added or removed (to your recovery address when you set one), so a change you did not make stands out. Passkeys saved in iCloud Keychain, Google Password Manager or a password manager are synced to your other devices and are marked **Synced** in the list.
@@ -20,7 +20,7 @@ Passkeys belong to the address you open Kite at. When an administrator sets the 
 
 ## Removing a passkey
 
-In [Settings → Security](/settings/security), click **Remove** next to the passkey and confirm your password (or an authenticator code). It stops working at once. Also delete it from your device or password manager, which Kite cannot do for you.
+In [Settings → Security](/settings/security), click **Remove** next to the passkey and confirm it is you (password, authenticator code or a passkey). It stops working at once. Also delete it from your device or password manager, which Kite cannot do for you.
 
 The list shows when each passkey was added and last used, so you can spot and remove ones you no longer recognise.
 

@@ -299,3 +299,14 @@ test("the reader's Back to List ignores Shift+U on its own listener too", async 
 	assert.equal(press("#", { shiftKey: true }), true);
 	assert.equal(press("!", { shiftKey: true }), true);
 });
+
+test("Ctrl+K a field has taken for itself does not also run the page's shortcut", async (t) => {
+	let opened = 0;
+	await mount(t, [{ key: "k", modifiers: ["meta", "ctrl"], label: "Command Palette", action: () => opened++ }]);
+	const taken = new window.KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true });
+	taken.preventDefault();
+	window.dispatchEvent(taken);
+	assert.equal(opened, 0);
+	window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
+	assert.equal(opened, 1);
+});

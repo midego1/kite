@@ -199,7 +199,7 @@ This version started from [Mailflare by hieunc229](https://github.com/hieunc229/
 | **Sessions and requests** | Session token also kept in `localStorage`; CSP allows inline scripts | Session only in an `HttpOnly` cookie, central CSRF checks, nonce-based CSP |
 | **Stored secrets** | Provider keys stored as plain text | Provider keys and IMAP passwords encrypted with AES-GCM (`APP_ENCRYPTION_KEY`) |
 | **Sending** | Sends immediately | Optional preview before sending and undo send |
-| **Reading** | Optional two-column view | Sidebar, list and reading pane as resizable panes that remember their sizes; reading pane beside or below the list, or full width; density options; a right-to-left interface, chosen in the account menu; Gmail-style keys (`j`/`k`, `e`, `#`, `r`/`a`/`f`), Shift-click and Cmd/Ctrl-click to select a range or single emails (middle-click opens a new tab), and a Cmd+K palette that searches mail, contacts, pages, actions and settings by category; one pane at a time on phones |
+| **Reading** | Optional two-column view | Sidebar, list and reading pane as resizable panes that remember their sizes; reading pane beside or below the list, or full width; density options; a right-to-left interface, chosen in Settings or the command palette; Gmail-style keys (`j`/`k`, `e`, `#`, `r`/`a`/`f`), Shift-click and Cmd/Ctrl-click to select a range or single emails (middle-click opens a new tab), and a Cmd+K palette that searches mail, contacts, pages, actions and settings by category; one pane at a time on phones |
 | **Backups** | Whole database built in memory as one JSON document | Streamed to object storage in parts, so large mailboxes back up within Worker limits; automatic backup before every migration and restore |
 | **Restore** | Deletes the current data, then inserts the backup | Validated first, then read from storage in pages and written in batches, so backups larger than Worker memory restore; a failed restore rolls back to the automatic safety backup |
 | **MCP** | Every tool listed for every key, fixed version `0.1.0` | Only the tools a key's scopes allow; reports the real app version |
@@ -319,7 +319,7 @@ docker compose up -d --build
 
 ## Local development
 
-Kite uses calendar versions, `YYYY.MM.DD.N`: the UTC date a release was prepared, then a counter for releases prepared that day, starting at 0. The sidebar and database card show the version from `VERSION` with the short Git revision, for example `2026.10.09.0 (985434d)`; a build between releases shows the last release with its own revision. The revision comes from Cloudflare/GitHub build metadata or the local Git checkout, and displays `unknown` when neither is available. The sidebar footer also shows when the build was made and opens the release notes bundled with it. See [Releasing](docs/releasing.md).
+Kite uses calendar versions, `YYYY.MM.DD.N`: the UTC date a release was prepared, then a counter for releases prepared that day, starting at 0. **Settings → Help & about** and the database card show the version from `VERSION` with the short Git revision, for example `2026.10.09.0 (985434d)`; a build between releases shows the last release with its own revision. The revision comes from Cloudflare/GitHub build metadata or the local Git checkout, and displays `unknown` when neither is available. **Settings → Help & about** also shows when the build was made and opens the release notes bundled with it. See [Releasing](docs/releasing.md).
 
 ```bash
 cp .dev.vars.example .dev.vars
@@ -383,7 +383,7 @@ Kite is developed with AI coding assistants as well as by hand. The repository c
 
 ## License
 
-Kite is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Every feature is included; there are no paid plans or license keys. If you run a modified version for other people, the AGPL requires you to offer them its source; the app links to it from the sidebar.
+Kite is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Every feature is included; there are no paid plans or license keys. If you run a modified version for other people, the AGPL requires you to offer them its source; the app links to it under **Settings → Help & about**.
 
 ## Credits
 

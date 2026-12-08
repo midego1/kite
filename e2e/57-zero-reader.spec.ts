@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, setSendingSettings, uniqueToken, waitForMessage } from "./support/helpers";
 import { chooseWindowOption, dockedComposer } from "./support/composer";
+import { listActionsButton } from "./support/list-header";
 
 // The reader after Zero's: replies open docked under the message instead of in a separate window, the
 // sidebar carries the notices, and the app is dark unless the user picks otherwise.
@@ -130,15 +131,15 @@ test("Kite starts dark, with the sidebar's sections and the list's search and ch
 	await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 	await expect(page.locator("html")).toHaveAttribute("data-style", "kite");
 	const nav = page.getByRole("navigation", { name: "Kite" });
-	await expect(nav.getByText("Core", { exact: true })).toBeVisible();
-	await expect(nav.getByRole("button", { name: "Management" })).toHaveAttribute("aria-expanded", "false");
+	await expect(nav.getByRole("button", { name: "More", exact: true })).toHaveAttribute("aria-expanded", "false");
+	await expect(nav.getByRole("button", { name: "Folders", exact: true })).toHaveAttribute("aria-expanded", "false");
 	await expect(nav.getByRole("button", { name: "Compose new email" })).toBeVisible();
 	await expect(nav.getByRole("link", { name: "Settings" })).toBeVisible();
 	const main = page.getByRole("main");
 	await expect(main.getByRole("textbox", { name: /Search mail/ })).toBeVisible();
-	await expect(main.getByRole("button", { name: "Primary", exact: true })).toHaveAttribute("aria-pressed", "true");
-	// The select-all checkbox is always in the list header.
-	await expect(main.getByRole("checkbox", { name: "Select all visible messages" })).toBeVisible();
+	await expect(main.getByRole("button", { name: "Unread", exact: true })).toHaveAttribute("aria-pressed", "false");
+	await expect(main.getByRole("button", { name: "Starred", exact: true })).toHaveAttribute("aria-pressed", "false");
+	await expect(listActionsButton(main)).toBeVisible();
 });
 
 function replyBox(page: Page) {

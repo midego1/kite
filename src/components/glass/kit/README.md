@@ -34,7 +34,7 @@ added to `isMailViewPath` (`src/components/inbox-design-utils.ts`) or get its ow
 | `GlassToolbar` | The 3.5rem bar at the top of a sheet | `divided` |
 | `GlassListRow` | A two-line row | `lead`, `title`, `text`, `meta`, `aside`, `trailing`, `selected`, `open`, `href` or `onClick` |
 | `GlassSwatch`, `GlassTag` | A picked colour, alone or with a name | `color`, `prefix` (read aloud only) |
-| `GlassNotice` | An inline notice with actions | `tone` (`neutral`, `warn`), `icon`, `term`, `actions` |
+| `GlassNotice` | An inline notice with actions. `warn` (red) is for danger such as phishing, `caution` for what falls short of it. With `fold`, actions wrap under the text and the folded content takes the full width | `tone` (`neutral`, `caution`, `warn`), `icon`, `term`, `actions`, `fold` |
 | `GlassCard` | A card floating on clear glass or the sky | children (`h2`, `p`) |
 | `GlassEmptyState` | What an empty list says | `title`, children, `actions` |
 | `GlassBone` | One bar of a loading placeholder | `className` for the width |
@@ -58,5 +58,5 @@ There is no toast in the kit yet: the app's toasts are drawn as smoked glass by 
 - Don't nest blurred sheets or add more blur than the tokens have: every repaint under a sheet is paid for twice.
 - Don't add endless animations to a screen with sheets.
 - Don't write colours in a component. A new colour is a token with a light and a night value.
-- Don't put screen logic in a kit component; wrap it in the screen instead, as `messages/glass-view-switch.tsx` does
-  with `GlassSegmented`.
+- Don't put screen logic in a kit component; wrap it in the screen instead, as `messages/glass-list-header.tsx` does
+  with `GlassToolbar`.

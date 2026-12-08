@@ -111,6 +111,7 @@ export function HomeList({ state, emails, appName, icon, onOpen, dispatch, menuO
 					<span className="sr-only">Search mail</span>
 					<input
 						type="search"
+						data-search-field=""
 						placeholder="Search mail"
 						value={state.search}
 						onChange={(event) => dispatch({ type: "search", text: event.target.value })}

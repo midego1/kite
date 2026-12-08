@@ -22,6 +22,7 @@ import { confirmReportSpam } from "@/components/messages/spam-report";
 import { messageShortcuts, reachableMessageShortcuts } from "./message-shortcuts";
 import { useMessageReply } from "./use-message-reply";
 import { useReadOnlyMail } from "./use-read-only-mail";
+import { useReaderPaletteSource } from "./use-reader-palette-source";
 import { useReaderActionState } from "./use-reader-action-state";
 import { ToolbarFolderButtons } from "./message-toolbar-menus";
 import { readerInlineActionIds, toolbarNotesLabel } from "./reader-toolbar-overflow-utils";
@@ -59,28 +60,29 @@ import { announceOneClickFailure, runOneClickUnsubscribe } from "@/components/me
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { useT } from "@/lib/i18n/use-t";
 
-export function MessageActions({
-	messageId,
-	mailboxId,
-	senderAddress,
-	direction,
-	status,
-	read,
-	unsubscribeUrl,
-	mailingList,
-	subject,
-	bodyText,
-	ownAddress,
-	ownAddresses = [],
-	message,
-	messageMeta,
-	bodyHtml,
-	onSummarizeMessage,
-	translate,
-	print,
-	notes,
-	actionState,
-}: MessageActionsProps) {
+export function MessageActions(props: MessageActionsProps) {
+	const {
+		messageId,
+		mailboxId,
+		senderAddress,
+		direction,
+		status,
+		read,
+		unsubscribeUrl,
+		mailingList,
+		subject,
+		bodyText,
+		ownAddress,
+		ownAddresses = [],
+		message,
+		messageMeta,
+		bodyHtml,
+		onSummarizeMessage,
+		translate,
+		print,
+		notes,
+		actionState,
+	} = props;
 	const t = useT();
 	const router = useRouter();
 	const isMobile = useIsMobile();
@@ -160,7 +162,7 @@ export function MessageActions({
 		message,
 		messageMeta,
 	});
-	const { glass, draft, canReplyAll, handleReply, close } = useGlassReaderMode({
+	const { glass, draft, canReplyAll, handleReply, close, editDraft } = useGlassReaderMode({
 		messageId,
 		status,
 		listHref: layoutListHref,
@@ -246,6 +248,32 @@ export function MessageActions({
 	const moveActions = getMoveMessageActions(status, direction);
 
 	const snoozable = direction === "inbound" && status === "received";
+	useReaderPaletteSource(
+		props,
+		{
+			busy: disabled,
+			readOnly: manageDisabled && !disabled,
+			cannotAnswer: replyActions.cannotAnswer,
+			canReplyAll,
+			canForward,
+			glass,
+			listSelectionCount,
+			moduleSlots: moduleSlots.slots,
+		},
+		{
+			editDraft,
+			reply: (mode) => void handleReply(mode),
+			forward: () => void handleForward(),
+			run: (action, folderId) => void runAction(action, folderId),
+			trash: onTrashClick,
+			unsubscribe: () => void onUnsubscribe(),
+			block: () => void onBlockContact(),
+			reportPhishing: () => void reportPhishing(),
+			showOriginal: () => setSourceOpen(true),
+			openModuleSlot: moduleSlots.open,
+			moveActions,
+		},
+	);
 	const replyAllLabel = t("Reply all");
 	// Priority order: what is dropped first is last. Whatever does not fit moves into "More actions".
 	const inlineIds = readerInlineActionIds({ isMobile, canReplyAll, snoozable, notes: !!notes, glass, draft });

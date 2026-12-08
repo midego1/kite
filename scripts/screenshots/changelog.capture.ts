@@ -2139,6 +2139,25 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// The command palette over an open email, with that email's actions listed first.
+		name: "2026-12-08-palette-message-actions",
+		theme: "light",
+		viewport: { width: 1200, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox");
+			await page.locator("[data-message-row]").first().getByRole("link").click();
+			await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+			const search = page.getByRole("combobox", { name: "Search commands" });
+			await expect(async () => {
+				if (!(await search.isVisible())) await page.keyboard.press("Control+k");
+				await expect(search).toBeVisible({ timeout: 1000 });
+			}).toPass();
+			await expect(page.getByRole("tab", { name: /^This message\b/ })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

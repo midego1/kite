@@ -2,7 +2,7 @@
 
 import React, { useCallback, useId, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { Loader2, Search, X } from "lucide-react";
+import { ChevronLeft, Loader2, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { handOffMailSearch, useOptionalMailSearch } from "@/components/mail-search/mail-search-context";
@@ -13,9 +13,11 @@ import { useModules } from "@/components/modules/modules-context";
 import { searchNavAcrossModes } from "@/components/settings/section-nav-utils";
 import { useReturnFocus } from "@/components/ui/use-return-focus";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { useT } from "@/lib/i18n/use-t";
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import { CommandParamForm } from "./command-palette-params";
 import { filterCommands } from "./command-palette-utils";
+import { useDisplayCommands } from "./display-commands";
 import { PaletteFooter, PaletteResults, optionId } from "./palette-results";
 import { PaletteSidebar, categoryTabId } from "./palette-sidebar";
 import type { PaletteCategoryId, PaletteItem, PaletteRemoteResults } from "./palette-types";
@@ -30,12 +32,14 @@ import {
 	groupItems,
 	isComposingKey,
 	listCategories,
+	matchesQuery,
 	messageItem,
 	moveActive,
 	planPaletteKey,
 	sectionItems,
 	settingsItems,
 } from "./palette-utils";
+import { usePaletteContext } from "./use-palette-context";
 import { usePaletteSearch } from "./use-palette-search";
 import type { CommandItem } from "./types";
 
@@ -43,19 +47,26 @@ interface CommandPaletteProps {
 	isOpen: boolean;
 	onClose: () => void;
 	commands: CommandItem[];
+	/** Opens "What's new", which outlives the palette; no row for it without this. */
+	onShowChangelog?: () => void;
 }
 
 const PALETTE_PLACEHOLDER = "Search mail, contacts, pages…";
 
 type Navigate = (href: string) => void;
 
-/** Every row for the query: the commands, the Settings pages the user may open, then what the searches answered. */
+/**
+ * Every row for the query: what applies to the selection and the open message, the commands, the Settings pages the
+ * user may open, the display choices, then what the searches answered.
+ */
 function usePaletteItems(
 	commands: CommandItem[],
 	query: string,
 	remote: PaletteRemoteResults,
 	navigate: Navigate,
 	openContact: (email: string) => void,
+	context: readonly PaletteItem[],
+	display: readonly PaletteItem[],
 ): PaletteItem[] {
 	const user = useCurrentUser();
 	const { modules } = useModules();
@@ -74,8 +85,17 @@ function usePaletteItems(
 			const source = CLIENT_MODULES.find((entry) => entry.id === section.moduleId);
 			return sectionItems(section, source ? resolveNavIcon(source.nav[0]?.icon ?? "") : undefined, navigate);
 		});
-		return [...commandItems(matching), ...settings, ...messages, ...contacts, ...records];
-	}, [commands, query, user, modules, remote, navigate, openContact]);
+		const matches = (item: PaletteItem) => matchesQuery(item, query);
+		return [
+			...context.filter(matches),
+			...commandItems(matching),
+			...settings,
+			...display.filter(matches),
+			...messages,
+			...contacts,
+			...records,
+		];
+	}, [commands, query, user, modules, remote, navigate, openContact, context, display]);
 }
 
 /**
@@ -85,11 +105,12 @@ function usePaletteItems(
  * modules; mail, contacts and module records are searched as the user types. A command with parameters
  * asks for them before it runs.
  */
-function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; commands: CommandItem[] }) {
+function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<CommandPaletteProps, "isOpen">) {
 	const router = useRouter();
 	const { modules } = useModules();
 	const { mailboxScope } = useSelectedMailbox();
 	const mailSearch = useOptionalMailSearch();
+	const t = useT();
 	const returnFocus = useReturnFocus();
 	const inputRef = useRef<HTMLInputElement>(null);
 	const listboxId = useId();
@@ -99,6 +120,10 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 	const [pending, setPending] = useState<PaletteItem | null>(null);
 	const [values, setValues] = useState<Record<string, string>>({});
 	const [paramError, setParamError] = useState<string | null>(null);
+	// The row whose choices are listed (Move to, Snooze, a display setting).
+	const [pageId, setPageId] = useState<string | null>(null);
+	// Chosen, and run once the dialog has closed.
+	const afterClose = useRef<PaletteItem | null>(null);
 
 	const navigate = useCallback<Navigate>((href) => router.push(href), [router]);
 	const openContact = useCallback(
@@ -112,33 +137,70 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 		[mailSearch, router],
 	);
 
-	const remote = usePaletteSearch(query, mailboxScope);
-	const items = usePaletteItems(commands, query.trim(), remote, navigate, openContact);
+	const { contextItems, contextCategories, tour } = usePaletteContext();
+	const display = useDisplayCommands(onShowChangelog, tour);
+	const page = pageId ? [...contextItems, ...display].find((item) => item.id === pageId) : undefined;
+
+	const remote = usePaletteSearch(page ? "" : query, mailboxScope);
+	const rootItems = usePaletteItems(commands, query.trim(), remote, navigate, openContact, contextItems, display);
+	const items = useMemo(
+		() => (page?.children ? page.children.filter((item) => matchesQuery(item, query)) : rootItems),
+		[page, query, rootItems],
+	);
 	const categories = useMemo(
-		() => listCategories(CLIENT_MODULES, modules, commands, resolveNavIcon),
-		[modules, commands],
+		() => listCategories(CLIENT_MODULES, modules, commands, resolveNavIcon, contextCategories),
+		[modules, commands, contextCategories],
 	);
 	const counts = useMemo(
 		() => countItems(items, categories, { messages: remote.messages?.total, contacts: remote.contacts?.total }),
 		[items, categories, remote.messages?.total, remote.contacts?.total],
 	);
-	const groups = useMemo(() => groupItems(items, categories, category), [items, categories, category]);
+	// A page lists its own choices, whichever category it was opened from.
+	const shownCategory = page ? "all" : category;
+	const groups = useMemo(() => groupItems(items, categories, shownCategory), [items, categories, shownCategory]);
 	const flat = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 	const activeIndex = clampActive(active, flat.length);
 	const activeItem = activeIndex >= 0 ? flat[activeIndex] : undefined;
 
+	const openPage = (id: string | null) => {
+		setPageId(id);
+		setQuery("");
+		setActive(0);
+		inputRef.current?.focus();
+	};
+
+	const report = (result: ReturnType<PaletteItem["perform"]>) =>
+		void Promise.resolve(result).then((message) => {
+			if (typeof message === "string") toast.error(message);
+		});
+
 	const select = (item: PaletteItem) => {
+		if (item.children) {
+			openPage(item.id);
+			return;
+		}
 		if (item.params?.length) {
 			setPending(item);
-			setValues({});
+			setValues(Object.fromEntries(item.params.map((field) => [field.name, field.initialValue ?? ""])));
 			setParamError(null);
+			return;
+		}
+		if (item.afterClose) {
+			afterClose.current = item;
+			onClose();
 			return;
 		}
 		const result = item.perform();
 		onClose();
-		void Promise.resolve(result).then((message) => {
-			if (typeof message === "string") toast.error(message);
-		});
+		report(result);
+	};
+
+	const onCloseAutoFocus = (event: Event) => {
+		returnFocus.onCloseAutoFocus(event);
+		const item = afterClose.current;
+		afterClose.current = null;
+		// A microtask later, so that Radix's own focus return cannot take focus from what the action opens.
+		if (item) queueMicrotask(() => report(item.perform()));
 	};
 
 	const submitParams = async () => {
@@ -151,8 +213,13 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 
 	const chooseCategory = (id: PaletteCategoryId) => {
 		setCategory(id);
+		setPageId(null);
 		setActive(0);
 	};
+
+	/** Backspace in an empty search box goes back from a page of choices. */
+	const leavesPage = (event: React.KeyboardEvent, inInput: boolean) =>
+		event.key === "Backspace" && inInput && query === "" && !!page && !pending;
 
 	// One handler for the whole dialog; `planPaletteKey` says what a key does where (the sidebar handles its
 	// own arrows first). Handled keys stop here so the page's own shortcuts never see them.
@@ -161,6 +228,11 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 		const input = inputRef.current;
 		const target = event.target instanceof HTMLElement ? event.target : null;
 		const role = target?.getAttribute("role");
+		if (leavesPage(event, target === input)) {
+			event.preventDefault();
+			openPage(null);
+			return;
+		}
 		const where: PaletteKeyTarget =
 			target === input ? "input" : role === "listbox" ? "list" : role === "tab" ? "tab" : "other";
 		const plan = planPaletteKey(
@@ -215,12 +287,14 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 				<DialogPrimitive.Overlay className="dialog-overlay fixed inset-0 z-50 bg-black/40 backdrop-blur-xs" />
 				<DialogPrimitive.Content
 					aria-describedby={undefined}
-					{...returnFocus}
+					onOpenAutoFocus={returnFocus.onOpenAutoFocus}
+					onCloseAutoFocus={onCloseAutoFocus}
 					onEscapeKeyDown={(event) => {
-						// Escape leaves the parameter form for the list before it closes the palette.
-						if (!pending) return;
+						// Escape leaves the parameter form, then a page of choices, before it closes the palette.
+						if (pending) setPending(null);
+						else if (page) openPage(null);
+						else return;
 						event.preventDefault();
-						setPending(null);
 					}}
 					onKeyDown={onKeyDown}
 					data-testid="command-palette"
@@ -229,6 +303,20 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 					<DialogPrimitive.Title className="sr-only">Command palette</DialogPrimitive.Title>
 					<div className="flex h-14 shrink-0 items-center gap-3 border-b border-neutral-200 bg-white px-4 md:rounded-full md:border md:px-5 md:shadow-2xl">
 						<Search className="h-5 w-5 shrink-0 text-neutral-400" aria-hidden="true" />
+						{page && (
+							<button
+								type="button"
+								onClick={() => {
+									setPending(null);
+									openPage(null);
+								}}
+								aria-label={t("Back from {page}", { page: page.title })}
+								className="flex max-w-40 shrink-0 items-center gap-1 rounded-full bg-neutral-100 py-1 pe-3 ps-2 text-xs font-medium text-neutral-700 hover:bg-neutral-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+							>
+								<ChevronLeft className="h-3.5 w-3.5 shrink-0 rtl:-scale-x-100" aria-hidden="true" />
+								<span className="truncate">{page.title}</span>
+							</button>
+						)}
 						<input
 							ref={inputRef}
 							type="text"
@@ -247,7 +335,7 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 								setQuery(event.target.value);
 								setActive(0);
 							}}
-							placeholder={PALETTE_PLACEHOLDER}
+							placeholder={page ? page.title : PALETTE_PLACEHOLDER}
 							className="w-full bg-transparent text-[15px] text-neutral-900 placeholder-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 						/>
 						{remote.loading && (
@@ -272,7 +360,7 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 							<PaletteSidebar
 								categories={categories}
 								counts={counts}
-								active={category}
+								active={shownCategory}
 								panelId={listboxId}
 								onSelect={chooseCategory}
 							/>
@@ -291,7 +379,7 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 									listboxId={listboxId}
 									activeIndex={activeIndex}
 									query={query.trim()}
-									category={category}
+									category={shownCategory}
 									loading={remote.loading}
 									onActivate={setActive}
 									onSelect={select}
@@ -306,7 +394,7 @@ function CommandPaletteDialog({ onClose, commands }: { onClose: () => void; comm
 	);
 }
 
-export function CommandPalette({ isOpen, onClose, commands }: CommandPaletteProps) {
+export function CommandPalette({ isOpen, ...props }: CommandPaletteProps) {
 	if (!isOpen) return null;
-	return <CommandPaletteDialog onClose={onClose} commands={commands} />;
+	return <CommandPaletteDialog {...props} />;
 }

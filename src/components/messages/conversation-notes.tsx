@@ -3,6 +3,7 @@
 import { lazy, Suspense } from "react";
 import { StickyNote } from "lucide-react";
 import type { ReaderToolbarNotes } from "@/components/message-actions/types";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n/use-t";
@@ -71,6 +72,11 @@ export function ConversationNotes({
 	controller: ConversationNotesController;
 	emails: readonly NoteEmail[];
 }) {
+	// The command palette's "Add a note" or "Notes", where the toolbar would have its button.
+	const { loaded, unavailable, canWrite } = controller;
+	const count = controller.notes.length;
+	const offered = loaded && !unavailable && (canWrite || count > 0);
+	usePaletteSource("notes", offered ? { count, open: () => openNotes(controller) } : null, `${offered}|${count}`);
 	if (!controller.open || controller.unavailable) return null;
 	return (
 		<Suspense fallback={null}>

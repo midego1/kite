@@ -25,6 +25,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useBulkSelectionAccess } from "./use-bulk-selection-access";
+import { useSelectionPaletteSource } from "./use-selection-palette-source";
 import { useBulkToolbarOverflow } from "./use-bulk-toolbar-overflow";
 import { supportsPermanentDelete } from "@/lib/messages/permanent-delete-utils";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
@@ -184,6 +185,15 @@ function DraftSelectionToolbar({
 	pending,
 }: Pick<BulkMessageToolbarProps, "selectedCount" | "hideSelectedCount" | "onAction" | "onClearSelection" | "pending">) {
 	const t = useT();
+	useSelectionPaletteSource({
+		count: selectedCount,
+		actions: [{ id: "trash", action: "trash", label: t("Delete"), icon: Trash2, disabled: !!pending }],
+		moveTargets: [],
+		folders: [],
+		phishing: false,
+		run: onAction,
+		clear: onClearSelection,
+	});
 	return (
 		<div
 			data-testid="bulk-toolbar"
@@ -325,6 +335,24 @@ function MailSelectionToolbar({
 			disabled: manageDisabled,
 		},
 	];
+	useSelectionPaletteSource({
+		count: selectedCount,
+		actions: items.map(({ id, action, label, Icon, disabled, destructive }) => ({
+			id,
+			action,
+			label,
+			icon: Icon,
+			disabled: !!disabled,
+			destructive,
+		})),
+		moveTargets: manageDisabled
+			? []
+			: moveOptions.map(({ value, label, Icon }) => ({ value: value as BulkMessageAction, label, icon: Icon })),
+		folders: manageDisabled ? [] : folders,
+		phishing: canReportPhishing && !manageDisabled,
+		run: onAction,
+		clear: onClearSelection,
+	});
 	const priorityIds = [...items.map((item) => item.id), MOVE_TO_ID];
 	// Recomputed whenever any of these can change an item's natural width, not just on resize.
 	const measureKey = [

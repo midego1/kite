@@ -91,3 +91,10 @@ export function saveThemePreference(preference: ThemePreference): void {
 	applyTheme(preference);
 	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(THEME_CHANGED_EVENT, { detail: preference }));
 }
+
+/** The styles in the order the pickers list them. "Kite" and "Classic" are names and stay as they are. */
+export const STYLE_OPTIONS: { value: StylePreference; label: string }[] = [
+	{ value: "kite", label: "Kite" },
+	{ value: "lavender", label: "Kite classic" },
+	{ value: "classic", label: "Classic" },
+];

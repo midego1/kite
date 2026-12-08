@@ -39,6 +39,8 @@ export function listCategories(
 	enabled: readonly ModuleId[],
 	commands: readonly CommandItem[],
 	iconFor: (name: string) => LucideIcon,
+	/** The categories of what is selected or open right now; they come first. */
+	context: readonly PaletteCategory[] = [],
 ): PaletteCategory[] {
 	const withCommands = new Set(commands.map((command) => command.moduleId));
 	const fromModules = modules
@@ -50,7 +52,14 @@ export function listCategories(
 			icon: iconFor(module.nav[0]?.icon ?? ""),
 			moduleId: module.id,
 		}));
-	return [ALL_CATEGORY, ...CORE_CATEGORIES, ...fromModules];
+	return [ALL_CATEGORY, ...context, ...CORE_CATEGORIES, ...fromModules];
+}
+
+/** Whether a row matches what was typed, by its words or its keywords. */
+export function matchesQuery(item: Pick<PaletteItem, "title" | "subtitle" | "keywords">, query: string): boolean {
+	const needle = query.trim().toLowerCase();
+	if (!needle) return true;
+	return [item.title, item.subtitle, ...(item.keywords ?? [])].some((text) => text?.toLowerCase().includes(needle));
 }
 
 const CORE_PLACEMENT: Record<string, { category: PaletteItem["category"]; type: string }> = {

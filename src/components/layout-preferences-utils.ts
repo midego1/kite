@@ -1,7 +1,7 @@
 import { INTERFACE_LANGUAGE_STORAGE_KEY } from "@/lib/i18n/language-utils";
 import type { LayoutPreferences } from "@/lib/preferences/layout-types";
 import { EMAIL_FONT_PREFERENCE, FONT_PREFERENCE, FONT_SCOPE_PREFERENCE } from "./appearance-preferences";
-import { columnWidthStorageKeys } from "./column-width-preferences";
+import { columnWidthChosenKeys, columnWidthStorageKeys } from "./column-width-preferences";
 import { INBOX_DESIGN_STORAGE_KEY, INBOX_VIEW_STORAGE_KEY } from "./inbox-design-utils";
 import { INTERFACE_DIRECTION_STORAGE_KEY } from "./interface-direction-utils";
 import { CONVERSATION_VIEW_STORAGE_KEY } from "./messages/conversation-view-utils";
@@ -48,8 +48,11 @@ export function layoutStorageEntries(layout: LayoutPreferences, userId: string):
 		entries.push([CONVERSATION_VIEW_STORAGE_KEY, layout.conversationView ? "on" : "off"]);
 	if (layout.labelColors) entries.push([LABEL_COLORS_STORAGE_KEY, JSON.stringify(layout.labelColors)]);
 	if (layout.translateNever) entries.push([TRANSLATE_NEVER_STORAGE_KEY, layout.translateNever.join(",")]);
-	if (layout.listWidth !== undefined)
+	if (layout.listWidth !== undefined) {
 		for (const key of columnWidthStorageKeys("message-list", userId)) entries.push([key, String(layout.listWidth)]);
+		// The account only holds a width someone set by hand.
+		for (const key of columnWidthChosenKeys("message-list", userId)) entries.push([key, "true"]);
+	}
 	if (layout.listHeight !== undefined)
 		for (const key of columnWidthStorageKeys("message-list-height", userId))
 			entries.push([key, String(layout.listHeight)]);

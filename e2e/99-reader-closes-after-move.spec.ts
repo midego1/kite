@@ -2,18 +2,20 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
 
-// Once the open message leaves the list (Trash, a spam report, ...), the reader goes back to the empty pane at
-// once, in list and conversation view, and Undo puts the message back in the list. The reader used to wait for
-// the route change to the list, which can take a while on a deployed Worker, so it kept showing the message.
+// Once the open message leaves the list (Trash, a spam report, ...), the reader changes at once, in list and
+// conversation view, and Undo puts the message back in the list. From the reader's own toolbar it goes on to the
+// next message, the one Older opens (upstream Mailflare #286); from a row, or with nothing left to go on to, it
+// goes back to the empty pane. The reader used to wait for the route change to the list, which can take a while on
+// a deployed Worker, so it kept showing the message.
 
 const EMPTY_READER = "Select a message to read";
 /** How long the list route's server payload is held back, standing in for a slow deployed Worker. */
 const SLOW_NAVIGATION_MS = 8_000;
 
 /** Holds back the RSC fetch of the list route (not the API calls), so a reader that waits for it stays open. */
-async function slowListNavigation(page: Page) {
+async function slowListNavigation(page: Page, path = "/inbox") {
 	await page.route(
-		(url) => url.pathname === "/inbox",
+		(url) => url.pathname === path || url.pathname.startsWith(`${path}/`),
 		async (route) => {
 			if (route.request().resourceType() !== "document")
 				await new Promise((resolve) => setTimeout(resolve, SLOW_NAVIGATION_MS));
@@ -32,6 +34,66 @@ async function deliver(label: string) {
 		text: `Body of ${label}.`,
 	});
 	return { api, subject, id: message.id };
+}
+
+/** Two new messages a second apart: the newer one is opened, and the older one comes right below it. */
+async function deliverPair(label: string) {
+	const older = await deliver(`${label} older`);
+	await older.api.dispose();
+	// A second apart: mail of the same second is ordered by its random id, as the list orders it.
+	await new Promise((resolve) => setTimeout(resolve, 1_100));
+	const newer = await deliver(`${label} newer`);
+	return { api: newer.api, newer, older };
+}
+
+/**
+ * Server navigations (an RSC payload or a page load) and message API calls from now on: going on to the next
+ * message is no navigation, and asks for the next message once, as opening it from the list does.
+ */
+function watchRequests(page: Page) {
+	const navigations: string[] = [];
+	const messageCalls: string[] = [];
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (
+			request.headers()["rsc"] ||
+			url.searchParams.has("_rsc") ||
+			url.pathname.endsWith(".rsc") ||
+			(request.isNavigationRequest() && request.frame().parentFrame() === null)
+		)
+			navigations.push(url.pathname);
+		else if (request.method() === "GET" && url.pathname.startsWith("/api/messages/msg_"))
+			messageCalls.push(`${url.pathname}${url.search}`);
+	});
+	return { navigations, messageCalls };
+}
+
+/**
+ * Opens the newer message from the list and answers the id Older (j) would open from it, as the reader's own
+ * neighbours request answered it: other specs deliver mail too, so it need not be the older message of the pair.
+ */
+async function openNewerFromList(page: Page, subject: string, id: string): Promise<string> {
+	const neighbours = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return (
+			url.pathname === "/api/messages/navigation" &&
+			url.searchParams.get("messageId") === id &&
+			!url.searchParams.has("count")
+		);
+	});
+	await openFromList(page, subject);
+	const { nextId } = (await (await neighbours).json()) as { nextId: string | null };
+	expect(nextId).toBeTruthy();
+	return nextId!;
+}
+
+/** The reader shows the next message at once, without waiting for any route, and the moved one is gone. */
+async function expectAdvancedTo(page: Page, nextId: string, left: string) {
+	await expect(page).toHaveURL(new RegExp(`/inbox/${nextId}$`), { timeout: SLOW_NAVIGATION_MS / 2 });
+	await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: SLOW_NAVIGATION_MS / 2 });
+	await expect(page.getByRole("heading", { name: left })).toHaveCount(0);
+	await expect(page.getByText(EMPTY_READER)).toHaveCount(0);
+	expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 }
 
 async function statusOf(api: Awaited<ReturnType<typeof apiContext>>, id: string) {
@@ -68,37 +130,52 @@ for (const view of ["conversation", "list"] as const) {
 			);
 		});
 
-		test("Move to trash in the reader empties the reader, and Undo puts the message back", async ({ page }) => {
-			const { api, subject, id } = await deliver(`Reader trash ${view}`);
+		test("Move to trash in the reader opens the next message at once, and Undo puts the message back", async ({
+			page,
+		}) => {
+			const { api, newer } = await deliverPair(`Reader trash ${view}`);
 			try {
-				await openFromList(page, subject);
+				const nextId = await openNewerFromList(page, newer.subject, newer.id);
+				const watched = watchRequests(page);
 				await page.getByRole("button", { name: /^Move to trash/ }).click();
 				const toast = page.getByRole("status").filter({ hasText: "Message moved to Trash" });
 				await expect(toast).toBeVisible();
-				await expectReaderEmpty(page, subject);
-				await expect(rows(page, subject)).toHaveCount(0);
-				await expect(page).toHaveURL(/\/inbox$/);
+				await expectAdvancedTo(page, nextId, newer.subject);
+				await expect(rows(page, newer.subject)).toHaveCount(0);
+				// Going on is no navigation, and asks only what opening the message with j asks: its conversation once,
+				// then the reader's own summary, notes and read-state calls.
+				const nextCalls = () =>
+					watched.messageCalls
+						.filter((call) => call.startsWith(`/api/messages/${nextId}/`))
+						.map((call) => call.slice(`/api/messages/${nextId}/`.length));
+				await expect.poll(() => nextCalls()).toContain("thread?detail=1");
+				await page.waitForTimeout(1_000);
+				expect(watched.navigations).toEqual([]);
+				expect(nextCalls().filter((call) => call === "thread?detail=1")).toHaveLength(1);
+				for (const call of nextCalls()) expect(call).toMatch(/^(thread|summary|notes)\b/);
 
 				await toast.getByRole("button", { name: "Undo" }).click();
-				await expect.poll(() => statusOf(api, id)).toBe("received");
-				await expect(rows(page, subject)).toHaveCount(1);
+				await expect.poll(() => statusOf(api, newer.id)).toBe("received");
+				await expect(rows(page, newer.subject)).toHaveCount(1);
+				// Undo leaves the reader where it went on to.
+				await expect(page).toHaveURL(new RegExp(`/inbox/${nextId}$`));
 			} finally {
 				await api.dispose();
 			}
 		});
 
-		test("Report spam in the reader empties the reader and removes the row", async ({ page }) => {
-			const { api, subject, id } = await deliver(`Reader spam ${view}`);
+		test("Report spam in the reader opens the next message and removes the row", async ({ page }) => {
+			const { api, newer } = await deliverPair(`Reader spam ${view}`);
 			try {
-				await openFromList(page, subject);
+				const nextId = await openNewerFromList(page, newer.subject, newer.id);
 				await page.getByRole("button", { name: /^Report spam/ }).click();
 				await page
 					.getByRole("alertdialog", { name: "Report as spam?" })
 					.getByRole("button", { name: "Report spam" })
 					.click();
-				await expectReaderEmpty(page, subject);
-				await expect(rows(page, subject)).toHaveCount(0);
-				await expect.poll(() => statusOf(api, id)).toBe("spam");
+				await expectAdvancedTo(page, nextId, newer.subject);
+				await expect(rows(page, newer.subject)).toHaveCount(0);
+				await expect.poll(() => statusOf(api, newer.id)).toBe("spam");
 			} finally {
 				await api.dispose();
 			}
@@ -150,7 +227,9 @@ test("the focus hand-off waits for a row that is still in the list after the mov
 	}
 });
 
-test("trashing a deep-linked older message of a conversation hands the focus to the next row", async ({ page }) => {
+test("trashing a deep-linked older message of a conversation goes on to the next row and hands it the focus", async ({
+	page,
+}) => {
 	await page.addInitScript(() => localStorage.setItem("kite-conversation-view", "on"));
 	const api = await apiContext(STORAGE_STATE);
 	const token = uniqueToken("deep");
@@ -180,7 +259,9 @@ test("trashing a deep-linked older message of a conversation hands the focus to 
 		await expect(rows(page, `Re: ${subject}`)).toHaveCount(1);
 		await expect(page.getByText(EMPTY_READER)).toHaveCount(0);
 		await page.getByRole("button", { name: /^Move to trash/ }).click();
-		await expect(page.getByText(EMPTY_READER)).toBeVisible();
+		// The reader goes on to the row below the conversation, as Older would.
+		await expect(page).toHaveURL(new RegExp(`/inbox/${neighbour.id}$`));
+		await expect(page.getByRole("heading", { name: `Neighbour ${token}` })).toBeVisible();
 		await expect(rows(page, `Re: ${subject}`)).toHaveCount(0);
 		await expect
 			.poll(() => Promise.all([statusOf(api, first.id), statusOf(api, reply.id)]))
@@ -191,6 +272,39 @@ test("trashing a deep-linked older message of a conversation hands the focus to 
 				page.evaluate(() => document.activeElement?.closest("[data-message-row]")?.getAttribute("data-message-row")),
 			)
 			.toBe(neighbour.id);
+	} finally {
+		await api.dispose();
+	}
+});
+
+test("with nothing left to go on to, Move to trash in the reader empties the reader", async ({ page }) => {
+	const api = await apiContext(STORAGE_STATE);
+	const token = uniqueToken("last");
+	try {
+		const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+			mailboxes: { id: string; localPart: string; hostname: string }[];
+		};
+		const mailboxId = mailboxes.find((mailbox) => `${mailbox.localPart}@${mailbox.hostname}` === SUPPORT_ADDRESS)!.id;
+		const created = await api.post("/api/folders", { data: { mailboxId, name: `Last ${token}` } });
+		expect(created.ok()).toBe(true);
+		const folder = (await created.json()) as { id: string };
+		const only = await deliver(`Only one ${token}`);
+		await only.api.dispose();
+		const { subject, id } = only;
+		const filed = await api.post("/api/messages/bulk", {
+			data: { action: "folder", folderId: folder.id, messageIds: [id] },
+		});
+		expect(filed.ok()).toBe(true);
+
+		await page.goto(`/folders/${folder.id}/${id}`);
+		await expect(page.getByRole("heading", { name: subject })).toBeVisible();
+		// Newer and Older know there is nothing on either side before the move.
+		await expect(page.getByRole("button", { name: "Older email" })).toBeDisabled();
+		await slowListNavigation(page, `/folders/${folder.id}`);
+		await page.getByRole("button", { name: /^Move to trash/ }).click();
+		await expectReaderEmpty(page, subject);
+		await expect(page).toHaveURL(new RegExp(`/folders/${folder.id}$`));
+		await expect.poll(() => statusOf(api, id)).toBe("trash");
 	} finally {
 		await api.dispose();
 	}

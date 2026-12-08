@@ -36,12 +36,14 @@ export function getMessageBackHref(direction: "inbound" | "outbound", status: st
 /**
  * Runs `action` on one message. A move out of the folder acts on `rowMessageIds` when given: everything the
  * message's row stands for in the list (its conversation within the list's filter, in conversation view).
+ * `fromReader` says the open reader's own toolbar or keys asked, so it opens the next message instead of closing.
  */
 export async function runSingleMessageAction(
 	messageId: string,
 	action: BulkMessageAction,
 	folderId?: string,
 	rowMessageIds?: readonly string[],
+	{ fromReader = false }: { fromReader?: boolean } = {},
 ) {
 	const messageIds = movesMessageOutOfList(action) && rowMessageIds?.length ? [...rowMessageIds] : [messageId];
 	const response = await postBulkMessageAction({ messageIds, action, folderId });
@@ -57,7 +59,9 @@ export async function runSingleMessageAction(
 	offerUndoForMove(action, data);
 	if (action === "phishing") announcePhishingReports(data);
 	assertNothingSkipped(action, data);
-	announceMessagesLeftView(bulkActionLeftView(action, messageIds, data));
+	const left = bulkActionLeftView(action, messageIds, data);
+	// From the open reader, the reader goes on to the next message rather than closing (use-leave-open-message.ts).
+	announceMessagesLeftView(left && fromReader ? { ...left, fromReader: true } : left);
 }
 
 export function openUnsubscribeUrl(url: string) {

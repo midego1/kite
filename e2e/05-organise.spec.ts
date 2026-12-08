@@ -182,13 +182,14 @@ test("on a phone the More actions menu and its snooze picker stay on screen", as
 	await expect(menu).toBeHidden();
 });
 
-test("trashing the open message stays in the inbox", async ({ page }) => {
+test("trashing the open message stays in the inbox and opens the next message", async ({ page }) => {
 	const { subject, message } = await deliver("Trash while reading");
 	await page.goto(`/inbox/${message.id}`);
 	await page.getByRole("button", { name: /^Move to trash/ }).click();
 
 	await expect(page.getByRole("status").filter({ hasText: "Message moved to Trash" })).toBeVisible();
-	await expect(page).toHaveURL(/\/inbox$/);
+	await expect(page).toHaveURL(/\/inbox\/msg_[\w-]+$/);
+	expect(page.url()).not.toContain(message.id);
 	await expect(page.getByRole("main").getByText(subject, { exact: true })).toHaveCount(0);
 });
 

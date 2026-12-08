@@ -103,5 +103,7 @@ export type ContextCommandSpec = {
 	title?: MessageKey;
 	/** Already translated words. */
 	text?: string;
+	/** More words the search matches, where `title` does not already give the English ones. */
+	keywords?: string[];
 	shortcut?: string;
 };

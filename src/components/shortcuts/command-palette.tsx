@@ -122,6 +122,8 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 	const [paramError, setParamError] = useState<string | null>(null);
 	// The row whose choices are listed (Move to, Snooze, a display setting).
 	const [pageId, setPageId] = useState<string | null>(null);
+	// Said to screen readers: the rows change under a search box that keeps the focus.
+	const [announcement, setAnnouncement] = useState("");
 	// Chosen, and run once the dialog has closed.
 	const afterClose = useRef<PaletteItem | null>(null);
 
@@ -137,7 +139,7 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 		[mailSearch, router],
 	);
 
-	const { contextItems, contextCategories, tour } = usePaletteContext();
+	const { contextItems, contextCategories, tour } = usePaletteContext(pageId);
 	const display = useDisplayCommands(onShowChangelog, tour);
 	const page = pageId ? [...contextItems, ...display].find((item) => item.id === pageId) : undefined;
 
@@ -162,8 +164,9 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 	const activeIndex = clampActive(active, flat.length);
 	const activeItem = activeIndex >= 0 ? flat[activeIndex] : undefined;
 
-	const openPage = (id: string | null) => {
-		setPageId(id);
+	const openPage = (item: PaletteItem | null) => {
+		setPageId(item?.id ?? null);
+		setAnnouncement(item ? t("Choices for {page}", { page: item.title }) : t("Back to the commands"));
 		setQuery("");
 		setActive(0);
 		inputRef.current?.focus();
@@ -176,7 +179,7 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 
 	const select = (item: PaletteItem) => {
 		if (item.children) {
-			openPage(item.id);
+			openPage(item);
 			return;
 		}
 		if (item.params?.length) {
@@ -214,6 +217,7 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 	const chooseCategory = (id: PaletteCategoryId) => {
 		setCategory(id);
 		setPageId(null);
+		setAnnouncement("");
 		setActive(0);
 	};
 
@@ -301,6 +305,10 @@ function CommandPaletteDialog({ onClose, commands, onShowChangelog }: Omit<Comma
 					className="dialog-content fixed inset-0 z-50 flex flex-col focus:outline-none md:inset-auto md:left-1/2 md:top-[10vh] md:w-[min(60rem,calc(100vw-2rem))] md:-translate-x-1/2 md:gap-3"
 				>
 					<DialogPrimitive.Title className="sr-only">Command palette</DialogPrimitive.Title>
+					{/* Mounted with the dialog, so that a change of its words is announced. */}
+					<div aria-live="polite" className="sr-only" data-palette-announcement>
+						{announcement}
+					</div>
 					<div className="flex h-14 shrink-0 items-center gap-3 border-b border-neutral-200 bg-white px-4 md:rounded-full md:border md:px-5 md:shadow-2xl">
 						<Search className="h-5 w-5 shrink-0 text-neutral-400" aria-hidden="true" />
 						{page && (

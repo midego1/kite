@@ -1,13 +1,14 @@
 "use client";
 
 import { Menu } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { dropDrawerHandoff, runDrawerHandoff } from "./glass/drawer-handoff-utils";
 import { GlassSheet } from "./glass/glass-sheet";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
-import { holdMenuButtonFocus, menuButton } from "./menu-button-focus";
+import { holdMenuButtonFocus, menuButton, menuButtonNavigated } from "./menu-button-focus";
 import { useSidebar } from "./sidebar-state";
 import { useT } from "@/lib/i18n/use-t";
 
@@ -28,6 +29,10 @@ export function SidebarAside({ children, className }: { children: ReactNode; cla
 	const t = useT();
 	const { mobile, mobileOpen, setMobileOpen } = useSidebar();
 	const glass = useGlassInbox();
+	const pathname = usePathname();
+
+	// An effect on the path runs once the new page is committed.
+	useEffect(() => menuButtonNavigated(), [pathname]);
 
 	// An action waits only for the drawer that is closing: not past an unmount or a change between overlay and column,
 	// and not once the drawer is open again.

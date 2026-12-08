@@ -53,7 +53,8 @@ const settingsNavSections: NavSection[] = [
 				href: "/settings/appearance",
 				label: "Appearance",
 				icon: Palette,
-				keywords: "theme dark light style font text size kite classic assistant dyslexia opendyslexic accessibility",
+				keywords:
+					"theme dark light style font text size kite classic assistant dyslexia opendyslexic accessibility layout reading pane density direction language",
 			},
 			{ href: "/settings/security", label: "Security", icon: Shield, keywords: "password two-factor mfa totp" },
 		],

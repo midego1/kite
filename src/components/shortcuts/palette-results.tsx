@@ -2,6 +2,8 @@
 
 import React, { useEffect } from "react";
 import clsx from "clsx";
+import { ChevronRight } from "lucide-react";
+import { useShortcuts } from "./shortcuts-context";
 import type { PaletteCategory, PaletteCategoryId, PaletteGroup, PaletteItem } from "./palette-types";
 import { emptyMessage, shortcutKeys } from "./palette-utils";
 
@@ -62,6 +64,9 @@ function PaletteOption({
 					</span>
 				)}
 			</span>
+			{item.children && (
+				<ChevronRight className="h-4 w-4 shrink-0 text-neutral-400 rtl:-scale-x-100" aria-hidden="true" />
+			)}
 			{item.shortcut && (
 				<span className="hidden shrink-0 items-center gap-1 sm:flex" aria-label={`Shortcut ${item.shortcut}`}>
 					{shortcutKeys(item.shortcut).map((key, index) => (
@@ -103,6 +108,8 @@ export function PaletteResults({
 	onActivate,
 	onSelect,
 }: PaletteResultsProps) {
+	// With keyboard shortcuts turned off a row names no key.
+	const { shortcutsEnabled } = useShortcuts();
 	useEffect(() => {
 		if (activeIndex < 0) return;
 		document.getElementById(optionId(listboxId, activeIndex))?.scrollIntoView({ block: "nearest" });
@@ -141,7 +148,7 @@ export function PaletteResults({
 								return (
 									<PaletteOption
 										key={item.id}
-										item={item}
+										item={shortcutsEnabled ? item : { ...item, shortcut: undefined }}
 										id={optionId(listboxId, at)}
 										icon={group.category.icon}
 										selected={at === activeIndex}

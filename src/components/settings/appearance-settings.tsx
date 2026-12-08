@@ -9,10 +9,11 @@ import {
 	readThemePreference,
 	saveThemePreference,
 	THEME_CHANGED_EVENT,
-	type StylePreference,
+	STYLE_OPTIONS,
 	type ThemePreference,
 } from "@/components/theme-utils";
 import { useStylePreference } from "@/components/use-style-preference";
+import { LayoutSettings } from "@/components/settings/layout-settings";
 import {
 	ASSISTANT_DETAIL_PREFERENCE,
 	ASSISTANT_LAYOUT_PREFERENCE,
@@ -57,12 +58,6 @@ function getThemeSnapshot(): ThemePreference {
 	return sessionPreference ?? readThemePreference();
 }
 
-const STYLE_OPTIONS: { value: StylePreference; label: string }[] = [
-	{ value: "kite", label: "Kite" },
-	{ value: "lavender", label: "Kite classic" },
-	{ value: "classic", label: "Classic" },
-];
-
 export function AppearanceSettings() {
 	return (
 		<SettingsCard>
@@ -84,6 +79,7 @@ export function AppearanceSettings() {
 					</p>
 				</SettingRows>
 			</SettingsCardSection>
+			<LayoutSettings />
 			<SettingsCardSection
 				title="Foldable screens"
 				description="How the message list and reader follow a foldable phone or tablet. This choice is kept in this browser."

@@ -3,6 +3,8 @@ import type { LayoutLabelColor, LayoutLabelColors, LayoutPreferences } from "./l
 
 /** The sizes the resizable message list accepts (`message-split-layout.tsx`). */
 export const LIST_WIDTH_LIMITS = { min: 250, max: 1200 };
+/** The classic list width, written down for everyone: on its own it does not say that someone chose it. */
+export const LIST_WIDTH_FALLBACK = 360;
 export const LIST_HEIGHT_LIMITS = { min: 120, max: 1200 };
 
 const READING_PANES = new Set(["none", "right", "below"]);

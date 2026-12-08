@@ -31,12 +31,15 @@ export function isColumnWidthChosen(userId: string | null, column: ColumnWidthPr
 	}
 }
 
+/**
+ * Marks a size as set by hand, or takes the mark back. Taking it back touches only the account's own mark when an
+ * account is named: the device's mark may be another account's choice.
+ */
 export function setColumnWidthChosen(userId: string | null, column: ColumnWidthPreference, chosen: boolean) {
 	try {
-		for (const key of columnWidthChosenKeys(column, userId)) {
-			if (chosen) localStorage.setItem(key, "true");
-			else localStorage.removeItem(key);
-		}
+		const keys = columnWidthChosenKeys(column, userId);
+		if (chosen) for (const key of keys) localStorage.setItem(key, "true");
+		else localStorage.removeItem(keys[keys.length - 1]!);
 	} catch {
 		// Storage can be unavailable; the choice still applies to this page.
 	}

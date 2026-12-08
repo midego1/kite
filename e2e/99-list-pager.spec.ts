@@ -1,7 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, openMessage, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
+import {
+	apiContext,
+	openMessage,
+	postInbound,
+	suppressMailboxTour,
+	uniqueToken,
+	waitForMessage,
+} from "./support/helpers";
 
 test.use({ storageState: STORAGE_STATE });
 
@@ -104,4 +111,34 @@ test("a list without a section label shows the pager in a slim row", async ({ pa
 	await page.getByRole("main").getByRole("checkbox").nth(1).check();
 	await expect(next(page)).toBeHidden();
 	await shot(page, "selection-state");
+});
+
+// 200% zoom: under 500px of height the whole glass column scrolls instead of the list, and it needs the same clearance.
+test("in a short glass window a row reached by keyboard lands below the pager, not under it", async ({ page }) => {
+	const api = await apiContext(STORAGE_STATE);
+	await deliverMany(api, `Short pager ${uniqueToken()}`, 28);
+	await api.dispose();
+	await suppressMailboxTour(page);
+	await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+	await page.setViewportSize({ width: 640, height: 400 });
+	await page.goto("/inbox?inbox=glass&view=list");
+	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
+	await expect(next(page)).toBeAttached({ timeout: 60_000 });
+	await settled(page);
+
+	const column = page.locator(".glass-list[data-selection-scope]");
+	const links = column.locator("[data-message-row] a[href]");
+	await links.nth(9).focus();
+	await expect(links.nth(9)).toBeFocused();
+	// The row above is put at the very top of the column, where the pager floats over it.
+	await links.nth(8).evaluate((link) => {
+		const scroller = link.closest<HTMLElement>("[data-selection-scope]")!;
+		scroller.scrollTop += link.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+	});
+	const bar = (await column.locator("[data-list-bar]").boundingBox())!;
+	expect((await links.nth(8).boundingBox())!.y).toBeLessThan(bar.y + bar.height - 1);
+
+	await page.keyboard.press("ArrowUp");
+	await expect(links.nth(8)).toBeFocused();
+	await expect.poll(async () => (await links.nth(8).boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
 });

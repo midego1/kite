@@ -159,21 +159,15 @@ export function MailboxLane(props: MailboxLaneProps) {
 			depth="middle"
 			className="glass-lane glass-list"
 			data-lane={mailbox.id}
-			// The head names the lane and its list, so the address is said once.
+			// The head names the lane and its list, so the address is said once. Only the lane is described by the name
+			// and the count: on the list too they would be announced twice.
 			aria-labelledby={titleId}
 			aria-describedby={describedBy}
 			aria-busy={loading || undefined}
 		>
 			<LaneHead mailbox={mailbox} headCount={headCount} titleId={titleId} nameId={nameId} countId={countId} />
 			<div ref={scrollRef} className="glass-lane-scroll" data-density={density}>
-				<div
-					ref={listRef}
-					role="list"
-					data-lane-list=""
-					aria-labelledby={titleId}
-					aria-describedby={describedBy}
-					className="outline-none"
-				>
+				<div ref={listRef} role="list" data-lane-list="" aria-labelledby={titleId} className="outline-none">
 					{messages.map((message) => (
 						<MessageListRow
 							key={message.id}

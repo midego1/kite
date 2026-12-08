@@ -128,6 +128,7 @@ function SearchBox({ initial, onSearch }: { initial: string; onSearch: (query: s
 			<Input
 				type="search"
 				aria-label="Search My Drive"
+				data-search-field=""
 				placeholder="Search My Drive"
 				value={value}
 				onChange={(event) => setValue(event.target.value)}

@@ -136,6 +136,31 @@ test.describe("interface language", () => {
 		await signedOut.close();
 	});
 
+	test("/ and the command center's Search reach the search field in Dutch, in both designs", async ({ browser }) => {
+		for (const design of ["classic", "glass"]) {
+			const page = await openBrowser(browser, "en-US", "nl");
+			await page.addInitScript((value) => localStorage.setItem("kite-inbox-design", value), design);
+			await page.goto("/inbox");
+			const search = page.getByTestId("mail-search-panel").locator("input");
+			await expect(search).toHaveAttribute("placeholder", /^Mail doorzoeken/);
+			// The key does nothing until the account's shortcut setting has loaded.
+			await expect(async () => {
+				await page.keyboard.press("/");
+				await expect(search).toBeFocused({ timeout: 500 });
+			}).toPass();
+			await expect(search).toHaveValue("");
+			if (design === "classic") {
+				await search.blur();
+				await page
+					.getByTestId("reading-pane-empty")
+					.getByRole("button", { name: /^Zoeken/ })
+					.click();
+				await expect(search).toBeFocused();
+			}
+			await page.context().close();
+		}
+	});
+
 	test("English downloads no catalog, and an Arabic reader fetches only theirs", async ({ browser }) => {
 		const catalogs = (urls: string[]) => urls.filter((url) => /locales[/_-]|\/(nl|ar)[-.][\w-]*\.js/.test(url));
 		const english = await openBrowser(browser, "en-US");

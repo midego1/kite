@@ -432,3 +432,33 @@ test("an action waiting for the drawer is dropped when the window leaves the dra
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
+
+// Last: the width set here follows the account into later pages.
+test("on a wide window the list takes the design's width until someone sets one, the classic default too", async ({
+	browser,
+}) => {
+	const { page, errors } = await openPage(browser, { width: 1700 });
+	const panel = page.locator("#kite-message-list-panel");
+	const width = async () => Math.round((await panel.boundingBox())!.width);
+	await page.goto("/inbox");
+	// Whatever mail the tests above left in the Inbox.
+	const rows = list(page).locator("[data-message-row]");
+	await expect(rows.first()).toBeVisible({ timeout: 60_000 });
+	await expect.poll(width).toBeGreaterThan(500);
+
+	const handle = (await page.getByRole("separator", { name: "Resize message list" }).boundingBox())!;
+	const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2];
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x - ((await width()) - 360), y, { steps: 8 });
+	await page.mouse.up();
+	await expect.poll(width).toBe(360);
+	await expect
+		.poll(async () => ((await (await user.api.get("/api/settings/layout")).json()) as { layout?: object }).layout)
+		.toMatchObject({ listWidth: 360 });
+	await page.reload();
+	await expect(rows.first()).toBeVisible();
+	await expect.poll(width).toBe(360);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});

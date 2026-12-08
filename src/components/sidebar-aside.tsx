@@ -7,16 +7,17 @@ import { dropDrawerHandoff, runDrawerHandoff } from "./glass/drawer-handoff-util
 import { GlassSheet } from "./glass/glass-sheet";
 import { useGlassInbox } from "./glass/use-glass-inbox";
 import { Sheet, SheetContent, SheetTitle } from "./ui/sheet";
+import { holdMenuButtonFocus, menuButton } from "./menu-button-focus";
 import { useSidebar } from "./sidebar-state";
 import { useT } from "@/lib/i18n/use-t";
 
 // The sheet opens from a menu button outside its Root, so focus goes back there on close. A phone's header, a list's
 // header and the reader's toolbar can each carry one; the one on screen is the one that was used. A hidden list stays
 // mounted and inert, with its button still laid out.
-const menuButton = () =>
-	[...document.querySelectorAll<HTMLElement>("[data-mobile-menu]")].find(
-		(button) => button.getClientRects().length && !button.closest("[inert]"),
-	) ?? null;
+function afterClose() {
+	holdMenuButtonFocus();
+	runDrawerHandoff();
+}
 
 /**
  * The sidebar column; as an overlay a Sheet that slides in from the start of the line. The sheet stays in place in the
@@ -41,7 +42,7 @@ export function SidebarAside({ children, className }: { children: ReactNode; cla
 				<SheetContent
 					portal={false}
 					returnFocusTo={menuButton}
-					afterReturnFocus={runDrawerHandoff}
+					afterReturnFocus={afterClose}
 					side="start"
 					closeLabel="Close menu"
 					aria-describedby={undefined}

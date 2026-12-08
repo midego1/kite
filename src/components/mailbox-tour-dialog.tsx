@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useT } from "@/lib/i18n/use-t";
 import { visibleMailboxTourSteps } from "./mailbox-tour-steps";
@@ -11,6 +12,7 @@ import {
 	fetchMailboxTourDismissed,
 	MAILBOX_TOUR_QUERY,
 	MAILBOX_TOUR_REPLAY_EVENT,
+	requestMailboxTourReplay,
 	saveMailboxTourDismissed,
 } from "./mailbox-tour-query";
 
@@ -58,6 +60,8 @@ export function MailboxTourDialog({ assistantAvailable }: { assistantAvailable: 
 		window.addEventListener(MAILBOX_TOUR_REPLAY_EVENT, onReplay);
 		return () => window.removeEventListener(MAILBOX_TOUR_REPLAY_EVENT, onReplay);
 	}, [eligible]);
+
+	usePaletteSource("tour", eligible ? { replay: requestMailboxTourReplay } : null, String(eligible));
 
 	if (!eligible) return null;
 

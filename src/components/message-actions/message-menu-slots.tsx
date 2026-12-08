@@ -20,7 +20,14 @@ export function useMessageMenuSlots(
 	context: MessageSlotContext,
 	opened: boolean,
 	closeMenu: () => void,
-): { items: ReactNode; overlays: ReactNode } {
+): {
+	items: ReactNode;
+	overlays: ReactNode;
+	/** The declared entries, whether or not their code has loaded, for the command palette. */
+	slots: ReturnType<typeof listMessageSlots>;
+	/** Opens an entry's dialog without the menu, loading its code first. */
+	open: (slotId: string) => void;
+} {
 	const t = useT();
 	const { modules } = useModules();
 	const slots = useMemo(() => listMessageSlots(CLIENT_MODULES, modules, "message-menu"), [modules]);
@@ -31,7 +38,14 @@ export function useMessageMenuSlots(
 	const ready = slots.flatMap((slot) => (loaded[slot.id] ? [{ slot, entry: loaded[slot.id] }] : []));
 	const { messageId, mailboxId } = context;
 
+	const open = (slotId: string) => {
+		setEverOpened(true);
+		setOpenOverlay(slotId);
+	};
+
 	return {
+		slots,
+		open,
 		items:
 			ready.length > 0 ? (
 				<>

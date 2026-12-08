@@ -155,6 +155,7 @@ export function SectionNav({ mode: modeProp }: { mode?: NavMode }) {
 						type="search"
 						value={query}
 						onChange={(event) => setQuery(event.target.value)}
+						data-search-field=""
 						placeholder={`Search ${title.toLowerCase()}`}
 						aria-label={`Search ${title.toLowerCase()}`}
 						className="min-w-0 flex-1 bg-transparent text-neutral-900 outline-none! border-none! shadow-none! p-0 placeholder:text-neutral-500"

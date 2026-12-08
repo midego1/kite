@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import clsx from "clsx";
 import { Copy, Languages, RefreshCw, Sparkles, X } from "lucide-react";
 import { AiErrorNotice } from "@/components/agent/ai-error-notice";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { SummaryPoint, SummaryScope, SummaryState } from "@/lib/agent/summaries/summary-types";
@@ -189,6 +190,16 @@ function heading(scope: SummaryScope | undefined): string {
 	return scope === "thread" ? t("AI Summary of this conversation") : t("AI Summary of this message");
 }
 
+/** Offers the toolbar's Summarize to the command palette, under the same conditions. */
+function useSummaryPaletteSource(controller: ThreadSummaryController) {
+	const offered = canSummarize(controller.state) && controller.busy === null && !controller.blocked;
+	usePaletteSource(
+		"summary",
+		{ scope: controller.scope, summarize: offered ? () => controller.summarize() : null },
+		`${controller.scope}|${offered}`,
+	);
+}
+
 /**
  * The summary card at the top of the reader, in the style of the automatic-reading "AI Summary" box: the
  * overview and its points, greyed with Summarize again when the conversation changed since, the translation
@@ -198,6 +209,7 @@ export function ThreadSummaryCard({ controller }: { controller: ThreadSummaryCon
 	const t = useT();
 	const [original, setOriginal] = useState(false);
 	const { state, busy, error, hidden } = controller;
+	useSummaryPaletteSource(controller);
 	const summary = state?.summary ?? null;
 	if (hidden || (!summary && !error && busy !== "summarize")) return null;
 	const shown: Shown | null = (!original && state?.translation) || summary;

@@ -127,6 +127,14 @@ test("a booking page keeps its brand in place while it loads, and the time zone 
 			field: getComputedStyle(trigger.parentElement!).borderTopWidth,
 		}));
 		expect(outlines).toEqual({ trigger: "0px", field: "1px" });
+
+		// The hidden copy that sizes the field to its longest zone is wider than the field on a narrow phone.
+		for (const width of [320, 340]) {
+			await page.setViewportSize({ width, height: 700 });
+			await page.reload();
+			await expect(page.getByRole("combobox", { name: "Time zone" })).toBeVisible();
+			expect(await fitsWidth(page), `${width}px`).toBe(true);
+		}
 	} finally {
 		await visitor.close();
 		await host.api.dispose();

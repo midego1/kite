@@ -60,9 +60,12 @@ const PREVIEW_AGENTS = [
 	"WhatsApp",
 	"TelegramBot",
 ];
-const OPEN_PATHS = ["/", "/social-preview.jpg"];
+// `?` is literal in a rule, so `/?` opens the home page shared with a query string and nothing under it.
+const OPEN_PATHS = ["/", "/?utm_source=chat", "/social-preview.jpg"];
 const CLOSED_PATHS = [
 	"/inbox",
+	"/inbox?mailbox=1",
+	"/c/admin?ref=chat",
 	"/book/user/event",
 	"/c/admin",
 	"/c/admin/call",

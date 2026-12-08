@@ -59,40 +59,48 @@ Disallow: /
 # preview picture, nothing else: no shared file, booking page or mail.
 User-agent: Twitterbot
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: LinkedInBot
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: Slackbot
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: facebookexternalhit
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: Facebot
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: Discordbot
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: WhatsApp
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /
 
 User-agent: TelegramBot
 Allow: /$
+Allow: /?
 Allow: /social-preview.jpg$
 Disallow: /

@@ -40,6 +40,7 @@ import { processAppendSent } from "@/lib/external-accounts/submit";
 import { isAppendSentMessage } from "@/lib/external-accounts/submit-utils";
 import { isInboundQueueMessage, isWebhookRetryMessage } from "../worker-utils";
 import { createNodeRuntime } from "./runtime/env";
+import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
 import { applyMigrations } from "./runtime/migrate";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
@@ -103,57 +104,60 @@ async function main() {
 	const handle = app.getRequestHandler();
 	await app.prepare();
 
-	const server = createServer((request, response) => {
-		if ((request.url ?? "").startsWith("/api/")) {
-			const trace = createTraceContext(headerValue(request, "traceparent"));
-			request.headers.traceparent = trace.traceparent;
-			response.setHeader("traceparent", trace.traceparent);
-			const started = performance.now();
-			response.once("finish", () =>
-				logRequestCompleted(logger, {
-					traceId: trace.traceId,
-					spanId: trace.spanId,
-					status: response.statusCode,
-					durationMs: Math.round(performance.now() - started),
-				}),
-			);
-		}
-		const clientIp = resolveClientIp({
-			trustProxy,
-			socketAddress: request.socket.remoteAddress,
-			cfConnectingIp: headerValue(request, "cf-connecting-ip"),
-			forwardedFor: headerValue(request, "x-forwarded-for"),
-		});
-		// Application code reads these headers for rate limits and audit logs.
-		request.headers["cf-connecting-ip"] = clientIp;
-		request.headers["x-forwarded-for"] = clientIp;
-		delete request.headers["x-real-ip"];
+	const server = createServer(
+		{ maxHeaderSize: resolveMaxHeaderSize(process.env.MAX_HTTP_HEADER_SIZE) },
+		(request, response) => {
+			if ((request.url ?? "").startsWith("/api/")) {
+				const trace = createTraceContext(headerValue(request, "traceparent"));
+				request.headers.traceparent = trace.traceparent;
+				response.setHeader("traceparent", trace.traceparent);
+				const started = performance.now();
+				response.once("finish", () =>
+					logRequestCompleted(logger, {
+						traceId: trace.traceId,
+						spanId: trace.spanId,
+						status: response.statusCode,
+						durationMs: Math.round(performance.now() - started),
+					}),
+				);
+			}
+			const clientIp = resolveClientIp({
+				trustProxy,
+				socketAddress: request.socket.remoteAddress,
+				cfConnectingIp: headerValue(request, "cf-connecting-ip"),
+				forwardedFor: headerValue(request, "x-forwarded-for"),
+			});
+			// Application code reads these headers for rate limits and audit logs.
+			request.headers["cf-connecting-ip"] = clientIp;
+			request.headers["x-forwarded-for"] = clientIp;
+			delete request.headers["x-real-ip"];
 
-		const url = parse(request.url ?? "/", true);
-		if (
-			requiresCsrfCheck(request.method ?? "GET", url.pathname ?? "/") &&
-			!isBrowserRequestAllowed(request, env.APP_URL)
-		) {
-			response.writeHead(403, { "Content-Type": "application/json" });
-			response.end(JSON.stringify({ error: "Cross-site request blocked" }));
-			return;
-		}
-		if (!isDocumentPath(url.pathname ?? "/")) {
-			void handle(request, response, url);
-			return;
-		}
-		void storageConnectOrigins(env).then((connectSources) => {
-			// Next reads the nonce from the request's CSP header; the root layout reads x-nonce.
-			const nonce = dev ? undefined : createCspNonce();
-			const policy = buildContentSecurityPolicy({ nonce, dev, connectSources });
-			request.headers["content-security-policy"] = policy;
-			if (nonce) request.headers["x-nonce"] = nonce;
-			else delete request.headers["x-nonce"];
-			response.setHeader("Content-Security-Policy", policy);
-			response.setHeader("Cross-Origin-Opener-Policy", DOCUMENT_OPENER_POLICY);
-			return handle(request, response, url);
-		});
-	});
+			const url = parse(request.url ?? "/", true);
+			if (
+				requiresCsrfCheck(request.method ?? "GET", url.pathname ?? "/") &&
+				!isBrowserRequestAllowed(request, env.APP_URL)
+			) {
+				response.writeHead(403, { "Content-Type": "application/json" });
+				response.end(JSON.stringify({ error: "Cross-site request blocked" }));
+				return;
+			}
+			if (!isDocumentPath(url.pathname ?? "/")) {
+				void handle(request, response, url);
+				return;
+			}
+			void storageConnectOrigins(env).then((connectSources) => {
+				// Next reads the nonce from the request's CSP header; the root layout reads x-nonce.
+				const nonce = dev ? undefined : createCspNonce();
+				const policy = buildContentSecurityPolicy({ nonce, dev, connectSources });
+				request.headers["content-security-policy"] = policy;
+				if (nonce) request.headers["x-nonce"] = nonce;
+				else delete request.headers["x-nonce"];
+				response.setHeader("Content-Security-Policy", policy);
+				response.setHeader("Cross-Origin-Opener-Policy", DOCUMENT_OPENER_POLICY);
+				return handle(request, response, url);
+			});
+		},
+	);
 
 	const wss = new WebSocketServer({ noServer: true });
 	server.on("upgrade", (request, socket, head) => {

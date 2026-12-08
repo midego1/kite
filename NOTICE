@@ -17,6 +17,12 @@ The sender authentication policy (src/lib/spam/engine.ts, src/lib/spam/dmarc-pol
 the SMTP listener's limits and SPF/DKIM/DMARC checks (server/runtime/smtp*.ts) are adapted from
 Mailflare commits 43d656a, c824aeb, ec8cb0d and 36b3bed by Hieu Nguyen (AGPL-3.0).
 
+The bug and speed fixes recorded in docs/upstream/mailflare-bugfixes-2026-12-08.md (the relay's
+ASCII header map, daily planner statistics, Resend's receiving MX host, mboxrd quoting, the
+self-hosted header limit and JMAP Email/get by primary key) are adapted from Mailflare commits
+b33fc54 and 47eb90a by Furkan OZKAN, 12f7e9d and f26f53d by Carl Mercier, 48ed51c by Manoel Victor,
+1d3b80a by Synvoya and 18570d6 by Arda Zeybek (AGPL-3.0).
+
 The escaped-quote and backslash handling in display-name address parsing
 (src/lib/email/address.ts) is adapted from Mailflare commit e7d2146 by Hieu Nguyen (AGPL-3.0).
 

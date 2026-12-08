@@ -2374,10 +2374,12 @@ const SHOTS: Shot[] = [
 		theme: "light",
 		viewport: { width: 1200, height: 900 },
 		open: async (page) => {
+			// The answer is faked, so the capture changes nothing for the install it runs against.
+			await page.route("**/api/admin/inbox-default", (route) =>
+				route.fulfill({ json: { design: "glass", migrationPending: false } }),
+			);
 			await page.goto("/general");
 			const select = page.getByRole("combobox", { name: "Default inbox design for new accounts" });
-			await expect(select).toBeEnabled();
-			await chooseOption(select, "glass");
 			await expect(select).toBeEnabled();
 			await page.mouse.move(0, 0);
 			// The innermost element holding both the card's title and its select: the card.

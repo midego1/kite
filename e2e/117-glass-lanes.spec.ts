@@ -306,33 +306,19 @@ test("choosing one mailbox in the rail returns to its list", async ({ browser })
 	await page.context().close();
 });
 
-test("choosing a mailbox in the rail from a user folder opens its list", async ({ browser }) => {
-	const created = await user.api.post("/api/folders", { data: { mailboxId: ids[1], name: `Lane folder ${token}` } });
-	expect(created.ok(), await created.text()).toBe(true);
-	const folder = (await created.json()) as { id: string };
-	const { page } = await openPage(browser);
-	await openLanes(page);
-	await page.goto(`/folders/${folder.id}`);
-	await expect(page.locator("[data-glass-collection]")).toBeVisible({ timeout: 60_000 });
-	await page
-		.locator('[data-glass-sheet="far"]')
-		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
-		.click();
-	await expect(page).toHaveURL(/\/inbox/);
-	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
-	await expect(row(page, `${token} desk one`)).toBeVisible();
-	await expect(lanes(page)).toHaveCount(0);
-	await page.context().close();
-});
-
-/** A user folder of the second mailbox, reached with Side by side as the stored view. */
+/** A user folder of the second mailbox, reached from Side by side with it as the account's stored view. */
 async function openFolderWithLanesStored(page: Page, name: string) {
 	const created = await user.api.post("/api/folders", { data: { mailboxId: ids[1], name: `${name} ${token}` } });
 	expect(created.ok(), await created.text()).toBe(true);
 	const folder = (await created.json()) as { id: string };
+	// The lanes choose All mailboxes. Their `?view=lanes` lasts one page load, so the view is also saved as the switch
+	// saves it; without that the folder would already read "list" and the tests would prove nothing.
 	await openLanes(page);
+	const stored = await user.api.patch("/api/settings/layout", { data: { layout: { inboxView: "lanes" } } });
+	expect(stored.ok(), await stored.text()).toBe(true);
 	await page.goto(`/folders/${folder.id}`);
 	await expect(page.locator("[data-glass-collection]")).toBeVisible({ timeout: 60_000 });
+	await expect(page.locator("html")).toHaveAttribute("data-inbox-view", "lanes");
 }
 
 async function expectOneMailboxList(page: Page) {
@@ -341,6 +327,18 @@ async function expectOneMailboxList(page: Page) {
 	await expect(lanes(page)).toHaveCount(0);
 	await expect(page.locator("html")).toHaveAttribute("data-inbox-view", "list");
 }
+
+test("choosing a mailbox in the rail from a user folder opens its list", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openFolderWithLanesStored(page, "Lane folder");
+	await page
+		.locator('[data-glass-sheet="far"]')
+		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
+		.click();
+	await expectOneMailboxList(page);
+	await expect(row(page, `${token} desk one`)).toBeVisible();
+	await page.context().close();
+});
 
 test("choosing a mailbox in the account menu from a user folder opens its list", async ({ browser }) => {
 	const { page } = await openPage(browser);

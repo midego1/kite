@@ -1,6 +1,6 @@
 ### Added
 
-- The owner can choose which inbox design new accounts start with, under [Admin → General](/general); existing accounts keep theirs. It needs a database update from the [Admin overview](/admin).
+- The owner can choose which inbox design new accounts start with, under [Admin → General](/general); existing accounts keep theirs. It needs a database update from the [Admin overview](/admin) ([how to update](https://github.com/midego1/kite/blob/main/docs/deployment.md#updating-kite)).
   ![The setting for the inbox design that new accounts start with](/changelog/2026-12-08-new-inbox-default.webp)
 
 ### Fixed

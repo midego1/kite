@@ -3,7 +3,6 @@ import { requireSessionAdmin } from "@/lib/api/auth";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
-import { createAuditLog } from "@/lib/mailboxes/audit";
 import { readDefaultInboxDesign, saveDefaultInboxDesign } from "@/lib/preferences/default-inbox-design";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -32,12 +31,6 @@ export async function PUT(request: Request) {
 			{ error: "Apply the pending database update first", code: "MIGRATION_PENDING" },
 			{ status: 409 },
 		);
-	await saveDefaultInboxDesign(db, design);
-	if (current.design !== design)
-		await createAuditLog(env, {
-			actorUserId: auth.user.id,
-			action: "inbox.default_design_changed",
-			metadata: { design },
-		});
+	await saveDefaultInboxDesign(db, design, current.design === design ? null : auth.user.id);
 	return Response.json(await readDefaultInboxDesign(db), { headers: NO_STORE });
 }

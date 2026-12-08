@@ -1,8 +1,10 @@
 import { eq, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
+import { auditLogs } from "@/db/schema";
 import { inboxDefaultSettings } from "@/db/schema/inbox-default";
 import { userPreferences } from "@/db/schema/user-preferences";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
+import { newId } from "@/lib/ids";
 import type { LayoutInboxDesign } from "./layout-types";
 
 export type DefaultInboxDesignSetting = {
@@ -32,12 +34,33 @@ export async function readDefaultInboxDesign(db: AppDatabase): Promise<DefaultIn
 	}
 }
 
-export async function saveDefaultInboxDesign(db: AppDatabase, design: LayoutInboxDesign): Promise<void> {
+/**
+ * `changedBy` names the admin who changes the design: the audit row then goes into the same batch as the setting, so
+ * neither is kept without the other.
+ */
+export async function saveDefaultInboxDesign(
+	db: AppDatabase,
+	design: LayoutInboxDesign,
+	changedBy: string | null = null,
+): Promise<void> {
 	const values = { defaultInboxDesign: design, updatedAt: new Date() };
-	await db
+	const save = db
 		.insert(inboxDefaultSettings)
 		.values({ id: "default", ...values })
 		.onConflictDoUpdate({ target: inboxDefaultSettings.id, set: values });
+	if (!changedBy) {
+		await save;
+		return;
+	}
+	await db.batch([
+		save,
+		db.insert(auditLogs).values({
+			id: newId("aud"),
+			actorUserId: changedBy,
+			action: "inbox.default_design_changed",
+			metadata: JSON.stringify({ design }),
+		}),
+	]);
 }
 
 /**

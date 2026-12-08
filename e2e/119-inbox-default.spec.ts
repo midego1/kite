@@ -64,6 +64,19 @@ test("the choice applies to accounts created afterwards and to no one else", asy
 	for (const account of [before, after, later]) await account.api.dispose();
 });
 
+test("a setting that cannot be loaded says so and can be tried again", async ({ page }) => {
+	await page.route("**/api/admin/inbox-default", (route) => route.fulfill({ status: 500, json: { error: "no" } }));
+	await page.goto("/general");
+	const failed = page.getByRole("alert").filter({ hasText: "Could not load the default inbox design" });
+	await expect(failed).toBeVisible({ timeout: 60_000 });
+	const select = page.getByRole("combobox", { name: "Default inbox design for new accounts" });
+	await expect(select).toHaveCount(0);
+	await page.unroute("**/api/admin/inbox-default");
+	await page.getByRole("main").getByRole("button", { name: "Try again" }).click();
+	await expect(select).toBeEnabled();
+	await expectSelectValue(select, "classic");
+});
+
 test("only the primary admin may read or change it", async () => {
 	const member = await createSignedInAccount(admin, `plain${uniqueToken().slice(-8)}`, "admin");
 	expect((await member.api.get("/api/admin/inbox-default")).status()).toBe(403);

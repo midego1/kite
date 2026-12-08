@@ -84,6 +84,26 @@ test("glass applies only to accounts created after it is set, and never over a c
 	assert.equal(await layoutOf(db, "later"), null);
 });
 
+test("a change and its audit row are saved together or not at all", async (t) => {
+	const { sqlite, db } = await database(t);
+	addUser(sqlite, "owner");
+	const audited = () =>
+		sqlite.db
+			.prepare("SELECT actor_user_id, metadata FROM audit_logs WHERE action = 'inbox.default_design_changed'")
+			.all()
+			.map((row) => ({ ...row }));
+
+	await saveDefaultInboxDesign(db, "glass", "owner");
+	assert.deepEqual(audited(), [{ actor_user_id: "owner", metadata: '{"design":"glass"}' }]);
+	// Saving what is already there names no one, so nothing is added.
+	await saveDefaultInboxDesign(db, "glass");
+	assert.equal(audited().length, 1);
+
+	sqlite.db.exec("DROP TABLE audit_logs");
+	await assert.rejects(saveDefaultInboxDesign(db, "classic", "owner"));
+	assert.equal((await readDefaultInboxDesign(db)).design, "glass", "the setting rolled back with its audit row");
+});
+
 test("before migration 0117 the default reads as classic and creating an account is not disturbed", async (t) => {
 	const { sqlite, db } = await database(t, preDirectory);
 	assert.deepEqual(await readDefaultInboxDesign(db), { design: "classic", migrationPending: true });

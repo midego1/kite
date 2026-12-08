@@ -60,7 +60,8 @@ const PREVIEW_AGENTS = [
 	"WhatsApp",
 	"TelegramBot",
 ];
-// `?` is literal in a rule, so `/?` opens the home page shared with a query string and nothing under it.
+// `?` is literal in a rule, so `/?*` opens the home page shared with a query string and nothing under it. It must not
+// be written `/?`: see the naive parser below.
 const OPEN_PATHS = ["/", "/?utm_source=chat", "/social-preview.jpg"];
 const CLOSED_PATHS = [
 	"/inbox",
@@ -89,6 +90,29 @@ test("everyone else, search and AI crawlers included, stays out of every path", 
 	const others = ["SomeBot", "Googlebot", "Bingbot", "GPTBot", "ClaudeBot", "Meta-ExternalAgent", "CCBot"];
 	for (const agent of others) {
 		for (const path of [...OPEN_PATHS, ...CLOSED_PATHS]) assert.equal(allowed(agent, path), false, `${agent} ${path}`);
+	}
+});
+
+// Parsers such as Python's urllib.robotparser read a rule as a URL, which drops an empty `?` or `#`, then percent-encode
+// it and let the first rule that is a plain prefix of the path win. There `Allow: /?` becomes `Allow: /`: everything.
+const quote = (text) =>
+	text
+		.split("/")
+		.map((part) =>
+			encodeURIComponent(part).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`),
+		)
+		.join("/");
+
+function naivelyAllowed(agent, path) {
+	const rules = groups.filter((group) => group.agents.includes(agent.toLowerCase())).flatMap((group) => group.rules);
+	const rule = rules.find(({ pattern }) => path.startsWith(quote(pattern.replace(/\?(?=#|$)|#$/g, ""))));
+	return rule ? rule.allow : true;
+}
+
+test("a naive prefix parser still keeps the link-preview fetchers out of bookings, shares and mail", () => {
+	for (const agent of PREVIEW_AGENTS) {
+		for (const path of ["/c/admin", "/d/x", "/book/u/e", "/inbox"])
+			assert.equal(naivelyAllowed(agent, path), false, `${agent} ${path}`);
 	}
 });
 

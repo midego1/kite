@@ -133,6 +133,7 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 			<GlassSearchField
 				{...field}
 				ref={inputRef}
+				data-search-field=""
 				placeholder={t("Search mail")}
 				clearLabel={t("Clear search")}
 				onClear={() => setQuery("")}
@@ -176,6 +177,7 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 				<Input
 					{...field}
 					ref={inputRef}
+					data-search-field=""
 					dir="auto"
 					placeholder={showShortcutHints ? t("Search mail (press / to focus)") : t("Search mail")}
 					className={searchPillInputClass}

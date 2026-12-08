@@ -133,6 +133,8 @@ test("a layout maps to the browser storage the views read", () => {
 		["kite-translate-never", "en,de"],
 		["kite-column-width:message-list", "420"],
 		["kite-column-width:message-list:user-1", "420"],
+		["kite-column-width-chosen:message-list", "true"],
+		["kite-column-width-chosen:message-list:user-1", "true"],
 		["kite-column-width:message-list-height", "300"],
 		["kite-column-width:message-list-height:user-1", "300"],
 	]);

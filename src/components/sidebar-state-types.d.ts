@@ -7,6 +7,7 @@ export type SidebarState = {
 	toggle(): void;
 	/** Collapses the sidebar to its icon rail or expands it, and remembers the choice. */
 	setMinimal(minimal: boolean): void;
+	/** A width someone set by hand, which replaces the design's own. */
 	setWidth(width: number): void;
 	/** The sidebar is an overlay that opens from a menu button: on phones, and below 1024px in the glass design. */
 	mobile: boolean;

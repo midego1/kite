@@ -8,6 +8,40 @@ function immediateStorageKey(column: ColumnWidthPreference) {
 	return `kite-column-width:${column}`;
 }
 
+/** The keys that say a column's size was set by hand: for this device, and for the account on it when known. */
+export function columnWidthChosenKeys(column: ColumnWidthPreference, userId: string | null): string[] {
+	const device = `kite-column-width-chosen:${column}`;
+	return userId ? [device, `${device}:${userId}`] : [device];
+}
+
+/**
+ * Whether the size kept for a column is one someone set by hand, so a design's own starting size must not replace it.
+ * A size saved before that was recorded counts unless it is the classic default, which was written for everyone.
+ */
+export function isColumnWidthChosen(userId: string | null, column: ColumnWidthPreference, classicDefault: number) {
+	try {
+		const own = userId ? localStorage.getItem(storageKey(userId, column)) : null;
+		// The account's own size has its own mark; without one the device's size applies, with the device's mark.
+		const [device, account] = columnWidthChosenKeys(column, own === null ? null : userId);
+		if (localStorage.getItem(account ?? device!) === "true") return true;
+		const width = own === null ? readInitialColumnWidth(column, classicDefault, 0, 10_000) : Number(own);
+		return Number.isFinite(width) && width !== classicDefault;
+	} catch {
+		return false;
+	}
+}
+
+export function setColumnWidthChosen(userId: string | null, column: ColumnWidthPreference, chosen: boolean) {
+	try {
+		for (const key of columnWidthChosenKeys(column, userId)) {
+			if (chosen) localStorage.setItem(key, "true");
+			else localStorage.removeItem(key);
+		}
+	} catch {
+		// Storage can be unavailable; the choice still applies to this page.
+	}
+}
+
 /** Where a column's size is kept: for this device, and for the account on this device. */
 export function columnWidthStorageKeys(column: ColumnWidthPreference, userId: string): [string, string] {
 	return [immediateStorageKey(column), storageKey(userId, column)];

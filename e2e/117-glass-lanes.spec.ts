@@ -44,8 +44,15 @@ test.beforeAll(async () => {
 		[1, `${token} desk two`],
 		[3, `${token} bills paid`],
 	];
+	// "desk one" is long, so its reader has to scroll on its own below 1200px.
+	const long = Array.from({ length: 80 }, (_, line) => `Line ${line + 1} of a long message.`).join("\n\n");
 	for (const [index, subject] of mail)
-		await deliverInbound(user.api, { from: `"Outside Sender" <sender@outside.test>`, to: addresses[index]!, subject });
+		await deliverInbound(user.api, {
+			from: `"Outside Sender" <sender@outside.test>`,
+			to: addresses[index]!,
+			subject,
+			...(subject.endsWith("desk one") ? { text: long } : {}),
+		});
 	const { messages } = (await (
 		await user.api.get(`/api/messages?mailboxId=${ids[3]}&status=received&direction=inbound`)
 	).json()) as { messages: { id: string }[] };
@@ -110,12 +117,16 @@ test("the switch and v turn the list into lanes and back, and the choice follows
 	await page.locator("body").press("v");
 	await expect(lanes(page)).toHaveCount(0);
 	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
+	// The first v's save is debounced and may still go out after this waiter is set, so match the second one's value.
 	const savedAgain = page.waitForRequest(
-		(request) => request.url().includes("/api/settings/layout") && request.method() === "PATCH",
+		(request) =>
+			request.url().includes("/api/settings/layout") &&
+			request.method() === "PATCH" &&
+			request.postDataJSON()?.layout?.inboxView === "lanes",
 	);
 	await page.locator("body").press("v");
 	await expect(lanes(page)).toBeVisible();
-	expect((await savedAgain).postDataJSON()).toMatchObject({ layout: { inboxView: "lanes" } });
+	await savedAgain;
 
 	// A reload keeps it, and so does a browser that has only the account's layout.
 	await page.reload();
@@ -175,6 +186,33 @@ test("Left and Right move between lanes, j and k within one", async ({ browser }
 	await expect(row(page, `${token} bills paid`).locator("a[href]")).toBeFocused();
 	await page.keyboard.press("ArrowLeft");
 	await expect(row(page, `${token} desk two`).locator("a[href]")).toBeFocused();
+	// Left and Right belong to the lanes, so Tab and Shift+Tab reach the row's own controls and come back.
+	await page.keyboard.press("Tab");
+	await expect(row(page, `${token} desk two`).locator("button:focus")).toHaveCount(1);
+	await page.keyboard.press("Shift+Tab");
+	await expect(row(page, `${token} desk two`).locator("a[href]")).toBeFocused();
+	await page.context().close();
+});
+
+test("Right into a lane still loading that turns out empty goes on to the next one", async ({ browser }) => {
+	const { page } = await openPage(browser, { width: 1200 });
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		(url) => url.pathname === "/api/messages" && url.searchParams.get("mailboxId") === ids[2],
+		async (route) => {
+			await held;
+			await route.continue();
+		},
+	);
+	await openLanes(page);
+	await expect(lane(page, 2)).toHaveAttribute("aria-busy", "true");
+	await row(page, `${token} desk two`).locator("a[href]").focus();
+	await page.keyboard.press("ArrowRight");
+	release();
+	await expect(row(page, `${token} bills paid`).locator("a[href]")).toBeFocused();
 	await page.context().close();
 });
 
@@ -216,6 +254,22 @@ test("below 1200px an open message takes the lanes' place, and Back returns to t
 	await row(page, `${token} desk one`).locator("a[href]").click();
 	await expect(page.getByRole("heading", { name: `${token} desk one` })).toBeVisible();
 	await expect(lanes(page)).toHaveCount(0);
+	// The reader keeps to the page's height: a long message scrolls in the reader, never the page around it.
+	const reader = page.locator("[data-reader-scroll]");
+	await expect.poll(() => reader.evaluate((element) => element.scrollHeight > element.clientHeight + 100)).toBe(true);
+	const geometry = await reader.evaluate((element) => {
+		let outer = element.parentElement;
+		while (outer && !(outer.scrollHeight > outer.clientHeight + 1 && getComputedStyle(outer).overflowY !== "hidden"))
+			outer = outer.parentElement;
+		return {
+			bottom: element.getBoundingClientRect().bottom,
+			viewport: window.innerHeight,
+			pageScrolls: document.documentElement.scrollHeight > window.innerHeight,
+			outer: outer?.tagName ?? null,
+		};
+	});
+	expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewport);
+	expect(geometry).toMatchObject({ pageScrolls: false, outer: null });
 	await page.getByRole("button", { name: "Back to Inbox" }).first().click();
 	await expect(lanes(page)).toBeVisible();
 
@@ -252,6 +306,25 @@ test("choosing one mailbox in the rail returns to its list", async ({ browser })
 	await page.context().close();
 });
 
+test("choosing a mailbox in the rail from a user folder opens its list", async ({ browser }) => {
+	const created = await user.api.post("/api/folders", { data: { mailboxId: ids[1], name: `Lane folder ${token}` } });
+	expect(created.ok(), await created.text()).toBe(true);
+	const folder = (await created.json()) as { id: string };
+	const { page } = await openPage(browser);
+	await openLanes(page);
+	await page.goto(`/folders/${folder.id}`);
+	await expect(page.locator("[data-glass-collection]")).toBeVisible({ timeout: 60_000 });
+	await page
+		.locator('[data-glass-sheet="far"]')
+		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
+		.click();
+	await expect(page).toHaveURL(/\/inbox/);
+	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
+	await expect(row(page, `${token} desk one`)).toBeVisible();
+	await expect(lanes(page)).toHaveCount(0);
+	await page.context().close();
+});
+
 test("on a phone the lanes are swiped one at a time", async ({ browser }) => {
 	const { page, errors } = await openPage(browser, { width: 390, height: 844, phone: true });
 	await openLanes(page);
@@ -285,6 +358,21 @@ test("on a phone the lanes are swiped one at a time", async ({ browser }) => {
 		await expect.poll(settledOnSecond, { timeout: 5_000 }).toBe(true);
 	}).toPass({ timeout: 45_000 });
 	await expect(row(page, `${token} desk two`)).toBeInViewport();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+// Last, since it archives a message the tests above read.
+test("archiving from the reader goes on to the next message of the same lane", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openLanes(page);
+	await row(page, `${token} desk two`).locator("a[href]").click();
+	await expect(page.getByRole("heading", { name: `${token} desk two` })).toBeVisible();
+	// The reader goes on only once its own neighbours have loaded.
+	await expect(page.getByRole("button", { name: "Older email" })).toBeEnabled();
+	await page.locator("[data-glass-reader]").getByRole("button", { name: "Archive (e)" }).click();
+	await expect(page.getByRole("heading", { name: `${token} desk one` })).toBeVisible();
+	await expect(page).toHaveURL(/\/inbox\/[^/?]+/);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

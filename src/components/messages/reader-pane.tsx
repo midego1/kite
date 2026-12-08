@@ -18,8 +18,8 @@ export const PANEL_CLASS = "rounded-xl border border-neutral-200 shadow-xs";
 
 /**
  * "What's new" from the "Kite was updated" row takes the reader, as opening a message would: it leaves the open
- * message and ends a checkbox selection. Opening a message closes it again, and so does leaving this list, so it
- * never waits in another folder's reader.
+ * message and ends a checkbox selection. Opening a message closes it again, and so does leaving this list
+ * (`useCloseUpdateReaderOnLeave`), so it never waits in another folder's reader.
  */
 export function useUpdateReader(
 	selectedMessageId: string | undefined,
@@ -39,8 +39,15 @@ export function useUpdateReader(
 	useEffect(() => {
 		if (selectedMessageId) closeUpdateReader();
 	}, [selectedMessageId]);
-	useEffect(() => closeUpdateReader, []);
 	return open && !visibleMessageId;
+}
+
+/**
+ * Closes "What's new" when this folder's list is left. It lives in `MessageSplitLayout`, which stays mounted while
+ * `v` swaps the list view and Side by side, so switching the view keeps it open.
+ */
+export function useCloseUpdateReaderOnLeave(listHref: string) {
+	useEffect(() => closeUpdateReader, [listHref]);
 }
 
 /**

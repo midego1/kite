@@ -40,7 +40,7 @@ import { LIST_HEIGHT, LIST_WIDTH, foldHingeStyle, foldListBounds, useFoldSplit }
 import { shownListWidth } from "./glass-list-width-utils";
 import { folderTitle } from "./utils";
 import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } from "./types";
-import { PANEL_CLASS, ReaderPane, useUpdateReader } from "./reader-pane";
+import { PANEL_CLASS, ReaderPane, useCloseUpdateReaderOnLeave, useUpdateReader } from "./reader-pane";
 import { useSideBySideActive } from "./use-side-by-side";
 import { openIdFromPath } from "./message-range-selection-utils";
 import { useSurvivingSelection } from "./use-surviving-selection";
@@ -95,6 +95,7 @@ function pickListSize(sizes: {
  */
 export function MessageSplitLayout({ config }: MessageSplitLayoutProps) {
 	const { active } = useSideBySideActive(config);
+	useCloseUpdateReaderOnLeave(config.hrefPrefix);
 	if (!active) return <ListSplitLayout config={config} />;
 	return (
 		<>

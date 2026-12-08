@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
 import { chooseFromPalette, chooseLayout, type LayoutChoice } from "./support/layout";
+import { closeAssistant } from "./support/assistant";
 
 let subject: string;
 
@@ -169,10 +170,10 @@ test("the list can be shown next to the open assistant", async ({ page }) => {
 
 	// The choice survives a reload while the assistant stays open.
 	await page.reload();
-	await expect(page.getByRole("button", { name: "Close email assistant" })).toBeVisible();
+	await expect(page.locator("#email-assistant-panel")).toBeVisible();
 	await expect(page.getByRole("button", { name: "Hide email list" })).toBeVisible();
 
 	// Closing the assistant keeps the list.
-	await page.getByRole("button", { name: "Close email assistant" }).click();
+	await closeAssistant(page);
 	await expect(page.getByRole("button", { name: "Hide email list" })).toBeVisible();
 });

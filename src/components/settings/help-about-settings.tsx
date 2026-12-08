@@ -37,6 +37,7 @@ function MailboxTourRow() {
 		<>
 			<SettingRow
 				label="Mailbox tour"
+				ownName
 				description="The short walk through the mailbox you saw when you first signed in."
 				control={
 					<Button
@@ -82,6 +83,7 @@ export function HelpAboutSettings() {
 					{shortcutsEnabled && !shortcutsPreferenceLoading && (
 						<SettingRow
 							label="Keyboard shortcuts"
+							ownName
 							description="Press ? on any page to see them."
 							control={
 								<Button type="button" variant="outline" size="sm" onClick={openHelpModal}>
@@ -97,6 +99,7 @@ export function HelpAboutSettings() {
 				<SettingRows>
 					<SettingRow
 						label="What's new"
+						ownName
 						description={`Kite v${BUILD_VERSION_LABEL}`}
 						control={
 							<Button

@@ -3,6 +3,7 @@ import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, setSendingSettings, signIn, uniqueToken } from "./support/helpers";
 import { chooseFromPalette, expectLayoutSettings } from "./support/layout";
 import { chooseOption, expectSelectValue } from "./support/select";
+import { openAssistant } from "./support/assistant";
 
 // The interface direction setting (ROADMAP milestone 1): Left to right and Right to left are stored like the reading
 // layout, Automatic follows the interface language (Arabic only when chosen, e2e/101-interface-language), and <html dir>
@@ -440,9 +441,7 @@ test.describe("a mirrored interface", () => {
 	test("the docked assistant sits on the left and its handle widens it rightward", async ({ page }) => {
 		await page.setViewportSize({ width: 1600, height: 900 });
 		await openInbox(page);
-		await page.getByRole("button", { name: "Open email assistant" }).click();
-		const panel = page.locator("#email-assistant-panel");
-		await expect(panel).toBeVisible();
+		const panel = await openAssistant(page);
 		const handle = page.getByRole("separator", { name: "Resize assistant" });
 		await expect(async () => {
 			const main = await box(page.getByRole("main"));

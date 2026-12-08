@@ -145,8 +145,8 @@ test("folders mark the place, mailboxes filter it, and their counts are the API'
 	await expect(mailbox(page, /Work desk/)).toContainText(`${workUnread} unread`);
 	await expect(mailboxes(page).locator('[aria-pressed="true"]')).toHaveCount(1);
 
-	// Module links sit below the mailboxes in this design.
-	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toBeVisible();
+	// Module pages are reached through the command palette, not the rail.
+	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toHaveCount(0);
 
 	// The mailbox filters the folder on screen rather than leaving it.
 	await folderLink(page, "Sent").click();

@@ -577,7 +577,7 @@
 	"59-assistant-entry-point.spec.ts › Kite AI entry points › the docked assistant is a panel level with the list and the reader": 5200,
 	"59-assistant-entry-point.spec.ts › Kite AI entry points › the entry points stay hidden while the assistant is off": 7700,
 	"59-assistant-entry-point.spec.ts › Kite AI entry points › the reader toolbar button opens and closes the assistant": 9700,
-	"59-assistant-entry-point.spec.ts › Kite AI entry points › the sidebar item opens and closes the assistant, and the list header has no button for it": 6000,
+	"59-assistant-entry-point.spec.ts › Kite AI entry points › with shortcuts off the sidebar item opens and closes the assistant, and the list header has no button": 6000,
 	"59-assistant-entry-point.spec.ts › Kite AI entry points › the sidebar menu scrolls above the pinned bottom group in a short window": 3100,
 	"59-report-spam-confirm.spec.ts › moving mail out of Spam with Not spam asks nothing": 6800,
 	"59-report-spam-confirm.spec.ts › reporting a selection names the count, Cancel changes nothing, and Undo puts every message back": 8600,

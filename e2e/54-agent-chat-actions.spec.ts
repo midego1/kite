@@ -7,6 +7,7 @@ import { askAssistant, chatRequests, firstMailboxId, openAssistantPanel } from "
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel } from "./support/fake-model-types";
 import { openNavFolders } from "./support/nav";
+import { openAssistant } from "./support/assistant";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -107,8 +108,7 @@ test.describe("assistant chat organizes mail through approval and undo", () => {
 		// The chat keeps the outcome: after a reload the card still says it was undone and offers no Undo.
 		await page.reload();
 		const reloaded = page.getByRole("region", { name: "Email assistant" });
-		const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+		await openAssistant(page);
 		await expect(reloaded.getByText("Undone.", { exact: true })).toBeVisible();
 		await expect(reloaded.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
 	});
@@ -202,8 +202,7 @@ test.describe("the external-provider opt-in covers chat", () => {
 			await selectMailbox(page, mailboxId);
 			await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
 			await page.goto("/inbox");
-			const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-			if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+			await openAssistant(page);
 			const panel = page.getByRole("region", { name: "Email assistant" });
 			const notice = panel.getByTestId("external-provider-notice");
 			await expect(notice).toContainText(

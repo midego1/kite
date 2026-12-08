@@ -84,6 +84,7 @@ export function PageSearchInput() {
 					aria-controls={listboxId}
 					aria-activedescendant={activeId}
 					autoComplete="off"
+					data-search-field=""
 					dir="auto"
 					value={query}
 					onChange={(event) => {

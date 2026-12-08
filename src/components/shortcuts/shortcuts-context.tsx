@@ -9,6 +9,7 @@ import type { CommandHandler, CommandParamValues, CoreShortcutChrome, UiCommand 
 import type { ShortcutDefinition, CommandItem } from "./types";
 import { COMMAND_ICONS } from "./command-icons";
 import { useCommandHandlerRegistry } from "./command-handlers";
+import { focusSearchField } from "./focus-search-field";
 import { LazyCommandPalette } from "./command-palette-lazy";
 import { commandParamFields, listCommands, listShortcutBindings, runCommand } from "./command-palette-utils";
 import { useHotkeys } from "./use-hotkeys";
@@ -130,13 +131,7 @@ export function ShortcutsProvider({
 		const chrome: Record<CoreShortcutChrome, () => void> = {
 			togglePalette: () => setIsCommandPaletteOpen((prev) => !prev),
 			toggleHelp: () => setIsHelpModalOpen((prev) => !prev),
-			focusSearch: () => {
-				const searchInput = document.querySelector<HTMLInputElement>('input[placeholder*="Search"]');
-				if (searchInput) {
-					searchInput.focus();
-					searchInput.select();
-				}
-			},
+			focusSearch: focusSearchField,
 			dismiss: () => {
 				setIsCommandPaletteOpen(false);
 				setIsHelpModalOpen(false);

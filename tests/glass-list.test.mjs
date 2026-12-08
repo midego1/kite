@@ -15,6 +15,9 @@ const {
 	withMailKeyHints,
 	glassListWidth,
 	shownListWidth,
+	isColumnWidthChosen,
+	saveColumnWidth,
+	setColumnWidthChosen,
 } = await bundleModules("kite-glass-list-", [
 	["rowReadCounts, readMarkShare, readMarkLabel, readMarkSector", "src/components/messages/glass-row-utils.ts"],
 	["countsLine", "src/components/messages/glass-list-header-utils.ts"],
@@ -22,6 +25,7 @@ const {
 	["holdDrawerHandoff, runDrawerHandoff, dropDrawerHandoff", "src/components/glass/drawer-handoff-utils.ts"],
 	["withMailKeyHints", "src/components/shortcuts/mail-key-hints-utils.ts"],
 	["glassListWidth, shownListWidth", "src/components/messages/glass-list-width-utils.ts"],
+	["isColumnWidthChosen, saveColumnWidth, setColumnWidthChosen", "src/components/column-width-preferences.ts"],
 ]);
 
 test("the read mark fills in eighths, and a partly read conversation never looks read or unread", () => {
@@ -78,18 +82,53 @@ test("a search counts its matches in the folder it looked in", () => {
 	assert.equal(countsLine(search), "3 conversations in Inbox");
 });
 
-test("the glass list widens to the design's share only where the reader keeps room for its tools", () => {
-	assert.equal(glassListWidth(1024), 336);
-	assert.equal(glassListWidth(1200), 360);
-	assert.equal(glassListWidth(1440), 360);
-	assert.equal(glassListWidth(1600), 516);
-	assert.equal(glassListWidth(2560), 560);
-	// A width someone chose, a list above the reader, a hinge and the classic design keep theirs.
-	const chosen = { glass: true, below: false, hinged: false, saved: 500, classicDefault: 360 };
-	assert.equal(shownListWidth(chosen), 500);
-	for (const keeps of [{ glass: false }, { below: true }, { hinged: true }]) {
-		assert.equal(shownListWidth({ ...chosen, saved: 360, ...keeps }), 360);
+test("the glass list starts at the design's width until someone sets one", () => {
+	// What the panes get beside the 260px rail and the gaps, in windows 1200, 1440, 1600 and 2560 pixels wide.
+	assert.equal(glassListWidth(904), 360);
+	assert.equal(glassListWidth(1144), 360);
+	assert.equal(glassListWidth(1304), 512);
+	assert.equal(glassListWidth(2264), 560);
+	const unset = { glass: true, below: false, hinged: false, chosen: false, saved: 360, compact: false, roomWidth: 512 };
+	assert.equal(shownListWidth(unset), 512);
+	assert.equal(shownListWidth({ ...unset, compact: true }), 336);
+	// A width someone set stands, the classic default's included; so do a list above the reader, a hinge and classic.
+	for (const keeps of [{ chosen: true }, { glass: false }, { below: true }, { hinged: true }]) {
+		assert.equal(shownListWidth({ ...unset, ...keeps }), 360);
+		assert.equal(shownListWidth({ ...unset, compact: true, ...keeps }), 360);
 	}
+});
+
+test("a size set by hand is told from one that was only written down", (t) => {
+	const values = new Map();
+	globalThis.window = {};
+	globalThis.localStorage = {
+		getItem: (key) => values.get(key) ?? null,
+		setItem: (key, value) => values.set(key, String(value)),
+		removeItem: (key) => values.delete(key),
+	};
+	t.after(() => {
+		delete globalThis.window;
+		delete globalThis.localStorage;
+	});
+	const chosen = (userId) => isColumnWidthChosen(userId, "sidebar", 260);
+	assert.equal(chosen(null), false);
+	// The default is written for everyone who signs in, so on its own it says nothing.
+	saveColumnWidth("ann", "sidebar", 260);
+	assert.equal(chosen("ann"), false);
+	// Set by hand to exactly the default, it stands.
+	setColumnWidthChosen("ann", "sidebar", true);
+	assert.equal(chosen("ann"), true);
+	assert.equal(chosen(null), true);
+	// An account with no size of its own takes the device's, mark and all; one with its own goes by its own.
+	assert.equal(chosen("ben"), true);
+	saveColumnWidth("ben", "sidebar", 260);
+	assert.equal(chosen("ben"), false);
+	setColumnWidthChosen("ben", "sidebar", false);
+	assert.equal(chosen(null), false);
+	assert.equal(chosen("ann"), true);
+	// A size saved before the mark was kept counts when it is not the default.
+	saveColumnWidth("cy", "sidebar", 300);
+	assert.equal(chosen("cy"), true);
 });
 
 test("an empty list says why: the folder, a folder of one's own, or the search", () => {

@@ -18,10 +18,12 @@ export function RailHeader() {
 	}
 	return (
 		// As an overlay the rail has the sheet's close button over its end corner.
-		<div className={cn("mb-3 flex h-10 items-center gap-2.5 ps-2", mobile && "pe-10")}>
-			<img src={iconUrl} alt="" className="h-7 w-7 shrink-0 rounded-md object-contain" />
-			<span className="min-w-0 flex-1 truncate text-base font-bold">{appName}</span>
-			<CollapseButton />
+		<div className={cn("glass-brand", mobile && "pe-10")}>
+			<img src={iconUrl} alt="" className="glass-brand-mark" />
+			<span className="glass-brand-name">{appName}</span>
+			<span className="glass-brand-toggle">
+				<CollapseButton />
+			</span>
 		</div>
 	);
 }

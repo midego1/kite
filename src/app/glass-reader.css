@@ -57,7 +57,7 @@
 	container: reader / inline-size;
 	min-height: 3.5rem;
 	gap: 0.25rem;
-	padding-inline: 0.625rem;
+	padding-inline: 0.875rem;
 	border-width: 0;
 	background: transparent;
 	box-shadow: 0 1px 0 var(--hair);
@@ -71,6 +71,31 @@
 /* On a phone the actions are below, so the spacer alone pushes previous and next to the end. */
 :root[data-inbox="glass"] .glass-reader-bar [data-reader-nav] {
 	color: var(--ink-2);
+}
+
+/* "3 of 20" before previous and next. The width is held before the number arrives, so nothing moves when it does;
+   it fits four-digit folders. */
+:root[data-inbox="glass"] .glass-reader-position {
+	min-inline-size: 5rem;
+	text-align: end;
+	white-space: nowrap;
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+}
+
+/* A narrow reader beside the list has no room for it; a screen reader still hears it. A phone, whose actions are at
+   the foot of the reader, keeps it. */
+@media (min-width: 768px) {
+	@container reader (max-width: 38.4rem) {
+		:root[data-inbox="glass"] .glass-reader-position {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			min-inline-size: 0;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
 }
 
 :root[data-inbox="glass"] .reader-toolbar {
@@ -94,11 +119,11 @@
 
 :root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
 	gap: 0.4375rem;
-	padding-inline: 0.5625rem;
+	padding-inline: 0.6875rem;
 	border-color: var(--hair-strong);
 	background-color: var(--chip);
 	color: var(--ink);
-	font-size: 0.9375rem;
+	font-size: 0.875rem;
 	font-weight: 500;
 	white-space: nowrap;
 }
@@ -117,11 +142,15 @@
 	opacity: 0.4;
 }
 
-@container reader (max-width: 38.4rem) {
+/* Summarize drops its word before the tools drop theirs: with the position counter, a reader of the usual width
+   would otherwise lose Snooze to the More menu. */
+@container reader (max-width: 52rem) {
 	:root[data-inbox="glass"] .glass-reader-bar :is([data-summarize-button], [data-testid="summarize-ai-off"]) > span {
 		display: none;
 	}
+}
 
+@container reader (max-width: 38.4rem) {
 	:root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
 		width: var(--control);
 		justify-content: center;
@@ -168,6 +197,7 @@
 	padding-block: 0.25rem calc(0.25rem + env(safe-area-inset-bottom));
 	padding-inline: 0.25rem;
 	border-block-start: 1px solid var(--hair);
+	background: var(--row-hover);
 }
 
 :root[data-inbox="glass"] .glass-reader-bottom .reader-toolbar {
@@ -245,6 +275,16 @@
 	padding-inline: 0;
 }
 
+@media (max-width: 1199px) {
+	:root[data-inbox="glass"] .glass-thread {
+		padding-block: 1.5rem 2.5rem;
+	}
+
+	:root[data-inbox="glass"] .glass-thread > * {
+		margin-inline: 1.5rem;
+	}
+}
+
 @container reader (max-width: 32rem) {
 	:root[data-inbox="glass"] .glass-thread > * {
 		margin-inline: 1.5rem;
@@ -252,6 +292,16 @@
 }
 
 @container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-thread > * {
+		margin-inline: 1.25rem;
+	}
+}
+
+@media (max-width: 767px) {
+	:root[data-inbox="glass"] .glass-thread {
+		padding-block: 1.25rem 2rem;
+	}
+
 	:root[data-inbox="glass"] .glass-thread > * {
 		margin-inline: 1rem;
 	}
@@ -289,118 +339,10 @@
 	display: inline-flex;
 	min-width: 0;
 	align-items: center;
-	gap: 0.375rem;
-	font-weight: 600;
-	overflow-wrap: anywhere;
-}
-
-/* ---------- notices and buttons ---------- */
-
-:root[data-inbox="glass"] .glass-notice {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	align-items: center;
-	gap: 0.5rem 0.75rem;
-	margin-block-end: 1rem;
-	padding: 0.625rem 0.75rem;
-	border: 1px solid var(--hair-strong);
-	border-radius: var(--r-ctl);
-	background: var(--notice-wash);
-	color: var(--ink);
-	font-size: 0.9375rem;
-	line-height: 1.5;
-}
-
-:root[data-inbox="glass"] .glass-notice-icon {
-	width: 1.125rem;
-	height: 1.125rem;
-	color: var(--indigo);
-}
-
-:root[data-inbox="glass"] .glass-notice-text {
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-
-:root[data-inbox="glass"] .glass-notice-text > p {
-	display: inline;
-}
-
-:root[data-inbox="glass"] .glass-notice-actions {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.375rem;
-}
-
-:root[data-inbox="glass"] .glass-notice[data-glass-notice="warn"] {
-	border-color: var(--warn);
-	background: var(--warn-wash);
-}
-
-:root[data-inbox="glass"] .glass-notice[data-glass-notice="warn"] :is(.glass-notice-icon, strong) {
-	color: var(--warn);
-}
-
-@container reader (max-width: 32rem) {
-	:root[data-inbox="glass"] .glass-notice {
-		grid-template-columns: auto minmax(0, 1fr);
-	}
-
-	:root[data-inbox="glass"] .glass-notice-actions {
-		grid-column: 2;
-		justify-self: start;
-	}
-}
-
-:root[data-inbox="glass"] .glass-btn {
-	display: inline-flex;
-	max-width: 100%;
-	height: var(--control);
-	align-items: center;
-	justify-content: center;
-	gap: 0.5rem;
-	padding-inline: 0.875rem;
-	border: 1px solid var(--hair-strong);
-	border-radius: var(--r-ctl);
-	background-color: var(--chip);
-	box-shadow: none;
-	color: var(--ink);
-	font-size: 0.9375rem;
+	gap: 0.3125rem;
+	font-family: var(--cond);
 	font-weight: 500;
-	white-space: nowrap;
-	transition: background-color 0.15s;
-}
-
-:root[data-inbox="glass"] .glass-btn:hover:not(:disabled) {
-	background-color: var(--chip-hover);
-	color: var(--ink);
-}
-
-:root[data-inbox="glass"] .glass-btn:disabled {
-	opacity: 0.5;
-}
-
-:root[data-inbox="glass"] .glass-icon-btn {
-	width: var(--control);
-	height: var(--control);
-	border-radius: var(--r-ctl);
-	color: var(--ink-2);
-}
-
-:root[data-inbox="glass"] .glass-icon-btn:hover {
-	background-color: var(--chip-hover);
-	color: var(--ink);
-}
-
-@media (pointer: coarse), (max-width: 767px) {
-	:root[data-inbox="glass"] .glass-btn {
-		height: var(--control-touch);
-	}
-
-	:root[data-inbox="glass"] .glass-icon-btn {
-		width: var(--control-touch);
-		height: var(--control-touch);
-	}
+	overflow-wrap: anywhere;
 }
 
 /* ---------- messages ---------- */
@@ -436,10 +378,12 @@
 :root[data-inbox="glass"] .glass-msg-head dt {
 	color: var(--ink-2);
 	font-size: 0.8125rem;
+	line-height: 1.6;
 }
 
 :root[data-inbox="glass"] .glass-msg-head dd {
-	font-size: 0.9375rem;
+	font-size: 0.875rem;
+	line-height: 1.45;
 	font-variant-numeric: tabular-nums;
 	overflow-wrap: anywhere;
 }
@@ -509,7 +453,7 @@
 }
 
 :root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-snip {
-	font-size: 0.9375rem;
+	font-size: 0.875rem;
 }
 
 :root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-when {
@@ -546,9 +490,87 @@
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0.5rem;
-	margin-block-start: 1.5rem;
+	margin-block-start: 1.25rem;
 	padding-block-start: 1.25rem;
 	border-block-start: 1px solid var(--hair);
+}
+
+/* A message without styles of its own, in plain text, reads like the frame's (email-html-frame-utils.ts). */
+:root[data-inbox="glass"]:not([data-font]) .glass-thread pre.reading-text {
+	max-width: 68ch;
+	margin-inline: 0;
+	font-family: var(--sans);
+	font-size: 1rem;
+	line-height: 1.62;
+}
+
+/* Attachments are a row of chips; their heading is read aloud only. */
+:root[data-inbox="glass"] .glass-thread [data-attachments] {
+	margin-block-start: 1.125rem;
+}
+
+:root[data-inbox="glass"] .glass-thread [data-attachments] h2 {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+:root[data-inbox="glass"] .glass-thread [data-attachments] > div:first-child:not(:has(button, a)) {
+	margin: 0;
+}
+
+:root[data-inbox="glass"] .glass-thread [data-attachment-chip] {
+	height: auto;
+	min-height: 2.5rem;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background: var(--chip);
+	font-weight: 500;
+}
+
+:root[data-inbox="glass"] .glass-thread [data-attachment-chip]:hover {
+	background: var(--chip-hover);
+}
+
+:root[data-inbox="glass"] .glass-thread [data-attachment-size] {
+	font-size: 0.8125rem;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---------- a message on its way ---------- */
+
+:root[data-inbox="glass"] .glass-reader-loading-bar {
+	min-height: 3.5rem;
+	box-shadow: 0 1px 0 var(--hair);
+}
+
+:root[data-inbox="glass"] .glass-reader-loading-body {
+	display: grid;
+	max-width: 44rem;
+	gap: 0.875rem;
+	padding: 2rem 2.25rem;
+	opacity: 0;
+	animation: glass-reader-late 0.2s 0.3s forwards;
+}
+
+:root[data-inbox="glass"] .glass-reader-loading-title {
+	height: 1.25rem;
+}
+
+@media (max-width: 1199px) {
+	:root[data-inbox="glass"] .glass-reader-loading-body {
+		padding: 1.5rem;
+	}
+}
+
+@keyframes glass-reader-late {
+	to {
+		opacity: 1;
+	}
 }
 
 /* ---------- nothing open ---------- */
@@ -586,21 +608,4 @@
 :root[data-inbox="glass"] .glass-reader-hint {
 	max-width: 23rem;
 	margin-block-start: auto;
-	padding: 0.875rem 1rem 1rem;
-	border: 1px solid var(--edge);
-	border-radius: var(--r-float);
-	background: var(--glass-float);
-	box-shadow: 0 14px 30px -16px var(--shade);
-}
-
-:root[data-inbox="glass"] .glass-reader-hint h2 {
-	font-size: 1.125rem;
-	font-weight: 700;
-	line-height: 1.3;
-}
-
-:root[data-inbox="glass"] .glass-reader-hint p {
-	margin-block-start: 0.25rem;
-	color: var(--ink-2);
-	line-height: 1.6;
 }

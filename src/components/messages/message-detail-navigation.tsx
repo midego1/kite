@@ -18,8 +18,9 @@ import type {
 	QueuedSteps,
 	ReaderDirection,
 } from "./message-detail-navigation-types";
-import { readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
+import { positionRequestPath, readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
 import { useNavigationNeighbours } from "./use-navigation-neighbours";
+import { ReaderPosition } from "./reader-position";
 import { arrivedAt, liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useOpenMessageHref } from "./client-message-open";
@@ -54,13 +55,14 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		},
 		[base],
 	);
-	const neighbours = useNavigationNeighbours({
+	const answer = useNavigationNeighbours({
 		base,
 		enabled: !mailboxesLoading,
 		messageId: messageId ?? null,
 		opened,
 		recordUnread,
 	});
+	const neighbours = answer?.response ?? null;
 	// j and k pressed before the neighbours they need are known: each is carried out in turn, also across messages.
 	const [steps, setSteps] = useState<QueuedSteps | null>(null);
 	const openId = messageId ?? null;
@@ -68,6 +70,7 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 	const settled = arrivedAt(steps, openId);
 	if (settled !== steps) setSteps(settled);
 	const queued = liveSteps(settled, openId);
+	const positionPath = positionRequestPath(answer, queued);
 	const step = useCallback(
 		(direction: ReaderDirection) => {
 			if (openId) setSteps((current) => queueStep(current, openId, direction));
@@ -82,13 +85,15 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		() => ({
 			messageId: openId,
 			neighbours,
+			base,
+			positionPath,
 			hrefPrefix: config.hrefPrefix,
 			recordUnread,
 			queued,
 			step,
 			tookStep,
 		}),
-		[config.hrefPrefix, openId, neighbours, recordUnread, queued, step, tookStep],
+		[config.hrefPrefix, openId, neighbours, base, positionPath, recordUnread, queued, step, tookStep],
 	);
 	return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
@@ -140,6 +145,8 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 
 	return (
 		<div className="flex shrink-0 items-center gap-1 text-neutral-500" data-reader-nav>
+			{/* Keyed by the folder view, so another view's number is never shown for this one. */}
+			<ReaderPosition key={context.base} path={context.positionPath} neighbours={neighbours} />
 			<Tooltip label={shortcutsEnabled ? t("Newer email (k)") : t("Newer email")}>
 				<Button
 					type="button"

@@ -16,6 +16,7 @@ import { MessageDetailNavigation } from "@/components/messages/message-detail-na
 import { QuickReply } from "@/components/message-actions/quick-reply";
 import { AssistantButton } from "@/components/agent/assistant-button";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
+import { GlassReaderSkeleton } from "@/components/messages/glass-reader-skeleton";
 import { GlassStateNotices } from "@/components/messages/glass-state-notices";
 import { GlassThreadHeader } from "@/components/messages/glass-thread-header";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
@@ -172,7 +173,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const [conversationView] = useConversationView();
 
 	if (loading) {
-		return <MessageDetailSkeleton />;
+		return glass ? <GlassReaderSkeleton /> : <MessageDetailSkeleton />;
 	}
 
 	if (!data?.message || !readerBody || !shownBody) {

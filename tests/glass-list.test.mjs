@@ -13,12 +13,15 @@ const {
 	runDrawerHandoff,
 	dropDrawerHandoff,
 	withMailKeyHints,
+	glassListWidth,
+	shownListWidth,
 } = await bundleModules("kite-glass-list-", [
 	["rowReadCounts, readMarkShare, readMarkLabel, readMarkSector", "src/components/messages/glass-row-utils.ts"],
 	["countsLine", "src/components/messages/glass-list-header-utils.ts"],
 	["emptyCopy", "src/components/messages/glass-list-states-utils.ts"],
 	["holdDrawerHandoff, runDrawerHandoff, dropDrawerHandoff", "src/components/glass/drawer-handoff-utils.ts"],
 	["withMailKeyHints", "src/components/shortcuts/mail-key-hints-utils.ts"],
+	["glassListWidth, shownListWidth", "src/components/messages/glass-list-width-utils.ts"],
 ]);
 
 test("the read mark fills in eighths, and a partly read conversation never looks read or unread", () => {
@@ -68,6 +71,25 @@ test("the counts line names what a row is, the unread ones and when it was check
 		countsLine({ ...base, checkedAt: Date.UTC(2026, 0, 2, 10, 5) }),
 		/^20 conversations, 6 unread\. Checked .*05/,
 	);
+});
+
+test("a search counts its matches in the folder it looked in", () => {
+	const search = { unit: "conversations", total: 3, unread: 6, loading: false, checkedAt: 0, searchIn: "Inbox" };
+	assert.equal(countsLine(search), "3 conversations in Inbox");
+});
+
+test("the glass list widens to the design's share only where the reader keeps room for its tools", () => {
+	assert.equal(glassListWidth(1024), 336);
+	assert.equal(glassListWidth(1200), 360);
+	assert.equal(glassListWidth(1440), 360);
+	assert.equal(glassListWidth(1600), 516);
+	assert.equal(glassListWidth(2560), 560);
+	// A width someone chose, a list above the reader, a hinge and the classic design keep theirs.
+	const chosen = { glass: true, below: false, hinged: false, saved: 500, classicDefault: 360 };
+	assert.equal(shownListWidth(chosen), 500);
+	for (const keeps of [{ glass: false }, { below: true }, { hinged: true }]) {
+		assert.equal(shownListWidth({ ...chosen, saved: 360, ...keeps }), 360);
+	}
 });
 
 test("an empty list says why: the folder, a folder of one's own, or the search", () => {

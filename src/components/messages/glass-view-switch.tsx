@@ -1,6 +1,6 @@
 "use client";
 
-import { Columns3, Rows3 } from "lucide-react";
+import { GlassSegmented } from "@/components/glass/kit/glass-segmented";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n/use-t";
 
@@ -8,17 +8,23 @@ import { useT } from "@/lib/i18n/use-t";
 export function GlassViewSwitch() {
 	const t = useT();
 	return (
-		<div role="group" aria-label={t("View")} className="glass-views">
-			<button type="button" className="glass-view" aria-pressed="true">
-				<Rows3 aria-hidden="true" />
-				<span className="glass-view-label">{t("List")}</span>
-			</button>
-			<Tooltip label={t("Side by side is coming soon")}>
-				<button type="button" className="glass-view" aria-pressed="false" aria-disabled="true">
-					<Columns3 aria-hidden="true" />
-					<span className="glass-view-label">{t("Side by side")}</span>
-				</button>
-			</Tooltip>
-		</div>
+		<GlassSegmented
+			label={t("View")}
+			value="list"
+			options={[
+				{ value: "list", label: t("List"), icon: "list" },
+				{
+					value: "lanes",
+					label: t("Side by side"),
+					icon: "lanes",
+					disabled: true,
+					wrap: (button) => (
+						<Tooltip key="lanes" label={t("Side by side is coming soon")}>
+							{button}
+						</Tooltip>
+					),
+				},
+			]}
+		/>
 	);
 }

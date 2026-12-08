@@ -4,6 +4,7 @@ import React, { useId, useRef } from "react";
 import { X, Keyboard } from "lucide-react";
 import type { ShortcutHint } from "./types";
 import { ReadMarkLegend } from "./read-mark-legend";
+import { GlassKey } from "@/components/glass/kit/glass-key";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 import { cn } from "@/lib/utils";
 
@@ -51,6 +52,10 @@ function ShortcutsHelpDialogContent({ onClose, shortcuts, glass }: Omit<Shortcut
 		return parts.join(" + ");
 	};
 
+	/** The kit's key cap in the glass design, the classic one otherwise. */
+	const keyCap = (label: string, classicClassName: string) =>
+		glass ? <GlassKey className="shrink-0">{label}</GlassKey> : <kbd className={classicClassName}>{label}</kbd>;
+
 	const categories = Object.entries(grouped).map(([category, items]) => (
 		<div key={category} className="space-y-3">
 			<h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 border-b border-neutral-100 pb-1.5">
@@ -60,9 +65,10 @@ function ShortcutsHelpDialogContent({ onClose, shortcuts, glass }: Omit<Shortcut
 				{items.map((item, idx) => (
 					<div key={idx} className="flex items-center justify-between gap-3 text-sm">
 						<span className="text-neutral-700">{item.label}</span>
-						<kbd className="shrink-0 px-2 py-0.5 text-xs font-mono font-medium text-neutral-600 bg-neutral-100 border border-neutral-200 rounded-md shadow-2xs">
-							{formatKey(item)}
-						</kbd>
+						{keyCap(
+							formatKey(item),
+							"shrink-0 px-2 py-0.5 text-xs font-mono font-medium text-neutral-600 bg-neutral-100 border border-neutral-200 rounded-md shadow-2xs",
+						)}
 					</div>
 				))}
 			</div>
@@ -125,12 +131,8 @@ function ShortcutsHelpDialogContent({ onClose, shortcuts, glass }: Omit<Shortcut
 
 				{/* Footer */}
 				<div className="px-6 py-3 bg-neutral-50 border-t border-neutral-100 flex items-center justify-between text-xs text-neutral-500">
-					<span>
-						Press <kbd className="px-1.5 py-0.5 bg-neutral-200 text-neutral-700 rounded font-mono">?</kbd> to toggle
-					</span>
-					<span>
-						Press <kbd className="px-1.5 py-0.5 bg-neutral-200 text-neutral-700 rounded font-mono">ESC</kbd> to close
-					</span>
+					<span>Press {keyCap("?", "px-1.5 py-0.5 bg-neutral-200 text-neutral-700 rounded font-mono")} to toggle</span>
+					<span>Press {keyCap("ESC", "px-1.5 py-0.5 bg-neutral-200 text-neutral-700 rounded font-mono")} to close</span>
 				</div>
 			</div>
 		</div>

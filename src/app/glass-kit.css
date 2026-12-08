@@ -1,0 +1,590 @@
+/* The glass component kit (src/components/glass/kit/, see its README). The tokens are in glass.css and have values only
+   under <html data-inbox="glass">. Plain class selectors on purpose: a screen's own stylesheet, imported after this
+   one, can add to or change any of them. Unlayered, so these rules win over utility classes on the same element. */
+
+:root[data-inbox="glass"] ::selection {
+	background: var(--selection);
+	color: var(--ink);
+}
+
+/* ---------- icons ---------- */
+
+.glass-icon {
+	flex: none;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.6;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* ---------- buttons ---------- */
+
+.glass-btn {
+	display: inline-flex;
+	max-width: 100%;
+	min-height: var(--control);
+	align-items: center;
+	justify-content: center;
+	gap: 0.5rem;
+	padding-inline: 0.875rem;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background: var(--chip);
+	color: var(--ink);
+	font-size: 0.875rem;
+	font-weight: 500;
+	white-space: nowrap;
+	transition:
+		background-color 0.15s,
+		transform 0.15s var(--ease),
+		box-shadow 0.15s;
+}
+
+.glass-btn:hover:not(:disabled) {
+	background: var(--chip-hover);
+	color: var(--ink);
+}
+
+.glass-btn:active:not(:disabled) {
+	transform: translateY(1px);
+}
+
+.glass-btn:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+/* The one primary action: the kite gradient. */
+.glass-btn[data-variant="primary"] {
+	min-height: 2.75rem;
+	border-color: var(--edge-primary);
+	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	box-shadow: var(--shadow-primary);
+	color: var(--on-kite);
+	font-weight: 700;
+}
+
+.glass-btn[data-variant="primary"]:hover:not(:disabled) {
+	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
+	color: var(--on-kite);
+}
+
+.glass-btn[data-variant="quiet"] {
+	border-color: transparent;
+	background: none;
+	color: var(--ink-2);
+}
+
+.glass-btn[data-variant="quiet"]:hover:not(:disabled) {
+	background: var(--row-hover);
+	color: var(--ink);
+}
+
+/* One icon. */
+.glass-tool {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: var(--control);
+	height: var(--control);
+	border: 1px solid transparent;
+	border-radius: var(--r-ctl);
+	color: var(--ink-2);
+	transition:
+		background-color 0.15s,
+		color 0.15s;
+}
+
+.glass-tool:hover:not(:disabled) {
+	background: var(--chip-hover);
+	color: var(--ink);
+}
+
+.glass-tool:disabled {
+	cursor: default;
+	opacity: 0.4;
+}
+
+.glass-tool[data-variant="primary"] {
+	border-color: var(--edge-primary);
+	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	box-shadow: inset 0 1px 0 var(--edge-primary);
+	color: var(--on-kite);
+}
+
+.glass-tool[data-variant="primary"]:hover:not(:disabled) {
+	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
+	color: var(--on-kite);
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+	.glass-btn {
+		min-height: var(--control-touch);
+	}
+
+	.glass-tool {
+		width: var(--control-touch);
+		height: var(--control-touch);
+	}
+}
+
+/* ---------- toolbar ---------- */
+
+.glass-toolbar {
+	display: flex;
+	min-width: 0;
+	min-height: 3.5rem;
+	align-items: center;
+	gap: 0.375rem;
+	padding-inline: 0.625rem;
+}
+
+.glass-toolbar[data-divided] {
+	box-shadow: 0 1px 0 var(--hair);
+}
+
+/* ---------- key cap ---------- */
+
+.glass-key {
+	display: inline-block;
+	min-width: 1.5rem;
+	padding-inline: 0.375rem;
+	border: 1px solid var(--hair-strong);
+	border-radius: 0.375rem;
+	background: var(--key-fill);
+	box-shadow: 0 1px 0 var(--hair-strong);
+	color: var(--ink);
+	font: 500 0.75rem/1.5 var(--cond);
+	text-align: center;
+}
+
+/* ---------- search field ---------- */
+
+.glass-search {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	align-items: center;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background: var(--field);
+	box-shadow: inset 0 1px 2px var(--field-shade);
+	color: var(--ink);
+	transition: background-color 0.15s;
+}
+
+.glass-search:has(.glass-search-input:focus) {
+	background: var(--field-focus);
+	outline: 2px solid var(--indigo);
+	outline-offset: 0;
+}
+
+.glass-search-icon {
+	position: absolute;
+	inset-inline-start: 0.6875rem;
+	color: var(--ink-2);
+	pointer-events: none;
+}
+
+/* The box draws the ring; `!important` beats the app's own focus outline on inputs. */
+.glass-search-input {
+	width: 100%;
+	min-width: 0;
+	height: 2.25rem;
+	padding-inline: 2.3125rem 0.75rem;
+	border: 0;
+	border-radius: var(--r-ctl);
+	background: transparent;
+	color: var(--ink);
+	font-size: 0.875rem;
+	outline: none !important;
+}
+
+.glass-search-input::placeholder {
+	color: var(--ink-2);
+	opacity: 1;
+}
+
+.glass-search-key {
+	flex: none;
+	margin-inline-end: 0.4375rem;
+	pointer-events: none;
+}
+
+.glass-search:has(.glass-search-input:focus) .glass-search-key {
+	display: none;
+}
+
+.glass-search-end {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 0.25rem;
+	margin-inline-end: 0.25rem;
+}
+
+.glass-search-clear {
+	display: grid;
+	width: 1.75rem;
+	height: 1.75rem;
+	place-items: center;
+	border-radius: var(--r-seg);
+	color: var(--ink-2);
+}
+
+.glass-search-clear:hover {
+	background: var(--row-hover);
+	color: var(--ink);
+}
+
+/* A narrow window has little room for a hint about keys. */
+@media (max-width: 1023px) {
+	.glass-search-key {
+		display: none;
+	}
+}
+
+@media (max-width: 767px) {
+	.glass-search-input {
+		height: 2.625rem;
+		font-size: 1rem;
+	}
+
+	.glass-search-clear {
+		width: 2.5rem;
+		height: 2.5rem;
+	}
+}
+
+/* ---------- segmented control ---------- */
+
+.glass-segmented {
+	display: inline-flex;
+	flex: none;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background: var(--segment-track);
+}
+
+.glass-segment {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.375rem;
+	min-width: 2.125rem;
+	height: 1.875rem;
+	padding-inline: 0.5rem;
+	border-radius: var(--r-seg);
+	color: var(--ink-2);
+	font-size: 0.875rem;
+	font-weight: 500;
+	white-space: nowrap;
+	transition:
+		background-color 0.15s,
+		color 0.15s;
+}
+
+.glass-segment:hover:not([aria-disabled="true"]) {
+	background: var(--row-hover);
+	color: var(--ink);
+}
+
+.glass-segment[aria-pressed="true"] {
+	background: var(--segment-on);
+	color: var(--ink);
+	box-shadow: 0 1px 3px var(--segment-shade);
+}
+
+.glass-segment[aria-disabled="true"] {
+	cursor: default;
+	opacity: 0.55;
+}
+
+/* Under 22rem (the list from 1024 to 1199px) and on a phone the words give way to the icons. */
+@container list (max-width: 22rem) {
+	.glass-segment {
+		padding-inline: 0;
+	}
+
+	.glass-segment-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+@media (max-width: 767px) {
+	.glass-segment-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+
+	.glass-segment {
+		min-width: 2.75rem;
+		height: 2.75rem;
+	}
+}
+
+/* ---------- swatch and tag ---------- */
+
+.glass-swatch {
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: var(--r-swatch);
+	background: color-mix(in srgb, var(--label) var(--swatch-share), var(--swatch-toward));
+}
+
+.glass-tag {
+	display: inline-flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.3125rem;
+	color: var(--ink-2);
+	font: 500 0.75rem/1.2 var(--cond);
+	white-space: nowrap;
+}
+
+.glass-tag-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* ---------- list row surface ---------- */
+
+.glass-list-row {
+	border-radius: var(--r-ctl);
+	box-shadow: 0 1px 0 var(--hair);
+	color: var(--ink);
+	transition: background-color 0.15s;
+}
+
+@media (hover: hover) {
+	.glass-list-row:hover {
+		background: var(--row-hover);
+	}
+}
+
+.glass-list-row[data-selected] {
+	background: var(--row-open);
+}
+
+.glass-list-row[data-open] {
+	background: var(--row-open);
+	box-shadow:
+		0 8px 18px -10px var(--shade),
+		inset 0 0 0 1px var(--edge-open);
+}
+
+/* A row for other screens: a lead mark, two lines of text, something at the end of each, and a trailing control. */
+.glass-row-card {
+	display: flex;
+	min-width: 0;
+	align-items: stretch;
+}
+
+.glass-row-card-main {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	min-height: 3.75rem;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-content: center;
+	align-items: center;
+	gap: 0.125rem 0.625rem;
+	padding: 0.5rem 0.75rem;
+	border-radius: var(--r-ctl);
+	font-size: 0.875rem;
+	line-height: 1.45;
+	text-align: start;
+}
+
+.glass-row-card-main:focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: -2px;
+}
+
+.glass-row-card-lead {
+	display: grid;
+	grid-row: 1 / span 2;
+	align-self: start;
+	place-items: center;
+	min-height: 1.25rem;
+}
+
+.glass-row-card-title,
+.glass-row-card-text {
+	grid-column: 2;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.glass-row-card-text {
+	color: var(--ink-2);
+}
+
+.glass-row-card-title,
+.glass-row-card-meta {
+	grid-row: 1;
+}
+
+.glass-row-card-text,
+.glass-row-card-aside {
+	grid-row: 2;
+}
+
+.glass-row-card-meta,
+.glass-row-card-aside {
+	grid-column: 3;
+	justify-self: end;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.glass-row-card-trailing {
+	display: grid;
+	place-items: center;
+	min-width: 2.5rem;
+}
+
+/* ---------- notice ---------- */
+
+.glass-notice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin-block-end: 1rem;
+	padding: 0.625rem 0.75rem;
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background: var(--notice-wash);
+	color: var(--ink);
+	font-size: 0.875rem;
+	line-height: 1.5;
+}
+
+.glass-notice-icon {
+	width: 1.125rem;
+	height: 1.125rem;
+	color: var(--indigo);
+}
+
+.glass-notice-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.glass-notice-text > p {
+	display: inline;
+}
+
+.glass-notice-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+}
+
+.glass-notice[data-glass-notice="warn"] {
+	border-color: var(--warn);
+	background: var(--warn-wash);
+}
+
+.glass-notice[data-glass-notice="warn"] :is(.glass-notice-icon, strong) {
+	color: var(--warn);
+}
+
+@container reader (max-width: 32rem) {
+	.glass-notice {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+
+	.glass-notice-actions {
+		grid-column: 2;
+		justify-self: start;
+	}
+}
+
+/* ---------- floating card ---------- */
+
+/* On clear glass a card carries its own near-solid fill: the sky behind it would not hold its text. */
+.glass-card {
+	padding: 0.875rem 1rem 1rem;
+	border: 1px solid var(--edge);
+	border-radius: var(--r-float);
+	background: var(--glass-float);
+	box-shadow: 0 14px 30px -16px var(--shade);
+	color: var(--ink);
+	font-size: 0.875rem;
+}
+
+.glass-card h2 {
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.3;
+}
+
+.glass-card p {
+	margin-block-start: 0.25rem;
+	color: var(--ink-2);
+	line-height: 1.6;
+}
+
+/* ---------- empty state and placeholder ---------- */
+
+.glass-empty {
+	padding: 1.5rem 1rem 2rem;
+	color: var(--ink);
+	font-size: 0.875rem;
+}
+
+.glass-empty h2 {
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+}
+
+.glass-empty p {
+	max-width: 26rem;
+	margin-block-start: 0.375rem;
+	color: var(--ink-2);
+}
+
+.glass-empty-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-block-start: 1rem;
+}
+
+.glass-bone {
+	display: block;
+	height: 0.625rem;
+	border-radius: 0.375rem;
+	background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.glass-btn,
+	.glass-tool,
+	.glass-segment,
+	.glass-search,
+	.glass-list-row {
+		transition: none;
+	}
+}

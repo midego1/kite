@@ -2,15 +2,6 @@
    utility classes on the same element. The composer and the dialog are the classic ones: their parts carry data
    attributes, which only these rules read. */
 
-:root[data-inbox="glass"] {
-	/* A focused field row of the compose sheet */
-	--field-focus: #fff;
-}
-
-:root[data-inbox="glass"].dark {
-	--field-focus: oklch(1 0 0 / 0.08);
-}
-
 /* ---------- the compose sheet ---------- */
 
 :root[data-inbox="glass"] [data-compose-sheet]:not([data-compose-sheet="page"]) {
@@ -141,8 +132,10 @@
 
 :root[data-inbox="glass"] [data-compose-sheet] [data-compose-send] button {
 	height: var(--control);
-	border-color: rgb(255 255 255 / 0.7);
+	/* The kit's primary action (glass-kit.css). This one submits the form, so it stays the app's own button. */
+	border-color: var(--edge-primary);
 	background: linear-gradient(135deg, var(--kite-a), var(--kite-b));
+	box-shadow: var(--shadow-primary);
 	color: var(--on-kite);
 	font-weight: 700;
 }
@@ -291,17 +284,6 @@
 	font-weight: 700;
 	letter-spacing: 0;
 	text-transform: none;
-}
-
-:root[data-inbox="glass"] [data-help-dialog] kbd {
-	border: 1px solid var(--hair-strong);
-	border-radius: var(--r-key);
-	background: transparent;
-	box-shadow: none;
-	color: var(--ink);
-	font-family: var(--cond);
-	font-size: 0.75rem;
-	font-weight: 500;
 }
 
 :root[data-inbox="glass"] [data-help-marks] .glass-read-mark:not([data-read-mark="0"]) {

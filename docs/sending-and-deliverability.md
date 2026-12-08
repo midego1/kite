@@ -51,10 +51,10 @@ Mail Kite forwards (a forward rule, or account-level forwarding) carries `X-Kite
 | Sending allowance per user | At most **100 messages per rolling hour and 500 per rolling day** for each user, counted over every send path above. A refused send answers HTTP 429 with the reason. Undone sends do not count. Change it with `SEND_LIMIT_PER_HOUR` and `SEND_LIMIT_PER_DAY`; `0` removes a limit. Counting is not atomic, so parallel requests can overshoot by a few messages. | `src/lib/email/send-limits.ts` |
 | Recipients per message | At most 50 across To, Cc and Bcc. | `src/lib/email/send.ts` |
 | Attachments | The administrator's outgoing limit, 25 MB at most. Cloudflare Email Sending allows 5 MiB per message, so Kite turns larger files into download links; the composer only warns about this when the From domain sends through Cloudflare. | `src/lib/email/attachment-policy.ts`, `cloud-attachment-utils.ts` |
-| Sign-in attempts | 20 per minute per IP address on `/api/auth/login` and password reset requests (a Workers rate-limit binding, a fixed window in memory when self-hosted), and 20 more for passkey sign-ins. Optional Turnstile. Optional TOTP two-factor sign-in and passkeys. | `src/lib/auth/rate-limit.ts` |
+| Sign-in attempts | 20 per minute per IP address on `/api/auth/login` and password reset requests (a Workers rate-limit binding, a fixed window in memory when self-hosted), and 20 more for passkey sign-ins. Optional Turnstile. Optional TOTP two-factor sign-in and passkeys. At the two-factor step an account also gets at most 5 wrong codes per 15 minutes, from every address together (each try is an `auth.second_factor_failed` audit row, removed again when the code is right). | `src/lib/auth/rate-limit.ts`, `src/lib/auth/second-factor-attempts.ts` |
 | Password reset | One reset email per account per minute. Links are hashed, single use and valid 30 minutes; redeeming one signs the account out everywhere. | `src/lib/auth/password-reset.ts` |
 | Cross-site requests | Central CSRF check on every state-changing request. | `src/lib/security/csrf.ts` |
-| Public booking | 5 requests per minute per IP address, and no email is sent. | `src/lib/booking/rate-limit.ts` |
+| Public booking | 5 requests per minute per IP address, and no email is sent. Without the rate-limit binding, or while it fails, booking is refused. | `src/lib/booking/rate-limit.ts` |
 | Provider limits | Cloudflare, Resend and SES apply their own quotas, reputation checks and terms to your account; see [Provider limits](#provider-limits). A connected account's provider applies its own to mail sent as that account (Gmail, for example, limits messages per day and 25 MB per message). | the providers |
 | Webhooks and audit | Every send is recorded in the audit log (`email.send`) and the `message.outbound` and `message.failed` webhooks fire, so you can watch for a spike. | `src/lib/email/send.ts` |
 
@@ -65,8 +65,9 @@ The allowance is deliberately per user and generous for a person or a small team
 Be aware of these when you decide how much to trust a deployment:
 
 - **API keys are not rate limited on authentication.** Kite relies on the keys being long random values stored hashed. Give each integration its own key with the narrowest scope and mailbox list, and revoke keys you no longer use.
-- **The sign-in limit is per IP address.** It slows password guessing from one address, not from many. Use long passwords, turn on two-factor sign-in, and consider Turnstile for a public instance.
+- **The password limit is per IP address.** It slows password guessing from one address, not from many (the two-factor code is also limited per account). Use long passwords, turn on two-factor sign-in, and consider Turnstile for a public instance.
 - **System email is outside the sending allowance.** Password resets, alert emails and provider test messages are sent directly. Password resets are limited as above; alert emails are capped at one per hour by the alert rules.
+- **A disabled account stops sending mail on.** Its mail is still stored, but its account forwarding and its webhooks stop until it is enabled again; a webhook retry still waiting is dropped.
 - **Account-level forwarding and forward rules relay mail you did not write.** If you forward a catch-all address, spam to that address is forwarded too. Use reject rules and the local spam filter ([Spam protection](spam-protection.md)) to limit that.
 
 ### If an account or key is compromised

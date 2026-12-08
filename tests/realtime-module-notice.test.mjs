@@ -57,9 +57,33 @@ const NOTICE = {
 	href: "/finance?subscription=sub-1",
 };
 
-function fakeSocket() {
+function fakeSocket(attachment = null) {
 	const sent = [];
-	return { sent, send: (message) => sent.push(message), on: () => undefined, close: () => undefined };
+	const closed = [];
+	return {
+		sent,
+		closed,
+		send: (message) => sent.push(message),
+		on: () => undefined,
+		close: (code, reason) => closed.push([code, reason]),
+		deserializeAttachment: () => attachment,
+	};
+}
+
+/** A database whose only answer is the live session keys of one user; the rest of the hub never reads it here. */
+function sessionsDatabase(liveKeys) {
+	const asked = [];
+	return {
+		asked,
+		prepare: (sql) => ({
+			bind: (...values) => ({
+				all: async () => {
+					asked.push([sql, values]);
+					return { results: [...liveKeys].map((key) => ({ key })) };
+				},
+			}),
+		}),
+	};
 }
 
 test("the module notice event name is kite:module-notice", () => {
@@ -90,10 +114,11 @@ test("parseModuleNoticeEvent rejects other payloads, missing fields and links of
 
 test("the Node hub delivers a module notice to every open socket of the user only", async () => {
 	const registry = new RealtimeHubRegistry();
+	registry.bindEnv({ DB: sessionsDatabase(["session-1", "session-2"]) });
 	const [first, second, other] = [fakeSocket(), fakeSocket(), fakeSocket()];
-	registry.attach("owner", first);
-	registry.attach("owner", second);
-	registry.attach("someone-else", other);
+	registry.attach("owner", first, "session-1");
+	registry.attach("owner", second, "session-2");
+	registry.attach("someone-else", other, "session-3");
 	await notifyUsersOfNewMessage({ REALTIME: registry.namespace() }, ["owner"], NOTICE);
 	for (const socket of [first, second]) {
 		assert.equal(socket.sent.length, 1);
@@ -103,13 +128,17 @@ test("the Node hub delivers a module notice to every open socket of the user onl
 });
 
 test("the Durable Object hub delivers a module notice to its sockets", async () => {
-	const sockets = [fakeSocket(), fakeSocket()];
+	const sockets = [
+		fakeSocket({ userId: "owner", sessionKey: "session-1" }),
+		fakeSocket({ userId: "owner", sessionKey: "session-2" }),
+	];
+	const env = { DB: sessionsDatabase(["session-1", "session-2"]) };
 	const ctx = { getWebSockets: () => sockets, setWebSocketAutoResponse: () => undefined };
 	const hubs = new Map();
 	// A Durable Object stub's fetch takes fetch() arguments and hands the object a Request.
 	const namespace = {
 		getByName(userId) {
-			if (!hubs.has(userId)) hubs.set(userId, new RealtimeHub(ctx, {}));
+			if (!hubs.has(userId)) hubs.set(userId, new RealtimeHub(ctx, env));
 			const hub = hubs.get(userId);
 			return { fetch: (input, init) => hub.fetch(new Request(input, init)) };
 		},
@@ -117,4 +146,68 @@ test("the Durable Object hub delivers a module notice to its sockets", async () 
 	await notifyUsersOfNewMessage({ REALTIME: namespace }, ["owner"], NOTICE);
 	assert.deepEqual([...hubs.keys()], ["owner"]);
 	for (const socket of sockets) assert.deepEqual(parseModuleNoticeEvent(socket.sent[0]), NOTICE);
+});
+
+// A socket is bound to the session that opened it (adapted from Mailflare 19b8b198, GHSA-cjvr-ggfh-vgm5).
+test("the Node hub closes a socket whose session ended instead of sending to it", async () => {
+	const registry = new RealtimeHubRegistry();
+	const database = sessionsDatabase(["session-1"]);
+	registry.bindEnv({ DB: database });
+	const [live, signedOut] = [fakeSocket(), fakeSocket()];
+	registry.attach("owner", live, "session-1");
+	registry.attach("owner", signedOut, "session-2");
+	await notifyUsersOfNewMessage({ REALTIME: registry.namespace() }, ["owner"], NOTICE);
+	assert.equal(live.sent.length, 1);
+	assert.deepEqual(signedOut.sent, []);
+	assert.deepEqual(signedOut.closed, [[1008, "Session ended"]]);
+	assert.deepEqual(database.asked[0][1][0], "owner");
+	assert.match(database.asked[0][0], /u\.disabled = 0/);
+});
+
+test("the Durable Object hub closes sockets of an ended session, and those from before the binding", async () => {
+	const live = fakeSocket({ userId: "owner", sessionKey: "session-1" });
+	const ended = fakeSocket({ userId: "owner", sessionKey: "session-2" });
+	const unbound = fakeSocket({ userId: "owner" });
+	const env = { DB: sessionsDatabase(["session-1"]) };
+	const ctx = { getWebSockets: () => [live, ended, unbound], setWebSocketAutoResponse: () => undefined };
+	const hub = new RealtimeHub(ctx, env);
+	await notifyUsersOfNewMessage(
+		{ REALTIME: { getByName: () => ({ fetch: (input, init) => hub.fetch(new Request(input, init)) }) } },
+		["owner"],
+		NOTICE,
+	);
+	assert.equal(live.sent.length, 1);
+	for (const socket of [ended, unbound]) {
+		assert.deepEqual(socket.sent, []);
+		assert.deepEqual(socket.closed, [[1008, "Session ended"]]);
+	}
+});
+
+test("a revision ping on an ended session closes the socket without an answer", async () => {
+	const ended = fakeSocket({ userId: "owner", sessionKey: "session-2" });
+	const hub = new RealtimeHub(
+		{ getWebSockets: () => [ended], setWebSocketAutoResponse: () => undefined },
+		{ DB: sessionsDatabase([]) },
+	);
+	await hub.webSocketMessage(ended, JSON.stringify({ type: "ping", revision: null }));
+	assert.deepEqual(ended.sent, []);
+	assert.deepEqual(ended.closed, [[1008, "Session ended"]]);
+});
+
+test("the hub refuses a connection without a session key", async () => {
+	const hub = new RealtimeHub(
+		{ getWebSockets: () => [], setWebSocketAutoResponse: () => undefined, acceptWebSocket: () => undefined },
+		{},
+	);
+	globalThis.WebSocketPair ??= class {
+		constructor() {
+			return [fakeSocket(), fakeSocket()];
+		}
+	};
+	const response = await hub.fetch(
+		new Request("https://kite-realtime/connect", {
+			headers: { Upgrade: "websocket", "X-Kite-Realtime-User": "owner" },
+		}),
+	);
+	assert.equal(response.status, 401);
 });

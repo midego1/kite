@@ -5,6 +5,8 @@ import { findZoneByHostname } from "@/lib/cloudflare-api";
 import type { DomainRow } from "@/lib/domains/types";
 import { hasCloudflareCredentials } from "@/lib/runtime";
 import { shouldAdoptZone, ZoneAdoptionError } from "./skip-dns-utils";
+import { assertNoRelatedDomain } from "./ownership";
+import { RELATED_DOMAIN_MESSAGE } from "./ownership-utils";
 
 /**
  * A domain added with DNS skipped keeps the "manual" zone, which every Cloudflare call
@@ -31,6 +33,11 @@ export async function adoptCloudflareZone(env: CloudflareEnv, domain: DomainRow)
 		);
 	}
 	const db = getDb(env);
+	try {
+		await assertNoRelatedDomain(db, domain.userId, domain.hostname);
+	} catch (error) {
+		throw new ZoneAdoptionError("ZONE_CLAIMED", error instanceof Error ? error.message : RELATED_DOMAIN_MESSAGE);
+	}
 	const [claimed] = await db
 		.select({ id: domains.id })
 		.from(domains)

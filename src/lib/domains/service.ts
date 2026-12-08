@@ -22,6 +22,7 @@ import { findSendingSubdomain } from "@/lib/domains/sending-status";
 import { preflightDomain } from "@/lib/domains/preflight";
 import { hasCloudflareCredentials } from "@/lib/runtime";
 import { clearedDnsSkip, isDomainHostname, skippedDomainDns, skippedDomainValues } from "@/lib/domains/skip-dns-utils";
+import { assertNoRelatedDomain } from "@/lib/domains/ownership";
 import { deleteDomainWithMailboxes } from "@/lib/mailboxes/delete";
 import type { MailboxDeletionResult } from "@/lib/mailboxes/delete-types";
 import type { z } from "zod";
@@ -91,6 +92,7 @@ export async function addSkippedDomainForUser(
 		.limit(1);
 	if (claimed && claimed.userId !== userId) throw new Error("Domain is already registered");
 	if (claimed) throw new Error("This domain is already added. Set up its DNS from the Domains page.");
+	await assertNoRelatedDomain(db, userId, normalized);
 
 	const values = skippedDomainValues(newId("dom"), userId, normalized);
 	await insertRow(db, domains, values);
@@ -132,6 +134,7 @@ export async function addDomainForUser(
 	if (claimedHostname && claimedHostname.userId !== userId) {
 		throw new Error("Domain is already registered");
 	}
+	await assertNoRelatedDomain(db, userId, normalizedHostname);
 	if (hasCloudflareCredentials(env)) {
 		const { zone } = await preflightDomain(env, normalizedHostname);
 		const [claimedZone] = await db

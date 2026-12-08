@@ -69,8 +69,11 @@ const THEMES = { light: false, night: true };
 const PHONE = "max-width: 767px";
 const OPAQUE = "prefers-reduced-transparency";
 
-/** What can lie behind a sheet: the gradient's stops, the page colour and the two soft fields in their corners. */
-function backdrops(t, stops = [1, 2, 3, 4, 5, 6, 7]) {
+/**
+ * What can lie behind a sheet: the gradient's stops, the page colour, the two soft fields in their corners and a dense
+ * pixel cloud over any of the stops. The rail has no cloud behind it (tests/pixel-sky.test.mjs), so it asks for none.
+ */
+function backdrops(t, stops = [1, 2, 3, 4, 5, 6, 7], clouds = true) {
 	const sky = (n) => parseColor(t[`--sky-${n}`]);
 	const list = stops.map((n) => [`sky-${n}`, sky(n)]);
 	list.push(["sky-base", parseColor(t["--sky-base"])]);
@@ -78,6 +81,7 @@ function backdrops(t, stops = [1, 2, 3, 4, 5, 6, 7]) {
 		if (stops.includes(n)) list.push([`deep over sky-${n}`, over(parseColor(t["--sky-deep"]), sky(n))]);
 	for (const n of [6, 7])
 		if (stops.includes(n)) list.push([`warm over sky-${n}`, over(parseColor(t["--sky-warm"]), sky(n))]);
+	if (clouds) for (const n of stops) list.push([`cloud over sky-${n}`, over(parseColor(t["--cloud"]), sky(n))]);
 	return list.flatMap(([name, color]) => [
 		[name, color],
 		[`${name}, saturated`, saturate(color, 1.6)],
@@ -173,7 +177,7 @@ for (const [theme, night] of Object.entries(THEMES)) {
 
 	test(`${theme}: text on the smoked rail and toast, and on the kite gradient`, () => {
 		// The light rail lies at the start edge, over the first half of the gradient; the night sky is dark all over.
-		const behindRail = backdrops(t, night ? undefined : [1, 2, 3, 4]).filter(
+		const behindRail = backdrops(t, night ? undefined : [1, 2, 3, 4], false).filter(
 			([name]) => night || !name.startsWith("warm"),
 		);
 		for (const [sheet, list] of [
@@ -193,7 +197,9 @@ for (const [theme, night] of Object.entries(THEMES)) {
 function railPapers(night) {
 	const t = tokens(night);
 	// As for the toast test above: the light sky is only the first half of the gradient behind the rail.
-	const behind = backdrops(t, night ? undefined : [1, 2, 3, 4]).filter(([name]) => night || !name.startsWith("warm"));
+	const behind = backdrops(t, night ? undefined : [1, 2, 3, 4], false).filter(
+		([name]) => night || !name.startsWith("warm"),
+	);
 	const found = behind.map(([name, color]) => ({
 		name: `rail over ${name}`,
 		color: over(parseColor(t["--glass-rail"]), color),

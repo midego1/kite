@@ -54,7 +54,7 @@ const FONT_PRELOADS = ["/fonts/fira-sans/fira-sans-400-latin.woff2", "/fonts/fir
 
 export default async function HomePage() {
 	const branding = await getHomeBranding();
-	const icon = branding.hasCustomIcon ? "/api/branding/icon" : "/kite.svg";
+	const icon = branding.hasCustomIcon ? "/api/branding/icon" : "/kite-pixel.svg";
 	const { metas, bodies } = buildHomeEmails(branding.appName);
 
 	return (

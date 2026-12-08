@@ -2,21 +2,27 @@
 
 import { useState } from "react";
 import { useBranding } from "@/components/branding-provider";
+import { LazySkyBackdrop } from "@/components/glass/sky-backdrop-lazy";
 import { useKeyChanged, useSyncedState } from "@/hooks/use-synced-state";
 import type { AuthShellProps } from "./types";
 
 export function AuthShell({ icon: Icon, title, description, children, footer, steps }: AuthShellProps) {
 	const branding = useBranding();
-	const [iconUrl, setIconUrl] = useSyncedState(branding.iconUrl);
+	// Kite's own mark is the pixel one here; an uploaded icon is the install's brand and stays as it is.
+	const [iconUrl, setIconUrl] = useSyncedState(branding.hasCustomIcon ? branding.iconUrl : "/kite-pixel.svg");
 	const [iconFailed, setIconFailed] = useState(false);
 	if (useKeyChanged(branding.iconUrl)) setIconFailed(false);
 
 	return (
-		// The Zero look's sign-in: one bordered card on the page background, the product above it. Forms with steps
-		// (first-run setup, onboarding) get a wider card.
-		<div className="flex min-h-dvh flex-col items-center bg-[#f6f8fc] px-4 py-10 text-neutral-900 sm:justify-center sm:py-12">
+		// One bordered card on the pixel sky, the product above it. Forms with steps (first-run setup, onboarding) get a
+		// wider card. `data-glass-scope` gives the sky its colours (glass.css).
+		<div
+			data-glass-scope
+			className="auth-sky relative flex min-h-dvh flex-col items-center px-4 py-10 text-neutral-900 sm:justify-center sm:py-12"
+		>
+			<LazySkyBackdrop layout="page" />
 			<main className={`w-full ${steps ? "max-w-xl" : "max-w-md"}`}>
-				<div className="mb-6 flex items-center justify-center gap-2">
+				<div className="mx-auto mb-6 flex w-fit max-w-full items-center justify-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-1.5 shadow-xs">
 					<span className="flex items-center justify-center overflow-hidden">
 						{iconFailed ? (
 							<Icon className="h-7 w-7 text-blue-600" />
@@ -64,7 +70,7 @@ export function AuthShell({ icon: Icon, title, description, children, footer, st
 						<div className="mt-6 border-t border-neutral-200 pt-4 text-sm font-medium text-blue-700">{footer}</div>
 					)}
 				</section>
-				<p aria-hidden="true" className="mt-8 text-center font-script text-3xl text-blue-600">
+				<p aria-hidden="true" className="auth-sky-tagline mt-8 text-center font-script text-3xl">
 					Email that flows.
 				</p>
 			</main>

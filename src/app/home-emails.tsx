@@ -32,7 +32,7 @@ import {
 	welcomeIntro,
 	HEADLINE,
 } from "./home-content";
-import { HomeKiteArt } from "./home-kite-art";
+import { HomeKiteScene } from "./home-kite-scene";
 import { MONO } from "./home-ui";
 import { UPSTREAM_URL, featureThemes } from "./utils";
 import type { HomeEmailMeta, HomeFolderId, HomePerson, HomeSample } from "./home-mailbox-types";
@@ -96,9 +96,7 @@ function welcome(appName: string): Email {
 				<Para>{CLOSING_LINE}</Para>
 				<Mono>{young}</Mono>
 			</div>
-			<div aria-hidden="true" className="pointer-events-none flex justify-center @2xl:justify-end">
-				<HomeKiteArt className="block h-[440px] w-auto max-w-full" />
-			</div>
+			<HomeKiteScene className="order-first h-44 w-full @2xl:order-none @2xl:h-[440px] @2xl:w-[286px]" />
 		</div>,
 	);
 }

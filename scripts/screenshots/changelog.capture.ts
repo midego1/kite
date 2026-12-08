@@ -570,6 +570,32 @@ const SHOTS: Shot[] = [
 		viewport: { width: 1280, height: 800 },
 		open: openBouncedRecipient,
 	},
+	{
+		// The sign-in page on the pixel sky: the card, the pixel mark and the kite beside it.
+		name: "2026-12-08-pixel-sky-sign-in",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.context().clearCookies();
+			await page.goto("/login");
+			await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeEnabled();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// The new inbox design with nothing open, so the pixel kite and clouds show through the clear reading pane.
+		name: "2026-12-08-pixel-sky-inbox",
+		theme: "dark",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			await expect(page.locator("[data-glass-skeleton]")).toHaveCount(0);
+			return page;
+		},
+	},
 	...(["light", "dark"] as const).map(
 		(theme): Shot => ({
 			// A new API key, a new recovery address or a password change first asks the person to confirm it is them.

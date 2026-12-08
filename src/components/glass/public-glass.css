@@ -16,11 +16,6 @@
 	font-family: var(--sans);
 }
 
-/* The sky holds still: a moving one would have every blurred sheet redrawn on every frame. */
-.public-glass .glass-sky * {
-	animation: none !important;
-}
-
 /* The classic hairline of a field is lost on glass, so fields take the design's own fill and outline. */
 .public-glass [data-glass-sheet] :is(input, textarea, [role="combobox"]) {
 	border-color: var(--hair-strong);

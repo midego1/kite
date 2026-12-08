@@ -173,11 +173,11 @@ test.describe("visitor", () => {
 		}
 		await expect(page.getByRole("complementary", { name: "Folders" })).toBeHidden();
 		await expect(page.getByRole("button", { name: /^Cost/ })).toHaveCount(0);
-		// With no script neither theme class is set and the app's look is the light one: the drawing's lines are dark.
+		// With no script neither theme class is set and the app's look is the light one: the ink is dark.
 		await page.locator(".home-page").evaluate((element) => {
 			const probe = element.appendChild(document.createElement("span"));
 			probe.id = "ink-probe";
-			probe.style.color = "var(--home-draw-ink)";
+			probe.style.color = "var(--ink)";
 		});
 		expect((await luminancesBetween(page.locator("#ink-probe"))).text).toBeLessThan(0.35);
 		const welcome = await onSheet(page.locator("article#welcome h1"));
@@ -598,10 +598,36 @@ test.describe("visitor", () => {
 		levels.forEach((level, index) => {
 			if (index > 0) expect(level - levels[index - 1]).toBeLessThanOrEqual(1);
 		});
-		const animated = await page
-			.locator(".home-trace, .home-fade, .home-flyline")
-			.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationName));
-		expect(animated.every((name) => name === "none")).toBe(true);
+		// Under reduced motion the Welcome email's window onto the pixel sky is one still frame.
+		await visit(page);
+		const scene = openEmail(page).locator(".home-kite-scene");
+		await expect(scene.locator('[data-motion="off"] canvas')).toHaveCount(1);
+		const frame = () => scene.locator("canvas").evaluate((element: HTMLCanvasElement) => element.toDataURL());
+		const first = await frame();
+		await page.waitForTimeout(1500);
+		expect(await frame()).toBe(first);
+	});
+
+	test("the Welcome email's pixel sky drifts, as a banner on a phone and a column on a wide reader", async ({
+		page,
+	}) => {
+		await page.addInitScript(() => localStorage.setItem("kite-sky-motion", "on"));
+		const scene = openEmail(page).locator(".home-kite-scene");
+		const canvas = scene.locator("canvas");
+		const frame = () => canvas.evaluate((element: HTMLCanvasElement) => element.toDataURL());
+		for (const [viewport, height] of [
+			[{ width: 1400, height: 900 }, 440],
+			[{ width: 390, height: 844 }, 176],
+		] as const) {
+			await page.setViewportSize(viewport);
+			await visit(page, "/#welcome");
+			await expect(scene).toHaveAttribute("aria-hidden", "true");
+			expect((await scene.boundingBox())!.height).toBe(height);
+			await expect(canvas).toHaveCSS("image-rendering", "pixelated");
+			const first = await frame();
+			await expect.poll(frame).not.toBe(first);
+		}
+		await expect(page.getByRole("banner").locator('img[src="/kite-pixel.svg"]')).toBeVisible();
 	});
 
 	test("is readable in dark and in light under every style, and the app's own pages are untouched", async ({

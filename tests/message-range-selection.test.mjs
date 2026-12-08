@@ -41,6 +41,7 @@ const {
 	resolveSelectedRows,
 	resolveSelectionAnchor,
 	rowClickModifiers,
+	withRowSnapshot,
 } = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 const ids = ["a", "b", "c", "d", "e"];
 
@@ -278,4 +279,18 @@ test("what the toolbar offers follows the loaded row, not the snapshot taken whe
 	// Past the loaded page only the snapshot is left.
 	assert.equal(hasUnreadSelected([], snapshot(false)), true);
 	assert.equal(hasUnreadSelected([], snapshot(true)), false);
+});
+
+test("a checked row's snapshot is taken again, so it still holds once the row leaves the page", () => {
+	const selected = [
+		{ id: "a", read: false, direction: "inbound", offPage: true },
+		{ id: "b", read: false, direction: "inbound" },
+	];
+	const next = withRowSnapshot(selected, { id: "a", read: true, direction: "inbound" });
+	assert.deepEqual(next, [{ id: "a", read: true, direction: "inbound", offPage: true }, selected[1]]);
+	assert.equal(hasUnreadSelected([], [next[0]]), false);
+	// A conversation with another message still unread stays unread.
+	const conversation = { id: "b", read: true, direction: "inbound", threadMessageIds: ["b", "c"], threadUnread: 1 };
+	assert.equal(withRowSnapshot(selected, conversation)[1].read, false);
+	assert.equal(withRowSnapshot(selected, { id: "z", read: true, direction: "inbound" }), selected);
 });

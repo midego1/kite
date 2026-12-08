@@ -12,4 +12,6 @@ export type RecipientInputProps = {
 	errorId?: string;
 	/** Rendered at the right edge of the row, e.g. the Cc/Bcc toggles. */
 	trailing?: React.ReactNode;
+	/** The warning for an entry, such as an address that bounced before, or null when there is none. */
+	warningFor?: (entry: string) => string | null;
 };

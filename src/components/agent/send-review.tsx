@@ -4,6 +4,7 @@ import { useState } from "react";
 import { authFetch } from "@/lib/auth/client";
 import { formatUserDate } from "@/lib/time/utils";
 import { htmlToPlainText } from "@/components/compose/rich-text-utils";
+import { withConfirmed } from "@/components/compose/suppressed-recipients-utils";
 import { DRAFT_CHANGED_ERROR } from "@/lib/agent/approvals/snapshot-utils";
 import type { SendReviewProps } from "./send-review-types";
 
@@ -42,12 +43,33 @@ export function SendReview({
 }: SendReviewProps) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// Addresses on the bounce and complaint list the server refused; the next click sends to them anyway.
+	const [suppressed, setSuppressed] = useState<string[]>([]);
 	async function confirm() {
 		setBusy(true);
 		setError(null);
 		try {
-			const response = await authFetch(`/api/agent/approvals/${approvalId}/confirm`, { method: "POST" });
-			const result = (await response.json()) as { status?: string; messageId?: string; error?: string };
+			const response = await authFetch(`/api/agent/approvals/${approvalId}/confirm`, {
+				method: "POST",
+				...(suppressed.length
+					? {
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify({ confirmedSuppressed: suppressed }),
+						}
+					: {}),
+			});
+			const result = (await response.json()) as {
+				status?: string;
+				messageId?: string;
+				error?: string;
+				addresses?: string[];
+			};
+			if (response.status === 409 && result.addresses?.length) {
+				const listed = result.addresses;
+				// Kept with the earlier ones, so two listed addresses cannot take turns refusing Send anyway.
+				setSuppressed((previous) => withConfirmed(previous, listed));
+				return;
+			}
 			if (!response.ok || result.status !== "sent" || !result.messageId)
 				throw new Error(result.error || "Delivery needs review");
 			window.dispatchEvent(new Event("kite:messages-changed"));
@@ -106,6 +128,16 @@ export function SendReview({
 				{snapshot.attachments.length > 0 && (
 					<p className="mt-3 text-sm">Attachments: {snapshot.attachments.map((item) => item.filename).join(", ")}</p>
 				)}
+				{suppressed.length > 0 && (
+					<p
+						role="alert"
+						className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900 break-words"
+						data-send-review-suppressed=""
+					>
+						Mail to {suppressed.join(", ")} bounced or was reported as spam before. Send anyway to deliver it
+						regardless.
+					</p>
+				)}
 				{error && (
 					<p role="alert" className="mt-3 text-sm text-red-600">
 						{error}
@@ -139,9 +171,11 @@ export function SendReview({
 								? snapshot.scheduledAt
 									? "Scheduling…"
 									: "Sending…"
-								: snapshot.scheduledAt
-									? "Confirm and schedule"
-									: "Confirm and send"}
+								: suppressed.length
+									? "Send anyway"
+									: snapshot.scheduledAt
+										? "Confirm and schedule"
+										: "Confirm and send"}
 						</button>
 					)}
 				</div>

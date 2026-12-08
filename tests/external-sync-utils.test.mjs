@@ -435,6 +435,13 @@ test("backup rows of connected accounts leave without secrets and come back wait
 	assert.equal(sealed.secret, "sealed", "the input is not changed");
 });
 
+test("a restored bounced address drops its report message, which the restore may not hold", () => {
+	const entry = { id: "s1", address: "gone@example.test", reason: "bounce", report_message_id: "m9", report_count: 2 };
+	assert.deepEqual(restoredBackupRow("email_suppressions", entry), { ...entry, report_message_id: null });
+	assert.equal(entry.report_message_id, "m9", "the input is not changed");
+	assert.equal(redactBackupRow("email_suppressions", entry), entry, "the backup itself keeps it");
+});
+
 test("the sidebar notice names failed sign-ins first", () => {
 	assert.deepEqual(parseAttentionAccounts(null), []);
 	assert.deepEqual(parseAttentionAccounts({ accounts: "x" }), []);

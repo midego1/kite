@@ -15,6 +15,7 @@ import {
 	LayoutDashboard,
 	Lock,
 	Mail,
+	MailX,
 	Palette,
 	PenLine,
 	PlugZap,
@@ -83,6 +84,12 @@ const settingsNavSections: NavSection[] = [
 				keywords: "browser notifications one-time codes new mail",
 			},
 			{ href: "/settings/rules", label: "Rules & routing", icon: Route, keywords: "filters automations" },
+			{
+				href: "/settings/bounced-addresses",
+				label: "Bounced addresses",
+				icon: MailX,
+				keywords: "bounce bounced undeliverable complaint spam report suppression suppressed blocked recipients",
+			},
 			{
 				href: "/settings/mailboxes",
 				label: "Mailboxes",

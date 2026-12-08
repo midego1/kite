@@ -81,6 +81,7 @@ const LATER_MIGRATIONS = [
 	"0112_add_passkeys.sql",
 	"0114_add_followup_indexes.sql",
 	"0115_add_conversation_notes.sql",
+	"0116_add_email_suppressions.sql",
 ];
 /** Columns a later migration adds to a table this test pins; everything else must stay as it was. */
 const LATER_COLUMNS = {

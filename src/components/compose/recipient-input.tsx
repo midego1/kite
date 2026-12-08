@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { X } from "lucide-react";
+import { TriangleAlert, X } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { getEmailAddress } from "@/lib/email/address";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,7 @@ export function RecipientInput({
 	autoFocus,
 	errorId,
 	trailing,
+	warningFor,
 }: RecipientInputProps) {
 	const t = useT();
 	const [draft, setDraft] = useState("");
@@ -63,16 +64,24 @@ export function RecipientInput({
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
 				{value.map((entry) => {
 					const valid = isValidRecipient(entry);
+					const warning = valid ? (warningFor?.(entry) ?? null) : null;
 					return (
 						<span
 							key={entry}
-							title={getEmailAddress(entry)}
+							title={warning ? `${getEmailAddress(entry)}: ${warning}` : getEmailAddress(entry)}
+							data-recipient-warning={warning ? "" : undefined}
 							className={cn(
 								"inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs",
-								valid ? "border-neutral-200 bg-neutral-50 text-neutral-800" : "border-red-200 bg-red-50 text-red-700",
+								!valid
+									? "border-red-200 bg-red-50 text-red-700"
+									: warning
+										? "border-amber-300 bg-amber-50 text-amber-900"
+										: "border-neutral-200 bg-neutral-50 text-neutral-800",
 							)}
 						>
+							{warning && <TriangleAlert aria-hidden="true" className="h-3 w-3 shrink-0" />}
 							<span className="truncate">{getRecipientLabel(entry)}</span>
+							{warning && <span className="sr-only">{warning}</span>}
 							{!disabled && (
 								<button
 									type="button"

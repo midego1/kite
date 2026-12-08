@@ -26,6 +26,7 @@ import {
 	moduleAccessCleanup,
 	owner,
 } from "./support/module-spec";
+import { openAssistant } from "./support/assistant";
 
 const CALENDAR_PROMPT = "Use calendar tools only for the user's personal calendar";
 
@@ -291,7 +292,7 @@ test.describe("assistant chat reads the module registry", () => {
 
 			await setModuleState(api, { modules: { calendar: false } });
 			await page.reload();
-			await page.getByRole("button", { name: /^(Open|Close) email assistant$/ }).waitFor();
+			await openAssistant(page);
 		} finally {
 			await restoreModules(api);
 			if (eventId) await api.delete(`/api/calendar/events/${eventId}`);

@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
 import type { StoredMessage } from "./support/helpers-types";
+import { chooseFromPalette } from "./support/layout";
 
 const FROM = `"Picker" <picker@outside.test>`;
 const FOLDER_PATH = { inbox: "/inbox", spam: "/spam", trash: "/trash" } as const;
@@ -357,9 +358,8 @@ test("switching the interface to Arabic keeps the checked messages", async ({ br
 	await rowFor(page, subject).getByRole("checkbox").check();
 	await expect(page.getByText(/^\d+ selected$/)).toBeVisible();
 
-	await page.getByRole("button", { name: "Open account menu" }).click();
-	await page.getByRole("radio", { name: "العربية", exact: true }).click();
-	// No Escape to close the menu: on the list it is the shortcut that clears the selection, which is not what is tested.
+	// No Escape afterwards: on the list it is the shortcut that clears the selection, which is not what is tested.
+	await chooseFromPalette(page, "language", "ar");
 	await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
 
 	await expect(rowFor(page, subject).getByRole("checkbox")).toBeChecked();

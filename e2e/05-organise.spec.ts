@@ -3,6 +3,7 @@ import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
 import type { StoredMessage } from "./support/helpers-types";
 import { dateFromZonedFields, zonedDateFields } from "../src/lib/time/utils";
+import { chooseListAction, listActionsButton, openListActions, selectAllVisible } from "./support/list-header";
 
 let api: APIRequestContext;
 
@@ -255,8 +256,8 @@ test("deleting a page of messages forever shows progress and removes them", asyn
 	await expect(mine.first()).toBeVisible();
 	// Messages arriving in the same instant have no fixed order, so read which ones the page shows.
 	const shown = await mine.allTextContents();
-	// The select-all checkbox is always in the list header; no separate "Select" mode is needed for a pointer.
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	// "Select all" shows only while selecting, which the list's menu turns on.
+	await selectAllVisible(page);
 	await clickBulkAction(page, "Delete forever");
 	await page
 		.getByRole("alertdialog", { name: "Delete forever?" })
@@ -451,28 +452,29 @@ test("Empty Trash clears an open trashed message, and hides behind an active sel
 
 	await page.goto("/trash");
 	await openMessage(page, a.subject);
-	const emptyTrash = page.getByRole("button", { name: "Empty Trash" });
-	await expect(emptyTrash).toBeVisible();
-	// A visible label next to the icon, not just the accessible name an aria-label alone would give it.
-	await expect(emptyTrash.getByText("Empty Trash")).toBeVisible();
+	// Emptying is in the list's menu.
+	const menu = await openListActions(page);
+	await expect(menu.getByRole("menuitem", { name: "Empty Trash" })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
 
-	// The bulk toolbar replaces the header's own actions while something is checked, the "Select" button and the
-	// list settings icon among them: Empty Trash (which would wipe the whole folder, not just the selection) too.
+	// The bulk toolbar replaces the header's own menu while something is checked, and with it Empty Trash, which
+	// would wipe the whole folder rather than the selection.
 	await messageRow(page, b.subject).getByRole("checkbox").check();
 	await expect(page.getByText("1 selected")).toBeVisible();
-	await expect(emptyTrash).toHaveCount(0);
+	await expect(listActionsButton(page)).toHaveCount(0);
 	await selectionPane(page).getByRole("button", { name: "Clear selection" }).click();
 	await expect(page.getByText("1 selected")).toHaveCount(0);
 
 	const watch = await watchOldMessage(page, a.subject, [a.message.id]);
-	await emptyTrash.click();
+	await chooseListAction(page, "Empty Trash");
 	const confirm = page.getByRole("alertdialog", { name: "Empty Trash?" });
 	// The confirmation names how many messages are at stake (the seeded demo account may already hold more).
 	await expect(confirm.getByText(/Permanently delete all \d+ messages in Trash/)).toBeVisible();
 	await confirm.getByRole("button", { name: "Cancel" }).click();
 	expect(await messageStatusCode(b.message.id)).toBe(200);
 
-	await emptyTrash.click();
+	await chooseListAction(page, "Empty Trash");
 	await confirm.getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -488,12 +490,7 @@ test("Empty Spam shows its label and confirms with the count", async ({ page }) 
 	expect(spammed.ok(), await spammed.text()).toBe(true);
 
 	await page.goto("/spam");
-	const emptySpam = page.getByRole("button", { name: "Empty Spam" });
-	await expect(emptySpam).toBeVisible();
-	// A visible label next to the icon, not just the accessible name an aria-label alone would give it.
-	await expect(emptySpam.getByText("Empty Spam")).toBeVisible();
-
-	await emptySpam.click();
+	await chooseListAction(page, "Empty Spam");
 	const confirm = page.getByRole("alertdialog", { name: "Empty Spam?" });
 	await expect(confirm.getByText(/Permanently delete (the 1 message|all \d+ messages) in Spam/)).toBeVisible();
 	await confirm.getByRole("button", { name: "Delete forever" }).click();
@@ -530,7 +527,7 @@ test("Empty Trash with an open threaded message never reloads the deleted thread
 	await expect(page.getByRole("heading", { level: 1, name: `Re: Planning ${token}` })).toBeVisible();
 	const watch = await watchOldMessage(page, `Re: Planning ${token}`, [first.id, reply.id]);
 
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	await page.getByRole("alertdialog", { name: "Empty Trash?" }).getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -618,7 +615,7 @@ test("Empty Trash with an open thread and no selection stays on the empty pane t
 	const watch = await watchOldMessage(page, subject, ids);
 	const slow = await slowListAndNavigation(page);
 
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	await page.getByRole("alertdialog", { name: "Empty Trash?" }).getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -647,7 +644,7 @@ test("Empty Trash from a later page with a message open stays on the empty pane"
 	const watch = await watchOldMessage(page, subject, [openId]);
 	const slow = await slowListAndNavigation(page);
 
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	await page.getByRole("alertdialog", { name: "Empty Trash?" }).getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -705,7 +702,7 @@ test("deleting a selection of drafts and mail spanning more than a batch asks on
 	// banner below reaches the whole folder regardless of what the first page happens to display.
 	await page.goto("/starred");
 	await expect(page.getByText(new RegExp(`^Batch mail ${token} \\d+$`)).first()).toBeVisible();
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	await selectAllVisible(page);
 	const banner = page.getByRole("button", { name: /^Select all 51 in Starred$/ });
 	await expect(banner).toBeVisible();
 	await banner.click();

@@ -9,6 +9,9 @@ import {
 	uniqueToken,
 	waitForStartupScreen,
 } from "./support/helpers";
+import { chooseFromPalette, expectLayoutSettings } from "./support/layout";
+import { chooseOption, expectSelectValue } from "./support/select";
+import { openAssistant } from "./support/assistant";
 
 // The interface direction setting (ROADMAP milestone 1): Left to right and Right to left are stored like the reading
 // layout, Automatic follows the interface language (Arabic only when chosen, e2e/101-interface-language), and <html dir>
@@ -108,17 +111,17 @@ test.afterAll(async () => {
 });
 
 test.describe("the setting", () => {
-	test("the account menu switches the interface and the choice survives a reload with no flash", async ({ page }) => {
+	test("the direction setting switches the interface and the choice survives a reload with no flash", async ({
+		page,
+	}) => {
 		await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
 		await watchFirstPaintDirection(page);
 		await openInbox(page);
 		await expectDirection(page, "ltr");
 		expect((await box(page.locator(SIDEBAR))).x).toBeLessThan(10);
 
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		const direction = page.getByRole("radiogroup", { name: "Direction" });
-		await expect(direction.getByRole("radio", { name: "Automatic" })).toHaveAttribute("aria-checked", "true");
-		await direction.getByRole("radio", { name: "Right to left" }).click();
+		await expectLayoutSettings(page, { direction: "auto" });
+		await chooseFromPalette(page, "direction", "rtl");
 
 		await expectDirection(page, "rtl");
 		const sidebar = await box(page.locator(SIDEBAR));
@@ -136,34 +139,10 @@ test.describe("the setting", () => {
 		).toEqual([]);
 		await expectDirection(page, "rtl");
 
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		await expect(page.getByRole("radio", { name: "Right to left" })).toHaveAttribute("aria-checked", "true");
+		await page.goto("/settings/appearance");
+		await expectSelectValue(page.getByRole("combobox", { name: "Direction", exact: true }), "rtl");
 		// Names the side it opens on in this direction.
-		await expect(page.getByRole("radio", { name: "Left of inbox" })).toBeVisible();
-	});
-
-	test("arrow keys move through the menu's radio groups and follow the direction", async ({ page }) => {
-		await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
-		await openInbox(page);
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		const density = page.getByRole("radiogroup", { name: "Density" });
-		const checked = density.getByRole("radio", { checked: true });
-		await checked.focus();
-		const start = await checked.getAttribute("aria-label");
-		await page.keyboard.press("ArrowRight");
-		await expect(density.getByRole("radio", { checked: true })).not.toHaveAttribute("aria-label", start!);
-		await expect(density.getByRole("radio", { checked: true })).toBeFocused();
-		await page.keyboard.press("ArrowLeft");
-		await expect(density.getByRole("radio", { checked: true })).toHaveAttribute("aria-label", start!);
-
-		// Mirrored, the arrow pointing along the reading direction goes forward.
-		await page.getByRole("radio", { name: "Right to left" }).click();
-		await expectDirection(page, "rtl");
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		const mirrored = page.getByRole("radiogroup", { name: "Density" });
-		await mirrored.getByRole("radio", { checked: true }).focus();
-		await page.keyboard.press("ArrowLeft");
-		await expect(mirrored.getByRole("radio", { checked: true })).not.toHaveAttribute("aria-label", start!);
+		await expect(page.getByRole("combobox", { name: "Reading pane" })).toContainText("Left of inbox");
 	});
 
 	test("the account menu opens in place beside its button", async ({ page }) => {
@@ -171,7 +150,7 @@ test.describe("the setting", () => {
 		await openInbox(page);
 		const trigger = await box(page.getByRole("button", { name: "Open account menu" }));
 		await page.getByRole("button", { name: "Open account menu" }).click();
-		const option = page.getByRole("radio", { name: "Right to left" });
+		const option = page.getByRole("button", { name: "Sign out" });
 		await expect(option).toBeVisible();
 		const menu = await box(page.locator('[data-placement="sidebar"]').first());
 		const viewport = page.viewportSize()!;
@@ -249,11 +228,10 @@ test.describe("the setting", () => {
 		};
 		const first = await openDevice(browser);
 		await expectDirection(first, "ltr");
-		await first.getByRole("button", { name: "Open account menu" }).click();
 		const saved = first.waitForResponse(
 			(response) => response.url().includes("/api/settings/layout") && response.request().method() === "PATCH",
 		);
-		await first.getByRole("radio", { name: "Right to left" }).click();
+		await chooseFromPalette(first, "direction", "rtl");
 		await saved;
 
 		// On the next browser the account's choice lands in storage and waits for a navigation.
@@ -304,8 +282,7 @@ test.describe("a change from elsewhere", () => {
 		// A real `storage` event: the other tab shares this one's storage.
 		const other = await page.context().newPage();
 		await other.goto("/settings/appearance");
-		await other.getByRole("button", { name: "Open account menu" }).click();
-		await other.getByRole("radio", { name: "Right to left" }).click();
+		await chooseOption(other.getByRole("combobox", { name: "Direction", exact: true }), { label: "Right to left" });
 		await expectDirection(other, "rtl");
 		await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), DIRECTION_KEY)).toBe("rtl");
 		await other.close();
@@ -329,8 +306,10 @@ test.describe("a change from elsewhere", () => {
 		await chooseDirection(page, "ltr");
 		const text = `Still here ${uniqueToken()}`;
 		await typeReply(page, text);
-		await page.getByRole("button", { name: "Open account menu" }).click();
-		await page.getByRole("radio", { name: "Right to left" }).click();
+		// From the list's menu: inside the reply editor Ctrl+K belongs to the editor (a link).
+		await page.locator("[data-list-actions]").first().click();
+		await page.getByRole("menuitem", { name: "Command palette" }).click();
+		await chooseFromPalette(page, "direction", "rtl");
 		await expectDirection(page, "rtl");
 		await page.locator("body").click({ position: { x: 700, y: 5 } });
 		// The reply either stays open or folds into its saved draft, which the reply box reopens.
@@ -472,9 +451,7 @@ test.describe("a mirrored interface", () => {
 	test("the docked assistant sits on the left and its handle widens it rightward", async ({ page }) => {
 		await page.setViewportSize({ width: 1600, height: 900 });
 		await openInbox(page);
-		await page.getByRole("button", { name: "Open email assistant" }).click();
-		const panel = page.locator("#email-assistant-panel");
-		await expect(panel).toBeVisible();
+		const panel = await openAssistant(page);
 		const handle = page.getByRole("separator", { name: "Resize assistant" });
 		await expect(async () => {
 			const main = await box(page.getByRole("main"));

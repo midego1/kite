@@ -79,8 +79,9 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 			const isInput = isTypingInInput(e.target);
 			const key = e.key.toLowerCase();
 
-			// Always allow Cmd+K / Ctrl+K
+			// Always allow Cmd+K / Ctrl+K, unless a field has taken the press for itself (Insert link in the editor).
 			if ((e.metaKey || e.ctrlKey) && key === "k") {
+				if (e.defaultPrevented) return;
 				const cmdK = shortcutsRef.current.find(
 					(s) => s.key.toLowerCase() === "k" && (s.modifiers?.includes("meta") || s.modifiers?.includes("ctrl")),
 				);

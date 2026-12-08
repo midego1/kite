@@ -280,7 +280,7 @@ Money Watch is a module (see [Modules](modules.md)). It reads receipts, invoices
 
 - **Track** starts tracking the subscription, or updates the tracked one from a later invoice (a new renewal date, and "now $19.99/month, up from $17.99" when the price changed), and records the invoice or payment.
 - **Record it** appears for a credit note or refund from a vendor you already track. It records the document, which lowers your paid total, and never changes the price or renewal date.
-- **Mark urgent** appears when a payment for a tracked subscription failed. It flags the subscription under Needs attention and in the sidebar count.
+- **Mark urgent** appears when a payment for a tracked subscription failed. It flags the subscription under Needs attention and in the Money Watch count.
 
 Nothing is tracked or recorded until you click, every choice shows a toast with Undo, and undo opens the card again. Cards are private to the mailbox's reviewer: other users with full access to the mailbox do not see them, and tracked subscriptions belong to the reviewer alone. A sender without passing authentication gets the **Unverified sender** warning, and phishing or spam mail gets no card.
 

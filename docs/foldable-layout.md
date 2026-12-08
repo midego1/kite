@@ -12,7 +12,7 @@ desktop layout). The rules live in `src/components/fold-posture-utils.ts` (pure 
 | Phone shell | `useIsMobile()` matches `(max-width: 767px)`; the sidebar is a sheet and the dashboard shows its phone header | `src/components/sidebar-mobile-utils.ts`, `src/components/sidebar-frame.tsx`, `src/components/sidebar-aside.tsx` |
 | Desktop shell | Tailwind `md` (768 px) and up: resizable sidebar and page panels | `src/components/sidebar-panels.tsx`, `src/app/(dashboard)/dashboard-shell.tsx` |
 | Message list / reader | `useWideReadingViewport()` matches `(min-width: 1024px)`. Below `lg` the effective reading pane is always `none`; above it the account's `none`/`right`/`below` choice applies | `src/components/messages/reading-layout-utils.ts`, `src/components/messages/use-reading-layout.ts`, `src/components/messages/message-split-layout.tsx` |
-| Reading pane preference | Saved per browser and (when layout sync is on) per account from the account menu or Settings | `src/components/messages/use-reading-layout.ts`, `src/components/layout-preferences-client.ts` |
+| Reading pane preference | Saved per browser and (when layout sync is on) per account from Settings or the command palette | `src/components/messages/use-reading-layout.ts`, `src/components/layout-preferences-client.ts` |
 | Sidebar rail | Collapsed state is a width preference, forced to the rail on phones | `src/components/sidebar-state.tsx` |
 | Assistant | Docked at the right and resizable, or a floating window; width clamped to leave room for the list | `src/app/(dashboard)/dashboard-shell.tsx` |
 | Composer | Fixed/floating composer follows the viewport with its own `1024px` media rules | `src/components/compose/`, `src/app/globals.css` |
@@ -23,7 +23,7 @@ change.
 
 ## Right to left
 
-In a right-to-left interface (the Direction setting in the account menu) the split mirrors with the rest of the app: the list sits on the second screen and the reader on the first, so reading still starts on the side the sidebar is on. The hinge logic is unchanged: the list may not cross it (`foldHingeListWidth`) and, with the list hidden, the reader keeps to its own screen (`foldHingeStyle`). Viewport Segments stay physical, so the padding does too; the panel group is physically reversed (`src/components/ui/resizable.tsx`). The posture itself does not depend on the direction. `e2e/99-rtl-interface.spec.ts` covers it.
+In a right-to-left interface (the Direction setting under Settings → Appearance) the split mirrors with the rest of the app: the list sits on the second screen and the reader on the first, so reading still starts on the side the sidebar is on. The hinge logic is unchanged: the list may not cross it (`foldHingeListWidth`) and, with the list hidden, the reader keeps to its own screen (`foldHingeStyle`). Viewport Segments stay physical, so the padding does too; the panel group is physically reversed (`src/components/ui/resizable.tsx`). The posture itself does not depend on the direction. `e2e/99-rtl-interface.spec.ts` covers it.
 
 ## Posture detection
 

@@ -43,7 +43,8 @@ export type PasskeyRequestOptionsJson = {
 	rpId: string;
 	timeout: number;
 	userVerification: "required";
-	allowCredentials: [];
+	/** Empty for a sign-in (any passkey on this site); the account's own passkeys for a step-up proof. */
+	allowCredentials: { type: "public-key"; id: string; transports?: string[] }[];
 };
 
 export type PasskeyResult<T> = { ok: true; value: T } | { ok: false; status: number; error: string; code?: string };

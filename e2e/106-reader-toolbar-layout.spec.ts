@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { BASE_URL, DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { createSharedMailbox, createSignedInAccount, selectMailbox, shareMailbox } from "./support/auto-read";
+import { listActionsButton } from "./support/list-header";
 
 // The reader toolbar is one row at every width (what does not fit moves into More actions), and every control of
 // the message list lies inside the list panel, whatever width the list was dragged to.
@@ -293,8 +294,7 @@ test.describe("read-only shared mail", () => {
 async function expectListFits(page: Page, context: string) {
 	const panel = page.locator("#kite-message-list-panel");
 	const container = (await panel.count()) > 0 ? panel : page.getByRole("main");
-	await expect(container.getByRole("checkbox", { name: "Select all visible messages" })).toBeVisible();
-	await expect(container.getByRole("link", { name: "List settings" })).toBeVisible();
+	await expect(listActionsButton(container)).toBeVisible();
 	await expect(container.locator('input[placeholder*="Search"]').first()).toBeVisible();
 	const report = await container.evaluate((el) => {
 		const box = el.getBoundingClientRect();

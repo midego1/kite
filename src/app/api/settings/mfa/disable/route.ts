@@ -4,9 +4,13 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { readJsonBody } from "@/lib/http/request";
 import { verifyPassword } from "@/lib/auth/password";
 import { disableMfa, verifySecondFactor } from "@/lib/auth/mfa";
+import { getSessionTokenFromRequestHeaders } from "@/lib/auth/session";
 import { mfaDisableSchema } from "@/lib/validators";
 
-/** Turning MFA off needs both factors, so a stolen session alone cannot do it. */
+/**
+ * Turning MFA off needs both factors, so a stolen session alone cannot do it. It ends every other session and every
+ * API key, like a password change.
+ */
 export async function POST(request: Request) {
 	const env = getEnv();
 	const auth = await requireSessionUser(env, request);
@@ -19,6 +23,6 @@ export async function POST(request: Request) {
 	if (!(await verifySecondFactor(env, auth.user, parsed.data.code))) {
 		return NextResponse.json({ error: "That code did not match" }, { status: 400 });
 	}
-	await disableMfa(env, auth.user.id);
-	return NextResponse.json({ ok: true });
+	const revoked = await disableMfa(env, auth.user.id, getSessionTokenFromRequestHeaders(request));
+	return NextResponse.json({ ok: true, revoked });
 }

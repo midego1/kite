@@ -3,6 +3,7 @@ import { DOMAIN } from "./constants";
 import { readAdminAgent } from "./agent";
 import { apiContext, apiSignIn } from "./helpers";
 import { turnScreenerOff } from "./screener";
+import { openAssistant } from "./assistant";
 
 export const AUTO_READ_ACCOUNT_PASSWORD = "auto-read-password-123";
 
@@ -90,11 +91,7 @@ export async function selectMailbox(page: Page, mailboxId: string) {
 /** Opens the assistant settings from the inbox and returns the "Automatic reading" section. */
 export async function openAutoReadSection(page: Page) {
 	await page.goto("/inbox");
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	await expect(toggle).toBeVisible();
-	// The full-page loader can cover the header for a while when the dev server is busy compiling.
-	if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click({ timeout: 45_000 });
-	const panel = page.locator("#email-assistant-panel");
+	const panel = await openAssistant(page);
 	await panel.getByRole("button", { name: "Assistant settings" }).click();
 	const section = panel.getByRole("region", { name: "Automatic reading" });
 	await expect(section).toBeVisible();

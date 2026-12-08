@@ -1,6 +1,6 @@
 # Drive
 
-Drive keeps files and folders next to your mail. Open it from the **Drive** item in the sidebar or the mailbox menu, or with **Open Drive** in the command palette. The sidebar stays the mail menu; the Drive views (My Drive, Recent, Shared with me, All attachments, Trash) are a menu beside the list, with the storage you have used at its foot. It is a module: the owner can turn it off for everyone or for some users (see [Modules](modules.md)).
+Drive keeps files and folders next to your mail. Open it with **Open Drive** in the command palette (Cmd+K or Ctrl+K; on a phone, **Command palette** in the list's **⋯** menu). While keyboard shortcuts are off, **Drive** is under **More** in the sidebar. The sidebar stays the mail menu; the Drive views (My Drive, Recent, Shared with me, All attachments, Trash) are a menu beside the list, with the storage you have used at its foot. It is a module: the owner can turn it off for everyone or for some users (see [Modules](modules.md)).
 
 Apply database migration 0064 after deploying the release that adds Drive, from the database card on the admin overview. Until then Drive shows that the update is pending, lists nothing and refuses changes.
 
@@ -85,7 +85,7 @@ Changes are written to the audit log.
 
 ## Turning Drive off
 
-The owner turns Drive off under **Admin → Modules**, or for one user under **Accounts → (user) → Permissions → Modules**. While it is off for someone, the sidebar item, the palette command and **Save to Drive** disappear for them, Drive pages show "Page not found", the API answers 404 and that user's public links answer 404 too. Nothing is deleted: turning it on again brings back every file, share and link.
+The owner turns Drive off under **Admin → Modules**, or for one user under **Accounts → (user) → Permissions → Modules**. While it is off for someone, the menu item, the palette command and **Save to Drive** disappear for them, Drive pages show "Page not found", the API answers 404 and that user's public links answer 404 too. Nothing is deleted: turning it on again brings back every file, share and link.
 
 ## Where files live
 

@@ -1,6 +1,6 @@
 import { expect, request, type APIRequestContext, type Page } from "@playwright/test";
 import { randomInt, randomUUID } from "node:crypto";
-import { BASE_URL, STORAGE_STATE } from "./constants";
+import { ADMIN, BASE_URL, STORAGE_STATE } from "./constants";
 import type { InboundAttachment, InboundMail, StoredMessage, BackupRow, RestoreSummary } from "./helpers-types";
 
 /** A lowercase word that FTS5 indexes as a single token, for finding test data again. */
@@ -117,11 +117,28 @@ export async function apiContext(
 	return request.newContext({ baseURL: BASE_URL, storageState, extraHTTPHeaders: { Origin: BASE_URL } });
 }
 
+/** The password each client signed in with, so `confirmIdentity` can prove it again. */
+const signInPasswords = new WeakMap<APIRequestContext, string>();
+
 export async function apiSignIn(email: string, password: string): Promise<APIRequestContext> {
 	const api = await apiContext();
 	const response = await api.post("/api/auth/login", { headers: signInAddress(), data: { email, password } });
 	expect(response.ok(), await response.text()).toBe(true);
+	signInPasswords.set(api, password);
 	return api;
+}
+
+/**
+ * A fresh step-up proof for this client's session, good for ten minutes (`src/lib/auth/step-up.ts`): creating an API key
+ * or an MCP key, a new recovery or forwarding address and an admin setting a password need one first. Without a
+ * password it uses the one `apiSignIn` signed this client in with, else the seeded admin's.
+ */
+export async function confirmIdentity(
+	api: APIRequestContext,
+	password: string = signInPasswords.get(api) ?? ADMIN.password,
+): Promise<void> {
+	const response = await api.post("/api/auth/step-up", { headers: signInAddress(), data: { password } });
+	expect(response.ok(), await response.text()).toBe(true);
 }
 
 const newBoundary = () => `b${randomUUID().replace(/-/g, "")}`;

@@ -38,6 +38,7 @@ import type { RichTextEditorProps, ToolbarCommand } from "./rich-text-editor-typ
 import { useT } from "@/lib/i18n/use-t";
 import type { MessageKey } from "@/lib/i18n/i18n-types";
 import { msg } from "@/lib/i18n/translator";
+import { isApplePlatform } from "@/components/messages/message-range-selection-utils";
 
 const COMMANDS: ToolbarCommand[] = [
 	{ command: "bold", label: msg("Bold (⌘B)"), icon: Bold },
@@ -48,6 +49,12 @@ const COMMANDS: ToolbarCommand[] = [
 	{ command: "insertOrderedList", label: msg("Numbered list"), icon: ListOrdered },
 	{ command: "formatBlock", label: msg("Quote"), icon: Quote, value: "blockquote" },
 ];
+
+/** "⌘" on Apple devices, "Ctrl+" elsewhere, as the editor accepts either. */
+function modifierLabel(): string {
+	const platform = typeof navigator === "undefined" ? "" : navigator.platform || navigator.userAgent;
+	return isApplePlatform(platform) ? "⌘" : "Ctrl+";
+}
 
 const DIRECTIONS: Record<ParagraphDirection, { name: MessageKey; icon: ToolbarCommand["icon"] }> = {
 	auto: { name: msg("paragraph|automatic"), icon: Pilcrow },
@@ -406,7 +413,9 @@ export function RichTextEditor({
 			</div>
 			<div data-compose-toolbar="" className="relative flex items-center gap-0.5 border-t border-neutral-100 px-4 py-3">
 				{toolbarStart}
-				<Tooltip label={t("Formatting")}>
+				<Tooltip
+					label={t("Formatting (bold {mod}B, italic {mod}I, underline {mod}U, link {mod}K)", { mod: modifierLabel() })}
+				>
 					<ComposeToolButton
 						glass={glass}
 						label={t("Formatting")}

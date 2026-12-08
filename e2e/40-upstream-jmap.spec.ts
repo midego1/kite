@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, confirmIdentity, deliverInbound, uniqueToken } from "./support/helpers";
 
 type Invocation = [string, Record<string, unknown>, string];
 
@@ -21,6 +21,7 @@ test.beforeAll(async () => {
 	};
 	const support = mailboxes.find((item) => `${item.localPart}@${item.hostname}` === SUPPORT_ADDRESS);
 	expect(support, SUPPORT_ADDRESS).toBeDefined();
+	await confirmIdentity(admin);
 	const created = await admin.post("/api/api-keys", {
 		data: { name: uniqueToken("jmap"), scopes: ["jmap"], mailboxIds: [support!.id] },
 	});

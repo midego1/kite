@@ -67,7 +67,8 @@ test("the menu opens the sidebar as a sheet, which closes on navigation and on E
 test("the list's search and category chips share the phone header without hiding the folder name", async ({ page }) => {
 	await page.goto("/inbox");
 	await expect(page.getByRole("list", { name: "Inbox" }).getByText(subject, { exact: true })).toBeVisible();
-	await expect(page.getByRole("button", { name: "Primary", exact: true })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Unread", exact: true })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Starred", exact: true })).toBeVisible();
 	await expect(page.getByRole("textbox", { name: /Search mail/ })).toBeVisible();
 	const title = page.getByRole("main").locator("p", { hasText: /^Inbox$/ });
 	await expect(title).toBeVisible();

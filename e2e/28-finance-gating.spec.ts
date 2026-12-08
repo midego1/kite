@@ -51,6 +51,7 @@ import { expectNotFoundPage, expectPaletteCommands } from "./support/module-flow
 import { restoreModules, setModuleState } from "./support/modules";
 import { readJobs, readSuggestions } from "./support/triage";
 import { chooseOption } from "./support/select";
+import { openNavMore, turnShortcutsOff } from "./support/nav";
 import { paletteCommand } from "./support/palette-commands";
 import { openPalette } from "./support/module-flows";
 
@@ -316,7 +317,6 @@ test.describe("Money Watch off means absent", () => {
 			await gotoSignedIn(page, "/inbox");
 			await expect(page.getByRole("button", { name: "Compose" })).toBeVisible({ timeout: PAGE_TIMEOUT });
 			await expect(page.getByRole("navigation").first().locator('a[href="/inbox"]').last()).toBeVisible();
-			await expect(sidebarItem(page)).toHaveCount(0);
 			await expectPaletteCommands(page, "money", COMMANDS, false);
 			await expectNotFoundPage(page, "/finance");
 			await gotoSignedIn(page, `/inbox/${second.message.id}`);
@@ -377,7 +377,7 @@ test.describe("Money Watch off means absent", () => {
 				[openCard.id, "open"],
 			]);
 			await gotoSignedIn(page, "/inbox");
-			await expect(sidebarItem(page)).toBeVisible({ timeout: PAGE_TIMEOUT });
+			await expect(page.getByRole("button", { name: "Compose" })).toBeVisible({ timeout: PAGE_TIMEOUT });
 			await expectPaletteCommands(page, "money", COMMANDS, true);
 			await gotoSignedIn(page, `/inbox/${second.message.id}`);
 			await expect(subscriptionBlock(page)).toHaveCount(1, { timeout: PAGE_TIMEOUT });
@@ -459,7 +459,6 @@ test.describe("Money Watch off means absent", () => {
 			await gotoSignedIn(page, "/inbox");
 			await expect(page.getByRole("button", { name: "Compose" })).toBeVisible({ timeout: PAGE_TIMEOUT });
 			await expect(page.getByRole("navigation").first().locator('a[href="/inbox"]').last()).toBeVisible();
-			await expect(sidebarItem(page)).toHaveCount(0);
 			await expectPaletteCommands(page, "money", COMMANDS, false);
 			await expectNotFoundPage(page, "/finance");
 			await gotoSignedIn(page, `/inbox/${message.id}`);
@@ -512,7 +511,8 @@ test.describe("Money Watch off means absent", () => {
 			expect(await listSubscriptions(restricted)).toEqual(before);
 			expect((await subscriptionCards(restricted, message.id)).map((item) => item.status)).toEqual(["open"]);
 			await gotoSignedIn(page, "/inbox");
-			await expect(sidebarItem(page)).toBeVisible({ timeout: PAGE_TIMEOUT });
+			await expect(page.getByRole("button", { name: "Compose" })).toBeVisible({ timeout: PAGE_TIMEOUT });
+			await expectPaletteCommands(page, "money", COMMANDS, true);
 			expect(await mcpToolNames(anonymous, key.key)).toContain("list_subscriptions");
 			await cronTick(api);
 			await expect.poll(async () => (await noticeFrames(mine.page)).length, { timeout: 20_000 }).toBe(1);
@@ -737,6 +737,9 @@ test.describe("Money Watch across areas", () => {
 			expect((await member.api.get("/api/webhooks")).status()).toBe(403);
 
 			const page = await context.newPage();
+			// Without shortcuts the command palette has no key, so the menu's "More" lists the module pages with counts.
+			await turnShortcutsOff(page);
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			await selectMailbox(page, sharedId);

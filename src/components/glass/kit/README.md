@@ -58,5 +58,5 @@ There is no toast in the kit yet: the app's toasts are drawn as smoked glass by 
 - Don't nest blurred sheets or add more blur than the tokens have: every repaint under a sheet is paid for twice.
 - Don't add endless animations to a screen with sheets.
 - Don't write colours in a component. A new colour is a token with a light and a night value.
-- Don't put screen logic in a kit component; wrap it in the screen instead, as `messages/glass-view-switch.tsx` does
-  with `GlassSegmented`.
+- Don't put screen logic in a kit component; wrap it in the screen instead, as `messages/glass-list-header.tsx` does
+  with `GlassToolbar`.

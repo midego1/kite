@@ -225,7 +225,8 @@ test.describe("Kite AI entry points", () => {
 			notice.style.cssText = "height:400px;flex:none";
 			element.insertBefore(notice, element.firstChild);
 		});
-		const foldersHeader = scroller.getByText("Folders", { exact: true });
+		// By name: with mail waiting in a folder, which an earlier file can leave behind, the header also shows a count.
+		const foldersHeader = scroller.getByRole("button", { name: "Folders", exact: true });
 		await foldersHeader.scrollIntoViewIfNeeded();
 		await scroller.evaluate((element) => element.scrollTo(0, element.scrollHeight));
 

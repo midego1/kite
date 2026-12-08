@@ -134,7 +134,10 @@ test("each lane has its own list and count, in the sidebar's order", async ({ br
 	await expect(lanes(page).getByRole("region")).toHaveCount(4);
 	const order = await lanes(page)
 		.getByRole("region")
-		.evaluateAll((regions) => regions.map((region) => region.getAttribute("aria-label")));
+		// Each lane is named by its heading (aria-labelledby), which is the mailbox's address.
+		.evaluateAll((regions) =>
+			regions.map((region) => document.getElementById(region.getAttribute("aria-labelledby") ?? "")?.textContent),
+		);
 	expect(order).toEqual(addresses);
 	await expect(laneCount(page, 0)).toHaveText("1 unread");
 	await expect(laneCount(page, 1)).toHaveText("2 unread");

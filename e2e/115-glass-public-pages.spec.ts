@@ -79,6 +79,61 @@ test("a shared folder is listed on glass, and the password field has an outline"
 	}
 });
 
+test("a booking page keeps its brand in place while it loads, and the time zone field has one outline", async ({
+	browser,
+}) => {
+	test.setTimeout(120_000);
+	const admin = await apiContext(STORAGE_STATE);
+	const host = await driveAccount(admin, "bkglass");
+	const visitor = await browser.newContext({
+		baseURL: BASE_URL,
+		storageState: { cookies: [], origins: [] },
+		viewport: { width: 390, height: 844 },
+	});
+	try {
+		const { username } = (await (await host.api.get("/api/booking")).json()) as { username: string };
+		const created = await host.api.post("/api/booking", {
+			data: {
+				name: "Short call",
+				slug: "short-call",
+				durationMinutes: 30,
+				weekdays: [0, 1, 2, 3, 4, 5, 6],
+				timeRanges: [{ startTime: "09:00", endTime: "17:00" }],
+				timeZone: "UTC",
+				enabled: true,
+			},
+		});
+		expect(created.status(), await created.text()).toBe(200);
+
+		const page = await visitor.newPage();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => (release = resolve));
+		await page.route(/\/api\/public\/booking\?/, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await page.goto(`/c/${username}`);
+		const brand = page.getByRole("main").getByRole("img");
+		await expect(page.getByRole("status", { name: "Loading meetings" })).toBeVisible();
+		const whileLoading = await brand.boundingBox();
+		release();
+		await expect(page.getByRole("link", { name: /Short call/ })).toBeVisible();
+		expect((await brand.boundingBox())?.y).toBeCloseTo(whileLoading!.y, 0);
+
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto(`/c/${username}/short-call`);
+		const outlines = await page.getByRole("combobox", { name: "Time zone" }).evaluate((trigger) => ({
+			trigger: getComputedStyle(trigger).borderTopWidth,
+			field: getComputedStyle(trigger.parentElement!).borderTopWidth,
+		}));
+		expect(outlines).toEqual({ trigger: "0px", field: "1px" });
+	} finally {
+		await visitor.close();
+		await host.api.dispose();
+		await admin.dispose();
+	}
+});
+
 test("the home page names its own address and a card for link previews, and still asks not to be indexed", async ({
 	browser,
 }) => {

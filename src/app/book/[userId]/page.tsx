@@ -46,7 +46,7 @@ export default function PublicBookingListPage() {
 	return (
 		<PublicGlassPage className="flex flex-col p-glass-gap lg:pt-12">
 			{loading && <RouteLoadingBar />}
-			<main data-glass-sheet="near" className="mx-auto flex w-full max-w-2xl flex-col p-5 sm:p-8">
+			<main data-glass-sheet="near" className="mx-auto flex w-full max-w-2xl grow flex-col p-5 sm:p-8">
 				<div className="mb-7">
 					<h1 className="text-xl font-bold tracking-tight">Book a meeting{name ? ` with ${name}` : ""}</h1>
 					<p className="mt-1.5 text-sm text-glass-ink-2">Choose a meeting to see available times.</p>
@@ -92,7 +92,7 @@ export default function PublicBookingListPage() {
 						))}
 					</div>
 				)}
-				<div className="flex min-w-0 items-center gap-3 pt-10">
+				<div className="mt-auto flex min-w-0 items-center gap-3 pt-10">
 					<img src={branding.iconUrl} width={24} height={24} alt={branding.appName || "Kite"} />
 					<span className="truncate font-semibold">{branding.appName}</span>
 				</div>

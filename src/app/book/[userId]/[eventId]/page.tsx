@@ -412,8 +412,8 @@ export default function PublicBookingEventPage() {
 												setMonth(nextToday.slice(0, 7));
 												writeBookingPageSelection(nextToday, null, input.target.value);
 											}}
-											containerClassName="ms-auto h-9 min-w-0 max-w-full flex-1"
-											className="h-full border px-3 text-sm"
+											containerClassName="ms-auto h-9 min-w-0 max-w-full flex-1 border-glass-hair-strong px-0"
+											className="h-full rounded-[inherit] px-3 text-sm"
 										>
 											{timeZones.map((zone) => (
 												<option key={zone} value={zone}>

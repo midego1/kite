@@ -121,6 +121,12 @@
 		flex: 1 0 auto;
 		overflow: visible;
 	}
+
+	/* The column is what scrolls now, so it takes over the clearance that keeps a focused row from under the sticky
+	   pager (the list's own `scroll-pt-8`). */
+	.glass-list[data-selection-scope]:has(> [data-paged]) {
+		scroll-padding-top: 2rem;
+	}
 }
 
 /* Rows */

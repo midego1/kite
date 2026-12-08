@@ -407,6 +407,8 @@ for (const view of ["list", "lanes"] as const) {
 			await expect(lane.getByRole("heading", { level: 2, name: SUPPORT_ADDRESS })).toHaveCount(1);
 			// The count in the lane's head is part of what the lane is announced as.
 			await expect(lane).toHaveAccessibleDescription(/unread/);
+			// And only of the lane: described again, its list would repeat it.
+			await expect(lane.getByRole("list")).toHaveAccessibleDescription("");
 		}
 
 		// With a message open, Tab goes from the rail to the mail to the reader, and never back.

@@ -5,6 +5,7 @@ import { expect, test, type Browser, type Locator, type Page } from "@playwright
 import sharp from "sharp";
 import { ADMIN, DOMAIN, FAKE_MICROSOFT_OAUTH_PORT, STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
 import { useFakeProvider as connectFakeProvider } from "../../e2e/support/agent";
+import { createFolder, createLink, uploadFile } from "../../e2e/support/drive";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
 import { apiContext, confirmIdentity, deliverInbound, postInbound, waitForMessage } from "../../e2e/support/helpers";
@@ -2254,6 +2255,25 @@ const SHOTS: Shot[] = [
 			await page.locator('[data-hydrated="true"]').waitFor();
 			await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
 			await expect(page.getByRole("button", { name: "Review draft" })).toBeVisible();
+			await expect(page.locator(".glass-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// A shared folder as someone without an account sees it, on the new design's sky.
+		name: "2026-12-08-glass-public-pages",
+		theme: "light",
+		viewport: { width: 1000, height: 440 },
+		open: async (page) => {
+			const api = await apiContext(STORAGE_STATE);
+			const folder = await createFolder(api, "Handover");
+			await uploadFile(api, "launch-plan.txt", "Launch plan", { parentId: folder.id });
+			await uploadFile(api, "rollout-checklist.csv", "step,owner", { contentType: "text/csv", parentId: folder.id });
+			const { token } = await createLink(api, folder.id);
+			await api.dispose();
+			await page.context().clearCookies();
+			await page.goto(`/d/${token}`);
+			await expect(page.getByRole("link", { name: "Download launch-plan.txt" })).toBeVisible();
 			await expect(page.locator(".glass-sky")).toBeAttached();
 			return page;
 		},

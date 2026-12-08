@@ -78,18 +78,18 @@ export function DashboardNav({
 	// The glass design's rail has its own order (`dashboard-nav-sections.tsx`).
 	const glass = useGlassInbox();
 	const pathname = usePathname();
-	const [moreOpen, toggleMore] = useSectionOpen(MORE_OPEN_KEY, false);
-	const [foldersOpen, toggleFolders] = useSectionOpen(FOLDERS_OPEN_KEY, false);
+	const [moreOpen, toggleMore, peekMore] = useSectionOpen(MORE_OPEN_KEY, false);
+	const [foldersOpen, toggleFolders, peekFolders] = useSectionOpen(FOLDERS_OPEN_KEY, false);
 	const { selectedMailbox, isLoading, allMailboxes, mailboxScope } = useSelectedMailbox();
 	const { counts } = useMessageCounts(mailboxScope, !isLoading);
 	const forYou = useForYouNav();
 	const { screenerMailbox, folderTarget } = useAllMailboxesNav();
 	const screener = useScreenerNav(screenerMailbox, counts.folders);
 	const accountViews = useAccountViews();
-	// Module pages and the assistant are in the command palette; without shortcuts there is none, so "More" lists them.
+	// Module pages and the assistant are in the command palette; without its key (shortcuts off) "More" lists them too.
 	const { shortcutsEnabled, shortcutsPreferenceLoading } = useShortcuts();
-	const noPalette = !shortcutsPreferenceLoading && !shortcutsEnabled;
-	const moduleLinks = useModuleSidebarLinks(noPalette);
+	const noPaletteKey = !shortcutsPreferenceLoading && !shortcutsEnabled;
+	const moduleLinks = useModuleSidebarLinks(noPaletteKey);
 	const { folders, addFolder } = useNavFolders(selectedMailbox?.id ?? null, allMailboxes);
 
 	const folderLink = ({ folder, drop, label, ...entry }: FolderLink): NavLink => ({
@@ -104,7 +104,7 @@ export function DashboardNav({
 	const mainLinks = MAIN_LINKS.map(folderLink);
 	const moreLinks = [...MORE_LINKS.map(folderLink), screener.link, forYou.link, ...moduleLinks];
 	const moreItems = moreLinks.map(toItem);
-	if (noPalette && assistantToggle) {
+	if (noPaletteKey && assistantToggle) {
 		moreItems.push({
 			id: "assistant",
 			node: (
@@ -155,6 +155,7 @@ export function DashboardNav({
 								label={t("More")}
 								open={moreOpen}
 								onToggle={toggleMore}
+								onDragPeek={peekMore}
 								count={screener.waiting + forYou.waiting}
 							/>
 						),
@@ -168,7 +169,13 @@ export function DashboardNav({
 			/>
 			{minimal && <hr className="mx-6 my-2 border-neutral-200/70" />}
 			{!minimal && (
-				<NavSectionHeader label={t("Folders")} open={foldersOpen} onToggle={toggleFolders} count={foldersUnread}>
+				<NavSectionHeader
+					label={t("Folders")}
+					open={foldersOpen}
+					onToggle={toggleFolders}
+					onDragPeek={peekFolders}
+					count={foldersUnread}
+				>
 					{folderTarget.mailboxId && <CreateFolderButton target={folderTarget} onCreated={showNewFolder} />}
 				</NavSectionHeader>
 			)}

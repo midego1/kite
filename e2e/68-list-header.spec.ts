@@ -2,7 +2,9 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import { mockAssistant } from "./support/assistant-mock";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, uniqueToken } from "./support/helpers";
-import { listActionsButton, selectAllCheckbox } from "./support/list-header";
+import { chooseListAction, listActionsButton, selectAllCheckbox } from "./support/list-header";
+import { PALETTE_PLACEHOLDER } from "./support/module-flows";
+import { turnShortcutsOff } from "./support/nav";
 
 // The list header at the narrowest and the default list width: the title stays readable in every style and
 // theme next to the sidebar toggle, the Kite AI button stays gone, and the sidebar still comes back from its
@@ -188,9 +190,7 @@ test.describe("message list header", () => {
 		await context.close();
 	});
 
-	test("with keyboard shortcuts off, and so no command palette, the icon rail lists the assistant", async ({
-		browser,
-	}) => {
+	test("with keyboard shortcuts off, the icon rail lists the assistant", async ({ browser }) => {
 		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light", undefined, true);
 		const sidebar = page.locator("#kite-sidebar-layout > [data-panel]").first();
 		// With shortcuts on, the assistant is the palette's and the "." key's; the menu does not repeat it.
@@ -214,6 +214,42 @@ test.describe("message list header", () => {
 		);
 		await sidebar.getByRole("button", { name: "Close email assistant" }).click();
 		await expect(panel).toBeHidden();
+		await context.close();
+	});
+
+	test("with keyboard shortcuts off the list menu still opens the command palette and gets focus back", async ({
+		browser,
+	}) => {
+		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light");
+		await turnShortcutsOff(page);
+		await Promise.all([page.waitForResponse("**/api/settings/shortcuts"), page.reload()]);
+		await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+		await chooseListAction(page, "Command palette");
+		const search = page.getByPlaceholder(PALETTE_PLACEHOLDER);
+		await expect(search).toBeFocused();
+		await page.keyboard.press("Escape");
+		await expect(search).toHaveCount(0);
+		await expect(listActionsButton(page)).toBeFocused();
+		await context.close();
+	});
+
+	test("mail dragged over a folded sidebar section unfolds it for the drag only", async ({ browser }) => {
+		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light");
+		const sidebar = page.getByRole("navigation", { name: "Kite" });
+		for (const name of ["More", "Folders"]) {
+			const header = sidebar.getByRole("button", { name, exact: true });
+			await expect(header).toHaveAttribute("aria-expanded", "false");
+			await header.evaluate((element) => {
+				const transfer = new DataTransfer();
+				transfer.setData("application/x-kite-message-ids", "[]");
+				element.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+			});
+			await expect(header).toHaveAttribute("aria-expanded", "true");
+			await header.evaluate((element) => element.dispatchEvent(new DragEvent("dragend", { bubbles: true })));
+			await expect(header).toHaveAttribute("aria-expanded", "false");
+		}
+		await page.reload();
+		await expect(sidebar.getByRole("button", { name: "More", exact: true })).toHaveAttribute("aria-expanded", "false");
 		await context.close();
 	});
 
@@ -250,6 +286,10 @@ test.describe("message list header", () => {
 		await expect(menu.getByRole("link", { name: "Admin" })).toBeVisible();
 		await expect(menu.getByRole("link", { name: "Add another account" })).toBeVisible();
 		await expect(menu.getByRole("button", { name: "Sign out" })).toBeVisible();
+		await expect(menu.getByRole("link", { name: "Source code" })).toHaveAttribute(
+			"href",
+			"https://github.com/midego1/kite",
+		);
 		const menuBox = (await menu.boundingBox())!;
 		expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(accountBox!.y);
 		expect(menuBox.y).toBeGreaterThanOrEqual(0);

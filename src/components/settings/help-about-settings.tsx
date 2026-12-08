@@ -77,6 +77,7 @@ export function HelpAboutSettings() {
 				<SettingRows>
 					<SettingRow
 						label="Support"
+						ownName
 						description="Report a problem or ask a question in Kite's issue tracker."
 						control={<ExternalLink href={`${SOURCE_CODE_URL}/issues`}>Support</ExternalLink>}
 					/>
@@ -115,6 +116,7 @@ export function HelpAboutSettings() {
 					/>
 					<SettingRow
 						label="Source code"
+						ownName
 						description="Kite is free software under the GNU Affero General Public License, version 3. You can get the source of what you are using."
 						control={<ExternalLink href={SOURCE_CODE_URL}>Source code</ExternalLink>}
 					/>

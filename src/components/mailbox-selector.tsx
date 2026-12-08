@@ -22,6 +22,7 @@ import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import type { ProfileAvatarChangedDetail, ProfileNameChangedDetail } from "@/lib/profile/types";
 import { MAILBOX_AVATAR_CHANGED_EVENT } from "@/lib/mailboxes/avatar-client";
 import type { MailboxAvatarChangedDetail } from "@/lib/mailboxes/avatar-client-types";
+import { SOURCE_CODE_URL } from "@/lib/source-code";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import type {
@@ -165,6 +166,23 @@ function AccountMenuActions({
 				{t("Sign out")}
 			</button>
 		</div>
+	);
+}
+
+/** The AGPL's offer of the source, in sight wherever the account menu is. */
+function SourceCodeLink() {
+	const t = useT();
+	return (
+		<p className="pt-2 text-center">
+			<a
+				href={SOURCE_CODE_URL}
+				target="_blank"
+				rel="noreferrer"
+				className="text-xs text-neutral-600 underline underline-offset-2"
+			>
+				{t("Source code")}
+			</a>
+		</p>
 	);
 }
 
@@ -485,6 +503,7 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 						onNavigate={() => setOpen(false)}
 						onLogout={logout}
 					/>
+					<SourceCodeLink />
 				</div>
 			)}
 		</div>

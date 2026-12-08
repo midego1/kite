@@ -1276,7 +1276,7 @@ test.describe("Money Watch manual add", () => {
 			expect(await okJson(await account.api.get("/api/finance/badge"))).toEqual({ count: 1 });
 
 			const page = await context.newPage();
-			// Without shortcuts there is no command palette, so the menu's "More" lists the module pages.
+			// Without shortcuts the command palette has no key, so the menu's "More" lists the module pages.
 			await turnShortcutsOff(page);
 			await openNavMore(page);
 			await suppressMailboxTour(page);

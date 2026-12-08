@@ -739,7 +739,7 @@ test.describe("Money Watch across areas", () => {
 			expect((await member.api.get("/api/webhooks")).status()).toBe(403);
 
 			const page = await context.newPage();
-			// Without shortcuts there is no command palette, so the menu's "More" lists the module pages with counts.
+			// Without shortcuts the command palette has no key, so the menu's "More" lists the module pages with counts.
 			await turnShortcutsOff(page);
 			await openNavMore(page);
 			await suppressMailboxTour(page);

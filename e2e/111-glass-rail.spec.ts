@@ -366,7 +366,7 @@ test("what the rail opens lies above its drawer, or takes its place", async ({ b
 		{ width: 390, phone: true },
 	]) {
 		const { page, errors } = await openPage(browser, { width, height: 844, phone });
-		// Without shortcuts there is no command palette, and the rail's "More" offers the assistant.
+		// Without shortcuts the command palette has no key, and the rail's "More" offers the assistant.
 		await turnShortcutsOff(page);
 		await openNavMore(page);
 		await openInbox(page);

@@ -37,7 +37,7 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
 			{shared && <UsersRound className="h-3.5 w-3.5 shrink-0" aria-label={t("Shared inbox")} />}
 			{unread > 0 && (
 				<>
-					<span aria-hidden className="text-xs font-medium tabular-nums text-neutral-500">
+					<span aria-hidden data-nav-count="" className="text-xs font-medium tabular-nums text-neutral-500">
 						{unread > 99 ? "99+" : unread}
 					</span>
 					<span className="sr-only">{t("{count} unread", { count: unread })}</span>

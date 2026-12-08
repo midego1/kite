@@ -14,7 +14,7 @@ const PLACEMENTS: readonly ModuleNavPlacement[] = ["mailbox-selector", "sidebar"
 
 /**
  * The pages of the modules on for this user, one link each, with their counts. The command palette lists them; the
- * mail menu does so only while `listed`, which is when keyboard shortcuts are off and there is no palette.
+ * mail menu does so only while `listed`, which is when keyboard shortcuts are off and the palette has no key.
  */
 export function useModuleSidebarLinks(listed: boolean): NavLink[] {
 	const t = useT();

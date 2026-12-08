@@ -23,7 +23,8 @@ function refreshList() {
 
 /**
  * The list header's one menu: select mode, refresh, the list settings, the command palette (the way to everything the
- * chrome no longer shows, for a pointer) and, in Trash and Spam, emptying the folder.
+ * chrome no longer shows, for a pointer, so it is here with keyboard shortcuts off too) and, in Trash and Spam,
+ * emptying the folder.
  * `selecting` is left out while rows are selected, which already is select mode and keeps the folder from being
  * emptied by mistake.
  */
@@ -38,7 +39,7 @@ export function ListActionsMenu({
 }) {
 	const t = useT();
 	const label = t("List actions");
-	const { shortcutsEnabled, openCommandPalette } = useShortcuts();
+	const { openCommandPalette } = useShortcuts();
 	// The palette opens once the menu has given focus back, so closing the palette returns it to the menu's button.
 	const paletteAsked = useRef(false);
 	const icon = <MoreHorizontal className="h-4 w-4" aria-hidden="true" />;
@@ -99,17 +100,15 @@ export function ListActionsMenu({
 							{t("List settings")}
 						</Link>
 					</DropdownMenu.Item>
-					{shortcutsEnabled && (
-						<DropdownMenu.Item
-							className={ITEM_CLASS}
-							onSelect={() => {
-								paletteAsked.current = true;
-							}}
-						>
-							<Command className="h-4 w-4" aria-hidden="true" />
-							{t("Command palette")}
-						</DropdownMenu.Item>
-					)}
+					<DropdownMenu.Item
+						className={ITEM_CLASS}
+						onSelect={() => {
+							paletteAsked.current = true;
+						}}
+					>
+						<Command className="h-4 w-4" aria-hidden="true" />
+						{t("Command palette")}
+					</DropdownMenu.Item>
 					{emptyFolder && (
 						<>
 							<DropdownMenu.Separator className="my-1 h-px bg-neutral-200" />

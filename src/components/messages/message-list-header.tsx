@@ -99,6 +99,7 @@ export function DoneSelectingButton({ selecting }: Pick<MessageListHeaderProps, 
 			variant="ghost"
 			size="sm"
 			onClick={() => selecting.onChange(false)}
+			aria-label={t("Done selecting")}
 			className="h-8 shrink-0 px-2 text-sm font-medium text-blue-700 pointer-coarse:h-11"
 		>
 			{t("Done")}

@@ -91,10 +91,10 @@ test("select mode starts from the list's menu, with a finger and with a pointer"
 		await expect(page.getByText(subject, { exact: true })).toBeVisible();
 		// Nothing selects, and nothing offers to select all, until asked.
 		await expect(selectAllCheckbox(page)).toHaveCount(0);
-		await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Done selecting", exact: true })).toHaveCount(0);
 		await chooseListAction(page, "Select messages");
 		await expect(selectAllCheckbox(page)).toBeVisible();
-		await page.getByRole("button", { name: "Done", exact: true }).click();
+		await page.getByRole("button", { name: "Done selecting", exact: true }).click();
 		await expect(selectAllCheckbox(page)).toHaveCount(0);
 		await context.close();
 	}

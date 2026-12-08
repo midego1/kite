@@ -99,7 +99,7 @@ test("Drive off for the install removes nav, pages, API, public links and Save t
 			attachments: [{ filename, contentType: "text/plain", content: "attached text" }],
 		});
 
-		// Without shortcuts there is no command palette, so the menu's "More" lists the module pages.
+		// Without shortcuts the command palette has no key, so the menu's "More" lists the module pages.
 		await turnShortcutsOff(page);
 		await openNavMore(page);
 		await page.goto("/inbox");

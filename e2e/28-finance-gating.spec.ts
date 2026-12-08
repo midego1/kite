@@ -51,6 +51,8 @@ import { expectNotFoundPage, expectPaletteCommands } from "./support/module-flow
 import { restoreModules, setModuleState } from "./support/modules";
 import { readJobs, readSuggestions } from "./support/triage";
 import { chooseOption } from "./support/select";
+import { paletteCommand } from "./support/palette-commands";
+import { openPalette } from "./support/module-flows";
 
 let fake: FakeModel;
 let api: APIRequestContext;
@@ -191,17 +193,13 @@ async function moneyState(account: Account, key: string) {
 	return { rows, totals, tool, badge: count };
 }
 
-/** The reader's overflow menu for the open message: the core Snooze entry always, the Money Watch ones only when on. */
+/** The command palette for the open message: the core Show original always, the Money Watch ones only when on. */
 async function expectMenuItems(page: Page, on: boolean) {
-	await page.getByRole("button", { name: "More actions" }).first().click();
-	const menu = page.getByRole("dialog", { name: "More actions" });
-	await expect(menu.getByRole("button", { name: "Snooze", exact: true }).first()).toBeVisible();
-	for (const label of MENU_ITEMS) {
-		const item = page.getByRole("button", { name: label, exact: true });
-		if (on) await expect(item, label).toBeVisible();
-		else await expect(item, label).toHaveCount(0);
-	}
+	const search = await openPalette(page);
+	await expect(paletteCommand(page, "Show original")).toBeVisible();
+	for (const label of MENU_ITEMS) await expect(paletteCommand(page, label), label).toHaveCount(on ? 1 : 0);
 	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
 }
 
 const sidebarItem = (page: Page) => page.getByRole("navigation").first().locator('a[href="/finance"]');

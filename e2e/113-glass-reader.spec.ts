@@ -189,10 +189,8 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	// The opened row is read in the list's own copy too, so the selection offers the opposite.
 	await rowFor(page, "newest").getByRole("checkbox").click();
 	const bulk = page.getByTestId("bulk-toolbar");
-	await bulk.getByRole("button", { name: "More actions" }).click();
-	await expect(page.getByRole("menuitem", { name: "Mark as unread", exact: true })).toBeVisible();
-	await expect(page.getByRole("menuitem", { name: "Mark as read", exact: true })).toHaveCount(0);
-	await page.keyboard.press("Escape");
+	await expect(bulk.getByRole("button", { name: "Mark as unread", exact: true })).toBeVisible();
+	await expect(bulk.getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

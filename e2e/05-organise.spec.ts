@@ -182,8 +182,8 @@ test.describe("on a small touch screen", () => {
 			.getByRole("button", { name: "Snooze", exact: true });
 		await submit.scrollIntoViewIfNeeded();
 		await expect(submit).toBeInViewport();
-		await menu.getByRole("button", { name: "Show original" }).scrollIntoViewIfNeeded();
-		await expect(menu.getByRole("button", { name: "Show original" })).toBeInViewport();
+		await menu.getByRole("button", { name: "All commands" }).scrollIntoViewIfNeeded();
+		await expect(menu.getByRole("button", { name: "All commands" })).toBeInViewport();
 
 		await page.keyboard.press("Escape");
 		await expect(menu).toBeHidden();

@@ -278,5 +278,5 @@ test("the reader toolbar's More trigger stays on screen on a small phone", async
 	expect(box && box.x >= 0 && box.x + box.width <= 320, "More actions stays within the 320px viewport").toBe(true);
 
 	await more.click();
-	await expect(page.getByRole("button", { name: "Show original" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "All commands" })).toBeVisible();
 });

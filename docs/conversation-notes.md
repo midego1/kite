@@ -4,7 +4,7 @@ A note is a short internal remark on a conversation, such as "Maya is a VIP, ans
 
 ## Reading and writing notes
 
-- **The Notes button** in the reader's toolbar (a sticky note) shows how many notes the open conversation has. Click it to show or hide the notes. When a conversation has notes they are shown when you open it.
+- **Add a note** is a command in the command palette (Ctrl/Cmd+K, or **All commands** in the reader's **More actions** menu); once a conversation has notes it is called **Notes**. When a conversation has notes they are shown when you open it, with a button to hide them.
 - **The notes band** sits above the conversation. Each note shows who wrote it, when, and "(edited)" once its text changed. Notes are plain text; web and email addresses become links.
 - **Adding a note.** Write in the box at the bottom of the band and choose **Add note**, or press Ctrl+Enter (⌘+Enter on a Mac). Tick **About this email only** to pin the note to the email you have open; the note then shows a chip naming that email ("About the email from Maya, 13 Nov, 10:42"), and clicking the chip scrolls to it. Without it the note is about the whole conversation. A note cannot be pinned to a draft (only its writer can open one), so the option is not offered there; a note written from a draft reply is about the conversation.
 - **Editing and deleting.** Use the pencil to change a note you wrote (Escape cancels) and the bin to delete it. Deleting asks first.
@@ -39,7 +39,7 @@ The same rules apply everywhere: the key's user must be allowed to do it in Kite
 
 ## Before the database update
 
-Notes need database update 0115. Until an administrator applies it (Kite shows a banner in the mailbox), the reader shows no Notes button, listing answers an empty list with `migrationPending: true`, and adding, editing or deleting answers `409` with code `MIGRATION_PENDING`.
+Notes need database update 0115. Until an administrator applies it (Kite shows a banner in the mailbox), the reader offers no notes command, listing answers an empty list with `migrationPending: true`, and adding, editing or deleting answers `409` with code `MIGRATION_PENDING`.
 
 ## Backups and privacy
 

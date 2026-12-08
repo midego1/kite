@@ -109,7 +109,7 @@ const MoveToTriggerButton = forwardRef<HTMLButtonElement, ButtonProps & { compac
 			<Button
 				variant="ghost"
 				size="sm"
-				className={clsx("gap-1.5 bg-white text-xs font-medium text-neutral-700", compact && "px-2")}
+				className={clsx("gap-1.5 text-xs font-medium", compact && "px-2")}
 				aria-label={t("Move to")}
 				ref={ref}
 				{...props}

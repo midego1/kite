@@ -3,7 +3,8 @@ import { DOMAIN, STORAGE_STATE } from "./support/constants";
 import { createSharedMailbox, createSignedInAccount, okJson, selectMailbox, shareMailbox } from "./support/auto-read";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
 import type { StoredMessage } from "./support/helpers-types";
-import { openReaderMore } from "./support/reader-menu";
+import { openPalette } from "./support/module-flows";
+import { paletteCommand } from "./support/palette-commands";
 
 // Notes on conversations (ported from upstream Mailflare #237): a colleague with send access writes and edits notes
 // in a shared mailbox, a read-only member reads them without a composer, and the owner deletes one. Notes show on
@@ -61,9 +62,10 @@ async function signedInPage(
 
 const band = (page: Page) => page.getByRole("region", { name: "Notes" });
 
-/** The notes entry of the reader's "More actions", opened: "Add a note", or how many notes there are. */
-async function notesEntry(page: Page, name: string) {
-	const entry = (await openReaderMore(page)).getByRole("button", { name, exact: true });
+/** The palette's notes command, with the palette open: "Add a note", or "Notes" once there are some. */
+async function notesCommand(page: Page, name: "Add a note" | "Notes") {
+	await openPalette(page);
+	const entry = paletteCommand(page, name);
 	await expect(entry).toBeVisible();
 	return entry;
 }
@@ -83,7 +85,7 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 		try {
 			const page = writer.page;
 			await page.goto(`/inbox/${first.id}`);
-			const add = await notesEntry(page, "Add a note");
+			const add = await notesCommand(page, "Add a note");
 			await expect(band(page)).toHaveCount(0);
 			await add.click();
 			const composer = band(page).getByRole("textbox", { name: "Write a note" });
@@ -101,7 +103,7 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 			await band(page).getByText("About this email only").click();
 			await composer.press("Control+Enter");
 			await expect(band(page).locator("[data-note-id]")).toHaveCount(2);
-			await notesEntry(page, "2 notes");
+			await notesCommand(page, "Notes");
 			await page.keyboard.press("Escape");
 			await expect(band(page).getByRole("button", { name: /^About the email from Maya Lopez/ })).toBeVisible();
 
@@ -114,10 +116,10 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 			await expect(firstNote).toContainText("answer within 30 minutes");
 			await expect(firstNote).toContainText("(edited)");
 
-			// Hide and show again from the menu.
+			// Hide and show again from the command palette.
 			await band(page).getByRole("button", { name: "Hide notes" }).click();
 			await expect(band(page)).toHaveCount(0);
-			await (await notesEntry(page, "2 notes")).click();
+			await (await notesCommand(page, "Notes")).click();
 			await expect(band(page)).toBeVisible();
 		} finally {
 			await writer.context.close();
@@ -158,7 +160,6 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 			await expect(confirm).toContainText("Delete this note?");
 			await confirm.getByRole("button", { name: "Delete" }).click();
 			await expect(band(page).locator("[data-note-id]")).toHaveCount(1);
-			await notesEntry(page, "1 note");
 		} finally {
 			await owner.context.close();
 		}
@@ -170,7 +171,7 @@ test("a colleague writes notes, a read-only member reads them, and the owner del
 	}
 });
 
-test("on a phone the notes fit the screen and open again from More actions", async ({ browser }) => {
+test("on a phone the notes fit the screen and open again from the command palette", async ({ browser }) => {
 	const localPart = uniqueToken("notesphone");
 	const mailboxId = await createSharedMailbox(api, localPart);
 	const { first } = await deliverConversation(`${localPart}@${DOMAIN}`);
@@ -188,7 +189,7 @@ test("on a phone the notes fit the screen and open again from More actions", asy
 		await band(page).getByRole("button", { name: "Hide notes" }).click();
 		await expect(band(page)).toHaveCount(0);
 		const more = page.locator(".reader-toolbar").getByRole("button", { name: "More actions" });
-		await (await notesEntry(page, "1 note")).click();
+		await (await notesCommand(page, "Notes")).click();
 		await expect(band(page)).toContainText("Call Maya back after 3 pm.");
 		const moreBox = await more.boundingBox();
 		expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(320);

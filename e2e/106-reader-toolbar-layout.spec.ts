@@ -182,6 +182,23 @@ test.describe("desktop", () => {
 		await expect(header(page).getByRole("button", { name: /Summarize|note|Kite AI/ })).toHaveCount(0);
 	});
 
+	test("All commands, the menu's last row, opens the palette and closing it returns to More actions", async ({
+		page,
+	}) => {
+		await page.goto("/inbox");
+		await openMessage(page, subject);
+		const more = header(page).getByRole("button", { name: "More actions" });
+		await more.click();
+		const menu = page.getByRole("dialog", { name: "More actions" });
+		await menu.getByRole("button", { name: "All commands" }).click();
+		const palette = page.getByRole("dialog", { name: "Command palette" });
+		await expect(palette).toBeVisible();
+		await expect(menu).toHaveCount(0);
+		await page.keyboard.press("Escape");
+		await expect(palette).toHaveCount(0);
+		await expect(more).toBeFocused();
+	});
+
 	test("a narrow reader keeps one row and More actions holds what moved", async ({ page }) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await page.goto("/inbox");

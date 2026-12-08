@@ -222,6 +222,22 @@ test("beside a centred column, no part of the kite or its tail slips under it", 
 	assert.equal(sky(950, 800, "page").kiteX, sky(950, 800, "page", { column: 576 }).kiteX);
 });
 
+test("a column of no width leaves the clouds and draws no kite, string or tail", () => {
+	const scene = sky(1000, 800, "sky", { column: 0 });
+	for (const seconds of [0, 7, 20]) {
+		const pixels = paint(scene, seconds);
+		assert.ok(cloudColumns(scene, pixels).length > 0);
+		let other = 0;
+		for (let i = 0; i < pixels.length; i += 4)
+			if (pixels[i + 3] && !(pixels[i] === 1 && pixels[i + 1] === 2) && !(pixels[i] === 4 && pixels[i + 1] === 5))
+				other++;
+		assert.equal(other, 0, `something besides cloud at ${seconds}s`);
+	}
+	// The kite's bob and ripple would redraw identical frames behind the blurred sheets.
+	const { bobX, bobY, wave } = pixelSkyPose(scene, 7);
+	assert.deepEqual([bobX, bobY, wave], [0, 0, 0]);
+});
+
 test("in Side by side the whole kite flies in the reader's column", () => {
 	// The reader is never narrower than 21rem and stands 12px from the end edge; GlassSky says 360.
 	for (const width of [1200, 1440, 1920, 2560]) {

@@ -173,6 +173,25 @@ test("on a narrow window a page outside the mail keeps the drawer, with New mess
 	await page.keyboard.press("Escape");
 	await expect(drawer).toHaveCount(0);
 	await expect(menu).toBeFocused();
+
+	// A page with a message list has both buttons in the list's header, and no second pair above it.
+	await page.goto("/screener");
+	await expect(page.getByText(/Nobody new is waiting/)).toBeVisible();
+	await expect(menu).toHaveCount(1);
+	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toHaveCount(1);
+
+	// On a page that is not mail, New message brings the message being written forward, as it does beside the list.
+	await page.goto("/settings/appearance");
+	const compose = page.getByRole("button", { name: "Compose new email", exact: true });
+	await compose.click();
+	const composer = page.getByRole("region", { name: "Compose message" });
+	await composer.getByLabel("Subject").fill("Kept while I look around");
+	await composer.getByRole("button", { name: "Minimize composer" }).click();
+	await compose.click();
+	await expect(composer.getByRole("textbox", { name: "Message body" })).toBeFocused();
+	await expect(composer.getByLabel("Subject")).toHaveValue("Kept while I look around");
+	await composer.getByRole("button", { name: "Delete draft" }).click();
+	await expect(composer).toHaveCount(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

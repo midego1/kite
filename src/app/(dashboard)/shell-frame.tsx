@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { Fragment, type ComponentType, type ReactNode } from "react";
 import { AuthGuard } from "@/components/auth/auth-guard";
 import type { AuthGuardProps } from "@/components/auth/auth-guard-types";
@@ -59,12 +60,14 @@ export function ShellProviders({
 
 /**
  * The phone's header: the menu, the page's actions and the account. In the glass design the rail is also a drawer from
- * 768 to 1023px; the mail views then carry its button in their list's header, and every other page keeps this one.
+ * 768 to 1023px; the pages with a message list (the mail views and the Screener) then carry its button in the list's
+ * header, and every other page keeps this one.
  */
 function ShellHeader({ actions }: { actions?: ReactNode }) {
 	const { drawer } = useSidebar();
 	const mailView = useGlassInbox();
-	const shown = drawer && !mailView;
+	const screener = usePathname().startsWith("/screener");
+	const shown = drawer && !mailView && !screener;
 	return (
 		<GlassSheet
 			as="header"

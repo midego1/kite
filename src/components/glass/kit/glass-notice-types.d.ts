@@ -1,15 +1,20 @@
 import type { ComponentType, ReactNode } from "react";
 
 export type GlassNoticeProps = {
-	/** `warn` is the warning wash; `neutral` the quiet one. */
-	tone?: "neutral" | "warn";
+	/** `warn` is the warning wash (red), `caution` the amber one, `neutral` the quiet one. */
+	tone?: "neutral" | "caution" | "warn";
 	icon: ComponentType<{ className?: string; "aria-hidden"?: "true" }>;
 	/** The bold words the sentence begins with. */
 	term: ReactNode;
 	children?: ReactNode;
 	actions?: ReactNode;
-	role?: "region" | "status";
+	/** More under the text, over the full width; `null` still lays the notice out so the actions can wrap. */
+	fold?: ReactNode;
+	role?: "region" | "status" | "alert";
 	"aria-label"?: string;
 	"data-testid"?: string;
+	"data-reader-notice"?: string;
 	"data-sender-auth-warning"?: boolean;
+	"data-suggestion-block"?: string;
+	"data-suggestion-id"?: string;
 };

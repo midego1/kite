@@ -160,6 +160,8 @@ for (const [theme, night] of Object.entries(THEMES)) {
 				const on = (wash) => ({ name: `${wash} on ${sheet} over ${behind}`, color: over(color(wash), glass) });
 				atLeast(4.5, color("--warn"), on("--warn-wash"), "--warn");
 				atLeast(4.5, color("--ink"), on("--warn-wash"), "--ink");
+				atLeast(4.5, color("--caution"), on("--caution-wash"), "--caution");
+				atLeast(4.5, color("--ink"), on("--caution-wash"), "--ink");
 				atLeast(4.5, color("--ink"), on("--notice-wash"), "--ink");
 				atLeast(4.5, color("--ink"), on("--selection"), "--ink");
 			}

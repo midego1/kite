@@ -10,6 +10,7 @@ import { formatUserDate } from "@/lib/time/utils";
 import { GlassNotice } from "@/components/glass/kit/glass-notice";
 import { reportListActionError } from "./list-action-toast";
 import { isMessageSnoozed, unsnoozeMessage } from "./message-list-row-actions-utils";
+import type { ReaderNoticeItem } from "./reader-notice-types";
 import { useMessageAccess } from "./use-message-access";
 
 type StateMessage = Pick<Message, "id" | "mailboxId" | "status" | "snoozedUntil">;
@@ -34,19 +35,29 @@ function DraftNotice({ messageId }: { messageId: string }) {
 	);
 }
 
-function SnoozedNotice({ message }: { message: StateMessage & { snoozedUntil: string } }) {
+/** The glass reader's notice item for snoozed mail; the classic reader has none. */
+export function useSnoozedNotice({
+	glass,
+	message,
+}: {
+	glass: boolean;
+	message: StateMessage;
+}): ReaderNoticeItem | null {
 	const t = useT();
 	const { cannotManage } = useMessageAccess();
 	const [pending, setPending] = useState(false);
 	// The reader keeps the message it loaded: once woken, the notice goes at once, wherever the message is listed.
-	const [woken, setWoken] = useState(false);
-	if (woken) return null;
+	const [woken, setWoken] = useState<string | null>(null);
+	const { snoozedUntil } = message;
+	if (!glass || message.status === "draft" || !snoozedUntil || !isMessageSnoozed(snoozedUntil)) return null;
+	const key = `${message.id}:${snoozedUntil}`;
+	if (woken === key) return null;
 
 	async function wake() {
 		setPending(true);
 		try {
 			await unsnoozeMessage(message.id);
-			setWoken(true);
+			setWoken(key);
 		} catch (error) {
 			reportListActionError(error);
 		} finally {
@@ -54,38 +65,32 @@ function SnoozedNotice({ message }: { message: StateMessage & { snoozedUntil: st
 		}
 	}
 
-	const date = formatUserDate(message.snoozedUntil, {
+	const date = formatUserDate(snoozedUntil, {
 		weekday: "short",
 		month: "short",
 		day: "numeric",
 		hour: "numeric",
 		minute: "2-digit",
 	});
-	return (
-		<GlassNotice
-			icon={Clock}
-			term={t("Snoozed.")}
-			role="region"
-			aria-label={t("Snoozed")}
-			actions={
-				!cannotManage(message.mailboxId) && (
-					<button type="button" className="glass-btn" disabled={pending} onClick={() => void wake()}>
-						{t("Move to Inbox now")}
-					</button>
-				)
-			}
-		>
-			{t("Returns to the Inbox on {date}.", { date })}
-		</GlassNotice>
-	);
+	return {
+		kind: "snoozed",
+		tone: "neutral",
+		icon: Clock,
+		term: t("Snoozed."),
+		name: t("snoozed"),
+		text: t("Returns to the Inbox on {date}.", { date }),
+		actions: cannotManage(message.mailboxId) ? undefined : (
+			<button type="button" className="glass-btn" disabled={pending} onClick={() => void wake()}>
+				{t("Move to Inbox now")}
+			</button>
+		),
+		attributes: { role: "region", "aria-label": t("Snoozed") },
+	};
 }
 
-/** The glass reader's own notices for a draft and for snoozed mail; the classic reader has neither. */
-export function GlassStateNotices({ message }: { message: StateMessage }) {
+/** The glass reader's own notice for a draft; the classic reader has none. */
+export function GlassDraftNotice({ message }: { message: StateMessage }) {
 	const glass = useGlassInbox();
-	if (!glass) return null;
-	if (message.status === "draft") return <DraftNotice messageId={message.id} />;
-	const { snoozedUntil } = message;
-	if (!snoozedUntil || !isMessageSnoozed(snoozedUntil)) return null;
-	return <SnoozedNotice key={`${message.id}:${snoozedUntil}`} message={{ ...message, snoozedUntil }} />;
+	if (!glass || message.status !== "draft") return null;
+	return <DraftNotice messageId={message.id} />;
 }

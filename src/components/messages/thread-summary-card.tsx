@@ -190,7 +190,7 @@ function heading(scope: SummaryScope | undefined): string {
 }
 
 /**
- * The summary card at the top of the reader, in the style of the automatic-reading "AI Summary" box: the
+ * The summary card under the open message's header, as quiet as the automatic-reading "AI Summary" box: the
  * overview and its points, greyed with Summarize again when the conversation changed since, the translation
  * into the reader's language on demand, and a footnote naming the model with Copy and Hide.
  */
@@ -207,7 +207,7 @@ export function ThreadSummaryCard({ controller }: { controller: ThreadSummaryCon
 				aria-label={t("AI summary")}
 				data-thread-summary
 				data-stale={summary?.stale ? "true" : undefined}
-				className="rounded-xl border border-indigo-400/60 bg-indigo-500/[0.04] p-4 text-sm"
+				className="rounded-xl border border-neutral-200 p-3 text-sm"
 			>
 				<div className="mb-2 flex items-center gap-1.5 text-sm text-neutral-500">
 					<Sparkles aria-hidden className="h-3.5 w-3.5" />

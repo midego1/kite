@@ -641,3 +641,38 @@ test("saved providers survive a backup round trip, and an older backup clears th
 	const config = await getAgentProviderConfig(restoredEnv);
 	assert.deepEqual([config.preset, config.apiKey], ["groq", "gsk-old"]);
 });
+
+test("the model clients Kite hands a provider never follow a redirect (adapted from Mailflare 1b3369a6)", async (t) => {
+	const seen = [];
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = async (input, init) => {
+		seen.push({ url: String(input), redirect: init?.redirect });
+		return new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/" } });
+	};
+	t.after(() => {
+		globalThis.fetch = realFetch;
+	});
+	const prompt = [{ role: "user", content: [{ type: "text", text: "private mail text" }] }];
+	for (const [preset, baseUrl] of [
+		["haimaker", "https://api.haimaker.ai/v1"],
+		["anthropic", "https://api.anthropic.com/v1"],
+	]) {
+		const sqlite = await database(t);
+		await seedLegacyProvider(sqlite, {
+			agent_provider: "compatible",
+			agent_preset: preset,
+			agent_base_url: baseUrl,
+			agent_api_key: await sealSecret(APP_ENCRYPTION_KEY, HAIMAKER_KEY),
+			agent_model: "test-model",
+		});
+		seen.length = 0;
+		const selected = await getAgentModel(envFor(sqlite), { mailboxId: "mailbox-1" });
+		assert.ok(selected, preset);
+		await assert.rejects(selected.model.doGenerate({ prompt }));
+		assert.ok(seen.length > 0, `${preset} made a request`);
+		assert.ok(
+			seen.every((call) => call.url.startsWith(baseUrl) && call.redirect === "manual"),
+			`${preset}: ${JSON.stringify(seen)}`,
+		);
+	}
+});

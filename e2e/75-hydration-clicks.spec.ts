@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ADMIN } from "./support/constants";
+import { signInFromOwnAddress } from "./support/helpers";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -12,12 +13,14 @@ async function holdScripts(page: Page): Promise<() => void> {
 	const released = new Promise<void>((resolve) => (release = resolve));
 	await page.route("**/*", async (route) => {
 		if (route.request().resourceType() === "script") await released;
-		await route.continue();
+		// `fallback`: the sign-in request still goes through `signInFromOwnAddress`'s route.
+		await route.fallback();
 	});
 	return release;
 }
 
 test("an early click on Sign in waits for the page to become interactive and signs in", async ({ page }) => {
+	await signInFromOwnAddress(page);
 	const release = await holdScripts(page);
 	// Module scripts hold back DOMContentLoaded, so only wait for the server's HTML.
 	await page.goto("/login", { waitUntil: "commit" });

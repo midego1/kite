@@ -39,7 +39,8 @@ added to `isMailViewPath` (`src/components/inbox-design-utils.ts`) or get its ow
 | `GlassEmptyState` | What an empty list says | `title`, children, `actions` |
 | `GlassBone` | One bar of a loading placeholder | `className` for the width |
 
-There is no toast in the kit yet: the smoked toasts are part of the compose work.
+There is no toast in the kit yet: the app's toasts are drawn as smoked glass by `src/app/glass-compose.css` (the
+`kite-toast` classes), and the compose sheet repeats the `float` sheet there because it is a fixed window of its own.
 
 ## Do
 

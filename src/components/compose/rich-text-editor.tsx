@@ -284,7 +284,7 @@ export function RichTextEditor({
 	});
 
 	return (
-		<div className={cn("flex min-h-0 flex-1 flex-col", className)}>
+		<div data-compose-editor="" className={cn("flex min-h-0 flex-1 flex-col", className)}>
 			<div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
 				<div
 					ref={editorRef}
@@ -327,7 +327,7 @@ export function RichTextEditor({
 				)}
 			</div>
 			{footerContent}
-			<div className="relative flex items-center gap-0.5 border-t border-neutral-100 px-4 py-3">
+			<div data-compose-toolbar="" className="relative flex items-center gap-0.5 border-t border-neutral-100 px-4 py-3">
 				{toolbarStart}
 				{COMMANDS.map((item) => (
 					<Tooltip key={item.command} label={t(item.label)}>

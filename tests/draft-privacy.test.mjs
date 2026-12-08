@@ -36,6 +36,7 @@ await build({
 			export { POST as postDraft } from "./src/app/api/drafts/route.ts";
 			export { GET as getExport } from "./src/app/api/export/messages/route.ts";
 			export { GET as getV1Messages } from "./src/app/api/v1/messages/route.ts";
+			export { GET as getSummary } from "./src/app/api/messages/[messageId]/summary/route.ts";
 			export { emailGet, emailQuery, emailSet, threadGet, searchSnippetGet } from "./src/lib/jmap/emails.ts";
 			export { DELETE as deleteAccess } from "./src/app/api/mailboxes/[id]/access/route.ts";
 			export { mailboxGet } from "./src/lib/jmap/mailboxes.ts";
@@ -632,6 +633,9 @@ test("a template is private to its author like a draft (adapted from Mailflare a
 	assert.equal((await m.getMessage(as("bob", "/api/messages/tpl-alice"), params(one))).status, 404);
 	assert.equal((await m.getMessage(as("carol", "/api/messages/tpl-alice"), params(one))).status, 404);
 	assert.equal((await m.getMessage(as("alice", "/api/messages/tpl-alice"), params(one))).status, 200);
+	// Summarize answers like any other reader: not found, rather than saying the message cannot be summarised.
+	const summary = await m.getSummary(as("bob", "/api/messages/tpl-alice/summary?scope=message"), params(one));
+	assert.equal(summary.status, 404);
 
 	const list = async (who, query) => (await m.listMessages(as(who, `/api/messages?mailboxId=shared&${query}`))).json();
 	assert.deepEqual(ids(await list("bob", "status=template")), []);

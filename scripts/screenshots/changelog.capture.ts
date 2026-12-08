@@ -2101,6 +2101,31 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// The composer's short row of buttons, with the formatting row opened by Aa.
+		name: "2026-12-08-simpler-compose",
+		theme: "light",
+		viewport: { width: 1280, height: 780 },
+		open: async (page) => {
+			await page.route("**/api/agent/compose?*", (route) => route.fulfill({ json: { available: true } }));
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("button", { name: "Compose new email" }).click();
+			const composer = page.getByRole("region", { name: "Compose message" });
+			const to = composer.getByLabel("To", { exact: true });
+			await to.fill("sofia@northwind.test");
+			await to.press("Enter");
+			await composer.getByLabel("Subject").fill("Notes from Thursday");
+			await composer
+				.getByRole("textbox", { name: "Message body" })
+				.fill("Hi Sofia, here are the notes. The venue is booked for the 14th.");
+			await composer.getByRole("button", { name: "Formatting", exact: true }).click();
+			await expect(composer.getByRole("button", { name: "Write with Kite" })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return composer;
+		},
+	},
+	{
 		// The command palette over an open email, with that email's actions listed first.
 		name: "2026-12-08-palette-message-actions",
 		theme: "light",

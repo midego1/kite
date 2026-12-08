@@ -10,6 +10,7 @@ import {
 } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 import { expectSelectValue } from "./support/select";
+import { dockedComposer } from "./support/composer";
 
 // The All mailboxes view: one account with two mailboxes of its own and read-only access to a shared one
 // reads them in one Inbox, filters them, answers from the right address and cannot move the shared mail.
@@ -116,14 +117,6 @@ async function openBulkMoveMenu(page: Page) {
 	await toolbar(page).getByRole("button", { name: "More actions" }).click();
 	await page.getByRole("menu").getByRole("menuitem", { name: "Move to", exact: true }).press("ArrowRight");
 	return page.getByRole("menu").last();
-}
-
-/** The composer docked under the open message (replies and forwards open there on a wide screen). */
-function dockedComposer(page: Page) {
-	return page
-		.getByRole("main")
-		.getByRole("region", { name: "Compose message" })
-		.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
 }
 
 async function sendDocked(page: Page, body: string) {
@@ -296,10 +289,7 @@ test("a reply goes out from the mailbox the message arrived in, and a new messag
 		await page.keyboard.press("r");
 		// The reply opens in the composer docked under the message, which has no From field: the Sent copy's
 		// From below is the check.
-		const composer = page
-			.getByRole("main")
-			.getByRole("region", { name: "Compose message" })
-			.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
+		const composer = dockedComposer(page);
 		// Opening a reply creates its draft first, which can take a while on a busy dev server.
 		await expect(composer.getByLabel("Subject")).toHaveValue(`Re: ${subject}`, { timeout: 30_000 });
 		await composer.getByRole("textbox", { name: "Message body" }).click();

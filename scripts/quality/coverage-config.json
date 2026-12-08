@@ -282,6 +282,7 @@
 		"src/lib/email/mime-build-utils.ts",
 		"src/lib/net/host-guard-utils.ts",
 		"src/lib/jmap/email-import-utils.ts",
+		"src/lib/jmap/email-scope-utils.ts",
 		"src/lib/jmap/module-utils.ts",
 		"src/lib/jmap/pointer-utils.ts",
 		"src/lib/mailboxes/delete-utils.ts",

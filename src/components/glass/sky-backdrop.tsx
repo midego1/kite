@@ -10,7 +10,7 @@ type SkyProps = {
 	layout?: "sky" | "page";
 	/** The app's rail as it is on screen, in CSS pixels. */
 	railWidth?: number;
-	/** The width of a `page` layout's centred content, in CSS pixels. */
+	/** Places the kite beside `page`'s centred content, or in a column at the end edge of `sky`; in CSS pixels. */
 	column?: number;
 };
 

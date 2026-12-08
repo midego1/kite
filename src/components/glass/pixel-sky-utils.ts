@@ -104,7 +104,7 @@ const BESIDE_COLUMN_WIDTH = 900;
 const BESIDE_ROOM = 1.5;
 
 /** The kite's width in cells and where its bridle is, per layout. */
-function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLayout, column: number) {
+function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLayout, column: number | undefined) {
 	const width = cols * cell;
 	const cells = Math.round(Math.min(128, Math.max(84, width * 0.09)) / cell);
 	if (layout === "scene")
@@ -113,15 +113,19 @@ function placeKite(cols: number, rows: number, cell: number, layout: PixelSkyLay
 			bridleX: Math.round(cols * 0.52),
 			bridleY: Math.round(rows * 0.3),
 		};
-	if (layout === "page")
-		return width >= BESIDE_COLUMN_WIDTH && (width - column) / 2 >= cells * cell * BESIDE_ROOM
+	if (layout === "page") {
+		const middle = column ?? COLUMN_WIDTH;
+		return width >= BESIDE_COLUMN_WIDTH && (width - middle) / 2 >= cells * cell * BESIDE_ROOM
 			? // Halfway between the column and the end edge.
-				{ cells, bridleX: Math.round((cols * 3) / 4 + column / (4 * cell)), bridleY: Math.round(rows * 0.3) }
+				{ cells, bridleX: Math.round((cols * 3) / 4 + middle / (4 * cell)), bridleY: Math.round(rows * 0.3) }
 			: { cells, bridleX: Math.round(cols * 0.76), bridleY: Math.round(rows * 0.78) };
-	// The place of a bridle 8% in from the start of a box at the end edge, 9% down it.
+	}
+	// The place of a bridle 8% in from the start of a box at the end edge, 9% down it; or the middle of a column at the
+	// end edge, where the page has one the kite should fly in.
 	const boxWidth = Math.round(Math.min(cols * 0.4, 560 / cell));
 	const boxHeight = Math.round(rows * 0.8);
-	return { cells, bridleX: cols - Math.round(boxWidth * 0.92), bridleY: rows - Math.round(boxHeight * 0.91) };
+	const inset = column ? Math.round(column / (2 * cell)) : Math.round(boxWidth * 0.92);
+	return { cells, bridleX: cols - inset, bridleY: rows - Math.round(boxHeight * 0.91) };
 }
 
 /** The clouds of one size, from nothing: the costly part, a few milliseconds on a large screen. */
@@ -166,12 +170,15 @@ export function buildPixelSky(options: {
 	layout: PixelSkyLayout;
 	/** The rail's width in CSS pixels, as it is on screen. */
 	railWidth?: number;
-	/** The width of a `page` layout's centred content, in CSS pixels. */
+	/**
+	 * A column in CSS pixels the kite is placed by: `page`'s centred content, which it flies beside, or a column at the
+	 * end edge of `sky`, which it flies in.
+	 */
 	column?: number;
 	/** The scene this canvas showed before, of the same layout, whose clouds are kept where they still fit. */
 	previous?: PixelSkyScene | null;
 }): PixelSkyScene {
-	const { cols, rows, cell, layout, railWidth = RAIL_WIDTH, column = COLUMN_WIDTH, previous } = options;
+	const { cols, rows, cell, layout, railWidth = RAIL_WIDTH, column, previous } = options;
 	const clouds = (previous && reuseBands(previous, cols, rows)) || buildBands(cols, rows, layout);
 
 	const rail = layout === "sky" && cols * cell >= RAIL_COLUMN_WIDTH;

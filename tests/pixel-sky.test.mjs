@@ -222,6 +222,17 @@ test("beside a centred column, no part of the kite or its tail slips under it", 
 	assert.equal(sky(950, 800, "page").kiteX, sky(950, 800, "page", { column: 576 }).kiteX);
 });
 
+test("in Side by side the whole kite flies in the reader's column", () => {
+	// The reader is never narrower than 21rem and stands 12px from the end edge; GlassSky says 360.
+	for (const width of [1200, 1440, 1920, 2560]) {
+		const scene = sky(width, 900, "sky", { column: 360 });
+		const [first, last] = kiteReach(scene);
+		const edge = scene.cols * PIXEL_CELL;
+		assert.ok(first >= edge - 12 - 336, `${width}px starts at ${first}`);
+		assert.ok(last <= edge - 12, `${width}px ends at ${last}`);
+	}
+});
+
 test("a very short or narrow canvas still paints", () => {
 	for (const [width, height] of [
 		[5, 5],

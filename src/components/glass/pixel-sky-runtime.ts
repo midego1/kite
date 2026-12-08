@@ -149,7 +149,7 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 			railWidth = width;
 			if (scene) build(scene.cols, scene.rows);
 		},
-		/** The width of the centred content: the kite keeps clear of it. */
+		/** The column the kite is placed by changed. */
 		setColumn(width: number | undefined) {
 			if (width === column) return;
 			column = width;

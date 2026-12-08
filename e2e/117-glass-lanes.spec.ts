@@ -376,3 +376,32 @@ test("archiving from the reader goes on to the next message of the same lane", a
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
+
+test("the sky's kite flies in the reader's column beside the lanes, not behind one", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await openLanes(page);
+	/** The first and last CSS pixel across holding an opaque cell: only the kite, its tail and bows are opaque. */
+	const kite = () =>
+		page.locator(".glass-sky canvas.pixel-sky").evaluate((element: HTMLCanvasElement) => {
+			const { data } = element.getContext("2d")!.getImageData(0, 0, element.width, element.height);
+			let first = element.width;
+			let last = -1;
+			for (let i = 3; i < data.length; i += 4)
+				if (data[i] === 255) {
+					first = Math.min(first, (i >> 2) % element.width);
+					last = Math.max(last, (i >> 2) % element.width);
+				}
+			const scale = element.getBoundingClientRect().width / element.width;
+			return { first: first * scale, last: (last + 1) * scale };
+		});
+	const reader = (await page.locator("[data-glass-reader]").boundingBox())!;
+	await expect.poll(async () => (await kite()).first).toBeGreaterThanOrEqual(reader.x);
+	expect((await kite()).last).toBeLessThanOrEqual(reader.x + reader.width);
+
+	// The list view keeps the sky's own place for it, further from the end edge.
+	await page.locator("body").press("v");
+	await expect(lanes(page)).toHaveCount(0);
+	await expect.poll(async () => (await kite()).first).toBeLessThan(reader.x);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});

@@ -3,6 +3,8 @@
    to it, so the classic design is untouched. Components use the Tailwind names from the @theme block at the end
    (`bg-glass-list`, `text-glass-ink`, `rounded-glass-pane`), which have no value elsewhere. The design follows the
    theme: the light values come first, the night variant overrides them under `.dark` (theme-utils.ts).
+   A public page, which has no design preference, takes the same tokens, sky and sheets by putting
+   `data-glass-scope` on its outermost element (the home page; home.css).
    `tests/glass-contrast.test.mjs` computes the contrast of the inks on every sheet in both from these values. */
 
 /* Fira Sans and Fira Sans Condensed (SIL OFL 1.1, public/fonts/fira-sans/, see NOTICE). A browser fetches a face
@@ -108,7 +110,93 @@
 		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-:root[data-inbox="glass"] {
+/* What is drawn until Fira Sans has arrived: a system font stretched to Fira's width and line height, so nothing
+   moves when it does. The sizes were measured against Fira's 400 and 700; the bold ones are
+   a hair narrower, because a line that just fits in Fira must also fit before it arrives. Latin only: other scripts keep falling
+   through to the system's own font at its own size. */
+@font-face {
+	font-family: "Fira Sans Fallback";
+	font-style: normal;
+	font-weight: 100 500;
+	src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"), local("Arimo");
+	size-adjust: 100.51%;
+	ascent-override: 93.03%;
+	descent-override: 26.37%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback";
+	font-style: normal;
+	font-weight: 600 900;
+	src:
+		local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"), local("LiberationSans-Bold"),
+		local("Arimo Bold"), local("Arimo-Bold");
+	size-adjust: 93.5%;
+	ascent-override: 100%;
+	descent-override: 28.34%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback Roboto";
+	font-style: normal;
+	font-weight: 100 500;
+	src: local("Roboto"), local("Roboto-Regular");
+	size-adjust: 101.54%;
+	ascent-override: 92.08%;
+	descent-override: 26.1%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback Roboto";
+	font-style: normal;
+	font-weight: 600 900;
+	src: local("Roboto Bold"), local("Roboto-Bold");
+	size-adjust: 99.3%;
+	ascent-override: 94.16%;
+	descent-override: 26.69%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback DejaVu";
+	font-style: normal;
+	font-weight: 100 500;
+	src: local("DejaVu Sans"), local("DejaVuSans");
+	size-adjust: 89.67%;
+	ascent-override: 104.27%;
+	descent-override: 29.55%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Fira Sans Fallback DejaVu";
+	font-style: normal;
+	font-weight: 600 900;
+	src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
+	size-adjust: 79.97%;
+	ascent-override: 116.92%;
+	descent-override: 33.14%;
+	line-gap-override: 0%;
+	unicode-range:
+		U+0000-024F, U+0259, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+1E00-1EFF, U+2000-206F,
+		U+20A0-20C0, U+2113, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root[data-inbox="glass"],
+[data-glass-scope] {
 	/* Ink */
 	--ink: oklch(0.24 0.06 272);
 	--ink-2: oklch(0.39 0.055 272);
@@ -234,7 +322,9 @@
 	--blur: 28px;
 	--ease: cubic-bezier(0.16, 1, 0.3, 1);
 	/* Type */
-	--sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+	--sans:
+		"Fira Sans", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu", system-ui,
+		-apple-system, "Segoe UI", sans-serif;
 	--cond: "Fira Sans Condensed", "Fira Sans", system-ui, sans-serif;
 }
 
@@ -246,7 +336,8 @@
 	background-attachment: fixed;
 }
 
-:root[data-inbox="glass"][dir="rtl"] {
+:root[data-inbox="glass"][dir="rtl"],
+:root[dir="rtl"] [data-glass-scope] {
 	--sky-angle: 248deg;
 }
 
@@ -263,7 +354,8 @@
 
 /* Kite's phone breakpoint (`md`), not the prototype's 700px. */
 @media (max-width: 767px) {
-	:root[data-inbox="glass"] {
+	:root[data-inbox="glass"],
+	[data-glass-scope] {
 		--gap: 0.5rem;
 		--r-pane: 1rem;
 		/* The phone's one sheet lies over more of the sky. */
@@ -275,7 +367,8 @@
 
 /* The dark theme: the same sheets as smoked glass at stepped opacity, light ink, and the sky after dusk (deep indigo
    to violet, no coral). HTML mail keeps its own white card. */
-:root[data-inbox="glass"].dark {
+:root[data-inbox="glass"].dark,
+:root.dark [data-glass-scope] {
 	--ink: oklch(0.96 0.012 272);
 	--ink-2: oklch(0.82 0.035 272);
 	--indigo: oklch(0.77 0.12 272);
@@ -340,7 +433,8 @@
 }
 
 @media (max-width: 767px) {
-	:root[data-inbox="glass"].dark {
+	:root[data-inbox="glass"].dark,
+	:root.dark [data-glass-scope] {
 		--glass-list: oklch(0.21 0.045 275 / 0.82);
 	}
 }
@@ -353,7 +447,7 @@
 }
 
 /* Behind everything on the page: the sheets' negative layers come after it and the content after those. */
-:root[data-inbox="glass"] .glass-sky {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky {
 	position: fixed;
 	inset: 0;
 	z-index: -10;
@@ -363,13 +457,13 @@
 	color: #fff;
 }
 
-:root[data-inbox="glass"] .glass-sky-gradient {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-gradient {
 	position: absolute;
 	inset: 0;
 	background: var(--sky-gradient);
 }
 
-:root[data-inbox="glass"] .glass-sky-warm {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-warm {
 	position: absolute;
 	inset-inline-end: -18vmax;
 	bottom: -22vmax;
@@ -380,7 +474,7 @@
 	animation: glass-drift-a 46s ease-in-out infinite alternate;
 }
 
-:root[data-inbox="glass"] .glass-sky-deep {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-deep {
 	position: absolute;
 	inset-inline-start: -22vmax;
 	top: -26vmax;
@@ -391,20 +485,20 @@
 	animation: glass-drift-b 58s ease-in-out infinite alternate;
 }
 
-:root[data-inbox="glass"] .glass-sky-drift {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-drift {
 	position: absolute;
 	inset: -4%;
 	animation: glass-drift-c 80s ease-in-out infinite alternate;
 }
 
-:root[data-inbox="glass"] .glass-sky-chart {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-chart {
 	display: block;
 	width: 100%;
 	height: 100%;
 	direction: ltr;
 }
 
-:root[data-inbox="glass"] .glass-isobars path {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-isobars path {
 	fill: none;
 	stroke: #fff;
 	stroke-opacity: var(--chart-line);
@@ -412,18 +506,18 @@
 	vector-effect: non-scaling-stroke;
 }
 
-:root[data-inbox="glass"] .glass-isobars path:nth-child(2n) {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-isobars path:nth-child(2n) {
 	stroke-opacity: var(--chart-line-2);
 }
 
-:root[data-inbox="glass"] .glass-pressures text {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-pressures text {
 	fill: currentColor;
 	fill-opacity: var(--chart-figure);
 	font: 500 12px var(--cond);
 	font-variant-numeric: tabular-nums;
 }
 
-:root[data-inbox="glass"] .glass-sky-kite {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-kite {
 	--kw: clamp(84px, 9vw, 128px);
 	position: absolute;
 	inset-inline-end: 0;
@@ -433,38 +527,39 @@
 }
 
 /* Drawn left to right and flipped as a whole when the interface mirrors (the gradient turns with --sky-angle). */
-:root[data-inbox="glass"] .glass-sky-mirror {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-mirror {
 	position: absolute;
 	inset: 0;
 	direction: ltr;
 }
 
-:root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror {
+:root[data-inbox="glass"][dir="rtl"] .glass-sky-mirror,
+:root[dir="rtl"] [data-glass-scope] .glass-sky-mirror {
 	scale: -1 1;
 }
 
-:root[data-inbox="glass"] .glass-sky-sway {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-sway {
 	position: absolute;
 	inset: 0;
 	transform-origin: 100% 100%;
 	animation: glass-sway 9s ease-in-out infinite alternate;
 }
 
-:root[data-inbox="glass"] .glass-kite-line {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-line {
 	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
 }
 
-:root[data-inbox="glass"] .glass-kite-tail {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-tail {
 	stroke: #fff;
 	stroke-opacity: 0.85;
 	stroke-width: 1.6;
 	stroke-linecap: round;
 }
 
-:root[data-inbox="glass"] .glass-kite-line path {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-line path {
 	fill: none;
 	stroke: #fff;
 	stroke-opacity: var(--kite-line);
@@ -472,7 +567,7 @@
 }
 
 /* The kite's bridle point (49, 38 of its view box) sits on the line's upper end (8%, 9%). */
-:root[data-inbox="glass"] .glass-kite-body {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-body {
 	position: absolute;
 	inset-inline-start: calc(8% - var(--kw) * 0.502);
 	top: calc(9% - var(--kw) * 0.395);
@@ -484,11 +579,11 @@
 }
 
 /* Held still by choice, on this device, or for now (hidden tab, a minute without input). */
-:root[data-inbox="glass"] .glass-sky[data-motion="off"] * {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky[data-motion="off"] * {
 	animation: none;
 }
 
-:root[data-inbox="glass"] .glass-sky[data-paused] * {
+:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky[data-paused] * {
 	animation-play-state: paused;
 }
 
@@ -540,7 +635,7 @@
 
 /* ---------- sheets of glass, far to near (`glass-sheet.tsx`) ---------- */
 
-:root[data-inbox="glass"] [data-glass-sheet] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] {
 	--sheet-fill: var(--glass-list);
 	--sheet-backdrop: blur(var(--blur)) saturate(1.6);
 	--sheet-light: var(--lit);
@@ -553,7 +648,7 @@
 /* The classic content's faint greys do not carry on glass: its secondary text and outlines take the design's inks
    until the content is drawn for the glass itself. Text and border utilities only (see the @theme block at the end),
    so tracks, skeletons and dots keep their fills. */
-:root[data-inbox="glass"] [data-glass-sheet] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] {
 	--glass-text-neutral-300: var(--mark);
 	--glass-text-neutral-400: var(--ink-2);
 	--glass-text-neutral-500: var(--ink-2);
@@ -564,14 +659,14 @@
 
 /* An unchecked switch keeps its pale classic track, which on its own is lost against the glass: it gets an edge.
    `outline`, so the focus ring (a shadow) is still drawn. */
-:root[data-inbox="glass"] [data-glass-sheet] [role="switch"][data-state="unchecked"] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet] [role="switch"][data-state="unchecked"] {
 	outline: 1px solid var(--mark);
 	outline-offset: -1px;
 }
 
 /* The surface lies on its own layer under the content, so the blur does not turn the sheet into the containing
    block of the fixed menus and overlays inside it. */
-:root[data-inbox="glass"] [data-glass-sheet]::before {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 	content: "";
 	position: absolute;
 	inset: 0;
@@ -584,24 +679,24 @@
 	pointer-events: none;
 }
 
-:root[data-inbox="glass"] [data-glass-sheet="far"] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="far"] {
 	--sheet-fill: var(--glass-rail);
 	--sheet-light: var(--lit-rail);
 	border-color: var(--edge-dark);
 }
 
-:root[data-inbox="glass"] [data-glass-sheet="near"] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="near"] {
 	--sheet-fill: var(--glass-reader);
 }
 
-:root[data-inbox="glass"] [data-glass-sheet="clear"] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="clear"] {
 	--sheet-fill: var(--glass-clear);
 	--sheet-backdrop: saturate(1.2) brightness(1.03);
 	--sheet-light: var(--lit-clear);
 	border-color: var(--edge-clear);
 }
 
-:root[data-inbox="glass"] [data-glass-sheet="float"] {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet="float"] {
 	--sheet-fill: var(--glass-float);
 	--sheet-backdrop: blur(36px) saturate(1.7);
 	--sheet-light: var(--lit-float);
@@ -611,12 +706,13 @@
 }
 
 /* A page that draws panes of its own (the split list and reader) is not a sheet itself. */
-:root[data-inbox="glass"] [data-glass-sheet]:has([data-reading-pane], [data-page-panels]) {
+:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]:has([data-reading-pane], [data-page-panels]) {
 	border-width: 0;
 	box-shadow: none;
 }
 
-:root[data-inbox="glass"] [data-glass-sheet]:has([data-reading-pane], [data-page-panels])::before {
+:is(:root[data-inbox="glass"], [data-glass-scope])
+	[data-glass-sheet]:has([data-reading-pane], [data-page-panels])::before {
 	content: none;
 }
 
@@ -904,14 +1000,16 @@
 
 /* Near-opaque fills where glass cannot be glass. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-	:root[data-inbox="glass"] {
+	:root[data-inbox="glass"],
+	[data-glass-scope] {
 		--glass-rail: oklch(0.24 0.08 270 / 0.92);
 		--glass-drawer: oklch(0.24 0.08 270 / 0.94);
 		--glass-list: oklch(0.97 0.012 272 / 0.96);
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
-	:root[data-inbox="glass"].dark {
+	:root[data-inbox="glass"].dark,
+	:root.dark [data-glass-scope] {
 		--glass-rail: oklch(0.15 0.045 275 / 0.94);
 		--glass-drawer: oklch(0.15 0.045 275 / 0.96);
 		--glass-list: oklch(0.21 0.045 275 / 0.97);
@@ -920,21 +1018,23 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-	:root[data-inbox="glass"] {
+	:root[data-inbox="glass"],
+	[data-glass-scope] {
 		--glass-rail: oklch(0.24 0.08 270 / 0.92);
 		--glass-drawer: oklch(0.24 0.08 270 / 0.94);
 		--glass-list: oklch(0.97 0.012 272 / 0.96);
 		--glass-reader: oklch(1 0 0 / 0.98);
 	}
 
-	:root[data-inbox="glass"].dark {
+	:root[data-inbox="glass"].dark,
+	:root.dark [data-glass-scope] {
 		--glass-rail: oklch(0.15 0.045 275 / 0.94);
 		--glass-drawer: oklch(0.15 0.045 275 / 0.96);
 		--glass-list: oklch(0.21 0.045 275 / 0.97);
 		--glass-reader: oklch(0.24 0.04 275 / 0.98);
 	}
 
-	:root[data-inbox="glass"] [data-glass-sheet]::before {
+	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
 	}
@@ -943,9 +1043,9 @@
 /* Reduced motion stills what the design itself moves: the sky and the sheets. Progress indicators (spinners,
    skeletons, bars) keep moving, or the app would look hung. */
 @media (prefers-reduced-motion: reduce) {
-	:root[data-inbox="glass"] .glass-sky *,
-	:root[data-inbox="glass"] [data-glass-sheet],
-	:root[data-inbox="glass"] [data-glass-sheet]::before {
+	:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky *,
+	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet],
+	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 		animation: none;
 		transition: none;
 	}

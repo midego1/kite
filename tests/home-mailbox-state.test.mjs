@@ -84,3 +84,11 @@ test("a denied example that was still unread leaves the folder count", () => {
 	assert.equal(denied.read.includes("second"), false);
 	assert.equal(unreadCount(denied, emails, "inbox"), 2);
 });
+
+test("putting the last email away again does not list it twice", () => {
+	let state = createMailboxState();
+	for (const { id } of emails) state = reduceMailbox(state, { type: "putAway", id, how: "archive" }, emails);
+	assert.equal(listEmails(state, emails).length, 0);
+	state = reduceMailbox(state, { type: "putAway", id: state.openId, how: "delete" }, emails);
+	assert.deepEqual([...state.removed].sort(), emails.map((email) => email.id).sort());
+});

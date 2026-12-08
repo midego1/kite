@@ -7,9 +7,18 @@ import { useSkyMotion } from "./use-sky-motion";
  * The sky behind the glass: a dusk gradient, two soft fields, a weather chart and the kite on its line. Decoration
  * only, so it is hidden from assistive technology and takes no pointer events. It moves by CSS alone (`glass-sky-*`
  * in `glass.css`), on transforms of its own layers, and holds still when `useSkyMotion` says so.
+ * A page that never moves it passes `still`, which skips the preference reads, the listeners and the idle timer.
  */
-export function SkyBackdrop() {
+export function SkyBackdrop({ still = false }: { still?: boolean }) {
+	return still ? <Sky moves={false} paused={false} /> : <MovingSky />;
+}
+
+function MovingSky() {
 	const { moves, paused } = useSkyMotion();
+	return <Sky moves={moves} paused={paused} />;
+}
+
+function Sky({ moves, paused }: { moves: boolean; paused: boolean }) {
 	return (
 		<div
 			className="glass-sky"

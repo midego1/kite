@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, t
 import { useFoldViewport } from "@/components/use-fold-posture";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
 import { hingeGrid, homeHinge } from "./home-mailbox-fold";
+import { HomeSky } from "./home-sky";
 import { HomeList } from "./home-mailbox-list";
 import { HomeComposer, HomeToast } from "./home-mailbox-overlays";
 import { HomeReader } from "./home-mailbox-reader";
@@ -56,12 +57,13 @@ function trapTab(event: KeyboardEvent, root: HTMLElement | null, overlay: boolea
 function settleFocus(root: HTMLElement | null) {
 	window.requestAnimationFrame(() => {
 		const active = document.activeElement;
-		if (active && active !== document.body && active.isConnected && !active.closest('[data-open="false"]')) return;
+		// An element still on screen keeps it: the toolbar's Archive can be pressed again.
+		if (active && active !== document.body && active.getClientRects().length > 0) return;
 		const article = root?.querySelector<HTMLElement>('article[data-open="true"]');
 		const row = root?.querySelector<HTMLElement>('[aria-current="true"]');
 		const shown = (element: HTMLElement | null | undefined) =>
 			element && element.getClientRects().length > 0 ? element : null;
-		const target = shown(row) ?? shown(article) ?? root?.querySelector<HTMLElement>('input[type="search"]');
+		const target = shown(row) ?? shown(article) ?? root?.querySelector<HTMLElement>('input[aria-label="Search mail"]');
 		target?.focus();
 	});
 }
@@ -271,11 +273,12 @@ export function HomeMailbox({ appName, icon, emails, bodies, chrome, footer, hea
 		}
 	}, [state.openId, state.pane, twoPanes]);
 
-	// Dismiss, Approve and Deny remove their own control: the focus goes to the open email's row or article, not to body.
-	const decisions = state.dismissed.length + state.decided.length;
+	// Dismiss, Approve, Deny and Undo remove their own control, and on a phone Archive, Delete and Snooze hide theirs:
+	// the focus goes to the open email's row or article, not to body.
+	const decisions = state.dismissed.length + state.decided.length + state.removed.length;
 	const decisionsSeen = useRef(0);
 	useEffect(() => {
-		if (decisions > decisionsSeen.current) settleFocus(rootRef.current);
+		if (decisions !== decisionsSeen.current) settleFocus(rootRef.current);
 		decisionsSeen.current = decisions;
 	}, [decisions]);
 
@@ -298,14 +301,16 @@ export function HomeMailbox({ appName, icon, emails, bodies, chrome, footer, hea
 		<div
 			ref={rootRef}
 			onClick={onClick}
-			className="home-page relative flex h-dvh flex-col overflow-clip bg-white pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-neutral-900"
+			data-glass-scope
+			className="home-page relative flex h-dvh flex-col overflow-clip pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
 		>
+			<HomeSky still />
 			{/* Targets the open email's article (each is focusable), so it skips the folders and the list, and the
 			    hash it sets always names an email, never a fragment the hash listener would read as Welcome. */}
 			<a
 				href={`#${state.openId ?? WELCOME_ID}`}
 				onClick={skipToMessage}
-				className="sr-only focus:not-sr-only focus:absolute focus:start-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-neutral-900 focus:shadow"
+				className="sr-only focus:not-sr-only focus:absolute focus:start-4 focus:top-4 focus:z-50 focus:rounded-glass-ctl focus:bg-glass-float focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-glass-ink focus:shadow"
 			>
 				Skip to the message
 			</a>
@@ -313,11 +318,14 @@ export function HomeMailbox({ appName, icon, emails, bodies, chrome, footer, hea
 			<noscript>
 				<style>{NO_JS_CSS}</style>
 			</noscript>
-			<div className="shrink-0 border-b border-neutral-200 bg-white">{chrome}</div>
+			<div data-glass-sheet="middle" className="home-bar z-30 shrink-0">
+				{chrome}
+			</div>
 			<main
 				id="main"
 				style={hinge ? hingeGrid(hinge, direction === "rtl") : undefined}
-				className="relative grid min-h-0 flex-1 grid-cols-1 split:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] split:lg:grid-cols-[232px_minmax(300px,360px)_minmax(0,1fr)]"
+				data-hinge={hinge ? "" : undefined}
+				className="home-main relative grid min-h-0 flex-1 grid-cols-1 split:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] split:lg:grid-cols-[232px_minmax(300px,360px)_minmax(0,1fr)]"
 			>
 				<HomeSidebar
 					state={state}
@@ -331,7 +339,6 @@ export function HomeMailbox({ appName, icon, emails, bodies, chrome, footer, hea
 					state={state}
 					emails={emails}
 					appName={appName}
-					icon={icon}
 					onOpen={openEmail}
 					dispatch={dispatch}
 					menuOnly={!!hinge}

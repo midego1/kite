@@ -4,14 +4,14 @@ import { UPSTREAM_URL, footerLinks } from "./utils";
 /** The attribution at the foot of the sidebar: the licence, the upstream project and the project links. */
 export function SidebarFooter({ appName }: { appName: string }) {
 	return (
-		<div className="space-y-3 border-t border-neutral-200 px-1 pt-3 text-xs leading-5 text-neutral-500">
+		<div className="home-rail-footer space-y-3 px-1 pt-3 text-xs leading-5">
 			<p>
 				{appName} is free software under the AGPL-3.0. Based on{" "}
 				<a
 					href={UPSTREAM_URL}
 					target="_blank"
 					rel="noopener noreferrer"
-					className="font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-900"
+					className="font-medium text-glass-on-dark underline underline-offset-2"
 				>
 					Mailflare
 				</a>{" "}
@@ -24,7 +24,7 @@ export function SidebarFooter({ appName }: { appName: string }) {
 						href={link.href}
 						target="_blank"
 						rel="noopener noreferrer"
-						className="py-0.5 hover:text-neutral-900 hover:underline"
+						className="py-0.5 hover:underline"
 						{...(link.href === SOURCE_CODE_URL ? { "data-source-link": "" } : {})}
 					>
 						{link.label}

@@ -344,3 +344,37 @@ test("no other glass stylesheet redefines a token of glass.css", async () => {
 		}
 	}
 });
+
+// The assistant and Money Watch draw accents as small text (glass-assistant.css, glass-finance.css): each is its
+// token mixed towards the ink, on the sheets, their fills, the wash behind a chip and the accent's own notice wash.
+for (const area of ["assistant", "finance"])
+	test(`${area}: the accents hold 4.5:1 as text`, async () => {
+		const source = await readFile(join(root, `src/app/glass-${area}.css`), "utf8");
+		const mixes = [...source.matchAll(/--area-(\w+): color-mix\(in oklab, var\((--\w+)\) (\d+)%, var\(--ink\)\);/g)];
+		assert.equal(mixes.length, 3);
+		const lab = (value) => {
+			const [l, c, h] = value
+				.match(/^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/)
+				.slice(1)
+				.map(Number);
+			return [l, c * Math.cos((h * Math.PI) / 180), c * Math.sin((h * Math.PI) / 180)];
+		};
+		for (const night of Object.values(THEMES)) {
+			const t = tokens(night);
+			const wash = { ...parseColor(t["--ink"]), alpha: 0.07 };
+			for (const [, name, token, percent] of mixes) {
+				const share = Number(percent) / 100;
+				const ink = lab(t["--ink"]);
+				const [l, a, b] = lab(t[token]).map((v, i) => v * share + ink[i] * (1 - share));
+				const hue = ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+				const accent = parseColor(`oklch(${l} ${Math.hypot(a, b)} ${hue})`);
+				for (const paper of papers(night)) {
+					atLeast(4.5, accent, paper, name);
+					atLeast(4.5, accent, { name: `wash on ${paper.name}`, color: over(wash, paper.color) }, name);
+					if (name === "accent") continue;
+					const own = over(parseColor(t[`--${name}-wash`]), paper.color);
+					atLeast(4.5, accent, { name: `--${name}-wash on ${paper.name}`, color: own }, name);
+				}
+			}
+		}
+	});

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { SectionShell } from "@/app/(dashboard)/shell-frame";
 import { requireModulePage } from "@/lib/modules/route-guard";
+import "@/app/glass-finance.css";
 
 // The module state decides what this layout renders, so it is never prerendered.
 export const dynamic = "force-dynamic";

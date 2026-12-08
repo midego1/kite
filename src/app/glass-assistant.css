@@ -1,0 +1,143 @@
+/* For you, Kite activity, the assistant and the command center in the glass design. The components stay the classic
+   ones: inside `data-area="assistant"` the classic palette is remapped to the design's inks and fills (as the rail
+   does for its own, glass.css), and a few marker classes get their glass shape. Shared controls are glass-ui.css.
+   The pages carry the root marker in their layouts; what is drawn elsewhere (the assistant panel, the reader's
+   suggestion card, the command center, the send review) carries it itself, and imports this file. */
+
+:root[data-design="glass"] [data-area="assistant"] {
+	/* Accents as small text: taken towards the ink, so they hold 4.5:1 on the lightest and darkest sheet. */
+	--area-accent: color-mix(in oklab, var(--indigo) 56%, var(--ink));
+	--area-warn: color-mix(in oklab, var(--warn) 62%, var(--ink));
+	--area-caution: color-mix(in oklab, var(--caution) 62%, var(--ink));
+	--color-neutral-50: var(--wash);
+	--color-neutral-100: var(--wash);
+	--color-neutral-200: var(--hair);
+	--color-neutral-300: var(--hair-strong);
+	--color-neutral-400: var(--ink-2);
+	--color-neutral-500: var(--ink-2);
+	--color-neutral-600: var(--ink-2);
+	--color-neutral-700: var(--ink);
+	--color-neutral-800: var(--ink);
+	--color-neutral-900: var(--ink);
+	--color-neutral-950: var(--ink);
+	--color-blue-50: var(--wash);
+	--color-blue-100: var(--wash);
+	--color-blue-200: var(--hair);
+	--color-blue-600: var(--area-accent);
+	--color-blue-700: var(--area-accent);
+	--color-blue-800: var(--area-accent);
+	--color-blue-900: var(--area-accent);
+	--color-red-50: var(--warn-wash);
+	--color-red-100: var(--warn-wash);
+	--color-red-200: color-mix(in srgb, var(--warn) 35%, transparent);
+	--color-red-300: color-mix(in srgb, var(--warn) 55%, transparent);
+	--color-red-600: var(--area-warn);
+	--color-red-700: var(--area-warn);
+	--color-red-800: var(--area-warn);
+	--color-red-900: var(--area-warn);
+	--color-amber-50: var(--caution-wash);
+	--color-amber-100: var(--caution-wash);
+	--color-amber-200: color-mix(in srgb, var(--caution) 35%, transparent);
+	--color-amber-700: var(--area-caution);
+	--color-amber-800: var(--area-caution);
+	--color-amber-900: var(--area-caution);
+}
+
+/* ---------- the command center's cards ---------- */
+
+/* Not where the glass reader already draws a card as a floating one (glass-reader.css). */
+:root[data-design="glass"] [data-area="assistant"].cc-card:not(.glass-float-card *) {
+	border-color: var(--hair);
+	border-radius: var(--r-float);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-stat {
+	border-color: var(--hair);
+	border-radius: var(--r-float);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-stat:hover {
+	border-color: var(--hair-strong);
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-tile {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	box-shadow: none;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-tile:hover {
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] [data-area="assistant"] :is(.cc-stat, .cc-tile):focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 2px;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-key {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-key);
+	background-color: var(--key-fill);
+	box-shadow: none;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-empty-icon {
+	background-color: var(--chip);
+}
+
+/* ---------- the assistant panel ---------- */
+
+:root[data-design="glass"] [data-area="assistant"].agent-panel {
+	color: var(--ink);
+}
+
+/* The chat window is full screen on a phone, over the page: square at the screen's edge and solid. Docked it stays
+   a sheet like the page it stands in for. */
+@media (max-width: 767px) {
+	:root[data-design="glass"] [data-area="assistant"].agent-panel[data-glass-sheet="float"] {
+		--sheet-fill: var(--glass-float);
+		border-width: 0;
+		border-end-start-radius: 0;
+		border-end-end-radius: 0;
+		box-shadow: none;
+	}
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-head {
+	border-color: var(--hair);
+	background-image: none;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool {
+	border-radius: var(--r-ctl);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool:hover {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool[aria-pressed="true"] {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool:focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 0;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-bubble {
+	border: 1px solid var(--hair);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-bubble-own {
+	background-color: color-mix(in srgb, var(--indigo) 12%, transparent);
+}

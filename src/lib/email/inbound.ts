@@ -20,6 +20,7 @@ import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { loadSendStates } from "@/lib/messages/send-state";
 import { loadMessageVia } from "@/lib/external-accounts/via";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
+import { withDeliveredTo } from "@/lib/email/delivered-to-utils";
 import { receivedRawMetadata } from "@/lib/email/redelivery";
 
 /** Mail a connected account's sync fetched (spec §6.4), with the flags it had at the source. */
@@ -163,9 +164,10 @@ export async function storeRawToR2(
 	raw: ArrayBuffer,
 	key = newInboundRawKey(),
 ): Promise<string> {
-	await env.BUCKET.put(key, raw, {
+	const stored = withDeliveredTo(raw, to);
+	await env.BUCKET.put(key, stored, {
 		httpMetadata: { contentType: "message/rfc822" },
-		customMetadata: await receivedRawMetadata(from, to, raw),
+		customMetadata: await receivedRawMetadata(from, to, stored),
 	});
 	return key;
 }

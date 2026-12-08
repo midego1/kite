@@ -98,7 +98,7 @@ export function MessageActions(props: MessageActionsProps) {
 			setPendingAction(action);
 			setError(null);
 			try {
-				await runSingleMessageAction(messageId, action, folderId, rowIds);
+				await runSingleMessageAction(messageId, action, folderId, rowIds, { fromReader: true });
 				if (movesMessageOutOfList(action)) leaveReader();
 				else router.refresh();
 			} catch {
@@ -126,7 +126,7 @@ export function MessageActions(props: MessageActionsProps) {
 		setPendingAction("delete");
 		setError(null);
 		try {
-			await runSingleMessageAction(messageId, "delete");
+			await runSingleMessageAction(messageId, "delete", undefined, undefined, { fromReader: true });
 			leaveReader();
 		} catch (deleteError) {
 			setError(deleteError instanceof PartialDeleteError ? deleteError.message : t("Could not delete message"));

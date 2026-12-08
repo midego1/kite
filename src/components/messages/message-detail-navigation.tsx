@@ -24,6 +24,7 @@ import { ReaderPosition } from "./reader-position";
 import { arrivedAt, liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useOpenMessageHref } from "./client-message-open";
+import { publishReaderAdvance } from "./reader-advance";
 import { useT } from "@/lib/i18n/use-t";
 
 const NavigationContext = createContext<MessageDetailNavigationContextValue | null>(null);
@@ -71,6 +72,10 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 	if (settled !== steps) setSteps(settled);
 	const queued = liveSteps(settled, openId);
 	const positionPath = positionRequestPath(answer, queued);
+	// What an action from the reader goes on to, while no j or k press is still on its way (`reader-advance.ts`).
+	useEffect(() => {
+		if (openId && neighbours && !queued) return publishReaderAdvance(openId, neighbours);
+	}, [openId, neighbours, queued]);
 	const step = useCallback(
 		(direction: ReaderDirection) => {
 			if (openId) setSteps((current) => queueStep(current, openId, direction));

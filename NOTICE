@@ -34,6 +34,10 @@ Hieu Nguyen (AGPL-3.0).
 The mailbox-manager domain delegation in account creation (src/app/api/accounts/create.ts,
 src/app/api/accounts/utils.ts) is adapted from Mailflare commit 638a5e6 by Hieu Nguyen (AGPL-3.0).
 
+Going on to the next message after a move from the open reader (src/components/messages/reader-advance.ts,
+src/components/messages/use-leave-open-message.ts) is adapted from Mailflare commit e2f1bcf by
+Justus-Constantin Weidhaus and Hieu Nguyen (AGPL-3.0).
+
 The security fixes recorded in docs/upstream/mailflare-security-2026-12-08.md (JMAP upload ids
 and plain object keys, outbound work for disabled accounts, private templates, the booking limiter,
 the per-account second-factor limit, capped inbound bodies, session-bound realtime sockets, related
@@ -41,9 +45,14 @@ domains and model provider redirects) are adapted from Mailflare commits 26c461c
 Synvoya, 5370748 and 28ba951 by bobmcdonald0, and abdec09, cc78f14, 19b8b19 and 1b3369a by
 Hieu Nguyen (AGPL-3.0).
 
+Plus-addressing (refusing + in new mailbox, alias and account names, src/lib/validators.ts) is
+adapted from Mailflare commit d62a895 by Simon and Hieu Nguyen (AGPL-3.0).
+
 The step-up proof for sensitive changes and the revocation of API keys and connected apps on a
 password or two-step change (src/lib/auth/step-up.ts, src/lib/auth/session.ts) are adapted from
-Mailflare commits 9ab817b and 587f362 by Hieu Nguyen (AGPL-3.0).
+Mailflare commits 9ab817b and 587f362 by Hieu Nguyen (AGPL-3.0). Ending unused password reset links
+on those changes and on a new recovery address (revokeResetLinks in src/lib/auth/session.ts) is
+adapted from Mailflare commit 9ab817b by Hieu Nguyen (AGPL-3.0).
 
 Third-party code
 ----------------

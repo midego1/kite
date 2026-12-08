@@ -4,6 +4,7 @@ import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { allowLoginAttempt } from "@/lib/auth/rate-limit";
 import { verifyReauthentication } from "@/lib/auth/reauth";
 import { currentStepUp, stepUpRequired } from "@/lib/auth/step-up";
+import { proofSatisfies } from "@/lib/auth/step-up-utils";
 import { readJsonBody } from "@/lib/http/request";
 import { passkeyReauthSchema } from "@/lib/validators";
 import { PasskeysUnavailableError } from "@/lib/auth/passkeys";
@@ -40,7 +41,7 @@ export function noStoreJson(body: unknown, init?: { status?: number }): NextResp
 
 /**
  * The guard in front of adding or removing a passkey: a session, a same-origin request, the login rate limit, then
- * the password or an authenticator code in the body. Returns the user, or the response to send instead.
+ * a step-up proof or the password or an authenticator code in the body (only a second factor with two-step sign-in on). Returns the user, or the response to send instead.
  */
 export async function requirePasskeyReauthentication(
 	env: CloudflareEnv,
@@ -57,6 +58,11 @@ export async function requirePasskeyReauthentication(
  * step-up proof of this session (`src/lib/auth/step-up.ts`, which also takes a passkey), or else, under the login rate
  * limit, that user's password or authenticator code in the body. Null when it checks out; without either it answers
  * the step-up 403 that opens the confirmation dialog.
+ *
+ * With two-step sign-in on, only a second factor counts, as for a password change: a passkey added here signs in
+ * without the code and new recovery codes stand in for it, so a stolen session plus the password must not be enough.
+ * A password proof or a password in the body then answers the second-factor 403, so the dialog asks for a code or a
+ * passkey and the request is sent again.
  */
 export async function checkReauthentication(
 	env: CloudflareEnv,
@@ -64,19 +70,23 @@ export async function checkReauthentication(
 	user: SignedInUser,
 ): Promise<Response | null> {
 	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-	if (await currentStepUp(env, request, user.id)) return null;
+	const secondFactor = user.totpEnabled;
+	const method = await currentStepUp(env, request, user.id);
+	if (method && proofSatisfies(method, secondFactor)) return null;
 	const body = await readJsonBody(request, 16 * 1024).catch(() => null);
-	const inline = !!body && typeof body === "object" && ("password" in body || "code" in body);
-	if (!inline) return stepUpRequired(env, user);
+	const hasField = (field: string) => !!body && typeof body === "object" && field in body;
+	const inline = hasField("code") || (!secondFactor && hasField("password"));
+	if (!inline) return stepUpRequired(env, user, secondFactor);
 	if (!(await allowLoginAttempt(env, request))) return tooManyAttempts();
 	const parsed = passkeyReauthSchema.safeParse(body);
 	if (!parsed.success) {
 		// Answer about the field the person used: a too-short code is not a missing password.
-		const usedCode = !!body && typeof body === "object" && "code" in body && !("password" in body);
+		const usedCode = hasField("code") && (secondFactor || !hasField("password"));
 		const error = usedCode ? "Enter the 6-digit code from your authenticator app" : "Enter your password";
 		return NextResponse.json({ error }, { status: 400 });
 	}
-	if (await verifyReauthentication(env, user, parsed.data)) return null;
-	const error = parsed.data.password !== undefined ? "Password is incorrect" : "That code did not match";
+	const input = secondFactor ? { code: parsed.data.code } : parsed.data;
+	if (await verifyReauthentication(env, user, input)) return null;
+	const error = input.password !== undefined ? "Password is incorrect" : "That code did not match";
 	return NextResponse.json({ error }, { status: 400 });
 }

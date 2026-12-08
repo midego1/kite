@@ -1123,7 +1123,7 @@ test("re-authentication errors name the field that was used", async (t) => {
 		totpEnabled: true,
 		totpSecret: "JBSWY3DPEHPK3PXP",
 	};
-	const call = async (body) => {
+	const call = async (body, who = user) => {
 		const response = await kite.checkReauthentication(
 			env,
 			new Request("http://localhost:3200/api/settings/passkeys/options", {
@@ -1131,16 +1131,25 @@ test("re-authentication errors name the field that was used", async (t) => {
 				headers: { Origin: "http://localhost:3200", "Content-Type": "application/json" },
 				body: JSON.stringify(body),
 			}),
-			user,
+			who,
 		);
 		return response ? (await response.json()).error : null;
 	};
+	const secondFactorOnly = "Confirm it is you with your authenticator app or a passkey to continue.";
 	assert.equal(await call({ code: "123" }), "Enter the 6-digit code from your authenticator app");
-	// Neither field: the step-up answer, which opens the shared "Confirm it's you" dialog.
-	assert.equal(await call({}), "Confirm it is you to continue.");
-	assert.equal(await call({ password: "wrong" }), "Password is incorrect");
+	assert.equal(await call({ password: "x", code: "123" }), "Enter the 6-digit code from your authenticator app");
+	// Neither field: the step-up answer, which opens the shared "Confirm it's you" dialog. With two-step sign-in on it
+	// asks for the second factor, and a password, right or wrong, is answered the same way.
+	assert.equal(await call({}), secondFactorOnly);
+	assert.equal(await call({ password: "wrong" }), secondFactorOnly);
+	assert.equal(await call({ password: "correct horse" }), secondFactorOnly);
 	assert.equal(await call({ code: "abcdef" }), "That code did not match");
-	assert.equal(await call({ password: "correct horse" }), null);
+	assert.equal(await call({ password: "correct horse", code: "000000" }), "That code did not match");
+
+	const withoutTotp = { ...user, totpEnabled: false, totpSecret: null };
+	assert.equal(await call({}, withoutTotp), "Confirm it is you to continue.");
+	assert.equal(await call({ password: "wrong" }, withoutTotp), "Password is incorrect");
+	assert.equal(await call({ password: "correct horse" }, withoutTotp), null);
 });
 
 test("admins are warned when APP_URL cannot anchor passkeys", () => {

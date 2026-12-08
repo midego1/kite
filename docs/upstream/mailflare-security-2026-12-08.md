@@ -122,15 +122,50 @@ lookups call only abuse.ch's fixed hosts, and import jobs travel on the queue as
 
 Tests: `tests/domain-skip-dns.test.mjs`, `tests/domain-check-permission.test.mjs`, `tests/agent-provider-url.test.mjs`.
 
+### 10. A fresh proof for sensitive changes
+
+**Upstream:** `9ab817bc` (GHSA-8xf8-rgr9-gjmv), and the confirmation for new keys in `587f3629`
+(GHSA-rg7w-93gf-m7vg).
+
+A signed-in session alone no longer changes how an account is reached or signed in to. Creating an API key, an MCP
+key or a JMAP app password, allowing an app to connect over MCP OAuth, setting a new recovery or forwarding
+address, adding or removing a passkey, starting two-step enrolment, making new recovery codes, an admin setting
+another account's password or forwarding address, resetting its second factors and transferring the primary admin
+role all need a step-up proof from the last ten minutes. `POST /api/auth/step-up` takes the password, an
+authenticator code or a passkey (`POST /api/auth/step-up/passkey` for the options, bound to the session), and
+records the proof as an `auth.step_up` audit row; the browser holds an httpOnly, `SameSite=Strict` cookie
+(`kite_step_up`, path `/api`) naming that row and a random secret whose SHA-256 the row keeps, together with the
+SHA-256 of the session token. `currentStepUp` (`src/lib/auth/step-up.ts`) accepts it only for the same user,
+session and secret within the window, read from the primary, so a stolen session cookie alone, or a proof from
+another session, proves nothing, and no migration is needed. With two-step sign-in on, a password change needs the
+second factor (a code or a passkey), not the password again.
+
+Routes answer 403 `STEP_UP_REQUIRED` with the methods the account has; `authFetch` opens one shared "Confirm it's
+you" dialog (`src/components/step-up/`, the same in the glass and classic designs) and resends the request once.
+Settings no longer has its own password fields for passkeys and enrolment. Turning two-step sign-in off still asks
+for the password and a code together, the one place that needs both. Unlike upstream, Kite keeps the proof in the
+audit log rather than a session column, and calendar subscription links are created without one (they open one
+read-only feed and end with every security change).
+
+Test: `tests/step-up-proof.test.mjs` (and `tests/passkeys.test.mjs`).
+
+### 11. Security changes end API keys and connected apps too
+
+**Upstream:** `587f3629` (GHSA-rg7w-93gf-m7vg).
+
+A password change, a reset link, turning two-step sign-in on or off and an admin resetting second factors now end
+every API key, MCP key, app password, MCP OAuth connection and calendar link of the account, along with every other
+session (`endAccessStatements` and `revokeApiCredentials`, `src/lib/auth/session.ts`, in the same batch as the
+change). The current session stays. The answer says in one line what ended (`revokedAccessText`,
+`src/lib/auth/step-up-utils.ts`), for example "Signed out 2 other sessions and removed 1 API key and 1 connected
+app.", which Settings shows.
+
+Test: `tests/step-up-proof.test.mjs`.
+
 ## Not taken yet
 
-- **Step-up proof for sensitive changes** (`9ab817bc`, GHSA-8xf8-rgr9-gjmv) and **revoking API keys on a password
-  or two-step change, with confirmation for new keys** (`587f3629`, GHSA-rg7w-93gf-m7vg). Kite has no step-up
-  grant. A password change already needs the current password and ends every other session and calendar link;
-  turning off two-step sign-in needs the password and a code. Creating an API key and transferring the primary admin
-  role need no fresh proof, and API keys survive a password change. Closing that needs a confirmation step in the UI
-  and a decision on ending existing integrations, so it is a follow-up of its own.
-- Upstream's Web Push, device keys and app passwords parts of these commits: Kite has none of them.
+- Upstream's Web Push and device key parts of these commits: Kite has neither. Its separate app passwords are
+  Kite's JMAP API keys, which items 10 and 11 cover.
 
 ## Already covered (from the triage)
 

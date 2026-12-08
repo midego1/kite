@@ -30,7 +30,7 @@
 	z-index: 2;
 }
 
-/* Title and switch share the first line; the counts line runs the full width below them. */
+/* Title and view switch share the first line; the counts line runs the full width below them. */
 .glass-head-titles {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
@@ -68,17 +68,6 @@
 	display: flex;
 	flex: none;
 	align-items: center;
-	gap: 0.125rem;
-}
-
-@container list (max-width: 30rem) {
-	.glass-head-actions [data-select-label] {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-	}
 }
 
 .glass-head > p {

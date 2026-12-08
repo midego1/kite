@@ -9,6 +9,8 @@ import {
 	uniqueToken,
 	waitForStartupScreen,
 } from "./support/helpers";
+import { chooseListAction, listActionsButton, selectAllVisible } from "./support/list-header";
+import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 // The glass design's list view: the opt-in switch, two-line and one-line rows with their read marks and mailbox tags,
 // one Tab stop for the list, the list keys, bulk actions, the pager, empty states and the phone list.
@@ -90,9 +92,7 @@ async function openInbox(page: Page, newest = "delta") {
 	await expect(rowLink(page, newest)).toBeVisible({ timeout: 60_000 });
 }
 
-test("the design is off until switched on, from the account menu or Settings, and follows the account", async ({
-	browser,
-}) => {
+test("the design is off until switched on in Settings, and follows the account", async ({ browser }) => {
 	test.setTimeout(120_000);
 	const { page, errors } = await openPage(browser, { glass: false });
 	await openInbox(page);
@@ -100,11 +100,12 @@ test("the design is off until switched on, from the account menu or Settings, an
 	await expect(page.locator(".glass-row")).toHaveCount(0);
 	await expect(countsLine(page)).toHaveCount(0);
 
-	await page.getByRole("button", { name: "Open account menu" }).click();
-	const menu = page.locator('[data-placement="sidebar"]');
-	const toggle = menu.getByRole("switch", { name: "New inbox design (preview)" });
-	await expect(toggle).not.toBeChecked();
-	await toggle.click();
+	await page.goto("/settings/appearance");
+	const setting = page.getByRole("switch", { name: "New inbox design (preview)" });
+	await expect(setting).not.toBeChecked();
+	await setting.click();
+	await expect(setting).toBeChecked();
+	await openInbox(page);
 	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
 	await expect(row(page, "delta")).toHaveClass(/glass-row/);
 	await expect
@@ -112,7 +113,6 @@ test("the design is off until switched on, from the account menu or Settings, an
 		.toMatchObject({ inboxDesign: "glass" });
 
 	await page.goto("/settings/appearance");
-	const setting = page.getByRole("switch", { name: "New inbox design (preview)" });
 	await expect(setting).toBeChecked();
 	await setting.click();
 	await expect(setting).not.toBeChecked();
@@ -139,7 +139,12 @@ test("rows say what is read, name their mailbox, and the header counts them", as
 	const views = page.getByRole("group", { name: "View" });
 	await expect(views.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
 	await expect(views.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-pressed", "false");
-	await page.getByRole("button", { name: "Refresh", exact: true }).click();
+	// Every chip shows its whole word.
+	for (const chip of await page.getByRole("group", { name: "Show" }).getByRole("button").all()) {
+		await expect(chip).toHaveAccessibleName(/^(Unread|Starred)$/);
+		expect(await chip.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+	}
+	await chooseListAction(page, "Refresh");
 	await expect(countsLine(page)).toHaveText(/^4 conversations/);
 	expect(errors).toEqual([]);
 	await page.context().close();
@@ -345,7 +350,7 @@ test("the star, the bulk actions and the pager work by pointer", async ({ browse
 	await page.getByRole("button", { name: "Previous page" }).click();
 	await expect(rows).toHaveCount(25);
 
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	await selectAllVisible(page);
 	await expect(page.getByText("25 selected")).toBeVisible();
 	await expect(rows.first()).toHaveAttribute("data-selected", "");
 	// A narrow list folds what does not fit into "More actions".
@@ -376,7 +381,7 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 	expect(starBox!.width).toBeGreaterThanOrEqual(44);
 	expect(starBox!.height).toBeGreaterThanOrEqual(44);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-	await expect(page.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+	await expect(listActionsButton(page)).toBeVisible();
 	// A finger has no title to point at: the narrow tag's mailbox is in words in the ⋯ sheet and on a checked row.
 	const name = first.getByTestId("message-mailbox-label").locator(".glass-row-box-name");
 	const nameWidth = async (locator: Locator) => (await locator.boundingBox())!.width;
@@ -391,8 +396,8 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 	expect(await nameWidth(inSheet.locator(".glass-row-box-name"))).toBeGreaterThan(10);
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
-	// Every folder's rows can be checked, by long press or the Select button, with or without a ⋯ sheet.
-	await page.getByRole("button", { name: "Select", exact: true }).click();
+	// Every folder's rows can be checked, by long press or "Select messages", with or without a ⋯ sheet.
+	await chooseListAction(page, "Select messages");
 	await first.getByRole("checkbox").click();
 	await expect.poll(() => nameWidth(name)).toBeGreaterThan(10);
 	expect(
@@ -404,22 +409,25 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 
 test("an action waiting for the drawer is dropped when the window leaves the drawer's width", async ({ browser }) => {
 	const { page, errors } = await openPage(browser, { width: 900 });
+	// With shortcuts off the drawer lists the assistant, whose action waits for the drawer to close.
+	await turnShortcutsOff(page);
+	await openNavMore(page);
 	await page.goto("/inbox");
 	const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
 	const drawer = page.getByRole("dialog", { name: "Menu" });
-	const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
+	const assistant = page.getByRole("region", { name: "Email assistant" });
 	await menu.click();
 	await expect(drawer).toBeVisible();
 	// The drawer never finishes leaving by itself, so only the window growing under it can end the close.
 	const held = await page.addStyleTag({
 		content: '[role="dialog"][data-state="closed"] { animation-duration: 600s !important; }',
 	});
-	await drawer.getByRole("button", { name: /^Shortcuts/ }).click();
+	await drawer.getByRole("button", { name: "Open email assistant" }).click();
 	await page.setViewportSize({ width: 1400, height: 900 });
 	await expect(page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true })).toHaveCount(0);
 	// The unmounting drawer still hands focus back a task later; nothing may open with it.
 	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
-	await expect(help).toHaveCount(0);
+	await expect(assistant).toHaveCount(0);
 	await held.evaluate((element) => (element as Element).remove());
 
 	// Back in a narrow window, closing the drawer must not open what was asked for earlier.
@@ -429,7 +437,7 @@ test("an action waiting for the drawer is dropped when the window leaves the dra
 	await page.keyboard.press("Escape");
 	await expect(drawer).toHaveCount(0, { timeout: 15_000 });
 	await expect(menu).toBeFocused();
-	await expect(help).toHaveCount(0);
+	await expect(assistant).toHaveCount(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

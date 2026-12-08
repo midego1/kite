@@ -3,6 +3,7 @@ import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
+import { openNavFolders, openNavMore, turnShortcutsOff } from "./support/nav";
 
 // The glass design's rail: smoked glass at the start edge, folders that mark the place and mailboxes that filter it,
 // and below 1024px a drawer that opens from the list's header.
@@ -159,8 +160,8 @@ test("folders mark the place, mailboxes filter it, and their counts are the API'
 	await expect(mailbox(page, /Work desk/)).toContainText("2 unread in Inbox");
 	await expect(mailboxes(page).locator('[aria-pressed="true"]')).toHaveCount(1);
 
-	// Module links sit below the mailboxes in this design.
-	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toBeVisible();
+	// Module pages are reached through the command palette, not the rail.
+	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toHaveCount(0);
 
 	// The mailbox filters the folder on screen rather than leaving it.
 	await folderLink(page, "Sent").click();
@@ -199,9 +200,10 @@ test("folders mark the place, mailboxes filter it, and their counts are the API'
 for (const theme of ["light", "dark"]) {
 	test(`${theme}: nothing on the smoked glass is left in a classic colour`, async ({ browser }) => {
 		const { page, errors } = await openPage(browser, { theme });
+		// With both folding sections open, so everything the rail can show is on the glass.
+		await openNavMore(page);
+		await openNavFolders(page);
 		await openInbox(page);
-		// Every folder is listed: the glass rail has no "Management" fold.
-		await expect(rail(page).getByRole("button", { name: "Management" })).toHaveCount(0);
 		await expect(folderLink(page, "Trash")).toBeVisible();
 		await expect(rail(page).getByRole("link", { name: /^Receipts/ })).toBeVisible();
 		const inks = await strayInks(page);
@@ -256,13 +258,11 @@ test("a short window shows the mailboxes, with Settings further down the same me
 
 test("reordering the rail leaves the classic sidebar's saved order alone", async ({ browser }) => {
 	const { page } = await openPage(browser);
-	const classic = JSON.stringify({ main: ["/drive", "/inbox", "/starred", "/snoozed", "/sent", "/drafts"], more: [] });
-	await page.context().addInitScript((value) => localStorage.setItem("kite:nav:layout", value), classic);
+	const classic = JSON.stringify({ main: ["/drafts", "/inbox", "/starred", "/snoozed", "/sent"], more: [] });
+	await page.context().addInitScript((value) => localStorage.setItem("kite:nav:layout:2", value), classic);
 	await openInbox(page);
 	// The rows are measured once the menu has settled.
 	await waitForStartupScreen(page);
-	await expect(rail(page).getByRole("link", { name: /^Receipts/ })).toBeVisible();
-	await expect(rail(page).getByRole("link", { name: /^Drive/ })).toBeVisible();
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 	const from = (await folderLink(page, "Sent").boundingBox())!;
 	const to = (await folderLink(page, "Inbox").boundingBox())!;
@@ -282,7 +282,7 @@ test("reordering the rail leaves the classic sidebar's saved order alone", async
 	}).toPass();
 	await page.mouse.up();
 	const saved = () =>
-		page.evaluate(() => [localStorage.getItem("kite:nav:layout"), localStorage.getItem("kite:nav:layout:rail")]);
+		page.evaluate(() => [localStorage.getItem("kite:nav:layout:2"), localStorage.getItem("kite:nav:layout:rail:2")]);
 	await expect.poll(async () => JSON.parse((await saved())[1] ?? "{}").main?.[0]).toBe("/sent");
 	expect((await saved())[0]).toBe(classic);
 	await page.context().close();
@@ -397,6 +397,9 @@ test("what the rail opens lies above its drawer, or takes its place", async ({ b
 		{ width: 390, phone: true },
 	]) {
 		const { page, errors } = await openPage(browser, { width, height: 844, phone });
+		// Without shortcuts the command palette has no key, and the rail's "More" offers the assistant.
+		await turnShortcutsOff(page);
+		await openNavMore(page);
 		await openInbox(page);
 		const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
 		const drawer = page.getByRole("dialog", { name: "Menu" });
@@ -420,16 +423,6 @@ test("what the rail opens lies above its drawer, or takes its place", async ({ b
 		await assistant.getByRole("button", { name: "Close assistant" }).click();
 		await expect(assistant).toHaveCount(0);
 
-		// So does the list of shortcuts, which keeps the focus and hands it back to the menu button.
-		await menu.click();
-		await drawer.getByRole("button", { name: /^Shortcuts/ }).click();
-		await expect(drawer).toHaveCount(0);
-		const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
-		await expect.poll(() => help.evaluate((element) => element.contains(document.activeElement))).toBe(true);
-		await page.keyboard.press("Escape");
-		await expect(help).toHaveCount(0);
-		await expect(menu).toBeFocused();
-
 		expect(errors).toEqual([]);
 		await page.context().close();
 	}
@@ -452,6 +445,8 @@ test("a count on the collapsed rail keeps white digits in the dark theme", async
 
 test("below 1024px the rail is a drawer that opens and closes by keyboard", async ({ browser }) => {
 	const { page, errors } = await openPage(browser, { width: 900 });
+	await turnShortcutsOff(page);
+	await openNavMore(page);
 	await openInbox(page);
 	await expect(rail(page)).toHaveCount(0);
 	const menu = page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true });
@@ -502,7 +497,6 @@ test("below 1024px the rail is a drawer that opens and closes by keyboard", asyn
 
 	// A classic page in the same shell has its sidebar beside it again, and back on a mail view it is a drawer.
 	await menu.click();
-	await drawer.getByRole("button", { name: /^Open account menu/ }).click();
 	await drawer.getByRole("link", { name: "Calendar", exact: true }).click();
 	await expect(page).toHaveURL(/\/calendar/);
 	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
@@ -553,5 +547,54 @@ test("the classic design keeps its sidebar, beside the list on a narrow window t
 	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true })).toHaveCount(0);
 	await expect(page.getByRole("group", { name: "Mailboxes", exact: true })).toHaveCount(0);
+	await page.context().close();
+});
+
+test("in a short window every menu item scrolls clear of the bottom fade", async ({ browser }) => {
+	for (const name of ["Fade one", "Fade two", "Fade three", "Fade four", "Fade five", "Fade six"]) {
+		const folder = await user.api.post("/api/folders", { data: { mailboxId: user.mailboxId, name } });
+		expect(folder.ok(), await folder.text()).toBe(true);
+	}
+	const { page } = await openPage(browser, { width: 1440, height: 700 });
+	await openNavMore(page);
+	await openNavFolders(page);
+	await openInbox(page);
+	const scroller = rail(page).locator("[data-rail-scroll]");
+	await expect(folderLink(page, "Fade six")).toBeAttached();
+	// There is more below, which the fade says.
+	await expect(scroller).toHaveCSS("mask-image", /linear-gradient/);
+
+	// The fade is 12px high. An item reached with the keyboard stops above it while the menu goes on.
+	const fade = 12;
+	const hidden: string[] = [];
+	let reached = 0;
+	await scroller.locator("a, button").first().focus();
+	for (let step = 0; step < 60; step++) {
+		const found = await scroller.evaluate((element) => {
+			const active = document.activeElement;
+			if (!active || !element.contains(active)) return null;
+			const box = element.getBoundingClientRect();
+			return {
+				name: (active.getAttribute("aria-label") ?? active.textContent ?? "").trim(),
+				below: element.scrollHeight - element.clientHeight - element.scrollTop,
+				clearance: box.bottom - active.getBoundingClientRect().bottom,
+			};
+		});
+		if (!found) break;
+		reached++;
+		if (found.below > 1 && found.clearance < fade - 1) hidden.push(`${found.name}: ${found.clearance}`);
+		await page.keyboard.press("Tab");
+	}
+	expect(reached).toBeGreaterThan(15);
+	expect(hidden).toEqual([]);
+
+	// At the end of the scroll the last item is whole, above where the fade was, and takes a click.
+	await scroller.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+	await expect(scroller).not.toHaveCSS("mask-image", /black calc|rgb\(0, 0, 0\) calc/);
+	const settings = rail(page).getByRole("link", { name: "Settings", exact: true });
+	const [end, last] = await Promise.all([scroller.boundingBox(), settings.boundingBox()]);
+	expect(end!.y + end!.height - (last!.y + last!.height)).toBeGreaterThanOrEqual(fade - 1);
+	await settings.click();
+	await expect(page).toHaveURL(/\/settings\/account$/);
 	await page.context().close();
 });

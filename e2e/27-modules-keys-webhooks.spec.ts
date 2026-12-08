@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 import { firstMailboxId } from "./support/chat";
-import { uniqueToken } from "./support/helpers";
+import { confirmIdentity, uniqueToken } from "./support/helpers";
 import { callOutcome, createMcpKey, mcpCall, mcpToolNames } from "./support/mcp";
 import { restoreModules, setModuleState } from "./support/modules";
 import {
@@ -160,6 +160,7 @@ test("creating a key with a disabled module's scope answers 400 MODULE_DISABLED,
 		await refuse(api, "/api/api-keys", { name: "off", mailboxIds: [mailboxId], scopes: ["read", "calendar:write"] });
 		expect(await keyCount()).toBe(before);
 
+		await confirmIdentity(api);
 		const core = await api.post("/api/api-keys", {
 			data: { name: "E2E core while off", mailboxIds: [mailboxId], scopes: ["read"] },
 		});
@@ -200,6 +201,7 @@ test("the REST calendar answers 404 to a calendar key while Calendar is off and 
 	const keyed = await visitor();
 	const created: string[] = [];
 	try {
+		await confirmIdentity(api);
 		const key = await api.post("/api/api-keys", {
 			data: { name: "E2E calendar rest", mailboxIds: [], scopes: ["calendar:read", "calendar:write"] },
 		});
@@ -595,6 +597,7 @@ test("JMAP answers the same session and methods with every module on and every m
 	const created: string[] = [];
 	try {
 		const mailboxId = await mailboxIdOf(api);
+		await confirmIdentity(api);
 		const key = await api.post("/api/api-keys", {
 			data: { name: "E2E jmap modules", mailboxIds: [mailboxId], scopes: ["jmap"] },
 		});

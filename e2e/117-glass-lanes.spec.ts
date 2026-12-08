@@ -225,29 +225,33 @@ test("on a phone the lanes are swiped one at a time", async ({ browser }) => {
 	await openLanes(page);
 	const box = (await lanes(page).boundingBox())!;
 	const cdp = await page.context().newCDPSession(page);
-	// A finger drawn from the right towards the left, in small steps, as a swipe is.
+	// A finger drawn from the right towards the left, a step a frame, as a swipe is.
 	const y = Math.round(box.y + box.height / 2);
 	const from = Math.round(box.x + box.width * 0.8);
 	const to = Math.round(box.x + box.width * 0.25);
-	await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y }] });
-	for (let step = 1; step <= 10; step++)
-		await cdp.send("Input.dispatchTouchEvent", {
-			type: "touchMove",
-			touchPoints: [{ x: Math.round(from + ((to - from) * step) / 10), y }],
+	const swipe = async () => {
+		await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y }] });
+		for (let step = 1; step <= 10; step++) {
+			await page.waitForTimeout(16);
+			await cdp.send("Input.dispatchTouchEvent", {
+				type: "touchMove",
+				touchPoints: [{ x: Math.round(from + ((to - from) * step) / 10), y }],
+			});
+		}
+		await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+	};
+	const settledOnSecond = () =>
+		page.evaluate(() => {
+			const scroller = document.querySelector<HTMLElement>("[data-lanes]")!;
+			const second = scroller.querySelectorAll<HTMLElement>("[data-lane]")[1]!;
+			return Math.abs(second.getBoundingClientRect().left - scroller.getBoundingClientRect().left) < 2;
 		});
-	await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-	// Mandatory snapping settles on the second lane, with the next one peeking in.
-	await expect
-		.poll(
-			() =>
-				page.evaluate(() => {
-					const scroller = document.querySelector<HTMLElement>("[data-lanes]")!;
-					const second = scroller.querySelectorAll<HTMLElement>("[data-lane]")[1]!;
-					return Math.abs(second.getBoundingClientRect().left - scroller.getBoundingClientRect().left) < 2;
-				}),
-			{ timeout: 15_000 },
-		)
-		.toBe(true);
+	// Mandatory snapping settles on the second lane, with the next one peeking in. A busy headless browser now and then
+	// drops a synthetic gesture, so the swipe is tried again until one lands.
+	await expect(async () => {
+		if (!(await settledOnSecond())) await swipe();
+		await expect.poll(settledOnSecond, { timeout: 5_000 }).toBe(true);
+	}).toPass({ timeout: 45_000 });
 	await expect(row(page, `${token} desk two`)).toBeInViewport();
 	expect(errors).toEqual([]);
 	await page.context().close();

@@ -145,10 +145,6 @@ export function MessageFolderPage({
 		);
 	const semanticUnavailable = semanticUnavailableNote(query, semantic);
 	const { counts } = useMessageCounts(mailboxScope, !mailboxesLoading);
-	// In All mailboxes the Screener applies while any listed mailbox holds new senders back.
-	const screenerVisible =
-		viewMailboxes.some((mailbox) => mailbox.screener?.enabled === true && mailbox.screener.mode === "screener") ||
-		(counts.folders.screener?.total ?? 0) > 0;
 	// The Inbox list beside the reader groups starred mail under "Pinned" first, as Zero does.
 	const sections = groupListSections(messages, config.folder === "inbox" && !config.folderId && (compact || isMobile));
 	const orderedMessages = sections.flatMap((section) => section.messages);
@@ -548,7 +544,6 @@ export function MessageFolderPage({
 				if (!value) setSelectedMessages([]);
 			},
 		},
-		screenerVisible,
 		semanticUnavailable,
 		showAllKeywordMatches: keywordTotal ? { count: keywordTotal, run: () => setSemanticOn(false) } : null,
 		nested: !!selectedMessageId,

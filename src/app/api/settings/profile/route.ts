@@ -6,6 +6,8 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import { syncPersonalIdentity } from "@/lib/profile/sync";
+import { requireStepUp } from "@/lib/auth/step-up";
+import { addressChangeNeedsProof } from "@/lib/auth/step-up-utils";
 import type { UpdateProfileInput } from "./types";
 import { parseUpdateProfileRequest } from "./utils";
 
@@ -23,8 +25,15 @@ export async function PATCH(request: Request) {
 		return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 	}
 
-	const db = getDb(env);
 	const forwardingEmail = parsed.forwardingEmail === undefined ? user.forwardingEmail : parsed.forwardingEmail;
+	if (
+		addressChangeNeedsProof(user.resetEmail, parsed.resetEmail) ||
+		addressChangeNeedsProof(user.forwardingEmail, forwardingEmail)
+	) {
+		const stepUp = await requireStepUp(env, request, user);
+		if (stepUp) return stepUp;
+	}
+	const db = getDb(env);
 	await syncPersonalIdentity(db, {
 		userId: user.id,
 		name: parsed.name,

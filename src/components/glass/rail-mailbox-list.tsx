@@ -25,6 +25,7 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
 		<button
 			type="button"
 			data-rail-mailbox=""
+			data-nav-item=""
 			aria-pressed={pressed}
 			title={address}
 			onClick={onSelect}
@@ -37,7 +38,7 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
 			{shared && <UsersRound className="h-3.5 w-3.5 shrink-0" aria-label={t("Shared inbox")} />}
 			{unread > 0 && (
 				<>
-					<span aria-hidden className="text-xs font-medium tabular-nums text-neutral-500">
+					<span aria-hidden data-nav-count="" className="text-xs font-medium tabular-nums text-neutral-500">
 						{unread > 99 ? "99+" : unread}
 					</span>
 					<span className="sr-only">{t("{count} unread in {folder}", { count: unread, folder: t("Inbox") })}</span>
@@ -77,8 +78,10 @@ export function RailMailboxList() {
 
 	return (
 		<>
-			<div className="mt-3 flex h-7 shrink-0 items-center justify-between ps-6 pe-4">
-				<p className="text-xs font-medium text-neutral-500 max-md:text-sm">{t("Mailboxes")}</p>
+			<div data-nav-section="" className="mt-3 flex h-7 shrink-0 items-center justify-between ps-6 pe-4">
+				<p data-nav-section-label="" className="text-xs font-medium text-neutral-500 max-md:text-sm">
+					{t("Mailboxes")}
+				</p>
 				{user?.role === "admin" && (
 					// A button, so the Admin menu's link stays the one link to Mailboxes on the page.
 					<button
@@ -92,7 +95,7 @@ export function RailMailboxList() {
 					</button>
 				)}
 			</div>
-			<div role="group" aria-label={t("Mailboxes")} className="flex flex-col gap-px ps-3">
+			<div role="group" aria-label={t("Mailboxes")} data-nav-inset="" className="flex flex-col gap-px ps-3">
 				{mailboxes.length > 1 && (
 					<div className="flex items-center gap-1">
 						<RailMailboxRow

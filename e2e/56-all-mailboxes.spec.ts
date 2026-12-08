@@ -11,6 +11,7 @@ import {
 import { turnScreenerOff } from "./support/screener";
 import { expectSelectValue } from "./support/select";
 import { dockedComposer } from "./support/composer";
+import { chooseListAction } from "./support/list-header";
 
 // The All mailboxes view: one account with two mailboxes of its own and read-only access to a shared one
 // reads them in one Inbox, filters them, answers from the right address and cannot move the shared mail.
@@ -263,9 +264,8 @@ test("All mailboxes lists every mailbox with labels and summed counts, and the f
 	await expect(row(page, subjects.home)).toHaveCount(0);
 	await expect(row(page, subjects.work).getByTestId("message-mailbox-label")).toHaveCount(0);
 
-	// The square before the mailbox squares at the top of the sidebar opens All mailboxes again.
-	await page.getByRole("button", { name: "Open All mailboxes" }).click();
-	await expect(page.getByRole("button", { name: "Open All mailboxes" })).toHaveAttribute("aria-pressed", "true");
+	// The switcher at the top of the sidebar opens All mailboxes again.
+	await (await openSwitcher(page)).getByRole("option", { name: /^All mailboxes/ }).click();
 	await expect(page.getByRole("button", { name: "Switch mailbox, current: All mailboxes" })).toBeVisible();
 	await expect(row(page, subjects.home)).toBeVisible();
 	await page.context().close();
@@ -606,7 +606,7 @@ test("Empty Trash in the combined view empties only the mailboxes it may manage,
 	const list = page.getByRole("list", { name: "Trash" });
 	await expect(list.getByText(subjects.home, { exact: true })).toBeVisible();
 	await expect(list.getByText(subjects.desk, { exact: true })).toBeVisible();
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	const confirm = page.getByRole("alertdialog", { name: "Empty Trash?" });
 	await expect(confirm).toContainText(`in Trash of ${home.name}?`);
 	await expect(confirm).not.toContainText(desk.name);

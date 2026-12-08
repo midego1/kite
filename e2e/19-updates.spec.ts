@@ -17,6 +17,12 @@ async function openInbox(page: Page) {
 	await status;
 }
 
+/** The release notes open from Settings → Help & about. */
+async function openAbout(page: Page) {
+	await page.goto("/settings/about");
+	await expect(page.getByRole("button", { name: /^Updated / })).toBeVisible({ timeout: 15_000 });
+}
+
 /** Older releases are drawn only once they are needed, so a test that reads one opens it from the list first. */
 async function showRelease(dialog: Locator, name: string) {
 	await dialog
@@ -26,17 +32,17 @@ async function showRelease(dialog: Locator, name: string) {
 	await expect(dialog.getByRole("heading", { name, exact: true })).toBeFocused();
 }
 
-test("the sidebar footer shows when this build was made and opens the release notes", async ({ page }) => {
-	await openInbox(page);
+test("Help & about shows when this build was made and opens the release notes", async ({ page }) => {
+	await openAbout(page);
 
 	const updated = page.getByRole("button", { name: /^Updated / });
 	await expect(updated).toBeVisible();
 	// The label is filled in after mount, in the browser's locale and time zone.
 	await expect(updated).not.toHaveText(/…/);
 	await expect(page.getByRole("link", { name: "Source code" })).toBeVisible();
-	// In the sidebar: the loading screen's own "Loading Kite v…" line can still be in the tree while the app fades in.
+	// In the page: the loading screen's own "Loading Kite v…" line can still be in the tree while the app fades in.
 	await expect(
-		page.locator("aside").getByText(new RegExp(`Kite v${RELEASE_VERSION.replaceAll(".", "\\.")}`)),
+		page.getByRole("main").getByText(new RegExp(`Kite v${RELEASE_VERSION.replaceAll(".", "\\.")}`)),
 	).toBeVisible();
 
 	await updated.click();
@@ -64,7 +70,7 @@ const IMAGES_KEY = "kite-changelog-images";
 const SCREENSHOT_RELEASE = "2026.11.01.2";
 
 async function openChangelogRelease(page: Page, name: string) {
-	await openInbox(page);
+	await openAbout(page);
 	await page.getByRole("button", { name: /^Updated / }).click();
 	const dialog = page.getByRole("dialog", { name: /What's new in Kite/ });
 	await showRelease(dialog, name);
@@ -141,7 +147,6 @@ test("Show images turns the screenshots off, and the choice outlives a reload", 
 	expect(await page.evaluate((key) => localStorage.getItem(key), IMAGES_KEY)).toBe("false");
 
 	await page.reload();
-	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible({ timeout: 15_000 });
 	await page.getByRole("button", { name: /^Updated / }).click();
 	const reopened = page.getByRole("dialog", { name: /What's new in Kite/ });
 	await showRelease(reopened, SCREENSHOT_RELEASE);
@@ -155,8 +160,7 @@ test("Show images turns the screenshots off, and the choice outlives a reload", 
 
 test("on a phone the thumbnails and the larger view fit the screen", async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto("/inbox");
-	await page.getByRole("button", { name: "Open menu" }).click();
+	await openAbout(page);
 	await page.getByRole("button", { name: /^Updated / }).click();
 	const dialog = page.getByRole("dialog", { name: /What's new in Kite/ });
 	await chooseOption(dialog.getByRole("combobox", { name: "Jump to release" }), SCREENSHOT_RELEASE);
@@ -174,7 +178,7 @@ test("on a phone the thumbnails and the larger view fit the screen", async ({ pa
 });
 
 test("a release note that links to a setting opens that page in the app", async ({ page }) => {
-	await openInbox(page);
+	await openAbout(page);
 	await page.getByRole("button", { name: /^Updated / }).click();
 	const dialog = page.getByRole("dialog", { name: /What's new in Kite/ });
 	await showRelease(dialog, "2026.10.13.0");
@@ -433,7 +437,7 @@ test.describe("the Database updated notice", () => {
 
 test.describe("the release list in the What's new dialog", () => {
 	async function openReleaseNotes(page: Page) {
-		await openInbox(page);
+		await openAbout(page);
 		await page.getByRole("button", { name: /^Updated / }).click();
 		const dialog = page.getByRole("dialog", { name: /What's new in Kite/ });
 		await expect(dialog).toBeVisible();
@@ -504,9 +508,7 @@ test.describe("the release list in the What's new dialog", () => {
 
 	test("on a phone the list is a menu at the top", async ({ page }) => {
 		await page.setViewportSize({ width: 390, height: 800 });
-		await page.goto("/inbox");
-		// On a phone the sidebar, and its footer with the version line, is a sheet behind the menu button.
-		await page.getByRole("button", { name: "Open menu" }).click();
+		await openAbout(page);
 		await page.getByRole("button", { name: /^Updated / }).click();
 		const dialog = page.getByRole("dialog", { name: /What's new in Kite/ });
 		await expect(dialog).toBeVisible();

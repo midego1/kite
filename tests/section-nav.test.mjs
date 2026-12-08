@@ -46,10 +46,10 @@ const hrefs = (sections) => sections.flatMap((section) => section.items.map((ite
 const searchHrefs = (query, user, mode = "settings") =>
 	Object.fromEntries(searchNavAcrossModes(query, user, mode).map((group) => [group.mode, hrefs(group.sections)]));
 
-test("Settings holds the Account, Mail, Integrations and Data groups, and no admin page", () => {
+test("Settings holds the Account, Mail, Integrations, Data and Help groups, and no admin page", () => {
 	assert.deepEqual(
 		settingsNavSections.map((section) => section.label),
-		["Account", "Mail", "Integrations", "Data"],
+		["Account", "Mail", "Integrations", "Data", "Help"],
 	);
 	assert.deepEqual(hrefs(settingsNavSections.slice(0, 3)), [
 		"/settings/account",

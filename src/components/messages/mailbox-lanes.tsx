@@ -15,7 +15,8 @@ import { useT } from "@/lib/i18n/use-t";
 import { mailboxFolderCount } from "@/lib/mailboxes/mailbox-counts-utils";
 import { FolderHeading } from "./folder-heading";
 import { countsLine } from "./glass-list-header-utils";
-import { DrawerMenu, RefreshButton } from "./glass-list-header";
+import { DrawerMenu } from "./glass-list-header";
+import { ListActionsMenu } from "./list-actions-menu";
 import { GlassViewSwitch } from "./glass-view-switch";
 import { reportListActionError, reportReadOnlySkipped } from "./list-action-toast";
 import { MailboxLane } from "./mailbox-lane";
@@ -104,7 +105,7 @@ function LanesHeader({ config, nested, line }: { config: MessageFolderConfig; ne
 			</div>
 			<GlassToolbar className="glass-lanes-tools">
 				<MailSearchInput variant="panel" />
-				<RefreshButton />
+				<ListActionsMenu glass selecting={null} emptyFolder={null} />
 				<DrawerComposeButton />
 				<GlassViewSwitch config={config} />
 			</GlassToolbar>

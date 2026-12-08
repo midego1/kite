@@ -16,7 +16,6 @@ export type MessageFolderConfig = MessageFolderName & {
 	emptyText: MessageKey;
 	hrefPrefix: string;
 	icon: LucideIcon;
-	headerIcons?: LucideIcon[];
 	badgeVariant?: "default" | "secondary" | "outline";
 	showRowBadge?: boolean;
 };

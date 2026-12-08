@@ -33,15 +33,17 @@ async function horizontalOverflow(page: Page): Promise<number> {
 	});
 }
 
-test("the Settings menu groups pages by Account, Mail, Integrations and Data", async ({ page }) => {
+test("the Settings menu groups pages by Account, Mail, Integrations, Data and Help", async ({ page }) => {
 	await page.goto("/settings/account");
 	const menu = page.getByRole("complementary", { name: "Settings menu" });
 	const groups = menu.getByRole("navigation");
-	await expect(groups).toHaveCount(4);
+	await expect(groups).toHaveCount(5);
 	await expect(groups.nth(0)).toHaveAttribute("aria-label", "Account");
 	await expect(groups.nth(1)).toHaveAttribute("aria-label", "Mail");
 	await expect(groups.nth(2)).toHaveAttribute("aria-label", "Integrations");
 	await expect(groups.nth(3)).toHaveAttribute("aria-label", "Data");
+	await expect(groups.nth(4)).toHaveAttribute("aria-label", "Help");
+	await expect(menu.getByRole("navigation", { name: "Help" }).getByRole("link")).toHaveText(["Help & about"]);
 	await expect(menu.getByRole("navigation", { name: "Data" }).getByRole("link")).toHaveText(["Import", "Export"]);
 	await page.getByRole("link", { name: "Composing" }).click();
 	await expect(page).toHaveURL(/\/settings\/composing$/);

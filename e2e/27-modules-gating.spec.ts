@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 import { BASE_URL } from "./support/constants";
 import { signIn } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
-import { expectNotFoundPage, openAccountMenu } from "./support/module-flows";
+import { expectNotFoundPage, expectPaletteCommands } from "./support/module-flows";
 import {
 	MEMBER_PASSWORD,
 	createMember,
@@ -28,9 +28,9 @@ test("the mailbox and the calendar both load with every module on", async ({ pag
 	await expect(page.getByRole("button", { name: "Today" })).toBeVisible();
 	const tabs = page.getByRole("navigation", { name: "Calendar sections" });
 	await expect(tabs.getByRole("link")).toHaveText(["Bookings", "Calendar"]);
-	const menu = await openAccountMenu(page);
-	await expect(menu.getByRole("link", { name: "Calendar", exact: true })).toBeVisible();
-	await expect(menu.getByRole("link", { name: "Booking", exact: true })).toHaveAttribute("href", "/booking");
+	await page.goto("/inbox");
+	await expectPaletteCommands(page, "calendar", ["Open Calendar"], true);
+	await expectPaletteCommands(page, "booking", ["Open Booking"], true);
 });
 
 test("signed-out callers keep their 401 for module routes while the modules are on", async () => {
@@ -61,10 +61,10 @@ test("Calendar off hides the navigation and answers not-found on pages and API f
 	const anonymous = await visitor();
 	try {
 		await setModuleState(api, { modules: { calendar: false } });
-		const menu = await openAccountMenu(page);
-		await expect(menu.getByRole("link", { name: "Calendar", exact: true })).toHaveCount(0);
+		await page.goto("/inbox");
+		await expectPaletteCommands(page, "calendar", ["Open Calendar"], false);
 		// Booking needs Calendar, so it goes with it.
-		await expect(menu.getByRole("link", { name: "Booking", exact: true })).toHaveCount(0);
+		await expectPaletteCommands(page, "booking", ["Open Booking"], false);
 		expect((await api.get("/api/auth/me").then((r) => r.json())).modules).toEqual([
 			"templates",
 			"import",
@@ -144,9 +144,9 @@ test("Booking off keeps the calendar but drops the Bookings tab, the Booking lin
 		await page.goto("/calendar");
 		const tabs = page.getByRole("navigation", { name: "Calendar sections" });
 		await expect(tabs.getByRole("link")).toHaveText(["Calendar"]);
-		const menu = await openAccountMenu(page);
-		await expect(menu.getByRole("link", { name: "Calendar", exact: true })).toBeVisible();
-		await expect(menu.getByRole("link", { name: "Booking", exact: true })).toHaveCount(0);
+		await page.goto("/inbox");
+		await expectPaletteCommands(page, "calendar", ["Open Calendar"], true);
+		await expectPaletteCommands(page, "booking", ["Open Booking"], false);
 		await expectNotFoundPage(page, "/booking");
 		expect((await api.get("/api/calendar/events")).status()).toBe(200);
 

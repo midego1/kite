@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Check, ChevronDown, ChevronUp, LogOut, Settings, ShieldCheck, UserPlus, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
 import { useDismissible } from "@/components/use-dismissible";
 import { useMenuAnchor } from "@/components/use-menu-anchor";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
@@ -458,6 +459,7 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 												unread={mailboxCount?.unread ?? 0}
 												avatarUrl={mailboxAvatarUrls[mailbox.id]}
 												onSelect={() => {
+													showOneMailboxAsList();
 													setSelectedMailbox(mailbox);
 													setAllMailboxes(false);
 													setOpen(false);

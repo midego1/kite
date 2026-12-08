@@ -94,7 +94,7 @@ Kite receives mail through Cloudflare Email Routing and sends through Cloudflare
 - **Connected accounts**: Connect a mail account you keep elsewhere so that its new Inbox mail arrives in Kite, and answer from that address. See [Connected accounts](docs/external-accounts.md).
 - **Conversation notes**: Leave internal notes on a conversation for everyone who can open the mailbox. They are never sent. See [Notes on conversations](docs/conversation-notes.md).
 - **Passkeys**: Sign in with your device or a security key instead of your password. See [Passkeys](docs/passkeys.md).
-- **New inbox design (preview)**: A glass look for the mail views, in light and dark, that you switch on under Settings → Appearance. The classic look stays the default.
+- **New inbox design (preview)**: A glass look for the mail views, in light and dark, that you switch on under Settings → Appearance. The classic look stays the default; the owner can have new accounts start with the new one under Admin → General.
 - **Calendar**: Day, week and month views. Schedule repeating events with time zones and attendees, who receive email invitations. Subscribe to it from Google Calendar, Outlook or a phone with a private, read-only link; see [Subscribing from another calendar app](docs/api.md#subscribing-from-another-calendar-app).
 - **Booking pages**: Share a public link so anyone can book a free time on your calendar.
 - **Reading layout**: Read with the list beside or above the open email, or full width, in default, comfortable or compact density. The layout follows your account to your other devices, unless a browser keeps its own.

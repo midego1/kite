@@ -998,5 +998,10 @@
 	"Mail to this address bounced before": "تعذّر تسليم البريد إلى هذا العنوان من قبل",
 	"Reload": "إعادة التحميل",
 	"{subject}, from {sender}. Open what's new": "{subject}، من {sender}. اطّلع على الجديد",
-	"Unread, {subject}, from {sender}. Open what's new": "غير مقروءة، {subject}، من {sender}. اطّلع على الجديد"
+	"Unread, {subject}, from {sender}. Open what's new": "غير مقروءة، {subject}، من {sender}. اطّلع على الجديد",
+	"Skip to main content": "الانتقال إلى المحتوى الرئيسي",
+	"Compose message": "إنشاء رسالة",
+	"Close menu": "إغلاق القائمة",
+	"{count, plural, one {# open suggestion} other {# open suggestions}}": "{count, plural, zero {# اقتراحات مفتوحة} one {اقتراح مفتوح واحد} two {اقتراحان مفتوحان} few {# اقتراحات مفتوحة} many {# اقتراحًا مفتوحًا} other {# اقتراح مفتوح}}",
+	"Message list": "قائمة الرسائل"
 }

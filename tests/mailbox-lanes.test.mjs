@@ -153,3 +153,21 @@ test("an older, smaller answer never replaces a newer one in the cache", async (
 	assert.deepEqual(await m.fetchMessageCounts(null), { tag: "new" });
 	stop();
 });
+
+test("after a move from the reader, auto-advance stays in the open message's own lane", () => {
+	const row = (id, threadMessageIds) => ({ id, threadMessageIds });
+	const lanes = [[row("a1"), row("a2"), row("a3")], [row("b1", ["b1", "b1-older"]), row("b2")], [row("c1")], []];
+	// The row below, else the one above.
+	assert.equal(m.laneNeighbour(lanes, "a1"), "a2");
+	assert.equal(m.laneNeighbour(lanes, "a2"), "a3");
+	assert.equal(m.laneNeighbour(lanes, "a3"), "a2");
+	// A conversation row is found by any of its messages, and its own other messages are never the neighbour.
+	assert.equal(m.laneNeighbour(lanes, "b1-older"), "b2");
+	assert.equal(m.laneNeighbour(lanes, "b2"), "b1");
+	// Alone in its lane, or in no loaded lane: the reader closes rather than jumping to another mailbox.
+	assert.equal(m.laneNeighbour(lanes, "c1"), null);
+	assert.equal(m.laneNeighbour(lanes, "elsewhere"), null);
+	assert.equal(m.laneNeighbour([], "a1"), null);
+	// An iterator, as the component passes the values of its map.
+	assert.equal(m.laneNeighbour(new Map([["a", lanes[0]]]).values(), "a1"), "a2");
+});

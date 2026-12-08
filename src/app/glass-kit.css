@@ -200,6 +200,11 @@
 	color: var(--ink);
 	font-size: 0.875rem;
 	outline: none !important;
+	/* The words are ordered by what is typed, while `direction`, and with it the room for the magnifier, stays the
+	   screen's. A `dir="auto"` here would put that room on the wrong side of a mirrored field. */
+	unicode-bidi: plaintext;
+	text-align: match-parent;
+	text-align: -webkit-match-parent;
 }
 
 .glass-search-input::placeholder {

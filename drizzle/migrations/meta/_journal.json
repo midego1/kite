@@ -820,6 +820,13 @@
       "when": 1795478400000,
       "tag": "0116_add_email_suppressions",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "6",
+      "when": 1795564800000,
+      "tag": "0117_add_default_inbox_design",
+      "breakpoints": true
     }
   ]
 }

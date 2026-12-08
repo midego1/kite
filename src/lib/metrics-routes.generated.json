@@ -30,6 +30,7 @@
 	"/api/admin/external-accounts/microsoft",
 	"/api/admin/external-accounts",
 	"/api/admin/general",
+	"/api/admin/inbox-default",
 	"/api/admin/migrations",
 	"/api/admin/modules",
 	"/api/admin/onboarding-checklist",

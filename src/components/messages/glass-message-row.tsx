@@ -53,6 +53,7 @@ function RowFrom({ row, message, config }: GlassMessageRowProps) {
 
 /** The row's one link: read mark, sender, flags, time, subject and preview, and the mailbox. */
 function RowLink(props: GlassMessageRowProps) {
+	const t = useT();
 	const { message, config, row, active = false, labels } = props;
 	const counts = rowReadCounts(row.rowMessage);
 	return (
@@ -71,7 +72,7 @@ function RowLink(props: GlassMessageRowProps) {
 			<RowFrom {...props} />
 			<span className="glass-row-text">
 				<span dir="auto" className="glass-row-subject reading-font">
-					{row.rowMessage.subject ?? "(no subject)"}
+					{row.rowMessage.subject ?? t("(no subject)")}
 				</span>{" "}
 				<span dir="auto" className="glass-row-preview reading-font">
 					<MessageRowPreview preview={row.preview} line={row.line} />

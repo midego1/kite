@@ -105,6 +105,24 @@
 	background: var(--chip);
 }
 
+/* A short window (200% zoom, a phone on its side): the header would leave the rows a sliver, so it scrolls away
+   with them. The sticky section labels and pager then stick to the top of the whole column. */
+@media (max-height: 500px) {
+	.glass-list[data-selection-scope] {
+		overflow-y: auto;
+		overscroll-behavior-y: contain;
+	}
+
+	.glass-list[data-selection-scope] > * {
+		flex: none;
+	}
+
+	.glass-list[data-selection-scope] > [data-density] {
+		flex: 1 0 auto;
+		overflow: visible;
+	}
+}
+
 /* Rows */
 
 .glass-row {
@@ -212,16 +230,33 @@
 	font-variant-numeric: tabular-nums;
 }
 
+/* The subject, then as much of the preview as is left. Each truncates by itself, so each is cut at its own end:
+   in a mirrored list an English subject (and in a left-to-right one an Arabic subject) keeps its beginning. */
 .glass-row-text {
 	grid-area: text;
+	display: flex;
+	align-items: baseline;
+	gap: 0.5rem;
 	min-width: 0;
 	overflow: hidden;
-	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
+.glass-row-text > * {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	/* `dir="auto"` orders the words; the line keeps to the side the list reads from. */
+	text-align: match-parent;
+	text-align: -webkit-match-parent;
+}
+
+.glass-row-subject {
+	flex: 0 1 auto;
+}
+
 .glass-row-preview {
-	margin-inline-start: 0.25rem;
+	flex: 1 1 0%;
 	color: var(--ink-2);
 }
 

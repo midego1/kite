@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { AbuseChKeyStatus } from "@/lib/spam/providers/abuse-ch-types";
 import { ConnectedAccountsCard } from "./connected-accounts-card";
+import { InboxDesignCard } from "./inbox-design-card";
 import { SenderAuthenticationCard } from "./sender-authentication-card";
 import { TelemetryCard } from "./telemetry-card";
 import { ThreatLookupsCard } from "./threat-lookups-card";
@@ -57,7 +58,7 @@ export default function GeneralSettingsPage() {
 		<div className="space-y-6">
 			<PageHeader
 				title="General"
-				description="Set limits for outgoing mail, outside checks of incoming mail, connected accounts and usage statistics."
+				description="Set limits for outgoing mail, outside checks of incoming mail, connected accounts, the inbox design and usage statistics."
 			/>
 			<Card>
 				<CardHeader>
@@ -111,6 +112,7 @@ export default function GeneralSettingsPage() {
 			</div>
 			<SenderAuthenticationCard />
 			<ConnectedAccountsCard />
+			<InboxDesignCard />
 			<TelemetryCard />
 		</div>
 	);

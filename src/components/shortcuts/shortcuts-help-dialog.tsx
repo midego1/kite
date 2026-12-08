@@ -16,7 +16,7 @@ interface ShortcutsHelpDialogProps {
 	glass?: boolean;
 }
 
-const KEY_SYMBOLS: Record<string, string> = { ArrowDown: "↓", ArrowUp: "↑" };
+const KEY_SYMBOLS: Record<string, string> = { ArrowDown: "↓", ArrowUp: "↑", ArrowLeft: "←", ArrowRight: "→" };
 
 export function ShortcutsHelpDialog({ isOpen, onClose, shortcuts, glass }: ShortcutsHelpDialogProps) {
 	if (!isOpen) return null;

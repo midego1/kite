@@ -325,6 +325,52 @@ test("choosing a mailbox in the rail from a user folder opens its list", async (
 	await page.context().close();
 });
 
+/** A user folder of the second mailbox, reached with Side by side as the stored view. */
+async function openFolderWithLanesStored(page: Page, name: string) {
+	const created = await user.api.post("/api/folders", { data: { mailboxId: ids[1], name: `${name} ${token}` } });
+	expect(created.ok(), await created.text()).toBe(true);
+	const folder = (await created.json()) as { id: string };
+	await openLanes(page);
+	await page.goto(`/folders/${folder.id}`);
+	await expect(page.locator("[data-glass-collection]")).toBeVisible({ timeout: 60_000 });
+}
+
+async function expectOneMailboxList(page: Page) {
+	await expect(page).toHaveURL(/\/inbox/);
+	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
+	await expect(lanes(page)).toHaveCount(0);
+	await expect(page.locator("html")).toHaveAttribute("data-inbox-view", "list");
+}
+
+test("choosing a mailbox in the account menu from a user folder opens its list", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openFolderWithLanesStored(page, "Menu folder");
+	await page.getByRole("button", { name: "Open account menu" }).click();
+	await page.getByRole("button", { name: /^Inboxes \(\d+\)/ }).click();
+	// The menu's row, not the rail's mailbox of the same address underneath it.
+	await page
+		.locator('[data-placement="sidebar"]')
+		.getByRole("button", { name: new RegExp(addresses[1]!) })
+		.click();
+	await expectOneMailboxList(page);
+	await expect(row(page, `${token} desk one`)).toBeVisible();
+	await page.context().close();
+});
+
+test("Show one mailbox in the command palette from a user folder opens a list, not the lanes", async ({ browser }) => {
+	const { page } = await openPage(browser);
+	await openFolderWithLanesStored(page, "Palette folder");
+	const palette = page.getByRole("dialog", { name: "Command palette" });
+	await expect(async () => {
+		if (!(await palette.isVisible())) await page.keyboard.press("Control+k");
+		await expect(palette).toBeVisible({ timeout: 1000 });
+	}).toPass();
+	await palette.getByRole("combobox", { name: "Search commands" }).fill("Show one mailbox");
+	await palette.getByRole("option", { name: /Show one mailbox/ }).click();
+	await expectOneMailboxList(page);
+	await page.context().close();
+});
+
 test("on a phone the lanes are swiped one at a time", async ({ browser }) => {
 	const { page, errors } = await openPage(browser, { width: 390, height: 844, phone: true });
 	await openLanes(page);

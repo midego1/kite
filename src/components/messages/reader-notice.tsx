@@ -111,11 +111,20 @@ export function ReaderNotice({ glass, items }: { glass: boolean; items: readonly
 			))}
 		</div>
 	) : null;
+	// Both boxes are keyed by the leading item: one that arrives later is a new element, so an alert is announced.
 	const marks = { ...top.attributes, "data-reader-notice": top.kind };
 
 	if (glass)
 		return (
-			<GlassNotice {...marks} tone={GLASS_TONE[top.tone]} icon={top.icon} term={top.term} actions={actions} fold={fold}>
+			<GlassNotice
+				key={top.kind}
+				{...marks}
+				tone={GLASS_TONE[top.tone]}
+				icon={top.icon}
+				term={top.term}
+				actions={actions}
+				fold={fold}
+			>
 				{body}
 			</GlassNotice>
 		);
@@ -124,6 +133,7 @@ export function ReaderNotice({ glass, items }: { glass: boolean; items: readonly
 	const tone = CLASSIC_TONE[top.tone];
 	return (
 		<div
+			key={top.kind}
 			{...marks}
 			className={cn("reader-notice mb-4 rounded-xl border px-3 py-2.5 text-sm text-neutral-800", tone.box)}
 		>

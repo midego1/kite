@@ -14,7 +14,7 @@ import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useMessages } from "@/hooks/use-messages";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { Message } from "@/hooks/types";
-import { UpdateNoticeRow } from "@/components/update-notice-row";
+import { UpdateNoticeBar } from "@/components/update-notice-bar";
 import { useRegisterUpdateList } from "@/components/update-notice-store";
 import { PartialBulkActionError } from "./bulk-action-batch-utils";
 import { useClearSelection } from "./use-clear-selection";
@@ -615,6 +615,7 @@ export function MessageFolderPage({
 					checkedAt,
 				}}
 			/>
+			<UpdateNoticeBar />
 
 			<div
 				className={clsx(
@@ -635,7 +636,6 @@ export function MessageFolderPage({
 					aria-label={folderTitle(config)}
 					{...listProps}
 				>
-					<UpdateNoticeRow compact={(compact || isMobile) && config.folder !== "drafts"} density={density} />
 					{showSelectAllBanner && (
 						<SelectAllBanner
 							total={total}

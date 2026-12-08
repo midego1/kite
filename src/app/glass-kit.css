@@ -504,8 +504,26 @@
 	background: var(--warn-wash);
 }
 
-.glass-notice[data-glass-notice="warn"] :is(.glass-notice-icon, strong) {
+.glass-notice[data-glass-notice="warn"] :is(.glass-notice-icon, .glass-notice-text > strong) {
 	color: var(--warn);
+}
+
+.glass-notice[data-glass-notice="caution"] {
+	border-color: var(--caution);
+	background: var(--caution-wash);
+}
+
+.glass-notice[data-glass-notice="caution"] :is(.glass-notice-icon, .glass-notice-text > strong) {
+	color: var(--caution);
+}
+
+.glass-notice.reader-notice {
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: start;
+}
+
+.reader-notice > .glass-notice-icon {
+	margin-block-start: 0.125rem;
 }
 
 @container reader (max-width: 32rem) {
@@ -513,7 +531,7 @@
 		grid-template-columns: auto minmax(0, 1fr);
 	}
 
-	.glass-notice-actions {
+	.glass-notice:not(.reader-notice) > .glass-notice-actions {
 		grid-column: 2;
 		justify-self: start;
 	}

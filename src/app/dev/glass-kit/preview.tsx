@@ -158,7 +158,10 @@ export function GlassKitPreview() {
 							<GlassNotice icon={Info} term="Mailing list." actions={<GlassButton>Unsubscribe</GlassButton>}>
 								A neutral notice with one sentence.
 							</GlassNotice>
-							<GlassNotice tone="warn" icon={ShieldAlert} term="Unverified sender.">
+							<GlassNotice tone="caution" icon={ShieldAlert} term="Unverified sender.">
+								A caution notice.
+							</GlassNotice>
+							<GlassNotice tone="warn" icon={ShieldAlert} term="This looks like phishing.">
 								A warning notice.
 							</GlassNotice>
 						</div>

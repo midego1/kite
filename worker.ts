@@ -59,6 +59,7 @@ import { runSemanticBackfillTick } from "./src/lib/semantic/backfill";
 import { runTrashRetention } from "./src/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
 import { pruneMcpToolCallAudit, runDatabasePruning } from "./src/lib/maintenance/pruning";
+import { refreshPlannerStatistics } from "./src/lib/maintenance/planner-statistics";
 import { clearMcpOAuthSuccessors } from "./src/lib/mcp/oauth/service";
 import { runOperationalAlerts } from "./src/lib/alerts/run";
 import { runTelemetryHeartbeat } from "./src/lib/telemetry/heartbeat";
@@ -324,7 +325,9 @@ export default {
 				runScheduledDatabaseBackup(env, now)
 					.catch((error) => logger.error("backup.scheduled_failed", { error }))
 					.then(() => runDatabasePruning(env, now))
-					.catch((error) => logger.error("database.pruning_failed", { error })),
+					.catch((error) => logger.error("database.pruning_failed", { error }))
+					// Query planner statistics, after the deletes they should describe. Never throws.
+					.then(() => refreshPlannerStatistics(env)),
 			);
 			// Usage statistics: does nothing unless the owner kept them on (at setup, on the notice or after its start
 			// day). Never throws.

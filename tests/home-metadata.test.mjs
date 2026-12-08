@@ -23,9 +23,7 @@ await build({
 	packages: "external",
 	logLevel: "silent",
 });
-const { HOME_SOCIAL_IMAGE, homeOrigin, homeShareMetadata } = await import(
-	pathToFileURL(join(bundleDirectory, "entry.mjs")).href
-);
+const { homeOrigin, homeShareMetadata } = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).href);
 
 test("APP_URL names the install; without a usable one the request's own host does", () => {
 	assert.equal(homeOrigin("https://mail.example.com/app/", "internal:3000", "http"), "https://mail.example.com");
@@ -50,13 +48,12 @@ test("the home page names one address and shows Kite's card, but not under anoth
 });
 
 test("the card the page names is in public/, at the size it says", async () => {
-	const jpeg = await readFile(join(root, "public", HOME_SOCIAL_IMAGE.path));
+	const about = { origin: "https://mail.example.com", title: "Kite", description: "Webmail.", branded: false };
+	const [card] = homeShareMetadata(about).openGraph.images;
+	const jpeg = await readFile(join(root, "public", new URL(card.url).pathname));
 	// The first start-of-frame marker carries the height and width.
 	let at = 2;
 	while (![0xc0, 0xc1, 0xc2].includes(jpeg[at + 1])) at += 2 + jpeg.readUInt16BE(at + 2);
-	assert.deepEqual(
-		[jpeg.readUInt16BE(at + 7), jpeg.readUInt16BE(at + 5)],
-		[HOME_SOCIAL_IMAGE.width, HOME_SOCIAL_IMAGE.height],
-	);
+	assert.deepEqual([jpeg.readUInt16BE(at + 7), jpeg.readUInt16BE(at + 5)], [card.width, card.height]);
 	assert.ok(jpeg.length < 200 * 1024, `${jpeg.length} bytes`);
 });

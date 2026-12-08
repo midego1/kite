@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 /** The 1280x640 card `npm run social:preview` writes for link previews. */
-export const HOME_SOCIAL_IMAGE = {
+const HOME_SOCIAL_IMAGE = {
 	path: "/social-preview.jpg",
 	width: 1280,
 	height: 640,

@@ -231,12 +231,15 @@
 }
 
 /* The subject, then as much of the preview as is left. Each truncates by itself, so each is cut at its own end:
-   in a mirrored list an English subject (and in a left-to-right one an Arabic subject) keeps its beginning. */
+   in a mirrored list an English subject (and in a left-to-right one an Arabic subject) keeps its beginning. A preview
+   with less than 3rem left would show a letter or two, so it wraps to a second line, which is cut off. */
 .glass-row-text {
 	grid-area: text;
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
-	gap: 0.5rem;
+	column-gap: 0.5rem;
+	height: 1lh;
 	min-width: 0;
 	overflow: hidden;
 	white-space: nowrap;
@@ -256,7 +259,7 @@
 }
 
 .glass-row-preview {
-	flex: 1 1 0%;
+	flex: 1 1 3rem;
 	color: var(--ink-2);
 }
 

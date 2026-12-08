@@ -427,8 +427,9 @@ for (const view of ["list", "lanes"] as const) {
 		const rows = page.locator("[data-message-row]");
 		await expect(rows.nth(2)).toBeAttached({ timeout: 60_000 });
 		await rows.nth(2).scrollIntoViewIfNeeded();
-		// The header scrolled away with the mail, so a whole row fits where only a sliver did.
-		await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
+		// The header scrolled away with the mail, so a whole row fits where only a sliver did. Not exactly 1: the
+		// heights are fractions of a pixel.
+		await expect(rows.nth(2)).toBeInViewport({ ratio: 0.95 });
 		expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 		const search = page.getByRole("textbox", { name: "Search mail" });
 		await search.scrollIntoViewIfNeeded();

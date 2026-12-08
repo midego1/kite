@@ -168,7 +168,9 @@
 .glass-row[data-lane-row] .glass-row-text {
 	display: flex;
 	flex-direction: column;
+	flex-wrap: nowrap;
 	gap: 0.125rem;
+	height: auto;
 	white-space: normal;
 }
 

@@ -78,6 +78,29 @@ test("the shortcuts sheet lists v and the lane keys in the glass design only", (
 	assert.ok(m.GLASS_LIST_KEYS.some((key) => key.key === "v" && key.unshifted));
 });
 
+test("a mirrored interface shows the lane arrows the way they move", () => {
+	const lanes = (rtl) =>
+		Object.fromEntries(
+			m
+				.withMailKeyHints([], true, rtl)
+				.filter((hint) => hint.label.includes("mailbox, side by side"))
+				.map((hint) => [hint.label, hint.key]),
+		);
+	assert.deepEqual(lanes(false), {
+		"Previous mailbox, side by side": "ArrowLeft",
+		"Next mailbox, side by side": "ArrowRight",
+	});
+	assert.deepEqual(lanes(true), {
+		"Previous mailbox, side by side": "ArrowRight",
+		"Next mailbox, side by side": "ArrowLeft",
+	});
+	// The bindings themselves stay logical: the lanes read them through `logicalArrowKey`.
+	assert.deepEqual(
+		m.LANE_KEYS.map((key) => key.key),
+		["ArrowLeft", "ArrowRight"],
+	);
+});
+
 async function withFetch(t, respond) {
 	m.clearMessageClientState();
 	const urls = [];

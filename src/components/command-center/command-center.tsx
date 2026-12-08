@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { MailPlus, Search } from "lucide-react";
 import { useCompose } from "@/components/compose/compose-context";
+import { focusSearchField } from "@/components/shortcuts/focus-search-field";
 import { MigrationsNoticeCard } from "@/components/migrations-banner";
 import { resolveNavIcon } from "@/components/modules/client-registry";
 import { useModules } from "@/components/modules/modules-context";
@@ -65,11 +66,7 @@ export function CommandCenter({ config }: { config: MessageFolderConfig }) {
 			label: t("Search"),
 			icon: Search,
 			shortcut: "/",
-			onSelect: () => {
-				const input = document.querySelector<HTMLInputElement>('input[placeholder*="Search"]');
-				input?.focus();
-				input?.select();
-			},
+			onSelect: focusSearchField,
 		},
 		...moduleNavItems(CLIENT_MODULES, "sidebar", modules)
 			.slice(0, MAX_MODULE_ACTIONS)

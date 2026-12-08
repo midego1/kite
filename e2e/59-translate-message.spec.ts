@@ -11,7 +11,7 @@ import {
 } from "./support/fake-model-scenarios";
 import type { FakeModel, FakeRecordedRequest } from "./support/fake-model-types";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
-import { expectNoPaletteCommand, runPaletteCommand } from "./support/palette-commands";
+import { AI_MESSAGE_COMMANDS, expectNoPaletteCommand, runPaletteCommand } from "./support/palette-commands";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -261,7 +261,7 @@ test.describe("Translating a message", () => {
 			await page.goto(`/inbox/${message.id}`);
 			await expect(page.getByRole("heading", { name: message.subject })).toBeVisible();
 			await expect(bar(page)).toHaveCount(0);
-			await expectNoPaletteCommand(page, "Translate");
+			await expectNoPaletteCommand(page, ...AI_MESSAGE_COMMANDS);
 
 			const refused = await account.api.post(`/api/messages/${message.id}/translation`, { data: { target: "en" } });
 			expect(refused.status()).toBe(403);

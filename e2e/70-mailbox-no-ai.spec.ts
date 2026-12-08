@@ -16,7 +16,7 @@ import { sendChat } from "./support/chat";
 import { E2E_PERSIST_DIR } from "./support/constants";
 import { execFileSync } from "node:child_process";
 import { openAssistant } from "./support/assistant";
-import { expectNoPaletteCommand } from "./support/palette-commands";
+import { AI_MESSAGE_COMMANDS, expectNoPaletteCommand } from "./support/palette-commands";
 
 /** Writes directly to the suite's D1 database, as e2e/10-backups.spec.ts does. */
 function sql(command: string) {
@@ -140,7 +140,7 @@ test.describe("No AI for this mailbox", () => {
 				await selectMailbox(page, off.mailboxId);
 				await page.goto(`/inbox/${encodeURIComponent(messageOff.id)}`);
 				await expect(page.locator(".reader-toolbar")).toBeVisible({ timeout: 30_000 });
-				await expectNoPaletteCommand(page, "Summarize conversation");
+				await expectNoPaletteCommand(page, ...AI_MESSAGE_COMMANDS);
 				const panel = await openAssistant(page);
 				await expect(panel.getByTestId("mailbox-ai-off-notice")).toBeVisible();
 				await panel.getByRole("button", { name: "Assistant settings" }).click();

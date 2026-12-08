@@ -133,6 +133,22 @@ function useSummaryPaletteSource(controller: ThreadSummaryController) {
 	);
 }
 
+/** Mounted whether or not the card is: a screen reader hears that a request started and finished. */
+function Announcement({ controller }: { controller: ThreadSummaryController }) {
+	return (
+		<span
+			role="status"
+			aria-live="polite"
+			className="sr-only"
+			data-summary-announcement
+			// Summarize and Translate are decided by this state: specs wait for it before saying they are absent.
+			data-summary-state={controller.state ? "loaded" : "loading"}
+		>
+			{controller.announcement}
+		</span>
+	);
+}
+
 /**
  * The summary card under the open message's header, as quiet as the automatic-reading "AI Summary" box: the
  * overview and its points, greyed with Summarize again when the conversation changed since, the translation
@@ -144,12 +160,7 @@ export function ThreadSummaryCard({ controller }: { controller: ThreadSummaryCon
 	const { state, busy, error, hidden } = controller;
 	useSummaryPaletteSource(controller);
 	const summary = state?.summary ?? null;
-	// Mounted whether or not the card is: a screen reader hears that a request started and finished.
-	const announcement = (
-		<span role="status" aria-live="polite" className="sr-only" data-summary-announcement>
-			{controller.announcement}
-		</span>
-	);
+	const announcement = <Announcement controller={controller} />;
 	if (hidden || (!summary && !error && busy !== "summarize")) return announcement;
 	const shown: Shown | null = (!original && state?.translation) || summary;
 	return (

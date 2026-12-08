@@ -15,12 +15,26 @@ export async function runPaletteCommand(page: Page, title: string) {
 	await expect(search).toHaveCount(0);
 }
 
-/** The palette is open on the open message's commands and none of them is `title`. */
-export async function expectNoPaletteCommand(page: Page, title: string) {
+/** What the open message offers while AI may read it. */
+export const AI_MESSAGE_COMMANDS = [
+	"Summarize conversation",
+	"Summarize message",
+	"Summarize this message",
+	"Translate",
+];
+
+/**
+ * The palette is open on the open message's commands and none of them is one of `titles`. Summarize and Translate
+ * come from the reader's summary state, so this waits for it: an absence checked earlier would prove nothing.
+ */
+export async function expectNoPaletteCommand(page: Page, ...titles: string[]) {
+	await expect(page.locator("[data-summary-announcement]")).toHaveAttribute("data-summary-state", "loaded", {
+		timeout: 30_000,
+	});
 	const search = await openPalette(page);
-	// "Show original" is offered for every open message: once it is listed, so is everything else.
+	// "Show original" is offered for every open message: once it is listed, the message's commands are in.
 	await expect(paletteCommand(page, "Show original")).toBeVisible();
-	await expect(paletteCommand(page, title)).toHaveCount(0);
+	for (const title of titles) await expect(paletteCommand(page, title)).toHaveCount(0);
 	await page.keyboard.press("Escape");
 	await expect(search).toHaveCount(0);
 }

@@ -987,5 +987,8 @@
 	"Why?": "لماذا؟",
 	"Also: {items}": "أيضًا: {items}",
 	"unverified sender": "مُرسِل غير موثّق",
-	"new sender": "مرسل جديد"
+	"new sender": "مرسل جديد",
+	"Opens a list of choices": "يفتح قائمة خيارات",
+	"Choices for {page}": "خيارات {page}",
+	"Back to the commands": "العودة إلى الأوامر"
 }

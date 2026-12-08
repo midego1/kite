@@ -3,7 +3,7 @@
 import React, { useRef } from "react";
 import clsx from "clsx";
 import type { PaletteCategory, PaletteCategoryId } from "./palette-types";
-import { NUMBERED_CATEGORIES, adjacentCategory } from "./palette-utils";
+import { adjacentCategory, categoryDigit } from "./palette-utils";
 import { logicalArrowKey } from "@/components/interface-direction-utils";
 
 type PaletteSidebarProps = {
@@ -37,11 +37,11 @@ export function PaletteSidebar({ categories, counts, active, panelId, onSelect }
 			aria-label="Categories"
 			className="flex shrink-0 gap-2 overflow-x-auto border-b border-neutral-200 px-3 py-2 md:w-56 md:flex-col md:gap-0.5 md:overflow-y-auto md:border-b-0 md:border-e md:bg-neutral-50 md:p-2"
 		>
-			{categories.map((category, index) => {
+			{categories.map((category) => {
 				const Icon = category.icon;
 				const selected = category.id === active;
 				const count = counts[category.id] ?? 0;
-				const digit = index < NUMBERED_CATEGORIES ? index + 1 : null;
+				const digit = categoryDigit(categories, category.id);
 				return (
 					<button
 						key={category.id}

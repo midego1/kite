@@ -987,5 +987,8 @@
 	"Why?": "Waarom?",
 	"Also: {items}": "Ook: {items}",
 	"unverified sender": "niet-geverifieerde afzender",
-	"new sender": "nieuwe afzender"
+	"new sender": "nieuwe afzender",
+	"Opens a list of choices": "Opent een lijst met keuzes",
+	"Choices for {page}": "Keuzes voor {page}",
+	"Back to the commands": "Terug naar de opdrachten"
 }

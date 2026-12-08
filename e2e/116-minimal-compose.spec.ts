@@ -188,6 +188,17 @@ test("Write with Kite is left out while AI is off for the mailbox", async ({ bro
 	await page.context().close();
 });
 
+test("a very short window keeps Send and Aa on screen with the formatting row open", async ({ browser }) => {
+	const { page } = await openPage(browser, { design: "glass", width: 1100, height: 240 });
+	await page.goto("/inbox");
+	const sheet = await openComposer(page);
+	await openFormatting(sheet);
+	await expect(formatting(page)).toBeVisible();
+	for (const target of [sheet.getByRole("button", { name: "Send", exact: true }), aa(page)])
+		await expect(target).toBeInViewport({ ratio: 1 });
+	await page.context().close();
+});
+
 for (const design of ["classic", "glass"] as const) {
 	for (const direction of ["ltr", "rtl"] as const) {
 		test(`${design} ${direction} phone: the toolbar is one row and the formatting row stays on screen`, async ({

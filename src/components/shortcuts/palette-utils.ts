@@ -27,8 +27,14 @@ const CORE_CATEGORIES: readonly PaletteCategory[] = [
 	{ id: "settings", label: "Settings", icon: Settings },
 ];
 
-/** Categories the number keys 1 to 9 reach; later ones take the arrow keys or a click. */
+/**
+ * How many categories the number keys reach; later ones take the arrow keys or a click.
+ * @public Tested on its own.
+ */
 export const NUMBERED_CATEGORIES = 9;
+
+/** The categories of what is selected or open. They come and go, so no number is theirs. */
+const CONTEXT_CATEGORIES: ReadonlySet<PaletteCategoryId> = new Set<PaletteCategoryId>(["selection", "message"]);
 
 /**
  * The sidebar: All, the five core categories, then one per module that is on and has commands or
@@ -283,10 +289,18 @@ export function digitOf(event: Pick<PaletteKeyEvent, "code" | "ctrlKey" | "metaK
 	return Number(match[1]);
 }
 
+const numbered = (categories: readonly PaletteCategory[]): PaletteCategory[] =>
+	categories.filter((category) => !CONTEXT_CATEGORIES.has(category.id)).slice(0, NUMBERED_CATEGORIES);
+
+/** The number key of a category: the same whether or not a message is open or rows are checked. */
+export function categoryDigit(categories: readonly PaletteCategory[], id: PaletteCategoryId): number | null {
+	const index = numbered(categories).findIndex((category) => category.id === id);
+	return index < 0 ? null : index + 1;
+}
+
 /** The category a digit chooses, when there is one that far down the sidebar. */
 export function categoryForDigit(categories: readonly PaletteCategory[], digit: number): PaletteCategoryId | null {
-	if (digit < 1 || digit > NUMBERED_CATEGORIES) return null;
-	return categories[digit - 1]?.id ?? null;
+	return numbered(categories)[digit - 1]?.id ?? null;
 }
 
 /** The neighbouring category for an arrow key on the sidebar, wrapping at both ends. */

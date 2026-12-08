@@ -73,6 +73,31 @@
 	color: var(--ink-2);
 }
 
+/* "3 of 20" before previous and next. The width is held before the number arrives, so nothing moves when it does;
+   it fits four-digit folders. */
+:root[data-inbox="glass"] .glass-reader-position {
+	min-inline-size: 5rem;
+	text-align: end;
+	white-space: nowrap;
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+}
+
+/* A narrow reader beside the list has no room for it; a screen reader still hears it. A phone, whose actions are at
+   the foot of the reader, keeps it. */
+@media (min-width: 768px) {
+	@container reader (max-width: 38.4rem) {
+		:root[data-inbox="glass"] .glass-reader-position {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			min-inline-size: 0;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+}
+
 :root[data-inbox="glass"] .reader-toolbar {
 	color: var(--ink-2);
 	gap: 0.25rem;
@@ -117,11 +142,15 @@
 	opacity: 0.4;
 }
 
-@container reader (max-width: 38.4rem) {
+/* Summarize drops its word before the tools drop theirs: with the position counter, a reader of the usual width
+   would otherwise lose Snooze to the More menu. */
+@container reader (max-width: 52rem) {
 	:root[data-inbox="glass"] .glass-reader-bar :is([data-summarize-button], [data-testid="summarize-ai-off"]) > span {
 		display: none;
 	}
+}
 
+@container reader (max-width: 38.4rem) {
 	:root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
 		width: var(--control);
 		justify-content: center;

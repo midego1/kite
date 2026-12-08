@@ -25,6 +25,10 @@ export type MessageDetailNavigationContextValue = {
 	messageId: string | null;
 	/** Null until they are known, or when they cannot be. */
 	neighbours: MessageNavigationResponse | null;
+	/** The folder, mailbox scope, view and grouping the neighbours are for, as query parameters. */
+	base: string;
+	/** Messages this visit opened while unread. */
+	opened: readonly string[];
 	hrefPrefix: string;
 	recordUnread: (messageId: string) => void;
 	/** j and k presses not carried out yet, while they belong to the open message (`liveSteps`). */

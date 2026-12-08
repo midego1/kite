@@ -20,6 +20,7 @@ import type {
 } from "./message-detail-navigation-types";
 import { readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
 import { useNavigationNeighbours } from "./use-navigation-neighbours";
+import { ReaderPosition } from "./reader-position";
 import { arrivedAt, liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useOpenMessageHref } from "./client-message-open";
@@ -82,13 +83,15 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		() => ({
 			messageId: openId,
 			neighbours,
+			base,
+			opened,
 			hrefPrefix: config.hrefPrefix,
 			recordUnread,
 			queued,
 			step,
 			tookStep,
 		}),
-		[config.hrefPrefix, openId, neighbours, recordUnread, queued, step, tookStep],
+		[config.hrefPrefix, openId, neighbours, base, opened, recordUnread, queued, step, tookStep],
 	);
 	return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
@@ -140,6 +143,7 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 
 	return (
 		<div className="flex shrink-0 items-center gap-1 text-neutral-500" data-reader-nav>
+			<ReaderPosition messageId={messageId} base={context.base} opened={context.opened} neighbours={neighbours} />
 			<Tooltip label={shortcutsEnabled ? t("Newer email (k)") : t("Newer email")}>
 				<Button
 					type="button"

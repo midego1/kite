@@ -37,6 +37,20 @@ export function navigationRequestPath(base: string, messageId: string, opened: r
 	return `/api/messages/navigation?${params.toString()}`;
 }
 
+/**
+ * The request for the open message's place ("3 of 20"). It counts the open message the way the neighbours on screen
+ * did (`openUnread`), so a mark-read that landed since does not move it among the read ones.
+ */
+export function positionRequestPath(
+	base: string,
+	messageId: string,
+	opened: readonly string[],
+	openUnread: boolean,
+): string {
+	const others = opened.filter((id) => id !== messageId);
+	return `${navigationRequestPath(base, messageId, openUnread ? [...others, messageId] : others)}&count=1`;
+}
+
 /** The reader's j and k, Gmail's keys: j for the older email below in the list, k for the newer one above. */
 export function readerNavigationShortcuts(open: (direction: ReaderDirection) => void): ShortcutDefinition[] {
 	return [

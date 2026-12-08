@@ -2,7 +2,13 @@ import { and, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { mailboxScopeCondition, visibleDraftsCondition } from "./mailbox-scope";
-import type { NavigationCandidate, NavigationGroup, NavigationNeighbours } from "./navigation-types";
+import type {
+	NavigationCandidate,
+	NavigationGroup,
+	NavigationNeighbours,
+	NavigationPosition,
+	NavigationRequest,
+} from "./navigation-types";
 import { navigationPlan } from "./navigation-utils";
 
 type Anchor = { id: string; created_at: number };
@@ -271,45 +277,21 @@ function currentQuery(scope: Scope, messageId: string): SQL {
 	);
 }
 
-/**
- * The entries before and after the open message in the reader's order (`navigationPlan`), for the folder rows
- * `where` selects. Two round trips whatever the folder's size: the open entry, then the candidates' queries at once;
- * only for the newest read entry in conversation view, a third looks for the oldest unread one. A message outside the
- * folder has no neighbours.
- */
-export async function loadNavigationNeighbours(request: NavigationRequest): Promise<NavigationNeighbours> {
+/** Runs a lookup, once more without the conversation index hint when the schema lacks that index. */
+async function withIndexFallback<T>(lookup: () => Promise<T>): Promise<T> {
 	try {
-		return await neighbours(request);
+		return await lookup();
 	} catch (error) {
 		// Every request that ran with the hint retries once, so one started before another found the index missing
 		// does not fail; the retry has no hint, so it cannot fail this way again.
 		if (!isMissingConversationIndex(error)) throw error;
 		conversationIndexMissing = true;
-		return neighbours(request);
+		return lookup();
 	}
 }
 
-type NavigationRequest = {
-	db: AppDatabase;
-	/** The folder's rows, whatever the mailbox (the folder, an account view). */
-	rows: SQL;
-	/** The mailboxes in scope (`resolveMailboxScope`). */
-	mailboxIds: readonly string[];
-	userId: string;
-	messageId: string;
-	opened: readonly string[];
-	grouped: boolean;
-};
-
-async function neighbours({
-	db,
-	rows,
-	mailboxIds,
-	userId,
-	messageId,
-	opened: openedIds,
-	grouped,
-}: NavigationRequest): Promise<NavigationNeighbours> {
+/** The request's rows and scope, and the open message's entry in them (undefined outside the folder). */
+async function openEntry({ db, rows, mailboxIds, userId, messageId, opened, grouped }: NavigationRequest) {
 	const visible = mailboxScopeCondition(mailboxIds, userId);
 	const where = and(visible, rows)!;
 	const folder: Folder = {
@@ -322,11 +304,29 @@ async function neighbours({
 					}
 				: null,
 	};
-	const scope: Scope = { folder, opened: openedIds, visible, grouped };
+	const scope: Scope = { folder, opened, visible, grouped };
 	const [current] = await db.all<CurrentRow>(currentQuery(scope, messageId));
-	if (!current) return NONE;
+	if (!current) return null;
 	const anchor: Anchor = { id: current.id, created_at: Number(current.created_at) };
 	const group: NavigationGroup = Number(current.unread) ? "unread" : "read";
+	return { scope, anchor, group };
+}
+
+/**
+ * The entries before and after the open message in the reader's order (`navigationPlan`), for the folder rows
+ * `rows` selects. Two round trips whatever the folder's size: the open entry, then the candidates' queries at once;
+ * only for the newest read entry in conversation view, a third looks for the oldest unread one. A message outside the
+ * folder has no neighbours.
+ */
+export function loadNavigationNeighbours(request: NavigationRequest): Promise<NavigationNeighbours> {
+	return withIndexFallback(() => neighbours(request));
+}
+
+async function neighbours(request: NavigationRequest): Promise<NavigationNeighbours> {
+	const { db, grouped } = request;
+	const open = await openEntry(request);
+	if (!open) return NONE;
+	const { scope, anchor, group } = open;
 	const plan = navigationPlan(group);
 	const chain = (queries: NavigationCandidate[]) =>
 		firstOfChain(
@@ -338,4 +338,77 @@ async function neighbours({
 		);
 	const [nextId, previousId] = await Promise.all([chain(plan.next), chain(plan.previous)]);
 	return { previousId, nextId, openUnread: group === "unread" };
+}
+
+/**
+ * Every entry of the folder as `at` (its date), `head` (its id, where `at` is the open entry's date: only then does
+ * the id decide the order), `unread` and `open`, with the same entries and unread rule as the neighbour queries. A
+ * conversation's entry is its newest message, the one stored last on a tie.
+ */
+function entries({ opened, grouped }: Scope, anchor: Anchor): SQL {
+	const isOpen = sql`"messages"."id" = ${anchor.id}`;
+	if (!grouped) {
+		const unread = opened.length ? sql`(${UNREAD_STATE} or "messages"."id" in ${OPENED})` : UNREAD_STATE;
+		return sql`select "messages"."created_at" as at, "messages"."id" as head, ${unread} as unread, ${isOpen} as open
+			from ${FOLDER}`;
+	}
+	const key = sql`coalesce("messages"."thread_id", "messages"."id")`;
+	const mailbox = sql`coalesce("messages"."mailbox_id", '')`;
+	const unread = opened.length
+		? sql`(${UNREAD_STATE} or (${mailbox}, ${key}) in (select ${mailbox}, ${key} from "messages" where "messages"."id" in ${OPENED}))`
+		: UNREAD_STATE;
+	// The rowid, padded to sort as text, picks the last stored of the rows with that date; the id follows it. The
+	// grouping terms are written so no index can serve them: SQLite would otherwise walk the whole mailbox's
+	// conversation index to group Sent, Archived or Trash, however few of its rows the folder holds.
+	return sql`select max("messages"."created_at") as at,
+			substr(max(case when "messages"."created_at" = ${anchor.created_at} then printf('%020d', "messages"."row") || "messages"."id" end), 21) as head,
+			max(${unread}) as unread, max(${isOpen}) as open
+		from ${FOLDER}
+		group by +"messages"."mailbox_id", ${key} || ''`;
+}
+
+type PositionRow = {
+	total: number;
+	open: number | null;
+	unread_others: number | null;
+	unread_above: number | null;
+	read_above: number | null;
+};
+
+/**
+ * One pass over the folder's entries: how many there are, and how many come before the open one. It searches the
+ * folder's own indexes, as the list's total does, so no new index is needed. Several mailboxes are counted together:
+ * a count has no order to keep, and a conversation never spans mailboxes.
+ */
+function positionQuery(scope: Scope, anchor: Anchor): SQL {
+	const above = sql`(e.at > ${anchor.created_at} or (e.at = ${anchor.created_at} and e.head > ${anchor.id}))`;
+	return withRows(
+		scope.folder.where,
+		{ conversations: false, opened: scope.opened, visible: scope.visible },
+		sql`select count(*) as total, sum(e.open) as open,
+				sum(not e.open and e.unread) as unread_others,
+				sum(not e.open and e.unread and ${above}) as unread_above,
+				sum(not e.open and not e.unread and ${above}) as read_above
+			from (${entries(scope, anchor)}) as e`,
+	);
+}
+
+const NOWHERE: NavigationPosition = { position: null, total: null, openUnread: false };
+
+/**
+ * Where the open message stands in the reader's order (every unread entry, then every read one, each newest first)
+ * and how many entries there are: the order Newer and Older walk, so the first has nothing newer and the last
+ * nothing older. It reads the whole folder, so the reader asks for it after the message is on screen.
+ */
+export function loadNavigationPosition(request: NavigationRequest): Promise<NavigationPosition> {
+	return withIndexFallback(async () => {
+		const open = await openEntry(request);
+		if (!open) return NOWHERE;
+		const [row] = await request.db.all<PositionRow>(positionQuery(open.scope, open.anchor));
+		// Moved out of the folder between the two queries.
+		if (!row || !Number(row.open)) return NOWHERE;
+		const openUnread = open.group === "unread";
+		const before = openUnread ? Number(row.unread_above) : Number(row.unread_others) + Number(row.read_above);
+		return { position: before + 1, total: Number(row.total), openUnread };
+	});
 }

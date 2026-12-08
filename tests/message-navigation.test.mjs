@@ -131,9 +131,9 @@ const FOLDERS = {
 	archived: (row) => row.status === "archived",
 };
 
-/** The reader's order as the whole folder gave it, and the open message's neighbours in it. */
-function expectedNeighbours(rows, { folder, grouped, opened, messageId }) {
-	const inScope = (row) => row.mailbox_id !== "private" && FOLDERS[folder](row);
+/** The reader's order as the whole folder gave it, and the open message's place in it. */
+function readerOrder(rows, { folder, grouped, opened, messageId, mailboxes = ["home", "work"] }) {
+	const inScope = (row) => mailboxes.includes(row.mailbox_id) && FOLDERS[folder](row);
 	const unreadState = (row) => row.direction === "inbound" && row.read === 0;
 	const key = (row) => `${row.thread_id ?? row.id}|${row.mailbox_id}`;
 	const newer = (a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -162,12 +162,23 @@ function expectedNeighbours(rows, { folder, grouped, opened, messageId }) {
 	const open = rows.find((row) => row.id === messageId);
 	const index =
 		open && inScope(open) ? ordered.findIndex((entry) => entry.key === (grouped ? key(open) : open.id)) : -1;
+	return { ordered, index };
+}
+
+function expectedNeighbours(rows, query) {
+	const { ordered, index } = readerOrder(rows, query);
 	if (index < 0) return { previousId: null, nextId: null, openUnread: false };
 	return {
 		previousId: ordered[index - 1]?.id ?? null,
 		nextId: ordered[index + 1]?.id ?? null,
 		openUnread: ordered[index].unread,
 	};
+}
+
+function expectedPosition(rows, query) {
+	const { ordered, index } = readerOrder(rows, query);
+	if (index < 0) return { position: null, total: null, openUnread: false };
+	return { position: index + 1, total: ordered.length, openUnread: ordered[index].unread };
 }
 
 const path = ({ folder, grouped, opened, messageId, scope = "" }) => {
@@ -474,6 +485,142 @@ test("with several mailboxes every neighbour query still walks a mailbox's date 
 	);
 });
 
+test("count=1 gives the open entry's place and the total in the order Newer and Older walk", async (t) => {
+	const scopes = [
+		["", ["home", "work"]],
+		["&mailboxId=work", ["work"]],
+		["&mailboxIds=home,work", ["home", "work"]],
+	];
+	// Few dates, so conversations and entries often share a second.
+	for (const [seed, dates] of [
+		[2, 25],
+		[9, 4],
+		[31, 200],
+	]) {
+		const { database, get } = await fixture(t);
+		const rows = seedMessages(database, seed, 70, { dates });
+		const next = random(seed + 1);
+		const someOpened = new Set(rows.filter(() => next() < 0.15).map((row) => row.id));
+		for (const [scope, mailboxes] of scopes)
+			for (const folder of Object.keys(FOLDERS))
+				for (const grouped of [false, true])
+					for (const opened of [new Set(), someOpened])
+						for (const messageId of [...rows.map((row) => row.id), "missing"]) {
+							const query = { folder, grouped, opened, messageId, scope, mailboxes };
+							const answer = await get(m.navigate, `${path(query)}&count=1`);
+							assert.equal(answer.status, 200);
+							assert.deepEqual(
+								{ ...answer.body, openUnread: answer.openUnread },
+								expectedPosition(rows, query),
+								`seed ${seed}, ${scope || "all"}, ${folder}, ${grouped ? "conversations" : "flat"}, ${opened.size} opened, ${messageId}`,
+							);
+						}
+	}
+});
+
+test("the place follows Newer and Older from the first entry to the last, in an account view too", async (t) => {
+	const { database, get } = await fixture(t);
+	database.db.exec(`
+		INSERT INTO external_accounts (id, user_id, mailbox_id, label, address, preset, imap_host, imap_port, imap_security, username, created_at, updated_at)
+			VALUES ('acct', 'owner', 'home', 'Demo Gmail', 'me@gmail.com', 'gmail', 'imap.gmail.com', 993, 'tls', 'me@gmail.com', 1, 1);
+	`);
+	seedMessages(database, 4, 80);
+	database.db.exec("UPDATE messages SET external_account_id = 'acct' WHERE mailbox_id = 'home' AND rowid % 2 = 0");
+	for (const scope of ["", "&via=me%40gmail.com"])
+		for (const grouped of [false, true]) {
+			const query = { folder: "inbox", grouped, opened: new Set(), scope };
+			const rows = database.db
+				.prepare("SELECT id FROM messages WHERE status = 'received' AND direction = 'inbound' ORDER BY id")
+				.all();
+			let first = null;
+			for (const { id } of rows) {
+				const { body } = await get(m.navigate, `${path({ ...query, messageId: id })}&count=1`);
+				if (body.position === 1) first = id;
+				if (first) break;
+			}
+			assert.ok(first);
+			let at = first;
+			let place = 0;
+			let total = null;
+			while (at) {
+				const { body } = await get(m.navigate, `${path({ ...query, messageId: at })}&count=1`);
+				place += 1;
+				total ??= body.total;
+				assert.deepEqual({ position: body.position, total: body.total }, { position: place, total }, at);
+				at = (await get(m.navigate, path({ ...query, messageId: at }))).body.nextId;
+			}
+			assert.equal(place, total, `${scope || "inbox"} ${grouped}`);
+		}
+});
+
+test("count=1 keeps the mailbox scope, and without it the answer has no position or total", async (t) => {
+	const { database, get, request } = await fixture(t);
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, ?, ?, 'inbound', 'sam@partner.test', 'owner@example.test', 'Subject', 'received', 0, ?)`);
+	insert.run("mine", "owner", "home", 1);
+	insert.run("theirs", "other", "private", 2);
+	const query = { folder: "inbox", grouped: false, opened: new Set() };
+	// A mailbox the user cannot access, alone or among their own: 404, and no count of it.
+	for (const scope of ["&mailboxId=private", "&mailboxIds=home,private", "&mailboxId=missing"]) {
+		const answer = await get(m.navigate, `${path({ ...query, messageId: "theirs", scope })}&count=1`);
+		assert.equal(answer.status, 404, scope);
+		assert.deepEqual(answer.body, { error: "Mailbox not found" });
+	}
+	// Another user's message has no place in any scope, and their mail is never counted.
+	const outside = await get(m.navigate, `${path({ ...query, messageId: "theirs" })}&count=1`);
+	assert.deepEqual(outside.body, { position: null, total: null, openUnread: false });
+	const mine = await get(m.navigate, `${path({ ...query, messageId: "mine" })}&count=1`);
+	assert.deepEqual(mine.body, { position: 1, total: 1, openUnread: true });
+	const plain = await m.navigate(request(path({ ...query, messageId: "mine" })));
+	assert.equal(await plain.text(), '{"previousId":null,"nextId":null,"openUnread":true}');
+});
+
+test("the count is one query after the open entry, through an index, whatever the scope", async (t) => {
+	const { database, get, waves } = await fixture(t, { trace: true });
+	const insert = database.db.prepare(`
+		INSERT INTO messages (id, user_id, mailbox_id, thread_id, direction, from_addr, to_addr, subject, status, read, created_at)
+		VALUES (?, 'owner', ?, ?, ?, 'sam@partner.test', 'owner@example.test', 'Subject', ?, ?, ?)`);
+	const shapes = { inbox: ["inbound", "received"], sent: ["outbound", "sent"], archived: ["inbound", "archived"] };
+	database.db.transaction(() => {
+		for (const [folder, [direction, status]] of Object.entries(shapes))
+			for (let index = 0; index < 600; index++)
+				insert.run(
+					`${folder}-${index}`,
+					index % 2 ? "home" : "work",
+					`${folder}-thread-${index % 200}`,
+					direction,
+					status,
+					index % 9 === 0 ? 0 : 1,
+					index,
+				);
+	})();
+	const problems = [];
+	for (const folder of [...Object.keys(shapes), "starred", "snoozed", "spam", "trash"])
+		for (const scope of ["", "&mailboxId=home"])
+			for (const grouped of [false, true])
+				for (const opened of [new Set(), new Set(["inbox-9", "inbox-10"])]) {
+					const messageId = `${shapes[folder] ? folder : "inbox"}-101`;
+					const query = `${path({ folder, grouped, opened, messageId, scope })}&count=1`;
+					const measured = await waves.measure(() => get(m.navigate, query));
+					assert.equal(measured.result.status, 200);
+					// The session, the mailbox scope, the open entry and the count (none for a message elsewhere).
+					assert.equal(measured.roundTrips, shapes[folder] ? 4 : 3, query);
+					for (const { sql } of measured.log.filter(({ sql }) => /"messages"/.test(sql))) {
+						// Plans do not depend on the values bound, so each placeholder gets an empty string.
+						const values = Array.from({ length: sql.split("?").length - 1 }, () => "[]");
+						for (const { detail } of database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values))
+							if (
+								/\bSCAN messages\b|\bMATERIALIZE (folder|conversation)\b/.test(detail) ||
+								// The count itself reads the folder, never the whole mailbox by its conversation index.
+								(sql.includes("count(*) as total") && /messages_mailbox_thread_key_idx \(mailbox_id=\?\)/.test(detail))
+							)
+								problems.push(`${query}: ${detail}`);
+					}
+				}
+	assert.deepEqual(problems, []);
+});
+
 test("j and k pressed before the neighbours are known are carried out one per message, and dropped elsewhere", () => {
 	// Two presses on A: the first waits at A, the second joins it.
 	let steps = m.queueStep(null, "A", "older");
@@ -566,5 +713,7 @@ test("an install whose schema lacks the conversation index (before migration 004
 			const answer = await get(m.navigate, path(query));
 			assert.equal(answer.status, 200);
 			assert.deepEqual({ ...answer.body, openUnread: answer.openUnread }, expectedNeighbours(rows, query));
+			const place = await get(m.navigate, `${path(query)}&count=1`);
+			assert.deepEqual({ ...place.body, openUnread: place.openUnread }, expectedPosition(rows, query));
 		}
 });

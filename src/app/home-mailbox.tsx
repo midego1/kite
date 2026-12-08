@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, type MouseEvent } from "react";
 import { useFoldViewport } from "@/components/use-fold-posture";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
+import { PublicSky } from "@/components/glass/public-sky";
 import { hingeGrid, homeHinge } from "./home-mailbox-fold";
-import { HomeSky } from "./home-sky";
 import { HomeList } from "./home-mailbox-list";
 import { HomeComposer, HomeToast } from "./home-mailbox-overlays";
 import { HomeReader } from "./home-mailbox-reader";
@@ -304,7 +304,7 @@ export function HomeMailbox({ appName, icon, emails, bodies, chrome, footer, hea
 			data-glass-scope
 			className="home-page relative flex h-dvh flex-col overflow-clip pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
 		>
-			<HomeSky />
+			<PublicSky />
 			{/* Targets the open email's article (each is focusable), so it skips the folders and the list, and the
 			    hash it sets always names an email, never a fragment the hash listener would read as Welcome. */}
 			<a

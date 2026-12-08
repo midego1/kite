@@ -5,10 +5,23 @@ import { apiContext, openMessage } from "../../e2e/support/helpers";
 import { OPENED, THREAD, seedDemoData } from "./demo-data";
 import { mockAiUsage, mockAssistant, mockForYou } from "./demo-mocks";
 
-// The README screenshots: every feature once in light and once in dark, in the default "Zero" look, as
-// screenshots/<name>-light.webp and screenshots/<name>-dark.webp (the README picks one per reader with <picture>).
+// The README screenshots: every feature once in light and once in dark, as screenshots/<name>-light.webp and
+// screenshots/<name>-dark.webp (the README picks one per reader with <picture>). The mail views are shot in the new
+// inbox design; the other pages have one design, in the default "Zero" look.
 // Desktop shots are a 1440x900 window at 2x; the phone shot is 390x844 at 2x.
-test.beforeAll(seedDemoData);
+test.beforeAll(async () => {
+	await seedDemoData();
+	await chooseInboxDesign("glass");
+});
+test.afterAll(() => chooseInboxDesign("classic"));
+
+/** The account's saved design wins over the browser's, so it is set as well as the browser copy in `open`. */
+async function chooseInboxDesign(inboxDesign: "classic" | "glass") {
+	const api = await apiContext(STORAGE_STATE);
+	const saved = await api.patch("/api/settings/layout", { data: { layout: { inboxDesign } } });
+	expect(saved.ok(), await saved.text()).toBe(true);
+	await api.dispose();
+}
 
 // Opening a message marks it read, so without this the dark shot of a pair would show fewer unread messages
 // than its light partner, which ran first. Every test starts from the same state: everything unread.
@@ -46,6 +59,7 @@ async function open(browser: Browser, theme: Theme, phone = false) {
 		// The default look is the Zero one; saving "kite" would be the same as saving nothing.
 		localStorage.removeItem("kite-style");
 		localStorage.setItem("kite-theme", appearance);
+		localStorage.setItem("kite-inbox-design", "glass");
 	}, theme);
 	const page = await context.newPage();
 	const check = { failed: false };
@@ -80,12 +94,13 @@ async function openLenasMessage(page: Page) {
 async function openThread(page: Page) {
 	await page.goto("/inbox");
 	await openMessage(page, `Re: ${THREAD[0]!.subject}`);
-	await expect(page.getByRole("list", { name: "Participants" })).toBeVisible();
+	// The new design's header names the mailbox and says how long the conversation is.
+	await expect(page.getByTestId("reader-mailbox")).toBeVisible();
 	await page.waitForLoadState("networkidle");
 	const earlier = page.getByRole("region", { name: "Earlier messages in this conversation" });
 	// The thread can re-render once its read state settles, folding the cards again; unfold until every body shows.
 	await expect(async () => {
-		await page.keyboard.press("Escape");
+		// No Escape here: in the new design it closes the open message.
 		// Each card's own toggle; its "More actions" menu trigger also reports aria-expanded but carries a label.
 		const folded = earlier.locator('button[aria-expanded="false"]:not([aria-label])');
 		while ((await folded.count()) > 0) await folded.first().click();

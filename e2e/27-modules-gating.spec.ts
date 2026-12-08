@@ -251,7 +251,7 @@ test("a restricted host's public booking pages answer 404 while other hosts keep
 	}
 });
 
-test("the not-found page is a styled 404 card in Kite, Classic and dark mode", async ({ page }) => {
+test("the not-found page is a glass 404 card, readable in Kite, Classic and dark mode", async ({ page }) => {
 	const response = await page.goto("/this-page-does-not-exist-e2e");
 	expect(response?.status()).toBe(404);
 	const card = page.getByRole("heading", { name: "Page not found" });
@@ -270,8 +270,9 @@ test("the not-found page is a styled 404 card in Kite, Classic and dark mode", a
 			const anchor = document.querySelector('a[href="/inbox"]') as HTMLElement;
 			const panel = anchor.parentElement as HTMLElement;
 			return {
-				link: rgb(getComputedStyle(anchor).backgroundColor),
-				panel: rgb(getComputedStyle(panel).backgroundColor),
+				link: getComputedStyle(anchor).backgroundImage,
+				// A sheet of glass draws its surface on its ::before layer.
+				panel: rgb(getComputedStyle(panel, "::before").backgroundColor),
 				text: rgb(getComputedStyle(panel.querySelector("h1")!).color),
 			};
 		});
@@ -294,7 +295,8 @@ test("the not-found page is a styled 404 card in Kite, Classic and dark mode", a
 	await set("kite", true);
 	const dark = await colors();
 
-	expect(kite.link, "Kite accent differs from Classic blue").not.toEqual(classic.link);
+	// The one action is the glass design's own, whatever the style.
+	for (const state of [kite, classic, dark]) expect(state.link).toContain("linear-gradient");
 	expect(Math.abs(luminance(kite.panel) - luminance(kite.text))).toBeGreaterThan(0.4);
 	expect(Math.abs(luminance(classic.panel) - luminance(classic.text))).toBeGreaterThan(0.4);
 	expect(luminance(dark.panel)).toBeLessThan(0.35);

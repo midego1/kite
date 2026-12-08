@@ -1,0 +1,33 @@
+/* A public page on the glass design's sky (public-glass-page.tsx). The tokens, the sky and the sheets come from
+   glass.css through `data-glass-scope`. Unlayered, so these rules win over utility classes. */
+
+.public-glass {
+	isolation: isolate;
+	min-height: 100dvh;
+	background-color: var(--sky-base);
+	background-image: var(--sky-gradient);
+	background-attachment: fixed;
+	color: var(--ink);
+}
+
+/* "Match style" is Fira Sans here, as on the glass mail views; a chosen Font still wins. */
+:root:not([data-font]) .public-glass,
+:root[data-font="opendyslexic"]:not([data-font-scope="everywhere"]) .public-glass {
+	font-family: var(--sans);
+}
+
+/* The sky holds still: a moving one would have every blurred sheet redrawn on every frame. */
+.public-glass .glass-sky * {
+	animation: none !important;
+}
+
+/* The classic hairline of a field is lost on glass, so fields take the design's own fill and outline. */
+.public-glass [data-glass-sheet] :is(input, textarea, [role="combobox"]) {
+	border-color: var(--hair-strong);
+	background-color: var(--field);
+}
+
+.public-glass [data-glass-sheet] :is(input, textarea, [role="combobox"]):focus-visible {
+	border-color: var(--indigo);
+	background-color: var(--field-focus);
+}

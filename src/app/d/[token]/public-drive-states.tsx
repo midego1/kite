@@ -3,32 +3,38 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { useBranding } from "@/components/branding-provider";
-import { Button } from "@/components/ui/button";
+import { PublicGlassPage } from "@/components/glass/public-glass-page";
 import { Input } from "@/components/ui/input";
 
 /** The page frame: the install's name and icon, nothing about the owner or any account. */
 export function PublicDriveFrame({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
 	const branding = useBranding();
 	return (
-		<div className="min-h-dvh bg-[#f6f8fc]">
-			<header className="flex h-14 items-center gap-2 px-4 md:px-8">
+		<PublicGlassPage className="flex flex-col gap-glass-gap p-glass-gap">
+			<header
+				data-glass-sheet="middle"
+				className={`mx-auto flex h-14 w-full shrink-0 items-center gap-2 px-4 ${wide ? "max-w-5xl" : "max-w-md"}`}
+			>
 				{/* eslint-disable-next-line @next/next/no-img-element -- the branding icon route is same-origin and tiny */}
 				<img src={branding.iconUrl} alt="" width={28} height={28} className="size-7 rounded-md" />
-				<span className="text-base font-semibold text-neutral-900">{branding.appName}</span>
+				<span className="truncate text-base font-bold">{branding.appName}</span>
 			</header>
-			<main className={`mx-auto flex w-full flex-col px-4 pb-8 md:px-8 ${wide ? "max-w-5xl" : "max-w-md"}`}>
+			<main
+				data-glass-sheet="near"
+				className={`mx-auto flex w-full flex-col p-4 md:p-6 ${wide ? "max-w-5xl" : "max-w-md"}`}
+			>
 				{children}
 			</main>
-		</div>
+		</PublicGlassPage>
 	);
 }
 
 function Notice({ title, text }: { title: string; text: string }) {
 	return (
 		<PublicDriveFrame>
-			<div className="mt-16 rounded-xl border border-neutral-200 bg-white p-8 text-center shadow-xs">
-				<h1 className="text-lg font-semibold tracking-tight text-neutral-900">{title}</h1>
-				<p className="mt-1.5 text-sm text-neutral-500">{text}</p>
+			<div className="p-4 text-center">
+				<h1 className="text-lg font-bold tracking-tight">{title}</h1>
+				<p className="mt-1.5 text-sm text-glass-ink-2">{text}</p>
 			</div>
 		</PublicDriveFrame>
 	);
@@ -76,16 +82,13 @@ export function PublicDrivePassword({ token, onUnlocked }: { token: string; onUn
 
 	return (
 		<PublicDriveFrame>
-			<form
-				onSubmit={(event) => void submit(event)}
-				className="mt-16 space-y-4 rounded-xl border border-neutral-200 bg-white p-8 shadow-xs"
-			>
+			<form onSubmit={(event) => void submit(event)} className="space-y-4 p-2">
 				<div className="flex items-center gap-2">
-					<Lock size={18} className="text-neutral-500" />
-					<h1 className="text-lg font-semibold tracking-tight text-neutral-900">This link needs a password</h1>
+					<Lock size={18} className="shrink-0 text-glass-ink-2" />
+					<h1 className="text-lg font-bold tracking-tight">This link needs a password</h1>
 				</div>
 				<label className="block space-y-1 text-sm">
-					<span className="font-medium text-neutral-900">Password</span>
+					<span className="font-medium">Password</span>
 					<Input
 						type="password"
 						autoComplete="off"
@@ -95,13 +98,13 @@ export function PublicDrivePassword({ token, onUnlocked }: { token: string; onUn
 					/>
 				</label>
 				{error && (
-					<p role="alert" className="text-sm text-red-600">
+					<p role="alert" className="text-sm text-glass-warn">
 						{error}
 					</p>
 				)}
-				<Button type="submit" disabled={busy || !password} className="w-full">
+				<button type="submit" disabled={busy || !password} className="glass-btn w-full" data-variant="primary">
 					{busy ? "Checking…" : "Open"}
-				</Button>
+				</button>
 			</form>
 		</PublicDriveFrame>
 	);

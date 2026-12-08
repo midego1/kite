@@ -298,8 +298,14 @@ export async function seedDemoData(): Promise<void> {
 		await postInbound(api, { ...mail, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
 		await waitForMessage(api, mail.subject);
 	}
+	// A reply joins a conversation only from someone already in it, or with a passing sender check; Daniel is neither
+	// without one.
+	const headers = {
+		"Authentication-Results":
+			"mx.cloudflare.net; spf=pass smtp.mailfrom=northwind.test; dkim=pass header.d=northwind.test; dmarc=pass header.from=northwind.test",
+	};
 	for (const mail of THREAD) {
-		await postInbound(api, { ...mail, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
+		await postInbound(api, { ...mail, headers, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
 		await waitForMessage(api, mail.subject === THREAD[0]!.subject ? mail.subject : `Re: ${THREAD[0]!.subject}`);
 	}
 	const { domains } = (await (await api.get("/api/domains")).json()) as { domains: { id: string }[] };

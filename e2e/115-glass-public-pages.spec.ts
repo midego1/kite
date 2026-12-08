@@ -1,0 +1,80 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { BASE_URL, STORAGE_STATE } from "./support/constants";
+import { createFolder, createLink, driveAccount, uploadFile } from "./support/drive";
+import { apiContext } from "./support/helpers";
+
+// The pages a visitor without an account sees are drawn on the glass design's sky, whatever the inbox design.
+
+/** The blur of the sheet's surface, which sits on its ::before layer. */
+const blurOf = (sheet: Locator) => sheet.evaluate((element) => getComputedStyle(element, "::before").backdropFilter);
+
+const fitsWidth = (page: Page) =>
+	page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+test("a missing page is a sheet of glass, fits a narrow phone and drops the blur when asked", async ({ browser }) => {
+	const visitor = await browser.newContext({
+		baseURL: BASE_URL,
+		storageState: { cookies: [], origins: [] },
+		viewport: { width: 320, height: 640 },
+	});
+	try {
+		const page = await visitor.newPage();
+		expect((await page.goto("/no-such-page"))?.status()).toBe(404);
+		const sheet = page.locator("[data-glass-scope] [data-glass-sheet]");
+		await expect(sheet.getByRole("heading", { name: "Page not found" })).toBeVisible();
+		await expect(sheet.getByRole("link", { name: "Go to inbox" })).toHaveAttribute("href", "/inbox");
+		await expect(page.locator(".glass-sky")).toBeAttached();
+		expect(await blurOf(sheet)).toContain("blur");
+		expect(await fitsWidth(page)).toBe(true);
+
+		const cdp = await visitor.newCDPSession(page);
+		await cdp.send("Emulation.setEmulatedMedia", {
+			features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+		});
+		await expect.poll(() => blurOf(sheet)).toBe("none");
+	} finally {
+		await visitor.close();
+	}
+});
+
+test("a shared folder is listed on glass, and the password field has an outline", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const admin = await apiContext(STORAGE_STATE);
+	const owner = await driveAccount(admin, "drvglass");
+	const visitor = await browser.newContext({
+		baseURL: BASE_URL,
+		storageState: { cookies: [], origins: [] },
+		viewport: { width: 390, height: 844 },
+	});
+	try {
+		const shared = await createFolder(owner.api, "Handover");
+		await uploadFile(owner.api, "notes.txt", "Notes", { parentId: shared.id });
+		const { token } = await createLink(owner.api, shared.id, { password: "open sesame" });
+
+		const page = await visitor.newPage();
+		await page.goto(`/d/${token}`);
+		const sheet = page.getByRole("main");
+		await expect(sheet).toHaveAttribute("data-glass-sheet", "near");
+		const field = page.getByLabel("Password");
+		const outline = await field.evaluate((element) => {
+			const style = getComputedStyle(element);
+			return {
+				width: style.borderTopWidth,
+				color: style.borderTopColor,
+				sheet: style.getPropertyValue("--hair-strong"),
+			};
+		});
+		expect(outline.width).toBe("1px");
+		expect(outline.sheet.trim()).not.toBe("");
+		await field.fill("open sesame");
+		await page.getByRole("button", { name: "Open" }).click();
+
+		await expect(page.getByRole("list", { name: "Handover" }).getByRole("listitem")).toHaveText([/notes\.txt/]);
+		await expect(page.getByRole("link", { name: "Download notes.txt" })).toBeVisible();
+		expect(await fitsWidth(page)).toBe(true);
+	} finally {
+		await visitor.close();
+		await owner.api.dispose();
+		await admin.dispose();
+	}
+});

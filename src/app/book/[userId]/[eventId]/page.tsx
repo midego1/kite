@@ -4,11 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Globe2, MapPin, Users } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useBranding } from "@/components/branding-provider";
+import { PublicGlassPage } from "@/components/glass/public-glass-page";
 import { RouteLoadingBar } from "@/components/route-loading-bar";
 import { getUserTimeZone } from "@/lib/time/utils";
 import type { BookingSlot, PublicBookingEvent } from "../types";
@@ -137,8 +137,8 @@ export default function PublicBookingEventPage() {
 	}
 
 	return (
-		<main className="page-transition-enter min-h-dvh bg-[#f6f8fc] p-4 text-neutral-900 max-sm:px-0 max-sm:pb-0 sm:px-6 lg:h-dvh lg:overflow-hidden lg:pb-0">
-			<div className="mx-auto max-w-[1500px] lg:flex lg:h-full lg:min-h-0 lg:flex-col">
+		<PublicGlassPage className="p-glass-gap lg:h-dvh lg:overflow-hidden">
+			<main data-glass-sheet="near" className="mx-auto max-w-[1500px] pt-3 lg:flex lg:h-full lg:min-h-0 lg:flex-col">
 				{loading && <RouteLoadingBar />}
 				{selectedSlot && !done ? (
 					<button
@@ -148,7 +148,7 @@ export default function PublicBookingEventPage() {
 							setError("");
 							writeBookingPageSelection(selectedDate, null, timeZone, true);
 						}}
-						className="mb-5 inline-flex items-center gap-2 self-start text-sm text-neutral-600 hover:text-blue-700 pointer-coarse:min-h-11 max-sm:ms-4"
+						className="mb-3 ms-5 inline-flex items-center gap-2 self-start text-sm text-glass-ink-2 hover:text-glass-indigo pointer-coarse:min-h-11"
 					>
 						<ArrowLeft className="h-4 w-4 rtl:-scale-x-100" />
 						Back to calendar
@@ -156,7 +156,7 @@ export default function PublicBookingEventPage() {
 				) : (
 					<Link
 						href={username ? `/c/${username}` : `/book/${userId}`}
-						className="mb-5 inline-flex items-center gap-2 self-start text-sm text-neutral-600 hover:text-blue-700 pointer-coarse:min-h-11 max-sm:ms-4"
+						className="mb-3 ms-5 inline-flex items-center gap-2 self-start text-sm text-glass-ink-2 hover:text-glass-indigo pointer-coarse:min-h-11"
 					>
 						<ArrowLeft className="h-4 w-4 rtl:-scale-x-100" />
 						All meetings
@@ -165,35 +165,33 @@ export default function PublicBookingEventPage() {
 				{loading ? (
 					<BookingDetailSkeleton />
 				) : !event ? (
-					<p className="rounded-xl border border-neutral-200 bg-white p-8 text-sm text-neutral-600 shadow-xs">
-						{error}
-					</p>
+					<p className="border-t border-glass-hair p-8 text-sm text-glass-ink-2">{error}</p>
 				) : (
 					<div
-						className={`page-transition-enter grid overflow-hidden border border-neutral-200 bg-white shadow-xs max-sm:rounded-t-xl max-sm:border-x-0 max-sm:border-b-0 sm:rounded-t-xl lg:mb-4 lg:rounded-xl lg:min-h-0 lg:flex-1 ${selectedSlot || done ? "lg:grid-cols-[minmax(260px,1fr)_minmax(420px,2fr)]" : "lg:grid-cols-[minmax(240px,.95fr)_minmax(380px,1.65fr)_minmax(240px,.95fr)]"}`}
+						className={`page-transition-enter grid border-t border-glass-hair lg:min-h-0 lg:flex-1 ${selectedSlot || done ? "lg:grid-cols-[minmax(260px,1fr)_minmax(420px,2fr)]" : "lg:grid-cols-[minmax(240px,.95fr)_minmax(380px,1.65fr)_minmax(240px,.95fr)]"}`}
 					>
-						<aside className="min-w-0 border-b border-neutral-200 p-7 max-sm:p-5 sm:p-9 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 flex flex-col border-e">
-							<h1 className="text-xl font-semibold tracking-tight">{event.name}</h1>
+						<aside className="flex min-w-0 flex-col border-b border-glass-hair p-7 max-sm:p-5 sm:p-9 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-e">
+							<h1 className="text-xl font-bold tracking-tight">{event.name}</h1>
 
 							{event.description && (
-								<p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-neutral-600">{event.description}</p>
+								<p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-glass-ink-2">{event.description}</p>
 							)}
 
-							<div className="mt-4 space-y-5 border-t border-neutral-200 pt-4 text-sm font-medium text-neutral-600">
+							<div className="mt-4 space-y-5 border-t border-glass-hair pt-4 text-sm font-medium text-glass-ink-2">
 								<p className="flex items-start gap-3">
-									<Clock3 size={18} className="shrink-0 text-neutral-600" />
+									<Clock3 size={18} className="shrink-0" />
 									{event.durationMinutes} min
 								</p>
 								{event.location && (
 									<p className="flex items-start gap-3">
-										<MapPin size={18} className="shrink-0 text-neutral-600" />
+										<MapPin size={18} className="shrink-0" />
 										{event.location}
 									</p>
 								)}
 								{selectedSlot && (
 									<>
 										<p className="flex items-start gap-3">
-											<CalendarDays size={18} className="shrink-0 text-neutral-600" />
+											<CalendarDays size={18} className="shrink-0" />
 											<span>
 												{new Intl.DateTimeFormat(undefined, {
 													hour: "numeric",
@@ -219,14 +217,14 @@ export default function PublicBookingEventPage() {
 											</span>
 										</p>
 										<p className="flex items-start gap-3">
-											<Globe2 size={18} className="shrink-0 text-neutral-600" />
+											<Globe2 size={18} className="shrink-0" />
 											{timeZone.replaceAll("_", " ")}
 										</p>
 									</>
 								)}
 								{hostName && (
 									<p className="flex items-start gap-3">
-										<Users size={18} className="shrink-0 text-neutral-600" />
+										<Users size={18} className="shrink-0" />
 										<span>{hostName}</span>
 									</p>
 								)}
@@ -244,8 +242,8 @@ export default function PublicBookingEventPage() {
 								<div className="mb-5 flex h-14 w-14 items-center justify-center rounded-full border border-[#22c55e]/25 bg-[#22c55e]/10 text-[#166534] dark:text-[#86c99d]">
 									<Check className="h-7 w-7" />
 								</div>
-								<h2 className="text-xl font-semibold tracking-tight">Meeting booked</h2>
-								<p className="mt-3 text-sm text-neutral-500">
+								<h2 className="text-xl font-bold tracking-tight">Meeting booked</h2>
+								<p className="mt-3 text-sm text-glass-ink-2">
 									Your meeting is scheduled for{" "}
 									{selectedSlot &&
 										new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short", timeZone }).format(
@@ -262,8 +260,8 @@ export default function PublicBookingEventPage() {
 								}}
 								className="page-transition-enter min-h-0 space-y-6 overflow-y-auto p-7 max-sm:p-5 sm:p-10"
 							>
-								<h2 className="text-lg font-semibold tracking-tight">Enter Details</h2>
-								<label className="block text-sm font-medium text-neutral-700">
+								<h2 className="text-lg font-bold tracking-tight">Enter Details</h2>
+								<label className="block text-sm font-medium">
 									Name <span aria-hidden="true">*</span>
 									<Input
 										required
@@ -274,7 +272,7 @@ export default function PublicBookingEventPage() {
 										className="mt-2"
 									/>
 								</label>
-								<label className="block text-sm font-medium text-neutral-700">
+								<label className="block text-sm font-medium">
 									Email <span aria-hidden="true">*</span>
 									<Input
 										required
@@ -287,8 +285,8 @@ export default function PublicBookingEventPage() {
 									/>
 								</label>
 								{showGuests ? (
-									<label className="block text-sm font-medium text-neutral-700">
-										Guest emails <span className="font-normal text-neutral-500">(comma separated)</span>
+									<label className="block text-sm font-medium">
+										Guest emails <span className="font-normal text-glass-ink-2">(comma separated)</span>
 										<Input
 											type="text"
 											value={guestEmails}
@@ -298,11 +296,11 @@ export default function PublicBookingEventPage() {
 										/>
 									</label>
 								) : (
-									<Button type="button" variant="outline" onClick={() => setShowGuests(true)} className="text-blue-700">
+									<button type="button" onClick={() => setShowGuests(true)} className="glass-btn">
 										Add guests
-									</Button>
+									</button>
 								)}
-								<label className="block text-sm font-medium text-neutral-700">
+								<label className="block text-sm font-medium">
 									Please share anything that will help prepare for our meeting.
 									<Textarea
 										value={notes}
@@ -313,19 +311,24 @@ export default function PublicBookingEventPage() {
 									/>
 								</label>
 								{error && (
-									<p role="alert" className="text-sm text-red-600">
+									<p role="alert" className="text-sm text-glass-warn">
 										{error}
 									</p>
 								)}
-								<Button type="submit" disabled={submitting || !name.trim() || !email.trim()} className="h-10 px-6">
+								<button
+									type="submit"
+									disabled={submitting || !name.trim() || !email.trim()}
+									className="glass-btn"
+									data-variant="primary"
+								>
 									{submitting ? "Booking…" : "Schedule Event"}
-								</Button>
+								</button>
 							</form>
 						) : (
 							<>
-								<section className="page-transition-enter min-w-0 border-b border-neutral-200 lg:min-h-0 lg:overflow-y-auto">
+								<section className="page-transition-enter min-w-0 border-b border-glass-hair lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-e">
 									<div className="mx-auto md:mt-8 my-2 flex max-w-[440px] items-center justify-between gap-3 px-5">
-										<h3 className="text-lg font-semibold flex-1">
+										<h3 className="flex-1 text-lg font-bold">
 											{formatCalendarDate(`${visibleMonth}-01`, { month: "long", year: "numeric" })}
 										</h3>
 										<button
@@ -333,7 +336,7 @@ export default function PublicBookingEventPage() {
 											aria-label="Previous month"
 											disabled={!firstMonth || moveMonth(visibleMonth, -1) < firstMonth}
 											onClick={() => setMonth(moveMonth(visibleMonth, -1))}
-											className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 text-blue-600 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-30 pointer-coarse:h-11 pointer-coarse:w-11"
+											className="glass-tool"
 										>
 											<ChevronLeft className="h-5 w-5 rtl:-scale-x-100" />
 										</button>
@@ -342,12 +345,12 @@ export default function PublicBookingEventPage() {
 											aria-label="Next month"
 											disabled={!lastMonth || moveMonth(visibleMonth, 1) > lastMonth}
 											onClick={() => setMonth(moveMonth(visibleMonth, 1))}
-											className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 text-blue-600 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-30 pointer-coarse:h-11 pointer-coarse:w-11"
+											className="glass-tool"
 										>
 											<ChevronRight className="h-5 w-5 rtl:-scale-x-100" />
 										</button>
 									</div>
-									<div className="mx-auto mt-6 grid max-w-[440px] grid-cols-7 max-sm:px-5 text-center text-sm text-neutral-500">
+									<div className="mx-auto mt-6 grid max-w-[440px] grid-cols-7 text-center text-sm text-glass-ink-2 max-sm:px-5">
 										<span>Mo</span>
 										<span>Tu</span>
 										<span>We</span>
@@ -371,14 +374,17 @@ export default function PublicBookingEventPage() {
 														aria-label={`${formatCalendarDate(date, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}${date === todayDate ? ", today" : ""}${slotsByDate.has(date) ? `, ${slotsByDate.get(date)?.length} available times` : ", no available times"}`}
 														aria-current={date === todayDate ? "date" : undefined}
 														aria-pressed={selectedDate === date}
-														className={`flex h-full w-full items-center justify-center rounded-lg text-base ${selectedDate === date ? "bg-blue-600 text-white" : slotsByDate.has(date) || date === todayDate ? "text-blue-700 hover:bg-blue-50" : "cursor-not-allowed text-neutral-400"}`}
+														className={`flex h-full w-full items-center justify-center rounded-lg text-base ${slotsByDate.has(date) || date === todayDate ? "text-glass-indigo hover:bg-glass-row-hover" : "cursor-not-allowed text-glass-ink-2 opacity-50"}`}
 													>
 														<span
-															className={`relative flex h-10 w-10 items-center justify-center rounded-full ${selectedDate === date ? "font-semibold" : slotsByDate.has(date) ? "bg-blue-50 font-medium" : ""} ${date === todayDate && selectedDate !== date ? "ring-2 ring-blue-300 ring-offset-2" : ""}`}
+															className={`relative flex h-10 w-10 items-center justify-center rounded-full ${selectedDate === date ? "bg-linear-135 from-glass-kite-a to-glass-kite-b font-bold text-glass-on-kite" : slotsByDate.has(date) ? "border border-glass-hair bg-glass-chip font-bold" : ""} ${date === todayDate && selectedDate !== date ? "ring-2 ring-glass-indigo" : ""}`}
 														>
 															{Number(date.slice(-2))}
 															{date === todayDate && selectedDate === date && (
-																<span aria-hidden="true" className="absolute bottom-1 h-1 w-1 rounded-full bg-white" />
+																<span
+																	aria-hidden="true"
+																	className="absolute bottom-1 h-1 w-1 rounded-full bg-current"
+																/>
 															)}
 														</span>
 													</button>
@@ -387,7 +393,7 @@ export default function PublicBookingEventPage() {
 										))}
 									</div>
 
-									<div className="flex min-w-0 items-center gap-2 w-full ps-3 pe-2 max-sm:px-5 text-sm text-neutral-600 focus-within:border-blue-600 max-w-[440px] my-4 mx-auto">
+									<div className="mx-auto my-4 flex w-full max-w-[440px] min-w-0 items-center gap-2 ps-3 pe-2 text-sm text-glass-ink-2 max-sm:px-5">
 										<Globe2 aria-hidden="true" className="h-4 w-4 shrink-0" />
 										<label htmlFor="booking-time-zone" className="shrink-0 whitespace-nowrap">
 											Time zone
@@ -406,7 +412,7 @@ export default function PublicBookingEventPage() {
 												writeBookingPageSelection(nextToday, null, input.target.value);
 											}}
 											containerClassName="ms-auto h-9 min-w-0 max-w-full flex-1"
-											className="text-sm text-neutral-700"
+											className="h-full border px-3 text-sm"
 										>
 											{timeZones.map((zone) => (
 												<option key={zone} value={zone}>
@@ -416,7 +422,7 @@ export default function PublicBookingEventPage() {
 										</Select>
 									</div>
 									{slots.length === 0 && (
-										<p className="mt-6 text-sm text-neutral-500">No times are available in the next 60 days.</p>
+										<p className="mt-6 text-sm text-glass-ink-2">No times are available in the next 60 days.</p>
 									)}
 								</section>
 								{selectedDate && (
@@ -424,12 +430,12 @@ export default function PublicBookingEventPage() {
 										key={selectedDate}
 										className="page-transition-enter flex min-h-0 flex-col p-7 max-sm:p-5 sm:p-9 lg:overflow-hidden"
 									>
-										<h3 className="mb-6 shrink-0 text-lg font-semibold">
+										<h3 className="mb-6 shrink-0 text-lg font-bold">
 											{formatCalendarDate(selectedDate, { weekday: "long", month: "short", day: "numeric" })}
 										</h3>
 										<div className="min-h-0 max-h-[50dvh] flex-1 space-y-3 overflow-y-auto pe-1 lg:max-h-none">
 											{(slotsByDate.get(selectedDate) ?? []).length === 0 ? (
-												<p className="text-sm text-neutral-500">
+												<p className="text-sm text-glass-ink-2">
 													No times are available on this date. Choose another highlighted date.
 												</p>
 											) : (
@@ -442,7 +448,7 @@ export default function PublicBookingEventPage() {
 															setError("");
 															writeBookingPageSelection(selectedDate, slot.startsAt, timeZone);
 														}}
-														className="w-full rounded-md border border-neutral-300 bg-white px-4 py-3 text-center text-sm font-medium text-blue-700 hover:border-blue-500 hover:bg-blue-50"
+														className="glass-btn w-full"
 													>
 														{new Intl.DateTimeFormat(undefined, {
 															hour: "numeric",
@@ -460,7 +466,7 @@ export default function PublicBookingEventPage() {
 						)}
 					</div>
 				)}
-			</div>
-		</main>
+			</main>
+		</PublicGlassPage>
 	);
 }

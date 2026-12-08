@@ -2121,7 +2121,7 @@ const SHOTS: Shot[] = [
 	},
 	{
 		// The reader's few buttons and its More actions menu, in the new inbox design.
-		name: "2026-12-08-simpler-menus",
+		name: "2026-12-08-simpler-reader-menus",
 		theme: "light",
 		viewport: { width: 1200, height: 640 },
 		open: async (page) => {

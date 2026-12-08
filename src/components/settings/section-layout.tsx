@@ -33,7 +33,7 @@ function SectionTrail({ mode }: { mode: NavMode }) {
 /** The section menu beside the page content, shared by the Settings and Admin pages. */
 export function SectionLayout({ mode, children }: { mode: NavMode; children: ReactNode }) {
 	return (
-		<div data-page-panels className="flex flex-col bg-inherit md:h-full md:flex-row md:gap-2">
+		<div data-page-panels data-area={mode} className="flex flex-col bg-inherit md:h-full md:flex-row md:gap-2">
 			<SectionNav mode={mode} />
 			<div className={`flex min-w-0 flex-1 flex-col md:min-h-0 ${SECTION_PANEL_CLASS}`}>
 				<div className="hidden h-14 shrink-0 items-center gap-2 border-b border-neutral-200 px-4 md:flex">

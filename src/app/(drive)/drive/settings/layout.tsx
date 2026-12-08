@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { notFound } from "next/navigation";
-import { SectionShell } from "../../../(dashboard)/shell-frame";
+import { SectionShell } from "@/app/(dashboard)/shell-frame";
 import { SectionLayout } from "@/components/settings/section-layout";
 import { isAdmin } from "@/lib/auth/admin";
 import { getCurrentUser } from "@/lib/auth/cookies";

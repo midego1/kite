@@ -1,6 +1,5 @@
 "use client";
 
-import { usePathname } from "next/navigation";
 import { Fragment, type ComponentType, type ReactNode } from "react";
 import { AuthGuard } from "@/components/auth/auth-guard";
 import type { AuthGuardProps } from "@/components/auth/auth-guard-types";
@@ -60,19 +59,21 @@ export function ShellProviders({
 
 /**
  * The phone's header: the menu, the page's actions and the account. In the glass design the rail is also a drawer from
- * 768 to 1023px; the pages with a message list (the mail views and the Screener) then carry its button in the list's
- * header, and every other page keeps this one.
+ * 768 to 1023px; a page with a message list then carries its button in the list's header (the mail views, and any page
+ * that marks itself `data-own-list-header`, as the Screener does), and every other page keeps this one.
  */
 function ShellHeader({ actions }: { actions?: ReactNode }) {
 	const { drawer } = useSidebar();
 	const mailView = useGlassInbox();
-	const screener = usePathname().startsWith("/screener");
-	const shown = drawer && !mailView && !screener;
+	const shown = drawer && !mailView;
 	return (
 		<GlassSheet
 			as="header"
 			depth="middle"
-			className={cn("flex h-14 shrink-0 items-center gap-2 px-2 text-sm", !shown && "md:hidden")}
+			className={cn(
+				"flex h-14 shrink-0 items-center gap-2 px-2 text-sm",
+				shown ? "md:group-has-[[data-own-list-header]]/frame:hidden" : "md:hidden",
+			)}
 			classicClassName="w-full"
 			glassClassName="mx-glass-gap mt-glass-gap h-12 md:mx-0 md:mt-0 md:mb-glass-gap"
 		>
@@ -126,7 +127,7 @@ export function ShellFrame({
 						</SidebarAside>
 					}
 				>
-					<div className="flex h-full min-h-0 min-w-0 flex-col">
+					<div className="group/frame flex h-full min-h-0 min-w-0 flex-col">
 						<ShellHeader actions={headerActions} />
 						<DashboardNotices slot="page" />
 						{children}

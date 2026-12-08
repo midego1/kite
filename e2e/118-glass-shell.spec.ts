@@ -228,6 +228,25 @@ test("on a phone the page is one sheet, over a glass tab bar and menu pill", asy
 	await page.context().close();
 });
 
+test("each area's pages carry the root marker its own stylesheet is scoped to", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	for (const [path, area] of [
+		["/settings/account", "settings"],
+		["/calendar", "calendar"],
+		["/booking", "calendar"],
+		["/for-you", "assistant"],
+		["/kite-activity", "assistant"],
+		["/finance", "finance"],
+		["/drive", "drive"],
+	]) {
+		await page.goto(path!);
+		await expect(page.locator(`main [data-area="${area}"]`), path).toHaveCount(1, { timeout: 60_000 });
+		await expect(page.locator("[data-area]"), path).toHaveCount(1);
+	}
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
 test("the classic design has none of it", async ({ browser }) => {
 	const { page, errors } = await openPage(browser, { design: "classic" });
 	await openSettings(page);

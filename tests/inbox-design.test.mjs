@@ -247,11 +247,14 @@ test("the mail list's design is for the mail views only", () => {
 });
 
 test("every signed-in route is an app page, and no public one is", async () => {
-	// The route groups whose pages sit in the app frame. A new one must be added here and to `APP_PATH`.
-	const groups = ["admin", "booking", "calendar", "dashboard", "drive", "finance", "import", "settings"];
+	// Every route group but the sign-in pages sits in the app frame, so a new route must be added to `APP_PATH`.
+	const groups = (await readdir(join(root, "src/app"), { withFileTypes: true }))
+		.filter((entry) => entry.isDirectory() && /^\(.+\)$/.test(entry.name) && entry.name !== "(auth)")
+		.map((entry) => entry.name);
+	assert.ok(groups.includes("(dashboard)") && groups.includes("(settings)"), groups.join(" "));
 	for (const group of groups)
-		for (const entry of await readdir(join(root, `src/app/(${group})`), { withFileTypes: true }))
-			if (entry.isDirectory()) assert.equal(isAppPath(`/${entry.name}`), true, `(${group}) /${entry.name}`);
+		for (const entry of await readdir(join(root, "src/app", group), { withFileTypes: true }))
+			if (entry.isDirectory()) assert.equal(isAppPath(`/${entry.name}`), true, `${group} /${entry.name}`);
 	const publicRoutes = ["book", "c", "d"].map((name) => `/${name}/x`);
 	for (const entry of await readdir(join(root, "src/app/(auth)"), { withFileTypes: true }))
 		if (entry.isDirectory()) publicRoutes.push(`/${entry.name}`);
@@ -542,22 +545,95 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 	);
 });
 
-// glass-kit.css holds plain classes for the kit, and the mail list, reader and lanes key on the mail views' own
-// attribute. Every other glass stylesheet, one per area of the app, applies only under the app-wide switch.
-test("each area's glass stylesheet applies only in the glass design", async () => {
-	const own = ["glass.css", "glass-kit.css", "glass-list.css", "glass-reader.css", "glass-lanes.css"];
-	const areas = (await readdir(join(root, "src/app"), { recursive: true })).filter((file) => {
+// The glass stylesheets that belong to no one area. Every other `glass-<area>.css` is an area's own.
+const SHARED_SHEETS = ["glass", "glass-kit", "glass-list", "glass-reader", "glass-lanes", "glass-compose", "glass-ui"]
+	.concat("glass-shell")
+	.map((name) => `${name}.css`);
+// Of those, the ones for every glass page. glass-kit.css holds plain classes, glass.css has its own test above, and the
+// mail list, reader and lanes key on the mail views' own attribute.
+const APP_WIDE_SHEETS = ["glass-compose.css", "glass-ui.css", "glass-shell.css"];
+
+// The areas, and where each one's root marker is set. A new area is added here with its root.
+const AREA_ROOTS = {
+	settings: ["src/components/settings/section-layout.tsx"],
+	admin: ["src/components/settings/section-layout.tsx"],
+	calendar: ["src/app/(calendar)/layout.tsx", "src/app/(booking)/layout.tsx"],
+	assistant: ["for-you", "kite-activity", "agent"].map((route) => `src/app/(dashboard)/${route}/layout.tsx`),
+	finance: ["src/app/(finance)/layout.tsx"],
+	drive: ["src/components/drive/drive-nav.tsx"],
+};
+
+/** The selectors of a stylesheet's style rules. */
+function selectorsOf(source) {
+	const css = source
+		.replace(/\/\*[\s\S]*?\*\//g, "")
+		.replace(/@keyframes\s+glass-[\w-]+\s*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, "")
+		.replace(/@(?:media|supports|container)[^{]*\{/g, "");
+	return [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap(([, list]) => splitSelectors(list));
+}
+
+/**
+ * What a selector of `glass-<area>.css` looks like: the app-wide switch on the root, then the area's own root, and
+ * nothing beside that root (`+`, `~`), which would be outside the area again.
+ */
+const areaSelector = (area) =>
+	new RegExp(`^:root[^\\s>+~]*\\[data-design="glass"\\][^\\s>+~]* \\[data-area="${area}"\\](?![^\\s>+~]*\\s*[+~])`);
+
+const glassSheets = async () =>
+	(await readdir(join(root, "src"), { recursive: true })).filter((file) =>
+		/^glass(-[\w-]+)?\.css$/.test(file.split(/[\\/]/).at(-1)),
+	);
+
+test("the shared glass stylesheets for every page apply only in the glass design", async () => {
+	for (const file of APP_WIDE_SHEETS)
+		for (const selector of selectorsOf(await readFile(join(root, "src/app", file), "utf8")))
+			assert.match(selector, /^:root(\.dark)?\[data-design="glass"\]/, `${file}: ${selector}`);
+});
+
+// A stylesheet an area imports stays in the document after a client navigation, so only the area's root marker keeps
+// its rules off the other pages (a `.ui-card` rule for Settings would otherwise restyle Admin once Settings was seen).
+test("each area's glass stylesheet applies only inside its area's root, in the glass design", async () => {
+	const globals = await readFile(join(root, "src/app/globals.css"), "utf8");
+	for (const file of await glassSheets()) {
 		const name = file.split(/[\\/]/).at(-1);
-		return /^glass-[\w-]+\.css$/.test(name) && !own.includes(name);
-	});
-	assert.ok(areas.includes("glass-ui.css") && areas.includes("glass-shell.css"));
-	for (const file of areas) {
-		const css = (await readFile(join(root, "src/app", file), "utf8"))
-			.replace(/\/\*[\s\S]*?\*\//g, "")
-			.replace(/@keyframes\s+glass-[\w-]+\s*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, "")
-			.replace(/@(?:media|supports|container)[^{]*\{/g, "");
-		for (const [, list] of css.matchAll(/([^{}]+)\{[^{}]*\}/g))
-			for (const selector of splitSelectors(list))
-				assert.match(selector, /^:root(\.dark)?\[data-design="glass"\]/, `${file}: ${selector}`);
+		if (SHARED_SHEETS.includes(name)) continue;
+		const area = name.slice("glass-".length, -".css".length);
+		assert.ok(Object.hasOwn(AREA_ROOTS, area), `${file}: "${area}" is not an area with a root marker`);
+		assert.ok(!globals.includes(name), `${file} is for its area to import, not globals.css`);
+		for (const selector of selectorsOf(await readFile(join(root, "src", file), "utf8")))
+			assert.match(selector, areaSelector(area), `${file}: ${selector}`);
 	}
+});
+
+test("the area rule takes only selectors that stay inside the area", () => {
+	const rule = areaSelector("settings");
+	const start = ':root[data-design="glass"]';
+	for (const selector of [
+		`${start} [data-area="settings"] .ui-card`,
+		`${start}.dark [data-area="settings"] > .panel-header`,
+		`:root.dark[data-design="glass"][data-design] [data-area="settings"] .a + .b`,
+		`${start} [data-area="settings"].my-dialog .ui-field`,
+	])
+		assert.match(selector, rule);
+	for (const selector of [
+		`${start} .ui-card`,
+		`${start} .section-panel [data-area="settings"]`,
+		`${start} [data-area="admin"] .ui-card`,
+		`${start}[data-area="settings"] .ui-card`,
+		`[data-area="settings"] .ui-card`,
+		`:root [data-area="settings"] .ui-card`,
+		`${start} [data-area="settings"] ~ .ui-card`,
+		`${start} [data-area="settings"]+.ui-card`,
+	])
+		assert.doesNotMatch(selector, rule);
+});
+
+test("every area's root carries its marker", async () => {
+	for (const [area, files] of Object.entries(AREA_ROOTS))
+		for (const file of files) {
+			const source = await readFile(join(root, file), "utf8");
+			// Settings and Admin share one layout, which marks whichever of the two it draws.
+			const marker = file.endsWith("section-layout.tsx") ? "data-area={mode}" : `data-area="${area}"`;
+			assert.ok(source.includes(marker), `${file} sets ${marker}`);
+		}
 });

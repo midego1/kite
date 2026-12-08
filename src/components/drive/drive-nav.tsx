@@ -177,7 +177,7 @@ function DriveNav() {
 /** The Drive pages' two panels: the views menu at the left, the listing at the right, on the page background. */
 export function DrivePanels({ children }: { children: ReactNode }) {
 	return (
-		<div data-page-panels className="flex h-full min-h-0 flex-col bg-inherit md:flex-row md:gap-2">
+		<div data-page-panels data-area="drive" className="flex h-full min-h-0 flex-col bg-inherit md:flex-row md:gap-2">
 			<DriveNav />
 			<section className={clsx("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white", SECTION_PANEL_CLASS)}>
 				{children}

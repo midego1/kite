@@ -26,7 +26,19 @@ added there. Under `data-glass-scope` a sheet is a plain element with `data-glas
 the visitor's design.
 
 A screen's own glass rules go in its own file, `glass-<area>.css`, imported by that area's layout (not by
-`globals.css`) with every selector under `:root[data-design="glass"]`. The `ui/` components already look right: use
+`globals.css`), and **every selector starts with the switch and the area's root**:
+
+```css
+:root[data-design="glass"] [data-area="settings"] .ui-card { … }
+:root[data-design="glass"].dark [data-area="settings"] .panel-header { … }
+```
+
+A stylesheet stays in the document after a client navigation, so without `[data-area]` a rule for Settings would also
+restyle Admin or Drive afterwards. The areas are `settings`, `admin`, `calendar` (with Booking), `assistant` (For you,
+Kite activity, agent review), `finance` and `drive`; their pages already carry the marker. A wrapper made for it has no
+box (`contents`), so style what is inside. A dialog, menu or popover is portaled out of the page, and a component can
+appear on another area's page: put `data-area` on its own root, for example `<DialogContent data-area="settings">`.
+`tests/inbox-design.test.mjs` checks both the selectors and the roots. The `ui/` components already look right: use
 them, and mark nothing that only needs their glass look.
 
 ## Parts

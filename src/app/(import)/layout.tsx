@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { SectionShell } from "../(dashboard)/shell-frame";
+import { SectionShell } from "@/app/(dashboard)/shell-frame";
 import { SectionLayout } from "@/components/settings/section-layout";
 import { requireModulePage } from "@/lib/modules/route-guard";
 

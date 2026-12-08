@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { requiresPrimaryAdmin } from "@/components/admin-route-utils";
-import { SectionShell } from "../(dashboard)/shell-frame";
+import { SectionShell } from "@/app/(dashboard)/shell-frame";
 import { SectionLayout } from "@/components/settings/section-layout";
 import { TelemetryNotice } from "@/components/telemetry/telemetry-notice";
 

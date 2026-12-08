@@ -2,8 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { openMessage } from "./support/helpers";
 import { chooseOption } from "./support/select";
 
-// The glass design's sky and sheets: on the mail views only, night or light with the theme, still under reduced
-// motion, in a hidden tab and on phones, and absent from the classic design.
+// The glass design's sky and sheets: pixel clouds and the pixel kite on a canvas behind sheets of glass, on the mail
+// views and the sign-in page, night or light with the theme, still under reduced motion, in a hidden tab and on phones,
+// and absent from the classic design.
 
 const html = (page: Page) => page.locator("html");
 const sky = (page: Page) => page.locator(".glass-sky");
@@ -31,6 +32,34 @@ const running = (page: Page) =>
 			.filter((animation) => animation.playState === "running")
 			.map((animation) => (animation as CSSAnimation).animationName ?? "transition"),
 	);
+
+const canvas = (page: Page) => page.locator(".glass-sky canvas.pixel-sky");
+
+/** What the sky's canvas shows right now. */
+const frame = (page: Page) => canvas(page).evaluate((element: HTMLCanvasElement) => element.toDataURL());
+
+/** The sky is drawn and redrawn: a later frame differs from an earlier one. */
+async function expectDrifting(page: Page) {
+	const first = await frame(page);
+	await expect.poll(() => frame(page)).not.toBe(first);
+}
+
+/** One frame, drawn and left alone for longer than the drift takes to move a cell. */
+async function expectStill(page: Page) {
+	await expect.poll(() => painted(page)).toBeGreaterThan(0);
+	const first = await frame(page);
+	await page.waitForTimeout(1500);
+	expect(await frame(page)).toBe(first);
+}
+
+/** How many cells of the canvas hold something. */
+const painted = (page: Page) =>
+	canvas(page).evaluate((element: HTMLCanvasElement) => {
+		const { data } = element.getContext("2d")!.getImageData(0, 0, element.width, element.height);
+		let cells = 0;
+		for (let i = 3; i < data.length; i += 4) if (data[i]) cells++;
+		return cells;
+	});
 
 function watchErrors(page: Page): string[] {
 	const errors: string[] = [];
@@ -65,8 +94,21 @@ test("the sky drifts behind sheets of glass, at night by default, without consol
 	await expect(sheets(page, "far").filter({ has: page.getByRole("navigation") })).toHaveCount(1);
 	await expect(sheets(page, "clear")).toHaveCount(1);
 	await expect(sheets(page, "near")).toHaveCount(0);
-	await expect.poll(() => running(page)).toContain("glass-drift-a");
-	expect(await running(page)).toEqual(expect.arrayContaining(["glass-sway", "glass-tilt", "glass-drift-c"]));
+	await expectDrifting(page);
+	// Only the canvas moves: an endless CSS animation behind the sheets would redraw every blur on every frame.
+	await expect.poll(() => decoration(page)).toEqual([]);
+	// One pixel of the canvas per 5px cell, scaled up with hard edges.
+	await expect(canvas(page)).toHaveCSS("image-rendering", "pixelated");
+	await expect(canvas(page)).toHaveCSS("position", "absolute");
+	expect(await canvas(page).evaluate((element: HTMLCanvasElement) => [element.width, element.clientWidth])).toEqual([
+		280, 1400,
+	]);
+	// Mirrored with the interface.
+	const mirror = page.locator(".glass-sky-mirror");
+	await expect(mirror).toHaveCSS("scale", "none");
+	await page.evaluate(() => document.documentElement.setAttribute("dir", "rtl"));
+	await expect(mirror).toHaveCSS("scale", "-1 1");
+	await page.evaluate(() => document.documentElement.setAttribute("dir", "ltr"));
 
 	// One gap around the shell and between the sheets.
 	const boxes = await page.evaluate(() =>
@@ -127,6 +169,7 @@ test("with reduced motion the sky and the sheets hold still, and progress indica
 	await openInbox(page);
 	await expect(sky(page)).toHaveAttribute("data-motion", "off");
 	await expect(sky(page)).toHaveAttribute("aria-hidden", "true");
+	await expectStill(page);
 	await expect.poll(() => decoration(page)).toEqual([]);
 	await openMessage(page, "Cannot access workspace");
 	await expect.poll(() => decoration(page)).toEqual([]);
@@ -141,7 +184,7 @@ test("with reduced motion the sky and the sheets hold still, and progress indica
 
 test("the sky holds still in a hidden tab and moves again when it is back", async ({ page }) => {
 	await openInbox(page);
-	await expect.poll(() => running(page)).toContain("glass-drift-a");
+	await expectDrifting(page);
 	const setHidden = (hidden: boolean) =>
 		page.evaluate(
 			(value) => {
@@ -152,22 +195,23 @@ test("the sky holds still in a hidden tab and moves again when it is back", asyn
 		);
 	await setHidden(true);
 	await expect(sky(page)).toHaveAttribute("data-paused", "");
+	await expectStill(page);
 	// Nothing else on the page keeps moving either: any repaint would redraw every sheet's blur.
 	await expect.poll(() => running(page)).toEqual([]);
 	await setHidden(false);
 	await expect(sky(page)).not.toHaveAttribute("data-paused", "");
-	await expect.poll(() => running(page)).toContain("glass-drift-a");
+	await expectDrifting(page);
 });
 
 test("the sky holds still while something scrolls and drifts again after a quiet moment", async ({ page }) => {
 	await openInbox(page);
-	await expect.poll(() => running(page)).toContain("glass-drift-a");
+	await expectDrifting(page);
 	for (const type of ["wheel", "touchmove", "scroll"]) {
 		// A scroll inside a pane does not bubble to the window, which is why it is listened for on the way down.
 		await page.evaluate((name) => document.querySelector("main")!.dispatchEvent(new Event(name)), type);
 		await expect(sky(page), type).toHaveAttribute("data-paused", "");
 		await expect(sky(page), type).not.toHaveAttribute("data-paused", "");
-		await expect.poll(() => running(page)).toContain("glass-drift-a");
+		await expectDrifting(page);
 	}
 });
 
@@ -188,9 +232,7 @@ test("only the mail views are glass, and Settings can hold the sky still", async
 	await chooseOption(setting, "off");
 	await openInbox(page, "");
 	await expect(sky(page)).toHaveAttribute("data-motion", "off");
-	// The list's loading placeholder pulses until the mail is in.
-	await expect(page.locator("[data-glass-skeleton]")).toHaveCount(0);
-	await expect.poll(async () => (await running(page)).filter((name) => name.startsWith("glass-"))).toEqual([]);
+	await expectStill(page);
 
 	await page.getByRole("link", { name: /^Sent/ }).first().click();
 	await expect(page).toHaveURL(/\/sent/);
@@ -215,6 +257,32 @@ test("on a phone the sky is still unless asked for, and one sheet holds the list
 	await page.evaluate(() => localStorage.setItem("kite-sky-motion", "on"));
 	await page.reload();
 	await expect(sky(page)).toHaveAttribute("data-motion", "on", { timeout: 15_000 });
+	expect(errors).toEqual([]);
+	await context.close();
+});
+
+test("the sign-in page flies the same sky behind its card, which it never moves", async ({ browser, baseURL }) => {
+	const context = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
+	const page = await context.newPage();
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	await page.goto("/login");
+	const button = page.getByRole("button", { name: "Sign in", exact: true });
+	await expect(button).toBeEnabled({ timeout: 15_000 });
+	await expect(sky(page)).toHaveAttribute("aria-hidden", "true");
+	await expect(sky(page)).toHaveCSS("pointer-events", "none");
+	await expectDrifting(page);
+	await expect(page.locator('img[src="/kite-pixel.svg"]')).toBeVisible();
+	// The sky is out of the layout: the card stands where it does without it.
+	const place = () => button.boundingBox();
+	const withSky = await place();
+	await sky(page).evaluate((element) => element.remove());
+	expect(await place()).toEqual(withSky);
+
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.reload();
+	await expect(sky(page)).toHaveAttribute("data-motion", "off", { timeout: 15_000 });
+	await expectStill(page);
 	expect(errors).toEqual([]);
 	await context.close();
 });

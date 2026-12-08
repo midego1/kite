@@ -56,11 +56,6 @@
 .home-page {
 	/* The reader's colour without its transparency: what a sticky table header is drawn on. */
 	--reader-solid: oklch(0.99 0.003 272);
-	--home-draw-ink: color-mix(in srgb, var(--ink) 78%, transparent);
-	--home-draw-soft: color-mix(in srgb, var(--ink) 48%, transparent);
-	--home-draw-faint: color-mix(in srgb, var(--ink) 24%, transparent);
-	--home-draw-hatch: color-mix(in srgb, var(--ink) 14%, transparent);
-	--home-draw-text: color-mix(in srgb, var(--ink) 76%, transparent);
 	isolation: isolate;
 	background-color: var(--sky-base);
 	background-image: var(--sky-gradient);
@@ -90,12 +85,6 @@ body:has(.home-page) {
 
 [data-glass-scope] [data-glass-sheet] svg.lucide {
 	stroke-width: 1.6;
-}
-
-/* The sky holds still here. A moving one would have every blurred sheet redrawn on every frame, for as long as the
-   page is open, which a first visit should not pay for. */
-.home-page .glass-sky * {
-	animation: none !important;
 }
 
 /* The first paint is not blurred. Only the smooth gradient is behind the sheets then (the sky's drawing loads later), so
@@ -525,50 +514,33 @@ body:has(.home-page) {
 	background: var(--rail-fill);
 }
 
-/* ---------- the Welcome email's drawing ---------- */
+/* ---------- the Welcome email's window onto the pixel sky ---------- */
 
-/* The page's one authored moment: the drawing traces itself, then its flying line sways twice and comes to rest, so
-   that nothing keeps the blurred sheets being redrawn. Everything is visible without them, and all of it is off under
-   prefers-reduced-motion. */
-@media (prefers-reduced-motion: no-preference) {
-	.home-trace {
-		stroke-dasharray: 1;
-		stroke-dashoffset: 1;
-		animation: home-draw 2.4s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) forwards;
-	}
-
-	.home-fade {
-		animation: home-fade 1.4s ease-out var(--d, 0s) both;
-	}
-
-	.home-flyline {
-		transform-origin: 356px 392px;
-		animation: home-sway 5s ease-in-out 3s 2 alternate;
-	}
+/* The window moves on top of the reader. A blurred sheet is blurred again on every one of its repaints, so this one is
+   not: it is nearly opaque instead, which hides the still sky behind it just as well. */
+.home-page[data-glass-scope] [data-glass-sheet][data-glass-sheet="near"] {
+	--sheet-fill: color-mix(in srgb, var(--reader-solid) 97%, transparent);
 }
 
-@keyframes home-sway {
-	from {
-		transform: rotate(-2deg);
-	}
-
-	to {
-		transform: rotate(2.5deg);
-	}
+.home-page[data-glass-scope] [data-glass-sheet][data-glass-sheet="near"]::before {
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
 }
 
-@keyframes home-draw {
-	to {
-		stroke-dashoffset: 0;
-	}
-}
-
-@keyframes home-fade {
-	from {
-		opacity: 0;
-	}
-
-	to {
-		opacity: 1;
-	}
+.home-kite-scene {
+	position: relative;
+	isolation: isolate;
+	overflow: hidden;
+	border: 1px solid var(--hair);
+	border-radius: var(--r-float);
+	/* Under the border too, or the gradient's other end shows through it. */
+	background-origin: border-box;
+	background-image: linear-gradient(
+		180deg,
+		var(--sky-2),
+		var(--sky-3) 45%,
+		var(--sky-4) 68%,
+		var(--sky-5) 85%,
+		var(--sky-6)
+	);
 }

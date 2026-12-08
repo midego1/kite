@@ -302,11 +302,10 @@
 		var(--sky-6) 89%,
 		var(--sky-7) 100%
 	);
-	/* The chart's lines and figures and the kite's line, all white */
-	--chart-line: 0.3;
-	--chart-line-2: 0.16;
-	--chart-figure: 0.62;
-	--kite-line: 0.7;
+	/* The pixel clouds, dense and thin, and the opacity of the kite's white line (pixel-sky-utils.ts) */
+	--cloud: rgb(255 255 255 / 0.82);
+	--cloud-soft: rgb(255 255 255 / 0.34);
+	--kite-line: 0.75;
 	/* Shape */
 	--r-pane: 1.125rem;
 	--r-float: 0.875rem;
@@ -426,10 +425,9 @@
 	--sky-warm-edge: rgb(120 90 200 / 0.14);
 	--sky-deep: rgb(3 5 20 / 0.8);
 	--sky-deep-edge: rgb(10 16 60 / 0.35);
-	--chart-line: 0.17;
-	--chart-line-2: 0.09;
-	--chart-figure: 0.42;
-	--kite-line: 0.45;
+	--cloud: rgb(150 138 230 / 0.46);
+	--cloud-soft: rgb(130 124 220 / 0.24);
+	--kite-line: 0.5;
 }
 
 @media (max-width: 767px) {
@@ -454,7 +452,6 @@
 	overflow: hidden;
 	pointer-events: none;
 	background: var(--sky-base);
-	color: #fff;
 }
 
 :is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-gradient {
@@ -471,7 +468,6 @@
 	height: 62vmax;
 	border-radius: 50%;
 	background: radial-gradient(closest-side, var(--sky-warm), var(--sky-warm-edge) 55%, transparent);
-	animation: glass-drift-a 46s ease-in-out infinite alternate;
 }
 
 :is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-deep {
@@ -482,54 +478,13 @@
 	height: 68vmax;
 	border-radius: 50%;
 	background: radial-gradient(closest-side, var(--sky-deep), var(--sky-deep-edge) 60%, transparent);
-	animation: glass-drift-b 58s ease-in-out infinite alternate;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-drift {
-	position: absolute;
-	inset: -4%;
-	animation: glass-drift-c 80s ease-in-out infinite alternate;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-chart {
-	display: block;
-	width: 100%;
-	height: 100%;
-	direction: ltr;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-isobars path {
-	fill: none;
-	stroke: #fff;
-	stroke-opacity: var(--chart-line);
-	stroke-width: 1;
-	vector-effect: non-scaling-stroke;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-isobars path:nth-child(2n) {
-	stroke-opacity: var(--chart-line-2);
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-pressures text {
-	fill: currentColor;
-	fill-opacity: var(--chart-figure);
-	font: 500 12px var(--cond);
-	font-variant-numeric: tabular-nums;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-kite {
-	--kw: clamp(84px, 9vw, 128px);
-	position: absolute;
-	inset-inline-end: 0;
-	bottom: 0;
-	width: min(40vw, 560px);
-	height: 80vh;
 }
 
 /* Drawn left to right and flipped as a whole when the interface mirrors (the gradient turns with --sky-angle). */
 :is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-mirror {
 	position: absolute;
 	inset: 0;
+	overflow: hidden;
 	direction: ltr;
 }
 
@@ -538,53 +493,37 @@
 	scale: -1 1;
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky-sway {
+/* One pixel of the canvas per cell, scaled up (pixel-sky-runtime.ts sizes it from its parent). Out of the layout, so
+   it can arrive late or change size without moving anything. */
+:is(:root[data-inbox="glass"], [data-glass-scope]) .pixel-sky {
 	position: absolute;
-	inset: 0;
-	transform-origin: 100% 100%;
-	animation: glass-sway 9s ease-in-out infinite alternate;
+	inset-block-start: 0;
+	inset-inline-start: 0;
+	max-width: none;
+	pointer-events: none;
+	image-rendering: pixelated;
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-line {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
+/* The sign-in pages (auth-shell.tsx): the same sky, dusk from top to bottom, there from the first paint. */
+[data-glass-scope].auth-sky {
+	--sky-gradient: linear-gradient(
+		180deg,
+		var(--sky-1) 0%,
+		var(--sky-2) 30%,
+		var(--sky-3) 62%,
+		var(--sky-4) 82%,
+		var(--sky-5) 100%
+	);
+	isolation: isolate;
+	background-color: var(--sky-base);
+	background-image: var(--sky-gradient);
 }
 
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-tail {
-	stroke: #fff;
-	stroke-opacity: 0.85;
-	stroke-width: 1.6;
-	stroke-linecap: round;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-line path {
-	fill: none;
-	stroke: #fff;
-	stroke-opacity: var(--kite-line);
-	stroke-width: 1.1;
-}
-
-/* The kite's bridle point (49, 38 of its view box) sits on the line's upper end (8%, 9%). */
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-kite-body {
-	position: absolute;
-	inset-inline-start: calc(8% - var(--kw) * 0.502);
-	top: calc(9% - var(--kw) * 0.395);
-	width: var(--kw);
-	overflow: visible;
-	transform-origin: 50% 21%;
-	filter: drop-shadow(0 10px 14px rgb(30 25 90 / 0.3));
-	animation: glass-tilt 5.5s ease-in-out infinite alternate;
-}
-
-/* Held still by choice, on this device, or for now (hidden tab, a minute without input). */
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky[data-motion="off"] * {
-	animation: none;
-}
-
-:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky[data-paused] * {
-	animation-play-state: paused;
+[data-glass-scope] .auth-sky-tagline {
+	color: #fff;
+	text-shadow:
+		0 1px 2px rgb(18 22 70 / 0.9),
+		0 0 12px rgb(18 22 70 / 0.8);
 }
 
 /* The sky flies its own kite. The command center's would keep every sheet's blur being redrawn while the sky is
@@ -592,45 +531,6 @@
 :root[data-inbox="glass"] .command-center-kite,
 :root[data-inbox="glass"] .command-center-tail {
 	animation: none;
-}
-
-@keyframes glass-drift-a {
-	to {
-		transform: translate(-6vmax, -4vmax) scale(1.08);
-	}
-}
-
-@keyframes glass-drift-b {
-	to {
-		transform: translate(5vmax, 6vmax) scale(1.1);
-	}
-}
-
-@keyframes glass-drift-c {
-	from {
-		transform: translate(-1.5%, 0.6%);
-	}
-	to {
-		transform: translate(1.5%, -0.8%);
-	}
-}
-
-@keyframes glass-sway {
-	from {
-		transform: rotate(-2.2deg);
-	}
-	to {
-		transform: rotate(1.8deg);
-	}
-}
-
-@keyframes glass-tilt {
-	from {
-		transform: rotate(-5deg);
-	}
-	to {
-		transform: rotate(6deg);
-	}
 }
 
 /* ---------- sheets of glass, far to near (`glass-sheet.tsx`) ---------- */
@@ -1040,10 +940,9 @@
 	}
 }
 
-/* Reduced motion stills what the design itself moves: the sky and the sheets. Progress indicators (spinners,
-   skeletons, bars) keep moving, or the app would look hung. */
+/* Reduced motion stills what the design itself moves: the sheets here, and the sky's canvas by drawing one frame
+   (use-sky-motion.ts). Progress indicators (spinners, skeletons, bars) keep moving, or the app would look hung. */
 @media (prefers-reduced-motion: reduce) {
-	:is(:root[data-inbox="glass"], [data-glass-scope]) .glass-sky *,
 	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet],
 	:is(:root[data-inbox="glass"], [data-glass-scope]) [data-glass-sheet]::before {
 		animation: none;

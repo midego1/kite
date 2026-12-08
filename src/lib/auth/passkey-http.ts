@@ -3,6 +3,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { allowLoginAttempt } from "@/lib/auth/rate-limit";
 import { verifyReauthentication } from "@/lib/auth/reauth";
+import { currentStepUp, stepUpRequired } from "@/lib/auth/step-up";
 import { readJsonBody } from "@/lib/http/request";
 import { passkeyReauthSchema } from "@/lib/validators";
 import { PasskeysUnavailableError } from "@/lib/auth/passkeys";
@@ -52,8 +53,10 @@ export async function requirePasskeyReauthentication(
 }
 
 /**
- * For a signed-in user (the account holder, or an admin acting on someone else): a same-origin request, the login
- * rate limit, then that user's password or authenticator code in the body. Null when it checks out.
+ * For a signed-in user (the account holder, or an admin acting on someone else): a same-origin request, then a fresh
+ * step-up proof of this session (`src/lib/auth/step-up.ts`, which also takes a passkey), or else, under the login rate
+ * limit, that user's password or authenticator code in the body. Null when it checks out; without either it answers
+ * the step-up 403 that opens the confirmation dialog.
  */
 export async function checkReauthentication(
 	env: CloudflareEnv,
@@ -61,8 +64,11 @@ export async function checkReauthentication(
 	user: SignedInUser,
 ): Promise<Response | null> {
 	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-	if (!(await allowLoginAttempt(env, request))) return tooManyAttempts();
+	if (await currentStepUp(env, request, user.id)) return null;
 	const body = await readJsonBody(request, 16 * 1024).catch(() => null);
+	const inline = !!body && typeof body === "object" && ("password" in body || "code" in body);
+	if (!inline) return stepUpRequired(env, user);
+	if (!(await allowLoginAttempt(env, request))) return tooManyAttempts();
 	const parsed = passkeyReauthSchema.safeParse(body);
 	if (!parsed.success) {
 		// Answer about the field the person used: a too-short code is not a missing password.

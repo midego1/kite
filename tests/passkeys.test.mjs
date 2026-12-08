@@ -855,7 +855,7 @@ test("an admin reset removes passkeys, TOTP and sessions", async (t) => {
 	`);
 	const keysLeft = seedSubscriptionLinks(db);
 	assert.deepEqual(await kite.resetUserSecondFactors(env, "usr_a"), { passkeysRemoved: 1 });
-	assert.deepEqual(keysLeft(), ["feed_b", "key_a"], "the account's subscription link ends; API keys stay");
+	assert.deepEqual(keysLeft(), ["feed_b"], "the account's subscription link and API keys end; another account's stay");
 	assert.equal(db.prepare("SELECT totp_enabled FROM users WHERE id = 'usr_a'").get().totp_enabled, 0);
 	assert.deepEqual(
 		db
@@ -907,7 +907,7 @@ test("redeeming a password reset link removes the account's passkeys", async (t)
 	).run(await kite.hashSessionToken(token), Math.floor(Date.now() / 1000) + 600);
 	const keysLeft = seedSubscriptionLinks(db);
 	assert.deepEqual(await kite.completePasswordReset(env, token, "a new password", request()), { ok: true });
-	assert.deepEqual(keysLeft(), ["feed_b", "key_a"], "the account's subscription link ends; API keys stay");
+	assert.deepEqual(keysLeft(), ["feed_b"], "the account's subscription link and API keys end; another account's stay");
 	assert.deepEqual(
 		db
 			.prepare("SELECT id FROM passkeys")
@@ -1136,7 +1136,8 @@ test("re-authentication errors name the field that was used", async (t) => {
 		return response ? (await response.json()).error : null;
 	};
 	assert.equal(await call({ code: "123" }), "Enter the 6-digit code from your authenticator app");
-	assert.equal(await call({}), "Enter your password");
+	// Neither field: the step-up answer, which opens the shared "Confirm it's you" dialog.
+	assert.equal(await call({}), "Confirm it is you to continue.");
 	assert.equal(await call({ password: "wrong" }), "Password is incorrect");
 	assert.equal(await call({ code: "abcdef" }), "That code did not match");
 	assert.equal(await call({ password: "correct horse" }), null);
@@ -1168,7 +1169,7 @@ test("backups carry passkeys with the accounts, never the ceremonies", async (t)
 	assert.ok(accounts.tables.includes("passkeys"));
 });
 
-test("a password change is one batch with ending the other sessions and the calendar subscription link", async (t) => {
+test("a password change is one batch with ending the other sessions, the API keys and the calendar subscription link", async (t) => {
 	const { env, db } = await database(t);
 	const keep = "sess_keep";
 	db.prepare(
@@ -1192,8 +1193,9 @@ test("a password change is one batch with ending the other sessions and the cale
 	assert.deepEqual(keysLeft(), ["feed_a", "feed_b", "key_a"]);
 
 	db.exec("DROP TRIGGER api_keys_refuse_delete");
-	await kite.setPasswordAndEndAccess(env, "usr_a", "new-hash", keep);
+	const revoked = await kite.setPasswordAndEndAccess(env, "usr_a", "new-hash", keep);
 	assert.equal(passwordHash(), "new-hash");
 	assert.deepEqual(sessionsLeft(), ["s1"]);
-	assert.deepEqual(keysLeft(), ["feed_b", "key_a"]);
+	assert.deepEqual(keysLeft(), ["feed_b"]);
+	assert.deepEqual(revoked, { sessions: sessionsBefore.length - 1, apiKeys: 1, apps: 0, calendarLinks: 1 });
 });

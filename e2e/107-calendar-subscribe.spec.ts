@@ -1,7 +1,7 @@
 import { expect, request, test, type APIRequestContext, type Page } from "@playwright/test";
 import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount, okJson } from "./support/auto-read";
 import { BASE_URL, STORAGE_STATE } from "./support/constants";
-import { apiContext, uniqueToken } from "./support/helpers";
+import { apiContext, confirmIdentity, uniqueToken } from "./support/helpers";
 
 let admin: APIRequestContext;
 /** A subscribing calendar app: no session cookie, no headers, only the link. */
@@ -166,6 +166,7 @@ test("a new password ends the subscription link, whether the owner or an admin s
 		// An admin sets a password: the account is signed out everywhere and the new link ends too.
 		const second = (await okJson<{ path: string }>(await account.api.post("/api/calendar/feed"))).path;
 		expect((await calendarApp.get(second)).status()).toBe(200);
+		await confirmIdentity(admin);
 		await okJson(
 			await admin.patch(`/api/accounts/${account.id}`, {
 				data: {

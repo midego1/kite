@@ -622,6 +622,7 @@ export function MessageFolderPage({
 					"max-md:pb-20",
 				)}
 				data-density={density}
+				data-paged={paged || undefined}
 			>
 				<div
 					ref={listRef}

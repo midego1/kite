@@ -1,9 +1,9 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { STORAGE_STATE } from "../../e2e/support/constants";
-import { openMessage } from "../../e2e/support/helpers";
+import { apiContext, openMessage, setSendingSettings } from "../../e2e/support/helpers";
 import { OPENED, seedDemoData } from "./demo-data";
 
 // Review shots of the glass inbox design for its pull requests (docs/kite-inbox on the plan branch), against the
@@ -23,6 +23,59 @@ const SIZES = [
 	{ width: 800, height: 900 },
 	{ width: 390, height: 844 },
 ];
+
+/** The composer with an address problem, the send bar over a snooze notice, and the help dialog. */
+async function composeShots(page: Page, shot: (name: string) => Promise<void>) {
+	const api = await apiContext(STORAGE_STATE);
+	await setSendingSettings(api, { previewEnabled: false, undoSeconds: 30 });
+	await api.dispose();
+	const composer = page.getByRole("region", { name: "Compose message" });
+	await expect(async () => {
+		await page.keyboard.press("c");
+		await expect(composer).toBeVisible({ timeout: 3_000 });
+	}).toPass({ timeout: 30_000 });
+	const to = composer.getByLabel("To", { exact: true });
+	await to.fill("sofia@northwind");
+	await to.press("Enter");
+	await composer.getByLabel("Subject").fill("Notes from Thursday");
+	await composer
+		.getByRole("textbox", { name: "Message body" })
+		.fill("Hi Sofia, here are the notes. The venue is booked for the 14th.");
+	const send = composer.getByRole("button", { name: "Send", exact: true });
+	await send.click();
+	await expect(composer.getByRole("alert")).toBeVisible();
+	await shot("compose");
+
+	await composer.getByRole("button", { name: "Remove sofia@northwind" }).click();
+	await to.fill("sofia@northwind.test");
+	await to.press("Enter");
+	await send.click();
+	const bar = page.getByRole("status").filter({ hasText: /Sending in \d+s/ });
+	await expect(bar).toBeVisible();
+	// A phone has the actions in a bar at the bottom, with the list off screen.
+	const actions = (page.viewportSize()?.width ?? 0) < 768 ? page : page.locator(".glass-reader-bar");
+	await actions
+		.getByRole("button", { name: /^Snooze/ })
+		.filter({ visible: true })
+		.first()
+		.click();
+	await page
+		.getByRole("group", { name: "Snooze until" })
+		.getByRole("button", { name: /^Tomorrow/ })
+		.click();
+	const snoozed = page.getByRole("status").filter({ hasText: "Snoozed until" });
+	await expect(snoozed).toBeVisible();
+	await shot("toasts");
+	// Both are taken back, so the next theme and size start from the same mail.
+	await snoozed.getByRole("button", { name: "Undo" }).click();
+	await bar.getByRole("button", { name: "Undo" }).click();
+	await composer.getByRole("button", { name: "Delete draft" }).click();
+	await expect(composer).toHaveCount(0);
+
+	await page.keyboard.press("?");
+	await expect(page.getByRole("dialog", { name: "Keyboard Shortcuts" })).toBeVisible();
+	await shot("help");
+}
 
 test.skip(!RECORD, "Run with KITE_GLASS_SHOTS=1");
 test.beforeAll(async () => {
@@ -69,6 +122,7 @@ for (const { theme, size } of THEMES.flatMap((theme) => SIZES.map((size) => ({ t
 		await openMessage(page, OPENED.subject);
 		await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
 		await shot("open");
+		if (DESIGN === "glass") await composeShots(page, shot);
 		await context.close();
 	});
 }

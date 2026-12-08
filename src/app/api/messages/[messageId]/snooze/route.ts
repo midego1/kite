@@ -22,7 +22,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ mes
 
 	const db = getDb(env);
 	const [message] = await db
-		.select({ id: messages.id, mailboxId: messages.mailboxId, status: messages.status })
+		.select({
+			id: messages.id,
+			mailboxId: messages.mailboxId,
+			status: messages.status,
+			snoozedUntil: messages.snoozedUntil,
+		})
 		.from(messages)
 		.where(and(eq(messages.id, messageId), eq(messages.direction, "inbound")))
 		.limit(1);
@@ -35,7 +40,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ mes
 
 	await db.update(messages).set({ snoozedUntil }).where(eq(messages.id, message.id));
 
-	return NextResponse.json({ ok: true });
+	// What it was before, so Undo can put an earlier snooze back instead of waking the message.
+	return NextResponse.json({ ok: true, previousSnoozedUntil: message.snoozedUntil?.toISOString() ?? null });
 }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ messageId: string }> }) {

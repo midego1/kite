@@ -3,22 +3,26 @@
 import React, { useId, useRef } from "react";
 import { X, Keyboard } from "lucide-react";
 import type { ShortcutHint } from "./types";
+import { ReadMarkLegend } from "./read-mark-legend";
 import { useDialogFocus } from "@/components/use-dialog-focus";
+import { cn } from "@/lib/utils";
 
 interface ShortcutsHelpDialogProps {
 	isOpen: boolean;
 	onClose: () => void;
 	shortcuts: ShortcutHint[];
+	/** The glass design adds the read marks beside the keys. */
+	glass?: boolean;
 }
 
 const KEY_SYMBOLS: Record<string, string> = { ArrowDown: "↓", ArrowUp: "↑" };
 
-export function ShortcutsHelpDialog({ isOpen, onClose, shortcuts }: ShortcutsHelpDialogProps) {
+export function ShortcutsHelpDialog({ isOpen, onClose, shortcuts, glass }: ShortcutsHelpDialogProps) {
 	if (!isOpen) return null;
-	return <ShortcutsHelpDialogContent onClose={onClose} shortcuts={shortcuts} />;
+	return <ShortcutsHelpDialogContent onClose={onClose} shortcuts={shortcuts} glass={glass} />;
 }
 
-function ShortcutsHelpDialogContent({ onClose, shortcuts }: Omit<ShortcutsHelpDialogProps, "isOpen">) {
+function ShortcutsHelpDialogContent({ onClose, shortcuts, glass }: Omit<ShortcutsHelpDialogProps, "isOpen">) {
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const closeRef = useRef<HTMLButtonElement>(null);
 	const titleId = useId();
@@ -47,14 +51,36 @@ function ShortcutsHelpDialogContent({ onClose, shortcuts }: Omit<ShortcutsHelpDi
 		return parts.join(" + ");
 	};
 
+	const categories = Object.entries(grouped).map(([category, items]) => (
+		<div key={category} className="space-y-3">
+			<h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 border-b border-neutral-100 pb-1.5">
+				{category}
+			</h3>
+			<div className="space-y-2">
+				{items.map((item, idx) => (
+					<div key={idx} className="flex items-center justify-between gap-3 text-sm">
+						<span className="text-neutral-700">{item.label}</span>
+						<kbd className="shrink-0 px-2 py-0.5 text-xs font-mono font-medium text-neutral-600 bg-neutral-100 border border-neutral-200 rounded-md shadow-2xs">
+							{formatKey(item)}
+						</kbd>
+					</div>
+				))}
+			</div>
+		</div>
+	));
+
 	return (
-		<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/40 backdrop-blur-xs animate-in fade-in duration-100">
+		<div
+			data-help-backdrop=""
+			className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/40 backdrop-blur-xs animate-in fade-in duration-100"
+		>
 			<div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
 			<div
 				ref={dialogRef}
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={titleId}
+				data-help-dialog=""
 				onKeyDown={(event) => {
 					if (event.key !== "Escape" && event.key !== "?") return;
 					event.stopPropagation();
@@ -87,24 +113,14 @@ function ShortcutsHelpDialogContent({ onClose, shortcuts }: Omit<ShortcutsHelpDi
 				</div>
 
 				{/* Categories */}
-				<div className="overflow-y-auto p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
-					{Object.entries(grouped).map(([category, items]) => (
-						<div key={category} className="space-y-3">
-							<h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 border-b border-neutral-100 pb-1.5">
-								{category}
-							</h3>
-							<div className="space-y-2">
-								{items.map((item, idx) => (
-									<div key={idx} className="flex items-center justify-between text-sm">
-										<span className="text-neutral-700">{item.label}</span>
-										<kbd className="px-2 py-0.5 text-xs font-mono font-medium text-neutral-600 bg-neutral-100 border border-neutral-200 rounded-md shadow-2xs">
-											{formatKey(item)}
-										</kbd>
-									</div>
-								))}
-							</div>
-						</div>
-					))}
+				<div
+					className={cn(
+						"overflow-y-auto p-6 grid grid-cols-1 gap-6",
+						glass ? "md:grid-cols-[3fr_2fr]" : "md:grid-cols-2",
+					)}
+				>
+					{glass ? <div className="space-y-6">{categories}</div> : categories}
+					{glass && <ReadMarkLegend />}
 				</div>
 
 				{/* Footer */}

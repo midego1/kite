@@ -114,6 +114,7 @@ export function ComposeHeader(props: ComposeHeaderProps) {
 	const inline = mode === "inline";
 	return (
 		<div
+			data-compose-header=""
 			className={cn(
 				"flex h-9 shrink-0 items-center justify-between px-4 text-sm font-medium",
 				inline ? "border-b border-neutral-100 text-neutral-500" : "bg-neutral-800 text-white dark:bg-neutral-100",

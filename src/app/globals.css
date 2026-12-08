@@ -2,6 +2,7 @@
 @import "./glass.css";
 @import "./glass-list.css";
 @import "./glass-reader.css";
+@import "./glass-compose.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 /* The home page shows its list and reader together unless the fold posture (fold-posture-utils.ts, set on <html> before

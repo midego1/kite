@@ -30,7 +30,7 @@ import { EmailBody } from "@/components/messages/email-body";
 import { RemoteImagesNotice } from "@/components/messages/email-html-frame";
 import { LinkifiedText } from "@/components/messages/linkified-text";
 import { ThreadMessageActions } from "@/components/messages/thread-message-actions";
-import { useMessageThread, useOlderAbove } from "@/components/messages/use-message-thread";
+import { useMessageThread } from "@/components/messages/use-message-thread";
 import { useLatestMessagesFirst } from "@/components/messages/use-latest-messages-first";
 import { getEmailAddress, getEmailDisplayName, splitEmailAddressList } from "@/lib/email/address";
 import {
@@ -93,7 +93,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const { enabled: showFullRecipientAddresses } = useShowFullRecipientAddresses();
 	usePageLoading(loading);
 	const thread = useMessageThread(messageId);
-	const olderAbove = useOlderAbove(messageId, thread.messages, latestMessagesFirst);
 	const { scrollRef, handleScroll } = useMessageContentScroll(messageId, loading);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
@@ -248,30 +247,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		/>
 	);
 	const subject = translation.shown?.subject ?? message.subject ?? "(no subject)";
-	// What Kite and the team say about the conversation. It follows the open message's header, so the sender and date
-	// stay directly under the subject; with older messages shown first it stays above them, where it is still seen.
-	const overview = (
-		<div className={clsx("reader-overview", !glass && !olderAbove && "-mx-4 sm:-mx-7")}>
-			<ThreadSummaryCard key={message.id} controller={summary} />
-			<ConversationNotes
-				controller={notes}
-				emails={[
-					...thread.messages.map((threadMessage) => ({
-						id: threadMessage.id,
-						sender: getConversationSender(threadMessage, currentAccountName),
-						createdAt: threadMessage.createdAt,
-					})),
-					{ id: message.id, sender: fromName, createdAt: message.createdAt },
-				]}
-			/>
-			<SuggestionCard
-				mailboxId={message.mailboxId}
-				messageId={message.id}
-				threadId={message.threadId}
-				hideSummary={hideTriageSummary}
-			/>
-		</div>
-	);
 	return (
 		<InlineComposerHost messageId={message.id}>
 			<ReaderBar
@@ -318,7 +293,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 							ownAddresses={ownAddresses}
 						/>
 					)}
-					{olderAbove && overview}
 					<ConversationThread
 						currentMessageId={message.id}
 						position={latestMessagesFirst ? "after" : "before"}
@@ -361,7 +335,28 @@ export function MessageReader({ messageId }: { messageId: string }) {
 							<SendStateBanner message={message} />
 							<GlassDraftNotice message={message} />
 							<OneTimeCodeChip code={oneTimeCode} />
-							{!olderAbove && overview}
+							{/* What Kite and the team say about the conversation. It has this one place whatever the order of the
+							    conversation, so it never moves or loads again when the other messages arrive. */}
+							<div className={clsx("reader-overview", !glass && "-mx-4 sm:-mx-7")}>
+								<ThreadSummaryCard key={message.id} controller={summary} />
+								<ConversationNotes
+									controller={notes}
+									emails={[
+										...thread.messages.map((threadMessage) => ({
+											id: threadMessage.id,
+											sender: getConversationSender(threadMessage, currentAccountName),
+											createdAt: threadMessage.createdAt,
+										})),
+										{ id: message.id, sender: fromName, createdAt: message.createdAt },
+									]}
+								/>
+								<SuggestionCard
+									mailboxId={message.mailboxId}
+									messageId={message.id}
+									threadId={message.threadId}
+									hideSummary={hideTriageSummary}
+								/>
+							</div>
 							<div className="prose mt-1 max-w-none text-neutral-900">
 								<MessageTranslationBar controller={translation} />
 								{shownBody.blockedRemoteImages > 0 && <RemoteImagesNotice onShow={showRemoteImages} />}

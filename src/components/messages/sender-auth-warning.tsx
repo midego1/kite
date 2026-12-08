@@ -5,6 +5,8 @@ import type { Translate } from "@/lib/i18n/i18n-types";
 import type { ReaderNoticeItem } from "./reader-notice-types";
 import type { SenderAuthConcern, SenderAuthWarning } from "./sender-auth-warning-types";
 
+const DANGER_CONCERNS: ReadonlySet<SenderAuthConcern> = new Set(["dmarc_failed", "display_name_spoof"]);
+
 function concernText(t: Translate, concern: SenderAuthConcern, spoofedContact: string | true | null): string {
 	switch (concern) {
 		case "dmarc_failed":
@@ -36,7 +38,9 @@ export function senderAuthNotice(t: Translate, warning: SenderAuthWarning | null
 	if (!warning) return null;
 	return {
 		kind: "sender",
-		tone: "caution",
+		// Pretending to be a contact, or failing the sender's own domain check, is danger even without a phishing
+		// warning (which needs automatic reading); the softer concerns stay a caution.
+		tone: warning.concerns.some((concern) => DANGER_CONCERNS.has(concern)) ? "danger" : "caution",
 		icon: AlertTriangle,
 		term: t("This sender couldn't be fully verified"),
 		name: t("unverified sender"),

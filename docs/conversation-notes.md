@@ -5,7 +5,7 @@ A note is a short internal remark on a conversation, such as "Maya is a VIP, ans
 ## Reading and writing notes
 
 - **The Notes button** in the reader's toolbar (a sticky note) shows how many notes the open conversation has. Click it to show or hide the notes. When a conversation has notes they are shown when you open it.
-- **The notes band** sits between the open message's sender line and its text (above the conversation when older messages are shown first). Each note shows who wrote it, when, and "(edited)" once its text changed. Notes are plain text; web and email addresses become links.
+- **The notes band** sits between the open message's sender line and its text. Each note shows who wrote it, when, and "(edited)" once its text changed. Notes are plain text; web and email addresses become links.
 - **Adding a note.** Write in the box at the bottom of the band and choose **Add note**, or press Ctrl+Enter (⌘+Enter on a Mac). Tick **About this email only** to pin the note to the email you have open; the note then shows a chip naming that email ("About the email from Maya, 13 Nov, 10:42"), and clicking the chip scrolls to it. Without it the note is about the whole conversation. A note cannot be pinned to a draft (only its writer can open one), so the option is not offered there; a note written from a draft reply is about the conversation.
 - **Editing and deleting.** Use the pencil to change a note you wrote (Escape cancels) and the bin to delete it. Deleting asks first.
 - **One conversation, every email.** The notes belong to the conversation, so you see the same notes whichever of its emails you open, and a new reply arrives with them. A note written on an email before you sent it stays with the conversation once it is sent.

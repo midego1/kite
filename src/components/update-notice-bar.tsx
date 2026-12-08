@@ -5,6 +5,7 @@ import { RotateCw, X } from "lucide-react";
 import { useBranding } from "@/components/branding-provider";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useT } from "@/lib/i18n/use-t";
 import { chooseUpdateSurface, updatePreview, updateSubject } from "./update-available-utils";
 import type { UpdateNoticeState } from "./update-available-types";
 import { dismissUpdateNotice, openUpdateReader, useUpdateNotice, useUpdateReaderHost } from "./update-notice-store";
@@ -44,7 +45,12 @@ function Opener({
 	className: string;
 	children: React.ReactNode;
 }) {
+	const t = useT();
 	const hosted = useUpdateReaderHost();
+	const named = { subject, sender: UPDATE_SENDER };
+	const label = notice.read
+		? t("{subject}, from {sender}. Open what's new", named)
+		: t("Unread, {subject}, from {sender}. Open what's new", named);
 	if (!hosted) return <span className={className}>{children}</span>;
 	return (
 		<button
@@ -52,7 +58,7 @@ function Opener({
 			data-update-opener=""
 			onClick={openUpdateReader}
 			aria-current={notice.open ? "true" : undefined}
-			aria-label={`${notice.read ? "" : "Unread, "}${subject}, from ${UPDATE_SENDER}. Open what's new`}
+			aria-label={label}
 			className={clsx("text-start", className)}
 		>
 			{children}
@@ -66,6 +72,7 @@ function Opener({
  * (MessageSplitLayout), never a reload, so a click cannot lose an open draft; only Reload reloads.
  */
 export function UpdateNoticeBar() {
+	const t = useT();
 	const notice = useUpdateNotice();
 	if (chooseUpdateSurface(notice) !== "row") return null;
 	const subject = updateSubject(notice.details);
@@ -90,16 +97,16 @@ export function UpdateNoticeBar() {
 			<div data-update-actions="" className="flex shrink-0 items-center gap-0.5">
 				<Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={reloadToNewVersion}>
 					<RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-					Reload
+					{t("Reload")}
 				</Button>
-				<Tooltip label="Dismiss">
+				<Tooltip label={t("Dismiss")}>
 					<Button
 						type="button"
 						variant="ghost"
 						size="sm"
 						className="h-7 w-7 p-0"
 						onClick={dismissUpdateNotice}
-						aria-label="Dismiss"
+						aria-label={t("Dismiss")}
 					>
 						<X className="h-3.5 w-3.5" aria-hidden="true" />
 					</Button>

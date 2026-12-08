@@ -17,6 +17,7 @@ export type GlassNoticeProps = {
 	"aria-label"?: string;
 	"data-testid"?: string;
 	"data-reader-notice"?: string;
+	"data-notice-tone"?: string;
 	"data-sender-auth-warning"?: boolean;
 	"data-suggestion-block"?: string;
 	"data-suggestion-id"?: string;

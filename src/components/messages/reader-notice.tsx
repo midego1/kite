@@ -114,7 +114,7 @@ export function ReaderNotice({ glass, items }: { glass: boolean; items: readonly
 		</div>
 	) : null;
 	// Both boxes are keyed by the leading item: one that arrives later is a new element, so an alert is announced.
-	const marks = { ...top.attributes, ...focus, "data-reader-notice": top.kind };
+	const marks = { ...top.attributes, ...focus, "data-reader-notice": top.kind, "data-notice-tone": top.tone };
 
 	if (glass)
 		return (

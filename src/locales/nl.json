@@ -990,5 +990,8 @@
 	"new sender": "nieuwe afzender",
 	"Opens a list of choices": "Opent een lijst met keuzes",
 	"Choices for {page}": "Keuzes voor {page}",
-	"Back to the commands": "Terug naar de opdrachten"
+	"Back to the commands": "Terug naar de opdrachten",
+	"Reload": "Opnieuw laden",
+	"{subject}, from {sender}. Open what's new": "{subject}, van {sender}. Bekijk wat er nieuw is",
+	"Unread, {subject}, from {sender}. Open what's new": "Ongelezen, {subject}, van {sender}. Bekijk wat er nieuw is"
 }

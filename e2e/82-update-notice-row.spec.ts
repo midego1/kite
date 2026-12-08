@@ -320,8 +320,11 @@ for (const look of [
 			await contrastBetween(notice.getByText(/Reload to get the latest/), list),
 			`${look.label} preview`,
 		).toBeGreaterThanOrEqual(4.5);
-		for (const name of ["Reload", "Dismiss"] as const)
-			expect(await contrastBetween(rowAction(page, name), list), `${look.label} ${name}`).toBeGreaterThanOrEqual(3);
+		const actions = notice.locator("[data-update-actions]");
+		expect(await contrastBetween(rowAction(page, "Reload"), actions), `${look.label} Reload`).toBeGreaterThanOrEqual(3);
+		expect(await contrastBetween(rowAction(page, "Dismiss"), actions), `${look.label} Dismiss`).toBeGreaterThanOrEqual(
+			3,
+		);
 		await page.screenshot({ path: `test-results/screenshots/update-row-${look.label}.png` });
 		await opener(page).click();
 		const pane = reader(page);

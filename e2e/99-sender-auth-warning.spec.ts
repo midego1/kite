@@ -168,6 +168,8 @@ test("a display name reused from a trusted contact is named with the contact it 
 	const banner = warningBanner(page);
 	await expect(banner).toBeVisible();
 	await expect(banner).toContainText(contactAddress);
+	// Posing as a contact is danger on its own, with no phishing warning behind it.
+	await expect(banner).toHaveAttribute("data-notice-tone", "danger");
 });
 
 test("a passing DMARC check outweighs a failed SPF check, as for a forwarder or a mailing list", async ({ page }) => {

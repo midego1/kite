@@ -1,6 +1,9 @@
 import type { ComponentType, ReactNode } from "react";
 
-/** `danger` is the one red accent of the reader (phishing), `caution` an amber one, `neutral` the quiet one. */
+/**
+ * `danger` is the one red accent of the reader (phishing, or a sender posing as someone else), `caution` an amber
+ * one, `neutral` the quiet one.
+ */
 export type ReaderNoticeTone = "danger" | "caution" | "neutral";
 
 export type ReaderNoticeKind = "phishing" | "sender" | "screener" | "mailing-list" | "snoozed";

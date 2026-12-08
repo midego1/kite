@@ -990,5 +990,8 @@
 	"new sender": "مرسل جديد",
 	"Opens a list of choices": "يفتح قائمة خيارات",
 	"Choices for {page}": "خيارات {page}",
-	"Back to the commands": "العودة إلى الأوامر"
+	"Back to the commands": "العودة إلى الأوامر",
+	"Reload": "إعادة التحميل",
+	"{subject}, from {sender}. Open what's new": "{subject}، من {sender}. اطّلع على الجديد",
+	"Unread, {subject}, from {sender}. Open what's new": "غير مقروءة، {subject}، من {sender}. اطّلع على الجديد"
 }

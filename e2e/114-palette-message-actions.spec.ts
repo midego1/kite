@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 import { useFakeProvider } from "./support/agent";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { startFakeModel } from "./support/fake-model";
@@ -49,12 +49,20 @@ test("the open message's actions run from the palette", async ({ page }) => {
 	await openMessage(page, subject);
 	await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 
+	// Opening the palette asks for no folders; only the "Move to" page does.
+	let folderRequests = 0;
+	const countFolders = (request: Request) => {
+		if (new URL(request.url()).pathname === "/api/folders") folderRequests += 1;
+	};
+	page.on("request", countFolders);
 	await openPalette(page);
 	await expect(page.getByRole("tab", { name: /^This message\b/ })).toBeVisible();
 	await expect(results(page).getByRole("option").first()).toHaveAttribute("data-palette-item", "message:reply");
 	await expect(option(page, "Archive").locator("kbd")).toHaveText(["E"]);
 	for (const title of ["Forward", "Print", "Download PDF", "Block contact", "Report phishing", "Unsubscribe"])
 		await expect(option(page, title), title).toBeVisible();
+	expect(folderRequests).toBe(0);
+	page.off("request", countFolders);
 	await page.keyboard.press("Escape");
 
 	await run(page, "Star");
@@ -75,11 +83,16 @@ test("the open message's actions run from the palette", async ({ page }) => {
 
 	// "Move to" lists its choices; Backspace in the empty box goes back to every command.
 	const search = await openPalette(page);
+	await expect(option(page, "Move to")).toHaveAccessibleName(/Opens a list of choices/);
+	const folders = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/folders");
 	await option(page, "Move to").click();
+	await folders;
 	await expect(option(page, "Trash")).toBeVisible();
+	await expect(page.locator("[data-palette-announcement]")).toHaveText("Choices for Move to");
 	await expect(option(page, "Reply")).toHaveCount(0);
 	await page.keyboard.press("Backspace");
 	await expect(option(page, "Reply")).toBeVisible();
+	await expect(page.locator("[data-palette-announcement]")).toHaveText("Back to the commands");
 	await search.fill("archive");
 	await option(page, "Archive").click();
 	await expect(row(page, subject)).toHaveCount(0);

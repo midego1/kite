@@ -940,5 +940,8 @@
 	"On": "Aan",
 	"Style": "Stijl",
 	"Selected messages": "Geselecteerde berichten",
-	"This message": "Dit bericht"
+	"This message": "Dit bericht",
+	"Opens a list of choices": "Opent een lijst met keuzes",
+	"Choices for {page}": "Keuzes voor {page}",
+	"Back to the commands": "Terug naar de opdrachten"
 }

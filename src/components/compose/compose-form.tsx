@@ -29,7 +29,7 @@ import { beginUndoSend, useUndoHandoff } from "./undo-send-host";
 import { useCompose } from "./compose-context";
 import { ComposeFromRow } from "./compose-from-row";
 import { ComposeRecipients } from "./compose-recipients";
-import { ComposeSendButtons, ComposeToolbarEnd, ComposeUndoHint } from "./compose-toolbar";
+import { ComposeAttachButton, ComposeSendButtons, ComposeToolbarEnd, ComposeUndoHint } from "./compose-toolbar";
 import { useComposerRecall } from "./use-composer-recall";
 import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
@@ -858,30 +858,35 @@ export function ComposeForm({
 						placeholder={t("Write your message")}
 						footerContent={attachmentContent}
 						toolbarStart={
-							<ComposeSendButtons
-								loading={loading}
-								disabled={loading || loadingDraft || !fromAddr}
-								reviews={agentRevision !== null || sendingSettings.previewEnabled}
-								value={scheduledAt}
-								onChange={setScheduledAt}
-								onInvalidChange={setScheduleInvalid}
-								mailboxId={selectedMailbox?.id}
-								from={fromAddr}
-								applyContent={({ subject: contentSubject, html: contentHtml }) => {
-									setSubject((current) => (current.trim() ? current : contentSubject));
-									setHtml((current) => (hasMeaningfulHtml(current) ? `${current}${contentHtml}` : contentHtml));
-								}}
-							/>
+							<>
+								<ComposeSendButtons
+									loading={loading}
+									disabled={loading || loadingDraft || !fromAddr}
+									reviews={agentRevision !== null || sendingSettings.previewEnabled}
+									value={scheduledAt}
+									onChange={setScheduledAt}
+									onInvalidChange={setScheduleInvalid}
+									mailboxId={selectedMailbox?.id}
+									from={fromAddr}
+									applyContent={({ subject: contentSubject, html: contentHtml }) => {
+										setSubject((current) => (current.trim() ? current : contentSubject));
+										setHtml((current) => (hasMeaningfulHtml(current) ? `${current}${contentHtml}` : contentHtml));
+									}}
+								/>
+								<ComposeAttachButton
+									inputRef={attachmentInput}
+									buttonRef={attachButton}
+									policy={attachmentPolicy}
+									busy={loading || loadingDraft}
+									onFiles={addAttachments}
+								/>
+							</>
 						}
 						toolbarEnd={
 							<ComposeToolbarEnd
-								inputRef={attachmentInput}
-								buttonRef={attachButton}
-								policy={attachmentPolicy}
 								busy={loading || loadingDraft}
 								deleting={deletingDraft}
 								kite={{ editorId: `${mode}-text`, mailboxId: selectedMailbox?.id, composer: kiteComposer }}
-								onFiles={addAttachments}
 								onDelete={() => void deleteDraftAndClose()}
 							/>
 						}

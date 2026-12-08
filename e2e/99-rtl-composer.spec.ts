@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { createSharedMailbox, createSignedInAccount, okJson, selectMailbox, shareMailbox } from "./support/auto-read";
 import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
+import { openFormatting } from "./support/composer";
 import { chooseOption } from "./support/select";
 import {
 	apiContext,
@@ -28,6 +29,8 @@ async function openComposer(page: Page, subject: string) {
 	await to.press("Enter");
 	await expect(page.getByRole("button", { name: `Remove ${RECIPIENT}` })).toBeVisible();
 	await page.getByLabel("Subject").fill(subject);
+	// The paragraph direction and list buttons are in the formatting row.
+	await openFormatting(page);
 }
 
 function editor(page: Page) {

@@ -1,4 +1,4 @@
-import type { MessageCounts, MessageFolder } from "@/hooks/types";
+import type { FolderCount, MailboxCount, MessageCounts, MessageFolder } from "@/hooks/types";
 import { isSentFolderStatus } from "@/lib/messages/send-state-utils";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import type { CountableFolder, MessageCountRow } from "./types";
@@ -29,29 +29,40 @@ export function createEmptyFolderCounts(): MessageCounts["folders"] {
 	};
 }
 
+function addTo(count: FolderCount, weight: number, unread: boolean) {
+	count.total += weight;
+	if (unread) count.unread += weight;
+}
+
 export function buildMessageCounts(rows: MessageCountRow[]): MessageCounts {
 	const folders = createEmptyFolderCounts();
 	const customFolders: MessageCounts["customFolders"] = {};
-	const mailboxMap = new Map<string, { mailboxId: string; total: number; unread: number; inbox: number }>();
+	const mailboxMap = new Map<string, MailboxCount>();
 
 	for (const row of rows) {
 		const weight = row.total ?? 1;
 		const folder = getMessageFolder(row);
 		const unread = row.direction === "inbound" && !row.read;
+		// The same query's rows, grouped by mailbox as well: the per-mailbox breakdown costs no extra read.
+		let mailboxCount: MailboxCount | undefined;
+		if (row.mailboxId) {
+			mailboxCount = mailboxMap.get(row.mailboxId);
+			if (!mailboxCount) {
+				mailboxCount = { mailboxId: row.mailboxId, total: 0, unread: 0, inbox: 0, folders: {} };
+				mailboxMap.set(row.mailboxId, mailboxCount);
+			}
+		}
+		const add = (name: MessageFolder) => {
+			addTo(folders[name], weight, unread);
+			if (mailboxCount) addTo((mailboxCount.folders[name] ??= { total: 0, unread: 0 }), weight, unread);
+		};
 		// Held mail counts only toward the Screener, not toward starred, folders or the mailbox totals.
 		if (folder === "screener") {
-			folders.screener.total += weight;
-			if (unread) folders.screener.unread += weight;
+			add("screener");
 			continue;
 		}
-		if (row.starred) {
-			folders.starred.total += weight;
-			if (unread) folders.starred.unread += weight;
-		}
-		if (folder) {
-			folders[folder].total += weight;
-			if (unread) folders[folder].unread += weight;
-		}
+		if (row.starred) add("starred");
+		if (folder) add(folder);
 
 		if (row.folderId) {
 			const folderCount = customFolders[row.folderId] ?? { total: 0, unread: 0 };
@@ -60,18 +71,10 @@ export function buildMessageCounts(rows: MessageCountRow[]): MessageCounts {
 			customFolders[row.folderId] = folderCount;
 		}
 
-		if (!row.mailboxId) continue;
-
-		const mailboxCount = mailboxMap.get(row.mailboxId) ?? {
-			mailboxId: row.mailboxId,
-			total: 0,
-			unread: 0,
-			inbox: 0,
-		};
+		if (!mailboxCount) continue;
 		mailboxCount.total += weight;
 		if (unread) mailboxCount.unread += weight;
 		if (folder === "inbox") mailboxCount.inbox += weight;
-		mailboxMap.set(row.mailboxId, mailboxCount);
 	}
 
 	return {

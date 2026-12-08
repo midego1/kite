@@ -289,6 +289,7 @@
 		"src/lib/jmap/pointer-utils.ts",
 		"src/lib/mailboxes/delete-utils.ts",
 		"src/lib/mailboxes/scope-utils.ts",
+		"src/lib/mailboxes/mailbox-counts-utils.ts",
 		"src/lib/maintenance/pruning-utils.ts",
 		"src/lib/messages/attachment-flags-utils.ts",
 		"src/lib/messages/body-batch-utils.ts",

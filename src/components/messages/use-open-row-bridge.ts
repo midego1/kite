@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { Message } from "@/hooks/types";
 import { leavesList, MESSAGES_LEFT_VIEW_EVENT, neighbourAfterLeaving, type MessagesLeftView } from "./left-view-utils";
-import { readerAdvanceTarget } from "./reader-advance";
+import { publishListedMessages, readerAdvanceTarget } from "./reader-advance";
 import type { MessageSelectionControl } from "./types";
 
 type OpenRowBridgeOptions = {
@@ -45,6 +45,16 @@ export function useOpenRowBridge({
 	useEffect(() => {
 		latest.current = { rows, rowMessageIds, openMessageId, folder, folderId };
 	});
+	// The reader goes on only to a message among the loaded rows (`reader-advance.ts`).
+	useEffect(
+		() =>
+			publishListedMessages((messageId) =>
+				latest.current.rows.some(
+					(row) => row.id === messageId || latest.current.rowMessageIds(row).includes(messageId),
+				),
+			),
+		[],
+	);
 	useEffect(() => {
 		// Ends the watch of a leaving row that still holds the focus; a new change or the unmount ends it too.
 		let stopWatch = () => {};

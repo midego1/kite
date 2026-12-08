@@ -309,3 +309,42 @@ test("with nothing left to go on to, Move to trash in the reader empties the rea
 		await api.dispose();
 	}
 });
+
+test("under a search, Move to trash in the reader never opens a message the search does not show", async ({ page }) => {
+	const token = uniqueToken("srch");
+	const oldHit = await deliver(`Searched alpha ${token}`);
+	await oldHit.api.dispose();
+	await new Promise((resolve) => setTimeout(resolve, 1_100));
+	const miss = await deliver(`Searched beta ${token}`);
+	await miss.api.dispose();
+	await new Promise((resolve) => setTimeout(resolve, 1_100));
+	const { api, subject, id } = await deliver(`Searched alpha ${token}`);
+	try {
+		await page.goto(`/inbox?q=${encodeURIComponent(`alpha ${token}`)}`);
+		await expect(rows(page, miss.subject)).toHaveCount(0);
+		await expect(rows(page, oldHit.subject)).toHaveCount(1);
+		// Newer and Older walk the whole Inbox, so the open message's Older neighbour is one the search hides.
+		const neighbours = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				url.pathname === "/api/messages/navigation" &&
+				url.searchParams.get("messageId") === id &&
+				!url.searchParams.has("count")
+			);
+		});
+		await rows(page, subject).first().click();
+		await expect(page.getByRole("heading", { name: subject })).toBeVisible();
+		const { nextId } = (await (await neighbours).json()) as { nextId: string | null };
+		expect(nextId).toBeTruthy();
+		expect(nextId).not.toBe(oldHit.id);
+
+		await page.getByRole("button", { name: /^Move to trash/ }).click();
+		await expect.poll(() => statusOf(api, id)).toBe("trash");
+		await expect(page.getByText(EMPTY_READER)).toBeVisible();
+		await expect(page).not.toHaveURL(new RegExp(nextId!));
+		await expect(page.getByRole("heading", { name: miss.subject })).toHaveCount(0);
+		await expect(rows(page, oldHit.subject)).toHaveCount(1);
+	} finally {
+		await api.dispose();
+	}
+});

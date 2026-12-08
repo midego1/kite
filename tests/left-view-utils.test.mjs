@@ -25,7 +25,7 @@ await build({
 const { bulkActionLeftView, leavesList, neighbourAfterLeaving, readerAdvanceTargetOf } = await import(
 	pathToFileURL(join(outDir, "leftView.mjs")).href
 );
-const { publishReaderAdvance, readerAdvanceTarget } = await import(
+const { publishListedMessages, publishReaderAdvance, readerAdvanceTarget } = await import(
 	pathToFileURL(join(outDir, "readerAdvance.mjs")).href
 );
 
@@ -82,6 +82,7 @@ test("the reader goes on to the message Older opens, else the one Newer opens, e
 });
 
 test("only the open message's own published neighbours lead anywhere, and only while they are published", () => {
+	const withdrawList = publishListedMessages(() => true);
 	assert.equal(readerAdvanceTarget("a"), null);
 	const withdrawA = publishReaderAdvance("a", { previousId: "z", nextId: "b" });
 	assert.equal(readerAdvanceTarget("a"), "b");
@@ -95,4 +96,18 @@ test("only the open message's own published neighbours lead anywhere, and only w
 	assert.equal(readerAdvanceTarget("b"), "a");
 	withdrawB();
 	assert.equal(readerAdvanceTarget("b"), null);
+	withdrawList();
+});
+
+test("a neighbour the list does not show (a search, Unread only) closes the reader instead", () => {
+	const withdraw = publishReaderAdvance("a", { previousId: null, nextId: "hidden" });
+	// No list on screen: nothing to go on to.
+	assert.equal(readerAdvanceTarget("a"), null);
+	const withdrawList = publishListedMessages((id) => id === "shown");
+	assert.equal(readerAdvanceTarget("a"), null);
+	publishReaderAdvance("a", { previousId: null, nextId: "shown" });
+	assert.equal(readerAdvanceTarget("a"), "shown");
+	withdrawList();
+	assert.equal(readerAdvanceTarget("a"), null);
+	withdraw();
 });

@@ -24,6 +24,9 @@ Differences from upstream:
   is the same client-side address change and thread warm-up as opening it from the list (`useLeaveOpenMessage`), and
   the server's next neighbours request no longer returns the moved message because it has left the folder. While j or
   k presses are still queued, or before the neighbours have arrived, the reader closes instead of guessing.
+- Only to a message the list shows. Newer and Older walk the folder without the list's search, Unread only or search
+  by meaning, so the reader goes on only when the next message is among the list's loaded rows (or a message one of
+  them stands for, `useOpenRowBridge`) and closes otherwise: a second e must never archive mail the person never saw.
 - Only the reader's own actions advance (they mark the left-view event `fromReader`). A row's buttons, a selection,
   a drop on a folder and the phishing warning still close the reader, and Snooze and Block close it too.
 - The address is replaced, not pushed, so Back does not lead to the message that left. Undo puts the message back in

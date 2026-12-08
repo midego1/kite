@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from "@
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { createSignedInAccount, shareMailbox } from "./support/auto-read";
 import { apiContext, deliverInbound, setSendingSettings, uniqueToken } from "./support/helpers";
+import { chooseWindowOption, dockedComposer } from "./support/composer";
 
 // Attachments in the composer are chips that open: a click previews images (and PDFs, text) in the reader's
 // viewer and downloads the rest, and the "…" menu offers Preview, Download and Remove.
@@ -75,18 +76,10 @@ async function openMessage(page: Page, subject: string) {
 	await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 }
 
-/** The reply composer docked in the reader, not the floating window (which has a Minimize button). */
-function inlineComposer(page: Page) {
-	return page
-		.getByRole("main")
-		.getByRole("region", { name: "Compose message" })
-		.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
-}
-
 async function openReply(page: Page, subject: string) {
 	await openMessage(page, subject);
 	await page.getByRole("button", { name: /^Reply to Inline Sender/ }).click();
-	const composer = inlineComposer(page);
+	const composer = dockedComposer(page);
 	await expect(composer.getByRole("textbox", { name: "Message body" })).toBeFocused();
 	return composer;
 }
@@ -206,7 +199,7 @@ test("an attachment carried over by Forward opens from the forward composer", as
 	const subject = await deliverOne("Attach forward", true);
 	await openMessage(page, subject);
 	await page.keyboard.press("f");
-	const composer = inlineComposer(page);
+	const composer = dockedComposer(page);
 	await expect(composer.getByLabel("Subject")).toHaveValue(`Fwd: ${subject}`);
 
 	await expect(chip(composer)).toBeVisible();
@@ -224,9 +217,9 @@ test("the full composer shows the same chips for a forwarded file", async ({ pag
 	const subject = await deliverOne("Attach popout", true);
 	await openMessage(page, subject);
 	await page.keyboard.press("f");
-	const inline = inlineComposer(page);
+	const inline = dockedComposer(page);
 	await expect(chip(inline)).toBeVisible();
-	await inline.getByRole("button", { name: "Pop out composer" }).click();
+	await chooseWindowOption(inline, "Pop out composer");
 	const window = page.getByRole("region", { name: "Compose message" });
 	await expect(window.getByRole("button", { name: "Minimize composer" })).toBeVisible();
 	await chip(window).click();
@@ -313,7 +306,7 @@ test("the Cloudflare link notice and the Attach tooltip follow the From domain's
 		);
 		await page.reload();
 		await page.getByRole("button", { name: /^Reply to Inline Sender/ }).click();
-		const reply = inlineComposer(page);
+		const reply = dockedComposer(page);
 		await reply.locator('input[type="file"]').setInputFiles({
 			name: "big.zip",
 			mimeType: "application/zip",

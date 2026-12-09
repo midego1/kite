@@ -394,5 +394,19 @@ for (const [theme, night] of Object.entries(THEMES)) {
 			for (const fill of [color("--indigo"), own("--settings-ok"), color("--warn")])
 				atLeast(3, fill, track, "the progress fill");
 		}
+		// Import jobs are on the page's reading sheet, never in a dialog; the cards' fills are added here.
+		for (const paper of settingsPapers.filter((each) => each.name.startsWith("--glass-reader"))) {
+			// The deepest words on an import page are in a job's folder list: a chip fill for the import card and one for the
+			// job's card in it. The list adds none of its own, which would drop the night red to 4.2:1.
+			assert.match(settingsCss, /\.ui-card \.ui-list\s*\{\s*background-color:\s*transparent;/);
+			const nested = over(color("--chip"), over(color("--chip"), paper.color));
+			const folder = { name: `a job's folder list on ${paper.name}`, color: nested };
+			for (const ink of ["--warn", "--ink-2"]) atLeast(4.5, color(ink), folder, ink);
+			// A job's state pill sits on that same card.
+			const pill = (name, fill) => ({ name: `${name} on a job's card on ${paper.name}`, color: over(fill, nested) });
+			atLeast(4.5, own("--settings-ok"), pill("the done wash", own("--settings-ok-wash")), "done");
+			atLeast(4.5, color("--warn"), pill("--warn-wash", color("--warn-wash")), "failed");
+			atLeast(4.5, color("--caution"), pill("--caution-wash", color("--caution-wash")), "paused");
+		}
 	});
 }

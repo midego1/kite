@@ -53,6 +53,12 @@
 	--tw-ring-shadow: 0 0 transparent;
 }
 
+/* A list inside a card keeps its outline alone: on an import job it would be a third chip fill, under which the
+   night's red words fall short of 4.5:1. */
+:root[data-design="glass"] [data-area="settings"] .ui-card .ui-list {
+	background-color: transparent;
+}
+
 /* ---------- choices and files ---------- */
 
 :root[data-design="glass"] [data-area="settings"] .settings-choice {

@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { viaSearchQuery } from "@/lib/external-accounts/via-utils";
 import type { MailSearchContextValue } from "./types";
-import { isActiveNavPath } from "../nav-path-utils";
+import { isActiveNavPath } from "@/lib/utils";
 
 const MailSearchContext = createContext<MailSearchContextValue | null>(null);
 

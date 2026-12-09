@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { DragEvent, MouseEvent } from "react";
 import { useEffect, useState } from "react";
 
-import { cn } from "@/lib/utils";
+import { cn, isActiveNavPath } from "@/lib/utils";
 import { usePathname, useRouter } from "next/navigation";
 import { getMessageDragData } from "@/lib/messages/drag-utils";
 import { useKeyChanged } from "@/hooks/use-synced-state";
@@ -22,7 +22,6 @@ import {
 	RAIL_TOOLTIP_CLASS,
 	railBadgeLabel,
 } from "./sidebar-rail-utils";
-import { isActiveNavPath } from "./nav-path-utils";
 
 /** The route decides, unless the link says (a link with a search in its address cannot be told from the route). */
 function isNavLinkActive(link: NavLink, pathname: string): boolean {

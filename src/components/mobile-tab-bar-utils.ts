@@ -1,5 +1,5 @@
 import type { ModuleId } from "@/lib/modules/module-types";
-import { isActiveNavPath } from "./nav-path-utils";
+import { isActiveNavPath } from "@/lib/utils";
 
 /** The destinations the phone tab bar can show; `more` opens the mail menu instead of a route. */
 export type MobileTabId =

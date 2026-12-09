@@ -1,4 +1,4 @@
-import { isActiveNavPath } from "./nav-path-utils";
+import { isActiveNavPath } from "@/lib/utils";
 
 const primaryOnlyPrefixes = [
 	"/agent",

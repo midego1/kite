@@ -28,7 +28,7 @@ import { useSidebar } from "./sidebar-state";
 import { useGlass } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
 import { msg } from "@/lib/i18n/translator";
-import { isActiveNavPath } from "./nav-path-utils";
+import { isActiveNavPath } from "@/lib/utils";
 
 const compose = { href: "/compose", label: msg("New email"), icon: SquarePen, primary: true };
 

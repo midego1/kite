@@ -5,6 +5,11 @@ export function cn(...inputs: ClassValue[]) {
 	return twMerge(clsx(inputs));
 }
 
+/** Whether the page on screen is `href` or one of its subpages. */
+export function isActiveNavPath(pathname: string, href: string): boolean {
+	return pathname === href || pathname.startsWith(`${href}/`);
+}
+
 /**
  * What `/<([^>]+)>$/` would capture, found by index: the regex retries from every `<` and is quadratic on a long
  * run of them, and display names reach it unbounded from older or API-written rows.

@@ -33,7 +33,7 @@ import { moduleNavItems } from "@/lib/modules/nav-utils";
 import type { ModuleId } from "@/lib/modules/module-types";
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import type { NavItem, NavMode, NavSearchGroup, NavSection } from "./section-nav-types";
-import { isActiveNavPath } from "../nav-path-utils";
+import { isActiveNavPath } from "@/lib/utils";
 
 // The Settings and Admin menu and the page are separate rounded panels on the page background, like the inbox's
 // list and reader; on phones the menu is a sheet and the page fills the screen. `section-panel` is what the glass design

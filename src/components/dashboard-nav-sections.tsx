@@ -4,7 +4,7 @@
 
 import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { cn } from "@/lib/utils";
+import { cn, isActiveNavPath } from "@/lib/utils";
 import { NavItem } from "./components-nav";
 import type { NavLink } from "./components-nav-types";
 import type { DashboardNavSectionProps } from "./dashboard-nav-types";
@@ -13,7 +13,6 @@ import { RailMailboxList } from "./glass/rail-mailbox-list";
 import { SidebarAccountViews } from "./sidebar-account-views";
 import { SidebarAccounts } from "./sidebar-accounts";
 import { SidebarFooter } from "./sidebar-footer";
-import { isActiveNavPath } from "./nav-path-utils";
 
 export function NavHeader({ glass }: { glass: boolean }) {
 	return glass ? <RailHeader /> : <SidebarAccounts />;

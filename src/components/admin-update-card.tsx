@@ -17,7 +17,8 @@ import { BACKUP_HEALTH_QUERY } from "./admin-backup-health-query";
 import { DATABASE_SIZE_QUERY } from "./admin-database-size-query";
 import { BUILD_VERSION_LABEL } from "@/lib/build-version";
 
-const PENDING_PANEL_CLASS = "rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900";
+const PENDING_PANEL_CLASS =
+	"ui-notice ui-notice-warning rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900";
 const PENDING_BODY =
 	"Kite was updated, but these changes to the database have not been applied yet. Until they are, new email may not appear and some pages may fail.";
 
@@ -79,7 +80,7 @@ function PendingMigrations({
 
 function UpToDate({ summary }: { summary: string | null }) {
 	return (
-		<div role="status" className="flex items-start gap-3 rounded-lg border border-neutral-200 px-4 py-4">
+		<div role="status" className="ui-card flex items-start gap-3 rounded-lg border border-neutral-200 px-4 py-4">
 			<CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-green-600" aria-hidden="true" />
 			<div className="text-sm text-neutral-700">
 				{summary && <p className="font-medium">Database updated</p>}
@@ -163,7 +164,7 @@ export function AdminUpdateCard() {
 			/>
 			<CardContent className="space-y-5 pt-4">
 				{isCheckingMigrations && (
-					<div className="flex items-center gap-3 rounded-lg border border-neutral-200 px-4 py-4">
+					<div className="ui-card flex items-center gap-3 rounded-lg border border-neutral-200 px-4 py-4">
 						<Skeleton className="h-4 w-4 rounded-full" />
 						<Skeleton className="h-4 w-44" />
 					</div>
@@ -178,7 +179,7 @@ export function AdminUpdateCard() {
 				)}
 
 				{!isCheckingMigrations && !!unknown && (
-					<div className="flex items-center gap-3 rounded-lg border border-neutral-200 px-4 py-4 text-sm text-red-600">
+					<div className="ui-card flex items-center gap-3 rounded-lg border border-neutral-200 px-4 py-4 text-sm text-red-600">
 						<CircleX className="h-4 w-4 shrink-0" />
 						Deploy the matching Kite release before changing this database.
 					</div>

@@ -183,7 +183,7 @@ export default function BackupsPage() {
 			/>
 
 			<Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-				<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+				<DialogContent data-area="admin" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 					<DialogHeader>
 						<DialogTitle>Tables to back up</DialogTitle>
 						<DialogDescription>
@@ -239,14 +239,14 @@ export default function BackupsPage() {
 			{error && (
 				<p
 					role="alert"
-					className="rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
+					className="ui-notice ui-notice-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
 				>
 					{error instanceof Error ? error.message : "Backup operation failed"}
 				</p>
 			)}
 
 			{configuration && !configuration.configured && (
-				<Card className="border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a]">
+				<Card className="ui-notice ui-notice-warning border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a]">
 					<CardHeader>
 						<div className="flex items-start gap-3">
 							<AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
@@ -432,12 +432,12 @@ export default function BackupsPage() {
 				</CardContent>
 			</Card>
 
-			<section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+			<section className="ui-card overflow-hidden rounded-xl border border-neutral-200 bg-white">
 				<div className="flex items-center gap-3 border-b border-neutral-200 px-4 py-4">
 					<DatabaseBackup className="h-5 w-5 text-neutral-500" />
 					<h2 className="font-semibold text-neutral-900">Backup history</h2>
 				</div>
-				<div className="grid grid-cols-[1fr_110px_110px_170px_150px] gap-4 border-b border-neutral-200 bg-[#f6f8fc] px-4 py-2 text-xs font-medium text-neutral-500">
+				<div className="ui-table-head grid grid-cols-[1fr_110px_110px_170px_150px] gap-4 border-b border-neutral-200 bg-[#f6f8fc] px-4 py-2 text-xs font-medium text-neutral-500">
 					<span>File</span>
 					<span>Status</span>
 					<span>Size</span>

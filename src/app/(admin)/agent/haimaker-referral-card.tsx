@@ -16,7 +16,7 @@ export function HaimakerReferralCard() {
 	}
 
 	return (
-		<div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
+		<div className="ui-notice ui-notice-info space-y-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
 			<div>
 				<p className="font-medium text-neutral-900">Refer &amp; Earn</p>
 				<p className="mt-1 text-sm text-neutral-600">Give $50, get $20 with this referral.</p>

@@ -167,7 +167,7 @@ export function LeftoversCard({ overview, onChanged }: { overview: StorageOvervi
 	// Only the last run's reasons: a kept_reason on a row may be from an earlier run.
 	const kept = leftovers.lastRun ? keptReasonsText(leftovers.lastRun.kept) : "";
 	return (
-		<section aria-labelledby="storage-leftovers" className="rounded-xl border border-neutral-200 bg-white p-5">
+		<section aria-labelledby="storage-leftovers" className="ui-card rounded-xl border border-neutral-200 bg-white p-5">
 			<h2 id="storage-leftovers" className="text-lg font-semibold text-neutral-900">
 				Leftover copies
 			</h2>

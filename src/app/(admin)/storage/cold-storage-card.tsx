@@ -191,7 +191,7 @@ export function ColdStorageCard({ overview }: { overview: StorageOverview }) {
 	const jobFor = (objectClass: RoutableClass) => data?.jobs.find((job) => job.objectClass === objectClass);
 
 	return (
-		<section aria-labelledby="storage-cold" className="rounded-xl border border-neutral-200 bg-white p-5">
+		<section aria-labelledby="storage-cold" className="ui-card rounded-xl border border-neutral-200 bg-white p-5">
 			<h2 id="storage-cold" className="text-lg font-semibold text-neutral-900">
 				Cold storage
 			</h2>

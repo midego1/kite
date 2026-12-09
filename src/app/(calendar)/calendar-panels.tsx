@@ -17,6 +17,7 @@ import { moduleNavItems } from "@/lib/modules/nav-utils";
 import { cn } from "@/lib/utils";
 import { UpcomingSidebar } from "./upcoming-sidebar";
 import type { UpcomingSidebarProps } from "./upcoming-sidebar-types";
+import "./glass-calendar.css";
 
 /** Whether the upcoming events start open; below this width the week grid needs the room. */
 const UPCOMING_OPEN_QUERY = "(min-width: 1536px)";
@@ -80,7 +81,7 @@ export function CalendarPanels({
 							onClick={() => setStored(!open)}
 							aria-expanded={open}
 							aria-label={open ? "Hide upcoming events" : "Show upcoming events"}
-							className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-500 outline-none hover:bg-neutral-100 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-500 max-md:hidden pointer-coarse:h-11 pointer-coarse:w-11"
+							className="cal-tool flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-500 outline-none hover:bg-neutral-100 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-500 max-md:hidden pointer-coarse:h-11 pointer-coarse:w-11"
 						>
 							<PanelLeft className="h-4 w-4 rtl:-scale-x-100" aria-hidden="true" />
 						</button>
@@ -89,7 +90,10 @@ export function CalendarPanels({
 				{open && <UpcomingSidebar {...upcoming} />}
 			</SectionNavSheet>
 			<section
-				className={cn("@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white", SECTION_PANEL_CLASS)}
+				className={cn(
+					"cal-main @container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white",
+					SECTION_PANEL_CLASS,
+				)}
 			>
 				<div className={cn(PANEL_HEADER_CLASS, "gap-3 max-md:h-auto max-md:flex-wrap max-md:py-2")}>
 					<CalendarSectionTabs />
@@ -100,7 +104,7 @@ export function CalendarPanels({
 							aria-haspopup="dialog"
 							aria-expanded={sheetOpen}
 							aria-label="Upcoming events"
-							className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-500 outline-none hover:bg-neutral-100 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-500 md:hidden pointer-coarse:h-11 pointer-coarse:w-11"
+							className="cal-tool flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-500 outline-none hover:bg-neutral-100 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-500 md:hidden pointer-coarse:h-11 pointer-coarse:w-11"
 						>
 							<CalendarDays className="h-4 w-4" aria-hidden="true" />
 						</button>

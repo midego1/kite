@@ -39,7 +39,7 @@ export function AdminDatabaseSizeCard() {
 			/>
 			{size.limitBytes && (
 				<CardContent className="space-y-3 pt-4">
-					<div className="h-1.5 overflow-hidden rounded-full bg-neutral-100" aria-hidden>
+					<div className="admin-data h-1.5 overflow-hidden rounded-full bg-neutral-100" aria-hidden>
 						<div className={`h-full ${tone.bar}`} style={{ width: `${percent}%` }} />
 					</div>
 					{level !== "ok" && (

@@ -11,7 +11,6 @@ import { SuggestionCardMenu } from "./suggestion-card-menu";
 import type { CardSuggestion, ModuleSuggestionCard, SuggestionCardBodyProps } from "./suggestion-card-types";
 import { replyStatusText, summaryText, whyDetails } from "./suggestion-card-utils";
 import { PhishingBlock } from "./suggestion-phishing-block";
-import "@/app/glass-assistant.css";
 
 function WhyDisclosure({ suggestion }: { suggestion: CardSuggestion }) {
 	const [open, setOpen] = useState(false);

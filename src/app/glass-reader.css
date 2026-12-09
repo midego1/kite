@@ -599,3 +599,99 @@
 	max-width: 23rem;
 	margin-block-start: auto;
 }
+
+/* ---------- the assistant's palette and the command center ---------- */
+
+/* The command center and its For you card are part of every mail folder's first paint, so their rules are here, with
+   the app's stylesheet, and not in glass-assistant.css, which only the assistant's own pages and lazy parts download.
+   Inside `data-area="assistant"` the classic palette is remapped to the design's inks and fills, as the rail does for
+   its own (glass.css). */
+
+:root[data-design="glass"] [data-area="assistant"] {
+	/* Accents as small text: taken towards the ink, so they hold 4.5:1 on the lightest and darkest sheet. */
+	--area-accent: color-mix(in oklab, var(--indigo) 56%, var(--ink));
+	--area-warn: color-mix(in oklab, var(--warn) 62%, var(--ink));
+	--area-caution: color-mix(in oklab, var(--caution) 62%, var(--ink));
+	--color-neutral-50: var(--wash);
+	--color-neutral-100: var(--wash);
+	--color-neutral-200: var(--hair);
+	--color-neutral-300: var(--hair-strong);
+	--color-neutral-400: var(--ink-2);
+	--color-neutral-500: var(--ink-2);
+	--color-neutral-600: var(--ink-2);
+	--color-neutral-700: var(--ink);
+	--color-neutral-800: var(--ink);
+	--color-neutral-900: var(--ink);
+	--color-neutral-950: var(--ink);
+	--color-blue-50: var(--wash);
+	--color-blue-100: var(--wash);
+	--color-blue-200: var(--hair);
+	--color-blue-600: var(--area-accent);
+	--color-blue-700: var(--area-accent);
+	--color-blue-800: var(--area-accent);
+	--color-blue-900: var(--area-accent);
+	--color-red-50: var(--warn-wash);
+	--color-red-100: var(--warn-wash);
+	--color-red-200: color-mix(in srgb, var(--warn) 35%, transparent);
+	--color-red-300: color-mix(in srgb, var(--warn) 55%, transparent);
+	--color-red-600: var(--area-warn);
+	--color-red-700: var(--area-warn);
+	--color-red-800: var(--area-warn);
+	--color-red-900: var(--area-warn);
+	--color-amber-50: var(--caution-wash);
+	--color-amber-100: var(--caution-wash);
+	--color-amber-200: color-mix(in srgb, var(--caution) 35%, transparent);
+	--color-amber-700: var(--area-caution);
+	--color-amber-800: var(--area-caution);
+	--color-amber-900: var(--area-caution);
+}
+
+/* Every card in the command center, those of modules too: the glass shape and the pane's neutral fills (the title's
+   icon box, hairlines, hover), while a module's card keeps its own text and accent colours. Where the glass reader
+   draws For you as a floating card it is outside the command center, and keeps that shape. */
+:root[data-design="glass"] [data-command-center] .cc-card {
+	--color-blue-50: var(--wash);
+	--color-neutral-200: var(--hair);
+	border-color: var(--hair);
+	border-radius: var(--r-float);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-command-center] .cc-empty-icon,
+:root[data-design="glass"] [data-area="assistant"] .cc-empty-icon {
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-stat {
+	border-color: var(--hair);
+	border-radius: var(--r-float);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-stat:hover {
+	border-color: var(--hair-strong);
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-tile {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	box-shadow: none;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-tile:hover {
+	background-color: var(--chip-hover);
+}
+
+:root[data-design="glass"] [data-area="assistant"] :is(.cc-stat, .cc-tile):focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 2px;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .cc-key {
+	border-color: var(--hair-strong);
+	border-radius: var(--r-key);
+	background-color: var(--key-fill);
+	box-shadow: none;
+}

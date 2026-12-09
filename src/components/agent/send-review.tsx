@@ -7,7 +7,6 @@ import { htmlToPlainText } from "@/components/compose/rich-text-utils";
 import { withConfirmed } from "@/components/compose/suppressed-recipients-utils";
 import { DRAFT_CHANGED_ERROR } from "@/lib/agent/approvals/snapshot-utils";
 import type { SendReviewProps } from "./send-review-types";
-import "@/app/glass-assistant.css";
 
 /** Who wrote the draft, and the recipients the user has never written to or saved (upstream Mailflare #225). */
 function ReviewNotices({ unfamiliarRecipients }: { unfamiliarRecipients: string[] }) {

@@ -5,7 +5,6 @@ import { SUCCESS_TEXT_CLASS, WARNING_TEXT_CLASS } from "@/components/notice-styl
 import { CardIcon } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import type { CommandCenterTone } from "./command-center-types";
-import "@/app/glass-assistant.css";
 
 /**
  * A card of the command center: the muted fill one step up from the pane (the page's own panel fill, so it
@@ -125,6 +124,7 @@ export function CommandCenterCard({
 	children,
 	testId,
 	className,
+	area,
 }: {
 	title: string;
 	icon?: LucideIcon;
@@ -134,11 +134,13 @@ export function CommandCenterCard({
 	children: ReactNode;
 	testId?: string;
 	className?: string;
+	/** Set by the command center's own cards, never by a module's: the glass design recolours what is inside. */
+	area?: "assistant";
 }) {
 	return (
 		<section
 			aria-label={title}
-			data-area="assistant"
+			data-area={area}
 			data-testid={testId}
 			className={cn(COMMAND_CENTER_CARD_CLASS, className)}
 		>

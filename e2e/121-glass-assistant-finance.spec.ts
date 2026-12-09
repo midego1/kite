@@ -143,6 +143,15 @@ test("the command center and the reader's suggestion card are drawn in glass", a
 	await expect(actions).toHaveClass(/cc-card/);
 	expect(await style(actions, "border-top-left-radius")).toBe("14px");
 	await expect(actions.locator(".cc-tile").first()).toHaveCSS("border-top-left-radius", "10px");
+	await expect(actions).toHaveAttribute("data-area", "assistant");
+	// A module's card sits among them in the same shape, outside the assistant's palette.
+	for (const id of ["command-center-today", "command-center-renewals"]) {
+		const card = center.getByTestId(id);
+		await expect(card).toBeVisible({ timeout: 60_000 });
+		await expect(card).toHaveCSS("border-top-left-radius", "14px");
+		expect(await card.evaluate((element) => element.closest("[data-area]"))).toBeNull();
+		expect(await token(card, "--area-accent")).toBe("");
+	}
 
 	await page.goto(`/inbox/${replyId}`);
 	const suggestion = page.locator("[data-suggestion-card]");
@@ -262,6 +271,32 @@ test("on a phone the assistant fills the screen and Money Watch does not scroll 
 	expect(box.width).toBe(390);
 	expect(errors).toEqual([]);
 	await page.context().close();
+});
+
+/** Whether a stylesheet with a rule naming `marker` is in the document. */
+const hasRule = (page: Page, marker: string) =>
+	page.evaluate(
+		(name) =>
+			[...document.styleSheets].some((sheet) => [...sheet.cssRules].some((rule) => rule.cssText.includes(name))),
+		marker,
+	);
+/** glass-assistant.css and glass-finance.css, each by a rule that is in no other stylesheet. */
+const hasAssistantStylesheet = (page: Page) => hasRule(page, ".agent-head");
+const hasFinanceStylesheet = (page: Page) => hasRule(page, ".money-tabs");
+
+test("a mail folder loads neither area's stylesheet until the assistant is opened", async ({ browser }) => {
+	for (const design of ["classic", "glass"] as const) {
+		const { page } = await openPage(browser, { design });
+		await page.goto("/inbox");
+		await expect(page.getByTestId("command-center-for-you")).toBeVisible({ timeout: 60_000 });
+		// The composer's code arrives on its own after the folder does; give it and the rest the time to.
+		await page.waitForLoadState("networkidle");
+		expect(await hasAssistantStylesheet(page), design).toBe(false);
+		expect(await hasFinanceStylesheet(page), design).toBe(false);
+		await openAssistant(page);
+		await expect.poll(() => hasAssistantStylesheet(page), { message: design }).toBe(true);
+		await page.context().close();
+	}
 });
 
 test("the classic design has none of it", async ({ browser }) => {

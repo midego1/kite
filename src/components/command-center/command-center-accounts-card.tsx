@@ -32,6 +32,7 @@ export function CommandCenterAccountsCard({ accounts }: { accounts: AccountLine[
 	const t = useT();
 	return (
 		<CommandCenterCard
+			area="assistant"
 			title={t("Accounts")}
 			icon={Link2}
 			action={{ ...CONNECTED_ACCOUNTS, label: t(CONNECTED_ACCOUNTS.label) }}

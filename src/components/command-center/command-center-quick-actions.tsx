@@ -46,7 +46,7 @@ function QuickActionTile({ action }: { action: QuickAction }) {
 export function CommandCenterQuickActions({ actions, wide }: { actions: QuickAction[]; wide: boolean }) {
 	const t = useT();
 	return (
-		<CommandCenterCard title={t("Quick actions")} icon={Zap} className={cn(wide && "@2xl:col-span-2")}>
+		<CommandCenterCard area="assistant" title={t("Quick actions")} icon={Zap} className={cn(wide && "@2xl:col-span-2")}>
 			<div className={cn("grid gap-2 @md:grid-cols-2", wide && "@2xl:grid-cols-4")}>
 				{actions.map((action) => (
 					<QuickActionTile key={action.id} action={action} />

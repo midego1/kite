@@ -19,3 +19,24 @@ export function moduleNavItems(
 		)
 		.sort((a, b) => a.order - b.order);
 }
+
+/** Where modules declare the pages the mail menu can list. */
+const MAIL_MENU_PLACEMENTS: readonly ModuleNavPlacement[] = ["mailbox-selector", "sidebar", "account-menu"];
+
+/**
+ * The pages of the modules that are on, for the mail menu, one entry each. A module that declares one page in two
+ * places is listed once, with the later entry (the one that can have a count). `pinned` pages are always listed;
+ * `rest` only while the command palette has no key.
+ */
+export function mailMenuItems(
+	manifests: readonly Pick<ModuleManifest, "id" | "nav">[],
+	enabled?: readonly ModuleId[],
+): { pinned: ModuleNavEntry[]; rest: ModuleNavEntry[] } {
+	const items = MAIL_MENU_PLACEMENTS.flatMap((placement) => moduleNavItems(manifests, placement, enabled));
+	const pinned = new Set(items.filter((item) => item.pinned).map((item) => item.href));
+	const unique = [...new Map(items.map((item) => [item.href, item])).values()];
+	return {
+		pinned: unique.filter((item) => pinned.has(item.href)),
+		rest: unique.filter((item) => !pinned.has(item.href)),
+	};
+}

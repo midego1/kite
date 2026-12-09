@@ -152,7 +152,7 @@ export function ApiKeysSettings() {
 								New API key
 							</Button>
 						</DialogTrigger>
-						<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+						<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 							<DialogHeader>
 								<DialogTitle>{newKey ? "API key created" : "Create API key"}</DialogTitle>
 								<DialogDescription>
@@ -273,8 +273,8 @@ export function ApiKeysSettings() {
 								</form>
 							)}
 							{newKey && (
-								<div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
-									<code className="block break-all rounded bg-white p-2 text-xs">{newKey}</code>
+								<div className="ui-notice ui-notice-info space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
+									<code className="settings-code block break-all rounded bg-white p-2 text-xs">{newKey}</code>
 									{createdMcpAllowed && <McpAgentInstructions mode="mail" apiKey={newKey} />}
 									<div className="flex gap-2">
 										<Button
@@ -344,7 +344,7 @@ function ApiKeyRows({
 		<List>
 			{keys.map((key) => (
 				<ListRow key={key.id} className="px-4 py-3">
-					<span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
+					<span className="settings-tile flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
 						<KeyRound className="h-4 w-4" />
 					</span>
 					<span className="min-w-0 flex-1 space-y-1">

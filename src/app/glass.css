@@ -558,13 +558,6 @@
 	--glass-border-neutral-500: var(--ink-2);
 }
 
-/* An unchecked switch keeps its pale classic track, which on its own is lost against the glass: it gets an edge.
-   `outline`, so the focus ring (a shadow) is still drawn. */
-:is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet] [role="switch"][data-state="unchecked"] {
-	outline: 1px solid var(--mark);
-	outline-offset: -1px;
-}
-
 /* The surface lies on its own layer under the content, so the blur does not turn the sheet into the containing
    block of the fixed menus and overlays inside it. */
 :is(:root[data-design="glass"], [data-glass-scope]) [data-glass-sheet]::before {

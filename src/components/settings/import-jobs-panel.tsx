@@ -146,11 +146,11 @@ export function ImportJobsPanel({ refreshKey }: { refreshKey: number }) {
 					continues.
 				</p>
 			</div>
-			<div className="space-y-3 rounded-xl border border-neutral-200 bg-white p-5">
+			<div className="ui-card space-y-3 rounded-xl border border-neutral-200 bg-white p-5">
 				{error && (
 					<p
 						role="alert"
-						className="rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
+						className="ui-notice ui-notice-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
 					>
 						{error}
 					</p>
@@ -159,7 +159,7 @@ export function ImportJobsPanel({ refreshKey }: { refreshKey: number }) {
 					const percent = getImportJobPercent(job);
 					const rate = formatRate(job);
 					return (
-						<div key={job.id} className="space-y-2 rounded-xl border border-neutral-200 p-4">
+						<div key={job.id} className="ui-card space-y-2 rounded-xl border border-neutral-200 p-4">
 							<div className="flex flex-wrap items-center justify-between gap-2">
 								<div className="min-w-0">
 									<p className="truncate text-sm font-medium text-neutral-900">
@@ -176,7 +176,10 @@ export function ImportJobsPanel({ refreshKey }: { refreshKey: number }) {
 									</p>
 								</div>
 								<div className="flex items-center gap-2">
-									<span className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusStyles[job.status]}`}>
+									<span
+										data-status={job.status}
+										className={`settings-status rounded-full px-2.5 py-1 text-xs font-medium ${statusStyles[job.status]}`}
+									>
 										{statusLabels[job.status]}
 									</span>
 									{isPausedImportJob(job) && (
@@ -213,15 +216,18 @@ export function ImportJobsPanel({ refreshKey }: { refreshKey: number }) {
 									)}
 								</div>
 							</div>
-							<div className="h-1.5 overflow-hidden rounded-full bg-neutral-100">
+							<div className="settings-progress h-1.5 overflow-hidden rounded-full bg-neutral-100">
 								<div
+									data-status={job.status}
 									className={`h-full transition-[width] ${job.status === "failed" ? "bg-red-500" : job.status === "completed" ? "bg-green-500" : "bg-blue-600"}`}
 									style={{ width: `${percent}%` }}
 								/>
 							</div>
 							<ImportJobFolders job={job} />
 							{job.lastError && (
-								<p className={`text-xs ${isImportConfirmed(job.lastError) ? "text-neutral-500" : "text-red-600"}`}>
+								<p
+									className={`text-xs ${isImportConfirmed(job.lastError) ? "text-neutral-500" : "settings-error text-red-600"}`}
+								>
 									{job.lastError}
 								</p>
 							)}

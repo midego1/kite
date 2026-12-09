@@ -66,7 +66,7 @@ export function MailboxSignatureForm() {
 				<div className="space-y-2">
 					<p className="text-xs font-medium text-neutral-500">Preview</p>
 					<div
-						className="rounded-md border border-neutral-200 bg-white p-4 text-sm text-neutral-900"
+						className="settings-inset rounded-md border border-neutral-200 bg-white p-4 text-sm text-neutral-900"
 						dangerouslySetInnerHTML={{ __html: signatureToHtml(signature) }}
 					/>
 				</div>

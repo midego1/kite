@@ -345,6 +345,72 @@ test("no other glass stylesheet redefines a token of glass.css", async () => {
 	}
 });
 
+// The switches and checkboxes of glass-ui.css: indigo when on, with the knob or tick in the field's focus fill; the off
+// switch is a hairline track edged by the mark colour, which holds 3:1 on every sheet (above), as does the indigo.
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+
+	test(`${theme}: a switch's knob and a checkbox's tick stand out at 3:1, on and off`, () => {
+		atLeast(3, color("--field-focus"), { name: "--indigo", color: color("--indigo") }, "the knob and tick");
+		// A dialog or menu is the float sheet; a page is a list or reader sheet, with or without the card's fill.
+		for (const paper of papers(night)) {
+			const track = { name: `the off track on ${paper.name}`, color: over(color("--hair-strong"), paper.color) };
+			atLeast(3, color(night ? "--ink" : "--field-focus"), track, "the off knob");
+		}
+	});
+}
+
+// Settings' own blocks (glass-settings.css): warning words straight on a page or dialog, and the import jobs' states.
+const settingsCss = (await readFile(join(root, "src/components/settings/glass-settings.css"), "utf8")).replace(
+	/\/\*[\s\S]*?\*\//g,
+	"",
+);
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+	const own = (name) => {
+		const found = flatten(settingsCss)
+			.filter((rule) => night || !rule.selector.includes(".dark"))
+			.flatMap((rule) => [...rule.body.matchAll(new RegExp(`${name}:\\s*([^;]+);`, "g"))]);
+		assert.ok(found.length, name);
+		return parseColor(found.at(-1)[1].trim());
+	};
+
+	test(`${theme}: Settings' warnings and import states stay readable`, () => {
+		// A Settings page is the panel's reading sheet and its dialogs float; the mail list's row fills never occur.
+		const settingsPapers = papers(night).filter(
+			(paper) => /--glass-(reader|float)/.test(paper.name) && !paper.name.startsWith("--row-"),
+		);
+		assert.ok(settingsPapers.length);
+		for (const paper of settingsPapers) {
+			for (const ink of ["--warn", "--caution"]) atLeast(4.5, color(ink), paper, ink);
+			const on = (name, fill) => ({ name: `${name} on ${paper.name}`, color: over(fill, paper.color) });
+			atLeast(4.5, own("--settings-ok"), on("the done wash", own("--settings-ok-wash")), "done");
+			atLeast(4.5, color("--warn"), on("--warn-wash", color("--warn-wash")), "failed");
+			atLeast(4.5, color("--caution"), on("--caution-wash", color("--caution-wash")), "paused");
+			const track = on("the progress track", color("--hair"));
+			for (const fill of [color("--indigo"), own("--settings-ok"), color("--warn")])
+				atLeast(3, fill, track, "the progress fill");
+		}
+		// Import jobs are on the page's reading sheet, never in a dialog; the cards' fills are added here.
+		for (const paper of settingsPapers.filter((each) => each.name.startsWith("--glass-reader"))) {
+			// The deepest words on an import page are in a job's folder list: a chip fill for the import card and one for the
+			// job's card in it. The list adds none of its own, which would drop the night red to 4.2:1.
+			assert.match(settingsCss, /\.ui-card \.ui-list\s*\{\s*background-color:\s*transparent;/);
+			const nested = over(color("--chip"), over(color("--chip"), paper.color));
+			const folder = { name: `a job's folder list on ${paper.name}`, color: nested };
+			for (const ink of ["--warn", "--ink-2"]) atLeast(4.5, color(ink), folder, ink);
+			// A job's state pill sits on that same card.
+			const pill = (name, fill) => ({ name: `${name} on a job's card on ${paper.name}`, color: over(fill, nested) });
+			atLeast(4.5, own("--settings-ok"), pill("the done wash", own("--settings-ok-wash")), "done");
+			atLeast(4.5, color("--warn"), pill("--warn-wash", color("--warn-wash")), "failed");
+			atLeast(4.5, color("--caution"), pill("--caution-wash", color("--caution-wash")), "paused");
+		}
+	});
+}
+
 // The assistant and Money Watch draw accents as small text: each is its token mixed towards the ink, on the sheets,
 // their fills, the wash behind a chip and the accent's own notice wash. The assistant's remap is in glass-reader.css,
 // because the command center draws with it on every mail folder.

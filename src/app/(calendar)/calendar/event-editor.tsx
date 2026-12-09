@@ -45,7 +45,7 @@ export function EventEditor({ session, sender, busy, onWriting, onChanged, onDis
 	}, [session.key]);
 	const work = (action: "save" | "delete" | null, key = session.key) => {
 		if (shown.current === key) setPending(action);
-		onWriting(action !== null);
+		onWriting(action === null ? -1 : 1);
 	};
 	const finish = (key: number) => {
 		onChanged();

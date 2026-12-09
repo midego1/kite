@@ -35,8 +35,8 @@ export default function CalendarPage() {
 	const [visibleDate, setVisibleDate] = useState(() => new Date());
 	const [view, setView] = useState<CalendarView>("week");
 	const [subscribeOpen, setSubscribeOpen] = useState(false);
-	// A save or delete from the editor, which runs on if the dialog is closed meanwhile.
-	const [writing, setWriting] = useState(false);
+	// Saves and deletes still out, which can overlap and outlive the editor.
+	const [writes, setWrites] = useState(0);
 	const router = useRouter();
 	const eventFromUrl = useSearchParams().get("event");
 	const openedEventFromUrl = useRef<string | null>(null);
@@ -52,8 +52,13 @@ export default function CalendarPage() {
 		[view, visibleDate],
 	);
 	const { events, storedRows, loading, reload, showTimes } = useCalendarEvents(today, visibleDate);
-	const { store, gestures, saving } = useEventGestures({ sender: selectedMailbox, showTimes, reload, writing });
-	const busy = saving || writing;
+	const { store, gestures, saving } = useEventGestures({
+		sender: selectedMailbox,
+		showTimes,
+		reload,
+		writing: writes > 0,
+	});
+	const busy = saving || writes > 0;
 	const { session, openNew, openEvent, dismiss } = useEventEditor(visibleDate);
 
 	const urlActionPending = useCalendarUrlActions(setVisibleDate, openNew);
@@ -129,7 +134,7 @@ export default function CalendarPage() {
 					session={session}
 					sender={selectedMailbox}
 					busy={busy}
-					onWriting={setWriting}
+					onWriting={(change) => setWrites((count) => Math.max(0, count + change))}
 					onChanged={reload}
 					onDismissed={dismiss}
 				/>

@@ -26,7 +26,8 @@ const MAIL_MENU_PLACEMENTS: readonly ModuleNavPlacement[] = ["mailbox-selector",
 /**
  * The pages of the modules that are on, for the mail menu, one entry each. A module that declares one page in two
  * places is listed once, with the later entry (the one that can have a count), which is `pinned` when any of its
- * entries is. `pinned` pages are always listed; `rest` only while the command palette has no key.
+ * entries is and covers the `currentOn` pages of whichever entry names them. `pinned` pages are always listed; `rest`
+ * only while the command palette has no key.
  */
 export function mailMenuItems(
 	manifests: readonly Pick<ModuleManifest, "id" | "nav">[],
@@ -35,7 +36,13 @@ export function mailMenuItems(
 	const items = MAIL_MENU_PLACEMENTS.flatMap((placement) => moduleNavItems(manifests, placement, enabled));
 	const byHref = new Map<string, ModuleNavEntry>();
 	for (const item of items) {
-		byHref.set(item.href, { ...item, pinned: item.pinned || byHref.get(item.href)?.pinned });
+		const kept = byHref.get(item.href);
+		const currentOn = item.currentOn ?? kept?.currentOn;
+		byHref.set(item.href, {
+			...item,
+			pinned: item.pinned || kept?.pinned,
+			...(currentOn && { currentOn }),
+		});
 	}
 	const unique = [...byHref.values()];
 	return { pinned: unique.filter((item) => item.pinned), rest: unique.filter((item) => !item.pinned) };

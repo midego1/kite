@@ -367,6 +367,78 @@ test("a save still going does not hold the next event's editor", async ({ browse
 	expect(errors).toEqual([]);
 });
 
+test("the grid stays held until the last of two overlapping saves has ended", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await openWeek(page);
+	await createEvent(page, "Alpha", "2027-03-11T09:00", "2027-03-11T10:00");
+	await createEvent(page, "Beta", "2027-03-11T13:00", "2027-03-11T14:00");
+	// Each PATCH waits for its own release, in the order the saves started.
+	const releases: Array<() => void> = [];
+	await page.route("**/api/calendar/events/*", async (route) => {
+		if (route.request().method() === "PATCH") await new Promise<void>((resolve) => releases.push(resolve));
+		await route.continue();
+	});
+	await block(page, "Alpha").click();
+	const dialog = editor(page, "Edit event");
+	await dialog.getByLabel("Event name").fill("Alpha two");
+	await dialog.getByRole("button", { name: "Save" }).click();
+	await expect(dialog.getByRole("button", { name: "Saving..." })).toBeDisabled();
+	// Another event opens in the same dialog while the first save is out, and is saved too.
+	await block(page, "Beta").dispatchEvent("click");
+	await expect(dialog.getByLabel("Event name")).toHaveValue("Beta");
+	await dialog.getByLabel("Event name").fill("Beta two");
+	await dialog.getByRole("button", { name: "Save" }).click();
+	await expect.poll(() => releases.length).toBe(2);
+	releases[0]();
+	await expect(block(page, "Alpha two")).toBeVisible();
+	// The first save has ended, the second has not: dragging stays off.
+	await expect(block(page, "Alpha two")).toHaveAttribute("draggable", "false");
+	releases[1]();
+	await expect(block(page, "Beta two")).toBeVisible();
+	await expect(block(page, "Beta two")).toHaveAttribute("draggable", "true");
+	expect(errors).toEqual([]);
+});
+
+test("a delete still going and a save in the next editor hold the grid until both end", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await openWeek(page);
+	await createEvent(page, "Gamma", "2027-03-12T09:00", "2027-03-12T10:00");
+	await createEvent(page, "Delta", "2027-03-12T13:00", "2027-03-12T14:00");
+	let releaseDelete = () => {};
+	let releaseSave = () => {};
+	const heldDelete = new Promise<void>((resolve) => (releaseDelete = resolve));
+	const heldSave = new Promise<void>((resolve) => (releaseSave = resolve));
+	await page.route("**/api/calendar/events/*", async (route) => {
+		const method = route.request().method();
+		if (method === "DELETE") await heldDelete;
+		if (method === "PATCH") await heldSave;
+		await route.continue();
+	});
+	await block(page, "Gamma").click();
+	await editor(page, "Edit event").getByRole("button", { name: "Delete" }).click();
+	await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+	// The dialog closes while the delete is out, so its editor is gone before the next one opens.
+	await editor(page, "Edit event").getByRole("button", { name: "Close event editor" }).click();
+	await expect(editor(page, "Edit event")).toHaveCount(0);
+	await block(page, "Delta").click();
+	const dialog = editor(page, "Edit event");
+	await dialog.getByLabel("Event name").fill("Delta two");
+	await dialog.getByRole("button", { name: "Save" }).click();
+	await expect(dialog.getByRole("button", { name: "Saving..." })).toBeDisabled();
+	releaseDelete();
+	await expect(block(page, "Gamma")).toHaveCount(0);
+	// The delete has ended, the save has not: the grid stays held.
+	await expect(page.getByRole("button", { name: "New event" })).toBeDisabled();
+	await expect(block(page, "Delta")).toHaveAttribute("draggable", "false");
+	releaseSave();
+	await expect(block(page, "Delta two")).toBeVisible();
+	await expect(page.getByRole("button", { name: "New event" })).toBeEnabled();
+	await expect(block(page, "Delta two")).toHaveAttribute("draggable", "true");
+	expect(errors).toEqual([]);
+});
+
 test("a booking save still going does not hold or close the editor opened next", async ({ browser }) => {
 	test.setTimeout(120_000);
 	const { page, errors } = await openPage(browser);

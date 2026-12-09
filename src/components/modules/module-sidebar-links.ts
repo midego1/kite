@@ -24,6 +24,7 @@ export function useModuleSidebarLinks(listRest: boolean): { pinned: NavLink[]; r
 		label: t(item.label),
 		icon: resolveNavIcon(item.icon),
 		count: counts[item.id],
+		currentOn: item.currentOn?.filter((href) => !rest.some((other) => other.href === href)),
 	});
 	return { pinned: items.pinned.map(toLink), rest: rest.map(toLink) };
 }

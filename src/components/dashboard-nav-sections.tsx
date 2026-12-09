@@ -64,7 +64,12 @@ export function NavPinned({ minimal, links, children }: { minimal: boolean; link
 					// Saying it is active also gives it `aria-current` in the classic design.
 					<NavItem
 						key={link.href}
-						link={{ ...link, active: pathname === link.href || pathname.startsWith(`${link.href}/`) }}
+						link={{
+							...link,
+							active: [link.href, ...(link.currentOn ?? [])].some(
+								(href) => pathname === href || pathname.startsWith(`${href}/`),
+							),
+						}}
 					/>
 				))}
 				{rule}

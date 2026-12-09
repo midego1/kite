@@ -86,6 +86,9 @@ for (const design of DESIGNS) {
 		await row(page, "Calendar").click();
 		await expect(page).toHaveURL(/\/calendar/);
 		await expectCurrent(page, "Calendar");
+		// Bookings is a tab of the Calendar section.
+		await page.goto("/booking");
+		await expectCurrent(page, "Calendar");
 		await row(page, "Drive").click();
 		await expect(page).toHaveURL(/\/drive$/);
 		await expectCurrent(page, "Drive");
@@ -113,6 +116,10 @@ for (const design of DESIGNS) {
 			await expect(row(page, name)).toBeVisible();
 		}
 		await expect(page.locator('[data-reorder-id="/drive"], [data-reorder-id="/calendar"]')).toHaveCount(0);
+		// Here Bookings has a row of its own, which is then the one that is current.
+		await page.goto("/booking");
+		await expect(row(page, "Calendar")).toBeVisible();
+		await expectCurrent(page, null);
 		await page.context().close();
 	});
 

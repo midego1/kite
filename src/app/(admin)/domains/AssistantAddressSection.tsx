@@ -111,7 +111,7 @@ export default function AssistantAddressSection({ domain }: { domain: Domain }) 
 			</p>
 			{!canHost && <p className="mt-2 text-xs text-[#8a4b0a] dark:text-[#d4a35a]">{NOT_READY}</p>}
 			{address ? (
-				<div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 px-3 py-2">
+				<div className="ui-card mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 px-3 py-2">
 					<span className="flex-1 truncate font-mono text-sm text-neutral-900">{address.address}</span>
 					<Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => toggle(!address.enabled)}>
 						{address.enabled ? "Disable" : "Enable"}

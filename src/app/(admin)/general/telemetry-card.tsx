@@ -110,7 +110,7 @@ export function TelemetryCard() {
 					cannot remove; on Node/Docker the collector sees your server’s IP address.{" "}
 					{telemetryCollectorLogging(endpoint)}
 				</p>
-				<div className="space-y-2 rounded-lg bg-neutral-50 p-4">
+				<div className="ui-setting-row space-y-2 rounded-lg bg-neutral-50 p-4">
 					<p className="font-medium text-neutral-900">Exactly what is sent</p>
 					<ul className="space-y-1">
 						{TELEMETRY_FIELDS.map(({ key, description }) => (

@@ -2403,6 +2403,20 @@ const SHOTS: Shot[] = [
 				.last();
 		},
 	},
+	{
+		// Admin in the new design: its menu and cards as glass over the same sky as the mail.
+		name: "2026-12-08-glass-admin",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/storage?inbox=glass");
+			await expect(page.getByRole("heading", { level: 1, name: "Storage" })).toBeVisible();
+			await expect(page.getByRole("region", { name: "Stores" }).getByRole("button", { name: "Add store" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

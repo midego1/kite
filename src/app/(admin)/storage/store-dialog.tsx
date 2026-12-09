@@ -86,7 +86,7 @@ export function StoreDialog({ store, onClose, onSaved }: Props) {
 	const fields = { ...dialog, store };
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className={DIALOG_CLASS}>
+			<DialogContent data-area="admin" className={DIALOG_CLASS}>
 				<DialogHeader>
 					<DialogTitle>{dialog.editing ? "Edit store" : "Add store"}</DialogTitle>
 					<DialogDescription>
@@ -128,7 +128,7 @@ export function DirectUploadsDialog({ onClose, onSaved }: Omit<Props, "store">) 
 	const bucket = dialog.form.bucket.trim() || "your bucket";
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className={DIALOG_CLASS}>
+			<DialogContent data-area="admin" className={DIALOG_CLASS}>
 				<DialogHeader>
 					<DialogTitle>Enable direct uploads</DialogTitle>
 					<DialogDescription>

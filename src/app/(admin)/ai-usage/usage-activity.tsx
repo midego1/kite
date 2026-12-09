@@ -230,7 +230,7 @@ export function UsageActivity({ report, loading, onFiltersChange, onPageChange }
 							return (
 								<Fragment key={row.id}>
 									<tr
-										className={cn("cursor-pointer hover:bg-[#f2f6fc]", open && "bg-[#f6f8fc]")}
+										className={cn("admin-row cursor-pointer hover:bg-[#f2f6fc]", open && "admin-row-open bg-[#f6f8fc]")}
 										onClick={() => setExpanded(open ? null : row.id)}
 									>
 										<td className="px-2 py-2.5">
@@ -269,7 +269,7 @@ export function UsageActivity({ report, loading, onFiltersChange, onPageChange }
 										<td className="px-4 py-2.5 text-end tabular-nums">{costText(row)}</td>
 									</tr>
 									{open && (
-										<tr id={detailsId} className="bg-[#f6f8fc]">
+										<tr id={detailsId} className="admin-row-open bg-[#f6f8fc]">
 											<td />
 											<td colSpan={7} className="px-3 pb-4 pt-1">
 												<RowDetails row={row} detailsRecorded={report.detailsRecorded} />

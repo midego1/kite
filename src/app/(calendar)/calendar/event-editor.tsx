@@ -40,15 +40,12 @@ export function EventEditor({ session, sender, busy, onWriting, onChanged, onDis
 	}
 	// A save or delete answers the event it started on: it neither closes nor frees one opened meanwhile.
 	const shown = useRef(session.key);
-	const writes = useRef(0);
 	useLayoutEffect(() => {
 		shown.current = session.key;
 	}, [session.key]);
 	const work = (action: "save" | "delete" | null, key = session.key) => {
 		if (shown.current === key) setPending(action);
-		// A second save can start while the first is out, so the grid is held until the last one has ended.
-		writes.current = Math.max(0, writes.current + (action === null ? -1 : 1));
-		onWriting(writes.current > 0);
+		onWriting(action === null ? -1 : 1);
 	};
 	const finish = (key: number) => {
 		onChanged();

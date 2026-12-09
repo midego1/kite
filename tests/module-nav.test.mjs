@@ -108,6 +108,18 @@ test("the kept entry also says which pages it covers, whichever of its entries d
 	}
 });
 
+test("an entry without covered pages gets no currentOn key", () => {
+	const nav = ["mailbox-selector", "sidebar"].map((placement) => ({
+		id: placement,
+		placement,
+		href: "/files",
+		label: "Files",
+		order: 1,
+	}));
+	const { rest } = mailMenuItems([{ id: "drive", nav }], ["drive"]);
+	assert.equal("currentOn" in rest[0], false);
+});
+
 test("Calendar's row covers the Bookings tab of its section", () => {
 	const [calendar] = mailMenuItems(MODULE_MANIFESTS, ALL).pinned;
 	assert.deepEqual(calendar.currentOn, ["/booking"]);

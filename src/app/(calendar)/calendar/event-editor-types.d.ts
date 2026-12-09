@@ -5,8 +5,11 @@ export type EventEditorProps = {
 	sender: EventSender | null;
 	/** Something is still being saved or deleted, here or by a drag. */
 	busy: boolean;
-	/** A save or delete began or ended. It runs on after the dialog is closed, so the page keeps this. */
-	onWriting: (writing: boolean) => void;
+	/**
+	 * A save or delete began (1) or ended (-1). Writes overlap and outlive the dialog, which unmounts when it closes, so
+	 * the page keeps the count.
+	 */
+	onWriting: (change: 1 | -1) => void;
 	/** The event was saved or deleted. */
 	onChanged: () => void;
 	/** The closing animation ended. */

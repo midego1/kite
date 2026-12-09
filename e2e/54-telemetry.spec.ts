@@ -3,6 +3,7 @@ import { BASE_URL, DOMAIN, E2E_TELEMETRY_URL, STORAGE_STATE } from "./support/co
 import { collectConsoleErrors, createSignedInAccount } from "./support/auto-read";
 import { sql } from "./support/drive";
 import { apiContext, uniqueToken } from "./support/helpers";
+import { withoutAdmins } from "./support/setup";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SWITCH = "Share pseudonymous usage statistics with the Kite project";
@@ -66,21 +67,6 @@ async function gotoWithoutNotice(page: Page, path: string): Promise<string[]> {
 	await expect(page.getByRole("region", { name: NOTICE })).toHaveCount(0);
 	await expect(page.locator("[data-telemetry-notice]")).toHaveCount(0);
 	return requests;
-}
-
-/**
- * `/setup` renders the first-run flow only while no admin exists. Demotes the admins for the page load only (the
- * page's own requests are routed to fixtures), then restores exactly those accounts.
- */
-async function withoutAdmins<T>(run: () => Promise<T>): Promise<T> {
-	sql(
-		"CREATE TABLE e2e_setup_admins AS SELECT id FROM users WHERE role = 'admin'; UPDATE users SET role = 'user' WHERE id IN (SELECT id FROM e2e_setup_admins);",
-	);
-	try {
-		return await run();
-	} finally {
-		sql("UPDATE users SET role = 'admin' WHERE id IN (SELECT id FROM e2e_setup_admins); DROP TABLE e2e_setup_admins;");
-	}
 }
 
 /** How many telemetry rows Admin → Activity lists per action. */

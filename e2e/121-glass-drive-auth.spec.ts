@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { BASE_URL, STORAGE_STATE } from "./support/constants";
+import { BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
+import { expectNightText } from "./support/contrast";
 import { createFolder, driveAccount, uploadFile } from "./support/drive";
 import { apiContext, signInAddress, suppressMailboxTour } from "./support/helpers";
+import { withoutAdmins } from "./support/setup";
 
 // Drive and the sign-in pages in the glass design, on a desktop and a phone, in both themes, and nothing of it in the
 // classic design. The design is chosen for each test's own browser, so no other spec sees it.
@@ -140,6 +142,7 @@ test("Drive keeps its glass on a phone at night, and none of it in the classic d
 		await expect(row(phone.page, "notes.txt")).toHaveCSS("border-radius", "10px");
 		const wide = await phone.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
 		expect(wide).toBe(false);
+		await expectNightText(row(phone.page, "notes.txt").getByText("notes.txt", { exact: true }));
 
 		await classic.page.goto("/drive");
 		await expect(row(classic.page, "notes.txt")).toBeVisible({ timeout: 60_000 });
@@ -261,3 +264,70 @@ test("the consent screen of an app that asks to connect is glass", async ({ brow
 		await client.dispose();
 	}
 });
+
+/** The element's left edge, to tell which side of another it is drawn on. */
+const left = async (locator: Locator) => (await locator.boundingBox())!.x;
+const overflows = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+
+test("Drive mirrors for a right-to-left reader", async ({ browser }) => {
+	test.setTimeout(150_000);
+	const account = await driveWithFiles("glassrtl");
+	const { context, page, errors } = await openContext(browser, await account.api.storageState());
+	await context.addInitScript(() => localStorage.setItem("kite-interface-direction", "rtl"));
+	try {
+		await page.goto("/drive");
+		const file = row(page, "notes.txt");
+		await expect(file).toBeVisible({ timeout: 60_000 });
+		await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+		await expect(page.locator("html")).toHaveAttribute("data-design", "glass");
+		// The checkbox starts the line, at the right, and the row's menu ends it.
+		const menu = file.getByRole("button", { name: "Actions for notes.txt" });
+		expect(await left(file.getByRole("checkbox"))).toBeGreaterThan(await left(menu));
+		expect(await overflows(page)).toBe(false);
+		expect(errors).toEqual([]);
+	} finally {
+		await context.close();
+		await account.api.dispose();
+	}
+});
+
+for (const direction of ["ltr", "rtl"])
+	test(`the first-run setup is glass and reads ${direction === "rtl" ? "right to left" : "left to right"}`, async ({
+		browser,
+	}) => {
+		test.setTimeout(120_000);
+		const { context, page, errors } = await openContext(browser, undefined, { theme: "dark" });
+		await context.addInitScript((value) => localStorage.setItem("kite-interface-direction", value), direction);
+		await page.route("**/api/setup/prepare", (route) => route.fulfill({ json: { checks: [], migrated: false } }));
+		await page.route("**/api/setup/status", (route) =>
+			route.fulfill({
+				json: {
+					hasAdminAccount: false,
+					hasPrimaryDomain: true,
+					primaryDomain: { hostname: DOMAIN, sendingRequested: true },
+					telemetry: { forcedOff: true, endpoint: null },
+				},
+			}),
+		);
+		try {
+			await withoutAdmins(() => page.goto("/setup"));
+			await expect(heading(page, "Prepare installation")).toBeVisible({ timeout: 60_000 });
+			await expect(page.locator("html")).toHaveAttribute("data-e2e-first-design", "glass");
+			await expect(page.locator("html")).toHaveAttribute("dir", direction);
+			const card = page.locator("section.auth-card");
+			await expect(card).toHaveCSS("border-radius", "18px");
+			expect(await style(card, "background-color")).toBe(await token(card, "--glass-float"));
+			await expectNightText(heading(page, "Prepare installation"));
+
+			const steps = card.getByRole("list", { name: "Setup steps" }).getByRole("listitem");
+			const current = card.locator('[aria-current="step"]');
+			expect(await style(current, "background-color")).toBe(await token(current, "--segment-on"));
+			const [first, second] = [await left(steps.nth(0)), await left(steps.nth(1))];
+			if (direction === "rtl") expect(first).toBeGreaterThan(second);
+			else expect(first).toBeLessThan(second);
+			expect(await overflows(page)).toBe(false);
+			expect(errors).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});

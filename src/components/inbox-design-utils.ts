@@ -113,8 +113,8 @@ export function chooseInboxView(view: LayoutInboxView): void {
 /**
  * Puts the stored choices on <html> again: after a navigation, after the account's layout arrived or another tab
  * changed them. The address of this page load still wins. In the glass design `data-design` is on every signed-in
- * page and the sign-in pages, and `data-inbox` with `data-inbox-view` on the mail views as well. The design follows the theme: `.dark`
- * selects its night variant (glass.css).
+ * page and the sign-in pages, and `data-inbox` with `data-inbox-view` on the mail views as well. The design follows
+ * the theme: `.dark` selects its night variant (glass.css).
  */
 export function applyStoredInboxDesign(pathname?: string): void {
 	if (typeof document === "undefined") return;
@@ -135,9 +135,9 @@ export function applyStoredInboxDesign(pathname?: string): void {
 }
 
 /**
- * Runs in <head> before paint, after the appearance script (it reads `data-font`). `?inbox=glass` or `?inbox=classic` is also remembered for this browser; `?view=` only counts
- * for this page load. In the classic design, and on the public pages, nothing is added to the document. Keep it
- * in step with applyStoredInboxDesign.
+ * Runs in <head> before paint, after the appearance script (it reads `data-font`). `?inbox=glass` or `?inbox=classic`
+ * is also remembered for this browser; `?view=` only counts for this page load. In the classic design, and on the
+ * public pages, nothing is added to the document. Keep it in step with applyStoredInboxDesign.
  */
 export const inboxDesignBootstrapScript = `(() => {
 	try {

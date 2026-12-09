@@ -1,7 +1,8 @@
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { expectNightText } from "./support/contrast";
+import { apiContext, retireAccount, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { chooseOption } from "./support/select";
 
 // Settings and Import in the glass design: every page in the glass frame and inside the area's root, a mailbox rule
@@ -11,18 +12,24 @@ import { chooseOption } from "./support/select";
 test.describe.configure({ mode: "serial" });
 
 let user: Awaited<ReturnType<typeof createSignedInAccount>>;
+let username: string;
 let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
 
 test.beforeAll(async () => {
 	test.setTimeout(300_000);
 	const admin = await apiContext(STORAGE_STATE);
-	user = await createSignedInAccount(admin, `gt${uniqueToken("s").slice(-8)}`);
+	username = `gt${uniqueToken("s").slice(-8)}`;
+	user = await createSignedInAccount(admin, username);
 	await admin.dispose();
 	storageState = await user.api.storageState();
 });
 
 test.afterAll(async () => {
-	await user?.api.dispose();
+	if (!user) return;
+	await user.api.dispose();
+	const admin = await apiContext(STORAGE_STATE);
+	await retireAccount(admin, user.id, username);
+	await admin.dispose();
 });
 
 async function openPage(
@@ -179,6 +186,22 @@ test("the connect dialog and the forwarding guide are drawn in glass", async ({ 
 	await expect(dialog.getByLabel("Email address")).toHaveCSS("border-top-left-radius", "10px");
 	await page.keyboard.press("Escape");
 	await expect(dialog).toBeHidden();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("at night Settings is written in light ink on the design's own fills", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await page.context().addInitScript(() => localStorage.setItem("kite-theme", "dark"));
+	await page.goto("/settings/import");
+	await expect(heading(page, "Import")).toBeVisible({ timeout: 60_000 });
+	await expect(page.locator("html")).toHaveAttribute("data-design", "glass");
+	await expectNightText(heading(page, "Import"));
+	const card = area(page).locator(".ui-card").first();
+	await expect.poll(async () => style(card, "background-color")).toBe(await token(card, "--chip"));
+	expect(await area(page).evaluate((element) => getComputedStyle(element).getPropertyValue("--settings-ok"))).toBe(
+		"#9ad8ae",
+	);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { BASE_URL, STORAGE_STATE } from "./support/constants";
+import { contrastBetween, expectNightText } from "./support/contrast";
 import { apiContext, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { chooseOption } from "./support/select";
 
@@ -301,6 +302,93 @@ test("a booking is made, changed and offered signed out", async ({ browser }) =>
 	} finally {
 		await visitor.close();
 	}
+	expect(errors).toEqual([]);
+});
+
+test("at night events and the editor are light ink on dark fills", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await page.context().addInitScript(() => localStorage.setItem("kite-theme", "dark"));
+	await openWeek(page);
+	// Made by the keyboard test above.
+	const review = block(page, "Review");
+	await expectNightText(review);
+	expect(await contrastBetween(review)).toBeGreaterThanOrEqual(4.5);
+	await expectNightText(page.locator(".cal-hour").nth(1));
+	await review.click();
+	const name = editor(page, "Edit event").getByLabel("Event name");
+	await expectNightText(name);
+	await page.keyboard.press("Escape");
+	expect(errors).toEqual([]);
+});
+
+test("a language switch redraws the hour labels", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser, { design: "classic" });
+	await openWeek(page);
+	const hour = page.locator(".cal-hour").nth(13);
+	await expect(hour).toHaveText("1 PM");
+	// As when another tab chooses Dutch: the page stays and takes the new language.
+	await page.evaluate(() => {
+		localStorage.setItem("kite-interface-language", "nl");
+		window.dispatchEvent(new StorageEvent("storage", { key: "kite-interface-language" }));
+	});
+	await expect(page.locator("html")).toHaveAttribute("lang", "nl");
+	await expect(hour).toHaveText("13");
+	await page.evaluate(() => localStorage.removeItem("kite-interface-language"));
+	expect(errors).toEqual([]);
+});
+
+test("a save still going does not hold the next event's editor", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await openWeek(page);
+	await createEvent(page, "Agenda", "2027-03-12T09:00", "2027-03-12T10:00");
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/calendar/events/*", async (route) => {
+		if (route.request().method() === "PATCH") await held;
+		await route.continue();
+	});
+	await block(page, "Agenda").click();
+	const dialog = editor(page, "Edit event");
+	await dialog.getByLabel("Event name").fill("Minutes");
+	await dialog.getByRole("button", { name: "Save" }).click();
+	await expect(dialog.getByRole("button", { name: "Saving..." })).toBeDisabled();
+	// The same dialog takes another event while the save is out, as a link or the palette opens one over it.
+	await block(page, "Review").dispatchEvent("click");
+	await expect(dialog.getByLabel("Event name")).toHaveValue("Review");
+	await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+	await expect(dialog.getByRole("button", { name: "Close event editor" })).toBeEnabled();
+	release();
+	// The answer belongs to the other event: this one's editor stays.
+	await expect(block(page, "Minutes")).toBeVisible();
+	await expect(dialog.getByLabel("Event name")).toHaveValue("Review");
+	expect(errors).toEqual([]);
+});
+
+test("a booking save still going does not hold or close the editor opened next", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const { page, errors } = await openPage(browser);
+	await page.goto("/booking");
+	await expect(page.getByRole("heading", { name: "Bookings" })).toBeVisible({ timeout: 60_000 });
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	// Held, then answered here, so nothing is saved for the other tests.
+	await page.route("**/api/booking", async (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		await held;
+		await route.fulfill({ status: 400, json: { error: "Stopped by the e2e test" } });
+	});
+	const details = page.getByRole("complementary", { name: "Event details" });
+	await page.getByRole("button", { name: "New event" }).click();
+	await details.getByRole("button", { name: "Create" }).click();
+	await expect(details.getByRole("button", { name: "Saving…" })).toBeDisabled();
+	await page.getByRole("button", { name: "New event" }).click();
+	await expect(details.getByRole("button", { name: "Create" })).toBeEnabled();
+	release();
+	await expect(page.getByText("Stopped by the e2e test")).toBeVisible();
+	await expect(details.getByRole("button", { name: "Create" })).toBeEnabled();
 	expect(errors).toEqual([]);
 });
 

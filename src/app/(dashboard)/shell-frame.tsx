@@ -95,6 +95,7 @@ export function ShellFrame({
 	headerActions,
 	children,
 	after,
+	composeButton = true,
 }: {
 	/** The menu inside the sidebar. */
 	sidebar: ReactNode;
@@ -104,6 +105,8 @@ export function ShellFrame({
 	children: ReactNode;
 	/** What lies over the whole frame: the composer, a floating assistant. */
 	after: ReactNode;
+	/** False while something covers the phone's screen, whose own controls the compose button would lie on. */
+	composeButton?: boolean;
 }) {
 	const glass = useGlass();
 	return (
@@ -132,7 +135,7 @@ export function ShellFrame({
 						<DashboardNotices slot="page" />
 						{children}
 						<MobileTabBar />
-						<MobileComposeFab />
+						{composeButton && <MobileComposeFab />}
 					</div>
 				</SidebarFrame>
 			</div>

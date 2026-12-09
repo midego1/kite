@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import toast from "react-hot-toast";
 import { Trash2, X } from "lucide-react";
@@ -36,10 +36,20 @@ export function EventEditor({ session, sender, busy, onWriting, onChanged, onDis
 	if (useKeyChanged(session.key)) {
 		setForm(session.form);
 		setClosing(false);
+		setPending(null);
 	}
-	const work = (action: "save" | "delete" | null) => {
-		setPending(action);
+	// A save or delete answers the event it started on: it neither closes nor frees one opened meanwhile.
+	const shown = useRef(session.key);
+	useLayoutEffect(() => {
+		shown.current = session.key;
+	}, [session.key]);
+	const work = (action: "save" | "delete" | null, key = session.key) => {
+		if (shown.current === key) setPending(action);
 		onWriting(action !== null);
+	};
+	const finish = (key: number) => {
+		onChanged();
+		if (shown.current === key) setClosing(true);
 	};
 
 	async function save() {
@@ -56,8 +66,7 @@ export function EventEditor({ session, sender, busy, onWriting, onChanged, onDis
 				body: JSON.stringify(result.body),
 			});
 			if (response.ok) {
-				onChanged();
-				setClosing(true);
+				finish(session.key);
 			} else {
 				toast.error(await responseError(response, SAVE_ERROR));
 			}
@@ -86,8 +95,7 @@ export function EventEditor({ session, sender, busy, onWriting, onChanged, onDis
 				body: effectiveFrom ? JSON.stringify({ effectiveFrom }) : undefined,
 			});
 			if (response.ok) {
-				onChanged();
-				setClosing(true);
+				finish(session.key);
 			} else {
 				toast.error(await responseError(response, DELETE_ERROR));
 			}

@@ -43,6 +43,8 @@ export type DomainRuleInput = {
 };
 
 export type DomainRoutingProps = {
+	/** The area whose glass styles the rule dialog takes: it is portaled out of the page. */
+	area?: "admin" | "settings";
 	domain?: {
 		id: string;
 		hostname: string;

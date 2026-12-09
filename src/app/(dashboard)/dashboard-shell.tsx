@@ -186,6 +186,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 			{assistantEnabled === true && <AssistantCommand toggle={toggleAssistant} />}
 			<MailboxTourDialog assistantAvailable={assistantEnabled} />
 			<ShellFrame
+				composeButton={!assistantVisible}
 				sidebar={
 					<>
 						<BootStep name="sidebar" />

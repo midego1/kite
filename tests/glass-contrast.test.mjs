@@ -147,7 +147,11 @@ for (const [theme, night] of Object.entries(THEMES)) {
 
 	test(`${theme}: read marks, the accent, stars and flags stand out at 3:1`, () => {
 		for (const paper of papers(night))
-			for (const mark of ["--indigo", "--mark", "--star-edge", "--warn"]) atLeast(3, color(mark), paper, mark);
+			for (const mark of ["--indigo", "--mark", "--star-edge", "--warn", "--series-2"])
+				atLeast(3, color(mark), paper, mark);
+		// A chart stacks the second series on --indigo: the two differ in lightness, not in hue alone.
+		const apart = contrast(color("--indigo"), color("--series-2"));
+		assert.ok(apart >= 1.25, `--series-2 against --indigo is ${apart.toFixed(2)}:1`);
 	});
 
 	test(`${theme}: every mailbox swatch stands out at 3:1 in the glass shade of its label colour`, () => {
@@ -162,7 +166,8 @@ for (const [theme, night] of Object.entries(THEMES)) {
 	});
 
 	test(`${theme}: warnings, notices and selected text stay readable`, () => {
-		for (const sheet of ["--glass-list", "--glass-reader"])
+		// The floating sheet too: dialogs and the sign-in card show the same notices.
+		for (const sheet of ["--glass-list", "--glass-reader", "--glass-float"])
 			for (const [behind, back] of backdrops(t)) {
 				const glass = over(color(sheet), back);
 				const on = (wash) => ({ name: `${wash} on ${sheet} over ${behind}`, color: over(color(wash), glass) });
@@ -326,6 +331,63 @@ for (const [theme, night] of Object.entries(THEMES)) {
 		}
 	});
 }
+
+// The sign-in card is the floating sheet, nearly opaque, over the moving sky. Its links and footer are in the indigo
+// and a refusal outside a notice is in the warning red (glass-auth.css).
+test("the sign-in card's links, footer and error text are readable on its sheet", async () => {
+	const auth = await readFile(join(root, "src/components/auth/glass-auth.css"), "utf8");
+	assert.match(auth, /:is\(\.auth-card, \.auth-brand\) \{[^}]*background-color: var\(--glass-float\);/);
+	assert.match(auth, /\.auth-footer \{\s*color: var\(--indigo\);/);
+	assert.match(auth, /\.auth-error-text \{\s*color: var\(--warn\);/);
+	for (const night of Object.values(THEMES)) {
+		const t = tokens(night);
+		for (const [behind, back] of backdrops(t)) {
+			const paper = { name: `the sign-in card over ${behind}`, color: over(parseColor(t["--glass-float"]), back) };
+			for (const ink of ["--indigo", "--warn"]) atLeast(4.5, parseColor(t[ink]), paper, ink);
+		}
+	}
+});
+
+// An event is a wash of its colour on the field's solid fill with the page's ink, its colour in the bar beside
+// (glass-calendar.css). Every share is read from that stylesheet.
+test("calendar events keep their text readable in every colour, past and hovered too", async () => {
+	const calendar = (await readFile(join(root, "src/app/(calendar)/glass-calendar.css"), "utf8")).replace(
+		/\/\*[\s\S]*?\*\//g,
+		"",
+	);
+	const share = (selectorEnd) => {
+		const rule = flatten(calendar).find(
+			(each) => each.selector.endsWith(selectorEnd) && each.body.includes("var(--event)"),
+		);
+		const found = rule?.body.match(/color-mix\(in srgb, var\(--event\) (\d+)%, var\(--field-focus\)\)/);
+		assert.ok(found, `the wash of ${selectorEnd}`);
+		return `${found[1]}%`;
+	};
+	const plain = share(":is(.cal-event, .cal-chip)");
+	const past = share(":is(.cal-event, .cal-chip)[data-past]");
+	const hovered = share(".cal-chip:hover");
+	assert.match(calendar, /\[data-past\] \{[^}]*color: var\(--ink-2\) !important;/);
+	assert.match(calendar, /\.cal-event-bar \{[^}]*var\(--event\) var\(--swatch-share\), var\(--swatch-toward\)/);
+	for (const night of Object.values(THEMES)) {
+		const t = tokens(night);
+		const color = (name) => parseColor(t[name]);
+		assert.equal(color("--field-focus").alpha, 1, "the fill under an event's wash is solid");
+		for (const value of FOLDER_COLOR_VALUES) {
+			const wash = (part, state) => ({
+				name: `a ${state} ${value} event`,
+				color: mix(value, part, t["--field-focus"]),
+			});
+			for (const surface of [wash(plain, "coming"), wash(hovered, "hovered")]) {
+				atLeast(4.5, color("--ink"), surface, "--ink");
+				atLeast(3, mix(value, t["--swatch-share"], t["--swatch-toward"]), surface, "its bar");
+			}
+			atLeast(4.5, color("--ink-2"), wash(past, "past"), "--ink-2");
+		}
+		// Today's date and the time on a dragged event: the sheet's colour on the indigo.
+		const indigo = { name: "--indigo", color: color("--indigo") };
+		atLeast(4.5, color("--glass-float"), indigo, "--glass-float");
+	}
+});
 
 // A second definition elsewhere wins or loses by import order, and none of the checks above would see it.
 test("no other glass stylesheet redefines a token of glass.css", async () => {

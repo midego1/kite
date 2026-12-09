@@ -27,7 +27,7 @@ export function McpAgentInstructions(props: McpAgentInstructionsProps) {
 					{copied ? "Copied" : "Copy prompt"}
 				</Button>
 			</div>
-			<pre className="ui-card max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-neutral-50 p-3 text-xs text-neutral-700">
+			<pre className="ui-code max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-neutral-50 p-3 text-xs text-neutral-700">
 				{prompt}
 			</pre>
 		</div>

@@ -117,6 +117,23 @@ export async function apiContext(
 	return request.newContext({ baseURL: BASE_URL, storageState, extraHTTPHeaders: { Origin: BASE_URL } });
 }
 
+/**
+ * Cleans up an account a spec made. There is no account deletion, so its mailboxes are removed and it is disabled,
+ * which is as good as gone for every other spec.
+ */
+export async function retireAccount(admin: APIRequestContext, id: string, name: string) {
+	const listed = await admin.get(`/api/accounts/${id}/mailboxes`);
+	expect(listed.ok(), await listed.text()).toBe(true);
+	for (const mailbox of ((await listed.json()) as { mailboxes: { id: string }[] }).mailboxes) {
+		const removed = await admin.delete(`/api/mailboxes/${mailbox.id}`);
+		expect(removed.ok(), await removed.text()).toBe(true);
+	}
+	const retired = await admin.patch(`/api/accounts/${id}`, {
+		data: { name, role: "user", disabled: true, canManageMailboxes: false, canManageDomains: false },
+	});
+	expect(retired.ok(), await retired.text()).toBe(true);
+}
+
 /** The password each client signed in with, so `confirmIdentity` can prove it again. */
 const signInPasswords = new WeakMap<APIRequestContext, string>();
 

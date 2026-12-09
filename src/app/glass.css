@@ -279,6 +279,8 @@
 	--caution-wash: oklch(0.95 0.05 85 / 0.86);
 	--star: oklch(0.82 0.15 78);
 	--star-edge: oklch(0.5 0.12 62);
+	/* A chart's second series, beside --indigo */
+	--series-2: oklch(0.5 0.085 205);
 	/* The sky behind the glass */
 	--sky-base: #1b2668;
 	--sky-1: #141c52;
@@ -414,6 +416,7 @@
 	--caution: oklch(0.83 0.11 80);
 	--caution-wash: oklch(0.31 0.055 75 / 0.86);
 	--star-edge: oklch(0.82 0.15 78);
+	--series-2: oklch(0.88 0.1 195);
 	--sky-base: #0b1138;
 	--sky-1: #060919;
 	--sky-2: #0b1138;
@@ -1003,6 +1006,7 @@
 	--color-glass-caution-wash: var(--caution-wash);
 	--color-glass-star: var(--star);
 	--color-glass-star-edge: var(--star-edge);
+	--color-glass-series-2: var(--series-2);
 	--color-glass-sky-base: var(--sky-base);
 	--color-glass-sky-1: var(--sky-1);
 	--color-glass-sky-2: var(--sky-2);

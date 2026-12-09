@@ -4,6 +4,7 @@ import { openAssistant } from "./support/assistant";
 import { beginAutoReadSnapshot, okJson, restoreAutoReadSnapshot, selectMailbox } from "./support/auto-read";
 import { askAssistant } from "./support/chat";
 import { BASE_URL, STORAGE_STATE } from "./support/constants";
+import { expectNightText } from "./support/contrast";
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel } from "./support/fake-model-types";
 import { isoDay } from "./support/finance";
@@ -265,10 +266,37 @@ test("on a phone the assistant fills the screen and Money Watch does not scroll 
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
 	await page.goto("/inbox");
+	const compose = page.locator("[data-mobile-compose-fab]");
+	await expect(compose).toBeVisible();
 	const panel = await openAssistant(page);
 	await expect(panel).toHaveCSS("border-bottom-left-radius", "0px");
 	const box = (await panel.boundingBox())!;
 	expect(box.width).toBe(390);
+	// The compose button would lie on the chat's send button.
+	await expect(compose).toHaveCount(0);
+	await panel.getByRole("button", { name: "Close assistant" }).click();
+	await expect(compose).toBeVisible();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("at night For you, the assistant and Money Watch are written in light ink", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await page.context().addInitScript(() => localStorage.setItem("kite-theme", "dark"));
+	await page.goto("/for-you");
+	await expect(entry(page, replySubject)).toBeVisible({ timeout: 60_000 });
+	await expectNightText(entry(page, replySubject).getByText(replySubject));
+
+	await page.goto("/finance");
+	const row = page.locator("[data-finance-row]", { hasText: "Skyline Hosting" });
+	await expect(row).toBeVisible({ timeout: 60_000 });
+	await expectNightText(row.getByText("Skyline Hosting").first());
+	// The Paid chip's own night green (glass-finance.css).
+	expect(await token(page.locator('main [data-area="finance"]'), "--color-emerald-800")).toBe("#a7f3d0");
+
+	await page.goto("/inbox");
+	const panel = await openAssistant(page);
+	await expectNightText(panel.getByRole("textbox", { name: "Message Kite AI" }));
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

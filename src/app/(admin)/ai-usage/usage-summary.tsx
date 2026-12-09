@@ -150,7 +150,7 @@ function Meter({
 				<div
 					className={cn(
 						"h-full rounded-full",
-						share >= 100 ? "bg-red-500" : share >= 80 ? "bg-amber-500" : "bg-blue-600",
+						share >= 100 ? "bg-red-500" : share >= 80 ? "bg-amber-500" : "admin-bar bg-blue-600",
 					)}
 					style={{ width: `${share}%` }}
 				/>
@@ -267,10 +267,10 @@ export function UsageOutcomes({ report }: { report: UsageReport }) {
 }
 
 const STATUS_BAR: Record<keyof typeof STATUS_LABELS, string> = {
-	ok: "bg-blue-600",
+	ok: "admin-bar bg-blue-600",
 	failed: "bg-red-500",
 	stopped: "bg-amber-500",
-	running: "bg-sky-300",
+	running: "admin-bar-alt bg-sky-300",
 	interrupted: "bg-orange-400",
 	unrecorded: "bg-neutral-300",
 };

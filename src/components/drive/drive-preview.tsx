@@ -43,7 +43,7 @@ export function DrivePreviewBody({
 			{downloadHref ? (
 				<a
 					href={downloadHref}
-					className="inline-flex items-center gap-2 rounded-full bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
+					className="ui-btn ui-btn-primary inline-flex items-center gap-2 rounded-full bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
 				>
 					<Download size={16} />
 					Download
@@ -83,6 +83,7 @@ export function DrivePreviewDialog({ target, onClose }: { target: PreviewTarget;
 			<DialogContent
 				className="flex h-[min(85vh,900px)] w-[min(1100px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0"
 				data-drive-preview
+				data-area="drive"
 				onOpenAutoFocus={(event) => {
 					// Radix would focus the preview iframe, whose document then swallows Escape.
 					event.preventDefault();

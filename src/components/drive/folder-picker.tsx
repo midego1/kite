@@ -70,7 +70,7 @@ function FolderList({
 	onOpen: (folder: DriveItemDto) => void;
 }) {
 	if (state.loading) return <p className="px-3 py-2 text-sm text-neutral-500">Loading folders…</p>;
-	if (state.error) return <p className="px-3 py-2 text-sm text-red-600">{state.error}</p>;
+	if (state.error) return <p className="drive-error px-3 py-2 text-sm text-red-600">{state.error}</p>;
 	const folders = state.folders.filter((folder) => !exclude.has(folder.id));
 	if (!folders.length) return <p className="px-3 py-2 text-sm text-neutral-500">No folders here.</p>;
 	return (
@@ -110,7 +110,7 @@ export function FolderPicker({
 	return (
 		<>
 			<Breadcrumbs trail={trail} onChange={onTrailChange} />
-			<div className="min-h-32 rounded-lg border border-neutral-200 p-1" aria-busy={state.loading}>
+			<div className="drive-well min-h-32 rounded-lg border border-neutral-200 p-1" aria-busy={state.loading}>
 				<FolderList
 					state={state}
 					exclude={exclude}

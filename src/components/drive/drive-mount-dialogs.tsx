@@ -50,7 +50,11 @@ function MoveDialog({
 	}
 	return (
 		<Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-md" data-drive-folder-dialog>
+			<DialogContent
+				className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-md"
+				data-drive-folder-dialog
+				data-area="drive"
+			>
 				<DialogHeader>
 					<DialogTitle>Move “{item.name}”</DialogTitle>
 					<DialogDescription>Choose the folder to move to, inside {mount.label}.</DialogDescription>
@@ -64,7 +68,7 @@ function MoveDialog({
 					exclude={item.path}
 				/>
 				{error && (
-					<p role="alert" className="text-sm text-red-600">
+					<p role="alert" className="drive-error text-sm text-red-600">
 						{error}
 					</p>
 				)}

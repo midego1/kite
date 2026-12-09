@@ -23,6 +23,7 @@ import { mountHref } from "./drive-mounts-api";
 import { DriveMountDialog } from "./drive-mount-dialog";
 import { DRIVE_USAGE_EVENT, DRIVE_VIEW_TITLES, usagePercent } from "./drive-utils";
 import { useDriveMounts } from "./use-drive-mounts";
+import "./glass-drive.css";
 
 const NAV_LINK_CLASS =
 	"flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 max-md:min-h-11 max-md:text-base";
@@ -69,7 +70,10 @@ function UsageBar({ usage }: { usage: DriveUsage }) {
 				className="mb-1.5 h-1.5 overflow-hidden rounded-full bg-neutral-200"
 			>
 				<div
-					className={clsx("h-full rounded-full transition-[width]", percent >= 90 ? "bg-red-500" : "bg-blue-500")}
+					className={clsx(
+						"h-full rounded-full transition-[width]",
+						percent >= 90 ? "bg-red-500" : "drive-meter bg-blue-500",
+					)}
 					style={{ width: `${percent}%` }}
 				/>
 			</div>
@@ -108,7 +112,11 @@ function LinkedFolders({ pathname }: { pathname: string }) {
 					</Link>
 				);
 			})}
-			<button type="button" onClick={() => setLinking(true)} className={clsx(navLinkClass(false), "w-full")}>
+			<button
+				type="button"
+				onClick={() => setLinking(true)}
+				className={clsx("drive-nav-add", navLinkClass(false), "w-full")}
+			>
 				<Plus className="h-4 w-4 shrink-0 text-neutral-500" />
 				Link a folder
 			</button>
@@ -147,7 +155,7 @@ function DriveNav() {
 			className={clsx("w-full md:flex md:min-h-0 md:w-64 md:shrink-0 md:flex-col", SECTION_PANEL_CLASS)}
 		>
 			<div className="flex h-14 shrink-0 items-center gap-2 border-b border-neutral-200 px-4">
-				<HardDrive aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-600" />
+				<HardDrive aria-hidden="true" className="drive-accent h-4 w-4 shrink-0 text-blue-600" />
 				<h2 className="min-w-0 truncate text-base font-medium text-neutral-900">Drive</h2>
 			</div>
 			<nav

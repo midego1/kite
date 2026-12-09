@@ -1,0 +1,83 @@
+/* The sign-in, setup, password reset and consent pages in the glass design: this browser has the preview switch on,
+   so <html> is marked before paint (inbox-design-utils.ts). The server draws one page for both designs, so the card is
+   not swapped for another component: this file restyles it, and the classic design never matches. Imported by
+   AuthShell. Every selector starts with the switch and the area's root (tests/inbox-design.test.mjs). */
+
+/* The card and the brand lie on the moving pixel sky, so they are nearly opaque and not blurred: a blur would be
+   worked out again on every frame of the sky. */
+:root[data-design="glass"] [data-area="auth"] :is(.auth-card, .auth-brand) {
+	border-color: var(--edge);
+	background-color: var(--glass-float);
+	box-shadow:
+		var(--lit-float),
+		0 22px 44px -22px var(--shade-float);
+	color: var(--ink);
+	--glass-text-neutral-300: var(--mark);
+	--glass-text-neutral-400: var(--ink-2);
+	--glass-text-neutral-500: var(--ink-2);
+	--glass-border-neutral-300: var(--mark);
+	--glass-border-neutral-400: var(--ink-2);
+	--glass-border-neutral-500: var(--ink-2);
+	--color-neutral-50: var(--wash);
+	--color-neutral-100: var(--wash);
+	--color-neutral-200: var(--hair);
+	--color-neutral-600: var(--ink-2);
+	--color-neutral-700: var(--ink);
+	--color-neutral-800: var(--ink);
+	--color-neutral-900: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-card {
+	border-radius: var(--r-pane);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-brand {
+	border-radius: var(--r-float);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-card h1 {
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-card a:not(.ui-btn),
+:root[data-design="glass"] [data-area="auth"] .auth-footer {
+	color: var(--indigo);
+}
+
+/* The setup step you are on is the chosen segment. */
+:root[data-design="glass"] [data-area="auth"] .auth-card [aria-current="step"] {
+	border-radius: var(--r-seg);
+	background-color: var(--segment-on);
+	box-shadow:
+		inset 0 0 0 1px var(--hair),
+		0 2px 6px -3px var(--shade);
+	color: var(--ink);
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-note {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-note code {
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-caution {
+	border-color: var(--caution);
+	border-radius: var(--r-ctl);
+	background-color: var(--caution-wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-error {
+	border-color: var(--warn);
+	border-radius: var(--r-ctl);
+	background-color: var(--warn-wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="auth"] .auth-error-text {
+	color: var(--warn);
+}

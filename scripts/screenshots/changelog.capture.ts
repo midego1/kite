@@ -2475,6 +2475,30 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// Drive in the new design: the folders and files on a sheet of glass, one of them chosen.
+		name: "2026-12-09-glass-drive",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			const api = await apiContext(STORAGE_STATE);
+			const folder = await createFolder(api, "Launch material");
+			await uploadFile(api, "roadmap.txt", "Roadmap");
+			await uploadFile(api, "budget.csv", "month,amount", { contentType: "text/csv" });
+			await uploadFile(api, "agenda.md", "# Agenda", { contentType: "text/markdown" });
+			await api.dispose();
+			await page.goto("/drive?inbox=glass");
+			await expect(page.locator(`[data-drive-item="${folder.name}"]`)).toBeVisible();
+			await page.locator('[data-drive-item="roadmap.txt"]').getByRole("checkbox").click();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			// Ticking the file scrolled the list to it; the folders are at the top.
+			await page.locator(`[data-drive-item="${folder.name}"]`).evaluate((row) => {
+				for (let box = row.parentElement; box; box = box.parentElement) box.scrollTop = 0;
+			});
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

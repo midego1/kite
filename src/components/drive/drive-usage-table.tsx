@@ -135,7 +135,7 @@ export function DriveUsageTable({ reloadKey }: { reloadKey: number }) {
 			</CardHeader>
 			<CardContent className="pt-4">
 				{error && <p className="text-sm text-red-600">{error}</p>}
-				<ul className="divide-y divide-neutral-200" data-drive-usage-table>
+				<ul className="admin-data divide-y divide-neutral-200" data-drive-usage-table>
 					{accounts.map((account) => (
 						<AccountRow key={account.id} account={account} onChanged={() => void load(null)} />
 					))}

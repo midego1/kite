@@ -156,7 +156,7 @@ export function OnboardingClient() {
 			<div className="space-y-5">
 				{step === 1 && (
 					<>
-						<p className="rounded-lg bg-[#eaf1fb] px-4 py-3 text-sm leading-6 text-neutral-700">
+						<p className="auth-note rounded-lg bg-[#eaf1fb] px-4 py-3 text-sm leading-6 text-neutral-700">
 							Your domain must use Cloudflare DNS on the same account as{" "}
 							<code className="no-font-mono text-xs font-semibold text-blue-800">CF_TOKEN</code>.
 						</p>
@@ -224,7 +224,7 @@ export function OnboardingClient() {
 							</>
 						)}
 						{mxConflict && (
-							<div className="space-y-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
+							<div className="auth-caution space-y-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
 								<div className="flex items-start gap-3">
 									<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
 									<p className="text-sm leading-6">
@@ -286,7 +286,7 @@ export function OnboardingClient() {
 				{error && (
 					<p
 						role="alert"
-						className="rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm font-medium"
+						className="auth-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm font-medium"
 					>
 						{error}
 					</p>

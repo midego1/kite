@@ -156,7 +156,7 @@ export function DriveShareLinks({ itemId, onChanged }: { itemId: string; onChang
 			)}
 			{answer && answer.linkMaxDays > 0 && <NewLinkForm maxDays={answer.linkMaxDays} onCreate={create} />}
 			{error && (
-				<p role="alert" className="text-sm text-red-600">
+				<p role="alert" className="drive-error text-sm text-red-600">
 					{error}
 				</p>
 			)}

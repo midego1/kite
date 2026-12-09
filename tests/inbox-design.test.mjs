@@ -109,7 +109,7 @@ test("without the glass design the bootstrap script leaves the document exactly 
 		{ saved: { "kite-inbox-design": "neon" } },
 		{ search: "?inbox=neon&view=lanes" },
 		{ blockStorage: true },
-		...["/", "/login", "/oauth/authorize", "/d/token", "/book/x", "/c/x"].map((path) => ({
+		...["/", "/d/token", "/book/x", "/c/x", "/loginx", "/oauthx"].map((path) => ({
 			saved: { "kite-inbox-design": "glass" },
 			path,
 		})),
@@ -293,6 +293,29 @@ function bindDocument(t, dom) {
 		});
 }
 
+test("the sign-in pages are glass only in a browser that has the design chosen, and never carry the list's", (t) => {
+	for (const path of [
+		"/login",
+		"/setup",
+		"/setup/onboarding",
+		"/forgot-password",
+		"/reset-password",
+		"/oauth/authorize",
+	]) {
+		const chosen = boot({ saved: { "kite-inbox-design": "glass", "kite-inbox-view": "lanes" }, path });
+		assert.equal(design(chosen.html), "glass", path);
+		assert.deepEqual(attributes(chosen.html), [null, null], path);
+		assert.deepEqual(preloads(chosen.head), [GLASS_FONT_PRELOAD], path);
+		for (const saved of [{}, { "kite-inbox-design": "classic" }]) {
+			const { dom, before, html } = boot({ saved, path });
+			assert.equal(dom.serialize(), before, path);
+			bindDocument(t, dom);
+			applyStoredInboxDesign(path);
+			assert.equal(design(html), null, path);
+		}
+	}
+});
+
 for (const theme of ["dark", "light"])
 	test(`navigating in and out of the mail views turns the list's design on and off and leaves the ${theme} theme`, (t) => {
 		const { dom, html } = boot({ saved: { "kite-inbox-design": "glass", "kite-theme": theme }, path: "/settings" });
@@ -305,9 +328,12 @@ for (const theme of ["dark", "light"])
 		assert.deepEqual(attributes(html), [null, null]);
 		assert.equal(design(html), "glass");
 		assert.equal(html.className, classes);
-		applyStoredInboxDesign("/login");
+		applyStoredInboxDesign("/d/token");
 		assert.equal(design(html), null);
 		assert.equal(readInboxDesignChoice(), "glass");
+		applyStoredInboxDesign("/login");
+		assert.equal(design(html), "glass");
+		assert.deepEqual(attributes(html), [null, null]);
 	});
 
 test("the sky moves on a desktop by default, holds still on phones and for saved data, and never under reduced motion", () => {
@@ -561,6 +587,7 @@ const AREA_ROOTS = {
 	assistant: ["for-you", "kite-activity", "agent"].map((route) => `src/app/(dashboard)/${route}/layout.tsx`),
 	finance: ["src/app/(finance)/layout.tsx"],
 	drive: ["src/components/drive/drive-nav.tsx"],
+	auth: ["src/components/auth/auth-shell.tsx"],
 };
 
 /** The selectors of a stylesheet's style rules. */

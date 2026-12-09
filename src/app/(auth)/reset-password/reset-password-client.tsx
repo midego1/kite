@@ -104,7 +104,7 @@ export function ResetPasswordClient() {
 					{error && (
 						<p
 							role="alert"
-							className="rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm font-medium"
+							className="auth-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm font-medium"
 						>
 							{error}
 						</p>

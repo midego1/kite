@@ -123,7 +123,7 @@ export function DriveSharePeople({ itemId, onChanged }: { itemId: string; onChan
 				</Button>
 			</form>
 			{error && (
-				<p role="alert" className="text-sm text-red-600">
+				<p role="alert" className="drive-error text-sm text-red-600">
 					{error}
 				</p>
 			)}

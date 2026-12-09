@@ -25,6 +25,7 @@ export function DriveShareDialog({
 			<DialogContent
 				className="max-h-[calc(100vh-4rem)] w-[min(600px,calc(100vw-32px))] overflow-y-auto"
 				data-drive-share
+				data-area="drive"
 			>
 				<DialogHeader>
 					<DialogTitle className="truncate pe-8">Share “{item.name}”</DialogTitle>

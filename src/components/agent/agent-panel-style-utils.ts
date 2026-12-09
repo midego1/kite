@@ -7,14 +7,16 @@ import clsx from "clsx";
  */
 export function agentPanelStyle(docked: boolean | undefined) {
 	return {
-		section: clsx(
-			"flex h-full w-full min-w-0 flex-col overflow-hidden bg-white text-neutral-900 max-md:rounded-b-none max-md:border-0 max-md:shadow-none",
+		section: "agent-panel flex h-full w-full min-w-0 flex-col overflow-hidden",
+		/* The classic frame only: in the glass design the panel is a sheet, which a fill of its own would cover. */
+		classic: clsx(
+			"bg-white text-neutral-900 max-md:rounded-b-none max-md:border-0 max-md:shadow-none",
 			docked
 				? "rounded-xl border border-neutral-200 shadow-xs"
 				: "rounded-2xl border border-blue-200/70 shadow-xl shadow-blue-900/10",
 		),
 		header: clsx(
-			"flex shrink-0 items-center justify-between gap-1 border-b ps-3 pe-2",
+			"agent-head flex shrink-0 items-center justify-between gap-1 border-b ps-3 pe-2",
 			docked ? "h-14 border-neutral-200" : "h-16 border-blue-100 bg-gradient-to-r from-blue-50 to-blue-100/50",
 		),
 	};

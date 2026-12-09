@@ -34,7 +34,9 @@ test("failed SPF, DKIM and DMARC are shown as one calm warning, most serious fir
 	const domain = `${token}.invalid`;
 	const subject = `Statement ${token}`;
 	await deliverInbound(api, {
-		from: `Billing <billing@${domain}>`,
+		// A name of its own: a bare "Billing" matches the seeded mailbox once another spec has made it a trusted
+		// contact, which adds a fourth reason.
+		from: `Billing ${token} <billing@${domain}>`,
 		to: SUPPORT_ADDRESS,
 		subject,
 		text: "Your statement is attached.",

@@ -49,7 +49,7 @@ export function PasskeySettings() {
 			{list.appUrlWarning && (
 				<p
 					role="note"
-					className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+					className="ui-notice ui-notice-warning rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
 				>
 					{list.appUrlWarning}
 				</p>
@@ -147,7 +147,7 @@ function AddPasskeyDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
+			<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
 				<form onSubmit={submit} className="space-y-4">
 					<DialogHeader>
 						<DialogTitle>Add a passkey</DialogTitle>
@@ -210,7 +210,7 @@ function RemovePasskeyDialog({
 
 	return (
 		<Dialog open={passkey !== null} onOpenChange={close}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
+			<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[480px]">
 				<form onSubmit={submit} className="space-y-4">
 					<DialogHeader>
 						<DialogTitle>Remove {passkey?.name ?? "passkey"}</DialogTitle>

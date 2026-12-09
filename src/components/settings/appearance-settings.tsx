@@ -72,7 +72,7 @@ export function AppearanceSettings() {
 						label="Text size"
 						description="Scales text and spacing across the app."
 					/>
-					<p className="rounded-lg border border-neutral-200 px-4 py-3 text-sm text-neutral-700">
+					<p className="settings-rule rounded-lg border border-neutral-200 px-4 py-3 text-sm text-neutral-700">
 						<span className="block font-semibold text-neutral-900">Preview: A fresh direction for Kite</span>
 						The updated brand files are ready. We kept things light, clear, and connected.
 						<span className="mt-1 block font-script text-2xl text-blue-600">that actually flows.</span>

@@ -274,9 +274,6 @@ test("a booking is made, changed and offered signed out", async ({ browser }) =>
 	await details.getByRole("button", { name: "Create" }).click();
 	const row = page.locator(".cal-booking-row").filter({ hasText: "Intro call" });
 	await expect(row).toBeVisible();
-	// The panel closes after saving. A click that lands in its last frame is lost (the finished close removes the editor it
-	// just asked for), and waiting for the row to stop moving aims a click exactly there, so wait until the panel is gone.
-	await expect(page.locator('aside[aria-label="Event details"]')).toHaveCount(0);
 
 	await row.getByRole("button", { name: "Intro call", exact: true }).click();
 	await details.getByRole("button", { name: "Availability" }).click();

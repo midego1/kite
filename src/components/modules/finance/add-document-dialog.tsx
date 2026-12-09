@@ -13,6 +13,7 @@ import type { DetectAnswer, DocumentForm, TrackedOption } from "@/components/fin
 import { documentBody, documentForm } from "@/components/finance/dialog-utils";
 import { DocumentFields } from "./document-fields";
 import { errorOf, useDetectDraft } from "./use-detect-draft";
+import "@/app/glass-finance.css";
 
 type OverlayProps = MessageSlotContext & { open: boolean; onOpenChange: (open: boolean) => void };
 
@@ -135,7 +136,11 @@ export function AddDocumentDialog({ messageId, open, onOpenChange }: OverlayProp
 	const tracked = useTracked(open);
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent data-finance-document-dialog className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+			<DialogContent
+				data-area="finance"
+				data-finance-document-dialog
+				className="max-h-[calc(100vh-4rem)] overflow-y-auto"
+			>
 				<DialogHeader>
 					<DialogTitle>Add to a tracked subscription</DialogTitle>
 				</DialogHeader>

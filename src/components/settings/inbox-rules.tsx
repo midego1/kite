@@ -130,7 +130,7 @@ export function InboxRules() {
 					description="A rule moves matching mail into a folder, Spam or Trash as it arrives."
 				/>
 			) : (
-				<div className="rounded-xl border border-neutral-200 bg-white p-2">
+				<div className="ui-card rounded-xl border border-neutral-200 bg-white p-2">
 					<div className="space-y-1">
 						{(rules.data?.rules ?? []).map((rule) => (
 							<div
@@ -139,9 +139,9 @@ export function InboxRules() {
 								tabIndex={0}
 								onClick={() => openEditDialog(rule)}
 								onKeyDown={(event) => onRuleKeyDown(event, rule)}
-								className="group flex cursor-pointer items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2 outline-none transition-colors hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-blue-200"
+								className="settings-row group flex cursor-pointer items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2 outline-none transition-colors hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-blue-200"
 							>
-								<div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+								<div className="settings-tile flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
 									{rule.action === "spam" ? (
 										<ShieldAlert className="h-4 w-4" />
 									) : rule.action === "trash" ? (
@@ -181,7 +181,7 @@ export function InboxRules() {
 			)}
 
 			<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-				<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[560px]">
+				<DialogContent data-area="settings" className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[560px]">
 					<DialogHeader>
 						<DialogTitle>{editingRule ? "Update rule" : "New rule"}</DialogTitle>
 						<DialogDescription>Choose what to match and where the message should go.</DialogDescription>
@@ -245,7 +245,7 @@ export function InboxRules() {
 								{save.error.message}
 							</p>
 						)}
-						<div className="flex justify-end gap-2 border-t border-neutral-200 pt-4">
+						<div className="settings-rule flex justify-end gap-2 border-t border-neutral-200 pt-4">
 							<Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
 								Cancel
 							</Button>

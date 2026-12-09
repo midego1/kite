@@ -20,7 +20,7 @@ export function FinanceTabs({ active }: { active: FinanceTab }) {
 	const t = useT();
 	return (
 		<nav aria-label={t("Money Watch")} className="border-b border-neutral-200 px-4 md:px-8" data-finance-tabs>
-			<ul className="mx-auto flex w-full max-w-4xl gap-4">
+			<ul className="money-tabs mx-auto flex w-full max-w-4xl gap-4">
 				{TABS.map((tab) => (
 					<li key={tab.id}>
 						<Link
@@ -29,7 +29,7 @@ export function FinanceTabs({ active }: { active: FinanceTab }) {
 							aria-current={tab.id === active ? "page" : undefined}
 							data-finance-tab={tab.id}
 							className={cn(
-								"-mb-px inline-flex border-b-2 px-1 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600",
+								"ui-segment -mb-px inline-flex border-b-2 px-1 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600",
 								tab.id === active
 									? "border-blue-600 text-blue-700"
 									: "border-transparent text-neutral-600 hover:text-neutral-900",

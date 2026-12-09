@@ -81,7 +81,7 @@ export function CommandCenter({ config }: { config: MessageFolderConfig }) {
 	return (
 		<div className="@container relative mx-auto w-full max-w-4xl px-6 py-7 text-start @2xl:px-8" data-command-center>
 			<FloatingKite />
-			<header className="pe-20">
+			<header data-area="assistant" className="pe-20">
 				{/* Small and muted in Kite and Classic; Kite classic sets it in its script face (globals.css). */}
 				<p aria-hidden="true" className="command-center-greeting text-sm text-neutral-500">
 					{greeting},
@@ -93,7 +93,7 @@ export function CommandCenter({ config }: { config: MessageFolderConfig }) {
 				<p className="mt-1 text-sm text-neutral-500">{date}</p>
 			</header>
 
-			<div className="mt-6">
+			<div data-area="assistant" className="mt-6">
 				<CommandCenterStats chips={chips} countsLoading={data.countsLoading} />
 			</div>
 
@@ -122,7 +122,10 @@ export function CommandCenter({ config }: { config: MessageFolderConfig }) {
 				<CommandCenterModuleCards mailboxId={data.mailboxId} />
 			</div>
 
-			<p className={`mt-8 text-center text-xs text-neutral-500 ${data.countsLoading ? "invisible" : ""}`}>
+			<p
+				data-area="assistant"
+				className={`mt-8 text-center text-xs text-neutral-500 ${data.countsLoading ? "invisible" : ""}`}
+			>
 				{t("Select a message to read")} ·{" "}
 				{data.unread > 0
 					? t("{count} unread in {folder}", { count: data.unread, folder: folderTitle(config) })

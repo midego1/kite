@@ -607,6 +607,18 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// A Settings page in the new design with its own switches.
+		name: "2026-12-08-glass-settings-controls",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/settings/inbox?inbox=glass");
+			await expect(page.getByRole("switch", { name: "Group emails into conversations" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
 		// Calendar in the new design: the week as a sheet of glass, events as washes of their colours. The events are
 		// invented and answered here, so none is left on the demo server.
 		name: "2026-12-08-glass-calendar",

@@ -177,7 +177,8 @@ export function SuggestionCardBody({ sections, onChanged }: SuggestionCardBodyPr
 				aria-label="Kite suggestions"
 				data-suggestion-card
 				// A quiet box, the summary first: safety warnings are the reader's own notice and never live in here.
-				className="rounded-xl border border-neutral-200 p-3 text-sm"
+				className="ui-card rounded-xl border border-neutral-200 p-3 text-sm"
+				data-area="assistant"
 			>
 				<p className="mb-2 flex items-center gap-1.5 text-sm text-neutral-500">
 					<Sparkles aria-hidden className="h-3.5 w-3.5" />

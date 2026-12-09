@@ -38,6 +38,8 @@ export type ModuleNavItem = {
 	count?: { endpoint: string };
 	keywords?: string[];
 	order: number;
+	/** The page is always a row of its own in the mail menu, not only while keyboard shortcuts are off. */
+	pinned?: boolean;
 };
 
 export type UiCommandEffect = "navigate" | "read" | "fill" | "create" | "update" | "delete";

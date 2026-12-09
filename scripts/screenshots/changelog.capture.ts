@@ -594,6 +594,19 @@ function demoCalendarWeek() {
 
 const SHOTS: Shot[] = [
 	{
+		// Calendar and Drive as rows of their own in the sidebar, between the mail folders and More.
+		name: "2026-12-09-sidebar-calendar-drive",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=classic");
+			const menu = page.getByRole("navigation", { name: "Kite", exact: true });
+			await expect(menu.getByRole("link", { name: "Drive", exact: true })).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			return page;
+		},
+	},
+	{
 		// A Settings page in the new design with its own switches.
 		name: "2026-12-08-glass-settings-controls",
 		theme: "light",

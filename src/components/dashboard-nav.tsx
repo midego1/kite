@@ -23,7 +23,7 @@ import { NavSectionHeader, useSectionOpen } from "./nav-section-header";
 import { ReorderableList } from "./reorderable-list";
 import { useAccountViews } from "./use-account-views";
 import { SidebarScaffold } from "./sidebar-scaffold";
-import { NavAfterFolders, NavHeader, NavIntro, navFooter, navLayoutKey } from "./dashboard-nav-sections";
+import { NavAfterFolders, NavHeader, NavIntro, NavPinned, navFooter, navLayoutKey } from "./dashboard-nav-sections";
 import { useSidebar } from "./sidebar-state";
 import { useGlass } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
@@ -86,7 +86,8 @@ export function DashboardNav({
 	const { screenerMailbox, folderTarget } = useAllMailboxesNav();
 	const screener = useScreenerNav(screenerMailbox, counts.folders);
 	const accountViews = useAccountViews();
-	// Module pages and the assistant are in the command palette; without its key (shortcuts off) "More" lists them too.
+	// Calendar and Drive are always listed. The other module pages and the assistant are in the command palette;
+	// without its key (shortcuts off) "More" lists them too.
 	const { shortcutsEnabled, shortcutsPreferenceLoading } = useShortcuts();
 	const noPaletteKey = !shortcutsPreferenceLoading && !shortcutsEnabled;
 	const moduleLinks = useModuleSidebarLinks(noPaletteKey);
@@ -102,7 +103,7 @@ export function DashboardNav({
 		...(folder === "inbox" && accountViews.active ? { active: false } : {}),
 	});
 	const mainLinks = MAIN_LINKS.map(folderLink);
-	const moreLinks = [...MORE_LINKS.map(folderLink), screener.link, forYou.link, ...moduleLinks];
+	const moreLinks = [...MORE_LINKS.map(folderLink), screener.link, forYou.link, ...moduleLinks.rest];
 	const moreItems = moreLinks.map(toItem);
 	if (noPaletteKey && assistantToggle) {
 		moreItems.push({
@@ -150,14 +151,19 @@ export function DashboardNav({
 					},
 					{
 						id: "more",
-						before: minimal ? undefined : (
-							<NavSectionHeader
-								label={t("More")}
-								open={moreOpen}
-								onToggle={toggleMore}
-								onDragPeek={peekMore}
-								count={screener.waiting + forYou.waiting}
-							/>
+						// The fixed rows sit in the boundary between the two lists, so they are never dragged or folded away.
+						before: (
+							<NavPinned minimal={minimal} links={moduleLinks.pinned}>
+								{!minimal && (
+									<NavSectionHeader
+										label={t("More")}
+										open={moreOpen}
+										onToggle={toggleMore}
+										onDragPeek={peekMore}
+										count={screener.waiting + forYou.waiting}
+									/>
+								)}
+							</NavPinned>
 						),
 						visibleIds: (ordered) => {
 							const offered = screener.visibleIds(forYou.visibleIds(ordered));

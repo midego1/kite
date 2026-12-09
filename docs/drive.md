@@ -1,6 +1,6 @@
 # Drive
 
-Drive keeps files and folders next to your mail. Open it with **Open Drive** in the command palette (Cmd+K or Ctrl+K; on a phone, **Command palette** in the list's **⋯** menu). While keyboard shortcuts are off, **Drive** is under **More** in the sidebar. The sidebar stays the mail menu; the Drive views (My Drive, Recent, Shared with me, All attachments, Trash) are a menu beside the list, with the storage you have used at its foot. It is a module: the owner can turn it off for everyone or for some users (see [Modules](modules.md)).
+Drive keeps files and folders next to your mail. Open it with **Drive** in the sidebar (below **Drafts**), or with **Open Drive** in the command palette (Cmd+K or Ctrl+K; on a phone, **Command palette** in the list's **⋯** menu). The sidebar stays the mail menu; the Drive views (My Drive, Recent, Shared with me, All attachments, Trash) are a menu beside the list, with the storage you have used at its foot. It is a module: the owner can turn it off for everyone or for some users (see [Modules](modules.md)).
 
 Apply database migration 0064 after deploying the release that adds Drive, from the database card on the admin overview. Until then Drive shows that the update is pending, lists nothing and refuses changes.
 

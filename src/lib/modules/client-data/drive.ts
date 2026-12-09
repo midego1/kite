@@ -15,6 +15,7 @@ export const driveClientData: ClientModuleData = {
 			icon: "HardDrive",
 			placement: "mailbox-selector",
 			order: 30,
+			pinned: true,
 		},
 		{
 			id: "drive.files",

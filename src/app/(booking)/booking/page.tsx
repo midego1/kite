@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { mobilePrimaryActionAboveNavClass } from "@/components/page-header-utils";
 import clsx from "clsx";
@@ -13,6 +13,7 @@ import { getUserTimeZone } from "@/lib/time/utils";
 import { CalendarPanels } from "../../(calendar)/calendar-panels";
 import { BookingEditor } from "./booking-editor";
 import { BookingListSkeleton } from "./booking-list-skeleton";
+import { useEditorPanel } from "./use-editor-panel";
 import { useBookingEventFromUrl } from "./use-event-from-url";
 import { visibleBookingEvents } from "./default-events";
 import type { BookingEvent, BookingForm, BookingHost } from "./types";
@@ -29,11 +30,15 @@ export default function BookingsPage() {
 	const [loading, setLoading] = useState(true);
 	const [editingId, setEditingId] = useState<string | null>(null);
 	const [form, setForm] = useState<BookingForm | null>(null);
-	const [panelOpen, setPanelOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [menuId, setMenuId] = useState<string | null>(null);
 	const [savingTemplateId, setSavingTemplateId] = useState<string | null>(null);
 	const listEvents = visibleBookingEvents(events, currentUserId, getUserTimeZone());
+	const discardForm = useCallback(() => {
+		setForm(null);
+		setEditingId(null);
+	}, []);
+	const panel = useEditorPanel(discardForm);
 
 	useEffect(() => {
 		let active = true;
@@ -82,37 +87,20 @@ export default function BookingsPage() {
 		};
 	}, []);
 
-	useEffect(() => {
-		if (panelOpen || !form) return;
-		const timeout = window.setTimeout(() => {
-			setForm(null);
-			setEditingId(null);
-		}, 320);
-		return () => window.clearTimeout(timeout);
-	}, [panelOpen, form]);
-
-	function revealPanel() {
-		setPanelOpen(false);
-		requestAnimationFrame(() => requestAnimationFrame(() => setPanelOpen(true)));
-	}
 	function startCreate() {
 		if (!currentUserId) return;
 		setEditingId(null);
 		setForm(emptyBookingForm(getUserTimeZone(), currentUserId));
 		setMenuId(null);
-		revealPanel();
+		panel.reveal();
 	}
 	function startEdit(event: BookingEvent) {
 		setEditingId(event.isTemplate ? null : event.id);
 		setForm({ ...formFromEvent(event), enabled: event.isTemplate ? true : event.enabled });
 		setMenuId(null);
-		if (!panelOpen) revealPanel();
+		if (!panel.open) panel.reveal();
 	}
 	useBookingEventFromUrl(events, loading, startEdit);
-	function closeEditor() {
-		setPanelOpen(false);
-	}
-
 	async function save() {
 		if (!form) return;
 		setSaving(true);
@@ -130,7 +118,7 @@ export default function BookingsPage() {
 			setEvents((current) =>
 				editingId ? current.map((item) => (item.id === editingId ? data.event! : item)) : [...current, data.event!],
 			);
-			closeEditor();
+			panel.close();
 			toast.success(editingId ? "Booking event saved." : "Booking event created.");
 		} catch {
 			toast.error("Could not save booking event.");
@@ -170,7 +158,7 @@ export default function BookingsPage() {
 			const response = await authFetch(`/api/booking/${event.id}`, { method: "DELETE" });
 			if (!response.ok) throw new Error();
 			setEvents((current) => current.filter((item) => item.id !== event.id));
-			if (editingId === event.id) closeEditor();
+			if (editingId === event.id) panel.close();
 			setMenuId(null);
 		} catch {
 			toast.error("Could not delete booking event.");
@@ -364,7 +352,7 @@ export default function BookingsPage() {
 					{form && (
 						<BookingEditor
 							form={form}
-							open={panelOpen}
+							open={panel.open}
 							editingId={editingId}
 							username={username}
 							hosts={hosts}
@@ -372,7 +360,7 @@ export default function BookingsPage() {
 							currentUserId={currentUserId}
 							saving={saving}
 							onChange={setForm}
-							onClose={closeEditor}
+							onClose={panel.close}
 							onSave={() => void save()}
 							onDelete={() => {
 								const event = events.find((item) => item.id === editingId);
@@ -382,12 +370,7 @@ export default function BookingsPage() {
 								const event = events.find((item) => item.id === editingId);
 								if (event) void setEnabled(event, !event.enabled);
 							}}
-							onClosed={() => {
-								if (!panelOpen) {
-									setForm(null);
-									setEditingId(null);
-								}
-							}}
+							onClosed={panel.transitionEnded}
 						/>
 					)}
 				</div>

@@ -4,7 +4,6 @@ import { createLink, createFolder, driveAccount, uploadFile, type DriveAccount }
 import { apiContext, deliverInbound, openMessage, signIn, uniqueToken } from "./support/helpers";
 import { expectNotFoundPage } from "./support/module-flows";
 import { restoreModules, setModuleState } from "./support/modules";
-import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 const sidebarDrive = (page: Page) => page.getByRole("navigation").first().locator('a[href="/drive"]');
 
@@ -99,9 +98,6 @@ test("Drive off for the install removes nav, pages, API, public links and Save t
 			attachments: [{ filename, contentType: "text/plain", content: "attached text" }],
 		});
 
-		// Without shortcuts the command palette has no key, so the menu's "More" lists the module pages.
-		await turnShortcutsOff(page);
-		await openNavMore(page);
 		await page.goto("/inbox");
 		await expect(sidebarDrive(page)).toBeVisible();
 		await expectSaveToDrive(page, subject, filename, true);
@@ -160,8 +156,6 @@ test("a user restricted from Drive loses it after authentication, including thei
 		await expectPublic(anonymous, others.token, others.file.id, true);
 
 		const page = await contexts[0].newPage();
-		await turnShortcutsOff(page);
-		await openNavMore(page);
 		await signIn(page, restricted.email, restricted.password);
 		await expect(page).toHaveURL(/\/inbox/);
 		await expect(sidebarDrive(page)).toHaveCount(0);

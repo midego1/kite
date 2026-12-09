@@ -52,6 +52,7 @@ export const calendarClientData: ClientModuleData = {
 			icon: "CalendarDays",
 			placement: "mailbox-selector",
 			order: 10,
+			pinned: true,
 		},
 		{
 			id: "calendar.module-tabs",

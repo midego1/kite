@@ -4,6 +4,7 @@ import { bundleModules } from "./support/modules-bundle.mjs";
 
 const {
 	moduleNavItems,
+	mailMenuItems,
 	MODULE_MANIFESTS,
 	navSectionsFor,
 	filterNavSections,
@@ -12,7 +13,7 @@ const {
 	findActiveNavItem,
 	resolveNavIcon,
 } = await bundleModules("kite-module-nav-", [
-	["moduleNavItems", "src/lib/modules/nav-utils.ts"],
+	["moduleNavItems, mailMenuItems", "src/lib/modules/nav-utils.ts"],
 	["MODULE_MANIFESTS", "src/lib/modules/registry.ts"],
 	[
 		"navSectionsFor, filterNavSections, searchNavAcrossModes, getNavMode, findActiveNavItem",
@@ -54,6 +55,27 @@ test("the sidebar lists Subscriptions with its count endpoint only while Money W
 	);
 	assert.notEqual(resolveNavIcon("WalletCards"), resolveNavIcon("NoSuchIcon"));
 	assert.notEqual(resolveNavIcon("HardDrive"), resolveNavIcon("NoSuchIcon"));
+});
+
+test("the mail menu always lists Calendar and Drive while they are on, and the other module pages only on request", () => {
+	const all = mailMenuItems(MODULE_MANIFESTS, ALL);
+	assert.deepEqual(labels(all.pinned), ["Calendar", "Drive"]);
+	assert.deepEqual(
+		all.pinned.map((item) => item.href),
+		["/calendar", "/drive"],
+	);
+	assert.deepEqual(labels(all.rest), ["Subscriptions", "Booking"]);
+	// A page two placements declare is listed once, on one side only.
+	assert.ok(!all.rest.some((item) => item.href === "/calendar" || item.href === "/drive"));
+	assert.deepEqual(all.rest[0].count, { endpoint: "/api/finance/badge" });
+
+	const off = mailMenuItems(
+		MODULE_MANIFESTS,
+		ALL.filter((id) => id !== "drive"),
+	);
+	assert.deepEqual(labels(off.pinned), ["Calendar"]);
+	assert.deepEqual(mailMenuItems(MODULE_MANIFESTS, ["booking", "finance"]).pinned, []);
+	assert.deepEqual(mailMenuItems(MODULE_MANIFESTS, []), { pinned: [], rest: [] });
 });
 
 test("the calendar tabs list Bookings before Calendar and drop the one that is off", () => {

@@ -3,6 +3,8 @@
 // them under the folders.
 
 import type { ReactNode } from "react";
+import { usePathname } from "next/navigation";
+import { cn } from "@/lib/utils";
 import { NavItem } from "./components-nav";
 import type { NavLink } from "./components-nav-types";
 import type { DashboardNavSectionProps } from "./dashboard-nav-types";
@@ -41,6 +43,33 @@ export function NavIntro({ minimal, compose }: { minimal: boolean; compose: NavL
 		<>
 			{compose && <NavItem link={compose} />}
 			{minimal && <hr className="mx-6 my-2 border-neutral-200/70" />}
+		</>
+	);
+}
+
+/**
+ * The module pages that are always listed (Calendar, Drive), a group of their own between the mail folders and what
+ * follows them (`children`, the "More" heading). The icon rail has no heading, so rules set the group apart there.
+ */
+export function NavPinned({ minimal, links, children }: { minimal: boolean; links: NavLink[]; children: ReactNode }) {
+	const pathname = usePathname();
+	if (links.length === 0) return <>{children}</>;
+	const rule = minimal && <hr className="mx-6 my-2 border-neutral-200/70" />;
+	return (
+		<>
+			{/* A short window gives up the gap before the group, so the glass rail still shows its mailboxes. */}
+			<div className={cn("flex flex-col gap-px", !minimal && "[@media(min-height:46rem)]:mt-3")}>
+				{rule}
+				{links.map((link) => (
+					// Saying it is active also gives it `aria-current` in the classic design.
+					<NavItem
+						key={link.href}
+						link={{ ...link, active: pathname === link.href || pathname.startsWith(`${link.href}/`) }}
+					/>
+				))}
+				{rule}
+			</div>
+			{children}
 		</>
 	);
 }

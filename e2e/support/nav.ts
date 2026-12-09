@@ -10,7 +10,10 @@ export async function openNavFolders(page: Page): Promise<void> {
 	await page.addInitScript(() => localStorage.setItem("kite:nav:folders-section-open", "true"));
 }
 
-/** Keyboard shortcuts off for this page: the palette has no key and "More" lists the module pages and the assistant. */
+/**
+ * Keyboard shortcuts off for this page: the palette has no key and "More" lists the assistant and the module pages that
+ * have no row of their own (Booking, Money Watch).
+ */
 export async function turnShortcutsOff(page: Page): Promise<void> {
 	await page.route("**/api/settings/shortcuts", (route) => route.fulfill({ json: { enabled: false } }));
 }

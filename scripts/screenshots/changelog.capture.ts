@@ -594,6 +594,19 @@ function demoCalendarWeek() {
 
 const SHOTS: Shot[] = [
 	{
+		// Calendar and Drive as rows of their own in the sidebar, between the mail folders and More.
+		name: "2026-12-09-sidebar-calendar-drive",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=classic");
+			const menu = page.getByRole("navigation", { name: "Kite", exact: true });
+			await expect(menu.getByRole("link", { name: "Drive", exact: true })).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			return page;
+		},
+	},
+	{
 		// Calendar in the new design: the week as a sheet of glass, events as washes of their colours. The events are
 		// invented and answered here, so none is left on the demo server.
 		name: "2026-12-08-glass-calendar",

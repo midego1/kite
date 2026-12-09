@@ -121,6 +121,7 @@ export function ForYouCard() {
 
 	return (
 		<CommandCenterCard
+			area="assistant"
 			title={t("For you")}
 			icon={Sparkles}
 			count={view.count}

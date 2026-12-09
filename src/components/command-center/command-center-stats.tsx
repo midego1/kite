@@ -35,7 +35,7 @@ export function CommandCenterStats({ chips, countsLoading }: { chips: StatusChip
 						href={chip.href}
 						data-chip={chip.id}
 						className={cn(
-							"group flex min-w-0 flex-col rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-neutral-900 transition-colors hover:border-neutral-300 hover:bg-neutral-100",
+							"cc-stat group flex min-w-0 flex-col rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-neutral-900 transition-colors hover:border-neutral-300 hover:bg-neutral-100",
 							countsLoading && chip.id === "unread" && "invisible",
 						)}
 					>

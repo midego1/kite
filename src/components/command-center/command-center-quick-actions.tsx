@@ -17,7 +17,7 @@ function QuickActionTile({ action }: { action: QuickAction }) {
 			</span>
 			<span className="min-w-0 flex-1 truncate">{action.label}</span>
 			{action.shortcut && (
-				<kbd className="ms-auto rounded border border-neutral-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 shadow-2xs">
+				<kbd className="cc-key ms-auto rounded border border-neutral-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 shadow-2xs">
 					{action.shortcut}
 				</kbd>
 			)}
@@ -46,7 +46,7 @@ function QuickActionTile({ action }: { action: QuickAction }) {
 export function CommandCenterQuickActions({ actions, wide }: { actions: QuickAction[]; wide: boolean }) {
 	const t = useT();
 	return (
-		<CommandCenterCard title={t("Quick actions")} icon={Zap} className={cn(wide && "@2xl:col-span-2")}>
+		<CommandCenterCard area="assistant" title={t("Quick actions")} icon={Zap} className={cn(wide && "@2xl:col-span-2")}>
 			<div className={cn("grid gap-2 @md:grid-cols-2", wide && "@2xl:grid-cols-4")}>
 				{actions.map((action) => (
 					<QuickActionTile key={action.id} action={action} />

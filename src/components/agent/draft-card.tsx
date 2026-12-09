@@ -117,7 +117,7 @@ export function AgentDraftActions({
 		return (
 			<section
 				aria-label="Reply draft"
-				className="overflow-hidden rounded-xl border border-neutral-200 bg-white p-3 text-xs text-neutral-500 shadow-sm"
+				className="ui-card overflow-hidden rounded-xl border border-neutral-200 bg-white p-3 text-xs text-neutral-500 shadow-sm"
 			>
 				<div className="flex items-center gap-2">
 					<Mail size={16} className="shrink-0" aria-hidden="true" />
@@ -130,7 +130,7 @@ export function AgentDraftActions({
 	return (
 		<section
 			aria-label="Reply draft"
-			className="overflow-hidden rounded-xl border border-blue-100 bg-white p-3 text-xs shadow-sm"
+			className="ui-card overflow-hidden rounded-xl border border-blue-100 bg-white p-3 text-xs shadow-sm"
 		>
 			<div className="flex items-start gap-2 border-b border-neutral-100 pb-2">
 				<Mail size={16} className="mt-0.5 shrink-0 text-blue-800" aria-hidden="true" />
@@ -155,13 +155,13 @@ export function AgentDraftActions({
 				<button
 					type="button"
 					onClick={() => onOpenDraft(action.draftId)}
-					className="rounded-lg bg-blue-900 px-3 py-2 font-medium text-blue-50 hover:bg-blue-800"
+					className="ui-btn ui-btn-primary rounded-lg bg-blue-900 px-3 py-2 font-medium text-blue-50 hover:bg-blue-800"
 				>
 					Edit draft
 				</button>
 				<button
 					type="button"
-					className="rounded-lg border border-blue-200 px-3 py-2 font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+					className="ui-btn ui-btn-outline rounded-lg border border-blue-200 px-3 py-2 font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
 					disabled={approvingId === action.draftId}
 					onClick={() => onApproveDraft(action.draftId, draft?.agent?.revision ?? action.revision)}
 				>
@@ -176,7 +176,7 @@ function FinishedDraftCard({ state }: { state: FinishedDraftState }) {
 	return (
 		<section
 			aria-label="Reply draft"
-			className="overflow-hidden rounded-xl border border-blue-100 bg-white p-3 text-xs shadow-sm"
+			className="ui-card overflow-hidden rounded-xl border border-blue-100 bg-white p-3 text-xs shadow-sm"
 		>
 			<div className="flex items-start gap-2">
 				<FinishedDraftIcon state={state} />

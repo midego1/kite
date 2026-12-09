@@ -218,7 +218,7 @@ function TrackProposalBody({ input, details: rawDetails, edits, onEditsChange, d
 	return (
 		<div
 			data-finance-track-proposal={fields.mode}
-			className="space-y-3 rounded-xl border border-blue-100 bg-white p-3 shadow-sm"
+			className="ui-card space-y-3 rounded-xl border border-blue-100 bg-white p-3 shadow-sm"
 		>
 			<div className="flex items-start gap-2">
 				<WalletCards size={16} className="mt-0.5 shrink-0 text-blue-800" aria-hidden="true" />

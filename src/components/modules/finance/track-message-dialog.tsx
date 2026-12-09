@@ -14,6 +14,7 @@ import { documentForm, linkHost, trackBody, trackForm } from "@/components/finan
 import { DocumentFields } from "./document-fields";
 import { SubscriptionFields } from "@/components/finance/subscription-fields";
 import { errorOf, useDetectDraft } from "./use-detect-draft";
+import "@/app/glass-finance.css";
 
 type OverlayProps = MessageSlotContext & { open: boolean; onOpenChange: (open: boolean) => void };
 
@@ -102,7 +103,7 @@ export function TrackMessageDialog({ messageId, open, onOpenChange }: OverlayPro
 	const { loading, error, answer } = useDetectDraft(messageId, open);
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent data-finance-track-dialog className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+			<DialogContent data-area="finance" data-finance-track-dialog className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 				<DialogHeader>
 					<DialogTitle>Track as subscription</DialogTitle>
 				</DialogHeader>

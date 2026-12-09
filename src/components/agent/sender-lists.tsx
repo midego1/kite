@@ -7,7 +7,7 @@ import type { SenderListEditorProps, SenderListsProps } from "./auto-read-settin
 import { saveSenderListEdit, SENDER_LIST_TEXT } from "./auto-read-settings-utils";
 
 const inputClass =
-	"min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white p-2 outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:opacity-60";
+	"ui-field min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white p-2 outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:opacity-60";
 
 function SenderListEditor({ mailboxId, list, senders, disabled, onChange }: SenderListEditorProps) {
 	const [input, setInput] = useState("");

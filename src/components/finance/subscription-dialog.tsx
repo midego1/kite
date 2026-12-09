@@ -12,6 +12,7 @@ import { Select } from "@/components/ui/select";
 import { announceWrite, financeWrite, subscriptionPath } from "./subscription-writes";
 import type { SubscriptionItem } from "./subscriptions-types";
 import { addBody, editChanges, formFromItem } from "./subscriptions-utils";
+import "@/app/glass-finance.css";
 
 type DialogProps = {
 	/** The row to edit; null adds a new one. */
@@ -128,7 +129,11 @@ function SubscriptionForm({
 export function SubscriptionDialog({ item, open, onOpenChange, onChanged }: DialogProps) {
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent data-finance-subscription-dialog className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+			<DialogContent
+				data-area="finance"
+				data-finance-subscription-dialog
+				className="max-h-[calc(100vh-4rem)] overflow-y-auto"
+			>
 				<DialogHeader>
 					<DialogTitle>{item ? `Edit ${item.vendor}` : "Add subscription"}</DialogTitle>
 					<DialogDescription>

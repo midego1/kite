@@ -30,7 +30,7 @@ function openCancelUrl(url: string) {
 	window.open(url, "_blank", "noopener,noreferrer");
 }
 
-const CHIP = "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium";
+const CHIP = "money-chip inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium";
 
 type RowProps = {
 	item: SubscriptionItem;

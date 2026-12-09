@@ -30,7 +30,7 @@ export function QueuedAgentMessages({ messages, running, onRemove, onEdit, onSte
 								<textarea
 									autoFocus
 									rows={2}
-									className="min-w-0 flex-1 resize-y rounded-lg border border-blue-200 bg-white px-2 py-1 outline-none focus:border-blue-400"
+									className="ui-field min-w-0 flex-1 resize-y rounded-lg border border-blue-200 bg-white px-2 py-1 outline-none focus:border-blue-400"
 									value={editText}
 									onChange={(event) => setEditText(event.target.value)}
 									aria-label="Edit queued message"

@@ -206,7 +206,7 @@ function ApprovedAction({
 			{canUndoAction(proposal, new Date()) && (
 				<button
 					type="button"
-					className="rounded-lg border border-neutral-300 px-3 py-2 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+					className="ui-btn ui-btn-outline rounded-lg border border-neutral-300 px-3 py-2 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
 					disabled={!item.recordId || state === "undoing"}
 					onClick={() => void undo()}
 				>
@@ -267,7 +267,7 @@ export function AgentPendingActions({
 				{approve.blocked && <span className="me-auto text-neutral-500">{approve.blocked}</span>}
 				<button
 					type="button"
-					className="rounded-lg bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50"
+					className="ui-btn ui-btn-primary rounded-lg bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50"
 					disabled={!item.recordId || approving || !!approve.blocked}
 					onClick={() => onApproveAction(item, card && Object.keys(edits).length > 0 ? edits : undefined)}
 				>

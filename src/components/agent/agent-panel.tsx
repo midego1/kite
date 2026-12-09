@@ -1,6 +1,8 @@
 "use client";
 
 import "./style.scss";
+import "@/app/glass-assistant.css";
+import { GlassSheet } from "@/components/glass/glass-sheet";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
@@ -577,13 +579,21 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 	const activeTool = busy ? activeAgentTool(messages) : null;
 	const panelStyle = agentPanelStyle(docked);
 	return (
-		<section id="email-assistant-panel" className={panelStyle.section} aria-label="Email assistant">
+		<GlassSheet
+			as="section"
+			depth={docked ? "near" : "float"}
+			id="email-assistant-panel"
+			data-area="assistant"
+			className={panelStyle.section}
+			classicClassName={panelStyle.classic}
+			aria-label="Email assistant"
+		>
 			<header className={panelStyle.header}>
 				<div className="flex min-w-0 items-center gap-2.5">
 					{view === "settings" ? (
 						<button
 							type="button"
-							className="-ms-2 rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
+							className="agent-tool -ms-2 rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
 							onClick={() => setView("chat")}
 							aria-label="Back to assistant"
 							title="Back to assistant"
@@ -603,7 +613,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 				<div className="flex shrink-0 items-center gap-0.5">
 					<button
 						type="button"
-						className="rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
+						className="agent-tool rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
 						onClick={startNewChat}
 						aria-label="New chat"
 						title="New chat"
@@ -612,13 +622,13 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 					</button>
 					<details ref={menuRef} className="relative">
 						<summary
-							className="list-none cursor-pointer rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900 [&::-webkit-details-marker]:hidden"
+							className="agent-tool list-none cursor-pointer rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900 [&::-webkit-details-marker]:hidden"
 							aria-label="Previous chats"
 							title="Previous chats"
 						>
 							<History size={18} />
 						</summary>
-						<div className="absolute -end-24 top-full z-30 mt-2 flex w-72 flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white py-2 text-sm shadow-xl">
+						<div className="ui-menu absolute -end-24 top-full z-30 mt-2 flex w-72 flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white py-2 text-sm shadow-xl">
 							{conversations.length ? (
 								<>
 									<p className="px-4 pb-1 text-xs font-medium text-neutral-500">Previous chats</p>
@@ -657,7 +667,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 					</details>
 					<button
 						type="button"
-						className={`rounded-full p-2 hover:bg-neutral-100 ${view === "settings" ? "bg-blue-50 text-blue-700" : "text-neutral-600 hover:text-neutral-900"}`}
+						className={`agent-tool rounded-full p-2 hover:bg-neutral-100 ${view === "settings" ? "bg-blue-50 text-blue-700" : "text-neutral-600 hover:text-neutral-900"}`}
 						onClick={() => setView((current) => (current === "settings" ? "chat" : "settings"))}
 						aria-label="Assistant settings"
 						aria-pressed={view === "settings"}
@@ -667,7 +677,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 					</button>
 					<button
 						type="button"
-						className="rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
+						className="agent-tool rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
 						onClick={onToggleFullSize}
 						aria-label={fullSize ? "Exit full size assistant" : "Expand assistant to full size"}
 						aria-pressed={fullSize}
@@ -677,7 +687,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 					</button>
 					<button
 						type="button"
-						className="rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
+						className="agent-tool rounded-lg p-1.5 text-blue-700 hover:bg-blue-100 hover:text-blue-900"
 						onClick={onClose}
 						aria-label="Close assistant"
 					>
@@ -723,7 +733,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 								.filter((job) => job.status === "completed" && job.draftId)
 								.slice(0, 5)
 								.map((job) => (
-									<div key={job.id} className="rounded-2xl border border-neutral-200 bg-white p-3">
+									<div key={job.id} className="ui-card rounded-2xl border border-neutral-200 bg-white p-3">
 										<p>Auto-draft ready</p>
 										<div className="mt-2 flex gap-3 text-blue-700">
 											<button type="button" onClick={() => openDraftComposer(job.draftId!)}>
@@ -802,7 +812,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 						<textarea
 							ref={inputRef}
 							rows={1}
-							className="reading-font block min-h-24 w-full resize-none rounded-xl border border-blue-200 bg-white px-3 py-3 pb-12 text-sm leading-5 text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:opacity-50"
+							className="ui-field reading-font block min-h-24 w-full resize-none rounded-xl border border-blue-200 bg-white px-3 py-3 pb-12 text-sm leading-5 text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:opacity-50"
 							value={input}
 							onChange={(event) => setInput(event.target.value)}
 							onKeyDown={(event) => {
@@ -835,7 +845,7 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 									variant="ghost"
 									size="sm"
 									disabled={!input.trim() || !settings || !chatReady || loadingConversation}
-									className="rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+									className="ui-btn-primary rounded-lg bg-blue-600 text-white hover:bg-blue-700"
 									aria-label="Send message"
 									title="Send message"
 								>
@@ -961,6 +971,6 @@ export function AgentPanel({ open, fullSize, docked, onClose, onToggleFullSize }
 					}}
 				/>
 			)}
-		</section>
+		</GlassSheet>
 	);
 }

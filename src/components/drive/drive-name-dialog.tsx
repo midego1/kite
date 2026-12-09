@@ -45,7 +45,7 @@ export function DriveNameDialog({
 				if (!open && !busy) onClose();
 			}}
 		>
-			<DialogContent className="sm:max-w-md">
+			<DialogContent className="sm:max-w-md" data-area="drive">
 				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 				</DialogHeader>
@@ -62,7 +62,7 @@ export function DriveNameDialog({
 						/>
 					</div>
 					{error && (
-						<p role="alert" className="text-sm text-red-600">
+						<p role="alert" className="drive-error text-sm text-red-600">
 							{error}
 						</p>
 					)}

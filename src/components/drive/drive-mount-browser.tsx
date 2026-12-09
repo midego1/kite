@@ -86,6 +86,7 @@ function FolderMenu({ onEdit, onUnlink }: { onEdit: () => void; onUnlink: () => 
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Portal>
 				<DropdownMenu.Content
+					data-area="drive"
 					align="end"
 					sideOffset={4}
 					className="z-[200] min-w-52 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg"
@@ -94,7 +95,7 @@ function FolderMenu({ onEdit, onUnlink }: { onEdit: () => void; onUnlink: () => 
 						<Pencil size={16} />
 						Edit link
 					</DropdownMenu.Item>
-					<DropdownMenu.Item className={`${menuItemClass} text-red-600`} onSelect={onUnlink}>
+					<DropdownMenu.Item className={`${menuItemClass} drive-danger text-red-600`} onSelect={onUnlink}>
 						<Unlink size={16} />
 						Unlink folder
 					</DropdownMenu.Item>
@@ -108,7 +109,7 @@ function AuthBanner({ message, onFix }: { message: string; onFix: () => void }) 
 	return (
 		<div
 			role="alert"
-			className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-5 py-2 text-sm text-red-800"
+			className="drive-alert flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-5 py-2 text-sm text-red-800"
 		>
 			<span>{message}</span>
 			<Button type="button" size="sm" variant="outline" onClick={onFix}>
@@ -129,7 +130,7 @@ function ListBody({
 }) {
 	if (state.loading && !state.listing)
 		return (
-			<div aria-hidden="true" className="space-y-1 p-3">
+			<div aria-hidden="true" className="drive-skeleton space-y-1 p-3">
 				{Array.from({ length: 6 }, (_, index) => (
 					<Skeleton key={index} className="h-10 w-full" />
 				))}
@@ -250,7 +251,7 @@ export function DriveMountBrowser({ mountId }: { mountId: string }) {
 					event.target.value = "";
 				}}
 			/>
-			<div className="@container flex min-h-0 flex-1 flex-col bg-white">
+			<div className="drive-body @container flex min-h-0 flex-1 flex-col bg-white">
 				<div
 					data-panel-header
 					className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-neutral-200 px-4 py-2"
@@ -294,7 +295,7 @@ export function DriveMountBrowser({ mountId }: { mountId: string }) {
 				</div>
 			</div>
 			{drop.over && (
-				<div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-50/80 text-neutral-900">
+				<div className="drive-drop pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-50/80 text-neutral-900">
 					<UploadCloud size={28} />
 					<span className="ms-3 text-base font-medium">Drop to upload</span>
 				</div>

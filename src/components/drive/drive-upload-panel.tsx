@@ -30,7 +30,9 @@ function UploadRow({ entry, onCancel }: { entry: DriveUploadEntry; onCancel: (id
 				)}
 			</div>
 			{finished ? (
-				<p className={clsx("mt-1 text-xs", entry.status === "failed" ? "text-red-600" : "text-neutral-500")}>
+				<p
+					className={clsx("mt-1 text-xs", entry.status === "failed" ? "drive-error text-red-600" : "text-neutral-500")}
+				>
 					{entry.status === "failed" ? (entry.error ?? "Upload failed") : "Cancelled"}
 				</p>
 			) : (
@@ -46,7 +48,7 @@ function UploadRow({ entry, onCancel }: { entry: DriveUploadEntry; onCancel: (id
 						<div
 							className={clsx(
 								"h-full rounded-full transition-[width] duration-200",
-								entry.status === "done" ? "bg-green-600" : "bg-blue-600",
+								entry.status === "done" ? "bg-green-600" : "drive-meter bg-blue-600",
 							)}
 							style={{ width: `${entry.percent}%` }}
 						/>
@@ -80,7 +82,7 @@ export function DriveUploadPanel({
 	return (
 		<section
 			aria-label="Uploads"
-			className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] end-4 z-[90] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg md:bottom-4"
+			className="drive-uploads fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] end-4 z-[90] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg md:bottom-4"
 		>
 			<header className="flex items-center justify-between gap-3 bg-neutral-50 px-4 py-2.5 text-sm font-medium text-neutral-800">
 				<span aria-live="polite">

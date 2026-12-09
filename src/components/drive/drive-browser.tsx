@@ -72,7 +72,7 @@ function ListState({
 }) {
 	if (loading)
 		return (
-			<div aria-hidden="true" className="space-y-1 p-3">
+			<div aria-hidden="true" className="drive-skeleton space-y-1 p-3">
 				{Array.from({ length: 6 }, (_, index) => (
 					<Skeleton key={index} className="h-10 w-full" />
 				))}
@@ -204,7 +204,7 @@ function LoadMore({ onLoad, loading }: { onLoad: () => void; loading: boolean })
 				type="button"
 				onClick={onLoad}
 				disabled={loading}
-				className="rounded-lg px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+				className="drive-more rounded-lg px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
 			>
 				{loading ? "Loading…" : "Load more"}
 			</button>
@@ -214,7 +214,7 @@ function LoadMore({ onLoad, loading }: { onLoad: () => void; loading: boolean })
 
 function DropOverlay() {
 	return (
-		<div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-50/80 text-neutral-900">
+		<div className="drive-drop pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-50/80 text-neutral-900">
 			<UploadCloud size={28} />
 			<span className="ms-3 text-base font-medium">Drop to upload</span>
 		</div>
@@ -246,7 +246,7 @@ function listingTitles(view: DriveListingView, folderId: string | null, listing:
 
 function TrashNote() {
 	return (
-		<p className="shrink-0 border-b border-neutral-200 bg-[#f6f8fc] px-5 py-2 text-xs text-neutral-600">
+		<p className="drive-note shrink-0 border-b border-neutral-200 bg-[#f6f8fc] px-5 py-2 text-xs text-neutral-600">
 			Items in the trash are deleted forever after the retention period an admin sets.
 		</p>
 	);
@@ -331,7 +331,7 @@ export function DriveBrowser({ view, folderId = null }: { view: DriveListingView
 				onFiles={(files) => uploads.uploadFiles(files, parentId)}
 				onFolder={(files) => void uploads.uploadFolder(files, parentId)}
 			/>
-			<div className="@container flex min-h-0 flex-1 flex-col bg-white">
+			<div className="drive-body @container flex min-h-0 flex-1 flex-col bg-white">
 				<DriveHeader
 					{...{ view, folderId, title, rootHref, listing, query, canWrite, selection, onCommand, setParam, runBulk }}
 					onMove={() => setDialog({ kind: "move", items: selection.selected })}

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { DriveCrumb } from "@/lib/drive/types";
 import { FolderPicker } from "./folder-picker";
+import "./glass-drive.css";
 
 /**
  * Pick a folder of your own and act on it: Move and Save to Drive. `onChoose` gets the folder (null for
@@ -69,7 +70,11 @@ export function FolderChoiceDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-md" data-drive-folder-dialog>
+			<DialogContent
+				className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-md"
+				data-drive-folder-dialog
+				data-area="drive"
+			>
 				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 					<DialogDescription>{description}</DialogDescription>
@@ -78,7 +83,7 @@ export function FolderChoiceDialog({
 				{picker || <FolderPicker trail={trail} onTrailChange={setTrail} active={open} exclude={exclude} />}
 				{notice}
 				{error && (
-					<p role="alert" className="text-sm text-red-600">
+					<p role="alert" className="drive-error text-sm text-red-600">
 						{error}
 					</p>
 				)}

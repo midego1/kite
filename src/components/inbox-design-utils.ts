@@ -18,12 +18,23 @@ const VIEWS: readonly LayoutInboxView[] = ["list", "lanes"];
 const MAIL_VIEW_PATH = /^\/(?:inbox|starred|snoozed|sent|drafts|archived|spam|trash|folders)(?:\/|$)/;
 
 /**
- * Every signed-in page, which is what the glass design covers (`data-design="glass"`): its shell, shared controls and
- * tokens. Sign-in and public pages are left out; they opt in with `data-glass-scope` (glass.css). A new route group in
- * the app shell adds its first segment here (`tests/inbox-design.test.mjs` walks `src/app` and fails without it).
+ * Every signed-in page: its shell, shared controls and tokens are what the glass design covers
+ * (`data-design="glass"`). Public pages are left out; they opt in with `data-glass-scope` (glass.css). A new route
+ * group in the app shell adds its first segment here (`tests/inbox-design.test.mjs` walks `src/app` and fails without
+ * it).
  */
 const APP_PATH =
 	/^\/(?:inbox|starred|snoozed|sent|drafts|archived|spam|trash|folders|screener|for-you|kite-activity|agent|compose|rules|import-export|calendar|booking|settings|drive|finance|admin|accounts|activity|ai-usage|alerts|api-keys|audit-logs|backups|branding|domains|general|mailboxes|modules|routing|storage|webhooks)(?:\/|$)/;
+
+/**
+ * The sign-in, setup, password reset and consent pages. A browser that has the glass design chosen draws their card in
+ * it too (glass-auth.css), so it is also there after signing out. Kept apart from APP_PATH: they are not signed-in
+ * pages, and without the choice they are the classic ones.
+ */
+const AUTH_PATH = /^\/(?:login|setup|forgot-password|reset-password|oauth)(?:\/|$)/;
+
+/** Where `data-design` goes while the glass design is chosen. */
+const DESIGN_PATH = new RegExp(`${APP_PATH.source}|${AUTH_PATH.source}`);
 
 /** @public Exercised by the unit tests. */
 export function isMailViewPath(pathname: string): boolean {
@@ -102,7 +113,7 @@ export function chooseInboxView(view: LayoutInboxView): void {
 /**
  * Puts the stored choices on <html> again: after a navigation, after the account's layout arrived or another tab
  * changed them. The address of this page load still wins. In the glass design `data-design` is on every signed-in
- * page, and `data-inbox` with `data-inbox-view` on the mail views as well. The design follows the theme: `.dark`
+ * page and the sign-in pages, and `data-inbox` with `data-inbox-view` on the mail views as well. The design follows the theme: `.dark`
  * selects its night variant (glass.css).
  */
 export function applyStoredInboxDesign(pathname?: string): void {
@@ -110,7 +121,7 @@ export function applyStoredInboxDesign(pathname?: string): void {
 	const root = document.documentElement;
 	const path = pathname ?? window.location.pathname;
 	const glass = readInboxDesignChoice() === "glass";
-	if (glass && isAppPath(path)) root.setAttribute("data-design", "glass");
+	if (glass && DESIGN_PATH.test(path)) root.setAttribute("data-design", "glass");
 	else root.removeAttribute("data-design");
 	if (glass && isMailViewPath(path)) {
 		const url = (window as InboxWindow).__kiteInboxUrl;
@@ -125,7 +136,7 @@ export function applyStoredInboxDesign(pathname?: string): void {
 
 /**
  * Runs in <head> before paint, after the appearance script (it reads `data-font`). `?inbox=glass` or `?inbox=classic` is also remembered for this browser; `?view=` only counts
- * for this page load. In the classic design, and outside the signed-in pages, nothing is added to the document. Keep it
+ * for this page load. In the classic design, and on the public pages, nothing is added to the document. Keep it
  * in step with applyStoredInboxDesign.
  */
 export const inboxDesignBootstrapScript = `(() => {
@@ -144,7 +155,7 @@ export const inboxDesignBootstrapScript = `(() => {
 			else design = localStorage.getItem(${JSON.stringify(INBOX_DESIGN_STORAGE_KEY)});
 			view = view || localStorage.getItem(${JSON.stringify(INBOX_VIEW_STORAGE_KEY)});
 		} catch {}
-		if (design !== "glass" || !new RegExp(${JSON.stringify(APP_PATH.source)}).test(location.pathname)) return;
+		if (design !== "glass" || !new RegExp(${JSON.stringify(DESIGN_PATH.source)}).test(location.pathname)) return;
 		const root = document.documentElement;
 		root.setAttribute("data-design", "glass");
 		if (new RegExp(${JSON.stringify(MAIL_VIEW_PATH.source)}).test(location.pathname)) {

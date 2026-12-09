@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Browser, type Locator, type 
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
 import { expectNightText } from "./support/contrast";
-import { apiContext, retireAccount, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, confirmIdentity, retireAccount, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { chooseOption } from "./support/select";
 
 // Settings and Import in the glass design: every page in the glass frame and inside the area's root, a mailbox rule
@@ -202,6 +202,31 @@ test("at night Settings is written in light ink on the design's own fills", asyn
 	expect(await area(page).evaluate((element) => getComputedStyle(element).getPropertyValue("--settings-ok"))).toBe(
 		"#9ad8ae",
 	);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("the instructions for an MCP key are an inset in the key's dialog, not a card in a card", async ({ browser }) => {
+	// Creating a key needs the proof of identity the page would otherwise ask for.
+	await confirmIdentity(user.api);
+	storageState = await user.api.storageState();
+	const { page, errors } = await openPage(browser);
+	await page.goto("/settings/api-keys");
+	await expect(heading(page, "API keys")).toBeVisible({ timeout: 60_000 });
+	await page.getByRole("button", { name: "New API key" }).click();
+	const dialog = page.getByRole("dialog", { name: "Create API key" });
+	await dialog.getByLabel("Key name").fill(`Glass ${uniqueToken("k")}`);
+	await dialog.getByRole("checkbox", { name: /Allow MCP access/ }).check();
+	await dialog.getByRole("checkbox", { name: /Read mail/ }).check();
+	await dialog.getByRole("checkbox", { name: new RegExp(`${username}@`) }).check();
+	await dialog.getByRole("button", { name: "Create API key" }).click();
+	const created = page.getByRole("dialog", { name: "API key created" });
+	await expect(created).toBeVisible({ timeout: 30_000 });
+	await expect(created.getByRole("button", { name: "Copy prompt" })).toBeVisible();
+	const instructions = created.locator("pre");
+	await expect(instructions).not.toHaveClass(/ui-card/);
+	await expect(instructions).toHaveClass(/ui-code/);
+	await expect.poll(() => style(instructions, "background-color")).toBe(await token(instructions, "--wash"));
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

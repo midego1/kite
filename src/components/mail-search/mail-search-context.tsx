@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { viaSearchQuery } from "@/lib/external-accounts/via-utils";
 import type { MailSearchContextValue } from "./types";
+import { isActiveNavPath } from "../nav-path-utils";
 
 const MailSearchContext = createContext<MailSearchContextValue | null>(null);
 
@@ -129,5 +130,5 @@ const MAIL_FOLDER_PREFIXES = [
 
 /** The mail lists and the open message, where a view narrows the list. */
 function isMailPath(pathname: string): boolean {
-	return MAIL_FOLDER_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+	return MAIL_FOLDER_PREFIXES.some((prefix) => isActiveNavPath(pathname, prefix));
 }

@@ -13,6 +13,7 @@ import { RailMailboxList } from "./glass/rail-mailbox-list";
 import { SidebarAccountViews } from "./sidebar-account-views";
 import { SidebarAccounts } from "./sidebar-accounts";
 import { SidebarFooter } from "./sidebar-footer";
+import { isActiveNavPath } from "./nav-path-utils";
 
 export function NavHeader({ glass }: { glass: boolean }) {
 	return glass ? <RailHeader /> : <SidebarAccounts />;
@@ -66,9 +67,7 @@ export function NavPinned({ minimal, links, children }: { minimal: boolean; link
 						key={link.href}
 						link={{
 							...link,
-							active: [link.href, ...(link.currentOn ?? [])].some(
-								(href) => pathname === href || pathname.startsWith(`${href}/`),
-							),
+							active: [link.href, ...(link.currentOn ?? [])].some((href) => !!href && isActiveNavPath(pathname, href)),
 						}}
 					/>
 				))}

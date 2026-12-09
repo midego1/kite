@@ -1,3 +1,5 @@
+import { isActiveNavPath } from "./nav-path-utils";
+
 const primaryOnlyPrefixes = [
 	"/agent",
 	"/api-keys",
@@ -15,5 +17,5 @@ const primaryOnlyPrefixes = [
 
 /** Whether an admin route is open to the primary admin only. */
 export function requiresPrimaryAdmin(pathname: string): boolean {
-	return primaryOnlyPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+	return primaryOnlyPrefixes.some((prefix) => isActiveNavPath(pathname, prefix));
 }

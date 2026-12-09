@@ -22,10 +22,11 @@ import {
 	RAIL_TOOLTIP_CLASS,
 	railBadgeLabel,
 } from "./sidebar-rail-utils";
+import { isActiveNavPath } from "./nav-path-utils";
 
 /** The route decides, unless the link says (a link with a search in its address cannot be told from the route). */
 function isNavLinkActive(link: NavLink, pathname: string): boolean {
-	return link.active ?? (pathname === link.href || pathname.startsWith(`${link.href}/`));
+	return link.active ?? (!!link.href && isActiveNavPath(pathname, link.href));
 }
 
 /** A plain click runs the link's own handler; a click that opens it elsewhere (Cmd, Ctrl, Shift, Alt) does not. */

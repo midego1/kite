@@ -28,6 +28,7 @@ import { useSidebar } from "./sidebar-state";
 import { useGlass } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
 import { msg } from "@/lib/i18n/translator";
+import { isActiveNavPath } from "./nav-path-utils";
 
 const compose = { href: "/compose", label: msg("New email"), icon: SquarePen, primary: true };
 
@@ -116,7 +117,7 @@ export function DashboardNav({
 		});
 	}
 
-	const isActiveHref = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+	const isActiveHref = (href: string) => isActiveNavPath(pathname, href);
 	// A folded section still lists the page you are on. The icon rail has no section headers, so it lists everything.
 	const showMore = minimal || moreOpen;
 	const showFolders = minimal || foldersOpen;

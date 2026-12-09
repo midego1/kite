@@ -150,7 +150,7 @@ export function SuggestionPreviewRow({
 						}}
 						aria-label={t("Suggestion preview")}
 						data-suggestion-preview-popover
-						className="z-50 max-h-[var(--radix-popover-content-available-height)] w-[min(26rem,var(--radix-popover-content-available-width))] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-4 text-start text-neutral-900 shadow-lg focus-visible:outline-none"
+						className="ui-menu z-50 max-h-[var(--radix-popover-content-available-height)] w-[min(26rem,var(--radix-popover-content-available-width))] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-4 text-start text-neutral-900 shadow-lg focus-visible:outline-none"
 					>
 						<SuggestionPreviewContent suggestion={suggestion} mailbox={mailbox} onClose={() => changeOpen(false)} />
 					</Popover.Content>

@@ -9,7 +9,7 @@ type Form = { enabled: boolean; bulk: boolean; limit: string };
 type Status = { tone: "ok" | "error"; text: string } | null;
 
 const fieldClass =
-	"mt-2 w-full rounded-xl border border-neutral-200 bg-white p-2 outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:opacity-60";
+	"ui-field mt-2 w-full rounded-xl border border-neutral-200 bg-white p-2 outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:opacity-60";
 
 /** The daily limit as typed, or an error message: a whole number from 1 to 1,000. */
 function parseLimit(value: string): number | string {

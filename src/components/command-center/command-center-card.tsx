@@ -11,7 +11,7 @@ import type { CommandCenterTone } from "./command-center-types";
  * follows every style and theme), a hairline border and the dialogs' large radius. Its rows and tiles sit on it
  * in the pane's white.
  */
-const COMMAND_CENTER_CARD_CLASS = "rounded-2xl border border-neutral-200 bg-neutral-50 p-5";
+const COMMAND_CENTER_CARD_CLASS = "cc-card rounded-2xl border border-neutral-200 bg-neutral-50 p-5";
 
 /**
  * A row of a card, drawn like a sidebar link (components-nav.tsx) or a Settings menu item: 40 px high, an icon or
@@ -31,7 +31,7 @@ export const COMMAND_CENTER_LIST_CLASS = "divide-y divide-neutral-200/70";
  * card's fill, with an icon circle, the label and, at the right, the key that does the same.
  */
 export const COMMAND_CENTER_TILE_CLASS =
-	"flex min-w-0 items-center gap-3 rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm font-medium text-neutral-900 shadow-2xs transition-colors hover:border-neutral-300 hover:bg-neutral-100";
+	"cc-tile flex min-w-0 items-center gap-3 rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm font-medium text-neutral-900 shadow-2xs transition-colors hover:border-neutral-300 hover:bg-neutral-100";
 
 /** The detail at the right of a row: muted and small, like the counts in the sidebar. */
 export const COMMAND_CENTER_DETAIL_CLASS = "ms-auto shrink-0 text-xs text-neutral-500";
@@ -99,7 +99,7 @@ export function CommandCenterEmpty({
 }) {
 	return (
 		<div className="flex flex-col items-center gap-2 px-3 py-4 text-center" data-command-center-empty>
-			<span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-neutral-500 ring-1 ring-neutral-200">
+			<span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-neutral-500 ring-1 ring-neutral-200 cc-empty-icon">
 				<Icon className="h-5 w-5" aria-hidden="true" />
 			</span>
 			<p className="text-sm text-neutral-700">{children}</p>
@@ -124,6 +124,7 @@ export function CommandCenterCard({
 	children,
 	testId,
 	className,
+	area,
 }: {
 	title: string;
 	icon?: LucideIcon;
@@ -133,9 +134,16 @@ export function CommandCenterCard({
 	children: ReactNode;
 	testId?: string;
 	className?: string;
+	/** Set by the command center's own cards, never by a module's: the glass design recolours what is inside. */
+	area?: "assistant";
 }) {
 	return (
-		<section aria-label={title} data-testid={testId} className={cn(COMMAND_CENTER_CARD_CLASS, className)}>
+		<section
+			aria-label={title}
+			data-area={area}
+			data-testid={testId}
+			className={cn(COMMAND_CENTER_CARD_CLASS, className)}
+		>
 			<div className="mb-3 flex min-h-8 items-center gap-2.5">
 				{Icon && <CardIcon icon={Icon} />}
 				<h3 className="min-w-0 truncate text-sm font-semibold text-neutral-900">{title}</h3>

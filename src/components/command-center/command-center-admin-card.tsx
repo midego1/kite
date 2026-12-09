@@ -34,6 +34,7 @@ export function CommandCenterAdminCard({ primary }: { primary: boolean }) {
 	const health = healthLines(overview.data, new Date());
 	return (
 		<CommandCenterCard
+			area="assistant"
 			title={t("Needs attention")}
 			icon={ShieldCheck}
 			action={{ label: t("Admin overview"), href: "/admin" }}

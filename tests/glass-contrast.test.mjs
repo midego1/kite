@@ -410,3 +410,77 @@ for (const [theme, night] of Object.entries(THEMES)) {
 		}
 	});
 }
+
+// The assistant and Money Watch draw accents as small text: each is its token mixed towards the ink, on the sheets,
+// their fills, the wash behind a chip and the accent's own notice wash. The assistant's remap is in glass-reader.css,
+// because the command center draws with it on every mail folder.
+for (const [area, sheet] of [
+	["assistant", "glass-reader.css"],
+	["finance", "glass-finance.css"],
+])
+	test(`${area}: the accents hold 4.5:1 as text`, async () => {
+		const source = await readFile(join(root, "src/app", sheet), "utf8");
+		const mixes = [...source.matchAll(/--area-(\w+): color-mix\(in oklab, var\((--\w+)\) (\d+)%, var\(--ink\)\);/g)];
+		assert.equal(mixes.length, 3);
+		const lab = (value) => {
+			const [l, c, h] = value
+				.match(/^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/)
+				.slice(1)
+				.map(Number);
+			return [l, c * Math.cos((h * Math.PI) / 180), c * Math.sin((h * Math.PI) / 180)];
+		};
+		for (const night of Object.values(THEMES)) {
+			const t = tokens(night);
+			const wash = { ...parseColor(t["--ink"]), alpha: 0.07 };
+			for (const [, name, token, percent] of mixes) {
+				const share = Number(percent) / 100;
+				const ink = lab(t["--ink"]);
+				const [l, a, b] = lab(t[token]).map((v, i) => v * share + ink[i] * (1 - share));
+				const hue = ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+				const accent = parseColor(`oklch(${l} ${Math.hypot(a, b)} ${hue})`);
+				for (const paper of papers(night)) {
+					atLeast(4.5, accent, paper, name);
+					atLeast(4.5, accent, { name: `wash on ${paper.name}`, color: over(wash, paper.color) }, name);
+					if (name === "accent") continue;
+					const own = over(parseColor(t[`--${name}-wash`]), paper.color);
+					atLeast(4.5, accent, { name: `--${name}-wash on ${paper.name}`, color: own }, name);
+				}
+			}
+		}
+	});
+
+// Two fills of their own: the assistant's bubble for what you wrote, and Money Watch's Paid chip, whose emerald is
+// redefined at night. Each is read from the stylesheet and laid over every sheet and fill it can stand on.
+test("the assistant's own bubble and the night Paid chip keep their text readable", async () => {
+	const read = (name) => readFile(join(root, "src/app", name), "utf8");
+	const bubble = (await read("glass-assistant.css")).match(
+		/\.agent-bubble-own \{\s*background-color: color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, transparent\);/,
+	);
+	assert.ok(bubble, "the bubble's tint is a token mixed with transparent");
+	for (const night of Object.values(THEMES)) {
+		const t = tokens(night);
+		const tint = { rgb: parseColor(t[bubble[1]]).rgb, alpha: Number(bubble[2]) / 100 };
+		for (const paper of papers(night))
+			atLeast(
+				4.5,
+				parseColor(t["--ink"]),
+				{ name: `the bubble on ${paper.name}`, color: over(tint, paper.color) },
+				"--ink",
+			);
+	}
+
+	const finance = await read("glass-finance.css");
+	const block = finance.match(/\.dark \[data-area="finance"\] \{([^}]*)\}/);
+	assert.ok(block, "the night emerald block");
+	const emerald = Object.fromEntries(
+		[...block[1].matchAll(/--color-emerald-(\d+):\s*([^;]+);/g)].map(([, step, value]) => [step, parseColor(value)]),
+	);
+	assert.deepEqual(Object.keys(emerald), ["50", "200", "800"]);
+	for (const paper of papers(true))
+		atLeast(
+			4.5,
+			emerald["800"],
+			{ name: `the Paid chip on ${paper.name}`, color: over(emerald["50"], paper.color) },
+			"Paid",
+		);
+});

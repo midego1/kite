@@ -15,7 +15,7 @@ export function ChatWelcome({ selectedMessageId, prompts, disabled, busy, onSubm
 	return (
 		<div className="flex items-start gap-2.5">
 			<KiteAvatar className="mt-0.5" />
-			<div className="min-w-0 flex-1 rounded-xl rounded-ss-sm bg-blue-50/70 p-3">
+			<div className="min-w-0 flex-1 rounded-xl rounded-ss-sm bg-blue-50/70 p-3 agent-bubble">
 				<p className="agent-welcome-heading text-sm leading-relaxed text-neutral-800">
 					{selectedMessageId ? "I can help with this conversation." : "How can I help with your inbox?"}
 				</p>
@@ -24,7 +24,7 @@ export function ChatWelcome({ selectedMessageId, prompts, disabled, busy, onSubm
 						<button
 							key={item.label}
 							type="button"
-							className="agent-welcome-prompt rounded-full border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+							className="ui-chip agent-welcome-prompt rounded-full border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
 							disabled={disabled || busy}
 							onClick={() => onSubmit(item.prompt)}
 							title={item.detail}

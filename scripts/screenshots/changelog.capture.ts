@@ -562,6 +562,36 @@ async function openCalendarSubscribe(page: Page): Promise<Locator> {
 	return dialog;
 }
 
+/** A week of invented events for the calendar shot, around 14 April 2027. */
+function demoCalendarWeek() {
+	return (
+		[
+			["Planning", 12, "09:00", "10:30", "#7c3aed"],
+			["Design review", 13, "11:00", "12:00", "#16a34a"],
+			["Roadmap workshop", 14, "09:00", "11:00", "#2563eb"],
+			["Lunch with the team", 14, "12:00", "13:00", "#ea580c"],
+			["Interview", 14, "14:00", "15:00", "#dc2626"],
+			["Release window", 15, "10:00", "12:30", "#d97706"],
+			["Retrospective", 16, "15:00", "16:00", "#7c3aed"],
+		] as const
+	).map(([title, day, from, to, color]) => ({
+		id: title,
+		title,
+		description: "",
+		location: "",
+		attendees: "[]",
+		color,
+		startsAt: `2027-04-${day}T${from}:00Z`,
+		endsAt: `2027-04-${day}T${to}:00Z`,
+		repeat: "none",
+		repeatDays: "[]",
+		repeatAnchorDay: null,
+		repeatUntil: null,
+		excludedOccurrences: "[]",
+		timeZone: "UTC",
+	}));
+}
+
 const SHOTS: Shot[] = [
 	{
 		// A Settings page in the new design with its own switches.
@@ -572,6 +602,22 @@ const SHOTS: Shot[] = [
 			await page.goto("/settings/inbox?inbox=glass");
 			await expect(page.getByRole("switch", { name: "Group emails into conversations" })).toBeVisible();
 			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// Calendar in the new design: the week as a sheet of glass, events as washes of their colours. The events are
+		// invented and answered here, so none is left on the demo server.
+		name: "2026-12-08-glass-calendar",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.route("**/api/calendar/events?*", (route) =>
+				route.fulfill({ json: { events: demoCalendarWeek() } }),
+			);
+			await page.goto("/calendar?inbox=glass&date=2027-04-14");
+			await expect(page.getByRole("button", { name: /Roadmap workshop/ }).first()).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
 			return page;
 		},
 	},
@@ -2413,6 +2459,20 @@ const SHOTS: Shot[] = [
 				.filter({ has: select })
 				.filter({ has: page.getByText("Inbox design", { exact: true }) })
 				.last();
+		},
+	},
+	{
+		// Admin in the new design: its menu and cards as glass over the same sky as the mail.
+		name: "2026-12-08-glass-admin",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/storage?inbox=glass");
+			await expect(page.getByRole("heading", { level: 1, name: "Storage" })).toBeVisible();
+			await expect(page.getByRole("region", { name: "Stores" }).getByRole("button", { name: "Add store" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			await page.mouse.move(0, 0);
+			return page;
 		},
 	},
 ];

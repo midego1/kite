@@ -62,7 +62,7 @@ export function ThreatLookupsCard({ status, onStatusChange }: Props) {
 					links as they are, so they may carry personal details; ThreatFox gets only the names of the sites they lead
 					to. A lookup that fails or takes longer than 3 seconds is skipped.
 				</p>
-				<div className="space-y-2 rounded-lg bg-neutral-50 p-4">
+				<div className="ui-setting-row space-y-2 rounded-lg bg-neutral-50 p-4">
 					<p className="font-medium text-neutral-900" data-key-source={status?.source ?? "none"}>
 						{keyStatusText(status)}
 					</p>

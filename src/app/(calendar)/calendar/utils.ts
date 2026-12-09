@@ -4,13 +4,13 @@ import type { CalendarRepeat } from "@/lib/calendar/types";
 import { parseCalendarRepeatDays, parseExcludedOccurrences } from "@/lib/calendar/recurrence";
 import {
 	dateFromZonedFields,
-	formatUserDate,
 	formatUserDateTimeLocal,
 	getUserTimeZone,
 	parseUserDateTimeLocal,
 	zonedDateFields,
 } from "@/lib/time/utils";
 import { isolateDirection } from "@/lib/bidi-utils";
+import { currentLocale } from "@/lib/i18n/translator";
 
 export const CALENDAR_START_HOUR = 0;
 export const CALENDAR_END_HOUR = 24;
@@ -54,6 +54,39 @@ export const PAST_EVENT_COLOR_CLASSES: Record<FolderColor, string> = {
 	"#0d9488": "bg-teal-200 text-teal-900",
 };
 
+let readTimeZone: string | null = null;
+
+/**
+ * `getUserTimeZone` for a calendar's many sums. It reads storage and builds two formatters every time, and drawing
+ * one week asks hundreds of times, so the answer is kept for the rest of the running task: a render or a drag move
+ * reads it once, and the next one reads it again.
+ */
+export function userTimeZone(): string {
+	if (readTimeZone === null) {
+		readTimeZone = getUserTimeZone();
+		queueMicrotask(() => {
+			readTimeZone = null;
+		});
+	}
+	return readTimeZone;
+}
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** `formatUserDate` with the formatter kept: building one costs far more than using it. */
+export function formatCalendarTime(value: Date | string, options: Intl.DateTimeFormatOptions): string {
+	const locale = currentLocale();
+	const timeZone = userTimeZone();
+	const key = `${locale}|${timeZone}|${JSON.stringify(options)}`;
+	let formatter = formatters.get(key);
+	if (!formatter) {
+		formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+		if (formatters.size >= 64) formatters.clear();
+		formatters.set(key, formatter);
+	}
+	return isolateDirection(formatter.format(new Date(value)));
+}
+
 function recurringStart(
 	first: Date,
 	repeat: CalendarRepeat,
@@ -76,7 +109,7 @@ function recurringStart(
 }
 
 export function calendarTimeZone(_event?: CalendarEvent | null): string {
-	return getUserTimeZone();
+	return userTimeZone();
 }
 
 export function calendarAnchorDay(event: CalendarEvent | null, value: Date): number {
@@ -199,28 +232,28 @@ export function calendarDateFromParam(value: string | null): Date | null {
 	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
 	const fields = new Date(Date.UTC(year, month - 1, day));
 	if (fields.getUTCMonth() !== month - 1 || fields.getUTCDate() !== day) return null;
-	return dateFromZonedFields(fields, getUserTimeZone());
+	return dateFromZonedFields(fields, userTimeZone());
 }
 
 export function startOfDay(value: Date): Date {
-	const fields = zonedDateFields(value, getUserTimeZone());
+	const fields = zonedDateFields(value, userTimeZone());
 	fields.setUTCHours(0, 0, 0, 0);
-	return dateFromZonedFields(fields, getUserTimeZone());
+	return dateFromZonedFields(fields, userTimeZone());
 }
 
 export function addDays(value: Date, days: number): Date {
-	const fields = zonedDateFields(value, getUserTimeZone());
+	const fields = zonedDateFields(value, userTimeZone());
 	fields.setUTCDate(fields.getUTCDate() + days);
 	fields.setUTCHours(0, 0, 0, 0);
-	return dateFromZonedFields(fields, getUserTimeZone());
+	return dateFromZonedFields(fields, userTimeZone());
 }
 
 export function addMonths(value: Date, months: number): Date {
-	const fields = zonedDateFields(value, getUserTimeZone());
+	const fields = zonedDateFields(value, userTimeZone());
 	fields.setUTCDate(1);
 	fields.setUTCMonth(fields.getUTCMonth() + months);
 	fields.setUTCHours(0, 0, 0, 0);
-	return dateFromZonedFields(fields, getUserTimeZone());
+	return dateFromZonedFields(fields, userTimeZone());
 }
 export function navigateCalendar(value: Date, view: CalendarView, direction: number): Date {
 	return view === "month" ? addMonths(value, direction) : addDays(value, direction * (view === "week" ? 7 : 1));
@@ -232,26 +265,26 @@ export function startOfMonth(value: Date): Date {
 
 export function defaultCalendarStart(day: Date): Date {
 	const hour = Math.min(
-		Math.max(zonedDateFields(new Date(), getUserTimeZone()).getUTCHours() + 1, CALENDAR_START_HOUR),
+		Math.max(zonedDateFields(new Date(), userTimeZone()).getUTCHours() + 1, CALENDAR_START_HOUR),
 		CALENDAR_END_HOUR - 1,
 	);
-	const fields = zonedDateFields(day, getUserTimeZone());
+	const fields = zonedDateFields(day, userTimeZone());
 	fields.setUTCHours(hour, 0, 0, 0);
-	return dateFromZonedFields(fields, getUserTimeZone());
+	return dateFromZonedFields(fields, userTimeZone());
 }
 
 export function monthGridDates(month: Date): Date[] {
 	const first = startOfMonth(month);
-	const gridStart = addDays(first, -zonedDateFields(first, getUserTimeZone()).getUTCDay());
+	const gridStart = addDays(first, -zonedDateFields(first, userTimeZone()).getUTCDay());
 	return Array.from({ length: 42 }, (_, index) => addDays(gridStart, index));
 }
 
 export function startOfWeek(value: Date): Date {
-	return addDays(startOfDay(value), -zonedDateFields(value, getUserTimeZone()).getUTCDay());
+	return addDays(startOfDay(value), -zonedDateFields(value, userTimeZone()).getUTCDay());
 }
 
 export function dateKey(value: Date): string {
-	return zonedDateFields(value, getUserTimeZone()).toISOString().slice(0, 10);
+	return zonedDateFields(value, userTimeZone()).toISOString().slice(0, 10);
 }
 
 export function formatLocalDateTime(value: Date): string {
@@ -265,7 +298,7 @@ export function eventEndAfterMinutes(start: string, minutes: number): string {
 }
 
 export function currentTimePosition(value: Date): number {
-	const fields = zonedDateFields(value, getUserTimeZone());
+	const fields = zonedDateFields(value, userTimeZone());
 	return (
 		(((fields.getUTCHours() - CALENDAR_START_HOUR) * 60 + fields.getUTCMinutes() + fields.getUTCSeconds() / 60) *
 			CALENDAR_HOUR_HEIGHT) /
@@ -278,8 +311,8 @@ export function formatHour(hour: number): string {
 }
 
 export function formatEventTime(value: Date): string {
-	const minutes = zonedDateFields(value, getUserTimeZone()).getUTCMinutes();
-	return formatUserDate(value, { hour: "numeric", minute: minutes ? "2-digit" : undefined });
+	const minutes = zonedDateFields(value, userTimeZone()).getUTCMinutes();
+	return formatCalendarTime(value, { hour: "numeric", minute: minutes ? "2-digit" : undefined });
 }
 
 export function formatEventRange(event: CalendarEvent): string {
@@ -290,25 +323,42 @@ export function formatEventRange(event: CalendarEvent): string {
 
 export function groupUpcomingEvents(events: CalendarEvent[], today: Date): EventGroup[] {
 	const todayStart = startOfDay(today);
-	const tomorrowStart = addDays(todayStart, 1);
+	const todayKey = dateKey(todayStart);
+	const tomorrowKey = dateKey(addDays(todayStart, 1));
 	const groups: EventGroup[] = [];
 
 	for (const event of events) {
-		const eventDate = startOfDay(new Date(event.startsAt));
-		if (eventDate < todayStart) continue;
-		const key = dateKey(eventDate);
-		const label =
-			key === dateKey(todayStart)
-				? "Today"
-				: key === dateKey(tomorrowStart)
-					? "Tomorrow"
-					: formatUserDate(eventDate, { month: "short", day: "numeric", year: "numeric" });
+		const start = new Date(event.startsAt);
+		const key = dateKey(start);
+		if (key < todayKey) continue;
 		const lastGroup = groups[groups.length - 1];
-		if (lastGroup?.key === key) lastGroup.events.push(event);
-		else groups.push({ key, label, events: [event] });
+		if (lastGroup?.key === key) {
+			lastGroup.events.push(event);
+			continue;
+		}
+		const label =
+			key === todayKey
+				? "Today"
+				: key === tomorrowKey
+					? "Tomorrow"
+					: formatCalendarTime(start, { month: "short", day: "numeric", year: "numeric" });
+		groups.push({ key, label, events: [event] });
 	}
 
 	return groups;
+}
+
+/**
+ * Each day's events, in the order of `events`: an event is on every day it overlaps. The events are read once, not
+ * once per day.
+ */
+export function eventsByDay(events: CalendarEvent[], days: Date[]): CalendarEvent[][] {
+	const spans = events.map((event) => ({ event, start: Date.parse(event.startsAt), end: Date.parse(event.endsAt) }));
+	return days.map((day) => {
+		const from = day.getTime();
+		const to = addDays(day, 1).getTime();
+		return spans.filter((span) => span.start < to && span.end > from).map((span) => span.event);
+	});
 }
 
 export function takeUpcomingGroups(groups: EventGroup[], count: number): EventGroup[] {
@@ -329,8 +379,8 @@ export function eventPosition(event: CalendarEvent, day: Date): { top: number; h
 	const dayStart = startOfDay(day);
 	const dayEnd = addDays(dayStart, 1);
 	if (start >= dayEnd || end <= dayStart) return null;
-	const startFields = zonedDateFields(start, getUserTimeZone());
-	const endFields = zonedDateFields(end, getUserTimeZone());
+	const startFields = zonedDateFields(start, userTimeZone());
+	const endFields = zonedDateFields(end, userTimeZone());
 	const startMinutes =
 		start <= dayStart
 			? 0
@@ -350,9 +400,9 @@ export function dropStartForPosition(day: Date, pixelsFromTop: number): Date {
 		0,
 		Math.min(24 * 60 - 15, Math.round((pixelsFromTop * 60) / CALENDAR_HOUR_HEIGHT / 15) * 15),
 	);
-	const fields = zonedDateFields(startOfDay(day), getUserTimeZone());
+	const fields = zonedDateFields(startOfDay(day), userTimeZone());
 	fields.setUTCMinutes(minutes);
-	return dateFromZonedFields(fields, getUserTimeZone());
+	return dateFromZonedFields(fields, userTimeZone());
 }
 
 export function resizeEventTimes(
@@ -367,9 +417,9 @@ export function resizeEventTimes(
 		minimum,
 		Math.min(maximum, Math.round((pixelsFromTop * 60) / CALENDAR_HOUR_HEIGHT / 15) * 15),
 	);
-	const fields = zonedDateFields(startOfDay(day), getUserTimeZone());
+	const fields = zonedDateFields(startOfDay(day), userTimeZone());
 	fields.setUTCMinutes(minutes);
-	const boundary = dateFromZonedFields(fields, getUserTimeZone());
+	const boundary = dateFromZonedFields(fields, userTimeZone());
 	const startsAt = new Date(event.startsAt);
 	const endsAt = new Date(event.endsAt);
 	if (edge === "start") {

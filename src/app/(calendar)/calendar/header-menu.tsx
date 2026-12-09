@@ -8,7 +8,7 @@ import type { CalendarHeaderMenuProps } from "./header-menu-types";
 const ITEM_CLASS =
 	"cursor-pointer rounded-lg px-3 py-2 text-neutral-700 outline-none data-[highlighted]:bg-neutral-100";
 const ICON_BUTTON_CLASS =
-	"flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11";
+	"cal-tool flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11";
 
 /**
  * The calendar header's overflow menu (Today, the views and Subscribe) for a narrow header, and the Subscribe icon

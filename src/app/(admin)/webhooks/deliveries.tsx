@@ -53,7 +53,7 @@ export function WebhookDeliveries({ webhookId }: { webhookId: string }) {
 			role="region"
 			tabIndex={0}
 			aria-label="Deliveries"
-			className="overflow-x-auto rounded-xl border border-neutral-200"
+			className="ui-card overflow-x-auto rounded-xl border border-neutral-200"
 		>
 			<table className="w-full min-w-[820px] text-start text-sm">
 				<thead className={TABLE_HEAD_CLASS}>

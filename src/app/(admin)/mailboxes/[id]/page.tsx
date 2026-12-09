@@ -207,7 +207,10 @@ export default function MailboxSettingsPage() {
 				<CardContent className="space-y-4 pt-4">
 					{aliases.isLoading && <Skeleton className="h-12 w-full rounded-xl" />}
 					{(aliases.data?.aliases ?? []).map((alias) => (
-						<div key={alias.id} className="flex items-center justify-between gap-3 rounded-lg bg-neutral-50 px-4 py-3">
+						<div
+							key={alias.id}
+							className="ui-setting-row flex items-center justify-between gap-3 rounded-lg bg-neutral-50 px-4 py-3"
+						>
 							<div className="flex min-w-0 items-center gap-2">
 								<AtSign className="h-4 w-4 shrink-0 text-neutral-400" />
 								<p className="truncate no-font-mono text-sm font-medium text-neutral-900">
@@ -237,7 +240,9 @@ export default function MailboxSettingsPage() {
 						</div>
 					))}
 					{aliases.data && aliases.data.aliases.length === 0 && (
-						<p className="rounded-lg bg-neutral-50 px-4 py-3 text-sm text-neutral-500">No aliases yet.</p>
+						<p className="ui-setting-row rounded-lg bg-neutral-50 px-4 py-3 text-sm text-neutral-500">
+							No aliases yet.
+						</p>
 					)}
 					{aliases.isError && (
 						<p role="alert" className="text-sm text-red-600">
@@ -299,7 +304,7 @@ export default function MailboxSettingsPage() {
 						{(sharedAccess.data?.members ?? []).map((member) => (
 							<div
 								key={member.userId}
-								className="flex items-center justify-between gap-3 rounded-lg bg-neutral-50 px-4 py-3"
+								className="ui-setting-row flex items-center justify-between gap-3 rounded-lg bg-neutral-50 px-4 py-3"
 							>
 								<div className="min-w-0">
 									<p className="truncate text-sm font-semibold text-neutral-900">{member.userName}</p>
@@ -328,7 +333,9 @@ export default function MailboxSettingsPage() {
 							</div>
 						))}
 						{sharedAccess.data && sharedAccess.data.members.length === 0 && (
-							<p className="rounded-lg bg-neutral-50 px-4 py-3 text-sm text-neutral-500">No one else has access yet.</p>
+							<p className="ui-setting-row rounded-lg bg-neutral-50 px-4 py-3 text-sm text-neutral-500">
+								No one else has access yet.
+							</p>
 						)}
 						{sharedAccess.isError && (
 							<p role="alert" className="text-sm text-red-600">
@@ -380,7 +387,7 @@ export default function MailboxSettingsPage() {
 				{removeMailbox.isError && (
 					<p
 						role="alert"
-						className="mb-4 rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
+						className="ui-notice ui-notice-error mb-4 rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
 					>
 						{removeMailbox.error instanceof Error ? removeMailbox.error.message : "Failed to delete mailbox"}
 					</p>

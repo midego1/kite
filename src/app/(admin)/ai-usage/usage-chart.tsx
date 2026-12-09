@@ -97,7 +97,7 @@ export function UsageChart({ daily, timeZone, metric, onMetricChange }: UsageCha
 	};
 
 	return (
-		<section className={cn(CARD_CLASS, "p-5")} aria-labelledby={`${tooltipId}-title`}>
+		<section className={cn(CARD_CLASS, "admin-data p-5")} aria-labelledby={`${tooltipId}-title`}>
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div>
 					<h2 id={`${tooltipId}-title`} className="text-base font-semibold text-neutral-900">
@@ -211,7 +211,7 @@ function DayTooltip({
 			role="tooltip"
 			data-testid="usage-tooltip"
 			className={cn(
-				"pointer-events-none rounded-lg border border-neutral-200 bg-white p-3 text-xs text-neutral-600",
+				"ui-menu pointer-events-none rounded-lg border border-neutral-200 bg-white p-3 text-xs text-neutral-600",
 				below ? "mt-3" : "absolute z-10 shadow-lg",
 			)}
 			style={style}

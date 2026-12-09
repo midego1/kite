@@ -186,7 +186,7 @@ function StoresCard({
 	const canAdd = overview.encryptionReady;
 	const recommendDirect = defaultStore.kind === "r2" && !defaultStore.directUploads;
 	return (
-		<section aria-labelledby="storage-stores" className="rounded-xl border border-neutral-200 bg-white p-5">
+		<section aria-labelledby="storage-stores" className="ui-card rounded-xl border border-neutral-200 bg-white p-5">
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div>
 					<h2 id="storage-stores" className="text-lg font-semibold text-neutral-900">

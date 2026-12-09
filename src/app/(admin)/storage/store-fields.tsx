@@ -459,7 +459,7 @@ export function CredentialFields(props: FieldsProps) {
 /** A titled group of fields; a fieldset so screen readers announce the section with each field. */
 export function Section({ title, step, children }: { title: string; step?: number; children: React.ReactNode }) {
 	return (
-		<fieldset className="space-y-3 rounded-xl border border-neutral-200 p-4">
+		<fieldset className="ui-card space-y-3 rounded-xl border border-neutral-200 p-4">
 			<legend className="flex items-center gap-2 px-1 text-sm font-semibold text-neutral-900">
 				{step !== undefined && (
 					<span

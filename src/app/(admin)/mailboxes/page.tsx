@@ -175,7 +175,7 @@ export default function MailboxesPage() {
 										</Select>
 									</div>
 								) : (
-									<p className="rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-800">
+									<p className="ui-notice ui-notice-info rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-800">
 										After creating the shared inbox, choose which accounts can access it.
 									</p>
 								)}
@@ -190,7 +190,7 @@ export default function MailboxesPage() {
 								</div>
 								<div className="space-y-2">
 									<Label htmlFor="mailbox-username">Email address</Label>
-									<div className="flex h-10 overflow-hidden rounded-md border border-neutral-200 bg-white shadow-sm shadow-neutral-200/50 focus-within:border-blue-600">
+									<div className="ui-field-box flex h-10 overflow-hidden rounded-md border border-neutral-200 bg-white shadow-sm shadow-neutral-200/50 focus-within:border-blue-600">
 										<Input
 											id="mailbox-username"
 											value={localPart}

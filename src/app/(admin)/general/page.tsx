@@ -84,7 +84,7 @@ export default function GeneralSettingsPage() {
 								Applies to each file and all files combined. Maximum: 25 MB; up to 10 files.
 							</p>
 						</div>
-						<div className="space-y-2 rounded-lg bg-neutral-50 p-4 text-sm text-neutral-700">
+						<div className="ui-setting-row space-y-2 rounded-lg bg-neutral-50 p-4 text-sm text-neutral-700">
 							<p>
 								Cloudflare Email Sending limits the complete email, including attachments and encoding, to 5 MiB for
 								general recipients. The 25 MiB exception applies only to verified destination addresses.

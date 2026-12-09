@@ -150,7 +150,7 @@ function CardBody({ report, onChanged }: { report: AttachmentStorageReport; onCh
 		<div className="mt-4 space-y-4">
 			<dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
 				{attachmentStorageStats(report).map((stat) => (
-					<div key={stat.label} className="rounded-lg border border-neutral-200 p-3">
+					<div key={stat.label} className="ui-card rounded-lg border border-neutral-200 p-3">
 						<dt className="text-xs text-neutral-500">{stat.label}</dt>
 						<dd className="mt-1 text-lg font-semibold text-neutral-900 tabular-nums">{stat.value}</dd>
 						<dd className="text-xs text-neutral-500">{stat.hint}</dd>
@@ -197,7 +197,7 @@ export function AttachmentStorageCard() {
 		<section
 			aria-labelledby="storage-attachments"
 			data-testid="attachment-storage-card"
-			className="rounded-xl border border-neutral-200 bg-white p-5"
+			className="ui-card rounded-xl border border-neutral-200 bg-white p-5"
 		>
 			<h2 id="storage-attachments" className="text-lg font-semibold text-neutral-900">
 				Attachment storage

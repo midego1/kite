@@ -26,7 +26,7 @@ export default function AddDomainProviderFields({
 }: AddDomainProviderFieldsProps) {
 	return (
 		<>
-			<div className="flex items-center justify-between gap-4 rounded-lg bg-neutral-50 px-4 py-3">
+			<div className="ui-setting-row flex items-center justify-between gap-4 rounded-lg bg-neutral-50 px-4 py-3">
 				<div>
 					<Label htmlFor="receiving-provider">Receive mail with</Label>
 					<p className="mt-1 text-xs leading-5 text-neutral-500">{receivingHint(receivingProvider)}</p>
@@ -44,7 +44,7 @@ export default function AddDomainProviderFields({
 					<option value="none">Not selected</option>
 				</Select>
 			</div>
-			<div className="flex items-center justify-between gap-4 rounded-lg bg-neutral-50 px-4 py-3">
+			<div className="ui-setting-row flex items-center justify-between gap-4 rounded-lg bg-neutral-50 px-4 py-3">
 				<div>
 					<Label htmlFor="sending-provider">Send mail with</Label>
 					<p className="mt-1 text-xs leading-5 text-neutral-500">{sendingHint(sendingProvider, checking)}</p>

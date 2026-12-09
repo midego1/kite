@@ -89,7 +89,7 @@ function AccountRow({ account, onChanged }: { account: Account; onChanged: () =>
 				</span>
 				<span className="block h-1.5 overflow-hidden rounded-full bg-neutral-200" aria-hidden="true">
 					<span
-						className={clsx("block h-full rounded-full", percent >= 90 ? "bg-red-500" : "bg-blue-600")}
+						className={clsx("block h-full rounded-full", percent >= 90 ? "bg-red-500" : "admin-bar bg-blue-600")}
 						style={{ width: `${percent}%` }}
 					/>
 				</span>

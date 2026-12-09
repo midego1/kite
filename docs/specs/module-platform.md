@@ -724,7 +724,7 @@ Two pre-existing behaviours were found and are left as they are in this Mission 
 
 What exists today, verified in the code:
 
-- Page `src/app/(import)/settings/import/` with `src/components/settings/import-messages.tsx`, `import-messages-utils.ts` and `import-jobs-panel.tsx`; Settings nav item `{ href: "/settings/import", label: "Import" }` in the "Mailbox" group next to Export (`section-nav-utils.ts`).
+- Page `src/app/(import)/settings/import/` with `src/components/settings/import-messages-utils.ts` and `import-jobs-panel.tsx`; Settings nav item `{ href: "/settings/import", label: "Import" }` in the "Mailbox" group next to Export (`section-nav-utils.ts`).
 - API under `/api/import`: `messages` (mbox and eml upload, parsed in the request), `imap` (one-shot import), `imap/folders` (folder list), `jobs` (list and create background jobs) and `jobs/[id]` (cancel). They authenticate with `getCurrentUser`.
 - `src/lib/import/`: `imap.ts` (a raw-socket IMAP client over `connect()`), `mbox.ts`, `jobs.ts`, `service.ts` (`importMessagesToMailbox`), `destination.ts` and helpers.
 - `import_jobs` (`src/db/schema/import-jobs.ts`), statuses `pending | running | completed | failed | cancelled`, with an 8-minute lease, up to 5 attempts and the source password sealed while the job is active.

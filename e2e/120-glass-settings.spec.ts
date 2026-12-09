@@ -1,7 +1,8 @@
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { expectNightText } from "./support/contrast";
+import { apiContext, confirmIdentity, retireAccount, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { chooseOption } from "./support/select";
 
 // Settings and Import in the glass design: every page in the glass frame and inside the area's root, a mailbox rule
@@ -11,18 +12,24 @@ import { chooseOption } from "./support/select";
 test.describe.configure({ mode: "serial" });
 
 let user: Awaited<ReturnType<typeof createSignedInAccount>>;
+let username: string;
 let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
 
 test.beforeAll(async () => {
 	test.setTimeout(300_000);
 	const admin = await apiContext(STORAGE_STATE);
-	user = await createSignedInAccount(admin, `gt${uniqueToken("s").slice(-8)}`);
+	username = `gt${uniqueToken("s").slice(-8)}`;
+	user = await createSignedInAccount(admin, username);
 	await admin.dispose();
 	storageState = await user.api.storageState();
 });
 
 test.afterAll(async () => {
-	await user?.api.dispose();
+	if (!user) return;
+	await user.api.dispose();
+	const admin = await apiContext(STORAGE_STATE);
+	await retireAccount(admin, user.id, username);
+	await admin.dispose();
 });
 
 async function openPage(
@@ -179,6 +186,47 @@ test("the connect dialog and the forwarding guide are drawn in glass", async ({ 
 	await expect(dialog.getByLabel("Email address")).toHaveCSS("border-top-left-radius", "10px");
 	await page.keyboard.press("Escape");
 	await expect(dialog).toBeHidden();
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("at night Settings is written in light ink on the design's own fills", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	await page.context().addInitScript(() => localStorage.setItem("kite-theme", "dark"));
+	await page.goto("/settings/import");
+	await expect(heading(page, "Import")).toBeVisible({ timeout: 60_000 });
+	await expect(page.locator("html")).toHaveAttribute("data-design", "glass");
+	await expectNightText(heading(page, "Import"));
+	const card = area(page).locator(".ui-card").first();
+	await expect.poll(async () => style(card, "background-color")).toBe(await token(card, "--chip"));
+	expect(await area(page).evaluate((element) => getComputedStyle(element).getPropertyValue("--settings-ok"))).toBe(
+		"#9ad8ae",
+	);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+test("the instructions for an MCP key are an inset in the key's dialog, not a card in a card", async ({ browser }) => {
+	// Creating a key needs the proof of identity the page would otherwise ask for.
+	await confirmIdentity(user.api);
+	storageState = await user.api.storageState();
+	const { page, errors } = await openPage(browser);
+	await page.goto("/settings/api-keys");
+	await expect(heading(page, "API keys")).toBeVisible({ timeout: 60_000 });
+	await page.getByRole("button", { name: "New API key" }).click();
+	const dialog = page.getByRole("dialog", { name: "Create API key" });
+	await dialog.getByLabel("Key name").fill(`Glass ${uniqueToken("k")}`);
+	await dialog.getByRole("checkbox", { name: /Allow MCP access/ }).check();
+	await dialog.getByRole("checkbox", { name: /Read mail/ }).check();
+	await dialog.getByRole("checkbox", { name: new RegExp(`${username}@`) }).check();
+	await dialog.getByRole("button", { name: "Create API key" }).click();
+	const created = page.getByRole("dialog", { name: "API key created" });
+	await expect(created).toBeVisible({ timeout: 30_000 });
+	await expect(created.getByRole("button", { name: "Copy prompt" })).toBeVisible();
+	const instructions = created.locator("pre");
+	await expect(instructions).not.toHaveClass(/ui-card/);
+	await expect(instructions).toHaveClass(/ui-code/);
+	await expect.poll(() => style(instructions, "background-color")).toBe(await token(instructions, "--wash"));
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

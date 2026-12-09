@@ -83,7 +83,7 @@ function BreakdownTable({
 										<div className="flex items-center justify-end gap-2">
 											<span className="h-1.5 w-16 overflow-hidden rounded-full bg-neutral-100" aria-hidden="true">
 												<span
-													className="block h-full rounded-full bg-blue-600"
+													className="admin-bar block h-full rounded-full bg-blue-600"
 													style={{ width: total ? `${(value / total) * 100}%` : 0 }}
 												/>
 											</span>

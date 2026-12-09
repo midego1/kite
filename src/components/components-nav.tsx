@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { DragEvent, MouseEvent } from "react";
 import { useEffect, useState } from "react";
 
-import { cn } from "@/lib/utils";
+import { cn, isActiveNavPath } from "@/lib/utils";
 import { usePathname, useRouter } from "next/navigation";
 import { getMessageDragData } from "@/lib/messages/drag-utils";
 import { useKeyChanged } from "@/hooks/use-synced-state";
@@ -25,7 +25,7 @@ import {
 
 /** The route decides, unless the link says (a link with a search in its address cannot be told from the route). */
 function isNavLinkActive(link: NavLink, pathname: string): boolean {
-	return link.active ?? (pathname === link.href || pathname.startsWith(`${link.href}/`));
+	return link.active ?? (!!link.href && isActiveNavPath(pathname, link.href));
 }
 
 /** A plain click runs the link's own handler; a click that opens it elsewhere (Cmd, Ctrl, Shift, Alt) does not. */

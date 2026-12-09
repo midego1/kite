@@ -4,7 +4,7 @@
 
 import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { cn } from "@/lib/utils";
+import { cn, isActiveNavPath } from "@/lib/utils";
 import { NavItem } from "./components-nav";
 import type { NavLink } from "./components-nav-types";
 import type { DashboardNavSectionProps } from "./dashboard-nav-types";
@@ -64,7 +64,10 @@ export function NavPinned({ minimal, links, children }: { minimal: boolean; link
 					// Saying it is active also gives it `aria-current` in the classic design.
 					<NavItem
 						key={link.href}
-						link={{ ...link, active: pathname === link.href || pathname.startsWith(`${link.href}/`) }}
+						link={{
+							...link,
+							active: [link.href, ...(link.currentOn ?? [])].some((href) => !!href && isActiveNavPath(pathname, href)),
+						}}
 					/>
 				))}
 				{rule}

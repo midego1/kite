@@ -1,4 +1,5 @@
 import type { ModuleId } from "@/lib/modules/module-types";
+import { isActiveNavPath } from "@/lib/utils";
 
 /** The destinations the phone tab bar can show; `more` opens the mail menu instead of a route. */
 export type MobileTabId =
@@ -52,36 +53,25 @@ export function mobilePrimaryTabIds(modules: readonly ModuleId[], forYouVisible:
 	return tabs.slice(0, MOBILE_TABBAR_PRIMARY_LIMIT);
 }
 
+/** The paths of each tab's own area; Bookings is a tab of the Calendar section. */
+const OWN_AREAS: Partial<Record<MobileTabId, readonly string[]>> = {
+	"for-you": ["/for-you"],
+	calendar: ["/calendar", "/booking"],
+	drive: ["/drive"],
+	finance: ["/finance"],
+	starred: ["/starred"],
+	sent: ["/sent"],
+	drafts: ["/drafts"],
+};
+
 /** Whether the path belongs to a tab's own area, ignoring the Mail tab's umbrella. */
 function matchesOwnArea(tab: MobileTabId, pathname: string): boolean {
-	switch (tab) {
-		case "for-you":
-			return pathname === "/for-you" || pathname.startsWith("/for-you/");
-		case "calendar":
-			return (
-				pathname === "/calendar" ||
-				pathname.startsWith("/calendar/") ||
-				pathname === "/booking" ||
-				pathname.startsWith("/booking/")
-			);
-		case "drive":
-			return pathname === "/drive" || pathname.startsWith("/drive/");
-		case "finance":
-			return pathname === "/finance" || pathname.startsWith("/finance/");
-		case "starred":
-			return pathname === "/starred" || pathname.startsWith("/starred/");
-		case "sent":
-			return pathname === "/sent" || pathname.startsWith("/sent/");
-		case "drafts":
-			return pathname === "/drafts" || pathname.startsWith("/drafts/");
-		default:
-			return false;
-	}
+	return (OWN_AREAS[tab] ?? []).some((area) => isActiveNavPath(pathname, area));
 }
 
 /** Whether a route falls under the Mail tab's umbrella (used for the active tab and the phone compose button). */
 export function isMailPath(pathname: string): boolean {
-	return MAIL_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+	return MAIL_PREFIXES.some((prefix) => isActiveNavPath(pathname, prefix));
 }
 
 /**
@@ -112,7 +102,7 @@ export function isMessageDetailPath(pathname: string): boolean {
  * reader (`listBesideReader`) the message route keeps the bar, so it does not come and go as a message opens.
  */
 export function hidesMobileTabBar(pathname: string, listBesideReader = false): boolean {
-	if (pathname === "/compose" || pathname.startsWith("/compose/")) return true;
+	if (isActiveNavPath(pathname, "/compose")) return true;
 	if (listBesideReader) return false;
 	return isMessageDetailPath(pathname);
 }

@@ -1,12 +1,27 @@
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
-import { apiContext, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, retireAccount, suppressMailboxTour, uniqueToken } from "./support/helpers";
 
 // Admin in the glass design: its cards, dialogs, account menu and charts, on a desktop and a phone, in both themes,
 // and nothing of it in the classic design. The admin's browser keeps its own layout (global-setup.ts), so the design
 // is chosen for this browser only and no other spec sees it.
 
 const PASSWORD = "glass-admin-password-123";
+/** The account the first test adds through the page. */
+const created: string[] = [];
+
+test.afterAll(async () => {
+	if (!created.length) return;
+	const admin = await apiContext(STORAGE_STATE);
+	const listed = await admin.get("/api/accounts");
+	expect(listed.ok(), await listed.text()).toBe(true);
+	const { accounts } = (await listed.json()) as { accounts: { id: string; email: string }[] };
+	for (const username of created) {
+		const account = accounts.find((item) => item.email === `${username}@${DOMAIN}`);
+		if (account) await retireAccount(admin, account.id, username);
+	}
+	await admin.dispose();
+});
 
 async function openAdmin(
 	browser: Browser,
@@ -66,6 +81,7 @@ test("an account is added, opened and given its own glass menu", async ({ browse
 	await expect(page.locator('main [data-area="admin"]')).toHaveCount(1);
 
 	const username = `glassadmin${uniqueToken("")}`.toLowerCase().replace(/[^a-z0-9]/g, "");
+	created.push(username);
 	await page.getByRole("button", { name: "New account" }).click();
 	const dialog = page.getByRole("dialog", { name: "Add user account" });
 	await expect(dialog).toHaveAttribute("data-area", "admin");
@@ -117,9 +133,15 @@ test("domains, routing, storage and webhooks keep their dialogs and details in g
 
 		await visit(page, "/routing", "Routing");
 		// The list of rules comes from the Settings component and is the design's fill too, not the classic one.
-		const rules = page.locator("main .admin-routing .divide-y");
+		const rules = page.locator("main .ui-card.divide-y");
 		await expect(rules).toHaveCSS("border-radius", "14px");
 		expect(await style(rules, "background-color")).toBe(await token(rules, "--chip"));
+		// The rule dialog is portaled out of the page, so it carries the area itself.
+		await page.getByRole("button", { name: "Add route" }).click();
+		const addRule = page.getByRole("dialog", { name: "Add routing rule" });
+		await expect(addRule).toHaveAttribute("data-area", "admin");
+		await page.keyboard.press("Escape");
+		await expect(addRule).toHaveCount(0);
 
 		await visit(page, "/storage", "Storage");
 		const stores = page.getByRole("region", { name: "Stores" });

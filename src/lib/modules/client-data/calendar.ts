@@ -53,6 +53,7 @@ export const calendarClientData: ClientModuleData = {
 			placement: "mailbox-selector",
 			order: 10,
 			pinned: true,
+			currentOn: ["/booking"],
 		},
 		{
 			id: "calendar.module-tabs",

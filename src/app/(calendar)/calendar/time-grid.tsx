@@ -1,6 +1,8 @@
 "use client";
 
 import { memo, useMemo } from "react";
+import { useT } from "@/lib/i18n/use-t";
+import { currentLocale } from "@/lib/i18n/translator";
 import { DayColumn } from "./day-column";
 import type { TimeGridProps } from "./time-grid-types";
 import {
@@ -46,12 +48,14 @@ export const TimeGrid = memo(function TimeGrid({
 	onAdd,
 	onEdit,
 }: TimeGridProps) {
+	// A language switch draws the grid anew: its memoised labels (the hours, each day's events) have no prop for it.
+	useT();
 	const byDay = useMemo(() => eventsByDay(events, days), [events, days]);
 	const columns = { gridTemplateColumns: `64px repeat(${days.length}, minmax(0, 1fr))` };
 	const todayKey = dateKey(today);
 	const nowKey = dateKey(new Date(currentTime));
 	return (
-		<div className={CALENDAR_GRID_CLASSES[view]}>
+		<div key={currentLocale()} className={CALENDAR_GRID_CLASSES[view]}>
 			<div className="cal-grid-head sticky top-0 z-30 grid h-14 border-b border-neutral-200 bg-white" style={columns}>
 				<div />
 				{days.map((day) => {

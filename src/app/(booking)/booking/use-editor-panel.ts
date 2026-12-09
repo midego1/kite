@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** A little over the panel's 300ms width transition, for when no transition ends (reduced motion). */
-const CLOSE_FALLBACK_MS = 320;
+/**
+ * For when no transition ends (reduced motion, a hidden tab). A safety net only, far beyond the panel's 300ms width
+ * transition: on a busy main thread that one starts and ends late, and must not be cut off.
+ */
+const CLOSE_FALLBACK_MS = 2000;
 
 /**
  * Whether the editor panel beside the list is open. It opens two animation frames after it is asked to, so that it

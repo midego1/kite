@@ -18,9 +18,14 @@
 }
 
 /* Charts, meters and share bars: the accent is the design's indigo, not the classic near-black (white in the dark
-   theme, which names these two fills outright, so the variable alone would not do). */
-:root[data-design="glass"] [data-area="admin"] .admin-data :is(.bg-blue-500, .bg-blue-600) {
+   theme, which names that fill outright), and a chart's second series is its own token. Only a marked bar: a button
+   inside the same block keeps its fill. */
+:root[data-design="glass"] [data-area="admin"] .admin-data .admin-bar {
 	background-color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="admin"] .admin-data .admin-bar-alt {
+	background-color: var(--series-2);
 }
 
 /* ---------- the account's own menu (Details, Password, Permissions, Mailboxes) ---------- */
@@ -72,15 +77,6 @@
 :root[data-design="glass"] [data-area="admin"] .admin-drop {
 	border-color: var(--hair-strong);
 	border-radius: var(--r-float);
-}
-
-/* ---------- the routing rules ---------- */
-
-/* The routing rules are drawn by the Settings component, which has no marker of its own for the list of rules. */
-:root[data-design="glass"] [data-area="admin"] .admin-routing .divide-y {
-	border-color: var(--hair);
-	border-radius: var(--r-float);
-	background-color: var(--chip);
 }
 
 /* ---------- phones ---------- */

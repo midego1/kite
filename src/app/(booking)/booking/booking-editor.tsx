@@ -27,6 +27,7 @@ import { BookingHostAvatar } from "./booking-host-avatar";
 export function BookingEditor({
 	form,
 	open,
+	opening,
 	editingId,
 	username,
 	hosts,
@@ -45,14 +46,13 @@ export function BookingEditor({
 	const [moreOpen, setMoreOpen] = useState(false);
 	const [hostQuery, setHostQuery] = useState("");
 	const [hostError, setHostError] = useState("");
-	if (useKeyChanged(`${editingId}|${open}`) && open) {
+	if (useKeyChanged(`${opening}|${open}`) && open) {
 		setActiveSection(null);
 		setNameEditing(false);
 		setMoreOpen(false);
 		setHostQuery("");
 		setHostError("");
 	}
-	const fieldClass = "h-10 w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm";
 	const toggle = (section: BookingEditorSection) =>
 		setActiveSection((current) => (current === section ? null : section));
 
@@ -205,7 +205,7 @@ export function BookingEditor({
 											durationMinutes: event.target.value === "custom" ? 90 : Number(event.target.value),
 										})
 									}
-									containerClassName={fieldClass}
+									containerClassName="h-10 w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm"
 								>
 									<option value={15}>15 minutes</option>
 									<option value={30}>30 minutes</option>

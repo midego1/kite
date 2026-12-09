@@ -78,6 +78,26 @@ test("the mail menu always lists Calendar and Drive while they are on, and the o
 	assert.deepEqual(mailMenuItems(MODULE_MANIFESTS, []), { pinned: [], rest: [] });
 });
 
+test("a page is pinned whichever of its entries says so, and the kept entry says it", () => {
+	const entry = (id, placement, extra) => ({ id, placement, href: "/files", label: "Files", order: 1, ...extra });
+	for (const flagged of ["mailbox-selector", "sidebar"]) {
+		const nav = ["mailbox-selector", "sidebar"].map((placement) =>
+			entry(placement, placement, placement === flagged ? { pinned: true } : {}),
+		);
+		const { pinned, rest } = mailMenuItems([{ id: "drive", nav }], ["drive"]);
+		assert.deepEqual(
+			pinned.map((item) => [item.id, item.pinned]),
+			[["sidebar", true]],
+		);
+		assert.deepEqual(rest, []);
+	}
+});
+
+test("Calendar's row covers the Bookings tab of its section", () => {
+	const [calendar] = mailMenuItems(MODULE_MANIFESTS, ALL).pinned;
+	assert.deepEqual(calendar.currentOn, ["/booking"]);
+});
+
 test("the calendar tabs list Bookings before Calendar and drop the one that is off", () => {
 	assert.deepEqual(labels(moduleNavItems(MODULE_MANIFESTS, "module-tabs", ALL)), ["Bookings", "Calendar"]);
 	assert.deepEqual(labels(moduleNavItems(MODULE_MANIFESTS, "module-tabs", ["calendar", "templates"])), ["Calendar"]);

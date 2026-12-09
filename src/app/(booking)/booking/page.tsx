@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { mobilePrimaryActionAboveNavClass } from "@/components/page-header-utils";
 import clsx from "clsx";
@@ -39,6 +39,9 @@ export default function BookingsPage() {
 		setEditingId(null);
 	}, []);
 	const panel = useEditorPanel(discardForm);
+	// What the editor was last opened on. A request answers the opening it started from, never a later one.
+	const shown = useRef<{ id: string | null }>({ id: null });
+	const [opening, setOpening] = useState(0);
 
 	useEffect(() => {
 		let active = true;
@@ -87,22 +90,31 @@ export default function BookingsPage() {
 		};
 	}, []);
 
+	/** Every opening starts clean, whatever the editor was doing for the one before. */
+	function show(id: string | null, next: BookingForm) {
+		shown.current = { id };
+		setOpening((count) => count + 1);
+		setEditingId(id);
+		setForm(next);
+		setSaving(false);
+		setMenuId(null);
+	}
 	function startCreate() {
 		if (!currentUserId) return;
-		setEditingId(null);
-		setForm(emptyBookingForm(getUserTimeZone(), currentUserId));
-		setMenuId(null);
+		show(null, emptyBookingForm(getUserTimeZone(), currentUserId));
 		panel.reveal();
 	}
 	function startEdit(event: BookingEvent) {
-		setEditingId(event.isTemplate ? null : event.id);
-		setForm({ ...formFromEvent(event), enabled: event.isTemplate ? true : event.enabled });
-		setMenuId(null);
+		show(event.isTemplate ? null : event.id, {
+			...formFromEvent(event),
+			enabled: event.isTemplate ? true : event.enabled,
+		});
 		if (!panel.open) panel.reveal();
 	}
 	useBookingEventFromUrl(events, loading, startEdit);
 	async function save() {
 		if (!form) return;
+		const mine = shown.current;
 		setSaving(true);
 		try {
 			const response = await authFetch(editingId ? `/api/booking/${editingId}` : "/api/booking", {
@@ -118,12 +130,12 @@ export default function BookingsPage() {
 			setEvents((current) =>
 				editingId ? current.map((item) => (item.id === editingId ? data.event! : item)) : [...current, data.event!],
 			);
-			panel.close();
+			if (shown.current === mine) panel.close();
 			toast.success(editingId ? "Booking event saved." : "Booking event created.");
 		} catch {
 			toast.error("Could not save booking event.");
 		} finally {
-			setSaving(false);
+			if (shown.current === mine) setSaving(false);
 		}
 	}
 
@@ -143,7 +155,7 @@ export default function BookingsPage() {
 					? [...current, data.event!]
 					: current.map((item) => (item.id === event.id ? data.event! : item)),
 			);
-			if (editingId === event.id && form) setForm({ ...form, enabled });
+			if (shown.current.id === event.id) setForm((current) => current && { ...current, enabled });
 			setMenuId(null);
 		} catch {
 			toast.error(event.isTemplate ? "Could not enable booking event." : "Could not update booking event.");
@@ -158,7 +170,7 @@ export default function BookingsPage() {
 			const response = await authFetch(`/api/booking/${event.id}`, { method: "DELETE" });
 			if (!response.ok) throw new Error();
 			setEvents((current) => current.filter((item) => item.id !== event.id));
-			if (editingId === event.id) panel.close();
+			if (shown.current.id === event.id) panel.close();
 			setMenuId(null);
 		} catch {
 			toast.error("Could not delete booking event.");
@@ -353,6 +365,7 @@ export default function BookingsPage() {
 						<BookingEditor
 							form={form}
 							open={panel.open}
+							opening={opening}
 							editingId={editingId}
 							username={username}
 							hosts={hosts}

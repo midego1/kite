@@ -307,7 +307,7 @@ export function currentTimePosition(value: Date): number {
 }
 
 export function formatHour(hour: number): string {
-	return isolateDirection(new Date(2026, 0, 1, hour).toLocaleTimeString(undefined, { hour: "numeric" }));
+	return isolateDirection(new Date(2026, 0, 1, hour).toLocaleTimeString(currentLocale(), { hour: "numeric" }));
 }
 
 export function formatEventTime(value: Date): string {

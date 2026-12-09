@@ -8,7 +8,7 @@ import { type DatabaseUseLevel, formatDatabaseBytes } from "@/lib/db/size-utils"
 import { DATABASE_SIZE_QUERY, fetchDatabaseSize } from "./admin-database-size-query";
 
 const tones: Record<DatabaseUseLevel, { icon: "neutral" | "warning" | "critical"; bar: string; text: string }> = {
-	ok: { icon: "neutral", bar: "bg-blue-500", text: "text-neutral-500" },
+	ok: { icon: "neutral", bar: "admin-bar bg-blue-500", text: "text-neutral-500" },
 	warn: { icon: "warning", bar: "bg-amber-500", text: WARNING_TEXT_CLASS },
 	critical: { icon: "critical", bar: "bg-red-600", text: ERROR_TEXT_CLASS },
 };

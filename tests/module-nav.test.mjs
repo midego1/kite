@@ -93,6 +93,21 @@ test("a page is pinned whichever of its entries says so, and the kept entry says
 	}
 });
 
+test("the kept entry also says which pages it covers, whichever of its entries declares them", () => {
+	const entry = (id, placement, extra) => ({ id, placement, href: "/files", label: "Files", order: 1, ...extra });
+	for (const flagged of ["mailbox-selector", "sidebar"]) {
+		const nav = ["mailbox-selector", "sidebar"].map((placement) =>
+			entry(placement, placement, placement === flagged ? { currentOn: ["/files/tabs"] } : {}),
+		);
+		const { pinned, rest } = mailMenuItems([{ id: "drive", nav }], ["drive"]);
+		assert.deepEqual(pinned, []);
+		assert.deepEqual(
+			rest.map((item) => [item.id, item.currentOn]),
+			[["sidebar", ["/files/tabs"]]],
+		);
+	}
+});
+
 test("Calendar's row covers the Bookings tab of its section", () => {
 	const [calendar] = mailMenuItems(MODULE_MANIFESTS, ALL).pinned;
 	assert.deepEqual(calendar.currentOn, ["/booking"]);

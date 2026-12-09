@@ -35,7 +35,12 @@ export function mailMenuItems(
 	const items = MAIL_MENU_PLACEMENTS.flatMap((placement) => moduleNavItems(manifests, placement, enabled));
 	const byHref = new Map<string, ModuleNavEntry>();
 	for (const item of items) {
-		byHref.set(item.href, { ...item, pinned: item.pinned || byHref.get(item.href)?.pinned });
+		const kept = byHref.get(item.href);
+		byHref.set(item.href, {
+			...item,
+			pinned: item.pinned || kept?.pinned,
+			currentOn: item.currentOn ?? kept?.currentOn,
+		});
 	}
 	const unique = [...byHref.values()];
 	return { pinned: unique.filter((item) => item.pinned), rest: unique.filter((item) => !item.pinned) };

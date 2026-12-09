@@ -13,7 +13,7 @@ import {
 	formatEventTime,
 	PAST_EVENT_COLOR_CLASSES,
 } from "./utils";
-import type { CalendarEvent, EventResizeEdge } from "./types";
+import type { EventResizeEdge } from "./types";
 import type { DayEventsProps } from "./day-events-types";
 import {
 	eventBlockLayout,
@@ -22,8 +22,7 @@ import {
 	TENTATIVE_BLOCK_CLASSES,
 } from "./event-block-utils";
 
-// Memoized so pointer-move / drag-over preview updates in the page do not
-// recompute positions (timezone math) and re-render every event block.
+// Memoized: a drag or resize moves only the preview (drag-preview.tsx), and these blocks stay as they are.
 function DayEventsImpl({
 	day,
 	events,
@@ -42,17 +41,18 @@ function DayEventsImpl({
 	const items = useMemo(
 		() =>
 			events.flatMap((event) => {
-				if (!(new Date(event.startsAt) < nextDay && new Date(event.endsAt) > day)) return [];
 				const position = eventPosition(event, day);
 				if (!position) return [];
+				const startLabel = formatEventTime(new Date(event.startsAt));
+				const endLabel = formatEventTime(new Date(event.endsAt));
 				return [
 					{
 						event,
 						position,
 						color: normalizeCalendarColor(event.color),
 						range: formatEventRange(event),
-						startLabel: formatEventTime(new Date(event.startsAt)),
-						endLabel: formatEventTime(new Date(event.endsAt)),
+						startLabel,
+						endLabel,
 						canResizeStart: dateKey(new Date(event.startsAt)) === dateKey(day),
 						canResizeEnd: new Date(event.endsAt).getTime() <= nextDay.getTime(),
 					},
@@ -79,10 +79,11 @@ function DayEventsImpl({
 							onDragEnd={onDragEnd}
 							title={`${event.title} · ${range}${event.status === "tentative" ? " (Tentative)" : ""}`}
 							data-status={event.status === "tentative" ? "tentative" : undefined}
-							className={`absolute start-1 end-1 z-10 flex cursor-move flex-col items-start justify-start overflow-hidden rounded-lg pe-2 ps-4 text-start hover:brightness-95 ${EVENT_BLOCK_FOCUS_CLASSES} ${isPastEvent ? PAST_EVENT_COLOR_CLASSES[color] : EVENT_COLOR_CLASSES[color]} ${layout.paddingClass} ${activeEventId === event.id ? "opacity-40" : ""} ${event.status === "tentative" ? TENTATIVE_BLOCK_CLASSES : ""}`}
-							style={{ top: position.top, height: position.height }}
+							data-past={isPastEvent || undefined}
+							className={`cal-event absolute start-1 end-1 z-10 flex cursor-move flex-col items-start justify-start overflow-hidden rounded-lg pe-2 ps-4 text-start hover:brightness-95 ${EVENT_BLOCK_FOCUS_CLASSES} ${isPastEvent ? PAST_EVENT_COLOR_CLASSES[color] : EVENT_COLOR_CLASSES[color]} ${layout.paddingClass} ${activeEventId === event.id ? "opacity-40" : ""} ${event.status === "tentative" ? TENTATIVE_BLOCK_CLASSES : ""}`}
+							style={{ top: position.top, height: position.height, ["--event" as string]: color }}
 						>
-							<span className="absolute top-1 start-1 block h-[calc(100%-8px)] w-1 rounded-xl bg-current" />
+							<span className="cal-event-bar absolute top-1 start-1 block h-[calc(100%-8px)] w-1 rounded-xl bg-current" />
 							{layout.mode === "stacked" && (
 								<>
 									<span className="block w-full truncate text-[12px] font-semibold leading-4">
@@ -136,4 +137,3 @@ function DayEventsImpl({
 }
 
 export const DayEvents = memo(DayEventsImpl);
-export type { CalendarEvent };

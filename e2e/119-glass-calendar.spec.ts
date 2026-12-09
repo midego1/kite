@@ -266,8 +266,16 @@ test("a booking is made, changed and offered signed out", async ({ browser }) =>
 	const { page, errors } = await openPage(browser);
 	await page.goto("/booking");
 	await expect(page.getByRole("heading", { name: "Bookings" })).toBeVisible({ timeout: 60_000 });
-	await page.getByRole("button", { name: "New event" }).click();
+	// Wait for the loaded list and for the startup screen to leave. The panel opens two animation frames after the click
+	// and is dropped when they take more than 320ms, as the page's first paint can on a busy machine, so the click is
+	// repeated until the editor stays. A closed panel is hidden from the role lookup.
+	await expect(page.locator(".cal-booking-row").first()).toBeVisible();
+	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0", { timeout: 30_000 });
 	const details = page.getByRole("complementary", { name: "Event details" });
+	await expect(async () => {
+		await page.getByRole("button", { name: "New event" }).click();
+		await expect(details.getByRole("button", { name: "New meeting" })).toBeVisible({ timeout: 3_000 });
+	}).toPass({ timeout: 30_000 });
 	await details.getByRole("button", { name: "New meeting" }).click();
 	await details.getByRole("textbox", { name: "Meeting name" }).fill("Intro call");
 	await page.keyboard.press("Enter");

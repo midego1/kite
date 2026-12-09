@@ -144,6 +144,13 @@ test("a switch and a checkbox are drawn in the working accent when on", async ({
 	await expect.poll(async () => style(toggle, "background-color")).toBe(await token(toggle, "--indigo"));
 	await toggle.click();
 	await expect.poll(async () => style(toggle, "background-color")).toBe(await token(toggle, "--hair-strong"));
+	// Off, its edge is an inset shadow, so the only outline a switch ever has is the keyboard's mark.
+	await expect(toggle).toHaveCSS("outline-style", "none");
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("Shift+Tab");
+	await expect(toggle).toBeFocused();
+	await expect(toggle).toHaveCSS("outline-style", "solid");
+	await expect(toggle).toHaveCSS("outline-width", "2px");
 	if (wasOn) await toggle.click();
 
 	await page.goto("/settings/import");

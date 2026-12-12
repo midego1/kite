@@ -1,0 +1,133 @@
+# Kite macOS spike: native Swift (SwiftUI + AppKit)
+
+A throwaway prototype that answers one question with numbers: **can a native Swift app hit the speed budgets from `docs/notes/macos-app-plan.md` (section 3)?** It is one of two spikes; a Rust/GPUI variant comes next, measured the same way, and the stack is picked on the results.
+
+This branch (`spike/macos-swift`) is never merged. Nothing here talks to a server: all mail comes from a local generator.
+
+## What it does
+
+- **Store:** SQLite through [GRDB](https://github.com/groue/GRDB.swift) 7.12, WAL, 64 MB page cache, memory-mapped reads. Tables shaped like Kite's data: `mailbox`, `message` (Kite statuses as folders: received, archived, sent, spam, trash), `body` (sanitized HTML or plain text), `conversation` (the materialised list row: newest date, count, unread count) and `message_fts` (FTS5, contentless, prefix indexes, diacritics folded).
+- **Seeder:** 50,000 synthetic messages (deterministic, so every run has the same data) in 3 mailboxes (Personal, Support, Founders), threads of 1 to 6 messages, over the last two years. Personal mail with quoted replies, support tickets, newsletters (600 px table layouts with inline styles, remote hero and article images, a tracking pixel), receipts with line items, notifications. All names and domains are invented (`example.com`, `.org`, `.net`).
+- **Window:** the glass layout, roughly: a dusk sky, a smoked rail (folders, mailboxes), a frosted list, a bright reader that is clear while nothing is open. System font for now, not Fira Sans.
+- **List:** an `NSTableView` (cell reuse, fixed row heights, rows drawn directly, no text-field stacks) inside SwiftUI. It holds every conversation id of the folder (integers) and reads rows by page of 100 by primary key, reading the next pages ahead in the background. Read mark (ring, disc, or eighths for partly read), bold for unread, mailbox swatch and name.
+- **Side by side (lanes):** `V` or the switch shows one lane per mailbox, each its own table, with "N unread" or "All read" in the head. Left and Right move between lanes.
+- **Reader:** one warm `WKWebView`, created right after the first rows are drawn and reused for every conversation. JavaScript off, in-memory storage, and nothing remote loads: the document's Content-Security-Policy refuses every remote URL and a content rule list blocks http(s) as a second line. Earlier messages fold in `<details>`, the newest is open. Clicked links are cancelled.
+- **Keys:** `j`/`k` (and the arrows) move through the list, which opens the conversation in the reader, like a reading pane; `Enter` opens; `V` switches List and Side by side; `B` runs the scroll bench on the focused list; `H` hides the timing panel; `Esc` leaves the search field.
+- **Optimistic read:** opening an unread conversation marks it read in the row at once; the write goes to SQLite in the background.
+
+## The budgets and how each is measured
+
+| Metric (in the table) | Budget | Measured from → to |
+|---|---|---|
+| `launch_first_rows (cold)` | ≤ 400 ms (p95) | the kernel creating the process → the first list row drawn with data. Cold means after `sudo purge` (file cache emptied) |
+| `launch_first_rows (warm)` | ≤ 150 ms (p95) | the same, with the database already in the file cache |
+| `thread_open_data` | ≤ 16 ms (p95) | selection → the thread's messages and bodies read and the HTML document built |
+| `thread_open_rendered` | ≤ 50 ms (p95) | selection → WebKit reports the document loaded (`didFinish`) |
+| `search_keystroke (auto)` / `(live)` | ≤ 30 ms (p95) | a keystroke → FTS5 query, list replaced and its visible rows drawn. `auto` is the scripted typing, `live` your own |
+| `view_switch` | ≤ 100 ms (p95) | `V`, a folder or a mailbox → the new rows drawn |
+| `scroll_fps (bench)` / `(live)` | ≥ 97 % of the display's refresh rate (p50) | a display link during the scroll; `bench` scrolls at 3,000 points a second for 5 s, `live` is your own trackpad scrolling |
+| `scroll_worst_frame_ms` | ≤ 25 ms (p95) | the longest frame in a scroll |
+| `scroll_hitch_pct` | ≤ 1 % (p50) | frames longer than 1.5 display intervals |
+
+Every measurement goes to three places: an `os_signpost` interval (Instruments, Points of Interest, subsystem `net.midego.kite.spike`), a line in `~/Library/Application Support/KiteSpike/timings.csv`, and the small panel at the bottom right of the window (green within budget, orange over).
+
+## Steps on your Mac
+
+### 1. Prerequisites
+
+- macOS 26 and Xcode 26 (the App Store version is fine). Check with `xcodebuild -version` and `swift --version` (Swift 6.2).
+- If `xcodebuild -version` complains, run `sudo xcode-select -s /Applications/Xcode.app` once.
+- A ProMotion display (MacBook Pro 14"/16" or a 120 Hz external display) for the 120 fps check. On a 60 Hz display the target is 60 fps.
+
+### 2. Get the branch
+
+```bash
+git fetch origin spike/macos-swift
+git switch spike/macos-swift
+cd apps/macos-swift-spike
+```
+
+### 3. Build
+
+```bash
+swift build -c release
+```
+
+The first build downloads GRDB and takes a minute or two.
+
+### 4. Seed 50,000 messages
+
+```bash
+swift run -c release kite-spike-seed
+```
+
+It writes `~/Library/Application Support/KiteSpike/spike.sqlite` (several hundred MB) and prints the time and size. Run it again to start over; `--count 100000` makes a bigger mailbox.
+
+### 5. Run the benchmark (the numbers to send back)
+
+```bash
+scripts/bench.sh            # 5 warm launches + one scripted run, then the table
+scripts/bench.sh --cold     # the same with cold launches (asks for your password for `sudo purge`)
+```
+
+The window opens and closes by itself several times; keep your hands off the keyboard and trackpad until the table prints (about two minutes). Plug the laptop in and close other heavy apps first.
+
+### 6. Try it by hand
+
+```bash
+scripts/bundle.sh && open .build/KiteSpike.app
+```
+
+Scroll fast with the trackpad, hold `j`, type in the search field, press `V`. Every action adds rows to the log. Then print the table for everything recorded so far:
+
+```bash
+swift run -c release kite-spike-report             # every run in the log
+swift run -c release kite-spike-report --last 1    # only the last run
+swift run -c release kite-spike-report --reset     # empty the log
+```
+
+For a deeper look, open Instruments (Xcode → Open Developer Tool → Instruments), choose **Time Profiler** or **Animation Hitches**, target `KiteSpike.app`, and look at the Points of Interest track.
+
+## Reading the table
+
+```
+Machine: cpu=Apple M3 Pro, display_hz=120, macos=26.1.0, memory_gb=36, model=Mac15,6
+Dataset: 50000 messages, 21734 conversations
+Runs: 6
+
+| Metric | n | p50 | p95 | worst | Budget | Verdict |
+|---|---:|---:|---:|---:|---|---|
+| launch_first_rows (warm) | 6 | 212 | 240 | 245 | ≤ 150 ms (p95) | FAIL |
+| thread_open_rendered | 40 | 21.4 | 33.0 | 41.2 | ≤ 50 ms (p95) | pass |
+...
+```
+
+(The numbers above are made up to show the format.) `n` is how many measurements, `p50` the median, `p95` the value 95 % of measurements stay under, `worst` the slowest (for fps: the lowest). The verdict compares the p95 (fps and hitches: the median) with the budget.
+
+## What to send back
+
+1. The output of `scripts/bench.sh` and of `scripts/bench.sh --cold` (the whole table, including the Machine line).
+2. A few words on how it felt: scrolling, holding `j`, typing a search, switching with `V`. Anything that stuttered or flashed.
+3. If something broke: the terminal output, and `~/Library/Application Support/KiteSpike/timings.csv`.
+
+## Known limits of the spike
+
+- No network, no sync, no compose, no accounts: the budgets are for the local-first read path only, which is what the UI touches in the real app.
+- The reader renders every conversation in WebKit, also plain text; the real app would draw plain text natively and be faster there.
+- The sky is static (no drifting fields or kite) so it does not skew the numbers; materials are `NSVisualEffectView` blending within the window, not yet Liquid Glass.
+- Light theme only; system font instead of Fira Sans.
+- One conversation lives in one folder (the seeder keeps replies with their thread); Kite's real grouping per folder is a little richer.
+- The CI job (`.github/workflows/macos-swift-spike.yml`) builds, runs the smoke test and a scripted run on a GitHub macOS VM; its numbers are not meaningful (no GPU, no ProMotion) and only show that the app starts.
+
+## Layout
+
+```
+Package.swift                 SwiftPM package, macOS 26, GRDB 7.12
+Sources/KiteSpikeCore/        store, schema, generator, search query, timing log, results table
+Sources/KiteSpike/            the app: model, list (NSTableView), reader (WKWebView), glass layout, HUD, scroll meter, scripted bench
+Sources/KiteSpikeSeed/        kite-spike-seed
+Sources/KiteSpikeReport/      kite-spike-report
+Tests/KiteSpikeCoreTests/     smoke test (seed 600, list, thread, search, counts)
+scripts/bundle.sh             release build wrapped in .build/KiteSpike.app (ad-hoc signed)
+scripts/bench.sh              launches plus the scripted run, then the table
+```

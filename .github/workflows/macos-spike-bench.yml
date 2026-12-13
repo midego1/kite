@@ -90,6 +90,17 @@ jobs:
         run: cargo build --release 2>&1 | tail -n 30
       - name: Seed
         run: cargo run --release --bin kite-gpui-seed 2>&1 | tee "$RUNNER_TEMP/out/seed.txt"
+      - name: Diagnose scripted run (app output, not part of the tables)
+        if: ${{ !cancelled() }}
+        run: |
+          D="$HOME/Library/Application Support/KiteGpuiSpike"
+          {
+            echo "--- displays"; system_profiler SPDisplaysDataType; ioreg -l -w0 | grep -i -m5 "IOFramebuffer\|AGXAccelerator" || true
+            echo "--- autobench stdout/stderr (90 s cap)"
+            ( KITE_SPIKE_LAUNCH_KIND=warm KITE_SPIKE_AUTOBENCH=1 KITE_SPIKE_SEARCH=shared RUST_BACKTRACE=1 target/release/kite-gpui-spike 2>&1 & p=$!; ( sleep 90; kill $p 2>/dev/null ) & wait $p; echo "exit status $?" ) | tail -n 80
+            echo "--- crash reports"; ls -la "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null || true
+            echo "--- timings.csv tail"; tail -n 40 "$D/timings.csv" 2>/dev/null || true
+          } 2>&1 | tee "$RUNNER_TEMP/out/gpui-diagnose.txt"
       - name: Bench (warm)
         if: ${{ !cancelled() }}
         run: scripts/bench.sh 2>&1 | tee "$RUNNER_TEMP/out/gpui-warm.txt"

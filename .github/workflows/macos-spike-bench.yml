@@ -31,6 +31,11 @@ jobs:
             echo "GUI session:"; launchctl managername || true; who || true
             git rev-parse HEAD
           } 2>&1 | tee "$RUNNER_TEMP/out/machine.txt"
+      - name: Keep the display awake (harness only)
+        working-directory: .
+        run: |
+          nohup caffeinate -d -i -m -s -u >/dev/null 2>&1 &
+          sleep 1; pmset -g assertions | head -n 20
       - name: Build
         run: swift build -c release 2>&1 | tail -n 30
       - name: Seed
@@ -83,6 +88,11 @@ jobs:
             echo "GUI session:"; launchctl managername || true; who || true
             git rev-parse HEAD
           } 2>&1 | tee "$RUNNER_TEMP/out/machine.txt"
+      - name: Keep the display awake (harness only)
+        working-directory: .
+        run: |
+          nohup caffeinate -d -i -m -s -u >/dev/null 2>&1 &
+          sleep 1; pmset -g assertions | head -n 20
       - name: Metal toolchain
         run: |
           if xcrun -f metal; then echo "metal present"; else xcodebuild -downloadComponent MetalToolchain; xcrun -f metal; fi
@@ -95,7 +105,7 @@ jobs:
         run: |
           D="$HOME/Library/Application Support/KiteGpuiSpike"
           {
-            echo "--- displays"; system_profiler SPDisplaysDataType; ioreg -l -w0 | grep -i -m5 "IOFramebuffer\|AGXAccelerator" || true
+            echo "--- displays"; system_profiler SPDisplaysDataType; pmset -g assertions | head -n 20; ioreg -c IOMobileFramebuffer -r -d1 | head -n 10
             echo "--- autobench stdout/stderr (90 s cap)"
             ( KITE_SPIKE_LAUNCH_KIND=warm KITE_SPIKE_AUTOBENCH=1 KITE_SPIKE_SEARCH=shared RUST_BACKTRACE=1 target/release/kite-gpui-spike 2>&1 & p=$!; ( sleep 90; kill $p 2>/dev/null ) & wait $p; echo "exit status $?" ) | tail -n 80
             echo "--- crash reports"; ls -la "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null || true

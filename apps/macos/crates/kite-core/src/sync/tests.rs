@@ -1440,6 +1440,14 @@ struct Calendar {
 	gone: bool,
 	/// The server has no log yet (409 MIGRATION_PENDING).
 	no_log: bool,
+	/// The session lists the calendar (the module is on for the person).
+	offered: bool,
+	/// Client ids another account's events hold (`ID_TAKEN`).
+	taken: Vec<String>,
+	/// The answer to the next write is lost on its way (the server did the write).
+	lose_next_answer: bool,
+	/// Invitations sent: `(event id, kind)`.
+	invitations: Vec<(String, String)>,
 }
 
 const CALENDAR_PAGE: usize = 2;
@@ -1476,13 +1484,110 @@ fn query(url: &str) -> std::collections::HashMap<String, String> {
 }
 
 fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calendar>> {
-	let calendar = Arc::new(Mutex::new(Calendar { epoch: "00000000000000a1".into(), ..Calendar::default() }));
+	let calendar = Arc::new(Mutex::new(Calendar { epoch: "00000000000000a1".into(), offered, ..Calendar::default() }));
+	let shared = calendar.clone();
 	transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
 		let mut document = session();
-		if offered {
+		if shared.lock().unwrap().offered {
 			document["capabilities"][crate::jmap::KITE_APP] = json!({ "modules": ["calendar"] });
 		}
 		Ok(answer(200, document))
+	});
+	let shared = calendar.clone();
+	transport.on(Method::Post, &format!("{ORIGIN}{}", crate::calendar::sync::EVENTS_PATH), move |request| {
+		let mut calendar = shared.lock().unwrap();
+		if !calendar.offered {
+			return Ok(answer(404, json!({ "error": "Not found" })));
+		}
+		let input: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let id = input["id"].as_str().unwrap().to_string();
+		if calendar.taken.contains(&id) {
+			return Ok(answer(409, json!({ "error": "taken", "code": "ID_TAKEN" })));
+		}
+		if let Some(row) = calendar.events.iter().find(|event| event["id"] == id.as_str()) {
+			return Ok(answer(200, json!({ "event": row, "replayed": true })));
+		}
+		let row = server_row(&id, &input, None);
+		if input["mailboxId"].is_string() && input["attendees"].as_array().is_some_and(|a| !a.is_empty()) {
+			calendar.invitations.push((id.clone(), "invitation".into()));
+		}
+		calendar.write(row.clone());
+		lost_or(&mut calendar, json!({ "event": row }))
+	});
+	let shared = calendar.clone();
+	let events_prefix = format!("{ORIGIN}{}/*", crate::calendar::sync::EVENTS_PATH);
+	transport.on(Method::Patch, &events_prefix, move |request| {
+		let mut calendar = shared.lock().unwrap();
+		let target = target_of(&request.url);
+		let input: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let (series_id, at) = split_target(&target);
+		if let Some(new_id) = input["newId"].as_str()
+			&& let Some(row) = calendar.events.iter().find(|event| event["id"] == new_id)
+		{
+			let series = calendar.events.iter().find(|event| event["id"] == series_id.as_str()).cloned();
+			let rows: Vec<Value> = std::iter::once(row.clone()).chain(series).collect();
+			return Ok(answer(200, json!({ "ok": true, "changed": rows, "removed": [], "replayed": true })));
+		}
+		let Some(existing) = calendar.events.iter().find(|event| event["id"] == series_id.as_str()).cloned() else {
+			return Ok(answer(404, json!({ "error": "Event not found", "code": "EVENT_NOT_FOUND" })));
+		};
+		if input["from"].is_string() {
+			calendar.invitations.push((series_id.clone(), "update".into()));
+		}
+		let answer_rows = match (input["scope"].as_str(), at) {
+			(Some("occurrence"), Some(at)) => {
+				let mut series = existing.clone();
+				let mut excluded: Vec<i64> =
+					serde_json::from_str(series["excludedOccurrences"].as_str().unwrap()).unwrap();
+				excluded.push(at);
+				series["excludedOccurrences"] = json!(serde_json::to_string(&excluded).unwrap());
+				let mut single = server_row(input["newId"].as_str().unwrap(), &input, Some(&existing));
+				single["repeat"] = json!("none");
+				calendar.write(series.clone());
+				calendar.write(single.clone());
+				vec![single, series]
+			}
+			(_, Some(at)) => {
+				let mut series = existing.clone();
+				series["repeatUntil"] = json!(crate::calendar::sync::iso(at));
+				let split = server_row(input["newId"].as_str().unwrap(), &input, Some(&existing));
+				calendar.write(series.clone());
+				calendar.write(split.clone());
+				vec![split, series]
+			}
+			_ => {
+				let row = server_row(&series_id, &input, Some(&existing));
+				calendar.write(row.clone());
+				vec![row]
+			}
+		};
+		lost_or(&mut calendar, json!({ "ok": true, "changed": answer_rows, "removed": [] }))
+	});
+	let shared = calendar.clone();
+	transport.on(Method::Delete, &events_prefix, move |request| {
+		let mut calendar = shared.lock().unwrap();
+		let target = target_of(&request.url);
+		let (series_id, at) = split_target(&target);
+		let input: Value =
+			request.body.as_deref().map(|body| serde_json::from_slice(body).unwrap()).unwrap_or(json!({}));
+		let Some(existing) = calendar.events.iter().find(|event| event["id"] == series_id.as_str()).cloned() else {
+			return Ok(answer(404, json!({ "error": "Event not found", "code": "EVENT_NOT_FOUND" })));
+		};
+		match (input["scope"].as_str(), at) {
+			(Some("occurrence"), Some(at)) => {
+				let mut series = existing;
+				let mut excluded: Vec<i64> =
+					serde_json::from_str(series["excludedOccurrences"].as_str().unwrap()).unwrap();
+				excluded.push(at);
+				series["excludedOccurrences"] = json!(serde_json::to_string(&excluded).unwrap());
+				calendar.write(series.clone());
+				lost_or(&mut calendar, json!({ "ok": true, "changed": [series], "removed": [] }))
+			}
+			_ => {
+				calendar.delete(&series_id);
+				lost_or(&mut calendar, json!({ "ok": true, "changed": [], "removed": [series_id] }))
+			}
+		}
 	});
 	let shared = calendar.clone();
 	transport.on(Method::Get, &format!("{ORIGIN}{}", crate::calendar::sync::EVENTS_PATH), move |request| {
@@ -1537,6 +1642,56 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 	calendar
 }
 
+/// The row the fake server stores for a write.
+fn server_row(id: &str, input: &Value, existing: Option<&Value>) -> Value {
+	let mut row = existing.cloned().unwrap_or_else(|| calendar_event(id, "", "", "", "none"));
+	row["id"] = json!(id);
+	for (key, value) in [
+		("title", input["title"].clone()),
+		("description", input["description"].clone()),
+		("location", input["location"].clone()),
+		("color", input["color"].clone()),
+		("repeat", input["repeat"].clone()),
+		("timeZone", input["timeZone"].clone()),
+		("startsAt", input["startsAt"].clone()),
+		("endsAt", input["endsAt"].clone()),
+		("repeatAnchorDay", input["repeatAnchorDay"].clone()),
+	] {
+		if !value.is_null() {
+			row[key] = value;
+		}
+	}
+	row["attendees"] = json!(serde_json::to_string(&input["attendees"]).unwrap());
+	row["repeatDays"] = json!(serde_json::to_string(&input["repeatDays"]).unwrap());
+	if input["mailboxId"].is_string() {
+		row["mailboxId"] = input["mailboxId"].clone();
+	}
+	row["updatedAt"] = json!("2026-12-15T10:00:00.000Z");
+	row
+}
+
+/// The event or occurrence id a write's path names.
+fn target_of(url: &str) -> String {
+	let path = url.split('?').next().unwrap();
+	let encoded = path.rsplit('/').next().unwrap();
+	url::form_urlencoded::parse(format!("x={encoded}").as_bytes()).next().unwrap().1.into_owned()
+}
+
+fn split_target(target: &str) -> (String, Option<i64>) {
+	match target.rsplit_once('@') {
+		Some((series, at)) => (series.to_string(), at.parse().ok()),
+		None => (target.to_string(), None),
+	}
+}
+
+/// The answer, or a lost one (a 503 after the write was done) when the test asked for that.
+fn lost_or(calendar: &mut Calendar, body: Value) -> Result<Response, crate::http::HttpError> {
+	if std::mem::take(&mut calendar.lose_next_answer) {
+		return Err(crate::http::HttpError::Timeout("the answer was lost".into()));
+	}
+	Ok(answer(200, body))
+}
+
 fn calendar_titles(engine: &Engine) -> Vec<String> {
 	let mut statement = engine.store().conn.prepare("SELECT title FROM calendar_event ORDER BY title").unwrap();
 	statement.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
@@ -1571,9 +1726,9 @@ fn the_calendar_syncs_its_window_and_its_change_log() {
 	run_until_idle(&mut setup.engine);
 	assert_eq!(calendar_titles(&setup.engine), ["Review", "Standup"], "the window: the old single event is out");
 	let requests = calendar_requests(&setup);
-	assert_eq!(requests.len(), 2, "{requests:?}");
+	assert_eq!(requests.len(), 7, "{requests:?}");
 	assert_eq!(requests[0], "/api/calendar/changes", "the state is read before the window");
-	assert!(requests[1].starts_with("/api/calendar/events?start="));
+	assert!(requests[1..].iter().all(|request| request.starts_with("/api/calendar/events?start=")));
 	assert!(setup.events.lock().unwrap().contains(&SyncEvent::DomainChanged("calendar")));
 	let held = crate::calendar::store::held(&setup.engine.store().conn).unwrap().unwrap();
 	assert_eq!(held.state.as_deref(), Some("00000000000000a1-3"));
@@ -1581,7 +1736,7 @@ fn the_calendar_syncs_its_window_and_its_change_log() {
 	// A poll within the minute asks nothing; the socket's word does, and the log comes in pages.
 	setup.engine.handle(SyncCommand::SyncNow);
 	run_until_idle(&mut setup.engine);
-	assert_eq!(calendar_requests(&setup).len(), 2, "checked a moment ago");
+	assert_eq!(calendar_requests(&setup).len(), 7, "checked a moment ago");
 	{
 		let mut server = calendar.lock().unwrap();
 		let mut moved = server.events[0].clone();
@@ -1596,7 +1751,7 @@ fn the_calendar_syncs_its_window_and_its_change_log() {
 	assert_eq!(calendar_titles(&setup.engine), ["Lunch", "Review (moved)"]);
 	let requests = calendar_requests(&setup);
 	assert_eq!(
-		&requests[2..],
+		&requests[7..],
 		["/api/calendar/changes?since=00000000000000a1-3", "/api/calendar/changes?since=00000000000000a1-5"]
 	);
 	assert_eq!(setup.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::DomainChanged("calendar")).count(), 1);
@@ -1615,8 +1770,9 @@ fn the_calendar_syncs_its_window_and_its_change_log() {
 	run_until_idle(&mut setup.engine);
 	assert_eq!(calendar_titles(&setup.engine), ["Review (moved)"]);
 	let requests = calendar_requests(&setup);
-	assert_eq!(&requests[4..6], ["/api/calendar/changes?since=00000000000000a1-6", "/api/calendar/changes"]);
-	assert!(requests[6].starts_with("/api/calendar/events?start="));
+	assert_eq!(&requests[9..11], ["/api/calendar/changes?since=00000000000000a1-6", "/api/calendar/changes"]);
+	assert!(requests[11].starts_with("/api/calendar/events?start="));
+	assert_eq!(requests.len(), 17, "the window in six parts");
 
 	// A month beyond the window is fetched once and kept.
 	calendar.lock().unwrap().gone = false;
@@ -1639,8 +1795,8 @@ fn the_calendar_syncs_its_window_and_its_change_log() {
 	}
 	assert_eq!(calendar_titles(&setup.engine), ["Far", "Review (moved)"]);
 	let requests = calendar_requests(&setup);
-	assert_eq!(requests.len(), 8, "one fetch for the month: {requests:?}");
-	assert!(requests[7].contains("start=2031-03-01T00%3A00%3A00.000Z&end=2031-04-01T00%3A00%3A00.000Z"));
+	assert_eq!(requests.len(), 18, "one fetch for the month: {requests:?}");
+	assert!(requests[17].contains("start=2031-03-01T00%3A00%3A00.000Z&end=2031-04-01T00%3A00%3A00.000Z"));
 	assert!(crate::calendar::store::held(&setup.engine.store().conn).unwrap().unwrap().covers(from, to));
 }
 
@@ -1675,5 +1831,289 @@ fn the_calendar_waits_for_a_server_that_offers_it_and_reads_in_full_without_a_lo
 		calendar_titles(&setup.engine).is_empty(),
 		"opening the Agenda read it in full, and the hash compare removed it"
 	);
-	assert_eq!(calendar_requests(&setup).len(), 4);
+	assert_eq!(calendar_requests(&setup).len(), 14);
+}
+
+fn calendar_setup(name: &str) -> (Setup, Arc<Mutex<Calendar>>) {
+	let mut setup = setup_with(name, standard_mail(), vec![Box::new(crate::calendar::sync::CalendarSync::default())]);
+	let calendar = serve_calendar(&setup.transport, true);
+	run_until_idle(&mut setup.engine);
+	(setup, calendar)
+}
+
+fn write_calendar(setup: &mut Setup, change: &crate::calendar::write::Change, token: Option<&str>) {
+	let command = crate::calendar::sync::write(change, token);
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command });
+}
+
+fn new_fields(title: &str, start: &str, end: &str) -> crate::calendar::write::Fields {
+	crate::calendar::write::Fields {
+		title: title.into(),
+		description: String::new(),
+		location: String::new(),
+		attendees: vec!["ana@example.com".into()],
+		color: "#16a34a".into(),
+		repeat: "none".into(),
+		repeat_days: Vec::new(),
+		time_zone: Some("Europe/Amsterdam".into()),
+		starts_at: crate::calendar::parse_instant(start).unwrap(),
+		ends_at: crate::calendar::parse_instant(end).unwrap(),
+		mailbox_id: Some("m1".into()),
+		from: Some("ada@kite.example".into()),
+	}
+}
+
+fn local_state(engine: &Engine, title: &str) -> Option<(String, i64)> {
+	engine
+		.store()
+		.conn
+		.query_row("SELECT id, local_state FROM calendar_event WHERE title = ?1", [title], |row| {
+			Ok((row.get(0)?, row.get(1)?))
+		})
+		.ok()
+}
+
+fn notices(setup: &Setup) -> Vec<String> {
+	setup
+		.events
+		.lock()
+		.unwrap()
+		.iter()
+		.filter_map(|event| match event {
+			SyncEvent::DomainNotice("calendar", notice) => {
+				Some(notice["kind"].as_str().unwrap_or_default().to_string())
+			}
+			_ => None,
+		})
+		.collect()
+}
+
+/// A2: a new event is here at once, goes out with its own id, and the server's copy replaces the local one; a retry
+/// after a lost answer makes no second event and says the invitations may not have gone out.
+#[test]
+fn a_new_event_is_local_first_and_a_retry_never_makes_two() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-create");
+	let change = Change::Create {
+		id: None,
+		fields: new_fields("Planning", "2026-12-16T09:00:00.000Z", "2026-12-16T10:00:00.000Z"),
+	};
+	calendar.lock().unwrap().lose_next_answer = true;
+	write_calendar(&mut setup, &change, Some("t1"));
+	let (id, state) = local_state(&setup.engine, "Planning").expect("written here at once");
+	assert_eq!(state, 1, "not confirmed yet");
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::DomainChanged("calendar")));
+
+	// The first send is done by the server but its answer is lost: the retry carries the same id.
+	setup.engine.step().unwrap();
+	assert_eq!(calendar.lock().unwrap().events.len(), 1);
+	assert_eq!(setup.engine.outbox.len().unwrap(), 1, "still waiting for an answer");
+	setup.engine.outbox.make_due().unwrap();
+	for domain in &mut setup.engine.domains {
+		domain.retry_at = None;
+	}
+	run_until_idle(&mut setup.engine);
+	let server = calendar.lock().unwrap();
+	assert_eq!(server.events.len(), 1, "one event, not two");
+	assert_eq!(server.events[0]["id"], json!(id));
+	assert_eq!(server.invitations, [(id.clone(), "invitation".to_string())], "one invitation");
+	drop(server);
+	assert_eq!(local_state(&setup.engine, "Planning"), Some((id, 0)), "the server's copy replaced the local one");
+	assert_eq!(notices(&setup), ["invites_maybe"]);
+	let posts = setup.transport.requests_to(&format!("{ORIGIN}/api/calendar/events"));
+	let bodies: Vec<Value> = posts
+		.iter()
+		.filter(|request| request.method == Method::Post)
+		.map(|request| serde_json::from_slice(request.body.as_deref().unwrap()).unwrap())
+		.collect();
+	assert_eq!(bodies.len(), 2);
+	assert_eq!(bodies[0]["id"], bodies[1]["id"]);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+}
+
+/// The three scopes of a series against the server, and the local copy matching what the server made.
+#[test]
+fn a_series_changes_only_this_this_and_following_or_all() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-scopes");
+	calendar.lock().unwrap().write(calendar_event(
+		"evt_series00000000000000000000001",
+		"Standup",
+		"2026-01-05T08:00:00.000Z",
+		"2026-01-05T08:15:00.000Z",
+		"daily",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	let series_id = "evt_series00000000000000000000001";
+	let stored = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
+	let at = |text: &str| crate::calendar::parse_instant(text).unwrap();
+
+	// Only the 7th, moved an hour later: a single event of its own, and the time left out of the series.
+	let third = at("2026-01-07T08:00:00.000Z");
+	let mut moved = Fields::of(&stored);
+	moved.starts_at = at("2026-01-07T09:00:00.000Z");
+	moved.ends_at = at("2026-01-07T09:15:00.000Z");
+	let only = Change::Update { id: series_id.into(), at: Some(third), scope: Scope::Only, fields: moved.clone() };
+	write_calendar(&mut setup, &only, None);
+	run_until_idle(&mut setup.engine);
+	let local = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
+	assert_eq!(local.excluded, vec![third]);
+	assert_eq!(calendar.lock().unwrap().events.len(), 2);
+
+	// This and following from the 10th: the series ends there, a new one starts.
+	let tenth = at("2026-01-10T08:00:00.000Z");
+	let mut later = Fields::of(&stored);
+	later.title = "Standup (new time)".into();
+	later.starts_at = at("2026-01-10T08:30:00.000Z");
+	later.ends_at = at("2026-01-10T08:45:00.000Z");
+	let following = Change::Update { id: series_id.into(), at: Some(tenth), scope: Scope::Following, fields: later };
+	write_calendar(&mut setup, &following, None);
+	run_until_idle(&mut setup.engine);
+	let local = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
+	assert_eq!(local.repeat_until, Some(tenth));
+	assert_eq!(local_state(&setup.engine, "Standup (new time)").unwrap().1, 0, "the server's split row is here");
+	assert_eq!(calendar.lock().unwrap().events.len(), 3);
+
+	// All: the title of the whole (first) series.
+	let mut renamed = Fields::of(&local);
+	renamed.title = "Daily".into();
+	write_calendar(
+		&mut setup,
+		&Change::Update { id: series_id.into(), at: None, scope: Scope::All, fields: renamed },
+		None,
+	);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(local_state(&setup.engine, "Daily").unwrap().1, 0);
+	assert!(calendar.lock().unwrap().events.iter().any(|event| event["title"] == "Daily"));
+
+	// Delete only one occurrence of the new series, then the whole first series.
+	let split_id = local_state(&setup.engine, "Standup (new time)").unwrap().0;
+	let twelfth = at("2026-01-12T08:30:00.000Z");
+	write_calendar(&mut setup, &Change::Delete { id: split_id.clone(), at: Some(twelfth), scope: Scope::Only }, None);
+	write_calendar(&mut setup, &Change::Delete { id: series_id.into(), at: None, scope: Scope::All }, None);
+	run_until_idle(&mut setup.engine);
+	let split = crate::calendar::store::event(&setup.engine.store().conn, &split_id).unwrap().unwrap();
+	assert!(split.excluded.contains(&twelfth), "{:?}", split.excluded);
+	assert!(crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().is_none());
+	assert!(!calendar.lock().unwrap().events.iter().any(|event| event["id"] == series_id));
+	assert!(setup.engine.outbox.is_empty().unwrap());
+}
+
+/// An event deleted on the server meanwhile goes here too, with its waiting changes, and the person is told; an id
+/// another account holds is replaced; a change waiting keeps its local copy from the sync.
+#[test]
+fn the_servers_answers_about_ids_and_gone_events() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-answers");
+	calendar.lock().unwrap().write(calendar_event(
+		"evt_gone0000000000000000000000001",
+		"Old",
+		"2026-12-16T09:00:00.000Z",
+		"2026-12-16T10:00:00.000Z",
+		"none",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	let stored = crate::calendar::store::event(&setup.engine.store().conn, "evt_gone0000000000000000000000001")
+		.unwrap()
+		.unwrap();
+	calendar.lock().unwrap().delete("evt_gone0000000000000000000000001");
+	let mut renamed = Fields::of(&stored);
+	renamed.title = "Renamed".into();
+	let id = stored.id.clone();
+	write_calendar(
+		&mut setup,
+		&Change::Update { id: id.clone(), at: None, scope: Scope::All, fields: renamed.clone() },
+		None,
+	);
+	renamed.title = "Renamed again".into();
+	write_calendar(&mut setup, &Change::Update { id: id.clone(), at: None, scope: Scope::All, fields: renamed }, None);
+	assert_eq!(setup.engine.outbox.len().unwrap(), 2);
+	run_until_idle(&mut setup.engine);
+	assert!(crate::calendar::store::event(&setup.engine.store().conn, &id).unwrap().is_none());
+	assert!(setup.engine.outbox.is_empty().unwrap(), "the waiting changes went with it");
+	assert_eq!(notices(&setup), ["gone"]);
+
+	// The id is taken by another account: a new one, and the event is made.
+	let fields = new_fields("Taken", "2026-12-17T09:00:00.000Z", "2026-12-17T10:00:00.000Z");
+	write_calendar(&mut setup, &Change::Create { id: None, fields }, None);
+	let (first_id, _) = local_state(&setup.engine, "Taken").unwrap();
+	calendar.lock().unwrap().taken.push(first_id.clone());
+	// While it waits, a check of the log leaves its local copy alone.
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	let (new_id, state) = local_state(&setup.engine, "Taken").unwrap();
+	assert_ne!(new_id, first_id);
+	assert_eq!(state, 0);
+	assert!(calendar.lock().unwrap().events.iter().any(|event| event["id"] == new_id.as_str()));
+}
+
+/// Undo: before the change is sent it is dropped and the rows come back; after, its opposite is made.
+#[test]
+fn a_change_is_undone_before_or_after_it_was_sent() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-undo");
+	let fields = new_fields("Coffee", "2026-12-18T09:00:00.000Z", "2026-12-18T09:30:00.000Z");
+	write_calendar(&mut setup, &Change::Create { id: None, fields: fields.clone() }, Some("a"));
+	assert!(local_state(&setup.engine, "Coffee").is_some());
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("a") });
+	assert!(local_state(&setup.engine, "Coffee").is_none(), "gone at once");
+	run_until_idle(&mut setup.engine);
+	assert!(calendar.lock().unwrap().events.is_empty(), "never sent");
+
+	write_calendar(&mut setup, &Change::Create { id: None, fields }, Some("b"));
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar.lock().unwrap().events.len(), 1);
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("b") });
+	run_until_idle(&mut setup.engine);
+	assert!(calendar.lock().unwrap().events.is_empty(), "deleted on the server");
+	assert!(local_state(&setup.engine, "Coffee").is_none());
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("b") });
+	assert_eq!(notices(&setup).last().map(String::as_str), Some("no_undo"));
+}
+
+/// Findings 1 and 3 of #615: a module turned off is hidden and its data wiped; turned back on, it is seen at a
+/// later poll without a restart.
+#[test]
+fn a_module_turned_off_is_wiped_and_one_turned_back_on_comes_back() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-module");
+	calendar.lock().unwrap().write(calendar_event(
+		"evt_kept0000000000000000000000001",
+		"Kept",
+		"2026-12-16T09:00:00.000Z",
+		"2026-12-16T10:00:00.000Z",
+		"none",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Kept"]);
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Waiting", "2026-12-19T09:00:00.000Z", "2026-12-19T10:00:00.000Z"),
+		},
+		None,
+	);
+
+	// Turned off: the next write answers 404, the session is read again, and the module goes with its data.
+	calendar.lock().unwrap().offered = false;
+	let _ = setup.engine.step();
+	run_until_idle(&mut setup.engine);
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::ModuleHidden("calendar")));
+	assert!(calendar_titles(&setup.engine).is_empty(), "wiped");
+	assert!(crate::calendar::store::held(&setup.engine.store().conn).unwrap().is_none());
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// Turned back on: a poll a while later reads the session and the calendar comes back.
+	calendar.lock().unwrap().offered = true;
+	setup.events.lock().unwrap().clear();
+	setup.engine.session_read_at = Some(Instant::now() - MODULE_RECHECK * 2);
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	run_until_idle(&mut setup.engine);
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::ModuleShown("calendar")));
+	assert_eq!(calendar_titles(&setup.engine), ["Kept"]);
 }

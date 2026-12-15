@@ -241,6 +241,15 @@ impl Outbox {
 		Ok(())
 	}
 
+	/// Drops actions by their keys (a change undone before it was sent).
+	pub fn drop_keys(&self, keys: &[i64]) -> Result<()> {
+		let mut statement = self.conn.prepare_cached("DELETE FROM action WHERE key = ?1")?;
+		for key in keys {
+			statement.execute(params![key])?;
+		}
+		Ok(())
+	}
+
 	/// Drops everything waiting for an entity (it was deleted on the server meanwhile).
 	pub fn drop_entity(&self, domain: &str, entity_id: &str) -> Result<usize> {
 		self.conn.execute("DELETE FROM action WHERE domain = ?1 AND entity_id = ?2", params![domain, entity_id])
@@ -274,6 +283,52 @@ impl Outbox {
 			statement.execute(params![action.key, error, now + delay])?;
 		}
 		Ok(())
+	}
+
+	/// Replaces what an action sends (a new id after `ID_TAKEN`, an invitation left out after a refusal), keeping its
+	/// place, its client id and its attempts.
+	pub fn replace_payload(&self, action: &Action, payload: &Value) -> Result<()> {
+		self.conn.execute("UPDATE action SET payload = ?2 WHERE key = ?1", params![action.key, payload.to_string()])?;
+		Ok(())
+	}
+
+	/// An entity got a new id (the server refused the one made here): its waiting actions follow it, and every
+	/// mention of the old id in their payloads becomes the new one (ids made here are random, so the text names
+	/// nothing else).
+	pub fn rename_entity(&self, domain: &str, old: &str, new: &str) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		transaction.execute(
+			"UPDATE action SET entity_id = ?3 WHERE domain = ?1 AND entity_id = ?2",
+			params![domain, old, new],
+		)?;
+		transaction.execute(
+			"UPDATE action SET payload = replace(payload, ?2, ?3) WHERE domain = ?1 AND instr(payload, ?2) > 0",
+			params![domain, old, new],
+		)?;
+		transaction.commit()
+	}
+
+	/// Whether an action is still waiting (not confirmed, refused for good or dropped).
+	pub fn contains(&self, key: i64) -> Result<bool> {
+		Ok(self.conn.query_row("SELECT 1 FROM action WHERE key = ?1", params![key], |_| Ok(())).optional()?.is_some())
+	}
+
+	/// Whether anything waits for an entity.
+	pub fn has_entity(&self, domain: &str, entity_id: &str) -> Result<bool> {
+		Ok(self
+			.conn
+			.query_row(
+				"SELECT 1 FROM action WHERE domain = ?1 AND entity_id = ?2 LIMIT 1",
+				params![domain, entity_id],
+				|_| Ok(()),
+			)
+			.optional()?
+			.is_some())
+	}
+
+	/// Drops everything a domain has waiting (its module is gone for this sign-in).
+	pub fn drop_domain(&self, domain: &str) -> Result<usize> {
+		self.conn.execute("DELETE FROM action WHERE domain = ?1", params![domain])
 	}
 
 	/// Records how far an action of several requests got, so a replay after a restart goes on from there.

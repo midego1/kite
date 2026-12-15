@@ -1,7 +1,7 @@
 //! The Agenda's tables (migration 5): writing what the server sends, and what the views read. The sync task writes
 //! on the account's cache connection; the views read on their own read-only connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -65,9 +65,16 @@ pub fn save_held(db: &Connection, held: &Held) -> rusqlite::Result<()> {
 	Ok(())
 }
 
-/// Writes server rows: new ones are added, changed ones (by their hash) replaced, unchanged ones left alone. Returns
-/// how many were written. Call it inside a transaction.
+/// Writes server rows: new ones are added, changed ones (by their hash) replaced, unchanged ones left alone. A row
+/// this app cannot read (no id it can use, or no start and end) removes the copy held of it, so a stale copy never
+/// stays on screen. Returns how many were written or removed. Call it inside a transaction.
 pub fn upsert(db: &Connection, rows: &[Value]) -> rusqlite::Result<usize> {
+	upsert_except(db, rows, &HashSet::new())
+}
+
+/// [`upsert`], leaving alone the ids in `held`: events with changes made here that the server has not taken yet
+/// (their local copy is newer than what the server sends until then).
+pub fn upsert_except(db: &Connection, rows: &[Value], held: &HashSet<String>) -> rusqlite::Result<usize> {
 	let mut write = db.prepare_cached(
 		"INSERT INTO calendar_event (id, mailbox_id, title, description, location, attendees, color, repeat, repeat_days,
 		   repeat_anchor_day, repeat_until, excluded, time_zone, starts_at, ends_at, status, organizer, hash)
@@ -86,8 +93,17 @@ pub fn upsert(db: &Connection, rows: &[Value]) -> rusqlite::Result<usize> {
 		"INSERT OR REPLACE INTO calendar_fts (rowid, title, location, description) VALUES (?1, ?2, ?3, ?4)",
 	)?;
 	let mut written = 0;
+	let mut unreadable = Vec::new();
 	for row in rows {
-		let Some(event) = Event::from_server(row) else { continue };
+		if row["id"].as_str().is_some_and(|id| held.contains(id)) {
+			continue;
+		}
+		let Some(event) = Event::from_server(row) else {
+			if let Some(id) = row["id"].as_str() {
+				unreadable.push(id.to_string());
+			}
+			continue;
+		};
 		let text = |name: &str, fallback: &'static str| -> String {
 			row.get(name).and_then(Value::as_str).unwrap_or(fallback).to_string()
 		};
@@ -121,17 +137,123 @@ pub fn upsert(db: &Connection, rows: &[Value]) -> rusqlite::Result<usize> {
 			written += 1;
 		}
 	}
+	if !unreadable.is_empty() {
+		eprintln!("kite-sync: calendar: {} unreadable rows, not kept", unreadable.len());
+		written += remove(db, &unreadable)?;
+	}
 	Ok(written)
 }
 
 /// Removes events by id. Returns how many there were.
 pub fn remove(db: &Connection, ids: &[String]) -> rusqlite::Result<usize> {
+	remove_except(db, ids, &HashSet::new())
+}
+
+/// [`remove`], leaving the ids in `held` (see [`upsert_except`]).
+pub fn remove_except(db: &Connection, ids: &[String], held: &HashSet<String>) -> rusqlite::Result<usize> {
 	let mut statement = db.prepare_cached("DELETE FROM calendar_event WHERE id = ?1")?;
 	let mut removed = 0;
-	for id in ids {
+	for id in ids.iter().filter(|id| !held.contains(*id)) {
 		removed += statement.execute(params![id])?;
 	}
 	Ok(removed)
+}
+
+/// The hash a row written here carries until the server's copy replaces it (no server row hashes to it).
+pub const LOCAL_HASH: &str = "local";
+
+/// A row as held, with what says where it came from: what undoing a change puts back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldRow {
+	pub event: Event,
+	pub hash: String,
+	pub local_state: i64,
+}
+
+/// Writes an event changed here (`local_state` 1, [`LOCAL_HASH`]): new or replacing the row with its id.
+pub fn put_local(db: &Connection, event: &Event) -> rusqlite::Result<()> {
+	put_row(db, &HeldRow { event: event.clone(), hash: LOCAL_HASH.into(), local_state: 1 })
+}
+
+/// Writes a row as it was (undo puts back what a change replaced).
+pub fn put_row(db: &Connection, row: &HeldRow) -> rusqlite::Result<()> {
+	let event = &row.event;
+	let key: i64 = db.query_row(
+		"INSERT INTO calendar_event (id, mailbox_id, title, description, location, attendees, color, repeat, repeat_days,
+		   repeat_anchor_day, repeat_until, excluded, time_zone, starts_at, ends_at, status, organizer, hash, local_state)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+		 ON CONFLICT(id) DO UPDATE SET mailbox_id = excluded.mailbox_id, title = excluded.title,
+		   description = excluded.description, location = excluded.location, attendees = excluded.attendees,
+		   color = excluded.color, repeat = excluded.repeat, repeat_days = excluded.repeat_days,
+		   repeat_anchor_day = excluded.repeat_anchor_day, repeat_until = excluded.repeat_until,
+		   excluded = excluded.excluded, time_zone = excluded.time_zone, starts_at = excluded.starts_at,
+		   ends_at = excluded.ends_at, status = excluded.status, organizer = excluded.organizer, hash = excluded.hash,
+		   local_state = excluded.local_state
+		 RETURNING key",
+		params![
+			event.id,
+			event.mailbox_id,
+			event.title,
+			event.description,
+			event.location,
+			serde_json::to_string(&event.attendees).unwrap_or_else(|_| "[]".into()),
+			event.color,
+			event.repeat.as_str(),
+			serde_json::to_string(&event.repeat_days).unwrap_or_else(|_| "[]".into()),
+			event.repeat_anchor_day,
+			event.repeat_until,
+			serde_json::to_string(&event.excluded).unwrap_or_else(|_| "[]".into()),
+			event.time_zone,
+			event.starts_at,
+			event.ends_at,
+			event.status,
+			event.organizer,
+			row.hash,
+			row.local_state,
+		],
+		|row| row.get(0),
+	)?;
+	db.prepare_cached(
+		"INSERT OR REPLACE INTO calendar_fts (rowid, title, location, description) VALUES (?1, ?2, ?3, ?4)",
+	)?
+	.execute(params![key, event.title, event.location, event.description])?;
+	Ok(())
+}
+
+/// The rows of these ids as held now (None for an id not held): what undoing a change puts back.
+pub fn snapshot(db: &Connection, ids: &[String]) -> rusqlite::Result<Vec<(String, Option<HeldRow>)>> {
+	let sql = format!("SELECT {COLUMNS}, hash, local_state FROM calendar_event WHERE id = ?1");
+	let mut statement = db.prepare_cached(&sql)?;
+	ids.iter()
+		.map(|id| {
+			let row = statement
+				.query_row(params![id], |row| {
+					Ok(HeldRow { event: event_from_row(row)?, hash: row.get(18)?, local_state: row.get(19)? })
+				})
+				.optional()?;
+			Ok((id.clone(), row))
+		})
+		.collect()
+}
+
+/// Puts back what [`snapshot`] read.
+pub fn restore(db: &Connection, rows: &[(String, Option<HeldRow>)]) -> rusqlite::Result<()> {
+	for (id, row) in rows {
+		match row {
+			Some(row) => put_row(db, row)?,
+			None => {
+				remove(db, std::slice::from_ref(id))?;
+			}
+		}
+	}
+	Ok(())
+}
+
+/// Forgets the calendar: every event and the sync state (the module is gone for this sign-in).
+pub fn clear(db: &Connection) -> rusqlite::Result<()> {
+	db.execute("DELETE FROM calendar_event", [])?;
+	db.execute("DELETE FROM sync_state WHERE name = ?1", params![STATE_ROW])?;
+	Ok(())
 }
 
 /// The ids of the events held that a full read of `[from, to)` would answer (the server's filter: starting before

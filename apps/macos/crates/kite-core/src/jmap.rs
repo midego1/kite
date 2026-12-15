@@ -290,6 +290,27 @@ impl JmapClient {
 		Ok(response)
 	}
 
+	/// [`JmapClient::api`] for a write whose refusals carry a code to act on (`ID_TAKEN`, `EVENT_NOT_FOUND`): a 4xx
+	/// answer comes back whole, as the response, instead of an error. A missing scope, a 5xx or a 429 is still an
+	/// error, as there.
+	pub fn api_answer(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response, JmapError> {
+		if !path.starts_with('/') || path.starts_with("//") {
+			return Err(JmapError::Protocol(format!("not a path of this server: {path}")));
+		}
+		let url = format!("{}{path}", self.origin);
+		let response =
+			send_authorized(&*self.transport, &*self.credentials, &|| Request::json(method, url.clone(), body))?;
+		if response.status == 403
+			&& let Some(scopes) = insufficient_scope(&response)
+		{
+			return Err(JmapError::InsufficientScope(scopes));
+		}
+		if response.status == 429 || response.status >= 500 || response.status == 401 {
+			return Err(JmapError::Status(response.status, response.text_excerpt(300)));
+		}
+		Ok(response)
+	}
+
 	pub fn credentials(&self) -> &Arc<dyn Credentials> {
 		&self.credentials
 	}

@@ -203,8 +203,9 @@ is on for the person); `⌘3`, `g f` or the rail open it.
   and Download To… and Show in Finder work on the downloaded copy. Downloads (and copies saved with Download To…)
   carry `com.apple.quarantine`, as a browser's do, since the app is not sandboxed; a file that can run code or hide
   other files (`kite_core::drive::risk`: the web's `needsRiskReview` rules plus `.terminal`, `.fileloc`, `.workflow`
-  and other Mac types) is never opened by the app: it is shown in Finder with a note saying why, and Gatekeeper
-  checks it when the person opens it there. File names lose bidi and other invisible characters.
+  and other Mac types; judged by its name and by the name it gets on disk) is never opened or shown with Quick Look
+  by the app (the panel offers to open it in its own app): it is shown in Finder with a note saying why, and
+  Gatekeeper checks it when the person opens it there. File names lose bidi and other invisible characters.
 - **Keys** (context `Drive`, also in the palette and the Drive menu, as in Finder): `↓`/`↑` (or `j`/`k`) choose,
   `⌘↓`, `⌘O` or a double click open, `⌘↑` the enclosing folder, Space or `⌘Y` Quick Look, `/` or `⌘F` search, `⎋`
   closes Quick Look or the search, `⌃⌥⌘1` to `4` sort by a column (again reverses it), `⇧⌘I` My Drive, `⇧⌘F` Recent,

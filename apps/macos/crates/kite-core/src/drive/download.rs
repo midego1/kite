@@ -97,7 +97,7 @@ pub struct Progress {
 /// Characters that reorder or hide text without showing: the bidi marks, embeddings, overrides and isolates
 /// (U+202E makes `invoice\u{202E}fdp.exe` read as `invoiceexe.pdf`), and the invisible joiners and spaces that can
 /// split an extension. The zero-width (non-)joiners stay: Persian and Indic names need them.
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
 	matches!(
 		c,
 		'\u{061C}'

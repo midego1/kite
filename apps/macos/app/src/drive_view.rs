@@ -855,6 +855,10 @@ impl DriveView {
 	}
 
 	fn finish(&mut self, item: &Item, path: &Path, then: After, cx: &mut Context<Self>) {
+		let (then, notice) = showing(item, then);
+		if notice.is_some() {
+			self.notice = notice;
+		}
 		match then {
 			After::QuickLook(started) => {
 				let platform = cx.global::<AppState>().platform.clone();
@@ -1037,8 +1041,20 @@ fn url_component(text: &str) -> String {
 		.collect()
 }
 
+/// Where a downloaded file goes: as asked, unless it is to be opened or shown with Quick Look and [`opening`] refuses
+/// it, which goes to Finder with the notice instead (the Quick Look panel offers to open the file in its own app).
+fn showing(item: &Item, then: After) -> (After, Option<String>) {
+	match then {
+		After::QuickLook(_) | After::Open => match opening(item) {
+			Ok(()) => (then, None),
+			Err(notice) => (After::Reveal, Some(notice)),
+		},
+		then => (then, None),
+	}
+}
+
 /// Whether Kite opens a file in its own app: Err with the notice for one that goes to Finder instead
-/// (`drive::risk`).
+/// (`drive::risk`, which also judges the name the file has on disk).
 fn opening(item: &Item) -> Result<(), String> {
 	match drive::risk::risk(&item.name, &item.content_type) {
 		None => Ok(()),
@@ -1645,10 +1661,28 @@ mod tests {
 			("Installer.pkg", ""),
 			("Tool.zip", "application/zip"),
 			("payload", "application/x-mach-binary"),
+			// Names that become a risky one on disk (`download::safe_name`).
+			("a:b.terminal", ""),
+			("Run.terminal\u{200B}", ""),
+			("Run.terminal\u{FEFF}", ""),
+			("Setup.pkg\u{2060}", ""),
+			("Setup.pkg\u{2063}", ""),
+			("Run.terminal\u{180E}", ""),
+			("Profile.mobileconfig", ""),
+			("Do.shortcut", ""),
+			("libx.dylib", ""),
 		] {
 			let notice = opening(&file(name, content_type)).expect_err(name);
 			assert!(notice.starts_with(name) && notice.contains("Finder"), "{notice}");
 		}
+		// Quick Look, whose panel can open the file in its app, goes the same way; saving a copy does not.
+		let risky = file("Run.terminal", "");
+		assert!(matches!(showing(&risky, After::QuickLook(None)), (After::Reveal, Some(_))));
+		assert!(matches!(showing(&risky, After::Open), (After::Reveal, Some(_))));
+		assert!(matches!(showing(&risky, After::Reveal), (After::Reveal, None)));
+		assert!(matches!(showing(&risky, After::SaveTo(PathBuf::new())), (After::SaveTo(_), None)));
+		let safe = file("Report.pdf", "application/pdf");
+		assert!(matches!(showing(&safe, After::QuickLook(None)), (After::QuickLook(None), None)));
 	}
 
 	#[test]

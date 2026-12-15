@@ -25,8 +25,8 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   to sort by name, owner, date or size, also offline for what you looked at before. Open it with `⌘3` or `g f`.
   Space shows a file with Quick Look, `⌘O` opens it in its own app, and Download To… saves a copy where you like.
 - Files from Drive are marked as downloaded from the internet, so your Mac checks them before they run. Kite does not
-  open a file that can run a program or hide other files (an installer, a script, an archive): it shows it in Finder
-  instead, for you to open only if you expected it.
+  open or preview a file that can run a program or hide other files (an installer, a script, an archive): it shows it
+  in Finder instead, for you to open only if you expected it.
 - When Drive is turned off for you, or this sign-in may no longer read it, Kite removes your Drive and its downloaded
   files from the Mac, and shows it again once it is back.
 

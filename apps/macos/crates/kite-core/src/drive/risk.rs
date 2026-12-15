@@ -62,16 +62,18 @@ const PROGRAM_EXTENSIONS: &[&str] = &[
 	"wsf",
 	"wsh",
 	"xll",
-	// macOS: shortcuts, Terminal and Automator files, AppleScript, installers and bundles that load code.
+	// macOS: shortcuts, Terminal and Automator files, AppleScript, installers, profiles and bundles that load code.
 	"action",
 	"applescript",
 	"bash",
 	"bundle",
 	"csh",
+	"dylib",
 	"fileloc",
 	"inetloc",
 	"kext",
 	"ksh",
+	"mobileconfig",
 	"mpkg",
 	"osax",
 	"pl",
@@ -80,6 +82,7 @@ const PROGRAM_EXTENSIONS: &[&str] = &[
 	"rb",
 	"scpt",
 	"scptd",
+	"shortcut",
 	"terminal",
 	"tool",
 	"workflow",
@@ -117,10 +120,11 @@ const PROGRAM_TYPES: &[&str] = &[
 ];
 const ZIP_TYPES: &[&str] = &["application/zip", "application/x-zip-compressed"];
 
-/// C0 and C1 controls and the bidi marks and overrides that reorder text (the web's set).
+/// C0 and C1 controls, and every character a downloaded file's name loses ([`super::download::is_hidden`]: the
+/// bidi marks and overrides that reorder text, the web's set, and the invisible spaces and joiners that can split an
+/// extension).
 fn is_hidden_character(c: char) -> bool {
-	matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
-		| '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+	c.is_control() || super::download::is_hidden(c)
 }
 
 /// Lower-cased extensions after the first dot, as the web reads them: trailing dots and spaces dropped, the name
@@ -132,8 +136,14 @@ fn extensions(name: &str) -> Vec<String> {
 	base.split('.').skip(1).map(|part| part.trim().to_string()).collect()
 }
 
-/// Why a file is not opened directly, in a few words for a notice; None for an ordinary file.
+/// Why a file is not opened directly, in a few words for a notice; None for an ordinary file. Both the name and the
+/// name the file gets on disk ([`super::download::safe_name`]) are judged: `a:b.terminal` is `a_b.terminal` there,
+/// which is what its app is handed.
 pub fn risk(name: &str, content_type: &str) -> Option<&'static str> {
+	judge(name, content_type).or_else(|| judge(&super::download::safe_name(name), content_type))
+}
+
+fn judge(name: &str, content_type: &str) -> Option<&'static str> {
 	let found = extensions(name);
 	let last = found.last().map(String::as_str).unwrap_or_default();
 	let is = |list: &[&str]| list.contains(&last);
@@ -187,6 +197,15 @@ mod tests {
 			"invoice\u{202e}fdp.exe",
 			"report\u{202e}fdp.txt",
 			"SETUP.PKG.",
+			"a:b.terminal",
+			"Run.terminal\u{200B}",
+			"Run.terminal\u{FEFF}",
+			"Run.terminal\u{2060}",
+			"Run.terminal\u{2064}",
+			"Run.terminal\u{180E}",
+			"Profile.mobileconfig",
+			"Do.shortcut",
+			"libx.dylib",
 		] {
 			assert!(needs_review(name, ""), "{name}");
 		}

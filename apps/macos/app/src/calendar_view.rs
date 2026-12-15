@@ -109,6 +109,8 @@ pub fn with_calendar(cx: &mut App, f: fn(&mut CalendarView, &mut Window, &mut Co
 struct ReadLog {
 	asked: u32,
 	done: u32,
+	/// Frames the view was drawn in.
+	renders: u32,
 	applied: u32,
 	last_ms: f64,
 	error: Option<String>,
@@ -120,7 +122,8 @@ pub fn diagnostics(cx: &App) -> String {
 	let view = view.read(cx);
 	let reads = &view.reads;
 	format!(
-		"zone {}, period {:?} from {}, reads asked {} done {} applied {} (last {:.0} ms){}, screen {:?}, held {}",
+		"zone {}, period {:?} from {}, reads asked {} done {} applied {} (last {:.0} ms){}, screen {:?}, held {}, drawn {} times, \
+		 shown {}",
 		view.zone.name(),
 		view.period.view,
 		view.period.first,
@@ -131,6 +134,8 @@ pub fn diagnostics(cx: &App) -> String {
 		reads.error.as_deref().map(|error| format!(", error {error}")).unwrap_or_default(),
 		view.screen.as_ref().map(|screen| (screen.period.first, screen.occurrences.len())),
 		view.held.as_ref().map_or(0, |held| held.events.len()),
+		reads.renders,
+		view.shown,
 	)
 }
 
@@ -1427,6 +1432,7 @@ impl Focusable for CalendarView {
 impl Render for CalendarView {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = theme(window, cx);
+		self.reads.renders += 1;
 		self.publish_state(cx);
 		if self.screen.is_some()
 			&& let Some(started) = self.opened_at.take()

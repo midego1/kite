@@ -438,8 +438,9 @@ fn calendar_failure(error: String, shell: &WeakEntity<Shell>, cx: &mut AsyncWind
 	let seen = shell
 		.update_in(cx, |shell, _, cx| {
 			format!(
-				"section {:?}, Agenda {:?}, {}",
+				"section {:?}, shell drawn {} times, Agenda {:?}, {}",
 				shell.section,
+				shell.frames,
 				crate::calendar_view::state(cx),
 				crate::calendar_view::diagnostics(cx)
 			)

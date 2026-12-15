@@ -278,6 +278,8 @@ pub struct Shell {
 	/// The account shown from its cache before its engine runs.
 	cached: Option<Cached>,
 	pub section: Section,
+	/// Frames the shell was drawn in (for a smoke run that waited in vain).
+	pub(crate) frames: u32,
 	module_views: HashMap<&'static str, AnyView>,
 	/// The rail's module counts, read from the cache off the UI thread.
 	module_counts: HashMap<&'static str, i64>,
@@ -341,6 +343,7 @@ impl Shell {
 			early_commands: None,
 			cached: None,
 			section: Section::Mail,
+			frames: 0,
 			module_views: HashMap::new(),
 			module_counts: HashMap::new(),
 			hidden_modules: HashSet::new(),
@@ -1197,6 +1200,7 @@ impl Focusable for Shell {
 impl Render for Shell {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = theme(window, cx);
+		self.frames = self.frames.wrapping_add(1);
 		let launched = self.launched.clone();
 		let entity = cx.entity().downgrade();
 		let frame: AnyElement = match (&self.signing_out, &self.sign_in) {

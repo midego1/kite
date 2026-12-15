@@ -290,6 +290,10 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # No checkout here, so not the workflow's apps/macos.
+    defaults:
+      run:
+        working-directory: .
     steps:
       - name: Require every macOS job that had something to check to have succeeded
         env:

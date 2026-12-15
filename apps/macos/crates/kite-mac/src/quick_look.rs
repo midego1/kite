@@ -32,6 +32,8 @@ thread_local! {
 	/// (app active, panel visible) (for [`report`]).
 	static ENDS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
 	static LAST_SHOW: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
+	/// How often [`show`] gave a controlled panel the data source itself (for [`report`]).
+	static SOURCED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn ns_url(path: &Path) -> Option<Retained<AnyObject>> {
@@ -59,7 +61,7 @@ extern "C" fn item_at(_: &AnyObject, _: Sel, _panel: *mut AnyObject, index: isiz
 	})
 }
 
-fn source() -> Retained<AnyObject> {
+fn source_object() -> Retained<AnyObject> {
 	SOURCE.with(|source| {
 		source
 			.borrow_mut()
@@ -103,7 +105,7 @@ extern "C" fn accepts(_: &AnyObject, _: Sel, _panel: *mut AnyObject) -> Bool {
 /// `-beginPreviewPanelControl:`: the panel is ours to fill.
 extern "C" fn begin(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
 	ASKED.with(|asked| asked.set((asked.get().0, asked.get().1 + 1)));
-	let source = source();
+	let source = source_object();
 	// SAFETY: the panel the system passes, and a data source that lives in SOURCE for the app's life.
 	unsafe {
 		let _: () = msg_send![panel, setDataSource: &*source];
@@ -169,6 +171,27 @@ unsafe fn install_controllers() {
 	}
 }
 
+/// Gives the panel this module's data source when one of the controllers controls it and it has none: a panel
+/// whose control ended (`-endPreviewPanelControl:` cleared it) and that the same controller took back without
+/// another `-beginPreviewPanelControl:` would otherwise open empty and close again.
+///
+/// # Safety
+/// Main thread only, with the shared panel.
+unsafe fn give_source(panel: *mut AnyObject) {
+	// SAFETY: the caller's promise.
+	unsafe {
+		let controller: *mut AnyObject = msg_send![panel, currentController];
+		let source: *mut AnyObject = msg_send![panel, dataSource];
+		if controller.is_null() || !source.is_null() {
+			return;
+		}
+		let ours = source_object();
+		let _: () = msg_send![panel, setDataSource: &*ours];
+		let _: () = msg_send![panel, reloadData];
+	}
+	SOURCED.with(|sourced| sourced.set(sourced.get() + 1));
+}
+
 fn shared_panel() -> *mut AnyObject {
 	// SAFETY: a class method of Quartz's QLPreviewPanel, main thread.
 	unsafe { msg_send![class!(QLPreviewPanel), sharedPreviewPanel] }
@@ -200,8 +223,12 @@ pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
 			let _: () = msg_send![panel, reloadData];
 			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
 		} else {
-			// Opening finds the controller (`begin` sets the data source), which reads ITEMS.
+			// Opening finds the controller (`begin` sets the data source), which reads ITEMS; asking the panel to
+			// look for it first lets `give_source` fill a panel the controller kept from before.
+			let _: () = msg_send![panel, updateController];
+			give_source(panel);
 			let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+			give_source(panel);
 			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
 			let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
 			let active: Bool = msg_send![app, isActive];
@@ -241,6 +268,7 @@ pub unsafe fn report() -> String {
 	let (asked, taken) = ASKED.with(std::cell::Cell::get);
 	let (ended, closed) = ENDS.with(std::cell::Cell::get);
 	let last = LAST_SHOW.with(std::cell::Cell::get);
+	let sourced = SOURCED.with(std::cell::Cell::get);
 	// SAFETY: NSApp and the panel, read on the main thread (the caller's promise).
 	unsafe {
 		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -248,18 +276,19 @@ pub unsafe fn report() -> String {
 		let main: *mut AnyObject = msg_send![app, mainWindow];
 		let key: *mut AnyObject = msg_send![app, keyWindow];
 		let exists: Bool = msg_send![class!(QLPreviewPanel), sharedPreviewPanelExists];
-		let (visible, source) = if exists.as_bool() {
+		let (visible, source, controller) = if exists.as_bool() {
 			let panel = shared_panel();
 			let visible: Bool = msg_send![panel, isVisible];
 			let source: *mut AnyObject = msg_send![panel, dataSource];
-			(visible.as_bool(), !source.is_null())
+			let controller: *mut AnyObject = msg_send![panel, currentController];
+			(visible.as_bool(), !source.is_null(), class_name(controller))
 		} else {
-			(false, false)
+			(false, false, "none".into())
 		};
 		format!(
 			"app active {}, main window {}, key window {}, panel exists {}, visible {visible}, data source {source}, \
-			 asked for a controller {asked} times, taken {taken}, ended {ended}, closed here {closed}, controllers {}, \
-			 right after ordering it front (app active, visible) {last:?}",
+			 controller {controller}, asked for a controller {asked} times, taken {taken}, ended {ended}, given the \
+			 source here {sourced}, closed here {closed}, controllers {}, right after ordering it front (app active, visible) {last:?}",
 			active.as_bool(),
 			class_name(main),
 			class_name(key),

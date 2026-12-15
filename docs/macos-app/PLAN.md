@@ -19,7 +19,7 @@ De regels waar alles hieronder op terug te voeren is:
 - **Server:** Kite heeft JMAP, maar mist vier dingen voor een snelle native client: aanmelden voor apps, een wijzigingslog (`Email/changes`), realtime met een app-token en zoeken via FTS5 in JMAP. Dat zijn vier kleine tot middelgrote Kite-PR's (sectie 2.6).
 - **v1:** één Kite-account met al zijn mailboxen. Lezen, triëren, zoeken, schrijven en offline werken, met een commandopalet (⌘K), in licht en donker glas, getekend, genotariseerd en bijgewerkt via Sparkle. Lanes, AI, Screener, notities en snooze komen in v1.x.
 - **Plaats:** `apps/macos/` in deze repo, met een gedeelde Rust-kern in `apps/macos/crates/kite-core` die ook op Linux bouwt en test.
-- **Tijd:** ruwweg **12 tot 16 weken** tot v1, met de serverwerk-PR's parallel (sectie 5.4).
+- **Tijd:** ruwweg **12 tot 17 weken** tot v1, met de serverwerk-PR's parallel (sectie 5.4).
 
 ### De metingen waarop de keuze rust
 
@@ -176,7 +176,7 @@ Menu's en sneltoetsen zijn native in GPUI zelf, dus daar is geen glue voor nodig
 | Endpoint | Waarvoor | Opmerking |
 |---|---|---|
 | `/.well-known/jmap`, `/jmap/*` | Mailboxen, berichten, threads, concepten, identiteiten, versturen, blobs | Limieten: 32 calls en 10 MB per request, 200 objecten per `get`, 250 ids per query, 4 gelijktijdige requests. Mail met status Screener zit er niet in (goed voor v1). Geen snooze |
-| `/.well-known/oauth-authorization-server`, `/api/oauth/register`, `authorize`, `token`, `revoke`, `grants` | OAuth 2.1 met PKCE, dynamische registratie, refresh-rotatie | **Alleen gekoppeld aan de resource `/mcp`.** Redirects: https of http op loopback. Loopback werkt dus al voor een native app (RFC 8252 §7.3) |
+| `/.well-known/oauth-authorization-server`, `/api/oauth/register`, `authorize`, `token`, `revoke`, `grants` | OAuth 2.1 met PKCE, dynamische registratie, refresh-rotatie | **Alleen gekoppeld aan de resource `/mcp`.** Redirects: https of http op loopback. Een loopback-redirect (RFC 8252 §7.3) werkt dus al, maar het token dat de app zo krijgt geldt alleen voor `/mcp`, niet voor `/jmap` |
 | `/api/realtime` | WebSocket naar de Durable Object per gebruiker. Events `revision`, `new_message`, `agent_suggestion`, `message_summary`, `module_notice` | Leest het token **alleen uit de `ep_session`-cookie** |
 | `/api/remote-images` | Externe afbeeldingen via Kite, zodat het IP van de lezer verborgen blijft | Alleen met een sessie |
 | `/api/v1/messages?q=…&mode=hybrid` | Zoeken op de server, ook op betekenis | Een API-sleutel met scope `read` |
@@ -187,11 +187,11 @@ Menu's en sneltoetsen zijn native in GPUI zelf, dus daar is geen glue voor nodig
 
 | PR | Wat | Nodig voor | Grootte |
 |---|---|---|---|
-| **B1. Aanmelden voor apps** | Een tweede OAuth-resource "app" naast `/mcp`, die geldt voor `/jmap`, `/api/realtime`, `/api/remote-images` en een korte lijst REST-routes. App-scopes (`mail:read`, `mail:organize`, `mail:send`). Een private-use redirectschema in reverse-DNS-vorm (`net.midego.kite:/oauth`), zodat `ASWebAuthenticationSession` werkt. Een guard `requireSessionOrAppUser` plus een uitbreiding van `tests/route-auth.test.mjs`. "Apps en apparaten" in Instellingen, met laatst gebruikt en Intrekken. Intrekken bij een wachtwoordwijziging gebeurt al (`endAccessStatements` trekt OAuth-grants in) | Fase 2 | M |
+| **B1. Aanmelden voor apps** | Een tweede OAuth-resource "app" naast `/mcp`, die geldt voor `/jmap`, `/api/realtime`, `/api/remote-images` en een korte lijst REST-routes. App-scopes (`mail:read`, `mail:organize`, `mail:send`). Een private-use redirectschema in reverse-DNS-vorm (`net.midego.kite:/oauth`), zodat `ASWebAuthenticationSession` werkt. Een guard `requireSessionOrAppUser` plus een uitbreiding van `tests/route-auth.test.mjs`. "Apps en apparaten" in Instellingen, met laatst gebruikt en Intrekken. Intrekken bij een wachtwoordwijziging gebeurt al (`endAccessStatements` trekt OAuth-grants in). Send-as voor app-tokens met `mail:send`: `getAuthorizedSenderAddress` accepteert een adres van een gekoppeld account ook voor zo'n token, en blijft het weigeren voor API-sleutels, MCP en gewone JMAP (besluit 8) | Fase 2 | M |
 | **B2. Wijzigingslog en `/changes`** | Een interne tabel `mail_changes` (volgnummer, mailbox, type, id, thread), gevuld door triggers op `messages`, `folders`, `mailboxes` en `mailbox_access`. Opgeruimd na 30 dagen door de dagelijkse cron. `Email/changes`, `Mailbox/changes`, `Thread/changes` en `Identity/changes`. Een state is een volgnummer plus een install-epoch, zodat een restore een volledige sync afdwingt. Niet in de backups (`INTERNAL_TABLES`). Over te nemen uit upstream Mailflare #154, met vermelding in `NOTICE` | Fase 3. Tot dan de revisie-terugval (2.3) | M |
 | **B3. Realtime voor app-tokens** | `/api/realtime` accepteert een app-token als Bearer (de Origin-controle laat Bearer nu al door). De JMAP-EventSource krijgt zijn events van de hub, in plaats van elke 30 s de database te pollen | Fase 3 | S |
 | **B4. Zoeken in JMAP via FTS5** | De `text`- en `body`-filters van `Email/query` gebruiken nu `LIKE`. Die moeten via `messages_fts` lopen (`buildSearchConditions`), zodat zoeken buiten het offline-venster snel is | Fase 2 | S |
-| B5. Een Kite-capability in JMAP | Extra Email-eigenschappen: `kite:authWarning` (uit `deriveSenderAuthWarning`), `kite:attachmentRisk`, `kite:snoozedUntil` (ook instelbaar), een kleur per mailbox, het aantal notities. Een eigen filter voor Screener-mail | v1 als hij op tijd is, anders v1.1 (besluit 7; zonder dit toont v1 geen afzenderwaarschuwing) | M |
+| B5. Een Kite-capability in JMAP | Extra Email-eigenschappen: `kite:authWarning` (uit `deriveSenderAuthWarning`), `kite:attachmentRisk`, `kite:snoozedUntil` (ook instelbaar), een kleur per mailbox, het aantal notities. Een eigen filter voor Screener-mail | Gebouwd tijdens fase 3 en 4. De waarschuwingen komen in v1 als B5 gemerged is voor fase 5 begint; is hij later, dan gaan ze naar v1.1 (besluit 7) en wacht v1 er niet op. Snooze, Screener en notities zijn v1.x | M |
 | B6. Uitgesteld versturen in JMAP | `sendAt` in de toekomst en `undoStatus: pending`, op de bestaande wachtrij van Kite | Niet nodig voor v1 (de app houdt het zelf vast). Pas voor iOS of clients van derden | S |
 | B7. Push als de app dicht is (APNs-relay) | | Alleen voor iOS | L |
 
@@ -287,10 +287,10 @@ Gemeten op een Apple-silicon Mac met 120 Hz, op **100.000 berichten**. Dezelfde 
 | Gesprek openen (getekend) | selectie → frame met de lezer (native) of `didFinishNavigation` (webview) | ≤ 50 ms |
 | Zoeken per toetsaanslag | toets → query, lijst vervangen, frame getekend | ≤ 30 ms |
 | Weergave of map wisselen | toets of klik → frame met de nieuwe rijen | ≤ 100 ms |
-| Actie (archiveren, ster, …) | toets → rij veranderd op het scherm | ≤ 1 frame (≤ 16 ms) |
+| Actie (archiveren, ster, …) | toets → rij veranderd op het scherm | ≤ 8,3 ms (één frame bij 120 Hz) |
 | Composer openen | `c` of `r` → venster klaar om te typen | ≤ 100 ms |
-| Commandopalet openen | ⌘K → frame met het palet en de eerste resultaten | ≤ 16 ms (1 frame) |
-| Commandopalet filteren | toets → frame met de gefilterde lijst | ≤ 16 ms (1 frame) |
+| Commandopalet openen | ⌘K → frame met het palet en de eerste resultaten | ≤ 8,3 ms (één frame bij 120 Hz) |
+| Commandopalet filteren | toets → frame met de gefilterde lijst | ≤ 8,3 ms (één frame bij 120 Hz) |
 | Nieuwe mail op het scherm | server slaat op → rij zichtbaar (app open, netwerk aan) | ≤ 2 s |
 | Delta toepassen | 200 gewijzigde berichten in de database plus de UI bijgewerkt | ≤ 50 ms, nooit op de UI-thread |
 | In rust | CPU zonder interactie en zonder nieuwe mail | ≈ 0 % (geen frames) |
@@ -319,7 +319,7 @@ Eerst meten met Instruments (Time Profiler), dan verbeteren. Exitcriterium: 30 m
 
 ### 4.4 CI op elke PR
 
-GitHub's macOS-runners zijn VM's: geen echte GPU, 60 Hz, een virtueel scherm en wisselende snelheid. In `bench/macos-spikes/RESULTS.md` liepen de scripted runs daar vast en lagen de waarden ver uiteen. Daarom drie lagen:
+GitHub's macOS-runners zijn VM's: geen echte GPU, 60 Hz, een virtueel scherm en wisselende snelheid. In `RESULTS.md` op de branch `bench/macos-spikes` liepen de scripted runs daar vast en lagen de waarden ver uiteen. Daarom drie lagen:
 
 | Laag | Waar | Wat | Faalt de PR? |
 |---|---|---|---|
@@ -388,13 +388,13 @@ Grootte: S ≈ 1 week, M ≈ 2 tot 3 weken, L ≈ 4 weken. Uitgaande van één o
 | **0. Spikes** (klaar) | GPUI- en Swift-spike, A/B op Michiels Mac, plan goedgekeurd op 15-12-2026 | – | Stack gekozen (GPUI, voorlopig tot het beslismoment in fase 2) |
 | **1. Fundament** | `apps/macos`-workspace, `kite-core`-store en schema uit de spike, `kite-glass` met tokens-generator en de eerste kit-onderdelen, `kite-mac` met WKWebView en Keychain, CI-lagen 1 en 2, bundle plus ad-hoc tekenen, opstartmeting met vooraf gecompileerde shaders, het actieregister (elke actie met naam, toets en context, één bron voor toetsen, menu's en palet). **Server: B1 en B4** | M | De lege app start in ≤ 150 ms. CI is groen |
 | **2. Lezen** | Aanmelden (B1), JMAP-client, eerste sync en de revisie-terugval, lijst en lezer en mappen, lokaal zoeken met de fix uit 4.3, `KiteTextField`, gelezen markeren, het commandopalet (⌘K) op het actieregister. **Beslismoment** | L | Michiel leest zijn mail er dagelijks in. Zoeken ≤ 30 ms p95. Anders: heroverwegen (1.3) |
-| **3. Triëren en live** | Outbox, alle acties, ongedaan maken, realtime (B3), `/changes` (B2), meldingen, Dock-badge, offline. CI-laag 3 (de bench-Mac) | M | Michiel triëert de hele dag zonder het web. Nieuwe mail ≤ 2 s |
+| **3. Triëren en live** | Outbox, alle acties, ongedaan maken, realtime (B3), `/changes` (B2), meldingen, Dock-badge, offline. CI-laag 3 (de bench-Mac). **Server: B5 begint** (loopt door in fase 4) | M | Michiel triëert de hele dag zonder het web. Nieuwe mail ≤ 2 s |
 | **4. Schrijven** | De composer in een WKWebView, concepten, bijlagen, identiteiten, versturen met ongedaan maken, teruggekaatste adressen | M tot L | Een week lang al zijn mail vanuit de app versturen |
 | **5. v1** | Donker glas, Sparkle, tekenen en notariseren, release-workflow, VoiceOver-ronde, alle budgetten groen op de bench-Mac, twee weken dogfooden | M | `macos-v1.0.0` |
-| **v1.x** | Lanes, bewegende lucht, Nederlands, B5 (snooze, Screener, notities; de waarschuwingen al in v1 als B5 op tijd is), samenvattingen via de server, meer accounts, Spotlight, Handoff | doorlopend | |
+| **v1.x** | Lanes, bewegende lucht, Nederlands, snooze, Screener en notities (op B5; de waarschuwingen al in v1 als B5 op tijd is), samenvattingen via de server, meer accounts, Spotlight, Handoff | doorlopend | |
 | Later | iOS: eerst `gpui_ios` beoordelen, anders SwiftUI op dezelfde `kite-core` via UniFFI. Push via een relay (B7) | | |
 
-Totaal tot v1: ongeveer **12 tot 16 weken**. Serverwerk: B1 (M), B2 (M), B3 (S) en B4 (S), samen ongeveer 4 tot 6 weken, parallel aan fase 1 tot en met 3.
+Totaal tot v1: ongeveer **12 tot 17 weken** (de som van fase 1 tot en met 5). Serverwerk: B1 (M), B2 (M), B3 (S) en B4 (S), samen 6 tot 8 weken, parallel aan fase 1 tot en met 3, plus B5 (M, 2 tot 3 weken) tijdens fase 3 en 4: in totaal 8 tot 11 weken. B5 houdt v1 niet op: is hij niet gemerged voor fase 5 begint, dan schuiven de waarschuwingen naar v1.1.
 
 ---
 
@@ -406,11 +406,11 @@ Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorg
 |---|---|---|
 | 1 | Rust + GPUI definitief, of voorlopig? | **Voorlopig, met een beslismoment aan het eind van fase 2.** Haalt zoeken dan 30 ms p95 niet, of typt de composer niet goed, dan heroverwegen we. Wordt het toch Swift, dan blijft de Rust-kern bruikbaar (1.3) |
 | 2 | Sync over JMAP of een eigen Kite-sync-API? | **JMAP met een wijzigingslog** (B2). Wat JMAP mist, komt in een kleine Kite-capability (B5) |
-| 3 | Aanmelden: browser-OAuth of een wachtwoord in de app? | **Browser-OAuth met PKCE** via `ASWebAuthenticationSession` en een private-use redirect (B1). Loopback-redirects zijn de tussenstap tot B1 er is |
+| 3 | Aanmelden: browser-OAuth of een wachtwoord in de app? | **Browser-OAuth met PKCE** via `ASWebAuthenticationSession` en een private-use redirect (B1). Tot B1 er is, gebruikt de ontwikkeling een API-sleutel met scope `jmap`; een loopback-redirect is geen tussenstap, want tokens van de huidige OAuth-server gelden alleen voor `/mcp` |
 | 4 | Deze repo of een aparte repo? | **Deze repo**, onder `apps/macos/`, met CI per pad (5.1) |
 | 5 | Minimale macOS-versie, en Intel? | **macOS 14 Sonoma of nieuwer, alleen Apple silicon.** Testen op 15 en 26 |
 | 6 | De composer: WKWebView-editor of een eigen GPUI-editor? | **Een WKWebView voor de body in v1.** Een native GPUI-editor alleen als het budget "composer openen ≤ 100 ms" niet gehaald wordt |
-| 7 | Afzender- en phishing-waarschuwingen al in v1? | **Ja, als B5 op tijd klaar is**, anders in v1.1. Zonder B5 toont v1 alleen de bijlagewaarschuwing (lokaal) |
+| 7 | Afzender- en phishing-waarschuwingen al in v1? | **Ja, als B5 gemerged is voor fase 5 begint**, anders in v1.1; v1 wacht er niet op. Zonder B5 toont v1 alleen de bijlagewaarschuwing (lokaal) |
 | 8 | Versturen vanaf gekoppelde accounts (send-as) vanuit de app? | **Ja, voor app-tokens met `mail:send`.** Voor API-sleutels, MCP en gewone JMAP blijft het geweigerd. B1 neemt dit mee |
 | 9 | Hoeveel mail offline? | **De laatste 90 dagen of de nieuwste 5.000 per mailbox**, wat het grootst is, met bodies. Bijlagen op verzoek. Instelbaar |
 | 10 | Een Mac mini als bench-runner voor CI-laag 3? | **Ja:** een Mac mini M4 (ongeveer € 700) met een 120 Hz-dummy, self-hosted, alleen voor vertrouwde PR's |

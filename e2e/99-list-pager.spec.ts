@@ -164,7 +164,7 @@ test("in the glass list the label and the pager are one transparent line that ne
 	await expect(bar.getByText("Primary", { exact: true })).toBeVisible();
 	const fills = await bar.evaluate((el) => [
 		getComputedStyle(el).backgroundColor,
-		getComputedStyle(el, "::before").backgroundColor,
+		getComputedStyle(el.querySelector("[data-list-bar-surface]")!).backgroundColor,
 	]);
 	expect(fills).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
 
@@ -184,4 +184,59 @@ test("in the glass list the label and the pager are one transparent line that ne
 	await expect(actions.first()).toBeVisible();
 	const actionBox = (await actions.first().boundingBox())!;
 	expect(actionBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+
+	// Scrolled, the line is stuck at the top of the list: the rows are blurred behind it and a hairline marks its edge.
+	const scroller = column.locator("[data-density]");
+	await scroller.evaluate((el) => (el.scrollTop = 200));
+	await expect.poll(async () => (await row.boundingBox())!.y).toBeLessThan(barBox.y);
+	const stuck = await bar.evaluate((el) => {
+		const surface = getComputedStyle(el.querySelector("[data-list-bar-surface]")!);
+		return {
+			top: el.getBoundingClientRect().top - el.closest("[data-density]")!.getBoundingClientRect().top,
+			blur: surface.backdropFilter,
+			edge: surface.boxShadow,
+			fill: surface.backgroundColor,
+		};
+	});
+	expect(stuck.top).toBe(0);
+	expect(stuck.blur).toContain("blur");
+	expect(stuck.edge).not.toBe("none");
+	expect(stuck.fill).toBe("rgba(0, 0, 0, 0)");
+	await shot(page, "glass-header-line-stuck");
 });
+
+// Starred mail on the page is grouped as Pinned above Primary: one stuck label would name the wrong section.
+for (const design of ["glass", "classic"] as const) {
+	test(`in the ${design} list with Pinned and Primary sections the pager line carries no section label`, async ({
+		page,
+	}) => {
+		const api = await apiContext(STORAGE_STATE);
+		const ids = await deliverMany(api, `Starred pager ${uniqueToken()}`, 28);
+		for (const id of ids.slice(0, 3)) expect((await api.post(`/api/messages/${id}/star`)).ok()).toBe(true);
+		await api.dispose();
+		await suppressMailboxTour(page);
+		await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.goto(`/inbox?inbox=${design}&view=list`);
+		await expect(next(page)).toBeVisible({ timeout: 60_000 });
+		await settled(page);
+
+		const list = page.getByRole("list", { name: "Inbox" });
+		const bar = pagerRow(page);
+		// Both section labels are ordinary rows of the list; the pager's line holds the arrows alone.
+		await expect(list.getByText(/^Pinned/)).toBeVisible();
+		await expect(list.getByText("Primary", { exact: true })).toBeVisible();
+		await expect(bar.getByText(/Pinned|Primary/)).toHaveCount(0);
+		await shot(page, `${design}-pinned-primary`);
+
+		// Scrolled past the Pinned label, the stuck line still says nothing about a section.
+		const scroller = list.locator("xpath=..");
+		await scroller.evaluate((el) => (el.scrollTop = 150));
+		await expect(next(page)).toBeInViewport();
+		await expect(bar.getByText(/Pinned|Primary/)).toHaveCount(0);
+		const barBox = (await bar.boundingBox())!;
+		const labelBox = (await list.getByText("Primary", { exact: true }).boundingBox())!;
+		// The Primary label is its own row below the line, not behind it.
+		expect(labelBox.y + labelBox.height).toBeGreaterThan(barBox.y + barBox.height - 1);
+	});
+}

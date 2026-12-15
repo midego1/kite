@@ -531,6 +531,9 @@ export function MessageFolderPage({
 		setPageCursors,
 	});
 	const paged = isPagerShown(pager, selectedIds.length > 0 && !compact);
+	// The label shares the pager's sticky line only when it names every row on the page; with several sections the
+	// line would keep saying "Pinned" over Primary mail, so the pager gets a slim row of its own above the labels.
+	const joinedLabel = sections.length === 1 ? sections[0] : undefined;
 
 	const headerProps: MessageListHeaderProps = {
 		config,
@@ -641,9 +644,13 @@ export function MessageFolderPage({
 							onSelectAll={() => void selectAllMatching()}
 						/>
 					)}
-					{paged && <PagerSlot pager={pager} section={sections[0]} />}
+					{paged && <PagerSlot pager={pager} section={joinedLabel} />}
 					{sections.map((section, index) => [
-						<ListSectionLabel key={`section-${section.key}`} section={section} withPager={index === 0 && paged} />,
+						<ListSectionLabel
+							key={`section-${section.key}`}
+							section={section}
+							withPager={index === 0 && joinedLabel !== undefined}
+						/>,
 						...section.messages.map((message) => (
 							<MessageListRow
 								key={message.id}

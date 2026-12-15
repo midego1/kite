@@ -2,7 +2,8 @@
 # Measures Kite's launch: process start to the first frame on screen (metric launch_first_frame).
 #
 #   scripts/bench.sh                         20 launches of dist/Kite.app (kind=warm), then the table
-#   scripts/bench.sh --runs 40 --kind ci     more launches, recorded as kind=ci (budget: 150 ms at p95)
+#   scripts/bench.sh --runs 40 --kind ci     more launches, recorded as kind=ci (budget: 150 ms at p95; kind=vm has
+#                                            none, for virtual Macs)
 #   scripts/bench.sh --enforce               exit 1 when the launch is over its budget
 #   scripts/bench.sh --compare BASE.app      alternate launches of BASE.app and dist/Kite.app and exit 1 when this
 #                                            build is slower by more than 25 % and 1 ms at p95 (the CI comparison
@@ -30,7 +31,7 @@ while [ $# -gt 0 ]; do
 	--compare) BASE="$2"; shift 2 ;;
 	--log) LOG="$2"; shift 2 ;;
 	--enforce) ENFORCE=(--enforce); shift ;;
-	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce]"; exit 2 ;;
+	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce]"; exit 2 ;;
 	esac
 done
 

@@ -26,8 +26,16 @@ pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Compar
 		}
 		let change = if was == 0.0 { 0.0 } else { (now - was) / was };
 		let worse = if row.higher_is_better() { was - now } else { now - was };
-		let regressed = worse > floor && worse > was.abs() * max_share;
-		let verdict = if regressed { "REGRESSED" } else { "ok" };
+		// Only the named metrics are judged; the rest (the steps of a launch) are there to explain them.
+		let judged = row.metric.is_some();
+		let regressed = judged && worse > floor && worse > was.abs() * max_share;
+		let verdict = if regressed {
+			"REGRESSED"
+		} else if judged {
+			"ok"
+		} else {
+			"info"
+		};
 		if regressed {
 			regressions.push(format!(
 				"{} went from {} to {} ({:+.0} %, more than {:.0} %)",
@@ -51,6 +59,15 @@ mod tests {
 
 	fn rows(lines: &str) -> Vec<Row> {
 		summarize(&parse(&format!("time,run,metric,value,detail\n{lines}")), None)
+	}
+
+	#[test]
+	fn steps_without_a_metric_are_shown_but_not_judged() {
+		let base = rows("t,a,launch_main,10,kind=vm\n");
+		let head = rows("t,b,launch_main,30,kind=vm\n");
+		let found = compare(&base, &head, 0.25, 1.0);
+		assert!(found.regressions.is_empty());
+		assert!(found.table.contains("| info |"));
 	}
 
 	#[test]

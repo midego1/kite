@@ -92,11 +92,13 @@ from):
 1. **Core, on Linux:** `tokens.rs` up to date, `cargo fmt`, `clippy -D warnings`, the tests of the core crates,
    `cargo-deny`, and the headless benchmark on 100,000 messages with hard budgets.
 2. **Build and smoke, on a GitHub macOS VM:** a release build with precompiled shaders, every test (the Keychain
-   ones included), `Kite.app` bundled and signed ad hoc, the smoke run, the launch benchmark (p95 within 150 ms) and
-   this build's launch against `main`'s on the same VM, with the tables in the step summary.
+   ones included), `Kite.app` bundled and signed ad hoc, the smoke run, and this build's launch against `main`'s on
+   the same VM (fails on a regression of more than 25 %), with the tables in the step summary.
 
-A VM has no real GPU and its timings vary; the budgets on real hardware (layer 3, a self-hosted Mac mini) come with
-phase 3.
+A VM has no real GPU: an empty Kite takes 400 to 700 ms to its first frame there, so its launch is recorded as
+`kind=vm` without a budget, together with the steps before the first frame (`launch_main`, `launch_app`,
+`launch_window`). The 150 ms budget applies on a Mac (`scripts/bench.sh --enforce`) and on the self-hosted Mac mini of
+layer 3, which comes with phase 3.
 
 Pull requests that only touch `apps/macos/**` skip the web jobs in `ci.yml` and need no `changelog.d` fragment; the
 app's release notes go in `CHANGELOG.md` here.

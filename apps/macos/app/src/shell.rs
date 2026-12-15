@@ -29,6 +29,9 @@ pub struct Options {
 	pub autoquit: bool,
 	/// Run the smoke checks after the first frame and exit with their result.
 	pub smoke: bool,
+	/// Milliseconds since the process started at the steps before the first frame (`launch_main`: `main` runs,
+	/// `launch_app`: GPUI's application is ready), recorded with it, so a slow launch shows where the time went.
+	pub launch_marks: Vec<(&'static str, f64)>,
 }
 
 /// What every window reads: the theme override and the timing log.
@@ -136,13 +139,19 @@ impl Shell {
 		window.focus(&focus, cx);
 		// Follow the system's light and dark until the person picks one.
 		cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+		let mut options = options;
+		options.launch_marks.push(("launch_window", launch_clock::ms_since_process_start()));
 		Shell { options, focus, launched: Rc::new(Cell::new(None)), smoke: None }
 	}
 
 	/// The first frame is on screen: record the launch, then quit (benchmark) or run the smoke checks.
 	fn after_first_frame(&mut self, ms: f64, window: &mut Window, cx: &mut Context<Self>) {
 		let log = cx.global::<AppState>().log.clone();
-		log.record(Metric::LaunchFirstFrame, ms, &format!("kind={}", self.options.launch_kind));
+		let kind = format!("kind={}", self.options.launch_kind);
+		for (mark, at) in &self.options.launch_marks {
+			log.record_name(mark, *at, &kind);
+		}
+		log.record(Metric::LaunchFirstFrame, ms, &kind);
 		let hz = window
 			.display(cx)
 			.and_then(|display| display.refresh_interval())

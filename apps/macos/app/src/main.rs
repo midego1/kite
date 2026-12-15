@@ -25,16 +25,20 @@ const SIXTY_FPS: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 fn main() {
 	launch_clock::init();
+	let at_main = launch_clock::ms_since_process_start();
 	let env = |name: &str| std::env::var(name).unwrap_or_default();
 	let options = Options {
 		launch_kind: Some(env("KITE_LAUNCH_KIND")).filter(|kind| !kind.is_empty()).unwrap_or_else(|| "manual".into()),
 		autoquit: env("KITE_AUTOQUIT") == "1",
 		smoke: env("KITE_SMOKE") == "1",
+		launch_marks: vec![("launch_main", at_main)],
 	};
 	let log = Rc::new(if env("KITE_TIMINGS") == "1" { TimingLog::new() } else { TimingLog::console_only() });
 	let platform = kite_mac::platform();
 
 	gpui_platform::application().run(move |cx: &mut App| {
+		let mut options = options;
+		options.launch_marks.push(("launch_app", launch_clock::ms_since_process_start()));
 		cx.set_global(AppState { appearance_override: None, reduce_transparency: platform.reduce_transparency(), log });
 		commands::install(cx);
 		let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);

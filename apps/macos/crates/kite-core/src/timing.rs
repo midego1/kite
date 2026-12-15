@@ -90,10 +90,12 @@ impl Metric {
 
 impl Metric {
 	/// The budget for a group of measurements of one `kind`: a warm launch (or one on CI, which runs warm) has
-	/// 150 ms, a cold one 400 ms; every other metric has one budget.
+	/// 150 ms, a cold one 400 ms; a launch on a virtual Mac (`vm`, GitHub's runners: no real GPU) has none, since it
+	/// says nothing about a real one, and is compared with `main` instead. Every other metric has one budget.
 	pub fn budget_for(self, kind: Option<&str>) -> Option<f64> {
 		match (self, kind) {
 			(Metric::LaunchFirstFrame | Metric::LaunchFirstRows, Some("warm" | "ci")) => Some(150.0),
+			(Metric::LaunchFirstFrame | Metric::LaunchFirstRows, Some("vm")) => None,
 			_ => self.budget_ms(),
 		}
 	}
@@ -243,6 +245,7 @@ mod tests {
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("warm")), Some(150.0));
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("ci")), Some(150.0));
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("cold")), Some(400.0));
+		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("vm")), None);
 		assert_eq!(Metric::SearchQuery.budget_for(Some("headless")), Some(30.0));
 		assert_eq!(Metric::DbOpen.budget_for(None), None);
 	}

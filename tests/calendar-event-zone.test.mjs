@@ -167,3 +167,69 @@ test("the next occurrence and a save from the grid stay in the series' zone", ()
 	const fresh = editorSave(null, { ...eventForm(occurrence), title: "Lunch" }, sender, now);
 	assert.equal(fresh.body.timeZone, "Asia/Tokyo");
 });
+
+test("a monthly series moved from another zone keeps or changes its day by the date in its own zone", () => {
+	const sender = { id: "box", localPart: "owner", hostname: "example.com" };
+	const now = new Date("2027-01-20T00:00:00Z");
+	const occurrenceOn = (row, day) =>
+		expandCalendarEvents(
+			[row],
+			new Date(`${day}T00:00:00Z`),
+			new Date(Date.parse(`${day}T00:00:00Z`) + 2 * 86_400_000),
+		)[0];
+	const later = (occurrence, hours) => [
+		new Date(Date.parse(occurrence.startsAt) + hours * 3_600_000),
+		new Date(Date.parse(occurrence.endsAt) + hours * 3_600_000),
+	];
+
+	// The 31st at 20:00 in New York is 09:00 on the 1st in Tokyo. Six hours later is still the 1st in Tokyo, but in
+	// New York the event has moved from the 31st to the 1st, so it repeats on the 1st from then on.
+	const evening = series({
+		id: "evening-monthly",
+		repeat: "monthly",
+		repeatAnchorDay: 31,
+		startsAt: "2027-02-01T01:00:00.000Z",
+		endsAt: "2027-02-01T01:30:00.000Z",
+	});
+	const march = occurrenceOn(evening, "2027-03-31");
+	assert.equal(march.startsAt, "2027-04-01T00:00:00.000Z");
+	const dragged = timeChangeSave(march, ...later(march, 6), sender, now);
+	assert.equal(dragged.body.repeatAnchorDay, 1);
+	assert.equal(dragged.body.timeZone, "America/New_York");
+	// The same move typed in the editor (Tokyo's 15:00 on 1 April).
+	const typed = editorSave(
+		march,
+		{ ...eventForm(march), startsAt: "2027-04-01T15:00", endsAt: "2027-04-01T15:30" },
+		sender,
+		now,
+	);
+	assert.equal(typed.body.repeatAnchorDay, 1);
+
+	// The other way round: the 31st at 09:00 in New York falls on the 28th in February. Two hours later is the 1st of
+	// March in Tokyo but still the 28th in New York, so the series keeps repeating on the 31st.
+	const morning = series({
+		id: "morning-monthly",
+		repeat: "monthly",
+		repeatAnchorDay: 31,
+		startsAt: "2027-01-31T14:00:00.000Z",
+		endsAt: "2027-01-31T14:30:00.000Z",
+	});
+	const february = occurrenceOn(morning, "2027-02-28");
+	assert.equal(february.startsAt, "2027-02-28T14:00:00.000Z");
+	assert.equal(timeChangeSave(february, ...later(february, 2), sender, now).body.repeatAnchorDay, 31);
+	const typedBack = editorSave(
+		february,
+		{ ...eventForm(february), startsAt: "2027-03-01T01:00", endsAt: "2027-03-01T01:30" },
+		sender,
+		now,
+	);
+	assert.equal(typedBack.body.repeatAnchorDay, 31);
+});
+
+test("a one-off made repeating from another zone repeats in the viewer's", () => {
+	const sender = { id: "box", localPart: "owner", hostname: "example.com" };
+	const once = series({ id: "once", repeat: "none" });
+	const { body } = editorSave(once, { ...eventForm(once), repeat: "weekly" }, sender, new Date("2027-02-20T00:00:00Z"));
+	assert.equal(body.repeat, "weekly");
+	assert.equal(body.timeZone, "Asia/Tokyo");
+});

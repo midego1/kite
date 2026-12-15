@@ -133,10 +133,6 @@ export function calendarTimeZone(event?: CalendarEvent | null): string {
 	return (event?.timeZone && knownZone(event.timeZone)) || userTimeZone();
 }
 
-export function calendarAnchorDay(event: CalendarEvent | null, value: Date): number {
-	return zonedDateFields(value, calendarTimeZone(event)).getUTCDate();
-}
-
 function recurrenceStartIndex(first: Date, repeat: CalendarRepeat, after: Date, timeZone: string): number {
 	const start = zonedDateFields(first, timeZone);
 	const end = zonedDateFields(after, timeZone);

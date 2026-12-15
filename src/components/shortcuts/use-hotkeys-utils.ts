@@ -79,3 +79,40 @@ export function findSequenceMatch(
 	}
 	return undefined;
 }
+
+/** How long a sequence such as `g i` waits for its next key. */
+const SEQUENCE_GAP_MS = 800;
+
+/**
+ * The recent keys of the page, shared by every shortcut listener on it. Each listener asks for the keys of the
+ * press it handles and every one of them gets the same answer for one press, so a sequence another listener
+ * binds (`g f` in the shortcuts provider) is seen by the reader too, whose own `f` must then stay quiet.
+ */
+export function createSequenceTracker(gapMs = SEQUENCE_GAP_MS) {
+	let keys: string[] = [];
+	let lastAt = Number.NEGATIVE_INFINITY;
+	const answered = new WeakMap<object, string[]>();
+	return {
+		keysFor(event: object, key: string, now: number): string[] {
+			const known = answered.get(event);
+			if (known) return known;
+			keys = now - lastAt > gapMs ? [key] : [...keys, key].slice(-4);
+			lastAt = now;
+			answered.set(event, keys);
+			return keys;
+		},
+		/** Starts over from the next press; the press being handled keeps its keys for every listener. */
+		reset() {
+			keys = [];
+			lastAt = Number.NEGATIVE_INFINITY;
+		},
+	};
+}
+
+/** A sequence of two or more keys that these recent keys complete (never a single key). */
+export function findCompletedSequence(
+	buffer: readonly string[],
+	shortcuts: readonly ShortcutDefinition[],
+): ShortcutDefinition | undefined {
+	return buffer.length > 1 ? findSequenceMatch(buffer, shortcuts) : undefined;
+}

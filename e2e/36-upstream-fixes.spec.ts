@@ -157,6 +157,22 @@ test("a failed list action tells the user instead of failing silently", async ({
 	await expect(messageRow(page, subject)).toBeVisible();
 });
 
+/** Opens a message in the reader once its keys are bound (the search hint shows once the preference loaded). */
+async function openMessage(page: Page, id: string, subject: string) {
+	await page.goto(`/inbox/${id}`);
+	await expect(page.getByRole("heading", { name: subject })).toBeVisible();
+	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+}
+
+/** No reply or forward draft was saved for this subject, given the time a composer takes to save one. */
+async function expectNoDraftAbout(subject: string) {
+	await new Promise((resolve) => setTimeout(resolve, 2_000));
+	const response = await api.get("/api/messages?status=draft&limit=100");
+	expect(response.ok()).toBe(true);
+	const { messages } = (await response.json()) as { messages: { subject: string | null }[] };
+	expect(messages.filter((draft) => draft.subject?.includes(subject))).toEqual([]);
+}
+
 test("g then i goes to the inbox, after a stray key and with Shift for g !", async ({ page }) => {
 	await page.goto("/starred");
 	// The hint appears once the shortcuts preference has loaded, which is when the key bindings attach.
@@ -199,20 +215,29 @@ test("g then c opens Calendar and g then f opens Drive, listed in the overview a
 	// The hotkey buffer keeps presses for 800 ms, which would join the next sequence.
 	await page.waitForTimeout(900);
 
-	// From an open message neither key is the reader's own: no composer opens and nothing is forwarded.
+	// From an open message the second key is not the reader's own: g f does not forward, g c does not compose.
 	const { subject, message } = await deliver("Go to modules");
-	await page.goto(`/inbox/${message.id}`);
-	await expect(page.getByRole("heading", { name: subject })).toBeVisible();
-	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await openMessage(page, message.id, subject);
 	await page.keyboard.press("g");
 	await page.keyboard.press("f");
 	await expect(page).toHaveURL(/\/drive$/);
 	await expect(page.getByLabel("Subject", { exact: true })).toHaveCount(0);
-
+	await openMessage(page, message.id, subject);
 	await page.keyboard.press("g");
 	await page.keyboard.press("c");
 	await expect(page).toHaveURL(/\/calendar$/);
 	await expect(page.getByLabel("Subject", { exact: true })).toHaveCount(0);
+	await expectNoDraftAbout(subject);
+});
+
+test("g then a goes to Archived from an open message without replying to all", async ({ page }) => {
+	const { subject, message } = await deliver("Go to archived");
+	await openMessage(page, message.id, subject);
+	await page.keyboard.press("g");
+	await page.keyboard.press("a");
+	await expect(page).toHaveURL(/\/archived$/);
+	await expect(page.getByLabel("Subject", { exact: true })).toHaveCount(0);
+	await expectNoDraftAbout(subject);
 });
 
 test("unmodified c opens Compose but copy chords outside inputs do not", async ({ page }) => {

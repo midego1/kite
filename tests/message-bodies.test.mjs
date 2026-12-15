@@ -213,11 +213,12 @@ beforeEach(() => {
 });
 
 /** A reader's answer as plain JSON, with the random nonces of untrusted blocks in model prompts made equal. */
+// Each fixture is its own install, so a JMAP state's random epoch (the part before the first dash) differs.
 const json = (value) =>
 	JSON.parse(
-		JSON.stringify(value ?? null).replace(/nonce=[0-9a-f]+|<<<END [0-9a-f]+/g, (match) =>
-			match.replace(/[0-9a-f]+$/, "N"),
-		),
+		JSON.stringify(value ?? null)
+			.replace(/nonce=[0-9a-f]+|<<<END [0-9a-f]+/g, (match) => match.replace(/[0-9a-f]+$/, "N"))
+			.replace(/"(state|oldState|newState)":"[0-9a-f]{16}-/g, '"$1":"EPOCH-'),
 	);
 
 /**

@@ -16,7 +16,7 @@ import {
 	or,
 	sql,
 } from "drizzle-orm";
-import type { SQL } from "drizzle-orm";
+import type { Column, SQL } from "drizzle-orm";
 import { messageAttachments, messages } from "@/db/schema";
 import { KEYWORD_DRAFT, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { invalidArguments, unsupportedFilter } from "./errors";
@@ -107,16 +107,21 @@ function messageSizeSql(sizing: QuerySizing): SQL {
 /** Index columns `body` searches: the text part and the HTML (`messages_fts`, migration 0030). */
 const BODY_COLUMNS = ["text_body", "html_body"] as const;
 
+/** The condition for one JMAP text value over `columns`: the index for words, a substring match for the rest. */
+function textMatchCondition(value: string, indexColumns: readonly string[] | undefined, columns: Column[]): SQL {
+	const { match, substrings } = buildJmapTextMatch(value, indexColumns);
+	const parts: SQL[] = match ? [ftsRowidCondition(match)] : [];
+	for (const term of substrings) parts.push(or(...columns.map((column) => like(column, likePattern(term))))!);
+	return and(...parts)!;
+}
+
 /**
  * `body` (RFC 8621 §4.4.1): the text in the body parts. It reads the full-text index, which holds what D1 keeps: the
  * text part and the HTML, or for HTML offloaded at import the row's text body (the text part, or the readable text
- * of the HTML). A value with nothing to index (only punctuation) is matched as a plain substring, as it always was.
+ * of the HTML).
  */
 function bodyCondition(value: string): SQL {
-	const match = buildJmapTextMatch(value, BODY_COLUMNS);
-	if (match) return ftsRowidCondition(match);
-	const pattern = likePattern(value);
-	return or(like(messages.textBody, pattern), like(messages.htmlBody, pattern))!;
+	return textMatchCondition(value, BODY_COLUMNS, [messages.textBody, messages.htmlBody]);
 }
 
 /**
@@ -125,17 +130,14 @@ function bodyCondition(value: string): SQL {
  * "invoice" and a mid-word piece does not. Bcc is not in the index, so it is not searched.
  */
 function textCondition(value: string): SQL {
-	const match = buildJmapTextMatch(value);
-	if (match) return ftsRowidCondition(match);
-	const pattern = likePattern(value);
-	return or(
-		like(messages.subject, pattern),
-		like(messages.fromAddr, pattern),
-		like(messages.toAddr, pattern),
-		like(messages.ccAddr, pattern),
-		like(messages.textBody, pattern),
-		like(messages.snippet, pattern),
-	)!;
+	return textMatchCondition(value, undefined, [
+		messages.subject,
+		messages.fromAddr,
+		messages.toAddr,
+		messages.ccAddr,
+		messages.textBody,
+		messages.htmlBody,
+	]);
 }
 
 function conditionToSql(condition: FilterCondition, accessible: Set<string>, sizing: QuerySizing): SQL[] {

@@ -18,7 +18,7 @@ import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
-import { queryEmailPage } from "./email-query-page";
+import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
 import { getEmailState } from "./state";
 import { unescapePointerToken } from "./pointer-utils";
@@ -157,18 +157,14 @@ export const emailQuery: JmapMethodHandler = async (ctx, args) => {
 	const filter = filterToSql(args.filter as Filter | null | undefined, new Set(accessibleIds), sizing);
 	const where = filter ? and(condition, filter)! : condition;
 	const order = sortToSql(args.sort as Comparator[] | null | undefined, sizing);
-	const requested = Number(args.limit ?? LIMITS.maxQueryLimit);
-	const limit = Number.isFinite(requested) ? Math.min(Math.max(Math.trunc(requested), 0), LIMITS.maxQueryLimit) : 0;
-	const position = Number(args.position ?? 0);
-
 	const page = await queryEmailPage(ctx, {
 		where,
 		order,
 		collapseThreads: !!args.collapseThreads,
-		limit,
-		position: Number.isFinite(position) ? Math.trunc(position) : 0,
+		limit: Math.min(integerArgument(args, "limit", LIMITS.maxQueryLimit, 0), LIMITS.maxQueryLimit),
+		position: integerArgument(args, "position", 0),
 		anchor: args.anchor ? String(args.anchor) : undefined,
-		anchorOffset: Number(args.anchorOffset ?? 0) || 0,
+		anchorOffset: integerArgument(args, "anchorOffset", 0),
 		calculateTotal: !!args.calculateTotal,
 	});
 	if (!page.found) return { type: "anchorNotFound" };

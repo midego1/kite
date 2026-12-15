@@ -343,7 +343,7 @@ test("a collapsed, filtered, anchored query stays under D1's bound-parameter cap
 	const stats = limitBoundParameters(database);
 	const filter = {
 		operator: "AND",
-		conditions: [{ text: "seven report filler" }, { body: "seven" }, { inMailbox: "mbx-000" }, { hasKeyword: "$seen" }],
+		conditions: [{ text: "seven report" }, { body: "seven" }, { inMailbox: "mbx-000" }, { hasKeyword: "$seen" }],
 	};
 	await query(ctx, { filter, collapseThreads: true, calculateTotal: true, anchor: "b-000007", anchorOffset: -1 });
 	assert.ok(stats.maxBound > 0 && stats.maxBound < 60, `bound ${stats.maxBound}`);
@@ -397,11 +397,93 @@ test("a comparator without isAscending sorts ascending, and ties keep one order 
 	assert.equal(new Set(bySubject.ids).size, 60);
 });
 
-test("limit is capped, and a limit or position that is not a number does not fail the call", async (t) => {
+test("limit is capped at the server's maximum", async (t) => {
 	const { database, ctx } = await jmapContext(t);
 	bulk(database, 300);
 	assert.equal((await query(ctx, { limit: 9_999 })).ids.length, 250);
-	assert.equal((await query(ctx, { limit: -4 })).ids.length, 0);
-	assert.equal((await query(ctx, { limit: "x" })).ids.length, 0);
-	assert.equal((await query(ctx, { position: "x", limit: 3 })).position, 0);
+	assert.equal((await query(ctx, { limit: 0 })).ids.length, 0);
+	assert.equal((await query(ctx, { limit: null, position: null, anchorOffset: null })).ids.length, 250);
+});
+
+test("a position, anchorOffset or limit that is not an integer in range is invalidArguments, never a database error", async (t) => {
+	const { database, ctx } = await jmapContext(t);
+	bulk(database, 20);
+	const anchor = "b-000005";
+	for (const args of [
+		{ anchor, anchorOffset: 1.5 },
+		{ position: 1.5 },
+		{ position: 1e20 },
+		{ position: -1e20 },
+		{ anchor, anchorOffset: 1e20 },
+		{ position: "3" },
+		{ position: Number.NaN },
+		{ limit: -1 },
+		{ limit: 2.5 },
+		{ limit: "x" },
+		{ limit: 1e20 },
+	]) {
+		const result = await query(ctx, args);
+		assert.equal(result.type, "invalidArguments", JSON.stringify(args));
+	}
+	// The largest integers JMAP allows are valid: the page is empty (or the whole result), not an error.
+	const max = Number.MAX_SAFE_INTEGER;
+	assert.deepEqual((await query(ctx, { position: max })).ids, []);
+	assert.equal((await query(ctx, { position: -max })).position, 0);
+	assert.deepEqual((await query(ctx, { anchor, anchorOffset: max })).ids, []);
+	assert.equal((await query(ctx, { anchor, anchorOffset: -max, limit: 1 })).position, 0);
+});
+
+test("collapseThreads binds the filter once: a filter at the cap of the plain query stays under D1's 100 parameters", async (t) => {
+	// A key's own mailboxes excluded one by one, as a client does for "everything but the sent mailboxes".
+	const { database, ctx, mailboxIds } = await jmapContext(t, { mailboxCount: 15 });
+	bulk(database, 200);
+	const filter = {
+		operator: "AND",
+		conditions: [{ text: "seven report" }, { inMailboxOtherThan: mailboxIds.slice(1, 14).map((id) => `${id}~sent`) }],
+	};
+	const plain = limitBoundParameters(database);
+	await query(ctx, { filter, calculateTotal: true });
+	const plainBound = plain.maxBound;
+	assert.ok(plainBound > 50, `the plain query binds ${plainBound}`);
+
+	for (const args of [
+		{ collapseThreads: true },
+		{ collapseThreads: true, calculateTotal: true },
+		{ collapseThreads: true, anchor: "b-000007", anchorOffset: -1 },
+		{ collapseThreads: true, position: -3, limit: 5 },
+	]) {
+		const stats = limitBoundParameters(database);
+		const result = await query(ctx, { filter, ...args });
+		assert.equal(result.type, undefined, JSON.stringify(result));
+		assert.ok(stats.maxBound <= plainBound + 2, `${JSON.stringify(args)} binds ${stats.maxBound}, plain ${plainBound}`);
+		assert.ok(stats.maxBound < 100);
+	}
+});
+
+test("unspaced scripts are matched as substrings, since the index holds a whole run as one word", async (t) => {
+	const { database, ctx } = await jmapContext(t);
+	const japanese = insert(database, { subject: "お知らせ", text_body: "東京都の会議について" });
+	const thai = insert(database, { subject: "ประชุม", text_body: "การประชุมใหญ่ประจำปี" });
+	const mixed = insert(database, { subject: "Agenda", text_body: "Meeting about 会議 and budget" });
+	const other = insert(database, { subject: "Other", text_body: "nothing here" });
+	assert.deepEqual(legacy(database, "text", "会議").sort(), [japanese, mixed].sort());
+	assert.deepEqual((await query(ctx, { filter: { text: "会議" } })).ids.sort(), [japanese, mixed].sort());
+	assert.deepEqual((await query(ctx, { filter: { body: "会議" } })).ids.sort(), [japanese, mixed].sort());
+	assert.deepEqual((await query(ctx, { filter: { text: "ประชุม" } })).ids.sort(), [thai].sort());
+	// Every word still has to occur: the substring term and the indexed word are ANDed.
+	assert.deepEqual((await query(ctx, { filter: { text: "会議 budget" } })).ids, [mixed]);
+	assert.deepEqual((await query(ctx, { filter: { text: "会議 absent" } })).ids, []);
+	assert.deepEqual((await query(ctx, { filter: { text: '"東京都の会議"' } })).ids, [japanese]);
+	assert.ok(!(await query(ctx, { filter: { text: "会議" } })).ids.includes(other));
+});
+
+test("a one-letter word is a whole word, not the start of every word", async (t) => {
+	const { database, ctx } = await jmapContext(t);
+	const whole = insert(database, { subject: "Plan A", text_body: "Option a is cheaper" });
+	const longer = insert(database, { subject: "Apples", text_body: "Another attachment about avocado" });
+	assert.deepEqual((await query(ctx, { filter: { text: "a" } })).ids, [whole]);
+	assert.deepEqual((await query(ctx, { filter: { body: "a" } })).ids, [whole]);
+	// Two letters and more still match the start of a word, and a one-letter word combines with them.
+	assert.deepEqual(new Set((await query(ctx, { filter: { text: "an" } })).ids), new Set([longer]));
+	assert.deepEqual((await query(ctx, { filter: { text: "a cheap" } })).ids, [whole]);
 });

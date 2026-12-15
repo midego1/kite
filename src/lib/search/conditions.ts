@@ -3,6 +3,7 @@ import type { SQL } from "drizzle-orm";
 import { messageAttachments, messages } from "@/db/schema";
 import { externalAccounts } from "@/db/schema/external-accounts";
 import { viaSearchFilter } from "@/lib/external-accounts/via-utils";
+import { ftsRowidCondition } from "./fts-condition";
 import { buildFtsMatch, exactSenderMatch, parseSearchQuery } from "./query-utils";
 
 /**
@@ -50,7 +51,7 @@ export function buildSearchConditions(
 
 	const match = options.includeFullText === false ? null : buildFtsMatch(parsed);
 	if (match) {
-		conditions.push(sql`${messages}.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ${match})`);
+		conditions.push(ftsRowidCondition(match));
 	}
 	if (parsed.fromAddress) {
 		const { equals, endsWith } = exactSenderMatch(parsed.fromAddress);

@@ -571,10 +571,48 @@ button.glass-row-star:hover {
 	}
 }
 
-/* The pager, the section labels and the select-all banner stick over the rows, so they need a ground of their own. */
+/* The header line of a paged list: the section label (when one names every row) and the pager in one sticky row
+   across the list's width, or the pager alone in a slim row. The surface only blurs what is behind it, which at rest
+   is the sheet itself, so nothing reads as a box; the arrows' right edge lines up with the stars'. Once it is stuck,
+   rows scroll under it: they are blurred behind the label and the count, and a hairline marks the edge. It adds no
+   fill of its own, since the sheet's fill stacked on the sheet would draw the lighter box this replaced. */
 .glass-list [data-list-bar] {
-	background: var(--list-solid);
-	border-color: var(--hair);
+	container: list-bar / scroll-state;
+	/* The classic row's white ground; the glass one is its surface child. */
+	background: transparent;
+	padding-inline-end: 0.75rem;
+	isolation: isolate;
+}
+
+.glass-list [data-list-bar-surface] {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	-webkit-backdrop-filter: blur(var(--blur));
+	backdrop-filter: blur(var(--blur));
+}
+
+@container list-bar scroll-state(stuck: top) {
+	.glass-list [data-list-bar-surface] {
+		box-shadow: 0 1px 0 var(--hair);
+	}
+}
+
+/* Where the surface cannot blur (no backdrop filter, or reduced transparency) rows would be sharp behind the label
+   and the arrows, so it takes the list sheet's near-opaque fill (glass.css makes `--glass-list` one in both cases). */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+	.glass-list [data-list-bar-surface] {
+		background: var(--glass-list);
+	}
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	.glass-list [data-list-bar-surface] {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		background: var(--glass-list);
+	}
 }
 
 /* ---------- the drawer's two buttons in a toolbar ---------- */

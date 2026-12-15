@@ -15,6 +15,8 @@ export type PruningPolicy = {
 	assistantEmailStaleRawDays: number;
 	/** The calendar change log (B9 of the macOS plan); a state older than what is left answers `cannotCalculateChanges`. */
 	calendarChangesDays: number;
+	/** The mail change log (B2 of the macOS plan); a JMAP state that needs a pruned row answers `cannotCalculateChanges`. */
+	mailChangesDays: number;
 };
 
 export type PruningResult = Record<string, number>;

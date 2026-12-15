@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test, { after } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+
+// The pure rules of the mail change log (src/lib/jmap/changes-utils.ts); tests/jmap-mail-changes.test.mjs runs them
+// against the real triggers and JMAP methods.
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const bundleDirectory = makeBundleDirectory("kite-jmap-changes-utils-");
+after(() => rmSync(bundleDirectory, { recursive: true, force: true }));
+await build({
+	entryPoints: [join(root, "src/lib/jmap/changes-utils.ts")],
+	outfile: join(bundleDirectory, "entry.mjs"),
+	bundle: true,
+	sourcemap: "inline",
+	platform: "node",
+	format: "esm",
+	target: "node22",
+	tsconfig: join(root, "tsconfig.json"),
+	logLevel: "silent",
+});
+const utils = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).href);
+
+const EPOCH = "0123456789abcdef";
+
+test("states round-trip, and anything this log did not write is not a state", () => {
+	const state = { epoch: EPOCH, seq: 42, fingerprint: "a1b2c3d4e5f6" };
+	assert.equal(utils.formatMailState(state), `${EPOCH}-42-a1b2c3d4e5f6`);
+	assert.deepEqual(utils.parseMailState(utils.formatMailState(state)), state);
+	assert.deepEqual(utils.parseMailState(`${EPOCH}-0-a1b2c3d4e5f6`).seq, 0);
+	for (const value of [
+		null,
+		42,
+		"[]",
+		`${EPOCH}-042-a1b2c3d4e5f6`,
+		`${EPOCH}--1-a1b2c3d4e5f6`,
+		`${EPOCH}-1-A1B2C3D4E5F6`,
+		`${EPOCH}-1-a1b2c3`,
+		`${EPOCH.slice(1)}-1-a1b2c3d4e5f6`,
+		`${EPOCH}-99999999999999999-a1b2c3d4e5f6`,
+	])
+		assert.equal(utils.parseMailState(value), null, String(value));
+});
+
+test("maxChanges: absent is the default, capped above, anything but a positive integer refused", () => {
+	assert.equal(utils.maxChangesArgument(undefined), 500);
+	assert.equal(utils.maxChangesArgument(null), 500);
+	assert.equal(utils.maxChangesArgument(7), 7);
+	assert.equal(utils.maxChangesArgument(10 ** 9), 2000);
+	for (const value of [0, -1, 1.5, "5", Number.NaN, 2 ** 60]) assert.equal(utils.maxChangesArgument(value), null);
+});
+
+test("fingerprints and identity digests depend on the set, not its order", async () => {
+	const a = await utils.mailboxFingerprint(["b", "a", "a"]);
+	assert.match(a, /^[0-9a-f]{12}$/);
+	assert.equal(a, await utils.mailboxFingerprint(["a", "b"]));
+	assert.notEqual(a, await utils.mailboxFingerprint(["a"]));
+	const one = { id: "x", name: "X" };
+	const two = { id: "y", name: "Y" };
+	assert.equal(await utils.identityDigest([one, two]), await utils.identityDigest([two, one]));
+	assert.match(await utils.identityDigest([]), /^i-[0-9a-f]{16}$/);
+	assert.notEqual(await utils.identityDigest([one]), await utils.identityDigest([{ ...one, name: "Z" }]));
+});
+
+test("the head counts pruned rows, and a state continues only when nothing after it was pruned", () => {
+	const heads = [
+		{ mailboxId: "a", head: 10, floor: 4 },
+		{ mailboxId: "b", head: null, floor: 12 },
+		{ mailboxId: "c", head: null, floor: null },
+	];
+	assert.equal(utils.headSeq(heads), 12);
+	assert.equal(utils.headSeq([]), 0);
+	const since = (seq, epoch = EPOCH) => ({ epoch, seq, fingerprint: "a1b2c3d4e5f6" });
+	assert.equal(utils.canContinue(since(12), EPOCH, heads), true);
+	assert.equal(utils.canContinue(since(11), EPOCH, heads), false, "b lost a row after it");
+	assert.equal(utils.canContinue(since(13), EPOCH, heads), false, "ahead of the log");
+	assert.equal(utils.canContinue(since(12, "f".repeat(16)), EPOCH, heads), false, "another epoch");
+});
+
+test("a window ends at the earliest mailbox cut, and a page at its limit", () => {
+	assert.equal(utils.windowEnd([null, null], 50), 50);
+	assert.equal(utils.windowEnd([30, null, 20], 50), 20);
+	const rows = [{ seq: 3 }, { seq: 5 }, { seq: 9 }];
+	assert.deepEqual(utils.planPage(rows, 2, 20, 30), { rows: [{ seq: 3 }, { seq: 5 }], seq: 5, hasMore: true });
+	assert.deepEqual(utils.planPage(rows, 3, 20, 30), { rows, seq: 20, hasMore: true });
+	assert.deepEqual(utils.planPage(rows, 3, 30, 30), { rows, seq: 30, hasMore: false });
+});
+
+test("changes fold: created then destroyed vanishes, destroyed then created is updated", () => {
+	const lists = utils.coalesceChanges([
+		{ id: "new", change: "created" },
+		{ id: "new", change: "updated" },
+		{ id: "brief", change: "created" },
+		{ id: "brief", change: "destroyed" },
+		{ id: "old", change: "updated" },
+		{ id: "old", change: "destroyed" },
+		{ id: "back", change: "destroyed" },
+		{ id: "back", change: "created" },
+		{ id: "plain", change: "updated" },
+		{ id: "plain", change: "updated" },
+	]);
+	assert.deepEqual(lists, { created: ["new"], updated: ["back", "plain"], destroyed: ["old"] });
+	const settled = utils.settleEmails(
+		{ created: ["seen", "held"], updated: ["kept", "moved"], destroyed: ["gone"] },
+		new Set(["seen", "kept"]),
+	);
+	assert.deepEqual(settled, { created: ["seen"], updated: ["kept"], destroyed: ["gone", "moved"] });
+});
+
+test("threads: created when all their messages entered in the window, destroyed when none is left", () => {
+	const rows = [
+		{ objectId: "r1", threadId: "old", change: "updated" },
+		{ objectId: "n1", threadId: "new", change: "created" },
+		{ objectId: "m1", threadId: "from", change: "updated" },
+		{ objectId: "m1", threadId: "to", change: "updated" },
+		{ objectId: "h1", threadId: "held", change: "created" },
+		{ objectId: "g1", threadId: "gone", change: "destroyed" },
+		{ objectId: "s1", threadId: null, change: "created" },
+	];
+	const members = new Map([
+		["old", ["r1", "r0"]],
+		["new", ["n1"]],
+		["to", ["m1"]],
+		["s1", ["s1"]],
+		["held", []],
+	]);
+	assert.deepEqual(utils.settleThreads(rows, members), {
+		created: ["new", "to", "s1"],
+		updated: ["old"],
+		destroyed: ["from", "gone"],
+	});
+});
+
+const fixed = (mailboxId) => [mailboxId, `${mailboxId}~inbox`];
+const touched = (mailboxId, firstSeq, folderIds = [], created = false) => ({
+	mailboxId,
+	firstSeq,
+	created,
+	fixedIds: fixed(mailboxId),
+	folderIds,
+});
+
+test("Mailbox/changes: counts only, folders created, renamed and removed, and a new mailbox", () => {
+	const counts = utils.planMailboxChanges([touched("a", 3, ["a~f~1"])], [], 100, 9);
+	assert.deepEqual(counts, {
+		ok: true,
+		lists: { created: [], updated: ["a", "a~inbox", "a~f~1"], destroyed: [] },
+		countsOnly: true,
+		seq: 9,
+		hasMore: false,
+	});
+	const structural = [
+		{ seq: 4, mailboxId: "a", type: "folder", change: "created", id: "a~f~2" },
+		{ seq: 5, mailboxId: "a", type: "folder", change: "updated", id: "a~f~1" },
+		{ seq: 6, mailboxId: "a", type: "folder", change: "destroyed", id: "a~f~3" },
+		{ seq: 7, mailboxId: "b", type: "mailbox", change: "created", id: "b" },
+		{ seq: 8, mailboxId: "b", type: "folder", change: "created", id: "b~f~1" },
+	];
+	const plan = utils.planMailboxChanges(
+		[touched("a", 3, ["a~f~1", "a~f~2"]), touched("b", 7, ["b~f~1"], true)],
+		structural,
+		100,
+		9,
+	);
+	assert.equal(plan.ok, true);
+	assert.deepEqual(plan.lists, {
+		created: ["a~f~2", "b", "b~inbox", "b~f~1"],
+		updated: ["a", "a~inbox", "a~f~1"],
+		destroyed: ["a~f~3"],
+	});
+	assert.equal(plan.countsOnly, false, "a rename is more than counts");
+	const access = utils.planMailboxChanges(
+		[touched("a", 3)],
+		[{ seq: 4, mailboxId: "a", type: "access", change: "updated", id: "member" }],
+		100,
+		9,
+	);
+	assert.equal(access.countsOnly, false);
+});
+
+test("Mailbox/changes pages before the first mailbox that does not fit, and refuses when none does", () => {
+	const mailboxes = [touched("a", 3, ["a~f~1"]), touched("b", 6, ["b~f~1"])];
+	const structural = [
+		{ seq: 7, mailboxId: "a", type: "folder", change: "created", id: "a~f~1" },
+		{ seq: 8, mailboxId: "a", type: "folder", change: "destroyed", id: "a~f~9" },
+	];
+	const first = utils.planMailboxChanges(mailboxes, structural, 3, 9);
+	assert.deepEqual(first, {
+		ok: true,
+		lists: { created: [], updated: ["a", "a~inbox"], destroyed: [] },
+		countsOnly: true,
+		seq: 5,
+		hasMore: true,
+	});
+	assert.deepEqual(utils.planMailboxChanges(mailboxes, structural, 1, 9), { ok: false });
+	const rest = utils.planMailboxChanges([touched("b", 6, ["b~f~1"]), touched("a", 7, ["a~f~1"])], structural, 100, 9);
+	assert.deepEqual([rest.seq, rest.hasMore, rest.lists.destroyed], [9, false, ["a~f~9"]]);
+});

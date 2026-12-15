@@ -9,7 +9,8 @@ import { jmapSendsAsConnected } from "./app-scope-utils";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
 import { getEmailState } from "./state";
-import { JmapError } from "./errors";
+import { JmapError, invalidArguments } from "./errors";
+import { identityDigest, maxChangesArgument } from "./changes-utils";
 import type { JmapContext, JmapMethodHandler } from "./types";
 
 const identityObject = (mailboxId: string, address: string, name: string) => ({
@@ -51,24 +52,48 @@ export const identityGet: JmapMethodHandler = async (ctx, args) => {
 	const found = new Set(list.map((item) => item.id as string));
 	return {
 		accountId: ctx.accountId,
-		state: "identities",
+		state: await identityDigest(all),
 		list,
 		notFound: ids ? ids.filter((id) => !found.has(id)) : [],
 	};
 };
 
-export const identityChanges: JmapMethodHandler = async () => ({ type: "cannotCalculateChanges" });
-export const identitySet: JmapMethodHandler = async (ctx, args) => ({
-	accountId: ctx.accountId,
-	oldState: "identities",
-	newState: "identities",
-	created: {},
-	updated: {},
-	destroyed: [],
-	notCreated: Object.fromEntries(Object.keys((args.create ?? {}) as object).map((id) => [id, { type: "forbidden" }])),
-	notUpdated: Object.fromEntries(Object.keys((args.update ?? {}) as object).map((id) => [id, { type: "forbidden" }])),
-	notDestroyed: Object.fromEntries(((args.destroy ?? []) as string[]).map((id) => [id, { type: "forbidden" }])),
-});
+/**
+ * Identity/changes. Identities come from mailboxes, their aliases, the owner's domains, sharing and connected accounts,
+ * so no log keeps them: the state is a digest of the whole list, which is short. An unchanged state answers no
+ * changes; a changed one `cannotCalculateChanges`, and the client reads the list again with Identity/get.
+ */
+export const identityChanges: JmapMethodHandler = async (ctx, args) => {
+	if (typeof args.sinceState !== "string") throw invalidArguments("sinceState is required");
+	if (maxChangesArgument(args.maxChanges) === null) throw invalidArguments("maxChanges must be a positive integer");
+	const state = await identityDigest(await buildIdentities(ctx));
+	if (args.sinceState !== state)
+		return { type: "cannotCalculateChanges", description: "The identities changed; run Identity/get again." };
+	return {
+		accountId: ctx.accountId,
+		oldState: state,
+		newState: state,
+		hasMoreChanges: false,
+		created: [],
+		updated: [],
+		destroyed: [],
+	};
+};
+
+export const identitySet: JmapMethodHandler = async (ctx, args) => {
+	const state = await identityDigest(await buildIdentities(ctx));
+	return {
+		accountId: ctx.accountId,
+		oldState: state,
+		newState: state,
+		created: {},
+		updated: {},
+		destroyed: [],
+		notCreated: Object.fromEntries(Object.keys((args.create ?? {}) as object).map((id) => [id, { type: "forbidden" }])),
+		notUpdated: Object.fromEntries(Object.keys((args.update ?? {}) as object).map((id) => [id, { type: "forbidden" }])),
+		notDestroyed: Object.fromEntries(((args.destroy ?? []) as string[]).map((id) => [id, { type: "forbidden" }])),
+	};
+};
 
 /**
  * The key user's own draft in the identity's mailbox, or the SetError to answer: another account's message is

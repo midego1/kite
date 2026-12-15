@@ -8,6 +8,7 @@ import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { JmapError } from "./errors";
 import { decodeMailboxRef, encodeMailboxRef, roleToStatus, SYSTEM_ROLES } from "./ids";
 import { getMailboxState } from "./state";
+import { mailMailboxChanges } from "./changes";
 import type { AccessibleMailbox, JmapContext, JmapMethodHandler, SystemRole } from "./types";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
 
@@ -189,9 +190,7 @@ export const mailboxQuery: JmapMethodHandler = async (ctx, args) => {
 	};
 };
 
-export const mailboxChanges: JmapMethodHandler = async () => {
-	return { type: "cannotCalculateChanges", description: "Mailbox change history is not kept; run Mailbox/get again." };
-};
+export const mailboxChanges: JmapMethodHandler = mailMailboxChanges;
 
 /** Folders can be created, renamed and removed; system mailboxes cannot. */
 export const mailboxSet: JmapMethodHandler = async (ctx, args) => {

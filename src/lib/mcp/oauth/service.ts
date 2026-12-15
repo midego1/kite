@@ -346,6 +346,8 @@ export async function pruneMcpOAuth(env: CloudflareEnv, now: Date): Promise<numb
 			OAUTH_UNUSED_CLIENT_TTL_SECONDS,
 			OAUTH_IDLE_CLIENT_TTL_SECONDS,
 			OAUTH_REFRESH_GRACE_SECONDS,
+			// A grant whose refresh token expired (30 days unused) is signed out, and an app sign-in says so.
+			(keyId) => revokeGrant(env, keyId, "expired"),
 		);
 	} catch (error) {
 		if (isMcpOAuthPending(error)) return 0;

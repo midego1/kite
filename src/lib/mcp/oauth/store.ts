@@ -398,6 +398,7 @@ export async function pruneMcpOAuthRows(
 	unusedClientTtlSeconds: number,
 	idleClientTtlSeconds: number,
 	graceSeconds: number,
+	revoke: (keyId: string) => Promise<unknown> = (keyId) => deleteGrant(env, keyId),
 ): Promise<number> {
 	const at = toSeconds(now);
 	const db = env.DB;
@@ -417,7 +418,7 @@ export async function pruneMcpOAuthRows(
 		)
 		.bind(PRUNE_BATCH)
 		.all<{ key_id: string }>();
-	for (const { key_id } of results) await deleteGrant(env, key_id);
+	for (const { key_id } of results) await revoke(key_id);
 	await db.batch([
 		db
 			.prepare(

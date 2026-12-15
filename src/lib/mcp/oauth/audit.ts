@@ -48,8 +48,8 @@ export async function auditAppSignIn(
 
 /**
  * Revokes a grant (`deleteGrant`) and, for an app sign-in, records why. Only the revocation that removed the grant
- * records it, so two at once write one row. A password change or an admin reset ends app sign-ins with every other
- * credential in its own batch, and that change is the event recorded.
+ * records it, so two at once write one row. A password change, a two-step change or an admin reset ends app sign-ins
+ * with every other credential in its own batch, without this, so it writes no row per app.
  */
 export async function revokeGrant(
 	env: CloudflareEnv,

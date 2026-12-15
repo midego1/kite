@@ -554,6 +554,17 @@ test("audit: an app sign-in and each way it ends write one row, with the app's d
 	);
 	await m.revokeToken(env, mcpTokens.refresh_token, mcpClient.id);
 	assert.equal(rows().length, before);
+
+	// Not used for 30 days: the daily clean-up signs it out once its refresh token expired.
+	database.db.exec("UPDATE mcp_oauth_tokens SET expires_at = 1");
+	assert.equal(await m.pruneMcpOAuth(env, new Date()), 1);
+	// Past the limit of signed-in apps, the oldest is signed out (each sign-in here is another app).
+	for (let i = 0; i <= m.OAUTH_MAX_GRANTS_PER_USER; i++) await signedIn(env);
+	const lastReasons = rows()
+		.filter((row) => row.action === "auth.app_signed_out")
+		.map((row) => row.metadata.reason)
+		.slice(-2);
+	assert.deepEqual(lastReasons, ["expired", "limit"]);
 });
 
 test("signing in again replaces the app's earlier grant, but not the same client's MCP grant", async (t) => {
@@ -770,48 +781,128 @@ test("JMAP send-as (decision 8): an app with mail:send sends from its user's con
 	assert.ok((await draftFrom(API_KEY, "me@gmail.com")).methodResponses[0][1].notCreated?.d);
 });
 
-test("the JMAP event stream ends once the app token behind it is revoked, expired or its user disabled", async (t) => {
-	const { env, database } = await fixture(t);
-	t.mock.timers.enable({ apis: ["setTimeout"] });
+/**
+ * An event stream on mocked timers (and clock): `step` moves ten seconds, the stream's `ping`, and reads what came,
+ * the next event or null once the stream closed.
+ */
+async function eventStream(t, env, credential) {
 	const decoder = new TextDecoder();
-	const open = async (token) => {
-		const response = await m.handleJmapRequest(request(`${ISSUER}/jmap/eventsource?ping=10`, token), env);
-		assert.equal(response.status, 200);
-		return response.body.getReader();
-	};
-	const next = async (reader) => {
+	const headers = credential.startsWith("Basic ") ? { Authorization: credential } : {};
+	const response = await m.handleJmapRequest(
+		request(`${ISSUER}/jmap/eventsource?ping=10`, credential.startsWith("Basic ") ? null : credential, { headers }),
+		env,
+	);
+	assert.equal(response.status, 200);
+	const reader = response.body.getReader();
+	const next = async () => {
 		const { done, value } = await reader.read();
 		return done ? null : decoder.decode(value);
 	};
-	const tick = () => t.mock.timers.tick(10_000);
+	return {
+		first: next,
+		step: async () => {
+			t.mock.timers.tick(10_000);
+			return next();
+		},
+	};
+}
 
-	// A live token keeps the stream going: the states, then pings.
+test("the JMAP event stream ends within a minute once the app token behind it is revoked, expired or its user disabled", async (t) => {
+	const { env, database } = await fixture(t);
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+
+	// A live token keeps the stream going: the states, then pings, also past its re-checks.
 	const { client, tokens } = await signedIn(env, { scopes: ["mail:read"] });
-	const live = await open(tokens.access_token);
-	assert.match(await next(live), /^event: state\n/);
-	tick();
-	assert.match(await next(live), /^event: ping\n/);
+	const live = await eventStream(t, env, tokens.access_token);
+	assert.match(await live.first(), /^event: state\n/);
+	for (let i = 0; i < 7; i++) assert.match(await live.step(), /^event: ping\n/);
 
-	// Revoked: the next check closes it instead of sending more state.
-	await m.revokeToken(env, tokens.refresh_token, client.id);
-	tick();
-	assert.equal(await next(live), null);
+	// Revoked: pings until the next re-check, at most a minute later, which closes it.
+	const revoked = await signedIn(env, { client, scopes: ["mail:read"] });
+	const stream = await eventStream(t, env, revoked.tokens.access_token);
+	assert.match(await stream.first(), /^event: state\n/);
+	await m.revokeToken(env, revoked.tokens.refresh_token, client.id);
+	const after = [];
+	for (let event = await stream.step(); event !== null; event = await stream.step()) after.push(event);
+	assert.equal(after.length, 5, "five pings at 10 to 50 s, then the 60 s re-check closes it");
 
-	// Expired: the access token's hour is over.
-	const second = await signedIn(env, { client, scopes: ["mail:read"] });
-	const expiring = await open(second.tokens.access_token);
-	assert.match(await next(expiring), /^event: state\n/);
-	database.db.exec("UPDATE mcp_oauth_tokens SET expires_at = 1 WHERE kind = 'access'");
-	tick();
-	assert.equal(await next(expiring), null);
+	// Expired: the access token's hour is over. Disabled account.
+	for (const end of [
+		() => database.db.exec("UPDATE mcp_oauth_tokens SET expires_at = 1 WHERE kind = 'access'"),
+		() => database.db.exec("UPDATE users SET disabled = 1 WHERE id = 'user-1'"),
+	]) {
+		const signed = await signedIn(env, { client, scopes: ["mail:read"] });
+		const ending = await eventStream(t, env, signed.tokens.access_token);
+		assert.match(await ending.first(), /^event: state\n/);
+		end();
+		let events = 0;
+		while ((await ending.step()) !== null) events++;
+		assert.equal(events, 5);
+	}
+});
 
-	// Disabled account.
-	const third = await signedIn(env, { client, scopes: ["mail:read"] });
-	const disabled = await open(third.tokens.access_token);
-	assert.match(await next(disabled), /^event: state\n/);
-	database.db.exec("UPDATE users SET disabled = 1 WHERE id = 'user-1'");
-	tick();
-	assert.equal(await next(disabled), null);
+test("the JMAP event stream re-checks an API key or app password by id, without bcrypt, at most once a minute", async (t) => {
+	const { env, database } = await fixture(t);
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+	const KEY = "ep_streamkey123";
+	const PASSWORD = "ep_streampass12";
+	const insertKey = database.db.prepare(
+		"INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES (?, 'user-1', ?, ?, ?, '[\"jmap\"]', 1)",
+	);
+	insertKey.run("key-stream", "Key", KEY.slice(0, 12), bcrypt.hashSync(KEY, 4));
+	insertKey.run("key-password", "App password", PASSWORD.slice(0, 12), bcrypt.hashSync(PASSWORD, 4));
+	// Count bcrypt compares and the key lookups the stream makes.
+	const compareSync = bcrypt.compareSync;
+	let compares = 0;
+	bcrypt.compareSync = (...args) => {
+		compares++;
+		return compareSync(...args);
+	};
+	t.after(() => {
+		bcrypt.compareSync = compareSync;
+	});
+	const prepare = database.prepare.bind(database);
+	let keyLookups = 0;
+	database.prepare = (sql) => {
+		if (/from "api_keys"/i.test(sql)) keyLookups++;
+		return prepare(sql);
+	};
+
+	const stream = await eventStream(t, env, KEY);
+	assert.match(await stream.first(), /^event: state\n/);
+	assert.equal(compares, 1, "the sign-in itself");
+	const opened = keyLookups;
+	for (let i = 0; i < 5; i++) assert.match(await stream.step(), /^event: ping\n/);
+	assert.equal(keyLookups, opened, "no re-check before a minute, whatever the ping");
+	assert.match(await stream.step(), /^event: ping\n/);
+	assert.equal(keyLookups, opened + 1, "one re-check at 60 s");
+	for (let i = 0; i < 5; i++) await stream.step();
+	assert.equal(keyLookups, opened + 1);
+	assert.equal(compares, 1, "re-checks never run bcrypt");
+
+	// The key is deleted: the next re-check closes the stream.
+	database.db.exec("DELETE FROM api_keys WHERE id = 'key-stream'");
+	let events = 0;
+	while ((await stream.step()) !== null) events++;
+	assert.ok(events <= 1, `closed at the next re-check, after ${events} pings`);
+	assert.equal(compares, 1);
+
+	// An app password (HTTP Basic) whose jmap scope is taken away, and one whose user is disabled, close it too.
+	const basic = `Basic ${btoa(`owner@example.com:${PASSWORD}`)}`;
+	for (const end of [
+		() => database.db.exec("UPDATE api_keys SET scopes = '[\"read\"]' WHERE id = 'key-password'"),
+		() => database.db.exec("UPDATE users SET disabled = 1 WHERE id = 'user-1'"),
+	]) {
+		database.db.exec("UPDATE api_keys SET scopes = '[\"jmap\"]' WHERE id = 'key-password'");
+		database.db.exec("UPDATE users SET disabled = 0 WHERE id = 'user-1'");
+		const password = await eventStream(t, env, basic);
+		assert.match(await password.first(), /^event: state\n/);
+		end();
+		let pings = 0;
+		while ((await password.step()) !== null) pings++;
+		assert.equal(pings, 5);
+	}
+	assert.equal(compares, 3, "one compare per stream opened, none for its re-checks");
 });
 
 test("requireSessionOrAppUser takes an app token with the scope, and answers 401 or 403 with the app challenge", async (t) => {

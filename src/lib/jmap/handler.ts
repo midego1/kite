@@ -12,6 +12,7 @@ import { loadJmapModules } from "./modules";
 import { processRequest, sessionState, validateRequest } from "./processor";
 import { buildSession } from "./session";
 import { getEmailState, getMailboxState } from "./state";
+import { STREAM_RECHECK_MS, streamCredentialCheck } from "./stream-auth";
 import type { JmapContext } from "./types";
 
 const JSON_HEADERS = {
@@ -108,8 +109,8 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	}
 
 	if (path === "/jmap/eventsource" && request.method === "GET") {
-		// The stream outlives its request: the credential is checked again before every later event.
-		return eventSource(ctx, url, async () => !((await authenticateJmap(request, env)) instanceof Response));
+		// The stream outlives its request: its credential is checked again, cheaply, while it runs.
+		return eventSource(ctx, url, streamCredentialCheck(env, request, auth));
 	}
 
 	return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: JSON_HEADERS });
@@ -145,10 +146,10 @@ async function authenticateJmap(request: Request, env: CloudflareEnv): Promise<A
  * Server-sent events. Kite has no per-account change log, so the stream
  * sends the current states on connect and again whenever they move, polling
  * every `ping` seconds (default 30, minimum 10) until the client leaves.
- * Before each later event `stillAuthorized` checks the credential again, and
- * the stream ends once it was revoked or expired (an app token after its hour,
- * a revoked sign-in or API key, a disabled account): the client reconnects with
- * a fresh token or not at all.
+ * At most once every `STREAM_RECHECK_MS` (before an event) `stillAuthorized`
+ * checks the credential again, and the stream ends once it was revoked or
+ * expired (an app token after its hour, a revoked sign-in or API key, a
+ * disabled account): the client reconnects with a fresh token or not at all.
  */
 function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<boolean>): Response {
 	const ping = Math.max(Number(url.searchParams.get("ping") || 30), 10);
@@ -160,14 +161,16 @@ function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<
 
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
-			let first = true;
+			let checkedAt = Date.now();
 			const emit = async () => {
-				if (!first && !(await stillAuthorized())) {
-					stopped = true;
-					controller.close();
-					return;
+				if (Date.now() - checkedAt >= STREAM_RECHECK_MS) {
+					checkedAt = Date.now();
+					if (!(await stillAuthorized())) {
+						stopped = true;
+						controller.close();
+						return;
+					}
 				}
-				first = false;
 				const email = await getEmailState(ctx);
 				const mailbox = await getMailboxState(ctx, email);
 				if (stopped) return;

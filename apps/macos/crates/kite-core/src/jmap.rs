@@ -290,6 +290,36 @@ impl JmapClient {
 		Ok(response)
 	}
 
+	/// A `GET` of one of Kite's own routes that revalidates what the app holds: with `etag`, it asks with
+	/// `If-None-Match`, and a 304 is an answer like a 2xx (its status says which). Errors as [`JmapClient::api`].
+	pub fn revalidate(&self, path: &str, etag: Option<&str>) -> Result<Response, JmapError> {
+		if !path.starts_with('/') || path.starts_with("//") {
+			return Err(JmapError::Protocol(format!("not a path of this server: {path}")));
+		}
+		let url = format!("{}{path}", self.origin);
+		let response = send_authorized(&*self.transport, &*self.credentials, &|| {
+			let request = Request::json(Method::Get, url.clone(), None);
+			match etag {
+				Some(etag) => request.header("If-None-Match", etag),
+				None => request,
+			}
+		})?;
+		if response.status == 403
+			&& let Some(scopes) = insufficient_scope(&response)
+		{
+			return Err(JmapError::InsufficientScope(scopes));
+		}
+		if !response.is_success() && response.status != 304 {
+			return Err(JmapError::Status(response.status, response.text_excerpt(300)));
+		}
+		Ok(response)
+	}
+
+	/// The transport, for a request the client does not make itself (a Drive download, which streams).
+	pub fn transport(&self) -> &Arc<dyn Transport> {
+		&self.transport
+	}
+
 	pub fn credentials(&self) -> &Arc<dyn Credentials> {
 		&self.credentials
 	}

@@ -16,6 +16,8 @@
 //! expanded and laid out from the events the app holds around them (`calendar_expand`, the read itself as the
 //! information row `calendar_read`), and 200 changed events applied as the sync task applies a page of the change
 //! log (`calendar_delta_apply`), then 200 more, so the next run starts from rows that differ again.
+//! Then Drive (PLAN.md 7.6), on the seeded folder of 10,000 items: read from the cache as the view reads it
+//! with what sorting needs (`drive_read`, information), and sorted by each column both ways (`drive_sort`).
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
@@ -214,6 +216,7 @@ fn main() {
 
 	measure_delta(&path, rounds, &log);
 	measure_calendar(&path, rounds, &log);
+	measure_drive(&path, rounds, &log);
 
 	println!();
 	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
@@ -384,6 +387,42 @@ fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
 				elapsed,
 				&format!("kind=headless;events={};written={written};step={label}", batch.len()),
 			);
+		}
+	}
+}
+
+/// Drive's budget: the folder of 10,000 items sorted by each column, both ways, from the rows the view holds (read
+/// with their ranks by name and owner, as the view reads them off the UI thread).
+fn measure_drive(path: &Path, rounds: usize, log: &TimingLog) {
+	use kite_core::drive::sort::{self, Column, Order};
+	use kite_core::drive::{Place, store as drive_store};
+	let store = Store::open(path, true).expect("open");
+	let place = Place::Folder(kite_bench::drive::FOLDER_ID.into());
+	let span = Span::begin();
+	let Some(listing) = drive_store::listing(&store.conn, &place).expect("the folder") else {
+		eprintln!("The benchmark database has no Drive; seed it again (kite-seed) to measure Drive.");
+		return;
+	};
+	// As the view reads a list: the rows, then what sorting them needs.
+	let ranks = sort::Ranks::new(&listing.items);
+	log.record_name("drive_read", span.elapsed_ms(), &format!("kind=headless;items={}", listing.items.len()));
+	for _ in 0..rounds {
+		for column in Column::ALL {
+			for descending in [false, true] {
+				let span = Span::begin();
+				let order = sort::sorted(&listing.items, &ranks, Order { column, descending });
+				let ms = span.elapsed_ms();
+				assert_eq!(order.len(), listing.items.len());
+				log.record(
+					Metric::DriveSort,
+					ms,
+					&format!(
+						"kind=headless;items={};column={};descending={descending}",
+						listing.items.len(),
+						column.title().to_lowercase()
+					),
+				);
+			}
 		}
 	}
 }

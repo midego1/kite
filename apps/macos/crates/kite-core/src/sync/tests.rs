@@ -1677,3 +1677,177 @@ fn the_calendar_waits_for_a_server_that_offers_it_and_reads_in_full_without_a_lo
 	);
 	assert_eq!(calendar_requests(&setup).len(), 4);
 }
+
+/// The fake server's side of Drive (B10): folders of items, a revision every change raises, and lists that answer
+/// 304 to the tag of an unchanged revision.
+#[derive(Default)]
+struct Drive {
+	/// `(parent, item)`: None is the top level.
+	items: Vec<(Option<String>, Value)>,
+	revision: u64,
+}
+
+fn drive_item(id: &str, kind: &str, name: &str, parent: Option<&str>, minute: u32) -> Value {
+	json!({ "id": id, "kind": kind, "name": name, "size": 100, "contentType": "text/plain", "parentId": parent,
+		"ownerId": "u", "ownerName": "Ada", "role": "owner", "shared": false, "trashedAt": null,
+		"updatedAt": format!("2026-12-01T10:{:02}:{:02}.000Z", minute / 60, minute % 60) })
+}
+
+fn serve_drive(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Drive>> {
+	let drive = Arc::new(Mutex::new(Drive::default()));
+	transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
+		let mut document = session();
+		if offered {
+			document["capabilities"][crate::jmap::KITE_APP] = json!({ "modules": ["drive"] });
+		}
+		Ok(answer(200, document))
+	});
+	let shared = drive.clone();
+	transport.on(Method::Get, &format!("{ORIGIN}{}", crate::drive::ITEMS_PATH), move |request| {
+		let drive = shared.lock().unwrap();
+		let query = query(&request.url);
+		let parent = query.get("parent").cloned();
+		if let Some(parent) = &parent
+			&& !drive.items.iter().any(|(_, item)| item["id"] == *parent)
+		{
+			return Ok(answer(404, json!({ "error": "Not found" })));
+		}
+		let mut tag_query: Vec<(&String, &String)> = query.iter().collect();
+		tag_query.sort();
+		let etag = format!("W/\"{}-{tag_query:?}\"", drive.revision);
+		let asked = request.headers.iter().find(|(name, _)| name == "If-None-Match").map(|(_, value)| value);
+		if asked == Some(&etag) {
+			return Ok(Response { status: 304, headers: vec![("etag".into(), etag)], body: Vec::new() });
+		}
+		let search = query.get("q").cloned();
+		let listed: Vec<&Value> = drive
+			.items
+			.iter()
+			.filter(|(at, item)| match &search {
+				Some(text) => item["name"].as_str().unwrap().to_lowercase().contains(&text.to_lowercase()),
+				None => *at == parent,
+			})
+			.map(|(_, item)| item)
+			.collect();
+		let limit: usize = query["limit"].parse().unwrap();
+		let offset: usize = query.get("cursor").map_or(0, |cursor| cursor.parse().unwrap());
+		let page: Vec<&Value> = listed.iter().skip(offset).take(limit).copied().collect();
+		let next = (offset + limit < listed.len()).then(|| (offset + limit).to_string());
+		let path = parent.as_ref().map_or(json!([]), |id| json!([{ "id": id, "name": "Docs" }]));
+		let mut response = answer(
+			200,
+			json!({ "items": page, "path": path, "role": "owner", "nextCursor": next,
+				"usage": { "used": 1234, "limit": null } }),
+		);
+		response.headers.push(("etag".into(), etag));
+		Ok(response)
+	});
+	drive
+}
+
+fn drive_requests(setup: &Setup) -> Vec<Request> {
+	setup.transport.requests_to(&format!("{ORIGIN}{}", crate::drive::ITEMS_PATH))
+}
+
+fn drive_ids(engine: &Engine, place: &crate::drive::Place) -> Vec<String> {
+	crate::drive::store::listing(&engine.store().conn, place)
+		.unwrap()
+		.map(|listing| listing.items.into_iter().map(|item| item.id).collect())
+		.unwrap_or_default()
+}
+
+fn drive_command(setup: &mut Setup, command: Value) {
+	setup.engine.handle(SyncCommand::Domain { domain: crate::drive::NAME, command });
+	run_until_idle(&mut setup.engine);
+}
+
+/// PLAN.md 7.3, headless: a place opened is fetched (page by page the first time), a check of an unchanged place is
+/// one 304, a changed one is fetched again and written whole, a folder that is gone is forgotten, and the server's
+/// half of a search is kept.
+#[test]
+fn drive_revalidates_the_place_on_screen() {
+	use crate::drive::sync::{self as drive_sync, DriveSync, PAGE_SIZE};
+	use crate::drive::{Place, View};
+
+	let mut setup = setup_with("drive", standard_mail(), vec![Box::new(DriveSync::default())]);
+	let drive = serve_drive(&setup.transport, true);
+	{
+		let mut server = drive.lock().unwrap();
+		server.items.push((None, drive_item("docs", "folder", "Docs", None, 0)));
+		server.items.push((None, drive_item("plan", "file", "Plan.txt", None, 1)));
+		for index in 0..1_200 {
+			let id = format!("f{index:04}");
+			server.items.push((Some("docs".into()), drive_item(&id, "file", &id, Some("docs"), index)));
+		}
+	}
+	run_until_idle(&mut setup.engine);
+	assert!(drive_requests(&setup).is_empty(), "nothing until a place is opened");
+
+	let mine = Place::View(View::Mine);
+	drive_command(&mut setup, drive_sync::open(&mine));
+	assert_eq!(drive_ids(&setup.engine, &mine), ["docs", "plan"]);
+	assert_eq!(
+		crate::drive::store::usage(&setup.engine.store().conn).unwrap(),
+		Some(crate::drive::Usage { used: 1234, limit: None })
+	);
+
+	let docs = Place::Folder("docs".into());
+	setup.events.lock().unwrap().clear();
+	drive_command(&mut setup, drive_sync::open(&docs));
+	let ids = drive_ids(&setup.engine, &docs);
+	assert_eq!(ids.len(), 1_200);
+	assert_eq!(ids[PAGE_SIZE], format!("f{PAGE_SIZE:04}"), "in the server's order across pages");
+	let changed = setup.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::DomainChanged("drive")).count();
+	assert_eq!(changed, 3, "a first fetch is written page by page");
+	assert_eq!(drive_requests(&setup).len(), 1 + 3);
+	let listing = crate::drive::store::listing(&setup.engine.store().conn, &docs).unwrap().unwrap();
+	assert!(listing.complete);
+	assert_eq!(listing.path[0].name, "Docs");
+
+	// The socket says Drive changed, but nothing did here: one request, a 304.
+	setup.events.lock().unwrap().clear();
+	drive_command(&mut setup, drive_sync::refresh());
+	let requests = drive_requests(&setup);
+	assert_eq!(requests.len(), 5);
+	assert!(requests[4].headers.iter().any(|(name, value)| name == "If-None-Match" && value.starts_with("W/\"0-")));
+	assert!(setup.events.lock().unwrap().is_empty(), "a 304 changes nothing");
+
+	// A rename: fetched again, all three pages, written once at the end.
+	{
+		let mut server = drive.lock().unwrap();
+		server.items[2].1["name"] = json!("Renamed");
+		server.revision += 1;
+	}
+	drive_command(&mut setup, drive_sync::refresh());
+	assert_eq!(drive_requests(&setup).len(), 8);
+	let changed = setup.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::DomainChanged("drive")).count();
+	assert_eq!(changed, 1, "a fetch of a place held is written whole");
+	let renamed = crate::drive::store::item(&setup.engine.store().conn, "f0000").unwrap().unwrap();
+	assert_eq!(renamed.name, "Renamed");
+
+	// The folder is deleted: forgotten, and the engine goes on.
+	{
+		let mut server = drive.lock().unwrap();
+		server.items.retain(|(parent, item)| item["id"] != "docs" && parent.is_none());
+		server.revision += 1;
+	}
+	drive_command(&mut setup, drive_sync::refresh());
+	assert!(crate::drive::store::listing(&setup.engine.store().conn, &docs).unwrap().is_none());
+	assert!(crate::drive::store::item(&setup.engine.store().conn, "f0001").unwrap().is_none());
+
+	// The server's half of a search is kept, so the local search finds it.
+	drive_command(&mut setup, drive_sync::search("plan"));
+	let search = drive_requests(&setup).pop().unwrap();
+	assert!(search.url.contains("q=plan"), "{}", search.url);
+	assert_eq!(drive_ids(&setup.engine, &Place::Search), ["plan"]);
+}
+
+#[test]
+fn drive_waits_for_a_server_that_offers_it() {
+	use crate::drive::sync::{self as drive_sync, DriveSync};
+	let mut setup = setup_with("drive-off", standard_mail(), vec![Box::new(DriveSync::default())]);
+	serve_drive(&setup.transport, false);
+	drive_command(&mut setup, drive_sync::open(&crate::drive::Place::View(crate::drive::View::Recent)));
+	assert!(drive_requests(&setup).is_empty());
+	assert_eq!(inbox(setup.engine.store(), None).len(), 3);
+}

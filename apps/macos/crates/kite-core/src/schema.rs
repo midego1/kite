@@ -17,7 +17,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -242,6 +242,59 @@ CREATE VIRTUAL TABLE calendar_fts USING fts5(
 CREATE TRIGGER calendar_fts_delete AFTER DELETE ON calendar_event BEGIN
   DELETE FROM calendar_fts WHERE rowid = old.key;
 END;
+";
+
+/// Migration 6: Drive's cache (PLAN.md 7.3, `kite_core::drive::store`): a browser that keeps what it showed, not a
+/// mirror.
+///
+/// - `drive_item`: the rows of the lists (`GET /api/drive/items`) by id, times in Unix milliseconds, `name_folded`
+///   the name lowercased for the local search. One row may be in several lists (a folder and Recent).
+/// - `drive_listing`: one row per place (`my`, `recent`, `shared`, `trash`, `folder:<id>`, `search`): the weak ETag
+///   of its first page (what it is revalidated with), when it was fetched, whether every page is in, the folder's
+///   breadcrumb (JSON) and the viewer's role there.
+/// - `drive_entry`: which items a place lists, in the server's order.
+/// - `drive_file`: file contents downloaded to the account's cache folder: the server's ETag of the bytes, the
+///   file's path, its size and when it was last opened (the cache is trimmed oldest first). The bytes are not here.
+/// - The usage the lists report is the `drive` row of `sync_state`.
+const V6: &str = "
+CREATE TABLE drive_item (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  name_folded TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  content_type TEXT NOT NULL,
+  parent_id TEXT,
+  owner_id TEXT NOT NULL,
+  owner_name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  shared INTEGER NOT NULL,
+  trashed_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE drive_listing (
+  place TEXT PRIMARY KEY,
+  etag TEXT,
+  fetched_at INTEGER NOT NULL,
+  complete INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  role TEXT NOT NULL
+);
+CREATE TABLE drive_entry (
+  place TEXT NOT NULL REFERENCES drive_listing(place) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (place, item_id)
+) WITHOUT ROWID;
+CREATE INDEX drive_entry_item_idx ON drive_entry(item_id);
+CREATE INDEX drive_entry_position_idx ON drive_entry(place, position, item_id);
+CREATE TABLE drive_file (
+  item_id TEXT PRIMARY KEY,
+  etag TEXT NOT NULL,
+  path TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  opened_at INTEGER NOT NULL
+);
 ";
 
 /// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).

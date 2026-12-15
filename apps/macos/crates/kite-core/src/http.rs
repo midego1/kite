@@ -144,11 +144,28 @@ impl std::error::Error for HttpError {}
 /// Sends requests. Blocking: call it from a background thread.
 pub trait Transport: Send + Sync {
 	fn send(&self, request: Request) -> Result<Response, HttpError>;
+
+	/// Like [`Transport::send`], but a successful body (2xx) is written to `sink` as it arrives instead of being
+	/// kept, so a file of any size never sits in memory (Drive's downloads); the response comes back without it. An
+	/// error body is kept as `send` keeps it. A sink that fails (a full disk, a cancelled download) ends the request
+	/// with [`HttpError::Body`]. This default reads the whole body first, which is what a test server does.
+	fn download(&self, request: Request, sink: &mut dyn std::io::Write) -> Result<Response, HttpError> {
+		let mut response = self.send(request)?;
+		if response.is_success() {
+			sink.write_all(&response.body).map_err(|error| HttpError::Body(format!("writing the file: {error}")))?;
+			response.body.clear();
+		}
+		Ok(response)
+	}
 }
 
 impl<T: Transport + ?Sized> Transport for Arc<T> {
 	fn send(&self, request: Request) -> Result<Response, HttpError> {
 		(**self).send(request)
+	}
+
+	fn download(&self, request: Request, sink: &mut dyn std::io::Write) -> Result<Response, HttpError> {
+		(**self).download(request, sink)
 	}
 }
 
@@ -159,16 +176,23 @@ const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 /// It follows no redirect: Kite's own routes never answer with one, and a redirect would carry a token or a form
 /// body (a code verifier, a refresh token) where the app did not send it. A caller that expects one (a presigned
 /// download, later) gets the 3xx and follows it itself.
+///
+/// Downloads ([`Transport::download`]) go through an agent of their own: no limit on the whole request or the body,
+/// which may take as long as a large file takes, but 60 seconds at most for the answer to start and for any one read,
+/// so a connection that stalls still ends.
 pub struct UreqTransport {
 	agent: ureq::Agent,
+	downloads: ureq::Agent,
 }
 
 impl UreqTransport {
 	pub fn new() -> UreqTransport {
-		let tls = ureq::tls::TlsConfig::builder()
-			.provider(ureq::tls::TlsProvider::NativeTls)
-			.root_certs(ureq::tls::RootCerts::PlatformVerifier)
-			.build();
+		let tls = || {
+			ureq::tls::TlsConfig::builder()
+				.provider(ureq::tls::TlsProvider::NativeTls)
+				.root_certs(ureq::tls::RootCerts::PlatformVerifier)
+				.build()
+		};
 		let config = ureq::Agent::config_builder()
 			.http_status_as_error(false)
 			.https_only(false)
@@ -176,9 +200,22 @@ impl UreqTransport {
 			.timeout_global(Some(Duration::from_secs(60)))
 			.max_redirects(0)
 			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
-			.tls_config(tls)
+			.tls_config(tls())
 			.build();
-		UreqTransport { agent: ureq::Agent::new_with_config(config) }
+		let downloads = ureq::Agent::config_builder()
+			.http_status_as_error(false)
+			.https_only(false)
+			.timeout_connect(Some(Duration::from_secs(15)))
+			.timeout_recv_response(Some(Duration::from_secs(60)))
+			.timeout_per_read(Some(Duration::from_secs(60)))
+			.max_redirects(0)
+			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
+			.tls_config(tls())
+			.build();
+		UreqTransport {
+			agent: ureq::Agent::new_with_config(config),
+			downloads: ureq::Agent::new_with_config(downloads),
+		}
 	}
 }
 
@@ -199,23 +236,53 @@ fn classify(error: ureq::Error) -> HttpError {
 	}
 }
 
+fn http_request(request: Request) -> Result<ureq::http::Request<Vec<u8>>, HttpError> {
+	let mut builder = ureq::http::Request::builder().uri(&request.url).method(request.method.as_str());
+	for (name, value) in &request.headers {
+		builder = builder.header(name, value);
+	}
+	builder.body(request.body.unwrap_or_default()).map_err(|e| HttpError::InvalidUrl(e.to_string()))
+}
+
+fn head_of(response: &ureq::http::Response<ureq::Body>) -> Response {
+	let headers = response
+		.headers()
+		.iter()
+		.map(|(name, value)| (name.as_str().to_ascii_lowercase(), value.to_str().unwrap_or_default().to_string()))
+		.collect();
+	Response { status: response.status().as_u16(), headers, body: Vec::new() }
+}
+
 impl Transport for UreqTransport {
 	fn send(&self, request: Request) -> Result<Response, HttpError> {
-		let mut builder = ureq::http::Request::builder().uri(&request.url).method(request.method.as_str());
-		for (name, value) in &request.headers {
-			builder = builder.header(name, value);
+		let response = self.agent.run(http_request(request)?).map_err(classify)?;
+		let mut answer = head_of(&response);
+		answer.body = response.into_body().with_config().limit(MAX_BODY_BYTES).read_to_vec().map_err(classify)?;
+		Ok(answer)
+	}
+
+	fn download(&self, request: Request, sink: &mut dyn std::io::Write) -> Result<Response, HttpError> {
+		let response = self.downloads.run(http_request(request)?).map_err(classify)?;
+		let mut answer = head_of(&response);
+		if !answer.is_success() {
+			answer.body = response.into_body().with_config().limit(64 * 1024).read_to_vec().map_err(classify)?;
+			return Ok(answer);
 		}
-		let http_request =
-			builder.body(request.body.unwrap_or_default()).map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
-		let response = self.agent.run(http_request).map_err(classify)?;
-		let status = response.status().as_u16();
-		let headers = response
-			.headers()
-			.iter()
-			.map(|(name, value)| (name.as_str().to_ascii_lowercase(), value.to_str().unwrap_or_default().to_string()))
-			.collect();
-		let body = response.into_body().with_config().limit(MAX_BODY_BYTES).read_to_vec().map_err(classify)?;
-		Ok(Response { status, headers, body })
+		let mut reader = response.into_body().into_with_config().reader();
+		let mut buffer = vec![0u8; 256 * 1024];
+		loop {
+			let read = match std::io::Read::read(&mut reader, &mut buffer) {
+				Ok(0) => break,
+				Ok(read) => read,
+				Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+				Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+					return Err(HttpError::Timeout(error.to_string()));
+				}
+				Err(error) => return Err(HttpError::Network(error.to_string())),
+			};
+			sink.write_all(&buffer[..read]).map_err(|error| HttpError::Body(format!("writing the file: {error}")))?;
+		}
+		Ok(answer)
 	}
 }
 

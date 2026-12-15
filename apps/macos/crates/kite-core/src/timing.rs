@@ -52,10 +52,20 @@ pub enum Metric {
 	CalendarExpand,
 	/// Headless: 200 changed events written to the cache as the sync task writes them (its thread, never the UI's).
 	CalendarDeltaApply,
+	/// ⌘3, `g f` or a click to the frame with Drive's place drawn (PLAN.md 7.6).
+	DriveOpen,
+	/// `⌘↓`, a double click or `⌘↑` to the frame with the folder's rows drawn from the cache.
+	DriveFolder,
+	/// A click on a column (or its command) to the frame with the folder sorted again.
+	DriveSortFrame,
+	/// Headless: a folder of 10,000 items sorted by a column (the sort alone).
+	DriveSort,
+	/// Space to the Quick Look panel on screen, for a file already downloaded.
+	DriveQuickLook,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 18] = [
+	pub const ALL: [Metric; 23] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -74,6 +84,11 @@ impl Metric {
 		Metric::CalendarPeriod,
 		Metric::CalendarExpand,
 		Metric::CalendarDeltaApply,
+		Metric::DriveOpen,
+		Metric::DriveFolder,
+		Metric::DriveSortFrame,
+		Metric::DriveSort,
+		Metric::DriveQuickLook,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -96,6 +111,11 @@ impl Metric {
 			Metric::CalendarPeriod => "calendar_period",
 			Metric::CalendarExpand => "calendar_expand",
 			Metric::CalendarDeltaApply => "calendar_delta_apply",
+			Metric::DriveOpen => "drive_open",
+			Metric::DriveFolder => "drive_folder",
+			Metric::DriveSortFrame => "drive_sort_frame",
+			Metric::DriveSort => "drive_sort",
+			Metric::DriveQuickLook => "drive_quick_look",
 		}
 	}
 
@@ -122,6 +142,10 @@ impl Metric {
 			Metric::CalendarPeriod => Some(16.0),
 			Metric::CalendarExpand => Some(2.0),
 			Metric::CalendarDeltaApply => Some(20.0),
+			Metric::DriveOpen | Metric::DriveQuickLook => Some(100.0),
+			Metric::DriveFolder => Some(50.0),
+			Metric::DriveSortFrame => Some(16.0),
+			Metric::DriveSort => Some(5.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -143,7 +167,11 @@ impl Metric {
 				| Metric::PaletteOpen
 				| Metric::PaletteFilter
 				| Metric::CalendarOpen
-				| Metric::CalendarPeriod,
+				| Metric::CalendarPeriod
+				| Metric::DriveOpen
+				| Metric::DriveFolder
+				| Metric::DriveSortFrame
+				| Metric::DriveQuickLook,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

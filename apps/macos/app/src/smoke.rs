@@ -180,6 +180,7 @@ fn choose_first_row(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> R
 			mail.update(cx, |mail, cx| {
 				mail.close_reader(cx);
 				mail.list.selected = Some(0);
+				cx.notify();
 			});
 			let focus = gpui::Focusable::focus_handle(mail.read(cx), cx);
 			window.focus(&focus, cx);

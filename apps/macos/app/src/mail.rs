@@ -238,6 +238,9 @@ pub struct MailView {
 	toast: Option<Toast>,
 	_search_results: Task<()>,
 	_search_field: Subscription,
+	/// Publishes what the view shows whenever it changes, not only when a frame is drawn: a key pressed before the
+	/// next frame (a fast `j` then `s`, or any key in a window that is not visible) checks the state it acts on.
+	_published: Subscription,
 }
 
 impl MailView {
@@ -304,6 +307,10 @@ impl MailView {
 			toast: None,
 			_search_results: search_results,
 			_search_field: search_field,
+			_published: cx.observe_self(|mail: &mut MailView, cx| {
+				mail.read_target();
+				mail.publish_state(cx);
+			}),
 		};
 		view.reload(true);
 		view
@@ -879,11 +886,25 @@ impl MailView {
 		Some((index, self.list.row(index)?))
 	}
 
+	/// Reads the row of [`Self::target`] when it has not been drawn yet (rows are read as they are drawn).
+	fn read_target(&mut self) {
+		let index = match self.reader.as_ref() {
+			Some(reader) => self.list.index_of(reader.key),
+			None => self.list.selected,
+		};
+		if let (Some(index), Some(store)) = (index, self.store.as_ref())
+			&& self.list.row(index).is_none()
+		{
+			self.list.ensure(store, index, index + 1);
+		}
+	}
+
 	/// A triage action (a key, a menu item, the palette) on [`Self::target`]: made here at once, then by the
 	/// engine, which stores and sends it; the toast says what was done, with Undo. Measured to the frame that shows
 	/// it (`mail_action`).
 	pub fn triage(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
 		let started = Instant::now();
+		self.read_target();
 		let Some((index, row)) = self.target().map(|(index, row)| (index, row.clone())) else { return };
 		let Some((action, text)) = triage::plan(&intent, &row) else { return };
 		self.actions += 1;
@@ -1458,7 +1479,7 @@ impl Focusable for MailView {
 }
 
 impl MailView {
-	/// What the registry's enabled checks read ([`state`]), as this frame shows it.
+	/// What the registry's enabled checks read ([`state`]): published at every change of the view and every frame.
 	fn publish_state(&self, cx: &mut Context<Self>) {
 		let state = MailState {
 			rows: self.list.len(),

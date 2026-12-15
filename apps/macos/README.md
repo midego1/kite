@@ -17,18 +17,19 @@ apps/macos/
 ├─ rust-toolchain.toml   the Rust that GPUI's Zed tag builds with
 ├─ deny.toml             licences, advisories and sources (cargo-deny)
 ├─ crates/
-│  ├─ kite-core/         no UI: OAuth sign-in, the JMAP client, the sync engine and its outbox, the store
-│  │                       (rusqlite with bundled SQLite and FTS5, schema migrations), search and its thread,
-│  │                       the reader's HTML and images, the demo mailbox, paths, timing log
+│  ├─ kite-core/         no UI: OAuth sign-in, the JMAP client, the sync engine and its outbox, the realtime
+│  │                       socket, the store (rusqlite with bundled SQLite and FTS5, schema migrations), search
+│  │                       and its thread, the reader's HTML and images, the calendar (its store, sync, repeats
+│  │                       and layout), the demo mailbox, paths, timing log
 │  ├─ kite-glass/        the design: colours, tokens.rs (generated from the web's glass.css), theme and the first
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
 │  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView, the Keychain, the web sign-in
 │  │                       sheet (ASWebAuthenticationSession) and the power state (objc2, IOKit)
 │  └─ kite-bench/        seed, headless benchmark and report
-├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the text
-│                          field, command registry and palette, module registry, smoke run
+├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the Agenda,
+│                          the text field, command registry and palette, module registry, smoke run
 ├─ resources/            Info.plist and entitlements
-└─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs
+└─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
 ```
 
 GPUI is pinned to Zed's `v1.31.0` tag (`d62d34e7670e83f6972ce583a54530bab66e8d9e`). Moving it is a pull request of its
@@ -109,7 +110,37 @@ scope hides it, a 404 reads the JMAP session again, and a sign-out pauses it wit
 its key `context`, so its keys apply only in its view. `crates/kite-core/src/example.rs` and `app/src/example_view.rs`
 ("Voorbeeld", debug builds with `KITE_EXAMPLE_MODULE=1` only, since it reaches the server's example routes and adds
 its table to the account's cache) run that whole chain, and `the_example_module_runs_through_the_chain` does it
-headless.
+headless. The shell tells a module's view when it is shown and hidden (`ModuleEvent::Shown`, `Hidden`): shown, it
+takes the focus and tells its sync it is on screen.
+
+### Calendar
+
+The Agenda (PLAN.md 7, step A1: reading) is the first module. The rail lists it while the account's JMAP session names
+it in `urn:kite:app` (the sign-in granted `calendar:read` and the module is on for the person); `⌘2`, `g c` or the rail
+open it, `⌘1` goes back to mail.
+
+- **Store** (`kite_core::calendar::store`, migration 5): `calendar_event` holds the server's rows as they are, with a
+  hash of each whole row, and `calendar_fts` their titles, places and descriptions. A series is one row.
+- **Sync** (`kite_core::calendar::sync`, its own `DomainSync` task): the change log's state first, then every event
+  from a year back to two years ahead in one request; after that the change log (`GET /api/calendar/changes?since=`,
+  a page at a time). When the log cannot answer (410, or 409 before the server's update) the window is read in full
+  again and compared by row hash. A check runs at once when the Agenda opens and when the realtime socket says the
+  calendar changed (`kite_core::realtime`: `module_changed`), every minute while it is on screen, else every 15. A
+  month outside the window is fetched when it is shown.
+- **Repeats** (`kite_core::calendar::expand`): a port of the web's `expandToolEvents`, in each event's own zone
+  (decision 20, `chrono-tz`), worked out for the range on screen and never stored. `scripts/gen-calendar-fixtures.mjs`
+  has the web's own code write `crates/kite-core/tests/fixtures/calendar-occurrences.json` (series around clock
+  changes, the 29th to the 31st, excluded dates, end dates); the Rust test and `tests/mac-app-checks.test.mjs` hold
+  both to it. After changing the web's repeat rules, run from the repository root:
+  `node apps/macos/scripts/gen-calendar-fixtures.mjs` (`--check` only compares).
+- **Layout** (`kite_core::calendar::layout`, `screen`, `text`): periods, overlapping blocks side by side, the strip of
+  events that take whole days, month cells and the next 90 days, as pure functions with tests. The view
+  (`app/src/calendar_view.rs`) reads a span around the period off the UI thread, so moving a few periods on is laid
+  out at once; it draws week (the default), day and month in the glass kit, and on the right the chosen event,
+  what a search found, or Upcoming.
+- **Keys** (context `Calendar`, also in the palette and the Calendar menu): `t` today, `j`/`→` and `k`/`←` the next
+  and previous period, `d`, `w`, `m` the views, `↓`/`↑` the next and previous event, `↩` its details, `⎋` closes
+  them, `/` searches events, `⇧⌘D` Go to Date…, `⌘R` checks for changes, and Open in Browser.
 
 ### Commands
 
@@ -158,7 +189,8 @@ scripts/bench.sh --compare other/Kite.app       # interleaved launches of anothe
 scripts/bench.sh --compare other/Kite.app --base-seed other/kite-seed
                                                 # the same, its account seeded by its own kite-seed (needed when
                                                 # this build migrated the cache: an older build cannot open it)
-scripts/bench.sh --search --enforce             # search instead: types queries on 100,000 messages (30 ms at p95)
+scripts/bench.sh --search --enforce             # search instead: types queries on 100,000 messages (30 ms at p95),
+                                                # then opens the Agenda on 5,000 events and moves its periods
 ```
 
 `--search` seeds an account of 100,000 messages and has the app type the benchmark's queries into its search field,
@@ -168,7 +200,9 @@ it: the rest is the thread waiting, descheduled or on page faults) and `ready_ms
 results listed on the UI thread). When the run ends it prints p50, p95 and the worst of both, then the verdict that
 PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, and `palette_open` and
 `palette_filter` (the run also opens the palette ten times and types into it) against one frame, 8.3 ms. On a Mac
-that one command is the whole check; with `--enforce` it exits 1 over budget. On CI's VM the window is not visible,
+that one command is the whole check; with `--enforce` it exits 1 over budget. The run then opens the Agenda five
+times on the seeded calendar and presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
+frames at 120 Hz; PLAN.md 7.6). On CI's VM the window is not visible,
 so it has no display link and draws only when input arrives: its `search_keystroke` there is about the 150 ms
 between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
 
@@ -176,7 +210,7 @@ The UI-free half runs on any OS:
 
 ```sh
 cargo run --release -p kite-bench --bin kite-seed -- --count 100000   # seed the benchmark database
-cargo run --release -p kite-bench --bin kite-bench-core -- --enforce  # open, read, search; exit 1 over budget
+cargo run --release -p kite-bench --bin kite-bench-core -- --enforce  # open, read, search, the Agenda; exit 1 over budget
 cargo run --release -p kite-bench --bin kite-report                   # the table of everything recorded
 ```
 
@@ -194,7 +228,11 @@ With an account, the app also records `launch_first_rows` (process start to the 
 the app's own with its operators as `headless-app`, both 30 ms at p95; its first round, on a store just opened with
 cold caches, is recorded apart as `headless-app-first`) and `delta_apply` (200 changed messages written by the sync
 engine, budget 50 ms at p95; the WAL checkpoint the engine runs once the change is announced is in its detail as
-`checkpoint_ms`, not in the time).
+`checkpoint_ms`, not in the time). `kite-seed` also writes a calendar of 5,000 events, 500 of them series
+(`kite_bench::calendar`), and the headless benchmark adds `calendar_expand` (a month grid and a week expanded and
+laid out from the events held around them, 2 ms at p95; reading them from the cache, off the UI thread, is the
+information row `calendar_read`) and `calendar_delta_apply` (200 changed events written as the sync task writes a
+page of the change log, 20 ms at p95).
 
 ## CI
 

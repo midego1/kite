@@ -1,4 +1,5 @@
-//! The modules beside mail (PLAN.md 7.7: Agenda and Drive): how one joins the app without changing the shell.
+//! The modules beside mail (PLAN.md 7.7: Agenda and Drive): how one joins the app without changing the shell. The
+//! Agenda (`calendar_view.rs`) is the first.
 //!
 //! A module declares itself once in [`MODULES`]:
 //! - the rail lists it in the fixed module group under the mail folders, with its `count` (read from the account's
@@ -6,7 +7,8 @@
 //!   `Store::capabilities`) and the server has not refused it its own scope;
 //! - choosing it puts the view its `open` builds where the list and reader are (the shell's host keeps the view, so
 //!   switching back and forth does not rebuild it). `open` gets a [`ModuleHost`]: the account, its cache, its
-//!   credentials, the engine's commands and the module's change events;
+//!   credentials, the engine's commands and the module's events (its data changed, it was shown or hidden: shown,
+//!   it takes the focus);
 //! - its `sync`, when it has one, runs as a task of the account's sync engine with the same JMAP client and token
 //!   ([`kite_core::sync::DomainSync`]): its own errors back it off alone, a 403 for its own scope hides it, a 404
 //!   reads the session again, a sign-out pauses it with its outbox kept. It queues its writes in the one outbox under
@@ -51,20 +53,19 @@ pub struct Module {
 
 /// What a module's view works with.
 #[derive(Clone)]
-#[allow(dead_code, reason = "the Agenda and Drive modules are the first to read the account and its credentials")]
 pub struct ModuleHost {
 	pub record: AccountRecord,
 	/// The account's cache, where the module's tables are. Views open it read-only (`Store::open(.., true)`); only
 	/// the sync task writes.
 	pub database: PathBuf,
 	/// The account's credentials, for a request the engine does not make (None for the demo).
+	#[allow(dead_code, reason = "Drive is the first module to make requests of its own")]
 	pub credentials: Option<Arc<dyn Credentials>>,
 	pub commands: Sender<SyncCommand>,
 	/// [`ModuleEvent`]s from the engine, on the UI thread.
 	pub events: Entity<ModuleEvents>,
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, reason = "release builds have no module yet"))]
 impl ModuleHost {
 	/// Sends a command to the module's sync task.
 	pub fn send(&self, domain: &'static str, command: serde_json::Value) {
@@ -79,24 +80,46 @@ pub struct ModuleEvents;
 pub enum ModuleEvent {
 	/// The module's data changed in the cache: read it again.
 	Changed(&'static str),
+	/// The host shows the module's view now ([`crate::shell::Shell::set_section`]): it takes the focus and tells its
+	/// sync it is on screen.
+	Shown(&'static str),
+	/// The host shows something else now.
+	Hidden(&'static str),
 }
 
 impl EventEmitter<ModuleEvent> for ModuleEvents {}
 
-#[cfg(debug_assertions)]
-pub static MODULES: &[Module] = &[Module {
-	id: kite_core::example::NAME,
-	title: "Voorbeeld",
-	capability: None,
-	open: crate::example_view::open,
-	sync: Some(|| Box::new(kite_core::example::ExampleSync)),
-	count: Some(|store| kite_core::example::count(&store.conn).ok()),
-	registered: || std::env::var("KITE_EXAMPLE_MODULE").as_deref() == Ok("1"),
-}];
+/// The Agenda (PLAN.md 7, A1: reading): listed while the account's app session names it in `urn:kite:app`
+/// (`calendar:read` granted and the module on for the person), with a count of today's events that have not ended.
+const CALENDAR: Module = Module {
+	id: kite_core::calendar::NAME,
+	title: "Calendar",
+	capability: Some(kite_core::calendar::sync::CAPABILITY),
+	open: crate::calendar_view::open,
+	sync: Some(|| Box::new(kite_core::calendar::sync::CalendarSync::default())),
+	count: Some(|store| {
+		let now = kite_core::dates::now() * 1000;
+		kite_core::calendar::store::left_today(&store.conn, kite_core::calendar::Zone::system(), now).ok()
+	}),
+	registered: || true,
+};
 
-/// Release builds ship the hooks and no module yet.
+#[cfg(debug_assertions)]
+pub static MODULES: &[Module] = &[
+	CALENDAR,
+	Module {
+		id: kite_core::example::NAME,
+		title: "Voorbeeld",
+		capability: None,
+		open: crate::example_view::open,
+		sync: Some(|| Box::new(kite_core::example::ExampleSync)),
+		count: Some(|store| kite_core::example::count(&store.conn).ok()),
+		registered: || std::env::var("KITE_EXAMPLE_MODULE").as_deref() == Ok("1"),
+	},
+];
+
 #[cfg(not(debug_assertions))]
-pub static MODULES: &[Module] = &[];
+pub static MODULES: &[Module] = &[CALENDAR];
 
 /// The modules this run registers.
 pub fn registered() -> impl Iterator<Item = &'static Module> {

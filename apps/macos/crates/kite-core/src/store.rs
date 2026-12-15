@@ -134,6 +134,9 @@ impl From<rusqlite::Error> for OpenError {
 /// (about 700 pages for 200); the engine checkpoints after a sync and when it is idle instead (`Store::checkpoint`),
 /// and this stays as the bound for a long busy stretch (the first sync, backfill).
 pub const AUTO_CHECKPOINT_PAGES: i64 = 8192;
+/// The size (bytes) the WAL file is cut back to when a checkpoint lets it start over. Without it the file keeps the
+/// largest size it ever reached (a first sync can grow it past the checkpoint bound), on disk for good.
+pub const JOURNAL_SIZE_LIMIT: i64 = 16 * 1024 * 1024;
 
 impl Store {
 	/// Copies what the WAL holds into the database file without waiting for readers (a passive checkpoint): what a
@@ -147,7 +150,8 @@ impl Store {
 	/// Opens (and for a writer, creates and migrates) the database with the spike's settings: WAL, a 64 MB page
 	/// cache, 256 MB of memory-mapped reads, temp tables in memory. Foreign keys are enforced, and a connection waits
 	/// up to five seconds for another one's write lock. A writer checkpoints the WAL by itself only past
-	/// `AUTO_CHECKPOINT_PAGES`: the sync engine calls `checkpoint` once the UI has been told about its changes.
+	/// `AUTO_CHECKPOINT_PAGES`: the sync engine calls `checkpoint` once the UI has been told about its changes; the
+	/// WAL file is cut back to `JOURNAL_SIZE_LIMIT` once it starts over.
 	pub fn open(path: &Path, readonly: bool) -> std::result::Result<Store, OpenError> {
 		let flags = if readonly {
 			OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -170,6 +174,7 @@ impl Store {
 		} else {
 			conn.pragma_update(None, "synchronous", "NORMAL")?;
 			conn.pragma_update(None, "wal_autocheckpoint", AUTO_CHECKPOINT_PAGES)?;
+			conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
 			// Switching a new file to WAL, and the first write transaction, can answer BUSY at once when another
 			// process opens it at the same moment (SQLite does not call the busy handler there): try again briefly.
 			retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL").map_err(OpenError::from))?;
@@ -529,6 +534,8 @@ mod tests {
 		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
 		let pages: i64 = store.conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0)).expect("pragma");
 		assert_eq!(pages, AUTO_CHECKPOINT_PAGES);
+		let limit: i64 = store.conn.pragma_query_value(None, "journal_size_limit", |row| row.get(0)).expect("pragma");
+		assert_eq!(limit, JOURNAL_SIZE_LIMIT);
 		store.set_sync_value("probe", "1").expect("write");
 		store.checkpoint().expect("checkpoint");
 		// (busy, frames in the WAL, frames written back): everything was written back.

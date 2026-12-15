@@ -10,9 +10,12 @@
 use std::rc::Rc;
 
 use gpui::{
-	Action, App, KeyBinding, KeyBindingContextPredicate, KeyContext, Menu, MenuItem, NativeView, OsAction, actions,
+	Action, App, Context, KeyBinding, KeyBindingContextPredicate, KeyContext, Menu, MenuItem, NativeView, OsAction,
+	Window, actions,
 };
 use kite_core::models::{Folder, ListKind};
+
+use crate::calendar_view::{self, CalendarView};
 
 /// The menu a command is listed in, in the menu bar's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,17 +23,20 @@ pub enum MenuGroup {
 	App,
 	View,
 	Mailbox,
+	Calendar,
 	Window,
 }
 
 impl MenuGroup {
-	const ALL: [MenuGroup; 4] = [MenuGroup::App, MenuGroup::View, MenuGroup::Mailbox, MenuGroup::Window];
+	const ALL: [MenuGroup; 5] =
+		[MenuGroup::App, MenuGroup::View, MenuGroup::Mailbox, MenuGroup::Calendar, MenuGroup::Window];
 
 	fn title(self) -> &'static str {
 		match self {
 			MenuGroup::App => "Kite",
 			MenuGroup::View => "View",
 			MenuGroup::Mailbox => "Mailbox",
+			MenuGroup::Calendar => "Calendar",
 			MenuGroup::Window => "Window",
 		}
 	}
@@ -44,6 +50,8 @@ pub struct Command {
 	pub name: &'static str,
 	/// The key binding, in GPUI's syntax, or None.
 	pub key: Option<&'static str>,
+	/// More keys for the same command (`←` beside `k`), bound alike; the menu and palette show the first.
+	pub also: &'static [&'static str],
 	/// The key context its key applies in (`Mail`), or None for everywhere.
 	pub context: Option<&'static str>,
 	pub menu: Option<MenuGroup>,
@@ -61,6 +69,11 @@ impl Command {
 	pub fn is_enabled(&self, cx: &App) -> bool {
 		(self.enabled)(cx)
 	}
+
+	/// Every key it is bound to: its key, then the others.
+	pub fn keys(&self) -> impl Iterator<Item = &'static str> {
+		self.key.into_iter().chain(self.also.iter().copied())
+	}
 }
 
 fn always(_: &App) -> bool {
@@ -74,6 +87,7 @@ macro_rules! commands {
 		id: $id:literal,
 		name: $name:literal,
 		key: $key:expr,
+		$(also: $also:expr,)?
 		$(context: $context:expr,)?
 		menu: $menu:expr,
 		os_action: $os:expr,
@@ -86,6 +100,7 @@ macro_rules! commands {
 			id: $id,
 			name: $name,
 			key: $key,
+			also: commands!(@also $($also)?),
 			context: commands!(@context $($context)?),
 			menu: $menu,
 			os_action: $os,
@@ -111,6 +126,8 @@ macro_rules! commands {
 			$(view.reserve_action::<$action>();)*
 		}
 	};
+	(@also) => { &[] };
+	(@also $also:expr) => { $also };
 	(@context) => { None };
 	(@context $context:expr) => { Some($context) };
 }
@@ -129,10 +146,40 @@ fn reader_open(cx: &App) -> bool {
 	crate::mail::state(cx).is_some_and(|state| state.reader_open)
 }
 
+/// Runs `f` on the window's shell once the current update is done (a key runs a command while its window is being
+/// updated).
+fn with_shell(
+	cx: &mut App,
+	f: impl FnOnce(&mut crate::shell::Shell, &mut Window, &mut Context<crate::shell::Shell>) + 'static,
+) {
+	let (Some(shell), Some(window)) = (crate::shell::active_shell(cx), cx.active_window()) else { return };
+	cx.defer(move |cx| {
+		window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| f(shell, window, cx))).ok();
+	});
+}
+
 /// Shows a mail list (the `g` keys).
 fn go(cx: &mut App, list: ListKind) {
-	let Some(shell) = crate::shell::active_shell(cx) else { return };
-	cx.defer(move |cx| shell.update(cx, |shell, cx| shell.show_list(list, cx)));
+	with_shell(cx, move |shell, window, cx| shell.show_list(list, window, cx));
+}
+
+fn calendar_available(cx: &App) -> bool {
+	crate::shell::module_available(cx, kite_core::calendar::NAME)
+}
+
+/// The Agenda is on screen.
+fn calendar_shown(cx: &App) -> bool {
+	crate::calendar_view::state(cx).is_some()
+		&& crate::shell::shows(cx, crate::shell::Section::Module(kite_core::calendar::NAME))
+}
+
+/// The Agenda shows an event to choose, or has one chosen.
+fn calendar_has_events(cx: &App) -> bool {
+	calendar_shown(cx) && crate::calendar_view::state(cx).is_some_and(|state| state.occurrences > 0 || state.chosen)
+}
+
+fn calendar(cx: &mut App, f: fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>)) {
+	crate::calendar_view::with_calendar(cx, f);
 }
 
 commands! {
@@ -186,6 +233,25 @@ commands! {
 				window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.toggle_palette(window, cx))).ok();
 			});
 		},
+	},
+	ShowMail {
+		id: "view.show_mail",
+		name: "Show Mail",
+		key: Some("cmd-1"),
+		menu: Some(MenuGroup::View),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| with_shell(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx)),
+	},
+	OpenCalendar {
+		id: "calendar.open",
+		name: "Open Calendar",
+		key: Some("cmd-2"),
+		also: &["g c"],
+		menu: Some(MenuGroup::View),
+		os_action: None,
+		enabled: calendar_available,
+		perform: |cx| with_shell(cx, |shell, window, cx| shell.show_module(kite_core::calendar::NAME, window, cx)),
 	},
 	SearchMail {
 		id: "mail.search",
@@ -307,6 +373,148 @@ commands! {
 		enabled: has_mail,
 		perform: |cx| go(cx, ListKind::Folder(Folder::Archived)),
 	},
+	CalendarToday {
+		id: "calendar.today",
+		name: "Go to Today",
+		key: Some("t"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::today),
+	},
+	CalendarNext {
+		id: "calendar.next",
+		name: "Next Period",
+		key: Some("j"),
+		also: &["right"],
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::next),
+	},
+	CalendarPrevious {
+		id: "calendar.previous",
+		name: "Previous Period",
+		key: Some("k"),
+		also: &["left"],
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::previous),
+	},
+	CalendarDay {
+		id: "calendar.day",
+		name: "Day",
+		key: Some("d"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::show_day),
+	},
+	CalendarWeek {
+		id: "calendar.week",
+		name: "Week",
+		key: Some("w"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::show_week),
+	},
+	CalendarMonth {
+		id: "calendar.month",
+		name: "Month",
+		key: Some("m"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::show_month),
+	},
+	CalendarGoToDate {
+		id: "calendar.go_to_date",
+		name: "Go to Date…",
+		key: Some("cmd-shift-d"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::go_to_date),
+	},
+	CalendarNextEvent {
+		id: "calendar.next_event",
+		name: "Next Event",
+		key: Some("down"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_has_events,
+		perform: |cx| calendar(cx, CalendarView::next_event),
+	},
+	CalendarPreviousEvent {
+		id: "calendar.previous_event",
+		name: "Previous Event",
+		key: Some("up"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_has_events,
+		perform: |cx| calendar(cx, CalendarView::previous_event),
+	},
+	CalendarOpenEvent {
+		id: "calendar.open_event",
+		name: "Open Event",
+		key: Some("enter"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_has_events,
+		perform: |cx| calendar(cx, CalendarView::open_event),
+	},
+	CalendarClose {
+		id: "calendar.close",
+		name: "Close Event",
+		key: Some("escape"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: |cx| calendar_shown(cx) && calendar_view::state(cx).is_some_and(|state| state.chosen || state.searching),
+		perform: |cx| calendar(cx, CalendarView::close),
+	},
+	CalendarSearch {
+		id: "calendar.search",
+		name: "Search Events",
+		key: Some("/"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::focus_search),
+	},
+	CalendarOpenInBrowser {
+		id: "calendar.open_in_browser",
+		name: "Open in Browser",
+		key: None,
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::open_in_browser),
+	},
+	CalendarRefresh {
+		id: "calendar.refresh",
+		name: "Check for Changes",
+		key: Some("cmd-r"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_shown,
+		perform: |cx| calendar(cx, CalendarView::refresh),
+	},
 	SignOut {
 		id: "account.sign_out",
 		name: "Sign Out",
@@ -370,8 +578,8 @@ pub fn types_in_a_field(key: &str) -> bool {
 
 /// The context predicate a command's key binding is loaded with: its view's context, and for a key that types,
 /// never inside a text field.
-pub fn binding_context(command: &Command) -> Option<String> {
-	let field = command.key.is_some_and(types_in_a_field);
+pub fn binding_context(command: &Command, key: &str) -> Option<String> {
+	let field = types_in_a_field(key);
 	match (command.context, field) {
 		(Some(context), true) => Some(format!("{context} && !{}", crate::text_field::CONTEXT)),
 		(Some(context), false) => Some(context.to_string()),
@@ -431,13 +639,13 @@ pub fn install(cx: &mut App) {
 	register_handlers(cx);
 	let mut bindings = Vec::new();
 	for command in COMMANDS {
-		if let Some(key) = command.key {
-			let context = binding_context(command).map(|context| {
+		for key in command.keys() {
+			let context = binding_context(command, key).map(|context| {
 				Rc::new(KeyBindingContextPredicate::parse(&context).expect("a context predicate parses"))
 			});
 			match KeyBinding::load(key, (command.action)(), context, false, None, cx) {
 				Ok(binding) => bindings.push(binding),
-				Err(error) => eprintln!("[kite] the key of {} does not parse: {error:?}", command.id),
+				Err(error) => eprintln!("[kite] the key {key} of {} does not parse: {error:?}", command.id),
 			}
 		}
 	}
@@ -516,15 +724,15 @@ mod tests {
 
 	#[test]
 	fn keys_are_unique_and_parse() {
-		for (index, command) in COMMANDS.iter().enumerate() {
-			let Some(key) = command.key else { continue };
-			for stroke in key.split(' ') {
-				assert!(gpui::Keystroke::parse(stroke).is_ok(), "{} has key {key}", command.id);
+		let mut seen: Vec<(&str, Option<&str>)> = Vec::new();
+		for command in COMMANDS {
+			for key in command.keys() {
+				for stroke in key.split(' ') {
+					assert!(gpui::Keystroke::parse(stroke).is_ok(), "{} has key {key}", command.id);
+				}
+				assert!(!seen.contains(&(key, command.context)), "{key} is bound twice in one context");
+				seen.push((key, command.context));
 			}
-			assert!(
-				COMMANDS[..index].iter().all(|other| other.key != Some(key) || other.context != command.context),
-				"{key} is bound twice in one context"
-			);
 		}
 	}
 
@@ -542,7 +750,9 @@ mod tests {
 		actions!(registry_test, [Probe]);
 		let bindings: Vec<KeyBinding> = COMMANDS
 			.iter()
-			.filter_map(|command| Some(KeyBinding::new(command.key?, Probe, binding_context(command).as_deref())))
+			.flat_map(|command| {
+				command.keys().map(|key| KeyBinding::new(key, Probe, binding_context(command, key).as_deref()))
+			})
 			.collect();
 		let keymap = Keymap::new(bindings);
 		let stack = |names: &[&str]| -> Vec<KeyContext> {
@@ -567,6 +777,22 @@ mod tests {
 		assert!(applies_in(next, &field) && applies_in(next, &mail));
 		assert!(!applies_in(next, &stack(&["Kite"])), "not where there is no mail");
 		assert!(applies_in(find("app.quit").expect("quit"), &[]));
+		// The Agenda's keys apply in it alone; ⌘1, ⌘2 and `g c` everywhere but a field (where `g` types).
+		let calendar = stack(&["Kite", crate::calendar_view::CONTEXT]);
+		let calendar_field = stack(&["Kite", crate::calendar_view::CONTEXT, crate::text_field::CONTEXT]);
+		assert_eq!(keys("j", &calendar).0, 1, "j moves the period");
+		assert_eq!(keys("right", &calendar).0, 1, "so does →");
+		assert_eq!(keys("t", &mail).0, 0, "t is the Agenda's");
+		assert_eq!(keys("t", &calendar_field).0, 0);
+		assert_eq!(keys("g c", &mail).0, 1);
+		assert_eq!(keys("g c", &calendar).0, 1);
+		assert_eq!(keys("g c", &calendar_field).0, 0);
+		assert_eq!(keys("cmd-2", &mail).0, 1);
+		assert_eq!(keys("cmd-1", &calendar_field).0, 1);
+		assert_eq!(keys("cmd-r", &calendar).0, 1, "⌘R checks the calendar there");
+		let today = find("calendar.today").expect("today");
+		assert!(applies_in(today, &calendar) && !applies_in(today, &mail));
+		assert_eq!(find("calendar.previous").expect("previous").keys().collect::<Vec<_>>(), ["k", "left"]);
 	}
 
 	#[test]

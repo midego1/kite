@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
 import ts from "typescript";
 import { expectedTokens, TARGET } from "../apps/macos/scripts/gen-tokens.mjs";
@@ -18,6 +20,18 @@ test("the Mac app's tokens.rs is what glass.css and LABEL_COLORS give", () => {
 		readFileSync(TARGET, "utf8") === expectedTokens(),
 		"apps/macos/crates/kite-glass/src/tokens.rs is out of date. Run: node apps/macos/scripts/gen-tokens.mjs",
 	);
+});
+
+// The Agenda's repeat rules are a port of the web's (kite_core::calendar::expand), tested against fixtures the web's
+// own code writes (apps/macos/scripts/gen-calendar-fixtures.mjs). Like the tokens, a web pull request that changes
+// the rules fails here until the fixtures are written again. In a process of its own: the script registers module
+// hooks to run the TypeScript sources.
+test("the Mac app's calendar fixtures are what the web's repeat rules give", () => {
+	const script = new URL("apps/macos/scripts/gen-calendar-fixtures.mjs", root);
+	const run = spawnSync(process.execPath, ["--experimental-strip-types", fileURLToPath(script), "--check"], {
+		encoding: "utf8",
+	});
+	assert.equal(run.status, 0, run.stderr || run.stdout);
 });
 
 test("touchesMacApp is true when any changed file is the Mac app's", () => {

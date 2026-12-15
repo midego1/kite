@@ -43,12 +43,18 @@ test("only the listed routes take an app token, each with its scope, and only fo
 		// An app token skips the session's origin check, so these routes must not change anything.
 		assert.doesNotMatch(source, /export (async )?function (POST|PUT|PATCH|DELETE)\b/, `${file} only reads`);
 	}
-	// Nothing else may read an app token: it goes through this guard, the JMAP handler or the app token module itself.
+	// Nothing else may read an app token: it goes through this guard, the JMAP handler (and its event stream's re-check)
+	// or the app token module itself.
 	const readers = [...listSources("src")]
 		.filter((file) => /\bauthenticateAppToken\b/.test(readFileSync(file, "utf8")))
 		.map((file) => path.relative(process.cwd(), file).split(path.sep).join("/"))
 		.sort();
-	assert.deepEqual(readers, ["src/lib/api/app-token.ts", "src/lib/api/auth.ts", "src/lib/jmap/handler.ts"]);
+	assert.deepEqual(readers, [
+		"src/lib/api/app-token.ts",
+		"src/lib/api/auth.ts",
+		"src/lib/jmap/handler.ts",
+		"src/lib/jmap/stream-auth.ts",
+	]);
 });
 
 function* listSources(dir) {

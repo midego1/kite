@@ -8,6 +8,14 @@ import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 const ADMIN_SCOPES = new Set<string>(ADMIN_API_KEY_SCOPES);
+/** An OAuth grant is never an API key (its tokens never reach this path), nor is a calendar subscription link. */
+const NOT_API_KEY_KINDS: ("oauth" | "calendar_feed")[] = ["oauth", "calendar_feed"];
+
+/** A key's scopes as it may use them: a key holding an admin scope is an admin key and uses only those. */
+function effectiveScopes(stored: string): string[] {
+	const scopes = parseScopes(stored);
+	return scopes.some((scope) => ADMIN_SCOPES.has(scope)) ? scopes.filter((scope) => ADMIN_SCOPES.has(scope)) : scopes;
+}
 
 /**
  * Resolve an API key to its user and scopes. Framework-free so it can run in
@@ -25,7 +33,7 @@ export async function authenticateApiKeyValue(env: CloudflareEnv, key: string): 
 	const candidates = await db
 		.select()
 		.from(apiKeys)
-		.where(and(eq(apiKeys.prefix, prefix), notInArray(apiKeys.kind, ["oauth", "calendar_feed"])));
+		.where(and(eq(apiKeys.prefix, prefix), notInArray(apiKeys.kind, NOT_API_KEY_KINDS)));
 
 	for (const candidate of candidates) {
 		if (!verifyApiKey(trimmed, candidate.keyHash)) continue;
@@ -38,7 +46,6 @@ export async function authenticateApiKeyValue(env: CloudflareEnv, key: string): 
 			.set({ lastUsedAt: new Date() })
 			.where(and(eq(apiKeys.id, candidate.id), or(isNull(apiKeys.lastUsedAt), lt(apiKeys.lastUsedAt, stale))));
 
-		const scopes = parseScopes(candidate.scopes);
 		const allowed = candidate.mailboxScopeEnabled
 			? await db
 					.select({ mailboxId: mcpKeyMailboxes.mailboxId })
@@ -48,11 +55,10 @@ export async function authenticateApiKeyValue(env: CloudflareEnv, key: string): 
 		return {
 			userId: user.id,
 			email: user.email,
-			scopes: scopes.some((scope) => ADMIN_SCOPES.has(scope))
-				? scopes.filter((scope) => ADMIN_SCOPES.has(scope))
-				: scopes,
+			scopes: effectiveScopes(candidate.scopes),
 			mailboxIds: allowed?.map((row) => row.mailboxId) ?? null,
 			user,
+			keyId: candidate.id,
 		};
 	}
 	return null;
@@ -76,6 +82,22 @@ export async function authenticateApiRequest(env: CloudflareEnv, request: Reques
 		return authenticateApiKeyValue(env, separator >= 0 ? decoded.slice(separator + 1) : decoded);
 	}
 	return null;
+}
+
+/**
+ * Whether an API key or app password that authenticated earlier still may use `scope`: the key still exists, its user
+ * is not disabled and it still holds the scope. One primary-database query by id and no bcrypt compare, so a
+ * long-lived stream can ask again cheaply (the key itself was checked when the stream opened).
+ */
+export async function apiKeyStillGrants(env: CloudflareEnv, keyId: string, scope: string): Promise<boolean> {
+	const db = getDb({ DB: primaryDatabase(env.DB) });
+	const [row] = await db
+		.select({ scopes: apiKeys.scopes, disabled: users.disabled })
+		.from(apiKeys)
+		.innerJoin(users, eq(users.id, apiKeys.userId))
+		.where(and(eq(apiKeys.id, keyId), notInArray(apiKeys.kind, NOT_API_KEY_KINDS)))
+		.limit(1);
+	return !!row && !row.disabled && hasScope(effectiveScopes(row.scopes), scope);
 }
 
 export function hasScope(scopes: string[], required: string): boolean {

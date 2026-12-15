@@ -22,7 +22,7 @@ export async function POST(request: Request) {
 		const token = params.get("token");
 		const clientId = params.get("client_id");
 		if (!token || !clientId) throw new OAuthError("invalid_request", "token and client_id are required");
-		await revokeToken(env, token, clientId);
+		await revokeToken(env, token, clientId, request);
 		return noStoreJson({});
 	} catch (error) {
 		return oauthFailure(error, log);

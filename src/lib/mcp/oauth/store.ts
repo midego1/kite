@@ -281,21 +281,34 @@ export async function deleteToken(env: StoreEnv, tokenHash: string): Promise<voi
 	await env.DB.prepare("DELETE FROM mcp_oauth_tokens WHERE token_hash = ?").bind(tokenHash).run();
 }
 
+/** What a revoked grant was, read from the rows its revocation deleted. */
+export type DeletedGrant = { userId: string; resource: string; clientName: string; scopes: string[] };
+
 /**
  * Revokes a grant: send requests it left pending are cancelled, as when an MCP key is revoked, and its `api_keys`
- * row goes with its tokens, grant and mailboxes (deleted explicitly too, should foreign keys be off).
+ * row goes with its tokens, grant and mailboxes (deleted explicitly too, should foreign keys be off). Answers what the
+ * grant was, or null when it was already gone, so of two revocations at once only one reports it.
  */
-export async function deleteGrant(env: StoreEnv, keyId: string): Promise<void> {
+export async function deleteGrant(env: StoreEnv, keyId: string): Promise<DeletedGrant | null> {
 	const db = env.DB;
-	await db.batch([
+	const results = await db.batch([
 		db
 			.prepare("UPDATE agent_send_approvals SET status = 'cancelled' WHERE request_key_id = ? AND status = 'pending'")
 			.bind(keyId),
 		db.prepare("DELETE FROM mcp_oauth_tokens WHERE key_id = ?").bind(keyId),
-		db.prepare("DELETE FROM mcp_oauth_grants WHERE key_id = ?").bind(keyId),
+		db.prepare("DELETE FROM mcp_oauth_grants WHERE key_id = ? RETURNING user_id, resource").bind(keyId),
 		db.prepare("DELETE FROM mcp_key_mailboxes WHERE key_id = ?").bind(keyId),
-		db.prepare("DELETE FROM api_keys WHERE id = ? AND kind = 'oauth'").bind(keyId),
+		db.prepare("DELETE FROM api_keys WHERE id = ? AND kind = 'oauth' RETURNING name, scopes").bind(keyId),
 	]);
+	const grant = results[2]?.results?.[0] as { user_id: string; resource: string } | undefined;
+	if (!grant) return null;
+	const key = results[4]?.results?.[0] as { name: string; scopes: string } | undefined;
+	return {
+		userId: grant.user_id,
+		resource: grant.resource,
+		clientName: key?.name ?? "",
+		scopes: parseList(key?.scopes),
+	};
 }
 
 /**
@@ -385,6 +398,7 @@ export async function pruneMcpOAuthRows(
 	unusedClientTtlSeconds: number,
 	idleClientTtlSeconds: number,
 	graceSeconds: number,
+	revoke: (keyId: string) => Promise<unknown> = (keyId) => deleteGrant(env, keyId),
 ): Promise<number> {
 	const at = toSeconds(now);
 	const db = env.DB;
@@ -404,7 +418,7 @@ export async function pruneMcpOAuthRows(
 		)
 		.bind(PRUNE_BATCH)
 		.all<{ key_id: string }>();
-	for (const { key_id } of results) await deleteGrant(env, key_id);
+	for (const { key_id } of results) await revoke(key_id);
 	await db.batch([
 		db
 			.prepare(

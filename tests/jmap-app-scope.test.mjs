@@ -36,6 +36,12 @@ test("jmapMethodRefusal: methods that write need their scope, module methods are
 	});
 	assert.equal(jmapMethodRefusal(reader, "EmailSubmission/set")?.type, "forbidden");
 	assert.equal(jmapMethodRefusal(organizer, "Mailbox/set"), null);
+	// Not implemented yet, but already scoped: copying organizes, parsing only reads.
+	assert.equal(jmapMethodRefusal(reader, "Email/copy")?.description, "This app was not allowed mail:organize");
+	assert.equal(jmapMethodRefusal(sender, "Email/copy")?.type, "forbidden");
+	assert.equal(jmapMethodRefusal(organizer, "Email/copy"), null);
+	assert.equal(jmapMethodRefusal(reader, "Email/parse"), null);
+	assert.equal(jmapMethodRefusal({ app: { scopes: ["mail:send"] } }, "Email/parse")?.type, "forbidden");
 	assert.equal(jmapMethodRefusal(organizer, "Email/import")?.type, "forbidden");
 	assert.equal(jmapMethodRefusal(sender, "Email/import"), null);
 	assert.equal(jmapMethodRefusal(sender, "EmailSubmission/set"), null);

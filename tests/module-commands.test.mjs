@@ -272,6 +272,51 @@ test("shortcut bindings follow the same filter, so a disabled module's shortcut 
 	);
 });
 
+test("g c opens Calendar and g f opens Drive while their modules are on, clashing with no other key", () => {
+	const bound = listShortcutBindings(listCommands({ enabled: ALL, handlers: CORE_CLIENT }));
+	assert.deepEqual(
+		bound.find((binding) => binding.key === "g c"),
+		{
+			key: "g c",
+			label: "Open Calendar",
+			category: "Navigation",
+			commandId: "calendar.open",
+		},
+	);
+	assert.deepEqual(
+		bound.find((binding) => binding.key === "g f"),
+		{
+			key: "g f",
+			label: "Open Drive",
+			category: "Navigation",
+			commandId: "drive.open",
+		},
+	);
+	const keys = bound.map((binding) => binding.key.toLowerCase());
+	assert.equal(new Set(keys).size, keys.length, "every key is bound once");
+	const declared = moduleCommands.filter((command) => command.shortcut).map((command) => command.shortcut);
+	assert.deepEqual(
+		declared.filter((key) => CORE_SHORTCUTS.some((shortcut) => shortcut.key === key)),
+		[],
+		"no module declares a key core binds",
+	);
+	const withoutDrive = listShortcutBindings(
+		listCommands({ enabled: ALL.filter((id) => id !== "drive"), handlers: CORE_CLIENT }),
+	);
+	assert.equal(
+		withoutDrive.find((binding) => binding.key === "g f"),
+		undefined,
+	);
+	assert.ok(withoutDrive.find((binding) => binding.key === "g c"));
+	const withoutCalendar = listShortcutBindings(
+		listCommands({ enabled: ALL.filter((id) => id !== "calendar" && id !== "booking"), handlers: CORE_CLIENT }),
+	);
+	assert.equal(
+		withoutCalendar.find((binding) => binding.key === "g c"),
+		undefined,
+	);
+});
+
 test("a core shortcut for a command that is not listed is left out, chrome shortcuts stay", () => {
 	const bindings = listShortcutBindings(listCommands({ enabled: [], handlers: [] }));
 	const keys = bindings.map((binding) => binding.key);

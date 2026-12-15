@@ -1,10 +1,10 @@
 import { normalizeCalendarColor } from "@/lib/calendar/colors";
 import { DEFAULT_REPEAT_DAYS, parseCalendarRepeatDays } from "@/lib/calendar/recurrence";
 import { DEFAULT_FOLDER_COLOR } from "@/lib/folders/colors";
-import { getUserTimeZone, parseUserDateTimeLocal } from "@/lib/time/utils";
+import { getUserTimeZone, parseUserDateTimeLocal, zonedDateFields } from "@/lib/time/utils";
 import type { EventForm, EventSave, EventSender } from "./event-form-types";
 import type { CalendarEvent } from "./types";
-import { calendarAnchorDay, dateKey, formatLocalDateTime, rescheduleCalendarOccurrence } from "./utils";
+import { calendarTimeZone, formatLocalDateTime, rescheduleCalendarOccurrence } from "./utils";
 
 const NO_OCCURRENCES_LEFT = "No future occurrences remain to update.";
 
@@ -53,11 +53,26 @@ function editedInstant(value: string, stored: string | undefined): Date | null {
 	return stored && value === formatLocalDateTime(new Date(stored)) ? new Date(stored) : parseUserDateTimeLocal(value);
 }
 
-/** The day of the month a series repeats on: a monthly event that stays on its date keeps the day it had. */
-function anchorDay(event: CalendarEvent | null, sameDate: boolean, start: Date): number {
-	if (event?.repeat === "monthly" && sameDate)
-		return event.repeatAnchorDay ?? calendarAnchorDay(event, new Date(event.seriesStartsAt ?? event.startsAt));
-	return calendarAnchorDay(event, start);
+/**
+ * The zone a save repeats in: a series keeps its own, so editing it from another zone neither moves it nor changes
+ * how it repeats; a new or one-off event takes the viewer's, as one made here does.
+ */
+function seriesZone(event: CalendarEvent | null): string {
+	return event && event.repeat !== "none" ? calendarTimeZone(event) : getUserTimeZone();
+}
+
+const dayIn = (value: Date, zone: string) => zonedDateFields(value, zone).toISOString().slice(0, 10);
+
+/**
+ * The day of the month a series repeats on, in the zone it repeats in: a monthly event that stays on its date there
+ * keeps the day it had, and one moved to another date there repeats on that one.
+ */
+function anchorDay(event: CalendarEvent | null, zone: string, start: Date): number {
+	if (event?.repeat === "monthly" && dayIn(start, zone) === dayIn(new Date(event.startsAt), zone))
+		return (
+			event.repeatAnchorDay ?? zonedDateFields(new Date(event.seriesStartsAt ?? event.startsAt), zone).getUTCDate()
+		);
+	return zonedDateFields(start, zone).getUTCDate();
 }
 
 /**
@@ -84,8 +99,7 @@ export function editorSave(
 		if (!next) return { error: NO_OCCURRENCES_LEFT };
 		saved = next;
 	}
-	const sameDate =
-		!!editing && form.startsAt.slice(0, 10) === formatLocalDateTime(new Date(editing.startsAt)).slice(0, 10);
+	const zone = seriesZone(editing);
 	return {
 		body: {
 			title: form.title,
@@ -94,11 +108,11 @@ export function editorSave(
 			color: form.color,
 			repeat: form.repeat,
 			repeatDays: form.repeatDays,
-			repeatAnchorDay: anchorDay(editing, sameDate, start),
+			repeatAnchorDay: anchorDay(editing, zone, start),
 			effectiveFrom: effectiveFrom?.toISOString(),
 			moveOccurrenceToPast: movingToPast,
 			attendees: form.guests.split(","),
-			timeZone: getUserTimeZone(),
+			timeZone: zone,
 			description: form.description,
 			location: form.location,
 			mailboxId: sender?.id,
@@ -132,8 +146,8 @@ export function timeChangeSave(
 			color: event.color,
 			repeat: event.repeat,
 			repeatDays: parseCalendarRepeatDays(event.repeatDays),
-			timeZone: getUserTimeZone(),
-			repeatAnchorDay: anchorDay(event, dateKey(startsAt) === dateKey(new Date(event.startsAt)), startsAt),
+			timeZone: seriesZone(event),
+			repeatAnchorDay: anchorDay(event, seriesZone(event), startsAt),
 			effectiveFrom: effectiveFrom?.toISOString(),
 			moveOccurrenceToPast: movingToPast,
 			startsAt: saved.startsAt.toISOString(),

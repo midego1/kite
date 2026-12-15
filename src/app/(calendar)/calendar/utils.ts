@@ -6,6 +6,8 @@ import {
 	dateFromZonedFields,
 	formatUserDateTimeLocal,
 	getUserTimeZone,
+	isValidTimeZone,
+	normalizeTimeZone,
 	parseUserDateTimeLocal,
 	zonedDateFields,
 } from "@/lib/time/utils";
@@ -108,12 +110,27 @@ function recurringStart(
 	return dateFromZonedFields(fields, timeZone);
 }
 
-export function calendarTimeZone(_event?: CalendarEvent | null): string {
-	return userTimeZone();
+const eventZones = new Map<string, string | null>();
+
+/** The zone's canonical name, or null when the runtime does not know it; remembered per name. */
+function knownZone(value: string): string | null {
+	let zone = eventZones.get(value);
+	if (zone === undefined) {
+		zone = isValidTimeZone(value) ? normalizeTimeZone(value) : null;
+		if (eventZones.size >= 64) eventZones.clear();
+		eventZones.set(value, zone);
+	}
+	return zone;
 }
 
-export function calendarAnchorDay(event: CalendarEvent | null, value: Date): number {
-	return zonedDateFields(value, calendarTimeZone(event)).getUTCDate();
+/**
+ * The zone a series repeats in: its own, as the feed, the assistant's tools and the apps read it, so a weekly event
+ * keeps its local time across a daylight saving change wherever it is viewed. A series without a stored zone (from
+ * before zones were recorded, or one the runtime does not know) and a new event repeat in the viewer's zone, as the
+ * feed does for them.
+ */
+export function calendarTimeZone(event?: CalendarEvent | null): string {
+	return (event?.timeZone && knownZone(event.timeZone)) || userTimeZone();
 }
 
 function recurrenceStartIndex(first: Date, repeat: CalendarRepeat, after: Date, timeZone: string): number {

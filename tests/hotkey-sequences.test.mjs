@@ -19,9 +19,15 @@ await build({
 	target: "node22",
 	logLevel: "silent",
 });
-const { findChordMatch, findFieldEscape, findSequenceMatch, isBrowserChord, isSpentKey } = await import(
-	pathToFileURL(join(bundleDirectory, "entry.mjs")).href
-);
+const {
+	createSequenceTracker,
+	findChordMatch,
+	findCompletedSequence,
+	findFieldEscape,
+	findSequenceMatch,
+	isBrowserChord,
+	isSpentKey,
+} = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).href);
 
 const shortcuts = [{ key: "g i" }, { key: "g !" }, { key: "G S" }, { key: "e" }];
 
@@ -112,4 +118,32 @@ test("Escape in a field reaches the page only while the field has not used it", 
 	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: true }, shortcuts), undefined);
 	assert.equal(findFieldEscape({ key: "Escape", defaultPrevented: true }, shortcuts, true), shortcuts[1]);
 	assert.equal(findFieldEscape({ key: "e", defaultPrevented: false }, shortcuts), undefined);
+});
+
+test("every listener of one press sees the same keys, so another's sequence is known to all of them", () => {
+	const tracker = createSequenceTracker(800);
+	const g = {};
+	const f = {};
+	assert.deepEqual(tracker.keysFor(g, "g", 1000), ["g"]);
+	assert.deepEqual(tracker.keysFor(g, "g", 1001), ["g"], "a second listener of the same press adds nothing");
+	assert.deepEqual(tracker.keysFor(f, "f", 1300), ["g", "f"]);
+	// The provider acts on g f and starts over; the reader, handling the same press after it, still sees g f.
+	tracker.reset();
+	assert.deepEqual(tracker.keysFor(f, "f", 1301), ["g", "f"]);
+	const provider = [{ key: "g f" }, { key: "c" }];
+	const reader = [{ key: "f" }, { key: "a" }];
+	assert.equal(findCompletedSequence(["g", "f"], provider), provider[0]);
+	assert.equal(findCompletedSequence(["g", "f"], reader), undefined);
+	assert.equal(findCompletedSequence(["f"], reader), undefined, "a single key is never another listener's sequence");
+	assert.equal(findCompletedSequence(["f"], provider), undefined);
+	// After the reset the next press starts a new sequence.
+	assert.deepEqual(tracker.keysFor({}, "a", 1400), ["a"]);
+});
+
+test("a pause longer than the gap starts a new sequence, and only the last few keys are kept", () => {
+	const tracker = createSequenceTracker(800);
+	tracker.keysFor({}, "g", 0);
+	assert.deepEqual(tracker.keysFor({}, "f", 900), ["f"]);
+	for (const [index, key] of ["a", "b", "c", "d", "e"].entries()) tracker.keysFor({}, key, 1000 + index);
+	assert.deepEqual(tracker.keysFor({}, "g", 1010), ["c", "d", "e", "g"]);
 });

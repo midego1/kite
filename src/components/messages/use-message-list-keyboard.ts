@@ -182,10 +182,9 @@ export function useMessageListKeyboard({
 			view: () => toggleView?.(),
 		};
 		const keys = GLASS_LIST_KEYS.map(({ id, ...meta }) => ({ ...meta, id, action: handlers[id] }));
+		// "g s" goes to Starred (ShortcutsProvider); useHotkeys keeps its s from also starring the focused row.
 		const [star, ...acts] = keys.filter((key) => key.id !== "view");
-		// "g s" goes to Starred (ShortcutsProvider): its s must not also star the focused row.
-		const goToStarred: ShortcutDefinition = { key: "g s", label: "", category: "Navigation", action: () => undefined };
-		return { row: [star, goToStarred], acts, view: toggleView ? keys.filter((key) => key.id === "view") : [] };
+		return { row: [star], acts, view: toggleView ? keys.filter((key) => key.id === "view") : [] };
 	}, [glass, folder, listRef, runOnRows, toggleView]);
 
 	// Navigation and x (select) need the list focused, which an open message's own reading pane has taken, so

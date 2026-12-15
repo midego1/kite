@@ -75,6 +75,7 @@ export const calendarClientData: ClientModuleData = {
 			group: "Navigation",
 			target: { type: "route", href: "/calendar" },
 			effect: "navigate",
+			shortcut: "g c",
 		},
 		{
 			id: "calendar.go_to_date",

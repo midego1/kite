@@ -2,7 +2,15 @@
 
 import { useEffect, useRef } from "react";
 import type { ShortcutDefinition } from "./types";
-import { findChordMatch, findFieldEscape, findSequenceMatch, isBrowserChord, isSpentKey } from "./use-hotkeys-utils";
+import {
+	createSequenceTracker,
+	findChordMatch,
+	findCompletedSequence,
+	findFieldEscape,
+	findSequenceMatch,
+	isBrowserChord,
+	isSpentKey,
+} from "./use-hotkeys-utils";
 
 /** Where bare-key shortcuts never fire; mark other areas that own their keys with `data-shortcuts-off`. */
 const SHORTCUT_FREE_ZONES =
@@ -10,6 +18,12 @@ const SHORTCUT_FREE_ZONES =
 
 /** Presses a shortcut has already acted on, which every other listener may still act on too. */
 const claimedByShortcut = new WeakSet<KeyboardEvent>();
+
+/** The page's recent keys, one sequence for every listener, so all of them know when `g f` is being typed. */
+const sequences = createSequenceTracker();
+
+/** The shortcuts of every listener that is on, so a listener can tell that a press finishes another's sequence. */
+const listening = new Set<{ current: ShortcutDefinition[] }>();
 
 function claim(event: KeyboardEvent) {
 	claimedByShortcut.add(event);
@@ -63,9 +77,24 @@ function matchModifiers(e: KeyboardEvent, shortcut: ShortcutDefinition): boolean
 	return true;
 }
 
+/**
+ * Whether the press finishes a sequence another listener binds (g then f goes to Drive): that listener acts on it,
+ * and a single key of this one (the reader's f, Forward) must not.
+ */
+function finishesAnotherSequence(
+	event: KeyboardEvent,
+	keys: readonly string[],
+	own: { current: ShortcutDefinition[] },
+): boolean {
+	for (const other of listening) {
+		if (other === own) continue;
+		const theirs = findCompletedSequence(keys, other.current);
+		if (theirs && matchModifiers(event, theirs)) return true;
+	}
+	return false;
+}
+
 export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysOptions = { enabled: true }) {
-	const sequenceBufferRef = useRef<string[]>([]);
-	const sequenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const shortcutsRef = useRef<ShortcutDefinition[]>(shortcuts);
 
 	useEffect(() => {
@@ -74,6 +103,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 
 	useEffect(() => {
 		if (options.enabled === false) return;
+		listening.add(shortcutsRef);
 
 		const handleKeyDown = (e: KeyboardEvent) => {
 			const isInput = isTypingInInput(e.target);
@@ -101,11 +131,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 
 			// Sequences match on bare keys, so the `g` of Cmd+G must not start `g i`.
 			if (isBrowserChord(e)) {
-				sequenceBufferRef.current = [];
-				if (sequenceTimerRef.current) {
-					clearTimeout(sequenceTimerRef.current);
-					sequenceTimerRef.current = null;
-				}
+				sequences.reset();
 				// A page may claim a Cmd/Ctrl chord outright (the reader's Cmd/Ctrl+P), outside dialogs and menus.
 				const chord = findChordMatch(e, shortcutsRef.current);
 				if (chord && !(e.target instanceof HTMLElement && e.target.closest(SHORTCUT_FREE_ZONES))) {
@@ -119,25 +145,17 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 			// must not archive the message behind it.
 			if (e.target instanceof HTMLElement && e.target.closest(SHORTCUT_FREE_ZONES)) return;
 
-			// Handle sequence buffer
-			sequenceBufferRef.current.push(key);
-
-			if (sequenceTimerRef.current) {
-				clearTimeout(sequenceTimerRef.current);
-			}
-
-			sequenceTimerRef.current = setTimeout(() => {
-				sequenceBufferRef.current = [];
-			}, 800);
-
-			const sequenceMatch = findSequenceMatch(sequenceBufferRef.current, shortcutsRef.current);
+			const keys = sequences.keysFor(e, key, Date.now());
+			const sequenceMatch = findSequenceMatch(keys, shortcutsRef.current);
 
 			if (sequenceMatch && matchModifiers(e, sequenceMatch)) {
 				claim(e);
-				sequenceBufferRef.current = [];
+				sequences.reset();
 				sequenceMatch.action();
 				return;
 			}
+
+			if (finishesAnotherSequence(e, keys, shortcutsRef)) return;
 
 			const singleMatch = shortcutsRef.current.find((s) => {
 				if (s.key === "?" && e.key === "?") return true;
@@ -150,7 +168,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 
 			if (singleMatch) {
 				claim(e);
-				sequenceBufferRef.current = [];
+				sequences.reset();
 				singleMatch.action();
 			}
 		};
@@ -158,9 +176,7 @@ export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysO
 		window.addEventListener("keydown", handleKeyDown);
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown);
-			if (sequenceTimerRef.current) {
-				clearTimeout(sequenceTimerRef.current);
-			}
+			listening.delete(shortcutsRef);
 		};
 	}, [options.enabled]);
 }

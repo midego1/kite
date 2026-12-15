@@ -141,13 +141,14 @@ test("a chord's key is not the first step of a sequence", async (t) => {
 });
 
 for (const modifier of ["metaKey", "ctrlKey", "altKey"]) {
-	test(`${modifier} cancels a pending sequence and its timer`, async (t) => {
+	test(`${modifier} cancels a pending sequence`, async (t) => {
 		let calls = 0;
 		const press = await mount(t, [{ key: "g i", action: () => calls++ }]);
-		const clear = t.mock.method(globalThis, "clearTimeout");
+		// Recent keys expire by their time, shared by every listener, so there is no timer left to cancel.
+		const timers = t.mock.method(globalThis, "setTimeout");
 		press("g");
 		assert.equal(press("c", { [modifier]: true }), false);
-		assert.equal(clear.mock.callCount(), 1);
+		assert.equal(timers.mock.callCount(), 0);
 		assert.equal(press("i"), false);
 		assert.equal(calls, 0, "the chord interrupted g i");
 		press("g");

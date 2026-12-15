@@ -39,7 +39,9 @@ test("the palette lists core and module commands and each navigation command nav
 		"Import mail",
 	];
 	for (const title of titles) await expect(page.getByText(title, { exact: true }), title).toBeVisible();
-	await expect(page.getByTestId("command-palette").getByText("C", { exact: true })).toBeVisible();
+	const palette = page.getByTestId("command-palette");
+	await expect(palette.getByLabel("Shortcut c", { exact: true }).getByText("C", { exact: true })).toBeVisible();
+	await expect(palette.getByLabel("Shortcut g c", { exact: true })).toBeVisible();
 	await page.keyboard.press("Escape");
 
 	const routes: [string, RegExp][] = [

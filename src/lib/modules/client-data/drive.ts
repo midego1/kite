@@ -50,6 +50,7 @@ export const driveClientData: ClientModuleData = {
 			group: "Drive",
 			target: { type: "route", href: "/drive" },
 			effect: "navigate",
+			shortcut: "g f",
 		},
 	],
 };

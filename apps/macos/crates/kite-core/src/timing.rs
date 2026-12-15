@@ -266,9 +266,37 @@ impl Span {
 	}
 }
 
+/// The CPU time the calling thread has used, in milliseconds. Beside a `Span` on the same thread it tells work from
+/// waiting: a wall time far above it was spent descheduled or on page faults, not in the work itself.
+pub fn thread_cpu_ms() -> f64 {
+	let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+	// SAFETY: `time` is a local the call only writes into; CLOCK_THREAD_CPUTIME_ID exists on macOS and Linux.
+	let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+	if status != 0 {
+		return 0.0;
+	}
+	time.tv_sec as f64 * 1000.0 + time.tv_nsec as f64 / 1_000_000.0
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn thread_cpu_time_counts_work_and_not_sleep() {
+		let before = thread_cpu_ms();
+		std::thread::sleep(std::time::Duration::from_millis(30));
+		let slept = thread_cpu_ms() - before;
+		assert!(slept < 10.0, "slept {slept}");
+		// Work until the clock shows 20 ms of it (a busy machine may take longer in wall time, not forever).
+		let started = Instant::now();
+		let mut sum = 0u64;
+		while thread_cpu_ms() - before - slept < 20.0 && started.elapsed().as_secs() < 5 {
+			sum = sum.wrapping_add(std::hint::black_box(1));
+		}
+		assert!(sum > 0);
+		assert!(thread_cpu_ms() - before - slept >= 20.0);
+	}
 
 	#[test]
 	fn metric_names_round_trip() {

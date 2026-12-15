@@ -513,10 +513,12 @@ impl MailView {
 				typed,
 				// ready_ms: the key to the results listed on the UI thread, before the frame. A window that is not
 				// visible (a CI VM's) has no display link, so its frame waits for the next input; ready_ms does not.
+				// query_cpu_ms: the CPU time within query_ms, the rest of it was the search thread waiting.
 				format!(
-					"kind={kind};hits={hits};chars={};query_ms={:.2};ready_ms={:.2}",
+					"kind={kind};hits={hits};chars={};query_ms={:.2};query_cpu_ms={:.2};ready_ms={:.2}",
 					self.search.text.trim().chars().count(),
 					results.query_ms,
+					results.query_cpu_ms,
 					typed.elapsed().as_secs_f64() * 1000.0
 				),
 			));

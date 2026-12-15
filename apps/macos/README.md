@@ -163,7 +163,8 @@ scripts/bench.sh --search --enforce             # search instead: types queries 
 
 `--search` seeds an account of 100,000 messages and has the app type the benchmark's queries into its search field,
 one keystroke every 150 ms (`KITE_BENCH_SEARCH=1`), three times: `search_keystroke` is the time from a key to the
-frame that lists its results. Its detail adds `query_ms` (the search thread) and `ready_ms` (the key to the
+frame that lists its results. Its detail adds `query_ms` (the search thread), `query_cpu_ms` (the CPU time within
+it: the rest is the thread waiting, descheduled or on page faults) and `ready_ms` (the key to the
 results listed on the UI thread). When the run ends it prints p50, p95 and the worst of both, then the verdict that
 PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, and `palette_open` and
 `palette_filter` (the run also opens the palette ten times and types into it) against one frame, 8.3 ms. On a Mac

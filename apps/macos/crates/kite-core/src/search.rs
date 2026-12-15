@@ -420,6 +420,8 @@ pub struct SearchResults {
 	pub rows: Vec<ConversationRow>,
 	/// The query and the rows on the search thread, in milliseconds.
 	pub query_ms: f64,
+	/// The CPU time of that work (`timing::thread_cpu_ms`): what is left of `query_ms` was waiting.
+	pub query_cpu_ms: f64,
 	/// The search could not run (the cache would not open, a query failed).
 	pub error: Option<String>,
 }
@@ -427,6 +429,7 @@ pub struct SearchResults {
 /// Runs one search to its results, reading the first rows too.
 pub fn run(store: &Store, request: &SearchRequest) -> Result<SearchResults> {
 	let started = Instant::now();
+	let cpu = crate::timing::thread_cpu_ms();
 	let query = SearchQuery::parse(&request.text);
 	let keys = store.search_keys(&query, &request.scope, &request.extra_ids)?;
 	let rows = store.conversations_in_order(&keys[..keys.len().min(FIRST_ROWS)])?;
@@ -436,6 +439,7 @@ pub fn run(store: &Store, request: &SearchRequest) -> Result<SearchResults> {
 		keys,
 		rows,
 		query_ms: started.elapsed().as_secs_f64() * 1000.0,
+		query_cpu_ms: crate::timing::thread_cpu_ms() - cpu,
 		error: None,
 	})
 }

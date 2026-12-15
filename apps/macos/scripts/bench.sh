@@ -147,9 +147,9 @@ if [ "$SEARCH" = 1 ]; then
 	status=0
 	"$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"} | tee "$WORK/report.txt" || status=$?
 	echo
-	echo "Where a keystroke's time goes (query_ms: the query on the search thread; ready_ms: the key to the results on"
-	echo "the UI thread, before the frame):"
-	for part in query_ms ready_ms; do
+	echo "Where a keystroke's time goes (query_ms: the query on the search thread; query_cpu_ms: the CPU time in it, so"
+	echo "the rest was the thread waiting; ready_ms: the key to the results on the UI thread, before the frame):"
+	for part in query_ms query_cpu_ms ready_ms; do
 		grep ',search_keystroke,' "$LOG" | sed -n "s/.*;$part=\([0-9.]*\).*/\1/p" | sort -g |
 			awk -v part="$part" '{ v[NR] = $1 } END { if (NR) printf "  %s: n %d, p50 %.1f, p95 %.1f, worst %.1f\n", part, NR, v[int((NR + 1) * 0.5)], v[int(NR * 0.95 + 0.999)], v[NR] }'
 	done

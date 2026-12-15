@@ -404,6 +404,38 @@ test("empty files are stored at once; quota and the in-progress cap refuse new u
 	assert.equal(await getDriveItem(getDb(env), started.body.id), null);
 });
 
+test("two completes of the same upload at once both answer with the file and keep it", async (t) => {
+	const { env } = await setup(t);
+	const bytes = new TextEncoder().encode("abc");
+	for (let round = 0; round < 5; round += 1) {
+		const started = await run(env, () =>
+			startUpload(env, OWNER, { name: `twice-${round}.txt`, size: 3, contentType: "text/plain" }),
+		);
+		const id = started.body.id;
+		const request = new Request("https://kite.test/", {
+			method: "PUT",
+			body: bytes,
+			headers: { "content-length": "3" },
+			duplex: "half",
+		});
+		assert.equal((await run(env, () => putUploadPart(env, OWNER, id, 1, request))).status, 200);
+		// A retry from an app's outbox, or a double click, while the first complete is still running.
+		const answers = await Promise.all([
+			run(env, () => completeUpload(env, OWNER, id)),
+			run(env, () => completeUpload(env, OWNER, id)),
+		]);
+		assert.deepEqual(
+			answers.map((answer) => answer.status),
+			[200, 200],
+			`round ${round}: both completes succeed; the later one is never read as a cancel`,
+		);
+		for (const answer of answers) assert.equal(answer.body.item.id, id);
+		const item = await getDriveItem(getDb(env), id);
+		assert.equal(item.status, "ready");
+		assert.equal(await (await env.BUCKET.get(item.objectKey)).text(), "abc", `round ${round}: the file is kept`);
+	}
+});
+
 test("a cancel and a complete of the same upload have one winner", async (t) => {
 	const { env } = await setup(t);
 	const bytes = new TextEncoder().encode("abc");

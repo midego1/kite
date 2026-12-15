@@ -73,8 +73,10 @@ function uploadAnswer(row: DriveRow, uploaded: number[], resumed: boolean, mode:
 const stillUploading = (id: string) => and(eq(driveItems.id, id), eq(driveItems.status, "uploading"));
 
 /**
- * Turns a reserved row into a stored file and answers with it. Only a row still uploading turns into a file: a cancel
- * that removed it while the parts were being joined wins, and the object just stored goes with it.
+ * Turns a reserved row into a stored file and answers with it. Only a row still uploading turns into a file. When the
+ * row has moved on meanwhile, it is read again: a row that is gone was cancelled while the parts were being joined, so
+ * the cancel wins and the object just stored goes with it; a row that is there was finished by another complete of the
+ * same upload (a retry, a double click), so this one answers with that file and leaves its object alone.
  */
 async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, size: number): Promise<DriveAnswer> {
 	const db = getDb(env);
@@ -89,6 +91,11 @@ async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, siz
 	};
 	const finished = await db.update(driveItems).set(done).where(stillUploading(row.id)).returning({ id: driveItems.id });
 	if (!finished.length) {
+		const current = await getDriveItem(db, row.id);
+		if (current) {
+			const [item] = await toDriveItemDtos(db, [current], () => (current.ownerId === user.id ? "owner" : "edit"));
+			return ok({ item, complete: true });
+		}
 		await (await bucketOfItem(env, row))?.delete(row.objectKey!);
 		return fail(409, "The upload was cancelled");
 	}

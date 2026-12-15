@@ -301,8 +301,16 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 		(!mail.list.is_empty()).then_some(())
 	})
 	.await?;
-	press(cx, &["/"])?;
-	wait_for(shell, cx, "/ focusing the search field", |shell, window, cx| {
+	// Straight into the field: at launch the focus may not be in the mail view yet, so `/` (which the smoke run
+	// checks) could go nowhere.
+	shell
+		.update_in(cx, |shell, window, cx| {
+			if let Some(mail) = shell.mail.clone() {
+				mail.update(cx, |mail, cx| mail.focus_search(window, cx));
+			}
+		})
+		.map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the search field taking the focus", |shell, window, cx| {
 		shell.mail.as_ref()?.read(cx).search_focused(window, cx).then_some(())
 	})
 	.await?;

@@ -11,6 +11,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   their own time zone, as on the web. Open it with `⌘2` or `g c` and go back to mail with `⌘1`; inside it, `t` is
   today, `j` and `k` (or the arrows) move a period, `d`, `w` and `m` switch the view, and `/` searches your events.
 - Changes made on another device show up on the Mac within moments while the app is open.
+- Your Drive on the Mac: My Drive, Recent, Shared with me and Trash, with folders, a path to go back up and columns
+  to sort by name, owner, date or size, also offline for what you looked at before. Open it with `⌘3` or `g f`.
+  Space shows a file with Quick Look, `⌘O` opens it in its own app, and Download To… saves a copy where you like.
 
 - Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
   has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac

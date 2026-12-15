@@ -1,5 +1,5 @@
 //! The modules beside mail (PLAN.md 7.7: Agenda and Drive): how one joins the app without changing the shell. The
-//! Agenda (`calendar_view.rs`) is the first.
+//! Agenda (`calendar_view.rs`) and Drive (`drive_view.rs`).
 //!
 //! A module declares itself once in [`MODULES`]:
 //! - the rail lists it in the fixed module group under the mail folders, with its `count` (read from the account's
@@ -59,7 +59,6 @@ pub struct ModuleHost {
 	/// the sync task writes.
 	pub database: PathBuf,
 	/// The account's credentials, for a request the engine does not make (None for the demo).
-	#[allow(dead_code, reason = "Drive is the first module to make requests of its own")]
 	pub credentials: Option<Arc<dyn Credentials>>,
 	pub commands: Sender<SyncCommand>,
 	/// [`ModuleEvent`]s from the engine, on the UI thread.
@@ -104,9 +103,22 @@ const CALENDAR: Module = Module {
 	registered: || true,
 };
 
+/// Drive (PLAN.md 7, D1: reading): listed while the account's app session names it in `urn:kite:app` (`drive:read`
+/// granted and the module on for the person). No count: Drive has nothing waiting.
+const DRIVE: Module = Module {
+	id: kite_core::drive::NAME,
+	title: "Drive",
+	capability: Some(kite_core::drive::CAPABILITY),
+	open: crate::drive_view::open,
+	sync: Some(|| Box::new(kite_core::drive::sync::DriveSync::default())),
+	count: None,
+	registered: || true,
+};
+
 #[cfg(debug_assertions)]
 pub static MODULES: &[Module] = &[
 	CALENDAR,
+	DRIVE,
 	Module {
 		id: kite_core::example::NAME,
 		title: "Voorbeeld",
@@ -119,7 +131,7 @@ pub static MODULES: &[Module] = &[
 ];
 
 #[cfg(not(debug_assertions))]
-pub static MODULES: &[Module] = &[CALENDAR];
+pub static MODULES: &[Module] = &[CALENDAR, DRIVE];
 
 /// The modules this run registers.
 pub fn registered() -> impl Iterator<Item = &'static Module> {

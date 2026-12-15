@@ -6,6 +6,7 @@ import { chatRequests, sendChat, systemPrompt } from "./support/chat";
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel } from "./support/fake-model-types";
 import { apiContext, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { openAssistant } from "./support/assistant";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -76,9 +77,7 @@ async function openSettings(browser: Browser, account: Account) {
 	await suppressMailboxTour(page);
 	await selectMailbox(page, account.mailboxId);
 	await page.goto("/inbox");
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click({ timeout: 45_000 });
-	const panel = page.locator("#email-assistant-panel");
+	const panel = await openAssistant(page);
 	await panel.getByRole("button", { name: "Assistant settings" }).click();
 	const section = panel.getByRole("region", { name: "Writing style" });
 	await expect(section).toBeVisible();

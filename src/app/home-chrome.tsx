@@ -2,7 +2,6 @@ import { SOURCE_CODE_URL } from "@/lib/source-code";
 import { HomeBrandLink } from "./home-brand-link";
 import { HomeHeaderActions } from "./home-header-actions";
 import { HomeThemeToggle } from "./home-theme-toggle";
-import { ctaGhost } from "./home-ui";
 
 /** The GitHub mark (lucide dropped its brand icons), drawn inline so no icon font or image is loaded. */
 function GitHubMark() {
@@ -16,21 +15,19 @@ function GitHubMark() {
 /** The bar above the mailbox: the brand on the left, the calls to action always in view on the right. */
 export function HomeChrome({ appName, icon }: { appName: string; icon: string }) {
 	return (
-		<header className="flex min-h-14 [@media(max-height:500px)]:min-h-11 flex-wrap items-center justify-between gap-x-2 px-3 py-2 sm:px-4">
+		<header className="flex min-h-14 [@media(max-height:500px)]:min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 ps-3 pe-2 max-[400px]:gap-x-1 max-[400px]:ps-2 max-[400px]:pe-1.5">
 			<HomeBrandLink label={`${appName} home`}>
 				<img src={icon} height={28} width={28} alt="" />
-				<span className="hidden truncate text-lg font-bold tracking-tight text-neutral-900 min-[420px]:inline">
-					{appName}
-				</span>
+				<span className="hidden truncate text-lg font-bold tracking-tight min-[420px]:inline">{appName}</span>
 			</HomeBrandLink>
-			<div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+			<div className="flex flex-wrap items-center justify-end gap-1 min-[400px]:gap-1.5 sm:gap-2">
 				<HomeThemeToggle />
 				<a
 					href={SOURCE_CODE_URL}
 					target="_blank"
 					rel="noopener noreferrer"
 					aria-label="View on GitHub"
-					className={`${ctaGhost} w-9 px-0 pointer-coarse:w-11 md:w-auto md:px-4`}
+					className="glass-btn home-github"
 				>
 					<GitHubMark />
 					<span className="hidden md:inline">View on GitHub</span>

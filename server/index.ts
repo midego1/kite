@@ -8,6 +8,7 @@ import next from "next";
 import { WebSocketServer } from "ws";
 import { getUserFromSession } from "@/lib/auth/session";
 import { getSessionTokenFromRequest } from "@/lib/realtime/utils";
+import { realtimeSessionKey } from "@/lib/realtime/sessions";
 import { hasAdminAccount } from "@/lib/auth/setup";
 import { getAllowedMutationHosts, isAllowedMutationRequest, requiresCsrfCheck } from "@/lib/security/csrf";
 import { isTrustProxyEnabled, resolveClientIp } from "@/lib/security/client-ip";
@@ -39,6 +40,7 @@ import { processAppendSent } from "@/lib/external-accounts/submit";
 import { isAppendSentMessage } from "@/lib/external-accounts/submit-utils";
 import { isInboundQueueMessage, isWebhookRetryMessage } from "../worker-utils";
 import { createNodeRuntime } from "./runtime/env";
+import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
 import { applyMigrations } from "./runtime/migrate";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
@@ -102,57 +104,60 @@ async function main() {
 	const handle = app.getRequestHandler();
 	await app.prepare();
 
-	const server = createServer((request, response) => {
-		if ((request.url ?? "").startsWith("/api/")) {
-			const trace = createTraceContext(headerValue(request, "traceparent"));
-			request.headers.traceparent = trace.traceparent;
-			response.setHeader("traceparent", trace.traceparent);
-			const started = performance.now();
-			response.once("finish", () =>
-				logRequestCompleted(logger, {
-					traceId: trace.traceId,
-					spanId: trace.spanId,
-					status: response.statusCode,
-					durationMs: Math.round(performance.now() - started),
-				}),
-			);
-		}
-		const clientIp = resolveClientIp({
-			trustProxy,
-			socketAddress: request.socket.remoteAddress,
-			cfConnectingIp: headerValue(request, "cf-connecting-ip"),
-			forwardedFor: headerValue(request, "x-forwarded-for"),
-		});
-		// Application code reads these headers for rate limits and audit logs.
-		request.headers["cf-connecting-ip"] = clientIp;
-		request.headers["x-forwarded-for"] = clientIp;
-		delete request.headers["x-real-ip"];
+	const server = createServer(
+		{ maxHeaderSize: resolveMaxHeaderSize(process.env.MAX_HTTP_HEADER_SIZE) },
+		(request, response) => {
+			if ((request.url ?? "").startsWith("/api/")) {
+				const trace = createTraceContext(headerValue(request, "traceparent"));
+				request.headers.traceparent = trace.traceparent;
+				response.setHeader("traceparent", trace.traceparent);
+				const started = performance.now();
+				response.once("finish", () =>
+					logRequestCompleted(logger, {
+						traceId: trace.traceId,
+						spanId: trace.spanId,
+						status: response.statusCode,
+						durationMs: Math.round(performance.now() - started),
+					}),
+				);
+			}
+			const clientIp = resolveClientIp({
+				trustProxy,
+				socketAddress: request.socket.remoteAddress,
+				cfConnectingIp: headerValue(request, "cf-connecting-ip"),
+				forwardedFor: headerValue(request, "x-forwarded-for"),
+			});
+			// Application code reads these headers for rate limits and audit logs.
+			request.headers["cf-connecting-ip"] = clientIp;
+			request.headers["x-forwarded-for"] = clientIp;
+			delete request.headers["x-real-ip"];
 
-		const url = parse(request.url ?? "/", true);
-		if (
-			requiresCsrfCheck(request.method ?? "GET", url.pathname ?? "/") &&
-			!isBrowserRequestAllowed(request, env.APP_URL)
-		) {
-			response.writeHead(403, { "Content-Type": "application/json" });
-			response.end(JSON.stringify({ error: "Cross-site request blocked" }));
-			return;
-		}
-		if (!isDocumentPath(url.pathname ?? "/")) {
-			void handle(request, response, url);
-			return;
-		}
-		void storageConnectOrigins(env).then((connectSources) => {
-			// Next reads the nonce from the request's CSP header; the root layout reads x-nonce.
-			const nonce = dev ? undefined : createCspNonce();
-			const policy = buildContentSecurityPolicy({ nonce, dev, connectSources });
-			request.headers["content-security-policy"] = policy;
-			if (nonce) request.headers["x-nonce"] = nonce;
-			else delete request.headers["x-nonce"];
-			response.setHeader("Content-Security-Policy", policy);
-			response.setHeader("Cross-Origin-Opener-Policy", DOCUMENT_OPENER_POLICY);
-			return handle(request, response, url);
-		});
-	});
+			const url = parse(request.url ?? "/", true);
+			if (
+				requiresCsrfCheck(request.method ?? "GET", url.pathname ?? "/") &&
+				!isBrowserRequestAllowed(request, env.APP_URL)
+			) {
+				response.writeHead(403, { "Content-Type": "application/json" });
+				response.end(JSON.stringify({ error: "Cross-site request blocked" }));
+				return;
+			}
+			if (!isDocumentPath(url.pathname ?? "/")) {
+				void handle(request, response, url);
+				return;
+			}
+			void storageConnectOrigins(env).then((connectSources) => {
+				// Next reads the nonce from the request's CSP header; the root layout reads x-nonce.
+				const nonce = dev ? undefined : createCspNonce();
+				const policy = buildContentSecurityPolicy({ nonce, dev, connectSources });
+				request.headers["content-security-policy"] = policy;
+				if (nonce) request.headers["x-nonce"] = nonce;
+				else delete request.headers["x-nonce"];
+				response.setHeader("Content-Security-Policy", policy);
+				response.setHeader("Cross-Origin-Opener-Policy", DOCUMENT_OPENER_POLICY);
+				return handle(request, response, url);
+			});
+		},
+	);
 
 	const wss = new WebSocketServer({ noServer: true });
 	server.on("upgrade", (request, socket, head) => {
@@ -170,13 +175,19 @@ async function main() {
 		}
 		const cookie = request.headers.cookie ?? "";
 		const token = getSessionTokenFromRequest(new Request("http://localhost/", { headers: { cookie } }));
-		void getUserFromSession(env, token).then((user) => {
-			if (!user || user.disabled) {
+		void (async () => {
+			const user = await getUserFromSession(env, token);
+			if (!token || !user || user.disabled) {
 				socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
 				socket.destroy();
 				return;
 			}
-			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(user.id, ws));
+			const sessionKey = await realtimeSessionKey(token);
+			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(user.id, ws, sessionKey));
+		})().catch((error) => {
+			// A failed session lookup must not leave the socket hanging.
+			console.error("Realtime session lookup failed", error);
+			socket.destroy();
 		});
 	});
 

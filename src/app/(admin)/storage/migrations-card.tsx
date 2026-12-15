@@ -109,7 +109,7 @@ function MigrationRow({
 export function MigrationsCard({ overview, onChanged }: { overview: StorageOverview; onChanged: () => void }) {
 	if (!overview.migrations.length) return null;
 	return (
-		<section aria-labelledby="storage-migrations" className="rounded-xl border border-neutral-200 bg-white p-5">
+		<section aria-labelledby="storage-migrations" className="ui-card rounded-xl border border-neutral-200 bg-white p-5">
 			<h2 id="storage-migrations" className="text-lg font-semibold text-neutral-900">
 				Migrations
 			</h2>

@@ -1,6 +1,6 @@
 import { expect, request, type APIRequestContext, type Page } from "@playwright/test";
-import { randomUUID } from "node:crypto";
-import { BASE_URL, STORAGE_STATE } from "./constants";
+import { randomInt, randomUUID } from "node:crypto";
+import { ADMIN, BASE_URL, STORAGE_STATE } from "./constants";
 import type { InboundAttachment, InboundMail, StoredMessage, BackupRow, RestoreSummary } from "./helpers-types";
 
 /** A lowercase word that FTS5 indexes as a single token, for finding test data again. */
@@ -18,6 +18,15 @@ export async function waitForHydration(page: Page, selector = "form"): Promise<v
 		const element = document.querySelector(target);
 		return !!element && Object.keys(element).some((key) => key.startsWith("__reactProps"));
 	}, selector);
+}
+
+/**
+ * Waits until the startup screen has faded. It lies over the app while the app is already drawn behind it, so rows
+ * count as visible and can be measured before a pointer reaches anything: a press on a resize handle in that moment
+ * is ignored.
+ */
+export async function waitForStartupScreen(page: Page): Promise<void> {
+	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0", { timeout: 30_000 });
 }
 
 /**
@@ -49,6 +58,29 @@ export async function suppressMailboxTour(page: Page): Promise<void> {
 }
 
 /**
+ * A client address for one sign-in, as the `CF-Connecting-IP` header. The sign-in limiter (20 a minute) is keyed by
+ * that header, which Cloudflare's edge always sets itself and the dev server keeps as the client sent it; without one,
+ * every sign-in of an e2e slice shares the key "unknown" and a busy minute fails whichever spec signs in next. Each
+ * sign-in gets its own address from 198.18.0.0/15 (RFC 2544, set aside for benchmarking), so none is a real client's.
+ */
+export function signInAddress(): { "cf-connecting-ip": string } {
+	const value = randomInt(0, 2 ** 17 - 2) + 1;
+	return { "cf-connecting-ip": `198.${18 + (value >> 16)}.${(value >> 8) & 255}.${value & 255}` };
+}
+
+/** The requests of a sign-in in the browser that the sign-in limiter counts (`src/lib/auth/rate-limit.ts`). */
+const SIGN_IN_REQUESTS = /\/api\/auth\/(login|mfa\/verify|passkey\/options|passkey\/verify)(\?|$)/;
+
+/** Sends this page's sign-in requests from an address of their own (`signInAddress`). */
+export async function signInFromOwnAddress(page: Page): Promise<void> {
+	const address = signInAddress();
+	// `fallback`, not `continue`: a spec's own route for the same request still runs. Cookies are kept as they are.
+	await page.route(SIGN_IN_REQUESTS, (route) =>
+		route.fallback({ headers: { ...route.request().headers(), ...address } }),
+	);
+}
+
+/**
  * `skipMailboxTourSuppression` is for the rare spec that already mocks `/api/settings/layout` itself (so a
  * second route for the same URL, registered here, would only get in its way): pass `false` once that mock is
  * already registered on `page`.
@@ -60,6 +92,7 @@ export async function signIn(
 	{ skipMailboxTourSuppression = false }: { skipMailboxTourSuppression?: boolean } = {},
 ): Promise<void> {
 	if (!skipMailboxTourSuppression) await suppressMailboxTour(page);
+	await signInFromOwnAddress(page);
 	await page.goto("/login");
 	await waitForHydration(page);
 	await page.getByLabel("Email").fill(email);
@@ -84,11 +117,45 @@ export async function apiContext(
 	return request.newContext({ baseURL: BASE_URL, storageState, extraHTTPHeaders: { Origin: BASE_URL } });
 }
 
+/**
+ * Cleans up an account a spec made. There is no account deletion, so its mailboxes are removed and it is disabled,
+ * which is as good as gone for every other spec.
+ */
+export async function retireAccount(admin: APIRequestContext, id: string, name: string) {
+	const listed = await admin.get(`/api/accounts/${id}/mailboxes`);
+	expect(listed.ok(), await listed.text()).toBe(true);
+	for (const mailbox of ((await listed.json()) as { mailboxes: { id: string }[] }).mailboxes) {
+		const removed = await admin.delete(`/api/mailboxes/${mailbox.id}`);
+		expect(removed.ok(), await removed.text()).toBe(true);
+	}
+	const retired = await admin.patch(`/api/accounts/${id}`, {
+		data: { name, role: "user", disabled: true, canManageMailboxes: false, canManageDomains: false },
+	});
+	expect(retired.ok(), await retired.text()).toBe(true);
+}
+
+/** The password each client signed in with, so `confirmIdentity` can prove it again. */
+const signInPasswords = new WeakMap<APIRequestContext, string>();
+
 export async function apiSignIn(email: string, password: string): Promise<APIRequestContext> {
 	const api = await apiContext();
-	const response = await api.post("/api/auth/login", { data: { email, password } });
+	const response = await api.post("/api/auth/login", { headers: signInAddress(), data: { email, password } });
 	expect(response.ok(), await response.text()).toBe(true);
+	signInPasswords.set(api, password);
 	return api;
+}
+
+/**
+ * A fresh step-up proof for this client's session, good for ten minutes (`src/lib/auth/step-up.ts`): creating an API key
+ * or an MCP key, a new recovery or forwarding address and an admin setting a password need one first. Without a
+ * password it uses the one `apiSignIn` signed this client in with, else the seeded admin's.
+ */
+export async function confirmIdentity(
+	api: APIRequestContext,
+	password: string = signInPasswords.get(api) ?? ADMIN.password,
+): Promise<void> {
+	const response = await api.post("/api/auth/step-up", { headers: signInAddress(), data: { password } });
+	expect(response.ok(), await response.text()).toBe(true);
 }
 
 const newBoundary = () => `b${randomUUID().replace(/-/g, "")}`;

@@ -1,45 +1,30 @@
 "use client";
 
-import { createElement, useState, useCallback, type ReactNode } from "react";
+import { useState, useCallback, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import clsx from "clsx";
 import * as Popover from "@radix-ui/react-popover";
-import {
-	Archive,
-	FileCode2,
-	Sparkles,
-	Mail,
-	MailOpen,
-	MoreVertical,
-	Reply,
-	ReplyAll,
-	ShieldAlert,
-	Trash2,
-} from "lucide-react";
-import { MessageTranslateItem } from "@/components/messages/message-translate-item";
+import { MoreVertical } from "lucide-react";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
 import { useMessageListHref } from "@/components/messages/message-detail-navigation";
 import { useRowMessageIds } from "@/components/messages/open-row-context";
 import { useListSelectionCount } from "@/components/messages/list-selection-context";
-import { SnoozeMenuItem } from "@/components/messages/snooze-picker";
 import { printShortcutAction } from "@/components/messages/print/print-actions";
-import { PrintMenuItems } from "@/components/messages/print/print-menu-items";
 import { useMessageMenuSlots } from "./message-menu-slots";
+import { ReaderTools } from "./reader-tools";
+import { AllCommandsItem, ReaderMoreMenu } from "./reader-more-menu";
+import { usePaletteOpener } from "./use-palette-opener";
+import { useGlassReaderMode } from "./use-glass-reader-mode";
 import { confirmReportPhishing } from "@/components/messages/phishing-report";
 import { confirmReportSpam } from "@/components/messages/spam-report";
 import { messageShortcuts, reachableMessageShortcuts } from "./message-shortcuts";
 import { useMessageReply } from "./use-message-reply";
 import { useReadOnlyMail } from "./use-read-only-mail";
-import { MoveToolbarMenu, SnoozeToolbarButton, ToolbarFolderButtons } from "./message-toolbar-menus";
-import { readerInlineActionIds, toolbarNotesLabel } from "./reader-toolbar-overflow-utils";
+import { useReaderPaletteSource } from "./use-reader-palette-source";
+import { useReaderActionState } from "./use-reader-action-state";
+import { readerInlineActionIds } from "./reader-toolbar-overflow-utils";
 import { useReaderToolbarOverflow } from "./use-reader-toolbar-overflow";
-import {
-	MORE_ITEM_CLASS,
-	NotesMoreItem,
-	NotesToolbarSlot,
-	ReaderMoreLeadItems,
-	ReaderSenderItems,
-	ToolbarSlot,
-} from "./reader-toolbar-parts";
+import { ToolbarSlot } from "./reader-toolbar-parts";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
 import { useHotkeys, useShortcuts } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
@@ -65,37 +50,35 @@ import { announceOneClickFailure, runOneClickUnsubscribe } from "@/components/me
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { useT } from "@/lib/i18n/use-t";
 
-export function MessageActions({
-	messageId,
-	mailboxId,
-	senderAddress,
-	direction,
-	status,
-	read,
-	unsubscribeUrl,
-	mailingList,
-	subject,
-	bodyText,
-	ownAddress,
-	ownAddresses = [],
-	message,
-	messageMeta,
-	bodyHtml,
-	onSummarizeMessage,
-	translate,
-	print,
-	notes,
-}: MessageActionsProps) {
+export function MessageActions(props: MessageActionsProps) {
+	const {
+		messageId,
+		mailboxId,
+		senderAddress,
+		direction,
+		status,
+		read,
+		unsubscribeUrl,
+		mailingList,
+		subject,
+		bodyText,
+		ownAddress,
+		ownAddresses = [],
+		message,
+		messageMeta,
+		bodyHtml,
+		print,
+		actionState,
+	} = props;
 	const t = useT();
 	const router = useRouter();
 	const isMobile = useIsMobile();
 	const { shortcutsEnabled } = useShortcuts();
-	const [pendingAction, setPendingAction] = useState<BulkMessageAction | "unsubscribe" | "block" | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const ownActionState = useReaderActionState();
+	const { pendingAction, setPendingAction, error, setError } = actionState ?? ownActionState;
 	const [moreOpen, setMoreOpen] = useState(false);
 	const [sourceOpen, setSourceOpen] = useState(false);
-	const [snoozeExpanded, setSnoozeExpanded] = useState(false);
-	const moduleSlots = useMessageMenuSlots({ messageId, mailboxId }, moreOpen, () => setMoreOpen(false));
+	const moduleSlots = useMessageMenuSlots({ messageId, mailboxId });
 	const layoutListHref = useMessageListHref();
 	const listHref = layoutListHref ?? getMessageBackHref(direction, status);
 	// Inside a folder layout the layout closes the reader once the message leaves the list
@@ -115,7 +98,7 @@ export function MessageActions({
 			setPendingAction(action);
 			setError(null);
 			try {
-				await runSingleMessageAction(messageId, action, folderId, rowIds);
+				await runSingleMessageAction(messageId, action, folderId, rowIds, { fromReader: true });
 				if (movesMessageOutOfList(action)) leaveReader();
 				else router.refresh();
 			} catch {
@@ -124,7 +107,7 @@ export function MessageActions({
 				setPendingAction(null);
 			}
 		},
-		[messageId, leaveReader, router, rowMessageIds],
+		[messageId, leaveReader, router, rowMessageIds, setPendingAction, setError],
 	);
 
 	// In Trash and Spam the delete button removes the message for good instead of
@@ -143,7 +126,7 @@ export function MessageActions({
 		setPendingAction("delete");
 		setError(null);
 		try {
-			await runSingleMessageAction(messageId, "delete");
+			await runSingleMessageAction(messageId, "delete", undefined, undefined, { fromReader: true });
 			leaveReader();
 		} catch (deleteError) {
 			setError(deleteError instanceof PartialDeleteError ? deleteError.message : t("Could not delete message"));
@@ -165,8 +148,13 @@ export function MessageActions({
 		message,
 		messageMeta,
 	});
-	const { canReplyAll, canForward } = replyActions;
-	const handleReply = replyActions.reply;
+	const { glass, canReplyAll, handleReply, close, editDraft } = useGlassReaderMode({
+		messageId,
+		status,
+		listHref: layoutListHref,
+		replyActions,
+	});
+	const { canForward } = replyActions;
 	const handleForward = replyActions.forward;
 	const disabled = pendingAction !== null || replyActions.pending !== null;
 	// Mail the user may only read is never answered or forwarded; useMessageReply says so if a key asks.
@@ -212,6 +200,7 @@ export function MessageActions({
 		forward: handleForward,
 		canReplyAll,
 		back: () => router.back(),
+		close,
 		print: printShortcutAction(print),
 	});
 	const listSelectionCount = useListSelectionCount();
@@ -242,16 +231,42 @@ export function MessageActions({
 		if (await confirmReportPhishing(rowMessageIds(messageId).length)) await runAction("phishing");
 	};
 	const shownError = error ?? replyActions.error;
-	const markAction: BulkMessageAction = read ? "unread" : "read";
-	const moveActions = getMoveMessageActions(status, direction);
 
 	const snoozable = direction === "inbound" && status === "received";
-	const replyAllLabel = t("Reply all");
+	const moveActions = getMoveMessageActions(status, direction);
+	useReaderPaletteSource(
+		props,
+		{
+			busy: disabled,
+			readOnly: manageDisabled && !disabled,
+			cannotAnswer: replyActions.cannotAnswer,
+			canReplyAll,
+			canForward,
+			glass,
+			listSelectionCount,
+			moduleSlots: moduleSlots.slots,
+		},
+		{
+			editDraft,
+			reply: (mode) => void handleReply(mode),
+			forward: () => void handleForward(),
+			run: (action, folderId) => void runAction(action, folderId),
+			trash: onTrashClick,
+			unsubscribe: () => void onUnsubscribe(),
+			block: () => void onBlockContact(),
+			reportPhishing: () => void reportPhishing(),
+			showOriginal: () => setSourceOpen(true),
+			openModuleSlot: moduleSlots.open,
+			moveActions,
+		},
+	);
+	const isDraft = status === "draft";
 	// Priority order: what is dropped first is last. Whatever does not fit moves into "More actions".
-	const inlineIds = readerInlineActionIds({ isMobile, canReplyAll, snoozable, notes: !!notes });
+	const inlineIds = readerInlineActionIds({ snoozable, draft: isDraft });
 	const { rootRef, visibleIds } = useReaderToolbarOverflow(
 		inlineIds,
-		[isMobile, inlineIds.join(), replyAllLabel, read, shownError ?? "", toolbarNotesLabel(notes)].join("|"),
+		// `t("Reply")` stands in for a language switch, which changes every label's width.
+		[isMobile, glass, inlineIds.join(), t("Reply"), shownError ?? ""].join("|"),
 	);
 	const overflowed = (id: string) => inlineIds.includes(id) && !visibleIds.has(id);
 	const slot = (id: string, node: ReactNode) => (
@@ -260,11 +275,16 @@ export function MessageActions({
 		</ToolbarSlot>
 	);
 	const fixedSlot = (node: ReactNode) => <ToolbarSlot fixed>{node}</ToolbarSlot>;
+	const closeMore = () => setMoreOpen(false);
+	const { triggerRef: moreTriggerRef, open: openAllCommands, onMenuCloseAutoFocus } = usePaletteOpener(closeMore);
 
 	return (
 		<div
 			ref={rootRef}
-			className="reader-toolbar relative flex min-w-0 items-center gap-1 text-neutral-600 max-md:flex-1 md:gap-1.5"
+			className={clsx(
+				"reader-toolbar relative flex min-w-0 items-center text-neutral-600 max-md:flex-1 md:gap-1.5",
+				glass ? "gap-1" : "gap-0.5 max-md:justify-end",
+			)}
 		>
 			{/* One row at every width: the actions that do not fit move into "More actions" (use-reader-toolbar-
 			overflow.ts) instead of wrapping onto a second line, which is what growing the header did when this
@@ -282,136 +302,36 @@ export function MessageActions({
 				</span>
 			)}
 
-			<NotesToolbarSlot notes={notes} visible={visibleIds.has("notes")} />
-			{isMobile && (
-				<>
-					{slot(
-						"reply",
-						<Button
-							type="button"
-							variant="ghost"
-							size="roundedSM"
-							aria-label={t("Reply")}
-							disabled={answerDisabled}
-							onClick={() => handleReply("reply")}
-						>
-							<Reply size={iconSize} className="rtl:-scale-x-100" />
-						</Button>,
-					)}
-					{fixedSlot(
-						<Button
-							variant="ghost"
-							size="roundedSM"
-							aria-label={trashLabel}
-							disabled={manageDisabled}
-							onClick={onTrashClick}
-						>
-							<Trash2 size={iconSize} />
-						</Button>,
-					)}
-					{slot(
-						"spam",
-						<Button
-							variant="ghost"
-							size="roundedSM"
-							aria-label={t("Report spam")}
-							disabled={manageDisabled || status === "spam" || direction !== "inbound"}
-							onClick={() => runAction("spam")}
-						>
-							<ShieldAlert size={iconSize} />
-						</Button>,
-					)}
-				</>
-			)}
-			{!isMobile && (
-				<>
-					{/* Zero's labelled "Reply all"; Reply and Forward sit under the message itself. */}
-					{canReplyAll &&
-						slot(
-							"replyAll",
-							<Button
-								type="button"
-								variant="ghost"
-								size="roundedSM"
-								data-labelled
-								disabled={answerDisabled}
-								onClick={() => handleReply("replyAll")}
-							>
-								<ReplyAll size={iconSize} className="rtl:-scale-x-100" />
-								{replyAllLabel}
-							</Button>,
-						)}
-					{slot(
-						"archive",
-						<Tooltip label={shortcutsEnabled ? t("Archive (e)") : t("Archive")}>
-							<Button
-								variant="ghost"
-								size="roundedSM"
-								aria-label={shortcutsEnabled ? t("Archive (e)") : t("Archive")}
-								disabled={manageDisabled || status === "archived"}
-								onClick={() => runAction("archive")}
-							>
-								<Archive size={iconSize} />
-							</Button>
-						</Tooltip>,
-					)}
-					{snoozable &&
-						slot(
-							"snooze",
-							<SnoozeToolbarButton messageId={messageId} snoozable disabled={manageDisabled} iconSize={iconSize} />,
-						)}
-					{slot(
-						"move",
-						<MoveToolbarMenu
-							actions={moveActions}
-							mailboxId={mailboxId}
-							disabled={manageDisabled}
-							iconSize={iconSize}
-							onAction={(action, folderId) => void runAction(action, folderId)}
-						/>,
-					)}
-					{slot(
-						"spam",
-						<Tooltip label={shortcutsEnabled ? t("Report spam (!)") : t("Report spam")}>
-							<Button
-								variant="ghost"
-								size="roundedSM"
-								aria-label={shortcutsEnabled ? t("Report spam (!)") : t("Report spam")}
-								disabled={manageDisabled || status === "spam" || direction !== "inbound"}
-								onClick={() => runAction("spam")}
-							>
-								<ShieldAlert size={iconSize} />
-							</Button>
-						</Tooltip>,
-					)}
-					{slot(
-						"mark",
-						<Tooltip label={read ? t("Mark as unread") : t("Mark as read")}>
-							<Button
-								variant="ghost"
-								size="roundedSM"
-								aria-label={read ? t("Mark as unread") : t("Mark as read")}
-								disabled={disabled}
-								onClick={() => runAction(markAction)}
-							>
-								{read ? <Mail size={iconSize} /> : <MailOpen size={iconSize} />}
-							</Button>
-						</Tooltip>,
-					)}
-				</>
-			)}
-			<Popover.Root
-				open={moreOpen}
-				onOpenChange={(open) => {
-					setSnoozeExpanded(false);
-					setMoreOpen(open);
-				}}
-			>
+			<ReaderTools
+				glass={glass}
+				isMobile={isMobile}
+				shortcutsEnabled={shortcutsEnabled}
+				slot={slot}
+				fixedSlot={fixedSlot}
+				draft={isDraft}
+				answerDisabled={answerDisabled}
+				onReply={(mode) => void handleReply(mode)}
+				messageId={messageId}
+				status={status}
+				manageDisabled={manageDisabled}
+				snoozable={snoozable}
+				onAction={(action) => void runAction(action)}
+				trash={{ forever: canDeleteForever, label: trashLabel, run: onTrashClick }}
+			/>
+			<Popover.Root open={moreOpen} onOpenChange={setMoreOpen}>
 				{fixedSlot(
 					<Tooltip label={moreOpen ? null : t("More actions")}>
 						<Popover.Trigger asChild>
-							<Button type="button" variant="ghost" size="roundedSM" aria-label={t("More actions")} disabled={disabled}>
-								<MoreVertical size={iconSize} />
+							<Button
+								ref={moreTriggerRef}
+								type="button"
+								variant="ghost"
+								size="roundedSM"
+								data-reader-more
+								aria-label={t("More actions")}
+								disabled={disabled}
+							>
+								<MoreVertical size={16} />
 							</Button>
 						</Popover.Trigger>
 					</Tooltip>,
@@ -422,122 +342,44 @@ export function MessageActions({
 						sideOffset={4}
 						collisionPadding={8}
 						aria-label={t("More actions")}
-						className="z-50 max-h-(--radix-popover-content-available-height) w-54 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg has-[[data-snooze-expanded=true]]:w-72"
+						onCloseAutoFocus={onMenuCloseAutoFocus}
+						className="ui-menu z-50 max-h-(--radix-popover-content-available-height) w-54 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg has-[[data-snooze-expanded=true]]:w-72"
 					>
-						<ReaderMoreLeadItems
-							isMobile={isMobile}
+						<ReaderMoreMenu
 							overflowed={overflowed}
-							canReplyAll={canReplyAll}
-							canForward={canForward}
+							messageId={messageId}
+							mailboxId={mailboxId}
+							status={status}
+							direction={direction}
 							read={read}
 							disabled={disabled}
 							answerDisabled={answerDisabled}
 							archiveDisabled={archiveDisabled}
-							spamDisabled={manageDisabled || status === "spam" || direction !== "inbound"}
+							manageDisabled={manageDisabled}
+							canReplyAll={canReplyAll && !isDraft}
+							canForward={canForward && !isDraft}
+							hasUnsubscribeUrl={!!unsubscribeUrl}
+							moveActions={moveActions}
 							onReply={(mode) => {
-								setMoreOpen(false);
+								closeMore();
 								void handleReply(mode);
 							}}
 							onForward={() => {
-								setMoreOpen(false);
+								closeMore();
 								void handleForward();
 							}}
-							onAction={(action) => void runAction(action)}
+							onAction={(action, folderId) => void runAction(action, folderId)}
+							onReportPhishing={() => void reportPhishing()}
+							onUnsubscribe={() => void onUnsubscribe()}
+							onBlock={() => void onBlockContact()}
+							onClose={closeMore}
 						/>
-						<NotesMoreItem notes={notes} overflowed={overflowed("notes")} onSelect={() => setMoreOpen(false)} />
-						{direction === "inbound" && status === "received" && (
-							<SnoozeMenuItem
-								messageId={messageId}
-								expanded={snoozeExpanded}
-								onExpandedChange={setSnoozeExpanded}
-								onSnoozed={() => setMoreOpen(false)}
-							/>
-						)}
-						{direction === "inbound" && (
-							<ReaderSenderItems
-								manageDisabled={manageDisabled}
-								hasUnsubscribeUrl={!!unsubscribeUrl}
-								trashed={status === "trash"}
-								onUnsubscribe={() => void onUnsubscribe()}
-								onBlock={() => void onBlockContact()}
-								onReportPhishing={() => void reportPhishing()}
-							/>
-						)}
-						{onSummarizeMessage && (
-							<button
-								type="button"
-								className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3"
-								onClick={() => {
-									setMoreOpen(false);
-									onSummarizeMessage();
-								}}
-							>
-								<Sparkles className="h-4 w-4" />
-								{t("Summarize this message")}
-							</button>
-						)}
-						{translate && <MessageTranslateItem menu={translate} onClose={() => setMoreOpen(false)} />}
-						<button
-							type="button"
-							className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3"
-							onClick={() => {
-								setMoreOpen(false);
-								setSourceOpen(true);
-							}}
-						>
-							<FileCode2 className="h-4 w-4" />
-							{t("Show original")}
-						</button>
-						<PrintMenuItems print={print} onSelect={() => setMoreOpen(false)} />
-						<hr className="my-1 border-neutral-100" />
-						{moduleSlots.items}
-						<p className="mt-1 px-3 pb-1 pt-2 text-sm font-medium text-neutral-500">{t("Move to")}</p>
-						{moveActions.map((item) => (
-							<button
-								key={item.action}
-								type="button"
-								className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm text-neutral-700 hover:bg-neutral-100 pointer-coarse:py-3 disabled:cursor-not-allowed disabled:text-neutral-400 disabled:hover:bg-transparent"
-								disabled={manageDisabled}
-								onClick={() => void runAction(item.action)}
-							>
-								{createElement(item.icon, { size: 16 })}
-								{item.label}
-							</button>
-						))}
-						{overflowed("move") && (
-							<ToolbarFolderButtons
-								disabled={manageDisabled}
-								mailboxId={mailboxId}
-								onMove={(folderId) => void runAction("folder", folderId)}
-								className={MORE_ITEM_CLASS}
-							/>
-						)}
+						<AllCommandsItem onSelect={openAllCommands} />
 					</Popover.Content>
 				</Popover.Portal>
 			</Popover.Root>
-			{!isMobile &&
-				fixedSlot(
-					<Tooltip label={canDeleteForever ? t("Delete forever") : shortcutsEnabled ? t("Delete (#)") : t("Delete")}>
-						<Button
-							variant="ghost"
-							size="roundedSM"
-							data-tone="danger"
-							aria-label={
-								canDeleteForever ? trashLabel : shortcutsEnabled ? t("Move to trash (#)") : t("Move to trash")
-							}
-							disabled={manageDisabled}
-							onClick={onTrashClick}
-							className={canDeleteForever ? "text-red-600 hover:text-red-700" : undefined}
-						>
-							<Trash2 size={iconSize} />
-						</Button>
-					</Tooltip>,
-				)}
-
 			<MessageSourceDialog messageId={messageId} open={sourceOpen} onOpenChange={setSourceOpen} />
 			{moduleSlots.overlays}
 		</div>
 	);
 }
-
-const iconSize = 16;

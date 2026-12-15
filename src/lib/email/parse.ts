@@ -41,7 +41,7 @@ export type ParsedEmail = {
 };
 
 /** postal-mime's own caps, reported like the preflight's. */
-const LIMIT_ERROR_CODES = new Set(["EMAXNESTINGDEPTH", "EMAXHEADERSIZE", "EMAXPARTCOUNT"]);
+const LIMIT_ERROR_CODES = new Set(["EMAXNESTINGDEPTH", "EMAXHEADERSIZE", "EMAXPARTCOUNT", "EMAXFORWARDEDADDRESSES"]);
 
 /**
  * A message that can never be parsed within `MIME_LIMITS`. Deterministic: retrying only repeats the work, so callers

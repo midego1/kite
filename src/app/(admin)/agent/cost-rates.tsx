@@ -86,7 +86,7 @@ export function CostRates({ form, models, selectedModelIds, setForm }: CostRates
 					return (
 						<div
 							key={model}
-							className="grid gap-2 rounded-xl border border-neutral-200 p-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto]"
+							className="ui-card grid gap-2 rounded-xl border border-neutral-200 p-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto]"
 						>
 							<span className="min-w-0 break-all">{model}</span>
 							<span className="text-neutral-500">
@@ -101,7 +101,7 @@ export function CostRates({ form, models, selectedModelIds, setForm }: CostRates
 					<div
 						key={model}
 						data-testid={`cost-rate-${model}`}
-						className="grid gap-2 rounded-xl border border-neutral-200 p-3 sm:grid-cols-[minmax(0,1fr)_6rem_6rem]"
+						className="ui-card grid gap-2 rounded-xl border border-neutral-200 p-3 sm:grid-cols-[minmax(0,1fr)_6rem_6rem]"
 					>
 						<span className="min-w-0 break-all text-sm">{model}</span>
 						{view.kind === "builtin" ? (

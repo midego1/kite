@@ -12,6 +12,7 @@ import {
 	type LucideIcon,
 } from "lucide-react";
 import { TWO_PANE_VIEWPORT_QUERY } from "@/components/fold-posture-utils";
+import { GlassSwatch } from "@/components/glass/kit/glass-tag";
 import { FOLDERS, unreadCount } from "./home-mailbox-state-utils";
 import type {
 	HomeEmailMeta,
@@ -31,8 +32,7 @@ const ICONS: Record<HomeFolderId | "starred", LucideIcon> = {
 	faq: CircleHelp,
 };
 
-export const FOCUS_RING =
-	"focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1";
+export const FOCUS_RING = "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-glass-indigo";
 
 type SidebarProps = {
 	state: HomeMailboxState;
@@ -70,15 +70,13 @@ function Item({
 					})
 				}
 				aria-current={active ? "page" : undefined}
-				className={`flex h-9 w-full items-center justify-between rounded-lg px-3 text-sm ${FOCUS_RING} ${
-					active ? "bg-neutral-100 font-medium text-neutral-900" : "text-neutral-600 hover:bg-neutral-100"
-				}`}
+				className="home-rail-item"
 			>
-				<span className="flex items-center gap-3">
-					<Icon className="h-4 w-4" aria-hidden="true" />
+				<span className="flex min-w-0 items-center gap-2.5">
+					<Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
 					{label}
 				</span>
-				{count > 0 && <span className="text-xs font-medium text-neutral-600">{count}</span>}
+				{count > 0 && <span className="home-rail-count">{count}</span>}
 			</button>
 		</li>
 	);
@@ -97,61 +95,73 @@ export function HomeSidebar({ state, emails, dispatch, mailbox, footer, menuOnly
 					tabIndex={-1}
 					aria-hidden="true"
 					onClick={() => dispatch({ type: "closeMenu" })}
-					className={`absolute inset-0 z-20 bg-black/30 ${column ? "split:lg:hidden" : ""}`}
+					className={`absolute inset-0 z-20 bg-black/40 ${column ? "split:lg:hidden" : ""}`}
 				/>
 			)}
+			{/* The aside places the rail; the sheet inside it is drawn and the box inside that scrolls. */}
 			<aside
 				aria-label="Folders"
 				data-home-pane="folders"
+				data-menu={state.menuOpen ? "open" : undefined}
 				className={`${
 					state.menuOpen
-						? `absolute inset-y-0 start-0 z-30 flex w-64 max-w-[85%] shadow-2xl ${column ? "split:lg:static split:lg:w-auto split:lg:max-w-none split:lg:shadow-none" : ""}`
+						? `absolute inset-y-0 start-0 z-30 flex w-64 max-w-[85%] ${column ? "split:lg:static split:lg:w-auto split:lg:max-w-none" : ""}`
 						: column
 							? "hidden split:lg:flex"
 							: "hidden"
-				} home-scroll min-h-0 min-w-0 flex-col gap-1 overflow-y-auto border-e border-neutral-200 bg-[#f6f8fc] px-3 py-4`}
+				} min-h-0 min-w-0 flex-col`}
 			>
-				<div className="mb-1 flex items-start justify-between gap-2 px-1">
-					<div className="min-w-0">
-						<p className="text-sm font-semibold text-neutral-900">{mailbox.name}</p>
-						<p className="truncate text-xs text-neutral-500">{mailbox.address}</p>
-					</div>
-					<button
-						type="button"
-						aria-label="Close menu"
-						onClick={() => dispatch({ type: "closeMenu" })}
-						className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-600 pointer-coarse:h-11 pointer-coarse:w-11 ${column ? "split:lg:hidden" : ""} ${FOCUS_RING}`}
-					>
-						<X className="h-4 w-4" aria-hidden="true" />
-					</button>
-				</div>
-				<button
-					type="button"
-					onClick={() => dispatch({ type: "compose", to: "", subject: "" })}
-					className={`my-2 flex h-10 items-center justify-center gap-2 rounded-xl border border-neutral-200 bg-white text-sm font-medium text-neutral-900 shadow-sm hover:bg-neutral-100 ${FOCUS_RING}`}
+				<div
+					data-glass-sheet="far"
+					data-menu={state.menuOpen ? "open" : undefined}
+					className="home-rail flex min-h-0 flex-1 flex-col"
 				>
-					<SquarePen className="h-4 w-4" aria-hidden="true" />
-					New email
-				</button>
-				<p className="px-3 pb-1 text-xs font-medium text-neutral-500">Core</p>
-				<ul className="flex flex-col gap-1">
-					<Item view="inbox" label="Inbox" state={state} emails={emails} dispatch={dispatch} />
-					<Item view="starred" label="Starred" state={state} emails={emails} dispatch={dispatch} />
-				</ul>
-				<p className="px-3 pb-1 pt-3 text-xs font-medium text-neutral-500">Folders</p>
-				<ul className="flex flex-col gap-1">
-					{rest.map((folder) => (
-						<Item
-							key={folder.id}
-							view={folder.id}
-							label={folder.label}
-							state={state}
-							emails={emails}
-							dispatch={dispatch}
-						/>
-					))}
-				</ul>
-				<div className="mt-auto pt-4">{footer}</div>
+					<div className="home-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain rounded-[inherit] p-2.5">
+						<div className="mb-2 flex items-center gap-2">
+							<p className="home-rail-mailbox min-w-0 flex-1">
+								<GlassSwatch color="#7fa2ff" />
+								<span className="min-w-0">
+									<span className="block font-bold">{mailbox.name}</span>
+									<span className="block truncate text-glass-on-dark-2">{mailbox.address}</span>
+								</span>
+							</p>
+							<button
+								type="button"
+								aria-label="Close menu"
+								onClick={() => dispatch({ type: "closeMenu" })}
+								className={`home-rail-close ${column ? "split:lg:hidden!" : ""}`}
+							>
+								<X className="h-4 w-4" aria-hidden="true" />
+							</button>
+						</div>
+						<button
+							type="button"
+							onClick={() => dispatch({ type: "compose", to: "", subject: "" })}
+							className="home-rail-primary"
+						>
+							<SquarePen className="h-4 w-4" aria-hidden="true" />
+							New email
+						</button>
+						<ul className="mt-3 flex flex-col gap-0.5">
+							<Item view="inbox" label="Inbox" state={state} emails={emails} dispatch={dispatch} />
+							<Item view="starred" label="Starred" state={state} emails={emails} dispatch={dispatch} />
+						</ul>
+						<p className="home-rail-label">Folders</p>
+						<ul className="flex flex-col gap-0.5">
+							{rest.map((folder) => (
+								<Item
+									key={folder.id}
+									view={folder.id}
+									label={folder.label}
+									state={state}
+									emails={emails}
+									dispatch={dispatch}
+								/>
+							))}
+						</ul>
+						<div className="mt-auto pt-4">{footer}</div>
+					</div>
+				</div>
 			</aside>
 		</>
 	);

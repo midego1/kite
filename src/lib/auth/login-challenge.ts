@@ -26,7 +26,12 @@ export async function getLoginChallengeUserId(env: CloudflareEnv, token: string)
 	return row?.userId ?? null;
 }
 
-export async function consumeLoginChallenge(env: CloudflareEnv, token: string): Promise<void> {
+/** Deletes the challenge; false when it was already used (or expired and pruned), so only one request completes it. */
+export async function consumeLoginChallenge(env: CloudflareEnv, token: string): Promise<boolean> {
 	const db = getDb(env);
-	await db.delete(loginChallenges).where(eq(loginChallenges.tokenHash, await hashSessionToken(token)));
+	const deleted = await db
+		.delete(loginChallenges)
+		.where(eq(loginChallenges.tokenHash, await hashSessionToken(token)))
+		.returning({ id: loginChallenges.id });
+	return deleted.length > 0;
 }

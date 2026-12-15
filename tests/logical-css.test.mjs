@@ -62,6 +62,7 @@ const ALLOWED = [
 		"src/components/mobile-tab-bar.tsx",
 		"src/components/section-nav-sheet.tsx",
 		"src/components/ui/confirm-dialog.tsx",
+		"src/components/step-up/step-up-dialog.tsx",
 		"src/components/ui/dialog.tsx",
 		"src/components/shortcuts/command-palette.tsx",
 		"src/components/compose/compose-frame.ts",
@@ -81,11 +82,7 @@ const ALLOWED = [
 		reason:
 			"DialogContent centres with a physical left-1/2, and Tailwind puts left after start/end, so the drawer can only undo it physically, per direction",
 	},
-	...[
-		"src/app/home-mailbox.tsx",
-		"src/app/(dashboard)/dashboard-shell.tsx",
-		"src/components/dashboard-section-shell.tsx",
-	].map((file) => ({
+	...["src/app/home-mailbox.tsx", "src/app/(dashboard)/shell-frame.tsx"].map((file) => ({
 		file,
 		token: /^p[lr]-\[env\(safe-area-inset-(?:left|right)\)\]$/,
 		reason: "safe-area insets are physical device edges (a notch), not reading directions",

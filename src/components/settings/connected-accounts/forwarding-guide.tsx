@@ -35,7 +35,7 @@ export const ForwardingGuide = forwardRef<
 			ref={ref}
 			id="forwarding"
 			aria-labelledby="forwarding-guide-title"
-			className="space-y-4 rounded-xl border border-neutral-200 bg-white p-4"
+			className="ui-card space-y-4 rounded-xl border border-neutral-200 bg-white p-4"
 			data-forwarding-guide
 		>
 			<div className="space-y-1">
@@ -70,7 +70,7 @@ export const ForwardingGuide = forwardRef<
 			{target && (
 				<div className="flex flex-wrap items-center gap-2 text-sm">
 					<span className="text-neutral-600">Your Kite address:</span>
-					<code className="rounded bg-neutral-100 px-1.5 py-0.5 text-neutral-900" data-forwarding-address>
+					<code className="settings-code rounded bg-neutral-100 px-1.5 py-0.5 text-neutral-900" data-forwarding-address>
 						{address}
 					</code>
 					<Button
@@ -93,7 +93,7 @@ export const ForwardingGuide = forwardRef<
 						aria-pressed={entry.id === guide.id}
 						onClick={() => onProviderChange(entry.id)}
 						className={cn(
-							"rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600",
+							"ui-chip rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600",
 							entry.id === guide.id
 								? "bg-blue-500 text-[#fff]"
 								: "bg-neutral-100 text-neutral-600 hover:bg-neutral-200 hover:text-neutral-900",
@@ -105,7 +105,7 @@ export const ForwardingGuide = forwardRef<
 			</div>
 			<div className="space-y-3" data-forwarding-provider={guide.id}>
 				{guide.notes.map((note) => (
-					<p key={note} className="text-xs text-[#8a4b0a] dark:text-[#d4a35a]">
+					<p key={note} className="settings-caution text-xs text-[#8a4b0a] dark:text-[#d4a35a]">
 						{note}
 					</p>
 				))}
@@ -114,7 +114,7 @@ export const ForwardingGuide = forwardRef<
 						<li key={step}>
 							{forwardingStepParts(step, address).map((part, index) =>
 								part.address ? (
-									<code key={index} className="rounded bg-neutral-100 px-1 text-neutral-900">
+									<code key={index} className="settings-code rounded bg-neutral-100 px-1 text-neutral-900">
 										{part.text}
 									</code>
 								) : (

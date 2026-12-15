@@ -78,11 +78,11 @@ export function MountFolderPicker({
 					</span>
 				))}
 			</nav>
-			<div className="min-h-32 rounded-lg border border-neutral-200 p-1" aria-busy={state.loading}>
+			<div className="drive-well min-h-32 rounded-lg border border-neutral-200 p-1" aria-busy={state.loading}>
 				{state.loading ? (
 					<p className="px-3 py-2 text-sm text-neutral-500">Loading folders…</p>
 				) : state.error ? (
-					<p className="px-3 py-2 text-sm text-red-600">{state.error}</p>
+					<p className="drive-error px-3 py-2 text-sm text-red-600">{state.error}</p>
 				) : !folders.length ? (
 					<p className="px-3 py-2 text-sm text-neutral-500">No folders here.</p>
 				) : (

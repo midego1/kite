@@ -42,7 +42,7 @@ export function AttentionList({
 				<p
 					role="status"
 					data-testid="all-clear"
-					className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-700"
+					className="ui-card flex items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-700"
 				>
 					<CheckCircle2 className="h-4 w-4 text-green-600" aria-hidden="true" />
 					Nothing needs your attention.

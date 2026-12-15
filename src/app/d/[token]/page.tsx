@@ -69,18 +69,18 @@ function PublicDriveView({
 		<PublicDriveFrame wide>
 			<nav
 				aria-label="Folder path"
-				className="mb-4 flex min-h-10 flex-wrap items-center gap-0.5 text-base text-neutral-500"
+				className="mb-4 flex min-h-10 flex-wrap items-center gap-0.5 text-base text-glass-ink-2"
 			>
 				{path.map((crumb, index) => (
 					<span key={crumb.id} className="flex items-center gap-1">
-						{index > 0 && <ChevronRight size={18} className="text-neutral-500 rtl:-scale-x-100" />}
+						{index > 0 && <ChevronRight size={18} className="rtl:-scale-x-100" />}
 						{index === path.length - 1 ? (
-							<h1 className="px-1.5 py-0.5 font-medium text-neutral-900">{crumb.name}</h1>
+							<h1 className="px-1.5 py-0.5 font-bold text-glass-ink">{crumb.name}</h1>
 						) : (
 							<button
 								type="button"
 								onClick={() => onOpen(crumb.id)}
-								className="flex items-center rounded-md px-1.5 py-0.5 hover:bg-neutral-200/60 hover:text-neutral-900 pointer-coarse:min-h-11"
+								className="flex items-center rounded-md px-1.5 py-0.5 hover:bg-glass-row-hover hover:text-glass-ink pointer-coarse:min-h-11"
 							>
 								{crumb.name}
 							</button>
@@ -88,17 +88,14 @@ function PublicDriveView({
 					</span>
 				))}
 				{isFile && (
-					<a
-						href={publicContentUrl(token, item.id, true)}
-						className="ms-auto inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 pointer-coarse:h-11"
-					>
+					<a href={publicContentUrl(token, item.id, true)} className="glass-btn ms-auto" data-variant="primary">
 						<Download size={16} />
 						Download
 					</a>
 				)}
 			</nav>
 			{isFile ? (
-				<div className="min-h-[70vh] flex-1 rounded-xl border border-neutral-200 bg-[#18181b] p-3">
+				<div className="min-h-[70vh] flex-1 rounded-glass-ctl bg-[#18181b] p-3">
 					<DrivePreviewBody
 						src={publicContentUrl(token, item.id)}
 						downloadHref={publicContentUrl(token, item.id, true)}
@@ -107,13 +104,9 @@ function PublicDriveView({
 					/>
 				</div>
 			) : (
-				<div
-					role="list"
-					aria-label={item.name}
-					className="divide-y divide-neutral-200 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xs"
-				>
+				<div role="list" aria-label={item.name} className="divide-y divide-glass-hair border-t border-glass-hair">
 					{items.length === 0 ? (
-						<p className="p-10 text-center text-sm text-neutral-500">This folder is empty.</p>
+						<p className="p-10 text-center text-sm text-glass-ink-2">This folder is empty.</p>
 					) : (
 						sortPublicItems(items).map((entry) => (
 							<PublicRow key={entry.id} entry={entry} token={token} onOpen={onOpen} />
@@ -128,23 +121,23 @@ function PublicDriveView({
 function PublicRow({ entry, token, onOpen }: { entry: PublicDriveItem; token: string; onOpen: (id: string) => void }) {
 	const { Icon, className } = driveIconFor(entry);
 	return (
-		<div role="listitem" className="flex items-center gap-4 px-4 text-sm hover:bg-neutral-50">
+		<div role="listitem" className="flex items-center gap-4 px-2 text-sm hover:bg-glass-row-hover">
 			<button
 				type="button"
 				onClick={() => onOpen(entry.id)}
 				className="flex min-w-0 flex-1 items-center gap-4 py-3 text-start"
 			>
 				<Icon size={16} className={className} fill={entry.kind === "folder" ? "currentColor" : "none"} />
-				<span className="truncate text-neutral-900">{entry.name}</span>
+				<span className="truncate">{entry.name}</span>
 			</button>
 			{entry.kind === "file" && (
-				<span className="hidden shrink-0 text-neutral-500 sm:block">{formatDriveSize(entry.size)}</span>
+				<span className="hidden shrink-0 text-glass-ink-2 sm:block">{formatDriveSize(entry.size)}</span>
 			)}
 			{entry.kind === "file" && (
 				<a
 					href={publicContentUrl(token, entry.id, true)}
 					aria-label={`Download ${entry.name}`}
-					className="flex shrink-0 items-center justify-center rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
+					className="flex shrink-0 items-center justify-center rounded-lg p-2 text-glass-ink-2 hover:bg-glass-chip-hover hover:text-glass-ink pointer-coarse:h-11 pointer-coarse:w-11"
 				>
 					<Download size={16} />
 				</a>

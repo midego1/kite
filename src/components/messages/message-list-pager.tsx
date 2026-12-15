@@ -52,7 +52,7 @@ const PAGER_BOX = "flex items-center bg-white px-5 text-sm text-neutral-500";
 /** No section label to share a row with: a slim row that stays at the top while the list scrolls. */
 function ListPagerRow({ pager }: { pager: MessageListPagerState }) {
 	return (
-		<div role="listitem" className={clsx(PAGER_BOX, "sticky top-0 z-20 h-8 justify-end")}>
+		<div role="listitem" data-list-bar="" className={clsx(PAGER_BOX, "sticky top-0 z-20 h-8 justify-end")}>
 			<ListPager pager={pager} />
 		</div>
 	);
@@ -86,7 +86,7 @@ export function ListSectionLabel({ section, withPager }: { section: ListSection;
 function StickyPager({ pager }: { pager: MessageListPagerState }) {
 	return (
 		<div role="listitem" className="sticky top-0 z-20 h-0">
-			<div className={clsx(PAGER_BOX, "absolute end-0 top-0 h-8 justify-end")}>
+			<div data-list-bar="" className={clsx(PAGER_BOX, "absolute end-0 top-0 h-8 justify-end")}>
 				<ListPager pager={pager} />
 			</div>
 		</div>

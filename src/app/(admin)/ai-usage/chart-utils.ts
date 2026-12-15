@@ -5,15 +5,15 @@ import { metricValue } from "./utils";
 /** The two stacked parts of each metric's bars, bottom first. Legends and tooltips name them the same way. */
 export const CHART_SERIES: Record<UsageMetric, readonly { label: string; className: string }[]> = {
 	tokens: [
-		{ label: "Input", className: "bg-blue-600" },
-		{ label: "Output", className: "bg-sky-300" },
+		{ label: "Input", className: "admin-bar bg-blue-600" },
+		{ label: "Output", className: "admin-bar-alt bg-sky-300" },
 	],
 	cost: [
-		{ label: "Recorded", className: "bg-blue-600" },
-		{ label: "Estimated", className: "bg-sky-300" },
+		{ label: "Recorded", className: "admin-bar bg-blue-600" },
+		{ label: "Estimated", className: "admin-bar-alt bg-sky-300" },
 	],
 	requests: [
-		{ label: "Succeeded or not recorded", className: "bg-blue-600" },
+		{ label: "Succeeded or not recorded", className: "admin-bar bg-blue-600" },
 		{ label: "Failed", className: "bg-red-500" },
 	],
 };

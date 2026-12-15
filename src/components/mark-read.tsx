@@ -10,7 +10,8 @@ export function MarkAsRead({ messageId }: { messageId: string }) {
 			.then((response) => {
 				if (!response.ok) return;
 				markMessagesReadInCaches([messageId], true);
-				window.dispatchEvent(new Event("kite:messages-changed"));
+				// Says which message was read, so what already counts it (the reader's Newer and Older) need not ask again.
+				window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { readIds: [messageId] } }));
 			})
 			.catch(() => {
 				// silently fail

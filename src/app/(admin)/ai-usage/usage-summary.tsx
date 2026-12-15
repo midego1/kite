@@ -150,7 +150,7 @@ function Meter({
 				<div
 					className={cn(
 						"h-full rounded-full",
-						share >= 100 ? "bg-red-500" : share >= 80 ? "bg-amber-500" : "bg-blue-600",
+						share >= 100 ? "bg-red-500" : share >= 80 ? "bg-amber-500" : "admin-bar bg-blue-600",
 					)}
 					style={{ width: `${share}%` }}
 				/>
@@ -163,7 +163,7 @@ function Meter({
 export function SpendToday({ report }: { report: UsageReport }) {
 	const spend = report.spendToday;
 	return (
-		<section className={cn(CARD_CLASS, "p-5")} aria-labelledby="spend-today-title">
+		<section className={cn(CARD_CLASS, "admin-data p-5")} aria-labelledby="spend-today-title">
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div>
 					<h2 id="spend-today-title" className="text-base font-semibold text-neutral-900">
@@ -215,7 +215,7 @@ export function SpendToday({ report }: { report: UsageReport }) {
 export function UsageOutcomes({ report }: { report: UsageReport }) {
 	const total = report.totals.requests;
 	return (
-		<section className={cn(CARD_CLASS, "p-5")} aria-labelledby="outcomes-title">
+		<section className={cn(CARD_CLASS, "admin-data p-5")} aria-labelledby="outcomes-title">
 			<h2 id="outcomes-title" className="text-base font-semibold text-neutral-900">
 				Outcomes
 			</h2>
@@ -267,10 +267,10 @@ export function UsageOutcomes({ report }: { report: UsageReport }) {
 }
 
 const STATUS_BAR: Record<keyof typeof STATUS_LABELS, string> = {
-	ok: "bg-blue-600",
+	ok: "admin-bar bg-blue-600",
 	failed: "bg-red-500",
 	stopped: "bg-amber-500",
-	running: "bg-sky-300",
+	running: "admin-bar-alt bg-sky-300",
 	interrupted: "bg-orange-400",
 	unrecorded: "bg-neutral-300",
 };

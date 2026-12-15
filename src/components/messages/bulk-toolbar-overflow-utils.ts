@@ -2,6 +2,8 @@ export type OverflowItem = { id: string; width: number };
 
 /** The flex `gap-2` the toolbar's row uses, in pixels; shared with the measurement hook. */
 export const TOOLBAR_GAP_PX = 8;
+/** The tighter `gap-1` of the compact (icons alone) row. */
+export const COMPACT_TOOLBAR_GAP_PX = 4;
 
 /**
  * Which of `items`, in priority order (index 0 highest), fit inside `availableWidth` once `reservedWidth`

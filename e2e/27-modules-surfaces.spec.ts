@@ -5,7 +5,7 @@ import { type FakeModel } from "./support/fake-model-types";
 import { uniqueToken } from "./support/helpers";
 import { createMcpKey, mcpToolNames } from "./support/mcp";
 import { restoreModules, setModuleState, type ModuleId } from "./support/modules";
-import { expectNotFoundPage, expectPaletteCommands, openAccountMenu } from "./support/module-flows";
+import { expectNotFoundPage, expectPaletteCommands } from "./support/module-flows";
 import {
 	CALENDAR_EVENTS,
 	CALENDAR_MCP_TOOLS,
@@ -94,7 +94,6 @@ test("Calendar off then on removes and restores every calendar surface: nav, pag
 		const eventId = await createEvent(rig.api, `Surface ${word}`);
 		try {
 			await offThenOn(rig.api, "calendar", async (on) => {
-				await expectLink(await openAccountMenu(page), "Calendar", on);
 				await page.goto("/inbox");
 				await expectPaletteCommands(page, "calendar", ["Open Calendar", "Go to a date in Calendar"], on);
 				await expectPageState(page, "/calendar", on);
@@ -120,7 +119,7 @@ test("Calendar off then on removes and restores every calendar surface: nav, pag
 	});
 });
 
-test("Booking off then on removes and restores every booking surface: tab, menu link, pages, public routes, API, palette, assistant and webhooks", async ({
+test("Booking off then on removes and restores every booking surface: tab, pages, public routes, API, palette, assistant and webhooks", async ({
 	browser,
 	page,
 }) => {
@@ -131,7 +130,6 @@ test("Booking off then on removes and restores every booking surface: tab, menu 
 				await page.goto("/calendar");
 				const tabs = page.getByRole("navigation", { name: "Calendar sections" });
 				await expect(tabs.getByRole("link")).toHaveText(on ? ["Bookings", "Calendar"] : ["Calendar"]);
-				await expectLink(await openAccountMenu(page), "Booking", on);
 				await page.goto("/inbox");
 				await expectPaletteCommands(page, "booking", ["Open Booking", "Open a booking event type"], on);
 				await expectPageState(page, "/booking", on);
@@ -221,8 +219,6 @@ test("Money Watch off then on removes and restores every finance surface: nav, p
 				await page.goto("/inbox");
 				const sidebar = page.getByRole("navigation").first();
 				await expect(sidebar.locator('a[href="/inbox"]').last()).toBeVisible();
-				if (on) await expect(sidebar.locator('a[href="/finance"]')).toBeVisible();
-				else await expect(sidebar.locator('a[href="/finance"]')).toHaveCount(0);
 				await expectPaletteCommands(page, "money", ["Open Subscriptions", "Add a subscription"], on);
 				await expectPageState(page, "/finance", on);
 				if (on) await expect(page.getByRole("heading", { level: 1, name: "Subscriptions" })).toBeVisible();

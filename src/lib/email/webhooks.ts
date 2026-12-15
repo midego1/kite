@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import type { AppDatabase } from "@/db";
 import { webhookDeliveries, webhooks } from "@/db/schema";
 import { newId } from "@/lib/ids";
+import { isActiveAccount } from "@/lib/auth/account-active";
 import { outboundFetch } from "@/lib/security/outbound-fetch";
 import { assertPublicHttpUrl } from "@/lib/security/outbound-url";
 import { openSetting } from "@/lib/security/secret-box";
@@ -26,6 +27,8 @@ type WebhookRow = typeof webhooks.$inferSelect;
 type DeliveryRow = typeof webhookDeliveries.$inferSelect;
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const ACCOUNT_DISABLED_NOTE = "Account is disabled";
+const WEBHOOK_DISABLED_NOTE = "Webhook is disabled";
 const MAX_RESPONSE_SNIPPET = 500;
 
 /** Exponential backoff, capped at one hour: 1m, 2m, 4m, 8m, 16m... */
@@ -51,6 +54,8 @@ export async function dispatchWebhooks(
 ): Promise<void> {
 	const db = getDb(env);
 	const hooks = await db.select().from(webhooks).where(eq(webhooks.userId, userId));
+	// Webhooks send mail content outside, so they stop with their owner's account.
+	if (!hooks.some((hook) => hook.enabled) || !(await isActiveAccount(db, userId))) return;
 
 	for (const hook of hooks) {
 		if (!hook.enabled) continue;
@@ -94,7 +99,10 @@ async function attemptDelivery(
 	db: AppDatabase,
 	hook: WebhookRow,
 	delivery: PendingDelivery,
+	options?: { scheduled?: boolean },
 ): Promise<WebhookDeliveryStatus> {
+	const refusal = await deliveryRefusal(db, hook, options);
+	if (refusal) return dropDelivery(db, delivery, refusal);
 	if (await dropForDisabledModule(db, delivery, env)) return "failed";
 
 	const attempts = delivery.attempts + 1;
@@ -167,6 +175,28 @@ async function attemptDelivery(
 }
 
 /**
+ * Why a delivery must not call its endpoint: the owner's account is disabled (webhooks send mail content outside),
+ * or a retry was queued before the webhook was switched off. A manual retry is the owner asking for it.
+ */
+async function deliveryRefusal(
+	db: AppDatabase,
+	hook: WebhookRow,
+	options?: { scheduled?: boolean },
+): Promise<string | null> {
+	if (!(await isActiveAccount(db, hook.userId))) return ACCOUNT_DISABLED_NOTE;
+	return options?.scheduled && !hook.enabled ? WEBHOOK_DISABLED_NOTE : null;
+}
+
+/** Ends a delivery without calling the endpoint. The row keeps its payload for a later manual retry. */
+async function dropDelivery(db: AppDatabase, delivery: PendingDelivery, note: string): Promise<"failed"> {
+	await db
+		.update(webhookDeliveries)
+		.set({ status: "failed", error: note, lastAttemptAt: new Date(), nextRetryAt: null })
+		.where(eq(webhookDeliveries.id, delivery.id));
+	return "failed";
+}
+
+/**
  * A delivery of a module's event is not sent while that module is off, and the retry that was waiting for it
  * stops. The row keeps its payload, so a manual retry works once the module is back on.
  */
@@ -208,7 +238,7 @@ async function scheduleRetry(env: CloudflareEnv, deliveryId: string, delaySecond
 
 /** Queue consumer entry point for scheduled retries. */
 export async function processWebhookRetry(env: CloudflareEnv, message: WebhookRetryMessage): Promise<void> {
-	await runDelivery(env, message.deliveryId);
+	await runDelivery(env, message.deliveryId, { scheduled: true });
 }
 
 /**
@@ -218,7 +248,7 @@ export async function processWebhookRetry(env: CloudflareEnv, message: WebhookRe
 export async function runDelivery(
 	env: CloudflareEnv,
 	deliveryId: string,
-	options?: { userId?: string },
+	options?: { userId?: string; scheduled?: boolean },
 ): Promise<{ status: WebhookDeliveryStatus } | null> {
 	const db = getDb(env);
 	const [delivery] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, deliveryId)).limit(1);
@@ -228,7 +258,7 @@ export async function runDelivery(
 	if (!hook) return null;
 	if (options?.userId && hook.userId !== options.userId) return null;
 
-	return { status: await attemptDelivery(env, db, hook, delivery) };
+	return { status: await attemptDelivery(env, db, hook, delivery, { scheduled: options?.scheduled }) };
 }
 
 /** Sends a synthetic event so an operator can verify an endpoint from the UI. */

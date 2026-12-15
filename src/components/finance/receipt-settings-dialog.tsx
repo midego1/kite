@@ -9,6 +9,7 @@ import { SettingRow } from "@/components/ui/page";
 import { Switch } from "@/components/ui/switch";
 import { authFetch } from "@/lib/auth/client";
 import { useT } from "@/lib/i18n/use-t";
+import "@/app/glass-finance.css";
 
 type BackfillStatus = { status: "running" | "done" | "failed"; filed: number; skipped: number; pending: number } | null;
 type ReceiptSettings = { enabled: boolean; backfill: BackfillStatus };
@@ -110,7 +111,7 @@ export function ReceiptSettingsDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="max-w-md">
+			<DialogContent className="max-w-md" data-area="finance">
 				<DialogHeader>
 					<DialogTitle>{t("Keep receipts")}</DialogTitle>
 					<DialogDescription>

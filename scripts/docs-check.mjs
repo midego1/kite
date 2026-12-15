@@ -69,7 +69,7 @@ for (const filename of contractDocs) {
 		if (!Object.hasOwn(packageJson.scripts, match[1])) failures.push(`${filename}: unknown npm command ${match[1]}`);
 	}
 	for (const match of content.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
-		const target = match[1].replace(/^<|>$/g, "").split("#")[0];
+		const target = match[1].replace(/^<|>$/g, "").split(/[?#]/)[0];
 		if (!target || /^[a-z][a-z0-9+.-]*:|^\//i.test(target)) continue;
 		try {
 			await access(path.resolve(repositoryRoot, path.dirname(filename), decodeURIComponent(target)));

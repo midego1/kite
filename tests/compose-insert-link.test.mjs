@@ -12,7 +12,16 @@ const outDir = makeBundleDirectory("kite-insert-link-");
 after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://mail.example.com/" });
-for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Node", "Event"]) {
+for (const key of [
+	"window",
+	"document",
+	"HTMLElement",
+	"HTMLInputElement",
+	"Element",
+	"Node",
+	"Event",
+	"MutationObserver",
+]) {
 	globalThis[key] = key === "window" ? dom.window : dom.window[key];
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;

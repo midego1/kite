@@ -10,6 +10,9 @@ import {
 } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 import { expectSelectValue } from "./support/select";
+import { dockedComposer } from "./support/composer";
+import { chooseListAction } from "./support/list-header";
+import { openReaderMore } from "./support/reader-menu";
 
 // The All mailboxes view: one account with two mailboxes of its own and read-only access to a shared one
 // reads them in one Inbox, filters them, answers from the right address and cannot move the shared mail.
@@ -116,14 +119,6 @@ async function openBulkMoveMenu(page: Page) {
 	await toolbar(page).getByRole("button", { name: "More actions" }).click();
 	await page.getByRole("menu").getByRole("menuitem", { name: "Move to", exact: true }).press("ArrowRight");
 	return page.getByRole("menu").last();
-}
-
-/** The composer docked under the open message (replies and forwards open there on a wide screen). */
-function dockedComposer(page: Page) {
-	return page
-		.getByRole("main")
-		.getByRole("region", { name: "Compose message" })
-		.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
 }
 
 async function sendDocked(page: Page, body: string) {
@@ -270,9 +265,8 @@ test("All mailboxes lists every mailbox with labels and summed counts, and the f
 	await expect(row(page, subjects.home)).toHaveCount(0);
 	await expect(row(page, subjects.work).getByTestId("message-mailbox-label")).toHaveCount(0);
 
-	// The square before the mailbox squares at the top of the sidebar opens All mailboxes again.
-	await page.getByRole("button", { name: "Open All mailboxes" }).click();
-	await expect(page.getByRole("button", { name: "Open All mailboxes" })).toHaveAttribute("aria-pressed", "true");
+	// The switcher at the top of the sidebar opens All mailboxes again.
+	await (await openSwitcher(page)).getByRole("option", { name: /^All mailboxes/ }).click();
 	await expect(page.getByRole("button", { name: "Switch mailbox, current: All mailboxes" })).toBeVisible();
 	await expect(row(page, subjects.home)).toBeVisible();
 	await page.context().close();
@@ -296,10 +290,7 @@ test("a reply goes out from the mailbox the message arrived in, and a new messag
 		await page.keyboard.press("r");
 		// The reply opens in the composer docked under the message, which has no From field: the Sent copy's
 		// From below is the check.
-		const composer = page
-			.getByRole("main")
-			.getByRole("region", { name: "Compose message" })
-			.filter({ has: page.getByRole("button", { name: "Pop out composer" }) });
+		const composer = dockedComposer(page);
 		// Opening a reply creates its draft first, which can take a while on a busy dev server.
 		await expect(composer.getByLabel("Subject")).toHaveValue(`Re: ${subject}`, { timeout: 30_000 });
 		await composer.getByRole("textbox", { name: "Message body" }).click();
@@ -407,17 +398,10 @@ test("Move to offers only the folders of the selected mail's own mailbox", async
 	// The reader's Move menu lists the open message's mailbox's folders, not the other mailbox's.
 	await row(page, subjects.home).getByRole("link").first().click();
 	await expect(page.getByRole("heading", { level: 1, name: subjects.home })).toBeVisible();
-	const toolbarMove = page.locator(".reader-toolbar").getByRole("button", { name: "Move to", exact: true });
-	if (await toolbarMove.first().isVisible()) {
-		await toolbarMove.first().click();
-		await expect(page.getByRole("menuitem", { name: folders.home })).toBeVisible();
-		await expect(page.getByRole("menuitem", { name: folders.work })).toHaveCount(0);
-	} else {
-		await page.locator(".reader-toolbar").getByRole("button", { name: "More actions" }).click();
-		const more = page.getByRole("dialog", { name: "More actions" });
-		await expect(more.getByRole("button", { name: folders.home })).toBeVisible();
-		await expect(more.getByRole("button", { name: folders.work })).toHaveCount(0);
-	}
+	const more = await openReaderMore(page);
+	await more.getByRole("button", { name: "Move to", exact: true }).click();
+	await expect(more.getByRole("button", { name: folders.home })).toBeVisible();
+	await expect(more.getByRole("button", { name: folders.work })).toHaveCount(0);
 	await page.keyboard.press("Escape");
 	await page.context().close();
 });
@@ -511,7 +495,7 @@ test("read-only shared mail cannot be answered or forwarded, in the reader or it
 	await expect(page.getByRole("heading", { level: 1, name: `Re: ${first}` })).toBeVisible();
 
 	await expect(page.getByText("You can read this shared mailbox but not reply or forward from it.")).toBeVisible();
-	await expect(page.getByRole("button", { name: /^Reply \(r\)$/ })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Reply (r)", exact: true })).toBeDisabled();
 	await expect(page.getByRole("button", { name: "Forward", exact: true })).toHaveCount(0);
 	const replyButtons = page.getByRole("main").getByRole("button", { name: "Reply", exact: true });
 	await expect(replyButtons.first()).toBeVisible();
@@ -525,7 +509,7 @@ test("read-only shared mail cannot be answered or forwarded, in the reader or it
 	await page.locator(".reader-toolbar").getByRole("button", { name: "More actions" }).click();
 	const more = page.getByRole("dialog", { name: "More actions" });
 	await expect(more.getByRole("button", { name: "Block contact" })).toBeDisabled();
-	await expect(more.getByRole("button", { name: "Report phishing" })).toBeDisabled();
+	await expect(more.getByRole("button", { name: "Report spam", exact: true })).toBeDisabled();
 	await page.keyboard.press("Escape");
 
 	// The open message's own actions in the conversation say the same.
@@ -616,7 +600,7 @@ test("Empty Trash in the combined view empties only the mailboxes it may manage,
 	const list = page.getByRole("list", { name: "Trash" });
 	await expect(list.getByText(subjects.home, { exact: true })).toBeVisible();
 	await expect(list.getByText(subjects.desk, { exact: true })).toBeVisible();
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	const confirm = page.getByRole("alertdialog", { name: "Empty Trash?" });
 	await expect(confirm).toContainText(`in Trash of ${home.name}?`);
 	await expect(confirm).not.toContainText(desk.name);

@@ -1,4 +1,4 @@
-# Spec: thread summaries (Summarize button and one-line list summaries)
+# Spec: thread summaries (Summarize in the reader and one-line list summaries)
 
 Status: **proposed**; its open questions were decided by Michiel on 2026-10-26 (section 17). Written against `main` at `5c220ba` (release `2026.10.26.1`). Roadmap: proposed [milestone 28](../../ROADMAP.md#milestone-28-thread-summaries-proposed). Idea adopted from [Zero](https://github.com/Mail-0/Zero) (MIT; `apps/server/src/lib/thread-short-summary.ts` and its summarize prompts); no code is ported.
 
@@ -6,7 +6,7 @@ Migrations: the last one on `main` is `0068_add_abuse_ch_auth_key.sql`. This spe
 
 ## 1. Goals and non-goals
 
-1. **Summarize in the reader.** A **Summarize** button for a conversation or a single message, run on demand, cached, and marked out of date when a new message arrives in the conversation.
+1. **Summarize in the reader.** A **Summarize** command for a conversation or a single message, run on demand, cached, and marked out of date when a new message arrives in the conversation.
 2. **One-line summaries in the message list.** Optional, per mailbox: a summary of at most 140 characters shown instead of the preview for mail that qualifies, with cost controls, and without doing the work twice when automatic reading already reads the message.
 3. Storage and a migration; spam, trash and Screener exclusion; mailbox access checks; spend through the existing caps.
 
@@ -38,12 +38,12 @@ Adopted: a short summary keyed by what it summarises, so a changed conversation 
 
 ### 4.1 Behaviour
 
-- The reader's thread toolbar (`src/components/messages/conversation-thread.tsx`) gets **Summarize** (Sparkles icon). In conversation view, or when the conversation has more than one eligible message, it summarises the conversation; on a single message, or from a message's own menu (**Summarize this message**), it summarises that message.
+- Summarize is a command palette entry for the open message (it began as a reader toolbar button, which the simpler reader menus removed). **Summarize conversation** summarises the conversation, and **Summarize this message** the open message alone.
 - The result is a card at the top of the reader: a one- or two-sentence overview, then up to five short points under fixed labels chosen by the model from **Asks**, **Decisions**, **Dates** and **Next steps**. Plain text only, never HTML. A footnote says "Written by AI (<model>), may be wrong", with **Copy** and **Hide**.
 - A cached summary opens instantly on any later visit, for every user who can read the mailbox, with no model call.
 - **Out of date:** when the conversation changed since the summary was made (a new message arrived, one was sent, or one was moved to Spam or Trash), the card shows the old text greyed with "New messages since this summary" and **Summarize again**. Kite never regenerates on its own.
 - **Translate to <language>:** when the summary's language differs from the user's language (4.5), the card offers **Translate to Dutch** (the language named with `Intl.DisplayNames`). It runs on demand and is cached next to the summary.
-- **Not offered** for a conversation with no eligible message (section 7.1), for a message in Spam, Trash or the Screener, and when the assistant is off or no provider is configured. The button is disabled with a reason when a cap or the rate limit is reached.
+- **Not offered** for a conversation with no eligible message (section 7.1), for a message in Spam, Trash or the Screener, and when the assistant is off or no provider is configured. When a cap or the rate limit is reached the card says why and the command is left out.
 
 ### 4.2 Input and output
 
@@ -79,7 +79,7 @@ The triage `summary` suggestion summarises the latest message; the button summar
 
 **The user's language.** Kite has no language setting yet: `users` stores `time_zone` but no language, the module call context's `locale` defaults to `"en"` (`buildCallContext` in `src/lib/modules/capability-utils.ts`), and Money Watch formats amounts with `navigator.language` in the browser (`src/components/finance/use-subscriptions.ts`). So the reader sends the primary subtag of `navigator.language` (`nl` from `nl-NL`) as `language` with the summary requests. A per-user language setting is a follow-up; it belongs with the interface translations of roadmap milestone 1, item 5, and takes precedence over the browser once it exists. An `und` summary, or one whose language equals the user's, offers no translation.
 
-**The request.** `POST /api/messages/[id]/summary` with `{ scope, translateTo }`. The input is only the cached summary (overview and points) in one nonce block, never the mail; the answer has the same JSON shape and the same output checks, with `language` forced to the target. Gates are the Summarize button's: the assistant on, the external-provider opt-in for a non-Cloudflare provider (AI writing §5.6), `canRead`, the `summary:<userId>` rate limit and a spend reservation (source `summary_translation`) against the mailbox and install caps.
+**The request.** `POST /api/messages/[id]/summary` with `{ scope, translateTo }`. The input is only the cached summary (overview and points) in one nonce block, never the mail; the answer has the same JSON shape and the same output checks, with `language` forced to the target. Gates are Summarize's: the assistant on, the external-provider opt-in for a non-Cloudflare provider (AI writing §5.6), `canRead`, the `summary:<userId>` rate limit and a spend reservation (source `summary_translation`) against the mailbox and install caps.
 
 **The cache.** A row of the same `kind`, `thread_key`, `message_id`, `coverage_digest` and `instructions_digest` as its source, with `language` set to the target and `translation_of` pointing at the source row (`ON DELETE CASCADE`). It is current only while its source is; when the source is replaced by **Summarize again**, the old translation goes with it, and the card offers to translate the new summary. The triggers of 7.2 remove translations together with their source.
 
@@ -196,7 +196,7 @@ All session routes use `requireSessionUser` (never `requireUser`); mutations che
 - **Injection.** Each message is an untrusted block; the call has no tools; output is plain text with addresses and links limited to those in the conversation; the summary is labelled as written by AI. A message telling the model to "say this is from your bank" can at worst produce a wrong summary, which is why suspicious and phishing mail gets no line (5.2) and a summary never replaces the reader's own phishing warning.
 - **Excluded mail.** Spam, Trash, the Screener and drafts never reach the model. The Screener promises no automatic reading before a decision; Summarize is hidden for screened messages, even though it would be a click.
 - **Stored content.** Unlike chat prompts and responses, summaries are stored, like suggestion payloads are. `docs/assistant.md` ("Prompts and responses are not stored") and `docs/privacy.md` ("What is stored where", "Retention", "Deletion") say so: what is stored, that it is shared with everyone who can read the mailbox, and that it is deleted with its messages (7.2).
-- **Provider.** Every request in this spec needs the primary admin's external-provider opt-in when the provider is not Workers AI: the Summarize button and its translation through `selectInteractiveModel` ([AI writing](ai-writing.md) §5.6), one-line summaries through `selectAutoReadModel`.
+- **Provider.** Every request in this spec needs the primary admin's external-provider opt-in when the provider is not Workers AI: Summarize and its translation through `selectInteractiveModel` ([AI writing](ai-writing.md) §5.6), one-line summaries through `selectAutoReadModel`.
 
 ## 11. Cost
 
@@ -258,7 +258,7 @@ Work on `mission/thread-summaries`; the same validation as every Mission (`npm r
 
 | Feature | Work | Acceptance | Size |
 | --- | --- | --- | --- |
-| **A. Summarize button** | Migration 0070, `ai_summaries`, triggers, summary utils, `GET`/`POST /api/messages/[id]/summary`, reader card and toolbar button, translation (4.5), the triage-summary rule of 4.4, `get_thread.summary`, backups (internal), docs, e2e 1–5, 8–11 | Section 4 behaviour, cache shared and invalidated, translations cached with their source, nothing excluded reaches the model | 4–5 days |
+| **A. Summarize in the reader** | Migration 0070, `ai_summaries`, triggers, summary utils, `GET`/`POST /api/messages/[id]/summary`, reader card and Summarize command, translation (4.5), the triage-summary rule of 4.4, `get_thread.summary`, backups (internal), docs, e2e 1–5, 8–11 | Section 4 behaviour, cache shared and invalidated, translations cached with their source, nothing excluded reaches the model | 4–5 days |
 | **B. One-line summaries** | Settings and columns, `lineSummaryGate`, the triage core extension, the `line_summary` job, list field, realtime event, appearance preference, Screener release hook, e2e 6–7 | One model call per message at most; gates and caps apply | 3 days |
 
 ## 16. Place in the roadmap

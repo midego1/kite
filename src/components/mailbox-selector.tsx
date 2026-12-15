@@ -2,22 +2,12 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import {
-	Check,
-	ChevronDown,
-	ChevronUp,
-	Inbox,
-	LogOut,
-	Settings,
-	ShieldCheck,
-	UserPlus,
-	UsersRound,
-} from "lucide-react";
+import { Check, ChevronDown, ChevronUp, LogOut, Settings, ShieldCheck, UserPlus, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
 import { useDismissible } from "@/components/use-dismissible";
 import { useMenuAnchor } from "@/components/use-menu-anchor";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
-import { ModuleMenuLinks } from "@/components/modules/module-nav-links";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { ProgressiveAvatarImage } from "@/components/progressive-avatar-image";
 import { isIdentityMailbox } from "@/components/mailbox-provider-utils";
@@ -33,10 +23,9 @@ import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import type { ProfileAvatarChangedDetail, ProfileNameChangedDetail } from "@/lib/profile/types";
 import { MAILBOX_AVATAR_CHANGED_EVENT } from "@/lib/mailboxes/avatar-client";
 import type { MailboxAvatarChangedDetail } from "@/lib/mailboxes/avatar-client-types";
+import { SOURCE_CODE_URL } from "@/lib/source-code";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
-import { ReadingLayoutMenu } from "@/components/reading-layout-menu";
-import { MailboxTourMenuAction } from "@/components/mailbox-tour-dialog";
 import type {
 	AccountAvatarProps,
 	MailboxAccountRowProps,
@@ -126,7 +115,7 @@ function MailboxAccountRow({ mailbox, unread, avatarUrl, onSelect }: MailboxAcco
 	);
 }
 
-/** The menu's last group: Admin (for admins), Add another account and Sign out. */
+/** The menu's last group: Settings, Admin (for admins), Add another account and Sign out. */
 function AccountMenuActions({
 	isAdmin,
 	adminActive,
@@ -141,9 +130,18 @@ function AccountMenuActions({
 	const t = useT();
 	return (
 		<div className="mt-2 overflow-hidden rounded-lg bg-white">
+			<Link
+				href="/settings/account"
+				onClick={() => onNavigate()}
+				className="flex items-center gap-3 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc]"
+			>
+				<Settings size={18} className="text-neutral-600" />
+				{t("Settings")}
+			</Link>
 			{isAdmin && (
 				<Link
 					href="/admin"
+					prefetch={false}
 					onClick={() => onNavigate()}
 					className={`flex items-center gap-3 border-t border-neutral-100 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc] ${adminActive ? "bg-blue-50" : ""}`}
 				>
@@ -155,7 +153,7 @@ function AccountMenuActions({
 			<Link
 				href="/login?add=1"
 				onClick={() => onNavigate()}
-				className="flex items-center gap-3 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc]"
+				className="flex items-center gap-3 border-t border-neutral-100 px-5 py-4 text-sm font-medium text-neutral-800 hover:bg-[#f2f6fc]"
 			>
 				<UserPlus size={18} className="text-neutral-600" />
 				{t("Add another account")}
@@ -169,6 +167,23 @@ function AccountMenuActions({
 				{t("Sign out")}
 			</button>
 		</div>
+	);
+}
+
+/** The AGPL's offer of the source, in sight wherever the account menu is. */
+function SourceCodeLink() {
+	const t = useT();
+	return (
+		<p className="pt-2 text-center">
+			<a
+				href={SOURCE_CODE_URL}
+				target="_blank"
+				rel="noreferrer"
+				className="text-xs text-neutral-600 underline underline-offset-2"
+			>
+				{t("Source code")}
+			</a>
+		</p>
 	);
 }
 
@@ -200,6 +215,7 @@ function AccountTrigger({
 		<button
 			type="button"
 			onClick={onClick}
+			data-rail-ink={inSidebar ? "" : undefined}
 			className={
 				row
 					? "flex w-full items-center gap-2 rounded-lg p-1 pe-2 text-start transition-colors hover:bg-neutral-200/60"
@@ -393,7 +409,7 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 							? ({ "--menu-bottom": `${anchor.bottom}px`, "--menu-max": `${anchor.maxHeight}px` } as CSSProperties)
 							: undefined
 					}
-					className={`absolute end-0 top-14 z-90 data-[placement=sidebar]:fixed data-[placement=sidebar]:start-3 data-[placement=sidebar]:end-auto data-[placement=sidebar]:top-auto data-[placement=sidebar]:bottom-[var(--menu-bottom)] data-[placement=sidebar]:max-h-[var(--menu-max)] data-[placement=sidebar]:z-[200] w-[360px] overflow-hidden rounded-xl border border-neutral-200 bg-[#eef3fb] p-2 shadow-lg shadow-neutral-900/20 max-h-[82vh] overflow-y-auto`}
+					className={`ui-menu absolute end-0 top-14 z-90 data-[placement=sidebar]:fixed data-[placement=sidebar]:start-3 data-[placement=sidebar]:end-auto data-[placement=sidebar]:top-auto data-[placement=sidebar]:bottom-[var(--menu-bottom)] data-[placement=sidebar]:max-h-[var(--menu-max)] data-[placement=sidebar]:z-[200] w-[360px] overflow-hidden rounded-xl border border-neutral-200 bg-[#eef3fb] p-2 shadow-lg shadow-neutral-900/20 max-h-[82vh] overflow-y-auto`}
 				>
 					<div className="rounded-lg bg-white px-5 py-5">
 						<div className="flex items-center gap-4">
@@ -422,25 +438,6 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 							</div>
 							<Check className="h-5 w-5 shrink-0 text-blue-600" />
 						</div>
-						<Link
-							href="/inbox"
-							onClick={() => setOpen(false)}
-							className="mt-4 flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-[#f2f6fc]"
-						>
-							<Inbox size={18} className="text-neutral-600" />
-							{t("Inbox")}
-						</Link>
-						<ModuleMenuLinks placement="mailbox-selector" onNavigate={() => setOpen(false)} />
-						<ModuleMenuLinks placement="account-menu" onNavigate={() => setOpen(false)} />
-						<Link
-							href="/settings/account"
-							onClick={() => setOpen(false)}
-							className="mt-1 flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-[#f2f6fc]"
-						>
-							<Settings size={18} className="text-neutral-600" />
-							{t("Settings")}
-						</Link>
-						<MailboxTourMenuAction onNavigate={() => setOpen(false)} />
 						{otherMailboxes.length > 0 && (
 							<div className="mt-3 border-t border-neutral-100 pt-2">
 								<button
@@ -462,6 +459,7 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 												unread={mailboxCount?.unread ?? 0}
 												avatarUrl={mailboxAvatarUrls[mailbox.id]}
 												onSelect={() => {
+													showOneMailboxAsList();
 													setSelectedMailbox(mailbox);
 													setAllMailboxes(false);
 													setOpen(false);
@@ -472,7 +470,6 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 									})}
 							</div>
 						)}
-						<ReadingLayoutMenu />
 					</div>
 
 					{otherAccounts.length > 0 && (
@@ -508,6 +505,7 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 						onNavigate={() => setOpen(false)}
 						onLogout={logout}
 					/>
+					<SourceCodeLink />
 				</div>
 			)}
 		</div>

@@ -4,8 +4,9 @@ function trimTrailingLineBreaks(value: string): string {
 	return value.replace(/\r?\n$/, "");
 }
 
+/** mboxrd: drops one `>` from every quoted `>*From ` line, the reverse of the export's `quoteMboxBody`. */
 function unescapeMboxBody(value: string): string {
-	return value.replace(/\n>From /g, "\nFrom ");
+	return value.replace(/(^|\n)>(>*From )/g, "$1$2");
 }
 
 export function splitMboxMessages(content: string): string[] {

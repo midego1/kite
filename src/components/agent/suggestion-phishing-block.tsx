@@ -1,18 +1,13 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { CardSuggestion } from "./suggestion-card-types";
-import { announceSuggestionChange, runCardAction } from "./suggestion-card-actions";
-import { runSingleMessageAction } from "@/components/message-actions/utils";
-import { confirmReportPhishing } from "@/components/messages/phishing-report";
-import { announceMessagesLeftView } from "@/components/messages/left-view-utils";
-import { confirmReportSpam } from "@/components/messages/spam-report";
-import toast from "react-hot-toast";
 import { phishingReasonTexts } from "./suggestion-card-utils";
+import { usePhishingActions } from "./use-phishing-actions";
 
-/** The red phishing warning: its reasons in plain words, "Mark as spam", "Report phishing" and "Not phishing". */
+/** The red phishing warning of the For you preview (the reader has its own notice): its reasons in plain words, "Mark as spam", "Report phishing" and "Not phishing". */
 export function PhishingBlock({
 	suggestion,
 	menu,
@@ -24,43 +19,8 @@ export function PhishingBlock({
 	why: ReactNode;
 	onChanged: () => void;
 }) {
-	const [busy, setBusy] = useState(false);
+	const { busy, markSpam, notPhishing, reportPhishing } = usePhishingActions(suggestion, onChanged);
 	const reasons = phishingReasonTexts(suggestion);
-
-	/** Trains the filter like a spam report, so it asks first; the toast's Undo takes the training back too. */
-	async function markSpam() {
-		if (!(await confirmReportSpam(1))) return;
-		setBusy(true);
-		const done = await runCardAction(suggestion, "mark_spam");
-		setBusy(false);
-		if (!done) return;
-		// The message is in Spam now, so a reader showing it from its list closes.
-		announceMessagesLeftView({ kind: "move", ids: [suggestion.messageId] });
-		onChanged();
-	}
-
-	/** Dismisses the warning and trusts the sender, so a model's suspicion alone no longer warns; undoable. */
-	async function notPhishing() {
-		setBusy(true);
-		const done = await runCardAction(suggestion, "not_phishing");
-		setBusy(false);
-		if (done) onChanged();
-	}
-
-	/** No Undo here: the report blocks the sender, and a block cannot be lifted from the app. */
-	async function reportPhishing() {
-		if (!(await confirmReportPhishing(1))) return;
-		setBusy(true);
-		try {
-			await runSingleMessageAction(suggestion.messageId, "phishing");
-			announceSuggestionChange(suggestion);
-			onChanged();
-		} catch {
-			toast.error("Kite could not report this message. Try again.");
-		} finally {
-			setBusy(false);
-		}
-	}
 
 	return (
 		<div

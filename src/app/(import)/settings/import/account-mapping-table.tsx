@@ -37,7 +37,7 @@ export function AccountMappingTable({ plan, kiteFolders, sizes, onChange }: Prop
 	return (
 		<div className="space-y-2">
 			{plan.gmail && (
-				<p className="rounded-lg bg-neutral-50 px-4 py-3 text-xs leading-5 text-neutral-500">
+				<p className="settings-inset rounded-lg bg-neutral-50 px-4 py-3 text-xs leading-5 text-neutral-500">
 					This is a Gmail account. Kite copies All Mail once and files each message by its labels: Inbox, then Sent,
 					then its first label as a Kite folder, otherwise Archive. Drafts are left out.
 				</p>
@@ -66,7 +66,7 @@ export function AccountMappingTable({ plan, kiteFolders, sizes, onChange }: Prop
 					</thead>
 					<tbody>
 						{plan.folders.map((folder, index) => (
-							<tr key={folder.sourceName} className="border-t border-neutral-200 first:border-t-0">
+							<tr key={folder.sourceName} className="settings-rule border-t border-neutral-200 first:border-t-0">
 								<td className="px-3 py-2">
 									<Switch
 										aria-label={`Import ${folder.displayName}`}

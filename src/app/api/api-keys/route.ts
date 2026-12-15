@@ -11,6 +11,7 @@ import { creatableKeyScopes, keyScopesNeedMailbox, refuseDisabledKeyScopes } fro
 import { newId } from "@/lib/ids";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { requireStepUp } from "@/lib/auth/step-up";
 
 const createKeySchema = z.object({
 	name: z.string().trim().min(1).max(100),
@@ -73,6 +74,9 @@ export async function POST(request: Request) {
 	for (const mailboxId of mailboxIds)
 		if (!(await getMailboxAccessLevel(db, user, mailboxId))?.canRead)
 			return NextResponse.json({ error: "Mailbox not found" }, { status: 403 });
+	// A new key outlives this session, so the person proves it is them first (GHSA-rg7w-93gf-m7vg).
+	const stepUp = await requireStepUp(env, request, user);
+	if (stepUp) return stepUp;
 	const id = newId("key");
 	await db.insert(apiKeys).values({
 		id,

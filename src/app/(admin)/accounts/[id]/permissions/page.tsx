@@ -96,14 +96,14 @@ export default function AccountPermissionsPage() {
 		<div className="space-y-6">
 			<PageHeader title="Permissions" description="Control what this account can manage." />
 			{account?.isPrimaryAdmin && (
-				<section className="rounded-xl border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] p-5">
+				<section className="ui-notice ui-notice-warning rounded-xl border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] p-5">
 					<p className="text-sm font-semibold">Primary admin</p>
 					<p className="mt-1 text-sm">
 						This account owns administration and cannot be demoted or disabled. Transfer the role to hand it over.
 					</p>
 				</section>
 			)}
-			<section className="space-y-3 rounded-xl border border-neutral-200 bg-white p-5">
+			<section className="ui-card space-y-3 rounded-xl border border-neutral-200 bg-white p-5">
 				<label htmlFor="account-role" className="block text-sm font-semibold text-neutral-900">
 					Role
 				</label>
@@ -126,7 +126,7 @@ export default function AccountPermissionsPage() {
 						: "Only the primary admin can change roles."}
 				</p>
 			</section>
-			<div className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+			<div className="ui-card overflow-hidden rounded-xl border border-neutral-200 bg-white">
 				<table className="w-full text-start">
 					<thead className={TABLE_HEAD_CLASS}>
 						<tr>
@@ -192,7 +192,7 @@ export default function AccountPermissionsPage() {
 			<ConnectedAccountsSection accountId={id} />
 			<ModuleAccessSection accountId={id} account={account} />
 			{isPrimary && (
-				<section className="space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
+				<section className="ui-card space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
 					<div>
 						<h2 className="text-sm font-semibold text-neutral-900">Transfer primary admin</h2>
 						<p className="mt-1 text-xs text-neutral-500">
@@ -227,13 +227,13 @@ export default function AccountPermissionsPage() {
 			)}
 
 			<Dialog open={transferOpen} onOpenChange={setTransferOpen}>
-				<DialogContent className="w-[min(420px,calc(100vw-32px))]">
+				<DialogContent data-area="admin" className="w-[min(420px,calc(100vw-32px))]">
 					<DialogHeader>
 						<DialogTitle>Transfer primary admin?</DialogTitle>
 						<DialogDescription>You will lose primary admin access and become a regular admin.</DialogDescription>
 					</DialogHeader>
 					{transferTarget && (
-						<div className="flex items-center gap-4 rounded-xl border border-neutral-200 p-4">
+						<div className="ui-card flex items-center gap-4 rounded-xl border border-neutral-200 p-4">
 							<span
 								className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold text-white"
 								style={getAvatarColorStyle(transferTarget.email)}

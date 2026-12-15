@@ -29,6 +29,19 @@ type Decision =
 	| { action: "forward"; forwardTo: string | null; forwardHeaders?: Record<string, string> }
 	| { action: "store"; forwardTo: string | null; forwardHeaders?: Record<string, string> };
 
+/**
+ * JSON with every non-ASCII character as a \u escape. Email Routing hands the Worker decoded header values, and an
+ * HTTP header value must be ASCII: `From: Jürgen Öztürk <…>` would be re-encoded in transit (and fetch throws for
+ * characters above U+00FF, so the message was deferred forever). JSON.parse on the server restores the text, and the
+ * signed string is exactly the one sent (adapted from Mailflare #406).
+ */
+function asciiJson(value: unknown): string {
+	return JSON.stringify(value).replace(
+		/[^\x00-\x7e]/g,
+		(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+	);
+}
+
 export default {
 	async fetch(request: Request) {
 		if (request.method !== "GET" || new URL(request.url).pathname !== "/health")
@@ -55,7 +68,7 @@ export default {
 		const trace = createTraceContext();
 		const raw = await new Response(message.raw).arrayBuffer();
 		// Carries Cloudflare's Authentication-Results, so the server trusts it only with its own signature.
-		const headers = JSON.stringify(Object.fromEntries(message.headers));
+		const headers = asciiJson(Object.fromEntries(message.headers));
 		let decision: Decision;
 		try {
 			const serverUrl = env.KITE_URL ?? env.MAILFLARE_URL;

@@ -257,6 +257,7 @@ function AdminLink({ label }: { label: string }) {
 	return (
 		<Link
 			href="/admin"
+			prefetch={false}
 			className="inline-flex h-7 shrink-0 items-center rounded-lg px-2 text-xs underline underline-offset-2 hover:bg-current/10"
 		>
 			{label}

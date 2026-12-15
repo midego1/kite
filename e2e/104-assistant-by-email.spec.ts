@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { openAssistant } from "./support/assistant";
 
 const domain = {
 	id: "dom-assistant",
@@ -189,9 +190,7 @@ for (const variant of [
 			localStorage.setItem("kite-theme", theme);
 		}, variant);
 		await page.goto("/inbox");
-		const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-		await expect(toggle).toBeVisible();
-		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+		await openAssistant(page);
 		const panel = page.getByRole("region", { name: "Email assistant" });
 		await panel.getByRole("button", { name: "Assistant settings" }).click();
 		await expect(panel.getByText("Assistant by email")).toBeVisible();
@@ -219,9 +218,7 @@ test("an address refused at the five-address limit shows the reason, not a sent-
 	);
 	await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
 	await page.goto("/inbox");
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	await expect(toggle).toBeVisible();
-	if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+	await openAssistant(page);
 	const panel = page.getByRole("region", { name: "Email assistant" });
 	await panel.getByRole("button", { name: "Assistant settings" }).click();
 	await panel.getByLabel("New address").fill("extra@phone.test");

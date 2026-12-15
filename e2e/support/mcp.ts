@@ -1,4 +1,5 @@
 import { expect, type APIRequestContext } from "@playwright/test";
+import { confirmIdentity } from "./helpers";
 
 export type JsonRpcResponse = {
 	id: number;
@@ -56,6 +57,7 @@ export async function createMcpKey(
 	scopes: string[],
 	mailboxIds: string[],
 ): Promise<{ id: string; key: string }> {
+	await confirmIdentity(api);
 	const response = await api.post("/api/agent/mcp-keys", { data: { name, mailboxIds, scopes } });
 	expect(response.status(), await response.text()).toBe(200);
 	return (await response.json()) as { id: string; key: string };

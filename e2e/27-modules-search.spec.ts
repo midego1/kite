@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { uniqueToken } from "./support/helpers";
+import { confirmIdentity, uniqueToken } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
 import {
 	createEvent,
@@ -83,6 +83,7 @@ test("search needs a session: signed-out and key-only requests answer 401", asyn
 	const created: string[] = [];
 	try {
 		expect((await anonymous.get("/api/search?q=anything")).status()).toBe(401);
+		await confirmIdentity(api);
 		const key = await api.post("/api/api-keys", {
 			data: { name: "E2E search key", mailboxIds: [], scopes: ["calendar:read"] },
 		});

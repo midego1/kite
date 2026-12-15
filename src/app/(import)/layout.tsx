@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { DashboardSectionShell } from "@/components/dashboard-section-shell";
+import { SectionShell } from "@/app/(dashboard)/shell-frame";
 import { SectionLayout } from "@/components/settings/section-layout";
 import { requireModulePage } from "@/lib/modules/route-guard";
+import "@/components/settings/glass-settings.css";
 
 export const dynamic = "force-dynamic";
 
@@ -12,8 +13,8 @@ export const dynamic = "force-dynamic";
 export default async function ImportLayout({ children }: { children: ReactNode }) {
 	await requireModulePage("import");
 	return (
-		<DashboardSectionShell>
+		<SectionShell>
 			<SectionLayout mode="settings">{children}</SectionLayout>
-		</DashboardSectionShell>
+		</SectionShell>
 	);
 }

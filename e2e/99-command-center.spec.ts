@@ -82,6 +82,13 @@ for (const style of ["kite", "lavender", "classic"] as const) {
 				const body = (await response.json()) as Record<string, unknown>;
 				await route.fulfill({ response, json: { ...body, aiErrors: { recent: 3, capped: false } } });
 			});
+			// The empty accounts card is read here too, whatever accounts earlier specs on this server connected.
+			await page.route("**/api/external-accounts", async (route) => {
+				if (route.request().method() !== "GET") return route.continue();
+				await route.fulfill({
+					json: { accounts: [], refusal: null, refusalText: null, presets: [], migrationPending: false },
+				});
+			});
 			await openInbox(page);
 			await expect(page.locator("html")).toHaveAttribute("data-style", style);
 			await expect(page.locator("html")).toHaveClass(theme === "dark" ? /dark/ : /^(?!.*dark)/);

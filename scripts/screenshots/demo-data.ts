@@ -74,6 +74,11 @@ const EVENTS = [
 	{ day: 2, start: "15:00", end: "16:30", title: "Quarterly metrics review", color: "orange" },
 	{ day: 3, start: "10:00", end: "11:30", title: "Offsite planning", color: "rose" },
 	{ day: 4, start: "14:00", end: "15:00", title: "Release check-in", color: "blue" },
+	{ day: 0, start: "10:30", end: "12:00", title: "Beta invites go out", color: "emerald" },
+	{ day: 1, start: "14:00", end: "15:00", title: "1:1 with Sofia", color: "violet" },
+	{ day: 2, start: "10:00", end: "11:00", title: "Support rota", color: "blue" },
+	{ day: 3, start: "13:00", end: "14:00", title: "Lunch with Tailspin", color: "orange" },
+	{ day: 4, start: "10:00", end: "11:30", title: "Demo for Woodgrove", color: "rose", location: "Video call" },
 ];
 
 /** Drive folders and files; the bytes are filler, only names, types and sizes show. */
@@ -202,6 +207,34 @@ export const SENDER_AUTH_MAIL = {
 	html: `<p>Hello,</p><p>Your invoice for December is attached. Thanks for your business.</p>`,
 };
 
+/** A mailing-list mail that also fails sender authentication, so the reader's one notice has two things to say. */
+export const ONE_NOTICE_MAIL = {
+	from: `"Northwind Offers" <offers@northwind-offers.test>`,
+	subject: "Your reward points expire on Friday",
+	html: `<p>Hello,</p><p>You have 4,200 reward points waiting. Use them before Friday to keep them.</p><p>Kind regards,<br>The Northwind team</p>`,
+};
+
+export async function seedOneNoticeDemo(): Promise<void> {
+	const api = await apiContext(STORAGE_STATE);
+	const found = await api.get(`/api/messages?${new URLSearchParams({ q: ONE_NOTICE_MAIL.subject, limit: "20" })}`);
+	const { messages: existing } = (await found.json()) as { messages: { subject?: string }[] };
+	if (!existing.some((message) => message.subject === ONE_NOTICE_MAIL.subject)) {
+		await postInbound(api, {
+			...ONE_NOTICE_MAIL,
+			to: `"Support" <${SUPPORT_ADDRESS}>`,
+			text: plainText(ONE_NOTICE_MAIL.html),
+			headers: {
+				"Authentication-Results":
+					"mx.cloudflare.net; spf=fail smtp.mailfrom=bounce@northwind-offers.test; dkim=fail header.d=northwind-offers.test; dmarc=fail header.from=northwind-offers.test policy.dmarc=none",
+				"List-Id": "Northwind Offers <offers.northwind-offers.test>",
+				"List-Unsubscribe": "<https://northwind-offers.test/unsubscribe?u=demo>",
+			},
+		});
+		await waitForMessage(api, ONE_NOTICE_MAIL.subject);
+	}
+	await api.dispose();
+}
+
 /** A newsletter with a list name and an unsubscribe link, for the reader's mailing-list notice. */
 export const MAILING_LIST_MAIL = {
 	from: `"Northwind Weekly" <news@northwind-weekly.test>`,
@@ -284,6 +317,11 @@ async function deliverOnce(
 
 /** Posts the demo mail, shared mailboxes and calendar events into the isolated e2e server. */
 export async function seedDemoData(): Promise<void> {
+	await seedDemoDataWith(async () => {});
+}
+
+/** The same, with more mail delivered before the conversation, so the conversation still leads the list. */
+export async function seedDemoDataWith(beforeThread: (api: APIRequestContext) => Promise<void>): Promise<void> {
 	const api = await apiContext(STORAGE_STATE);
 	// A server kept across runs (E2E_REUSE_SERVER=1) already holds the demo data; seeding it twice would double it.
 	const seeded = await api.get(`/api/messages?${new URLSearchParams({ q: THREAD[0]!.subject, limit: "1" })}`);
@@ -294,14 +332,6 @@ export async function seedDemoData(): Promise<void> {
 		await api.dispose();
 		return;
 	}
-	for (const mail of MAIL) {
-		await postInbound(api, { ...mail, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
-		await waitForMessage(api, mail.subject);
-	}
-	for (const mail of THREAD) {
-		await postInbound(api, { ...mail, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
-		await waitForMessage(api, mail.subject === THREAD[0]!.subject ? mail.subject : `Re: ${THREAD[0]!.subject}`);
-	}
 	const { domains } = (await (await api.get("/api/domains")).json()) as { domains: { id: string }[] };
 	for (const [localPart, displayName] of [
 		["hello", "Hello"],
@@ -311,6 +341,21 @@ export async function seedDemoData(): Promise<void> {
 			data: { domainId: domains[0]!.id, localPart, displayName, type: "shared" },
 		});
 		expect(response.ok(), await response.text()).toBe(true);
+	}
+	for (const mail of MAIL) {
+		await postInbound(api, { ...mail, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
+		await waitForMessage(api, mail.subject);
+	}
+	await beforeThread(api);
+	// A reply joins a conversation only from someone already in it, or with a passing sender check; Daniel is neither
+	// without one.
+	const headers = {
+		"Authentication-Results":
+			"mx.cloudflare.net; spf=pass smtp.mailfrom=northwind.test; dkim=pass header.d=northwind.test; dmarc=pass header.from=northwind.test",
+	};
+	for (const mail of THREAD) {
+		await postInbound(api, { ...mail, headers, to: `"Support" <${SUPPORT_ADDRESS}>`, text: plainText(mail.html) });
+		await waitForMessage(api, mail.subject === THREAD[0]!.subject ? mail.subject : `Re: ${THREAD[0]!.subject}`);
 	}
 	await seedCalendar(api);
 	await seedDrive(api);

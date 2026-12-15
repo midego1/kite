@@ -180,7 +180,10 @@ export function AccountFormDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] w-[min(560px,calc(100vw-32px))] overflow-y-auto">
+			<DialogContent
+				data-area="settings"
+				className="max-h-[calc(100vh-4rem)] w-[min(560px,calc(100vw-32px))] overflow-y-auto"
+			>
 				<DialogHeader>
 					<DialogTitle>{editing ? `Edit ${account.address}` : "Connect an account"}</DialogTitle>
 					<DialogDescription>
@@ -229,7 +232,7 @@ export function AccountFormDialog({
 					{error && (
 						<p
 							role="alert"
-							className="rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 px-4 py-3 text-sm text-[#b91c1c] dark:text-[#f19999]"
+							className="ui-notice ui-notice-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 px-4 py-3 text-sm text-[#b91c1c] dark:text-[#f19999]"
 						>
 							{error}
 						</p>
@@ -405,7 +408,7 @@ function SecuritySelect({
 
 function ServerFields({ form, setForm }: FieldsProps) {
 	return (
-		<div className="space-y-3 rounded-lg bg-neutral-50 p-3">
+		<div className="settings-inset space-y-3 rounded-lg bg-neutral-50 p-3">
 			<div className="grid gap-3 md:grid-cols-[1fr_90px_130px]">
 				<div className="space-y-2">
 					<Label htmlFor="external-imap-host">IMAP server</Label>

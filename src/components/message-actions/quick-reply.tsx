@@ -1,6 +1,7 @@
 "use client";
 
 import { Reply } from "lucide-react";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { useCompose } from "@/components/compose/compose-context";
 import { useInlineComposerHost } from "@/components/compose/inline-composer-host";
 import type { Message } from "@/hooks/types";
@@ -36,6 +37,7 @@ export function QuickReply({ name, message, body, ownAddress, ownAddresses }: Qu
 		messageMeta: message,
 	});
 	const { collapsed, openDraftComposer } = useCompose();
+	const glass = useGlassInbox();
 	const host = useInlineComposerHost();
 	// A reply to this message collapsed with Esc in this reader picks up where it was left.
 	const resume =
@@ -53,6 +55,8 @@ export function QuickReply({ name, message, body, ownAddress, ownAddresses }: Qu
 			</p>
 		);
 	}
+	// The glass reader has its reply row under the message instead (message-reply-buttons.tsx).
+	if (glass) return null;
 	return (
 		<div className="shrink-0 border-t border-neutral-200 bg-white px-3 py-3 sm:px-6">
 			<button

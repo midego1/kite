@@ -31,7 +31,7 @@ const FILTERS: { value: StatusFilter; label: string }[] = [
 function Section({ id, title, count, children }: { id: string; title: string; count: number; children: ReactNode }) {
 	return (
 		<section aria-labelledby={`finance-section-${id}`} data-finance-section={id}>
-			<h2 id={`finance-section-${id}`} className="mb-2 px-1 text-xs font-medium text-neutral-500">
+			<h2 id={`finance-section-${id}`} className="money-label mb-2 px-1 text-xs font-medium text-neutral-500">
 				{title} <span className="font-normal text-neutral-500">{count}</span>
 			</h2>
 			<ul className={`divide-y divide-neutral-200 overflow-hidden ${CARD_CLASS}`}>{children}</ul>
@@ -62,7 +62,7 @@ function EndedSection({
 					aria-expanded={expanded}
 					disabled={filter === "ended"}
 					onClick={() => setOpen((current) => !current)}
-					className="flex items-center gap-1 rounded text-xs font-medium text-neutral-500 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+					className="money-label flex items-center gap-1 rounded text-xs font-medium text-neutral-500 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
 				>
 					<ChevronDown aria-hidden className={cn("h-4 w-4 transition-transform", !expanded && "-rotate-90")} />
 					Cancelled and expired <span className="font-normal text-neutral-500">{items.length}</span>

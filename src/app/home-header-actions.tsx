@@ -4,7 +4,6 @@ import Link from "next/link";
 import { getHomeActions } from "./utils";
 import { HomeAccountMenu } from "./home-account-menu";
 import { useHomeAuth } from "./home-auth";
-import { ctaGhost, ctaPrimary } from "./home-ui";
 
 /**
  * The chrome's account buttons: Sign in and Deploy to Cloudflare for a visitor, Open dashboard and the account
@@ -16,7 +15,7 @@ export function HomeHeaderActions() {
 		const [dashboard] = getHomeActions(true);
 		return (
 			<>
-				<Link href={dashboard.href} className={ctaPrimary}>
+				<Link href={dashboard.href} className="glass-btn" data-variant="primary">
 					{dashboard.label}
 				</Link>
 				<HomeAccountMenu user={user} />
@@ -28,13 +27,20 @@ export function HomeHeaderActions() {
 		<>
 			{getHomeActions(false).map((action) =>
 				action.external ? (
-					<a key={action.href} href={action.href} target="_blank" rel="noopener noreferrer" className={ctaPrimary}>
+					<a
+						key={action.href}
+						href={action.href}
+						target="_blank"
+						rel="noopener noreferrer"
+						className="glass-btn"
+						data-variant="primary"
+					>
 						<span>
 							Deploy<span className="sr-only sm:not-sr-only">{" to Cloudflare"}</span>
 						</span>
 					</a>
 				) : (
-					<Link key={action.href} href={action.href} className={ctaGhost}>
+					<Link key={action.href} href={action.href} className="glass-btn">
 						{action.label}
 					</Link>
 				),

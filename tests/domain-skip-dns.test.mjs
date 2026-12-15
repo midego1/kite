@@ -21,6 +21,7 @@ await build({
 			export { getDomainProvisioningError } from "./src/lib/domains/errors.ts";
 			export { resolveInboundAddress } from "./src/lib/email/routing.ts";
 			export { createDb } from "./src/db/index.ts";
+			export { isRelatedHostname } from "./src/lib/domains/ownership-utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "skip-dns-entry.ts",
@@ -221,4 +222,41 @@ test("adoptCloudflareZone refuses a zone claimed by another account and reports 
 		Response.json({ success: false, result: null, errors: [{ code: 10000, message: "Authentication error" }] });
 	await assert.rejects(kite.adoptCloudflareZone(env, domain), { code: "ZONE_LOOKUP_FAILED", status: 502 });
 	assert.equal((await kite.getDomainForUser(env, "user-1", domain.id)).zoneId, "manual");
+});
+
+// A parent or subdomain shares the zone and its DNS, so it stays with one account (adapted from Mailflare 1b3369a6).
+test("isRelatedHostname matches a domain, its parents and its subdomains only", () => {
+	assert.equal(kite.isRelatedHostname("mail.example.test", "example.test"), true);
+	assert.equal(kite.isRelatedHostname("example.test", "a.b.example.test"), true);
+	assert.equal(kite.isRelatedHostname("Example.Test", "example.test"), true);
+	assert.equal(kite.isRelatedHostname("myexample.test", "example.test"), false);
+	assert.equal(kite.isRelatedHostname("other.example.test", "mine.example.test"), false);
+});
+
+test("a parent or subdomain of another account's domain cannot be added or adopted", async (t) => {
+	const env = {
+		DB: await database(
+			t,
+			"INSERT INTO domains (id, user_id, hostname, zone_id, created_at) VALUES ('dom-other', 'user-2', 'team.example.test', 'manual', 1);",
+		),
+	};
+	await assert.rejects(kite.addSkippedDomainForUser(env, "user-1", "example.test"), /parent domain or subdomain/);
+	await assert.rejects(
+		kite.addSkippedDomainForUser(env, "user-1", "eu.team.example.test"),
+		/parent domain or subdomain/,
+	);
+	await assert.rejects(kite.addDomainForUser(env, "user-1", "mail.team.example.test"), /parent domain or subdomain/);
+	assert.ok(await kite.addSkippedDomainForUser(env, "user-2", "eu.team.example.test"), "the same account may add one");
+	assert.ok(await kite.addSkippedDomainForUser(env, "user-1", "sales.example.test"), "a sibling is unrelated");
+
+	// A domain added before the rule existed is still refused when Cloudflare setup adopts its zone.
+	env.DB.db.exec(
+		"INSERT INTO domains (id, user_id, hostname, zone_id, dns_skipped, created_at) VALUES ('dom-mine', 'user-1', 'example.test', 'manual', 1, 1);",
+	);
+	const domain = await kite.getDomainForUser(env, "user-1", "dom-mine");
+	stubZoneLookup(t, () => zonesAnswer([{ id: "zone-9", name: "example.test" }]));
+	await assert.rejects(kite.adoptCloudflareZone({ ...env, CF_TOKEN: "token" }, domain), {
+		code: "ZONE_CLAIMED",
+		status: 409,
+	});
 });

@@ -17,7 +17,7 @@ const NOTICE_SIZE_CLASS = {
 
 /** The classes of a notice box: its tone and its size. */
 export function noticeClass(tone: NoticeTone, compact = false): string {
-	return `${NOTICE_SIZE_CLASS[compact ? "compact" : "page"]} ${NOTICE_TONE_CLASS[tone]}`;
+	return `ui-notice ui-notice-${tone} ${NOTICE_SIZE_CLASS[compact ? "compact" : "page"]} ${NOTICE_TONE_CLASS[tone]}`;
 }
 
 /** Errors interrupt the screen reader; everything else waits for a pause. */

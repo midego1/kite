@@ -8,7 +8,7 @@ import { hasAdminAccount } from "@/lib/auth/setup";
 import { requireSetupToken } from "@/lib/auth/setup-token";
 import { SESSION_COOKIE } from "@/lib/auth/session";
 import { newId } from "@/lib/ids";
-import { firstRunRegisterSchema } from "@/lib/validators";
+import { firstRunRegisterSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { addDomainForUser, addSkippedDomainForUser } from "@/lib/domains/service";
 import { rollbackDomainProvisioning } from "@/lib/domains/rollback";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
@@ -57,7 +57,8 @@ export async function POST(request: Request) {
 	}
 	const firstRunParsed = firstRunRegisterSchema.safeParse(body);
 	if (!firstRunParsed.success) {
-		return NextResponse.json({ error: firstRunParsed.error.flatten() }, { status: 400 });
+		const error = refusedPlusTag(firstRunParsed.error) ? PLUS_TAG_MESSAGE : firstRunParsed.error.flatten();
+		return NextResponse.json({ error }, { status: 400 });
 	}
 	if (!(await verifyTurnstileToken(env, request, (body as Record<string, unknown>).turnstileToken))) {
 		return NextResponse.json({ error: "Verification failed. Please try again." }, { status: 400 });

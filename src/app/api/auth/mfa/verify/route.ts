@@ -14,6 +14,11 @@ import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { recordAuthActivity } from "@/lib/auth/activity";
 import { consumeLoginChallenge, getLoginChallengeUserId } from "@/lib/auth/login-challenge";
 import { verifySecondFactor } from "@/lib/auth/mfa";
+import {
+	clearSecondFactorAttempt,
+	reserveSecondFactorAttempt,
+	SECOND_FACTOR_WINDOW_SECONDS,
+} from "@/lib/auth/second-factor-attempts";
 
 /** Second step of a login: trade a challenge plus a TOTP or recovery code for a session. */
 export async function POST(request: Request) {
@@ -29,7 +34,7 @@ export async function POST(request: Request) {
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
-	// Codes are six digits; the login limiter is what stops brute force.
+	// The per-IP login limiter slows guessing; the per-account attempt limit below caps it.
 	if (!(await allowLoginAttempt(env, request))) {
 		return NextResponse.json(
 			{ error: "Too many attempts. Try again shortly." },
@@ -46,12 +51,23 @@ export async function POST(request: Request) {
 	if (!user || user.disabled) {
 		return NextResponse.json({ error: "Account disabled" }, { status: 403 });
 	}
+	const attempt = await reserveSecondFactorAttempt(env, user.id, request);
+	if (!attempt) {
+		return NextResponse.json(
+			{ error: "Too many wrong codes. Try again later." },
+			{ status: 429, headers: { "Retry-After": String(SECOND_FACTOR_WINDOW_SECONDS) } },
+		);
+	}
 	const method = await verifySecondFactor(env, user, parsed.data.code);
 	if (!method) {
 		return NextResponse.json({ error: "That code did not match" }, { status: 401 });
 	}
+	await clearSecondFactorAttempt(env, attempt);
 
-	await consumeLoginChallenge(env, parsed.data.challengeToken);
+	// Two requests with the same challenge and code would otherwise both get a session.
+	if (!(await consumeLoginChallenge(env, parsed.data.challengeToken))) {
+		return NextResponse.json({ error: "This sign-in attempt has expired. Start again." }, { status: 401 });
+	}
 	const token = await createSession(env, user.id);
 	await recordAuthActivity(env, { action: "auth.login", userId: user.id, request });
 	await recordAuthActivity(env, { action: "auth.mfa_verified", userId: user.id, request });

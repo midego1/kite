@@ -309,6 +309,81 @@ test("a backup of several thousand messages restores from storage in pages and b
 	assert.ok(bytesRead <= document.byteLength * 2, `${bytesRead} of ${document.byteLength}`);
 });
 
+/**
+ * A backup whose bounced addresses name a report that is in it and one that is not (it arrived while the backup was
+ * being read): the first link is kept, the second dropped, so the restore never fails on the foreign key.
+ */
+async function backupWithReports(t) {
+	const db = new lib.SqliteDatabase(":memory:");
+	t.after(() => db.db.close());
+	await lib.applyMigrations(db, join(root, "drizzle/migrations"));
+	db.db.exec(`
+		INSERT INTO users (id, email, password_hash, name, role, is_primary_admin, created_at) VALUES ('owner', 'owner@example.com', 'hash', 'Owner', 'admin', 1, 1);
+		INSERT INTO domains (id, user_id, hostname, zone_id, status, created_at) VALUES ('domain-1', 'owner', 'example.com', 'zone-1', 'active', 1);
+		INSERT INTO mailboxes (id, user_id, domain_id, local_part, type, created_at) VALUES ('mailbox-a', 'owner', 'domain-1', 'alex', 'personal', 1);
+	`);
+	const insert = db.db.prepare(
+		"INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, created_at) VALUES (?, 'owner', 'mailbox-a', 'inbound', 'mailer-daemon@outside.test', 'alex@example.com', 'Undelivered', 'received', ?)",
+	);
+	for (let index = 0; index < 12; index++) insert.run(`report-${index}`, index);
+	db.db.exec(`
+		INSERT INTO email_suppressions (id, user_id, address, reason, report_message_id, created_at, updated_at) VALUES
+			('sup-kept', 'owner', 'gone@outside.test', 'bounce', 'report-7', 1, 1),
+			('sup-late', 'owner', 'late@outside.test', 'complaint', 'report-7', 1, 1),
+			('sup-none', 'owner', 'none@outside.test', 'bounce', NULL, 1, 1);
+	`);
+	const document = JSON.parse(decoder.decode(await lib.exportDatabaseRecords(db)));
+	document.tables.email_suppressions.find((row) => row.id === "sup-late").report_message_id = "report-missing";
+	db.db.exec("DELETE FROM email_suppressions; DELETE FROM messages");
+	return { db, bytes: encoder.encode(JSON.stringify(document)) };
+}
+
+const reportLinks = (db) => db.db.prepare("SELECT id, report_message_id FROM email_suppressions ORDER BY id").all();
+const KEPT_LINKS = [
+	{ id: "sup-kept", report_message_id: "report-7" },
+	{ id: "sup-late", report_message_id: null },
+	{ id: "sup-none", report_message_id: null },
+];
+
+test("a restore keeps a bounced address's report message when it restores that message too, and drops it otherwise", async (t) => {
+	const { db, bytes } = await backupWithReports(t);
+	const prepared = await lib.prepareDatabaseRestore(db, bytes);
+	assert.deepEqual(prepared.reportMessageIds.sort(), ["report-7", "report-missing"]);
+	// The deletes and the kept rows have batches of their own; every restored row goes in one batch between them, so
+	// the messages are not committed yet when the bounced addresses are written.
+	const writer = new lib.RestoreBatchWriter(db);
+	assert.equal(await lib.executeDatabaseRestore(db, prepared, { writer }), null);
+	assert.equal(writer.committedBatches, 3);
+	assert.deepEqual(reportLinks(db), [...KEPT_LINKS]);
+});
+
+test("a restore continued call after call finds the report messages an earlier call committed", async (t) => {
+	const { db, bytes } = await backupWithReports(t);
+	const prepared = await lib.prepareDatabaseRestore(db, bytes);
+	let from;
+	let calls = 0;
+	// Every call stops after one step, so the bounced addresses are written by a call that never saw the messages.
+	do {
+		const writer = new lib.RestoreBatchWriter(db, { maxStatements: 1, maxBytes: 500_000 });
+		from = await lib.executeDatabaseRestore(db, prepared, { writer, from, deadline: 0 });
+		calls++;
+	} while (from && calls < 1000);
+	assert.equal(from, null);
+	assert.ok(calls > 3, `${calls} calls`);
+	assert.deepEqual(reportLinks(db), [...KEPT_LINKS]);
+});
+
+test("a restore prepared before the report messages were recorded drops every link", async (t) => {
+	const { db, bytes } = await backupWithReports(t);
+	const { reportMessageIds, ...prepared } = await lib.prepareDatabaseRestore(db, bytes);
+	assert.ok(reportMessageIds.length);
+	assert.equal(await lib.executeDatabaseRestore(db, prepared), null);
+	assert.deepEqual(
+		reportLinks(db).map((row) => row.report_message_id),
+		[null, null, null],
+	);
+});
+
 test("an invalid row fails validation before anything is written", async (t) => {
 	const db = await seededDatabase(t);
 	const document = JSON.parse(decoder.decode(await lib.exportDatabaseRecords(db)));

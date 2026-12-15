@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, setSendingSettings, uniqueToken, waitForMessage } from "./support/helpers";
+import { chooseWindowOption, openFormatting } from "./support/composer";
 
 const RECIPIENT = "receiver@e2e.test";
 const PAST_SCHEDULE_MESSAGE = "That send time has already passed. Pick a later time.";
@@ -229,6 +230,7 @@ test.describe("composer drafts", () => {
 			const body = page.getByRole("textbox", { name: "Message body" });
 			await body.fill("The notes are here: ");
 
+			await openFormatting(page);
 			await page.getByRole("button", { name: "Insert link", exact: true }).click();
 			const address = page.getByPlaceholder("https://example.com");
 			await address.fill("example.com/notes");
@@ -236,6 +238,7 @@ test.describe("composer drafts", () => {
 			await expect(address).toBeHidden();
 			await expect(body.locator('a[href="https://example.com/notes"]')).toHaveCount(1);
 
+			await openFormatting(page);
 			await page.getByRole("button", { name: "Insert link", exact: true }).click();
 			await address.fill("example.com/agenda");
 			await page.getByRole("button", { name: "Apply", exact: true }).click();
@@ -263,6 +266,7 @@ test.describe("composer drafts", () => {
 			const body = page.getByRole("textbox", { name: "Message body" });
 			await body.fill("Docs: ");
 
+			await openFormatting(page);
 			await page.getByRole("button", { name: "Insert link", exact: true }).click();
 			const address = page.getByPlaceholder("https://example.com");
 			await address.fill("example.com/にほん");
@@ -295,7 +299,7 @@ test.describe("composer drafts", () => {
 			await page.getByLabel("Subject").fill(subject);
 			const body = page.getByRole("textbox", { name: "Message body" });
 			await body.fill("Read this: ");
-			await page.getByRole("button", { name: "Open composer as modal" }).click();
+			await chooseWindowOption(page, "Open composer as modal");
 
 			for (const [style, dark] of [
 				["kite", false],
@@ -309,6 +313,7 @@ test.describe("composer drafts", () => {
 					},
 					{ style, dark },
 				);
+				await openFormatting(page);
 				await page.getByRole("button", { name: "Insert link", exact: true }).click();
 				const address = page.getByLabel("Link address");
 				await address.fill("example.com/cancelled");
@@ -323,6 +328,7 @@ test.describe("composer drafts", () => {
 
 			await body.click();
 			await body.press("End");
+			await openFormatting(page);
 			await page.getByRole("button", { name: "Insert link", exact: true }).click();
 			await page.getByLabel("Link address").fill("example.com/keyboard");
 			await page.getByLabel("Link address").press("Tab");

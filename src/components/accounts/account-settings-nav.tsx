@@ -20,7 +20,10 @@ export function AccountSettingsNav() {
 				<h2 className="px-4 text-xs font-semibold uppercase tracking-wide text-neutral-500 max-md:sr-only">
 					Account settings
 				</h2>
-				<nav aria-label="Account settings" className="flex gap-1 overflow-x-auto md:flex-col md:space-y-1 md:gap-0">
+				<nav
+					aria-label="Account settings"
+					className="admin-subnav flex gap-1 overflow-x-auto md:flex-col md:space-y-1 md:gap-0"
+				>
 					{accountSettingsNavItems.map((item) => {
 						const href = getAccountSettingsHref(id, item.segment);
 						const active = isActiveAccountSettingsPath(pathname, href);
@@ -28,6 +31,7 @@ export function AccountSettingsNav() {
 							<Link
 								key={item.segment || "details"}
 								href={href}
+								aria-current={active ? "page" : undefined}
 								className={cn(
 									"block shrink-0 rounded-full px-4 py-2.5 text-sm font-medium transition-colors",
 									active ? "bg-blue-100 text-blue-900" : "text-neutral-600 hover:bg-white/70 hover:text-neutral-900",

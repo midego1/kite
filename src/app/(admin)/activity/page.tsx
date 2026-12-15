@@ -39,7 +39,7 @@ export default function ActivityPage() {
 				role="region"
 				tabIndex={0}
 				aria-label="Activity"
-				className="overflow-x-auto rounded-xl border border-neutral-200 bg-white"
+				className="ui-card overflow-x-auto rounded-xl border border-neutral-200 bg-white"
 			>
 				<table className="w-full min-w-[760px] table-fixed text-start text-sm">
 					<thead className={TABLE_HEAD_CLASS}>

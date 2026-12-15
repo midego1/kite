@@ -35,6 +35,11 @@ export type LoadBodiesOptions = {
 	 * the text body, since reading again cannot bring it back.
 	 */
 	strict?: boolean;
+	/**
+	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
+	 * Only ids among the rows that still have no HTML body are read.
+	 */
+	offloaded?: readonly string[];
 };
 
 /** An offloaded HTML body could not be read from the Mail store; reading again may work. */
@@ -53,7 +58,7 @@ function isMissingKeyColumn(error: unknown): boolean {
 }
 
 /** The ids among `ids` whose HTML body is in the Mail store; none before migration 0074. */
-async function offloadedIds(env: CloudflareEnv, ids: string[]): Promise<string[]> {
+export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Promise<string[]> {
 	const db = getDb(env);
 	try {
 		const rows = await queryInChunks(ids, (chunk) =>
@@ -108,10 +113,13 @@ export async function loadMessageBodies<T extends BodyRow>(
 ): Promise<T[]> {
 	const candidates = rows.filter((row) => row.htmlBody === null && !(options.textFirst && row.textBody));
 	if (candidates.length === 0) return rows;
-	const ids = await offloadedIds(
-		env,
-		candidates.map((row) => row.id),
-	);
+	const known = options.offloaded ? new Set(options.offloaded) : null;
+	const ids = known
+		? candidates.filter((row) => known.has(row.id)).map((row) => row.id)
+		: await offloadedMessageIds(
+				env,
+				candidates.map((row) => row.id),
+			);
 	if (ids.length === 0) return rows;
 	const html = await readBodies(env, ids, options.strict === true);
 	return rows.map((row) => {

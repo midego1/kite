@@ -54,7 +54,7 @@ export function AgentTurnView({
 	return (
 		<div className="space-y-3 py-2">
 			{turn.user && (
-				<div className="ms-auto reading-font w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-xl rounded-se-sm bg-blue-100/70 px-3 py-2.5 text-sm leading-relaxed text-neutral-900">
+				<div className="agent-bubble-own ms-auto reading-font w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-xl rounded-se-sm bg-blue-100/70 px-3 py-2.5 text-sm leading-relaxed text-neutral-900">
 					{turn.user.content}
 				</div>
 			)}

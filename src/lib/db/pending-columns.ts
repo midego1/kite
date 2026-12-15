@@ -46,6 +46,23 @@ export async function selectRows<T extends SQLiteTable>(
 	limit?: number,
 	orderBy?: SQL,
 ): Promise<T["$inferSelect"][]> {
+	return selectRowsJoined(db, table, null, where, limit, orderBy);
+}
+
+/** An inner join whose own columns are only filtered on, never returned. */
+interface FilterJoin {
+	table: SQLiteTable;
+	on: SQL;
+}
+
+async function selectRowsJoined<T extends SQLiteTable>(
+	db: AppDatabase,
+	table: T,
+	join: FilterJoin | null,
+	where?: SQL,
+	limit?: number,
+	orderBy?: SQL,
+): Promise<T["$inferSelect"][]> {
 	const columns = getTableColumns(table) as Record<string, SQLiteColumn>;
 	const missing = new Set<string>();
 	let firstError: unknown;
@@ -57,8 +74,9 @@ export async function selectRows<T extends SQLiteTable>(
 			const query = db
 				.select(selection)
 				.from(table as SQLiteTable)
-				.where(where)
 				.$dynamic();
+			if (join) query.innerJoin(join.table, join.on);
+			query.where(where);
 			if (orderBy) query.orderBy(orderBy);
 			const rows = (await (limit === undefined ? query : query.limit(limit))) as Record<string, unknown>[];
 			return rows.map((row) => fillMissingColumns<T["$inferSelect"]>(row, columns, missing));
@@ -69,6 +87,20 @@ export async function selectRows<T extends SQLiteTable>(
 			missing.add(column);
 		}
 	}
+}
+
+/**
+ * The first whole row of `table` that has a matching row in `join.table`, like `selectRow`: one query where a lookup
+ * through another table would otherwise take two in a row. Only `table`'s columns are returned and retried.
+ */
+export async function selectJoinedRow<T extends SQLiteTable>(
+	db: AppDatabase,
+	table: T,
+	join: FilterJoin,
+	where?: SQL,
+): Promise<T["$inferSelect"] | undefined> {
+	const [row] = await selectRowsJoined(db, table, join, where, 1);
+	return row;
 }
 
 /** The first row `selectRows` finds, or undefined. */

@@ -28,7 +28,8 @@ reviews:
     base_branches:
       - "^main$"
 
-  # Generated or byte-for-byte files; their sources and checks are reviewed instead.
+  # Generated or byte-for-byte files; their sources and checks are reviewed instead. docs/kite-inbox/
+  # is the inbox design proof of concept, kept as handed over (its PLAN.md is reviewed on its own terms).
   path_filters:
     - "!**/package-lock.json"
     - "!cloudflare-env.d.ts"
@@ -37,6 +38,7 @@ reviews:
     - "!drizzle/migrations/meta/**"
     - "!scripts/quality/*baseline.json"
     - "!screenshots/**"
+    - "!docs/kite-inbox/**"
 
   path_instructions:
     - path: "src/app/api/**"

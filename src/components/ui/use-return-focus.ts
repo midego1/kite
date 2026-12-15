@@ -34,11 +34,15 @@ export function useReturnFocus(getOpener?: () => HTMLElement | null) {
 			now: Date.now(),
 		});
 	}, [getOpener]);
-	const onCloseAutoFocus = useCallback((event: Event) => {
-		const opener = previous.current;
-		if (!opener?.isConnected) return;
-		event.preventDefault();
-		opener.focus();
-	}, []);
+	const onCloseAutoFocus = useCallback(
+		(event: Event) => {
+			// Asked again: what was chosen in the dialog can have removed or hidden the button that opened it.
+			const opener = getOpener?.() ?? previous.current;
+			if (!opener?.isConnected) return;
+			event.preventDefault();
+			opener.focus();
+		},
+		[getOpener],
+	);
 	return { onOpenAutoFocus, onCloseAutoFocus };
 }

@@ -27,10 +27,8 @@ export type MessageListHeaderProps = {
 		run: (action: BulkMessageAction, folderId?: string) => Promise<void>;
 		clear: () => void;
 	};
-	/** Whether the rows show their checkboxes (Zero's "Select"). */
+	/** Select mode, chosen in the list menu: every row shows its checkbox. */
 	selecting: { value: boolean; onChange: (value: boolean) => void };
-	/** Whether the Inbox's chips link to the Screener. */
-	screenerVisible: boolean;
 	filter: { value: MessageListFilter; onChange: (value: MessageListFilter) => void } | null;
 	emptyFolder: { folder: "trash" | "spam"; disabled: boolean; emptying: boolean; run: () => void } | null;
 	/** Shown under the search field while a search fell back to keyword matches only. */

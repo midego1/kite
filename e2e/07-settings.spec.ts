@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, setSendingSettings } from "./support/helpers";
 import { chooseOption, expectSelectValue } from "./support/select";
+import { openAssistant } from "./support/assistant";
 
 test.afterEach(async () => {
 	const api = await apiContext(STORAGE_STATE);
@@ -109,16 +110,15 @@ test.describe("assistant step limit", () => {
 	});
 
 	test("is editable in the assistant settings and survives a reload", async ({ page }) => {
+		const api = await apiContext(STORAGE_STATE);
+		const { assistantEnabled } = (await (await api.get("/api/admin/agent")).json()) as { assistantEnabled: boolean };
+		await api.dispose();
+		test.skip(!assistantEnabled, "The assistant is not enabled in this environment.");
 		await page.goto("/inbox");
-		const assistant = page.getByRole("button", { name: "Open email assistant" });
-		await page.waitForLoadState("networkidle");
-		test.skip((await assistant.count()) === 0, "The assistant is not enabled in this environment.");
 
 		// The assistant's open state is remembered, so after a reload it may already be open.
 		const openSettings = async () => {
-			const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-			await expect(toggle).toBeVisible();
-			if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click();
+			await openAssistant(page);
 			await page.getByRole("button", { name: "Assistant settings" }).click();
 			return page.getByRole("spinbutton", { name: "Max steps per question" });
 		};
@@ -156,13 +156,6 @@ test.describe("assistant display", () => {
 		await api.dispose();
 	});
 
-	const openAssistant = async (page: import("@playwright/test").Page) => {
-		const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-		await expect(toggle).toBeVisible();
-		if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click();
-		await expect(page.locator("#email-assistant-panel")).toBeVisible();
-	};
-
 	test("output settings are shared between the assistant and Appearance and survive a reload", async ({ page }) => {
 		await page.goto("/inbox");
 		await openAssistant(page);
@@ -190,9 +183,6 @@ test.describe("assistant display", () => {
 	test("the chat window opens from the Ask Kite AI bubble, which steps aside for the composer", async ({ page }) => {
 		await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
 		await page.goto("/inbox");
-		const header = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-		await expect(header).toBeVisible();
-		if ((await header.getAttribute("aria-label")) === "Close email assistant") await header.click();
 		const panel = page.locator("#email-assistant-panel");
 		await expect(panel).toBeHidden();
 

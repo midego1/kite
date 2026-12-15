@@ -34,11 +34,13 @@ const { useCurrentEmail, clearMessageDetailCache } = await import(pathToFileURL(
 
 async function mount(t) {
 	clearMessageDetailCache();
-	const dom = new JSDOM("<div id='root'></div>");
+	// The detail cache keys requests by the signed-in account, which it reads from localStorage.
+	const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost/" });
 	const previousGlobals = new Map();
 	for (const [key, value] of Object.entries({
 		window: dom.window,
 		document: dom.window.document,
+		localStorage: dom.window.localStorage,
 		IS_REACT_ACT_ENVIRONMENT: true,
 	})) {
 		previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));

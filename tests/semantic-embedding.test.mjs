@@ -117,3 +117,19 @@ test("a plain HTTPS compatible base URL is accepted", async (t) => {
 	const provider = await getEmbeddingProvider(env);
 	assert.equal(provider.kind, "compatible");
 });
+
+test("a compatible endpoint's redirect is not followed with mail text", async (t) => {
+	const env = await compatibleEnv(t, "https://provider.example/v1");
+	const provider = await getEmbeddingProvider(env);
+	const calls = [];
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = async (input, init) => {
+		calls.push({ url: String(input), redirect: init?.redirect });
+		return new Response(null, { status: 302, headers: { location: "https://elsewhere.example/embeddings" } });
+	};
+	t.after(() => {
+		globalThis.fetch = realFetch;
+	});
+	await assert.rejects(() => provider.embedTexts(["private mail text"]), /answered 302/);
+	assert.deepEqual(calls, [{ url: "https://provider.example/v1/embeddings", redirect: "manual" }]);
+});

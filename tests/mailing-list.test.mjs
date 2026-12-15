@@ -196,6 +196,29 @@ test("the headers of a raw message, and who gets one-click", () => {
 	assert.equal(lists.mailingListInfo(null, { dkimPassed: true, mayUnsubscribe: true }), null);
 });
 
+test("the reader's list notice: received mail only, one-click only where the viewer may unsubscribe", () => {
+	const headers = headersOf(
+		"List-Id: News <news.example>",
+		"List-Unsubscribe: <https://news.example/one?u=1>",
+		"List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+		SIGNED,
+	);
+	const signed = JSON.stringify([{ id: "dkim_passed" }]);
+	const received = { direction: "inbound", status: "received", spamSignals: signed };
+	assert.deepEqual(lists.readerMailingList(received, headers, true), {
+		id: "news.example",
+		name: "News",
+		oneClick: true,
+	});
+	assert.equal(lists.readerMailingList(received, headers, false).oneClick, false);
+	assert.equal(lists.readerMailingList({ ...received, spamSignals: null }, headers, true).oneClick, false);
+	// Spam, held mail and Trash keep the notice without one-click; sent mail and mail from no list have none.
+	for (const status of ["spam", "screening", "trash"])
+		assert.equal(lists.readerMailingList({ ...received, status }, headers, true).oneClick, false);
+	assert.equal(lists.readerMailingList({ ...received, direction: "outbound" }, headers, true), null);
+	assert.equal(lists.readerMailingList(received, null, true), null);
+});
+
 test("a DKIM pass is read from the stored spam signals, and anything malformed is no pass", () => {
 	assert.equal(lists.storedDkimPassed(JSON.stringify([{ id: "spf_passed" }, { id: "dkim_passed" }])), true);
 	assert.equal(lists.storedDkimPassed(JSON.stringify([{ id: "dkim_failed" }])), false);

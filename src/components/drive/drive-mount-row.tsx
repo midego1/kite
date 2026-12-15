@@ -42,6 +42,7 @@ function RowMenu({ item, onAction }: { item: DriveMountItemDto; onAction: (actio
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Portal>
 				<DropdownMenu.Content
+					data-area="drive"
 					align="end"
 					sideOffset={4}
 					className="z-[200] min-w-48 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg"
@@ -51,7 +52,7 @@ function RowMenu({ item, onAction }: { item: DriveMountItemDto; onAction: (actio
 						return (
 							<DropdownMenu.Item
 								key={action}
-								className={clsx(menuItemClass, danger && "text-red-600")}
+								className={clsx(menuItemClass, danger && "drive-danger text-red-600")}
 								onSelect={() => onAction(action)}
 							>
 								{action === "open" && item.kind === "folder" ? <FolderOpen size={16} /> : <Icon size={16} />}
@@ -78,7 +79,7 @@ export function DriveMountRow({
 		<div
 			role="row"
 			data-drive-item={item.name}
-			className={clsx(MOUNT_GRID, "rounded-lg px-3 text-sm hover:bg-neutral-50")}
+			className={clsx(MOUNT_GRID, "drive-row rounded-lg px-3 text-sm hover:bg-neutral-50")}
 		>
 			<button
 				type="button"

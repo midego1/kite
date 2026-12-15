@@ -90,7 +90,7 @@ export function McpConsent({ query }: { query: string }) {
 			}
 		>
 			<div className="space-y-5">
-				<p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+				<p className="auth-caution rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
 					Kite has not verified this app&apos;s name. Only allow it if you started this connection yourself.
 				</p>
 				<fieldset className="space-y-2">
@@ -135,7 +135,7 @@ export function McpConsent({ query }: { query: string }) {
 					Sending still needs your confirmation in Kite. You can revoke its access any time under Settings → MCP apps.
 				</p>
 				{error && (
-					<p role="alert" className="text-sm text-red-600">
+					<p role="alert" className="auth-error-text text-sm text-red-600">
 						{error}
 					</p>
 				)}

@@ -61,7 +61,7 @@ export function SectionNavSheet({
 					onClick={() => setOpen(true)}
 					aria-haspopup="dialog"
 					aria-expanded={open}
-					className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white shadow-lg md:hidden"
+					className="ui-nav-pill fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white shadow-lg md:hidden"
 				>
 					<span className="max-w-[60vw] truncate">{label}</span>
 					<ChevronUp size={16} aria-hidden="true" />
@@ -71,7 +71,7 @@ export function SectionNavSheet({
 				onClick={() => setOpen(false)}
 				aria-hidden="true"
 				className={clsx(
-					"fixed inset-0 z-[100] bg-black/40 transition-opacity duration-200 ease-out motion-reduce:transition-none md:hidden",
+					"ui-nav-scrim fixed inset-0 z-[100] bg-black/40 transition-opacity duration-200 ease-out motion-reduce:transition-none md:hidden",
 					open ? "opacity-100" : "pointer-events-none opacity-0",
 				)}
 			/>
@@ -81,7 +81,7 @@ export function SectionNavSheet({
 				aria-hidden={hidden}
 				inert={hidden}
 				className={clsx(
-					"fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto overscroll-contain max-md:rounded-t-2xl max-md:border-t max-md:border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)] max-md:shadow-2xl transition-transform duration-300 ease-out motion-reduce:transition-none",
+					"ui-nav-sheet fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto overscroll-contain max-md:rounded-t-2xl max-md:border-t max-md:border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)] max-md:shadow-2xl transition-transform duration-300 ease-out motion-reduce:transition-none",
 					// From md up the caller draws the column (the Settings and Admin menu panel).
 					"md:static md:z-auto md:max-h-none md:translate-y-0 md:overflow-visible md:pb-0",
 					open ? "translate-y-0" : "translate-y-full",

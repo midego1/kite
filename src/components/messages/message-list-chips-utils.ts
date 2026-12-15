@@ -1,5 +1,5 @@
-/** Search terms the list's category chips add to the mail search; the server already understands them. */
-const CHIP_SEARCH_TERMS = ["has:attachment", "is:starred"] as const;
+/** Search terms the list's chips add to the mail search; the server already understands them. */
+const CHIP_SEARCH_TERMS = ["is:starred"] as const;
 export type ChipSearchTerm = (typeof CHIP_SEARCH_TERMS)[number];
 
 function words(query: string): string[] {
@@ -16,7 +16,7 @@ export function toggleSearchTerm(query: string, term: ChipSearchTerm): string {
 	return (hasSearchTerm(query, term) ? rest : [...rest, term]).join(" ");
 }
 
-/** The query without any chip term, which is what "Primary" (everything) returns to. */
+/** The query without any chip term: what someone actually typed to search for. */
 export function withoutChipTerms(query: string): string {
 	return words(query)
 		.filter((word) => !(CHIP_SEARCH_TERMS as readonly string[]).includes(word.toLowerCase()))

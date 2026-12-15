@@ -10,9 +10,13 @@ import type { DriveCommand } from "./drive-utils";
 import { folderHref } from "./drive-utils";
 
 export function DriveBreadcrumbs({ title, rootHref, path }: { title: string; rootHref: string; path: DriveCrumb[] }) {
-	if (!path.length) return <h1 className="truncate px-1 text-base font-medium text-neutral-900">{title}</h1>;
+	if (!path.length)
+		return <h1 className="drive-title truncate px-1 text-base font-medium text-neutral-900">{title}</h1>;
 	return (
-		<nav aria-label="Folder path" className="flex min-w-0 flex-wrap items-center gap-0.5 text-base text-neutral-500">
+		<nav
+			aria-label="Folder path"
+			className="drive-title flex min-w-0 flex-wrap items-center gap-0.5 text-base text-neutral-500"
+		>
 			<Link href={rootHref} className="rounded-md px-1.5 py-0.5 hover:bg-neutral-100 hover:text-neutral-900">
 				{title}
 			</Link>
@@ -101,7 +105,7 @@ export function DriveBulkBar({
 		<div
 			role="toolbar"
 			aria-label="Selected items"
-			className="flex flex-wrap items-center gap-1 rounded-lg bg-blue-50 px-1 py-0.5 text-sm text-blue-900"
+			className="drive-bulk flex flex-wrap items-center gap-1 rounded-lg bg-blue-50 px-1 py-0.5 text-sm text-blue-900"
 		>
 			<button
 				type="button"

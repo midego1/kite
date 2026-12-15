@@ -176,8 +176,8 @@ export default function AlertsSettingsPage() {
 								role="status"
 								className={
 									notice.tone === "ok"
-										? "rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-800"
-										: "rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
+										? "ui-notice ui-notice-info rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-800"
+										: "ui-notice ui-notice-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
 								}
 							>
 								{notice.text}

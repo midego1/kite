@@ -1,4 +1,11 @@
 @import "tailwindcss";
+@import "./glass.css";
+@import "./glass-kit.css";
+@import "./glass-ui.css";
+@import "./glass-shell.css";
+@import "./glass-list.css";
+@import "./glass-reader.css";
+@import "./glass-compose.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 /* The home page shows its list and reader together unless the fold posture (fold-posture-utils.ts, set on <html> before
@@ -266,6 +273,11 @@ pre {
 :root.dark[data-style="kite"] :is(.bg-blue-600, .bg-blue-700, .hover\:bg-blue-600:hover).text-white {
 	color: #18181b;
 }
+/* A ticked checkbox is filled with the primary through a state variant, which no rule on the bg classes matches, and
+   every style's dark primary is too light for a white tick. The glass design draws its own (glass-ui.css). */
+:root.dark:not([data-design="glass"]) [role="checkbox"].data-\[state\=checked\]\:bg-blue-600[data-state="checked"] {
+	color: #18181b;
+}
 :root.dark[data-style="kite"] :is(.bg-\[\#f6f8fc\], .bg-\[\#f7f9fc\]) {
 	background-color: #141414;
 }
@@ -366,70 +378,6 @@ pre {
 	font-size: 1.875rem;
 	line-height: 1;
 	color: var(--color-blue-600);
-}
-
-/* ── Landing page ────────────────────────────────────────────────────────────
-   The public home page is the product: a mailbox in the app's own look, in the theme the visitor chose (the theme
-   script puts .dark or .light on <html> before paint; with no script at all neither is there and the app's own look is
-   the light one). Its blueprint kite draws with the --home-draw-* tokens below, dark linework on light (the default)
-   and light on dark; its panes scroll with a quiet scrollbar because the page
-   itself never scrolls. Nothing here reaches another page. */
-.home-page {
-	--home-draw-ink: rgb(10 10 11 / 0.74);
-	--home-draw-soft: rgb(10 10 11 / 0.44);
-	--home-draw-faint: rgb(10 10 11 / 0.22);
-	--home-draw-hatch: rgb(10 10 11 / 0.13);
-	--home-draw-text: rgb(10 10 11 / 0.72);
-}
-:root.dark .home-page {
-	--home-draw-ink: rgb(255 255 255 / 0.55);
-	--home-draw-soft: rgb(255 255 255 / 0.3);
-	--home-draw-faint: rgb(255 255 255 / 0.16);
-	--home-draw-hatch: rgb(255 255 255 / 0.1);
-	--home-draw-text: rgb(255 255 255 / 0.6);
-}
-/* The page never scrolls, not even for a link to an email: overflow clip leaves no scroll position to move. */
-html:has(.home-page),
-body:has(.home-page) {
-	overflow: clip;
-}
-.home-page .home-scroll {
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, currentColor 22%, transparent) transparent;
-}
-
-/* The page's one authored moment: the Welcome email's drawing traces itself, then its flying line drifts. Everything is visible without them, and all of it stops under prefers-reduced-motion. */
-@media (prefers-reduced-motion: no-preference) {
-	.home-trace {
-		stroke-dasharray: 1;
-		stroke-dashoffset: 1;
-		animation: home-draw 2.4s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) forwards;
-	}
-	.home-fade {
-		animation: home-fade 1.4s ease-out var(--d, 0s) both;
-	}
-	.home-flyline {
-		transform-origin: 356px 392px;
-		animation: home-sway 9s ease-in-out 3s infinite alternate;
-	}
-}
-@keyframes home-sway {
-	from {
-		transform: rotate(-2deg);
-	}
-	to {
-		transform: rotate(2.5deg);
-	}
-}
-@keyframes home-fade {
-	from {
-		opacity: 0;
-	}
-}
-@keyframes home-draw {
-	to {
-		stroke-dashoffset: 0;
-	}
 }
 
 /* Thin, quiet scrollbars in the list and the reader, as in Zero's panels. */
@@ -1644,4 +1592,77 @@ html[data-composer="docked-aside"] {
 /* Letter spacing pulls Arabic's joined letters apart. */
 html[lang="ar"] [class*="tracking-"] {
 	letter-spacing: normal;
+}
+
+/* The reader's one notice, in both designs: an icon, then the sentence with its actions beside it or, where they
+   would squeeze it, below; what is folded under "Why?" takes the full width. */
+.reader-notice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: start;
+	gap: 0.5rem 0.75rem;
+}
+
+.reader-notice-main {
+	display: flex;
+	min-width: 0;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 0.75rem;
+}
+
+.reader-notice-main > .reader-notice-text,
+.reader-notice-main > .glass-notice-text {
+	min-width: 0;
+	flex: 1 1 24rem;
+	overflow-wrap: anywhere;
+}
+
+.reader-notice-text > p {
+	display: inline;
+}
+
+.reader-notice-actions,
+.reader-notice-main > .glass-notice-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem;
+}
+
+.reader-notice-fold {
+	flex-basis: 100%;
+}
+
+.reader-notice-reasons {
+	margin-block-start: 0.125rem;
+}
+
+.reader-notice-why {
+	display: flex;
+	align-items: baseline;
+	gap: 0.375rem;
+	margin-block-start: 0.25rem;
+	font-weight: 600;
+	text-align: start;
+}
+
+.reader-notice-also {
+	min-width: 0;
+	font-weight: 400;
+}
+
+.reader-notice-why > svg {
+	align-self: center;
+}
+
+.reader-notice-item {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.375rem 0.75rem;
+	margin-block-start: 0.5rem;
+	padding-block-start: 0.5rem;
+	border-block-start: 1px solid color-mix(in srgb, currentcolor 18%, transparent);
 }

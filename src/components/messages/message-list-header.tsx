@@ -1,48 +1,23 @@
 "use client";
 
-import clsx from "clsx";
-import Link from "next/link";
 import { useLayoutEffect } from "react";
-import { Check, PanelLeft, SlidersHorizontal, Trash2 } from "lucide-react";
+import { PanelLeft } from "lucide-react";
+import { DrawerComposeButton } from "@/components/glass/drawer-compose-button";
+import { DrawerMenuButton } from "@/components/glass/drawer-menu-button";
 import { MailSearchInput } from "@/components/mail-search/mail-search-input";
 import { useSidebar } from "@/components/sidebar-state";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Separator } from "@/components/ui/separator";
 import { Tooltip } from "@/components/ui/tooltip";
-import { getEmptyFolderLabel } from "@/lib/messages/permanent-delete-utils";
 import { BulkMessageToolbar } from "./bulk-message-toolbar";
 import { useOpenAccountView } from "@/components/use-account-views";
-import { useIsTouchDevice } from "./use-is-touch-device";
 import { AccountViewTitle } from "./account-view-title";
 import { FolderHeading } from "./folder-heading";
+import { ListActionsMenu } from "./list-actions-menu";
 import type { MessageListHeaderProps } from "./message-list-header-types";
 import { MessageListChips } from "./message-list-chips";
 import { folderTitle, getSelectionToolbarFolder } from "./utils";
 import { useT } from "@/lib/i18n/use-t";
-
-function EmptyFolderButton({ emptyFolder }: { emptyFolder: NonNullable<MessageListHeaderProps["emptyFolder"]> }) {
-	const t = useT();
-	const label = getEmptyFolderLabel(emptyFolder.folder);
-	return (
-		<Tooltip label={label}>
-			<Button
-				type="button"
-				variant="ghost"
-				size="sm"
-				aria-label={label}
-				disabled={emptyFolder.disabled}
-				onClick={emptyFolder.run}
-				className="gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 pointer-coarse:h-11"
-			>
-				<Trash2 className="h-4 w-4" />
-				{/* The label stays visible (it used to show only in the rare non-compact header), narrowing out only
-				when the header itself is too tight for it. */}
-				<span className="@max-[20rem]:hidden">{emptyFolder.emptying ? t("Emptying…") : label}</span>
-			</Button>
-		</Tooltip>
-	);
-}
 
 /**
  * Zero's panel icon at the left of the title: collapses the expanded sidebar to its icon rail (desktop only). It
@@ -50,13 +25,14 @@ function EmptyFolderButton({ emptyFolder }: { emptyFolder: NonNullable<MessageLi
  */
 function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
 	const t = useT();
-	const { minimal, mobile, toggle, setToggleInListHeader } = useSidebar();
+	const { minimal, mobile, drawer, toggle, setToggleInListHeader } = useSidebar();
 	// A hidden list panel stays mounted, so it must not claim a toggle nobody can see.
 	const shown = !minimal && !mobile && listVisible;
 	useLayoutEffect(() => {
 		setToggleInListHeader(shown);
 		return () => setToggleInListHeader(false);
 	}, [shown, setToggleInListHeader]);
+	if (drawer) return <DrawerMenuButton />;
 	if (!shown) return null;
 	return (
 		<Tooltip label={t("Collapse menu")}>
@@ -74,60 +50,112 @@ function SidebarToggleButton({ listVisible }: { listVisible: boolean }) {
 	);
 }
 
+/** The bulk actions of the selected rows. */
+export function SelectionToolbar({ config, selection }: Pick<MessageListHeaderProps, "config" | "selection">) {
+	return (
+		<BulkMessageToolbar
+			selectedCount={selection.count}
+			hasUnreadSelection={selection.hasUnread}
+			onAction={selection.run}
+			onClearSelection={selection.clear}
+			pending={selection.pending}
+			folder={getSelectionToolbarFolder(config)}
+			mailboxIds={selection.mailboxIds}
+			hasDraftSelection={selection.hasDrafts}
+			hasPendingSendSelection={selection.hasPendingSend}
+		/>
+	);
+}
+
+/** Leaves select mode while nothing is selected; once something is, "Clear selection" is in the toolbar. */
+export function DoneSelectingButton({ selecting }: Pick<MessageListHeaderProps, "selecting">) {
+	const t = useT();
+	return (
+		<Button
+			type="button"
+			variant="ghost"
+			size="sm"
+			onClick={() => selecting.onChange(false)}
+			aria-label={t("Done selecting")}
+			className="h-8 shrink-0 px-2 text-sm font-medium text-blue-700 pointer-coarse:h-11"
+		>
+			{t("Done")}
+		</Button>
+	);
+}
+
+/** Checks every row on screen. It shows only while selecting. */
+export function SelectAllCheckbox({ selection }: Pick<MessageListHeaderProps, "selection">) {
+	const t = useT();
+	return (
+		<Tooltip label={t("Select all visible messages")}>
+			<Checkbox
+				checked={selection.allVisible}
+				disabled={selection.disabled}
+				onChange={(event) => selection.toggleAll(event.target.checked)}
+				// A fingertip needs a bigger target than a mouse pointer does; the header's own gap
+				// around it has the room for it without crowding its neighbors.
+				className="pointer-coarse:h-6 pointer-coarse:w-6"
+				aria-label={t("Select all visible messages")}
+			/>
+		</Tooltip>
+	);
+}
+
+/** What a search says under its field when it shows less than everything. */
+export function SearchNotes({
+	semanticUnavailable,
+	showAllKeywordMatches,
+}: Pick<MessageListHeaderProps, "semanticUnavailable" | "showAllKeywordMatches">) {
+	const t = useT();
+	return (
+		<>
+			{semanticUnavailable && (
+				<p className="text-xs text-neutral-500">
+					{t("Showing keyword matches only — search by meaning is unavailable right now.")}
+				</p>
+			)}
+			{showAllKeywordMatches && (
+				<p className="text-xs text-neutral-500">
+					<button
+						type="button"
+						onClick={showAllKeywordMatches.run}
+						className="font-medium text-blue-700 underline-offset-2 hover:underline"
+					>
+						{t("Show all {count} keyword matches", { count: showAllKeywordMatches.count })}
+					</button>
+				</p>
+			)}
+		</>
+	);
+}
+
 /**
- * The top of a folder list, after Zero's: the panel icon (while the sidebar is expanded), a select-all checkbox
- * that is always there, the title and the list settings, then the search field and the category chips. The bulk
- * toolbar, with text labels next to its icons, replaces the title once something is selected; "Select" (which
- * reveals every row's own checkbox, for a finger that gets no hover) only shows on a touch device, since a mouse
- * or a trackpad already reveals a row's checkbox on hover or focus. Below 20rem of list width "Select" shows only
- * its icon, so the title keeps the room.
+ * The top of a folder list: the sidebar toggle, the title and one menu (`ListActionsMenu`), then the search field and
+ * the Unread and Starred chips. The select-all checkbox shows only while selecting, and the bulk toolbar replaces the
+ * title once something is selected.
  */
 export function MessageListHeader({
 	config,
-	compact,
 	nested,
 	selection,
 	selecting,
 	filter,
 	emptyFolder,
-	screenerVisible,
 	listVisible,
 	semanticUnavailable,
 	showAllKeywordMatches,
 }: MessageListHeaderProps) {
-	const t = useT();
 	const bulk = selection.count > 0;
-	const touch = useIsTouchDevice();
-	const headerIcons = config.headerIcons ?? [];
 	const view = useOpenAccountView();
 	return (
 		<div className="@container shrink-0">
-			<div className="flex h-14 items-center gap-2 border-b border-neutral-200 px-3">
+			<div data-list-title-row="" className="flex h-14 items-center gap-2 border-b border-neutral-200 px-3">
 				<FolderHeading title={view ? `${view.label}, ${folderTitle(config)}` : folderTitle(config)} nested={nested} />
 				<SidebarToggleButton listVisible={listVisible} />
-				<Tooltip label={t("Select all visible messages")}>
-					<Checkbox
-						checked={selection.allVisible}
-						disabled={selection.disabled}
-						onChange={(event) => selection.toggleAll(event.target.checked)}
-						// A fingertip needs a bigger target than a mouse pointer does; the header's own gap
-						// around it has the room for it without crowding its neighbors.
-						className="pointer-coarse:h-6 pointer-coarse:w-6"
-						aria-label={t("Select all visible messages")}
-					/>
-				</Tooltip>
+				{(bulk || selecting.value) && <SelectAllCheckbox selection={selection} />}
 				{bulk ? (
-					<BulkMessageToolbar
-						selectedCount={selection.count}
-						hasUnreadSelection={selection.hasUnread}
-						onAction={selection.run}
-						onClearSelection={selection.clear}
-						pending={selection.pending}
-						folder={getSelectionToolbarFolder(config)}
-						mailboxIds={selection.mailboxIds}
-						hasDraftSelection={selection.hasDrafts}
-						hasPendingSendSelection={selection.hasPendingSend}
-					/>
+					<SelectionToolbar config={config} selection={selection} />
 				) : view ? (
 					<AccountViewTitle view={view} folder={folderTitle(config)} />
 				) : (
@@ -141,59 +169,16 @@ export function MessageListHeader({
 				)}
 				{!bulk && (
 					<div className="ms-auto flex shrink-0 items-center gap-1">
-						{emptyFolder && <EmptyFolderButton emptyFolder={emptyFolder} />}
-						{!compact && headerIcons.map((Icon, index) => <Icon key={index} className="h-4 w-4 text-neutral-500" />)}
-						{touch && (
-							<Tooltip label={t("Select messages")}>
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									aria-label={t("Select")}
-									aria-pressed={selecting.value}
-									onClick={() => selecting.onChange(!selecting.value)}
-									className={clsx(
-										"h-8 gap-1.5 px-2 text-sm font-normal pointer-coarse:h-11",
-										selecting.value ? "bg-neutral-100 text-neutral-900" : "text-neutral-500 hover:text-neutral-900",
-									)}
-								>
-									<Check className="h-4 w-4" />
-									<span className="@max-[20rem]:hidden">{t("Select")}</span>
-								</Button>
-							</Tooltip>
-						)}
-						<Separator orientation="vertical" className="mx-1 h-4" />
-						<Tooltip label={t("List settings")}>
-							<Link
-								href="/settings/inbox"
-								aria-label={t("List settings")}
-								className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
-							>
-								<SlidersHorizontal className="h-4 w-4" />
-							</Link>
-						</Tooltip>
+						{selecting.value && <DoneSelectingButton selecting={selecting} />}
+						<ListActionsMenu selecting={selecting} emptyFolder={emptyFolder} />
+						<DrawerComposeButton />
 					</div>
 				)}
 			</div>
 			<div className="flex flex-col gap-3 px-3 pb-2 pt-3">
 				<MailSearchInput variant="panel" />
-				{semanticUnavailable && (
-					<p className="text-xs text-neutral-500">
-						{t("Showing keyword matches only — search by meaning is unavailable right now.")}
-					</p>
-				)}
-				{showAllKeywordMatches && (
-					<p className="text-xs text-neutral-500">
-						<button
-							type="button"
-							onClick={showAllKeywordMatches.run}
-							className="font-medium text-blue-700 underline-offset-2 hover:underline"
-						>
-							{t("Show all {count} keyword matches", { count: showAllKeywordMatches.count })}
-						</button>
-					</p>
-				)}
-				<MessageListChips config={config} filter={filter} screenerVisible={screenerVisible} />
+				<SearchNotes semanticUnavailable={semanticUnavailable} showAllKeywordMatches={showAllKeywordMatches} />
+				<MessageListChips filter={filter} />
 			</div>
 		</div>
 	);

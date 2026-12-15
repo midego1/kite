@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import type { MessageCounts, MessageCountsDelta } from "./types";
-import { clearMessageCountsCache, fetchMessageCounts } from "./utils";
+import { useEffect, useLayoutEffect, useState } from "react";
+import type { MessageCounts, MessageCountsDelta, MessageFolder } from "./types";
+import { clearMessageCountsCache, fetchMessageCounts, wantCountsBreakdown } from "./utils";
 import { createEmptyFolderCounts } from "@/app/api/messages/counts/utils";
 import { publishStartupStats } from "@/components/startup-stats";
+import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
 
 const REFRESH_DEBOUNCE_MS = 150;
 
@@ -12,9 +13,25 @@ const emptyCounts: MessageCounts = {
 	mailboxes: [],
 };
 
-export function useMessageCounts(mailboxId?: string | null, enabled = true) {
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/**
+ * The counts of a mailbox scope. `breakdown` asks for that folder's numbers per mailbox as well (`mailboxes[].folders`,
+ * read with `mailboxFolderCount`); every hook on the same scope shares one request, which carries what they all want.
+ * `answered` says the counts are of this scope and breakdown: after a change of scope the previous answer stays on
+ * screen until the next lands, and a refresh of the same scope keeps it true.
+ */
+export function useMessageCounts(mailboxId?: string | null, enabled = true, breakdown?: MessageFolder) {
 	const [counts, setCounts] = useState<MessageCounts>(emptyCounts);
 	const [isLoading, setIsLoading] = useState(enabled);
+	const key = `${mailboxId ?? ""}\u0000${breakdown ?? ""}`;
+	const [answeredKey, setAnsweredKey] = useState<string | null>(null);
+
+	// A layout effect: every hook of a render has said what it wants before the first of them fetches.
+	useIsomorphicLayoutEffect(() => {
+		if (!breakdown) return;
+		return wantCountsBreakdown(mailboxId, breakdown);
+	}, [breakdown, mailboxId]);
 
 	useEffect(() => {
 		if (!enabled) return;
@@ -31,6 +48,7 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true) {
 				const nextCounts = await fetchMessageCounts(mailboxId, force);
 				if (!cancelled && currentRequest === requestNumber) {
 					setCounts(nextCounts ?? emptyCounts);
+					setAnsweredKey(key);
 					// The startup screen's mail line reads the Inbox unread count of the first answer.
 					if (nextCounts) publishStartupStats({ unread: nextCounts.folders.inbox.unread });
 				}
@@ -67,18 +85,8 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true) {
 		}
 		function onMessageCountsDelta(event: Event) {
 			const detail = (event as CustomEvent<MessageCountsDelta>).detail;
-			const inboxUnreadDelta = detail?.inboxUnreadDelta;
-			if (!inboxUnreadDelta) return;
-			setCounts((current) => ({
-				...current,
-				folders: {
-					...current.folders,
-					inbox: {
-						...current.folders.inbox,
-						unread: Math.max(0, current.folders.inbox.unread + inboxUnreadDelta),
-					},
-				},
-			}));
+			if (!detail) return;
+			setCounts((current) => applyMessageCountsDelta(current, detail));
 		}
 		window.addEventListener("kite:messages-changed", onMessagesChanged);
 		window.addEventListener("kite:message-counts-changed", onMessagesChanged);
@@ -93,7 +101,7 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true) {
 			document.removeEventListener("visibilitychange", onVisibilityChange);
 			if (refreshTimer) window.clearTimeout(refreshTimer);
 		};
-	}, [enabled, mailboxId]);
+	}, [breakdown, enabled, key, mailboxId]);
 
-	return { counts, isLoading: enabled && isLoading };
+	return { counts, isLoading: enabled && isLoading, answered: answeredKey === key };
 }

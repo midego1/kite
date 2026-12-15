@@ -77,7 +77,10 @@ function ModuleAccessControls({ accountId }: { accountId: string }) {
 	}
 
 	return (
-		<section aria-labelledby="module-access" className="space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
+		<section
+			aria-labelledby="module-access"
+			className="ui-card space-y-4 rounded-xl border border-neutral-200 bg-white p-5"
+		>
 			<div>
 				<h2 id="module-access" className="text-sm font-semibold text-neutral-900">
 					Modules

@@ -94,7 +94,9 @@ test("domain DNS details show DKIM and setup progress and result", async ({ page
 	const dmarcRow = page.getByText("DMARC record", { exact: true }).locator("xpath=ancestor::li[1]");
 	const setupClick = dmarcRow.getByRole("button", { name: "Setup" }).click();
 	await setupStarted;
-	await expect(page.getByRole("status")).toContainText(
+	// Other notices on the page are status regions too, such as one about a connected account left by an earlier spec.
+	const setupStatus = page.getByRole("status").filter({ hasText: "DMARC record" });
+	await expect(setupStatus).toContainText(
 		`Setting up the DMARC record for ${DOMAIN} in Cloudflare. This can take a moment.`,
 	);
 
@@ -103,7 +105,7 @@ test("domain DNS details show DKIM and setup progress and result", async ({ page
 	);
 	finishSetup();
 	await setupClick;
-	await expect(page.getByRole("status")).toContainText(
+	await expect(setupStatus).toContainText(
 		`Cloudflare setup finished for ${DOMAIN}. The DMARC record is visible in public DNS.`,
 	);
 	await domainsRefresh;

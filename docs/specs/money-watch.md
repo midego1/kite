@@ -691,7 +691,7 @@ Calendar has no `service` that another module can call to create an event (its `
 
 ### 12.1 Page and guard
 
-`src/app/(finance)/layout.tsx` **(new)** calls `requireModulePage("finance")` above the shell, with `export const dynamic = "force-dynamic"`, the pattern of `src/app/(import)/layout.tsx`, and renders `DashboardSectionShell`. The page is `src/app/(finance)/finance/page.tsx` **(new)**; components live in `src/components/finance/` **(new)** with sibling `*-types.d.ts` and `*-utils.ts` files. The layout is added to the guarded-layout list in `tests/module-route-guard.test.mjs`.
+`src/app/(finance)/layout.tsx` **(new)** calls `requireModulePage("finance")` above the shell, with `export const dynamic = "force-dynamic"`, the pattern of `src/app/(import)/layout.tsx`, and renders `SectionShell`. The page is `src/app/(finance)/finance/page.tsx` **(new)**; components live in `src/components/finance/` **(new)** with sibling `*-types.d.ts` and `*-utils.ts` files. The layout is added to the guarded-layout list in `tests/module-route-guard.test.mjs`.
 
 ### 12.2 Layout
 

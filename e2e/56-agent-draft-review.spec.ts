@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, uniqueToken, waitForMessage } from "./support/helpers";
+import { apiContext, confirmIdentity, uniqueToken, waitForMessage } from "./support/helpers";
 
 const RECIPIENT = "reviewer@e2e.test";
 
@@ -58,6 +58,7 @@ test.beforeAll(async () => {
 		mailboxes: { id: string; localPart: string }[];
 	};
 	supportMailboxId = mailboxes.mailboxes.find((mailbox) => mailbox.localPart === "support")!.id;
+	await confirmIdentity(api);
 	const created = await api.post("/api/agent/mcp-keys", {
 		data: { name: "E2E draft review", mailboxIds: [supportMailboxId], scopes: ["mcp:read", "mcp:draft"] },
 	});

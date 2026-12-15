@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { calendarEvents } from "@/db/schema";
 import { getEnv } from "@/lib/cloudflare";
-import { sendInvitationMail } from "@/lib/calendar/invitation-mail";
+import { listedAttendees, listedAttendeesBody, sendInvitationMail } from "@/lib/calendar/invitation-mail";
 import { createCalendarInvitation } from "@/lib/calendar/utils";
 import type { CalendarEventInput } from "../types";
 import type { CalendarEventRouteParams as RouteParams } from "./types";
@@ -58,11 +58,16 @@ export const PATCH = withModule<RouteParams>("calendar", async function PATCH(re
 	const attendees = (input.attendees ?? [])
 		.map((email) => email.trim())
 		.filter((email) => /^\S+@\S+\.\S+$/.test(email));
-	if (attendees.length && existing.mailboxId && input.from && !calendarKeyCanSendInvitations(key, existing.mailboxId))
+	// Invitations go out only from the event's mailbox, and only when the editor chose a From address.
+	const invitationMailbox = attendees.length && input.from ? existing.mailboxId : null;
+	if (invitationMailbox && !calendarKeyCanSendInvitations(key, invitationMailbox))
 		return NextResponse.json(
 			{ error: "Sending invitations requires mail send permission for this mailbox" },
 			{ status: 403 },
 		);
+	// Asked before anything is written, so a refused invitation never leaves a half-saved change behind.
+	const listed = await listedAttendees(user, attendees, invitationMailbox);
+	if (listed.length) return NextResponse.json(listedAttendeesBody(listed), { status: 409 });
 	if (input.moveOccurrenceToPast) {
 		if (!occurrence || existing.repeat === "none" || startsAt >= new Date())
 			return NextResponse.json({ error: "Choose a past time for this occurrence" }, { status: 400 });
@@ -97,9 +102,9 @@ export const PATCH = withModule<RouteParams>("calendar", async function PATCH(re
 			["created", moved],
 			["updated", existing],
 		]);
-		if (attendees.length && existing.mailboxId && input.from) {
+		if (invitationMailbox) {
 			await sendInvitationMail(user, {
-				mailboxId: existing.mailboxId,
+				mailboxId: invitationMailbox,
 				from: input.from,
 				attendees,
 				kind: "update",
@@ -177,9 +182,9 @@ export const PATCH = withModule<RouteParams>("calendar", async function PATCH(re
 			.where(eq(calendarEvents.id, existing.id));
 		await emitCalendarWrites(user, [["updated", event]]);
 	}
-	if (attendees.length && existing.mailboxId && input.from) {
+	if (invitationMailbox) {
 		await sendInvitationMail(user, {
-			mailboxId: existing.mailboxId,
+			mailboxId: invitationMailbox,
 			from: input.from,
 			attendees,
 			kind: "update",

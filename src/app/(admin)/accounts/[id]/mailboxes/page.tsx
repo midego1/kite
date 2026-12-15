@@ -86,11 +86,14 @@ export default function AccountMailboxesPage() {
 	return (
 		<div className="space-y-6">
 			<PageHeader title="Mailboxes" description={<>Manage inboxes owned by {account?.name ?? "this account"}.</>} />
-			<section className="space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
+			<section className="ui-card space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
 				<h2 className="text-base font-semibold text-neutral-900">Current inboxes</h2>
 				<div className="space-y-2">
 					{mailboxes.map((mailbox) => (
-						<div key={mailbox.id} className="flex items-center justify-between rounded-lg bg-neutral-50 px-4 py-3">
+						<div
+							key={mailbox.id}
+							className="ui-setting-row flex items-center justify-between rounded-lg bg-neutral-50 px-4 py-3"
+						>
 							<span className="min-w-0">
 								<span className="block truncate font-medium">{mailbox.displayName || mailbox.localPart}</span>
 								<span className="block truncate text-sm text-neutral-500">

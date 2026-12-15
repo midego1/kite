@@ -8,7 +8,6 @@ export const inboxFolderConfig: MessageFolderConfig = {
 	emptyText: msg("No emails"),
 	hrefPrefix: "/inbox",
 	icon: Star,
-	// headerIcons: [MailOpen, Clock],
 	showRowBadge: false,
 };
 
@@ -36,7 +35,6 @@ export const sentFolderConfig: MessageFolderConfig = {
 	emptyText: msg("No emails"),
 	hrefPrefix: "/sent",
 	icon: Send,
-	// headerIcons: [MailOpen, Clock],
 	badgeVariant: "outline",
 };
 

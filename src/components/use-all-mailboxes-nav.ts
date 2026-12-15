@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
 import { useSelectedMailbox, type MailboxOption } from "@/components/mailbox-provider";
 import { useShortcuts } from "@/components/shortcuts";
 
@@ -13,6 +14,7 @@ function useAllMailboxesCommands() {
 	useEffect(() => {
 		if (!offered) return;
 		return registerCommandHandler(offered, ({ navigate }) => {
+			if (offered === "one-mailbox") showOneMailboxAsList();
 			setAllMailboxes(offered === "all-mailboxes");
 			navigate("/inbox");
 		});

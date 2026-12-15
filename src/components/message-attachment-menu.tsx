@@ -59,7 +59,7 @@ export function MessageAttachmentMenu({
 						sideOffset={4}
 						collisionPadding={8}
 						aria-label={t("Actions for {filename}", { filename })}
-						className="z-50 w-54 rounded-xl border border-neutral-200 bg-white p-2 shadow-lg"
+						className="ui-menu z-50 w-54 rounded-xl border border-neutral-200 bg-white p-2 shadow-lg"
 					>
 						{ready.length === 0 && <p className="px-3 py-2 text-sm text-neutral-500">{t("Loading…")}</p>}
 						{ready.map(({ slot }) => (

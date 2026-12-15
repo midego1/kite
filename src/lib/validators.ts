@@ -43,6 +43,8 @@ export const sendEmailSchema = z.object({
 		.optional(),
 	mailboxId: z.string().min(1).max(200),
 	scheduledAt: z.string().datetime().optional(),
+	/** Addresses on the sender's bounce and complaint list that the sender confirmed after a refusal named them. */
+	confirmedSuppressed: z.array(z.string().max(320)).max(50).optional(),
 	attachments: z
 		.array(
 			z.object({
@@ -64,6 +66,19 @@ export const registerSchema = z.object({
 	name: z.string().min(1),
 });
 
+/**
+ * Plus-addressing: mail to `name+tag@domain` is delivered to `name@domain` (delivery folds the tag, see
+ * `normalizeRecipientLocalPart`), so a new mailbox, alias or account name may not hold a `+` of its own: it could
+ * never be told apart from a tagged address. Names that already have one keep working.
+ */
+export const PLUS_TAG_MESSAGE = "An address cannot contain +: mail to name+anything@ already reaches name@.";
+const hasNoPlusTag = (value: string) => !value.includes("+");
+
+/** Whether a failed parse was refused for a `+` in a name, so the route can say why instead of a generic answer. */
+export function refusedPlusTag(error: z.ZodError): boolean {
+	return error.issues.some((issue) => issue.message === PLUS_TAG_MESSAGE);
+}
+
 export const firstRunRegisterSchema = z.object({
 	domain: z.string().min(3),
 	enableSending: z.boolean().optional(),
@@ -75,7 +90,8 @@ export const firstRunRegisterSchema = z.object({
 		.string()
 		.min(1)
 		.max(64)
-		.regex(/^[a-zA-Z0-9._%+-]+$/),
+		.regex(/^[a-zA-Z0-9._%+-]+$/)
+		.refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	password: z.string().min(8),
 	resetEmail: z.string().email(),
 });
@@ -85,7 +101,8 @@ export const primaryDomainRegisterSchema = z.object({
 		.string()
 		.min(1)
 		.max(64)
-		.regex(/^[a-zA-Z0-9._%+-]+$/),
+		.regex(/^[a-zA-Z0-9._%+-]+$/)
+		.refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	password: z.string().min(8),
 	resetEmail: z.string().email(),
 });
@@ -124,10 +141,6 @@ export const passwordResetConfirmSchema = z.object({
 export const mfaVerifySchema = z.object({
 	challengeToken: z.string().min(8).max(200),
 	code: z.string().trim().min(6).max(32),
-});
-
-export const mfaEnrollSchema = z.object({
-	password: z.string().min(1),
 });
 
 export const mfaConfirmSchema = z.object({
@@ -183,6 +196,13 @@ export const passkeySignInSchema = z.object({
 	}),
 });
 
+/** A step-up proof: the password, a code from the authenticator app, or a passkey answering a step-up challenge. */
+export const stepUpProofSchema = z.union([
+	z.object({ password: z.string().min(1).max(128) }).strict(),
+	z.object({ code: z.string().trim().min(6).max(12) }).strict(),
+	passkeySignInSchema.extend({ ceremonyId: z.string().min(8).max(200) }).strict(),
+]);
+
 export const domainSchema = z.object({
 	hostname: z.string().min(3),
 });
@@ -190,7 +210,7 @@ export const domainSchema = z.object({
 export const mailboxSchema = z.object({
 	domainId: z.string().min(1),
 	ownerUserId: z.string().min(1).optional(),
-	localPart: z.string().min(1).max(64),
+	localPart: z.string().min(1).max(64).refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	displayName: z.string().optional(),
 	type: z.enum(["personal", "shared"]).optional(),
 });
@@ -231,7 +251,8 @@ export const createAccountSchema = z.object({
 		.string()
 		.min(1)
 		.max(64)
-		.regex(/^[a-zA-Z0-9._%+-]+$/),
+		.regex(/^[a-zA-Z0-9._%+-]+$/)
+		.refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	password: z.string().min(8),
 	name: z.string().trim().min(1).max(100).optional(),
 	resetEmail: z.preprocess(
@@ -253,6 +274,7 @@ export const createMailboxAliasSchema = z.object({
 		.min(1)
 		.max(64)
 		.regex(/^[a-zA-Z0-9._%+-]+$/)
+		.refine(hasNoPlusTag, PLUS_TAG_MESSAGE)
 		.transform((value) => value.toLowerCase()),
 });
 
@@ -262,7 +284,8 @@ export const createUserAccountSchema = z.object({
 		.trim()
 		.min(1)
 		.max(64)
-		.regex(/^[a-zA-Z0-9._%+-]+$/),
+		.regex(/^[a-zA-Z0-9._%+-]+$/)
+		.refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	domainId: z.string().min(1),
 	password: z.string().min(8).max(128),
 	role: z.enum(["admin", "user"]).default("user"),
@@ -302,7 +325,8 @@ export const accountMailboxSchema = z.object({
 		.string()
 		.min(1)
 		.max(64)
-		.regex(/^[a-zA-Z0-9._%+-]+$/),
+		.regex(/^[a-zA-Z0-9._%+-]+$/)
+		.refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	displayName: z.string().trim().max(100).optional(),
 });
 

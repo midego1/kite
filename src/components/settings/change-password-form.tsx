@@ -25,11 +25,11 @@ export function ChangePasswordForm() {
 
 		setLoading(true);
 		try {
-			await updatePassword(currentPassword, newPassword);
+			const revoked = await updatePassword(currentPassword, newPassword);
 			setCurrentPassword("");
 			setNewPassword("");
 			setConfirmPassword("");
-			setStatus("Password changed");
+			setStatus(`Password changed. ${revoked}`.trim());
 		} catch (err) {
 			setStatus(err instanceof Error ? err.message : "Failed to change password");
 		} finally {

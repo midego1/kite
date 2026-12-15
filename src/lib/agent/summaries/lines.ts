@@ -1,9 +1,9 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
-import { agentJobs, aiUsage, mailboxAgentSettings, mailboxes, messages } from "@/db/schema";
+import { agentJobs, aiUsage, mailboxes, messages } from "@/db/schema";
 import { agentSuggestions } from "@/db/schema/agent-auto-read";
 import { aiSummaries } from "@/db/schema/agent-summaries";
-import { inJsonArray, queryInChunks } from "@/db/chunk-utils";
+import { queryInChunks } from "@/db/chunk-utils";
 import { getDb } from "@/db";
 import { newId } from "@/lib/ids";
 import { createLogger } from "@/lib/logger.mjs";
@@ -17,7 +17,7 @@ import type { MailboxAgentSettingsState } from "../auto-read/settings-types";
 import { utcDayStartSeconds } from "../auto-read/spend-utils";
 import { agentJobQueueMessage } from "../queue-utils";
 import { lineScheduleGate, lineSummaryGate } from "./line-utils";
-import { aiOffMailboxIds } from "../mailbox-ai";
+import { readListAgentSettings, type ListAgentSettings } from "../list-agent-settings";
 
 const logger = createLogger("agent");
 
@@ -207,21 +207,18 @@ export async function loadRowLines<T extends ListRow>(
 	db: AppDatabase,
 	rows: readonly T[],
 	threadMessageIds: (row: T) => readonly string[],
+	/** The page's `readListAgentSettings`, covering every row's mailbox, when the caller has read it already. */
+	settings?: ListAgentSettings,
 ): Promise<(id: string) => { lineSummary?: string }> {
 	const none = () => ({});
 	const mailboxIds = [...new Set(rows.map((row) => row.mailboxId).filter((id): id is string => !!id))];
 	if (mailboxIds.length === 0) return none;
 	try {
-		const enabled = await db
-			.select({ mailboxId: mailboxAgentSettings.mailboxId })
-			.from(mailboxAgentSettings)
-			// One JSON parameter: a page can hold rows of more mailboxes than D1 binds parameters.
-			.where(
-				and(inJsonArray(mailboxAgentSettings.mailboxId, mailboxIds), eq(mailboxAgentSettings.listSummaries, true)),
-			);
+		const { listSummaries, aiOff: off } = settings ?? (await readListAgentSettings(db, mailboxIds));
+		// Before migration 0072 no mailbox has one-line summaries.
+		if (!listSummaries) return none;
 		// No AI for this mailbox: lines stored before it was turned off are not shown (turning it off deletes them).
-		const off = await aiOffMailboxIds(db, mailboxIds);
-		const on = new Set(enabled.map((row) => row.mailboxId).filter((id) => !off.has(id)));
+		const on = new Set(mailboxIds.filter((id) => listSummaries.has(id) && !off.has(id)));
 		const members = new Map(
 			rows.filter((row) => row.mailboxId && on.has(row.mailboxId)).map((row) => [row.id, threadMessageIds(row)]),
 		);

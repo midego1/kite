@@ -3,7 +3,7 @@ import { index, integer, sqliteTable, text, uniqueIndex, type AnySQLiteColumn } 
 import { mailboxes, messages, users } from "./index";
 
 /**
- * AI summaries (migration 0072, `docs/specs/thread-summaries.md`): the Summarize button's conversation (`thread`) and
+ * AI summaries (migration 0072, `docs/specs/thread-summaries.md`): the Summarize command's conversation (`thread`) and
  * message (`message`) summaries, their translations, one-line list summaries (`line`) and the reader's message
  * translations (`message_translation`, one row per message and language). Derived data, shared by everyone who can
  * read the mailbox and skipped in backups. Database triggers delete the rows of a conversation

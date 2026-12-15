@@ -38,7 +38,7 @@ const ACTION_ICONS = {
 	reject: Ban,
 } as const;
 
-export function DomainRouting({ domain }: DomainRoutingProps = {}) {
+export function DomainRouting({ area = "settings", domain }: DomainRoutingProps = {}) {
 	const qc = useQueryClient();
 	const { selectedMailbox, isLoading: isMailboxLoading } = useSelectedMailbox();
 	const currentUser = useCurrentUser();
@@ -143,7 +143,7 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 					</CardContent>
 				</Card>
 			) : (
-				<div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">
+				<div className="ui-card divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">
 					<RuleSection
 						title="Block rules"
 						description="Evaluated before delivery. Matching mail is rejected at the edge."
@@ -169,7 +169,7 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 
 			<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
 				{/* The form grows when the action changes, so the dialog must scroll rather than overflow the viewport. */}
-				<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[560px]">
+				<DialogContent data-area={area} className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-[560px]">
 					<DialogHeader>
 						<DialogTitle>{editing ? "Edit rule" : "Add routing rule"}</DialogTitle>
 						<DialogDescription>Choose what happens to matching mail.</DialogDescription>
@@ -331,7 +331,7 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 						)}
 
 						{form.action === "forward" && (
-							<div className="flex items-center justify-between rounded-lg border border-neutral-200 px-3 py-2">
+							<div className="ui-card flex items-center justify-between rounded-lg border border-neutral-200 px-3 py-2">
 								<div>
 									<div className="flex items-center gap-2">
 										<p className="text-sm font-medium">Keep a copy</p>
@@ -426,7 +426,7 @@ function RuleSection({
 						return (
 							<div
 								key={rule.id}
-								className="flex flex-wrap items-center gap-3 rounded-xl border border-neutral-200 px-3 py-2"
+								className="ui-card flex flex-wrap items-center gap-3 rounded-xl border border-neutral-200 px-3 py-2"
 							>
 								<Icon
 									className={`h-4 w-4 shrink-0 text-neutral-500${rule.action === "forward" ? " rtl:-scale-x-100" : ""}`}

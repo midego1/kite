@@ -21,6 +21,8 @@ type SwipeableRowProps = {
 	endAction: SwipeAction;
 	disabled?: boolean;
 	role?: string;
+	/** The ground of the sliding row, instead of white. It carries `data-swiping` while a drag moves it. */
+	surfaceClassName?: string;
 	/**
 	 * Called once the drag captures the pointer, so a sibling gesture (the row's own long press) can cancel
 	 * itself: a captured pointer's later move and up events are retargeted to this element, so they never reach
@@ -39,7 +41,7 @@ export type SwipeableRowHandle = { cancel: () => void };
 
 // Touch-only swipe gestures; vertical scrolling stays with the browser via touch-action: pan-y.
 export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(function SwipeableRow(
-	{ children, startAction, endAction, disabled, role, onDragStart },
+	{ children, startAction, endAction, disabled, role, surfaceClassName = "bg-white", onDragStart },
 	ref,
 ) {
 	const [offset, setOffset] = useState(0);
@@ -132,8 +134,10 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
 					event.preventDefault();
 					event.stopPropagation();
 				}}
+				data-swiping={offset ? "" : undefined}
 				className={clsx(
-					"relative bg-white",
+					"relative",
+					surfaceClassName,
 					!dragging && "transition-transform duration-200 ease-out motion-reduce:transition-none",
 				)}
 				style={{ transform: offset ? `translateX(${offset}px)` : undefined, touchAction: "pan-y" }}

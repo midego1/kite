@@ -7,6 +7,7 @@ import { runAgentMaintenance } from "@/lib/agent/maintenance";
 import { runTrashRetention } from "@/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "@/lib/email/raw-sweeper";
 import { pruneMcpToolCallAudit, runDatabasePruning } from "@/lib/maintenance/pruning";
+import { refreshPlannerStatistics } from "@/lib/maintenance/planner-statistics";
 import { clearMcpOAuthSuccessors } from "@/lib/mcp/oauth/service";
 import { runOperationalAlerts } from "@/lib/alerts/run";
 import { runModuleCronTasks } from "@/lib/modules/background";
@@ -70,7 +71,9 @@ export function startScheduler(env: CloudflareEnv) {
 		runScheduledDatabaseBackup(env, now)
 			.catch((error) => logger.error("backup.scheduled_failed", { error }))
 			.then(() => runDatabasePruning(env, now))
-			.catch((error) => logger.error("database.pruning_failed", { error }));
+			.catch((error) => logger.error("database.pruning_failed", { error }))
+			// Query planner statistics, matching worker.ts. Never throws.
+			.then(() => refreshPlannerStatistics(env));
 		runModuleCronTasks(env, "0 2 * * *", now).catch((error) => logger.error("modules.cron_failed", { error }));
 		// Usage statistics, matching worker.ts; does nothing unless they are on for this install. Never throws.
 		void runTelemetryHeartbeat(env, now);

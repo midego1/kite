@@ -4,6 +4,7 @@ import {
 	BellRing,
 	Blocks,
 	Bot,
+	CircleHelp,
 	DatabaseBackup,
 	Gauge,
 	Globe2,
@@ -14,6 +15,7 @@ import {
 	LayoutDashboard,
 	Lock,
 	Mail,
+	MailX,
 	Palette,
 	PenLine,
 	PlugZap,
@@ -31,10 +33,13 @@ import { moduleNavItems } from "@/lib/modules/nav-utils";
 import type { ModuleId } from "@/lib/modules/module-types";
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import type { NavItem, NavMode, NavSearchGroup, NavSection } from "./section-nav-types";
+import { isActiveNavPath } from "@/lib/utils";
 
 // The Settings and Admin menu and the page are separate rounded panels on the page background, like the inbox's
-// list and reader; on phones the menu is a sheet and the page fills the screen.
-export const SECTION_PANEL_CLASS = "md:rounded-xl md:border md:border-neutral-200 md:bg-white md:shadow-xs";
+// list and reader; on phones the menu is a sheet and the page fills the screen. `section-panel` is what the glass design
+// styles (glass-shell.css).
+export const SECTION_PANEL_CLASS =
+	"section-panel md:rounded-xl md:border md:border-neutral-200 md:bg-white md:shadow-xs";
 
 /** Core items sit among a module's by this order; Export stays after Import, and module settings after Modules. */
 const EXPORT_ORDER = 20;
@@ -53,7 +58,8 @@ const settingsNavSections: NavSection[] = [
 				href: "/settings/appearance",
 				label: "Appearance",
 				icon: Palette,
-				keywords: "theme dark light style font text size kite classic assistant dyslexia opendyslexic accessibility",
+				keywords:
+					"theme dark light style font text size kite classic assistant dyslexia opendyslexic accessibility layout reading pane density direction language",
 			},
 			{ href: "/settings/security", label: "Security", icon: Shield, keywords: "password two-factor mfa totp" },
 		],
@@ -81,6 +87,12 @@ const settingsNavSections: NavSection[] = [
 				keywords: "browser notifications one-time codes new mail",
 			},
 			{ href: "/settings/rules", label: "Rules & routing", icon: Route, keywords: "filters automations" },
+			{
+				href: "/settings/bounced-addresses",
+				label: "Bounced addresses",
+				icon: MailX,
+				keywords: "bounce bounced undeliverable complaint spam report suppression suppressed blocked recipients",
+			},
 			{
 				href: "/settings/mailboxes",
 				label: "Mailboxes",
@@ -112,6 +124,18 @@ const settingsNavSections: NavSection[] = [
 	{
 		label: "Data",
 		items: [{ href: "/settings/export", label: "Export", icon: Upload, keywords: "backup download mbox" }],
+	},
+	{
+		label: "Help",
+		items: [
+			{
+				href: "/settings/about",
+				label: "Help & about",
+				icon: CircleHelp,
+				keywords:
+					"support issues source code license agpl version updated what's new changelog release notes keyboard shortcuts mailbox tour",
+			},
+		],
 	},
 ];
 
@@ -285,9 +309,7 @@ function otherNavMode(mode: NavMode): NavMode {
 	return mode === "admin" ? "settings" : "admin";
 }
 
-export function isActiveNavPath(pathname: string, href: string): boolean {
-	return pathname === href || pathname.startsWith(`${href}/`);
-}
+export { isActiveNavPath };
 
 export function getNavMode(pathname: string): NavMode {
 	const isAdmin = sectionsByMode.admin.some((section) =>

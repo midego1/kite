@@ -4,6 +4,7 @@ import { useState } from "react";
 import { authFetch } from "@/lib/auth/client";
 import { formatUserDate } from "@/lib/time/utils";
 import { htmlToPlainText } from "@/components/compose/rich-text-utils";
+import { withConfirmed } from "@/components/compose/suppressed-recipients-utils";
 import { DRAFT_CHANGED_ERROR } from "@/lib/agent/approvals/snapshot-utils";
 import type { SendReviewProps } from "./send-review-types";
 
@@ -42,12 +43,33 @@ export function SendReview({
 }: SendReviewProps) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// Addresses on the bounce and complaint list the server refused; the next click sends to them anyway.
+	const [suppressed, setSuppressed] = useState<string[]>([]);
 	async function confirm() {
 		setBusy(true);
 		setError(null);
 		try {
-			const response = await authFetch(`/api/agent/approvals/${approvalId}/confirm`, { method: "POST" });
-			const result = (await response.json()) as { status?: string; messageId?: string; error?: string };
+			const response = await authFetch(`/api/agent/approvals/${approvalId}/confirm`, {
+				method: "POST",
+				...(suppressed.length
+					? {
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify({ confirmedSuppressed: suppressed }),
+						}
+					: {}),
+			});
+			const result = (await response.json()) as {
+				status?: string;
+				messageId?: string;
+				error?: string;
+				addresses?: string[];
+			};
+			if (response.status === 409 && result.addresses?.length) {
+				const listed = result.addresses;
+				// Kept with the earlier ones, so two listed addresses cannot take turns refusing Send anyway.
+				setSuppressed((previous) => withConfirmed(previous, listed));
+				return;
+			}
 			if (!response.ok || result.status !== "sent" || !result.messageId)
 				throw new Error(result.error || "Delivery needs review");
 			window.dispatchEvent(new Event("kite:messages-changed"));
@@ -61,11 +83,12 @@ export function SendReview({
 	return (
 		<div
 			className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
+			data-area="assistant"
 			role="dialog"
 			aria-modal="true"
 			aria-label="Review email before sending"
 		>
-			<div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-neutral-200 bg-white p-5 shadow-lg">
+			<div className="ui-dialog max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-neutral-200 bg-white p-5 shadow-lg">
 				<h2 className="text-lg font-semibold">{snapshot.scheduledAt ? "Review and schedule" : "Review and send"}</h2>
 				<p className="mt-1 text-sm text-neutral-500">
 					Confirm this exact AI draft before it is {snapshot.scheduledAt ? "scheduled" : "delivered"}.
@@ -106,6 +129,16 @@ export function SendReview({
 				{snapshot.attachments.length > 0 && (
 					<p className="mt-3 text-sm">Attachments: {snapshot.attachments.map((item) => item.filename).join(", ")}</p>
 				)}
+				{suppressed.length > 0 && (
+					<p
+						role="alert"
+						className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900 break-words"
+						data-send-review-suppressed=""
+					>
+						Mail to {suppressed.join(", ")} bounced or was reported as spam before. Send anyway to deliver it
+						regardless.
+					</p>
+				)}
 				{error && (
 					<p role="alert" className="mt-3 text-sm text-red-600">
 						{error}
@@ -113,14 +146,19 @@ export function SendReview({
 				)}
 				<div className="mt-5 flex justify-end gap-3">
 					{onClose && (
-						<button type="button" className="rounded-lg border px-4 py-2" onClick={onClose} disabled={busy}>
+						<button
+							type="button"
+							className="ui-btn ui-btn-outline rounded-lg border px-4 py-2"
+							onClick={onClose}
+							disabled={busy}
+						>
 							Cancel
 						</button>
 					)}
 					{error === DRAFT_CHANGED_ERROR && onReviewAgain ? (
 						<button
 							type="button"
-							className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white"
+							className="ui-btn ui-btn-primary rounded-lg bg-blue-600 px-4 py-2 font-medium text-white"
 							onClick={() => {
 								setError(null);
 								onReviewAgain();
@@ -131,7 +169,7 @@ export function SendReview({
 					) : (
 						<button
 							type="button"
-							className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50"
+							className="ui-btn ui-btn-primary rounded-lg bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50"
 							onClick={() => void confirm()}
 							disabled={busy}
 						>
@@ -139,9 +177,11 @@ export function SendReview({
 								? snapshot.scheduledAt
 									? "Scheduling…"
 									: "Sending…"
-								: snapshot.scheduledAt
-									? "Confirm and schedule"
-									: "Confirm and send"}
+								: suppressed.length
+									? "Send anyway"
+									: snapshot.scheduledAt
+										? "Confirm and schedule"
+										: "Confirm and send"}
 						</button>
 					)}
 				</div>

@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
+import { chooseFromPalette } from "./support/layout";
 
 // The Language setting (ROADMAP milestone 1): Automatic takes Dutch from the browser, Arabic needs a choice while it is an
 // unreviewed draft, a choice is stored like the reading layout and a language's catalog is fetched only by someone reading
@@ -29,14 +30,6 @@ async function openInbox(page: Page) {
 
 const nav = (page: Page, name: string) => page.locator(SIDEBAR).getByRole("link", { name, exact: true });
 
-async function chooseLanguage(page: Page, menu: string, language: string) {
-	const account = page.getByRole("button", { name: menu });
-	await expect(account).toBeVisible({ timeout: 45_000 });
-	await account.click();
-	await page.getByRole("radio", { name: language, exact: true }).click();
-	await page.keyboard.press("Escape");
-}
-
 const expectHtml = async (page: Page, lang: string, dir: string) => {
 	await expect(page.locator("html")).toHaveAttribute("lang", lang);
 	await expect(page.locator("html")).toHaveAttribute("dir", dir);
@@ -48,7 +41,7 @@ test.describe("interface language", () => {
 		await openInbox(page);
 		await expect(nav(page, "Sent")).toBeVisible();
 
-		await chooseLanguage(page, "Open account menu", "Nederlands");
+		await chooseFromPalette(page, "language", "nl");
 		await expect(nav(page, "Verzonden")).toBeVisible();
 		await expect(nav(page, "Concepten")).toBeVisible();
 		await expectHtml(page, "nl", "ltr");
@@ -58,7 +51,7 @@ test.describe("interface language", () => {
 		await expect(nav(page, "Verzonden")).toBeVisible();
 		await expectHtml(page, "nl", "ltr");
 
-		await chooseLanguage(page, "Accountmenu openen", "English");
+		await chooseFromPalette(page, "language", "en");
 		await expect(nav(page, "Sent")).toBeVisible();
 		await expectHtml(page, "en", "ltr");
 		await page.context().close();
@@ -67,7 +60,7 @@ test.describe("interface language", () => {
 	test("Arabic translates and mirrors from the first frame, and an explicit direction wins", async ({ browser }) => {
 		const page = await openBrowser(browser, "en-US");
 		await openInbox(page);
-		await chooseLanguage(page, "Open account menu", "العربية");
+		await chooseFromPalette(page, "language", "ar");
 		await expect(nav(page, "المُرسَلة")).toBeVisible();
 		await expectHtml(page, "ar", "rtl");
 		const sidebar = await page.locator(SIDEBAR).boundingBox();
@@ -89,7 +82,7 @@ test.describe("interface language", () => {
 		const first = await page.evaluate(() => (window as unknown as { __html: { atBody: string } }).__html.atBody);
 		expect(first).toBe("ar rtl");
 
-		await chooseLanguage(page, "فتح قائمة الحساب", "من اليسار");
+		await chooseFromPalette(page, "direction", "ltr");
 		await expectHtml(page, "ar", "ltr");
 		await page.context().close();
 	});
@@ -141,6 +134,31 @@ test.describe("interface language", () => {
 		await expect(login.getByRole("button", { name: /sign in/i }).first()).toBeVisible();
 		await expectHtml(login, "en", "ltr");
 		await signedOut.close();
+	});
+
+	test("/ and the command center's Search reach the search field in Dutch, in both designs", async ({ browser }) => {
+		for (const design of ["classic", "glass"]) {
+			const page = await openBrowser(browser, "en-US", "nl");
+			await page.addInitScript((value) => localStorage.setItem("kite-inbox-design", value), design);
+			await page.goto("/inbox");
+			const search = page.getByTestId("mail-search-panel").locator("input");
+			await expect(search).toHaveAttribute("placeholder", /^Mail doorzoeken/);
+			// The key does nothing until the account's shortcut setting has loaded.
+			await expect(async () => {
+				await page.keyboard.press("/");
+				await expect(search).toBeFocused({ timeout: 500 });
+			}).toPass();
+			await expect(search).toHaveValue("");
+			if (design === "classic") {
+				await search.blur();
+				await page
+					.getByTestId("reading-pane-empty")
+					.getByRole("button", { name: /^Zoeken/ })
+					.click();
+				await expect(search).toBeFocused();
+			}
+			await page.context().close();
+		}
 	});
 
 	test("English downloads no catalog, and an Arabic reader fetches only theirs", async ({ browser }) => {

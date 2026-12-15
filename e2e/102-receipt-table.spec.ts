@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
 import { NO_WRAP_SHAPES, RECEIPT_AMOUNT, receiptTableHtml } from "../tests/fixtures/receipt-table.mjs";
+import { runPaletteCommand } from "./support/palette-commands";
 
 // A receipt's amount sits in a cell beside a `width: 100%` description. The reader's frame wraps long words anywhere,
 // which must not squeeze that cell to one character per line, while a long URL in the same mail still wraps instead of
@@ -88,8 +89,7 @@ test("printed, the same mail fits the page", async ({ page }) => {
 	const subject = await deliverHtml("No-wrap print", NO_WRAP_HTML);
 	await page.goto("/inbox");
 	await openMessage(page, subject);
-	await page.getByRole("main").getByRole("button", { name: "More actions" }).first().click();
-	await page.getByRole("dialog", { name: "More actions" }).getByRole("button", { name: "Print", exact: true }).click();
+	await runPaletteCommand(page, "Print");
 	const frame = page.frameLocator("#kite-print-frame");
 	await expect(frame.getByText("Home · Products")).toBeAttached();
 	expect(await frame.locator("html").evaluate(sidewaysScroll)).toBe(0);

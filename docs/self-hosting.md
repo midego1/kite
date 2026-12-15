@@ -24,6 +24,7 @@ database, raw messages, attachments and backups.
 Behind a reverse proxy, set `APP_URL=https://mail.example.com` so links in
 password-reset mail and the JMAP session point at the public address, and
 forward WebSocket upgrades for `/api/realtime`.
+Setting `APP_URL` is recommended on every install: without it the home page's canonical link and `og:url` come from the request's `Host` header.
 
 ## Receiving mail
 
@@ -143,6 +144,7 @@ and the DNS page shows what to set by hand.
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
+| `MAX_HTTP_HEADER_SIZE` | `65536` | Largest request header block the HTTP server accepts, in bytes (at least 16384). The relay Worker sends each message's headers in one request header, and long Gmail header chains pass Node's 16 KiB default, which would refuse the mail. A reverse proxy in front of Kite must allow the same size: nginx's default header buffers are 8 KiB (for 64 KiB, `large_client_header_buffers 4 64k;`; before nginx 1.19.7, HTTP/2 clients are limited by `http2_max_field_size` and `http2_max_header_size` instead), and Apache's `LimitRequestFieldSize` defaults to 8190 bytes |
 | `DATA_DIR` | `/data` | SQLite database, blobs and backups |
 | `APP_URL` | request origin | Public URL behind a proxy; also the only origin used in password reset links (no reset mail is sent without it), and the address passkeys are bound to (without it, passkeys fail behind a proxy that terminates TLS; see [Passkeys](passkeys.md#for-administrators)) |
 | `TRUST_PROXY` | unset | Set to `true` behind a reverse proxy so the client IP is read from `X-Forwarded-For`; otherwise forwarded headers are ignored for rate limiting |

@@ -99,7 +99,9 @@ test("e archives and # trashes the focused row or the open email", async ({ page
 	await rowLink(page, open).click();
 	await expect(page.getByRole("heading", { level: 1, name: open })).toBeVisible();
 	await page.keyboard.press("e");
-	await expect(page).toHaveURL(/\/inbox$/);
+	// The reader goes on to the next message instead of closing (auto-advance).
+	await expect(page.getByRole("heading", { level: 1, name: open })).toHaveCount(0);
+	await expect(page).toHaveURL(/\/inbox(\/msg_[\w-]+)?$/);
 	await expect(rowLink(page, open)).toHaveCount(0);
 
 	await page.goto("/archived");
@@ -189,7 +191,7 @@ test("mail keys stay out of the search field, the composer and its buttons", asy
 	await expect(composer).toHaveCount(1);
 
 	// A focused button in the composer does not pass `e` or `#` to the open message behind it.
-	await page.getByRole("button", { name: "Bold (⌘B)" }).focus();
+	await page.getByRole("button", { name: "Formatting", exact: true }).focus();
 	await page.keyboard.press("e");
 	await page.keyboard.press("#");
 	// The reader's archive would navigate back to the list; give a wrongly fired shortcut time to do so.
@@ -198,7 +200,7 @@ test("mail keys stay out of the search field, the composer and its buttons", asy
 	await composer.click();
 });
 
-test("the All mail and Unread toggles filter the list", async ({ page }) => {
+test("the Unread toggle filters the list", async ({ page }) => {
 	const [read, unread] = await deliverMany(["Keys tab read", "Keys tab unread"]);
 	await openInbox(page, unread);
 	await rowLink(page, read).click();
@@ -209,7 +211,8 @@ test("the All mail and Unread toggles filter the list", async ({ page }) => {
 	await expect(page.getByRole("button", { name: "Unread", exact: true })).toHaveAttribute("aria-pressed", "true");
 	await expect(rowLink(page, unread)).toBeVisible();
 	await expect(rowLink(page, read)).toHaveCount(0);
-	await page.getByRole("button", { name: "Primary", exact: true }).click();
+	// Pressing it again shows everything.
+	await page.getByRole("button", { name: "Unread", exact: true }).click();
 	await expect(rowLink(page, read)).toBeVisible();
 });
 

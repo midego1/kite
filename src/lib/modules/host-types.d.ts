@@ -235,6 +235,11 @@ export type ModuleHost = {
 		): Promise<HostAttachmentContent | null>;
 		send(ctx: CapabilityCallContext, draft: HostDraft): Promise<{ messageId: string }>;
 		/**
+		 * The addresses among `addresses` on the acting user's bounce and complaint list, each once and bare, which
+		 * `send` would refuse. A module that saves something before it mails (an event and its invitations) asks first.
+		 */
+		listedRecipients(ctx: CapabilityCallContext, addresses: readonly string[]): Promise<string[]>;
+		/**
 		 * "No AI for this mailbox", for a chat call (any other trigger gets all false): per source, whether the record
 		 * must be left out of what the assistant sees, because it was read from a mailbox with AI off or changed by an
 		 * action taken in one. Checked when called; a lost id hides the record.

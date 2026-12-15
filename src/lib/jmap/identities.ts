@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { sendEmail } from "@/lib/email/send";
+import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { decodeIdentityId, identityId } from "./ids";
@@ -152,10 +153,11 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 				mdnBlobIds: [],
 			};
 		} catch (error) {
-			notCreated[creationId] = {
-				type: "forbidden",
-				description: error instanceof Error ? error.message : "Send failed",
-			};
+			// RFC 8621 §7.5: recipients the server will not send to; here, addresses on the bounce and complaint list.
+			notCreated[creationId] =
+				error instanceof SuppressedRecipientError
+					? { type: "invalidRecipients", invalidRecipients: error.addresses, description: error.message }
+					: { type: "forbidden", description: error instanceof Error ? error.message : "Send failed" };
 		}
 	}
 

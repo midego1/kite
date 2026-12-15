@@ -336,7 +336,7 @@ export default function DomainsPage() {
 								New domain
 							</Button>
 						</DialogTrigger>
-						<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+						<DialogContent data-area="admin" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 							<DialogHeader>
 								<DialogTitle>Add domain</DialogTitle>
 								<DialogDescription>
@@ -390,7 +390,7 @@ export default function DomainsPage() {
 								{domainCheckError && (
 									<p
 										role="alert"
-										className="rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
+										className="ui-notice ui-notice-error rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
 									>
 										{domainCheckError}
 									</p>
@@ -398,7 +398,7 @@ export default function DomainsPage() {
 								{create.isError && (
 									<div
 										role="alert"
-										className="space-y-3 rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
+										className="ui-notice ui-notice-error space-y-3 rounded-lg border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999] px-4 py-3 text-sm"
 									>
 										<p>{(create.error as Error).message}</p>
 										<div className={skipDns ? "hidden" : "space-y-2"}>
@@ -430,7 +430,7 @@ export default function DomainsPage() {
 				</div> */}
 				{isLoading && <SectionRowSkeleton />}
 				{!isLoading && (data?.domains ?? []).length === 0 && <EmptyState icon={Globe2} title="No domains yet" />}
-				<List>
+				<List className="admin-domains">
 					{(data?.domains ?? []).map((d) => {
 						const dns = data?.dns?.[d.id];
 						const domainSetup = setupFeedback?.domainId === d.id ? setupFeedback : null;

@@ -106,7 +106,7 @@ export function TelemetryNotice() {
 			ref={ref}
 			aria-label="Usage statistics notice"
 			data-telemetry-notice
-			className="mb-6 flex items-start gap-3 rounded-xl border border-[#f59e0b]/25 bg-[#f59e0b]/10 p-5 text-sm text-[#8a4b0a] dark:text-[#d4a35a]"
+			className="ui-notice ui-notice-warning mb-6 flex items-start gap-3 rounded-xl border border-[#f59e0b]/25 bg-[#f59e0b]/10 p-5 text-sm text-[#8a4b0a] dark:text-[#d4a35a]"
 		>
 			<ChartNoAxesColumn className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
 			<div className="min-w-0 flex-1">

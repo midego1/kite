@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import sharp from "sharp";
 import { STORAGE_STATE } from "../../e2e/support/constants";
 import { createFolder, createLink, uploadFile } from "../../e2e/support/drive";
 import { apiContext } from "../../e2e/support/helpers";
@@ -33,7 +34,9 @@ async function capture(page: Page, name: string) {
 	if (await overlay.count()) await expect(overlay).toHaveCSS("opacity", "0");
 	await page.waitForLoadState("networkidle");
 	await page.evaluate(() => document.fonts.ready);
-	await page.screenshot({ path: `screenshots/${name}.png`, animations: "disabled", caret: "hide" });
+	const shot = await page.screenshot({ animations: "disabled", caret: "hide" });
+	// The sky's gradient makes a full-colour PNG several times the size; a palette keeps it small.
+	await sharp(shot).png({ palette: true, quality: 90, effort: 9 }).toFile(`screenshots/${name}.png`);
 	await page.context().close();
 }
 

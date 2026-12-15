@@ -25,6 +25,7 @@ export const BACKUP_TABLE_GROUPS: { id: BackupTableGroupId; label: string; table
 			"user_module_access",
 			"user_preferences",
 			"booking_appointments",
+			"email_suppressions",
 		],
 	},
 	{

@@ -5,7 +5,7 @@ import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
-import { buildMessageCounts } from "./utils";
+import { buildMessageCounts, parseCountsBreakdown } from "./utils";
 import { listAccessibleMailboxIds } from "@/lib/mailboxes/access";
 import { resolveMailboxScope } from "@/lib/mailboxes/scope-utils";
 import { mailboxRowsCondition } from "@/lib/messages/mailbox-scope";
@@ -62,5 +62,6 @@ export async function GET(request: Request) {
 		grouped(and(inScope, eq(messages.status, DRAFT_STATUS), eq(messages.userId, user.id))!),
 	]);
 
-	return NextResponse.json({ counts: buildMessageCounts([...rows, ...drafts]) });
+	const breakdown = parseCountsBreakdown(url.searchParams.get("breakdown"));
+	return NextResponse.json({ counts: buildMessageCounts([...rows, ...drafts], breakdown) });
 }

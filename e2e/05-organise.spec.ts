@@ -3,6 +3,7 @@ import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
 import type { StoredMessage } from "./support/helpers-types";
 import { dateFromZonedFields, zonedDateFields } from "../src/lib/time/utils";
+import { chooseListAction, listActionsButton, openListActions, selectAllVisible } from "./support/list-header";
 
 let api: APIRequestContext;
 
@@ -120,75 +121,84 @@ test("snoozing from a row opens a picker next to the button and hides the messag
 	await expect(page.getByRole("main").getByText(subject, { exact: true })).toBeVisible();
 });
 
-test("Snooze in the reader's More actions menu expands in place", async ({ page }) => {
-	const { message } = await deliver("Snooze from reader");
-	await page.goto(`/inbox/${message.id}`);
-	await page.getByRole("button", { name: "More actions" }).click();
-	const menu = page.getByRole("dialog", { name: "More actions" });
-	const snooze = menu.getByRole("button", { name: "Snooze", exact: true }).first();
-	await expect(snooze).toHaveAttribute("aria-expanded", "false");
-	await snooze.click();
-	await expect(snooze).toHaveAttribute("aria-expanded", "true");
-	await expect(page.getByRole("dialog", { name: "Snooze" })).toHaveCount(0);
+// A finger needs 44px targets, so at 320px Snooze no longer fits the reader's row and moves into More actions.
+test.describe("on a small touch screen", () => {
+	test.use({ hasTouch: true });
 
-	const picker = menu.getByRole("group", { name: "Snooze until" });
-	await expect(picker.getByRole("button", { name: /^Next week/ })).toBeVisible();
-	// The picker reads the date in the user's time zone (named in its label), which may differ
-	// from the runner's, so the expected instant is built in that zone.
-	const dateLabel = picker.getByText(/^Pick date & time/);
-	const timeZone = /\(([^)]+)\)/.exec((await dateLabel.textContent()) ?? "")?.[1] ?? "UTC";
-	const day = zonedDateFields(new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), timeZone);
-	day.setUTCHours(9, 30, 0, 0);
-	const local = day.toISOString().slice(0, 16);
-	await picker.getByLabel(/^Pick date & time/).fill(local);
-	await picker.getByRole("button", { name: "Snooze", exact: true }).click();
-	await expect(picker).toBeHidden();
+	test("Snooze expands in place in More actions where the reader's row has no room for it", async ({ page }) => {
+		await page.setViewportSize({ width: 320, height: 700 });
+		const { message } = await deliver("Snooze from reader");
+		await page.goto(`/inbox/${message.id}`);
+		await page.getByRole("button", { name: "More actions" }).click();
+		const menu = page.getByRole("dialog", { name: "More actions" });
+		const snooze = menu.getByRole("button", { name: "Snooze", exact: true }).first();
+		await expect(snooze).toHaveAttribute("aria-expanded", "false");
+		await snooze.click();
+		await expect(snooze).toHaveAttribute("aria-expanded", "true");
+		await expect(page.getByRole("dialog", { name: "Snooze" })).toHaveCount(0);
 
-	const expected = dateFromZonedFields(day, timeZone).toISOString();
-	await expect
-		.poll(async () => {
-			const body = (await (await api.get(`/api/messages/${message.id}`)).json()) as {
-				message: { snoozedUntil: string | null };
-			};
-			return body.message.snoozedUntil ? new Date(body.message.snoozedUntil).toISOString() : null;
-		})
-		.toBe(expected);
+		const picker = menu.getByRole("group", { name: "Snooze until" });
+		await expect(picker.getByRole("button", { name: /^Next week/ })).toBeVisible();
+		// The picker reads the date in the user's time zone (named in its label), which may differ
+		// from the runner's, so the expected instant is built in that zone.
+		const dateLabel = picker.getByText(/^Pick date & time/);
+		const timeZone = /\(([^)]+)\)/.exec((await dateLabel.textContent()) ?? "")?.[1] ?? "UTC";
+		const day = zonedDateFields(new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), timeZone);
+		day.setUTCHours(9, 30, 0, 0);
+		const local = day.toISOString().slice(0, 16);
+		await picker.getByLabel(/^Pick date & time/).fill(local);
+		await picker.getByRole("button", { name: "Snooze", exact: true }).click();
+		await expect(picker).toBeHidden();
+
+		const expected = dateFromZonedFields(day, timeZone).toISOString();
+		await expect
+			.poll(async () => {
+				const body = (await (await api.get(`/api/messages/${message.id}`)).json()) as {
+					message: { snoozedUntil: string | null };
+				};
+				return body.message.snoozedUntil ? new Date(body.message.snoozedUntil).toISOString() : null;
+			})
+			.toBe(expected);
+	});
+
+	test("on a phone the More actions menu and its snooze picker stay on screen", async ({ page }) => {
+		const viewport = { width: 320, height: 568 };
+		await page.setViewportSize(viewport);
+		const { message } = await deliver("Snooze on a phone");
+		await page.goto(`/inbox/${message.id}`);
+		await page.getByRole("button", { name: "More actions" }).click();
+		const menu = page.getByRole("dialog", { name: "More actions" });
+		await menu.getByRole("button", { name: "Snooze", exact: true }).first().click();
+		await expect(menu.getByRole("group", { name: "Snooze until" })).toBeVisible();
+
+		const box = await menu.boundingBox();
+		expect(box).not.toBeNull();
+		expect(box!.x).toBeGreaterThanOrEqual(0);
+		expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+		expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
+
+		// The menu scrolls, so the custom date submit and the actions below it stay reachable.
+		const submit = menu
+			.getByRole("group", { name: "Snooze until" })
+			.getByRole("button", { name: "Snooze", exact: true });
+		await submit.scrollIntoViewIfNeeded();
+		await expect(submit).toBeInViewport();
+		await menu.getByRole("button", { name: "All commands" }).scrollIntoViewIfNeeded();
+		await expect(menu.getByRole("button", { name: "All commands" })).toBeInViewport();
+
+		await page.keyboard.press("Escape");
+		await expect(menu).toBeHidden();
+	});
 });
 
-test("on a phone the More actions menu and its snooze picker stay on screen", async ({ page }) => {
-	const viewport = { width: 320, height: 568 };
-	await page.setViewportSize(viewport);
-	const { message } = await deliver("Snooze on a phone");
-	await page.goto(`/inbox/${message.id}`);
-	await page.getByRole("button", { name: "More actions" }).click();
-	const menu = page.getByRole("dialog", { name: "More actions" });
-	await menu.getByRole("button", { name: "Snooze", exact: true }).first().click();
-	await expect(menu.getByRole("group", { name: "Snooze until" })).toBeVisible();
-
-	const box = await menu.boundingBox();
-	expect(box).not.toBeNull();
-	expect(box!.x).toBeGreaterThanOrEqual(0);
-	expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
-	expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
-
-	// The menu scrolls, so the custom date submit and the actions below it stay reachable.
-	const submit = menu.getByRole("group", { name: "Snooze until" }).getByRole("button", { name: "Snooze", exact: true });
-	await submit.scrollIntoViewIfNeeded();
-	await expect(submit).toBeInViewport();
-	await menu.getByRole("button", { name: "Show original" }).scrollIntoViewIfNeeded();
-	await expect(menu.getByRole("button", { name: "Show original" })).toBeInViewport();
-
-	await page.keyboard.press("Escape");
-	await expect(menu).toBeHidden();
-});
-
-test("trashing the open message stays in the inbox", async ({ page }) => {
+test("trashing the open message stays in the inbox and opens the next message", async ({ page }) => {
 	const { subject, message } = await deliver("Trash while reading");
 	await page.goto(`/inbox/${message.id}`);
 	await page.getByRole("button", { name: /^Move to trash/ }).click();
 
 	await expect(page.getByRole("status").filter({ hasText: "Message moved to Trash" })).toBeVisible();
-	await expect(page).toHaveURL(/\/inbox$/);
+	await expect(page).toHaveURL(/\/inbox\/msg_[\w-]+$/);
+	expect(page.url()).not.toContain(message.id);
 	await expect(page.getByRole("main").getByText(subject, { exact: true })).toHaveCount(0);
 });
 
@@ -247,8 +257,8 @@ test("deleting a page of messages forever shows progress and removes them", asyn
 	await expect(mine.first()).toBeVisible();
 	// Messages arriving in the same instant have no fixed order, so read which ones the page shows.
 	const shown = await mine.allTextContents();
-	// The select-all checkbox is always in the list header; no separate "Select" mode is needed for a pointer.
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	// "Select all" shows only while selecting, which the list's menu turns on.
+	await selectAllVisible(page);
 	await clickBulkAction(page, "Delete forever");
 	await page
 		.getByRole("alertdialog", { name: "Delete forever?" })
@@ -443,28 +453,29 @@ test("Empty Trash clears an open trashed message, and hides behind an active sel
 
 	await page.goto("/trash");
 	await openMessage(page, a.subject);
-	const emptyTrash = page.getByRole("button", { name: "Empty Trash" });
-	await expect(emptyTrash).toBeVisible();
-	// A visible label next to the icon, not just the accessible name an aria-label alone would give it.
-	await expect(emptyTrash.getByText("Empty Trash")).toBeVisible();
+	// Emptying is in the list's menu.
+	const menu = await openListActions(page);
+	await expect(menu.getByRole("menuitem", { name: "Empty Trash" })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
 
-	// The bulk toolbar replaces the header's own actions while something is checked, the "Select" button and the
-	// list settings icon among them: Empty Trash (which would wipe the whole folder, not just the selection) too.
+	// The bulk toolbar replaces the header's own menu while something is checked, and with it Empty Trash, which
+	// would wipe the whole folder rather than the selection.
 	await messageRow(page, b.subject).getByRole("checkbox").check();
 	await expect(page.getByText("1 selected")).toBeVisible();
-	await expect(emptyTrash).toHaveCount(0);
+	await expect(listActionsButton(page)).toHaveCount(0);
 	await selectionPane(page).getByRole("button", { name: "Clear selection" }).click();
 	await expect(page.getByText("1 selected")).toHaveCount(0);
 
 	const watch = await watchOldMessage(page, a.subject, [a.message.id]);
-	await emptyTrash.click();
+	await chooseListAction(page, "Empty Trash");
 	const confirm = page.getByRole("alertdialog", { name: "Empty Trash?" });
 	// The confirmation names how many messages are at stake (the seeded demo account may already hold more).
 	await expect(confirm.getByText(/Permanently delete all \d+ messages in Trash/)).toBeVisible();
 	await confirm.getByRole("button", { name: "Cancel" }).click();
 	expect(await messageStatusCode(b.message.id)).toBe(200);
 
-	await emptyTrash.click();
+	await chooseListAction(page, "Empty Trash");
 	await confirm.getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -480,12 +491,7 @@ test("Empty Spam shows its label and confirms with the count", async ({ page }) 
 	expect(spammed.ok(), await spammed.text()).toBe(true);
 
 	await page.goto("/spam");
-	const emptySpam = page.getByRole("button", { name: "Empty Spam" });
-	await expect(emptySpam).toBeVisible();
-	// A visible label next to the icon, not just the accessible name an aria-label alone would give it.
-	await expect(emptySpam.getByText("Empty Spam")).toBeVisible();
-
-	await emptySpam.click();
+	await chooseListAction(page, "Empty Spam");
 	const confirm = page.getByRole("alertdialog", { name: "Empty Spam?" });
 	await expect(confirm.getByText(/Permanently delete (the 1 message|all \d+ messages) in Spam/)).toBeVisible();
 	await confirm.getByRole("button", { name: "Delete forever" }).click();
@@ -522,7 +528,7 @@ test("Empty Trash with an open threaded message never reloads the deleted thread
 	await expect(page.getByRole("heading", { level: 1, name: `Re: Planning ${token}` })).toBeVisible();
 	const watch = await watchOldMessage(page, `Re: Planning ${token}`, [first.id, reply.id]);
 
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	await page.getByRole("alertdialog", { name: "Empty Trash?" }).getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -610,7 +616,7 @@ test("Empty Trash with an open thread and no selection stays on the empty pane t
 	const watch = await watchOldMessage(page, subject, ids);
 	const slow = await slowListAndNavigation(page);
 
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	await page.getByRole("alertdialog", { name: "Empty Trash?" }).getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -639,7 +645,7 @@ test("Empty Trash from a later page with a message open stays on the empty pane"
 	const watch = await watchOldMessage(page, subject, [openId]);
 	const slow = await slowListAndNavigation(page);
 
-	await page.getByRole("button", { name: "Empty Trash" }).click();
+	await chooseListAction(page, "Empty Trash");
 	await page.getByRole("alertdialog", { name: "Empty Trash?" }).getByRole("button", { name: "Delete forever" }).click();
 
 	await expectEmptyPane(page, "/trash");
@@ -697,7 +703,7 @@ test("deleting a selection of drafts and mail spanning more than a batch asks on
 	// banner below reaches the whole folder regardless of what the first page happens to display.
 	await page.goto("/starred");
 	await expect(page.getByText(new RegExp(`^Batch mail ${token} \\d+$`)).first()).toBeVisible();
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	await selectAllVisible(page);
 	const banner = page.getByRole("button", { name: /^Select all 51 in Starred$/ });
 	await expect(banner).toBeVisible();
 	await banner.click();

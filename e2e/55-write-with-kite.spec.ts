@@ -270,7 +270,7 @@ test.describe("Write with Kite", () => {
 				.first()
 				.click();
 			const composer = page.getByRole("main").getByRole("region", { name: "Compose message" });
-			await expect(composer.getByRole("button", { name: "Pop out composer" })).toBeVisible();
+			await expect(composer.getByRole("button", { name: "Window options" })).toBeVisible();
 			const panel = await openPanel(page);
 			await panel.getByLabel("What should this email say?").fill("Say yes [[scenario:compose-write]]");
 			await panel.getByRole("button", { name: "Write" }).click();

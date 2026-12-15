@@ -30,6 +30,8 @@ export function buildSendFormData(input: {
 	scheduledAt?: Date | null;
 	/** Write with Kite inserted text into this message; the writing style profile does not learn from it. */
 	aiAssisted?: boolean;
+	/** Addresses that bounced or complained before, which the user agreed to send to anyway. */
+	confirmedSuppressed?: readonly string[];
 }): FormData {
 	const form = new FormData();
 	form.set("from", input.from);
@@ -46,6 +48,7 @@ export function buildSendFormData(input: {
 	if (input.draftId) form.set("draftId", input.draftId);
 	if (input.scheduledAt) form.set("scheduledAt", input.scheduledAt.toISOString());
 	if (input.aiAssisted) form.set("aiAssisted", "true");
+	for (const address of input.confirmedSuppressed ?? []) form.append("confirmedSuppressed", address);
 	for (const attachment of input.attachments) {
 		form.append("attachments", attachment.file);
 	}

@@ -101,7 +101,7 @@ export function WritingStyleSetting() {
 			</p>
 			{state.enabled &&
 				state.profiles.map((profile) => (
-					<div key={profile.mailboxId} className="space-y-1 rounded-xl bg-neutral-50 p-2 dark:bg-neutral-900">
+					<div key={profile.mailboxId} className="ui-card space-y-1 rounded-xl bg-neutral-50 p-2 dark:bg-neutral-900">
 						<div className="flex items-center justify-between gap-2">
 							<p className="truncate text-sm font-medium text-neutral-800">{profile.address}</p>
 							<Button

@@ -2,27 +2,30 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TOAST_ACTION_CLASS, TOAST_CORNER_CLASS, TOAST_SURFACE_CLASS } from "@/components/ui/toast-styles";
+import { TOAST_ACTION_CLASS, TOAST_SURFACE_CLASS } from "@/components/ui/toast-styles";
 import type { ComposeToastState } from "./compose-toast";
+import { InSendStack } from "./send-stack";
 import { requestSendNow } from "./send-now-client";
 import { UNDO_SAFETY_MARGIN_MS, sentMessageHref, undoCountdownSeconds } from "./undo-send-utils";
 import type { SendingBarProps, UndoSendBarProps } from "./undo-send-types";
 import { useT } from "@/lib/i18n/use-t";
 
-// The corner class caps the width, so the subject link truncates before the bar runs off a phone.
-const BAR_CLASS = `${TOAST_CORNER_CLASS} ${TOAST_SURFACE_CLASS} z-[60] flex items-center gap-4`;
+// The stack's corner caps the width, so the subject link truncates before the bar runs off a phone.
+const BAR_CLASS = `${TOAST_SURFACE_CLASS} pointer-events-auto flex max-w-full items-center gap-4`;
 
 export function SendingBar({ onUndo, undoRequested }: SendingBarProps) {
 	const t = useT();
 	return (
-		<div role="status" className={BAR_CLASS}>
-			<span>{undoRequested ? t("Undoing…") : t("Sending…")}</span>
-			{onUndo && !undoRequested && (
-				<button type="button" className={TOAST_ACTION_CLASS} onClick={onUndo}>
-					{t("Undo")}
-				</button>
-			)}
-		</div>
+		<InSendStack>
+			<div role="status" className={BAR_CLASS}>
+				<span>{undoRequested ? t("Undoing…") : t("Sending…")}</span>
+				{onUndo && !undoRequested && (
+					<button type="button" className={TOAST_ACTION_CLASS} onClick={onUndo}>
+						{t("Undo")}
+					</button>
+				)}
+			</div>
+		</InSendStack>
 	);
 }
 
@@ -79,34 +82,36 @@ export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
 
 	if (!failed && remainingMs <= 0) return null;
 	return (
-		<div role="status" className={BAR_CLASS}>
-			<span className="flex min-w-0 items-baseline gap-1">
-				<span className="shrink-0 whitespace-nowrap">
-					{failed
-						? t("Sending failed:")
-						: (error ?? t("Sending in {seconds}s:", { seconds: undoCountdownSeconds(until, now) }))}
+		<InSendStack>
+			<div role="status" className={BAR_CLASS}>
+				<span className="flex min-w-0 items-baseline gap-1">
+					<span className="shrink-0 whitespace-nowrap">
+						{failed
+							? t("Sending failed:")
+							: (error ?? t("Sending in {seconds}s:", { seconds: undoCountdownSeconds(until, now) }))}
+					</span>
+					<Link dir="auto" href={sentMessageHref(messageId)} className="min-w-0 max-w-56 truncate underline">
+						{snapshot.subject || t("(no subject)")}
+					</Link>
 				</span>
-				<Link dir="auto" href={sentMessageHref(messageId)} className="min-w-0 max-w-56 truncate underline">
-					{snapshot.subject || t("(no subject)")}
-				</Link>
-			</span>
-			{!failed && (
-				<button type="button" className={TOAST_ACTION_CLASS} onClick={() => void sendNow()} disabled={sendingNow}>
-					{t("Send now")}
+				{!failed && (
+					<button type="button" className={TOAST_ACTION_CLASS} onClick={() => void sendNow()} disabled={sendingNow}>
+						{t("Send now")}
+					</button>
+				)}
+				<button type="button" className={TOAST_ACTION_CLASS} onClick={onUndo} disabled={sendingNow}>
+					{failed ? t("Edit") : t("Undo")}
 				</button>
-			)}
-			<button type="button" className={TOAST_ACTION_CLASS} onClick={onUndo} disabled={sendingNow}>
-				{failed ? t("Edit") : t("Undo")}
-			</button>
-			{failed && (
-				<button
-					type="button"
-					className={TOAST_ACTION_CLASS}
-					onClick={() => settle({ type: "error", message: error ?? t("Sending failed") })}
-				>
-					{t("Dismiss")}
-				</button>
-			)}
-		</div>
+				{failed && (
+					<button
+						type="button"
+						className={TOAST_ACTION_CLASS}
+						onClick={() => settle({ type: "error", message: error ?? t("Sending failed") })}
+					>
+						{t("Dismiss")}
+					</button>
+				)}
+			</div>
+		</InSendStack>
 	);
 }

@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 import { ADMIN, BASE_URL } from "./support/constants";
 import { signIn } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
-import { expectNotFoundPage, openAccountMenu } from "./support/module-flows";
+import { expectNotFoundPage, expectPaletteCommands } from "./support/module-flows";
 import {
 	MEMBER_PASSWORD,
 	createMember,
@@ -292,8 +292,7 @@ test("a restriction applies to that user only, shows on both admin pages and is 
 		const targetPage = await contexts[0].newPage();
 		await signIn(targetPage, target.email, MEMBER_PASSWORD);
 		await expect(targetPage).toHaveURL(/\/inbox/);
-		const menu = await openAccountMenu(targetPage);
-		await expect(menu.getByRole("link", { name: "Calendar", exact: true })).toHaveCount(0);
+		await expectPaletteCommands(targetPage, "calendar", ["Open Calendar"], false);
 		await expectNotFoundPage(targetPage, "/calendar");
 
 		await page.goto("/modules");

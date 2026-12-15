@@ -3,7 +3,7 @@ import type { SummaryScope, SummaryState } from "@/lib/agent/summaries/summary-t
 
 export type ThreadSummaryBusy = "summarize" | "translate" | null;
 
-/** Everything the reader's Summarize button and card share for the open message. */
+/** Everything the reader's Summarize command and card share for the open message. */
 export type ThreadSummaryController = {
 	scope: SummaryScope;
 	state: SummaryState | null;

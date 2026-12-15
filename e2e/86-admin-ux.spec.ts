@@ -46,10 +46,10 @@ async function horizontalOverflow(page: Page): Promise<number> {
 
 type Account = { id: string; email: string; role: string };
 
-async function createAccount(role: "user" | "admin"): Promise<Account> {
+async function createAccount(role: "user" | "admin", suffix = ""): Promise<Account> {
 	const api = await apiContext(STORAGE_STATE);
 	const { domains } = (await (await api.get("/api/domains")).json()) as { domains: { id: string; hostname: string }[] };
-	const username = `ux${role}${uniqueToken("")}`;
+	const username = `ux${role}${uniqueToken("")}${suffix}`;
 	const response = await api.post("/api/accounts", {
 		data: { username, domainId: domains[0].id, password: PASSWORD, role },
 	});
@@ -171,11 +171,13 @@ test.describe("on a phone", () => {
 
 	test("every admin route shows its heading without horizontal overflow", async ({ page }) => {
 		const user = await createAccount("user");
+		// The permissions page offers every other account for a transfer, and a long address there once widened the page.
+		const long = await createAccount("user", "-with-a-very-long-address-on-a-phone");
 		const mailboxId = await firstMailboxId();
 		const routes = [
 			...ADMIN_ROUTES,
 			{ path: `/accounts/${user.id}`, heading: "Details" },
-			{ path: `/accounts/${user.id}/permissions`, heading: "Permissions" },
+			{ path: `/accounts/${user.id}/permissions`, heading: "Permissions", lists: long.email },
 			{ path: `/accounts/${user.id}/mailboxes`, heading: "Mailboxes" },
 			{ path: `/accounts/${user.id}/password`, heading: "Password" },
 			{ path: `/mailboxes/${mailboxId}`, heading: /.+/ },
@@ -185,6 +187,7 @@ test.describe("on a phone", () => {
 			await expect(page.getByRole("main").getByRole("heading", { level: 1, name: route.heading }).first()).toBeVisible({
 				timeout: 30_000,
 			});
+			if ("lists" in route) await expect(page.getByRole("main")).toContainText(route.lists, { timeout: 30_000 });
 			expect(await horizontalOverflow(page), route.path).toBeLessThanOrEqual(0);
 		}
 	});

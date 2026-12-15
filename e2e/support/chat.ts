@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { FakeModel, FakeRecordedRequest } from "./fake-model-types";
+import { openAssistant } from "./assistant";
 
 export type ChatEvent = {
 	type: string;
@@ -69,9 +70,7 @@ export function systemPrompt(request: FakeRecordedRequest): string {
 
 export async function openAssistantPanel(page: Page) {
 	await page.goto("/inbox");
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	await expect(toggle).toBeVisible();
-	if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+	await openAssistant(page);
 	const panel = page.getByRole("region", { name: "Email assistant" });
 	await expect(panel.getByRole("textbox", { name: "Message Kite AI" })).toBeEnabled();
 	return panel;

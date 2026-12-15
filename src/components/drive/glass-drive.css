@@ -1,0 +1,180 @@
+/* Drive in the glass design. The pages stay the classic ones; their parts carry the shared `ui-*` markers
+   (glass-ui.css) and `drive-*` classes that only this file reads. Imported by the Drive menu and by the folder dialog,
+   which Save to Drive also opens over a message, so no other page downloads it. Every selector starts with the switch
+   and the area's root (tests/inbox-design.test.mjs). Dialogs and menus are portaled out of the page, so a Drive one
+   carries `data-area="drive"` itself. */
+
+/* The classic greys, in the two panels, the dialogs and the menus, become the design's ink, hairlines and washes. Text
+   at 300 to 500 is already the sheet's (glass.css). */
+:root[data-design="glass"] [data-area="drive"] > .section-panel,
+:root[data-design="glass"] [data-area="drive"].ui-dialog,
+:root[data-design="glass"] [data-area="drive"][role="menu"] {
+	--color-neutral-50: var(--wash);
+	--color-neutral-100: var(--wash);
+	--color-neutral-200: var(--hair);
+	--color-neutral-600: var(--ink-2);
+	--color-neutral-700: var(--ink);
+	--color-neutral-800: var(--ink);
+	--color-neutral-900: var(--ink);
+}
+
+/* ---------- the listing ---------- */
+
+/* The files are a list, so their sheet is the mail list's depth, not a page's: a chosen row stands out on it. */
+:root[data-design="glass"] [data-area="drive"][data-page-panels] > section.section-panel:last-child {
+	background-color: transparent;
+	--panel-fill: var(--glass-list);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-body {
+	background-color: transparent;
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-title {
+	font-size: 1.125rem;
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-title :is(h1, a) {
+	border-radius: var(--r-seg);
+}
+
+:root[data-design="glass"] [data-area="drive"] :is(h1.drive-title, .drive-title h1) {
+	font-weight: 700;
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-row {
+	border-radius: var(--r-ctl);
+	box-shadow: 0 1px 0 var(--hair);
+	color: var(--ink);
+}
+
+@media (hover: hover) {
+	:root[data-design="glass"] [data-area="drive"] .drive-row:hover {
+		background-color: var(--row-hover);
+	}
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-row[data-selected] {
+	background-color: var(--row-open);
+	box-shadow:
+		0 8px 18px -12px var(--shade),
+		inset 0 0 0 1px var(--edge-open);
+}
+
+/* A light theme's white row needs an edge on the near-white sheet. */
+:root[data-design="glass"]:not(.dark) [data-area="drive"] .drive-row[data-selected] {
+	box-shadow:
+		0 8px 18px -12px var(--shade),
+		inset 0 0 0 1px var(--hair);
+}
+
+/* The folder under what is being dragged. */
+:root[data-design="glass"] [data-area="drive"] .drive-row[data-drop] {
+	background-color: var(--row-open);
+	box-shadow: inset 0 0 0 2px var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-skeleton > * {
+	border-radius: var(--r-ctl);
+	background-color: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-more {
+	border-radius: var(--r-ctl);
+	color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-more:hover {
+	background-color: var(--wash);
+}
+
+/* ---------- above the listing ---------- */
+
+:root[data-design="glass"] [data-area="drive"] .drive-bulk {
+	border: 1px solid var(--hair-strong);
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-bulk button {
+	border-radius: var(--r-seg);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-bulk button:hover {
+	background-color: var(--wash);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-note {
+	border-color: var(--hair);
+	background-color: var(--wash);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-alert {
+	border-color: var(--warn);
+	background-color: var(--warn-wash);
+	color: var(--ink);
+}
+
+/* ---------- over the listing ---------- */
+
+:root[data-design="glass"] [data-area="drive"] .drive-drop {
+	border-color: var(--indigo);
+	border-radius: var(--r-float);
+	background-color: var(--glass-float);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-uploads {
+	border-color: var(--edge);
+	border-radius: var(--r-float);
+	background-color: var(--glass-float);
+	box-shadow:
+		var(--lit-float),
+		0 18px 40px -16px var(--shade-float);
+	color: var(--ink);
+}
+
+:root[data-design="glass"]:not(.dark) [data-area="drive"] .drive-uploads {
+	border-color: var(--hair);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-uploads > header {
+	background-color: var(--wash);
+}
+
+/* ---------- the menu ---------- */
+
+:root[data-design="glass"] [data-area="drive"] .drive-accent {
+	color: var(--indigo);
+}
+
+:root[data-design="glass"] [data-area="drive"] .drive-nav-add {
+	border-radius: var(--r-ctl);
+	color: var(--ink);
+}
+
+/* Storage used and upload progress; a nearly full Drive and a finished upload keep their red and green. */
+:root[data-design="glass"] [data-area="drive"] .drive-meter {
+	background-color: var(--indigo);
+}
+
+/* ---------- dialogs and row menus ---------- */
+
+:root[data-design="glass"] [data-area="drive"].ui-dialog .drive-well {
+	border-radius: var(--r-ctl);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="drive"].ui-dialog .drive-error,
+:root[data-design="glass"] [data-area="drive"] > .section-panel .drive-error,
+:root[data-design="glass"] [data-area="drive"] .drive-danger {
+	color: var(--warn);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-design="glass"] [data-area="drive"] .drive-meter {
+		transition: none;
+	}
+}

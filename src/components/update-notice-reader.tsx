@@ -11,14 +11,14 @@ import type { ChangelogRelease } from "@/lib/changelog/types";
 import { formatUserDate } from "@/lib/time/utils";
 import { ChangelogSections } from "./changelog-sections";
 import { updateSubject } from "./update-available-utils";
-import { UPDATE_SENDER, UpdateSenderAvatar } from "./update-notice-row";
+import { UPDATE_SENDER, UpdateSenderAvatar } from "./update-notice-bar";
 import { closeUpdateReader, dismissUpdateNotice, useRegisterUpdateList, useUpdateNotice } from "./update-notice-store";
 import { reloadToNewVersion } from "./update-reload";
 
-/** Close and Back give the focus back to the row that opened the reader, once the list shows it again. */
+/** Close and Back give the focus back to the bar that opened the reader, once the list shows it again. */
 function closeAndReturnFocus() {
 	closeUpdateReader();
-	// On a phone the list mounts again first, so the row may take a frame or two to appear.
+	// On a phone the list mounts again first, so the bar may take a frame or two to appear.
 	const focusOpener = (frames: number) => {
 		const opener = document.querySelector<HTMLElement>("[data-update-opener]");
 		if (opener) opener.focus();
@@ -46,7 +46,7 @@ function ReleaseBody({ release }: { release: ChangelogRelease }) {
 }
 
 /**
- * "What's new" opened from the "Kite was updated" row, shown in the reader like an opened message from Kite: the
+ * "What's new" opened from the "Kite was updated" bar, shown in the reader like an opened message from Kite: the
  * subject, the sender with the time the update was noticed, then the release notes the new server sent as the body,
  * with Reload and Dismiss under them. On a phone it takes the screen and Back returns to the list.
  */

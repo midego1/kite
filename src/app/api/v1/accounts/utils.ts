@@ -5,7 +5,7 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { canManageUsers, isPrimaryAdmin } from "@/lib/auth/admin";
-import { createUserAccountSchema } from "@/lib/validators";
+import { createUserAccountSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { accountListItemFromUser } from "@/app/api/accounts/utils";
 import { createAccountResponse } from "@/app/api/accounts/create";
 
@@ -26,7 +26,10 @@ export async function POST(request: Request) {
 	if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 	if (!canManageUsers(auth.user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 	const parsed = createUserAccountSchema.safeParse(await request.json().catch(() => null));
-	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+	if (!parsed.success) {
+		const error = refusedPlusTag(parsed.error) ? PLUS_TAG_MESSAGE : parsed.error.flatten();
+		return NextResponse.json({ error }, { status: 400 });
+	}
 	if (parsed.data.role === "admin" && !isPrimaryAdmin(auth.user)) {
 		return NextResponse.json({ error: "Only the primary admin can create admin accounts" }, { status: 403 });
 	}

@@ -1,0 +1,56 @@
+/* The assistant panel in the glass design. The components stay the classic ones, with a few marker classes that get
+   their glass shape here. The palette remap of `data-area="assistant"` (For you, Kite activity, the suggestion card,
+   the send review, the command center) is in glass-reader.css, since mail folders draw with it at first paint; shared
+   controls are glass-ui.css. Imported by agent-panel.tsx alone, which loads when the assistant is opened. */
+
+/* ---------- the assistant panel ---------- */
+
+:root[data-design="glass"] [data-area="assistant"].agent-panel {
+	color: var(--ink);
+}
+
+/* The chat window is full screen on a phone, over the page: square at the screen's edge and solid. Docked it stays
+   a sheet like the page it stands in for. */
+@media (max-width: 767px) {
+	:root[data-design="glass"] [data-area="assistant"].agent-panel[data-glass-sheet="float"] {
+		--sheet-fill: var(--glass-float);
+		border-width: 0;
+		border-end-start-radius: 0;
+		border-end-end-radius: 0;
+		box-shadow: none;
+	}
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-head {
+	border-color: var(--hair);
+	background-image: none;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool {
+	border-radius: var(--r-ctl);
+	color: var(--ink-2);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool:hover {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool[aria-pressed="true"] {
+	background-color: var(--wash);
+	color: var(--ink);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-tool:focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 0;
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-bubble {
+	border: 1px solid var(--hair);
+	background-color: var(--chip);
+}
+
+:root[data-design="glass"] [data-area="assistant"] .agent-bubble-own {
+	background-color: color-mix(in srgb, var(--indigo) 12%, transparent);
+}

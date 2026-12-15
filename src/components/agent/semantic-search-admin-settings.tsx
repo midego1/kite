@@ -66,7 +66,7 @@ function ProgressStats({ status }: { status: SemanticSearchStatus }) {
 		<div className="space-y-2">
 			<dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
 				{stats.map((stat) => (
-					<div key={stat.label} className="rounded-lg border border-neutral-200 p-3">
+					<div key={stat.label} className="ui-card rounded-lg border border-neutral-200 p-3">
 						<dt className="text-xs text-neutral-500">{stat.label}</dt>
 						<dd className="mt-1 text-lg font-semibold text-neutral-900 tabular-nums">{stat.value.toLocaleString()}</dd>
 					</div>

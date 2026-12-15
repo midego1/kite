@@ -65,3 +65,10 @@ export type ComposeDraftSnapshot = {
 	/** False for AI drafts, whose files are stored when they are sent for review. */
 	storeAttachments: boolean;
 };
+
+/** How a send from the composer starts: past the preview, or again after the user confirmed listed addresses. */
+export type ComposeSendOptions = {
+	skipPreview?: boolean;
+	/** Addresses that bounced or complained before, which the user agreed to send to anyway. */
+	confirmedSuppressed?: string[];
+};

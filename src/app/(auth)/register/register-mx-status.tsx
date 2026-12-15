@@ -35,7 +35,7 @@ export function RegisterMxStatus({
 		);
 	}
 	return (
-		<label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
+		<label className="auth-caution flex cursor-pointer items-start gap-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
 			<Checkbox
 				checked={replaceRecords}
 				onChange={(event) => onReplaceRecordsChange(event.target.checked)}

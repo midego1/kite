@@ -2,11 +2,13 @@ import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { Message, MessageDirection } from "@/hooks/types";
 import type { LucideIcon } from "lucide-react";
 import type { MailingListInfo } from "@/lib/email/mailing-list-types";
-import type { ReactNode } from "react";
 import type { ReaderPrint } from "@/components/messages/print/print-menu-types";
 import type { MessageTranslateMenu } from "@/components/messages/message-translation-types";
+import type { ReaderActionState } from "./reader-tools-types";
 
 export type MessageActionsProps = {
+	/** Held by the reader where these actions can move between two places; otherwise they hold it themselves. */
+	actionState?: ReaderActionState;
 	messageId: string;
 	mailboxId: string | null;
 	senderAddress: string;
@@ -26,21 +28,12 @@ export type MessageActionsProps = {
 	/** Needed by Forward, which quotes the original header block. */
 	messageMeta?: Pick<Message, "id" | "subject" | "createdAt">;
 	bodyHtml?: string | null;
-	/** Shows "Summarize this message" in the overflow menu when the message can be summarised. */
+	/** The command palette's "Summarize this message", where the message can be summarised. */
 	onSummarizeMessage?: () => void;
-	/** Shows Translate in the overflow menu where the message can be translated. */
+	/** The command palette's Translate, where the message can be translated. */
 	translate?: MessageTranslateMenu;
-	/** Print and Download PDF in the overflow menu, and Ctrl/Cmd+P. */
+	/** Print and Download PDF in the command palette, and Ctrl/Cmd+P. */
 	print?: ReaderPrint;
-	/** The conversation's Notes button: the toolbar's least important action, in "More actions" when it has no room. */
-	notes?: ReaderToolbarNotes;
-};
-
-export type ReaderToolbarNotes = {
-	button: ReactNode;
-	/** The button's name ("2 notes", "Add a note"), also the "More actions" item. */
-	label: string;
-	onOpen: () => void;
 };
 
 export type ForwardDraftInput = {

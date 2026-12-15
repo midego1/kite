@@ -5,6 +5,7 @@ import { buildSnippet } from "@/lib/email/parse";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { getEmailAddress, splitEmailAddressList } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import {
 	deleteMessageAttachment,
 	findAttachmentForUser,
@@ -37,7 +38,7 @@ async function readSourceAttachment(
 		.from(messages)
 		.where(and(eq(messages.id, attachment.sourceEmailId), eq(messages.mailboxId, context.mailboxId)))
 		.limit(1);
-	if (!source || (source.status === "draft" && source.userId !== context.user.id))
+	if (!source || isHiddenDraft(source, context.user.id))
 		throw new Error("Attachment source email not found in the selected mailbox");
 	const found = await findAttachmentForUser(context.env, context.user, source.id, attachment.attachmentId);
 	const content = found?.disposition === "attachment" ? await readAttachmentBytes(context.env, found) : null;

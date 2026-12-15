@@ -1,0 +1,77 @@
+/* Money Watch in the glass design. The components stay the classic ones: inside `data-area="finance"` the classic
+   palette is remapped to the design's inks and fills, and a few marker classes get their glass shape. Cards, fields,
+   buttons, menus and dialogs are shared (glass-ui.css). The page's layout carries the root marker; its dialogs, which
+   are portaled and may open from the reader, carry it themselves and import this file. */
+
+:root[data-design="glass"] [data-area="finance"] {
+	/* Accents as small text: taken towards the ink, so they hold 4.5:1 on the lightest and darkest sheet. */
+	--area-accent: color-mix(in oklab, var(--indigo) 56%, var(--ink));
+	--area-warn: color-mix(in oklab, var(--warn) 62%, var(--ink));
+	--area-caution: color-mix(in oklab, var(--caution) 62%, var(--ink));
+	--color-neutral-50: var(--wash);
+	--color-neutral-100: var(--wash);
+	--color-neutral-200: var(--hair);
+	--color-neutral-300: var(--hair-strong);
+	--color-neutral-400: var(--ink-2);
+	--color-neutral-500: var(--ink-2);
+	--color-neutral-600: var(--ink-2);
+	--color-neutral-700: var(--ink);
+	--color-neutral-800: var(--ink);
+	--color-neutral-900: var(--ink);
+	--color-neutral-950: var(--ink);
+	--color-blue-50: var(--wash);
+	--color-blue-100: var(--wash);
+	--color-blue-200: var(--hair);
+	--color-blue-600: var(--area-accent);
+	--color-blue-700: var(--area-accent);
+	--color-blue-800: var(--area-accent);
+	--color-blue-900: var(--area-accent);
+	--color-red-50: var(--warn-wash);
+	--color-red-100: var(--warn-wash);
+	--color-red-200: color-mix(in srgb, var(--warn) 35%, transparent);
+	--color-red-300: color-mix(in srgb, var(--warn) 55%, transparent);
+	--color-red-600: var(--area-warn);
+	--color-red-700: var(--area-warn);
+	--color-red-800: var(--area-warn);
+	--color-red-900: var(--area-warn);
+	--color-amber-50: var(--caution-wash);
+	--color-amber-100: var(--caution-wash);
+	--color-amber-200: color-mix(in srgb, var(--caution) 35%, transparent);
+	--color-amber-700: var(--area-caution);
+	--color-amber-800: var(--area-caution);
+	--color-amber-900: var(--area-caution);
+}
+
+/* The Paid chip's pale green would glare on the night sheets. */
+:root[data-design="glass"].dark [data-area="finance"] {
+	--color-emerald-50: rgb(16 185 129 / 0.16);
+	--color-emerald-200: rgb(16 185 129 / 0.4);
+	--color-emerald-800: #a7f3d0;
+}
+
+/* Subscriptions and Payments as the design's segmented choice (its segments are `ui-segment`, glass-ui.css). */
+:root[data-design="glass"] [data-area="finance"] [data-finance-tabs] {
+	border-color: transparent;
+	padding-block-start: 0.75rem;
+}
+
+:root[data-design="glass"] [data-area="finance"] .money-tabs {
+	gap: 0.25rem;
+}
+
+:root[data-design="glass"] [data-area="finance"] .money-tabs .ui-segment {
+	margin: 0;
+	border: 0;
+	padding: 0.375rem 0.75rem;
+}
+
+:root[data-design="glass"] [data-area="finance"] .money-label {
+	font-family: var(--cond);
+	font-size: 0.8125rem;
+	font-weight: 700;
+	letter-spacing: 0.01em;
+}
+
+:root[data-design="glass"] [data-area="finance"] .money-chip {
+	border-radius: var(--r-key);
+}

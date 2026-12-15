@@ -97,7 +97,7 @@ export default function ApiKeysPage() {
 								New API key
 							</Button>
 						</DialogTrigger>
-						<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+						<DialogContent data-area="admin" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 							<DialogHeader>
 								<DialogTitle>{newKey ? "API key created" : "Create API key"}</DialogTitle>
 								<DialogDescription>
@@ -166,7 +166,7 @@ export default function ApiKeysPage() {
 								</div>
 							)}
 							{newKey && (
-								<div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
+								<div className="ui-notice ui-notice-info space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
 									<code className="block break-all rounded bg-white p-2 text-xs">{newKey}</code>
 									{createdMcpAllowed && <McpAgentInstructions mode="admin" apiKey={newKey} />}
 									<div className="flex gap-2">

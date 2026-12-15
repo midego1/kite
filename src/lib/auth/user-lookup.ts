@@ -1,7 +1,7 @@
 import type { SQL } from "drizzle-orm";
 import type { getDb } from "@/db";
-import { users } from "@/db/schema";
-import { selectRow } from "@/lib/db/pending-columns";
+import { sessions, users } from "@/db/schema";
+import { selectJoinedRow, selectRow } from "@/lib/db/pending-columns";
 
 type User = typeof users.$inferSelect;
 type Db = ReturnType<typeof getDb>;
@@ -13,4 +13,9 @@ type Db = ReturnType<typeof getDb>;
  */
 export async function findUser(db: Db, where: SQL | undefined): Promise<User | undefined> {
 	return selectRow(db, users, where);
+}
+
+/** The user a session row belongs to, in one query: `on` joins `sessions` to `users`, `where` picks the session. */
+export async function findUserBySession(db: Db, on: SQL, where: SQL | undefined): Promise<User | undefined> {
+	return selectJoinedRow(db, users, { table: sessions, on }, where);
 }

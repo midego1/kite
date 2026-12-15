@@ -378,8 +378,10 @@ async function openEmailAssistant(page: Page, message: StoredMessage, waitForMes
 	await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
 	await page.goto(`/inbox/${message.id}`);
 	if (waitForMessage) await expect(page.getByRole("heading", { name: message.subject! })).toBeVisible();
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+	// The bubble, not the "." key: it is there at once, so the panel can open while the email is still loading.
+	await page.getByRole("button", { name: /^(Ask|Minimize) Kite AI$/ }).waitFor();
+	const ask = page.getByRole("button", { name: "Ask Kite AI" });
+	if (await ask.isVisible()) await ask.click();
 	return page.getByRole("region", { name: "Email assistant" });
 }
 

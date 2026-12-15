@@ -50,7 +50,7 @@ export default function AccountPasswordPage() {
 			<PageHeader title="Password" description={<>Reset the password for {account?.name ?? "this account"}.</>} />
 			<form
 				onSubmit={(event) => void saveAccountPassword({ event, account, password, setPassword, setSaving, setMessage })}
-				className="space-y-5 rounded-xl border border-neutral-200 bg-white p-5"
+				className="ui-card space-y-5 rounded-xl border border-neutral-200 bg-white p-5"
 			>
 				{account && !account.editable ? (
 					<p className="text-sm text-neutral-500">Only the primary admin can reset an admin account password.</p>
@@ -88,7 +88,7 @@ export default function AccountPasswordPage() {
 			{account?.editable && (
 				<section
 					aria-labelledby="account-mfa-reset"
-					className="space-y-3 rounded-xl border border-neutral-200 bg-white p-5"
+					className="ui-card space-y-3 rounded-xl border border-neutral-200 bg-white p-5"
 				>
 					<h2 id="account-mfa-reset" className="text-sm font-semibold text-neutral-900">
 						Two-factor sign-in and passkeys

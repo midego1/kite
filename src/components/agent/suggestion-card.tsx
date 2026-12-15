@@ -18,7 +18,7 @@ const SuggestionCardBody = dynamic(
 );
 
 /**
- * Kite's suggestions for the open conversation, shown once above the thread. The list only covers
+ * Kite's suggestions for the open conversation, shown once, under the open message's header. The list only covers
  * mailboxes where the user has full access, so everyone else gets nothing rather than a 404.
  */
 export function SuggestionCard({ mailboxId, messageId, threadId, hideSummary = false }: SuggestionCardProps) {
@@ -30,8 +30,13 @@ export function SuggestionCard({ mailboxId, messageId, threadId, hideSummary = f
 	);
 	usePhishingToast(data?.suggestions ?? null, messageId);
 	const all = cardSections(data?.suggestions ?? [], mailboxId, answered?.suggestions ?? []);
-	// The reader never shows two summaries: the suggestion itself stays, so For you still lists it.
-	const sections = hideSummary ? { ...all, summary: null } : all;
+	// The reader never shows two summaries: the suggestion itself stays, so For you still lists it. A phishing warning
+	// is never in this card: it is the reader's notice (use-phishing-notice.tsx).
+	const sections = {
+		...all,
+		summary: hideSummary ? null : all.summary,
+		blocks: all.blocks.filter((block) => block.kind !== "phishing"),
+	};
 	if (!hasCardContent(sections)) return null;
 	const changed = () => {
 		reload();

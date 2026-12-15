@@ -98,7 +98,8 @@ function MoveToMenuItem({
  * hovering, and without halving the list's density the way an always-on action bar under every row would
  * (see docs/foldable-layout.md#touch-reachability). Used for both the stacked and the wide row.
  */
-export function RowActionsMenu({ message, party, onAction, star, compact = false }: RowActionsMenuProps) {
+export function RowActionsMenu(props: RowActionsMenuProps) {
+	const { message, party, onAction, star, mailbox, compact = false, className } = props;
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	const [snoozeExpanded, setSnoozeExpanded] = useState(false);
@@ -135,6 +136,7 @@ export function RowActionsMenu({ message, party, onAction, star, compact = false
 						compact
 							? cn("absolute bottom-0 z-10", star ? "end-11" : "end-0")
 							: "absolute end-2 top-1/2 z-10 -translate-y-1/2",
+						className,
 					)}
 				>
 					<MoreVertical className="h-4 w-4" aria-hidden="true" />
@@ -144,12 +146,13 @@ export function RowActionsMenu({ message, party, onAction, star, compact = false
 				<Dialog.Overlay className="dialog-overlay fixed inset-0 z-[100] bg-black/40" />
 				<Dialog.Content
 					onClick={(event) => event.stopPropagation()}
-					className="fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl focus:outline-none"
+					className="ui-menu fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl focus:outline-none"
 				>
 					<Dialog.Title className="sr-only">{t("More actions for {party}", { party })}</Dialog.Title>
 					<div aria-hidden="true" className="flex justify-center pt-3">
 						<span className="h-1.5 w-10 rounded-full bg-neutral-300" />
 					</div>
+					{mailbox && <div className="row-sheet-mailbox">{mailbox}</div>}
 					<div className="space-y-0.5 p-2">
 						{star && (
 							<button

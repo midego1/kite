@@ -60,7 +60,7 @@ const resendDepsPlugin = {
 await build({
 	stdin: {
 		contents: `
-			export { hasMx, hasMxMatching, isInboundSmtpMx, MX_UNCHECKED } from "./src/lib/domains/receiving-dns.ts";
+			export { hasMx, hasMxMatching, isInboundSmtpMx, isResendReceivingRecord, MX_UNCHECKED } from "./src/lib/domains/receiving-dns.ts";
 			export { auditDomainDns } from "./src/lib/domains/dns-audit.ts";
 			export { MANUAL_ZONE_ID } from "./src/lib/domains/provision.ts";
 			export { getResendReceivingView } from "./src/lib/domains/resend-receiving.ts";
@@ -229,6 +229,31 @@ test("the Resend receiving MX step accepts any inbound-smtp record when Resend l
 
 	const unrelated = await resendMxStep(t, { records: [], dnsAnswers: { "example.com|MX": ["10 mail.other.net."] } });
 	assert.equal(unrelated.ok, false);
+});
+
+test("Resend's own receiving host counts as its inbound MX (upstream Mailflare #323)", async (t) => {
+	const forge = "receive-us-east-1.forge.rmta.net";
+	const listed = await resendMxStep(t, {
+		records: [{ ...resendMxRecord(forge), record: "Receiving" }],
+		dnsAnswers: { "example.com|MX": [`10 ${forge}.`] },
+	});
+	assert.equal(listed.ok, true);
+	assert.equal(listed.detail, forge);
+
+	const unlisted = await resendMxStep(t, { records: [], dnsAnswers: { "example.com|MX": [`10 ${forge}.`] } });
+	assert.equal(unlisted.ok, true);
+
+	// The same split keeps it out of the sending records, which the sending setup would otherwise publish.
+	assert.equal(m.isResendReceivingRecord({ type: "MX", value: forge, record: "Receiving" }), true);
+	assert.equal(m.isResendReceivingRecord({ type: "MX", value: `${forge}.` }), true);
+	assert.equal(
+		m.isResendReceivingRecord({ type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", record: "SPF" }),
+		false,
+	);
+	assert.equal(
+		m.isResendReceivingRecord({ type: "MX", value: "receive-us-east-1.forge.rmta.net.evil.example" }),
+		false,
+	);
 });
 
 test("an unrelated published MX still fails the Resend receiving MX step", async (t) => {

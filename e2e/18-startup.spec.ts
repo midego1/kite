@@ -5,10 +5,11 @@ test("a stale offline hint cannot pause the session check indefinitely", async (
 	await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
 	await page.goto("/inbox");
 	await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible({ timeout: 15_000 });
+	await expect(page.locator("[data-loading-overlay]")).not.toHaveClass(/opacity-100/);
+	await page.goto("/settings/about");
 	await expect(
 		page.getByText(new RegExp(`Kite v${RELEASE_VERSION.replaceAll(".", "\\.")} \\([a-f0-9]{7}\\)`)),
 	).toBeVisible();
-	await expect(page.locator("[data-loading-overlay]")).not.toHaveClass(/opacity-100/);
 });
 
 test("preferences saved before the rename to Kite still apply", async ({ page }) => {

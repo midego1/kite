@@ -855,7 +855,7 @@ test("an admin reset removes passkeys, TOTP and sessions", async (t) => {
 	`);
 	const keysLeft = seedSubscriptionLinks(db);
 	assert.deepEqual(await kite.resetUserSecondFactors(env, "usr_a"), { passkeysRemoved: 1 });
-	assert.deepEqual(keysLeft(), ["feed_b", "key_a"], "the account's subscription link ends; API keys stay");
+	assert.deepEqual(keysLeft(), ["feed_b"], "the account's subscription link and API keys end; another account's stay");
 	assert.equal(db.prepare("SELECT totp_enabled FROM users WHERE id = 'usr_a'").get().totp_enabled, 0);
 	assert.deepEqual(
 		db
@@ -907,7 +907,7 @@ test("redeeming a password reset link removes the account's passkeys", async (t)
 	).run(await kite.hashSessionToken(token), Math.floor(Date.now() / 1000) + 600);
 	const keysLeft = seedSubscriptionLinks(db);
 	assert.deepEqual(await kite.completePasswordReset(env, token, "a new password", request()), { ok: true });
-	assert.deepEqual(keysLeft(), ["feed_b", "key_a"], "the account's subscription link ends; API keys stay");
+	assert.deepEqual(keysLeft(), ["feed_b"], "the account's subscription link and API keys end; another account's stay");
 	assert.deepEqual(
 		db
 			.prepare("SELECT id FROM passkeys")
@@ -955,16 +955,15 @@ test("two redemptions of one reset link racing: one wins, the other changes noth
 		kite.completePasswordReset(env, token, "first new password", request()),
 		kite.completePasswordReset(env, token, "second new password", request()),
 	]);
-	assert.deepEqual(
-		results.map((result) => result.ok),
-		[true, false],
-	);
+	// Either may get there first; only one may win.
+	assert.deepEqual(results.map((result) => result.ok).sort(), [false, true]);
+	const winner = results[0].ok ? "first new password" : "second new password";
 	const hash = db.prepare("SELECT password_hash FROM users WHERE id = 'usr_a'").get().password_hash;
 	assert.equal(
 		await kite.verifyReauthentication(
 			env,
 			{ id: "usr_a", passwordHash: hash, totpEnabled: false, totpSecret: null },
-			{ password: "first new password" },
+			{ password: winner },
 		),
 		true,
 	);
@@ -1124,7 +1123,7 @@ test("re-authentication errors name the field that was used", async (t) => {
 		totpEnabled: true,
 		totpSecret: "JBSWY3DPEHPK3PXP",
 	};
-	const call = async (body) => {
+	const call = async (body, who = user) => {
 		const response = await kite.checkReauthentication(
 			env,
 			new Request("http://localhost:3200/api/settings/passkeys/options", {
@@ -1132,15 +1131,25 @@ test("re-authentication errors name the field that was used", async (t) => {
 				headers: { Origin: "http://localhost:3200", "Content-Type": "application/json" },
 				body: JSON.stringify(body),
 			}),
-			user,
+			who,
 		);
 		return response ? (await response.json()).error : null;
 	};
+	const secondFactorOnly = "Confirm it is you with your authenticator app or a passkey to continue.";
 	assert.equal(await call({ code: "123" }), "Enter the 6-digit code from your authenticator app");
-	assert.equal(await call({}), "Enter your password");
-	assert.equal(await call({ password: "wrong" }), "Password is incorrect");
+	assert.equal(await call({ password: "x", code: "123" }), "Enter the 6-digit code from your authenticator app");
+	// Neither field: the step-up answer, which opens the shared "Confirm it's you" dialog. With two-step sign-in on it
+	// asks for the second factor, and a password, right or wrong, is answered the same way.
+	assert.equal(await call({}), secondFactorOnly);
+	assert.equal(await call({ password: "wrong" }), secondFactorOnly);
+	assert.equal(await call({ password: "correct horse" }), secondFactorOnly);
 	assert.equal(await call({ code: "abcdef" }), "That code did not match");
-	assert.equal(await call({ password: "correct horse" }), null);
+	assert.equal(await call({ password: "correct horse", code: "000000" }), "That code did not match");
+
+	const withoutTotp = { ...user, totpEnabled: false, totpSecret: null };
+	assert.equal(await call({}, withoutTotp), "Confirm it is you to continue.");
+	assert.equal(await call({ password: "wrong" }, withoutTotp), "Password is incorrect");
+	assert.equal(await call({ password: "correct horse" }, withoutTotp), null);
 });
 
 test("admins are warned when APP_URL cannot anchor passkeys", () => {
@@ -1169,7 +1178,7 @@ test("backups carry passkeys with the accounts, never the ceremonies", async (t)
 	assert.ok(accounts.tables.includes("passkeys"));
 });
 
-test("a password change is one batch with ending the other sessions and the calendar subscription link", async (t) => {
+test("a password change is one batch with ending the other sessions, the API keys and the calendar subscription link", async (t) => {
 	const { env, db } = await database(t);
 	const keep = "sess_keep";
 	db.prepare(
@@ -1193,8 +1202,9 @@ test("a password change is one batch with ending the other sessions and the cale
 	assert.deepEqual(keysLeft(), ["feed_a", "feed_b", "key_a"]);
 
 	db.exec("DROP TRIGGER api_keys_refuse_delete");
-	await kite.setPasswordAndEndAccess(env, "usr_a", "new-hash", keep);
+	const revoked = await kite.setPasswordAndEndAccess(env, "usr_a", "new-hash", keep);
 	assert.equal(passwordHash(), "new-hash");
 	assert.deepEqual(sessionsLeft(), ["s1"]);
-	assert.deepEqual(keysLeft(), ["feed_b", "key_a"]);
+	assert.deepEqual(keysLeft(), ["feed_b"]);
+	assert.deepEqual(revoked, { sessions: sessionsBefore.length - 1, apiKeys: 1, apps: 0, calendarLinks: 1 });
 });

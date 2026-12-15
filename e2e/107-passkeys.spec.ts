@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ADMIN, BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
-import { apiContext, signIn, uniqueToken, waitForHydration } from "./support/helpers";
+import { apiContext, signIn, signInFromOwnAddress, uniqueToken, waitForHydration } from "./support/helpers";
 import { addVirtualAuthenticator, storedCredentials, totpCode } from "./support/passkeys";
 
 const PASSWORD = "passkey-e2e-password";
@@ -26,33 +26,62 @@ async function createUser(): Promise<{ id: string; email: string }> {
 	return { id: account.id, email: `${username}@${DOMAIN}` };
 }
 
-/** Turns on TOTP through the same routes the Security page uses, so a password sign-in would ask for a code. */
-async function turnOnTotp(page: Page): Promise<void> {
+/**
+ * Turns on TOTP through the same routes the Security page uses, so a password sign-in would ask for a code. Returns
+ * the secret, for the codes the confirmation dialog then asks for.
+ */
+async function turnOnTotp(page: Page): Promise<string> {
 	const headers = { Origin: BASE_URL };
 	const enrolled = await page.request.post("/api/settings/mfa/enroll", { headers, data: { password: PASSWORD } });
 	expect(enrolled.ok(), await enrolled.text()).toBe(true);
 	const { secret } = (await enrolled.json()) as { secret: string };
 	const confirmed = await page.request.post("/api/settings/mfa/confirm", { headers, data: { code: totpCode(secret) } });
 	expect(confirmed.ok(), await confirmed.text()).toBe(true);
+	return secret;
 }
 
 async function signOut(page: Page): Promise<void> {
 	await page.request.post("/api/auth/logout", { headers: { Origin: BASE_URL } });
+	await signInFromOwnAddress(page);
 	// The open page notices the session is gone and may go to /login on its own, which aborts this navigation.
 	await page.goto("/login").catch(() => undefined);
 	await expect(page).toHaveURL(/\/login/);
 	await waitForHydration(page);
 }
 
-async function addPasskey(page: Page, name: string): Promise<void> {
+/** The shared "Confirm it's you" dialog a sensitive change opens; without two-step sign-in it takes the password. */
+async function confirmWithPassword(page: Page): Promise<void> {
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await expect(confirm).toBeVisible();
+	await expect(confirm.getByRole("button", { name: "Use an authenticator code instead" })).toHaveCount(0);
+	await confirm.getByLabel("Password").fill(PASSWORD);
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	await expect(confirm).toBeHidden();
+}
+
+/**
+ * The same dialog on an account with two-step sign-in: a passkey signs in without the code, so only the second factor
+ * counts and the password is not offered. Confirms with a code of the next time step (the enrolment used this one).
+ */
+async function confirmWithCode(page: Page, secret: string): Promise<void> {
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await expect(confirm).toBeVisible();
+	await expect(confirm.getByText("Your account uses two-step sign-in")).toBeVisible();
+	await expect(confirm.getByLabel("Password")).toHaveCount(0);
+	await expect(confirm.getByRole("button", { name: "Use your password instead" })).toHaveCount(0);
+	await confirm.getByLabel("Code from your authenticator app").fill(totpCode(secret, Date.now() + 30_000));
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	await expect(confirm).toBeHidden();
+}
+
+async function addPasskey(page: Page, name: string, secret: string): Promise<void> {
 	await page.goto("/settings/security");
 	await page.getByRole("button", { name: "Add a passkey" }).click();
 	const dialog = page.getByRole("dialog", { name: "Add a passkey" });
 	await dialog.getByLabel("Name (optional)").fill(name);
-	// Two-factor is on, so the dialog also offers a code; the password works on its own.
-	await expect(dialog.getByRole("button", { name: "Use an authenticator code instead" })).toBeVisible();
-	await dialog.getByLabel("Password").fill(PASSWORD);
 	await dialog.getByRole("button", { name: "Continue" }).click();
+	// Two-factor is on, so the confirmation asks for a code; the password alone is not enough.
+	await confirmWithCode(page, secret);
 	await expect(dialog).toBeHidden();
 	await expect(page.getByRole("list", { name: "Your passkeys" }).getByText(name)).toBeVisible();
 }
@@ -65,10 +94,10 @@ test("register a passkey, sign in with it instead of password and code, remove i
 
 	await signIn(page, user.email, PASSWORD);
 	await expect(page).toHaveURL(/\/inbox/);
-	await turnOnTotp(page);
+	const secret = await turnOnTotp(page);
 
-	// Register: the password is asked again, the browser creates a discoverable credential.
-	await addPasskey(page, "E2E laptop");
+	// Register: the person confirms it is them with a code, the browser creates a discoverable credential.
+	await addPasskey(page, "E2E laptop", secret);
 	await expect(page.getByText("Not used yet")).toBeVisible();
 	const [credential] = await storedCredentials(cdp, authenticatorId);
 	expect(credential.isResidentCredential).toBe(true);
@@ -78,6 +107,7 @@ test("register a passkey, sign in with it instead of password and code, remove i
 	// Chromium's virtual authenticator answers on its own: signed in, without the password and, although TOTP is on,
 	// without a code.
 	await page.request.post("/api/auth/logout", { headers: { Origin: BASE_URL } });
+	await signInFromOwnAddress(page);
 	await page.goto("/login").catch(() => undefined);
 	await expect(page).toHaveURL(/\/inbox/);
 	await expect(page.getByRole("heading", { name: "Two-factor authentication" })).toHaveCount(0);
@@ -92,17 +122,22 @@ test("register a passkey, sign in with it instead of password and code, remove i
 	await expect(page).toHaveURL(/\/inbox/);
 	await expect(page.getByRole("heading", { name: "Two-factor authentication" })).toHaveCount(0);
 
-	// The list shows it was used; removing it asks for the password again.
+	// The list shows it was used; removing it asks this new session to confirm it is the account holder with a second
+	// factor, and the passkey itself can do that.
 	await page.goto("/settings/security");
 	const list = page.getByRole("list", { name: "Your passkeys" });
 	await expect(list.getByText(/Last used/)).toBeVisible();
 	await list.getByRole("button", { name: "Remove E2E laptop" }).click();
 	const remove = page.getByRole("dialog", { name: "Remove E2E laptop" });
-	await remove.getByLabel("Password").fill("not-the-password");
 	await remove.getByRole("button", { name: "Remove passkey" }).click();
-	await expect(remove.getByRole("alert")).toHaveText("Password is incorrect");
-	await remove.getByLabel("Password").fill(PASSWORD);
-	await remove.getByRole("button", { name: "Remove passkey" }).click();
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await expect(confirm.getByRole("button", { name: "Use your password instead" })).toHaveCount(0);
+	await confirm.getByLabel("Code from your authenticator app").fill("000000");
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	await expect(confirm.getByRole("alert")).toHaveText("That code did not match");
+	await confirm.getByRole("button", { name: "Use a passkey instead" }).click();
+	await confirm.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(confirm).toBeHidden();
 	await expect(remove).toBeHidden();
 	await expect(list).toHaveCount(0);
 
@@ -118,7 +153,8 @@ test("register a passkey, sign in with it instead of password and code, remove i
 	const admin = await apiContext(STORAGE_STATE);
 	// The admin confirms with their own password: none, or a wrong one, changes nothing.
 	const unconfirmed = await admin.delete(`/api/accounts/${user.id}/mfa`);
-	expect(unconfirmed.status()).toBe(400);
+	expect(unconfirmed.status()).toBe(403);
+	expect(await unconfirmed.json()).toMatchObject({ code: "STEP_UP_REQUIRED" });
 	const wrong = await admin.delete(`/api/accounts/${user.id}/mfa`, { data: { password: "not-the-password" } });
 	expect(await wrong.json()).toMatchObject({ error: "Password is incorrect" });
 	const firstReset = await admin.delete(`/api/accounts/${user.id}/mfa`, { data: { password: ADMIN.password } });
@@ -148,8 +184,7 @@ async function addPasskeyWithoutTotp(page: Page, name: string): Promise<void> {
 	await page.getByRole("button", { name: "Add a passkey" }).click();
 	const dialog = page.getByRole("dialog", { name: "Add a passkey" });
 	await dialog.getByLabel("Name (optional)").fill(name);
-	await expect(dialog.getByRole("button", { name: "Use an authenticator code instead" })).toHaveCount(0);
-	await dialog.getByLabel("Password").fill(PASSWORD);
 	await dialog.getByRole("button", { name: "Continue" }).click();
+	await confirmWithPassword(page);
 	await expect(page.getByRole("list", { name: "Your passkeys" }).getByText(name)).toBeVisible();
 }

@@ -5,6 +5,7 @@ import { useSyncedState } from "@/hooks/use-synced-state";
 import { Ban, FileCode2, Forward, Mail, MailOpen, MoreVertical, Reply, ReplyAll, Star } from "lucide-react";
 import { useCompose } from "@/components/compose/compose-context";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { useDismissible } from "@/components/use-dismissible";
 import { getOwnAddressForMessage } from "@/app/(dashboard)/inbox/[messageId]/utils";
 import { Button } from "@/components/ui/button";
@@ -146,6 +147,12 @@ export function ThreadMessageActions({
 		}
 	}
 
+	usePaletteSource(
+		"star",
+		{ messageId: message.id, starred, toggle: () => void onToggleStar() },
+		`${message.id}|${starred}`,
+	);
+
 	return (
 		<div className="flex items-center gap-0.5">
 			{error && (
@@ -199,7 +206,7 @@ export function ThreadMessageActions({
 							</Button>
 						</Tooltip>
 						{moreOpen && (
-							<div className="absolute end-0 z-30 mt-1 max-h-[min(70vh,24rem)] w-56 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 text-neutral-700 shadow-lg">
+							<div className="ui-menu absolute end-0 z-30 mt-1 max-h-[min(70vh,24rem)] w-56 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 text-neutral-700 shadow-lg">
 								<button
 									type="button"
 									className={MENU_ITEM_CLASS}

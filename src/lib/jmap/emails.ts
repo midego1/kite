@@ -18,6 +18,7 @@ import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
+import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
 import { getEmailState } from "./state";
 import { unescapePointerToken } from "./pointer-utils";
 import { listAccessibleMailboxIdSet, listJmapMailboxes } from "./access";
@@ -96,13 +97,17 @@ function notFoundIds(requested: string[], found: { has(id: string): boolean }): 
 
 export async function loadMessages(ctx: JmapContext, ids: string[]): Promise<MessageRow[]> {
 	if (ids.length === 0) return [];
-	const { condition } = await scope(ctx);
-	const listed = await queryInChunks(ids, (chunk) =>
-		ctx.db
-			.select(messageColumnsWithoutBodies)
-			.from(messages)
-			.where(and(condition, inArray(messages.id, chunk))),
+	const { ids: mailboxIds } = await scope(ctx);
+	const allowed: JmapEmailScope = {
+		viewerId: ctx.auth.userId,
+		mailboxIds: new Set(mailboxIds),
+		ownMailOnly: !ctx.auth.mailboxIds,
+	};
+	// By primary key alone, then the same scope in code (`inJmapEmailScope`), so the lookup never walks a mailbox.
+	const read = await queryInChunks(ids, (chunk) =>
+		ctx.db.select(messageColumnsWithoutBodies).from(messages).where(inArray(messages.id, chunk)),
 	);
+	const listed = read.filter((row) => inJmapEmailScope(row, allowed));
 	// Read the bodies in bounded batches: 200 ids of large mail would pass D1's 50 MB result limit in one go.
 	return withStoredBodies(ctx.db, listed);
 }

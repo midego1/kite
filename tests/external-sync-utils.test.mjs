@@ -32,6 +32,7 @@ const {
 	commandCapMs,
 	externalAuthenticationResults,
 	detachMissingExternalAccount,
+	detachMissingReportMessage,
 	redactBackupRow,
 	restoredBackupRow,
 	parseAttentionAccounts,
@@ -51,7 +52,10 @@ const {
 	["parseFetchSummaries, imapSearchDate, parseExists", "src/lib/imap/protocol-utils.ts"],
 	["completeRawHeaderFields", "src/lib/email/raw-headers.ts"],
 	["externalAuthenticationResults", "src/lib/spam/authentication-results-utils.ts"],
-	["detachMissingExternalAccount, redactBackupRow, restoredBackupRow", "src/lib/backups/external-accounts-utils.ts"],
+	[
+		"detachMissingExternalAccount, detachMissingReportMessage, redactBackupRow, restoredBackupRow",
+		"src/lib/backups/external-accounts-utils.ts",
+	],
 	["parseAttentionAccounts, connectedAccountsBannerContent", "src/components/connected-accounts-banner-utils.ts"],
 	[
 		"syncStatusText, canCheckNow, showLastError, relativeTime",
@@ -433,6 +437,23 @@ test("backup rows of connected accounts leave without secrets and come back wait
 		lease_until: null,
 	});
 	assert.equal(sealed.secret, "sealed", "the input is not changed");
+});
+
+test("a restored bounced address keeps its report message only when the restore wrote it", () => {
+	const entry = { id: "s1", address: "gone@example.test", reason: "bounce", report_message_id: "m9", report_count: 2 };
+	assert.equal(restoredBackupRow("email_suppressions", entry), entry, "the row itself is not changed");
+	assert.equal(detachMissingReportMessage("email_suppressions", entry, new Set(["m9"])), entry);
+	assert.deepEqual(detachMissingReportMessage("email_suppressions", entry, new Set(["m1"])), {
+		...entry,
+		report_message_id: null,
+	});
+	// A plan prepared before the reports were recorded drops every link; a row without one stays as it is.
+	assert.equal(detachMissingReportMessage("email_suppressions", entry, null).report_message_id, null);
+	const none = { ...entry, report_message_id: null };
+	assert.equal(detachMissingReportMessage("email_suppressions", none, new Set()), none);
+	assert.equal(entry.report_message_id, "m9", "the input is not changed");
+	assert.equal(detachMissingReportMessage("messages", { id: "m9" }, new Set()).id, "m9");
+	assert.equal(redactBackupRow("email_suppressions", entry), entry, "the backup itself keeps it");
 });
 
 test("the sidebar notice names failed sign-ins first", () => {

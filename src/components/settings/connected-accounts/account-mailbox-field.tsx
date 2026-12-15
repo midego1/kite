@@ -54,7 +54,7 @@ export function MailboxField({
 				{offerNew && <option value={NEW_MAILBOX_VALUE}>New mailbox for this account…</option>}
 			</Select>
 			{creating && (
-				<div className="space-y-2 rounded-lg bg-neutral-50 p-3">
+				<div className="settings-inset space-y-2 rounded-lg bg-neutral-50 p-3">
 					<div className="grid gap-3 md:grid-cols-[1fr_auto_1fr] md:items-end">
 						<div className="space-y-2">
 							<Label htmlFor="external-new-mailbox">Mailbox name</Label>

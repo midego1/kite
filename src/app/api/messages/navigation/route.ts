@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, gt, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
@@ -9,13 +9,13 @@ import { viaSearchAvailable } from "@/lib/external-accounts/via";
 import { viaSearchQuery } from "@/lib/external-accounts/via-utils";
 import { listAccessibleMailboxIds } from "@/lib/mailboxes/access";
 import { resolveMailboxScope } from "@/lib/mailboxes/scope-utils";
-import { rowConversationKey } from "@/lib/messages/conversation-key";
-import { mailboxScopeCondition } from "@/lib/messages/mailbox-scope";
 import { SENT_FOLDER_STATUSES } from "@/lib/messages/send-state-utils";
 import { buildSearchConditions } from "@/lib/search/conditions";
 import type { MessageFolder } from "@/hooks/types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
-import type { MessageNavigationEntry } from "./types";
+import { loadNavigationNeighbours, loadNavigationPosition } from "@/lib/messages/navigation";
+import { parseOpenedIds } from "@/lib/messages/navigation-utils";
+import type { MessageNavigationPositionResponse, MessageNavigationResponse } from "./types";
 
 const folders: MessageFolder[] = ["inbox", "starred", "snoozed", "sent", "archived", "spam", "trash", "screener"];
 
@@ -58,6 +58,10 @@ export async function GET(request: Request) {
 		return NextResponse.json({ error: "Invalid folder" }, { status: 400 });
 	}
 
+	// Only the open message's neighbours are answered, never the whole folder.
+	const messageId = params.get("messageId");
+	if (!messageId) return NextResponse.json({ error: "Missing messageId" }, { status: 400 });
+
 	const folderId = params.get("folderId");
 	const grouped = params.get("group") === "thread";
 	const db = getDb(env);
@@ -66,9 +70,7 @@ export async function GET(request: Request) {
 		await listAccessibleMailboxIds(db, user),
 	);
 	if (!scope.ok) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
-	const conditions: SQL[] = [mailboxScopeCondition(scope.ids, user.id)];
-
-	conditions.push(...folderConditions(folder, folderId));
+	const conditions: SQL[] = folderConditions(folder, folderId);
 	// An open account view (`?via=`) narrows the list to that account's mail, so Newer and Older stay inside it too.
 	const view = params.get("via")?.trim();
 	if (view) {
@@ -78,32 +80,24 @@ export async function GET(request: Request) {
 		);
 	}
 
-	const rows = await db
-		.select({
-			id: messages.id,
-			read: messages.read,
-			direction: messages.direction,
-			threadId: messages.threadId,
-			mailboxId: messages.mailboxId,
-		})
-		.from(messages)
-		.where(and(...conditions))
-		.orderBy(desc(messages.createdAt), desc(messages.id));
-
-	const entries: MessageNavigationEntry[] = [];
-	if (grouped) {
-		const byThread = new Map<string, MessageNavigationEntry>();
-		for (const row of rows) {
-			const key = rowConversationKey(row);
-			const unread = row.direction === "inbound" && !row.read;
-			const existing = byThread.get(key);
-			if (existing) existing.unread ||= unread;
-			else byThread.set(key, { id: row.id, unread });
-		}
-		entries.push(...byThread.values());
-	} else {
-		entries.push(...rows.map((row) => ({ id: row.id, unread: row.direction === "inbound" && !row.read })));
+	const navigation = {
+		db,
+		rows: and(...conditions)!,
+		mailboxIds: scope.ids,
+		userId: user.id,
+		messageId,
+		opened: parseOpenedIds(params.get("unread")),
+		grouped,
+	};
+	// `count=1` asks where the open message stands ("3 of 20") instead of for its neighbours: it reads the whole
+	// folder, so the glass reader asks for it on its own, after the message is on screen.
+	// `current=unread` counts the open message among the unread ones without adding it to `unread`, whose ids stay the
+	// ones the neighbours were asked with.
+	if (params.get("count") === "1") {
+		const countOpenUnread = params.get("current") === "unread";
+		const place = await loadNavigationPosition({ ...navigation, countOpenUnread });
+		return NextResponse.json(place satisfies MessageNavigationPositionResponse);
 	}
-
-	return NextResponse.json({ messages: entries });
+	const neighbours = await loadNavigationNeighbours(navigation);
+	return NextResponse.json(neighbours satisfies MessageNavigationResponse);
 }

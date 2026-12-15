@@ -148,3 +148,12 @@ test("removing an assistant address on a Cloudflare-receiving domain removes the
 		"expected a rule-removing call",
 	);
 });
+
+test("an assistant address with a + is refused with the reason, never stored without its tag", async (t) => {
+	const { database, fetchCalls, create } = await fixture(t);
+	const response = await create("ses-domain", "bot+x");
+	assert.equal(response.status, 400);
+	assert.match((await response.json()).error, /cannot contain \+/);
+	assert.equal(database.db.prepare("SELECT count(*) AS n FROM assistant_addresses").get().n, 0);
+	assert.deepEqual(fetchCalls, []);
+});

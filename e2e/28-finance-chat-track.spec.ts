@@ -7,6 +7,7 @@ import { askAssistant, chatRequests, openAssistantPanel, toolNames } from "./sup
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel } from "./support/fake-model-types";
 import { restoreModules, setModuleState } from "./support/modules";
+import { openAssistant } from "./support/assistant";
 
 // "Add this to my subscriptions" in assistant chat (Money Watch): the assistant prepares a card from the email, the
 // user checks and approves it, the write is in Activity with Undo, and a second receipt for the same service is added
@@ -99,11 +100,7 @@ async function openStyled(
 	);
 	// Found without their English names, which the Arabic look translates.
 	await page.goto("/inbox");
-	const toggle = page.locator('button[aria-controls="email-assistant-panel"]:visible').first();
-	await expect(toggle).toBeVisible({ timeout: 45_000 });
-	if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-	const panel = page.locator("#email-assistant-panel");
-	await expect(panel).toBeVisible();
+	const panel = await openAssistant(page);
 	return { context, page, panel };
 }
 

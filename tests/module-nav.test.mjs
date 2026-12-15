@@ -4,6 +4,7 @@ import { bundleModules } from "./support/modules-bundle.mjs";
 
 const {
 	moduleNavItems,
+	mailMenuItems,
 	MODULE_MANIFESTS,
 	navSectionsFor,
 	filterNavSections,
@@ -12,7 +13,7 @@ const {
 	findActiveNavItem,
 	resolveNavIcon,
 } = await bundleModules("kite-module-nav-", [
-	["moduleNavItems", "src/lib/modules/nav-utils.ts"],
+	["moduleNavItems, mailMenuItems", "src/lib/modules/nav-utils.ts"],
 	["MODULE_MANIFESTS", "src/lib/modules/registry.ts"],
 	[
 		"navSectionsFor, filterNavSections, searchNavAcrossModes, getNavMode, findActiveNavItem",
@@ -54,6 +55,74 @@ test("the sidebar lists Subscriptions with its count endpoint only while Money W
 	);
 	assert.notEqual(resolveNavIcon("WalletCards"), resolveNavIcon("NoSuchIcon"));
 	assert.notEqual(resolveNavIcon("HardDrive"), resolveNavIcon("NoSuchIcon"));
+});
+
+test("the mail menu always lists Calendar and Drive while they are on, and the other module pages only on request", () => {
+	const all = mailMenuItems(MODULE_MANIFESTS, ALL);
+	assert.deepEqual(labels(all.pinned), ["Calendar", "Drive"]);
+	assert.deepEqual(
+		all.pinned.map((item) => item.href),
+		["/calendar", "/drive"],
+	);
+	assert.deepEqual(labels(all.rest), ["Subscriptions", "Booking"]);
+	// A page two placements declare is listed once, on one side only.
+	assert.ok(!all.rest.some((item) => item.href === "/calendar" || item.href === "/drive"));
+	assert.deepEqual(all.rest[0].count, { endpoint: "/api/finance/badge" });
+
+	const off = mailMenuItems(
+		MODULE_MANIFESTS,
+		ALL.filter((id) => id !== "drive"),
+	);
+	assert.deepEqual(labels(off.pinned), ["Calendar"]);
+	assert.deepEqual(mailMenuItems(MODULE_MANIFESTS, ["booking", "finance"]).pinned, []);
+	assert.deepEqual(mailMenuItems(MODULE_MANIFESTS, []), { pinned: [], rest: [] });
+});
+
+test("a page is pinned whichever of its entries says so, and the kept entry says it", () => {
+	const entry = (id, placement, extra) => ({ id, placement, href: "/files", label: "Files", order: 1, ...extra });
+	for (const flagged of ["mailbox-selector", "sidebar"]) {
+		const nav = ["mailbox-selector", "sidebar"].map((placement) =>
+			entry(placement, placement, placement === flagged ? { pinned: true } : {}),
+		);
+		const { pinned, rest } = mailMenuItems([{ id: "drive", nav }], ["drive"]);
+		assert.deepEqual(
+			pinned.map((item) => [item.id, item.pinned]),
+			[["sidebar", true]],
+		);
+		assert.deepEqual(rest, []);
+	}
+});
+
+test("the kept entry also says which pages it covers, whichever of its entries declares them", () => {
+	const entry = (id, placement, extra) => ({ id, placement, href: "/files", label: "Files", order: 1, ...extra });
+	for (const flagged of ["mailbox-selector", "sidebar"]) {
+		const nav = ["mailbox-selector", "sidebar"].map((placement) =>
+			entry(placement, placement, placement === flagged ? { currentOn: ["/files/tabs"] } : {}),
+		);
+		const { pinned, rest } = mailMenuItems([{ id: "drive", nav }], ["drive"]);
+		assert.deepEqual(pinned, []);
+		assert.deepEqual(
+			rest.map((item) => [item.id, item.currentOn]),
+			[["sidebar", ["/files/tabs"]]],
+		);
+	}
+});
+
+test("an entry without covered pages gets no currentOn key", () => {
+	const nav = ["mailbox-selector", "sidebar"].map((placement) => ({
+		id: placement,
+		placement,
+		href: "/files",
+		label: "Files",
+		order: 1,
+	}));
+	const { rest } = mailMenuItems([{ id: "drive", nav }], ["drive"]);
+	assert.equal("currentOn" in rest[0], false);
+});
+
+test("Calendar's row covers the Bookings tab of its section", () => {
+	const [calendar] = mailMenuItems(MODULE_MANIFESTS, ALL).pinned;
+	assert.deepEqual(calendar.currentOn, ["/booking"]);
 });
 
 test("the calendar tabs list Bookings before Calendar and drop the one that is off", () => {

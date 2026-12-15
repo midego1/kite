@@ -60,9 +60,9 @@ export default function AccountDetailsPage() {
 	return (
 		<div className="space-y-6">
 			<PageHeader title="Details" description="Update this account's profile and status." />
-			<section className="space-y-5 rounded-xl border border-neutral-200 bg-white p-5">
+			<section className="ui-card space-y-5 rounded-xl border border-neutral-200 bg-white p-5">
 				{!account.editable && (
-					<p className="rounded-lg bg-neutral-50 p-4 text-sm text-neutral-500">
+					<p className="ui-setting-row rounded-lg bg-neutral-50 p-4 text-sm text-neutral-500">
 						You do not have permission to edit this account. Only the primary admin can manage admin accounts.
 					</p>
 				)}
@@ -119,7 +119,7 @@ export default function AccountDetailsPage() {
 						Incoming mail will also be sent to this verified Cloudflare Email Routing destination.
 					</p>
 				</div>
-				<div className="flex items-center justify-between gap-4 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+				<div className="ui-setting-row flex items-center justify-between gap-4 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
 					<div className="space-y-1">
 						<Label htmlFor="account-enabled" className="font-semibold text-neutral-900">
 							Account enabled

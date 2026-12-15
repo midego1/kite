@@ -4,12 +4,14 @@ import { okJson, selectMailbox, shareMailbox } from "./support/auto-read";
 import {
 	apiContext,
 	apiSignIn,
+	confirmIdentity,
 	postInbound,
 	suppressMailboxTour,
 	uniqueToken,
 	waitForMessage,
 } from "./support/helpers";
 import { setScreener } from "./support/screener";
+import { openNavMore } from "./support/nav";
 
 const PASSWORD = "screener-password-123";
 
@@ -88,6 +90,8 @@ async function openAs(browser: Browser, account: { api: APIRequestContext; id: s
 		localStorage.setItem("kite-conversation-view", "off");
 		localStorage.setItem("kite-reading-pane", "none");
 	});
+	// The Screener's item is in the menu's folding "More" section.
+	await openNavMore(page);
 	return { context, page };
 }
 
@@ -114,6 +118,7 @@ test("a new mailbox holds mail from a new sender out of the Inbox, search, count
 	expect(counts.folders.screener).toEqual({ total: 1, unread: 1 });
 	expect(counts.folders.inbox.total).toBe(0);
 
+	await confirmIdentity(account.api);
 	const { key } = await okJson<{ key: string }>(
 		await account.api.post("/api/api-keys", {
 			data: { name: `jmap ${subject}`, scopes: ["jmap"], mailboxIds: [account.mailboxId] },
@@ -372,8 +377,10 @@ test("the seeded mailbox keeps the Screener off and shows no Screener link", asy
 	);
 	const support = mailboxes.find((item) => `${item.localPart}@${item.hostname}` === SUPPORT_ADDRESS);
 	expect(support?.screener ?? null).toBeNull();
+	await openNavMore(page);
 	await page.goto("/inbox");
 	await expect(page.locator('[data-reorder-id="/inbox"]')).toBeVisible();
+	await expect(page.locator('[data-reorder-id="/trash"]')).toBeVisible();
 	await expect(screenerLink(page)).toHaveCount(0);
 });
 

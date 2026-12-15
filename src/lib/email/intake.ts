@@ -7,6 +7,7 @@ import {
 } from "@/lib/email/account-forwarding";
 import { NO_ROUTE, NO_ROUTE_REJECT_REASON, resolveIncomingMail } from "@/lib/email/incoming";
 import type { InboundQueueMessage } from "@/lib/email/inbound";
+import { withDeliveredTo } from "@/lib/email/delivered-to-utils";
 import { enqueueOrDiscard } from "@/lib/email/inbound-enqueue";
 import { receivedRawMetadata } from "@/lib/email/redelivery";
 import { INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON, inboundQueuePayloadTooLarge } from "@/lib/email/inbound-queue-utils";
@@ -97,9 +98,11 @@ export async function intakeIncomingMail(
 		await actions.reject?.(INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON);
 		return { action: "reject", reason: INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON };
 	}
-	await env.BUCKET.put(rawR2Key, input.raw, {
+	// A tagged recipient (name+tag@) is delivered to the untagged mailbox; the stored copy records it.
+	const raw = withDeliveredTo(input.raw, input.to);
+	await env.BUCKET.put(rawR2Key, raw, {
 		httpMetadata: { contentType: "message/rfc822" },
-		customMetadata: await receivedRawMetadata(input.from, input.to, input.raw),
+		customMetadata: await receivedRawMetadata(input.from, input.to, raw),
 	});
 	await enqueueOrDiscard(env, payload);
 	const forwardedTo = await forwardCopies(env, actions, routed.copyTo, header, input, marker);

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { streamText } from "ai";
 import { getDb, type AppDatabase } from "@/db";
 import { domains, messages } from "@/db/schema";
@@ -7,6 +7,7 @@ import { loadMessageBody } from "@/lib/email/bodies";
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
+import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import type { SessionUser } from "@/lib/auth/types";
 import { getAutoReadInstallSettings } from "./auto-read/install-settings";
 import { readMailboxAgentSettingsRow } from "./auto-read/mailbox-settings";
@@ -68,7 +69,7 @@ async function loadSource(
 	const allowed = and(
 		eq(messages.mailboxId, request.mailboxId),
 		notInArray(messages.status, NOT_A_SOURCE),
-		or(ne(messages.status, "draft"), eq(messages.userId, user.id)),
+		visibleDraftsCondition(user.id),
 	);
 	const preference = [desc(sql`${messages.direction} = 'inbound'`), desc(messages.createdAt)];
 	const header = request.inReplyTo?.trim().replace(/^<|>$/g, "");

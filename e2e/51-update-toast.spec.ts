@@ -1,7 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ADMIN, STORAGE_STATE, SUPPORT_ADDRESS, VERSION_ROUTE } from "./support/constants";
 import { contrastBetween } from "./support/contrast";
-import { apiContext, deliverInbound, signIn, uniqueToken, waitForHydration } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	signIn,
+	signInFromOwnAddress,
+	uniqueToken,
+	waitForHydration,
+} from "./support/helpers";
 
 const MESSAGE = "Kite was updated. Reload to get the latest version.";
 
@@ -253,6 +260,7 @@ test.describe("session changes", () => {
 
 		version.current = "deploy-3";
 		// Submit the existing page rather than navigating, which would reset the host.
+		await signInFromOwnAddress(page);
 		await waitForHydration(page);
 		await page.getByLabel("Email").fill(ADMIN.email);
 		await page.getByLabel("Password").fill(ADMIN.password);

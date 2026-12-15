@@ -12,7 +12,7 @@ desktop layout). The rules live in `src/components/fold-posture-utils.ts` (pure 
 | Phone shell | `useIsMobile()` matches `(max-width: 767px)`; the sidebar is a sheet and the dashboard shows its phone header | `src/components/sidebar-mobile-utils.ts`, `src/components/sidebar-frame.tsx`, `src/components/sidebar-aside.tsx` |
 | Desktop shell | Tailwind `md` (768 px) and up: resizable sidebar and page panels | `src/components/sidebar-panels.tsx`, `src/app/(dashboard)/dashboard-shell.tsx` |
 | Message list / reader | `useWideReadingViewport()` matches `(min-width: 1024px)`. Below `lg` the effective reading pane is always `none`; above it the account's `none`/`right`/`below` choice applies | `src/components/messages/reading-layout-utils.ts`, `src/components/messages/use-reading-layout.ts`, `src/components/messages/message-split-layout.tsx` |
-| Reading pane preference | Saved per browser and (when layout sync is on) per account from the account menu or Settings | `src/components/messages/use-reading-layout.ts`, `src/components/layout-preferences-client.ts` |
+| Reading pane preference | Saved per browser and (when layout sync is on) per account from Settings or the command palette | `src/components/messages/use-reading-layout.ts`, `src/components/layout-preferences-client.ts` |
 | Sidebar rail | Collapsed state is a width preference, forced to the rail on phones | `src/components/sidebar-state.tsx` |
 | Assistant | Docked at the right and resizable, or a floating window; width clamped to leave room for the list | `src/app/(dashboard)/dashboard-shell.tsx` |
 | Composer | Fixed/floating composer follows the viewport with its own `1024px` media rules | `src/components/compose/`, `src/app/globals.css` |
@@ -23,7 +23,7 @@ change.
 
 ## Right to left
 
-In a right-to-left interface (the Direction setting in the account menu) the split mirrors with the rest of the app: the list sits on the second screen and the reader on the first, so reading still starts on the side the sidebar is on. The hinge logic is unchanged: the list may not cross it (`foldHingeListWidth`) and, with the list hidden, the reader keeps to its own screen (`foldHingeStyle`). Viewport Segments stay physical, so the padding does too; the panel group is physically reversed (`src/components/ui/resizable.tsx`). The posture itself does not depend on the direction. `e2e/99-rtl-interface.spec.ts` covers it.
+In a right-to-left interface (the Direction setting under Settings → Appearance) the split mirrors with the rest of the app: the list sits on the second screen and the reader on the first, so reading still starts on the side the sidebar is on. The hinge logic is unchanged: the list may not cross it (`foldHingeListWidth`) and, with the list hidden, the reader keeps to its own screen (`foldHingeStyle`). Viewport Segments stay physical, so the padding does too; the panel group is physically reversed (`src/components/ui/resizable.tsx`). The posture itself does not depend on the direction. `e2e/99-rtl-interface.spec.ts` covers it.
 
 ## Posture detection
 
@@ -155,12 +155,10 @@ Tailwind `pointer-coarse:` variant (`@media (pointer: coarse)`) is how the app t
   reserves this corner's width on every line it has (not just the one a floating pill used to sit over), so nothing
   needs to hide under it — the previous design's `pointer-coarse:opacity-0` on a wide row's date was that same
   overlap bug from the other side: an overlay with no reserved space of its own.
-- **The reader toolbar** (Reply, Archive, Snooze, Move, Report spam, Mark read, More, Delete) wraps onto a second
-  line instead of overflowing the sticky header and pushing **More actions** off screen on a narrow phone or a
-  pinched reading pane (`message-actions.tsx`; ported from the upstream Mailflare review, item 14): the header
-  is `min-h-14`, not a fixed height, so it grows to fit (`src/app/(dashboard)/inbox/[messageId]/page.tsx`).
-  Not `overflow-x-auto` — that makes the row a clipping boundary Radix's Popper measures itself against, which
-  moves the Move-to and Snooze menus to the wrong place the moment the row has less room than its content needs.
+- **The reader toolbar** (Reply, Archive, Delete, Snooze and More actions) is one row at every width: what does
+  not fit moves into **More actions** (`use-reader-toolbar-overflow.ts`) instead of wrapping or being pushed off
+  screen. Not `overflow-x-auto` — that makes the row a clipping boundary Radix's Popper measures itself against,
+  which moves the Snooze menu to the wrong place the moment the row has less room than its content needs.
   Its buttons, and small icon buttons generally across the sidebar, the list header and the filter chips, grow
   to at least 44px on a coarse pointer (`pointer-coarse:h-11`/`w-11`, or the `.reader-toolbar` rule in
   `globals.css` for the `roundedSM` button size, which a higher-specificity rule there already sizes).
@@ -174,6 +172,6 @@ Tailwind `pointer-coarse:` variant (`@media (pointer: coarse)`) is how the app t
   `appleWebApp: { capable: true }`, a phone can run the page from its home screen without browser chrome today,
   ahead of a full installable PWA (a manifest and a service worker are unplanned, see `ROADMAP.md`). It is a
   page-wide meta tag, so it also makes a left or right inset real (a landscape phone's notch, a device's rounded
-  corners) wherever Kite had none before: the dashboard shell's own root pads for `safe-area-inset-left`/`-right`
-  (`dashboard-shell.tsx`, `dashboard-section-shell.tsx`), physical by nature like the insets at the bottom
+  corners) wherever Kite had none before: the app frame's root pads for `safe-area-inset-left`/`-right`
+  (`src/app/(dashboard)/shell-frame.tsx`), physical by nature like the insets at the bottom
   (`tests/logical-css.test.mjs`'s `ALLOWED` list).

@@ -27,7 +27,7 @@ import { ListSummarySettings } from "./list-summary-settings";
 import { ModelFallbackNotice } from "./model-fallback-notice";
 
 const fieldClass =
-	"mt-2 w-full rounded-xl border border-neutral-200 bg-white p-2 outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:opacity-60";
+	"ui-field mt-2 w-full rounded-xl border border-neutral-200 bg-white p-2 outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:opacity-60";
 
 function AutonomyOptions({
 	mailboxId,

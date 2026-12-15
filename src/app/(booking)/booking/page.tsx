@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { mobilePrimaryActionAboveNavClass } from "@/components/page-header-utils";
 import clsx from "clsx";
@@ -13,6 +13,7 @@ import { getUserTimeZone } from "@/lib/time/utils";
 import { CalendarPanels } from "../../(calendar)/calendar-panels";
 import { BookingEditor } from "./booking-editor";
 import { BookingListSkeleton } from "./booking-list-skeleton";
+import { useEditorPanel } from "./use-editor-panel";
 import { useBookingEventFromUrl } from "./use-event-from-url";
 import { visibleBookingEvents } from "./default-events";
 import type { BookingEvent, BookingForm, BookingHost } from "./types";
@@ -29,11 +30,18 @@ export default function BookingsPage() {
 	const [loading, setLoading] = useState(true);
 	const [editingId, setEditingId] = useState<string | null>(null);
 	const [form, setForm] = useState<BookingForm | null>(null);
-	const [panelOpen, setPanelOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [menuId, setMenuId] = useState<string | null>(null);
 	const [savingTemplateId, setSavingTemplateId] = useState<string | null>(null);
 	const listEvents = visibleBookingEvents(events, currentUserId, getUserTimeZone());
+	const discardForm = useCallback(() => {
+		setForm(null);
+		setEditingId(null);
+	}, []);
+	const panel = useEditorPanel(discardForm);
+	// What the editor was last opened on. A request answers the opening it started from, never a later one.
+	const shown = useRef<{ id: string | null }>({ id: null });
+	const [opening, setOpening] = useState(0);
 
 	useEffect(() => {
 		let active = true;
@@ -82,39 +90,31 @@ export default function BookingsPage() {
 		};
 	}, []);
 
-	useEffect(() => {
-		if (panelOpen || !form) return;
-		const timeout = window.setTimeout(() => {
-			setForm(null);
-			setEditingId(null);
-		}, 320);
-		return () => window.clearTimeout(timeout);
-	}, [panelOpen, form]);
-
-	function revealPanel() {
-		setPanelOpen(false);
-		requestAnimationFrame(() => requestAnimationFrame(() => setPanelOpen(true)));
+	/** Every opening starts clean, whatever the editor was doing for the one before. */
+	function show(id: string | null, next: BookingForm) {
+		shown.current = { id };
+		setOpening((count) => count + 1);
+		setEditingId(id);
+		setForm(next);
+		setSaving(false);
+		setMenuId(null);
 	}
 	function startCreate() {
 		if (!currentUserId) return;
-		setEditingId(null);
-		setForm(emptyBookingForm(getUserTimeZone(), currentUserId));
-		setMenuId(null);
-		revealPanel();
+		show(null, emptyBookingForm(getUserTimeZone(), currentUserId));
+		panel.reveal();
 	}
 	function startEdit(event: BookingEvent) {
-		setEditingId(event.isTemplate ? null : event.id);
-		setForm({ ...formFromEvent(event), enabled: event.isTemplate ? true : event.enabled });
-		setMenuId(null);
-		if (!panelOpen) revealPanel();
+		show(event.isTemplate ? null : event.id, {
+			...formFromEvent(event),
+			enabled: event.isTemplate ? true : event.enabled,
+		});
+		if (!panel.open) panel.reveal();
 	}
 	useBookingEventFromUrl(events, loading, startEdit);
-	function closeEditor() {
-		setPanelOpen(false);
-	}
-
 	async function save() {
 		if (!form) return;
+		const mine = shown.current;
 		setSaving(true);
 		try {
 			const response = await authFetch(editingId ? `/api/booking/${editingId}` : "/api/booking", {
@@ -130,12 +130,12 @@ export default function BookingsPage() {
 			setEvents((current) =>
 				editingId ? current.map((item) => (item.id === editingId ? data.event! : item)) : [...current, data.event!],
 			);
-			closeEditor();
+			if (shown.current === mine) panel.close();
 			toast.success(editingId ? "Booking event saved." : "Booking event created.");
 		} catch {
 			toast.error("Could not save booking event.");
 		} finally {
-			setSaving(false);
+			if (shown.current === mine) setSaving(false);
 		}
 	}
 
@@ -155,7 +155,7 @@ export default function BookingsPage() {
 					? [...current, data.event!]
 					: current.map((item) => (item.id === event.id ? data.event! : item)),
 			);
-			if (editingId === event.id && form) setForm({ ...form, enabled });
+			if (shown.current.id === event.id) setForm((current) => current && { ...current, enabled });
 			setMenuId(null);
 		} catch {
 			toast.error(event.isTemplate ? "Could not enable booking event." : "Could not update booking event.");
@@ -170,7 +170,7 @@ export default function BookingsPage() {
 			const response = await authFetch(`/api/booking/${event.id}`, { method: "DELETE" });
 			if (!response.ok) throw new Error();
 			setEvents((current) => current.filter((item) => item.id !== event.id));
-			if (editingId === event.id) closeEditor();
+			if (shown.current.id === event.id) panel.close();
 			setMenuId(null);
 		} catch {
 			toast.error("Could not delete booking event.");
@@ -200,7 +200,7 @@ export default function BookingsPage() {
 							<section aria-label="Booking events" className="pt-6 pb-8 max-md:pt-4 max-md:pb-36">
 								<div className="flex flex-wrap items-start justify-between gap-4 pb-6 max-md:flex-nowrap max-md:gap-2">
 									<div className="min-w-0">
-										<h1 className="text-xl font-semibold tracking-tight text-neutral-900">Bookings</h1>
+										<h1 className="ui-section-title text-xl font-semibold tracking-tight text-neutral-900">Bookings</h1>
 										<p className="mt-1 text-sm text-neutral-500">Set the meetings people can book with you.</p>
 									</div>
 									<div className="flex shrink-0 items-center gap-2">
@@ -244,12 +244,13 @@ export default function BookingsPage() {
 												className={clsx(
 													// A turned-off event fades its content, not the list's border.
 													!event.enabled && "[&>*]:opacity-65",
-													`relative flex flex-wrap items-center gap-4 border-x border-b border-neutral-200 bg-white px-5 py-4 first:rounded-t-xl first:border-t last:rounded-b-xl max-md:gap-3 max-md:rounded-none max-md:border-x-0 max-md:border-t-0 max-md:px-0 max-md:py-4 max-md:last:border-b-0`,
+													`cal-booking-row relative flex flex-wrap items-center gap-4 border-x border-b border-neutral-200 bg-white px-5 py-4 first:rounded-t-xl first:border-t last:rounded-b-xl max-md:gap-3 max-md:rounded-none max-md:border-x-0 max-md:border-t-0 max-md:px-0 max-md:py-4 max-md:last:border-b-0`,
 												)}
 											>
 												<div className="flex min-w-0 flex-1 items-start gap-4">
 													<span
-														className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${event.enabled ? "border-blue-600 bg-blue-600 text-white" : "border-neutral-300"}`}
+														data-on={event.enabled || undefined}
+														className={`cal-check mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${event.enabled ? "border-blue-600 bg-blue-600 text-white" : "border-neutral-300"}`}
 													>
 														{event.enabled && <Check className="h-3.5 w-3.5" />}
 													</span>
@@ -257,7 +258,7 @@ export default function BookingsPage() {
 														<button
 															type="button"
 															onClick={() => startEdit(event)}
-															className="text-start text-base font-semibold text-neutral-900 hover:text-blue-700"
+															className="cal-name text-start text-base font-semibold text-neutral-900 hover:text-blue-700"
 														>
 															{event.name}
 														</button>
@@ -297,7 +298,7 @@ export default function BookingsPage() {
 																	href={`/c/${username}/${event.slug}`}
 																	target="_blank"
 																	aria-label={`Open booking page for ${event.name}`}
-																	className="flex items-center justify-center rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
+																	className="cal-tool flex items-center justify-center rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
 																>
 																	<ExternalLink className="h-4 w-4" />
 																</Link>
@@ -321,30 +322,30 @@ export default function BookingsPage() {
 																aria-label={`More options for ${event.name}`}
 																aria-expanded={menuId === event.id}
 																onClick={() => setMenuId(menuId === event.id ? null : event.id)}
-																className="flex items-center justify-center rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
+																className="cal-tool flex items-center justify-center rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11"
 															>
 																<MoreHorizontal className="h-5 w-5" />
 															</button>
 															{menuId === event.id && (
-																<div className="absolute end-0 top-10 z-10 w-36 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg">
+																<div className="ui-menu absolute end-0 top-10 z-10 w-36 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg">
 																	<button
 																		type="button"
 																		onClick={() => startEdit(event)}
-																		className="block w-full rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100"
+																		className="cal-menu-item block w-full rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100"
 																	>
 																		Edit
 																	</button>
 																	<button
 																		type="button"
 																		onClick={() => void setEnabled(event, !event.enabled)}
-																		className="block w-full rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100"
+																		className="cal-menu-item block w-full rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100"
 																	>
 																		Turn {event.enabled ? "off" : "on"}
 																	</button>
 																	<button
 																		type="button"
 																		onClick={() => void remove(event)}
-																		className="block w-full rounded-lg px-3 py-2 text-start text-sm text-red-600 hover:bg-red-50"
+																		className="cal-menu-item cal-delete block w-full rounded-lg px-3 py-2 text-start text-sm text-red-600 hover:bg-red-50"
 																	>
 																		Delete
 																	</button>
@@ -363,7 +364,8 @@ export default function BookingsPage() {
 					{form && (
 						<BookingEditor
 							form={form}
-							open={panelOpen}
+							open={panel.open}
+							opening={opening}
 							editingId={editingId}
 							username={username}
 							hosts={hosts}
@@ -371,7 +373,7 @@ export default function BookingsPage() {
 							currentUserId={currentUserId}
 							saving={saving}
 							onChange={setForm}
-							onClose={closeEditor}
+							onClose={panel.close}
 							onSave={() => void save()}
 							onDelete={() => {
 								const event = events.find((item) => item.id === editingId);
@@ -381,12 +383,7 @@ export default function BookingsPage() {
 								const event = events.find((item) => item.id === editingId);
 								if (event) void setEnabled(event, !event.enabled);
 							}}
-							onClosed={() => {
-								if (!panelOpen) {
-									setForm(null);
-									setEditingId(null);
-								}
-							}}
+							onClosed={panel.transitionEnded}
 						/>
 					)}
 				</div>

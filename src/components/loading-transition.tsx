@@ -206,7 +206,8 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 
 	return (
 		<PageLoadingContext.Provider value={loadingContext}>
-			<div className="relative min-h-dvh bg-[#f6f8fc]">
+			{/* `data-app-frame`: transparent in the glass design, whose sky lies behind everything (glass.css). */}
+			<div data-app-frame className="relative min-h-dvh bg-[#f6f8fc]">
 				{showTopLoadingBar && <RouteLoadingBar />}
 				{ready && (
 					<div className={`min-h-dvh transition-opacity duration-300 ${contentVisible ? "opacity-100" : "opacity-0"}`}>

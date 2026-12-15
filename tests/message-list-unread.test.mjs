@@ -16,7 +16,11 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { GET as listMessages } from "./src/app/api/messages/route.ts";
-			export { affectsInboxUnreadCount, getInboxUnreadDelta, groupThreadMembers, withReadState } from "./src/lib/messages/thread-unread-utils.ts";
+			export { affectsInboxUnreadCount, groupThreadMembers, withOpenedRead, withReadState } from "./src/lib/messages/thread-unread-utils.ts";
+			import { getInboxUnreadChange } from "./src/lib/messages/thread-unread-utils.ts";
+			// The Inbox count's change as one number, as the list moved it before the per-mailbox split.
+			export const getInboxUnreadDelta = (rows, readValue, affectsInbox) =>
+				getInboxUnreadChange(rows, readValue, affectsInbox)?.inboxUnreadDelta ?? 0;
 			export { assertNothingSkipped, describePermanentDeleteResult, PartialDeleteError } from "./src/lib/messages/permanent-delete-utils.ts";
 			export { clearMessageListCache, fetchMessageList, getCachedMessageList, markMessagesReadInCaches } from "./src/hooks/utils.ts";
 		`,
@@ -242,4 +246,11 @@ test("the bulk delete toast says when messages were kept", () => {
 		message: `1 message deleted forever. ${DELETE_SKIPPED}`,
 	});
 	assert.deepEqual(m.describePermanentDeleteResult(0, 2), { ok: false, message: DELETE_SKIPPED });
+});
+
+test("opening a row marks that one message read, not the rest of its conversation", () => {
+	assert.deepEqual(m.withOpenedRead({ id: "a", read: false }), { id: "a", read: true });
+	const conversation = { id: "b", read: false, threadUnread: 3, threadMessageIds: ["b", "c", "d"] };
+	assert.deepEqual(m.withOpenedRead(conversation), { ...conversation, read: true, threadUnread: 2 });
+	assert.equal(m.withOpenedRead({ read: false, threadUnread: 0 }).threadUnread, 0);
 });

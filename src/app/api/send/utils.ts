@@ -41,6 +41,9 @@ export async function parseSendRequest(request: Request): Promise<SendRequestPay
 		html: getOptionalFormValue(form, "html"),
 		mailboxId: getOptionalFormValue(form, "mailboxId"),
 		aiAssisted: getOptionalFormValue(form, "aiAssisted"),
+		confirmedSuppressed: form
+			.getAll("confirmedSuppressed")
+			.filter((value): value is string => typeof value === "string"),
 		attachments,
 	};
 }

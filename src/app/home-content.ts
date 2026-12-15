@@ -86,7 +86,7 @@ export const compareRows: HomeCompareRow[] = [
 		label: "Best when",
 		cells: [
 			"You want an inbox you control, with an API and no license keys",
-			"You want the original project or a multilingual interface",
+			"You want the original project or many more interface languages",
 			"You only need forwarding",
 			"You want polish, mobile apps and someone else on call",
 		],
@@ -164,7 +164,7 @@ export const costLinks: HomeLink[] = [
 
 /** The short list from the landing brief. The README's known-limitations section is the full one. */
 export const limitations = [
-	"English-only interface.",
+	"The interface is in English and Dutch, with Arabic as a draft. Settings, Admin and module pages are still English.",
 	"Cloudflare DNS is required for the default install.",
 	"No IMAP or SMTP server for desktop clients.",
 	"No native mobile app. The web app has a mobile layout.",
@@ -237,7 +237,7 @@ export const faqs: HomeFaq[] = [
 		question: "How do I move my mail in?",
 		parts: [
 			{
-				text: "Use IMAP import, which runs as a background job, plus import and export in the app. In-app backups are streamed to object storage.",
+				text: "Use IMAP import, which runs as a background job, plus import and export in the app. You can also connect an account you keep elsewhere, so its new mail arrives in Kite. In-app backups are streamed to object storage.",
 			},
 		],
 	},

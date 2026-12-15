@@ -47,7 +47,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
 			<span
 				className={cn(
 					// The trigger drops its own outline; the field draws the keyboard focus ring instead.
-					"relative inline-flex rounded-lg border border-neutral-200 px-2 has-[button:focus-visible]:border-blue-500 has-[button:focus-visible]:ring-2 has-[button:focus-visible]:ring-blue-500/50",
+					"ui-field relative inline-flex rounded-lg border border-neutral-200 px-2 has-[button:focus-visible]:border-blue-500 has-[button:focus-visible]:ring-2 has-[button:focus-visible]:ring-blue-500/50",
 					containerClassName,
 				)}
 			>
@@ -66,8 +66,9 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
 						)}
 						{...props}
 					>
-						{/* Like a native select, the trigger is as wide as its longest option: a hidden copy sizes the cell. */}
-						<span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] [&>*]:col-start-1 [&>*]:row-start-1">
+						{/* Like a native select, the trigger is as wide as its longest option: a hidden copy sizes the cell. It is
+						    clipped, or in a narrower trigger the unseen text would still make the page scroll sideways. */}
+						<span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden [&>*]:col-start-1 [&>*]:row-start-1">
 							<span aria-hidden="true" className="invisible h-0 whitespace-nowrap">
 								{longestOptionText(options)}
 							</span>
@@ -84,7 +85,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
 							position="popper"
 							sideOffset={4}
 							collisionPadding={8}
-							className="relative z-[200] max-h-[min(var(--radix-select-content-available-height),24rem)] min-w-[max(8rem,var(--radix-select-trigger-width))] overflow-hidden rounded-lg border border-neutral-200 bg-white text-neutral-900 shadow-lg"
+							className="ui-menu relative z-[200] max-h-[min(var(--radix-select-content-available-height),24rem)] min-w-[max(8rem,var(--radix-select-trigger-width))] overflow-hidden rounded-lg border border-neutral-200 bg-white text-neutral-900 shadow-lg"
 						>
 							<SelectPrimitive.ScrollUpButton className="flex cursor-default items-center justify-center py-1 text-neutral-500">
 								<ChevronUp className="h-4 w-4" />

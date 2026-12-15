@@ -3,24 +3,33 @@
 import React, { createContext, useCallback, useContext, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
+import { ChangelogDialog } from "@/components/changelog-dialog";
 import { useCompose } from "@/components/compose/compose-context";
+import { BUILD_TIME } from "@/lib/build-version";
+import { formatBuildTime } from "@/lib/build-version-utils";
 import { useModules } from "@/components/modules/modules-context";
 import type { CommandHandler, CommandParamValues, CoreShortcutChrome, UiCommand } from "@/lib/modules/module-types";
 import type { ShortcutDefinition, CommandItem } from "./types";
 import { COMMAND_ICONS } from "./command-icons";
 import { useCommandHandlerRegistry } from "./command-handlers";
+import { focusSearchField } from "./focus-search-field";
 import { LazyCommandPalette } from "./command-palette-lazy";
 import { commandParamFields, listCommands, listShortcutBindings, runCommand } from "./command-palette-utils";
+import { PaletteRegistryContext } from "./palette-registry";
+import { createPaletteRegistry } from "./palette-registry-utils";
 import { useHotkeys } from "./use-hotkeys";
 import { ShortcutsHelpDialog } from "./shortcuts-help-dialog";
 import { useShortcutsEnabled } from "./use-shortcuts-enabled";
 import { withMailKeyHints } from "./mail-key-hints-utils";
+import { useGlass } from "@/components/glass/use-glass-inbox";
+import { useInterfaceDirection } from "@/components/interface-direction-provider";
 
 interface ShortcutsContextValue {
 	shortcutsEnabled: boolean;
 	shortcutsPreferenceLoading: boolean;
 	shortcutsPreferenceError: string | null;
 	setShortcutsEnabled: (enabled: boolean) => Promise<void>;
+	/** Opens the command palette; the one way in for buttons. It works with keyboard shortcuts turned off too. */
 	openCommandPalette: () => void;
 	closeCommandPalette: () => void;
 	openHelpModal: () => void;
@@ -66,10 +75,12 @@ export function ShortcutsProvider({
 	const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
 	const [customShortcuts, setCustomShortcuts] = useState<ShortcutDefinition[]>(extraShortcuts);
 	const [customCommands, setCustomCommands] = useState<CommandItem[]>(extraCommands);
+	// What the mounted views offer the palette (the open message, the selection); read when it opens.
+	const [paletteRegistry] = useState(createPaletteRegistry);
+	const [isChangelogOpen, setIsChangelogOpen] = useState(false);
 
-	const openCommandPalette = () => {
-		if (shortcutsEnabled && !shortcutsPreferenceLoading) setIsCommandPaletteOpen(true);
-	};
+	// Not tied to the keyboard setting: a button may open the palette where the keys are off or there are none.
+	const openCommandPalette = () => setIsCommandPaletteOpen(true);
 	const closeCommandPalette = () => setIsCommandPaletteOpen(false);
 	const openHelpModal = () => {
 		if (shortcutsEnabled && !shortcutsPreferenceLoading) setIsHelpModalOpen(true);
@@ -129,13 +140,7 @@ export function ShortcutsProvider({
 		const chrome: Record<CoreShortcutChrome, () => void> = {
 			togglePalette: () => setIsCommandPaletteOpen((prev) => !prev),
 			toggleHelp: () => setIsHelpModalOpen((prev) => !prev),
-			focusSearch: () => {
-				const searchInput = document.querySelector<HTMLInputElement>('input[placeholder*="Search"]');
-				if (searchInput) {
-					searchInput.focus();
-					searchInput.select();
-				}
-			},
+			focusSearch: focusSearchField,
 			dismiss: () => {
 				setIsCommandPaletteOpen(false);
 				setIsHelpModalOpen(false);
@@ -158,7 +163,9 @@ export function ShortcutsProvider({
 	}, [commands, perform, customShortcuts]);
 
 	useHotkeys(baseShortcuts, { enabled: shortcutsEnabled && !shortcutsPreferenceLoading });
-	const helpShortcuts = useMemo(() => withMailKeyHints(baseShortcuts), [baseShortcuts]);
+	const glass = useGlass();
+	const rtl = useInterfaceDirection() === "rtl";
+	const helpShortcuts = useMemo(() => withMailKeyHints(baseShortcuts, glass, rtl), [baseShortcuts, glass, rtl]);
 
 	const allCommands = useMemo<CommandItem[]>(() => {
 		const items = commands.map((command): CommandItem => {
@@ -181,6 +188,8 @@ export function ShortcutsProvider({
 		return [...items, ...customCommands];
 	}, [commands, perform, customCommands]);
 
+	const showChangelog = useCallback(() => setIsChangelogOpen(true), []);
+
 	return (
 		<ShortcutsContext.Provider
 			value={{
@@ -199,13 +208,28 @@ export function ShortcutsProvider({
 				commands: allCommands,
 			}}
 		>
-			{children}
-			{shortcutsEnabled && !shortcutsPreferenceLoading && (
-				<>
-					{isCommandPaletteOpen && <LazyCommandPalette isOpen onClose={closeCommandPalette} commands={allCommands} />}
-					<ShortcutsHelpDialog isOpen={isHelpModalOpen} onClose={closeHelpModal} shortcuts={helpShortcuts} />
-				</>
-			)}
+			<PaletteRegistryContext.Provider value={paletteRegistry}>
+				{children}
+				{isCommandPaletteOpen && (
+					<LazyCommandPalette
+						isOpen
+						onClose={closeCommandPalette}
+						commands={allCommands}
+						onShowChangelog={showChangelog}
+					/>
+				)}
+				{shortcutsEnabled && !shortcutsPreferenceLoading && (
+					<ShortcutsHelpDialog
+						isOpen={isHelpModalOpen}
+						onClose={closeHelpModal}
+						shortcuts={helpShortcuts}
+						glass={glass}
+					/>
+				)}
+				{isChangelogOpen && (
+					<ChangelogDialog open onOpenChange={setIsChangelogOpen} updatedLabel={formatBuildTime(BUILD_TIME)} />
+				)}
+			</PaletteRegistryContext.Provider>
 		</ShortcutsContext.Provider>
 	);
 }

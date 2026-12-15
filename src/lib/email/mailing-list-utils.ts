@@ -1,4 +1,5 @@
 import type { MailingListHeaders, MailingListInfo } from "@/lib/email/mailing-list-types";
+import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 
 const ALLOWED_UNSUBSCRIBE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 const MAX_LIST_NAME_LENGTH = 80;
@@ -194,6 +195,7 @@ export function canUseOneClick(headers: MailingListHeaders | null, dkimPassed: b
 /**
  * The reader's view of the list: null when the message is not from one. One-click only when the viewer may
  * unsubscribe (full access to the mailbox, and the message is not spam or held).
+ * @public Exercised by the unit tests.
  */
 export function mailingListInfo(
 	headers: MailingListHeaders | null,
@@ -221,4 +223,20 @@ export function storedDkimPassed(spamSignals: string | null | undefined): boolea
 	} catch {
 		return false;
 	}
+}
+
+/** The list a received message came from, as the reader sees it; one-click only for who may manage the mailbox. */
+export function readerMailingList(
+	message: { direction: string; status: string; spamSignals: string | null },
+	listHeaders: MailingListHeaders | null,
+	canManage: boolean,
+) {
+	if (message.direction !== "inbound") return null;
+	// Unsubscribing from spam confirms the address is read; held mail is not let in yet; Trash shows no notice either
+	// (the endpoint refuses all three).
+	const oneClickStatus = !["spam", "trash", SCREENING_STATUS].includes(message.status);
+	return mailingListInfo(listHeaders, {
+		dkimPassed: storedDkimPassed(message.spamSignals),
+		mayUnsubscribe: canManage && oneClickStatus,
+	});
 }

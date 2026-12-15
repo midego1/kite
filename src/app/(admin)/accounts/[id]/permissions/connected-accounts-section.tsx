@@ -69,7 +69,7 @@ export function ConnectedAccountsSection({ accountId }: { accountId: string }) {
 	return (
 		<section
 			aria-labelledby="connected-accounts-access"
-			className="space-y-4 rounded-xl border border-neutral-200 bg-white p-5"
+			className="ui-card space-y-4 rounded-xl border border-neutral-200 bg-white p-5"
 		>
 			<div className="flex items-start justify-between gap-4">
 				<div className="min-w-0">

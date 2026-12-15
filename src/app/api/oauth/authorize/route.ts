@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSessionUser } from "@/lib/api/auth";
 import { API_KEY_MAX_MAILBOXES } from "@/lib/api/scopes";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { requireStepUp } from "@/lib/auth/step-up";
 import { getEnv } from "@/lib/cloudflare";
 import { createLogger } from "@/lib/logger.mjs";
 import { offeredMailboxes, readAuthorization } from "@/lib/mcp/oauth/consent";
@@ -114,6 +115,9 @@ export async function POST(request: Request) {
 		const offered = new Set((await offeredMailboxes(env, user)).map((mailbox) => mailbox.id));
 		if (mailboxIds.some((mailboxId) => !offered.has(mailboxId)))
 			return NextResponse.json({ error: "Mailbox not found" }, { status: 403 });
+		// The app gets a credential that outlives this session, like a new API key.
+		const stepUp = await requireStepUp(env, request, user);
+		if (stepUp) return stepUp;
 		const code = await createAuthorizationCode(
 			env,
 			{

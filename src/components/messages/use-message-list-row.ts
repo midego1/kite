@@ -5,13 +5,21 @@ import type { MouseEvent } from "react";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { LIST_SUMMARIES_PREFERENCE } from "@/components/appearance-preferences";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
-import { affectsInboxUnreadCount, getInboxUnreadDelta, withReadState } from "@/lib/messages/thread-unread-utils";
+import { revertCachedMessageRead, setCachedMessageRead } from "@/lib/messages/detail-cache";
+import {
+	affectsInboxUnreadCount,
+	getInboxUnreadChange,
+	reverseCountsDelta,
+	withOpenedRead,
+	withReadState,
+} from "@/lib/messages/thread-unread-utils";
 import { reportListActionError } from "./list-action-toast";
 import { rememberOpenedUnreadMessage } from "./message-detail-navigation-utils";
 import { dispatchMessageCountsDelta, toggleMessageStar } from "./message-list-row-actions-utils";
 import { useMessageNavigation } from "./message-navigation";
 import { isApplePlatform, rowClickModifiers } from "./message-range-selection-utils";
 import type { MessageListRowProps, RowMessageAction } from "./types";
+import { useOwnReadState } from "./use-own-read-state";
 import { getMessageParty, getMessagePreview, isMessageListRowUnread, runBulkMessageAction } from "./utils";
 
 function isPlainClick(event: MouseEvent) {
@@ -26,12 +34,12 @@ export function useMessageListRow({
 	canManage = true,
 	onMessageAction,
 	onRowClick,
+	onOpenedRead,
 }: Pick<
 	MessageListRowProps,
-	"message" | "config" | "currentAccountName" | "canManage" | "onMessageAction" | "onRowClick"
+	"message" | "config" | "currentAccountName" | "canManage" | "onMessageAction" | "onRowClick" | "onOpenedRead"
 >) {
-	const [read, setRead] = useSyncedState(message.read);
-	const [threadUnread, setThreadUnread] = useSyncedState(message.threadUnread);
+	const { read, threadUnread, change: changeRead } = useOwnReadState(message);
 	const [starred, setStarred] = useSyncedState(message.starred);
 	const [listSummaries] = useAppearancePreference(LIST_SUMMARIES_PREFERENCE);
 	const rowMessage = { ...message, read, starred, threadUnread };
@@ -42,27 +50,19 @@ export function useMessageListRow({
 	const inbound = message.direction === "inbound";
 	const hasRowActions = (config.folder === "inbox" || config.folder === "snoozed") && inbound && canManage;
 
-	function setReadState(value: boolean, unread: number | undefined) {
-		setRead(value);
-		setThreadUnread(unread);
-	}
-
 	async function runRowAction(action: RowMessageAction, folderId?: string) {
-		const previous = { read, threadUnread };
 		const readValue = action === "read" ? true : action === "unread" ? false : null;
-		const unreadDelta = getInboxUnreadDelta([rowMessage], readValue, affectsInboxCount);
+		const unreadChange = getInboxUnreadChange([rowMessage], readValue, affectsInboxCount);
 		// Grouped rows derive their unread styling from the thread count, so it must change with the row.
-		if (readValue !== null) {
-			const next = withReadState(rowMessage, readValue);
-			setReadState(next.read, next.threadUnread);
-		}
-		if (unreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: unreadDelta });
+		const settle = readValue === null ? null : changeRead(withReadState(rowMessage, readValue));
+		if (unreadChange) dispatchMessageCountsDelta(unreadChange);
 		try {
 			await onMessageAction(message.id, action, folderId);
+			settle?.(true);
 		} catch (error) {
-			if (readValue !== null) {
-				setReadState(previous.read, previous.threadUnread);
-				if (unreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -unreadDelta });
+			if (settle) {
+				settle(false);
+				if (unreadChange) dispatchMessageCountsDelta(reverseCountsDelta(unreadChange));
 			}
 			reportListActionError(error);
 		}
@@ -78,14 +78,27 @@ export function useMessageListRow({
 
 	function markOpenedRead() {
 		rememberOpenedUnreadMessage(message.id);
-		const previousThreadUnread = threadUnread;
-		setReadState(true, previousThreadUnread === undefined ? undefined : Math.max(0, previousThreadUnread - 1));
-		const inboxUnreadDelta = getInboxUnreadDelta([{ direction: message.direction, read }], true, affectsInboxCount);
-		if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta });
-		void runBulkMessageAction([message.id], "read", false).catch(() => {
-			setReadState(false, previousThreadUnread);
-			if (inboxUnreadDelta) dispatchMessageCountsDelta({ inboxUnreadDelta: -inboxUnreadDelta });
-		});
+		// The reader's request starts with this click and may answer before the change lands.
+		setCachedMessageRead(message.id, true);
+		const opened = withOpenedRead({ read, threadUnread });
+		const settle = changeRead(opened);
+		const inboxUnreadChange = getInboxUnreadChange(
+			[{ direction: message.direction, read, mailboxId: message.mailboxId }],
+			true,
+			affectsInboxCount,
+		);
+		if (inboxUnreadChange) dispatchMessageCountsDelta(inboxUnreadChange);
+		void runBulkMessageAction([message.id], "read", false).then(
+			() => {
+				// Not after a later change of this row's, such as marking it unread again.
+				if (settle(true)) onOpenedRead?.(message, opened.threadUnread);
+			},
+			() => {
+				revertCachedMessageRead(message.id);
+				settle(false);
+				if (inboxUnreadChange) dispatchMessageCountsDelta(reverseCountsDelta(inboxUnreadChange));
+			},
+		);
 	}
 
 	/**

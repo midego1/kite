@@ -3,6 +3,8 @@ import type { getDb } from "@/db";
 import { mailboxes, users } from "@/db/schema";
 import { hashPassword } from "@/lib/auth/password";
 import { endAccessStatements } from "@/lib/auth/session";
+import { requireStepUp } from "@/lib/auth/step-up";
+import { addressChangeNeedsProof } from "@/lib/auth/step-up-utils";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -18,6 +20,31 @@ export async function emailBelongsToAnotherAccount(db: Db, accountId: string, em
 		.where(and(eq(users.email, email), ne(users.id, accountId)))
 		.limit(1);
 	return !!account;
+}
+
+/**
+ * Setting someone's password or a new forwarding address hands over their account or their mail, so the acting admin
+ * proves it is them first: a stolen admin session alone cannot do either (GHSA-8xf8-rgr9-gjmv).
+ */
+export async function stepUpForAccountEdit(
+	env: CloudflareEnv,
+	request: Request,
+	actor: { id: string; totpEnabled: boolean },
+	account: { forwardingEmail: string | null },
+	input: { password?: string | null; forwardingEmail?: string | null },
+): Promise<Response | null> {
+	if (!input.password && !addressChangeNeedsProof(account.forwardingEmail, input.forwardingEmail)) return null;
+	return requireStepUp(env, request, actor);
+}
+
+/** The primary admin always stays an enabled admin; only a transfer can move the role. */
+export function roleAndStateAfterEdit<Role extends string>(
+	account: { isPrimaryAdmin: boolean; role: Role },
+	actorIsPrimary: boolean,
+	input: { role: Role; disabled: boolean },
+): { role: Role | "admin"; disabled: boolean } {
+	if (account.isPrimaryAdmin) return { role: "admin", disabled: false };
+	return { role: actorIsPrimary ? input.role : account.role, disabled: input.disabled };
 }
 
 export async function updateAccountCredentials(

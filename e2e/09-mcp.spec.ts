@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { RELEASE_VERSION, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, confirmIdentity, deliverInbound, uniqueToken } from "./support/helpers";
 
 const WRITE_TOOLS = [
 	"draft_email",
@@ -28,6 +28,7 @@ let supportMailboxId: string;
 const createdKeys: string[] = [];
 
 async function createKey(name: string, scopes: string[]): Promise<string> {
+	await confirmIdentity(api);
 	const response = await api.post("/api/agent/mcp-keys", { data: { name, mailboxIds: [supportMailboxId], scopes } });
 	expect(response.ok(), await response.text()).toBe(true);
 	const data = (await response.json()) as { id: string; key: string };

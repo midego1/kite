@@ -59,7 +59,7 @@ export function UpdateAvailableHost() {
 	const notice = useUpdateNotice();
 	const surface = chooseUpdateSurface(notice);
 
-	// A message list on screen carries the notice as its first row; everywhere else it is this toast.
+	// A message list on screen carries the notice as a bar above its rows; everywhere else it is this toast.
 	useEffect(() => {
 		if (surface === "toast") showUpdateAvailableToast();
 		// `remove`, not `dismiss`: a dismissed toast is deleted a second later, which would take a toast shown again with it.
@@ -129,7 +129,7 @@ export function UpdateAvailableHost() {
 		};
 	}, [userId]);
 
-	// The row has no live region of its own: this one is empty until the row appears, so it is read out once.
+	// The bar has no live region of its own: this one is empty until the bar appears, so it is read out once.
 	// The one flight serves both surfaces: either Reload asks for it through `reloadToNewVersion`.
 	return (
 		<>

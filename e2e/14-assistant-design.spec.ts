@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { openAssistant } from "./support/assistant";
 
 async function mockAssistant(page: Page) {
 	await page.route("**/api/agent/availability", (route) => route.fulfill({ json: { enabled: true } }));
@@ -88,9 +89,7 @@ for (const variant of [
 			localStorage.setItem("kite-theme", theme);
 		}, variant);
 		await page.goto("/inbox");
-		const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-		await expect(toggle).toBeVisible();
-		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+		await openAssistant(page);
 		const panel = page.getByRole("region", { name: "Email assistant" });
 		await expect(panel.getByText("Your inbox assistant")).toBeVisible();
 		await expect(panel.getByText("Your mailbox", { exact: true })).toBeVisible();
@@ -120,8 +119,7 @@ for (const variant of [
 		await page.screenshot({ path: testInfo.outputPath(`assistant-${variant.name}.png`) });
 		await page.evaluate(() => localStorage.setItem("kite-column-width:assistant-window-width", "340"));
 		await page.reload();
-		await expect(toggle).toBeVisible();
-		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+		await openAssistant(page);
 		await expect(panel.getByRole("button", { name: "Close assistant" })).toBeVisible();
 		expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 		await panel.getByLabel("Previous chats").click();
@@ -140,9 +138,7 @@ async function openDesignConversation(page: Page, overrides: () => Promise<void>
 	await overrides();
 	await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
 	await page.goto("/inbox");
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	await expect(toggle).toBeVisible();
-	if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+	await openAssistant(page);
 	const panel = page.getByRole("region", { name: "Email assistant" });
 	await panel.getByLabel("Previous chats").click();
 	await panel.getByRole("button", { name: "Design example", exact: true }).click();

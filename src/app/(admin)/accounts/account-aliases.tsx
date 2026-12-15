@@ -41,7 +41,7 @@ export function AccountAliases({
 				</div>
 				{aliases.map((alias, index) => (
 					<div key={alias.id} className="flex items-center gap-2">
-						<div className="flex min-w-0 flex-1 items-center gap-1 rounded-md border border-neutral-200 bg-white">
+						<div className="ui-field-box flex min-w-0 flex-1 items-center gap-1 rounded-md border border-neutral-200 bg-white">
 							<Input
 								aria-label={`Alias ${index + 1} username`}
 								value={alias.localPart}

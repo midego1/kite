@@ -16,7 +16,6 @@ export type MessageFolderConfig = MessageFolderName & {
 	emptyText: MessageKey;
 	hrefPrefix: string;
 	icon: LucideIcon;
-	headerIcons?: LucideIcon[];
 	badgeVariant?: "default" | "secondary" | "outline";
 	showRowBadge?: boolean;
 };
@@ -51,7 +50,11 @@ export type MessageListRowProps = {
 	 */
 	onRowClick?: (messageId: string, modifiers: RowClickModifiers | null) => void;
 	onMessageAction: (messageId: string, action: RowMessageAction, folderId?: string) => Promise<void>;
+	/** The request that marks an opened row read has landed. */
+	onOpenedRead?: (message: Message, threadUnread: number | undefined) => void;
 	dragMessageIds: string[];
+	/** A row of a side-by-side lane: stacked, with no checkbox, and no swipe (a finger swipes between lanes there). */
+	lane?: boolean;
 };
 
 /** The row-level actions a single message supports; the same set `runBulkMessageAction` accepts. */
@@ -66,6 +69,8 @@ export type MessageListRowActionsProps = {
 	star?: { starred: boolean; icon: LucideIcon; onToggle: (event: MouseEvent<HTMLButtonElement>) => void };
 	/** Show the pill on mouse hover, below the narrowest compact rows even with a mouse. Default true. */
 	hoverReveal?: boolean;
+	/** Where a row that places the pill itself puts it. */
+	className?: string;
 };
 
 export type RowActionsMenuProps = {
@@ -75,8 +80,12 @@ export type RowActionsMenuProps = {
 	onAction: (action: RowMessageAction, folderId?: string) => Promise<void>;
 	/** Absent in the Snoozed folder, where a row cannot be starred. */
 	star?: { starred: boolean; icon: LucideIcon; onToggle: (event: MouseEvent<HTMLButtonElement>) => void };
+	/** Which mailbox the row belongs to, shown at the top of the sheet (the glass design). */
+	mailbox?: ReactNode;
 	/** The wide (single-line, desktop-style) row anchors the trigger differently than a stacked row. */
 	compact?: boolean;
+	/** Where a row that places the trigger itself puts it. */
+	className?: string;
 };
 
 export type SnoozePickerProps = {
@@ -100,8 +109,19 @@ export type MessageFolderPageProps = {
 };
 
 export type MessageSplitLayoutProps = {
-	children: ReactNode;
 	config: MessageFolderConfig;
+};
+
+export type ReaderPaneProps = {
+	config: MessageFolderConfig;
+	visibility: MessageListVisibility;
+	/** How many rows are checked: the reader steps aside for a selection. */
+	selectedCount: number;
+	visibleMessageId: string | undefined;
+	updateReaderOpen: boolean;
+	rowLookup: RowMessageIdsLookup | null;
+	/** Beside or above the list, rather than alone in one column. */
+	split: boolean;
 };
 
 export type MessageListVisibility = {

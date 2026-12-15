@@ -4,5 +4,5 @@ export const BUILD_COMMIT = process.env.NEXT_PUBLIC_KITE_BUILD_COMMIT ?? "unknow
 
 export const BUILD_VERSION_LABEL = `${BUILD_VERSION} (${BUILD_COMMIT})`;
 
-/** ISO timestamp of the build, shown as "Updated …" in the sidebar footer. Empty when unrecorded. */
+/** ISO timestamp of the build, shown as "Updated …" on Settings → Help & about. Empty when unrecorded. */
 export const BUILD_TIME = process.env.NEXT_PUBLIC_KITE_BUILD_TIME ?? "";

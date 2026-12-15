@@ -3,7 +3,7 @@ import type { AgentModelRates } from "@/lib/agent/provider-types";
 import type { AiUsageDetails, AiUsageOutcome } from "@/lib/ai/usage-types";
 
 /**
- * Every source that reserves spend: automatic reading, chat steps, composer requests, the Summarize button and its
+ * Every source that reserves spend: automatic reading, chat steps, composer requests, the reader's Summarize and its
  * translations, the reader's Translate, a run of the assistant by email, and (migration 0099) search by meaning's
  * embedding batches and query embeddings (the install cap covers all).
  */

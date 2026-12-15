@@ -7,7 +7,7 @@
 	"statusCheck": true,
 	"shouldUpdateDescription": false,
 	"instructions": "Kite is reviewed by CodeRabbit and Greptile side by side, with the same rules as .coderabbit.yaml. Report only real problems: correctness, security, data loss and the repository rules below. Comments are added only where the reason is not obvious (CONTRIBUTING.md), so do not ask for comments or docstrings that restate the code. Prettier (tabs) and ESLint own formatting and style, and Markdown and SQL are deliberately left unformatted, so do not comment on style.",
-	"ignorePatterns": "**/package-lock.json\ncloudflare-env.d.ts\nnext-env.d.ts\ndocs/openapi.json\ndrizzle/migrations/meta/**\nscripts/quality/*baseline.json\nscreenshots/**",
+	"ignorePatterns": "**/package-lock.json\ncloudflare-env.d.ts\nnext-env.d.ts\ndocs/openapi.json\ndrizzle/migrations/meta/**\nscripts/quality/*baseline.json\nscreenshots/**\ndocs/kite-inbox/**",
 	"customContext": {
 		"rules": [
 			{

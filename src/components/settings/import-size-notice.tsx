@@ -28,9 +28,9 @@ type Props = {
 };
 
 const toneClasses = {
-	ok: "border border-neutral-200 bg-neutral-50 text-neutral-700",
-	warn: "border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a]",
-	critical: "border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999]",
+	ok: "settings-inset border border-neutral-200 bg-neutral-50 text-neutral-700",
+	warn: "ui-notice ui-notice-warning border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a]",
+	critical: "ui-notice ui-notice-error border border-[#ef4444]/25 bg-[#ef4444]/10 text-[#b91c1c] dark:text-[#f19999]",
 } as const;
 
 /**

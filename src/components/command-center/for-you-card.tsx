@@ -61,6 +61,7 @@ function ForYouCardEntry({
 		>
 			{row.href && isSameOriginPath(row.href) ? (
 				<Link
+					prefetch={false}
 					href={row.href}
 					aria-describedby={previewHintId(row.id)}
 					className={`${COMMAND_CENTER_LINK_ROW_CLASS} ${ROW_CLASS}`}
@@ -120,6 +121,7 @@ export function ForYouCard() {
 
 	return (
 		<CommandCenterCard
+			area="assistant"
 			title={t("For you")}
 			icon={Sparkles}
 			count={view.count}
@@ -143,7 +145,7 @@ export function ForYouCard() {
 				</ul>
 			)}
 			{view.more > 0 && (
-				<Link href="/for-you" className={`mt-2 block w-fit px-2 ${COMMAND_CENTER_LINK_CLASS}`}>
+				<Link prefetch={false} href="/for-you" className={`mt-2 block w-fit px-2 ${COMMAND_CENTER_LINK_CLASS}`}>
 					{t("{count} more", { count: view.more })}
 				</Link>
 			)}

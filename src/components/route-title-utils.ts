@@ -13,6 +13,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
 	["/settings/mcp-apps", "MCP apps"],
 	["/settings/connected-accounts", "Connected accounts"],
 	["/settings/export", "Export"],
+	["/settings/about", "Help & about"],
 	["/settings/import", "Import"],
 	["/admin", "Admin overview"],
 	["/domains", "Domains"],

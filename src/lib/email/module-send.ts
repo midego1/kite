@@ -4,6 +4,8 @@ import { domains, mailboxes, messages } from "@/db/schema";
 import type { HostDraft } from "@/lib/modules/host-types";
 import type { CapabilityCallContext } from "@/lib/modules/module-types";
 import { sendEmail } from "./send";
+import { listedAddresses } from "./suppression";
+import { refusedRecipients } from "./suppression-utils";
 
 const textEncoder = new TextEncoder();
 
@@ -25,6 +27,16 @@ async function mailboxAddress(env: CloudflareEnv, mailboxId: string): Promise<st
 		.limit(1);
 	if (!row) throw new Error("Mailbox not found");
 	return `${row.localPart}@${row.hostname}`.toLowerCase();
+}
+
+/** The acting user's listed addresses among `addresses` (see `ModuleHost.mail.listedRecipients`). */
+export async function listedModuleRecipients(
+	env: CloudflareEnv,
+	ctx: CapabilityCallContext,
+	addresses: readonly string[],
+): Promise<string[]> {
+	if (!ctx.viewer) return [];
+	return refusedRecipients(addresses, await listedAddresses(env, ctx.viewer.userId, addresses));
 }
 
 /**

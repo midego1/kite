@@ -4,13 +4,19 @@ import { getDb, type AppDatabase } from "@/db";
 import { messages } from "@/db/schema";
 import { loadMessageBodies } from "@/lib/email/bodies";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
 import { readMailboxAgentSettingsRow } from "../auto-read/mailbox-settings";
 import { aiErrorMessage } from "../ai-error-utils";
 import { mailboxAiOff } from "../mailbox-ai";
 import type { AutoSpendSource } from "../auto-read/spend-types";
-import { interactiveRefusal } from "../interactive-model";
-import { getAgentProviderPublicConfig } from "../provider";
+import {
+	interactiveRefusal,
+	startInteractiveChecks,
+	startMailboxAiCheck,
+	type InteractiveChecks,
+} from "../interactive-model";
+import { agentProviderConfigured } from "../provider";
 import { personalInstructionsFor } from "../user-ai-settings";
 import { agentThreadCondition } from "../thread-context";
 import {
@@ -24,6 +30,7 @@ import {
 	summaryText,
 } from "./summary-prompt-utils";
 import { checkedModelAnswer, SummaryRefusal } from "./model-answer";
+import { summariesStored, summariesSwitchedOn } from "./availability";
 import { readCachedSummary, saveSummary, saveTranslation, storedContent, type SummaryKey } from "./store";
 import type { SummaryContent, SummaryMessage, SummaryPrompt, SummaryScope, SummaryState } from "./summary-types";
 import {
@@ -51,10 +58,16 @@ export type Anchor = {
 };
 
 /**
- * The opened message, when the user can read its mailbox; another user's draft and mail of a mailbox they cannot
- * read are not found, so ids do not leak.
+ * The opened message, when the user can read its mailbox; another user's draft or template and mail of a mailbox
+ * they cannot read are not found, so ids do not leak.
  */
-export async function loadAnchor(db: AppDatabase, user: SessionUser, messageId: string): Promise<Anchor> {
+export async function loadAnchor(
+	db: AppDatabase,
+	user: SessionUser,
+	messageId: string,
+	/** Starts a read that needs only the message's mailbox, next to the access check. */
+	alongsideAccess?: (mailboxId: string) => void,
+): Promise<Anchor> {
 	const [row] = await db
 		.select({
 			id: messages.id,
@@ -67,8 +80,9 @@ export async function loadAnchor(db: AppDatabase, user: SessionUser, messageId: 
 		.from(messages)
 		.where(eq(messages.id, messageId))
 		.limit(1);
+	if (row?.mailboxId) alongsideAccess?.(row.mailboxId);
 	const access = row?.mailboxId ? await getMailboxAccessLevel(db, user, row.mailboxId) : null;
-	if (!row?.mailboxId || !access?.canRead || (row.status === "draft" && row.userId !== user.id))
+	if (!row?.mailboxId || !access?.canRead || isHiddenDraft(row, user.id))
 		throw new SummaryRefusal(404, "Message not found", "not_found");
 	return {
 		id: row.id,
@@ -170,12 +184,15 @@ export async function unavailableReason(
 	env: CloudflareEnv,
 	eligible: boolean,
 	mailboxId: string,
+	started: { checks?: InteractiveChecks; mailboxAiOff?: Promise<boolean> } = {},
 ): Promise<SummaryState["reason"]> {
-	const refusal = await interactiveRefusal(env, mailboxId);
+	// One read of the provider, shared by the refusal and whether it is configured.
+	const checks = started.checks ?? startInteractiveChecks(env);
+	const refusal = await interactiveRefusal(env, mailboxId, { ...started, checks });
 	if (refusal === "assistant_disabled") return "assistant_off";
 	if (refusal === "mailbox_ai_off") return refusal;
 	if (refusal === "external_provider_not_allowed" || refusal === "provider_key_unreadable") return refusal;
-	if (refusal === "not_configured" || !(await getAgentProviderPublicConfig(env)).configured) return "no_provider";
+	if (refusal === "not_configured" || !agentProviderConfigured(env, await checks.config)) return "no_provider";
 	return eligible ? undefined : "not_eligible";
 }
 
@@ -190,10 +207,13 @@ async function loadCovered(
 	user: SessionUser,
 	anchor: Anchor,
 	scope: SummaryScope,
+	personalLoad?: ReturnType<typeof personalInstructionsFor>,
 ): Promise<Loaded> {
 	const db = getDb(env);
-	const coveredIds = await loadCoveredIds(db, anchor, scope);
-	const personal = await personalInstructionsFor(db, user);
+	const [coveredIds, personal] = await Promise.all([
+		loadCoveredIds(db, anchor, scope),
+		personalLoad ?? personalInstructionsFor(db, user),
+	]);
 	const key = keyOf(anchor, scope, await instructionsDigest(personal));
 	return { anchor, coveredIds, key, current: await coverageDigest(coveredIds) };
 }
@@ -209,25 +229,58 @@ export async function getSummaryState(
 	messageId: string,
 	request: SummaryRequest,
 ): Promise<SummaryState> {
-	const anchor = await loadAnchor(getDb(env), user, messageId);
+	// The assistant switch first, from a flag this isolate keeps: with the assistant off the answer is the same for
+	// every message (an unknown id too, so it tells nothing), and no message is read.
+	if (!(await summariesSwitchedOn(env))) return switchedOff("assistant_off");
+	const db = getDb(env);
+	// The settings are read next to the message and its access check rather than after them.
+	const checks = startInteractiveChecks(env);
+	const personalLoad = personalInstructionsFor(db, user);
+	personalLoad.catch(() => {});
+	const storedLoad = summariesStored(env);
+	let mailboxAiOff: Promise<boolean> | undefined;
+	const anchor = await loadAnchor(db, user, messageId, (mailboxId) => {
+		mailboxAiOff = startMailboxAiCheck(env, mailboxId);
+	});
+	const started = { checks, mailboxAiOff };
 	// With the assistant or the mailbox's AI off nothing else is read: no covered ids, no cached summary.
-	const refusal = await interactiveRefusal(env, anchor.mailboxId);
+	const refusal = await interactiveRefusal(env, anchor.mailboxId, started);
 	if (refusal === "assistant_disabled") return switchedOff("assistant_off");
 	if (refusal === "mailbox_ai_off") return switchedOff(refusal);
-	return stateOf(env, await loadCovered(env, user, anchor, request.scope), request);
+	// No provider set up and no summary ever made (only a provider makes one): nothing more to read for this message.
+	if (!refusal && !agentProviderConfigured(env, await checks.config) && (await storedLoad) === false)
+		return { summary: null, translation: null, translatable: false, eligible: false, reason: "no_provider" };
+	// The cached summary needs only the instructions digest, so it is read next to the covered ids.
+	const cachedLoad = personalLoad
+		.then(instructionsDigest)
+		.then((digest) => readCachedSummary(db, keyOf(anchor, request.scope, digest), request.language));
+	cachedLoad.catch(() => {});
+	return stateOf(env, await loadCovered(env, user, anchor, request.scope, personalLoad), request, {
+		started,
+		cachedLoad,
+	});
 }
 
 function switchedOff(reason: "assistant_off" | "mailbox_ai_off"): SummaryState {
 	return { summary: null, translation: null, translatable: false, eligible: false, reason };
 }
 
-async function stateOf(env: CloudflareEnv, loaded: Loaded, request: SummaryRequest): Promise<SummaryState> {
+async function stateOf(
+	env: CloudflareEnv,
+	loaded: Loaded,
+	request: SummaryRequest,
+	/** Reads `getSummaryState` started early: the settings, and the cached summary for `loaded.key`. */
+	early: {
+		started?: { checks?: InteractiveChecks; mailboxAiOff?: Promise<boolean> };
+		cachedLoad?: ReturnType<typeof readCachedSummary>;
+	} = {},
+): Promise<SummaryState> {
 	const eligible = loaded.coveredIds.length > 0;
-	const reason = await unavailableReason(env, eligible, loaded.anchor.mailboxId);
+	const reason = await unavailableReason(env, eligible, loaded.anchor.mailboxId, early.started);
 	// With AI off for the mailbox nothing stored is shown either; turning it off deleted the summaries.
 	if (reason === "assistant_off" || reason === "mailbox_ai_off") return switchedOff(reason);
 	const empty = { summary: null, translation: null, translatable: false };
-	const cached = await readCachedSummary(getDb(env), loaded.key, request.language);
+	const cached = await (early.cachedLoad ?? readCachedSummary(getDb(env), loaded.key, request.language));
 	if (cached.pending) return { ...empty, eligible: false, migrationPending: true };
 	const base = { eligible: !reason, ...(reason ? { reason } : {}) };
 	if (!cached.source) return { ...empty, ...base };

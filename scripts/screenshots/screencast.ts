@@ -17,6 +17,8 @@ export class Screencast {
 	private readonly cuts: Cut[] = [];
 	private readonly openCuts: OpenCut[] = [];
 	private readonly marks: { label: string; at: number }[] = [];
+	private readonly clips: Cut[] = [];
+	private clipStart: number | null = null;
 	private session: CDPSession | null = null;
 	private cutStart: number | null = null;
 	private pending = Promise.resolve();
@@ -49,6 +51,17 @@ export class Screencast {
 		this.marks.push({ label, at: Date.now() / 1000 });
 	}
 
+	/** Starts a moment that belongs in the short preview; `clipEnd()` ends it. */
+	clip(): void {
+		this.clipStart ??= Date.now() / 1000;
+	}
+
+	clipEnd(): void {
+		if (this.clipStart === null) return;
+		this.clips.push({ from: this.clipStart, to: Date.now() / 1000 });
+		this.clipStart = null;
+	}
+
 	/** Leaves out what happens until `resume()`; the film jumps from the last frame before to the first one after. */
 	cut(): void {
 		this.cutStart ??= Date.now() / 1000;
@@ -70,9 +83,10 @@ export class Screencast {
 		this.cutStart = null;
 	}
 
-	/** Stops recording and writes `manifest.json`: the frames with their times, and the stretches to leave out. */
+	/** Stops recording and writes `manifest.json`: the frames with their times, the cuts and the preview moments. */
 	async stop(): Promise<void> {
 		this.resume();
+		this.clipEnd();
 		await this.pending;
 		await this.session?.send("Page.stopScreencast").catch(() => {});
 		for (const { from, untilFrameAfter } of this.openCuts) {
@@ -81,7 +95,11 @@ export class Screencast {
 		}
 		writeFileSync(
 			path.join(this.dir, "manifest.json"),
-			JSON.stringify({ frames: this.frames, cuts: this.cuts, marks: this.marks, endedAt: Date.now() / 1000 }, null, "\t"),
+			JSON.stringify(
+				{ frames: this.frames, cuts: this.cuts, marks: this.marks, clips: this.clips, endedAt: Date.now() / 1000 },
+				null,
+				"\t",
+			),
 		);
 	}
 }

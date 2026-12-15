@@ -119,7 +119,14 @@ test("an MCP client connects with OAuth, is limited to its scopes, refreshes, an
 	await expect(allow).toBeDisabled();
 	await page.getByRole("checkbox", { name: SUPPORT_ADDRESS }).click();
 	await expect(allow).toBeEnabled();
-	const callback = await returnedUrl(page, () => allow.click());
+	// Connecting an app hands out a credential, so the person confirms it is them first; the second consent below
+	// comes within ten minutes and is not asked again.
+	const callback = await returnedUrl(page, async () => {
+		await allow.click();
+		const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+		await confirm.getByLabel("Password").fill(ADMIN.password);
+		await confirm.getByRole("button", { name: "Confirm" }).click();
+	});
 	expect(callback.searchParams.get("state")).toBe(state);
 	expect(callback.searchParams.get("iss")).toBe(server.issuer);
 	const code = callback.searchParams.get("code")!;

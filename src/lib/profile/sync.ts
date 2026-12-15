@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { contacts, domains, mailboxes, users } from "@/db/schema";
 import { getContactId } from "@/lib/contacts/utils";
-import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { getMailboxDomainAddresses, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { tracksAccountIdentity } from "./identity-utils";
 import type { PersonalIdentity } from "./sync-types";
 
@@ -60,20 +60,20 @@ export async function syncPersonalIdentity(db: AppDatabase, identity: PersonalId
 }
 
 export async function getPersonalIdentityForAddress(db: AppDatabase, userId: string, email: string) {
-	const [account] = await db
-		.select({ userId: users.id, name: users.name, avatarKey: users.avatarKey })
-		.from(users)
-		.where(eq(users.id, userId))
-		.limit(1);
+	// The account and its personal mailboxes side by side, then every mailbox's addresses in one round.
+	const [[account], personalMailboxes] = await Promise.all([
+		db
+			.select({ userId: users.id, name: users.name, avatarKey: users.avatarKey })
+			.from(users)
+			.where(eq(users.id, userId))
+			.limit(1),
+		db
+			.select()
+			.from(mailboxes)
+			.where(and(eq(mailboxes.userId, userId), eq(mailboxes.type, "personal"))),
+	]);
 	if (!account) return null;
 
-	const personalMailboxes = await db
-		.select()
-		.from(mailboxes)
-		.where(and(eq(mailboxes.userId, userId), eq(mailboxes.type, "personal")));
-	for (const mailbox of personalMailboxes) {
-		const addresses = await getMailboxDomainAddresses(db, mailbox);
-		if (addresses.includes(email)) return account;
-	}
-	return null;
+	const addresses = await getMailboxesDomainAddresses(db, personalMailboxes);
+	return personalMailboxes.some((mailbox) => addresses.get(mailbox.id)?.includes(email)) ? account : null;
 }

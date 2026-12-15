@@ -1,1 +1,1 @@
-export type MfaDialogStep = "password" | "scan" | "codes";
+export type MfaDialogStep = "start" | "scan" | "codes";

@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { Message } from "@/hooks/types";
 import { leavesList, MESSAGES_LEFT_VIEW_EVENT, neighbourAfterLeaving, type MessagesLeftView } from "./left-view-utils";
+import { publishListedMessages, readerAdvanceTarget } from "./reader-advance";
 import type { MessageSelectionControl } from "./types";
 
 type OpenRowBridgeOptions = {
@@ -44,6 +45,16 @@ export function useOpenRowBridge({
 	useEffect(() => {
 		latest.current = { rows, rowMessageIds, openMessageId, folder, folderId };
 	});
+	// The reader goes on only to a message among the loaded rows (`reader-advance.ts`).
+	useEffect(
+		() =>
+			publishListedMessages((messageId) =>
+				latest.current.rows.some(
+					(row) => row.id === messageId || latest.current.rowMessageIds(row).includes(messageId),
+				),
+			),
+		[],
+	);
 	useEffect(() => {
 		// Ends the watch of a leaving row that still holds the focus; a new change or the unmount ends it too.
 		let stopWatch = () => {};
@@ -53,10 +64,14 @@ export function useOpenRowBridge({
 			if (!change || !current.openMessageId || !change.ids.includes(current.openMessageId)) return;
 			if (!leavesList(change.kind, current.folder, current.folderId)) return;
 			const rowById = new Map(current.rows.map((message) => [message.id, message]));
-			const neighbour = neighbourAfterLeaving([...rowById.keys()], current.openMessageId, change.ids, (rowId) => {
-				const row = rowById.get(rowId);
-				return row ? current.rowMessageIds(row) : [rowId];
-			});
+			// The reader went on to the next message (`reader-advance.ts`): its row is where the focus belongs.
+			const advanced = change.fromReader ? readerAdvanceTarget(current.openMessageId) : null;
+			const neighbour =
+				advanced ??
+				neighbourAfterLeaving([...rowById.keys()], current.openMessageId, change.ids, (rowId) => {
+					const row = rowById.get(rowId);
+					return row ? current.rowMessageIds(row) : [rowId];
+				});
 			// After the reader has unmounted, and only when the focus went down with it: dropped on the page, or still
 			// on a row that is leaving (Trash in the row's own actions). The list may update well after the event (a
 			// debounce and a fetch), so a focus on a leaving row is watched until that row has left; the watch ends

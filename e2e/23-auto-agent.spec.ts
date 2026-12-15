@@ -34,6 +34,8 @@ import { restoreModules, setModuleState } from "./support/modules";
 import { chooseOption, expectSelectValue, readOptions } from "./support/select";
 import { readActions, readJobs, readSuggestions, waitForFinishedJob } from "./support/triage";
 import { readUsageRows } from "./support/ai-usage";
+import { openNavMore } from "./support/nav";
+import { closeAssistant, openAssistant } from "./support/assistant";
 
 // Every test snapshots and restores the automatic-reading state in beforeEach
 // and afterEach, so none depends on another. Declaring that lets CI spread this
@@ -2251,8 +2253,8 @@ test.describe("reply suggestions", () => {
 	});
 
 	const forYouItem = (page: Page) => page.locator('[data-reorder-id="/for-you"]');
-	const mainNavIds = (page: Page) =>
-		page.locator('[data-reorder-list="main"]').evaluateAll((items) => items.map((item) => item.dataset.reorderId));
+	const navIds = (page: Page, list: "main" | "more") =>
+		page.locator(`[data-reorder-list="${list}"]`).evaluateAll((items) => items.map((item) => item.dataset.reorderId!));
 
 	async function deliverPhishing(api: APIRequestContext, to: string, sender: string) {
 		const subject = uniqueToken("fyp");
@@ -2287,20 +2289,21 @@ test.describe("reply suggestions", () => {
 			await page.addInitScript((id) => localStorage.setItem("kite-session-user", id), account.id);
 			await page.addInitScript(() => localStorage.setItem("kite-conversation-view", "off"));
 			await page.goto("/inbox");
-			await expect(forYouItem(page)).toBeVisible();
-			const ids = await mainNavIds(page);
-			expect(ids.indexOf("/for-you")).toBe(ids.indexOf("/inbox") + 1);
+			// For you is in the folding "More" section; the section's header counts what waits while it is closed.
+			await expect(forYouItem(page)).toHaveCount(0);
+			await page.getByRole("button", { name: "More", exact: true }).click();
+			await expect(forYouItem(page)).toHaveAttribute("data-reorder-list", "more");
 			await expect(forYouItem(page).getByRole("link")).toHaveText(/^For you$/);
 
-			// A layout the user saved before For you existed keeps its own order and gets For you below Inbox.
-			const preFeature = ids.filter((id): id is string => !!id && id !== "/for-you");
-			const savedMain = [preFeature.at(-1)!, ...preFeature.slice(0, -1)];
+			// A saved order that has never seen For you keeps its own order and gets it after its default neighbour.
+			const savedMain = (await navIds(page, "main")).reverse();
 			const storeLayout = (layout: { main: string[]; more: string[] }) =>
-				page.evaluate((value) => localStorage.setItem("kite:nav:layout", JSON.stringify(value)), layout);
-			await storeLayout({ main: savedMain, more: [] });
+				page.evaluate((value) => localStorage.setItem("kite:nav:layout:2", JSON.stringify(value)), layout);
+			await storeLayout({ main: savedMain, more: ["/trash", "/spam", "/archived"] });
 			await page.reload();
 			await expect(forYouItem(page)).toBeVisible();
-			expect(await mainNavIds(page)).toEqual(savedMain.flatMap((id) => (id === "/inbox" ? [id, "/for-you"] : [id])));
+			expect(await navIds(page, "main")).toEqual(savedMain);
+			expect(await navIds(page, "more")).toEqual(["/trash", "/for-you", "/spam", "/archived"]);
 
 			// Delivered while the inbox is open: the count and row chips arrive over realtime, without a reload.
 			const firstReply = await deliverQuestion(account.api, account.address, "Customer <customer@outside.test>");
@@ -2383,20 +2386,18 @@ test.describe("reply suggestions", () => {
 			await page.reload();
 			await expect(page.getByRole("link", { name: "Inbox" }).first()).toBeVisible();
 			await expect(forYouItem(page)).toHaveCount(0);
-			// Moved into an expanded More list, it stays hidden as well.
-			await storeLayout({ main: savedMain, more: ["/for-you"] });
-			await page.evaluate(() => localStorage.setItem("kite:nav:more-open", "true"));
+			// Moved into the main list, it stays hidden as well.
+			await storeLayout({ main: [...savedMain, "/for-you"], more: [] });
 			const suggestionsLoaded = page.waitForResponse((response) => response.url().includes("/api/agent/suggestions"));
 			await page.reload();
 			await suggestionsLoaded;
-			await expect(page.getByRole("button", { name: "Management", expanded: true })).toBeVisible();
-			await expect(page.locator('[data-reorder-list="more"]').first()).toBeVisible();
+			await expect(page.locator('[data-reorder-list="main"]').first()).toBeVisible();
 			await expect(forYouItem(page)).toHaveCount(0);
 			await okJson(
 				await account.api.put("/api/agent/settings", { data: { mailboxId: account.mailboxId, autonomy: "suggest" } }),
 			);
 			await page.reload();
-			await expect(forYouItem(page)).toHaveAttribute("data-reorder-list", "more");
+			await expect(forYouItem(page)).toHaveAttribute("data-reorder-list", "main");
 			await expect(forYouItem(page).getByRole("link")).toHaveText(/^For you\s*1$/);
 			expect(failed).toEqual([]);
 			expect(errors.filter((error) => !error.startsWith("Failed to load resource"))).toEqual([]);
@@ -2434,6 +2435,7 @@ test.describe("reply suggestions", () => {
 				const context = await browser.newContext({ baseURL: BASE_URL, storageState: await sharer.api.storageState() });
 				contexts.push(context);
 				const page = await context.newPage();
+				await openNavMore(page);
 				await suppressMailboxTour(page);
 				const errors = collectConsoleErrors(page);
 				await selectMailbox(page, sharedId);
@@ -2513,6 +2515,7 @@ test.describe("reply suggestions", () => {
 			expect(await suggestionsFor(account.api, account.mailboxId, fyi.id)).toEqual([]);
 
 			const page = await context.newPage();
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			await selectMailbox(page, account.mailboxId);
@@ -2861,6 +2864,7 @@ test.describe("reply suggestions", () => {
 			expect(blockedRow).toMatchObject({ initiator: "agent", status: "blocked", reason: "draft_guard" });
 
 			const page = await context.newPage();
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			await selectMailbox(page, account.mailboxId);
@@ -2944,9 +2948,7 @@ test.describe("reply suggestions", () => {
 			// The assistant settings show the same rows on their Activity tab.
 			const current = await readActions(account.api, account.mailboxId);
 			await page.goto("/inbox");
-			const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-			if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click({ timeout: 45_000 });
-			const panel = page.locator("#email-assistant-panel");
+			const panel = await openAssistant(page);
 			await panel.getByRole("button", { name: "Assistant settings" }).click();
 			await panel.getByRole("tab", { name: "Activity" }).click();
 			await expect(activityRow(page, dismissRow.id)).toBeVisible();
@@ -3027,9 +3029,7 @@ test.describe("reply suggestions", () => {
 			await expect(readerPage.locator("[data-activity-action]")).toHaveCount(0);
 			await expect(readerPage.locator(`[data-agent-activity="${sharedId}"]`)).toHaveCount(0);
 			await readerPage.goto("/inbox");
-			const toggle = readerPage.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-			if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click({ timeout: 45_000 });
-			const panel = readerPage.locator("#email-assistant-panel");
+			const panel = await openAssistant(readerPage);
 			await panel.getByRole("button", { name: "Assistant settings" }).click();
 			await panel.getByRole("tab", { name: "Activity" }).click();
 			await expect(
@@ -3127,7 +3127,8 @@ test.describe("reply suggestions", () => {
 		}
 	});
 
-	const phishingBlock = (page: Page) => readerCard(page).locator('[data-suggestion-block="phishing"]');
+	// The warning is the reader's own notice, never part of Kite's suggestion card or the summary.
+	const phishingBlock = (page: Page) => page.locator('[data-suggestion-block="phishing"]');
 	const LINK_MISMATCH_HTML = (text: string) =>
 		`<p>${text}</p><p><a href="https://login.evil.test/account">https://bank.example.com/account</a></p>`;
 	const PLAIN_LINK_MISMATCH = "A link shows one web address but opens a different one.";
@@ -3208,6 +3209,7 @@ test.describe("reply suggestions", () => {
 			expect(await draftIds(account.api)).toEqual([]);
 
 			const page = await context.newPage();
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			await selectMailbox(page, account.mailboxId);
@@ -3232,6 +3234,7 @@ test.describe("reply suggestions", () => {
 			expect(await summary.getByRole("button").allTextContents()).toEqual(["", "Why?"]);
 			await expect(summary.getByRole("button", { name: "More Kite actions" })).toHaveCount(1);
 			await expect(phishingBlock(page)).toContainText(PLAIN_LINK_MISMATCH);
+			await expect(readerCard(page).locator('[data-suggestion-block="phishing"]')).toHaveCount(0);
 			await expect(replyBlock(page)).toHaveCount(0);
 			await expect(readerCard(page).locator("a")).toHaveCount(0);
 
@@ -3460,6 +3463,7 @@ test.describe("reply suggestions", () => {
 			expect((await dismissRows(daveReply.id)).map((row) => row.status)).toEqual(["applied"]);
 
 			const page = await context.newPage();
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			await selectMailbox(page, account.mailboxId);
@@ -3639,6 +3643,7 @@ test.describe("reply suggestions", () => {
 		const context = await browser.newContext({ baseURL: BASE_URL, storageState: { cookies: [], origins: [] } });
 		try {
 			const page = await context.newPage();
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			const serverErrors = collectServerErrors(page);
@@ -3652,18 +3657,11 @@ test.describe("reply suggestions", () => {
 			await expect(page).toHaveURL(/\/inbox/);
 			await expect(forYouItem(page)).toHaveCount(0);
 
-			const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
 			const panel = page.locator("#email-assistant-panel");
 			const openAssistantSettings = async () => {
-				await expect(toggle).toBeVisible();
-				if ((await toggle.getAttribute("aria-label")) === "Open email assistant")
-					await toggle.click({ timeout: 45_000 });
+				await openAssistant(page);
 				const settingsButton = panel.getByRole("button", { name: "Assistant settings" });
 				if ((await settingsButton.getAttribute("aria-pressed")) !== "true") await settingsButton.click();
-			};
-			const closeAssistant = async () => {
-				await toggle.click();
-				await expect(toggle).toHaveAttribute("aria-label", "Open email assistant");
 			};
 			await openAssistantSettings();
 			const section = panel.getByRole("region", { name: "Automatic reading" });
@@ -3674,7 +3672,7 @@ test.describe("reply suggestions", () => {
 			await section.getByRole("button", { name: "Save automatic reading" }).click();
 			expect((await saved).status()).toBe(200);
 			expect((await readMailboxSettings(account.api, account.mailboxId)).settings.autonomy).toBe("suggest");
-			await closeAssistant();
+			await closeAssistant(page);
 
 			// 1. The row gets its chip without a reload.
 			const firstId = `<${uniqueToken("frn")}@outside.test>`;
@@ -3734,7 +3732,7 @@ test.describe("reply suggestions", () => {
 			await activityRow(page, dismissRow.id).getByRole("button", { name: "Undo" }).click();
 			expect((await undone).status()).toBe(200);
 			await expect(activityRow(page, dismissRow.id).locator("[data-activity-status]")).toHaveText("Undone");
-			await closeAssistant();
+			await closeAssistant(page);
 			await expect(replyBlock(page)).toHaveAttribute("data-suggestion-id", firstReply.id, { timeout: 15_000 });
 			await expect(rowBadge(page, first.message.subject!)).toHaveText("Reply");
 			await expect(forYouItem(page).getByRole("link")).toHaveText(/^For you\s*1$/);
@@ -3833,6 +3831,7 @@ test.describe("reply suggestions", () => {
 				"completed",
 			);
 			const page = await context.newPage();
+			await openNavMore(page);
 			await suppressMailboxTour(page);
 			const errors = collectConsoleErrors(page);
 			const serverErrors = collectServerErrors(page);

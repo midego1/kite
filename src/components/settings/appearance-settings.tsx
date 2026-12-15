@@ -9,10 +9,11 @@ import {
 	readThemePreference,
 	saveThemePreference,
 	THEME_CHANGED_EVENT,
-	type StylePreference,
+	STYLE_OPTIONS,
 	type ThemePreference,
 } from "@/components/theme-utils";
 import { useStylePreference } from "@/components/use-style-preference";
+import { LayoutSettings } from "@/components/settings/layout-settings";
 import {
 	ASSISTANT_DETAIL_PREFERENCE,
 	ASSISTANT_LAYOUT_PREFERENCE,
@@ -20,6 +21,7 @@ import {
 	EMAIL_FONT_PREFERENCE,
 	FOLD_LAYOUT_PREFERENCE,
 	LIST_SUMMARIES_PREFERENCE,
+	SKY_MOTION_PREFERENCE,
 	FONT_PREFERENCE,
 	FONT_SCOPE_PREFERENCE,
 	isDyslexiaFont,
@@ -30,6 +32,8 @@ import { useAppearancePreference } from "@/components/use-appearance-preference"
 import { SettingRow, SettingRows, SettingsCard, SettingsCardSection } from "@/components/ui/page";
 import { isLayoutSyncEnabled } from "@/components/layout-preferences-client";
 import { LAYOUT_SYNC_CHANGE_EVENT } from "@/components/layout-preferences-utils";
+import { useInboxDesign } from "@/components/use-inbox-design";
+import { Switch } from "@/components/ui/switch";
 
 const OPTIONS: { value: ThemePreference; label: string }[] = [
 	{ value: "system", label: "Match system" },
@@ -54,12 +58,6 @@ function getThemeSnapshot(): ThemePreference {
 	return sessionPreference ?? readThemePreference();
 }
 
-const STYLE_OPTIONS: { value: StylePreference; label: string }[] = [
-	{ value: "kite", label: "Kite" },
-	{ value: "lavender", label: "Kite classic" },
-	{ value: "classic", label: "Classic" },
-];
-
 export function AppearanceSettings() {
 	return (
 		<SettingsCard>
@@ -68,18 +66,20 @@ export function AppearanceSettings() {
 					<ThemeSetting />
 					<StyleSetting />
 					<FontSettings />
+					<InboxDesignSetting />
 					<PreferenceRow
 						preference={TEXT_SIZE_PREFERENCE}
 						label="Text size"
 						description="Scales text and spacing across the app."
 					/>
-					<p className="rounded-lg border border-neutral-200 px-4 py-3 text-sm text-neutral-700">
+					<p className="settings-rule rounded-lg border border-neutral-200 px-4 py-3 text-sm text-neutral-700">
 						<span className="block font-semibold text-neutral-900">Preview: A fresh direction for Kite</span>
 						The updated brand files are ready. We kept things light, clear, and connected.
 						<span className="mt-1 block font-script text-2xl text-blue-600">that actually flows.</span>
 					</p>
 				</SettingRows>
 			</SettingsCardSection>
+			<LayoutSettings />
 			<SettingsCardSection
 				title="Foldable screens"
 				description="How the message list and reader follow a foldable phone or tablet. This choice is kept in this browser."
@@ -108,6 +108,37 @@ export function AppearanceSettings() {
 				</SettingRows>
 			</SettingsCardSection>
 		</SettingsCard>
+	);
+}
+
+/** The opt-in to the new look of the app, and, with it on, how its sky behaves. */
+function InboxDesignSetting() {
+	const [design, saveDesign] = useInboxDesign();
+	const synced = useSyncExternalStore(subscribeToLayoutSync, isLayoutSyncEnabled, () => false);
+	const description =
+		"A new look: glass panels over a sky, and a redrawn message list. Other pages get the same panels and controls while their layout stays as it was. You can switch back at any time.";
+	return (
+		<>
+			<SettingRow
+				label="New inbox design (preview)"
+				description={synced ? `${description} Follows your account to your other devices.` : description}
+				control={
+					<Switch
+						checked={design === "glass"}
+						onCheckedChange={(on) => saveDesign(on ? "glass" : "classic")}
+						aria-label="New inbox design (preview)"
+					/>
+				}
+			/>
+			{/* The classic design has no sky. */}
+			{design === "glass" && (
+				<PreferenceRow
+					preference={SKY_MOTION_PREFERENCE}
+					label="Animate the sky"
+					description="The drifting sky and kite behind the new inbox design. Automatic keeps it still on phones and when the browser asks to save data. It is always still when your system reduces motion. Kept in this browser."
+				/>
+			)}
+		</>
 	);
 }
 

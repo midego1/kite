@@ -18,6 +18,7 @@ import {
 	TYPE_LABELS,
 } from "./payments-utils";
 import { announceWrite, financeWrite } from "./subscription-writes";
+import "@/app/glass-finance.css";
 
 const TYPES = ["payment", "invoice", "refund", "credit"] as const;
 
@@ -181,7 +182,7 @@ export function PaymentDialog({
 	const t = useT();
 	return (
 		<Dialog open={item !== null} onOpenChange={(open) => !open && onClose()}>
-			<DialogContent data-payment-dialog className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+			<DialogContent data-area="finance" data-payment-dialog className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 				<DialogHeader>
 					<DialogTitle>{t("Correct payment")}</DialogTitle>
 					<DialogDescription>{t("Change what Money Watch read from this mail.")}</DialogDescription>

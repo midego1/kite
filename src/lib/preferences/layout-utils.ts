@@ -3,6 +3,8 @@ import type { LayoutLabelColor, LayoutLabelColors, LayoutPreferences } from "./l
 
 /** The sizes the resizable message list accepts (`message-split-layout.tsx`). */
 export const LIST_WIDTH_LIMITS = { min: 250, max: 1200 };
+/** The classic list width, written down for everyone: on its own it does not say that someone chose it. */
+export const LIST_WIDTH_FALLBACK = 360;
 export const LIST_HEIGHT_LIMITS = { min: 120, max: 1200 };
 
 const READING_PANES = new Set(["none", "right", "below"]);
@@ -28,6 +30,8 @@ const FONTS = new Set(["auto", "manrope", "geist", "inter", "system", "opendysle
 const EMAIL_FONTS = new Set(["original", "reader"]);
 const FONT_SCOPES = new Set(["text", "everywhere"]);
 const INTERFACE_DIRECTIONS = new Set(["auto", "ltr", "rtl"]);
+const INBOX_DESIGNS = new Set(["classic", "glass"]);
+const INBOX_VIEWS = new Set(["list", "lanes"]);
 /** The choices that are one of a few words, by layout key. */
 const CHOICES: readonly (readonly [keyof LayoutPreferences, ReadonlySet<string>])[] = [
 	["readingPane", READING_PANES],
@@ -37,6 +41,8 @@ const CHOICES: readonly (readonly [keyof LayoutPreferences, ReadonlySet<string>]
 	["emailFont", EMAIL_FONTS],
 	["fontScope", FONT_SCOPES],
 	["interfaceDirection", INTERFACE_DIRECTIONS],
+	["inboxDesign", INBOX_DESIGNS],
+	["inboxView", INBOX_VIEWS],
 ];
 const LANGUAGE_CODE = /^[a-z]{2}$/;
 const MAX_LANGUAGES_NEVER_OFFERED = 40;

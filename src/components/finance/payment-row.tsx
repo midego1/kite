@@ -121,7 +121,10 @@ export function PaymentRow({ item, locale, onCorrect, onChanged }: RowProps) {
 						{item.vendor || t("Unknown vendor")}
 					</span>
 					<span
-						className={cn("rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset", STATUS_CLASS[item.status])}
+						className={cn(
+							"money-chip rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
+							STATUS_CLASS[item.status],
+						)}
 						data-payment-status-chip
 					>
 						{t(STATUS_LABELS[item.status])}

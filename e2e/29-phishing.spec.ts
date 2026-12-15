@@ -16,6 +16,7 @@ import type { InboundAttachment } from "./support/helpers-types";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
 import { readSuggestions, waitForFinishedJob } from "./support/triage";
+import { chooseReaderReport } from "./support/reader-menu";
 
 let fake: FakeModel;
 let api: APIRequestContext;
@@ -89,21 +90,6 @@ const rowFor = (page: Page, subject: string) =>
 		.last();
 
 const confirmDialog = (page: Page, name: string | RegExp) => page.getByRole("alertdialog", { name });
-
-/**
- * Opens the bulk toolbar's "Move to" menu, whether the default split-pane list has room to show it inline or,
- * too narrow for that, it only reaches through "More actions"; the keyboard opens its submenu there without a
- * pointer path across the other items first, which would close the whole menu instead.
- */
-async function openMoveToMenu(page: Page) {
-	const inline = page.getByRole("button", { name: "Move to", exact: true });
-	if (await inline.isVisible()) {
-		await inline.click();
-		return;
-	}
-	await page.getByTestId("bulk-toolbar").getByRole("button", { name: "More actions" }).click();
-	await page.getByRole("menu").getByRole("menuitem", { name: "Move to", exact: true }).press("ArrowRight");
-}
 
 const loginPage: InboundAttachment = {
 	filename: "statement.html",
@@ -321,8 +307,7 @@ test("Report phishing in the reader's More actions menu reports the open message
 		const page = await openAs(browser, account);
 		await page.goto(`/inbox/${message.id}`);
 		await expect(page.getByRole("heading", { name: subject })).toBeVisible();
-		await page.getByRole("button", { name: "More actions" }).click();
-		await page.getByRole("dialog", { name: "More actions" }).getByRole("button", { name: "Report phishing" }).click();
+		await chooseReaderReport(page, "Report phishing");
 		await confirmDialog(page, "Report as phishing?").getByRole("button", { name: "Report phishing" }).click();
 		const toast = page
 			.getByRole("status")
@@ -353,7 +338,7 @@ test("Report phishing on a selection reports every message and blocks each sende
 		const page = await openAs(browser, account);
 		await page.goto("/inbox");
 		for (const subject of subjects) await rowFor(page, subject).getByRole("checkbox").check();
-		await openMoveToMenu(page);
+		await page.getByTestId("bulk-toolbar").getByRole("button", { name: "More actions" }).click();
 		await page.getByRole("menuitem", { name: "Report phishing" }).click();
 		const confirm = confirmDialog(page, "Report 3 messages as phishing?");
 		await expect(confirm).toContainText("blocks the senders");

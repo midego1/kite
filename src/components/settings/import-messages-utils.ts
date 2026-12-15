@@ -34,8 +34,3 @@ export async function importMessageFiles(
 		request.send(form);
 	});
 }
-
-export function getImportSummary(result: ImportMessagesResult | null): string {
-	if (!result) return "";
-	return `${result.imported ?? 0} imported, ${result.skipped ?? 0} skipped`;
-}

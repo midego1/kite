@@ -3,11 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
-import { ADMIN, FAKE_MICROSOFT_OAUTH_PORT, STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
+import { ADMIN, DOMAIN, FAKE_MICROSOFT_OAUTH_PORT, STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
 import { useFakeProvider as connectFakeProvider } from "../../e2e/support/agent";
+import { createFolder, createLink, uploadFile } from "../../e2e/support/drive";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
-import { apiContext, deliverInbound, postInbound, waitForMessage } from "../../e2e/support/helpers";
+import { apiContext, confirmIdentity, deliverInbound, postInbound, waitForMessage } from "../../e2e/support/helpers";
 import { turnScreenerOff } from "../../e2e/support/screener";
 import { chooseOption } from "../../e2e/support/select";
 import { addVirtualAuthenticator } from "../../e2e/support/passkeys";
@@ -25,6 +26,9 @@ import {
 	seedSenderAuthDemo,
 	seedMailingListDemo,
 	MAILING_LIST_MAIL,
+	seedOneNoticeDemo,
+	ONE_NOTICE_MAIL,
+	OPENED,
 	seedThaiMail,
 	SENDER_AUTH_MAIL,
 	THAI_MAIL,
@@ -55,6 +59,10 @@ type Shot = {
 	name: string;
 	theme?: Theme;
 	viewport?: { width: number; height: number };
+	/** The `data-style` to take the shot in; the default style without it. */
+	style?: "lavender" | "classic";
+	/** A touch screen, so controls for a coarse pointer are there. */
+	phone?: boolean;
 	open: (page: Page) => Promise<Locator | Page>;
 };
 
@@ -289,6 +297,41 @@ async function openComposeCutOff(page: Page) {
 	return panel;
 }
 
+/**
+ * The composer with a recipient whose mail bounced before: the list answer is the invented demo address, so the
+ * seeded server needs no returned mail.
+ */
+async function openBouncedRecipient(page: Page): Promise<Locator> {
+	const listed = "old.address@northwind.example";
+	await page.route("**/api/suppressions", (route) =>
+		route.fulfill({
+			json: {
+				suppressions: [
+					{
+						id: "sup_demo",
+						address: listed,
+						reason: "bounce",
+						detail: "5.1.1",
+						reportCount: 1,
+						createdAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+					},
+				],
+			},
+		}),
+	);
+	await page.goto("/inbox");
+	await page.getByRole("button", { name: "Compose" }).click();
+	const to = page.getByLabel("To", { exact: true });
+	for (const address of ["maya.chen@northwind.example", listed]) {
+		await to.fill(address);
+		await to.press("Enter");
+	}
+	await expect(page.locator("[data-recipient-warning]")).toBeVisible();
+	await page.getByLabel("Subject").fill("Quarterly numbers");
+	return page.locator("[data-compose-sheet]");
+}
+
 async function openThaiMail(page: Page) {
 	await ensureDemoModel();
 	await seedThaiMail();
@@ -354,6 +397,7 @@ async function connectDemoMcpApp(name: string): Promise<void> {
 	};
 	const support = mailboxes.find((mailbox) => mailbox.localPart === "support") ?? mailboxes[0]!;
 	const { query, verifier } = await demoMcpAuthorization(name);
+	await confirmIdentity(session);
 	const decided = await session.post("/api/oauth/authorize", {
 		data: {
 			params: Object.fromEntries(query),
@@ -445,8 +489,10 @@ async function openPasskeySettings(page: Page): Promise<Locator> {
 		await page.getByRole("button", { name: "Add a passkey" }).click();
 		const dialog = page.getByRole("dialog", { name: "Add a passkey" });
 		await dialog.getByLabel("Name (optional)").fill("MacBook Pro");
-		await dialog.getByLabel("Password").fill(ADMIN.password);
 		await dialog.getByRole("button", { name: "Continue" }).click();
+		const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+		await confirm.getByLabel("Password").fill(ADMIN.password);
+		await confirm.getByRole("button", { name: "Confirm" }).click();
 		await expect(dialog).toBeHidden();
 	}
 	await expect(list.getByText("MacBook Pro").first()).toBeVisible();
@@ -454,6 +500,33 @@ async function openPasskeySettings(page: Page): Promise<Locator> {
 }
 
 /** The sign-in page as a signed-out visitor sees it, with the passkey button. */
+/**
+ * The "Confirm it's you" dialog a new API key asks for. The step-up check is mocked to always ask, so the shot does not
+ * depend on an earlier proof of the demo session, and Cancel leaves no key behind.
+ */
+async function openStepUpDialog(page: Page): Promise<Locator> {
+	await page.route("**/api/api-keys", async (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		await route.fulfill({
+			status: 403,
+			json: {
+				error: "Confirm it is you to continue.",
+				code: "STEP_UP_REQUIRED",
+				stepUp: { methods: ["password", "passkey"], secondFactor: false },
+			},
+		});
+	});
+	await page.goto("/settings/api-keys");
+	await page.getByRole("button", { name: "New API key" }).click();
+	const form = page.getByRole("dialog");
+	await form.getByLabel("Key name").fill("Backup script");
+	await form.getByRole("group", { name: "Allowed mailboxes" }).getByRole("checkbox").first().check();
+	await form.getByRole("button", { name: "Create API key" }).click();
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await expect(confirm.getByLabel("Password")).toBeVisible();
+	return confirm;
+}
+
 async function openPasskeySignIn(page: Page): Promise<Page> {
 	await page.context().clearCookies();
 	await page.goto("/login");
@@ -489,7 +562,132 @@ async function openCalendarSubscribe(page: Page): Promise<Locator> {
 	return dialog;
 }
 
+/** A week of invented events for the calendar shot, around 14 April 2027. */
+function demoCalendarWeek() {
+	return (
+		[
+			["Planning", 12, "09:00", "10:30", "#7c3aed"],
+			["Design review", 13, "11:00", "12:00", "#16a34a"],
+			["Roadmap workshop", 14, "09:00", "11:00", "#2563eb"],
+			["Lunch with the team", 14, "12:00", "13:00", "#ea580c"],
+			["Interview", 14, "14:00", "15:00", "#dc2626"],
+			["Release window", 15, "10:00", "12:30", "#d97706"],
+			["Retrospective", 16, "15:00", "16:00", "#7c3aed"],
+		] as const
+	).map(([title, day, from, to, color]) => ({
+		id: title,
+		title,
+		description: "",
+		location: "",
+		attendees: "[]",
+		color,
+		startsAt: `2027-04-${day}T${from}:00Z`,
+		endsAt: `2027-04-${day}T${to}:00Z`,
+		repeat: "none",
+		repeatDays: "[]",
+		repeatAnchorDay: null,
+		repeatUntil: null,
+		excludedOccurrences: "[]",
+		timeZone: "UTC",
+	}));
+}
+
 const SHOTS: Shot[] = [
+	{
+		// Calendar and Drive as rows of their own in the sidebar, between the mail folders and More.
+		name: "2026-12-09-sidebar-calendar-drive",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=classic");
+			const menu = page.getByRole("navigation", { name: "Kite", exact: true });
+			await expect(menu.getByRole("link", { name: "Drive", exact: true })).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			return page;
+		},
+	},
+	{
+		// A Settings page in the new design with its own switches.
+		name: "2026-12-08-glass-settings-controls",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/settings/inbox?inbox=glass");
+			await expect(page.getByRole("switch", { name: "Group emails into conversations" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// Calendar in the new design: the week as a sheet of glass, events as washes of their colours. The events are
+		// invented and answered here, so none is left on the demo server.
+		name: "2026-12-08-glass-calendar",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.route("**/api/calendar/events?*", (route) =>
+				route.fulfill({ json: { events: demoCalendarWeek() } }),
+			);
+			await page.goto("/calendar?inbox=glass&date=2027-04-14");
+			await expect(page.getByRole("button", { name: /Roadmap workshop/ }).first()).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			return page;
+		},
+	},
+	{
+		// Settings in the new design: the same sky and rail, the menu and the page as sheets of glass.
+		name: "2026-12-08-glass-settings",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/settings/appearance?inbox=glass");
+			await expect(page.getByRole("switch", { name: "New inbox design (preview)" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// The composer marks an address that bounced before; Send asks once before sending to it.
+		name: "2026-12-08-bounced-address-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: openBouncedRecipient,
+	},
+	{
+		// The sign-in page on the pixel sky: the card, the pixel mark and the kite beside it.
+		name: "2026-12-08-pixel-sky-sign-in",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.context().clearCookies();
+			await page.goto("/login");
+			await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeEnabled();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// The new inbox design with nothing open, so the pixel kite and clouds show through the clear reading pane.
+		name: "2026-12-08-pixel-sky-inbox",
+		theme: "dark",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			await expect(page.locator("[data-glass-skeleton]")).toHaveCount(0);
+			return page;
+		},
+	},
+	...(["light", "dark"] as const).map(
+		(theme): Shot => ({
+			// A new API key, a new recovery address or a password change first asks the person to confirm it is them.
+			name: `2026-12-08-confirm-its-you-${theme}`,
+			theme,
+			viewport: { width: 1280, height: 800 },
+			open: openStepUpDialog,
+		}),
+	),
 	...(["light", "dark"] as const).map(
 		(theme): Shot => ({
 			// Calendar → Subscribe: the new link with Copy and the steps for Google Calendar, Outlook and iPhone.
@@ -1941,6 +2139,379 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// Settings → Appearance on a phone (375 px): a drop-down sits under its description instead of beside it.
+		name: "2026-12-07-settings-narrow-mobile-light",
+		theme: "light",
+		viewport: { width: 375, height: 760 },
+		open: async (page) => {
+			await page.goto("/settings/appearance");
+			const font = page.getByRole("combobox", { name: "Font", exact: true });
+			await expect(font).toBeVisible();
+			await font.evaluate((element) => element.scrollIntoView({ block: "center" }));
+			return page;
+		},
+	},
+	{
+		// The new inbox design (preview): the glass list beside the rail and the start page.
+		name: "2026-12-07-new-inbox-design-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			return page;
+		},
+	},
+	{
+		// The new design's Side by side: one lane per mailbox, each with its own count, the reader beside them.
+		name: "2026-12-08-side-by-side-mailboxes",
+		theme: "light",
+		viewport: { width: 1440, height: 900 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass&view=lanes");
+			const lanes = page.getByRole("group", { name: "Mailboxes side by side" });
+			await expect(lanes.locator("[data-message-row]").first()).toBeVisible();
+			await expect(lanes.locator("[data-lane-count]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page.locator("[data-reading-pane]");
+		},
+	},
+	{
+		// Side by side below 1200px has no reader column, so its sky has clouds and no kite behind a lane.
+		name: "2026-12-08-side-by-side-narrow-sky",
+		theme: "light",
+		viewport: { width: 1100, height: 760 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass&view=lanes");
+			const lanes = page.getByRole("group", { name: "Mailboxes side by side" });
+			await expect(lanes.locator("[data-message-row]").first()).toBeVisible();
+			await expect(lanes.locator("[data-lane-count]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await expect(page.locator("canvas.pixel-sky")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page.locator("body");
+		},
+	},
+	{
+		// The new design's rail: each mailbox with its own Inbox unread, All mailboxes with theirs added up.
+		name: "2026-12-08-rail-mailbox-inbox-counts",
+		theme: "light",
+		viewport: { width: 1440, height: 900 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			const mailboxes = page.locator('[data-glass-sheet="far"]').getByRole("group", { name: "Mailboxes", exact: true });
+			await expect(mailboxes.getByRole("button", { name: /^Hello\b.*unread in Inbox/ })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page.locator('[data-glass-sheet="far"]');
+		},
+	},
+	{
+		// Dark mode, every row selected: each ticked box shows its tick.
+		name: "2026-12-07-dark-checkbox-tick",
+		theme: "dark",
+		viewport: { width: 1280, height: 620 },
+		open: async (page) => {
+			await page.goto("/inbox");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("checkbox", { name: "Select all visible messages" }).click();
+			await expect(page.getByText(/\d+ selected/)).toBeVisible();
+			return page.locator("[data-selection-scope]").first();
+		},
+	},
+	{
+		// The new design's list at its default width: each row's mailbox is a colour mark beside the subject.
+		name: "2026-12-07-narrow-list-mailbox-marks",
+		theme: "light",
+		viewport: { width: 1280, height: 620 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			return page.locator("[data-selection-scope]").first();
+		},
+	},
+	{
+		// The new design on a phone: a row's ⋯ menu names the mailbox the message is in.
+		name: "2026-12-07-phone-row-menu-mailbox",
+		theme: "light",
+		viewport: { width: 390, height: 720 },
+		phone: true,
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page
+				.getByRole("button", { name: /^More actions for/ })
+				.first()
+				.click();
+			await expect(page.getByRole("dialog").locator(".row-sheet-mailbox")).toBeVisible();
+			return page;
+		},
+	},
+	{
+		// The new design's reader: a conversation with its mailing-list notice, the labelled tools and the reply row.
+		name: "2026-12-07-new-inbox-reader-light",
+		theme: "light",
+		viewport: { width: 1440, height: 860 },
+		open: async (page) => {
+			const message = await deliverDigest();
+			await page.goto(`/inbox/${message}?inbox=glass`);
+			await expect(page.getByRole("region", { name: "Mailing list" })).toBeVisible();
+			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The new design's reader with its position counter beside previous and next.
+		name: "2026-12-08-reader-position-counter-light",
+		theme: "light",
+		viewport: { width: 1440, height: 560 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await page.locator("[data-message-row]").nth(2).click();
+			await expect(page.getByTestId("reader-position")).toContainText(/\d+ of \d+/);
+			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The Kite classic style in dark mode, every row selected: the ticks are dark on the lavender boxes.
+		name: "2026-12-07-kite-classic-dark-tick",
+		theme: "dark",
+		style: "lavender",
+		viewport: { width: 1280, height: 520 },
+		open: async (page) => {
+			await page.goto("/inbox");
+			await expect(page.locator("html")).toHaveAttribute("data-style", "lavender");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("checkbox", { name: "Select all visible messages" }).click();
+			await expect(page.getByText(/\d+ selected/)).toBeVisible();
+			return page.locator("[data-selection-scope]").first();
+		},
+	},
+	{
+		// The new design after its fidelity pass: the search field, the list and an open message in the larger type.
+		name: "2026-12-08-glass-inbox-design",
+		theme: "light",
+		viewport: { width: 1440, height: 860 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await page.getByRole("main").getByText(OPENED.subject).first().click();
+			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The new design composer: an address that is not complete, explained under its field.
+		name: "2026-12-08-new-inbox-compose-light",
+		theme: "light",
+		viewport: { width: 1280, height: 780 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("button", { name: "Compose new email" }).click();
+			const composer = page.getByRole("region", { name: "Compose message" });
+			const to = composer.getByLabel("To", { exact: true });
+			await to.fill("sofia@northwind");
+			await to.press("Enter");
+			await composer.getByLabel("Subject").fill("Notes from Thursday");
+			await composer
+				.getByRole("textbox", { name: "Message body" })
+				.fill("Hi Sofia, here are the notes. The venue is booked for the 14th.");
+			await composer.getByRole("button", { name: "Send", exact: true }).click();
+			await expect(composer.getByRole("alert")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The composer's short row of buttons, with the formatting row opened by Aa.
+		name: "2026-12-08-simpler-compose",
+		theme: "light",
+		viewport: { width: 1280, height: 780 },
+		open: async (page) => {
+			await page.route("**/api/agent/compose?*", (route) => route.fulfill({ json: { available: true } }));
+			await page.goto("/inbox?inbox=glass");
+			await expect(page.locator("[data-message-row]").first()).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.getByRole("button", { name: "Compose new email" }).click();
+			const composer = page.getByRole("region", { name: "Compose message" });
+			const to = composer.getByLabel("To", { exact: true });
+			await to.fill("sofia@northwind.test");
+			await to.press("Enter");
+			await composer.getByLabel("Subject").fill("Notes from Thursday");
+			await composer
+				.getByRole("textbox", { name: "Message body" })
+				.fill("Hi Sofia, here are the notes. The venue is booked for the 14th.");
+			await composer.getByRole("button", { name: "Formatting", exact: true }).click();
+			await expect(composer.getByRole("button", { name: "Write with Kite" })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return composer;
+		},
+	},
+	{
+		// The command palette over an open email, with that email's actions listed first.
+		name: "2026-12-08-palette-message-actions",
+		theme: "light",
+		viewport: { width: 1200, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox");
+			await page.locator("[data-message-row]").first().getByRole("link").click();
+			await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+			const search = page.getByRole("combobox", { name: "Search commands" });
+			await expect(async () => {
+				if (!(await search.isVisible())) await page.keyboard.press("Control+k");
+				await expect(search).toBeVisible({ timeout: 1000 });
+			}).toPass();
+			await expect(page.getByRole("tab", { name: /^This message\b/ })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The home page as a visitor sees it, drawn like the new inbox design.
+		name: "2026-12-08-glass-home-page",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.context().clearCookies();
+			await page.goto("/#sample-launch-plan");
+			await page.locator('[data-hydrated="true"]').waitFor();
+			await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+			await expect(page.getByRole("button", { name: "Review draft" })).toBeVisible();
+			await expect(page.locator(".glass-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// A shared folder as someone without an account sees it, on the new design's sky.
+		name: "2026-12-08-glass-public-pages",
+		theme: "light",
+		viewport: { width: 1000, height: 440 },
+		open: async (page) => {
+			const api = await apiContext(STORAGE_STATE);
+			const folder = await createFolder(api, "Handover");
+			await uploadFile(api, "launch-plan.txt", "Launch plan", { parentId: folder.id });
+			await uploadFile(api, "rollout-checklist.csv", "step,owner", { contentType: "text/csv", parentId: folder.id });
+			const { token } = await createLink(api, folder.id);
+			await api.dispose();
+			await page.context().clearCookies();
+			await page.goto(`/d/${token}`);
+			await expect(page.getByRole("link", { name: "Download launch-plan.txt" })).toBeVisible();
+			await expect(page.locator(".glass-sky")).toBeAttached();
+			return page;
+		},
+	},
+	{
+		// One notice between the sender and the body: the unverified sender leads, the mailing list is under Why?.
+		name: "2026-12-08-reader-one-notice-light",
+		theme: "light",
+		viewport: { width: 1440, height: 640 },
+		open: async (page) => {
+			await seedOneNoticeDemo();
+			await page.goto("/inbox?inbox=glass");
+			await page.getByRole("main").getByText(ONE_NOTICE_MAIL.subject, { exact: true }).first().click();
+			await expect(page.locator("[data-reader-notice]")).toContainText("mailing list");
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// The reader's few buttons and its More actions menu, in the new inbox design.
+		name: "2026-12-08-simpler-reader-menus",
+		theme: "light",
+		viewport: { width: 1200, height: 640 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass");
+			await page.locator("[data-message-row]").first().getByRole("link").click();
+			await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+			await page.locator(".reader-toolbar").getByRole("button", { name: "More actions" }).click();
+			await expect(page.getByRole("button", { name: "All commands" })).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// Admin → General: the inbox design new accounts start with.
+		name: "2026-12-08-new-inbox-default",
+		theme: "light",
+		viewport: { width: 1200, height: 900 },
+		open: async (page) => {
+			// The answer is faked, so the capture changes nothing for the install it runs against.
+			await page.route("**/api/admin/inbox-default", (route) =>
+				route.fulfill({ json: { design: "glass", migrationPending: false } }),
+			);
+			await page.goto("/general");
+			const select = page.getByRole("combobox", { name: "Default inbox design for new accounts" });
+			await expect(select).toBeEnabled();
+			await page.mouse.move(0, 0);
+			// The innermost element holding both the card's title and its select: the card.
+			return page
+				.getByRole("main")
+				.locator("div")
+				.filter({ has: select })
+				.filter({ has: page.getByText("Inbox design", { exact: true }) })
+				.last();
+		},
+	},
+	{
+		// Admin in the new design: its menu and cards as glass over the same sky as the mail.
+		name: "2026-12-08-glass-admin",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/storage?inbox=glass");
+			await expect(page.getByRole("heading", { level: 1, name: "Storage" })).toBeVisible();
+			await expect(page.getByRole("region", { name: "Stores" }).getByRole("button", { name: "Add store" })).toBeVisible();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
+	{
+		// Drive in the new design: the folders and files on a sheet of glass, one of them chosen.
+		name: "2026-12-09-glass-drive",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			const api = await apiContext(STORAGE_STATE);
+			const folder = await createFolder(api, "Launch material");
+			await uploadFile(api, "roadmap.txt", "Roadmap");
+			await uploadFile(api, "budget.csv", "month,amount", { contentType: "text/csv" });
+			await uploadFile(api, "agenda.md", "# Agenda", { contentType: "text/markdown" });
+			await api.dispose();
+			await page.goto("/drive?inbox=glass");
+			await expect(page.locator(`[data-drive-item="${folder.name}"]`)).toBeVisible();
+			await page.locator('[data-drive-item="roadmap.txt"]').getByRole("checkbox").click();
+			await expect(page.locator(".glass-sky canvas.pixel-sky")).toBeAttached();
+			// Ticking the file scrolled the list to it; the folders are at the top.
+			await page.locator(`[data-drive-item="${folder.name}"]`).evaluate((row) => {
+				for (let box = row.parentElement; box; box = box.parentElement) box.scrollTop = 0;
+			});
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */
@@ -1972,6 +2543,37 @@ const READ_ONLY_SUBJECT = "Shift handover for the weekend";
  * to every mailbox: the shot borrows that session and only marks the Team mailbox read-only in the mailbox list,
  * which is all the reader's buttons look at (the server refuses the same actions for a real read-only share).
  */
+/** A two-message conversation from an invented mailing list; answers with the newest message's id. */
+async function deliverDigest(): Promise<string> {
+	const api = await apiContext(STORAGE_STATE);
+	const first = `<digest-1-${Date.now()}@northwind.test>`;
+	const mail = {
+		from: `"Open Source Weekly" <digest@northwind.test>`,
+		to: SUPPORT_ADDRESS,
+		headers: {
+			"List-Id": "Open Source Weekly <weekly.northwind.test>",
+			"List-Unsubscribe": "<https://northwind.test/leave>",
+		},
+	};
+	await deliverInbound(api, {
+		...mail,
+		subject: "Self-hosting notes",
+		messageId: first,
+		text: "Last week: how to check that a backup can be restored.",
+	});
+	const latest = await deliverInbound(api, {
+		...mail,
+		subject: "Re: Self-hosting notes",
+		inReplyTo: first,
+		text: "This week: moving a mail domain without losing a message.\n\nLower the TTL on your MX records a day before the move, keep the old server accepting mail until the new one answers, and check the sending records twice.",
+	});
+	// Read already: a cold dev server can leave the reader's own first "mark as read" unanswered, and the shot waits.
+	const read = await api.post("/api/messages/bulk", { data: { messageIds: [latest.id], action: "read" } });
+	expect(read.ok(), await read.text()).toBe(true);
+	await api.dispose();
+	return latest.id;
+}
+
 async function openReadOnlyMessage(page: Page): Promise<void> {
 	const api = await apiContext(STORAGE_STATE);
 	const found = await api.get(`/api/messages?${new URLSearchParams({ q: READ_ONLY_SUBJECT, limit: "1" })}`);
@@ -2004,16 +2606,44 @@ async function openReadOnlyMessage(page: Page): Promise<void> {
 	await expect(page.getByText("You can read this shared mailbox but not reply or forward from it.")).toBeVisible();
 }
 
-async function openPage(browser: Browser, { theme = "light", viewport }: Shot) {
+/** Unread mail in the demo's Hello and Team mailboxes, so the rail has a count beside each; delivered once. */
+async function deliverRailCountsMail() {
+	const api = await apiContext(STORAGE_STATE);
+	const mail = [
+		["hello", "Priya Raman <priya@acme.test>", "Welcome pack for new customers"],
+		["hello", "Wingtip Toys <orders@wingtip.test>", "Partnership enquiry"],
+		["team", "Tom Okafor <tom@adventure-works.test>", "Rota for the long weekend"],
+	] as const;
+	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string }[];
+	};
+	// Straight into the Inbox, not held for the Screener.
+	for (const box of mailboxes.filter((item) => item.localPart === "hello" || item.localPart === "team"))
+		await turnScreenerOff(api, box.id);
+	for (const [localPart, from, subject] of mail) {
+		const found = await api.get(`/api/messages?${new URLSearchParams({ q: subject, limit: "1" })}`);
+		if (((await found.json()) as { messages: unknown[] }).messages.length > 0) continue;
+		await deliverInbound(api, { from, to: `${localPart}@${DOMAIN}`, subject, text: `${subject}.` });
+	}
+	await api.dispose();
+}
+
+async function openPage(browser: Browser, { theme = "light", viewport, phone, style }: Shot) {
 	const context = await browser.newContext({
 		storageState: STORAGE_STATE,
 		viewport: viewport ?? { width: 1280, height: 800 },
 		colorScheme: theme,
+		...(phone ? { isMobile: true, hasTouch: true } : {}),
 	});
-	await context.addInitScript((nextTheme) => {
-		localStorage.removeItem("kite-style");
-		localStorage.setItem("kite-theme", nextTheme);
-	}, theme);
+	// One script for both: Playwright does not define the order of several.
+	await context.addInitScript(
+		([nextTheme, nextStyle]) => {
+			if (nextStyle) localStorage.setItem("kite-style", nextStyle);
+			else localStorage.removeItem("kite-style");
+			localStorage.setItem("kite-theme", nextTheme);
+		},
+		[theme, style ?? ""] as const,
+	);
 	return context.newPage();
 }
 

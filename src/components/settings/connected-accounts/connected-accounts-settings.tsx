@@ -307,7 +307,7 @@ function AccountDetails({
 				{account.address} · {account.presetLabel}
 				{mailbox ? ` · Mail goes to ${mailbox.displayName || `${mailbox.localPart}@${mailbox.hostname}`}` : ""}
 			</ListRowDetail>
-			{hint && <p className="text-xs text-[#8a4b0a] dark:text-[#d4a35a]">{hint}</p>}
+			{hint && <p className="settings-caution text-xs text-[#8a4b0a] dark:text-[#d4a35a]">{hint}</p>}
 			<AccountSending account={account} usable={usable} onChanged={onChanged} />
 			<AccountSpamSync account={account} usable={usable} onChanged={onChanged} />
 			<AccountTwoWay account={account} usable={usable} />

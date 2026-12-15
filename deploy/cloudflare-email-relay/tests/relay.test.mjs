@@ -249,3 +249,31 @@ test("relay works without a METRICS binding", async (t) => {
 	t.mock.method(globalThis, "fetch", async () => Response.json({ action: "store", forwardTo: null }));
 	await relay.email(message(), env);
 });
+
+// Adapted from Mailflare #406: an HTTP header value must be ASCII.
+test("non-ASCII header values are sent as ASCII JSON that the signature covers and parses back", async (t) => {
+	// Email Routing's own header list holds decoded text, which a fetch Headers object would refuse.
+	const msg = message({
+		headers: new Map([
+			["from", "Jürgen Öztürk <j@example.com>"],
+			["subject", "Merhaba 👋"],
+		]),
+	});
+	t.mock.method(globalThis, "fetch", async (_url, options) => {
+		const sent = options.headers["X-Kite-Headers"];
+		assert.match(sent, /^[\x00-\x7e]*$/);
+		assert.doesNotThrow(() => new Headers({ "X-Kite-Headers": sent }));
+		assert.deepEqual(JSON.parse(sent), { from: "Jürgen Öztürk <j@example.com>", subject: "Merhaba 👋" });
+		const headersKey = createHmac("sha256", env.INBOUND_WEBHOOK_SECRET)
+			.update("kite-relay-headers-signature-key-v1")
+			.digest();
+		const signature = createHmac("sha256", headersKey)
+			.update(`kite-headers\n${msg.from}\n${msg.to}\n${sent}\n`)
+			.update(mime)
+			.digest("hex");
+		assert.equal(options.headers["X-Kite-Headers-Signature"], signature);
+		return Response.json({ action: "store", forwardTo: null });
+	});
+	await relay.email(msg, env);
+	assert.deepEqual(msg.rejections, []);
+});

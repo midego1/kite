@@ -32,13 +32,14 @@ await build({
 
 const helpers = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 
-test("a category chip adds its search term once and takes it out again, keeping the typed query", () => {
-	assert.equal(helpers.toggleSearchTerm("", "has:attachment"), "has:attachment");
+test("the Starred chip adds its search term once and takes it out again, keeping the typed query", () => {
+	assert.equal(helpers.toggleSearchTerm("", "is:starred"), "is:starred");
 	assert.equal(helpers.toggleSearchTerm("from:maya", "is:starred"), "from:maya is:starred");
 	assert.equal(helpers.toggleSearchTerm("from:maya  is:starred", "is:starred"), "from:maya");
-	assert.equal(helpers.hasSearchTerm("invoice HAS:ATTACHMENT", "has:attachment"), true);
-	assert.equal(helpers.hasSearchTerm("has:attachments", "has:attachment"), false);
-	assert.equal(helpers.withoutChipTerms("invoice has:attachment is:starred"), "invoice");
+	assert.equal(helpers.hasSearchTerm("invoice IS:STARRED", "is:starred"), true);
+	assert.equal(helpers.hasSearchTerm("is:starredx", "is:starred"), false);
+	// Attachments has no chip: a typed has:attachment is part of the search itself.
+	assert.equal(helpers.withoutChipTerms("invoice has:attachment is:starred"), "invoice has:attachment");
 });
 
 test("the Inbox groups starred mail under Pinned and the rest under Primary, in list order", () => {

@@ -1,16 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import type { MouseEvent } from "react";
 import { primeMessageDetail } from "@/lib/messages/detail-cache";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import type { Message } from "@/hooks/types";
 import type { MessageNavigationState } from "./message-navigation-types";
+import { useOpenMessageHref } from "./client-message-open";
 
 export function useMessageNavigation(href: string, message: Message): MessageNavigationState {
 	const pathname = usePathname();
-	const router = useRouter();
+	const openHref = useOpenMessageHref();
 	const [progress, setProgress] = useState<number | null>(null);
 
 	if (useKeyChanged(pathname) && progress !== null) setProgress(100);
@@ -27,7 +28,7 @@ export function useMessageNavigation(href: string, message: Message): MessageNav
 		primeMessageDetail({ ...message, read: markRead || message.read });
 		setProgress(12);
 		try {
-			router.push(href);
+			openHref(href);
 		} catch {
 			setProgress(null);
 		}

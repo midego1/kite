@@ -29,5 +29,8 @@ wrangler.jsonc.example
 public/
 screenshots/
 
+# The inbox design proof of concept, kept byte-for-byte as handed over (docs/kite-inbox/HANDOFF.md)
+docs/kite-inbox/
+
 # Prose is not reformatted, to avoid churn in the docs
 *.md

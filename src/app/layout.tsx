@@ -7,6 +7,7 @@ import { sidebarBootstrapScript } from "@/components/sidebar-state-utils";
 import { themeBootstrapScript } from "@/components/theme-utils";
 import { appearanceBootstrapScript } from "@/components/appearance-preferences";
 import { foldPostureBootstrapScript } from "@/components/fold-posture-utils";
+import { inboxDesignBootstrapScript } from "@/components/inbox-design-utils";
 import { interfaceDirectionBootstrapScript } from "@/components/interface-direction-utils";
 import { assetRecoveryScript } from "@/components/asset-recovery-utils";
 import { bootTraceScript } from "@/components/boot-trace-utils";
@@ -14,9 +15,13 @@ import { reloadReturnBootstrapScript } from "@/components/reload-return-utils";
 import { getHomeBranding } from "./home-server-utils";
 import "./globals.css";
 
+// A preload from here goes out with every page, the public home page too, which draws its text in Fira Sans. So only
+// the mono font, which that page does use, is preloaded; the others are fetched when a page first draws text in them
+// (next/font's size-matched fallback holds their place), and every Font choice in Appearance still works.
 const geistSans = Geist({
 	variable: "--font-geist-sans",
 	subsets: ["latin"],
+	preload: false,
 });
 
 const geistMono = Geist_Mono({
@@ -27,17 +32,20 @@ const geistMono = Geist_Mono({
 const manrope = Manrope({
 	variable: "--font-manrope",
 	subsets: ["latin"],
+	preload: false,
 });
 
 const inter = Inter({
 	variable: "--font-inter",
 	subsets: ["latin"],
+	preload: false,
 });
 
 const kiteScript = Ms_Madi({
 	variable: "--font-kite-script",
 	subsets: ["latin"],
 	weight: "400",
+	preload: false,
 });
 
 const baseMetadata: Metadata = {
@@ -110,6 +118,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 				{/* After the theme, so the kite's return (reload-return-utils.ts) paints in the right colours from the first frame. */}
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: reloadReturnBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: appearanceBootstrapScript }} />
+				{/* After the appearance script: a chosen Font decides whether the glass design's own font is preloaded. */}
+				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: inboxDesignBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: foldPostureBootstrapScript }} />
 				<link rel="icon" href="/api/branding/icon"></link>
 			</head>

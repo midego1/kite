@@ -126,7 +126,7 @@ export default function WebhooksPage() {
 			) : !hooks?.length ? (
 				<EmptyState icon={WebhookIcon} title="No endpoints yet" description="Add one to start receiving events." />
 			) : (
-				<section className="divide-y divide-neutral-200 overflow-hidden rounded-xl border border-neutral-200 bg-white">
+				<section className="ui-card divide-y divide-neutral-200 overflow-hidden rounded-xl border border-neutral-200 bg-white">
 					{hooks.map((hook) => (
 						<div key={hook.id} className="px-5 py-6 sm:px-6">
 							<div className="flex flex-wrap items-start justify-between gap-4">
@@ -253,7 +253,7 @@ export default function WebhooksPage() {
 			)}
 
 			<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-				<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+				<DialogContent data-area="admin" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 					<DialogHeader>
 						<DialogTitle>Add endpoint</DialogTitle>
 						<DialogDescription>Failed deliveries retry automatically with exponential backoff.</DialogDescription>
@@ -283,7 +283,7 @@ export default function WebhooksPage() {
 							{pickable.map((event) => (
 								<label
 									key={event.value}
-									className="flex cursor-pointer items-center justify-between rounded-lg border border-neutral-200 px-3 py-2"
+									className="ui-setting-row flex cursor-pointer items-center justify-between rounded-lg border border-neutral-200 px-3 py-2"
 								>
 									<span>
 										<span className="block text-sm font-medium">{event.label}</span>

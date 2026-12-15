@@ -162,6 +162,18 @@ be active and owned by the admin creating the account. Duplicate addresses and c
 with existing mailboxes or aliases are rejected, including equivalent dot/plus variants.
 An alias shares its mailbox's delivery, message storage, and sending permissions.
 
+### Plus-addressing
+
+Mail to `name+anything@example.com` is delivered to the mailbox (or alias) `name@example.com`; dots in the name are
+ignored the same way. Nothing needs setting up: give out `name+shop@example.com` and filter on it with a mailbox rule.
+Because the tag tells the address apart, no new mailbox, alias or account name may contain `+`: creating one answers
+`400` with `"An address cannot contain +: mail to name+anything@ already reaches name@."`. Names created earlier
+with a `+` keep working.
+
+When a message arrives at a tagged address, Kite records it in a `Delivered-To:` field at the top of the stored
+message, so **Show original** (`GET /api/messages/{id}/original`) shows which address it was sent to even when its
+own To field does not (a Bcc or a mailing list). The To field itself is kept exactly as the sender wrote it.
+
 For backward compatibility, API/MCP requests that omit `useAllDomains` still default
 to `true`; pass `false` explicitly for primary-only or selected-alias accounts. The
 dashboard sends `false` unless the checkbox is enabled. This changes initial address
@@ -208,7 +220,7 @@ To send a reply that threads correctly in the recipient's client, pass the paren
 }
 ```
 
-`GET /api/messages/{id}/thread` (session auth) returns every stored message in the same conversation, oldest first, excluding drafts and trash. Drafts are private to their author (the user who saved them), in a shared mailbox too: every list, count, search and `/api/v1/messages` leaves out other users' drafts, and reading one by id (the message, its attachments, thread, original or metadata) answers 404. A draft leaves Drafts only by being sent or deleted: `POST /api/messages/bulk` with `trash` or `delete` deletes the caller's own drafts outright, whatever the caller's access to the mailbox, but only with `"deleteDrafts": true`: without it a selection holding drafts changes nothing and answers 409 `DRAFTS_NEED_CONFIRMATION` with their count in `drafts`, so a client can ask first. The response counts deleted drafts in `draftsDeleted`, and its `undo` never includes them. The endpoint refuses every other move of a draft, and any move or restore into `draft`, with 409 `DRAFT_MOVE_REFUSED` (or counts them in `draftsRefused` when other mail in the selection was moved); `POST /api/messages/{id}/status` does not take `draft`, and its `trash` deletes the caller's own draft at once. `GET /api/messages?group=thread` collapses a list to one row per conversation (its newest message matching the filter) and adds `threadCount`, `threadUnread` and `threadMessageIds`, the ids that row stands for within the current filter, so bulk actions can act on the whole conversation. The reader sends the open row's `threadMessageIds` the same way, so a move from it takes what the row stands for; when the open message's row is not loaded in the list (a link to a conversation further down than the list has loaded, or to mail the list does not show), the reader cannot know what the row stands for and sends the open message alone. For moves and `delete` the bulk response lists in `moved` the ids that really left their folder (refused, skipped and unreportable mail left out, unlike `undo`, which holds only restorable states).
+`GET /api/messages/{id}/thread` (session auth) returns every stored message in the same conversation, oldest first, excluding drafts and trash. With `?detail=1` (what the reader sends when it opens a message) it adds `opened`: `spoofedContact`, `sendState` when a send is pending or failed, `unsubscribeUrl` and `mailingList`, as `GET /api/messages/{id}` answers them, and `message`, the opened message itself, when the conversation leaves it out (a draft or trashed message in a conversation); the reader then needs only this one request. Drafts are private to their author (the user who saved them), in a shared mailbox too: every list, count, search and `/api/v1/messages` leaves out other users' drafts, and reading one by id (the message, its attachments, thread, original or metadata) answers 404. Templates (`status = "template"`) are private the same way, and never move to another status. A draft leaves Drafts only by being sent or deleted: `POST /api/messages/bulk` with `trash` or `delete` deletes the caller's own drafts outright, whatever the caller's access to the mailbox, but only with `"deleteDrafts": true`: without it a selection holding drafts changes nothing and answers 409 `DRAFTS_NEED_CONFIRMATION` with their count in `drafts`, so a client can ask first. The response counts deleted drafts in `draftsDeleted`, and its `undo` never includes them. The endpoint refuses every other move of a draft, and any move or restore into `draft`, with 409 `DRAFT_MOVE_REFUSED` (or counts them in `draftsRefused` when other mail in the selection was moved); `POST /api/messages/{id}/status` does not take `draft`, and its `trash` deletes the caller's own draft at once. `GET /api/messages?group=thread` collapses a list to one row per conversation (its newest message matching the filter) and adds `threadCount`, `threadUnread` and `threadMessageIds`, the ids that row stands for within the current filter, so bulk actions can act on the whole conversation. The reader sends the open row's `threadMessageIds` the same way, so a move from it takes what the row stands for; when the open message's row is not loaded in the list (a link to a conversation further down than the list has loaded, or to mail the list does not show), the reader cannot know what the row stands for and sends the open message alone. For moves and `delete` the bulk response lists in `moved` the ids that really left their folder (refused, skipped and unreportable mail left out, unlike `undo`, which holds only restorable states).
 
 `POST /api/messages/bulk` (session auth) with `action: "delete"` permanently removes the given messages, including their raw MIME and attachment objects, but only those already in Trash or Spam; others are skipped and counted in `skipped`. `POST /api/messages/empty` with `{ mailboxId, folder: "trash" | "spam" }` permanently deletes that folder's messages in batches of 100 and returns `{ deleted, remaining }`; call it again until `remaining` is 0. Both write an `email.delete` audit entry per message with `permanent: true`.
 
@@ -223,6 +235,51 @@ The dashboard composer accepts up to 10 attachments. An administrator sets the o
 
 The limits below apply to domains that send through Cloudflare. Resend and Amazon SES take attachments directly, within the same administrator limit. Cloudflare Email Sending limits the entire encoded message, including attachments, to 5 MiB for general recipients, or 25 MiB for verified destination addresses. To stay under the general limit, files over 3 MB and smaller files that would exceed the message budget are sent as R2 download links. The recipient can download them for 30 days; anyone with the link can access the file during that time, always as `application/octet-stream`. A link stops working early while its message is in Trash, Spam or the Screener, or while its mailbox, the message's owner or the mailbox's owner is disabled. The outgoing cap still applies to those files. Cloudflare also limits recipient count to 50, subject length to 998 characters, and headers to 16 KB.
 Incoming mail that exceeds the attachment count or 25 MB decoded attachment limit is rejected during delivery, so the sender's mail provider can report a delivery failure. Cloudflare Email Routing also limits the entire raw message to 25 MiB, including MIME encoding, and may reject it before Kite runs.
+
+### Bounced addresses
+
+Kite keeps a list per user of addresses that mail must not go to without asking (migration 0116, ported from the idea
+of upstream Mailflare #376). An address is added only from returned mail that arrives in a mailbox: a delivery status
+notification (RFC 3464) whose recipient failed for good (`Action: failed` with a `5.x.x` status), or a spam complaint
+(RFC 5965, `Feedback-Type: abuse`). The report must name the Message-ID of a message sent from that mailbox in the last
+30 days, and the address must be one of its recipients; it then lands on the list of the user who sent it. A report
+that is itself judged spam or fails DMARC is ignored. These checks limit forged reports but do not prevent them: anyone
+who received the message (a co-recipient) knows its Message-ID and its other recipients and can send a convincing
+bounce. A forged entry costs one confirmation per send and can be removed in Settings, and it never blocks mail
+outright. Nothing is read from provider webhooks.
+
+`POST /api/send` and `POST /api/v1/send` refuse a message to a listed address with HTTP 409:
+
+```json
+{
+  "error": "old.address@example.net has bounced or reported your mail as spam before. Confirm to send anyway.",
+  "code": "SUPPRESSED_RECIPIENT",
+  "addresses": ["old.address@example.net"]
+}
+```
+
+Send again with `confirmedSuppressed: ["old.address@example.net"]` (a form field on `/api/send`, repeated per address)
+to send anyway. The check runs again when a scheduled, undo-delayed or queued send is delivered, so an address added
+in the meantime fails that send with a message that says so; auto-replies skip listed addresses. JMAP
+`EmailSubmission/set` answers `invalidRecipients` with the addresses. The composer marks listed recipients and asks
+once before sending.
+
+Sends with no confirmation step are refused for a listed address: mail a module sends through Kite (Calendar
+invitations and updates, and the replies to an invitation accepted or declined from its card) fails with the same
+refusal, and the only way to send it is to remove the address in Settings first. Calendar asks before it saves:
+creating or changing an event (`POST /api/calendar/events`, `PATCH /api/calendar/events/{id}`) whose invitations
+would go to a listed guest answers the same 409 (`code` `SUPPRESSED_RECIPIENT`, `addresses`) and saves nothing, so
+no event is left behind with only some invitations sent. Email templates only fill the
+composer, which asks as usual. An AI draft's send review (`POST /api/agent/approvals`, `GET` of an approval) lists
+listed recipients in `suppressedRecipients`; confirming it (`POST /api/agent/approvals/{id}/confirm`) answers the 409
+above and leaves the approval pending, and confirming again with `{ "confirmedSuppressed": [...] }` sends it. The
+review dialog shows the addresses and offers **Send anyway**.
+
+`GET /api/suppressions` (session) lists the signed-in user's entries (`id`, `address`, `reason` `bounce` or
+`complaint`, `detail` such as the status code, `reportCount`, `createdAt`, `updatedAt`); before the migration it
+answers an empty list with `migrationPending: true`. `DELETE /api/suppressions?id=` removes one of the user's own
+entries (audit `suppression.removed`; 409 `MIGRATION_PENDING` before the migration). In the app this is
+**Settings → Bounced addresses**.
 
 ## JMAP
 
@@ -242,9 +299,15 @@ A request's `using` may name optional IETF extensions Kite does not implement, s
 
 `POST /api/auth/password-reset/request` with `{ email }` always answers `200 { ok: true }`; when the account exists and has a recovery email, a single-use link valid for 30 minutes is mailed there. `POST /api/auth/password-reset/confirm` with `{ token, password }` sets the password and signs the account out everywhere.
 
-When two-factor authentication is on, `POST /api/auth/login` returns `{ ok: true, mfaRequired: true, challengeToken }` instead of a session. `POST /api/auth/mfa/verify` with `{ challengeToken, code }` completes the sign-in; `code` is a 6-digit TOTP or one of the recovery codes. Challenges expire after 5 minutes. Enrolment, recovery codes and turning it off are under `/api/settings/mfa/*` (session auth) and always re-check the password.
+When two-factor authentication is on, `POST /api/auth/login` returns `{ ok: true, mfaRequired: true, challengeToken }` instead of a session. `POST /api/auth/mfa/verify` with `{ challengeToken, code }` completes the sign-in; `code` is a 6-digit TOTP or one of the recovery codes. Challenges expire after 5 minutes. Enrolment, recovery codes and turning it off are under `/api/settings/mfa/*` (session auth); turning it off needs the password and a code in the body, enrolment and new recovery codes a step-up proof (below).
 
-Passkeys (WebAuthn, [docs/passkeys.md](passkeys.md)): `POST /api/auth/passkey/options` returns `{ options }` for `navigator.credentials.get()` (base64url buffers, empty `allowCredentials`) and sets an httpOnly ceremony cookie; `POST /api/auth/passkey/verify` with `{ credential }` (the assertion with base64url buffers) opens a session like a login and never asks for a TOTP code. `GET /api/settings/passkeys` lists the signed-in user's passkeys as `{ available, passkeys }`. `POST /api/settings/passkeys/options` with `{ password }` or `{ code }` (a current TOTP) returns `{ ceremonyId, options }` for `navigator.credentials.create()`, `POST /api/settings/passkeys` with `{ ceremonyId, name, credential }` saves the passkey, and `DELETE /api/settings/passkeys/{id}` with `{ password }` or `{ code }` removes one. Challenges are single-use and expire after 5 minutes. Before the database update the ceremony and removal routes answer `503` with `code: "MIGRATION_PENDING"`, while `GET /api/settings/passkeys` answers `200` with `{ available: false, passkeys: [] }`. `DELETE /api/accounts/{id}/mfa` (account admins) with the admin's own `{ password }` or `{ code }` turns off TOTP, deletes the recovery codes and passkeys, signs the account out everywhere and emails its owner. A TOTP code is accepted once, whether at sign-in or for re-authentication. Redeeming a password reset link also removes the account's passkeys.
+### Step-up proof for sensitive changes
+
+A session alone cannot change how an account is reached or signed in to. Creating an API key, an MCP key or an app password, allowing an app on the MCP consent page, setting a new recovery or forwarding address, adding or removing a passkey, starting two-factor enrolment, making new recovery codes, and for admins setting another account's password or forwarding address, resetting its two-factor and transferring the primary admin role answer `403` with `{ error, code: "STEP_UP_REQUIRED", stepUp: { methods, secondFactor } }` unless the session confirmed it is the account holder in the last 10 minutes. `methods` lists what the account can use (`password`, `totp`, `passkey`); with `secondFactor: true` the password is not enough: a password change, adding or removing a passkey and new recovery codes while two-factor is on, and an admin's two-factor reset while the acting admin has two-factor on. Those routes also refuse a `password` in the body then and take only `{ code }`.
+
+`POST /api/auth/step-up` (session auth) takes `{ password }`, `{ code }` (a current TOTP) or `{ ceremonyId, credential }` (a passkey assertion; `POST /api/auth/step-up/passkey` returns `{ ceremonyId, options }` listing only your own passkeys) and answers `{ ok: true, method, expiresAt }` with an httpOnly cookie that counts for this session only. The web app asks for it in one dialog and resends the request. A password change, a reset link, turning two-factor on or off and an admin reset end every other session and every API key, MCP key, app password, connected MCP app and calendar link of the account, and with a new recovery address they also end every password reset link not used yet; the password and two-factor answers include `revoked: { sessions, apiKeys, apps, calendarLinks }`.
+
+Passkeys (WebAuthn, [docs/passkeys.md](passkeys.md)): `POST /api/auth/passkey/options` returns `{ options }` for `navigator.credentials.get()` (base64url buffers, empty `allowCredentials`) and sets an httpOnly ceremony cookie; `POST /api/auth/passkey/verify` with `{ credential }` (the assertion with base64url buffers) opens a session like a login and never asks for a TOTP code. `GET /api/settings/passkeys` lists the signed-in user's passkeys as `{ available, passkeys }`. `POST /api/settings/passkeys/options` with a step-up proof (or `{ password }` or `{ code }`, a current TOTP) returns `{ ceremonyId, options }` for `navigator.credentials.create()`, `POST /api/settings/passkeys` with `{ ceremonyId, name, credential }` saves the passkey, and `DELETE /api/settings/passkeys/{id}` with the same proof removes one. Challenges are single-use and expire after 5 minutes. Before the database update the ceremony and removal routes answer `503` with `code: "MIGRATION_PENDING"`, while `GET /api/settings/passkeys` answers `200` with `{ available: false, passkeys: [] }`. `DELETE /api/accounts/{id}/mfa` (account admins) with the admin's own step-up proof, `{ password }` or `{ code }` turns off TOTP, deletes the recovery codes, passkeys and API keys, signs the account out everywhere and emails its owner. A TOTP code is accepted once, whether at sign-in or for re-authentication. Redeeming a password reset link also removes the account's passkeys.
 
 ## Searching
 

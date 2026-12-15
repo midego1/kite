@@ -1,7 +1,9 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
-import { apiContext, apiSignIn, deliverInbound, signIn, uniqueToken } from "./support/helpers";
+import { apiContext, apiSignIn, confirmIdentity, deliverInbound, signIn, uniqueToken } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
+
+const PLUS_TAG_ERROR = "An address cannot contain +: mail to name+anything@ already reaches name@.";
 
 const PASSWORD = "access-control-password-123";
 
@@ -121,9 +123,15 @@ test("an alias cannot take an address that already delivers to another mailbox",
 	expect(target).toBeDefined();
 
 	// Inbound mail ignores dots and +tags, so these all reach the shared mailbox already.
-	for (const localPart of [shared, `te.am${token}`, `${shared}+x`]) {
+	for (const localPart of [shared, `te.am${token}`]) {
 		const response = await admin.post(`/api/mailboxes/${target.id}/aliases`, { data: { domainId: domain, localPart } });
 		expect(response.status(), localPart).toBe(409);
+	}
+	// A + is a tag (name+tag@ reaches name@), so no new alias may hold one, whatever it would collide with.
+	for (const localPart of [`${shared}+x`, `new${token}+x`]) {
+		const response = await admin.post(`/api/mailboxes/${target.id}/aliases`, { data: { domainId: domain, localPart } });
+		expect(response.status(), localPart).toBe(400);
+		expect(await response.json()).toEqual({ error: PLUS_TAG_ERROR });
 	}
 
 	const free = await admin.post(`/api/mailboxes/${target.id}/aliases`, {
@@ -145,9 +153,14 @@ test("a mailbox cannot be created with an address that already delivers to anoth
 
 	// Inbound mail ignores dots and +tags, so a second mailbox at any of these would be unreachable: whichever
 	// mailbox a query happens to list first would receive mail meant for the other, silently.
-	for (const localPart of [shared, `te.am${token}`, `${shared}+x`]) {
+	for (const localPart of [shared, `te.am${token}`]) {
 		const response = await admin.post("/api/mailboxes", { data: { domainId: domain, localPart, type: "shared" } });
 		expect(response.status(), localPart).toBe(409);
+	}
+	for (const localPart of [`${shared}+x`, `new${token}+x`]) {
+		const response = await admin.post("/api/mailboxes", { data: { domainId: domain, localPart, type: "shared" } });
+		expect(response.status(), localPart).toBe(400);
+		expect(await response.json()).toEqual({ error: PLUS_TAG_ERROR });
 	}
 
 	const free = await admin.post("/api/mailboxes", {
@@ -186,6 +199,7 @@ test("JMAP delegates without full access cannot change, delete or rename shared 
 
 	const mate = await apiSignIn(`${username}@${DOMAIN}`, PASSWORD);
 	const own = await ownMailbox(mate, `${username}@${DOMAIN}`);
+	await confirmIdentity(mate);
 	const { key } = await json<{ key: string }>(
 		await mate.post("/api/api-keys", {
 			data: { name: `jmap ${token}`, scopes: ["jmap"], mailboxIds: [sharedId, own.id] },

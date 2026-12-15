@@ -5,7 +5,23 @@ import type { CommandParamField, CommandParamValues, ModuleId } from "@/lib/modu
 import type { ModuleSearchSection } from "@/lib/search/module-search-types";
 
 export type PaletteCategoryId =
-	"all" | "pages" | "messages" | "contacts" | "actions" | "settings" | `module:${ModuleId}`;
+	| "all"
+	/** The checked rows and the open message, listed first while there is one. */
+	| "selection"
+	| "message"
+	| "pages"
+	| "messages"
+	| "contacts"
+	| "actions"
+	| "settings"
+	| `module:${ModuleId}`;
+
+export type PaletteParamField = CommandParamField & {
+	/** Words for the field instead of its name. */
+	label?: string;
+	inputType?: "text" | "datetime-local";
+	initialValue?: string;
+};
 
 export type PaletteIcon = React.ComponentType<{ className?: string }>;
 
@@ -27,7 +43,16 @@ export type PaletteItem = {
 	icon?: PaletteIcon;
 	shortcut?: string;
 	/** Values the palette asks for before running; none means it runs on selection. */
-	params?: CommandParamField[];
+	params?: PaletteParamField[];
+	/** More words the search matches. */
+	keywords?: string[];
+	/** Choosing the row lists these instead of running it. */
+	children?: PaletteItem[];
+	/**
+	 * Runs once the palette has closed and given focus back, for an action that opens something over the page or
+	 * moves focus itself.
+	 */
+	afterClose?: boolean;
 	/** Returns a message when the item could not run, which the palette shows instead of closing. */
 	perform: (values?: CommandParamValues) => void | string | Promise<void | string>;
 };

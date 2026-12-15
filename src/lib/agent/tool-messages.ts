@@ -1,8 +1,10 @@
-import { and, eq, ne, or } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
+import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
+import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import type { AgentToolContext } from "./types";
 import { mailboxAiOff } from "./mailbox-ai";
 import { MAILBOX_AI_OFF_TOOL_TEXT } from "./mailbox-ai-utils";
@@ -52,11 +54,7 @@ async function refuseAiOffMessage(context: AgentToolContext, messageId: string):
 		.select({ mailboxId: messages.mailboxId })
 		.from(messages)
 		.where(
-			and(
-				eq(messages.id, messageId),
-				ne(messages.status, SCREENING_STATUS),
-				or(ne(messages.status, "draft"), eq(messages.userId, context.user.id)),
-			),
+			and(eq(messages.id, messageId), ne(messages.status, SCREENING_STATUS), visibleDraftsCondition(context.user.id)),
 		)
 		.limit(1);
 	if (!row?.mailboxId || row.mailboxId === context.mailboxId) return;
@@ -71,7 +69,7 @@ export async function ownMessage(context: AgentToolContext, messageId: string, n
 		.from(messages)
 		.where(and(eq(messages.id, messageId), eq(messages.mailboxId, context.mailboxId)))
 		.limit(1);
-	if (!row || row.status === SCREENING_STATUS || (row.status === "draft" && row.userId !== context.user.id)) {
+	if (!row || row.status === SCREENING_STATUS || isHiddenDraft(row, context.user.id)) {
 		if (!row) await refuseAiOffMessage(context, messageId);
 		throw new Error(notFoundMessage);
 	}

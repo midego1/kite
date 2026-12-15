@@ -42,7 +42,7 @@ export function InstructionFields({
 						<textarea
 							id={id}
 							name={id}
-							className="mt-2 min-h-24 w-full rounded-xl border border-neutral-200 bg-white p-2 text-sm outline-none focus:border-blue-400 disabled:opacity-60"
+							className="ui-field mt-2 min-h-24 w-full rounded-xl border border-neutral-200 bg-white p-2 text-sm outline-none focus:border-blue-400 disabled:opacity-60"
 							value={values[field.key]}
 							disabled={locked}
 							aria-invalid={over}

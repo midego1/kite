@@ -10,7 +10,7 @@ export function summaryUrl(messageId: string, scope: SummaryScope, language: str
 	return `/api/messages/${encodeURIComponent(messageId)}/summary?${params}`;
 }
 
-/** Whether the Summarize button is shown: the message can be summarised here and the table exists. */
+/** Whether Summarize is offered: the message can be summarised here and the table exists. */
 export function canSummarize(state: SummaryState | null): boolean {
 	return !!state?.eligible && !state.migrationPending;
 }
@@ -45,7 +45,7 @@ export async function summaryError(
 /** The per-minute AI request limit's window: a refusal for it lifts after this long (a spend cap lifts at 00:00 UTC). */
 const RATE_LIMIT_RESET_MS = 60_000;
 
-/** How long the Summarize button stays off after a 429 with this error code, or null when it stays off for the page. */
+/** How long Summarize stays off after a 429 with this error code, or null when it stays off for the page. */
 export function blockedResetMs(code: string | null | undefined): number | null {
 	return code === "rate_limited" ? RATE_LIMIT_RESET_MS : null;
 }

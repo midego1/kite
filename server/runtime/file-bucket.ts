@@ -4,6 +4,7 @@ import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "nod
 import { dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
+import { assertPlainObjectKey } from "../../src/lib/storage/object-key-utils";
 import { entrySortKey, listLimit, listStart, mayHoldKeys } from "./file-bucket-utils";
 
 /**
@@ -110,6 +111,8 @@ export class FileBucket {
 	}
 
 	private pathFor(key: string) {
+		// `join` resolves `.` and `..`, which would let a key built from input reach another key under the root.
+		assertPlainObjectKey(key);
 		return assertInside(this.root, join(this.root, key));
 	}
 

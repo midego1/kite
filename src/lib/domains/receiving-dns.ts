@@ -106,3 +106,13 @@ export async function removeMx(
 
 export const isInboundSmtpMx = (content: string) =>
 	/inbound-smtp\.[a-z0-9-]+\.amazonaws\.com\.?$/i.test(content.trim());
+
+/** Resend's own receiving host, `receive-<region>.forge.rmta.net` (upstream Mailflare #323). */
+const isResendForgeMx = (content: string) => /^receive-[a-z0-9-]+\.forge\.rmta\.net\.?$/i.test(content.trim());
+
+/** Resend's inbound MX: the SES-shaped host it used first, or its own receiving host. */
+export const isResendInboundMx = (content: string) => isInboundSmtpMx(content) || isResendForgeMx(content);
+
+/** The record of a Resend domain that is its receiving MX: labelled "Receiving" by Resend, or by its host. */
+export const isResendReceivingRecord = (record: { type: string; value: string; record?: string }) =>
+	record.type === "MX" && (record.record === "Receiving" || isResendInboundMx(record.value));

@@ -247,36 +247,117 @@ export async function finishPasskeySignIn(
 		if (!credential.response.userHandle || credential.response.userHandle !== userHandleFor(stored.userId))
 			return { ok: false, status: 401, error: passkeyErrorMessage("malformed"), code: "user_handle_mismatch" };
 
-		const rp = relyingParty(env.APP_URL, request.url);
-		let verified;
-		try {
-			verified = await verifyAssertion({
-				clientDataJSON: bytes(credential.response.clientDataJSON),
-				authenticatorData: bytes(credential.response.authenticatorData),
-				signature: bytes(credential.response.signature),
-				publicKey: stored.publicKey,
-				storedSignCount: stored.signCount,
-				expectedChallenge: challenge,
-				expectedOrigin: rp.origin,
-				expectedRpId: rp.id,
-			});
-		} catch (error) {
-			return failure(error, "sign-in", 401);
-		}
+		const verified = await verifyStoredAssertion(env, request, stored, challenge, credential, "sign-in");
+		if (!verified.ok) return verified;
 		const user = await findUser(db, eq(users.id, stored.userId));
 		if (!user || user.disabled) return { ok: false, status: 403, error: "Account disabled", code: "disabled" };
-
-		// Only move the counter forward, so two racing sign-ins cannot wind it back.
-		await db
-			.update(passkeys)
-			.set({ signCount: verified.signCount, backedUp: verified.backedUp, lastUsedAt: new Date() })
-			.where(
-				verified.signCount > 0
-					? and(eq(passkeys.id, stored.id), lt(passkeys.signCount, verified.signCount))
-					: eq(passkeys.id, stored.id),
-			);
 		return { ok: true, value: { userId: user.id, passkeyId: stored.id, passkeyName: stored.name } };
 	});
+}
+
+/**
+ * Options for a step-up proof with a passkey: the signed-in user's own passkeys, with a challenge bound to the user and
+ * the session asking, so it can neither sign anyone in nor prove anything for another session.
+ */
+export async function beginPasskeyStepUp(
+	env: CloudflareEnv,
+	request: Request,
+	userId: string,
+	sessionToken: string,
+): Promise<PasskeyResult<{ ceremonyId: string; options: PasskeyRequestOptionsJson }>> {
+	return guard(async () => {
+		const rows = await getDb(env)
+			.select({ credentialId: passkeys.credentialId, transports: passkeys.transports })
+			.from(passkeys)
+			.where(eq(passkeys.userId, userId));
+		if (!rows.length) return { ok: false, status: 400, error: "This account has no passkey", code: "no_passkeys" };
+		const rp = relyingParty(env.APP_URL, request.url);
+		const { token, challenge } = await createPasskeyChallenge(env, { purpose: "authenticate", userId, sessionToken });
+		return {
+			ok: true,
+			value: {
+				ceremonyId: token,
+				options: {
+					challenge,
+					rpId: rp.id,
+					timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
+					userVerification: "required",
+					allowCredentials: rows.map((row) => ({
+						type: "public-key" as const,
+						id: row.credentialId,
+						...(row.transports ? { transports: sanitizeTransports(JSON.parse(row.transports)) } : {}),
+					})),
+				},
+			},
+		};
+	});
+}
+
+/** Verifies a step-up assertion: one of the user's own passkeys, answering this session's challenge. */
+export async function finishPasskeyStepUp(
+	env: CloudflareEnv,
+	request: Request,
+	userId: string,
+	sessionToken: string,
+	ceremonyId: string,
+	credential: AuthenticationCredentialJson,
+): Promise<PasskeyResult<{ passkeyName: string }>> {
+	return guard(async () => {
+		const challenge = await consumePasskeyChallenge(env, ceremonyId, { purpose: "authenticate", userId, sessionToken });
+		if (!challenge)
+			return { ok: false, status: 401, error: passkeyErrorMessage("challenge_mismatch"), code: "expired" };
+		if (credential.id !== credential.rawId)
+			return { ok: false, status: 400, error: passkeyErrorMessage("malformed"), code: "malformed" };
+		const [stored] = await getDb(env)
+			.select()
+			.from(passkeys)
+			.where(and(eq(passkeys.credentialId, credential.id), eq(passkeys.userId, userId)))
+			.limit(1);
+		if (!stored)
+			return { ok: false, status: 401, error: "That passkey is not one of yours here.", code: "unknown_credential" };
+		if (credential.response.userHandle && credential.response.userHandle !== userHandleFor(userId))
+			return { ok: false, status: 401, error: passkeyErrorMessage("malformed"), code: "user_handle_mismatch" };
+		const verified = await verifyStoredAssertion(env, request, stored, challenge, credential, "step-up");
+		if (!verified.ok) return verified;
+		return { ok: true, value: { passkeyName: stored.name } };
+	});
+}
+
+/** Checks the signature against the stored key and moves its counter forward. */
+async function verifyStoredAssertion(
+	env: CloudflareEnv,
+	request: Request,
+	stored: typeof passkeys.$inferSelect,
+	challenge: string,
+	credential: AuthenticationCredentialJson,
+	stage: "sign-in" | "step-up",
+): Promise<PasskeyResult<null>> {
+	const rp = relyingParty(env.APP_URL, request.url);
+	let verified;
+	try {
+		verified = await verifyAssertion({
+			clientDataJSON: bytes(credential.response.clientDataJSON),
+			authenticatorData: bytes(credential.response.authenticatorData),
+			signature: bytes(credential.response.signature),
+			publicKey: stored.publicKey,
+			storedSignCount: stored.signCount,
+			expectedChallenge: challenge,
+			expectedOrigin: rp.origin,
+			expectedRpId: rp.id,
+		});
+	} catch (error) {
+		return failure(error, stage, 401);
+	}
+	// Only move the counter forward, so two racing sign-ins cannot wind it back.
+	await getDb(env)
+		.update(passkeys)
+		.set({ signCount: verified.signCount, backedUp: verified.backedUp, lastUsedAt: new Date() })
+		.where(
+			verified.signCount > 0
+				? and(eq(passkeys.id, stored.id), lt(passkeys.signCount, verified.signCount))
+				: eq(passkeys.id, stored.id),
+		);
+	return { ok: true, value: null };
 }
 
 function capMessage(): string {

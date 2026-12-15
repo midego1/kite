@@ -176,7 +176,7 @@ export default function SesSendingConfig({
 					{view.records.map((record) => (
 						<li
 							key={record.name}
-							className="grid gap-1 rounded-lg bg-white px-3 py-2 sm:grid-cols-[4rem_minmax(8rem,18rem)_minmax(0,1fr)]"
+							className="ui-setting-row grid gap-1 rounded-lg bg-white px-3 py-2 sm:grid-cols-[4rem_minmax(8rem,18rem)_minmax(0,1fr)]"
 						>
 							<span className="font-medium">{record.type}</span>
 							<span className="break-all">{record.name}</span>

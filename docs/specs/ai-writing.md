@@ -283,7 +283,7 @@ The task line, not the model, decides what kind of change is made, and the custo
 
 Composer requests resolve the provider and model on every request through a new `selectInteractiveModel(env, modelId)` (`src/lib/agent/interactive-model.ts`): `getAgentEnabled`, then `getAgentModel`, then the external-provider opt-in, so switching the provider, turning the assistant off or withdrawing the opt-in applies to the next request, including Try again.
 
-**Composer requests require the external-provider opt-in** (decision 1): with a `compatible` provider (Anthropic, OpenAI-compatible presets, custom), a request runs only while the primary admin's `agentExternalAutoReadAllowed` is on, checked again on every request, as `selectAutoReadModel` does for automatic reading. Without it the button is hidden and the route answers 403 `external_provider_not_allowed`. Workers AI needs no opt-in. Because the switch now covers more than automatic reading, its label in the install-wide settings becomes **Allow an external AI provider for automatic reading, the composer and summaries** (same column, no migration). The same rule applies to every AI feature in the sibling specs: the Summarize button and its translation ([thread summaries](thread-summaries.md)), one-line summaries, embeddings and search queries with a non-Cloudflare provider ([semantic search](semantic-search.md)) and the [assistant by email](assistant-by-email.md).
+**Composer requests require the external-provider opt-in** (decision 1): with a `compatible` provider (Anthropic, OpenAI-compatible presets, custom), a request runs only while the primary admin's `agentExternalAutoReadAllowed` is on, checked again on every request, as `selectAutoReadModel` does for automatic reading. Without it the button is hidden and the route answers 403 `external_provider_not_allowed`. Workers AI needs no opt-in. Because the switch now covers more than automatic reading, its label in the install-wide settings becomes **Allow an external AI provider for automatic reading, the composer and summaries** (same column, no migration). The same rule applies to every AI feature in the sibling specs: Summarize and its translation ([thread summaries](thread-summaries.md)), one-line summaries, embeddings and search queries with a non-Cloudflare provider ([semantic search](semantic-search.md)) and the [assistant by email](assistant-by-email.md).
 
 **Follow-up, not in this milestone:** chat sends mail content to the same provider and does not check the opt-in today. It should be aligned the same way later, through `selectInteractiveModel`, with a CHANGELOG note, since installs that use chat with an external provider would need the admin to turn the switch on.
 
@@ -298,7 +298,7 @@ Three new columns on `mailbox_agent_settings` (migration 0069), next to the exis
 | `instructions` (exists) | **General instructions (all tasks)** | 4,000 characters | Chat, automatic reply drafts, triage, composer, summaries (as today, plus the new ones) |
 | `chat_instructions` | **Chat** | 2,000 | `agentSystemPrompt` |
 | `draft_instructions` | **Drafting and composer** | 2,000 | `buildReplyDraftPrompt` (legacy auto-draft and triage reply suggestions), `draft_email`/`draft_reply`/`edit_draft` in chat (as a paragraph that applies only to draft bodies), the composer |
-| `summary_instructions` | **Summaries** | 2,000 | The Summarize button and one-line summaries of [thread summaries](thread-summaries.md) |
+| `summary_instructions` | **Summaries** | 2,000 | Summarize and one-line summaries of [thread summaries](thread-summaries.md) |
 
 All are `text NOT NULL DEFAULT ''`. Triage keeps using only `instructions`, so its prompt does not change.
 
@@ -306,7 +306,7 @@ Who edits: users with `canManage` on the mailbox, through the existing `PUT /api
 
 **Personal instructions** (decision 3) sit next to them: the same four fields for each user, stored in `user_ai_settings` (migration 0069) as `instructions`, `chat_instructions`, `draft_instructions` and `summary_instructions`, `text NOT NULL DEFAULT ''`, 2,000 characters each. Each user edits their own through `PATCH /api/settings/assistant` (`instructions: { general, chat, draft, summary }`); they apply in every mailbox the user works in and nobody else can read them, admins included.
 
-Whose personal fields a request uses: chat, the chatting user; the composer, the composing user; automatic reply drafts (legacy auto-draft and triage reply suggestions), the mailbox's reviewer; the Summarize button, the user who clicked (section 4.3 of [thread summaries](thread-summaries.md) keys its cache by them). Background requests that serve the whole mailbox (triage, one-line summaries) use only the mailbox fields.
+Whose personal fields a request uses: chat, the chatting user; the composer, the composing user; automatic reply drafts (legacy auto-draft and triage reply suggestions), the mailbox's reviewer; Summarize, the user who asked (section 4.3 of [thread summaries](thread-summaries.md) keys its cache by them). Background requests that serve the whole mailbox (triage, one-line summaries) use only the mailbox fields.
 
 ### 6.2 Placement and safety
 

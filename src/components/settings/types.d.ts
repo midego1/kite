@@ -1,3 +1,5 @@
+import type { RevokedAccess } from "@/lib/auth/step-up-utils";
+
 export type ProfileFormProps = {
 	initialName: string;
 	initialResetEmail: string;
@@ -41,6 +43,8 @@ export type MfaEnrollmentResponse = {
 
 export type MfaRecoveryCodesResponse = {
 	recoveryCodes?: string[];
+	/** On turning two-factor on: what the change ended. */
+	revoked?: RevokedAccess;
 	error?: unknown;
 };
 
@@ -82,6 +86,7 @@ export type MailboxAutoReplyResponse = {
 };
 
 export type ChangePasswordResponse = {
+	revoked?: RevokedAccess;
 	error?: unknown;
 };
 

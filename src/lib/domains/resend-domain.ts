@@ -9,14 +9,14 @@ import {
 	updateResendCapabilities,
 	verifyResendDomain,
 } from "@/lib/email/resend-api";
-import { isInboundSmtpMx } from "@/lib/domains/receiving-dns";
+import { isResendReceivingRecord } from "@/lib/domains/receiving-dns";
 import type { ResendDomain, ResendDomainRecord } from "@/lib/email/resend-api-types";
 import type { DomainRow } from "@/lib/domains/types";
 import type { ResendDomainView } from "@/lib/domains/resend-domain-types";
 
 /** Records for sending only; the apex MX for receiving belongs to the receiving setup. */
 const sendingRecords = (records: ResendDomainRecord[] | undefined) =>
-	(records ?? []).filter((record) => !(record.type === "MX" && isInboundSmtpMx(record.value)));
+	(records ?? []).filter((record) => !isResendReceivingRecord(record));
 
 function toView(domain: ResendDomain | null, zoneManaged: boolean, missingDns: number | null = null): ResendDomainView {
 	return {

@@ -128,9 +128,17 @@ export type FolderCount = {
 
 export type MailboxCount = {
 	mailboxId: string;
+	/** Every message of the mailbox outside the Screener, in any folder. */
 	total: number;
 	unread: number;
+	/** Inbox total. */
 	inbox: number;
+	/**
+	 * The same numbers as the top-level `folders`, for this mailbox alone, only for the folders asked for with
+	 * `?breakdown=` (absent otherwise). Sparse: a folder the mailbox has no mail in is left out, so read it with
+	 * `mailboxFolderCount` (`src/lib/mailboxes/mailbox-counts-utils.ts`). Drafts are the user's own.
+	 */
+	folders?: Partial<Record<MessageFolder, FolderCount>>;
 };
 
 export type MessageCounts = {
@@ -141,4 +149,6 @@ export type MessageCounts = {
 
 export type MessageCountsDelta = {
 	inboxUnreadDelta?: number;
+	/** The same change split by mailbox, for the per-mailbox Inbox counts. */
+	mailboxInboxUnreadDeltas?: Record<string, number>;
 };

@@ -1,12 +1,12 @@
 # Translations
 
-Kite's interface is available in English and Dutch, with Arabic as an opt-in draft. Pick one under **Language** in the account menu. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
+Kite's interface is available in English and Dutch, with Arabic as an opt-in draft. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
 
 **Automatic** takes Dutch from a browser set to Dutch and uses English otherwise. Arabic has not been reviewed by a native speaker yet, so Automatic never picks it: you get it only by choosing العربية. Once it has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
 
 **Direction** on Automatic follows the interface language: right to left when Arabic is the chosen language, left to right otherwise. An explicit Left to right or Right to left always wins.
 
-Translated so far: the sidebar, the account menu, the mailbox tour, the message list, the reader's toolbar and menus, the composer and the panel shown when no message is open. Still English: Settings, Admin, the modules' own pages, the command palette, the keyboard shortcuts help, the assistant panel and error messages that come from the server.
+Translated so far: the sidebar, the account menu, the mailbox tour, the message list, the reader's toolbar and menus, the composer, the panel shown when no message is open, the command palette's commands for an email, a selection and the display settings, the skip link, the phone tab bar, and the Layout section of Settings → Appearance. Still English: the rest of Settings, Admin, the modules' own pages, the rest of the command palette, the keyboard shortcuts help, the assistant panel and error messages that come from the server.
 
 Pages anyone can open without an account (the home page, sign-in and setup, `/book`, `/c` and public Drive links at `/d`) stay English and left to right whatever the language setting says, until they are translated. An explicit Direction on this browser still applies there.
 
@@ -42,4 +42,4 @@ Translate what people read, not what goes into mail or what the server stores: s
 2. Add the code to `InterfaceLanguage` (`src/lib/i18n/i18n-types.d.ts`) and `LayoutInterfaceLanguage` (`src/lib/preferences/layout-types.d.ts`), the language with its own name to `INTERFACE_LANGUAGES` (`src/lib/i18n/language-utils.ts`), and a loader to `CATALOG_LOADERS` (`src/lib/i18n/catalogs.ts`).
 3. Add the code to the list in `tests/i18n.test.mjs`. A right-to-left language is recognised by `isRtlLanguage` and mirrors on its own. Set `automatic: true` only once a native speaker has reviewed the translation.
 4. Add its column to the glossary, and say in this page whether a native speaker has reviewed it.
-5. Run `node --test tests/i18n.test.mjs`, then try it in the account menu.
+5. Run `node --test tests/i18n.test.mjs`, then try it under **Settings → Appearance**.

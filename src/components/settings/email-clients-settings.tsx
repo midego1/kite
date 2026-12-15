@@ -61,7 +61,7 @@ export function EmailClientsSettings() {
 				}
 			>
 				{key ? (
-					<div className="space-y-3 rounded-lg bg-neutral-50 p-4">
+					<div className="settings-inset space-y-3 rounded-lg bg-neutral-50 p-4">
 						<Field label="Server" value={server} onCopy={copy} copied={copied} />
 						<Field label="Username" value="any value" onCopy={copy} copied={copied} />
 						<Field label="Password (API key)" value={key} onCopy={copy} copied={copied} mono />
@@ -168,7 +168,7 @@ function Field({
 		<div className="flex items-center gap-3">
 			<span className="w-36 shrink-0 text-xs font-medium uppercase tracking-wide text-neutral-500">{label}</span>
 			<code
-				className={`min-w-0 flex-1 truncate rounded-md bg-white px-2 py-1 text-sm ${mono ? "font-mono" : "font-sans"}`}
+				className={`settings-code min-w-0 flex-1 truncate rounded-md bg-white px-2 py-1 text-sm ${mono ? "font-mono" : "font-sans"}`}
 			>
 				{value}
 			</code>

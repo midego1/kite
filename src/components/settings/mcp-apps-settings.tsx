@@ -101,7 +101,7 @@ export function McpAppsSettings() {
 					<List>
 						{apps.map((app) => (
 							<ListRow key={app.id} className="px-4 py-3" data-mcp-app={app.id}>
-								<span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
+								<span className="settings-tile flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
 									<PlugZap className="h-4 w-4" />
 								</span>
 								<span className="min-w-0 flex-1 space-y-1">

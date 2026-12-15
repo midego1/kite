@@ -3,12 +3,14 @@ import Link from "next/link";
 import type { DragEvent, MouseEvent } from "react";
 import { useEffect, useState } from "react";
 
-import { cn } from "@/lib/utils";
+import { cn, isActiveNavPath } from "@/lib/utils";
 import { usePathname, useRouter } from "next/navigation";
 import { getMessageDragData } from "@/lib/messages/drag-utils";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useSelectedMailbox } from "./mailbox-provider";
 import { useSidebar } from "./sidebar-state";
+import { useGlass } from "./glass/use-glass-inbox";
+import { railTint } from "./glass/rail-utils";
 import { useCompose } from "./compose/compose-context";
 import { Tooltip } from "./ui/tooltip";
 import { preloadMailboxPage } from "./components-nav-utils";
@@ -23,7 +25,7 @@ import {
 
 /** The route decides, unless the link says (a link with a search in its address cannot be told from the route). */
 function isNavLinkActive(link: NavLink, pathname: string): boolean {
-	return link.active ?? (pathname === link.href || pathname.startsWith(`${link.href}/`));
+	return link.active ?? (!!link.href && isActiveNavPath(pathname, link.href));
 }
 
 /** A plain click runs the link's own handler; a click that opens it elsewhere (Cmd, Ctrl, Shift, Alt) does not. */
@@ -41,10 +43,16 @@ function changesRoute(link: NavLink, active: boolean, pathname: string, event: M
 	return !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
 }
 
-/** Only a link that says it is the current place marks itself; the others keep the markup they always had. */
-function ariaCurrentOf(link: NavLink): "page" | undefined {
-	return link.active ? "page" : undefined;
+/**
+ * A link that says it is the current place marks itself; the others keep the markup they always had. In the glass
+ * design every current link does, since its look hangs on it.
+ */
+function ariaCurrentOf(link: NavLink, active: boolean, glass: boolean): "page" | undefined {
+	return link.active || (glass && active) ? "page" : undefined;
 }
+
+/** What `glass.css` finds a menu item by; the icon rail's items have no inset. */
+const navItemData = (minimal: boolean) => ({ "data-nav-item": "", "data-nav-inset": minimal ? undefined : "" });
 
 type Props = {
 	link: NavLink;
@@ -59,6 +67,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const { openComposer } = useCompose();
 	const { mailboxScope } = useSelectedMailbox();
 	const { minimal, setMobileOpen } = useSidebar();
+	const glass = useGlass();
 	const [dragOver, setDragOver] = useState(false);
 	const [navigationProgress, setNavigationProgress] = useState<number | null>(null);
 
@@ -86,6 +95,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const Icon = link.icon;
 	if (!Icon) return null;
 	const active = isNavLinkActive(link, pathname);
+	const iconColor = minimal ? link.railIconColor : link.iconColor;
 	const classes = cn(
 		"flex h-9 items-center gap-3 rounded-lg text-sm text-neutral-700 transition-colors",
 		// The rail keeps its 40px squares on a narrow window; only the phone sheet (never minimal) grows its rows.
@@ -126,6 +136,8 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 					openComposer();
 				}}
 				className={cn(!minimal && "ms-3", classes)}
+				{...navItemData(minimal)}
+				data-rail-primary={link.primary ? "" : undefined}
 				// "Compose" stays in the name, which is what the shortcut help, tests and screen reader users know.
 				aria-label={t("Compose new email")}
 				{...dropProps}
@@ -137,7 +149,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 				/>
 				{!minimal && <span>{link.label}</span>}
 				{!minimal && typeof link.count === "number" && link.count > 0 && (
-					<span className="ms-auto me-1 text-xs font-medium tabular-nums text-neutral-500">
+					<span data-nav-count="" className="ms-auto me-1 text-xs font-medium tabular-nums text-neutral-500">
 						{link.count > 99 ? "99+" : link.count}
 					</span>
 				)}
@@ -179,19 +191,22 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	const navLink = (
 		<Link
 			href={link.href}
+			// No prefetch on sight: a mail folder warms on intent (preload), and the other links are seldom followed.
+			prefetch={false}
 			onClick={navigate}
 			onPointerEnter={preload}
 			onPointerDown={preload}
 			onFocus={preload}
 			aria-label={minimal ? link.label : undefined}
 			title={link.title}
-			aria-current={ariaCurrentOf(link)}
+			aria-current={ariaCurrentOf(link, active, glass)}
+			{...navItemData(minimal)}
 			className={cn(!minimal && "ms-3 px-3", classes)}
 			{...dropProps}
 		>
 			<Icon
 				// className={minimal ? "h-4 w-4" : "h-5 w-5"}
-				style={{ color: minimal ? link.railIconColor : link.iconColor }}
+				style={{ color: glass ? railTint(iconColor) : iconColor }}
 				size={minimal ? RAIL_ICON_SIZE : 16}
 				className={cn(!minimal && "max-md:h-5 max-md:w-5", wrap && !minimal && "mt-0.5 shrink-0", iconClassName)}
 			/>
@@ -209,6 +224,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 			)}
 			{!minimal && typeof link.count === "number" && link.count > 0 && (
 				<span
+					data-nav-count=""
 					className={cn(
 						// Counts are right-aligned and muted, as in Zero's sidebar.
 						"ms-auto me-0.5 text-xs font-medium tabular-nums text-neutral-500",

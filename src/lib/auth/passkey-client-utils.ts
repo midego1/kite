@@ -51,7 +51,15 @@ export function toCreationOptions(json: PasskeyCreationOptionsJson): PublicKeyCr
 }
 
 export function toRequestOptions(json: PasskeyRequestOptionsJson): PublicKeyCredentialRequestOptions {
-	return { ...json, challenge: buffer(json.challenge), allowCredentials: [] };
+	return {
+		...json,
+		challenge: buffer(json.challenge),
+		allowCredentials: json.allowCredentials.map((credential) => ({
+			type: credential.type,
+			id: buffer(credential.id),
+			...(credential.transports ? { transports: credential.transports as AuthenticatorTransport[] } : {}),
+		})),
+	};
 }
 
 export function registrationToJson(credential: PublicKeyCredential): RegistrationCredentialJson {

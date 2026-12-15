@@ -155,6 +155,23 @@ export const LIST_SUMMARIES_PREFERENCE: AppearancePreference<ListSummariesPrefer
 	],
 };
 
+export type SkyMotionPreference = "auto" | "on" | "off";
+
+/**
+ * Whether the sky behind the glass inbox design drifts (`src/components/glass/`): per browser, because the default
+ * depends on the device (still on phones and when the browser asks to save data).
+ */
+export const SKY_MOTION_PREFERENCE: AppearancePreference<SkyMotionPreference> = {
+	storageKey: "kite-sky-motion",
+	attribute: "sky-motion",
+	defaultValue: "auto",
+	options: [
+		{ value: "auto", label: "Automatic (still on phones)" },
+		{ value: "on", label: "On" },
+		{ value: "off", label: "Off" },
+	],
+};
+
 export const APPEARANCE_PREFERENCES = [
 	FONT_PREFERENCE,
 	FONT_SCOPE_PREFERENCE,

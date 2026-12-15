@@ -14,9 +14,13 @@ export type ConversationPageInput = {
 	limit: number;
 	/** When set, pages by keyset after this row and ignores `offset`. */
 	cursor?: MessageListCursor | null;
+	/** Also read the page's rows with these columns, in the same query as the page. */
+	columns?: MessageListColumns;
 };
 
 export type ConversationPage = {
 	ids: string[];
+	/** The page's rows, newest first, when `columns` was given. */
+	rows?: ListMessage[];
 	total: number;
 };

@@ -5,6 +5,7 @@ import {
 	clearMessageListCache,
 	fetchMessageList,
 	getCachedMessageList,
+	getMessageListFetchedAt,
 	getMessageQueryParams,
 } from "./utils";
 
@@ -24,6 +25,7 @@ export function useMessages(
 	const [limit, setLimit] = useState(filters?.limit ?? 25);
 	const [offset, setOffset] = useState(filters?.offset ?? 0);
 	const [nextCursor, setNextCursor] = useState<string | null>(null);
+	const [checkedAt, setCheckedAt] = useState<number | null>(null);
 	const [semantic, setSemantic] = useState<MessageListResponse["semantic"]>(undefined);
 	const [semanticReason, setSemanticReason] = useState<string | undefined>(undefined);
 	const [keywordTotal, setKeywordTotal] = useState<number | undefined>(undefined);
@@ -46,6 +48,7 @@ export function useMessages(
 			setLimit(data.limit ?? filters?.limit ?? 25);
 			setOffset(data.offset ?? filters?.offset ?? 0);
 			setNextCursor(data.nextCursor ?? null);
+			setCheckedAt(getMessageListFetchedAt(data));
 			setSemantic(data.semantic);
 			setSemanticReason(data.semanticReason);
 			setKeywordTotal(data.keywordTotal);
@@ -128,6 +131,7 @@ export function useMessages(
 		semantic,
 		semanticReason,
 		keywordTotal,
+		checkedAt,
 		updateMessages: setMessages,
 	};
 }

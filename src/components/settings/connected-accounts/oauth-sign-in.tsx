@@ -81,7 +81,10 @@ function OAuthSignInFields({
 	onUsePassword?: () => void;
 }) {
 	return (
-		<div className="space-y-3 rounded-lg bg-neutral-50 p-3 text-sm" {...{ [`data-${provider}-sign-in`]: "" }}>
+		<div
+			className="settings-inset space-y-3 rounded-lg bg-neutral-50 p-3 text-sm"
+			{...{ [`data-${provider}-sign-in`]: "" }}
+		>
 			<p className="text-neutral-700">{reconnect ? INTRO[provider].reconnect : INTRO[provider].connect}</p>
 			<div className="space-y-2">
 				<Label htmlFor="external-kite-password">Your Kite password</Label>

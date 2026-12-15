@@ -12,11 +12,11 @@ export const TOAST_CORNER_CLASS =
 
 /** The card every toast wears. The palette classes are remapped by each look and in dark mode, so it follows the theme. */
 export const TOAST_SURFACE_CLASS =
-	"rounded-lg border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-900 shadow-lg";
+	"kite-toast rounded-lg border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-900 shadow-lg";
 
 /** The action inside a toast (Reload, Undo): the primary button, which stays legible in light and dark. */
 export const TOAST_ACTION_CLASS =
-	"shrink-0 rounded-md bg-blue-600 px-3 py-1 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600";
+	"kite-toast-action shrink-0 rounded-md bg-blue-600 px-3 py-1 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600";
 
 /**
  * react-hot-toast styles toasts inline (white card, #363636 text), so the theme variables are applied here instead.
@@ -30,8 +30,10 @@ export function toasterProps(atTop: boolean): ToasterProps {
 const TOASTER_PROPS: ToasterProps = {
 	position: "bottom-right",
 	containerStyle: {
-		top: "var(--kite-toast-top)",
-		bottom: "var(--kite-toast-bottom)",
+		// Above the send bars while there are any (send-stack.tsx), so no toast hides the Undo of a held send. The side
+		// that is `auto` stays so: the sum is invalid there.
+		top: "calc(var(--kite-toast-top) + var(--kite-send-stack, 0px))",
+		bottom: "calc(var(--kite-toast-bottom) + var(--kite-send-stack, 0px))",
 		// Clears the library's own physical defaults, which would otherwise pin both sides.
 		left: undefined,
 		right: undefined,
@@ -39,6 +41,8 @@ const TOASTER_PROPS: ToasterProps = {
 		insetInlineEnd: "var(--kite-toast-inset)",
 	},
 	toastOptions: {
+		// The glass design draws every toast as smoked glass (glass-compose.css).
+		className: "kite-toast",
 		style: {
 			background: "var(--card)",
 			color: "var(--foreground)",

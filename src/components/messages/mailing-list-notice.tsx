@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { BellOff, Mail, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Notice } from "@/components/ui/notice";
 import { showUndoToast } from "@/components/ui/undo-toast";
 import { openUnsubscribeUrl } from "@/components/message-actions/utils";
 import { useStoredState } from "@/hooks/use-stored-state";
@@ -17,6 +16,7 @@ import {
 	shouldOfferMailingListNotice,
 	updateDismissedKeys,
 } from "./mailing-list-notice-utils";
+import type { ReaderNoticeItem } from "./reader-notice-types";
 import { oneClickFailureText, runOneClickUnsubscribe, useUnsubscribed } from "./one-click-unsubscribe";
 import type { OneClickRun } from "./one-click-unsubscribe-types";
 
@@ -60,39 +60,87 @@ function NoticeStatus({ unsubscribed, failed }: { unsubscribed: boolean; failed:
 	let text: string | null = null;
 	if (unsubscribed) text = t("You're unsubscribed. The sender may take a few days to stop.");
 	else if (failed) text = oneClickFailureText(failed);
-	const link = !unsubscribed && failed && failed.limited !== "rate" ? failed.url : null;
 	return (
 		<p aria-live="polite" dir="auto">
 			{text}
-			{link && (
-				<>
-					{" "}
-					<a href={link} target="_blank" rel="noopener noreferrer">
-						{t("Open the unsubscribe page")}
-					</a>
-				</>
-			)}
 		</p>
 	);
 }
 
 /**
- * Reader notice for a received message from a mailing list (`List-Id` or `List-Unsubscribe`), with Unsubscribe
- * inline. One-click lists (RFC 8058, signed) are left by Kite itself; any other link opens in a new tab, as the menu
- * action does. Closing it hides it for that list (or that sender, when no list is named) in this browser, with Undo.
- * Never on spam, Trash or held mail.
+ * Unsubscribe, the sender's own page after a failed attempt, and the notice's own close button; the glass reader draws
+ * the buttons as its notice buttons.
  */
-export function MailingListNotice({
+function NoticeActions({
+	glass,
+	fallbackUrl,
+	onUnsubscribe,
+	pending,
+	onDismiss,
+	hideLabel,
+}: {
+	glass: boolean;
+	fallbackUrl: string | null;
+	onUnsubscribe: (() => void) | null;
+	pending: boolean;
+	onDismiss: (() => void) | null;
+	hideLabel: string;
+}) {
+	const t = useT();
+	return (
+		<>
+			{fallbackUrl && (
+				<a href={fallbackUrl} target="_blank" rel="noopener noreferrer" className="font-semibold underline">
+					{t("Open the unsubscribe page")}
+				</a>
+			)}
+			{onUnsubscribe && (
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className={glass ? "glass-btn" : undefined}
+					disabled={pending}
+					onClick={onUnsubscribe}
+				>
+					<BellOff className="h-4 w-4" aria-hidden="true" />
+					{t("Unsubscribe")}
+				</Button>
+			)}
+			{onDismiss && (
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon"
+					className={glass ? "glass-tool" : "h-8 w-8"}
+					aria-label={hideLabel}
+					title={hideLabel}
+					onClick={onDismiss}
+				>
+					<X className="h-4 w-4" aria-hidden="true" />
+				</Button>
+			)}
+		</>
+	);
+}
+
+/**
+ * The reader's notice item for a received message from a mailing list (`List-Id` or `List-Unsubscribe`), with
+ * Unsubscribe inline. One-click lists (RFC 8058, signed) are left by Kite itself; any other link opens in a new tab,
+ * as the menu action does. Closing it hides it for that list (or that sender, when no list is named) in this browser,
+ * with Undo. Never on spam, Trash or held mail.
+ */
+export function useMailingListNotice({
+	glass,
 	message,
 	mailingList,
 	unsubscribeUrl,
-	alignWide,
 }: {
+	glass: boolean;
 	message: { id: string; direction: string; status: string; fromAddr: string };
 	mailingList: MailingListInfo | null | undefined;
 	unsubscribeUrl: string | null | undefined;
-	alignWide: boolean;
-}) {
+}): ReaderNoticeItem | null {
 	const t = useT();
 	const [dismissed, setDismissed] = useDismissedLists();
 	const unsubscribed = useUnsubscribed(message.id);
@@ -129,48 +177,28 @@ export function MailingListNotice({
 	const hideLabel = key?.startsWith("list:")
 		? t("Hide this notice for this list")
 		: t("Hide this notice for this sender");
-	return (
-		<div className={alignWide ? "px-3 sm:px-6 sm:ps-16" : "px-3 sm:px-6 sm:ps-10"}>
-			<Notice
-				tone="info"
-				icon={Mail}
-				role="region"
-				aria-label={t("Mailing list")}
-				className="my-2 items-center"
-				data-testid="mailing-list-notice"
-				actions={
-					<>
-						{canUnsubscribe && (
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={current === "pending"}
-								onClick={() => void unsubscribe()}
-							>
-								<BellOff className="h-4 w-4" aria-hidden="true" />
-								{t("Unsubscribe")}
-							</Button>
-						)}
-						{key && (
-							<Button
-								type="button"
-								variant="ghost"
-								size="icon"
-								className="h-8 w-8"
-								aria-label={hideLabel}
-								title={hideLabel}
-								onClick={dismiss}
-							>
-								<X className="h-4 w-4" aria-hidden="true" />
-							</Button>
-						)}
-					</>
-				}
-			>
+	return {
+		kind: "mailing-list",
+		tone: "neutral",
+		icon: Mail,
+		term: t("Mailing list."),
+		name: t("mailing list"),
+		text: (
+			<>
 				<NoticeText listName={mailingList.name} />
 				<NoticeStatus unsubscribed={unsubscribed} failed={failed} />
-			</Notice>
-		</div>
-	);
+			</>
+		),
+		actions: (
+			<NoticeActions
+				glass={glass}
+				fallbackUrl={!unsubscribed && failed && failed.limited !== "rate" ? failed.url : null}
+				onUnsubscribe={canUnsubscribe ? () => void unsubscribe() : null}
+				pending={current === "pending"}
+				onDismiss={key ? dismiss : null}
+				hideLabel={hideLabel}
+			/>
+		),
+		attributes: { role: "region", "aria-label": t("Mailing list"), "data-testid": "mailing-list-notice" },
+	};
 }

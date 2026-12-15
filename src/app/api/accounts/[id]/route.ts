@@ -6,7 +6,7 @@ import { updateManagedAccountSchema } from "@/lib/validators";
 import { requireAccountAdmin } from "../utils";
 import { canManageUsers, isPrimaryAdmin } from "@/lib/auth/admin";
 import type { AccountRouteParams } from "./types";
-import { selectAccountById, updateAccountCredentials } from "./utils";
+import { roleAndStateAfterEdit, selectAccountById, stepUpForAccountEdit, updateAccountCredentials } from "./utils";
 
 export async function GET(request: Request, { params }: AccountRouteParams) {
 	const access = await requireAccountAdmin(request);
@@ -60,10 +60,10 @@ export async function PATCH(request: Request, { params }: AccountRouteParams) {
 	if (!actorIsPrimary && parsed.data.role !== account.role) {
 		return NextResponse.json({ error: "Only the primary admin can change roles" }, { status: 403 });
 	}
+	const stepUp = await stepUpForAccountEdit(access.env, request, actor, account, parsed.data);
+	if (stepUp) return stepUp;
 	await updateAccountCredentials(db, id, { name: parsed.data.name, password: parsed.data.password ?? null });
-	// The primary admin always stays an enabled admin; only a transfer can move the role.
-	const role = account.isPrimaryAdmin ? "admin" : actorIsPrimary ? parsed.data.role : account.role;
-	const disabled = account.isPrimaryAdmin ? false : parsed.data.disabled;
+	const { role, disabled } = roleAndStateAfterEdit(account, actorIsPrimary, parsed.data);
 	await db
 		.update(users)
 		.set({

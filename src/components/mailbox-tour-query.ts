@@ -3,7 +3,7 @@ import type { LayoutPreferencesResponse } from "@/lib/preferences/layout-types";
 
 export const MAILBOX_TOUR_QUERY = ["mailbox-tour"] as const;
 
-/** Fired to open the tour from outside the dialog, such as the account menu's replay action. */
+/** Fired to open the tour from outside the dialog, such as the replay button on Settings → Help & about. */
 export const MAILBOX_TOUR_REPLAY_EVENT = "kite:mailbox-tour-replay";
 
 export function requestMailboxTourReplay(): void {

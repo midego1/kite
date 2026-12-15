@@ -77,7 +77,7 @@ export default function AiUsagePage() {
 				</p>
 			)}
 			{data && !data.detailsRecorded && (
-				<p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+				<p className="ui-notice ui-notice-warning rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
 					Apply the pending database update (Admin overview) to record each request&apos;s status, duration, finish
 					reason and rate. Until then those details show as not recorded.
 				</p>

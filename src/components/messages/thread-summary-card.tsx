@@ -1,83 +1,17 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useState } from "react";
 import clsx from "clsx";
 import { Copy, Languages, RefreshCw, Sparkles, X } from "lucide-react";
 import { AiErrorNotice } from "@/components/agent/ai-error-notice";
+import { usePaletteSource } from "@/components/shortcuts/palette-registry";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { SummaryPoint, SummaryScope, SummaryState } from "@/lib/agent/summaries/summary-types";
 import type { ThreadSummaryController } from "./thread-summary-types";
 import { canSummarize, summaryCopyText, translateLabel } from "./thread-summary-utils";
-import { MAILBOX_AI_OFF_TEXT } from "@/lib/agent/mailbox-ai-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { t } from "@/lib/i18n/translator";
-
-/** The reader toolbar's Summarize button, shown only where a summary can be made. */
-export function SummarizeButton({ controller }: { controller: ThreadSummaryController }) {
-	const t = useT();
-	// No AI for this mailbox: the button stays where people look for it and says why it does nothing.
-	if (controller.state?.reason === "mailbox_ai_off")
-		return (
-			<Tooltip label={t(MAILBOX_AI_OFF_TEXT)}>
-				<Button
-					variant="ghost"
-					size="sm"
-					aria-label={t("Summarize: {reason}", { reason: t(MAILBOX_AI_OFF_TEXT) })}
-					aria-disabled="true"
-					data-testid="summarize-ai-off"
-					className="cursor-not-allowed gap-1.5 pointer-coarse:h-11 text-neutral-400 hover:bg-transparent"
-				>
-					<Sparkles aria-hidden className="h-4 w-4" />
-					<span className="hidden sm:inline @max-[26rem]:hidden">{t("Summarize")}</span>
-				</Button>
-			</Tooltip>
-		);
-	if (!canSummarize(controller.state)) return null;
-	return <EnabledSummarizeButton controller={controller} />;
-}
-
-function EnabledSummarizeButton({ controller }: { controller: ThreadSummaryController }) {
-	const t = useT();
-	const reasonId = useId();
-	const label = controller.scope === "thread" ? t("Summarize conversation") : t("Summarize message");
-	// aria-disabled, not disabled: the button keeps focus while a request runs and can be reached to read why it is off.
-	const off = controller.busy !== null || !!controller.blocked;
-	return (
-		<>
-			<Tooltip label={controller.blocked ?? label}>
-				<Button
-					data-summarize-button
-					variant="ghost"
-					size="sm"
-					aria-label={label}
-					aria-disabled={off || undefined}
-					aria-describedby={controller.blocked ? reasonId : undefined}
-					onClick={() => {
-						if (!off) controller.summarize();
-					}}
-					className={clsx(
-						"gap-1.5 pointer-coarse:h-11 text-neutral-700",
-						off && "cursor-default opacity-50 hover:bg-transparent",
-					)}
-				>
-					<Sparkles aria-hidden className="h-4 w-4" />
-					<span className="hidden sm:inline @max-[26rem]:hidden">
-						{controller.busy === "summarize" ? t("Summarizing…") : t("Summarize")}
-					</span>
-				</Button>
-			</Tooltip>
-			{controller.blocked && (
-				<span id={reasonId} className="sr-only">
-					{controller.blocked}
-				</span>
-			)}
-			<span role="status" aria-live="polite" className="sr-only" data-summary-announcement>
-				{controller.announcement}
-			</span>
-		</>
-	);
-}
 
 function Points({ points }: { points: SummaryPoint[] }) {
 	const t = useT();
@@ -189,8 +123,34 @@ function heading(scope: SummaryScope | undefined): string {
 	return scope === "thread" ? t("AI Summary of this conversation") : t("AI Summary of this message");
 }
 
+/** Offers Summarize to the command palette, only where a summary can be made now. */
+function useSummaryPaletteSource(controller: ThreadSummaryController) {
+	const offered = canSummarize(controller.state) && controller.busy === null && !controller.blocked;
+	usePaletteSource(
+		"summary",
+		{ scope: controller.scope, summarize: offered ? () => controller.summarize() : null },
+		`${controller.scope}|${offered}`,
+	);
+}
+
+/** Mounted whether or not the card is: a screen reader hears that a request started and finished. */
+function Announcement({ controller }: { controller: ThreadSummaryController }) {
+	return (
+		<span
+			role="status"
+			aria-live="polite"
+			className="sr-only"
+			data-summary-announcement
+			// Summarize and Translate are decided by this state: specs wait for it before saying they are absent.
+			data-summary-state={controller.state ? "loaded" : "loading"}
+		>
+			{controller.announcement}
+		</span>
+	);
+}
+
 /**
- * The summary card at the top of the reader, in the style of the automatic-reading "AI Summary" box: the
+ * The summary card under the open message's header, as quiet as the automatic-reading "AI Summary" box: the
  * overview and its points, greyed with Summarize again when the conversation changed since, the translation
  * into the reader's language on demand, and a footnote naming the model with Copy and Hide.
  */
@@ -198,16 +158,19 @@ export function ThreadSummaryCard({ controller }: { controller: ThreadSummaryCon
 	const t = useT();
 	const [original, setOriginal] = useState(false);
 	const { state, busy, error, hidden } = controller;
+	useSummaryPaletteSource(controller);
 	const summary = state?.summary ?? null;
-	if (hidden || (!summary && !error && busy !== "summarize")) return null;
+	const announcement = <Announcement controller={controller} />;
+	if (hidden || (!summary && !error && busy !== "summarize")) return announcement;
 	const shown: Shown | null = (!original && state?.translation) || summary;
 	return (
 		<div className="px-4 pb-5 sm:px-7">
+			{announcement}
 			<section
 				aria-label={t("AI summary")}
 				data-thread-summary
 				data-stale={summary?.stale ? "true" : undefined}
-				className="rounded-xl border border-indigo-400/60 bg-indigo-500/[0.04] p-4 text-sm"
+				className="rounded-xl border border-neutral-200 p-3 text-sm"
 			>
 				<div className="mb-2 flex items-center gap-1.5 text-sm text-neutral-500">
 					<Sparkles aria-hidden className="h-3.5 w-3.5" />

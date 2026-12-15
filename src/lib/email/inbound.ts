@@ -14,14 +14,13 @@ import { loadMessageBody } from "@/lib/email/bodies";
 import { deliverInboundMessage, recoverAgentWork, storedFromRaw } from "@/lib/email/inbound-deliver";
 import { processExternalInbound } from "@/lib/email/inbound-external";
 import { getMailingListHeadersFromRawR2Key, getUnsubscribeUrlFromRawR2Key } from "@/lib/email/unsubscribe";
-import { mailingListInfo, storedDkimPassed } from "@/lib/email/mailing-list-utils";
-import type { MailingListHeaders } from "@/lib/email/mailing-list-types";
-import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
+import { readerMailingList } from "@/lib/email/mailing-list-utils";
 import type { SessionUser } from "@/lib/auth/types";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { loadSendStates } from "@/lib/messages/send-state";
 import { loadMessageVia } from "@/lib/external-accounts/via";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
+import { withDeliveredTo } from "@/lib/email/delivered-to-utils";
 import { receivedRawMetadata } from "@/lib/email/redelivery";
 
 /** Mail a connected account's sync fetched (spec §6.4), with the flags it had at the source. */
@@ -165,9 +164,10 @@ export async function storeRawToR2(
 	raw: ArrayBuffer,
 	key = newInboundRawKey(),
 ): Promise<string> {
-	await env.BUCKET.put(key, raw, {
+	const stored = withDeliveredTo(raw, to);
+	await env.BUCKET.put(key, stored, {
 		httpMetadata: { contentType: "message/rfc822" },
-		customMetadata: await receivedRawMetadata(from, to, raw),
+		customMetadata: await receivedRawMetadata(from, to, stored),
 	});
 	return key;
 }
@@ -180,22 +180,6 @@ export async function getMessageWithBody(env: CloudflareEnv, userId: string, mes
 	const attachments = await listMessageAttachments(env, messageId);
 	const unsubscribeUrl = await getUnsubscribeUrlFromRawR2Key(env, message.rawR2Key);
 	return { message: { ...message, ...contactNames }, body: message, attachments, unsubscribeUrl };
-}
-
-/** The list a received message came from, as the reader sees it; one-click only for who may manage the mailbox. */
-function readerMailingList(
-	message: { direction: string; status: string; spamSignals: string | null },
-	listHeaders: MailingListHeaders | null,
-	canManage: boolean,
-) {
-	if (message.direction !== "inbound") return null;
-	// Unsubscribing from spam confirms the address is read; held mail is not let in yet; Trash shows no notice either
-	// (the endpoint refuses all three).
-	const oneClickStatus = !["spam", "trash", SCREENING_STATUS].includes(message.status);
-	return mailingListInfo(listHeaders, {
-		dkimPassed: storedDkimPassed(message.spamSignals),
-		mayUnsubscribe: canManage && oneClickStatus,
-	});
 }
 
 export async function getMessageWithBodyForUser(env: CloudflareEnv, user: SessionUser, messageId: string) {

@@ -26,13 +26,13 @@ function Legend({ labels }: { labels: MessageListLabels }) {
 			) : (
 				<>
 					<span className={item}>
-						<span className="rounded-full bg-neutral-100 px-2 text-[11px] font-medium text-neutral-600">
+						<span className="settings-pill rounded-full bg-neutral-100 px-2 text-[11px] font-medium text-neutral-600">
 							Mailbox: Work
 						</span>
 						The mailbox the mail is in
 					</span>
 					<span className={item}>
-						<span className="inline-flex items-center gap-1 rounded-full bg-neutral-100 px-2 text-[11px] font-medium text-neutral-600">
+						<span className="settings-pill inline-flex items-center gap-1 rounded-full bg-neutral-100 px-2 text-[11px] font-medium text-neutral-600">
 							<Link2 aria-hidden className="h-3 w-3" /> via Gmail
 						</span>
 						Came in through a connected account

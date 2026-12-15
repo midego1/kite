@@ -30,7 +30,7 @@ function subscribe(listener: () => void) {
 	};
 }
 
-/** Shared by the host (which checks versions), the pinned list row and the toast fallback. */
+/** Shared by the host (which checks versions), the list's bar and the toast fallback. */
 export function useUpdateNotice(): UpdateNoticeState {
 	return useSyncExternalStore(
 		subscribe,

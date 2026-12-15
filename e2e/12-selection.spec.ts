@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, openMessage, uniqueToken, waitForMessage } from "./support/helpers";
+import { chooseListAction, selectAllCheckbox, selectAllVisible } from "./support/list-header";
+import { openReaderMore } from "./support/reader-menu";
 
 async function deliverMany(labels: string[]): Promise<string[]> {
 	const api = await apiContext(STORAGE_STATE);
@@ -79,27 +81,40 @@ test("selecting a message on a phone still offers the bulk actions", async ({ pa
 	}
 });
 
-test("the Select button only shows on a touch device; a pointer relies on the always-visible checkbox", async ({
-	browser,
-}) => {
+test("select mode starts from the list's menu, with a finger and with a pointer", async ({ browser }) => {
 	const [subject] = await deliverMany(["Touch check"]);
 
-	// A touch device: "Select" reveals every row's checkbox for a finger that gets no hover.
-	const touchContext = await browser.newContext({ storageState: STORAGE_STATE, hasTouch: true });
-	const touchPage = await touchContext.newPage();
-	await touchPage.goto("/inbox");
-	await expect(touchPage.getByText(subject, { exact: true })).toBeVisible();
-	await expect(touchPage.getByRole("button", { name: "Select", exact: true })).toBeVisible();
-	await touchContext.close();
+	// A touch device gets no hover: "Select messages" reveals every row's checkbox.
+	for (const hasTouch of [true, false]) {
+		const context = await browser.newContext({ storageState: STORAGE_STATE, hasTouch });
+		const page = await context.newPage();
+		await page.goto("/inbox");
+		await expect(page.getByText(subject, { exact: true })).toBeVisible();
+		// Nothing selects, and nothing offers to select all, until asked.
+		await expect(selectAllCheckbox(page)).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Done selecting", exact: true })).toHaveCount(0);
+		await chooseListAction(page, "Select messages");
+		await expect(selectAllCheckbox(page)).toBeVisible();
+		await page.getByRole("button", { name: "Done selecting", exact: true }).click();
+		await expect(selectAllCheckbox(page)).toHaveCount(0);
+		await context.close();
+	}
+});
 
-	// A pointer never sees it: the header checkbox and hover both work without a mode switch.
-	const pointerContext = await browser.newContext({ storageState: STORAGE_STATE });
-	const pointerPage = await pointerContext.newPage();
-	await pointerPage.goto("/inbox");
-	await expect(pointerPage.getByText(subject, { exact: true })).toBeVisible();
-	await expect(pointerPage.getByRole("button", { name: "Select", exact: true })).toHaveCount(0);
-	await expect(pointerPage.getByRole("checkbox", { name: "Select all visible messages" })).toBeVisible();
-	await pointerContext.close();
+test("a row opened from the list looks unread again as soon as it is marked unread", async ({ page }) => {
+	const [first] = await deliverMany(["Unread again"]);
+	await page.goto("/inbox");
+	const row = rowFor(page, first);
+	const unread = row.getByText("Unread", { exact: true });
+	await expect(unread).toHaveCount(1);
+
+	await openMessage(page, first);
+	await expect(page.getByRole("heading", { level: 1, name: first })).toBeVisible();
+	await expect(unread).toHaveCount(0);
+	// The list still holds "unread" for this row, so only the new answer itself tells the row to drop its copy.
+	const menu = await openReaderMore(page);
+	await menu.getByRole("button", { name: "Mark as unread", exact: true }).click();
+	await expect(unread).toHaveCount(1);
 });
 
 test("a touch long press selects a row without opening it, and a trailing click never opens it either", async ({
@@ -247,8 +262,8 @@ test("the header checkbox and Cmd/Ctrl+A both select every loaded row, but Cmd/C
 	await search.fill(token);
 	await expect(page.getByText(subjects[0], { exact: true })).toBeVisible();
 
-	const selectAll = page.getByRole("checkbox", { name: "Select all visible messages" });
-	await selectAll.check();
+	const selectAll = selectAllCheckbox(page);
+	await selectAllVisible(page);
 	await expect(page.getByText("3 selected")).toBeVisible();
 	for (const subject of subjects) await expect(rowFor(page, subject).getByRole("checkbox")).toBeChecked();
 	await selectAll.uncheck();
@@ -282,7 +297,7 @@ test("Select all N in the folder extends a selection past the loaded page", asyn
 	await expect(page.getByText(newest, { exact: true })).toBeVisible();
 	await expect(page.getByText(oldest, { exact: true })).toHaveCount(0);
 
-	await page.getByRole("checkbox", { name: "Select all visible messages" }).check();
+	await selectAllVisible(page);
 	await expect(page.getByText("25 selected")).toBeVisible();
 
 	const banner = page.getByRole("button", { name: /Select all 26 in Inbox/ });
@@ -291,10 +306,7 @@ test("Select all N in the folder extends a selection past the loaded page", asyn
 	// More than a page's worth, including the one message the list never loaded.
 	await expect(page.getByText("26 selected")).toBeVisible();
 
-	// The default split-pane list has no room for Archive inline, so it is reached through "More actions".
-	const toolbar = page.getByTestId("bulk-toolbar");
-	await toolbar.getByRole("button", { name: "More actions" }).click();
-	await page.getByRole("menu").getByRole("menuitem", { name: "Archive", exact: true }).click();
+	await page.getByTestId("bulk-toolbar").getByRole("button", { name: "Archive", exact: true }).click();
 	await expect(page.getByText(newest, { exact: true })).toHaveCount(0);
 
 	const api = await apiContext(STORAGE_STATE);

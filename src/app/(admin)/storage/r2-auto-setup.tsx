@@ -344,7 +344,7 @@ export function R2OneClick({ onSaved, onClose }: { onSaved: () => void; onClose:
 						role="radio"
 						aria-checked={mode === option}
 						onClick={() => setMode(option)}
-						className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${mode === option ? "border-blue-600 bg-blue-50 text-blue-900" : "border-neutral-200 text-neutral-700 hover:bg-neutral-50"}`}
+						className={`admin-choice rounded-lg border px-3 py-1.5 text-sm font-medium ${mode === option ? "border-blue-600 bg-blue-50 text-blue-900" : "border-neutral-200 text-neutral-700 hover:bg-neutral-50"}`}
 					>
 						{option === "new" ? "Create a new R2 bucket" : "Use an existing bucket"}
 					</button>

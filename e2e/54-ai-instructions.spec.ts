@@ -17,6 +17,7 @@ import { AGENT_STEP_LIMIT_FALLBACK } from "../src/lib/agent/step-limit-utils";
 import { apiContext, postInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { readJobs } from "./support/triage";
 import { readUsageRows } from "./support/ai-usage";
+import { openAssistant } from "./support/assistant";
 
 let api: APIRequestContext;
 let fake: FakeModel;
@@ -81,9 +82,7 @@ async function openSettings(browser: Browser, account: Account) {
 	await suppressMailboxTour(page);
 	await selectMailbox(page, account.mailboxId);
 	await page.goto("/inbox");
-	const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
-	if ((await toggle.getAttribute("aria-label")) === "Open email assistant") await toggle.click({ timeout: 45_000 });
-	const panel = page.locator("#email-assistant-panel");
+	const panel = await openAssistant(page);
 	await panel.getByRole("button", { name: "Assistant settings" }).click();
 	await expect(panel.getByText("Instructions for this mailbox")).toBeVisible();
 	return { context, page, panel };

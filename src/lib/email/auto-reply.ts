@@ -6,6 +6,7 @@ import { resolveInboundAddress } from "@/lib/email/routing";
 import { sendEmail } from "@/lib/email/send";
 import { newId } from "@/lib/ids";
 import type { MailboxAutoReplyInput } from "./auto-reply-types";
+import { listedAddresses } from "@/lib/email/suppression";
 
 const autoReplyIntervalMs = 24 * 60 * 60 * 1000;
 
@@ -42,6 +43,8 @@ export async function sendMailboxAutoReply(env: CloudflareEnv, input: MailboxAut
 		)
 		.limit(1);
 	if (recentDelivery) return;
+	// No auto-reply to an address that bounced or reported this user's mail as spam.
+	if ((await listedAddresses(env, input.userId, [recipient])).size) return;
 
 	const headers: Record<string, string> = {
 		"Auto-Submitted": "auto-replied",

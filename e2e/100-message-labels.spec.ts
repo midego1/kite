@@ -5,6 +5,7 @@ import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForMe
 import { turnScreenerOff } from "./support/screener";
 import { chooseOption, expectSelectValue } from "./support/select";
 import { sampleMessage, startFakeImap } from "../tests/support/fake-imap.mjs";
+import { listActionsButton, openListActions } from "./support/list-header";
 
 // Compact labels in the message list and the connected-account views (docs/external-accounts.md#connected-account-views,
 // docs/all-mailboxes.md): in All mailboxes a row marks its mailbox with a coloured dot and a connected account's mail
@@ -371,9 +372,13 @@ test("the sidebar's Inbox and the browser's Back leave a view, as the address do
 	// Emptying a folder is not offered inside a view: it would empty the whole folder.
 	await page.goto(`/trash?via=${encodeURIComponent(address)}`);
 	await expect(page.locator(`[data-account-view-title="${address}"]`)).toBeVisible({ timeout: 60_000 });
-	await expect(page.getByRole("button", { name: "Empty Trash" })).toHaveCount(0);
+	let menu = await openListActions(page);
+	await expect(menu.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
+	await expect(menu.getByRole("menuitem", { name: "Empty Trash" })).toHaveCount(0);
 	await page.goto("/trash");
-	await expect(page.getByRole("button", { name: "Empty Trash" })).toBeVisible({ timeout: 60_000 });
+	await expect(listActionsButton(page)).toBeVisible({ timeout: 60_000 });
+	menu = await openListActions(page);
+	await expect(menu.getByRole("menuitem", { name: "Empty Trash" })).toBeVisible({ timeout: 60_000 });
 	await page.context().close();
 });
 
@@ -409,12 +414,13 @@ test("opening a message, Newer and Older, archiving it and the phone's back arro
 	await expect(page.getByRole("heading", { level: 1, name: subjects.second })).toBeVisible({ timeout: 30_000 });
 	await inView();
 
-	// Archiving the open message leaves it for the list of the view, not for the whole Inbox.
+	// Archiving the open message goes on to the next message of the view, not of the whole Inbox.
 	await page
 		.getByRole("button", { name: /^Archive/ })
 		.last()
 		.click();
-	await expect(page).toHaveURL(/\/inbox\?via=/, { timeout: 30_000 });
+	await expect(page.getByRole("heading", { level: 1, name: subjects.second })).toHaveCount(0, { timeout: 30_000 });
+	await expect(page).toHaveURL(/\/inbox(\/[^?]+)?\?via=/);
 	await inView();
 	await expect(row(page, subjects.second)).toHaveCount(0);
 	await expect(row(page, subjects.synced)).toBeVisible();
@@ -500,7 +506,11 @@ test("the reader's account chip opens the same view, and a single mailbox lists 
 
 	// The account delivers into the first mailbox; the work mailbox lists no accounts.
 	await page.getByRole("button", { name: "Back to Inbox" }).click();
-	await page.getByRole("button", { name: /^Open work/ }).click();
+	await page.getByRole("button", { name: /^Switch mailbox, current:/ }).click();
+	await page
+		.getByRole("dialog", { name: "Switch mailbox" })
+		.getByRole("option", { name: /Work desk/ })
+		.click();
 	await expect(link).toHaveCount(0);
 	await expect(page.getByTestId("kite-sidebar-panel").getByRole("button", { name: "Connected accounts" })).toHaveCount(
 		0,
@@ -531,8 +541,13 @@ test("each mailbox and account gets a colour of its own choosing, shown in rows,
 	const dot = (scope: ReturnType<typeof row>) => scope.getByTestId("message-mailbox-label").locator("[data-label-dot]");
 	const automatic = await dot(synced).getAttribute("data-label-dot");
 	expect(automatic).toMatch(/^#[0-9a-f]{6}$/);
-	const squares = page.getByRole("button", { name: /^Open lb/ });
-	await expect(squares.locator("[data-label-dot]").first()).toBeVisible();
+	const switcher = page.getByTestId("kite-sidebar-panel").getByRole("button", { name: /^Switch mailbox/ });
+	const mailboxList = page.getByRole("listbox", { name: "Mailboxes" });
+	await switcher.click();
+	await expect(
+		mailboxList.getByRole("option", { name: new RegExp(homeName) }).locator("[data-label-dot]"),
+	).toBeVisible();
+	await page.keyboard.press("Escape");
 
 	// Settings → Inbox → Label colours: a mailbox, then a connected account.
 	await page.goto("/settings/inbox");
@@ -555,10 +570,12 @@ test("each mailbox and account gets a colour of its own choosing, shown in rows,
 	await expect(colored.locator("[data-via-account] svg")).toHaveCSS("color", rgb("#25958d"));
 	// Another mailbox keeps its own colour, and the sidebar shows the same ones.
 	await expect(dot(row(page, subjects.work))).toHaveAttribute("data-label-dot", "#1f9a46");
-	await expect(
-		page.getByRole("button", { name: new RegExp(`^Open ${homeName}`) }).locator('[data-label-dot="#e64a92"]'),
-	).toBeVisible();
 	const sidebar = page.getByTestId("kite-sidebar-panel");
+	await switcher.click();
+	await expect(
+		mailboxList.getByRole("option", { name: new RegExp(homeName) }).locator('[data-label-dot="#e64a92"]'),
+	).toBeVisible();
+	await page.keyboard.press("Escape");
 	await expect(sidebar.getByRole("link", { name: ACCOUNT_LABEL }).locator("svg")).toHaveCSS("color", rgb("#25958d"));
 
 	// It is saved to the account, so another browser starts with it.

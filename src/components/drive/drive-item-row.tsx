@@ -63,6 +63,7 @@ function RowMenu({ item, onAction }: { item: DriveItemDto; onAction: (action: Dr
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Portal>
 				<DropdownMenu.Content
+					data-area="drive"
 					align="end"
 					sideOffset={4}
 					className="z-[200] min-w-52 rounded-xl border border-neutral-200 bg-white p-1 shadow-lg"
@@ -72,7 +73,7 @@ function RowMenu({ item, onAction }: { item: DriveItemDto; onAction: (action: Dr
 						return (
 							<DropdownMenu.Item
 								key={action}
-								className={clsx(menuItemClass, danger && "text-red-600")}
+								className={clsx(menuItemClass, danger && "drive-danger text-red-600")}
 								onSelect={() => onAction(action)}
 							>
 								<Icon size={16} />
@@ -126,9 +127,11 @@ export function DriveItemRow({
 			onDragStart={drag.onDragStart}
 			onDragEnd={drag.onDragEnd}
 			{...drag.drop}
+			data-selected={selected || undefined}
+			data-drop={drag.dropActive || undefined}
 			className={clsx(
 				DRIVE_GRID,
-				"group rounded-lg px-3 text-sm",
+				"drive-row group rounded-lg px-3 text-sm",
 				drag.dropActive
 					? "bg-blue-100 ring-2 ring-inset ring-blue-500"
 					: selected

@@ -1,5 +1,7 @@
 import { SUGGESTION_KIND_ORDER } from "@/lib/agent/auto-read/suggestion-badge-utils";
 import type { SuggestionKind } from "@/lib/agent/auto-read/suggestion-types";
+import type { MessageKey } from "@/lib/i18n/i18n-types";
+import { msg, t } from "@/lib/i18n/translator";
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import type { CardSections, CardSuggestion, WhyDetails } from "./suggestion-card-types";
 
@@ -18,33 +20,33 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 /** Deterministic signals first, then the reasons a model may add; each in plain words. */
-const PHISHING_REASON_TEXT: Record<string, string> = {
-	suspicious_verdict: "The spam filter marked this message as suspicious.",
-	displayed_link_mismatch: "A link shows one web address but opens a different one.",
-	ip_address_url: "A link points to a bare IP address instead of a website name.",
-	punycode_url: "A link uses look-alike characters in its web address.",
-	url_shortener: "A link goes through a URL shortener, which hides where it really leads.",
-	spf_failed: "The sending server is not allowed to send for this domain (SPF failed).",
-	dkim_failed: "The message's signature does not match its domain (DKIM failed).",
-	dmarc_failed: "The sender's domain did not vouch for this message (DMARC failed).",
-	display_name_spoof: "The sender uses the name of one of your contacts, but from a different address.",
-	html_attachment: "An attachment is a web page (HTML or SVG), which can show a fake login page when opened.",
-	attachment_login_form: "An attached web page asks for a password or sends what you type to a website.",
-	attachment_active_content: "An attached web page runs hidden code or forwards you to a website.",
-	risky_attachment: "An attachment is a program or disk image that could harm your computer.",
-	urlhaus_url: "A link is on URLhaus's list of sites that spread malware.",
-	urlhaus_payload: "An attachment matches malware known to URLhaus.",
-	threatfox_url: "A link goes to a site that ThreatFox lists as used by malware.",
-	threatfox_payload: "An attachment matches malware known to ThreatFox.",
-	safelist_pressure: "It asks you to mark it as safe or to whitelist the sender, to get past the spam filter.",
-	credential_request: "It asks for a password or other login details.",
-	payment_change: "It asks you to pay or to change payment details.",
-	urgency_pressure: "It pressures you to act quickly.",
-	spoofed_identity: "The sender seems to pretend to be someone else.",
-	unexpected_attachment: "It has an attachment you might not expect.",
-	model_flagged: "Kite found the message suspicious.",
+const PHISHING_REASON_TEXT: Record<string, MessageKey> = {
+	suspicious_verdict: msg("The spam filter marked this message as suspicious."),
+	displayed_link_mismatch: msg("A link shows one web address but opens a different one."),
+	ip_address_url: msg("A link points to a bare IP address instead of a website name."),
+	punycode_url: msg("A link uses look-alike characters in its web address."),
+	url_shortener: msg("A link goes through a URL shortener, which hides where it really leads."),
+	spf_failed: msg("The sending server is not allowed to send for this domain (SPF failed)."),
+	dkim_failed: msg("The message's signature does not match its domain (DKIM failed)."),
+	dmarc_failed: msg("The sender's domain did not vouch for this message (DMARC failed)."),
+	display_name_spoof: msg("The sender uses the name of one of your contacts, but from a different address."),
+	html_attachment: msg("An attachment is a web page (HTML or SVG), which can show a fake login page when opened."),
+	attachment_login_form: msg("An attached web page asks for a password or sends what you type to a website."),
+	attachment_active_content: msg("An attached web page runs hidden code or forwards you to a website."),
+	risky_attachment: msg("An attachment is a program or disk image that could harm your computer."),
+	urlhaus_url: msg("A link is on URLhaus's list of sites that spread malware."),
+	urlhaus_payload: msg("An attachment matches malware known to URLhaus."),
+	threatfox_url: msg("A link goes to a site that ThreatFox lists as used by malware."),
+	threatfox_payload: msg("An attachment matches malware known to ThreatFox."),
+	safelist_pressure: msg("It asks you to mark it as safe or to whitelist the sender, to get past the spam filter."),
+	credential_request: msg("It asks for a password or other login details."),
+	payment_change: msg("It asks you to pay or to change payment details."),
+	urgency_pressure: msg("It pressures you to act quickly."),
+	spoofed_identity: msg("The sender seems to pretend to be someone else."),
+	unexpected_attachment: msg("It has an attachment you might not expect."),
+	model_flagged: msg("Kite found the message suspicious."),
 };
-const OTHER_PHISHING_REASON = "Kite found another warning sign.";
+const OTHER_PHISHING_REASON = msg("Kite found another warning sign.");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -97,11 +99,11 @@ export function summaryText(suggestion: CardSuggestion): string {
 /** A phishing warning's reasons in plain words, in stored order and without repeats. */
 export function phishingReasonTexts(suggestion: CardSuggestion): string[] {
 	const reasons = Array.isArray(suggestion.payload.reasons) ? suggestion.payload.reasons : [];
-	const texts = reasons.map((reason) =>
-		typeof reason === "string" && Object.hasOwn(PHISHING_REASON_TEXT, reason)
-			? PHISHING_REASON_TEXT[reason]
-			: OTHER_PHISHING_REASON,
-	);
+	const texts = reasons.map((reason) => {
+		const known = typeof reason === "string" && Object.hasOwn(PHISHING_REASON_TEXT, reason);
+		const text = known ? PHISHING_REASON_TEXT[reason as string] : OTHER_PHISHING_REASON;
+		return t(text);
+	});
 	return [...new Set(texts)];
 }
 

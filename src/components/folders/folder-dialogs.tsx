@@ -18,7 +18,7 @@ type DialogProps = {
 };
 
 /** Phone sidebar sheet sits at z-[100]; the dialog has to open above it. */
-const ABOVE_SHEET = "z-[110]";
+export const ABOVE_SHEET = "z-[110]";
 
 /** Mounted only while open, so every opening starts from fresh state. */
 export function RenameFolderDialog(props: DialogProps) {

@@ -24,3 +24,12 @@ export function parseCustomAgentBaseUrl(customUrl: string, allowInsecureLoopback
 		throw new Error("Custom provider URL must be an HTTPS base URL without credentials or query parameters");
 	return url.toString().replace(/\/$/, "");
 }
+
+/**
+ * The fetch a model provider client uses: a redirect is never followed, so the request (and the mail in it) cannot be
+ * sent on to a host the saved provider URL did not name; the client reports the 3xx as an error (adapted from
+ * Mailflare 1b3369a6). Model listing already uses `redirect: "manual"`.
+ */
+export function withoutRedirects(fetcher: typeof fetch = (input, init) => fetch(input, init)): typeof fetch {
+	return (input, init) => fetcher(input, { ...init, redirect: "manual" });
+}

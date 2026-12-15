@@ -16,7 +16,8 @@ function formatDay(date: string) {
 /**
  * The top of the reader, after Zero's: the subject with the conversation's size, the date range and the
  * participants as chips with their avatars. A chip with an address is a button: it shows the full address on
- * hover and opens the contact card on click.
+ * hover and opens the contact card on click. One message has only its subject here: who it is from and to, and
+ * when, follow directly in its own header.
  */
 export function ReaderThreadHeader({
 	subject,
@@ -38,10 +39,10 @@ export function ReaderThreadHeader({
 	const t = useT();
 	const firstDay = range ? formatDay(range.first) : null;
 	const lastDay = range ? formatDay(range.last) : null;
-	const shown = participants.slice(0, MAX_PARTICIPANT_CHIPS);
-	const hidden = participants.length - shown.length;
+	const shown = count > 1 ? participants.slice(0, MAX_PARTICIPANT_CHIPS) : [];
+	const hidden = count > 1 ? participants.length - shown.length : 0;
 	return (
-		<div className="px-4 pb-5 pt-5 sm:px-7">
+		<div className={`px-4 pt-5 sm:px-7 ${count > 1 ? "pb-5" : "pb-3"}`}>
 			<div className="flex items-baseline gap-2">
 				<h1 dir="auto" className="reading-font min-w-0 text-xl font-medium text-neutral-900" title={subject}>
 					{subject}
@@ -52,7 +53,7 @@ export function ReaderThreadHeader({
 					</span>
 				)}
 			</div>
-			{firstDay && (
+			{count > 1 && firstDay && (
 				<p className="mt-1.5 flex items-center gap-2 text-sm text-neutral-500">
 					<CalendarDays aria-hidden="true" className="h-4 w-4" />
 					{firstDay === lastDay ? firstDay : `${firstDay} - ${lastDay}`}

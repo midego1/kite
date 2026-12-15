@@ -14,7 +14,10 @@ await build({
 	stdin: {
 		contents: `
 			export * from "./src/components/messages/message-range-selection-utils.ts";
-			export { getInboxUnreadDelta } from "./src/lib/messages/thread-unread-utils.ts";
+			import { getInboxUnreadChange } from "./src/lib/messages/thread-unread-utils.ts";
+			// The Inbox count's change as one number, as the list moved it before the per-mailbox split.
+			export const getInboxUnreadDelta = (rows, readValue, affectsInbox) =>
+				getInboxUnreadChange(rows, readValue, affectsInbox)?.inboxUnreadDelta ?? 0;
 		`,
 		resolveDir: root,
 		sourcefile: "message-range-selection-test-entry.ts",
@@ -32,6 +35,7 @@ await build({
 const {
 	expandSelectedThreadIds,
 	getInboxUnreadDelta,
+	hasUnreadSelected,
 	isApplePlatform,
 	openIdFromPath,
 	planRowSelection,
@@ -40,6 +44,7 @@ const {
 	resolveSelectedRows,
 	resolveSelectionAnchor,
 	rowClickModifiers,
+	withRowSnapshot,
 } = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 const ids = ["a", "b", "c", "d", "e"];
 
@@ -262,4 +267,33 @@ test("the open message or draft is read from its route", () => {
 	assert.equal(openIdFromPath("/drafts/msg_2/", "/drafts"), "msg_2");
 	assert.equal(openIdFromPath("/drafts", "/drafts"), undefined);
 	assert.equal(openIdFromPath("/sent/msg_3", "/inbox"), undefined);
+});
+
+test("what the toolbar offers follows the loaded row, not the snapshot taken when it was checked", () => {
+	const snapshot = (read) => [{ id: "a", read, direction: "inbound" }];
+	// Opened or refreshed after it was checked.
+	assert.equal(hasUnreadSelected([{ id: "a", direction: "inbound", read: true }], snapshot(false)), false);
+	assert.equal(hasUnreadSelected([{ id: "a", direction: "inbound", read: false }], snapshot(true)), true);
+	// A conversation is unread while any of its messages is.
+	assert.equal(
+		hasUnreadSelected([{ id: "a", direction: "inbound", read: true, threadUnread: 1 }], snapshot(true)),
+		true,
+	);
+	// Past the loaded page only the snapshot is left.
+	assert.equal(hasUnreadSelected([], snapshot(false)), true);
+	assert.equal(hasUnreadSelected([], snapshot(true)), false);
+});
+
+test("a checked row's snapshot is taken again, so it still holds once the row leaves the page", () => {
+	const selected = [
+		{ id: "a", read: false, direction: "inbound", offPage: true },
+		{ id: "b", read: false, direction: "inbound" },
+	];
+	const next = withRowSnapshot(selected, { id: "a", read: true, direction: "inbound" });
+	assert.deepEqual(next, [{ id: "a", read: true, direction: "inbound", offPage: true }, selected[1]]);
+	assert.equal(hasUnreadSelected([], [next[0]]), false);
+	// A conversation with another message still unread stays unread.
+	const conversation = { id: "b", read: true, direction: "inbound", threadMessageIds: ["b", "c"], threadUnread: 1 };
+	assert.equal(withRowSnapshot(selected, conversation)[1].read, false);
+	assert.equal(withRowSnapshot(selected, { id: "z", read: true, direction: "inbound" }), selected);
 });

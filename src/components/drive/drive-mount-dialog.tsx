@@ -90,6 +90,7 @@ export function DriveMountDialog({
 				overlayClassName={ABOVE_SHEET}
 				className={`${ABOVE_SHEET} max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-lg`}
 				data-drive-mount-dialog
+				data-area="drive"
 			>
 				<DialogHeader>
 					<DialogTitle>{mount ? "Linked folder" : "Link a folder"}</DialogTitle>
@@ -99,7 +100,7 @@ export function DriveMountDialog({
 					</DialogDescription>
 				</DialogHeader>
 				{!encryptionReady ? (
-					<p role="alert" className="text-sm text-red-600">
+					<p role="alert" className="drive-error text-sm text-red-600">
 						Linked folders need APP_ENCRYPTION_KEY, so app passwords are only ever saved encrypted. Ask your admin.
 					</p>
 				) : (
@@ -148,7 +149,7 @@ export function DriveMountDialog({
 							onChange={set("label")}
 						/>
 						{error && (
-							<p role="alert" className="text-sm text-red-600">
+							<p role="alert" className="drive-error text-sm text-red-600">
 								{error}
 							</p>
 						)}

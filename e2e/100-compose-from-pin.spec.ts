@@ -3,6 +3,7 @@ import { createSharedMailbox, createSignedInAccount, okJson, selectMailbox, shar
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
 import {
 	apiContext,
+	confirmIdentity,
 	deliverInbound,
 	openMessage,
 	setSendingSettings,
@@ -10,6 +11,7 @@ import {
 	uniqueToken,
 } from "./support/helpers";
 import { chooseOption, expectSelectValue } from "./support/select";
+import { chooseWindowOption, openFormatting } from "./support/composer";
 
 // A reopened draft goes back to its own mailbox once, when it loads. After that the From the user picks stays, the
 // message goes out from it, and the signature of the mailbox it was written in is not added a second time.
@@ -177,7 +179,7 @@ test.describe("composer From and signature of a reopened draft", () => {
 			await openMessage(page, subject);
 			await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
 			await page.getByRole("button", { name: /^Reply to Pin Sender/ }).click();
-			await page.getByRole("button", { name: "Pop out composer" }).click();
+			await chooseWindowOption(page, "Pop out composer");
 			const popup = page.getByRole("region", { name: "Compose message" });
 			await expect(popup.getByRole("button", { name: "Minimize composer" })).toBeVisible();
 			await expect(popup.getByRole("textbox", { name: "Message body" })).toContainText(OWN_SIGNATURE);
@@ -252,6 +254,7 @@ test.describe("composer From and signature of a reopened draft", () => {
 	test("an assistant draft cannot be moved to another mailbox from the From menu", async ({ browser }) => {
 		const setup = await setUp(api, OWN_SIGNATURE);
 		const { account } = setup;
+		await confirmIdentity(account.api);
 		const created = await account.api.post("/api/agent/mcp-keys", {
 			data: { name: "From pin", mailboxIds: [account.mailboxId], scopes: ["mcp:read", "mcp:draft"] },
 		});
@@ -324,6 +327,7 @@ test.describe("composer From and signature of a reopened draft", () => {
 
 				if (press === "a line") await signature.locator("div").filter({ hasText: "Sam" }).click();
 				else await page.keyboard.press("Control+A");
+				await openFormatting(page);
 				await page.getByRole("button", { name: /^Paragraph direction/ }).click();
 
 				await chooseOption(fromSelect(page), setup.shared);

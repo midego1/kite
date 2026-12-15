@@ -6,6 +6,8 @@ import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { ATTACHMENT_ROW_COLUMNS, readAttachmentBytes } from "@/lib/email/attachment-storage";
 import { sendEmail } from "@/lib/email/send";
+import { listedAddresses } from "@/lib/email/suppression";
+import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
 import { runPostDeliveryStep } from "@/lib/email/post-delivery-utils";
 import { recordSentAgentDraft } from "@/lib/agent/auto-read/sent-draft";
 import { newId } from "@/lib/ids";
@@ -104,6 +106,17 @@ export async function unfamiliarRecipients(
 	return addresses.filter((address) => !familiar.has(address));
 }
 
+/** The recipients of a reviewed draft on the user's bounce and complaint list, in header order. */
+async function suppressedRecipients(
+	env: CloudflareEnv,
+	userId: string,
+	snapshot: Pick<AgentSendSnapshot, "to" | "cc" | "bcc">,
+): Promise<string[]> {
+	const addresses = getEmailAddressList([snapshot.to, snapshot.cc, snapshot.bcc].filter(Boolean).join(", "));
+	const listed = await listedAddresses(env, userId, addresses);
+	return addresses.filter((address) => listed.has(address));
+}
+
 export async function requestAgentSend(
 	env: CloudflareEnv,
 	user: SessionUser,
@@ -144,6 +157,7 @@ export async function requestAgentSend(
 		expiresAt,
 		snapshot: payload,
 		unfamiliarRecipients: await unfamiliarRecipients(env, user.id, payload),
+		suppressedRecipients: await suppressedRecipients(env, user.id, payload),
 		reviewUrl: `/agent/review/${id}`,
 	};
 }
@@ -179,6 +193,7 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 		snapshot: current,
 		stale,
 		unfamiliarRecipients: current ? await unfamiliarRecipients(env, user.id, current) : [],
+		suppressedRecipients: current ? await suppressedRecipients(env, user.id, current) : [],
 	};
 }
 
@@ -187,6 +202,8 @@ export async function confirmAgentSend(
 	user: SessionUser,
 	approvalId: string,
 	publicOrigin?: string,
+	/** Listed addresses the user confirmed sending to anyway (the bounce and complaint list). */
+	confirmedSuppressed?: string[],
 ) {
 	const db = getDb(env);
 	const [approval] = await db
@@ -229,6 +246,7 @@ export async function confirmAgentSend(
 			attachments: await loadMessageAttachmentContents(env, draft.id),
 			scheduledAt: metadata.scheduledAt ?? undefined,
 			publicOrigin,
+			confirmedSuppressed,
 		});
 		await db
 			.update(agentSendApprovals)
@@ -243,6 +261,14 @@ export async function confirmAgentSend(
 		);
 		return { status: "sent", messageId: result.messageId, scheduled: !!result.scheduled };
 	} catch (error) {
+		// Refused before anything was stored or sent: the approval is open again, for a send anyway or a new review.
+		if (error instanceof SuppressedRecipientError) {
+			await db
+				.update(agentSendApprovals)
+				.set({ status: "pending", claimedAt: null })
+				.where(and(eq(agentSendApprovals.id, approvalId), eq(agentSendApprovals.status, "claimed")));
+			throw error;
+		}
 		await db.update(agentSendApprovals).set({ status: "unknown" }).where(eq(agentSendApprovals.id, approvalId));
 		throw new Error(`Delivery outcome needs review: ${error instanceof Error ? error.message : "provider error"}`);
 	}

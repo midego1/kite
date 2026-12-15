@@ -2,6 +2,9 @@
 
 import React, { useEffect } from "react";
 import clsx from "clsx";
+import { ChevronRight } from "lucide-react";
+import { useT } from "@/lib/i18n/use-t";
+import { useShortcuts } from "./shortcuts-context";
 import type { PaletteCategory, PaletteCategoryId, PaletteGroup, PaletteItem } from "./palette-types";
 import { emptyMessage, shortcutKeys } from "./palette-utils";
 
@@ -22,6 +25,7 @@ function PaletteOption({
 	onActivate: () => void;
 	onSelect: () => void;
 }) {
+	const t = useT();
 	const Icon = item.icon ?? FallbackIcon;
 	return (
 		// Hovering highlights like the arrow keys do; a click runs the row. The option has no tab stop of its own:
@@ -62,6 +66,13 @@ function PaletteOption({
 					</span>
 				)}
 			</span>
+			{item.children && (
+				<>
+					<ChevronRight className="h-4 w-4 shrink-0 text-neutral-400 rtl:-scale-x-100" aria-hidden="true" />
+					{/* The chevron in words: part of the row's name, so it is read with it. */}
+					<span className="sr-only">{t("Opens a list of choices")}</span>
+				</>
+			)}
 			{item.shortcut && (
 				<span className="hidden shrink-0 items-center gap-1 sm:flex" aria-label={`Shortcut ${item.shortcut}`}>
 					{shortcutKeys(item.shortcut).map((key, index) => (
@@ -103,6 +114,8 @@ export function PaletteResults({
 	onActivate,
 	onSelect,
 }: PaletteResultsProps) {
+	// With keyboard shortcuts turned off a row names no key.
+	const { shortcutsEnabled } = useShortcuts();
 	useEffect(() => {
 		if (activeIndex < 0) return;
 		document.getElementById(optionId(listboxId, activeIndex))?.scrollIntoView({ block: "nearest" });
@@ -141,7 +154,7 @@ export function PaletteResults({
 								return (
 									<PaletteOption
 										key={item.id}
-										item={item}
+										item={shortcutsEnabled ? item : { ...item, shortcut: undefined }}
 										id={optionId(listboxId, at)}
 										icon={group.category.icon}
 										selected={at === activeIndex}
@@ -167,7 +180,7 @@ const FOOTER_KEYS: [string, string][] = [
 
 export function PaletteFooter() {
 	return (
-		<div className="flex items-center justify-between border-t border-neutral-200 bg-neutral-50 px-4 py-2 text-xs text-neutral-500">
+		<div className="ui-palette-foot flex items-center justify-between border-t border-neutral-200 bg-neutral-50 px-4 py-2 text-xs text-neutral-500">
 			<span className="font-medium">Kite search</span>
 			<span className="hidden items-center gap-1.5 md:flex">
 				{FOOTER_KEYS.map(([key, label]) => (

@@ -33,7 +33,9 @@ export function ImportJobFolders({ job }: { job: ImportJob }) {
 								{folder.total !== null ? `/${folder.total}` : ""} · {folder.imported} imported · {folder.skipped}{" "}
 								skipped · {folderStatusLabels[folder.status]}
 							</span>
-							{folder.lastError && <span className="w-full break-all text-red-600">{folder.lastError}</span>}
+							{folder.lastError && (
+								<span className="settings-error w-full break-all text-red-600">{folder.lastError}</span>
+							)}
 						</ListRow>
 					))}
 				</List>

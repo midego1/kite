@@ -7,10 +7,14 @@ import { intakeProviderMail } from "@/lib/email/provider-intake";
 import { parseSesNotification, safeEqual, type SesNotification, type SnsEnvelope } from "@/lib/aws/ses-notification";
 import { verifySnsSignature } from "@/lib/aws/sns-signature";
 import { createLogger } from "@/lib/logger.mjs";
+import { RequestBodyTooLargeError } from "@/lib/http/errors";
+import { readTextBody } from "@/lib/http/request";
 
 const logger = createLogger("inbound");
 const LOG_INTERVAL_MS = 10 * 60_000;
 let unsignedLoggedAt = -Infinity;
+/** SNS messages are at most 256 KB; the envelope around one adds its signature and a few fields. */
+const MAX_ENVELOPE_BYTES = 512 * 1024;
 
 export const dynamic = "force-dynamic";
 
@@ -42,9 +46,18 @@ export async function POST(request: Request) {
 	const token = new URL(request.url).searchParams.get("token") ?? "";
 	if (!state || !safeEqual(token, state.token)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+	let text: string;
+	try {
+		// Capped while reading: a chunked body declares no length.
+		text = await readTextBody(request, MAX_ENVELOPE_BYTES);
+	} catch (error) {
+		if (error instanceof RequestBodyTooLargeError)
+			return NextResponse.json({ error: "Body too large" }, { status: 413 });
+		throw error;
+	}
 	let envelope: SnsEnvelope;
 	try {
-		envelope = JSON.parse(await request.text()) as SnsEnvelope;
+		envelope = JSON.parse(text) as SnsEnvelope;
 	} catch {
 		return NextResponse.json({ error: "Invalid body" }, { status: 400 });
 	}

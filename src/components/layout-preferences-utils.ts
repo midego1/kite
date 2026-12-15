@@ -1,7 +1,9 @@
 import { INTERFACE_LANGUAGE_STORAGE_KEY } from "@/lib/i18n/language-utils";
 import type { LayoutPreferences } from "@/lib/preferences/layout-types";
+import { LIST_WIDTH_FALLBACK } from "@/lib/preferences/layout-utils";
 import { EMAIL_FONT_PREFERENCE, FONT_PREFERENCE, FONT_SCOPE_PREFERENCE } from "./appearance-preferences";
-import { columnWidthStorageKeys } from "./column-width-preferences";
+import { columnWidthChosenKeys, columnWidthStorageKeys } from "./column-width-preferences";
+import { INBOX_DESIGN_STORAGE_KEY, INBOX_VIEW_STORAGE_KEY } from "./inbox-design-utils";
 import { INTERFACE_DIRECTION_STORAGE_KEY } from "./interface-direction-utils";
 import { CONVERSATION_VIEW_STORAGE_KEY } from "./messages/conversation-view-utils";
 import { LABEL_COLORS_STORAGE_KEY } from "./messages/label-colors-utils";
@@ -32,6 +34,8 @@ const WORD_CHOICES: readonly (readonly [keyof LayoutPreferences, string])[] = [
 	["interfaceDirection", INTERFACE_DIRECTION_STORAGE_KEY],
 	["interfaceLanguage", INTERFACE_LANGUAGE_STORAGE_KEY],
 	["translateTo", TRANSLATE_TO_STORAGE_KEY],
+	["inboxDesign", INBOX_DESIGN_STORAGE_KEY],
+	["inboxView", INBOX_VIEW_STORAGE_KEY],
 ];
 
 /** The browser storage entries that hold a layout, in the formats the views read. */
@@ -45,8 +49,13 @@ export function layoutStorageEntries(layout: LayoutPreferences, userId: string):
 		entries.push([CONVERSATION_VIEW_STORAGE_KEY, layout.conversationView ? "on" : "off"]);
 	if (layout.labelColors) entries.push([LABEL_COLORS_STORAGE_KEY, JSON.stringify(layout.labelColors)]);
 	if (layout.translateNever) entries.push([TRANSLATE_NEVER_STORAGE_KEY, layout.translateNever.join(",")]);
-	if (layout.listWidth !== undefined)
+	if (layout.listWidth !== undefined) {
 		for (const key of columnWidthStorageKeys("message-list", userId)) entries.push([key, String(layout.listWidth)]);
+		// The classic default may only have been written down (a press on the handle used to save it), so it marks
+		// nothing; a mark this browser already has stays.
+		if (layout.listWidth !== LIST_WIDTH_FALLBACK)
+			for (const key of columnWidthChosenKeys("message-list", userId)) entries.push([key, "true"]);
+	}
 	if (layout.listHeight !== undefined)
 		for (const key of columnWidthStorageKeys("message-list-height", userId))
 			entries.push([key, String(layout.listHeight)]);

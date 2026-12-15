@@ -300,7 +300,10 @@ export default function AwsCredentialsPanel({ need, onChanged }: Props) {
 				</p>
 			)}
 			{missingReport && (
-				<details open={refused !== null} className="rounded-lg bg-white px-3 py-2 text-xs text-neutral-600">
+				<details
+					open={refused !== null}
+					className="ui-setting-row rounded-lg bg-white px-3 py-2 text-xs text-neutral-600"
+				>
 					<summary className="cursor-pointer font-medium text-neutral-800">
 						Missing permissions and the IAM policy that grants them
 					</summary>

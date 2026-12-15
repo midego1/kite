@@ -14,11 +14,14 @@ import { cn } from "@/lib/utils";
 import { getAccountInitial, getMailboxAddress, getMailboxName } from "./mailbox-selector-utils";
 import { useSidebar } from "./sidebar-state";
 import { AllMailboxesFilter, AllMailboxesOption } from "./all-mailboxes-option";
+import { LabelDot } from "./messages/label-dot";
+import { useMailboxLabelColor } from "./messages/use-label-colors";
 import { ALL_MAILBOXES_LABEL } from "./messages/utils";
+import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
 import { documentDirection } from "@/components/interface-direction-utils";
 import { useT } from "@/lib/i18n/use-t";
 
-export function MailboxAvatar({ mailbox, className }: { mailbox: MailboxOption; className?: string }) {
+function MailboxAvatar({ mailbox, className }: { mailbox: MailboxOption; className?: string }) {
 	const [failed, setFailed] = useState(false);
 	const name = getMailboxName(mailbox);
 	return (
@@ -77,6 +80,7 @@ export function SidebarMailboxSwitcher() {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
 	const { counts } = useMessageCounts(null, open);
+	const colorOf = useMailboxLabelColor();
 
 	useEffect(() => {
 		if (!open) return;
@@ -108,7 +112,7 @@ export function SidebarMailboxSwitcher() {
 	if (minimal || !selectedMailbox) return null;
 
 	return (
-		<div ref={ref} className="relative mb-3 ms-3">
+		<div ref={ref} className="relative">
 			<button
 				type="button"
 				onClick={toggleMenu}
@@ -120,8 +124,10 @@ export function SidebarMailboxSwitcher() {
 				className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-neutral-200/60 max-md:min-h-11"
 			>
 				<span className="min-w-0 flex-1">
-					<span className="block truncate text-[15px] font-medium text-neutral-900">
-						{allMailboxes ? t(ALL_MAILBOXES_LABEL) : getMailboxName(selectedMailbox)}
+					<span className="flex items-center gap-1.5 text-[15px] font-medium text-neutral-900">
+						{/* The colour of this mailbox's dot in the message list, so the dot is recognisable here. */}
+						{!allMailboxes && <LabelDot color={colorOf(selectedMailbox.id).value} />}
+						<span className="truncate">{allMailboxes ? t(ALL_MAILBOXES_LABEL) : getMailboxName(selectedMailbox)}</span>
 					</span>
 					<span className="block truncate text-sm text-neutral-500">
 						{allMailboxes
@@ -140,7 +146,7 @@ export function SidebarMailboxSwitcher() {
 						style={{ top: anchor.top, insetInlineStart: anchor.insetInlineStart, width: anchor.width }}
 						className={cn(
 							anchor.container === document.body ? "fixed" : "absolute",
-							"z-[200] max-h-[70vh] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl shadow-neutral-900/15",
+							"ui-menu z-[200] max-h-[70vh] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl shadow-neutral-900/15",
 						)}
 						role="dialog"
 						aria-label={t("Switch mailbox")}
@@ -166,6 +172,7 @@ export function SidebarMailboxSwitcher() {
 										aria-selected={active}
 										onClick={() => {
 											setOpen(false);
+											showOneMailboxAsList();
 											if (active) return;
 											setSelectedMailbox(mailbox);
 											setAllMailboxes(false);
@@ -179,6 +186,7 @@ export function SidebarMailboxSwitcher() {
 										<MailboxAvatar mailbox={mailbox} className="h-7 w-7" />
 										<span className="min-w-0 flex-1">
 											<span className="flex items-center gap-1.5 truncate text-sm font-medium text-neutral-900">
+												<LabelDot color={colorOf(mailbox.id).value} />
 												{getMailboxName(mailbox)}
 												{mailbox.type === "shared" && (
 													<UsersRound className="h-3.5 w-3.5 shrink-0 text-blue-600" aria-label={t("Shared inbox")} />

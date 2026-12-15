@@ -65,7 +65,7 @@ function SwitchDialog({
 
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+			<DialogContent data-area="admin" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
 				<DialogHeader>
 					<DialogTitle>{leftovers ? `Copy the rest of ${label} to ${to}?` : `Store ${label} in ${to}?`}</DialogTitle>
 					<DialogDescription>
@@ -115,7 +115,7 @@ export function DataRoutes({ overview, onChanged }: { overview: StorageOverview;
 	const options = routableStores(overview);
 
 	return (
-		<section aria-labelledby="where-data-lives" className="rounded-xl border border-neutral-200 bg-white p-5">
+		<section aria-labelledby="where-data-lives" className="ui-card rounded-xl border border-neutral-200 bg-white p-5">
 			<h2 id="where-data-lives" className="text-lg font-semibold text-neutral-900">
 				Where data lives
 			</h2>

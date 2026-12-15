@@ -221,3 +221,28 @@ export function rowCheckboxHandlers(
 		},
 	};
 }
+
+/**
+ * Whether the selection holds anything unread, which decides between "Mark as read" and "Mark as unread". A loaded
+ * row says so itself, as above: a refresh or opening the row changes the row, not the snapshot taken when it was
+ * checked.
+ */
+export function hasUnreadSelected(messages: Message[], selected: SelectedMessage[]): boolean {
+	const rows = new Map(messages.map((message) => [message.id, message]));
+	return selected.some((entry) => {
+		const row = rows.get(entry.id);
+		return !(row ? toSelectedMessage(row) : entry).read;
+	});
+}
+
+/**
+ * The selection with the entry for `row` taken from it again. The snapshot is all that is left of a row a folder-wide
+ * selection holds after it leaves the loaded page.
+ */
+export function withRowSnapshot(selected: SelectedMessage[], row: Message): SelectedMessage[] {
+	if (!selected.some((entry) => entry.id === row.id)) return selected;
+	return selected.map((entry) => {
+		if (entry.id !== row.id) return entry;
+		return { ...toSelectedMessage(row), ...(entry.offPage ? { offPage: true } : {}) };
+	});
+}

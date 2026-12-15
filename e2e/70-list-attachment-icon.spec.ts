@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // A paperclip beside the date of rows that have a real attachment, in the stacked and the wide row at every
 // density, light and dark. A conversation row shows it when any message of the conversation has one; an image
@@ -66,7 +66,7 @@ async function openInbox(
 	await page.goto("/inbox");
 	await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
 	await expect(rowOf(page, subjects.plain)).toBeVisible({ timeout: 60_000 });
-	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
+	await waitForStartupScreen(page);
 	return { page, context };
 }
 

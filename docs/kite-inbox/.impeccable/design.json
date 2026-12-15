@@ -1,0 +1,1199 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T01:39:37Z",
+  "title": "Design System: Inbox prototype (working name \"Kite\")",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "oklch(0.24 0.06 272)",
+        "tonalRamp": [
+          "oklch(0.15 0.03 272)",
+          "oklch(0.27 0.042 272)",
+          "oklch(0.39 0.054 272)",
+          "oklch(0.51 0.06 272)",
+          "oklch(0.63 0.06 272)",
+          "oklch(0.75 0.06 272)",
+          "oklch(0.86 0.049 272)",
+          "oklch(0.95 0.04 272)"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Ink Soft",
+        "canonical": "oklch(0.39 0.055 272)",
+        "tonalRamp": [
+          "oklch(0.15 0.028 272)",
+          "oklch(0.27 0.039 272)",
+          "oklch(0.39 0.05 272)",
+          "oklch(0.51 0.055 272)",
+          "oklch(0.63 0.055 272)",
+          "oklch(0.75 0.055 272)",
+          "oklch(0.86 0.045 272)",
+          "oklch(0.95 0.037 272)"
+        ]
+      },
+      "indigo": {
+        "role": "primary",
+        "displayName": "Ink Indigo",
+        "canonical": "oklch(0.42 0.17 268)",
+        "tonalRamp": [
+          "oklch(0.15 0.085 268)",
+          "oklch(0.27 0.119 268)",
+          "oklch(0.39 0.153 268)",
+          "oklch(0.51 0.17 268)",
+          "oklch(0.63 0.17 268)",
+          "oklch(0.75 0.17 268)",
+          "oklch(0.86 0.139 268)",
+          "oklch(0.95 0.113 268)"
+        ]
+      },
+      "on-dark": {
+        "role": "neutral",
+        "displayName": "On Dark",
+        "canonical": "oklch(0.97 0.012 268)",
+        "tonalRamp": [
+          "oklch(0.15 0.006 268)",
+          "oklch(0.27 0.008 268)",
+          "oklch(0.39 0.011 268)",
+          "oklch(0.51 0.012 268)",
+          "oklch(0.63 0.012 268)",
+          "oklch(0.75 0.012 268)",
+          "oklch(0.86 0.01 268)",
+          "oklch(0.95 0.008 268)"
+        ]
+      },
+      "on-dark-2": {
+        "role": "neutral",
+        "displayName": "On Dark Soft",
+        "canonical": "oklch(0.86 0.045 268)",
+        "tonalRamp": [
+          "oklch(0.15 0.022 268)",
+          "oklch(0.27 0.032 268)",
+          "oklch(0.39 0.041 268)",
+          "oklch(0.51 0.045 268)",
+          "oklch(0.63 0.045 268)",
+          "oklch(0.75 0.045 268)",
+          "oklch(0.86 0.037 268)",
+          "oklch(0.95 0.03 268)"
+        ]
+      },
+      "kite-a": {
+        "role": "primary",
+        "displayName": "Kite Periwinkle",
+        "canonical": "#8fb0ff",
+        "tonalRamp": [
+          "oklch(0.15 0.06 266)",
+          "oklch(0.27 0.084 266)",
+          "oklch(0.39 0.108 266)",
+          "oklch(0.51 0.12 266)",
+          "oklch(0.63 0.12 266)",
+          "oklch(0.75 0.12 266)",
+          "oklch(0.86 0.098 266)",
+          "oklch(0.95 0.08 266)"
+        ],
+        "oklchApprox": "oklch(0.764 0.120 266)"
+      },
+      "kite-b": {
+        "role": "primary",
+        "displayName": "Kite Violet",
+        "canonical": "#a98df8",
+        "tonalRamp": [
+          "oklch(0.15 0.077 294)",
+          "oklch(0.27 0.108 294)",
+          "oklch(0.39 0.138 294)",
+          "oklch(0.51 0.154 294)",
+          "oklch(0.63 0.154 294)",
+          "oklch(0.75 0.154 294)",
+          "oklch(0.86 0.125 294)",
+          "oklch(0.95 0.102 294)"
+        ],
+        "oklchApprox": "oklch(0.713 0.154 294)"
+      },
+      "kite-a-hover": {
+        "role": "primary",
+        "displayName": "Kite Periwinkle, hover",
+        "canonical": "#a3beff",
+        "tonalRamp": [
+          "oklch(0.15 0.049 267)",
+          "oklch(0.27 0.068 267)",
+          "oklch(0.39 0.088 267)",
+          "oklch(0.51 0.097 267)",
+          "oklch(0.63 0.097 267)",
+          "oklch(0.75 0.097 267)",
+          "oklch(0.86 0.079 267)",
+          "oklch(0.95 0.065 267)"
+        ],
+        "oklchApprox": "oklch(0.805 0.097 267)"
+      },
+      "kite-b-hover": {
+        "role": "primary",
+        "displayName": "Kite Violet, hover",
+        "canonical": "#b9a1fa",
+        "tonalRamp": [
+          "oklch(0.15 0.064 296)",
+          "oklch(0.27 0.089 296)",
+          "oklch(0.39 0.114 296)",
+          "oklch(0.51 0.127 296)",
+          "oklch(0.63 0.127 296)",
+          "oklch(0.75 0.127 296)",
+          "oklch(0.86 0.104 296)",
+          "oklch(0.95 0.085 296)"
+        ],
+        "oklchApprox": "oklch(0.764 0.127 296)"
+      },
+      "glass-rail": {
+        "role": "neutral",
+        "displayName": "Smoked Glass (rail)",
+        "canonical": "oklch(0.22 0.075 270 / 0.48)",
+        "tonalRamp": [
+          "oklch(0.15 0.037 270)",
+          "oklch(0.27 0.053 270)",
+          "oklch(0.39 0.068 270)",
+          "oklch(0.51 0.075 270)",
+          "oklch(0.63 0.075 270)",
+          "oklch(0.75 0.075 270)",
+          "oklch(0.86 0.061 270)",
+          "oklch(0.95 0.05 270)"
+        ]
+      },
+      "glass-list": {
+        "role": "neutral",
+        "displayName": "Frosted Glass (list and lanes)",
+        "canonical": "oklch(1 0 0 / 0.72)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "glass-reader": {
+        "role": "neutral",
+        "displayName": "Bright Glass (reader)",
+        "canonical": "oklch(1 0 0 / 0.9)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "glass-clear": {
+        "role": "neutral",
+        "displayName": "Clear Glass (empty reader)",
+        "canonical": "oklch(1 0 0 / 0.1)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "glass-float": {
+        "role": "neutral",
+        "displayName": "Floating Glass (compose)",
+        "canonical": "oklch(1 0 0 / 0.96)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "glass-toast": {
+        "role": "neutral",
+        "displayName": "Smoked Glass (toast)",
+        "canonical": "oklch(0.2 0.07 272 / 0.84)",
+        "tonalRamp": [
+          "oklch(0.15 0.035 272)",
+          "oklch(0.27 0.049 272)",
+          "oklch(0.39 0.063 272)",
+          "oklch(0.51 0.07 272)",
+          "oklch(0.63 0.07 272)",
+          "oklch(0.75 0.07 272)",
+          "oklch(0.86 0.057 272)",
+          "oklch(0.95 0.047 272)"
+        ]
+      },
+      "chip": {
+        "role": "neutral",
+        "displayName": "Chip",
+        "canonical": "oklch(1 0 0 / 0.62)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "chip-hover": {
+        "role": "neutral",
+        "displayName": "Chip, hover",
+        "canonical": "oklch(1 0 0 / 0.88)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "row-hover": {
+        "role": "neutral",
+        "displayName": "Row, hover",
+        "canonical": "oklch(1 0 0 / 0.5)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "row-open": {
+        "role": "neutral",
+        "displayName": "Row, open",
+        "canonical": "oklch(1 0 0 / 0.94)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "edge": {
+        "role": "neutral",
+        "displayName": "Sheet Edge",
+        "canonical": "oklch(1 0 0 / 0.62)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "edge-dark": {
+        "role": "neutral",
+        "displayName": "Sheet Edge on dark",
+        "canonical": "oklch(1 0 0 / 0.18)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.51 0.0 0)",
+          "oklch(0.63 0.0 0)",
+          "oklch(0.75 0.0 0)",
+          "oklch(0.86 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "hair": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "oklch(0.3 0.08 270 / 0.1)",
+        "tonalRamp": [
+          "oklch(0.15 0.04 270)",
+          "oklch(0.27 0.056 270)",
+          "oklch(0.39 0.072 270)",
+          "oklch(0.51 0.08 270)",
+          "oklch(0.63 0.08 270)",
+          "oklch(0.75 0.08 270)",
+          "oklch(0.86 0.065 270)",
+          "oklch(0.95 0.053 270)"
+        ]
+      },
+      "hair-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "oklch(0.3 0.08 270 / 0.56)",
+        "tonalRamp": [
+          "oklch(0.15 0.04 270)",
+          "oklch(0.27 0.056 270)",
+          "oklch(0.39 0.072 270)",
+          "oklch(0.51 0.08 270)",
+          "oklch(0.63 0.08 270)",
+          "oklch(0.75 0.08 270)",
+          "oklch(0.86 0.065 270)",
+          "oklch(0.95 0.053 270)"
+        ]
+      },
+      "mark": {
+        "role": "neutral",
+        "displayName": "Mark Grey",
+        "canonical": "oklch(0.3 0.08 270 / 0.7)",
+        "tonalRamp": [
+          "oklch(0.15 0.04 270)",
+          "oklch(0.27 0.056 270)",
+          "oklch(0.39 0.072 270)",
+          "oklch(0.51 0.08 270)",
+          "oklch(0.63 0.08 270)",
+          "oklch(0.75 0.08 270)",
+          "oklch(0.86 0.065 270)",
+          "oklch(0.95 0.053 270)"
+        ]
+      },
+      "shade": {
+        "role": "neutral",
+        "displayName": "Shade",
+        "canonical": "oklch(0.14 0.015 272 / 0.4)",
+        "tonalRamp": [
+          "oklch(0.15 0.007 272)",
+          "oklch(0.27 0.011 272)",
+          "oklch(0.39 0.013 272)",
+          "oklch(0.51 0.015 272)",
+          "oklch(0.63 0.015 272)",
+          "oklch(0.75 0.015 272)",
+          "oklch(0.86 0.012 272)",
+          "oklch(0.95 0.01 272)"
+        ]
+      },
+      "shade-float": {
+        "role": "neutral",
+        "displayName": "Shade, floating",
+        "canonical": "oklch(0.12 0.015 272 / 0.55)",
+        "tonalRamp": [
+          "oklch(0.15 0.007 272)",
+          "oklch(0.27 0.011 272)",
+          "oklch(0.39 0.013 272)",
+          "oklch(0.51 0.015 272)",
+          "oklch(0.63 0.015 272)",
+          "oklch(0.75 0.015 272)",
+          "oklch(0.86 0.012 272)",
+          "oklch(0.95 0.01 272)"
+        ]
+      },
+      "scrim": {
+        "role": "neutral",
+        "displayName": "Scrim",
+        "canonical": "oklch(0.2 0.08 272 / 0.5)",
+        "tonalRamp": [
+          "oklch(0.15 0.04 272)",
+          "oklch(0.27 0.056 272)",
+          "oklch(0.39 0.072 272)",
+          "oklch(0.51 0.08 272)",
+          "oklch(0.63 0.08 272)",
+          "oklch(0.75 0.08 272)",
+          "oklch(0.86 0.065 272)",
+          "oklch(0.95 0.053 272)"
+        ]
+      },
+      "notice-wash": {
+        "role": "neutral",
+        "displayName": "Notice Wash",
+        "canonical": "oklch(0.96 0.02 272 / 0.8)",
+        "tonalRamp": [
+          "oklch(0.15 0.01 272)",
+          "oklch(0.27 0.014 272)",
+          "oklch(0.39 0.018 272)",
+          "oklch(0.51 0.02 272)",
+          "oklch(0.63 0.02 272)",
+          "oklch(0.75 0.02 272)",
+          "oklch(0.86 0.016 272)",
+          "oklch(0.95 0.013 272)"
+        ]
+      },
+      "selection": {
+        "role": "neutral",
+        "displayName": "Selection",
+        "canonical": "oklch(0.78 0.13 285 / 0.5)",
+        "tonalRamp": [
+          "oklch(0.15 0.065 285)",
+          "oklch(0.27 0.091 285)",
+          "oklch(0.39 0.117 285)",
+          "oklch(0.51 0.13 285)",
+          "oklch(0.63 0.13 285)",
+          "oklch(0.75 0.13 285)",
+          "oklch(0.86 0.106 285)",
+          "oklch(0.95 0.087 285)"
+        ]
+      },
+      "warn": {
+        "role": "secondary",
+        "displayName": "Warning Red",
+        "canonical": "oklch(0.48 0.19 27)",
+        "tonalRamp": [
+          "oklch(0.15 0.095 27)",
+          "oklch(0.27 0.133 27)",
+          "oklch(0.39 0.171 27)",
+          "oklch(0.51 0.19 27)",
+          "oklch(0.63 0.19 27)",
+          "oklch(0.75 0.19 27)",
+          "oklch(0.86 0.155 27)",
+          "oklch(0.95 0.127 27)"
+        ]
+      },
+      "warn-wash": {
+        "role": "secondary",
+        "displayName": "Warning Wash",
+        "canonical": "oklch(0.95 0.035 27 / 0.86)",
+        "tonalRamp": [
+          "oklch(0.15 0.018 27)",
+          "oklch(0.27 0.025 27)",
+          "oklch(0.39 0.032 27)",
+          "oklch(0.51 0.035 27)",
+          "oklch(0.63 0.035 27)",
+          "oklch(0.75 0.035 27)",
+          "oklch(0.86 0.029 27)",
+          "oklch(0.95 0.023 27)"
+        ]
+      },
+      "star": {
+        "role": "secondary",
+        "displayName": "Star Amber",
+        "canonical": "oklch(0.82 0.15 78)",
+        "tonalRamp": [
+          "oklch(0.15 0.075 78)",
+          "oklch(0.27 0.105 78)",
+          "oklch(0.39 0.135 78)",
+          "oklch(0.51 0.15 78)",
+          "oklch(0.63 0.15 78)",
+          "oklch(0.75 0.15 78)",
+          "oklch(0.86 0.122 78)",
+          "oklch(0.95 0.1 78)"
+        ]
+      },
+      "star-edge": {
+        "role": "secondary",
+        "displayName": "Star Amber Edge",
+        "canonical": "oklch(0.56 0.13 62)",
+        "tonalRamp": [
+          "oklch(0.15 0.065 62)",
+          "oklch(0.27 0.091 62)",
+          "oklch(0.39 0.117 62)",
+          "oklch(0.51 0.13 62)",
+          "oklch(0.63 0.13 62)",
+          "oklch(0.75 0.13 62)",
+          "oklch(0.86 0.106 62)",
+          "oklch(0.95 0.087 62)"
+        ]
+      },
+      "box-sepia": {
+        "role": "tertiary",
+        "displayName": "Mailbox Sepia",
+        "canonical": "oklch(0.6 0.13 62)",
+        "tonalRamp": [
+          "oklch(0.15 0.065 62)",
+          "oklch(0.27 0.091 62)",
+          "oklch(0.39 0.117 62)",
+          "oklch(0.51 0.13 62)",
+          "oklch(0.63 0.13 62)",
+          "oklch(0.75 0.13 62)",
+          "oklch(0.86 0.106 62)",
+          "oklch(0.95 0.087 62)"
+        ]
+      },
+      "box-green": {
+        "role": "tertiary",
+        "displayName": "Mailbox Teal",
+        "canonical": "oklch(0.56 0.1 190)",
+        "tonalRamp": [
+          "oklch(0.15 0.05 190)",
+          "oklch(0.27 0.07 190)",
+          "oklch(0.39 0.09 190)",
+          "oklch(0.51 0.1 190)",
+          "oklch(0.63 0.1 190)",
+          "oklch(0.75 0.1 190)",
+          "oklch(0.86 0.082 190)",
+          "oklch(0.95 0.067 190)"
+        ]
+      },
+      "box-violet": {
+        "role": "tertiary",
+        "displayName": "Mailbox Violet",
+        "canonical": "oklch(0.52 0.2 305)",
+        "tonalRamp": [
+          "oklch(0.15 0.1 305)",
+          "oklch(0.27 0.14 305)",
+          "oklch(0.39 0.18 305)",
+          "oklch(0.51 0.2 305)",
+          "oklch(0.63 0.2 305)",
+          "oklch(0.75 0.2 305)",
+          "oklch(0.86 0.163 305)",
+          "oklch(0.95 0.133 305)"
+        ]
+      },
+      "box-sepia-on-dark": {
+        "role": "tertiary",
+        "displayName": "Mailbox Sepia on dark",
+        "canonical": "oklch(0.84 0.11 70)",
+        "tonalRamp": [
+          "oklch(0.15 0.055 70)",
+          "oklch(0.27 0.077 70)",
+          "oklch(0.39 0.099 70)",
+          "oklch(0.51 0.11 70)",
+          "oklch(0.63 0.11 70)",
+          "oklch(0.75 0.11 70)",
+          "oklch(0.86 0.09 70)",
+          "oklch(0.95 0.073 70)"
+        ]
+      },
+      "box-green-on-dark": {
+        "role": "tertiary",
+        "displayName": "Mailbox Teal on dark",
+        "canonical": "oklch(0.84 0.1 190)",
+        "tonalRamp": [
+          "oklch(0.15 0.05 190)",
+          "oklch(0.27 0.07 190)",
+          "oklch(0.39 0.09 190)",
+          "oklch(0.51 0.1 190)",
+          "oklch(0.63 0.1 190)",
+          "oklch(0.75 0.1 190)",
+          "oklch(0.86 0.082 190)",
+          "oklch(0.95 0.067 190)"
+        ]
+      },
+      "box-violet-on-dark": {
+        "role": "tertiary",
+        "displayName": "Mailbox Violet on dark",
+        "canonical": "oklch(0.82 0.11 305)",
+        "tonalRamp": [
+          "oklch(0.15 0.055 305)",
+          "oklch(0.27 0.077 305)",
+          "oklch(0.39 0.099 305)",
+          "oklch(0.51 0.11 305)",
+          "oklch(0.63 0.11 305)",
+          "oklch(0.75 0.11 305)",
+          "oklch(0.86 0.09 305)",
+          "oklch(0.95 0.073 305)"
+        ]
+      },
+      "sky-base": {
+        "role": "neutral",
+        "displayName": "Sky, page base",
+        "canonical": "#1b2668",
+        "tonalRamp": [
+          "oklch(0.15 0.058 271)",
+          "oklch(0.27 0.081 271)",
+          "oklch(0.39 0.104 271)",
+          "oklch(0.51 0.116 271)",
+          "oklch(0.63 0.116 271)",
+          "oklch(0.75 0.116 271)",
+          "oklch(0.86 0.094 271)",
+          "oklch(0.95 0.077 271)"
+        ],
+        "oklchApprox": "oklch(0.305 0.116 271)"
+      },
+      "sky-1": {
+        "role": "neutral",
+        "displayName": "Sky, night indigo",
+        "canonical": "#141c52",
+        "tonalRamp": [
+          "oklch(0.15 0.049 271)",
+          "oklch(0.27 0.069 271)",
+          "oklch(0.39 0.088 271)",
+          "oklch(0.51 0.098 271)",
+          "oklch(0.63 0.098 271)",
+          "oklch(0.75 0.098 271)",
+          "oklch(0.86 0.08 271)",
+          "oklch(0.95 0.066 271)"
+        ],
+        "oklchApprox": "oklch(0.258 0.098 271)"
+      },
+      "sky-2": {
+        "role": "neutral",
+        "displayName": "Sky, deep blue",
+        "canonical": "#22379a",
+        "tonalRamp": [
+          "oklch(0.15 0.081 268)",
+          "oklch(0.27 0.114 268)",
+          "oklch(0.39 0.146 268)",
+          "oklch(0.51 0.163 268)",
+          "oklch(0.63 0.163 268)",
+          "oklch(0.75 0.163 268)",
+          "oklch(0.86 0.133 268)",
+          "oklch(0.95 0.108 268)"
+        ],
+        "oklchApprox": "oklch(0.389 0.163 268)"
+      },
+      "sky-3": {
+        "role": "neutral",
+        "displayName": "Sky, blue",
+        "canonical": "#4a6ade",
+        "tonalRamp": [
+          "oklch(0.15 0.09 268)",
+          "oklch(0.27 0.126 268)",
+          "oklch(0.39 0.162 268)",
+          "oklch(0.51 0.18 268)",
+          "oklch(0.63 0.18 268)",
+          "oklch(0.75 0.18 268)",
+          "oklch(0.86 0.147 268)",
+          "oklch(0.95 0.12 268)"
+        ],
+        "oklchApprox": "oklch(0.564 0.180 268)"
+      },
+      "sky-4": {
+        "role": "neutral",
+        "displayName": "Sky, periwinkle",
+        "canonical": "#8690f4",
+        "tonalRamp": [
+          "oklch(0.15 0.073 278)",
+          "oklch(0.27 0.103 278)",
+          "oklch(0.39 0.132 278)",
+          "oklch(0.51 0.146 278)",
+          "oklch(0.63 0.146 278)",
+          "oklch(0.75 0.146 278)",
+          "oklch(0.86 0.12 278)",
+          "oklch(0.95 0.098 278)"
+        ],
+        "oklchApprox": "oklch(0.689 0.146 278)"
+      },
+      "sky-5": {
+        "role": "neutral",
+        "displayName": "Sky, violet",
+        "canonical": "#b58ae8",
+        "tonalRamp": [
+          "oklch(0.15 0.07 304)",
+          "oklch(0.27 0.098 304)",
+          "oklch(0.39 0.126 304)",
+          "oklch(0.51 0.14 304)",
+          "oklch(0.63 0.14 304)",
+          "oklch(0.75 0.14 304)",
+          "oklch(0.86 0.114 304)",
+          "oklch(0.95 0.093 304)"
+        ],
+        "oklchApprox": "oklch(0.711 0.140 304)"
+      },
+      "sky-6": {
+        "role": "neutral",
+        "displayName": "Sky, coral",
+        "canonical": "#f09a90",
+        "tonalRamp": [
+          "oklch(0.15 0.053 27)",
+          "oklch(0.27 0.074 27)",
+          "oklch(0.39 0.095 27)",
+          "oklch(0.51 0.105 27)",
+          "oklch(0.63 0.105 27)",
+          "oklch(0.75 0.105 27)",
+          "oklch(0.86 0.086 27)",
+          "oklch(0.95 0.07 27)"
+        ],
+        "oklchApprox": "oklch(0.770 0.105 27)"
+      },
+      "sky-7": {
+        "role": "neutral",
+        "displayName": "Sky, peach",
+        "canonical": "#ffc8a2",
+        "tonalRamp": [
+          "oklch(0.15 0.04 56)",
+          "oklch(0.27 0.056 56)",
+          "oklch(0.39 0.072 56)",
+          "oklch(0.51 0.081 56)",
+          "oklch(0.63 0.081 56)",
+          "oklch(0.75 0.081 56)",
+          "oklch(0.86 0.066 56)",
+          "oklch(0.95 0.054 56)"
+        ],
+        "oklchApprox": "oklch(0.873 0.081 56)"
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Pane title and the subject of the open conversation."
+      },
+      "headline-compact": {
+        "displayName": "Headline Compact",
+        "purpose": "Title in the lanes header strip; subject in a narrow reader or under 700 px; the product name in the rail."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Headings of the empty state, the no-message hint and the help dialog."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Message text in the reader, at most 68ch."
+      },
+      "ui": {
+        "displayName": "UI",
+        "purpose": "The base: rows, navigation, buttons, notices."
+      },
+      "ui-strong": {
+        "displayName": "UI Strong",
+        "purpose": "Unread sender and subject, current navigation item, primary action."
+      },
+      "meta": {
+        "displayName": "Meta",
+        "purpose": "Counts line, times, header labels, file sizes, field labels. Tabular figures."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Fira Sans Condensed for the rail section label, navigation counts and lane counts."
+      },
+      "label-small": {
+        "displayName": "Label Small",
+        "purpose": "Fira Sans Condensed for mailbox tags, message counts in a row and key caps."
+      },
+      "lane-title": {
+        "displayName": "Lane Title",
+        "purpose": "The mailbox address at the head of a lane."
+      }
+    },
+    "shadows": [
+      {
+        "name": "sheet",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px oklch(0.14 0.015 272 / 0.4)",
+        "purpose": "Every light sheet: list, lanes, header strip, reader. The inset line is the lit top edge."
+      },
+      {
+        "name": "sheet-smoked",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.26), 0 22px 44px -22px oklch(0.14 0.015 272 / 0.4)",
+        "purpose": "The rail."
+      },
+      {
+        "name": "sheet-clear",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.6), inset 0 0 60px oklch(1 0 0 / 0.1), 0 22px 44px -22px oklch(0.14 0.015 272 / 0.4)",
+        "purpose": "The reader with nothing open."
+      },
+      {
+        "name": "float",
+        "value": "inset 0 1px 0 #fff, 0 30px 60px -20px oklch(0.12 0.015 272 / 0.55), 0 8px 18px -10px oklch(0.12 0.015 272 / 0.55)",
+        "purpose": "The compose sheet."
+      },
+      {
+        "name": "dialog",
+        "value": "inset 0 1px 0 #fff, 0 30px 70px -20px oklch(0.12 0.015 272 / 0.55)",
+        "purpose": "The help dialog."
+      },
+      {
+        "name": "toast",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.2), 0 18px 36px -16px oklch(0.12 0.015 272 / 0.55)",
+        "purpose": "The toast."
+      },
+      {
+        "name": "row-open",
+        "value": "0 8px 18px -10px oklch(0.14 0.015 272 / 0.4), inset 0 0 0 1px #fff",
+        "purpose": "The selected conversation."
+      },
+      {
+        "name": "hint-card",
+        "value": "0 14px 30px -16px oklch(0.14 0.015 272 / 0.4)",
+        "purpose": "The No message open card."
+      },
+      {
+        "name": "primary-action",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.75), 0 8px 16px -10px oklch(0.1 0.01 272 / 0.7)",
+        "purpose": "The kite-gradient button."
+      },
+      {
+        "name": "nav-current",
+        "value": "0 6px 14px -8px oklch(0.1 0.01 272 / 0.7)",
+        "purpose": "The current folder in the rail."
+      },
+      {
+        "name": "switch-pressed",
+        "value": "0 1px 3px oklch(0.14 0.015 272 / 0.3)",
+        "purpose": "The pressed segment of the view switch."
+      },
+      {
+        "name": "hairline",
+        "value": "0 1px 0 oklch(0.3 0.08 270 / 0.1)",
+        "purpose": "Divider under a row, toolbar or lane head, drawn as a shadow."
+      }
+    ],
+    "glass": [
+      {
+        "name": "rail",
+        "depth": "far, smoked",
+        "fill": "oklch(0.22 0.075 270 / 0.48)",
+        "backdropFilter": "blur(28px) saturate(1.6)",
+        "edge": "oklch(1 0 0 / 0.18)",
+        "fallbackFill": "oklch(0.24 0.08 270 / 0.92)"
+      },
+      {
+        "name": "list",
+        "depth": "middle, frosted (list, lanes, lanes header strip)",
+        "fill": "oklch(1 0 0 / 0.72)",
+        "backdropFilter": "blur(28px) saturate(1.6)",
+        "edge": "oklch(1 0 0 / 0.62)",
+        "fallbackFill": "oklch(0.97 0.012 272 / 0.96)"
+      },
+      {
+        "name": "reader",
+        "depth": "near, bright (message open)",
+        "fill": "oklch(1 0 0 / 0.9)",
+        "backdropFilter": "blur(28px) saturate(1.6)",
+        "edge": "oklch(1 0 0 / 0.62)",
+        "fallbackFill": "oklch(1 0 0 / 0.98)"
+      },
+      {
+        "name": "reader-empty",
+        "depth": "near, clear (nothing open)",
+        "fill": "oklch(1 0 0 / 0.1)",
+        "backdropFilter": "saturate(1.2) brightness(1.03)",
+        "edge": "oklch(1 0 0 / 0.34)"
+      },
+      {
+        "name": "compose",
+        "depth": "above",
+        "fill": "oklch(1 0 0 / 0.96)",
+        "backdropFilter": "blur(36px) saturate(1.7)",
+        "edge": "oklch(1 0 0 / 0.62)"
+      },
+      {
+        "name": "help-dialog",
+        "depth": "above",
+        "fill": "oklch(1 0 0 / 0.92)",
+        "backdropFilter": "blur(36px) saturate(1.6)",
+        "edge": "oklch(1 0 0 / 0.62)",
+        "pageBackdrop": "oklch(0.2 0.08 272 / 0.4) with blur(4px)"
+      },
+      {
+        "name": "toast",
+        "depth": "above, smoked",
+        "fill": "oklch(0.2 0.07 272 / 0.84)",
+        "backdropFilter": "blur(20px) saturate(1.4)",
+        "edge": "oklch(1 0 0 / 0.18)"
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "The one easing for movement in response to the person (--ease)."
+      },
+      {
+        "name": "state",
+        "value": "150ms",
+        "purpose": "Hover and pressed colour changes; a pressed button moves down 1px."
+      },
+      {
+        "name": "star",
+        "value": "200ms",
+        "purpose": "Star press, scale 0.88."
+      },
+      {
+        "name": "toast-rise",
+        "value": "250ms",
+        "purpose": "Toast rises in."
+      },
+      {
+        "name": "drawer",
+        "value": "280ms",
+        "purpose": "Rail drawer slides in under 900px."
+      },
+      {
+        "name": "compose-rise",
+        "value": "300ms",
+        "purpose": "Compose sheet rises 1.25rem from scale 0.985."
+      },
+      {
+        "name": "frost",
+        "value": "350ms",
+        "purpose": "Reader frosts or clears; an opened thread settles up 0.5rem; the kite resizes between layouts."
+      },
+      {
+        "name": "skeleton-pulse",
+        "value": "1.1s ease-in-out infinite alternate",
+        "purpose": "Loading bars between opacity 1 and 0.45."
+      },
+      {
+        "name": "sky-drift",
+        "value": "46s, 58s, 80s ease-in-out infinite alternate",
+        "purpose": "Warm field, deep field and isobar chart drift."
+      },
+      {
+        "name": "kite",
+        "value": "sway 9s, tilt 5.5s ease-in-out infinite alternate",
+        "purpose": "The kite on its line."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "animation: none; transition: none",
+        "purpose": "Everything stops under prefers-reduced-motion: reduce."
+      },
+      {
+        "name": "toast-life",
+        "value": "6000ms",
+        "purpose": "Toast stays this long; undo for send is 5 seconds."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "wide",
+        "value": "1200px",
+        "purpose": "min-width. Lanes layout keeps the reader as the right column. 1200 to 1339: view switch is icons only in lanes."
+      },
+      {
+        "name": "medium",
+        "value": "1199px",
+        "purpose": "max-width. Rail 13.75rem, list 21rem. In lanes the reader replaces the lanes while a message is open; kite and pressure figures hidden."
+      },
+      {
+        "name": "drawer",
+        "value": "899px",
+        "purpose": "max-width. Rail becomes a drawer; list 20rem; lanes header strip returns to stacked toolbar and header. 700 to 899: lanes at least 17.5rem."
+      },
+      {
+        "name": "phone",
+        "value": "699px",
+        "purpose": "max-width. One sheet at a time, 2.75rem controls, reader actions in a bottom bar, lanes 86 percent with mandatory snap, compose full screen."
+      }
+    ],
+    "containerQueries": [
+      {
+        "container": "list",
+        "condition": "min-width: 44rem",
+        "effect": "Rows become one line at 2.5rem with an 11rem sender column."
+      },
+      {
+        "container": "list",
+        "condition": "max-width: 26rem",
+        "effect": "View switch keeps icons and hides labels."
+      },
+      {
+        "container": "reader",
+        "condition": "max-width: 38.4rem",
+        "effect": "Toolbar tools become icon-only; position counter hidden."
+      },
+      {
+        "container": "reader",
+        "condition": "max-width: 32rem",
+        "effect": "Notice stacks its action under its text."
+      },
+      {
+        "container": "reader",
+        "condition": "max-width: 27rem",
+        "effect": "Tighter toolbar, 1.25rem thread padding, 1.375rem subject."
+      }
+    ],
+    "layouts": [
+      {
+        "name": "list",
+        "attribute": "data-layout=\"list\"",
+        "default": true,
+        "columns": "rail 16rem | list minmax(24rem, 0.8fr) | reader 1fr"
+      },
+      {
+        "name": "lanes",
+        "attribute": "data-layout=\"lanes\"",
+        "default": false,
+        "columns": "rail 16rem | header strip over lanes minmax(0, 2.2fr), each lane minmax(15rem, 1fr) | reader minmax(21rem, 1fr); below 1200px the reader replaces the lanes while a message is open"
+      },
+      {
+        "name": "switching",
+        "control": "segmented view switch in the list header",
+        "key": "V",
+        "query": "?view=lanes",
+        "storageKey": "inbox.layout",
+        "precedence": "query, then stored choice, then list"
+      }
+    ],
+    "brand": {
+      "workingName": true,
+      "source": "BRAND in data.js",
+      "writtenTo": "[data-brand] elements and document.title",
+      "note": "Kite is a working name, not a settled brand."
+    },
+    "notDesigned": "A dark theme (the build is light only). Bulk selection of several conversations. A snooze time picker (Snooze always means tomorrow 09:00). More than about four mailboxes side by side: the lanes scroll sideways past that, and nothing beyond three has been drawn. Do not infer rules for these from this document."
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The kite gradient. One per region: New message in the rail, Send in compose.",
+      "html": "<div class=\"ds-sky-a\"><button class=\"ds-btn-primary\"><svg class=\"ds-btn-primary-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.5z\"/><path d=\"M14.5 6l3 3\"/></svg>New message</button></div>",
+      "css": ".ds-sky-a { padding: 1.25rem; border-radius: 1.125rem; background: linear-gradient(112deg, #141c52 0%, #22379a 20%, #4a6ade 40%, #8690f4 58%, #b58ae8 73%, #f09a90 89%, #ffc8a2 100%); } .ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.75rem; padding: 0 0.875rem; border: 1px solid oklch(1 0 0 / 0.7); border-radius: var(--r-ctl, 0.625rem); background: linear-gradient(135deg, var(--kite-a, #8fb0ff), var(--kite-b, #a98df8)); font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); font-weight: 700; white-space: nowrap; cursor: pointer; box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.75), 0 8px 16px -10px oklch(0.1 0.01 272 / 0.7); transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn-primary:hover { background: linear-gradient(135deg, #a3beff, #b9a1fa); } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: 2px solid var(--indigo, oklch(0.42 0.17 268)); outline-offset: 2px; } .ds-btn-primary-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 1.125rem; height: 1.125rem; flex: none; }"
+    },
+    {
+      "name": "Button and Quiet Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Glass you can press: more white than the sheet, a clear border, no hue. Quiet has no border or fill.",
+      "html": "<div class=\"ds-sheet-b\"><button class=\"ds-btn\"><svg class=\"ds-btn-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 5h16v4H4z\"/><path d=\"M5.5 9v10h13V9\"/><path d=\"M10 13h4\"/></svg>Archive</button><button class=\"ds-btn ds-btn-quiet\">Discard</button></div>",
+      "css": ".ds-sheet-b { display: inline-flex; gap: 0.5rem; padding: 1rem; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-list, oklch(1 0 0 / 0.72)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); } .ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.25rem; padding: 0 0.875rem; border: 1px solid var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); border-radius: var(--r-ctl, 0.625rem); background: var(--chip, oklch(1 0 0 / 0.62)); font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 0.15s, transform 0.15s cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn:hover { background: var(--chip-hover, oklch(1 0 0 / 0.88)); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2px solid var(--indigo, oklch(0.42 0.17 268)); outline-offset: 2px; } .ds-btn-quiet { border-color: transparent; background: none; color: var(--ink-2, oklch(0.39 0.055 272)); } .ds-btn-quiet:hover { background: var(--row-hover, oklch(1 0 0 / 0.5)); color: var(--ink, oklch(0.24 0.06 272)); } .ds-btn-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 1.125rem; height: 1.125rem; flex: none; }"
+    },
+    {
+      "name": "View Switch",
+      "kind": "custom",
+      "refersTo": "view-switch",
+      "description": "Segmented control in the list header that changes layout: one list, or mailboxes side by side. V toggles it.",
+      "html": "<div class=\"ds-sheet-c\"><div class=\"ds-viewswitch\" role=\"group\" aria-label=\"View\"><button class=\"ds-vs\" aria-pressed=\"true\"><svg class=\"ds-vs-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"4.5\" width=\"16\" height=\"15\" rx=\"2.5\"/><path d=\"M8 9.5h8M8 14.5h8\"/></svg>List</button><button class=\"ds-vs\" aria-pressed=\"false\"><svg class=\"ds-vs-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3.5\" y=\"4.5\" width=\"4.6\" height=\"15\" rx=\"1.6\"/><rect x=\"9.7\" y=\"4.5\" width=\"4.6\" height=\"15\" rx=\"1.6\"/><rect x=\"15.9\" y=\"4.5\" width=\"4.6\" height=\"15\" rx=\"1.6\"/></svg>Side by side</button></div></div>",
+      "css": ".ds-sheet-c { display: inline-block; padding: 1rem; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-list, oklch(1 0 0 / 0.72)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); } .ds-viewswitch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); border-radius: var(--r-ctl, 0.625rem); background: oklch(1 0 0 / 0.4); } .ds-vs { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; min-width: 2.125rem; height: 1.875rem; padding: 0 0.5rem; border: 0; border-radius: 0.4375rem; background: none; font: 500 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink-2, oklch(0.39 0.055 272)); white-space: nowrap; cursor: pointer; transition: background-color 0.15s, color 0.15s; } .ds-vs:hover { background: var(--row-hover, oklch(1 0 0 / 0.5)); color: var(--ink, oklch(0.24 0.06 272)); } .ds-vs[aria-pressed=\"true\"] { background: #fff; color: var(--ink, oklch(0.24 0.06 272)); box-shadow: 0 1px 3px oklch(0.14 0.015 272 / 0.3); } .ds-vs:focus-visible { outline: 2px solid var(--indigo, oklch(0.42 0.17 268)); outline-offset: 2px; } .ds-vs-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 1.125rem; height: 1.125rem; flex: none; width: 1rem; height: 1rem; }"
+    },
+    {
+      "name": "Search Field",
+      "kind": "input",
+      "refersTo": "search-field",
+      "description": "Search in the list toolbar, with the slash key cap that leaves on focus.",
+      "html": "<div class=\"ds-sheet-d\"><label class=\"ds-search\"><svg class=\"ds-search-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l4.5 4.5\"/></svg><input class=\"ds-search-input\" type=\"search\" placeholder=\"Search mail\" aria-label=\"Search mail\"><kbd class=\"ds-search-key\">/</kbd></label></div>",
+      "css": ".ds-sheet-d { width: 22rem; max-width: 100%; padding: 0.625rem; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-list, oklch(1 0 0 / 0.72)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); } .ds-search { position: relative; display: flex; align-items: center; } .ds-search-icon { position: absolute; left: 0.75rem; color: var(--ink-2, oklch(0.39 0.055 272)); pointer-events: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 1.125rem; height: 1.125rem; flex: none; } .ds-search-input { width: 100%; height: 2.375rem; padding: 0 2.25rem 0 2.375rem; border: 1px solid var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); border-radius: var(--r-ctl, 0.625rem); background: oklch(1 0 0 / 0.66); box-shadow: inset 0 1px 2px oklch(0.3 0.08 270 / 0.1); font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); transition: background-color 0.15s; } .ds-search-input::placeholder { color: var(--ink-2, oklch(0.39 0.055 272)); opacity: 1; } .ds-search-input:focus-visible { background: #fff; outline: 2px solid var(--indigo, oklch(0.42 0.17 268)); outline-offset: 0; } .ds-search-key { position: absolute; right: 0.5rem; min-width: 1.5rem; padding: 0 0.375rem; border: 1px solid var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); border-radius: 0.375rem; background: oklch(1 0 0 / 0.7); box-shadow: 0 1px 0 var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); font: 500 0.75rem/1.5 var(--cond, 'Fira Sans Condensed', 'Fira Sans', system-ui, sans-serif); text-align: center; color: var(--ink, oklch(0.24 0.06 272)); pointer-events: none; } .ds-search-input:focus ~ .ds-search-key { display: none; }"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Folders and mailboxes on smoked glass. The current folder is the one bright item; a chosen mailbox is a quieter pressed state.",
+      "html": "<div class=\"ds-sky-e\"><nav class=\"ds-rail\"><button class=\"ds-nav-item\" aria-current=\"page\"><svg class=\"ds-nav-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 13l2.5-7.5h11L20 13v5.5H4z\"/><path d=\"M4 13h4.5l1 2.5h5l1-2.5H20\"/></svg><span class=\"ds-nav-name\">Inbox</span><span class=\"ds-nav-count\">7</span></button><button class=\"ds-nav-item\"><svg class=\"ds-nav-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z\"/></svg><span class=\"ds-nav-name\">Starred</span></button><button class=\"ds-nav-item\" aria-pressed=\"true\"><span class=\"ds-nav-sw\"></span><span class=\"ds-nav-name\">support@northfield.test</span><span class=\"ds-nav-count\">2</span></button></nav></div>",
+      "css": ".ds-sky-e { padding: 0.75rem; border-radius: 1.125rem; background: linear-gradient(112deg, #141c52 0%, #22379a 20%, #4a6ade 40%, #8690f4 58%, #b58ae8 73%, #f09a90 89%, #ffc8a2 100%); } .ds-rail { display: flex; flex-direction: column; gap: 0.125rem; width: 16rem; max-width: 100%; padding: 0.625rem; border: 1px solid var(--edge-dark, oklch(1 0 0 / 0.18)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-rail, oklch(0.22 0.075 270 / 0.48)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.26), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); } .ds-nav-item { display: flex; align-items: center; gap: 0.625rem; width: 100%; min-height: 2.25rem; padding: 0 0.625rem; border: 1px solid transparent; border-radius: var(--r-ctl, 0.625rem); background: none; font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--on-dark, oklch(0.97 0.012 268)); text-align: left; cursor: pointer; transition: background-color 0.15s, border-color 0.15s; } .ds-nav-item:hover { background: oklch(1 0 0 / 0.12); } .ds-nav-item[aria-current=\"page\"] { background: oklch(1 0 0 / 0.92); border-color: #fff; color: var(--ink, oklch(0.24 0.06 272)); font-weight: 700; box-shadow: 0 6px 14px -8px oklch(0.1 0.01 272 / 0.7); } .ds-nav-item[aria-pressed=\"true\"] { background: oklch(1 0 0 / 0.2); border-color: oklch(1 0 0 / 0.34); font-weight: 700; } .ds-nav-item:focus-visible { outline: 2px solid var(--on-dark, oklch(0.97 0.012 268)); outline-offset: 2px; } .ds-nav-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 1.125rem; height: 1.125rem; flex: none; } .ds-nav-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-nav-count { font: 500 0.8125rem/1 var(--cond, 'Fira Sans Condensed', 'Fira Sans', system-ui, sans-serif); font-variant-numeric: tabular-nums; } .ds-nav-sw { width: 0.625rem; height: 0.625rem; margin: 0 0.25rem; flex: none; border-radius: 2px; background: oklch(0.84 0.1 190); }"
+    },
+    {
+      "name": "Read Mark",
+      "kind": "custom",
+      "refersTo": "row",
+      "description": "A disc filled clockwise by the unread share of a conversation, in eighths: read, partly unread, unread.",
+      "html": "<div class=\"ds-sheet-f\"><ul class=\"ds-marks\"><li><svg class=\"ds-mark ds-mark-read\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg><span>Read</span></li><li><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path fill=\"currentColor\" d=\"M8 8V2A6 6 0 0 1 14.00 8.00Z\"/></svg><span>1 of 4 messages unread</span></li><li><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path fill=\"currentColor\" d=\"M8 8V2A6 6 0 0 1 8.00 14.00Z\"/></svg><span>Half of the conversation unread</span></li><li><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg><span>Unread</span></li></ul></div>",
+      "css": ".ds-sheet-f { display: inline-block; padding: 1rem 1.25rem; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-list, oklch(1 0 0 / 0.72)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); } .ds-marks { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); } .ds-marks li { display: flex; align-items: center; gap: 0.625rem; } .ds-mark { width: 0.875rem; height: 0.875rem; flex: none; color: var(--indigo, oklch(0.42 0.17 268)); } .ds-mark-read { color: var(--mark, oklch(0.3 0.08 270 / 0.7)); }"
+    },
+    {
+      "name": "Conversation Row",
+      "kind": "custom",
+      "refersTo": "row",
+      "description": "Two-line row: read mark, sender, time, then subject, preview and the mailbox tag. Unread is bold; the open row lifts.",
+      "html": "<div class=\"ds-sheet-g\"><ul class=\"ds-rows\"><li class=\"ds-row ds-is-unread\"><button class=\"ds-row-main\"><svg class=\"ds-row-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path fill=\"currentColor\" d=\"M8 8V2A6 6 0 0 1 8.00 14.00Z\"/></svg><span class=\"ds-row-from\"><span class=\"ds-row-name\">Ilse Bakker</span><span class=\"ds-row-n\">4</span></span><span class=\"ds-row-when\">09:42</span><span class=\"ds-row-text\"><span class=\"ds-row-subject\">Re: DNS cutover on Thursday</span><span class=\"ds-row-snip\">A question before Thursday</span></span><span class=\"ds-box\"><span class=\"ds-box-sw\" style=\"background: var(--box-sepia, oklch(0.6 0.13 62))\"></span>hello</span></button></li><li class=\"ds-row ds-is-open\"><button class=\"ds-row-main\"><svg class=\"ds-row-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg><span class=\"ds-row-from\"><span class=\"ds-row-name\">Marek Nowak</span></span><span class=\"ds-row-when\">08:50</span><span class=\"ds-row-text\"><span class=\"ds-row-subject\">Invoice 2026-118 for November hosting</span><span class=\"ds-row-snip\">Hello, Attached is invoice</span></span><span class=\"ds-box\"><span class=\"ds-box-sw\" style=\"background: var(--box-violet, oklch(0.52 0.2 305))\"></span>billing</span></button></li><li class=\"ds-row\"><button class=\"ds-row-main\"><svg class=\"ds-row-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg><span class=\"ds-row-from\"><span class=\"ds-row-name\">Aiko Tanaka</span></span><span class=\"ds-row-when\">Fri</span><span class=\"ds-row-text\"><span class=\"ds-row-subject\">Can you resend the export link?</span><span class=\"ds-row-snip\">Hello, The link to my mail export</span></span><span class=\"ds-box\"><span class=\"ds-box-sw\" style=\"background: var(--box-green, oklch(0.56 0.1 190))\"></span>support</span></button></li></ul></div>",
+      "css": ".ds-sheet-g { width: 30rem; max-width: 100%; padding: 0.375rem; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-list, oklch(1 0 0 / 0.72)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); } .ds-rows { margin: 0; padding: 0; list-style: none; } .ds-row { border-radius: var(--r-ctl, 0.625rem); box-shadow: 0 1px 0 var(--hair, oklch(0.3 0.08 270 / 0.1)); transition: background-color 0.15s; } .ds-row:hover { background: var(--row-hover, oklch(1 0 0 / 0.5)); } .ds-row.ds-is-open { background: var(--row-open, oklch(1 0 0 / 0.94)); box-shadow: 0 8px 18px -10px var(--shade, oklch(0.14 0.015 272 / 0.4)), inset 0 0 0 1px #fff; } .ds-row-main { display: grid; grid-template-columns: 0.875rem minmax(0, 1fr) auto; grid-template-areas: 'mark from when' '. text box'; column-gap: 0.625rem; row-gap: 0.125rem; align-items: center; width: 100%; min-height: 3.75rem; padding: 0.5rem 0.75rem; border: 0; border-radius: var(--r-ctl, 0.625rem); background: none; font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); text-align: left; cursor: pointer; } .ds-row-main:focus-visible { outline: 2px solid var(--indigo, oklch(0.42 0.17 268)); outline-offset: -2px; } .ds-row-mark { grid-area: mark; width: 0.875rem; height: 0.875rem; color: var(--mark, oklch(0.3 0.08 270 / 0.7)); } .ds-is-unread .ds-row-mark { color: var(--indigo, oklch(0.42 0.17 268)); } .ds-row-from { grid-area: from; display: flex; align-items: baseline; gap: 0.375rem; min-width: 0; } .ds-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-row-n { font: 500 0.75rem/1 var(--cond, 'Fira Sans Condensed', 'Fira Sans', system-ui, sans-serif); color: var(--ink-2, oklch(0.39 0.055 272)); } .ds-row-when { grid-area: when; justify-self: end; font-size: 0.8125rem; color: var(--ink-2, oklch(0.39 0.055 272)); font-variant-numeric: tabular-nums; } .ds-row-text { grid-area: text; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-row-snip { margin-left: 0.5rem; color: var(--ink-2, oklch(0.39 0.055 272)); } .ds-is-unread .ds-row-name, .ds-is-unread .ds-row-subject { font-weight: 700; } .ds-is-unread .ds-row-when { color: var(--ink, oklch(0.24 0.06 272)); font-weight: 500; } .ds-box { grid-area: box; justify-self: end; display: inline-flex; align-items: center; gap: 0.3125rem; font: 500 0.75rem/1.2 var(--cond, 'Fira Sans Condensed', 'Fira Sans', system-ui, sans-serif); color: var(--ink-2, oklch(0.39 0.055 272)); } .ds-box-sw { width: 0.5rem; height: 0.5rem; border-radius: 2px; }"
+    },
+    {
+      "name": "Mailbox Lane",
+      "kind": "card",
+      "refersTo": "lane",
+      "description": "Side-by-side layout: one frosted sheet per mailbox with a head (swatch, address, one count) and stacked rows.",
+      "html": "<div class=\"ds-sky-h\"><section class=\"ds-lane\"><header class=\"ds-lane-head\"><span class=\"ds-lane-sw\"></span><h2 class=\"ds-lane-title\">support@northfield.test</h2><span class=\"ds-lane-count\">2 unread</span></header><div class=\"ds-lane-row\"><svg class=\"ds-lane-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg><span class=\"ds-lane-name\">Jonas Lind</span><span class=\"ds-lane-when\">08:03</span><span class=\"ds-lane-subject\">Question about shared mailboxes</span><span class=\"ds-lane-snip\">Hi, We are three people answering support@ for a small shop</span></div></section></div>",
+      "css": ".ds-sky-h { padding: 0.75rem; border-radius: 1.125rem; background: linear-gradient(112deg, #141c52 0%, #22379a 20%, #4a6ade 40%, #8690f4 58%, #b58ae8 73%, #f09a90 89%, #ffc8a2 100%); } .ds-lane { width: 17rem; max-width: 100%; overflow: hidden; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-list, oklch(1 0 0 / 0.72)); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 22px 44px -22px var(--shade, oklch(0.14 0.015 272 / 0.4)); font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); } .ds-lane-head { display: flex; align-items: center; gap: 0.5rem; min-height: 3rem; padding: 0 0.875rem; box-shadow: 0 1px 0 var(--hair, oklch(0.3 0.08 270 / 0.1)); } .ds-lane-sw { width: 0.5rem; height: 0.5rem; flex: none; border-radius: 2px; background: var(--box-green, oklch(0.56 0.1 190)); } .ds-lane-title { margin: 0; min-width: 0; font: 700 0.875rem/1.2 var(--cond, 'Fira Sans Condensed', 'Fira Sans', system-ui, sans-serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-lane-count { margin-left: auto; font: 500 0.8125rem/1.2 var(--cond, 'Fira Sans Condensed', 'Fira Sans', system-ui, sans-serif); color: var(--ink-2, oklch(0.39 0.055 272)); font-variant-numeric: tabular-nums; white-space: nowrap; } .ds-lane-row { display: grid; grid-template-columns: 0.875rem minmax(0, 1fr) auto; column-gap: 0.625rem; row-gap: 0.125rem; align-items: center; margin: 0.25rem 0.375rem 0.5rem; padding: 0.625rem 0.75rem; border-radius: var(--r-ctl, 0.625rem); transition: background-color 0.15s; } .ds-lane-row:hover { background: var(--row-hover, oklch(1 0 0 / 0.5)); } .ds-lane-mark { width: 0.875rem; height: 0.875rem; color: var(--indigo, oklch(0.42 0.17 268)); } .ds-lane-name { font-weight: 700; } .ds-lane-when { font-size: 0.8125rem; font-weight: 500; font-variant-numeric: tabular-nums; } .ds-lane-subject { grid-column: 2 / 4; font-weight: 700; line-height: 1.3; } .ds-lane-snip { grid-column: 2 / 4; font-size: 0.8125rem; line-height: 1.4; color: var(--ink-2, oklch(0.39 0.055 272)); }"
+    },
+    {
+      "name": "Notice",
+      "kind": "custom",
+      "refersTo": "notice",
+      "description": "A strip above the messages in the reader: neutral for a new sender, list, snooze or draft; red for possible phishing.",
+      "html": "<div class=\"ds-sheet-i\"><div class=\"ds-notice\"><svg class=\"ds-notice-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 6.5h16v11H4z\"/><path d=\"M4 7l8 6 8-6\"/></svg><div><strong>First mail from this sender.</strong> Jonas Lind has not written to support@northfield.test before.</div><button class=\"ds-notice-btn\">Approve</button></div><div class=\"ds-notice ds-notice-warn\"><svg class=\"ds-notice-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4l9 16H3z\"/><path d=\"M12 10v5M12 17.5v.4\"/></svg><div><strong>Possible phishing.</strong> Links in this message are shown as plain text.</div><button class=\"ds-notice-btn\">Not phishing</button></div></div>",
+      "css": ".ds-sheet-i { width: 36rem; max-width: 100%; padding: 1rem; border: 1px solid var(--edge, oklch(1 0 0 / 0.62)); border-radius: var(--r-pane, 1.125rem); background: var(--glass-reader, oklch(1 0 0 / 0.9)); } .ds-notice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 0.75rem; padding: 0.625rem 0.75rem; border: 1px solid var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); border-radius: var(--r-ctl, 0.625rem); background: oklch(0.96 0.02 272 / 0.8); font: 400 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); line-height: 1.5; } .ds-notice + .ds-notice { margin-top: 0.75rem; } .ds-notice-icon { color: var(--indigo, oklch(0.42 0.17 268)); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 1.125rem; height: 1.125rem; flex: none; } .ds-notice-warn { border-color: var(--warn, oklch(0.48 0.19 27)); background: var(--warn-wash, oklch(0.95 0.035 27 / 0.86)); } .ds-notice-warn .ds-notice-icon, .ds-notice-warn strong { color: var(--warn, oklch(0.48 0.19 27)); } .ds-notice-btn { min-height: 2.25rem; padding: 0 0.875rem; border: 1px solid var(--hair-strong, oklch(0.3 0.08 270 / 0.56)); border-radius: var(--r-ctl, 0.625rem); background: var(--chip, oklch(1 0 0 / 0.62)); font: 500 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--ink, oklch(0.24 0.06 272)); white-space: nowrap; cursor: pointer; transition: background-color 0.15s; } .ds-notice-btn:hover { background: var(--chip-hover, oklch(1 0 0 / 0.88)); } .ds-notice-btn:focus-visible { outline: 2px solid var(--indigo, oklch(0.42 0.17 268)); outline-offset: 2px; }"
+    },
+    {
+      "name": "Toast with Undo",
+      "kind": "custom",
+      "refersTo": "toast",
+      "description": "Smoked glass at the lower left after anything moves or sends: one sentence and Undo. Leaves after 6 seconds.",
+      "html": "<div class=\"ds-sky-j\"><div class=\"ds-toast\" role=\"status\"><span>Archived. It stays searchable.</span><button class=\"ds-toast-undo\">Undo</button></div></div>",
+      "css": ".ds-sky-j { padding: 1.25rem; border-radius: 1.125rem; background: linear-gradient(112deg, #141c52 0%, #22379a 20%, #4a6ade 40%, #8690f4 58%, #b58ae8 73%, #f09a90 89%, #ffc8a2 100%); } .ds-toast { display: inline-flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.5rem 0.5rem 1rem; border: 1px solid var(--edge-dark, oklch(1 0 0 / 0.18)); border-radius: 0.875rem; background: oklch(0.2 0.07 272 / 0.84); -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4); font: 400 0.875rem/1.4 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--on-dark, oklch(0.97 0.012 268)); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.2), 0 18px 36px -16px var(--shade-float, oklch(0.12 0.015 272 / 0.55)); } .ds-toast-undo { min-height: 2.25rem; padding: 0 0.75rem; border: 1px solid oklch(1 0 0 / 0.4); border-radius: var(--r-ctl, 0.625rem); background: oklch(1 0 0 / 0.12); font: 700 0.875rem/1.45 var(--sans, 'Fira Sans', system-ui, sans-serif); color: var(--on-dark, oklch(0.97 0.012 268)); cursor: pointer; transition: background-color 0.15s; } .ds-toast-undo:hover { background: oklch(1 0 0 / 0.24); } .ds-toast-undo:focus-visible { outline: 2px solid var(--on-dark, oklch(0.97 0.012 268)); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Glass Before the Sky",
+    "overview": "The inbox is a stack of glass sheets held in front of the sky the kite flies in. A dusk sky runs edge to edge behind everything: deep indigo at the upper left, through periwinkle and violet, to coral and peach at the lower right, drawn over with thin white isobars and a few pressure figures like a synoptic weather chart. The interface itself is three sheets at three depths. The far sheet is the rail, smoked and dark. The middle sheet is the conversation list, frosted white. The near sheet is the reader, bright enough to read long mail on.\n\nThe near sheet has two states and that is the memorable part of the system. With no message open it is clear glass: no blur, the kite on its line visible through it, one short hint card in the corner. Opening a message frosts it over into the reader in 350 ms.\n\nDensity is that of a working mail client: 14 px interface text, 36 px controls, two-line rows of 60 px. Colour outside the sky is rationed. Text is one ink-indigo family; the kite's periwinkle-to-violet gradient marks the single primary action; three small swatches say which mailbox a message belongs to.\n\nThere are two layouts, one list (the default) and mailboxes side by side. They share every part: the same row, the same reader, the same actions, the same glass. See Layout.",
+    "keyCharacteristics": [
+      "A dusk sky with isobars behind three depths of glass: smoked rail, frosted list, bright reader.",
+      "The reader is clear glass until a message opens, then frosts.",
+      "Every sheet has a one-pixel light edge, a lit top edge inside, and a soft shadow pulled underneath.",
+      "Ink-indigo text in Fira Sans; Fira Sans Condensed for counts, labels and key caps; tabular figures on every number that changes.",
+      "Read state is a disc filled by the unread share of the conversation.",
+      "The mailbox a message belongs to is always on screen: a coloured swatch with its name in the row, or the lane it sits in.",
+      "One list by default; a segmented switch turns it into one lane per mailbox."
+    ],
+    "rules": [
+      {
+        "name": "The Sky Carries the Colour Rule",
+        "body": "Sheets, fills and controls are white or ink at an opacity. Hue on the interface is limited to indigo, the kite gradient, red for warnings, amber for stars and the three mailbox swatches. A new hue on a control is a mistake.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Gradient Rule",
+        "body": "The kite gradient belongs to the mark and to the primary action. Reply, Forward, Archive and every other action are plain glass buttons.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mailbox Always Visible Rule",
+        "body": "A conversation never appears without its mailbox: swatch and short name on the second line of a row in the list, the lane head when side by side, swatch and full address under the subject in the reader. In a lane the row drops its own tag because the lane already says it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Weight Means Unread Rule",
+        "body": "Bold in a row means there is something unread in it: sender, subject and time step up to 700 and 500. Do not use bold in a row for anything else.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Figures Rule",
+        "body": "Every count, time, date and size sets `font-variant-numeric: tabular-nums`, so columns of numbers do not shift as mail arrives.",
+        "section": "typography"
+      },
+      {
+        "name": "The Condensed Is for Facts Rule",
+        "body": "Fira Sans Condensed is for counts, tags, lane heads and key caps. Sentences and names stay in Fira Sans.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Gap Rule",
+        "body": "The distance from the viewport edge to a sheet and between any two sheets is `gap`. The sky shows through that gap everywhere, at the same width.",
+        "section": "layout"
+      },
+      {
+        "name": "The Same Parts Rule",
+        "body": "A new layout rearranges the existing row, reader and actions. It does not get its own row design or its own actions.",
+        "section": "layout"
+      },
+      {
+        "name": "The Three Depths Rule",
+        "body": "Far is dark and smoked, middle is frosted, near is bright. A new sheet takes one of these three tones according to how close it is to the reading. It does not get a fourth.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Clear Until Opened Rule",
+        "body": "The reader with nothing open is clear glass with no blur, so the kite and sky show through; it frosts only when there is a message to read. The empty reader holds one hint card and nothing else.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Lit Edge Rule",
+        "body": "A sheet is never just a translucent rectangle. It has a one-pixel light border, a lit top edge inside, and a soft tinted shadow underneath.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** read the product name from `BRAND` in `data.js` and write it into `[data-brand]` elements and the title. \"Kite\" is a working name, not a settled brand.",
+      "**Do** give every new sheet one of the three glass tones, a one-pixel `edge` border, the lit top edge and the Sheet shadow, with `blur(28px) saturate(1.6)` behind it.",
+      "**Do** keep the reader clear while nothing is open and let it frost in 350 ms when something opens.",
+      "**Do** keep `gap` (0.75rem, 0.5rem under 700 px) between every sheet and the viewport edge so the sky shows evenly.",
+      "**Do** show the mailbox of every conversation: swatch and name in the row, or the lane head.",
+      "**Do** use the read mark for read state and bold weight only for unread.",
+      "**Do** set counts, times and sizes in tabular figures, and counts and tags in Fira Sans Condensed.",
+      "**Do** make sheets respond to their own width with the `list` and `reader` container queries; use the 1199, 899 and 699 breakpoints only for what the whole page does.",
+      "**Do** make every control at least 2.75rem under 700 px, keep the 2 px focus outline, and turn all motion off under reduced motion.",
+      "**Do** give anything that moves or sends mail a toast with Undo."
+    ],
+    "donts": [
+      "**Don't** present \"Kite\" as the product's final name or hard-code it in markup or copy.",
+      "**Don't** put the kite gradient on anything but the mark and the primary action.",
+      "**Don't** add a hue to a control or a sheet; warmth belongs to the sky.",
+      "**Don't** set interface text straight on the sky. The only text drawn there is the chart's pressure figures, which are decoration and hidden from assistive technology.",
+      "**Don't** blur the empty reader or fill it with content; it holds one hint card.",
+      "**Don't** give the side-by-side layout its own row, reader or actions; it rearranges the same parts.",
+      "**Don't** use black or untinted grey shadows; shadows are `shade` and `shade-float`.",
+      "**Don't** treat this as a specification for a dark theme, bulk selection, a snooze time picker or more than about four mailboxes side by side. None of those is designed."
+    ]
+  }
+}

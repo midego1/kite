@@ -43,6 +43,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/admin/external-accounts/microsoft`                     | DELETE, GET, PUT       | [source](../src/app/api/admin/external-accounts/microsoft/route.ts)                     |
 | `/api/admin/external-accounts`                               | GET, PUT               | [source](../src/app/api/admin/external-accounts/route.ts)                               |
 | `/api/admin/general`                                         | GET, PUT               | [source](../src/app/api/admin/general/route.ts)                                         |
+| `/api/admin/inbox-default`                                   | GET, PUT               | [source](../src/app/api/admin/inbox-default/route.ts)                                   |
 | `/api/admin/migrations`                                      | GET, POST              | [source](../src/app/api/admin/migrations/route.ts)                                      |
 | `/api/admin/modules`                                         | GET, PUT               | [source](../src/app/api/admin/modules/route.ts)                                         |
 | `/api/admin/onboarding-checklist`                            | GET, PATCH             | [source](../src/app/api/admin/onboarding-checklist/route.ts)                            |
@@ -107,6 +108,8 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/auth/password-reset/confirm`                           | POST                   | [source](../src/app/api/auth/password-reset/confirm/route.ts)                           |
 | `/api/auth/password-reset/request`                           | POST                   | [source](../src/app/api/auth/password-reset/request/route.ts)                           |
 | `/api/auth/register`                                         | POST                   | [source](../src/app/api/auth/register/route.ts)                                         |
+| `/api/auth/step-up/passkey`                                  | POST                   | [source](../src/app/api/auth/step-up/passkey/route.ts)                                  |
+| `/api/auth/step-up`                                          | POST                   | [source](../src/app/api/auth/step-up/route.ts)                                          |
 | `/api/auth/switch`                                           | POST                   | [source](../src/app/api/auth/switch/route.ts)                                           |
 | `/api/backups/[id]/download`                                 | GET                    | [source](../src/app/api/backups/[id]/download/route.ts)                                 |
 | `/api/backups/[id]/objects/retry`                            | POST                   | [source](../src/app/api/backups/[id]/objects/retry/route.ts)                            |
@@ -293,6 +296,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/setup/prepare`                                         | POST                   | [source](../src/app/api/setup/prepare/route.ts)                                         |
 | `/api/setup/status`                                          | GET                    | [source](../src/app/api/setup/status/route.ts)                                          |
 | `/api/shared-files/[id]`                                     | GET                    | [source](../src/app/api/shared-files/[id]/route.ts)                                     |
+| `/api/suppressions`                                          | DELETE, GET            | [source](../src/app/api/suppressions/route.ts)                                          |
 | `/api/templates/[id]`                                        | DELETE                 | [source](../src/app/api/templates/[id]/route.ts)                                        |
 | `/api/templates`                                             | GET, POST              | [source](../src/app/api/templates/route.ts)                                             |
 | `/api/v1/accounts/[id]`                                      | GET, PATCH             | [source](../src/app/api/v1/accounts/[id]/route.ts)                                      |

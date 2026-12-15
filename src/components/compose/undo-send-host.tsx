@@ -1,22 +1,24 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
 import { authFetch } from "@/lib/auth/client";
 import { useCompose } from "./compose-context";
 import { UndoSendBar } from "./undo-send-bar";
 import type { PendingUndoSend } from "./undo-send-types";
+import { UNDO_SAFETY_MARGIN_MS } from "./undo-send-utils";
 import { useT } from "@/lib/i18n/use-t";
 
 /*
- * Sending closes the composer, so the "Sending in …s" bar cannot belong to it: this module holds the bar of the
- * message in its undo window, and UndoSendHost (rendered by FloatingComposer) shows it. Undo takes the message back as a
- * draft and opens it in the composer again, with everything it had.
+ * Sending closes the composer, so the "Sending in …s" bar cannot belong to it: this module holds the bars of the
+ * messages in their undo window, one each, and UndoSendHost (rendered by FloatingComposer) shows them. Undo takes its
+ * message back as a draft and opens it in the composer again, with everything it had.
  */
-let pending: PendingUndoSend | null = null;
+let pending: PendingUndoSend[] = [];
+const NONE: PendingUndoSend[] = [];
 const listeners = new Set<() => void>();
 
-function setPending(next: PendingUndoSend | null) {
+function setPending(next: PendingUndoSend[]) {
 	pending = next;
 	for (const listener of listeners) listener();
 }
@@ -30,16 +32,33 @@ function subscribe(listener: () => void) {
 
 /** Hands the undo bar of a message just sent to the host, so it outlives the composer that sent it. */
 export function beginUndoSend(held: PendingUndoSend) {
-	setPending(held);
+	setPending([...pending.filter((item) => item.messageId !== held.messageId), held]);
 }
 
-/** Drops the bar of `target`, unless a newer send has taken its place meanwhile. */
 function clear(target: PendingUndoSend) {
-	if (pending?.messageId === target.messageId) setPending(null);
+	setPending(pending.filter((item) => item.messageId !== target.messageId));
 }
 
-/** One Undo request at a time, so a double click cannot ask twice. */
-let undoing = false;
+/**
+ * A docked reply shows its own bar. If it is replaced while the window is still open (another reply, a new message),
+ * the bar moves to the host instead of going away with it.
+ */
+export function useUndoHandoff(held: PendingUndoSend | null) {
+	const latest = useRef(held);
+	useEffect(() => {
+		latest.current = held;
+	});
+	useEffect(
+		() => () => {
+			const last = latest.current;
+			if (last && last.until - UNDO_SAFETY_MARGIN_MS > Date.now()) beginUndoSend(last);
+		},
+		[],
+	);
+}
+
+/** One Undo request per message at a time, so a double click cannot ask twice. */
+const undoing = new Set<string>();
 
 export function UndoSendHost() {
 	const t = useT();
@@ -47,14 +66,14 @@ export function UndoSendHost() {
 	const held = useSyncExternalStore(
 		subscribe,
 		() => pending,
-		() => null,
+		() => NONE,
 	);
 
 	// The bar stays up while the request runs, so a failure that leaves the message held keeps its Undo, Send now and
 	// whatever state the bar was in; only an answer that says the message is gone or already out removes it.
 	async function undo(target: PendingUndoSend) {
-		if (undoing) return;
-		undoing = true;
+		if (undoing.has(target.messageId)) return;
+		undoing.add(target.messageId);
 		try {
 			const res = await authFetch("/api/send/undo", {
 				method: "POST",
@@ -74,20 +93,19 @@ export function UndoSendHost() {
 		} catch {
 			toast.error(t("Could not undo send"));
 		} finally {
-			undoing = false;
+			undoing.delete(target.messageId);
 		}
 	}
 
-	if (!held) return null;
-	return (
+	return held.map((item) => (
 		<UndoSendBar
-			key={held.messageId}
-			pending={held}
-			onUndo={() => void undo(held)}
+			key={item.messageId}
+			pending={item}
+			onUndo={() => void undo(item)}
 			onExpire={(result) => {
-				clear(held);
+				clear(item);
 				if (result) (result.type === "error" ? toast.error : toast.success)(result.message);
 			}}
 		/>
-	);
+	));
 }

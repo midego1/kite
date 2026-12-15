@@ -1,5 +1,6 @@
 import type { WebSocket } from "ws";
 import { getUserMailRevision } from "@/lib/realtime/revision";
+import { liveSessionKeys, partitionBySession } from "@/lib/realtime/sessions";
 import type { RevisionPing, RevisionNotification } from "@/lib/realtime/types";
 
 /**
@@ -10,13 +11,15 @@ import type { RevisionPing, RevisionNotification } from "@/lib/realtime/types";
  */
 export class RealtimeHubRegistry {
 	private readonly sockets = new Map<string, Set<WebSocket>>();
+	private readonly sessionKeys = new WeakMap<WebSocket, string>();
 	private env: CloudflareEnv | null = null;
 
 	bindEnv(env: CloudflareEnv) {
 		this.env = env;
 	}
 
-	attach(userId: string, socket: WebSocket) {
+	attach(userId: string, socket: WebSocket, sessionKey: string) {
+		this.sessionKeys.set(socket, sessionKey);
 		const set = this.sockets.get(userId) ?? new Set();
 		set.add(socket);
 		this.sockets.set(userId, set);
@@ -34,6 +37,7 @@ export class RealtimeHubRegistry {
 					return;
 				}
 				if (ping.type !== "ping" || !this.env) return;
+				if ((await this.liveSockets(userId, [socket])).length === 0) return;
 				const revision = await getUserMailRevision(this.env, userId);
 				const notification: RevisionNotification = {
 					type: "revision",
@@ -49,9 +53,21 @@ export class RealtimeHubRegistry {
 		});
 	}
 
-	notify(userId: string, payload: unknown) {
+	/** Closes the sockets whose session ended or whose account was disabled or deleted, and returns the others. */
+	private async liveSockets(userId: string, sockets: WebSocket[]): Promise<WebSocket[]> {
+		if (sockets.length === 0 || !this.env) return [];
+		const split = partitionBySession(
+			sockets,
+			(socket) => this.sessionKeys.get(socket),
+			await liveSessionKeys(this.env, userId),
+		);
+		for (const socket of split.ended) socket.close(1008, "Session ended");
+		return split.live;
+	}
+
+	async notify(userId: string, payload: unknown) {
 		const message = JSON.stringify(payload);
-		for (const socket of this.sockets.get(userId) ?? []) {
+		for (const socket of await this.liveSockets(userId, [...(this.sockets.get(userId) ?? [])])) {
 			try {
 				socket.send(message);
 			} catch {
@@ -74,7 +90,7 @@ export class RealtimeHubRegistry {
 				const request = input instanceof Request ? input : new Request(input, init);
 				const url = new URL(request.url);
 				if (url.pathname === "/notify" && request.method === "POST") {
-					notify(userId, await request.json());
+					await notify(userId, await request.json());
 					return new Response(null, { status: 204 });
 				}
 				return new Response("Not found", { status: 404 });

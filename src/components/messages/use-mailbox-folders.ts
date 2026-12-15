@@ -8,6 +8,8 @@ import type { CustomFolder } from "@/components/dashboard-nav-types";
 const cache = new Map<string, CustomFolder[]>();
 /** Dispatched after a folder is created, renamed or deleted, so lists of several mailboxes' folders load it. */
 export const FOLDERS_CHANGED_EVENT = "kite:folders-changed";
+// One array, so a caller that memoises on the folders is not recomputed on every render while it has none.
+const NO_FOLDERS: CustomFolder[] = [];
 
 async function loadFolders(mailboxId: string): Promise<CustomFolder[]> {
 	const response = await authFetch(`/api/folders?${new URLSearchParams({ mailboxId }).toString()}`);
@@ -39,8 +41,8 @@ export function useMailboxFolders(mailboxId: string | undefined): CustomFolder[]
 		};
 	}, [mailboxId]);
 
-	if (!mailboxId) return [];
-	return fetched?.mailboxId === mailboxId ? fetched.folders : (cache.get(mailboxId) ?? []);
+	if (!mailboxId) return NO_FOLDERS;
+	return fetched?.mailboxId === mailboxId ? fetched.folders : (cache.get(mailboxId) ?? NO_FOLDERS);
 }
 
 /** The folders of several mailboxes at once (the All mailboxes view), keyed by mailbox id. */

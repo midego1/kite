@@ -107,3 +107,52 @@ test("an offset past the end returns no heads and retains the real total", async
 	assert.equal(fixture.queryCount(), 2);
 	assert.deepEqual(page, { ids: [], total: 1 });
 });
+
+test("with columns the page's rows come in the same two queries, in the page's order", async (t) => {
+	// The fixture's own table, under the name the page query joins on.
+	const { sqliteTable, text, integer } = await import("drizzle-orm/sqlite-core");
+	const table = sqliteTable("messages", {
+		id: text("id").primaryKey(),
+		threadId: text("thread_id"),
+		createdAt: integer("created_at").notNull(),
+	});
+	const columns = { id: table.id, threadId: table.threadId, createdAt: table.createdAt };
+	const fixture = createConversationFixture(SqliteDatabase, [
+		at(100, "a", "same-thread"),
+		at(100, "c", "same-thread"),
+		at(100, "b", null),
+		at(300, "d", "busy"),
+		at(200, "e", "busy"),
+		at(250, "f", null),
+		at(50, "g", "old"),
+		at(400, "other", "busy", "theirs"),
+	]);
+	t.after(() => fixture.database.db.close());
+	for (const input of [
+		{ offset: 0, limit: 25 },
+		{ offset: 1, limit: 2 },
+		{ offset: 9, limit: 2 },
+		{ offset: 0, limit: 2, cursor: { createdAt: new Date(250_000), id: "f" } },
+		{ offset: 0, limit: 25, cursor: { createdAt: new Date(100_000), id: "c" } },
+	]) {
+		const before = fixture.queryCount();
+		const ids = await loadConversationPage({ db: fixture.db, where: fixture.where, ...input });
+		const withRows = await loadConversationPage({ db: fixture.db, where: fixture.where, ...input, columns });
+		assert.equal(fixture.queryCount() - before, 4, JSON.stringify(input));
+		assert.deepEqual(withRows.ids, ids.ids, JSON.stringify(input));
+		assert.equal(withRows.total, ids.total);
+		assert.deepEqual(
+			withRows.rows.map((row) => row.id),
+			ids.ids,
+		);
+	}
+	const all = await loadConversationPage({ db: fixture.db, where: fixture.where, offset: 0, limit: 25, columns });
+	assert.deepEqual(all.rows, [
+		{ id: "d", threadId: "busy", createdAt: 300 },
+		{ id: "f", threadId: null, createdAt: 250 },
+		{ id: "c", threadId: "same-thread", createdAt: 100 },
+		{ id: "b", threadId: null, createdAt: 100 },
+		{ id: "g", threadId: "old", createdAt: 50 },
+	]);
+	assert.equal(all.total, 5);
+});

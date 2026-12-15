@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, setSendingSettings, uniqueToken, waitForMessage } from "./support/helpers";
 import { chooseOption } from "./support/select";
+import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 const RECIPIENT = "receiver@e2e.test";
 
@@ -123,6 +124,9 @@ test("opening the assistant chat window minimizes the composer beside it", async
 	expect((await api.put("/api/admin/agent", { data: { enabled: true } })).ok()).toBe(true);
 	try {
 		await page.addInitScript(() => localStorage.setItem("kite-assistant-layout", "floating"));
+		// With shortcuts off the sidebar lists the assistant, which stays clickable beside the composer.
+		await turnShortcutsOff(page);
+		await openNavMore(page);
 		await page.goto("/inbox");
 		const toggle = page.getByRole("button", { name: /^(Open|Close) email assistant$/ });
 		await expect(toggle).toBeVisible();

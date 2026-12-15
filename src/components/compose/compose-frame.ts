@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { useAssistantDocked } from "@/components/agent/assistant-open-state";
 import type { ComposerZone } from "@/components/ui/toast-zone";
 import { useKeyChanged } from "@/hooks/use-synced-state";
+import { t } from "@/lib/i18n/translator";
 import { cn } from "@/lib/utils";
 
 type ComposeFrameState = {
@@ -63,8 +64,9 @@ export function composerZone(
 
 /** The popup is a labelled region, and a modal dialog while it is expanded. */
 export function composeFrameAria({ mode, minimized, modalMode }: ComposeFrameState) {
-	if (modalMode && !minimized) return { role: "dialog", "aria-modal": true, "aria-label": "Compose message" } as const;
-	if (mode === "popup" || mode === "inline") return { role: "region", "aria-label": "Compose message" } as const;
+	if (modalMode && !minimized)
+		return { role: "dialog", "aria-modal": true, "aria-label": t("Compose message") } as const;
+	if (mode === "popup" || mode === "inline") return { role: "region", "aria-label": t("Compose message") } as const;
 	return {};
 }
 

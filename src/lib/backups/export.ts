@@ -46,6 +46,9 @@ const BACKUP_TABLES: DatabaseBackupTable[] = [
 	"outbound_jobs",
 	// Notes on conversations (migration 0115), after `messages` and `users`, which they reference.
 	"conversation_notes",
+	// Addresses a user's mail bounced from or was reported as spam by (migration 0116), after `messages`: a row names
+	// the report it came from.
+	"email_suppressions",
 	"routing_rules",
 	// One assistant address per domain (migration 0096), after routing_rules since it references domains the same way.
 	"assistant_addresses",
@@ -477,12 +480,12 @@ export async function prepareDatabaseRestore(
 	const merge = new Set(options.merge ?? MERGED_ON_RESTORE);
 	const targets = await restoreTargets(db, databaseTables, preserved, merge);
 	// Pass one also notes the connected accounts the backup restores, so a message naming another one is restored
-	// without it instead of failing the foreign key.
+	// without it instead of failing the foreign key, and the report messages its bounced addresses name.
 	const externalAccountIds = new Set<string>();
+	const reportMessageIds = new Set<string>();
 	const checkRow = rowChecker(targets);
 	const { document, ranges } = await indexBackupDocument(source, (table, row) => {
-		if (table === "external_accounts" && isDatabaseRecord(row) && row.id != null)
-			externalAccountIds.add(String(row.id));
+		if (isDatabaseRecord(row)) noteRestoreLink(table, row, externalAccountIds, reportMessageIds);
 		return checkRow(table, row);
 	});
 	if (isPartialBackupDocument(document))
@@ -506,7 +509,19 @@ export async function prepareDatabaseRestore(
 		rowCount: tables.reduce((total, table) => total + (table.range?.rows ?? 0), 0),
 		preserved: [...preserved],
 		externalAccountIds: [...externalAccountIds],
+		reportMessageIds: [...reportMessageIds],
 	};
+}
+
+function noteRestoreLink(
+	table: string,
+	row: DatabaseRecord,
+	externalAccountIds: Set<string>,
+	reportMessageIds: Set<string>,
+): void {
+	if (table === "external_accounts" && row.id != null) externalAccountIds.add(String(row.id));
+	if (table === "email_suppressions" && row.report_message_id != null)
+		reportMessageIds.add(String(row.report_message_id));
 }
 
 /** Pass one over the file: the document without its rows, and where each table's rows are. */

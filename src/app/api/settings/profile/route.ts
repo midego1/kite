@@ -6,6 +6,9 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import { syncPersonalIdentity } from "@/lib/profile/sync";
+import { requireStepUp } from "@/lib/auth/step-up";
+import { revokeResetLinks } from "@/lib/auth/session";
+import { addressChanged, addressChangeNeedsProof } from "@/lib/auth/step-up-utils";
 import type { UpdateProfileInput } from "./types";
 import { parseUpdateProfileRequest } from "./utils";
 
@@ -23,14 +26,25 @@ export async function PATCH(request: Request) {
 		return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 	}
 
-	const db = getDb(env);
 	const forwardingEmail = parsed.forwardingEmail === undefined ? user.forwardingEmail : parsed.forwardingEmail;
+	if (
+		addressChangeNeedsProof(user.resetEmail, parsed.resetEmail) ||
+		addressChangeNeedsProof(user.forwardingEmail, forwardingEmail)
+	) {
+		const stepUp = await requireStepUp(env, request, user);
+		if (stepUp) return stepUp;
+	}
+	const db = getDb(env);
 	await syncPersonalIdentity(db, {
 		userId: user.id,
 		name: parsed.name,
 		avatarKey: user.avatarKey,
 	});
-	await db.update(users).set({ resetEmail: parsed.resetEmail, forwardingEmail }).where(eq(users.id, user.id));
+	// A reset link already mailed to the old recovery address stops working with the change, in the same batch.
+	await db.batch([
+		db.update(users).set({ resetEmail: parsed.resetEmail, forwardingEmail }).where(eq(users.id, user.id)),
+		...(addressChanged(user.resetEmail, parsed.resetEmail) ? [revokeResetLinks(db, user.id)] : []),
+	]);
 
 	return NextResponse.json({
 		user: {

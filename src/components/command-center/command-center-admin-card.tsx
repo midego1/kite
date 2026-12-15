@@ -34,6 +34,7 @@ export function CommandCenterAdminCard({ primary }: { primary: boolean }) {
 	const health = healthLines(overview.data, new Date());
 	return (
 		<CommandCenterCard
+			area="assistant"
 			title={t("Needs attention")}
 			icon={ShieldCheck}
 			action={{ label: t("Admin overview"), href: "/admin" }}
@@ -52,6 +53,7 @@ export function CommandCenterAdminCard({ primary }: { primary: boolean }) {
 								<>
 									{item.why && <AiFailuresWhy />}
 									<Link
+										prefetch={false}
 										href={attentionHref(item.href)}
 										className="text-sm font-medium underline underline-offset-2 hover:opacity-80"
 									>

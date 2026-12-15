@@ -9,6 +9,8 @@ export interface ShortcutDefinition {
 	category: "Navigation" | "Actions" | "Composing" | "Selection" | "General";
 	description?: string;
 	modifiers?: ModifierKey[];
+	/** Shift with this key is another shortcut's (or nobody's): this one fires only without it. */
+	unshifted?: boolean;
 	allowInInputs?: boolean;
 	action: () => void;
 }

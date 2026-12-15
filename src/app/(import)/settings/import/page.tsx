@@ -121,7 +121,7 @@ export default function SettingsImportPage() {
 										multiple
 										onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
 										aria-describedby="import-files-hint"
-										className="block w-full rounded-md border border-neutral-200 bg-white px-3 py-1 text-sm shadow-sm shadow-neutral-200/50 file:me-3 file:rounded-md file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-sm file:font-medium"
+										className="settings-file block w-full rounded-md border border-neutral-200 bg-white px-3 py-1 text-sm shadow-sm shadow-neutral-200/50 file:me-3 file:rounded-md file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-sm file:font-medium"
 									/>
 									<FieldHint id="import-files-hint">
 										Files are imported into {fileImportSource.label}. Read and starred state is taken from each
@@ -130,7 +130,7 @@ export default function SettingsImportPage() {
 									</FieldHint>
 								</div>
 								{selectedSections.includes("others") && (
-									<p className="rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-3 text-sm">
+									<p className="ui-notice ui-notice-warning rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-3 text-sm">
 										Other folders can be imported automatically from IMAP. File import cannot discover which section a
 										message belongs to, apart from the Spam and Trash hints in its headers.
 									</p>
@@ -147,7 +147,7 @@ export default function SettingsImportPage() {
 											<span>{fileProgress.label}</span>
 											<span>{fileProgress.completed}%</span>
 										</div>
-										<div className="h-1.5 overflow-hidden rounded-full bg-neutral-100">
+										<div className="settings-progress h-1.5 overflow-hidden rounded-full bg-neutral-100">
 											<div
 												className="h-full bg-blue-600 transition-[width]"
 												style={{ width: `${fileProgress.completed}%` }}
@@ -156,7 +156,7 @@ export default function SettingsImportPage() {
 									</div>
 								)}
 								{fileResult && (
-									<p className="rounded-lg border border-[#22c55e]/25 bg-[#22c55e]/10 text-[#166534] dark:text-[#86c99d] px-4 py-3 text-sm">
+									<p className="ui-notice ui-notice-success rounded-lg border border-[#22c55e]/25 bg-[#22c55e]/10 text-[#166534] dark:text-[#86c99d] px-4 py-3 text-sm">
 										{formatImportResult(fileResult)}
 									</p>
 								)}

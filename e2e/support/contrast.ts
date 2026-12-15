@@ -1,4 +1,4 @@
-import type { Locator } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 
 /**
  * The relative luminance (0 black, 1 white) of one element's text colour and of another element's background as
@@ -55,4 +55,10 @@ export async function contrastBetween(text: Locator, background: Locator = text)
 	const luminances = await luminancesBetween(text, background);
 	const [high, low] = [luminances.text, luminances.background].sort((x, y) => y - x);
 	return (high + 0.05) / (low + 0.05);
+}
+
+/** The night theme: `.dark` is on and `text` is written in a light ink. */
+export async function expectNightText(text: Locator): Promise<void> {
+	await expect(text.page().locator("html")).toHaveClass(/(^| )dark( |$)/);
+	await expect.poll(async () => (await luminancesBetween(text)).text).toBeGreaterThan(0.5);
 }

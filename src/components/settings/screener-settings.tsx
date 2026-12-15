@@ -68,7 +68,7 @@ export function ScreenerSettings() {
 	if (!current) return <p className="text-sm text-neutral-500">{status ?? "Loading the Screener…"}</p>;
 	if (!current.available)
 		return (
-			<p className="rounded-lg bg-neutral-50 p-4 text-sm text-neutral-600">
+			<p className="settings-inset rounded-lg bg-neutral-50 p-4 text-sm text-neutral-600">
 				The Screener needs database migration 0067. An admin can apply it from the database card on the Admin overview.
 			</p>
 		);
@@ -151,7 +151,7 @@ export function ScreenerSettings() {
 				}
 			/>
 			{offerApproveSent && current.settings.enabled && (
-				<div className="flex flex-wrap items-center gap-3 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-neutral-800">
+				<div className="ui-notice ui-notice-info flex flex-wrap items-center gap-3 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-neutral-800">
 					<p className="min-w-0 flex-1">Approve everyone this mailbox has already written to?</p>
 					<Button type="button" size="sm" disabled={disabled} onClick={() => void approveSent()}>
 						Approve everyone you&apos;ve written to
@@ -167,7 +167,7 @@ export function ScreenerSettings() {
 					{MODES.map((mode) => (
 						<label
 							key={mode.value}
-							className="flex cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 px-3 py-2.5 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500/50"
+							className="settings-choice flex cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 px-3 py-2.5 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500/50"
 						>
 							<input
 								type="radio"

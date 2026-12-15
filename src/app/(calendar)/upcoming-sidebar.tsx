@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
+import { useT } from "@/lib/i18n/use-t";
 import { normalizeCalendarColor } from "@/lib/calendar/colors";
 import type { CalendarEvent } from "./calendar/types";
 import {
@@ -22,8 +23,10 @@ import type { UpcomingSidebarProps } from "./upcoming-sidebar-types";
  * The next 90 days of events grouped by day, as the left column of the Calendar and Booking pages
  * (calendar-panels.tsx): loads itself unless the page passes its own events, and grows the list as it scrolls.
  */
-export function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSidebarProps) {
+export const UpcomingSidebar = memo(function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSidebarProps) {
 	const router = useRouter();
+	// Its dates are in the viewer's language, so a change of it draws this again.
+	const t = useT();
 	const [loadedEvents, setLoadedEvents] = useState<CalendarEvent[]>([]);
 	const [loadError, setLoadError] = useState(false);
 	const [loaded, setLoaded] = useState(false);
@@ -32,7 +35,9 @@ export function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSideba
 	const sentinelRef = useRef<HTMLDivElement | null>(null);
 	const today = useMemo(() => startOfDay(new Date()), []);
 	const shownEvents = events ?? loadedEvents;
-	const groups = useMemo(() => groupUpcomingEvents(shownEvents, today), [shownEvents, today]);
+	// `t` changes with the language, and the day labels with it.
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	const groups = useMemo(() => groupUpcomingEvents(shownEvents, today), [shownEvents, today, t]);
 	const total = useMemo(() => groups.reduce((count, group) => count + group.events.length, 0), [groups]);
 	const visibleGroups = useMemo(() => takeUpcomingGroups(groups, visibleCount), [groups, visibleCount]);
 
@@ -113,7 +118,7 @@ export function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSideba
 				visibleGroups.map((group) => (
 					<section key={group.key} className="mb-6 last:mb-0">
 						{/* The day label, like the sidebar's group labels ("Core", "Folders"). */}
-						<h2 className="sticky -top-4 z-10 -mx-4 mb-1 bg-white px-4 py-2 text-xs font-medium text-neutral-500">
+						<h2 className="cal-day-label sticky -top-4 z-10 -mx-4 mb-1 bg-white px-4 py-2 text-xs font-medium text-neutral-500">
 							{group.label}
 						</h2>
 						<div className="space-y-px">
@@ -125,11 +130,11 @@ export function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSideba
 									onClick={() =>
 										onSelect ? onSelect(event) : router.push(`/calendar?event=${encodeURIComponent(event.id)}`)
 									}
-									className="group -mx-2 flex w-[calc(100%+1rem)] items-start gap-3 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-neutral-100"
+									className="cal-upcoming-row group -mx-2 flex w-[calc(100%+1rem)] items-start gap-3 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-neutral-100"
 								>
 									<span
 										className={clsx(
-											"mt-1 h-3.5 w-3.5 shrink-0 rounded-full",
+											"cal-dot mt-1 h-3.5 w-3.5 shrink-0 rounded-full",
 											event.status === "tentative"
 												? "border-2 border-dashed border-neutral-500 bg-transparent"
 												: "border-2 border-white ring-1 ring-neutral-200",
@@ -158,4 +163,4 @@ export function UpcomingSidebar({ events, onSelect, refreshKey }: UpcomingSideba
 			{visibleCount < total && <div ref={sentinelRef} aria-hidden="true" className="h-1" />}
 		</div>
 	);
-}
+});

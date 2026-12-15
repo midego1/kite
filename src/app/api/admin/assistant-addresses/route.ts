@@ -10,6 +10,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
 import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import { newId } from "@/lib/ids";
+import { PLUS_TAG_MESSAGE } from "@/lib/validators";
 import {
 	assistantAddressesPendingResponse,
 	assistantAddressesReady,
@@ -59,6 +60,9 @@ export async function POST(request: Request) {
 
 	const body = (await request.json().catch(() => null)) as { domainId?: unknown; localPart?: unknown } | null;
 	const domainId = typeof body?.domainId === "string" ? body.domainId : "";
+	// Like a mailbox or alias name, never one with a +: normalizing would quietly drop the tag (bot+x becomes bot).
+	if (typeof body?.localPart === "string" && body.localPart.includes("+"))
+		return NextResponse.json({ error: PLUS_TAG_MESSAGE }, { status: 400 });
 	const localPart = typeof body?.localPart === "string" ? normalizeRecipientLocalPart(body.localPart) : "";
 	if (!domainId || !localPart) return NextResponse.json({ error: "Enter a domain and an address" }, { status: 400 });
 

@@ -81,7 +81,7 @@ public enum SearchQuery {
 	public static func ftsExpressionFast(_ text: String) -> String? {
 		guard let expression = ftsExpression(text) else { return nil }
 		// A word is quoted and starred, so one letter is four characters: "i"*
-		let words = expression.split(separator: " ").filter { $0.count > 4 }
+		let words = expression.components(separatedBy: " ").filter { $0.count > 4 }
 		return words.isEmpty ? nil : words.joined(separator: " ")
 	}
 }

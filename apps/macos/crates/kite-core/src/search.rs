@@ -81,6 +81,12 @@ pub fn words(text: &str) -> Vec<String> {
 	words
 }
 
+/// A word's letters and digits, its combining accents not counted: `é` is one letter whether it is typed as one
+/// character or as `e` and an accent (the index keeps no accents either way).
+fn letters(word: &str) -> usize {
+	word.chars().filter(|character| !schema::is_combining_mark(*character)).count()
+}
+
 /// One piece of the typed text: a quoted phrase, or a run without spaces (`from:"Robin Smith"` is one run).
 fn tokens(text: &str) -> Vec<(String, bool)> {
 	let mut tokens = Vec::new();
@@ -176,27 +182,34 @@ impl SearchQuery {
 
 	/// The FTS5 expression: every term required, each word a prefix, a phrase exact, `from:` over the sender's name
 	/// and address, `subject:` over the subject. Each is quoted, so "and" or "near" is never an operator.
+	///
+	/// `from:` and `subject:` come first and always count; free words and phrases fill what is left of
+	/// [`MAX_TERMS`], so a long paste is cut short without ever dropping a field's filter.
 	pub fn fts_expression(&self) -> Option<String> {
+		let mut terms = self.field_terms();
+		terms.extend(self.free_terms().into_iter().take(MAX_TERMS.saturating_sub(terms.len())));
+		if terms.is_empty() { None } else { Some(terms.join(" ")) }
+	}
+
+	/// The free words (each a prefix) and phrases, in the order typed: words first, as the index takes them.
+	fn free_terms(&self) -> Vec<String> {
 		let mut terms: Vec<String> = Vec::new();
 		for word in &self.words {
 			// One letter is not in the prefix index: it would walk most of the vocabulary.
-			if word.chars().count() > 1 {
+			if letters(word) > 1 {
 				terms.push(format!("\"{word}\"*"));
 			}
 		}
 		for phrase in &self.phrases {
 			terms.push(format!("\"{}\"", words(phrase).join(" ")));
 		}
-		terms.extend(self.field_terms());
-		terms.truncate(MAX_TERMS);
-		if terms.is_empty() { None } else { Some(terms.join(" ")) }
+		terms
 	}
 
 	/// The `from:` and `subject:` terms alone: what a message the server found must match here too, since the
 	/// server matches those fields by substring (`from:anna` finds "Joanna") and the cache by word.
 	pub fn field_expression(&self) -> Option<String> {
-		let mut terms = self.field_terms();
-		terms.truncate(MAX_TERMS);
+		let terms = self.field_terms();
 		if terms.is_empty() { None } else { Some(terms.join(" ")) }
 	}
 
@@ -207,7 +220,7 @@ impl SearchQuery {
 		let mut column_terms = |column: &str, values: &[String]| {
 			for value in values {
 				let words = words(value).join(" ");
-				match words.chars().count() {
+				match letters(&words) {
 					0 => {}
 					1 => terms.push(format!("{column} : \"{words}\"")),
 					_ => terms.push(format!("{column} : \"{words}\"*")),
@@ -227,15 +240,23 @@ impl SearchQuery {
 		}
 		let mut conditions: Vec<Value> = Vec::new();
 		// The words the local index searches, so the server finds what the cache would: one letter alone is left
-		// out here too (the server would take it as a whole word).
-		let mut text: Vec<String> = self.words.iter().filter(|word| word.chars().count() > 1).cloned().collect();
+		// out here too (the server would take it as a whole word), and as many as the index takes.
+		let fields = self.field_terms().len();
+		let mut text: Vec<String> = self.words.iter().filter(|word| letters(word) > 1).cloned().collect();
 		text.extend(self.phrases.iter().map(|phrase| format!("\"{phrase}\"")));
+		text.truncate(MAX_TERMS.saturating_sub(fields));
 		if !text.is_empty() {
 			conditions.push(json!({ "text": text.join(" ") }));
 		}
-		conditions.extend(self.from.iter().map(|value| json!({ "from": value })));
+		// The server matches a field by substring, so `subject:"build plan"` as one value would miss "Build—plan",
+		// which the index takes as the same two words. Each word is a condition of its own: the server's hits are a
+		// wider net, and the cache's own field match (`field_expression`) keeps those that match here.
+		let field_words = |field: &str, values: &[String]| -> Vec<Value> {
+			values.iter().flat_map(|value| words(value)).map(|word| json!({ field: word })).collect()
+		};
+		conditions.extend(field_words("from", &self.from));
 		conditions.extend(self.to.iter().map(|value| json!({ "to": value })));
-		conditions.extend(self.subject.iter().map(|value| json!({ "subject": value })));
+		conditions.extend(field_words("subject", &self.subject));
 		if self.has_attachment {
 			conditions.push(json!({ "hasAttachment": true }));
 		}
@@ -320,37 +341,39 @@ impl Store {
 		let mut sources: Vec<String> = Vec::new();
 		let mut bound: Vec<SqlValue> = Vec::new();
 		if expression.is_some() || query.has_filters() {
-			match &expression {
+			let mut matched: Vec<SqlValue> = Vec::new();
+			let (candidates, column) = match &expression {
 				// Unread or starred mail is usually a small part of the cache: its partial index gives that part once,
 				// and the index is read newest first until MATCH_LIMIT of its matches are in it. (Gathering every
 				// match of the words instead costs the whole list of a common prefix, 25 ms for "re" on 100,000.)
 				Some(expression) if query.unread || query.starred => {
-					sources.push(format!(
-						"SELECT key FROM (SELECT f.rowid AS key FROM message_fts f WHERE message_fts MATCH ?
-						 AND +f.rowid IN (SELECT m.key FROM message m WHERE {filters})
-						 ORDER BY f.rowid DESC LIMIT {MATCH_LIMIT})"
-					));
-					bound.push(expression.clone().into());
-					bound.extend(values);
+					matched.push(expression.clone().into());
+					(
+						format!(
+							"SELECT f.rowid AS key FROM message_fts f WHERE message_fts MATCH ?
+							 AND +f.rowid IN (SELECT m.key FROM message m WHERE {filters})"
+						),
+						"f.rowid",
+					)
 				}
 				// The index in key order, which is date order, newest first: it stops after MATCH_LIMIT rows that pass.
 				Some(expression) => {
-					sources.push(format!(
-						"SELECT key FROM (SELECT f.rowid AS key FROM message_fts f JOIN message m ON m.key = f.rowid
-						 WHERE message_fts MATCH ? AND {filters} ORDER BY f.rowid DESC LIMIT {MATCH_LIMIT})"
-					));
-					bound.push(expression.clone().into());
-					bound.extend(values);
+					matched.push(expression.clone().into());
+					(
+						format!(
+							"SELECT f.rowid AS key FROM message_fts f JOIN message m ON m.key = f.rowid
+							 WHERE message_fts MATCH ? AND {filters}"
+						),
+						"f.rowid",
+					)
 				}
 				// Filters alone: the messages newest first by key, the same date order.
-				None => {
-					sources.push(format!(
-						"SELECT key FROM (SELECT m.key AS key FROM message m WHERE {filters} ORDER BY m.key DESC
-						 LIMIT {MATCH_LIMIT})"
-					));
-					bound.extend(values);
-				}
-			}
+				None => (format!("SELECT m.key AS key FROM message m WHERE {filters}"), "m.key"),
+			};
+			matched.extend(values);
+			let newest = self.newest_by_date(&candidates, column, &matched)?;
+			sources.push("SELECT value FROM json_each(?)".into());
+			bound.push(serde_json::to_string(&newest).unwrap_or_else(|_| "[]".into()).into());
 		}
 		// The server's hits, held to the same scope and flags as local matches (a hit for `is:unread` read since
 		// leaves), and to the same sender and subject: the server matches those by substring, the cache by word. Their
@@ -385,6 +408,46 @@ impl Store {
 		let mut statement = self.conn.prepare_cached(&sql)?;
 		let rows = statement.query_map(params_from_iter(bound), |row| row.get(0))?;
 		rows.collect()
+	}
+
+	/// The newest [`MATCH_LIMIT`] of `candidates` (a `SELECT … AS key` over `column`, a message key, with its
+	/// parameters `values`) by the date they were received. A key follows its message's date
+	/// (`schema::new_message_key_sql`): never below it, and above it only when earlier messages of the same seconds
+	/// took the keys before. So the newest by key are the newest by date, except at their oldest edge, where an older
+	/// message can hold a higher key than a newer one: the keys between the oldest date among them and their lowest
+	/// key are read as well (a second, narrow read, only when that range holds a key), and the two sets are ordered
+	/// by date.
+	fn newest_by_date(&self, candidates: &str, column: &str, values: &[SqlValue]) -> Result<Vec<i64>> {
+		let read = |sql: &str, values: Vec<SqlValue>| -> Result<Vec<(i64, i64)>> {
+			let mut statement = self.conn.prepare_cached(sql)?;
+			let rows = statement.query_map(params_from_iter(values), |row| Ok((row.get(0)?, row.get(1)?)))?;
+			rows.collect()
+		};
+		let mut found = read(
+			&format!(
+				"SELECT t.key, m.received_at FROM ({candidates} ORDER BY {column} DESC LIMIT {MATCH_LIMIT}) t
+				 CROSS JOIN message m ON m.key = t.key"
+			),
+			values.to_vec(),
+		)?;
+		if found.len() as i64 == MATCH_LIMIT {
+			let high = found.iter().map(|(key, _)| *key).min().unwrap_or_default();
+			let low = found.iter().map(|(_, at)| *at).min().unwrap_or_default();
+			if high - low > 1 {
+				let mut near = values.to_vec();
+				near.extend([SqlValue::from(low), SqlValue::from(high)]);
+				found.extend(read(
+					&format!(
+						"SELECT t.key, m.received_at FROM ({candidates} AND {column} > ? AND {column} < ?) t
+						 CROSS JOIN message m ON m.key = t.key"
+					),
+					near,
+				)?);
+				found.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+				found.truncate(MATCH_LIMIT as usize);
+			}
+		}
+		Ok(found.into_iter().map(|(key, _)| key).collect())
 	}
 
 	/// The rows of `keys`, in that order (keys without a row are left out).
@@ -431,8 +494,12 @@ pub fn run(store: &Store, request: &SearchRequest) -> Result<SearchResults> {
 	let started = Instant::now();
 	let cpu = crate::timing::thread_cpu_ms();
 	let query = SearchQuery::parse(&request.text);
+	// One read transaction, so the keys and their first rows come from the same snapshot of the cache (a message
+	// read between the two would otherwise be listed as an unread match with a read row).
+	let snapshot = store.conn.unchecked_transaction()?;
 	let keys = store.search_keys(&query, &request.scope, &request.extra_ids)?;
 	let rows = store.conversations_in_order(&keys[..keys.len().min(FIRST_ROWS)])?;
+	snapshot.commit()?;
 	Ok(SearchResults {
 		generation: request.generation,
 		revision: request.revision,

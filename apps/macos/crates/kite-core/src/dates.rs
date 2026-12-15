@@ -110,25 +110,49 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// later. Midnight twice (clocks going back): the earlier. Midnight skipped (clocks going forward at midnight):
 /// the moment the day begins, such as 01:00.
 fn first_local_instant(wall: i64) -> i64 {
-	// The zone's offsets around that day: a change of offset near it shows as two of them.
-	let offsets = [offset_at(wall - 86_400), offset_at(wall), offset_at(wall + 86_400)];
-	let low = offsets.iter().map(|offset| wall - offset).min().unwrap_or(wall);
-	let high = offsets.iter().map(|offset| wall - offset).max().unwrap_or(wall);
-	// Local wall time never goes backwards across a skipped hour, and the first moment it reaches `wall` is the
-	// earliest candidate that does (a repeated midnight's first occurrence).
-	let reaches = |moment: i64| moment + offset_at(moment) >= wall;
-	if !reaches(high) {
-		return high;
+	first_instant_reading(wall, offset_at)
+}
+
+/// How far around a wall time its moment can be: every zone's offset is within 16 hours of UTC.
+const OFFSET_SPAN: i64 = 16 * 3600;
+/// The step offsets are read at while looking for their changes: a zone changes its offset far less often.
+const OFFSET_STEP: i64 = 900;
+
+/// `first_local_instant` with the zone's offsets from `offset_at`. The moments around `wall` are cut where the
+/// offset changes (each change found to the second), so any number of changes that day count; in a stretch of one
+/// offset the wall clock only moves forward, and the first stretch whose clock reaches `wall` gives the answer: the
+/// moment it reads `wall`, or the stretch's own start when the clock jumped past it there.
+fn first_instant_reading(wall: i64, offset_at: impl Fn(i64) -> i64) -> i64 {
+	let end = wall + OFFSET_SPAN;
+	let mut start = wall - OFFSET_SPAN;
+	while start <= end {
+		let offset = offset_at(start);
+		let next = next_offset_change(start, offset, end, &offset_at);
+		let candidate = (wall - offset).max(start);
+		if candidate < next {
+			return candidate;
+		}
+		start = next;
 	}
-	let (mut lo, mut hi) = (low, high);
-	if reaches(lo) {
-		return lo;
+	wall - offset_at(wall)
+}
+
+/// The first moment after `from` with an offset other than `offset`, or past `end` when there is none by then.
+fn next_offset_change(from: i64, offset: i64, end: i64, offset_at: &impl Fn(i64) -> i64) -> i64 {
+	let mut probe = from;
+	while probe < end {
+		let ahead = (probe + OFFSET_STEP).min(end);
+		if offset_at(ahead) != offset {
+			let (mut same, mut other) = (probe, ahead);
+			while other - same > 1 {
+				let middle = same + (other - same) / 2;
+				if offset_at(middle) == offset { same = middle } else { other = middle }
+			}
+			return other;
+		}
+		probe = ahead;
 	}
-	while hi - lo > 1 {
-		let mid = lo + (hi - lo) / 2;
-		if reaches(mid) { hi = mid } else { lo = mid }
-	}
-	hi
+	end + 1
 }
 
 /// The local zone's offset from UTC at a moment, in seconds.
@@ -196,6 +220,27 @@ mod rfc3339_tests {
 		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+0é00"), None);
 		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+é:00"), None);
 		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:é0Z"), None);
+	}
+
+	#[test]
+	fn a_day_starts_at_its_first_moment_through_any_offset_changes() {
+		const HOUR: i64 = 3600;
+		// 2026-12-22 00:00 as a wall time, in UTC seconds.
+		let wall = super::days_from_civil(2026, 12, 22) * 86_400;
+		// A fixed offset (UTC-5): midnight is 05:00 UTC.
+		assert_eq!(super::first_instant_reading(wall, |_| -5 * HOUR), wall + 5 * HOUR);
+		// Two changes in a day (EST5EDT,M12.3.1/23:30,M12.4.2/2): summer time from Monday 23:30 skips midnight, so the
+		// day begins at 00:30 EDT (04:30 UTC); it ends at 02:00 EDT. Three samples a day apart saw only EST.
+		let summer_from = wall - 30 * 60 + 5 * HOUR;
+		let summer_to = wall + 2 * HOUR + 4 * HOUR;
+		let twice = |moment: i64| if (summer_from..summer_to).contains(&moment) { -4 * HOUR } else { -5 * HOUR };
+		assert_eq!(super::first_instant_reading(wall, twice), wall + 4 * HOUR + 30 * 60);
+		// Clocks back from 01:00 to 00:00 (UTC+1 to UTC+0 at 00:00 UTC): midnight twice, the earlier counts.
+		let back = |moment: i64| if moment < wall { HOUR } else { 0 };
+		assert_eq!(super::first_instant_reading(wall, back), wall - HOUR);
+		// Clocks forward at midnight (UTC+0 to UTC+1 at 00:00 UTC): the day begins at 01:00, the change itself.
+		let forward = |moment: i64| if moment < wall { 0 } else { HOUR };
+		assert_eq!(super::first_instant_reading(wall, forward), wall);
 	}
 
 	#[test]

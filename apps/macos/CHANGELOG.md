@@ -44,3 +44,8 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - Typing with an input method (such as Japanese) searches when you confirm the text, not for every mark.
 - With one letter left in the search, the earlier results are dimmed and the app asks for one more letter.
 - After a change, all of your folders are checked again together, so the check ends sooner.
+- A message Kite sends again with new text shows the new text in the open reader. Kite updates its copy of your mail
+  once for this.
+- before: and after: start the day at the right moment in time zones whose clocks change twice that day.
+- A long search keeps its from: and subject: filters, and an accented letter counts as one letter however it was
+  typed.

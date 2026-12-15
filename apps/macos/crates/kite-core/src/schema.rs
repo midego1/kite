@@ -17,7 +17,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -191,6 +191,13 @@ CREATE INDEX message_unread_idx ON message(key) WHERE read = 0;
 CREATE INDEX message_starred_idx ON message(key) WHERE starred = 1;
 ";
 
+/// Migration 4: each body counts the times it was written (`revision`), and the reader's signature
+/// (`Store::thread_signature`) includes it, so a body fetched again with other text of the same length still has
+/// the open conversation built again.
+const V4: &str = "
+ALTER TABLE body ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+";
+
 /// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).
 pub const LATEST_KEYED_SECOND: i64 = (1 << 62) - 1;
 
@@ -203,8 +210,9 @@ pub fn first_message_key(received_at: i64) -> i64 {
 	received_at.clamp(0, LATEST_KEYED_SECOND)
 }
 
-/// The SQL of a new message's key, where `?{parameter}` is its [`first_message_key`]: that key when it is free,
-/// else the first free one after it (a walk along the keys taken, one index seek each).
+/// The SQL of a new message's key, where `?{parameter}` is its [`first_message_key`] (or where [`KeyHints`] says
+/// its walk starts): that key when it is free, else the first free one after it (a walk along the keys taken, one
+/// index seek each).
 pub fn new_message_key_sql(parameter: usize) -> String {
 	format!(
 		"(SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM message WHERE key = ?{parameter}) THEN ?{parameter}
@@ -212,6 +220,29 @@ pub fn new_message_key_sql(parameter: usize) -> String {
 		        AND NOT EXISTS (SELECT 1 FROM message free WHERE free.key = taken.key + 1)
 		        ORDER BY taken.key LIMIT 1) END)"
 	)
+}
+
+/// Where a batch's next new key of each second starts its walk ([`new_message_key_sql`]). The keys from a second's
+/// first key to the last one the batch gave out are all taken (the walk found nothing free below the key it gave), so
+/// the next message of that second starts after it: a burst of one second (an import) costs one walk along the keys
+/// taken, not one per message. Kept for one transaction: keys freed afterwards are not known to it.
+#[derive(Debug, Default)]
+pub struct KeyHints(std::collections::HashMap<i64, i64>);
+
+impl KeyHints {
+	/// The key the walk for a message received at `received_at` starts from.
+	pub fn start(&self, received_at: i64) -> i64 {
+		let first = first_message_key(received_at);
+		self.0.get(&first).copied().unwrap_or(first).max(first)
+	}
+
+	/// The key a message received at `received_at` was given.
+	pub fn taken(&mut self, received_at: i64, key: i64) {
+		let first = first_message_key(received_at);
+		if key >= first {
+			self.0.insert(first, key.saturating_add(1));
+		}
+	}
 }
 
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix. Words are runs of

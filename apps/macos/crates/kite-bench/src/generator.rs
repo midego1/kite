@@ -343,6 +343,7 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 			   message_count, unread_count, starred, has_attachment)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		)?;
+		let mut hints = kite_core::schema::KeyHints::default();
 		for thread in threads {
 			let (Some(first), Some(last)) = (thread.first(), thread.last()) else { continue };
 			let thread_id = thread_server_id(first.thread_id);
@@ -350,7 +351,7 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 				let snippet = snippet_of(&draft.text);
 				let key: i64 = message.query_row(
 					params![
-						kite_core::schema::first_message_key(draft.received_at),
+						hints.start(draft.received_at),
 						server_id(0xa0, draft.id),
 						draft.mailbox_id,
 						thread_id,
@@ -369,6 +370,7 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 					],
 					|row| row.get(0),
 				)?;
+				hints.taken(draft.received_at, key);
 				body.execute(params![key, draft.html, draft.text])?;
 				fts.execute(params![key, draft.subject, draft.from_name, draft.from_addr, snippet, draft.text])?;
 			}

@@ -1015,11 +1015,18 @@ impl Engine {
 					let cursor: Option<(i64, i64)> = saved
 						.and_then(|value| value.split_once(':').map(|(at, key)| (at.parse(), key.parse())))
 						.and_then(|(at, key)| Some((at.ok()?, key.ok()?)));
-					let held = engine.store.list_messages_newest_first(page.list.mailbox_key, &page.list.list)?;
+					// A batch past the cursor, and room for the window's messages among them: fewer than a batch
+					// left once those are skipped means the list's end.
+					let held = engine.store.list_messages_newest_first(
+						page.list.mailbox_key,
+						&page.list.list,
+						cursor,
+						RECONCILE_BATCH + window.len(),
+					)?;
 					let mut taken = 0;
 					let mut last = None;
 					for (id, at, key) in held {
-						if window.contains(id.as_str()) || cursor.is_some_and(|cursor| (at, key) >= cursor) {
+						if window.contains(id.as_str()) {
 							continue;
 						}
 						if taken == RECONCILE_BATCH {
@@ -1049,11 +1056,18 @@ impl Engine {
 			Ok(())
 		})?;
 		self.reconcile(&beyond)?;
+		// The state the round started from is saved with its first cursors, in one transaction: a restart never
+		// finds cursors without it (`Engine::changes` takes it as handled once every list is done).
+		let saving = self.store.conn.unchecked_transaction()?;
+		if !cursors.is_empty() && self.store.sync_value(RECONCILE_FROM)?.is_none() {
+			self.store.set_sync_value(RECONCILE_FROM, &read.mailbox_state)?;
+		}
 		let mut more = false;
 		for (name, next) in &cursors {
 			self.store.set_sync_value(name, next)?;
 			more |= next != RECONCILE_DONE;
 		}
+		saving.commit()?;
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		(self.notify)(SyncEvent::Changed);
 		Ok(more)

@@ -170,6 +170,8 @@ pub struct MailView {
 	frame_metrics: Vec<(Metric, Instant, String)>,
 	/// Reads the open conversation again off the UI thread.
 	reader_task: Option<Task<()>>,
+	/// Counts the reader's refresh requests: a build applies only while it is the newest one asked for.
+	reader_build: u64,
 	_search_results: Task<()>,
 	_search_field: Subscription,
 }
@@ -232,6 +234,7 @@ impl MailView {
 			},
 			frame_metrics: Vec::new(),
 			reader_task: None,
+			reader_build: 0,
 			_search_results: search_results,
 			_search_field: search_field,
 		};
@@ -271,10 +274,16 @@ impl MailView {
 		if self.scope.mailbox_key.is_some_and(|key| self.mailboxes.iter().all(|mailbox| mailbox.key != key)) {
 			self.scope.mailbox_key = None;
 		}
-		if self.search.active {
-			// The search's results stay listed; it runs again over the new data.
+		let searching = !SearchQuery::parse(&self.search.text).is_empty();
+		if searching {
+			// Listed or on its way: it runs again over the new data, and an answer read before it is dropped (its
+			// revision is older).
 			self.search.revision += 1;
 			self.request_search();
+			return;
+		}
+		if self.search.active {
+			// Too short to search (`search_waits`): the earlier results stay listed, dimmed.
 			return;
 		}
 		let keys = store.conversation_ids(&self.scope).unwrap_or_default();
@@ -302,7 +311,10 @@ impl MailView {
 			}
 			SyncEvent::SearchHits { generation, ids } => {
 				// Also before the first local answer is listed: it takes these in when it runs again.
-				if generation == self.search.generation && !self.search.text.trim().is_empty() && !ids.is_empty() {
+				if generation == self.search.generation
+					&& !SearchQuery::parse(&self.search.text).is_empty()
+					&& !ids.is_empty()
+				{
 					self.search.server_ids = ids;
 					self.request_search();
 				}
@@ -486,9 +498,10 @@ impl MailView {
 
 	/// The search thread's answer: listed when it is for the newest text.
 	fn apply_results(&mut self, results: SearchResults, cx: &mut Context<Self>) {
+		// Text too short to search lists nothing new: what is listed stays (`search_waits`).
 		if results.generation != self.search.generation
 			|| results.revision != self.search.revision
-			|| self.search.text.trim().is_empty()
+			|| SearchQuery::parse(&self.search.text).is_empty()
 		{
 			return;
 		}
@@ -654,6 +667,10 @@ impl MailView {
 	/// The store changed: when what the open conversation shows changed (one indexed read says), it is read and its
 	/// document built again off the UI thread.
 	fn reload_reader(&mut self, key: i64, cx: &mut Context<Self>) {
+		// Any build still on its way read the store before this change: it must not be applied now.
+		self.reader_build += 1;
+		self.reader_task = None;
+		let build = self.reader_build;
 		let Some(store) = self.store.as_ref() else { return };
 		let Some(reader) = self.reader.as_ref().filter(|reader| reader.key == key) else { return };
 		if store.thread_signature(key).is_ok_and(|signature| signature == reader.signature) {
@@ -677,22 +694,23 @@ impl MailView {
 					Some(Some((fresh, html)))
 				})
 				.await;
-			this.update(cx, |mail, cx| mail.apply_reader(key, images_revision, built, cx)).ok();
+			this.update(cx, |mail, cx| mail.apply_reader(key, build, images_revision, built, cx)).ok();
 		}));
 	}
 
 	/// The open conversation read again (`None`: it could not be read, so it stays as it is; `Some(None)`: it is
-	/// gone). `images_revision`: that of the images its document was built with; images that arrived meanwhile are put
-	/// in.
+	/// gone). `build`: the refresh it answers, dropped when a newer one was asked for. `images_revision`: that of the
+	/// images its document was built with; images that arrived meanwhile are put in.
 	fn apply_reader(
 		&mut self,
 		key: i64,
+		build: u64,
 		images_revision: u64,
 		built: Option<Option<(Reader, Option<String>)>>,
 		cx: &mut Context<Self>,
 	) {
 		let Some(built) = built else { return };
-		if self.reader.as_ref().is_none_or(|reader| reader.key != key) {
+		if build != self.reader_build || self.reader.as_ref().is_none_or(|reader| reader.key != key) {
 			return;
 		}
 		let Some((fresh, html)) = built else {

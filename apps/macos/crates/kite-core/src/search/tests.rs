@@ -171,10 +171,20 @@ fn the_index_expression_quotes_every_term() {
 	let query = SearchQuery::parse("kite l from:ada@example \"near and\" subject:or");
 	assert_eq!(
 		query.fts_expression().as_deref(),
-		Some("\"kite\"* \"near and\" {from_name from_addr} : \"ada example\"* subject : \"or\"*")
+		Some("{from_name from_addr} : \"ada example\"* subject : \"or\"* \"kite\"* \"near and\"")
 	);
 	let many = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
 	assert_eq!(SearchQuery::parse(many).fts_expression().unwrap().split(" ").count(), MAX_TERMS);
+	// A long paste is cut short in its free words, never in a field's filter.
+	let filtered = SearchQuery::parse(&format!("{many} subject:invoice")).fts_expression().unwrap();
+	assert!(filtered.starts_with("subject : \"invoice\"*"), "{filtered}");
+	assert_eq!(filtered.matches('*').count(), MAX_TERMS);
+	// One letter is one letter however it is spelled: `é` alone, or `e` and a combining accent.
+	for letter in ["\u{e9}", "e\u{301}"] {
+		let query = SearchQuery::parse(&format!("{letter} subject:{letter}"));
+		assert_eq!(query.fts_expression().as_deref(), Some(format!("subject : \"{letter}\"").as_str()));
+		assert_eq!(query.jmap_filter(&[]), Some(json!({ "subject": letter })));
+	}
 }
 
 #[test]
@@ -284,6 +294,11 @@ fn the_server_filter_says_the_same() {
 	assert_eq!(dated["conditions"][0], json!({ "hasKeyword": "$flagged" }));
 	assert!(dated["conditions"][1]["after"].as_str().unwrap().starts_with("2026-1"));
 	assert_eq!(SearchQuery::parse("k").jmap_filter(&[json!({ "inMailbox": "m1" })]), None);
+	// The server matches fields by substring: each word goes alone, so "Build—plan" is among its hits.
+	assert_eq!(
+		SearchQuery::parse("subject:\"build plan\"").jmap_filter(&[]),
+		Some(json!({ "operator": "AND", "conditions": [{ "subject": "build" }, { "subject": "plan" }] }))
+	);
 }
 
 #[test]
@@ -314,4 +329,25 @@ fn the_worker_runs_the_newest_request_and_says_when_the_cache_is_missing() {
 	let last = last.expect("a result");
 	assert_eq!((last.generation, last.keys.clone()), (20, vec![4]), "the newest request is answered last");
 	drop(worker);
+}
+
+#[test]
+fn the_match_limit_keeps_the_newest_mail_by_date_when_older_mail_holds_higher_keys() {
+	let dir = TempDir::new("collide");
+	let store = Store::open(&dir.database(), false).expect("open");
+	// A message of second 5001 came first and took key 5001; then MATCH_LIMIT + 1 messages of second 5000 took
+	// 5000 and the free keys above 5001. By key the newest would be older mail; by date it is the 5001 one.
+	let newer = 5_001;
+	let mut older: Vec<i64> = vec![5_000];
+	older.extend((5_002..).take(MATCH_LIMIT as usize));
+	for (key, received_at, read, starred) in
+		std::iter::once((newer, 5_001, false, true)).chain(older.iter().map(|key| (*key, 5_000, false, true)))
+	{
+		Mail { received_at, read, starred, ..Mail::new(key, "Status report") }.insert(&store);
+	}
+	for text in ["report", "report is:unread", "is:unread", "report is:starred"] {
+		let keys = search(&store, text, &SearchScope::default());
+		assert!(keys.contains(&newer), "{text}: the newest message is listed");
+		assert_eq!(keys.len(), MATCH_LIMIT as usize, "{text}");
+	}
 }

@@ -469,6 +469,7 @@ impl Store {
 		let transaction = self.conn.unchecked_transaction()?;
 		let mut applied = Applied::default();
 		let mut threads: HashSet<(i64, String)> = HashSet::new();
+		let mut hints = schema::KeyHints::default();
 		{
 			let mut existing = transaction.prepare_cached(
 				"SELECT key, mailbox_key, thread_id, folder, direction, counterpart, from_name, from_addr, to_addr, subject,
@@ -569,10 +570,11 @@ impl Store {
 							email.size,
 							seen,
 							email.flagged,
-							schema::first_message_key(email.received_at),
+							hints.start(email.received_at),
 						],
 						|row| row.get(0),
 					)?;
+					hints.taken(email.received_at, key);
 					index_message(&transaction, key)?;
 					threads.insert((target.mailbox_key, email.thread_id.clone()));
 					continue;
@@ -650,8 +652,13 @@ impl Store {
 		let transaction = self.conn.unchecked_transaction()?;
 		{
 			let mut key_of = transaction.prepare_cached("SELECT key FROM message WHERE id = ?1")?;
-			let mut body = transaction
-				.prepare_cached("INSERT OR REPLACE INTO body (message_key, html, text) VALUES (?1, ?2, ?3)")?;
+			// A body written again counts a revision (`Store::thread_signature`), with its attachments in the same
+			// transaction.
+			let mut body = transaction.prepare_cached(
+				"INSERT INTO body (message_key, html, text) VALUES (?1, ?2, ?3)
+				 ON CONFLICT (message_key) DO UPDATE SET html = excluded.html, text = excluded.text,
+				   revision = revision + 1",
+			)?;
 			let mut fetched = transaction.prepare_cached("UPDATE message SET body_state = 1 WHERE key = ?1")?;
 			let mut clear = transaction.prepare_cached("DELETE FROM attachment WHERE message_key = ?1")?;
 			let mut attachment = transaction.prepare_cached(
@@ -849,14 +856,24 @@ impl Store {
 	}
 
 	/// A list's messages held here, newest first: id, received time and key (the order the revision fallback
-	/// checks them in).
-	pub fn list_messages_newest_first(&self, mailbox_key: i64, list: &str) -> Result<Vec<(String, i64, i64)>> {
+	/// checks them in), from just after `after` (a `(received_at, key)` already checked, None for the newest) and at
+	/// most `limit` of them, read from the folder index without the rest of the list.
+	pub fn list_messages_newest_first(
+		&self,
+		mailbox_key: i64,
+		list: &str,
+		after: Option<(i64, i64)>,
+		limit: usize,
+	) -> Result<Vec<(String, i64, i64)>> {
 		let mut statement = self.conn.prepare_cached(
-			"SELECT id, received_at, key FROM message WHERE mailbox_key = ?1 AND folder = ?2
-			 ORDER BY received_at DESC, key DESC",
+			"SELECT id, received_at, key FROM message
+			 WHERE mailbox_key = ?1 AND folder = ?2 AND (received_at, key) < (?3, ?4)
+			 ORDER BY received_at DESC, key DESC LIMIT ?5",
 		)?;
-		let rows =
-			statement.query_map(params![mailbox_key, list], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+		let (at, key) = after.unwrap_or((i64::MAX, i64::MAX));
+		let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+		let rows = statement
+			.query_map(params![mailbox_key, list, at, key, limit], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
 		rows.collect()
 	}
 
@@ -1120,6 +1137,14 @@ mod tests {
 		assert_eq!(thread[1].text, "preview e2", "the preview stands in until the body arrives");
 		assert_eq!(store.attachments(thread[0].key).unwrap().len(), 1);
 		assert_eq!(store.list_message_ids(1, "received", Some(11)).unwrap(), vec!["e2"]);
+		// A body fetched again with other text of the same length still changes what the reader shows.
+		let before = store.thread_signature(conversation).unwrap();
+		let again =
+			|html: &str| EmailBody { id: "e1".into(), text: None, html: Some(html.into()), attachments: vec![] };
+		store.apply_bodies(&[again("<p>The <b>quarterly</b> NUMBERS</p>")]).unwrap();
+		let after = store.thread_signature(conversation).unwrap();
+		assert_ne!(before, after);
+		assert_eq!(store.thread_signature(conversation).unwrap(), after, "unchanged until it is written again");
 		drop(store);
 		let _ = std::fs::remove_dir_all(dir);
 	}

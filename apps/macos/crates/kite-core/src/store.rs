@@ -294,14 +294,15 @@ impl Store {
 	}
 
 	/// A digest of what the reader shows of a conversation: each message's header fields as they are (an edit of
-	/// the same length changes it too), read mark, star, date, its body's state and its body's size. When it has not
+	/// the same length changes it too), read mark, star, date, its body's state, its body's size and the times it
+	/// was written (a body fetched again changes it, also at the same size). When it has not
 	/// changed, the reader need not be built again. One indexed read of a few short columns per message; the
 	/// bodies' sizes come from their record headers, not their text.
 	pub fn thread_signature(&self, conversation_key: i64) -> Result<u64> {
 		use std::hash::{Hash as _, Hasher as _};
 		let mut statement = self.conn.prepare_cached(
 			"SELECT m.key, m.read, m.starred, m.body_state, m.received_at, m.subject, m.from_name, m.from_addr,
-			        m.to_addr, m.snippet, octet_length(b.text), octet_length(b.html)
+			        m.to_addr, m.snippet, octet_length(b.text), octet_length(b.html), b.revision
 			 FROM conversation c
 			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
 			 LEFT JOIN body b ON b.message_key = m.key
@@ -319,6 +320,7 @@ impl Store {
 			}
 			row.get::<_, Option<i64>>(10)?.hash(&mut hasher);
 			row.get::<_, Option<i64>>(11)?.hash(&mut hasher);
+			row.get::<_, Option<i64>>(12)?.hash(&mut hasher);
 		}
 		Ok(hasher.finish())
 	}
@@ -649,6 +651,31 @@ mod tests {
 		assert_eq!(insert("d", -20), 0, "before 1970 counts as 1970");
 		assert_eq!(insert("e", 5002), 5002);
 		assert_eq!(insert("f", 4999), 5003, "past the keys taken");
+		// A burst of one second through `KeyHints`: each walk starts after the batch's last key of that second, so the
+		// burst gets the free keys in order without walking the run it already took again.
+		let mut hints = schema::KeyHints::default();
+		let mut keys = Vec::new();
+		for index in 0..3_000 {
+			let start = hints.start(9_000);
+			assert_eq!(start, 9_000 + index, "the walk starts after the keys the batch took");
+			let key: i64 = store
+				.conn
+				.query_row(
+					&format!(
+						"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr,
+						   to_addr, subject, snippet, received_at, read, starred, has_attachment)
+						 VALUES ({}, ?2, 1, 't', 'received', 'inbound', '', '', '', '', '', 9000, 1, 0, 0) RETURNING key",
+						schema::new_message_key_sql(1)
+					),
+					params![start, format!("burst{index}")],
+					|row| row.get(0),
+				)
+				.expect("insert");
+			hints.taken(9_000, key);
+			keys.push(key);
+		}
+		assert_eq!(keys, (9_000..12_000).collect::<Vec<_>>());
+		assert_eq!(hints.start(4_999), 4_999, "another second starts from its own key");
 	}
 
 	#[test]

@@ -181,7 +181,7 @@ jobs:
           set -o pipefail
           compare=()
           if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP"); fi
-          scripts/bench.sh --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
+          scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
             | tee "$RUNNER_TEMP/launch.txt"
       - name: Summarize the smoke run and the launch
         if: always()

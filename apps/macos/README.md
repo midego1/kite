@@ -63,12 +63,23 @@ node apps/macos/scripts/gen-tokens.mjs --check   # what CI runs: fails when toke
 ## Measuring
 
 The launch is measured from the moment the kernel creates the process to the first frame on screen
-(`launch_first_frame`); its budget is 150 ms at p95 for a warm launch.
+(`launch_first_frame`); its budget is 150 ms at p95 for a warm launch on a Mac. To check it from a plain checkout (no
+secrets, nothing from CI; the first build takes a while because it compiles GPUI):
 
 ```sh
-scripts/bundle.sh
-scripts/bench.sh                     # 20 launches, then the table
-scripts/bench.sh --compare main.app  # interleaved launches of another build, with a comparison table
+xcodebuild -downloadComponent MetalToolchain   # once, if `xcrun -sdk macosx metal -v` fails
+cd apps/macos
+scripts/bench.sh --enforce                     # builds dist/Kite.app, 20 launches, exits 1 over budget
+```
+
+The window opens and closes by itself 21 times; leave the keyboard and mouse alone meanwhile. The table shows p50 and
+p95 of `launch_first_frame` against its budget, and the steps before it, in milliseconds since the process started:
+`launch_main` (`main` runs), `launch_app` (GPUI is ready) and `launch_window` (the window exists). Other options:
+
+```sh
+scripts/bench.sh --runs 40 --enforce            # more launches
+scripts/bench.sh --no-build --log launch.csv    # the dist/Kite.app that is there; keep the log
+scripts/bench.sh --compare other/Kite.app       # interleaved launches of another build, with a comparison table
 ```
 
 The UI-free half runs on any OS:

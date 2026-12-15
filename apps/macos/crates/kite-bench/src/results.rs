@@ -138,9 +138,13 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 	let preferred: Vec<&str> = Metric::ALL.iter().map(|m| m.name()).collect();
 	let rank = |key: &str| {
 		let name = key.split(' ').next().unwrap_or("");
-		preferred.iter().position(|candidate| *candidate == name).unwrap_or(99)
+		preferred.iter().position(|candidate| *candidate == name).unwrap_or(Metric::ALL.len() + 1)
 	};
-	order.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+	// Known metrics in their order, then the rest (such as the steps of a launch) as they were first recorded.
+	let unknown = Metric::ALL.len() + 1;
+	order.sort_by(|a, b| {
+		rank(a).cmp(&rank(b)).then_with(|| if rank(a) >= unknown { std::cmp::Ordering::Equal } else { a.cmp(b) })
+	});
 
 	order
 		.into_iter()

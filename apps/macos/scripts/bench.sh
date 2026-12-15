@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Measures Kite's launch: process start to the first frame on screen (metric launch_first_frame).
 #
-#   scripts/bench.sh                         20 launches of dist/Kite.app (kind=warm), then the table
+#   scripts/bench.sh                         build dist/Kite.app (scripts/bundle.sh), launch it 20 times (kind=warm),
+#                                            then the table: p50 and p95 of the launch and of its steps
 #   scripts/bench.sh --runs 40 --kind ci     more launches, recorded as kind=ci (budget: 150 ms at p95; kind=vm has
 #                                            none, for virtual Macs)
 #   scripts/bench.sh --enforce               exit 1 when the launch is over its budget
@@ -11,9 +12,11 @@
 #                                            noise hits both alike)
 #   scripts/bench.sh --log FILE              keep the timing log there (with --compare, main's beside it as
 #                                            FILE-base.csv)
+#   scripts/bench.sh --no-build              launch the dist/Kite.app that is there (also implied by --app)
 #
-# One launch before the measured ones warms the file cache and is not recorded. The window opens and closes by
-# itself; do not touch the keyboard or mouse while it runs. Build the app first with scripts/bundle.sh.
+# Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. One launch
+# before the measured ones warms the file cache and is not recorded. The window opens and closes by itself; do not
+# touch the keyboard or mouse while it runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,23 +26,30 @@ APP=dist/Kite.app
 BASE=
 LOG=
 ENFORCE=()
+BUILD=1
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--runs) RUNS="$2"; shift 2 ;;
 	--kind) KIND="$2"; shift 2 ;;
-	--app) APP="$2"; shift 2 ;;
+	--app) APP="$2"; BUILD=0; shift 2 ;;
+	--no-build) BUILD=0; shift ;;
 	--compare) BASE="$2"; shift 2 ;;
 	--log) LOG="$2"; shift 2 ;;
 	--enforce) ENFORCE=(--enforce); shift ;;
-	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce]"; exit 2 ;;
+	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce] [--no-build]"; exit 2 ;;
 	esac
 done
 
+if [ "$BUILD" = 1 ]; then
+	scripts/bundle.sh
+fi
+if [ ! -x "$APP/Contents/MacOS/Kite" ]; then
+	echo "No app at $APP; run scripts/bundle.sh (or leave out --no-build)."
+	exit 1
+fi
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 REPORT="$TARGET_DIR/release/kite-report"
-if [ ! -x "$REPORT" ]; then
-	cargo build --release --locked -p kite-bench --bin kite-report
-fi
+cargo build --release --locked --quiet -p kite-bench --bin kite-report
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kite-bench.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -100,6 +110,8 @@ done
 
 cp "$HEAD_TMP" "$LOG"
 echo
+echo "Steps, in ms since the process started: launch_main (main runs), launch_app (GPUI is ready),"
+echo "launch_window (the window exists), launch_first_frame (the first frame is on screen; the budget)."
 "$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"}
 if [ -n "$BASE" ]; then
 	cp "$BASE_TMP" "$BASE_LOG"

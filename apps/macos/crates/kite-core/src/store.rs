@@ -129,10 +129,25 @@ impl From<rusqlite::Error> for OpenError {
 	}
 }
 
+/// The WAL size (in 4 KB pages, so 32 MB) at which a commit checkpoints by itself. SQLite's default of 1,000 pages
+/// put a checkpoint, with its write-back and fsync, inside nearly every sync that changed a few hundred messages
+/// (about 700 pages for 200); the engine checkpoints after a sync and when it is idle instead (`Store::checkpoint`),
+/// and this stays as the bound for a long busy stretch (the first sync, backfill).
+pub const AUTO_CHECKPOINT_PAGES: i64 = 8192;
+
 impl Store {
+	/// Copies what the WAL holds into the database file without waiting for readers (a passive checkpoint): what a
+	/// reader still uses stays for the next one. The sync engine calls it after its changes were announced, so the
+	/// write-back and its fsync are never between a change on the server and the list showing it.
+	pub fn checkpoint(&self) -> Result<()> {
+		self.conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+		Ok(())
+	}
+
 	/// Opens (and for a writer, creates and migrates) the database with the spike's settings: WAL, a 64 MB page
 	/// cache, 256 MB of memory-mapped reads, temp tables in memory. Foreign keys are enforced, and a connection waits
-	/// up to five seconds for another one's write lock.
+	/// up to five seconds for another one's write lock. A writer checkpoints the WAL by itself only past
+	/// `AUTO_CHECKPOINT_PAGES`: the sync engine calls `checkpoint` once the UI has been told about its changes.
 	pub fn open(path: &Path, readonly: bool) -> std::result::Result<Store, OpenError> {
 		let flags = if readonly {
 			OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -154,6 +169,7 @@ impl Store {
 			}
 		} else {
 			conn.pragma_update(None, "synchronous", "NORMAL")?;
+			conn.pragma_update(None, "wal_autocheckpoint", AUTO_CHECKPOINT_PAGES)?;
 			// Switching a new file to WAL, and the first write transaction, can answer BUSY at once when another
 			// process opens it at the same moment (SQLite does not call the busy handler there): try again briefly.
 			retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL").map_err(OpenError::from))?;
@@ -275,6 +291,48 @@ impl Store {
 			})
 		})?;
 		rows.collect()
+	}
+
+	/// A digest of what the reader shows of a conversation: each message's header fields as they are (an edit of
+	/// the same length changes it too), read mark, star, date, its body's state, its body's size and the times it
+	/// was written (a body fetched again changes it, also at the same size). When it has not
+	/// changed, the reader need not be built again. One indexed read of a few short columns per message; the
+	/// bodies' sizes come from their record headers, not their text.
+	pub fn thread_signature(&self, conversation_key: i64) -> Result<u64> {
+		use std::hash::{Hash as _, Hasher as _};
+		let mut statement = self.conn.prepare_cached(
+			"SELECT m.key, m.read, m.starred, m.body_state, m.received_at, m.subject, m.from_name, m.from_addr,
+			        m.to_addr, m.snippet, octet_length(b.text), octet_length(b.html), b.revision
+			 FROM conversation c
+			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
+			 LEFT JOIN body b ON b.message_key = m.key
+			 WHERE c.key = ?
+			 ORDER BY m.key",
+		)?;
+		let mut hasher = std::collections::hash_map::DefaultHasher::new();
+		let mut rows = statement.query(params![conversation_key])?;
+		while let Some(row) = rows.next()? {
+			for column in 0..5 {
+				row.get::<_, i64>(column)?.hash(&mut hasher);
+			}
+			for column in 5..10 {
+				row.get_ref(column)?.as_str().unwrap_or_default().hash(&mut hasher);
+			}
+			row.get::<_, Option<i64>>(10)?.hash(&mut hasher);
+			row.get::<_, Option<i64>>(11)?.hash(&mut hasher);
+			row.get::<_, Option<i64>>(12)?.hash(&mut hasher);
+		}
+		Ok(hasher.finish())
+	}
+
+	/// A conversation's messages and their [`Store::thread_signature`], read from one snapshot of the cache, so a
+	/// sync committing in between cannot pair old messages with a new signature.
+	pub fn thread_with_signature(&self, conversation_key: i64) -> Result<(Vec<MessageDetail>, u64)> {
+		let snapshot = self.conn.unchecked_transaction()?;
+		let messages = self.thread(conversation_key)?;
+		let signature = self.thread_signature(conversation_key)?;
+		snapshot.finish()?;
+		Ok((messages, signature))
 	}
 
 	/// Full-text search over subject, sender, snippet and body text (FTS5, prefix match per word, every word
@@ -466,12 +524,158 @@ mod tests {
 	}
 
 	#[test]
+	fn a_writer_leaves_the_checkpoint_to_the_engine_until_the_wal_is_large() {
+		let dir = TempDir::new("checkpoint");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		let pages: i64 = store.conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0)).expect("pragma");
+		assert_eq!(pages, AUTO_CHECKPOINT_PAGES);
+		store.set_sync_value("probe", "1").expect("write");
+		store.checkpoint().expect("checkpoint");
+		// (busy, frames in the WAL, frames written back): everything was written back.
+		let (log, written): (i64, i64) = store
+			.conn
+			.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| Ok((row.get(1)?, row.get(2)?)))
+			.expect("status");
+		assert!(log > 0);
+		assert_eq!(log, written);
+	}
+
+	#[test]
 	fn a_new_database_gets_every_migration() {
 		let dir = TempDir::new("new");
 		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
 		assert_eq!(store.schema_version().expect("version"), schema::latest_version());
 		let journal: String = store.conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).expect("pragma");
 		assert_eq!(journal, "wal");
+	}
+
+	#[test]
+	fn migration_3_gives_held_messages_the_keys_of_their_dates() {
+		let dir = TempDir::new("rekey");
+		let path = dir.0.join("mail.sqlite");
+		{
+			// A cache of migration 2, its keys in the order a sync stored the mail: newest page first, older after.
+			let conn = Connection::open(&path).expect("open");
+			conn.execute_batch("PRAGMA foreign_keys = ON;").expect("keys");
+			for sql in &schema::MIGRATIONS[..2] {
+				conn.execute_batch(sql).expect("migrate");
+			}
+			conn.pragma_update(None, "user_version", 2).expect("version");
+			conn.execute_batch(
+				"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (1, 'm1', 'me@x', 'Me', 0, 0);
+				 INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
+				   subject, snippet, received_at, read, starred, has_attachment)
+				 VALUES (1, 'new', 1, 't1', 'received', 'inbound', 'Ada', 'a@x', 'me@x', 'Launch plan', 's', 3000, 1, 0, 0),
+				   (2, 'old', 1, 't2', 'received', 'inbound', 'Bo', 'b@x', 'me@x', 'Launch budget', 's', 1000, 1, 0, 1),
+				   (3, 'mid', 1, 't3', 'received', 'inbound', 'Cy', 'c@x', 'me@x', 'Launch party', 's', 1000, 0, 0, 0);
+				 INSERT INTO body (message_key, html, text) VALUES (1, NULL, 'body new'), (2, NULL, 'body old'),
+				   (3, NULL, 'body mid');
+				 INSERT INTO attachment (message_key, blob_id, name, type, size, cid, inline)
+				   VALUES (2, 'blob', 'a.pdf', 'application/pdf', 10, NULL, 0);
+				 INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
+				   SELECT m.key, m.subject, m.from_name, m.from_addr, m.snippet, b.text
+				   FROM message m JOIN body b ON b.message_key = m.key;
+				 INSERT INTO sync_state (name, value) VALUES ('reconcile:m1~inbox', '1000:2');",
+			)
+			.expect("rows");
+		}
+		let store = Store::open(&path, false).expect("migrated");
+		assert_eq!(store.schema_version().expect("version"), schema::latest_version());
+		let key = |id: &str| -> i64 {
+			store.conn.query_row("SELECT key FROM message WHERE id = ?1", [id], |row| row.get(0)).expect("key")
+		};
+		assert_eq!(key("old"), 1000);
+		assert_eq!(key("mid"), 1001, "one second's messages keep their order, in the seconds after it");
+		assert_eq!(key("new"), 3000);
+		let body: String = store
+			.conn
+			.query_row("SELECT text FROM body WHERE message_key = ?1", [key("old")], |row| row.get(0))
+			.expect("body");
+		assert_eq!(body, "body old");
+		let attached: i64 =
+			store.conn.query_row("SELECT message_key FROM attachment", [], |row| row.get(0)).expect("attachment");
+		assert_eq!(attached, key("old"));
+		let violations: i64 =
+			store.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0)).expect("check");
+		assert_eq!(violations, 0);
+		let hits: Vec<i64> = store
+			.conn
+			.prepare("SELECT rowid FROM message_fts WHERE message_fts MATCH 'launch' ORDER BY rowid DESC")
+			.expect("fts")
+			.query_map([], |row| row.get(0))
+			.expect("hits")
+			.collect::<rusqlite::Result<_>>()
+			.expect("hits");
+		assert_eq!(hits, vec![key("new"), key("mid"), key("old")], "the index lists them newest first");
+		assert!(
+			store
+				.conn
+				.query_row("SELECT count(*) FROM message_fts WHERE message_fts MATCH 'body'", [], |row| {
+					row.get::<_, i64>(0)
+				})
+				.expect("bodies")
+				== 3
+		);
+		assert_eq!(store.sync_value("reconcile:m1~inbox").expect("cursor"), None, "cursors name old keys");
+	}
+
+	#[test]
+	fn a_new_message_takes_the_first_free_key_of_its_second() {
+		let dir = TempDir::new("datekey");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		store
+			.conn
+			.execute(
+				"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (1, 'm1', 'me@x', 'Me', 0, 0)",
+				[],
+			)
+			.expect("mailbox");
+		let insert = |id: &str, at: i64| -> i64 {
+			store
+				.conn
+				.query_row(
+					&format!(
+						"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr,
+						   to_addr, subject, snippet, received_at, read, starred, has_attachment)
+						 VALUES ({}, ?2, 1, 't', 'received', 'inbound', '', '', '', '', '', ?3, 1, 0, 0) RETURNING key",
+						schema::new_message_key_sql(1)
+					),
+					params![schema::first_message_key(at), id, at],
+					|row| row.get(0),
+				)
+				.expect("insert")
+		};
+		assert_eq!(insert("a", 5000), 5000);
+		assert_eq!(insert("b", 5000), 5001, "the next free key");
+		assert_eq!(insert("c", 4999), 4999, "an older message sorts before, whenever it is stored");
+		assert_eq!(insert("d", -20), 0, "before 1970 counts as 1970");
+		assert_eq!(insert("e", 5002), 5002);
+		assert_eq!(insert("f", 4999), 5003, "past the keys taken");
+		// A burst of one second through `KeyHints`: each walk starts after the batch's last key of that second, so the
+		// burst gets the free keys in order without walking the run it already took again.
+		let mut hints = schema::KeyHints::default();
+		let mut keys = Vec::new();
+		for index in 0..3_000 {
+			let start = hints.start(9_000);
+			assert_eq!(start, 9_000 + index, "the walk starts after the keys the batch took");
+			let key: i64 = store
+				.conn
+				.query_row(
+					&format!(
+						"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr,
+						   to_addr, subject, snippet, received_at, read, starred, has_attachment)
+						 VALUES ({}, ?2, 1, 't', 'received', 'inbound', '', '', '', '', '', 9000, 1, 0, 0) RETURNING key",
+						schema::new_message_key_sql(1)
+					),
+					params![start, format!("burst{index}")],
+					|row| row.get(0),
+				)
+				.expect("insert");
+			hints.taken(9_000, key);
+			keys.push(key);
+		}
+		assert_eq!(keys, (9_000..12_000).collect::<Vec<_>>());
+		assert_eq!(hints.start(4_999), 4_999, "another second starts from its own key");
 	}
 
 	#[test]
@@ -564,6 +768,28 @@ mod tests {
 		assert_eq!(store.counts().expect("counts").unread(Some(1), Folder::Inbox), 0);
 		assert_eq!(store.counts().expect("counts").unread(Some(2), Folder::Inbox), 1);
 		assert!(store.thread(12).expect("thread").iter().all(|m| !m.read));
+	}
+
+	#[test]
+	fn the_thread_signature_follows_what_the_reader_shows() {
+		let dir = TempDir::new("signature");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		insert_thread(&store, 1, "Kite launch", true);
+		let first = store.thread_signature(1).expect("signature");
+		assert_eq!(store.thread_signature(1).expect("again"), first, "nothing changed");
+		store.conn.execute("UPDATE message SET read = 1 WHERE key = 1", []).expect("read");
+		let read = store.thread_signature(1).expect("read");
+		assert_ne!(read, first);
+		store.conn.execute("UPDATE body SET text = text || ' edited' WHERE message_key = 1", []).expect("edit");
+		let edited = store.thread_signature(1).expect("edited");
+		assert_ne!(edited, read, "a body edited on the server");
+		// A draft's subject changed, its length the same.
+		store.conn.execute("UPDATE message SET subject = 'Kite lunch!' WHERE key = 1", []).expect("subject");
+		assert_ne!(store.thread_signature(1).expect("subject"), edited, "an edit of the same length");
+		let (messages, signature) = store.thread_with_signature(1).expect("snapshot");
+		assert_eq!(signature, store.thread_signature(1).expect("again"));
+		assert!(!messages.is_empty());
+		assert_eq!(store.thread_signature(99).expect("none"), store.thread_signature(98).expect("none"), "gone");
 	}
 
 	#[test]

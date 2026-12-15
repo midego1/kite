@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use futures::channel::oneshot;
+use futures::future::Shared;
 use gpui::{
 	App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
 	IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
@@ -39,21 +40,31 @@ pub struct SignInView {
 	field: Entity<TextField>,
 	state: State,
 	task: Option<Task<()>>,
+	/// The previous account's engine, still stopping: finishing a sign-in waits for it.
+	stopping: Option<Shared<Task<()>>>,
 	_submit: gpui::Subscription,
 }
 
 impl EventEmitter<SignInEvent> for SignInView {}
 
 impl SignInView {
-	/// `message`: why the person must sign in again, if they must.
-	pub fn new(message: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> SignInView {
+	/// `message`: why the person must sign in again, if they must. `stopping`: the engine of the account that was
+	/// open, while it stops; the sign-in is finished (and replaced accounts deleted) only once it has.
+	pub fn new(
+		message: Option<String>,
+		stopping: Option<Shared<Task<()>>>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> SignInView {
 		let field = cx.new(|cx| TextField::new("Your Kite address", "mail.example.com or you@example.com", cx));
-		let submit = cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, window, cx| match event {
-			TextFieldEvent::Submit => this.submit(window, cx),
+		let submit = cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, window, cx| {
+			if *event == TextFieldEvent::Submit {
+				this.submit(window, cx);
+			}
 		});
 		field.read(cx).focus_handle(cx).focus(window, cx);
 		let state = message.map_or(State::Idle, State::Failed);
-		SignInView { field, state, task: None, _submit: submit }
+		SignInView { field, state, task: None, stopping, _submit: submit }
 	}
 
 	fn set_state(&mut self, state: State, cx: &mut Context<Self>) {
@@ -72,6 +83,7 @@ impl SignInView {
 		}
 		let state = cx.global::<AppState>();
 		let (transport, platform) = (state.transport.clone(), state.platform.clone());
+		let stopping = self.stopping.clone();
 		self.set_state(State::Working("Looking for your Kite…"), cx);
 		self.task = Some(cx.spawn(async move |this, cx| {
 			let begun = cx
@@ -118,6 +130,10 @@ impl SignInView {
 				}
 			};
 			this.update(cx, |this, cx| this.set_state(State::Working("Signing in…"), cx)).ok();
+			// The previous account's engine must have stopped before its folder can be deleted.
+			if let Some(stopping) = stopping {
+				stopping.await;
+			}
 			let finished = cx
 				.background_executor()
 				.spawn(async move {

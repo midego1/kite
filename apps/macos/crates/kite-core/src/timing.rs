@@ -39,10 +39,14 @@ pub enum Metric {
 	/// 200 changed messages written to the store with their conversations and search rows (the sync engine's
 	/// thread; the UI only reads afterwards).
 	DeltaApply,
+	/// ⌘K to the frame with the command palette and its first results drawn.
+	PaletteOpen,
+	/// A keystroke in the palette to the frame with the filtered list drawn.
+	PaletteFilter,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 12] = [
+	pub const ALL: [Metric; 14] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -55,6 +59,8 @@ impl Metric {
 		Metric::DbOpen,
 		Metric::SearchQuery,
 		Metric::DeltaApply,
+		Metric::PaletteOpen,
+		Metric::PaletteFilter,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -71,6 +77,8 @@ impl Metric {
 			Metric::DbOpen => "db_open_first_screen",
 			Metric::SearchQuery => "search_query",
 			Metric::DeltaApply => "delta_apply",
+			Metric::PaletteOpen => "palette_open",
+			Metric::PaletteFilter => "palette_filter",
 		}
 	}
 
@@ -90,6 +98,8 @@ impl Metric {
 			Metric::ScrollWorstFrame => Some(25.0),
 			Metric::SearchQuery => Some(30.0),
 			Metric::DeltaApply => Some(50.0),
+			// One frame at 120 Hz.
+			Metric::PaletteOpen | Metric::PaletteFilter => Some(8.3),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -102,7 +112,16 @@ impl Metric {
 	pub fn budget_for(self, kind: Option<&str>) -> Option<f64> {
 		match (self, kind) {
 			(Metric::LaunchFirstFrame | Metric::LaunchFirstRows, Some("warm" | "ci")) => Some(150.0),
-			(Metric::LaunchFirstFrame | Metric::LaunchFirstRows, Some("vm")) => None,
+			// A frame on a VM says nothing of a Mac's (no real GPU, and a window that is not visible draws only on
+			// input): its keystroke-to-frame and palette times are information.
+			(
+				Metric::LaunchFirstFrame
+				| Metric::LaunchFirstRows
+				| Metric::SearchKeystroke
+				| Metric::PaletteOpen
+				| Metric::PaletteFilter,
+				Some("vm"),
+			) => None,
 			_ => self.budget_ms(),
 		}
 	}
@@ -247,9 +266,37 @@ impl Span {
 	}
 }
 
+/// The CPU time the calling thread has used, in milliseconds. Beside a `Span` on the same thread it tells work from
+/// waiting: a wall time far above it was spent descheduled or on page faults, not in the work itself.
+pub fn thread_cpu_ms() -> f64 {
+	let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+	// SAFETY: `time` is a local the call only writes into; CLOCK_THREAD_CPUTIME_ID exists on macOS and Linux.
+	let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+	if status != 0 {
+		return 0.0;
+	}
+	time.tv_sec as f64 * 1000.0 + time.tv_nsec as f64 / 1_000_000.0
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn thread_cpu_time_counts_work_and_not_sleep() {
+		let before = thread_cpu_ms();
+		std::thread::sleep(std::time::Duration::from_millis(30));
+		let slept = thread_cpu_ms() - before;
+		assert!(slept < 10.0, "slept {slept}");
+		// Work until the clock shows 20 ms of it (a busy machine may take longer in wall time, not forever).
+		let started = Instant::now();
+		let mut sum = 0u64;
+		while thread_cpu_ms() - before - slept < 20.0 && started.elapsed().as_secs() < 5 {
+			sum = sum.wrapping_add(std::hint::black_box(1));
+		}
+		assert!(sum > 0);
+		assert!(thread_cpu_ms() - before - slept >= 20.0);
+	}
 
 	#[test]
 	fn metric_names_round_trip() {
@@ -264,6 +311,10 @@ mod tests {
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("ci")), Some(150.0));
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("cold")), Some(400.0));
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("vm")), None);
+		assert_eq!(Metric::SearchKeystroke.budget_for(Some("vm")), None);
+		assert_eq!(Metric::SearchKeystroke.budget_for(Some("warm")), Some(30.0));
+		assert_eq!(Metric::PaletteOpen.budget_for(Some("vm")), None);
+		assert_eq!(Metric::PaletteFilter.budget_for(Some("warm")), Some(8.3));
 		assert_eq!(Metric::SearchQuery.budget_for(Some("headless")), Some(30.0));
 		assert_eq!(Metric::DbOpen.budget_for(None), None);
 	}

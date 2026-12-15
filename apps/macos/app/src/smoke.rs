@@ -6,13 +6,17 @@
 //! 3. `open`: opening the newest conversation builds the reader from the cache and shows it read at once;
 //! 4. `webview` (macOS): its HTML is in the reader's WKWebView and WebKit finished loading it;
 //! 5. `mark_read`: the engine wrote the read state, and the rail's counts followed;
-//! 6. `context_keys`: `g` then `t`, the mail view's own keys, show Sent.
+//! 6. `context_keys`: `g` then `t`, the mail view's own keys, show Sent;
+//! 7. `search`: `/` focuses the search field, a bare key typed there goes into it instead of moving the list, the
+//!    local search lists the demo's launch plan (from Sent: every folder is searched), and Escape clears it and
+//!    then returns to the list;
+//! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it.
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, EntityInputHandler as _, Keystroke, WeakEntity, Window};
 use kite_core::models::{Folder, ListKind};
 use kite_core::timing::TimingLog;
 
@@ -157,6 +161,240 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 		.map(|(count, _)| format!("g t showed Sent ({count} conversation)")),
 	};
 	push(shell, cx, "context_keys", context_keys);
+
+	let search = check_search(shell, cx).await;
+	push(shell, cx, "search", search);
+	let palette = check_palette(shell, cx).await;
+	push(shell, cx, "palette", palette);
+}
+
+/// Presses keys one after the other, as the keyboard would.
+fn press(cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step {
+	cx.update(|window, cx| -> Step {
+		for key in keys {
+			let keystroke = Keystroke::parse(key).map_err(|error| format!("{key}: {error:?}"))?;
+			window.dispatch_keystroke(keystroke, cx);
+		}
+		Ok(String::new())
+	})
+	.unwrap_or_else(|error| Err(error.to_string()))
+}
+
+/// Types keys into the focused field, one after the other. A key the window could not take (no field has drawn
+/// with the focus yet, so there is no input handler) is pressed again a frame later, for a second at most.
+async fn type_keys(cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Result<(), String> {
+	for key in keys {
+		let keystroke = Keystroke::parse(key).map_err(|error| format!("{key}: {error:?}"))?;
+		let mut attempts = 0;
+		loop {
+			let taken =
+				cx.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx)).map_err(|e| e.to_string())?;
+			if taken {
+				break;
+			}
+			attempts += 1;
+			if attempts > 60 {
+				return Err(format!("{key} was not taken by the focused field"));
+			}
+			cx.background_executor().timer(Duration::from_millis(16)).await;
+		}
+	}
+	Ok(())
+}
+
+/// Lets a frame or two be drawn: a field takes typed text once it has painted with the focus.
+async fn settle(cx: &mut AsyncWindowContext) {
+	cx.background_executor().timer(Duration::from_millis(150)).await;
+}
+
+async fn check_search(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	press(cx, &["/"])?;
+	wait_for(shell, cx, "/ focusing the search field", |shell, window, cx| {
+		shell.mail.as_ref()?.read(cx).search_focused(window, cx).then_some(())
+	})
+	.await?;
+	settle(cx).await;
+	let read = |shell: &mut Shell, cx: &mut Context<Shell>| {
+		let mail = shell.mail.as_ref().map(|mail| mail.read(cx));
+		(mail.map(|mail| mail.search_text().to_string()), mail.and_then(|mail| mail.list.selected))
+	};
+	let (_, selected_before) = shell.update(cx, read).map_err(|error| error.to_string())?;
+	type_keys(cx, &["j"]).await?;
+	let (text, selected_after) = shell.update(cx, read).map_err(|error| error.to_string())?;
+	if text.as_deref() != Some("j") || selected_after != selected_before {
+		return Err(format!("j in the field: text {text:?}, selection {selected_before:?} → {selected_after:?}"));
+	}
+	type_keys(cx, &["backspace", "l", "a", "u", "n", "c", "h"]).await?;
+	let (found, ms) = wait_for(shell, cx, "the search results", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		let first = mail.list.row(0)?;
+		(mail.search_settled() && mail.search_text() == "launch" && first.subject.contains("launch plan"))
+			.then(|| (mail.list.len(), first.subject.clone()))
+	})
+	.await?;
+	press(cx, &["escape", "escape"])?;
+	wait_for(shell, cx, "Escape clearing the search and returning to the list", |shell, window, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(!mail.searching() && mail.search_text().is_empty() && !mail.search_focused(window, cx)).then_some(())
+	})
+	.await?;
+	// Text an input method is composing is not searched; once it is committed, it is.
+	let field = shell
+		.update(cx, |shell, cx| shell.mail.as_ref().map(|mail| mail.read(cx).search_field()))
+		.map_err(|error| error.to_string())?
+		.ok_or("no mail view")?;
+	field
+		.update_in(cx, |field, window, cx| field.replace_and_mark_text_in_range(None, "kite", None, window, cx))
+		.map_err(|error| error.to_string())?;
+	settle(cx).await;
+	let (text, searching) = shell
+		.update(cx, |shell, cx| {
+			shell.mail.as_ref().map(|mail| (mail.read(cx).search_text().to_string(), mail.read(cx).searching()))
+		})
+		.map_err(|error| error.to_string())?
+		.ok_or("no mail view")?;
+	if !text.is_empty() || searching {
+		return Err(format!("marked text was searched: {text:?}"));
+	}
+	field.update_in(cx, |field, window, cx| field.unmark_text(window, cx)).map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the committed text being searched", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.searching() && mail.search_text() == "kite").then_some(())
+	})
+	.await?;
+	field
+		.update_in(cx, |field, window, cx| field.replace_text_in_range(Some(0..4), "", window, cx))
+		.map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the emptied field ending the search", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(!mail.searching() && mail.search_text().is_empty()).then_some(())
+	})
+	.await?;
+	Ok(format!(
+		"\"launch\" listed {} conversation(s), first \"{}\", after {ms:.0} ms; marked text waited for its commit",
+		found.0, found.1
+	))
+}
+
+async fn check_palette(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	let key = crate::commands::find("view.command_palette").and_then(|command| command.key).ok_or("no key")?;
+	press(cx, &[key])?;
+	wait_for(shell, cx, "the palette opening", |shell, _, _| shell.palette.is_some().then_some(())).await?;
+	settle(cx).await;
+	type_keys(cx, &["i", "n", "b", "o", "x"]).await?;
+	let (first, _) = wait_for(shell, cx, "the palette filtering", |shell, _, cx| {
+		let palette = shell.palette.as_ref()?.read(cx);
+		(palette.query(cx) == "inbox").then(|| palette.listed().first().copied())
+	})
+	.await?;
+	if first != Some("mail.go_inbox") {
+		return Err(format!("\"inbox\" listed {first:?} first"));
+	}
+	press(cx, &["enter"])?;
+	wait_for(shell, cx, "Return running Go to Inbox", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(shell.palette.is_none() && mail.scope.list == ListKind::Folder(Folder::Inbox)).then_some(())
+	})
+	.await?;
+	Ok(format!("{key} opened it, \"inbox\" listed Go to Inbox first, Return ran it"))
+}
+
+/// The queries the search benchmark types, a keystroke at a time: kite-bench-core's, then some with operators.
+const BENCH_QUERIES: [&str; 8] = [
+	"invoice",
+	"kite launch",
+	"meeting notes",
+	"refund",
+	"rotterdam shipment",
+	"from:anna invoice",
+	"is:unread refund",
+	"subject:launch",
+];
+/// The pause between two keystrokes of the search benchmark: a quick typist's.
+const KEYSTROKE_GAP: Duration = Duration::from_millis(150);
+/// How often the search benchmark opens the palette and types into it, after the queries.
+const PALETTE_OPENS: usize = 10;
+
+/// `KITE_BENCH_SEARCH=1` (`scripts/bench.sh --search`): once the first rows are listed, types each of
+/// [`BENCH_QUERIES`] into the search field as a person would, so every keystroke records `search_keystroke` (from
+/// the key to the frame that shows its results), clears the field between queries, then opens the command palette
+/// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), and quits.
+pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
+	cx.spawn_in(window, async move |shell, cx| {
+		let outcome = run_search_bench(&shell, cx).await;
+		if let Err(error) = &outcome {
+			eprintln!("[kite] search benchmark: {error}");
+		}
+		cx.update(|_, cx| cx.quit()).ok();
+		if outcome.is_err() {
+			std::process::exit(1);
+		}
+	})
+	.detach();
+}
+
+async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	wait_for(shell, cx, "the first rows", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(!mail.list.is_empty()).then_some(())
+	})
+	.await?;
+	// Straight into the field: at launch the focus may not be in the mail view yet, so `/` (which the smoke run
+	// checks) could go nowhere.
+	shell
+		.update_in(cx, |shell, window, cx| {
+			if let Some(mail) = shell.mail.clone() {
+				mail.update(cx, |mail, cx| mail.focus_search(window, cx));
+			}
+		})
+		.map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the search field taking the focus", |shell, window, cx| {
+		shell.mail.as_ref()?.read(cx).search_focused(window, cx).then_some(())
+	})
+	.await?;
+	settle(cx).await;
+	for query in BENCH_QUERIES {
+		for (index, character) in query.char_indices() {
+			let key = if character == ' ' { "space" } else { &query[index..index + character.len_utf8()] };
+			type_keys(cx, &[key]).await.map_err(|error| format!("typing \"{query}\": {error}"))?;
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+		let what = format!("the results of \"{query}\"");
+		wait_for(shell, cx, &what, |shell, _, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			// The answer for the whole query, not one for a shorter part still listed.
+			(mail.search_settled() && mail.search_text() == query).then_some(())
+		})
+		.await?;
+		type_keys(cx, &["cmd-backspace"]).await?;
+		wait_for(shell, cx, "the field emptying", |shell, _, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			(!mail.searching() && mail.search_text().is_empty()).then_some(())
+		})
+		.await?;
+		cx.background_executor().timer(KEYSTROKE_GAP).await;
+	}
+	// The palette, opened as often: its first frame (palette_open) and each filtering keystroke's (palette_filter),
+	// which a Mac holds to one frame at 120 Hz.
+	let palette =
+		crate::commands::find("view.command_palette").and_then(|command| command.key).ok_or("no palette key")?;
+	for _ in 0..PALETTE_OPENS {
+		press(cx, &[palette])?;
+		wait_for(shell, cx, "the palette opening", |shell, _, _| shell.palette.is_some().then_some(())).await?;
+		settle(cx).await;
+		for key in ["g", "o"] {
+			type_keys(cx, &[key]).await.map_err(|error| format!("typing into the palette: {error}"))?;
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+		wait_for(shell, cx, "the palette filtering", |shell, _, cx| {
+			(shell.palette.as_ref()?.read(cx).query(cx) == "go").then_some(())
+		})
+		.await?;
+		press(cx, &["escape"])?;
+		wait_for(shell, cx, "Escape closing the palette", |shell, _, _| shell.palette.is_none().then_some(())).await?;
+		cx.background_executor().timer(KEYSTROKE_GAP).await;
+	}
+	Ok(())
 }
 
 /// "Switch Light and Dark" is bound to ⇧⌘L by the registry: pressing it must flip the theme, and pressing it again

@@ -6,8 +6,12 @@
 //!
 //! The search is the fast query (newest matches first, words of two letters or more), which phase 2 builds on;
 //! `--ranked` also runs the spikes' bm25-ranked query for comparison (kind=headless-ranked, information only).
+//! Then the app's own search (`kite_core::search::run`, kind=headless-app): the query with its operators, every
+//! listed conversation's key and the first 60 rows, as the search thread does on each keystroke (PLAN.md 4.3); its
+//! first round on a connection opened for it, as the app's first queries are, is kind=headless-app-first.
 //! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
-//! written back, so the database ends as it was.
+//! written back, so the database ends as it was; after each, the WAL is checkpointed outside the measured time, as
+//! the engine does once it has announced a change (`checkpoint_ms` in the detail).
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
@@ -18,9 +22,11 @@ use kite_core::jmap::EmailSummary;
 use kite_core::models::{Folder, ListScope};
 use kite_core::store::{SearchMode, Store};
 use kite_core::timing::{Metric, Span, TimingLog};
-use kite_core::{machine, paths, reader_text, thread_html};
+use kite_core::{machine, paths, reader_text, search, thread_html};
 
 const QUERIES: [&str; 5] = ["invoice", "kite launch", "meeting notes", "refund", "rotterdam shipment"];
+/// The app's search with its operators, typed after the plain queries.
+const OPERATOR_QUERIES: [&str; 4] = ["from:anna invoice", "is:unread refund", "subject:launch", "has:attachment notes"];
 
 fn main() {
 	let mut rounds = 3;
@@ -154,6 +160,49 @@ fn main() {
 		}
 	}
 
+	// The app's search: the same keystrokes and the operators, through the search thread's one call. The first round
+	// runs on a connection of its own, opened for it, as the search thread's first queries do: nothing compiled yet
+	// and SQLite's page cache empty (the OS keeps the file's pages, as it does for the app right after a sync). It is
+	// its own kind, so the warm rounds after it do not average it away.
+	for round in 0..=rounds {
+		let fresh;
+		let (store, kind) = if round == 0 {
+			fresh = Store::open(&path, true).expect("open");
+			(&fresh, "headless-app-first")
+		} else {
+			(&store, "headless-app")
+		};
+		for query in QUERIES.iter().chain(&OPERATOR_QUERIES) {
+			let mut typed = String::new();
+			for character in query.chars() {
+				typed.push(character);
+				if search::SearchQuery::parse(&typed).is_empty() {
+					continue;
+				}
+				let request = search::SearchRequest {
+					generation: 0,
+					revision: 0,
+					text: typed.clone(),
+					scope: search::SearchScope { mailbox_key: None, folder: None },
+					extra_ids: Vec::new(),
+				};
+				let span = Span::begin();
+				let results = search::run(store, &request).expect("search");
+				log.record(
+					Metric::SearchQuery,
+					span.elapsed_ms(),
+					&format!(
+						"kind={kind};hits={};rows={};chars={};q={}",
+						results.keys.len(),
+						results.rows.len(),
+						typed.trim().chars().count(),
+						typed.replace(' ', "_")
+					),
+				);
+			}
+		}
+	}
+
 	measure_delta(&path, rounds, &log);
 
 	println!();
@@ -243,10 +292,19 @@ fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
 		for (batch, label) in [(&changed, "changed"), (&original, "restored")] {
 			let span = Span::begin();
 			let applied = writer.apply_summaries(batch, &targets, &pending).expect("apply");
+			let elapsed = span.elapsed_ms();
+			// The engine checkpoints once the change is announced (`Engine::sync`): its time is in the detail.
+			let checkpoint = Span::begin();
+			writer.checkpoint().expect("checkpoint");
 			log.record(
 				Metric::DeltaApply,
-				span.elapsed_ms(),
-				&format!("kind=headless;messages={};updated={};step={label}", batch.len(), applied.updated),
+				elapsed,
+				&format!(
+					"kind=headless;messages={};updated={};step={label};checkpoint_ms={:.1}",
+					batch.len(),
+					applied.updated,
+					checkpoint.elapsed_ms()
+				),
 			);
 		}
 	}

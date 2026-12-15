@@ -61,6 +61,31 @@ pub const FIRST_PAGE: usize = 100;
 pub const PAGE: usize = 200;
 /// How many of a changed list's newest messages the revision fallback compares.
 pub const CHANGE_WINDOW: usize = 200;
+/// How many messages held beyond a changed list's window one change checks by id (M5). The next change goes on
+/// where this one stopped, so every message is checked in turn without one change reading thousands.
+pub const RECONCILE_BATCH: usize = 500;
+/// The prefix of a list's reconcile cursor in `sync_state`: `<received_at>:<key>` where its next batch starts,
+/// [`RECONCILE_DONE`] once every held message of the list was checked for the change being worked through.
+const RECONCILE_CURSOR: &str = "reconcile:";
+/// A list's cursor once its held messages were all checked: it is skipped until the change is handled, when every
+/// cursor is cleared, so lists that need different numbers of passes finish together after the longest.
+const RECONCILE_DONE: &str = "done";
+/// The mailbox state a reconcile round that takes several polls started from: saved as the handled state when the
+/// round ends, so a change that came in meanwhile (which lists already done did not check) starts the next round.
+const RECONCILE_FROM: &str = "reconcile_from";
+/// How many times a server search that failed on the way is asked again before it ends with the cache's results.
+const SEARCH_ATTEMPTS: u32 = 3;
+
+/// A search waiting for the server ([`SyncCommand::Search`]).
+#[derive(Clone, Debug)]
+struct PendingSearch {
+	generation: u64,
+	text: String,
+	mailbox_key: Option<i64>,
+	folder: Option<String>,
+	/// Failed tries so far.
+	attempts: u32,
+}
 /// Bodies per request.
 pub const BODY_BATCH: usize = 50;
 /// The offline window, per list: this many messages or this many days, whichever holds more.
@@ -78,6 +103,8 @@ const EMAIL_STATE: &str = "email_state";
 const MAILBOX_STATE: &str = "mailbox_state";
 /// The most mail (by the server's sizes) one body request asks for.
 pub const BODY_BYTES: i64 = 8 * 1024 * 1024;
+/// How many messages the server's search fill-in asks for.
+pub const SERVER_SEARCH_LIMIT: usize = 100;
 /// How long a domain task waits after its first failure (doubling, at most [`MAX_BACKOFF`]).
 const DOMAIN_BACKOFF: Duration = Duration::from_secs(5);
 
@@ -95,6 +122,16 @@ pub enum SyncCommand {
 	LoadImages(i64),
 	/// Pause or resume background work (backfill and bodies); what the person asks for still runs.
 	SetPaused(bool),
+	/// Ask the server what matches a search (the fill-in after 250 ms without typing, PLAN.md 3.1), within one
+	/// mailbox (its key) or every one, and within one folder (`spam`, `trash`) or every folder but those two, as
+	/// the local search. Messages it finds that are not here are fetched; the answer is [`SyncEvent::SearchHits`].
+	/// Only the newest search waits: an older one not yet sent is dropped.
+	Search {
+		generation: u64,
+		text: String,
+		mailbox_key: Option<i64>,
+		folder: Option<String>,
+	},
 	/// A command for another domain's sync ([`DomainSync::name`]).
 	Domain {
 		domain: &'static str,
@@ -128,6 +165,13 @@ pub enum SyncEvent {
 	ModuleHidden(&'static str),
 	/// A domain's own data changed (its view and rail count read it again).
 	DomainChanged(&'static str),
+	/// The server's answer to [`SyncCommand::Search`]: the ids of the messages it found, newest first (at most
+	/// [`SERVER_SEARCH_LIMIT`]), every one of them in the store now. Empty when it could not be asked (offline, or
+	/// it refused the query).
+	SearchHits {
+		generation: u64,
+		ids: Vec<String>,
+	},
 }
 
 /// What the status line says.
@@ -364,6 +408,8 @@ pub struct Engine {
 	body_timeouts: HashSet<String>,
 	opened: VecDeque<i64>,
 	remote_images: VecDeque<i64>,
+	/// The search the server is to be asked.
+	search: Option<PendingSearch>,
 	domains: Vec<Domain>,
 	status: SyncStatus,
 	stop: bool,
@@ -401,6 +447,7 @@ impl Engine {
 			body_timeouts: HashSet::new(),
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
+			search: None,
 			domains,
 			status: SyncStatus { first_sync, last_synced, ..SyncStatus::default() },
 			stop: false,
@@ -429,7 +476,8 @@ impl Engine {
 			}
 			match self.step() {
 				Ok(true) => continue,
-				Ok(false) => {}
+				// Nothing to do: a good moment to write the WAL back (`Store::checkpoint`).
+				Ok(false) => self.checkpoint(),
 				Err(error) => {
 					if let Some(detail) = error.signed_out() {
 						(self.notify)(SyncEvent::SignedOut(detail));
@@ -492,6 +540,9 @@ impl Engine {
 				self.paused = paused;
 				self.set_status(|status| status.paused = paused);
 			}
+			SyncCommand::Search { generation, text, mailbox_key, folder } => {
+				self.search = Some(PendingSearch { generation, text, mailbox_key, folder, attempts: 0 })
+			}
 			SyncCommand::Domain { domain, command } => {
 				let now = now();
 				let Some(state) = self.domains.iter_mut().find(|state| state.task.name() == domain) else { return };
@@ -522,7 +573,12 @@ impl Engine {
 	/// One unit of work, most urgent first. False when there is nothing to do until the next poll.
 	pub fn step(&mut self) -> Outcome<bool> {
 		if self.config.offline {
-			// Everything is local: what was opened is there, and remote images have nowhere to come from.
+			// Everything is local: what was opened is there, remote images have nowhere to come from, and the
+			// local search already has every message there is.
+			if let Some(search) = self.search.take() {
+				(self.notify)(SyncEvent::SearchHits { generation: search.generation, ids: Vec::new() });
+				return Ok(true);
+			}
 			if let Some(key) = self.opened.pop_front() {
 				(self.notify)(SyncEvent::BodiesReady(key));
 				return Ok(true);
@@ -536,6 +592,22 @@ impl Engine {
 		}
 		if self.client.is_none() {
 			self.connect()?;
+		}
+		// The person is waiting for this one.
+		if let Some(search) = self.search.take() {
+			if let Err(error) = self.server_search(&search) {
+				// Asked again once the engine is back (unless a newer search came meanwhile), a few times; then
+				// the search ends with what the cache has.
+				if search.attempts + 1 < SEARCH_ATTEMPTS {
+					if self.search.is_none() {
+						self.search = Some(PendingSearch { attempts: search.attempts + 1, ..search });
+					}
+				} else {
+					(self.notify)(SyncEvent::SearchHits { generation: search.generation, ids: Vec::new() });
+				}
+				return Err(error);
+			}
+			return Ok(true);
 		}
 		if self.sync_due && Instant::now() >= self.next_poll {
 			self.sync()?;
@@ -799,7 +871,15 @@ impl Engine {
 			status.offline = None;
 			status.last_synced = Some(synced);
 		});
+		// The changes are announced; their write-back to the database file comes after, off that path.
+		self.checkpoint();
 		Ok(())
+	}
+
+	fn checkpoint(&self) {
+		if let Err(error) = self.store.checkpoint() {
+			eprintln!("kite-sync: checkpoint failed: {error}");
+		}
 	}
 
 	fn first_sync(&mut self) -> Outcome<()> {
@@ -836,20 +916,34 @@ impl Engine {
 		calls.extend(mailbox_calls());
 		let answers = self.client().call(calls)?;
 		let read = Mailboxes::from_answers(&answers)?;
-		match method_answer(&answers, "c", "Email/changes")? {
+		let more_to_check = match method_answer(&answers, "c", "Email/changes")? {
 			Ok(changes) => {
 				check_fields(changes, "Email/changes", CHANGES_FIELDS)?;
-				self.apply_change_log(changes, &read)?;
+				self.apply_change_log(changes, &read)?
 			}
 			Err(kind) if kind == "cannotCalculateChanges" => self.revision_fallback(&mailbox_state, &read)?,
 			Err(kind) => return Err(method_failed("Email/changes", &kind)),
+		};
+		// While held messages of a changed mailbox are still to be checked, its change is not taken as handled: the
+		// next poll compares with the same state and goes on from the saved cursors, with or without a new change.
+		// Once it is, the cursors go: the next change checks every list from the top. A round of several polls counts
+		// as handling the state it started from, so whatever changed during it is checked by the next round.
+		if more_to_check {
+			if self.store.sync_value(RECONCILE_FROM)?.is_none() {
+				self.store.set_sync_value(RECONCILE_FROM, &read.mailbox_state)?;
+			}
+		} else {
+			let handled = self.store.sync_value(RECONCILE_FROM)?.unwrap_or_else(|| read.mailbox_state.clone());
+			self.store.set_sync_value(MAILBOX_STATE, &handled)?;
+			self.store.clear_sync_values(RECONCILE_CURSOR)?;
+			self.store.clear_sync_values(RECONCILE_FROM)?;
 		}
-		self.store.set_sync_value(MAILBOX_STATE, &read.mailbox_state)?;
 		Ok(())
 	}
 
-	/// The change log's answer (B2): get what was created or updated, delete what was destroyed.
-	fn apply_change_log(&mut self, first: &Answer, read: &Mailboxes) -> Outcome<()> {
+	/// The change log's answer (B2): get what was created or updated, delete what was destroyed. True when the
+	/// revision fallback took over and has more to check (see [`Engine::revision_fallback`]).
+	fn apply_change_log(&mut self, first: &Answer, read: &Mailboxes) -> Outcome<bool> {
 		self.store.apply_mailboxes(&read.mailboxes)?;
 		let mut answer = first.clone();
 		loop {
@@ -881,19 +975,21 @@ impl Engine {
 			};
 		}
 		(self.notify)(SyncEvent::Changed);
-		Ok(())
+		Ok(false)
 	}
 
 	/// PLAN.md 2.3: compare the per-mailbox revisions, read the newest window of each changed mailbox's lists again,
-	/// and check every message held here beyond it (where it is, its flags), so nothing outside the window stays
-	/// stale (M5).
-	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<()> {
+	/// and check the messages held here beyond it (where they are, their flags), so nothing outside the window stays
+	/// stale (M5): [`RECONCILE_BATCH`] of them per list and pass, newest first. A list's cursor is saved only once its
+	/// batch was checked, so a failed request checks the same batch again; a list that reached its end is marked
+	/// done and left alone while the others go on. True when some list has more to check, so the next poll goes on.
+	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<bool> {
 		let mailboxes = &read.mailboxes;
 		let all = mailboxes.iter().filter(|mailbox| mailbox.parent_id.is_none()).map(|mailbox| mailbox.id.clone());
 		let change = revision::compare(old_state, &read.mailbox_state, all.collect::<Vec<_>>().into_iter());
 		if change.is_empty() {
 			self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
-			return Ok(());
+			return Ok(false);
 		}
 		self.store.apply_mailboxes(mailboxes)?;
 		let ids_by_key: HashMap<i64, String> =
@@ -907,15 +1003,45 @@ impl Engine {
 			.map(|list| (list, Start::Position(0), CHANGE_WINDOW))
 			.collect();
 		let mut beyond: Vec<String> = Vec::new();
+		let mut cursors: Vec<(String, String)> = Vec::new();
 		self.read_pages(requests, |engine, results| {
 			let pages = PageResult::pages(results);
 			engine.apply_pages(&pages)?;
 			for page in &pages {
 				let window: HashSet<&str> = page.ids.iter().map(String::as_str).collect();
-				for id in engine.store.list_message_ids(page.list.mailbox_key, &page.list.list, None)? {
-					if !window.contains(id.as_str()) {
+				let cursor_name = format!("{RECONCILE_CURSOR}{}", page.list.id);
+				let saved = engine.store.sync_value(&cursor_name)?;
+				if saved.as_deref() != Some(RECONCILE_DONE) {
+					let cursor: Option<(i64, i64)> = saved
+						.and_then(|value| value.split_once(':').map(|(at, key)| (at.parse(), key.parse())))
+						.and_then(|(at, key)| Some((at.ok()?, key.ok()?)));
+					// A batch past the cursor, and room for the window's messages among them: fewer than a batch
+					// left once those are skipped means the list's end.
+					let held = engine.store.list_messages_newest_first(
+						page.list.mailbox_key,
+						&page.list.list,
+						cursor,
+						RECONCILE_BATCH + window.len(),
+					)?;
+					let mut taken = 0;
+					let mut last = None;
+					for (id, at, key) in held {
+						if window.contains(id.as_str()) {
+							continue;
+						}
+						if taken == RECONCILE_BATCH {
+							break;
+						}
 						beyond.push(id);
+						taken += 1;
+						last = Some((at, key));
 					}
+					// Short of a whole batch: the end was reached, and the list waits for the others.
+					let next = match last {
+						Some((at, key)) if taken == RECONCILE_BATCH => format!("{at}:{key}"),
+						_ => RECONCILE_DONE.to_string(),
+					};
+					cursors.push((cursor_name, next));
 				}
 				if page.list.fetched == 0 {
 					// A list that is new here (a new mailbox or folder): its first page is read.
@@ -930,9 +1056,21 @@ impl Engine {
 			Ok(())
 		})?;
 		self.reconcile(&beyond)?;
+		// The state the round started from is saved with its first cursors, in one transaction: a restart never
+		// finds cursors without it (`Engine::changes` takes it as handled once every list is done).
+		let saving = self.store.conn.unchecked_transaction()?;
+		if !cursors.is_empty() && self.store.sync_value(RECONCILE_FROM)?.is_none() {
+			self.store.set_sync_value(RECONCILE_FROM, &read.mailbox_state)?;
+		}
+		let mut more = false;
+		for (name, next) in &cursors {
+			self.store.set_sync_value(name, next)?;
+			more |= next != RECONCILE_DONE;
+		}
+		saving.commit()?;
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		(self.notify)(SyncEvent::Changed);
-		Ok(())
+		Ok(more)
 	}
 
 	/// Checks messages held here by id for where they are and their flags (`id`, `mailboxIds`, `keywords`): as many
@@ -965,6 +1103,40 @@ impl Engine {
 			self.store.remove_messages(&gone)?;
 			self.get_and_apply(&moved)?;
 		}
+		Ok(())
+	}
+
+	/// Asks the server for a search's matches ([`SyncCommand::Search`]), fetches the ones not here and says which
+	/// they are. A query the server refuses answers no ids; a failed request is the engine's to retry.
+	fn server_search(&mut self, search: &PendingSearch) -> Outcome<()> {
+		let query = crate::search::SearchQuery::parse(&search.text);
+		let scope = self.store.search_scope_filter(search.mailbox_key, search.folder.as_deref())?;
+		let mut ids = Vec::new();
+		if let Some(filter) = scope.and_then(|scope| query.jmap_filter(&scope)) {
+			let answers = self.client().call(vec![Call::new(
+				"Email/query",
+				json!({
+					"filter": filter,
+					"sort": [{ "property": "receivedAt", "isAscending": false }],
+					"limit": SERVER_SEARCH_LIMIT,
+				}),
+				"s",
+			)])?;
+			match method_answer(&answers, "s", "Email/query")? {
+				Ok(answer) => ids = answer.strings("ids"),
+				Err(kind) => eprintln!("kite-sync: the server refused a search ({kind})"),
+			}
+		}
+		let missing = self.store.unknown_message_ids(&ids)?;
+		if !missing.is_empty() {
+			let fetched = self.get_and_apply(&missing);
+			// What a failed request had already written is shown too (the list would otherwise not hear of it).
+			if fetched.is_ok() || self.store.unknown_message_ids(&missing)?.len() < missing.len() {
+				(self.notify)(SyncEvent::Changed);
+			}
+			fetched?;
+		}
+		(self.notify)(SyncEvent::SearchHits { generation: search.generation, ids });
 		Ok(())
 	}
 

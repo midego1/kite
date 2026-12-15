@@ -1,15 +1,17 @@
-//! Every command of the app in one registry (the foundation of the command palette, PLAN.md v1.1 and Michiel's
-//! request of 15 December 2026): each has a stable id, a name, an optional key binding, the menu it sits in and an
-//! enabled check. Key bindings and the menu bar are built from this list, and the palette (phase 2) will list it, so
-//! a command added here is reachable everywhere without more wiring.
+//! Every command of the app in one registry (PLAN.md 3.1): each has a stable id, a name, an optional key binding,
+//! the menu it sits in and an enabled check. Key bindings, the menu bar and the command palette (⌘K, `palette.rs`)
+//! are built from this list, so a command added here is reachable everywhere without more wiring.
 //!
 //! Keys use GPUI's keystroke syntax (`cmd-shift-l`, `g i` for a sequence); [`key_label`] shows them the Mac way
 //! (`⇧⌘L`). A command with a `context` is a view's own (mail's, later a module's, PLAN.md 7.7): its key applies only
-//! while that view (whose root element sets the key context) has the focus, and the palette lists it only there.
+//! while that view (whose root element sets the key context) has the focus, and the palette lists it only there,
+//! first. A key without ⌘, ⌃ or ⌥ (`j`, `/`, `g i`) never applies while a text field has the focus: there it types.
 
 use std::rc::Rc;
 
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, NativeView, OsAction, actions};
+use gpui::{
+	Action, App, KeyBinding, KeyBindingContextPredicate, KeyContext, Menu, MenuItem, NativeView, OsAction, actions,
+};
 use kite_core::models::{Folder, ListKind};
 
 /// The menu a command is listed in, in the menu bar's order.
@@ -114,7 +116,17 @@ macro_rules! commands {
 }
 
 fn has_mail(cx: &App) -> bool {
-	crate::mail::active(cx).is_some()
+	crate::mail::state(cx).is_some()
+}
+
+/// The mail view lists something.
+fn has_rows(cx: &App) -> bool {
+	crate::mail::state(cx).is_some_and(|state| state.rows > 0)
+}
+
+/// A conversation is open in the reader.
+fn reader_open(cx: &App) -> bool {
+	crate::mail::state(cx).is_some_and(|state| state.reader_open)
 }
 
 /// Shows a mail list (the `g` keys).
@@ -166,9 +178,24 @@ commands! {
 		key: Some("cmd-k"),
 		menu: Some(MenuGroup::View),
 		os_action: None,
-		// The palette arrives in phase 2; until then it is listed, and greyed.
-		enabled: |_| false,
-		perform: |_| {},
+		enabled: |cx| crate::shell::active_shell(cx).is_some(),
+		perform: |cx| {
+			let Some(shell) = crate::shell::active_shell(cx) else { return };
+			let Some(window) = cx.active_window() else { return };
+			cx.defer(move |cx| {
+				window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.toggle_palette(window, cx))).ok();
+			});
+		},
+	},
+	SearchMail {
+		id: "mail.search",
+		name: "Search Mail",
+		key: Some("/"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.focus_search(window, cx)),
 	},
 	SyncNow {
 		id: "mail.sync",
@@ -187,7 +214,7 @@ commands! {
 		context: crate::mail::CONTEXT,
 		menu: Some(MenuGroup::Mailbox),
 		os_action: None,
-		enabled: has_mail,
+		enabled: has_rows,
 		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.select_next(window, cx)),
 	},
 	PreviousConversation {
@@ -197,7 +224,7 @@ commands! {
 		context: crate::mail::CONTEXT,
 		menu: Some(MenuGroup::Mailbox),
 		os_action: None,
-		enabled: has_mail,
+		enabled: has_rows,
 		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.select_previous(window, cx)),
 	},
 	OpenConversation {
@@ -207,7 +234,7 @@ commands! {
 		context: crate::mail::CONTEXT,
 		menu: Some(MenuGroup::Mailbox),
 		os_action: None,
-		enabled: has_mail,
+		enabled: has_rows,
 		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.open_selected(window, cx)),
 	},
 	CloseConversation {
@@ -217,7 +244,7 @@ commands! {
 		context: crate::mail::CONTEXT,
 		menu: Some(MenuGroup::Mailbox),
 		os_action: None,
-		enabled: has_mail,
+		enabled: reader_open,
 		perform: |cx| crate::mail::with_mail(cx, |mail, _, cx| mail.close_reader(cx)),
 	},
 	LoadImages {
@@ -227,7 +254,7 @@ commands! {
 		context: crate::mail::CONTEXT,
 		menu: Some(MenuGroup::Mailbox),
 		os_action: None,
-		enabled: has_mail,
+		enabled: |cx| crate::mail::state(cx).is_some_and(|state| state.remote_images),
 		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.load_images(window, cx)),
 	},
 	GoInbox {
@@ -334,14 +361,79 @@ pub fn find(id: &str) -> Option<&'static Command> {
 	COMMANDS.iter().find(|command| command.id == id)
 }
 
+/// Whether a key types a character (no ⌘, ⌃ or ⌥ on its first keystroke): such a key is the field's while a
+/// text field has the focus.
+pub fn types_in_a_field(key: &str) -> bool {
+	let first = key.split(' ').next().unwrap_or_default();
+	!first.split('-').any(|part| matches!(part, "cmd" | "ctrl" | "alt" | "fn"))
+}
+
+/// The context predicate a command's key binding is loaded with: its view's context, and for a key that types,
+/// never inside a text field.
+pub fn binding_context(command: &Command) -> Option<String> {
+	let field = command.key.is_some_and(types_in_a_field);
+	match (command.context, field) {
+		(Some(context), true) => Some(format!("{context} && !{}", crate::text_field::CONTEXT)),
+		(Some(context), false) => Some(context.to_string()),
+		(None, true) => Some(format!("!{}", crate::text_field::CONTEXT)),
+		(None, false) => None,
+	}
+}
+
+/// Whether the palette lists a command where the focus was (`contexts`, outermost first): it has no view of its
+/// own, or that view is among them.
+pub fn applies_in(command: &Command, contexts: &[KeyContext]) -> bool {
+	match command.context {
+		None => true,
+		Some(context) => KeyBindingContextPredicate::parse(context)
+			.is_ok_and(|predicate| predicate.depth_of(contexts).is_some_and(|depth| depth > 0)),
+	}
+}
+
+/// How well a command's name answers what was typed in the palette (higher is better), or None when it does not:
+/// the name starting with it beats a word starting with it, which beats it anywhere, which beats its letters in
+/// order (`gtin` finds "Go to Inbox"). Case is ignored; spaces in the query are skipped.
+pub fn rank(query: &str, name: &str) -> Option<u32> {
+	let query: String = query.trim().to_lowercase();
+	if query.is_empty() {
+		return Some(0);
+	}
+	let name = name.to_lowercase();
+	if name.starts_with(&query) {
+		return Some(400 - name.len().min(100) as u32);
+	}
+	if name.split(' ').any(|word| word.starts_with(&query)) {
+		return Some(300 - name.len().min(100) as u32);
+	}
+	if name.contains(&query) {
+		return Some(200 - name.len().min(100) as u32);
+	}
+	// Each letter in order; letters at word starts count more.
+	let mut score = 0u32;
+	let mut letters = name.char_indices().peekable();
+	let mut previous = ' ';
+	for wanted in query.chars().filter(|character| !character.is_whitespace()) {
+		loop {
+			let (_, character) = letters.next()?;
+			let at_start = previous == ' ';
+			previous = character;
+			if character == wanted {
+				score += if at_start { 3 } else { 1 };
+				break;
+			}
+		}
+	}
+	Some(score.min(99))
+}
+
 /// Registers every command's handler and key binding, and builds the menu bar. Call once at start.
 pub fn install(cx: &mut App) {
 	register_handlers(cx);
 	let mut bindings = Vec::new();
 	for command in COMMANDS {
 		if let Some(key) = command.key {
-			let context = command.context.map(|context| {
-				Rc::new(KeyBindingContextPredicate::parse(context).expect("a context is a plain identifier"))
+			let context = binding_context(command).map(|context| {
+				Rc::new(KeyBindingContextPredicate::parse(&context).expect("a context predicate parses"))
 			});
 			match KeyBinding::load(key, (command.action)(), context, false, None, cx) {
 				Ok(binding) => bindings.push(binding),
@@ -377,7 +469,6 @@ pub fn refresh_menus(cx: &mut App) {
 }
 
 /// A key binding the Mac way: `cmd-shift-l` is `⇧⌘L`, modifiers in Apple's order (⌃⌥⇧⌘), then the key.
-#[cfg_attr(not(test), allow(dead_code, reason = "the command palette (phase 2b) shows each command's key with it"))]
 pub fn key_label(key: &str) -> String {
 	if key.contains(' ') {
 		return key.split(' ').map(key_label).collect::<Vec<_>>().join(" ");
@@ -443,6 +534,50 @@ mod tests {
 			let action = (command.action)();
 			assert!(action.name().starts_with("kite::"), "{}", action.name());
 		}
+	}
+
+	#[test]
+	fn bare_keys_never_fire_in_a_field_and_commands_list_by_view() {
+		use gpui::Keymap;
+		actions!(registry_test, [Probe]);
+		let bindings: Vec<KeyBinding> = COMMANDS
+			.iter()
+			.filter_map(|command| Some(KeyBinding::new(command.key?, Probe, binding_context(command).as_deref())))
+			.collect();
+		let keymap = Keymap::new(bindings);
+		let stack = |names: &[&str]| -> Vec<KeyContext> {
+			names.iter().map(|name| KeyContext::parse(name).expect("a context")).collect()
+		};
+		let mail = stack(&["Kite", "Mail"]);
+		let field = stack(&["Kite", "Mail", crate::text_field::CONTEXT]);
+		// (how many bindings match, whether more keys could still complete one)
+		let keys = |input: &'static str, contexts: &[KeyContext]| -> (usize, bool) {
+			let strokes: Vec<gpui::Keystroke> =
+				input.split(' ').map(|stroke| gpui::Keystroke::parse(stroke).expect("a keystroke")).collect();
+			let (bindings, pending) = keymap.bindings_for_input(&strokes, contexts);
+			(bindings.len(), pending)
+		};
+		assert_eq!(keys("j", &mail).0, 1, "j moves in the list");
+		assert!(keys("j", &field).0 == 0, "j types in the search field");
+		assert!(keys("/", &field).0 == 0);
+		assert!(!keys("g", &field).1, "g is not the start of a sequence in a field");
+		assert_eq!(keys("g i", &mail).0, 1);
+		assert_eq!(keys("cmd-r", &field).0, 1, "⌘R works from the field too");
+		let next = find("mail.next").expect("next");
+		assert!(applies_in(next, &field) && applies_in(next, &mail));
+		assert!(!applies_in(next, &stack(&["Kite"])), "not where there is no mail");
+		assert!(applies_in(find("app.quit").expect("quit"), &[]));
+	}
+
+	#[test]
+	fn the_palette_ranks_names() {
+		assert!(rank("go", "Go to Inbox") > rank("go", "Check for Mail"));
+		assert!(rank("inb", "Go to Inbox") > rank("gtin", "Go to Inbox"));
+		assert!(rank("gtin", "Go to Inbox").is_some());
+		assert_eq!(rank("xyz", "Go to Inbox"), None);
+		assert_eq!(rank("", "Quit Kite"), Some(0));
+		assert!(rank("SENT", "Go to Sent").is_some(), "case is ignored");
+		assert!(rank("to s", "Go to Sent") > rank("to s", "Go to Starred"), "a shorter name wins a tie");
 	}
 
 	#[test]

@@ -7,6 +7,13 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
+  has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac
+  does not hold yet. `/` searches, `⎋` clears.
+- The command palette: `⌘K` lists every command that applies where you are, with its key, and runs the one you
+  type.
+- The text fields of the app understand the Mac's editing keys: word and line moves and deletes, selection, undo and
+  redo, and input methods.
 - Sign in to your Kite in the system's sign-in sheet, with your password and second step on Kite's own page; the app
   keeps only a token, in your Keychain, and Sign out removes it with the app's copy of your mail.
 - Your mail on the Mac: the newest mail of every folder first, older mail and message bodies in the background (paused
@@ -21,3 +28,24 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - Phase 1, the foundation: the app's window in the glass design (sky, rail, list and reader sheets, light and night),
   the command registry that keys, menus and the coming command palette share, the local mail store, the launch
   measurement and the builds and checks behind it. The app does not sign in or show mail yet.
+
+### Changed
+
+- Keys without ⌘ (such as `j` or `g`) now type in a field instead of acting on the list.
+- Opening a conversation that changed rebuilds it in the background, and only when what it shows changed.
+- After a change in a large mailbox, the app checks its older mail in batches instead of all at once.
+- Signing in again right after signing out waits until the previous account has fully stopped.
+- The example module is off unless asked for (debug builds only).
+- A search with more matches than it lists shows the newest mail, by the date it arrived. The app updates its copy of
+  your mail once to keep it in that order.
+- Searching for unread or starred mail with words is faster, and so is writing a batch of changes from Kite.
+- Kite's own results for from: and subject: are filtered like the Mac's, so a search for "anna" no longer adds mail
+  from Joanna.
+- Typing with an input method (such as Japanese) searches when you confirm the text, not for every mark.
+- With one letter left in the search, the earlier results are dimmed and the app asks for one more letter.
+- After a change, all of your folders are checked again together, so the check ends sooner.
+- A message Kite sends again with new text shows the new text in the open reader. Kite updates its copy of your mail
+  once for this.
+- before: and after: start the day at the right moment in time zones whose clocks change twice that day.
+- A long search keeps its from: and subject: filters, and an accented letter counts as one letter however it was
+  typed.

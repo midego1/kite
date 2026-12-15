@@ -10,8 +10,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use futures::FutureExt as _;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use futures::future::Shared;
 use gpui::{
 	AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
 	InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
@@ -31,6 +33,7 @@ use crate::account::{Account, KeychainSecrets, POWER_CHECK, Source};
 use crate::launch_clock;
 use crate::mail::{ActiveMail, MailView};
 use crate::modules::{self, ModuleEvent, ModuleEvents, ModuleHost};
+use crate::palette::{Palette, PaletteEvent};
 use crate::signin_view::{SignInEvent, SignInView};
 use crate::smoke::Smoke;
 
@@ -45,6 +48,8 @@ pub struct Options {
 	pub smoke: bool,
 	/// Open the invented demo mailbox instead of an account (`KITE_DEMO=1`).
 	pub demo: bool,
+	/// Type the search benchmark's queries after the first rows, then quit (`KITE_BENCH_SEARCH=1`).
+	pub bench_search: bool,
 	/// Milliseconds since the process started at the steps before the first frame (`launch_main`: `main` runs,
 	/// `launch_app`: GPUI's application is ready), recorded with it, so a slow launch shows where the time went.
 	pub launch_marks: Vec<(&'static str, f64)>,
@@ -258,6 +263,13 @@ pub struct Shell {
 	/// When the window's coming forward last asked for a sync.
 	last_focus_sync: Option<Instant>,
 	task: Option<Task<()>>,
+	/// An engine stopping after its sign-in ended ([`Shell::close_account`]): a new sign-in waits for it before it
+	/// touches the accounts' folders.
+	stopping: Option<Shared<Task<()>>>,
+	/// The command palette, while it is open, and where the focus goes back to.
+	pub(crate) palette: Option<Entity<Palette>>,
+	palette_return: Option<FocusHandle>,
+	_palette_events: Option<gpui::Subscription>,
 }
 
 impl Shell {
@@ -310,6 +322,10 @@ impl Shell {
 			counting: None,
 			last_focus_sync: None,
 			task: None,
+			stopping: None,
+			palette: None,
+			palette_return: None,
+			_palette_events: None,
 		};
 		if demo {
 			shell.start_demo(window, cx);
@@ -507,7 +523,7 @@ impl Shell {
 	/// Reads the rail's module counts again, off the UI thread.
 	fn count_modules(&mut self, cx: &mut Context<Self>) {
 		let Some(running) = &self.running else { return };
-		if modules::MODULES.is_empty() {
+		if modules::registered().next().is_none() {
 			return;
 		}
 		let database = running.account.database.clone();
@@ -529,7 +545,7 @@ impl Shell {
 		cx: &mut Context<Self>,
 	) {
 		let mail = cx.new(|cx| MailView::new(database, commands, window, cx));
-		cx.set_global(ActiveMail(Some(mail.downgrade())));
+		cx.set_global(ActiveMail::of(Some(mail.downgrade())));
 		self.mail = Some(mail);
 		self.section = Section::Mail;
 	}
@@ -657,11 +673,15 @@ impl Shell {
 		self.close_views(cx);
 		let Some(Running { account, .. }) = self.running.take() else { return };
 		set_has_account(false, cx);
-		cx.background_executor()
-			.spawn(async move {
-				account.stop();
-			})
-			.detach();
+		// Kept (not detached), so the sign-in that follows can wait for it: a new sign-in deletes the folders of the
+		// accounts it replaces, maybe this one's, which its engine must no longer be writing to.
+		self.stopping = Some(
+			cx.background_executor()
+				.spawn(async move {
+					account.stop();
+				})
+				.shared(),
+		);
 		cx.notify();
 	}
 
@@ -671,12 +691,13 @@ impl Shell {
 		self.early_commands = None;
 		self.module_views.clear();
 		self.section = Section::Mail;
-		cx.set_global(ActiveMail(None));
+		cx.set_global(ActiveMail::of(None));
 	}
 
 	fn show_sign_in(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
 		self.close_views(cx);
-		let view = cx.new(|cx| SignInView::new(message, window, cx));
+		let stopping = self.stopping.clone();
+		let view = cx.new(|cx| SignInView::new(message, stopping, window, cx));
 		self._sign_in_events =
 			Some(cx.subscribe_in(&view, window, |shell, _, event: &SignInEvent, window, cx| match event {
 				SignInEvent::SignedIn(signed_in) => {
@@ -698,6 +719,45 @@ impl Shell {
 		if let Some(mail) = &self.mail {
 			mail.update(cx, |mail, cx| mail.show(list, cx));
 		}
+		cx.notify();
+	}
+
+	// MARK: The command palette
+
+	/// ⌘K: opens the palette over the window, or closes it.
+	pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.palette.is_some() {
+			self.close_palette(window, cx);
+			return;
+		}
+		let opened = Instant::now();
+		// Where the focus is says which view's commands come first.
+		let contexts = window.context_stack();
+		self.palette_return = window.focused(cx);
+		let palette = cx.new(|cx| Palette::new(&contexts, opened, window, cx));
+		self._palette_events =
+			Some(cx.subscribe_in(&palette, window, |shell, _, event: &PaletteEvent, window, cx| match event {
+				PaletteEvent::Dismiss => shell.close_palette(window, cx),
+				PaletteEvent::Run(command) => {
+					let command = *command;
+					shell.close_palette(window, cx);
+					// Once the focus is back where the command expects it.
+					cx.defer(move |cx| {
+						if command.is_enabled(cx) {
+							(command.perform)(cx);
+						}
+					});
+				}
+			}));
+		self.palette = Some(palette);
+		cx.notify();
+	}
+
+	fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.palette = None;
+		self._palette_events = None;
+		let focus = self.palette_return.take().unwrap_or_else(|| self.focus.clone());
+		window.focus(&focus, cx);
 		cx.notify();
 	}
 
@@ -751,6 +811,8 @@ impl Shell {
 		);
 		if self.options.smoke {
 			Smoke::start(self, window, cx);
+		} else if self.options.bench_search {
+			crate::smoke::bench_search(window, cx);
 		} else if self.options.autoquit {
 			cx.spawn(async move |_, cx| {
 				// Long enough for the frame to be presented, short enough for many launches in a row.
@@ -1056,6 +1118,24 @@ impl Render for Shell {
 			.text_size(px(kit::TEXT_SIZE))
 			.child(kit::sky(&theme))
 			.child(frame)
+			.when_some(self.palette.clone(), |root, palette| {
+				root.child(
+					div()
+						.id("palette-backdrop")
+						.absolute()
+						.inset_0()
+						.flex()
+						.justify_center()
+						.items_start()
+						.pt(px(96.))
+						.occlude()
+						.on_mouse_down(
+							gpui::MouseButton::Left,
+							cx.listener(|shell, _, window, cx| shell.close_palette(window, cx)),
+						)
+						.child(palette),
+				)
+			})
 			// Painted last: everything above is drawn when this runs.
 			.child(
 				canvas(

@@ -5,45 +5,86 @@
 //!
 //! The reader shows HTML mail in one WKWebView, reused for every conversation (macOS only; a strict CSP, no network,
 //! links handed to the browser), and plain text natively. Remote images stay blocked until "Load images" asks the
-//! engine for them through Kite's image proxy; `cid:` images are inlined as soon as the conversation opens.
+//! engine for them through Kite's image proxy; `cid:` images are inlined as soon as the conversation opens. When the
+//! engine changes the cache, the open conversation is read again only if what it shows changed
+//! (`Store::thread_signature`), and then off the UI thread.
+//!
+//! Search (PLAN.md 3.1 and 4.3) sits in the list's header (`/`): every keystroke asks the search thread
+//! (`kite_core::search::SearchWorker`) and only the newest answer is drawn, in place of the folder's list; after
+//! 250 ms without typing the engine asks the server too, and what it finds is listed with the local matches.
+//! Escape clears the search, and once empty returns to the list.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use futures::StreamExt as _;
 use gpui::{
-	AnyElement, App, Context, FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _, IntoElement,
-	ParentElement as _, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-	WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+	AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
+	InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollStrategy, SharedString,
+	StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas, div,
+	prelude::FluentBuilder as _, px, uniform_list,
 };
-use kite_core::models::{
-	ConversationRow, Folder, FolderCounts, ListKind, ListScope, MailboxInfo, MessageDetail, OwnFolder,
-};
+use kite_core::images;
+use kite_core::models::{Folder, FolderCounts, ListKind, ListScope, MailboxInfo, MessageDetail, OwnFolder};
 use kite_core::reader_text::{self, Block, BlockKind, ReaderDoc};
+use kite_core::search::{SearchQuery, SearchRequest, SearchResults, SearchScope, SearchWorker};
 use kite_core::store::Store;
 use kite_core::sync::{SyncCommand, SyncEvent, SyncStatus};
-use kite_core::timing::Metric;
-use kite_core::{dates, images};
+use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
 use kite_glass::{Color, Depth, Theme};
 
 use crate::launch_clock;
+use crate::list_source::ListRow;
 use crate::shell::{AppState, theme};
+use crate::text_field::{TextField, TextFieldEvent};
 
 /// The key context of the mail view: its commands' keys apply only inside it.
 pub const CONTEXT: &str = "Mail";
 const ROW_HEIGHT: f32 = 68.;
+/// How long typing must pause before the server is asked too (PLAN.md 3.1).
+pub const SERVER_SEARCH_DELAY: Duration = Duration::from_millis(250);
 
-/// The mail view of the window, for commands run from a key or a menu.
+/// The mail view of the window, for commands run from a key or a menu, and what it shows, for their enabled
+/// checks (read here, so a check never reads the view while it is being updated).
 #[derive(Default)]
-pub struct ActiveMail(pub Option<WeakEntity<MailView>>);
+pub struct ActiveMail {
+	view: Option<WeakEntity<MailView>>,
+	state: MailState,
+}
+
+impl ActiveMail {
+	pub fn of(view: Option<WeakEntity<MailView>>) -> ActiveMail {
+		ActiveMail { view, state: MailState::default() }
+	}
+}
+
+/// What the mail view shows, as of its last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MailState {
+	/// Rows in the list (a folder's, or a search's).
+	pub rows: usize,
+	pub reader_open: bool,
+	/// The open conversation has remote images not loaded yet.
+	pub remote_images: bool,
+	pub searching: bool,
+}
 
 impl Global for ActiveMail {}
 
 pub fn active(cx: &App) -> Option<gpui::Entity<MailView>> {
-	cx.try_global::<ActiveMail>().and_then(|active| active.0.as_ref()).and_then(WeakEntity::upgrade)
+	cx.try_global::<ActiveMail>().and_then(|active| active.view.as_ref()).and_then(WeakEntity::upgrade)
+}
+
+/// What the window's mail view shows, or None without one.
+pub fn state(cx: &App) -> Option<MailState> {
+	let active = cx.try_global::<ActiveMail>()?;
+	active.view.as_ref()?.upgrade()?;
+	Some(active.state)
 }
 
 /// Runs `f` on the window's mail view once the current update is done (a key runs a command while its window is
@@ -65,6 +106,8 @@ pub struct Reader {
 	pub html: bool,
 	/// Images found so far (`src` → `data:` URI).
 	images: HashMap<String, String>,
+	/// Bumped by every batch of images, also one that only replaces a source already there.
+	images_revision: u64,
 	/// It has remote images that were not asked for.
 	pub remote_images: bool,
 	pub loading_images: bool,
@@ -73,6 +116,36 @@ pub struct Reader {
 	images_failed: usize,
 	/// Earlier messages unfolded in the native reader (the newest is always open).
 	unfolded: HashSet<i64>,
+	/// The store's digest of the conversation this was built from (`Store::thread_signature`).
+	signature: u64,
+}
+
+/// The list's search (PLAN.md 3.1 and 4.3).
+struct Search {
+	field: Entity<TextField>,
+	/// Started at the first search.
+	worker: Option<SearchWorker>,
+	/// Where the worker's answers go (to `MailView::apply_results`, on the UI thread).
+	results: futures::channel::mpsc::UnboundedSender<SearchResults>,
+	/// Counts the changes of the text: an answer for an older one is dropped.
+	generation: u64,
+	/// The text of `generation`.
+	text: String,
+	/// A search's results are listed instead of the folder's.
+	active: bool,
+	/// The generation whose results are listed (a newer one starts at the top).
+	shown: u64,
+	/// When the keystroke of a generation came, until its results are drawn.
+	typed_at: Option<(u64, Instant)>,
+	/// Counts the cache's changes during a search: an answer read before the newest one is dropped, and the rows it
+	/// lists are read again when the answer is from a newer one than the rows shown.
+	revision: u64,
+	/// The revision the listed rows were read at.
+	rows_revision: u64,
+	/// The messages the server found for `text`.
+	server_ids: Vec<String>,
+	/// Waits for typing to pause before asking the server.
+	server_wait: Option<Task<()>>,
 }
 
 pub struct MailView {
@@ -88,10 +161,19 @@ pub struct MailView {
 	pub reader: Option<Reader>,
 	pub status: SyncStatus,
 	focus: FocusHandle,
-	log: std::rc::Rc<kite_core::timing::TimingLog>,
+	log: std::rc::Rc<TimingLog>,
 	#[cfg(target_os = "macos")]
 	pub(crate) web: Option<web::Web>,
 	launch_rows_recorded: bool,
+	search: Search,
+	/// Measurements that end when the next frame is drawn (metric, start, detail).
+	frame_metrics: Vec<(Metric, Instant, String)>,
+	/// Reads the open conversation again off the UI thread.
+	reader_task: Option<Task<()>>,
+	/// Counts the reader's refresh requests: a build applies only while it is the newest one asked for.
+	reader_build: u64,
+	_search_results: Task<()>,
+	_search_field: Subscription,
 }
 
 impl MailView {
@@ -103,6 +185,22 @@ impl MailView {
 	) -> MailView {
 		let focus = cx.focus_handle();
 		window.focus(&focus, cx);
+		let field = cx.new(|cx| TextField::new("Search mail", "Search", cx).clearable());
+		let search_field = cx.subscribe_in(&field, window, |mail: &mut MailView, _, event, window, cx| {
+			mail.on_search_field(*event, window, cx);
+		});
+		let (results, mut answers) = futures::channel::mpsc::unbounded::<SearchResults>();
+		let search_results = cx.spawn(async move |this, cx| {
+			while let Some(mut latest) = answers.next().await {
+				// Only the newest answer counts.
+				while let Ok(newer) = answers.try_recv() {
+					latest = newer;
+				}
+				if this.update(cx, |mail, cx| mail.apply_results(latest, cx)).is_err() {
+					break;
+				}
+			}
+		});
 		let mut view = MailView {
 			database,
 			store: None,
@@ -120,6 +218,25 @@ impl MailView {
 			#[cfg(target_os = "macos")]
 			web: None,
 			launch_rows_recorded: false,
+			search: Search {
+				field,
+				worker: None,
+				results,
+				generation: 0,
+				text: String::new(),
+				active: false,
+				shown: 0,
+				typed_at: None,
+				revision: 0,
+				rows_revision: 0,
+				server_ids: Vec::new(),
+				server_wait: None,
+			},
+			frame_metrics: Vec::new(),
+			reader_task: None,
+			reader_build: 0,
+			_search_results: search_results,
+			_search_field: search_field,
 		};
 		view.reload(true);
 		view
@@ -157,6 +274,18 @@ impl MailView {
 		if self.scope.mailbox_key.is_some_and(|key| self.mailboxes.iter().all(|mailbox| mailbox.key != key)) {
 			self.scope.mailbox_key = None;
 		}
+		let searching = !SearchQuery::parse(&self.search.text).is_empty();
+		if searching {
+			// Listed or on its way: it runs again over the new data, and an answer read before it is dropped (its
+			// revision is older).
+			self.search.revision += 1;
+			self.request_search();
+			return;
+		}
+		if self.search.active {
+			// Too short to search (`search_waits`): the earlier results stay listed, dimmed.
+			return;
+		}
 		let keys = store.conversation_ids(&self.scope).unwrap_or_default();
 		if new_list {
 			self.list.replace(keys);
@@ -172,17 +301,28 @@ impl MailView {
 			SyncEvent::Changed => {
 				self.reload(false);
 				if let Some(key) = self.reader.as_ref().map(|reader| reader.key) {
-					self.reload_reader(key);
+					self.reload_reader(key, cx);
 				}
 			}
 			SyncEvent::BodiesReady(key) => {
 				if self.reader.as_ref().is_some_and(|reader| reader.key == key) {
-					self.reload_reader(key);
+					self.reload_reader(key, cx);
+				}
+			}
+			SyncEvent::SearchHits { generation, ids } => {
+				// Also before the first local answer is listed: it takes these in when it runs again.
+				if generation == self.search.generation
+					&& !SearchQuery::parse(&self.search.text).is_empty()
+					&& !ids.is_empty()
+				{
+					self.search.server_ids = ids;
+					self.request_search();
 				}
 			}
 			SyncEvent::Images { conversation_key, remote, images, failed } => {
 				if let Some(reader) = self.reader.as_mut().filter(|reader| reader.key == conversation_key) {
 					reader.images.extend(images);
+					reader.images_revision += 1;
 					reader.images_failed += failed;
 					if remote {
 						reader.loading_images = false;
@@ -203,11 +343,12 @@ impl MailView {
 
 	// MARK: Lists
 
-	/// Shows another list (a rail folder or `g` and a letter).
+	/// Shows another list (a rail folder or `g` and a letter); a search ends.
 	pub fn show(&mut self, list: ListKind, cx: &mut Context<Self>) {
 		let started = Instant::now();
 		self.scope.list = list;
 		self.close_reader(cx);
+		self.end_search(cx);
 		self.reload(true);
 		self.record(Metric::ViewSwitch, started, "kind=data");
 		cx.notify();
@@ -224,12 +365,228 @@ impl MailView {
 			self.scope.list = ListKind::INBOX;
 		}
 		self.close_reader(cx);
+		// A search listed or on its way (its first answer not in yet): the same search, in the mailbox now chosen.
+		if self.search.active || !SearchQuery::parse(&self.search.text).is_empty() {
+			self.search.generation += 1;
+			self.search.server_ids.clear();
+			self.search.server_wait = None;
+			self.request_search();
+			self.reload(false);
+			let (generation, text, folder) = (self.search.generation, self.search.text.clone(), self.search_folder());
+			self.send(SyncCommand::Search { generation, text, mailbox_key, folder });
+			cx.notify();
+			return;
+		}
 		self.reload(true);
 		self.record(Metric::ViewSwitch, started, "kind=data");
 		cx.notify();
 	}
 
+	// MARK: Search
+
+	/// `/`: the search field takes the focus.
+	pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let focus = self.search.field.read(cx).focus_handle(cx);
+		window.focus(&focus, cx);
+		cx.notify();
+	}
+
+	fn on_search_field(&mut self, event: TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+		match event {
+			TextFieldEvent::Changed => self.on_search_changed(cx),
+			// Escape clears the search, then (once empty) gives the list the focus.
+			TextFieldEvent::Cancel => {
+				if self.search.field.read(cx).text().is_empty() {
+					window.focus(&self.focus, cx);
+				} else {
+					self.search.field.update(cx, |field, cx| field.set_text("", cx));
+					self.on_search_changed(cx);
+				}
+			}
+			// Return or ↓: on to the results.
+			TextFieldEvent::Submit | TextFieldEvent::Down => {
+				window.focus(&self.focus, cx);
+				if self.list.selected.is_none() && !self.list.is_empty() {
+					self.list.selected = Some(0);
+					self.list.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+				}
+			}
+			TextFieldEvent::Up => {}
+		}
+		cx.notify();
+	}
+
+	/// The search text changed: ask the search thread at once, and the server once typing pauses. Text an input
+	/// method is still composing is not searched (nor sent to the server): its end is a change of its own.
+	fn on_search_changed(&mut self, cx: &mut Context<Self>) {
+		let field = self.search.field.read(cx);
+		if field.composing() {
+			return;
+		}
+		let text = field.text().to_string();
+		if text == self.search.text {
+			return;
+		}
+		self.search.text = text.clone();
+		self.search.generation += 1;
+		self.search.server_ids.clear();
+		self.search.server_wait = None;
+		if text.trim().is_empty() {
+			if self.search.active {
+				self.search.active = false;
+				self.search.typed_at = None;
+				self.reload(true);
+			}
+			cx.notify();
+			return;
+		}
+		if SearchQuery::parse(&text).is_empty() {
+			// One letter: nothing worth searching yet; what is listed stays, dimmed, until a second letter
+			// (`search_waits`).
+			cx.notify();
+			return;
+		}
+		let generation = self.search.generation;
+		self.search.typed_at = Some((generation, Instant::now()));
+		self.request_search();
+		let (mailbox_key, folder) = (self.scope.mailbox_key, self.search_folder());
+		self.search.server_wait = Some(cx.spawn(async move |this, cx| {
+			cx.background_executor().timer(SERVER_SEARCH_DELAY).await;
+			this.update(cx, |mail, _| {
+				if mail.search.generation == generation {
+					mail.send(SyncCommand::Search { generation, text, mailbox_key, folder });
+				}
+			})
+			.ok();
+		}));
+	}
+
+	/// The one folder a search covers (Spam or Trash, while it is open), or None for every other folder.
+	fn search_folder(&self) -> Option<String> {
+		match self.scope.list {
+			ListKind::Folder(folder @ (Folder::Spam | Folder::Trash)) => Some(folder.raw().to_string()),
+			_ => None,
+		}
+	}
+
+	/// Asks the search thread for the current text (and what the server found for it).
+	fn request_search(&mut self) {
+		if self.search.worker.is_none() {
+			let sender = self.search.results.clone();
+			let deliver = Arc::new(move |results: SearchResults| {
+				sender.unbounded_send(results).ok();
+			});
+			match SearchWorker::spawn(self.database.clone(), deliver) {
+				Ok(worker) => self.search.worker = Some(worker),
+				Err(error) => {
+					eprintln!("[kite] the search thread could not start: {error}");
+					return;
+				}
+			}
+		}
+		let folder = self.search_folder();
+		if let Some(worker) = &self.search.worker {
+			worker.search(SearchRequest {
+				generation: self.search.generation,
+				revision: self.search.revision,
+				text: self.search.text.clone(),
+				scope: SearchScope { mailbox_key: self.scope.mailbox_key, folder },
+				extra_ids: self.search.server_ids.clone(),
+			});
+		}
+	}
+
+	/// The search thread's answer: listed when it is for the newest text.
+	fn apply_results(&mut self, results: SearchResults, cx: &mut Context<Self>) {
+		// Text too short to search lists nothing new: what is listed stays (`search_waits`).
+		if results.generation != self.search.generation
+			|| results.revision != self.search.revision
+			|| SearchQuery::parse(&self.search.text).is_empty()
+		{
+			return;
+		}
+		if let Some(error) = &results.error {
+			eprintln!("[kite] search: {error}");
+			return;
+		}
+		let hits = results.keys.len();
+		let from_top = self.search.shown != results.generation;
+		let keep_rows = results.revision == self.search.rows_revision;
+		self.search.rows_revision = results.revision;
+		self.search.active = true;
+		self.search.shown = results.generation;
+		self.list.show_results(results.keys, results.rows, from_top, keep_rows);
+		if let Some((generation, typed)) = self.search.typed_at
+			&& generation == results.generation
+		{
+			self.search.typed_at = None;
+			let kind = cx.global::<AppState>().launch_kind.clone();
+			self.frame_metrics.push((
+				Metric::SearchKeystroke,
+				typed,
+				// ready_ms: the key to the results listed on the UI thread, before the frame. A window that is not
+				// visible (a CI VM's) has no display link, so its frame waits for the next input; ready_ms does not.
+				// query_cpu_ms: the CPU time within query_ms, the rest of it was the search thread waiting.
+				format!(
+					"kind={kind};hits={hits};chars={};query_ms={:.2};query_cpu_ms={:.2};ready_ms={:.2}",
+					self.search.text.trim().chars().count(),
+					results.query_ms,
+					results.query_cpu_ms,
+					typed.elapsed().as_secs_f64() * 1000.0
+				),
+			));
+		}
+		cx.notify();
+	}
+
+	/// Leaves the search: the field empties and the folder's list comes back.
+	fn end_search(&mut self, cx: &mut Context<Self>) {
+		if !self.search.text.is_empty() {
+			self.search.field.update(cx, |field, cx| field.set_text("", cx));
+		}
+		self.search.text.clear();
+		self.search.generation += 1;
+		self.search.active = false;
+		self.search.typed_at = None;
+		self.search.server_ids.clear();
+		self.search.server_wait = None;
+	}
+
+	/// The search text (the smoke run).
+	pub fn search_text(&self) -> &str {
+		&self.search.text
+	}
+
+	/// Whether a search's results are listed (the smoke run).
+	pub fn searching(&self) -> bool {
+		self.search.active
+	}
+
+	/// Whether the listed results are those of the text as it is now (the smoke run and the search benchmark).
+	pub fn search_settled(&self) -> bool {
+		self.search.active && self.search.shown == self.search.generation
+	}
+
+	/// Whether the listed results are an earlier text's, kept while the text is too short to search (deleting back
+	/// to one letter): they are dimmed, and the count says so.
+	fn search_waits(&self) -> bool {
+		self.search.active && SearchQuery::parse(&self.search.text).is_empty()
+	}
+
+	/// The search field (the smoke run types into it as an input method would).
+	pub fn search_field(&self) -> Entity<TextField> {
+		self.search.field.clone()
+	}
+
+	/// Whether the search field has the focus (the smoke run).
+	pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
+		self.search.field.read(cx).focus_handle(cx).is_focused(window)
+	}
+
 	pub fn title(&self) -> String {
+		if self.search.active {
+			return "Search".into();
+		}
 		match &self.scope.list {
 			ListKind::Folder(folder) => folder.title().into(),
 			ListKind::Starred => "Starred".into(),
@@ -284,9 +641,12 @@ impl MailView {
 		let started = Instant::now();
 		self.list.selected = Some(index);
 		let Some(store) = self.store.as_ref() else { return };
-		let messages = store.thread(key).unwrap_or_default();
+		// Rows are read as they are drawn: one opened before its first frame (a key pressed at once) is read here.
+		self.list.ensure(store, index, index + 1);
+		let (messages, signature) = store.thread_with_signature(key).unwrap_or_default();
 		let unread = self.list.row(index).is_some_and(|row| row.unread_count > 0);
-		self.reader = Some(build_reader(key, messages));
+		self.reader_task = None;
+		self.reader = Some(build_reader(key, messages, signature));
 		self.record(Metric::ThreadOpenData, started, "kind=cache");
 		self.send(SyncCommand::Open(key));
 		if unread {
@@ -300,24 +660,86 @@ impl MailView {
 
 	pub fn close_reader(&mut self, cx: &mut Context<Self>) {
 		self.reader = None;
+		self.reader_task = None;
 		cx.notify();
 	}
 
-	fn reload_reader(&mut self, key: i64) {
+	/// The store changed: when what the open conversation shows changed (one indexed read says), it is read and its
+	/// document built again off the UI thread.
+	fn reload_reader(&mut self, key: i64, cx: &mut Context<Self>) {
+		// Any build still on its way read the store before this change: it must not be applied now.
+		self.reader_build += 1;
+		self.reader_task = None;
+		let build = self.reader_build;
 		let Some(store) = self.store.as_ref() else { return };
-		let messages = store.thread(key).unwrap_or_default();
-		if messages.is_empty() {
-			self.reader = None;
+		let Some(reader) = self.reader.as_ref().filter(|reader| reader.key == key) else { return };
+		if store.thread_signature(key).is_ok_and(|signature| signature == reader.signature) {
 			return;
 		}
-		let Some(reader) = self.reader.as_mut() else { return };
-		let fresh = build_reader(key, messages);
-		reader.subject = fresh.subject;
-		reader.html = fresh.html;
-		reader.doc = fresh.doc;
-		reader.remote_images = fresh.remote_images && !reader.remote_loaded;
-		reader.messages = fresh.messages;
-		self.show_reader_document();
+		let database = self.database.clone();
+		let images = reader.images.clone();
+		let images_revision = reader.images_revision;
+		self.reader_task = Some(cx.spawn(async move |this, cx| {
+			let built = cx
+				.background_executor()
+				.spawn(async move {
+					let store = Store::open(&database, true).ok()?;
+					let (messages, signature) = store.thread_with_signature(key).ok()?;
+					if messages.is_empty() {
+						return Some(None);
+					}
+					let fresh = build_reader(key, messages, signature);
+					let html =
+						fresh.html.then(|| kite_core::thread_html::document_with_images(&fresh.messages, &images));
+					Some(Some((fresh, html)))
+				})
+				.await;
+			this.update(cx, |mail, cx| mail.apply_reader(key, build, images_revision, built, cx)).ok();
+		}));
+	}
+
+	/// The open conversation read again (`None`: it could not be read, so it stays as it is; `Some(None)`: it is
+	/// gone). `build`: the refresh it answers, dropped when a newer one was asked for. `images_revision`: that of the
+	/// images its document was built with; images that arrived meanwhile are put in.
+	fn apply_reader(
+		&mut self,
+		key: i64,
+		build: u64,
+		images_revision: u64,
+		built: Option<Option<(Reader, Option<String>)>>,
+		cx: &mut Context<Self>,
+	) {
+		let Some(built) = built else { return };
+		if build != self.reader_build || self.reader.as_ref().is_none_or(|reader| reader.key != key) {
+			return;
+		}
+		let Some((fresh, html)) = built else {
+			self.reader = None;
+			cx.notify();
+			return;
+		};
+		if let Some(reader) = self.reader.as_mut() {
+			reader.subject = fresh.subject;
+			reader.html = fresh.html;
+			reader.doc = fresh.doc;
+			reader.remote_images = fresh.remote_images && !reader.remote_loaded;
+			reader.messages = fresh.messages;
+			reader.signature = fresh.signature;
+		}
+		// Images that came while it was built (Load images) stay: the document is made again with them, here.
+		let html = match self.reader.as_ref() {
+			Some(reader) if html.is_some() && reader.images_revision != images_revision => {
+				Some(kite_core::thread_html::document_with_images(&reader.messages, &reader.images))
+			}
+			_ => html,
+		};
+		#[cfg(target_os = "macos")]
+		if let (Some(html), Some(web)) = (html.as_deref(), self.web.as_mut()) {
+			web.load(html);
+		}
+		#[cfg(not(target_os = "macos"))]
+		let _ = html;
+		cx.notify();
 	}
 
 	pub fn load_images(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -364,33 +786,25 @@ impl MailView {
 			self.list.ensure(store, range.start, range.end);
 		}
 		let theme = theme(window, cx);
-		let now = dates::now();
 		let show_mailbox = self.scope.mailbox_key.is_none() && self.mailboxes.len() > 1;
 		let mut drew = false;
 		let mut items = Vec::with_capacity(range.len());
 		for index in range {
 			let selected = self.list.selected == Some(index);
-			let (element, label) = match self.list.row(index) {
+			let (element, label) = match self.list.list_row(index) {
 				Some(row) => {
 					drew = true;
-					let mailbox = self.mailboxes.iter().find(|mailbox| mailbox.key == row.mailbox_key);
-					let label = format!(
-						"{}, {}, {}{}",
-						row.sender,
-						row.subject,
-						dates::list_date(row.latest_at, now),
-						if row.unread_count > 0 { ", unread" } else { "" }
-					);
-					(row_element(&theme, row, mailbox.filter(|_| show_mailbox), selected, now), label)
+					let mailbox = self.mailboxes.iter().find(|mailbox| mailbox.key == row.row.mailbox_key);
+					(row_element(&theme, row, mailbox.filter(|_| show_mailbox), selected), row.label.clone())
 				}
-				None => (div().h(px(ROW_HEIGHT)), String::new()),
+				None => (div().h(px(ROW_HEIGHT)), SharedString::default()),
 			};
 			items.push(
 				element
 					.id(("row", index))
 					.role(Role::ListItem)
 					.aria_selected(selected)
-					.aria_label(SharedString::from(label))
+					.aria_label(label)
 					.on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
 					.into_any_element(),
 			);
@@ -423,15 +837,25 @@ impl MailView {
 	fn list_sheet(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
 		let p = &theme.palette;
 		let unread = match &self.scope.list {
+			_ if self.search.active => 0,
 			ListKind::Folder(folder) => self.counts.unread(self.scope.mailbox_key, *folder),
 			_ => 0,
 		};
+		let waits = self.search_waits();
+		let found = self.search.active.then(|| match self.list.len() {
+			_ if waits => "Type one more letter".to_string(),
+			0 => "No matches".to_string(),
+			1 => "1 conversation".to_string(),
+			count => format!("{count} conversations"),
+		});
 		let header = div()
-			.h(px(56.))
 			.px(px(18.))
+			.pt(px(12.))
+			.pb(px(8.))
 			.flex()
 			.flex_col()
-			.justify_center()
+			.gap(px(6.))
+			.child(div().id("search").child(self.search.field.clone()))
 			.child(
 				div()
 					.flex()
@@ -451,6 +875,16 @@ impl MailView {
 								.text_color(p.ink_2)
 								.child(SharedString::from(format!("{unread} unread"))),
 						)
+					})
+					.when_some(found, |row, found| {
+						row.child(
+							div()
+								.id("search-count")
+								.role(Role::Status)
+								.text_size(px(12.))
+								.text_color(p.ink_2)
+								.child(SharedString::from(found)),
+						)
 					}),
 			)
 			.when_some(self.status_text(), |header, text| {
@@ -465,7 +899,9 @@ impl MailView {
 				)
 			});
 		let body: AnyElement = if self.list.is_empty() {
-			let (title, text) = if self.store.is_none() || self.status.first_sync && self.status.syncing {
+			let (title, text) = if self.search.active {
+				("No matches", "Nothing here matches. The server is asked too once you stop typing.")
+			} else if self.store.is_none() || self.status.first_sync && self.status.syncing {
 				(
 					"Reading your mail",
 					"The newest mail of every folder comes first; the rest follows in the background.",
@@ -484,6 +920,7 @@ impl MailView {
 			.flex_1()
 			.min_h_0()
 			.px(px(6.))
+			.when(waits, |list| list.opacity(0.5))
 			.into_any_element()
 		};
 		kit::sheet(theme, Depth::Middle)
@@ -624,7 +1061,7 @@ impl MailView {
 	}
 }
 
-fn build_reader(key: i64, messages: Vec<MessageDetail>) -> Reader {
+fn build_reader(key: i64, messages: Vec<MessageDetail>, signature: u64) -> Reader {
 	let doc = reader_text::build(key, &messages);
 	let html = messages.iter().any(|message| message.html.is_some());
 	let remote_images = messages.iter().any(|message| message.html.as_deref().is_some_and(images::has_remote_images));
@@ -635,11 +1072,13 @@ fn build_reader(key: i64, messages: Vec<MessageDetail>) -> Reader {
 		doc,
 		html,
 		images: HashMap::new(),
+		images_revision: 0,
 		remote_images,
 		loading_images: false,
 		remote_loaded: false,
 		images_failed: 0,
 		unfolded: HashSet::new(),
+		signature,
 	}
 }
 
@@ -648,14 +1087,9 @@ fn label_color(color: i64) -> Color {
 	colors[color.rem_euclid(colors.len() as i64) as usize].1
 }
 
-fn row_element(
-	theme: &Theme,
-	row: &ConversationRow,
-	mailbox: Option<&MailboxInfo>,
-	selected: bool,
-	now: i64,
-) -> gpui::Div {
+fn row_element(theme: &Theme, list_row: &ListRow, mailbox: Option<&MailboxInfo>, selected: bool) -> gpui::Div {
 	let p = &theme.palette;
+	let row = &list_row.row;
 	let unread = row.unread_count > 0;
 	let partly = unread && row.unread_count < row.message_count;
 	let mark = div()
@@ -673,30 +1107,12 @@ fn row_element(
 		top = top.child(kit::swatch(theme, label_color(mailbox.color)));
 	}
 	top = top.child(
-		div()
-			.flex_1()
-			.min_w_0()
-			.truncate()
-			.font_weight(weight)
-			.text_color(p.ink)
-			.child(SharedString::from(row.sender.clone())),
+		div().flex_1().min_w_0().truncate().font_weight(weight).text_color(p.ink).child(list_row.sender.clone()),
 	);
-	if row.message_count > 1 {
-		top = top.child(
-			div()
-				.flex_none()
-				.text_size(px(11.))
-				.text_color(p.ink_2)
-				.child(SharedString::from(row.message_count.to_string())),
-		);
+	if let Some(count) = &list_row.count {
+		top = top.child(div().flex_none().text_size(px(11.)).text_color(p.ink_2).child(count.clone()));
 	}
-	top = top.child(
-		div()
-			.flex_none()
-			.text_size(px(12.))
-			.text_color(p.ink_2)
-			.child(SharedString::from(dates::list_date(row.latest_at, now))),
-	);
+	top = top.child(div().flex_none().text_size(px(12.)).text_color(p.ink_2).child(list_row.date.clone()));
 	div()
 		.h(px(ROW_HEIGHT))
 		.flex()
@@ -724,15 +1140,9 @@ fn row_element(
 						.truncate()
 						.font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
 						.text_color(p.ink)
-						.child(SharedString::from(row.subject.clone())),
+						.child(list_row.subject.clone()),
 				)
-				.child(
-					div()
-						.truncate()
-						.text_size(px(12.))
-						.text_color(p.ink_2)
-						.child(SharedString::from(row.snippet.clone())),
-				),
+				.child(div().truncate().text_size(px(12.)).text_color(p.ink_2).child(list_row.snippet.clone())),
 		)
 }
 
@@ -781,9 +1191,37 @@ impl Focusable for MailView {
 	}
 }
 
+impl MailView {
+	/// What the registry's enabled checks read ([`state`]), as this frame shows it.
+	fn publish_state(&self, cx: &mut Context<Self>) {
+		let state = MailState {
+			rows: self.list.len(),
+			reader_open: self.reader.is_some(),
+			remote_images: self.reader.as_ref().is_some_and(|reader| reader.remote_images && !reader.loading_images),
+			searching: self.search.active,
+		};
+		let id = cx.entity_id();
+		if let Some(active) = cx.try_global::<ActiveMail>()
+			&& active.view.as_ref().is_some_and(|view| view.entity_id() == id)
+			&& active.state != state
+		{
+			cx.global_mut::<ActiveMail>().state = state;
+		}
+	}
+}
+
 impl Render for MailView {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = theme(window, cx);
+		// A conversation that became HTML after it opened (its body arrived) gets the web view now.
+		#[cfg(target_os = "macos")]
+		if self.web.is_none() && self.reader.as_ref().is_some_and(|reader| reader.html) {
+			self.prepare_web(window, cx);
+			self.show_reader_document();
+		}
+		self.publish_state(cx);
+		let measured = std::mem::take(&mut self.frame_metrics);
+		let log = self.log.clone();
 		div()
 			.id("mail")
 			.key_context(CONTEXT)
@@ -793,6 +1231,21 @@ impl Render for MailView {
 			.gap(px(theme.metrics.gap))
 			.child(self.list_sheet(&theme, cx))
 			.child(self.reader_sheet(&theme, cx))
+			// Painted last: the measurements waiting for this frame end as it is drawn.
+			.when(!measured.is_empty(), |mail| {
+				mail.child(
+					canvas(
+						|_, _, _| {},
+						move |_, _, _, _| {
+							for (metric, started, detail) in &measured {
+								log.record(*metric, started.elapsed().as_secs_f64() * 1000.0, detail);
+							}
+						},
+					)
+					.absolute()
+					.size_0(),
+				)
+			})
 	}
 }
 

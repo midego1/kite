@@ -326,11 +326,14 @@ fn counterpart(to: &str) -> String {
 fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 	let transaction = store.conn.unchecked_transaction()?;
 	{
-		let mut message = transaction.prepare_cached(
+		// Keys follow dates, as the sync gives them (the threads are generated one after another, not in date
+		// order).
+		let mut message = transaction.prepare_cached(&format!(
 			"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
 			   subject, snippet, received_at, read, starred, has_attachment, counterpart, body_state)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-		)?;
+			 VALUES ({}, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1) RETURNING key",
+			kite_core::schema::new_message_key_sql(1)
+		))?;
 		let mut body = transaction.prepare_cached("INSERT INTO body (message_key, html, text) VALUES (?, ?, ?)")?;
 		let mut fts = transaction.prepare_cached(
 			"INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body) VALUES (?, ?, ?, ?, ?, ?)",
@@ -340,31 +343,36 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 			   message_count, unread_count, starred, has_attachment)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		)?;
+		let mut hints = kite_core::schema::KeyHints::default();
 		for thread in threads {
 			let (Some(first), Some(last)) = (thread.first(), thread.last()) else { continue };
 			let thread_id = thread_server_id(first.thread_id);
 			for draft in thread {
 				let snippet = snippet_of(&draft.text);
-				message.execute(params![
-					draft.id,
-					server_id(0xa0, draft.id),
-					draft.mailbox_id,
-					thread_id,
-					draft.folder.raw(),
-					if draft.outbound { "outbound" } else { "inbound" },
-					draft.from_name,
-					draft.from_addr,
-					draft.to_addr,
-					draft.subject,
-					snippet,
-					draft.received_at,
-					draft.read,
-					draft.starred,
-					draft.has_attachment,
-					if draft.outbound { counterpart(&draft.to_addr) } else { draft.from_name.clone() },
-				])?;
-				body.execute(params![draft.id, draft.html, draft.text])?;
-				fts.execute(params![draft.id, draft.subject, draft.from_name, draft.from_addr, snippet, draft.text])?;
+				let key: i64 = message.query_row(
+					params![
+						hints.start(draft.received_at),
+						server_id(0xa0, draft.id),
+						draft.mailbox_id,
+						thread_id,
+						draft.folder.raw(),
+						if draft.outbound { "outbound" } else { "inbound" },
+						draft.from_name,
+						draft.from_addr,
+						draft.to_addr,
+						draft.subject,
+						snippet,
+						draft.received_at,
+						draft.read,
+						draft.starred,
+						draft.has_attachment,
+						if draft.outbound { counterpart(&draft.to_addr) } else { draft.from_name.clone() },
+					],
+					|row| row.get(0),
+				)?;
+				hints.taken(draft.received_at, key);
+				body.execute(params![key, draft.html, draft.text])?;
+				fts.execute(params![key, draft.subject, draft.from_name, draft.from_addr, snippet, draft.text])?;
 			}
 			// The clamp to "now" can put a later message before an earlier one, so the row shows the newest.
 			let newest = thread.iter().max_by_key(|d| d.received_at).unwrap_or(last);

@@ -1,16 +1,24 @@
-//! A one-line text field (the first `KiteTextField`, PLAN.md section 3.1): typing with the system's input methods
-//! (marked text for accents and Asian scripts), the caret and selection by key and mouse, cut, copy and paste. Ported
-//! from GPUI's `examples/input.rs` at the pinned revision and drawn in the glass design. Phase 2b completes it for
-//! search and the command palette (word movement, history, a clear button) and moves it into the kit.
+//! `KiteTextField`, the one-line text field (PLAN.md section 3.1) of sign-in, search and the command palette:
+//! typing with the system's input methods (marked text for accents and Asian scripts), the caret and selection by
+//! key and mouse, word movement (⌥← ⌥→) and deleting by word (⌥⌫) or to the start (⌘⌫), cut, copy and paste, undo
+//! and redo (⌘Z ⇧⌘Z, typing grouped), a clear button, and text longer than the field scrolling with the caret.
+//! Ported from GPUI's `examples/input.rs` at the pinned revision and drawn in the glass design.
+//!
+//! Its keys apply in its own key context, below whatever view holds it, so they win over the view's: Escape, Return
+//! and the arrows are the field's while it has the focus. The app's bare keys (`j`, `g i`, `/`) are switched off
+//! inside it by the command registry (`commands::install`), so they type.
 
 use std::ops::Range;
 
+use std::time::{Duration, Instant};
+
 use gpui::{
-	App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+	App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
 	EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InteractiveElement as _, IntoElement,
 	KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _,
 	Pixels, Point, Render, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
-	TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, px, relative, size,
+	TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::FluentBuilder as _, px,
+	relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -18,7 +26,35 @@ use crate::shell::theme;
 
 actions!(
 	text_field,
-	[Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit]
+	[
+		Backspace,
+		Delete,
+		DeleteWordLeft,
+		DeleteWordRight,
+		DeleteToStart,
+		Left,
+		Right,
+		WordLeft,
+		WordRight,
+		SelectLeft,
+		SelectRight,
+		SelectWordLeft,
+		SelectWordRight,
+		SelectToStart,
+		SelectToEnd,
+		SelectAll,
+		Home,
+		End,
+		Paste,
+		Cut,
+		Copy,
+		Undo,
+		Redo,
+		Submit,
+		Cancel,
+		Up,
+		Down,
+	]
 );
 
 /// The key context of a focused field: its bindings apply only there, so a field never runs the app's bare keys.
@@ -30,27 +66,73 @@ pub fn bind_keys(cx: &mut App) {
 	cx.bind_keys([
 		KeyBinding::new("backspace", Backspace, context),
 		KeyBinding::new("delete", Delete, context),
+		KeyBinding::new("alt-backspace", DeleteWordLeft, context),
+		KeyBinding::new("alt-delete", DeleteWordRight, context),
+		KeyBinding::new("cmd-backspace", DeleteToStart, context),
 		KeyBinding::new("left", Left, context),
 		KeyBinding::new("right", Right, context),
+		KeyBinding::new("alt-left", WordLeft, context),
+		KeyBinding::new("alt-right", WordRight, context),
 		KeyBinding::new("shift-left", SelectLeft, context),
 		KeyBinding::new("shift-right", SelectRight, context),
+		KeyBinding::new("alt-shift-left", SelectWordLeft, context),
+		KeyBinding::new("alt-shift-right", SelectWordRight, context),
+		KeyBinding::new("cmd-shift-left", SelectToStart, context),
+		KeyBinding::new("shift-home", SelectToStart, context),
+		KeyBinding::new("cmd-shift-right", SelectToEnd, context),
+		KeyBinding::new("shift-end", SelectToEnd, context),
 		KeyBinding::new("cmd-a", SelectAll, context),
 		KeyBinding::new("cmd-v", Paste, context),
 		KeyBinding::new("cmd-c", Copy, context),
 		KeyBinding::new("cmd-x", Cut, context),
+		KeyBinding::new("cmd-z", Undo, context),
+		KeyBinding::new("cmd-shift-z", Redo, context),
 		KeyBinding::new("home", Home, context),
 		KeyBinding::new("cmd-left", Home, context),
 		KeyBinding::new("end", End, context),
 		KeyBinding::new("cmd-right", End, context),
 		KeyBinding::new("enter", Submit, context),
+		KeyBinding::new("escape", Cancel, context),
+		KeyBinding::new("up", Up, context),
+		KeyBinding::new("down", Down, context),
 	]);
 }
 
 /// What a field tells its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFieldEvent {
+	/// The text changed (typing, pasting, undo, the clear button; not [`TextField::set_text`]).
+	Changed,
 	/// Return was pressed.
 	Submit,
+	/// Escape was pressed.
+	Cancel,
+	/// The up or down arrow was pressed (a list under the field moves its selection).
+	Up,
+	Down,
 }
+
+/// The text and selection before an edit, for undo.
+#[derive(Clone)]
+struct Snapshot {
+	content: SharedString,
+	selected_range: Range<usize>,
+	/// Which end of the selection moves with ⇧ and an arrow (as it was, so undo gives the same selection back).
+	selection_reversed: bool,
+}
+
+/// What an edit was, so typing in a row is undone as one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+	Typing,
+	Deleting,
+	Other,
+}
+
+/// How many edits undo keeps.
+const HISTORY: usize = 100;
+/// Typing with pauses shorter than this is one edit to undo.
+const TYPING_GROUP: Duration = Duration::from_secs(1);
 
 pub struct TextField {
 	focus: FocusHandle,
@@ -64,6 +146,14 @@ pub struct TextField {
 	last_layout: Option<ShapedLine>,
 	last_bounds: Option<Bounds<Pixels>>,
 	is_selecting: bool,
+	/// How far the text is scrolled to the left, so the caret stays in view.
+	scroll_x: Pixels,
+	/// Shows a clear button while there is text.
+	clearable: bool,
+	undo: Vec<Snapshot>,
+	redo: Vec<Snapshot>,
+	/// The last edit, to group typing for undo.
+	last_edit: Option<(EditKind, Instant)>,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -81,19 +171,231 @@ impl TextField {
 			last_layout: None,
 			last_bounds: None,
 			is_selecting: false,
+			scroll_x: px(0.),
+			clearable: false,
+			undo: Vec::new(),
+			redo: Vec::new(),
+			last_edit: None,
 		}
+	}
+
+	/// With a clear button while there is text (search).
+	pub fn clearable(mut self) -> TextField {
+		self.clearable = true;
+		self
 	}
 
 	pub fn text(&self) -> &str {
 		&self.content
 	}
 
-	#[allow(dead_code, reason = "search and the palette (phase 2b) set their fields' text")]
+	/// Whether an input method is composing (marked text, such as romaji on its way to kana): the text is not what
+	/// the person means yet, so an owner that acts on each change (search) waits for the [`TextFieldEvent::Changed`]
+	/// that ends it.
+	pub fn composing(&self) -> bool {
+		self.marked_range.is_some()
+	}
+
+	/// Replaces the text (the caret at its end) without a [`TextFieldEvent::Changed`]: the owner knows. Undo can
+	/// bring the old text back.
 	pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+		if *self.content == *text {
+			return;
+		}
+		self.remember(EditKind::Other);
 		self.content = SharedString::from(text.to_string());
 		self.selected_range = text.len()..text.len();
 		self.selection_reversed = false;
 		self.marked_range = None;
+		cx.notify();
+	}
+
+	/// Keeps the text before an edit for undo. Typing (or deleting) in a row within [`TYPING_GROUP`] is one edit.
+	fn remember(&mut self, kind: EditKind) {
+		let now = Instant::now();
+		let grouped = kind != EditKind::Other
+			&& self.last_edit.is_some_and(|(last, at)| last == kind && now.duration_since(at) < TYPING_GROUP);
+		self.last_edit = Some((kind, now));
+		self.redo.clear();
+		if grouped {
+			return;
+		}
+		self.undo.push(self.snapshot());
+		if self.undo.len() > HISTORY {
+			self.undo.remove(0);
+		}
+	}
+
+	fn snapshot(&self) -> Snapshot {
+		Snapshot {
+			content: self.content.clone(),
+			selected_range: self.selected_range.clone(),
+			selection_reversed: self.selection_reversed,
+		}
+	}
+
+	fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+		self.content = snapshot.content;
+		self.selected_range = self.clamp_range(snapshot.selected_range);
+		self.selection_reversed = snapshot.selection_reversed && !self.selected_range.is_empty();
+		self.marked_range = None;
+		self.last_edit = None;
+		window.notify_text_input_changed(&self.focus);
+		cx.emit(TextFieldEvent::Changed);
+		cx.notify();
+	}
+
+	fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(snapshot) = self.undo.pop() else {
+			window.play_system_bell();
+			return;
+		};
+		self.redo.push(self.snapshot());
+		self.restore(snapshot, window, cx);
+	}
+
+	fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(snapshot) = self.redo.pop() else {
+			window.play_system_bell();
+			return;
+		};
+		self.undo.push(self.snapshot());
+		self.restore(snapshot, window, cx);
+	}
+
+	/// The clear button: the text goes (undo brings it back) and the field keeps the focus.
+	fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.content.is_empty() {
+			return;
+		}
+		self.remember(EditKind::Other);
+		self.content = SharedString::default();
+		self.selected_range = 0..0;
+		self.selection_reversed = false;
+		self.marked_range = None;
+		window.focus(&self.focus, cx);
+		window.notify_text_input_changed(&self.focus);
+		cx.emit(TextFieldEvent::Changed);
+		cx.notify();
+	}
+
+	fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+		self.move_to(self.previous_word_start(self.cursor_offset()), window, cx);
+	}
+
+	fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+		self.move_to(self.next_word_end(self.cursor_offset()), window, cx);
+	}
+
+	fn select_word_left(&mut self, _: &SelectWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+		self.select_to(self.previous_word_start(self.cursor_offset()), window, cx);
+	}
+
+	fn select_word_right(&mut self, _: &SelectWordRight, window: &mut Window, cx: &mut Context<Self>) {
+		self.select_to(self.next_word_end(self.cursor_offset()), window, cx);
+	}
+
+	fn select_to_start(&mut self, _: &SelectToStart, window: &mut Window, cx: &mut Context<Self>) {
+		self.select_to(0, window, cx);
+	}
+
+	fn select_to_end(&mut self, _: &SelectToEnd, window: &mut Window, cx: &mut Context<Self>) {
+		self.select_to(self.content.len(), window, cx);
+	}
+
+	fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+		if self.selected_range.is_empty() {
+			self.select_to(self.previous_word_start(self.cursor_offset()), window, cx);
+		}
+		self.delete_selection(window, cx);
+	}
+
+	fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+		if self.selected_range.is_empty() {
+			self.select_to(self.next_word_end(self.cursor_offset()), window, cx);
+		}
+		self.delete_selection(window, cx);
+	}
+
+	fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
+		if self.selected_range.is_empty() {
+			self.select_to(0, window, cx);
+		}
+		self.delete_selection(window, cx);
+	}
+
+	fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.selected_range.is_empty() {
+			window.play_system_bell();
+			return;
+		}
+		self.edit(EditKind::Deleting, None, "", window, cx);
+	}
+
+	fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+		cx.emit(TextFieldEvent::Cancel);
+	}
+
+	fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+		cx.emit(TextFieldEvent::Up);
+	}
+
+	fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+		cx.emit(TextFieldEvent::Down);
+	}
+
+	/// Where the word before `offset` starts (⌥←).
+	fn previous_word_start(&self, offset: usize) -> usize {
+		let mut start = 0;
+		for (index, word) in self.content.split_word_bound_indices() {
+			if index >= offset {
+				break;
+			}
+			if word.chars().any(char::is_alphanumeric) {
+				start = index;
+			}
+		}
+		start
+	}
+
+	/// Where the word after `offset` ends (⌥→).
+	fn next_word_end(&self, offset: usize) -> usize {
+		self.content
+			.split_word_bound_indices()
+			.map(|(index, word)| (index + word.len(), word))
+			.find(|(end, word)| *end > offset && word.chars().any(char::is_alphanumeric))
+			.map_or(self.content.len(), |(end, _)| end)
+	}
+
+	/// Replaces `range_utf16` (else the marked text, else the selection) with `new_text`: the one way the text
+	/// changes by input, remembered for undo and told to the owner.
+	fn edit(
+		&mut self,
+		kind: EditKind,
+		range_utf16: Option<Range<usize>>,
+		new_text: &str,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let range = range_utf16
+			.as_ref()
+			.map(|range_utf16| self.range_from_utf16(range_utf16))
+			.or(self.marked_range.clone())
+			.unwrap_or(self.selected_range.clone());
+		let range = self.clamp_range(range);
+		if range.is_empty() && new_text.is_empty() {
+			return;
+		}
+		// Composing (marked text) is remembered once, when it starts.
+		if self.marked_range.is_none() {
+			self.remember(kind);
+		}
+		self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
+		self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+		self.selection_reversed = false;
+		self.marked_range.take();
+		window.notify_text_input_changed(&self.focus);
+		cx.emit(TextFieldEvent::Changed);
 		cx.notify();
 	}
 
@@ -143,7 +445,7 @@ impl TextField {
 			}
 			self.select_to(previous, window, cx)
 		}
-		self.replace_text_in_range(None, "", window, cx)
+		self.edit(EditKind::Deleting, None, "", window, cx)
 	}
 
 	fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
@@ -155,7 +457,7 @@ impl TextField {
 			}
 			self.select_to(next, window, cx)
 		}
-		self.replace_text_in_range(None, "", window, cx)
+		self.edit(EditKind::Deleting, None, "", window, cx)
 	}
 
 	fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -184,7 +486,7 @@ impl TextField {
 
 	fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
 		if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-			self.replace_text_in_range(None, &text.replace('\n', " "), window, cx);
+			self.edit(EditKind::Other, None, &text.replace('\n', " "), window, cx);
 		}
 	}
 
@@ -201,7 +503,7 @@ impl TextField {
 			cx.write_to_clipboard(ClipboardItem::new_string(
 				self.content[self.clamp_range(self.selected_range.clone())].to_string(),
 			));
-			self.replace_text_in_range(None, "", window, cx)
+			self.edit(EditKind::Other, None, "", window, cx)
 		}
 	}
 
@@ -227,7 +529,7 @@ impl TextField {
 		if position.y > bounds.bottom() {
 			return self.content.len();
 		}
-		self.clamp_offset(line.closest_index_for_x(position.x - bounds.left()))
+		self.clamp_offset(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
 	}
 
 	/// An offset that is safe to slice the content at. The layout a click is measured against is the last one
@@ -344,8 +646,12 @@ impl EntityInputHandler for TextField {
 	}
 
 	fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		self.marked_range = None;
+		// The composition ends with its text as it stands: a change for an owner that waited for it.
+		let was_composing = self.marked_range.take().is_some();
 		window.notify_text_input_changed(&self.focus);
+		if was_composing {
+			cx.emit(TextFieldEvent::Changed);
+		}
 		cx.notify();
 	}
 
@@ -356,18 +662,7 @@ impl EntityInputHandler for TextField {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let range = range_utf16
-			.as_ref()
-			.map(|range_utf16| self.range_from_utf16(range_utf16))
-			.or(self.marked_range.clone())
-			.unwrap_or(self.selected_range.clone());
-		let range = self.clamp_range(range);
-		self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
-		self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-		self.selection_reversed = false;
-		self.marked_range.take();
-		window.notify_text_input_changed(&self.focus);
-		cx.notify();
+		self.edit(EditKind::Typing, range_utf16, new_text, window, cx);
 	}
 
 	fn replace_and_mark_text_in_range(
@@ -384,6 +679,9 @@ impl EntityInputHandler for TextField {
 			.or(self.marked_range.clone())
 			.unwrap_or(self.selected_range.clone());
 		let range = self.clamp_range(range);
+		if self.marked_range.is_none() {
+			self.remember(EditKind::Other);
+		}
 		self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
 		self.marked_range = if new_text.is_empty() { None } else { Some(range.start..range.start + new_text.len()) };
 		let insertion_start_utf16 = self.offset_to_utf16(range.start);
@@ -398,6 +696,7 @@ impl EntityInputHandler for TextField {
 			.unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
 		self.selection_reversed = false;
 		window.notify_text_input_changed(&self.focus);
+		cx.emit(TextFieldEvent::Changed);
 		cx.notify();
 	}
 
@@ -413,9 +712,10 @@ impl EntityInputHandler for TextField {
 			return None;
 		}
 		let range = self.range_from_utf16(&range_utf16);
+		let left = bounds.left() - self.scroll_x;
 		Some(Bounds::from_corners(
-			point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-			point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+			point(left + last_layout.x_for_index(range.start), bounds.top()),
+			point(left + last_layout.x_for_index(range.end), bounds.bottom()),
 		))
 	}
 
@@ -440,7 +740,7 @@ impl EntityInputHandler for TextField {
 		if last_layout.text != self.content {
 			return None;
 		}
-		Some(self.offset_to_utf16(last_layout.closest_index_for_x(line_point.x)))
+		Some(self.offset_to_utf16(last_layout.closest_index_for_x(line_point.x + self.scroll_x)))
 	}
 }
 
@@ -452,6 +752,7 @@ struct PrepaintState {
 	line: Option<ShapedLine>,
 	cursor: Option<PaintQuad>,
 	selection: Option<PaintQuad>,
+	scroll: Pixels,
 }
 
 impl Element for TextElement {
@@ -526,14 +827,26 @@ impl Element for TextElement {
 		let font_size = style.font_size.to_pixels(window.rem_size());
 		let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 		let cursor_x = line.x_for_index(cursor);
+		// Keep the caret in view: scroll as little as needed, and not at all when the text fits.
+		let width = bounds.size.width - px(2.);
+		let mut scroll = field.scroll_x;
+		if line.width() <= width {
+			scroll = px(0.);
+		} else {
+			if cursor_x - scroll > width {
+				scroll = cursor_x - width;
+			}
+			if cursor_x < scroll {
+				scroll = cursor_x;
+			}
+			scroll = scroll.min(line.width() - width).max(px(0.));
+		}
+		let left = bounds.left() - scroll;
 		let (selection, cursor) = if selected_range.is_empty() {
 			(
 				None,
 				Some(fill(
-					Bounds::new(
-						point(bounds.left() + cursor_x, bounds.top()),
-						size(px(2.), bounds.bottom() - bounds.top()),
-					),
+					Bounds::new(point(left + cursor_x, bounds.top()), size(px(2.), bounds.bottom() - bounds.top())),
 					gpui::Hsla::from(theme.palette.kite_a),
 				)),
 			)
@@ -541,15 +854,18 @@ impl Element for TextElement {
 			(
 				Some(fill(
 					Bounds::from_corners(
-						point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
-						point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
+						point(left + line.x_for_index(selected_range.start), bounds.top()),
+						point(left + line.x_for_index(selected_range.end), bounds.bottom()),
 					),
 					gpui::Hsla::from(theme.palette.row_open),
 				)),
 				None,
 			)
 		};
-		PrepaintState { line: Some(line), cursor, selection }
+		if scroll != field.scroll_x {
+			self.field.update(cx, |field, _| field.scroll_x = scroll);
+		}
+		PrepaintState { line: Some(line), cursor, selection, scroll }
 	}
 
 	fn paint(
@@ -564,17 +880,24 @@ impl Element for TextElement {
 	) {
 		let focus = self.field.read(cx).focus.clone();
 		window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
-		if let Some(selection) = prepaint.selection.take() {
-			window.paint_quad(selection)
-		}
 		let Some(line) = prepaint.line.take() else { return };
-		if line.paint(bounds.origin, window.line_height(), gpui::TextAlign::Left, None, window, cx).is_err() {
+		let origin = point(bounds.left() - prepaint.scroll, bounds.top());
+		let painted = window.with_content_mask(Some(ContentMask { bounds }), |window| {
+			if let Some(selection) = prepaint.selection.take() {
+				window.paint_quad(selection)
+			}
+			if line.paint(origin, window.line_height(), gpui::TextAlign::Left, None, window, cx).is_err() {
+				return false;
+			}
+			if focus.is_focused(window)
+				&& let Some(cursor) = prepaint.cursor.take()
+			{
+				window.paint_quad(cursor);
+			}
+			true
+		});
+		if !painted {
 			return;
-		}
-		if focus.is_focused(window)
-			&& let Some(cursor) = prepaint.cursor.take()
-		{
-			window.paint_quad(cursor);
 		}
 		self.field.update(cx, |field, _| {
 			field.last_layout = Some(line);
@@ -608,6 +931,20 @@ impl Render for TextField {
 			.on_action(cx.listener(Self::cut))
 			.on_action(cx.listener(Self::copy))
 			.on_action(cx.listener(Self::submit))
+			.on_action(cx.listener(Self::delete_word_left))
+			.on_action(cx.listener(Self::delete_word_right))
+			.on_action(cx.listener(Self::delete_to_start))
+			.on_action(cx.listener(Self::word_left))
+			.on_action(cx.listener(Self::word_right))
+			.on_action(cx.listener(Self::select_word_left))
+			.on_action(cx.listener(Self::select_word_right))
+			.on_action(cx.listener(Self::select_to_start))
+			.on_action(cx.listener(Self::select_to_end))
+			.on_action(cx.listener(Self::undo))
+			.on_action(cx.listener(Self::redo))
+			.on_action(cx.listener(Self::cancel))
+			.on_action(cx.listener(Self::up))
+			.on_action(cx.listener(Self::down))
 			.on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
 			.on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
 			.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -624,7 +961,30 @@ impl Render for TextField {
 			.text_color(p.ink)
 			.text_size(px(15.))
 			.line_height(px(20.))
-			.child(TextElement { field: cx.entity() })
+			.gap(px(6.))
+			.child(div().flex_1().min_w_0().child(TextElement { field: cx.entity() }))
+			.when(self.clearable && !self.content.is_empty(), |field| {
+				field.child(
+					div()
+						.id("text-field-clear")
+						.role(Role::Button)
+						.aria_label("Clear")
+						.flex_none()
+						.size(px(18.))
+						.rounded(px(9.))
+						.flex()
+						.items_center()
+						.justify_center()
+						.bg(p.hair_strong)
+						.text_color(p.ink_2)
+						.text_size(px(12.))
+						.cursor_pointer()
+						// Not the field's: a click here must not place the caret.
+						.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+						.on_click(cx.listener(|field, _, window, cx| field.clear(window, cx)))
+						.child("✕"),
+				)
+			})
 	}
 }
 

@@ -52,9 +52,127 @@ const APP_TOKEN_ROUTES = new Map([
 
 const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 
-/** A guard call that lets an app token in, with the scope written out: the three shapes the routes use. */
-const APP_GUARD_CALL =
-	/\b(?:requireSessionOrAppUser\(env, request, |authorizeCalendarRequest\(env, request, |requireDriveUser\(request, \{ scope: )"([a-z]+:[a-z]+)"/g;
+/**
+ * The guards that let an app token in, and where each one's scope is: the third argument of the first two, the
+ * `scope` property of Drive's options (Drive without a scope is session-only). The routes are found by these names,
+ * never by the text of a call, so a call Prettier wraps over several lines, or one with its scope in a variable, is
+ * still seen (and the second fails).
+ */
+const APP_GUARDS = ["requireSessionOrAppUser", "authorizeCalendarRequest", "requireDriveUser"];
+const APP_GUARD_NAME = new RegExp(`\\b(${APP_GUARDS.join("|")})\\b`, "g");
+/** The files that define the guards and hand a scope on as a variable; every other caller writes it out. */
+const APP_GUARD_DEFINITIONS = new Set(["src/lib/api/auth.ts", "src/lib/calendar/api-auth.ts", "src/lib/drive/auth.ts"]);
+
+/** The index just past a string literal that starts at `start` (a quote or a backtick), or past the source. */
+function stringEnd(source, start) {
+	const quote = source[start];
+	for (let index = start + 1; index < source.length; index += 1) {
+		if (source[index] === "\\") index += 1;
+		else if (source[index] === quote) return index + 1;
+	}
+	return source.length;
+}
+
+/** The text between the brackets that open at `open`, skipping strings, or null when they never close. */
+function bracketed(source, open) {
+	let depth = 0;
+	for (let index = open; index < source.length;) {
+		const char = source[index];
+		if (char === '"' || char === "'" || char === "`") {
+			index = stringEnd(source, index);
+			continue;
+		}
+		if ("([{".includes(char)) depth += 1;
+		else if (")]}".includes(char)) {
+			depth -= 1;
+			if (depth === 0) return source.slice(open + 1, index);
+		}
+		index += 1;
+	}
+	return null;
+}
+
+/** `text` cut at the commas outside brackets and strings, each part trimmed, a trailing comma dropped. */
+function topLevelParts(text) {
+	const parts = [];
+	let depth = 0;
+	let start = 0;
+	for (let index = 0; index < text.length;) {
+		const char = text[index];
+		if (char === '"' || char === "'" || char === "`") {
+			index = stringEnd(text, index);
+			continue;
+		}
+		if ("([{".includes(char)) depth += 1;
+		else if (")]}".includes(char)) depth -= 1;
+		else if (char === "," && depth === 0) {
+			parts.push(text.slice(start, index).trim());
+			start = index + 1;
+		}
+		index += 1;
+	}
+	parts.push(text.slice(start).trim());
+	return parts.at(-1) === "" ? parts.slice(0, -1) : parts;
+}
+
+/** The scope an argument names when it is a string literal (no template placeholder), else null. */
+function literalScope(text) {
+	const match = /^(?:"([^"\\]*)"|'([^'\\]*)'|`([^`\\$]*)`)$/.exec(text);
+	return match ? (match[1] ?? match[2] ?? match[3]) : null;
+}
+
+/**
+ * Every use of an app guard in `source`, whatever its spacing and line breaks: `{ guard, app, scope, problem }`, where
+ * `app` says the call lets an app token in, `scope` is its literal scope (null when it is not written out) and
+ * `problem` names a use this test cannot verify. Import lines are skipped, but one that renames a guard is a problem.
+ */
+function guardCalls(source) {
+	const calls = [];
+	const imports = [...source.matchAll(/^import\b[^;]*?from\s*["'][^"']+["'];?/gm)];
+	const inImport = (index) => imports.some((match) => index >= match.index && index < match.index + match[0].length);
+	for (const match of source.matchAll(APP_GUARD_NAME)) {
+		const guard = match[1];
+		const after = source.slice(match.index + guard.length);
+		if (inImport(match.index)) {
+			if (/^\s+as\b/.test(after)) calls.push({ guard, app: true, scope: null, problem: "imported under another name" });
+			continue;
+		}
+		const open = /^\s*\(/.exec(after);
+		const args = open ? bracketed(source, match.index + guard.length + open[0].length - 1) : null;
+		if (args === null) {
+			calls.push({ guard, app: true, scope: null, problem: "used other than in a call" });
+			continue;
+		}
+		const parts = topLevelParts(args);
+		if (guard !== "requireDriveUser") {
+			calls.push(scoped(guard, parts[2]));
+			continue;
+		}
+		const options = parts[1];
+		if (options === undefined) {
+			calls.push({ guard, app: false, scope: null, problem: null });
+			continue;
+		}
+		if (!options.startsWith("{") || !options.endsWith("}")) {
+			calls.push({ guard, app: true, scope: null, problem: "options not written out" });
+			continue;
+		}
+		let call = { guard, app: false, scope: null, problem: null };
+		for (const property of topLevelParts(options.slice(1, -1))) {
+			const field = /^["']?(\w+)["']?\s*(?::\s*([\s\S]+))?$/.exec(property);
+			if (!field) call = { guard, app: true, scope: null, problem: `option ${property} cannot be read` };
+			else if (field[1] === "scope") call = scoped(guard, field[2] ?? field[1]);
+		}
+		calls.push(call);
+	}
+	return calls;
+}
+
+/** An app call with the scope argument `text`, which must be a literal. */
+function scoped(guard, text = "") {
+	const scope = literalScope(text);
+	return { guard, app: true, scope, problem: scope === null ? `scope ${text || "(none)"} is not written out` : null };
+}
 
 /** A route file cut at every export (`export const GET = …`, `export (async) function GET(…)`), with its HTTP methods. */
 function methodBlocks(source) {
@@ -81,29 +199,81 @@ test("methodBlocks splits on both export forms", () => {
 	assert.doesNotMatch(blocks[1].block, /DELETE/);
 });
 
+test("guardCalls finds a guard by name, however the call is written", () => {
+	const shape = (source) =>
+		guardCalls(source).map(({ guard, app, scope, problem }) => ({ guard, app, scope, problem }));
+	// A call Prettier wrapped over several lines, with a trailing comma.
+	assert.deepEqual(
+		shape('const auth = await authorizeCalendarRequest(\n\t\tenv,\n\t\trequest,\n\t\t"calendar:read",\n\t);'),
+		[{ guard: "authorizeCalendarRequest", app: true, scope: "calendar:read", problem: null }],
+	);
+	assert.deepEqual(shape("requireSessionOrAppUser (env,request,'mail:read')"), [
+		{ guard: "requireSessionOrAppUser", app: true, scope: "mail:read", problem: null },
+	]);
+	assert.deepEqual(shape('requireDriveUser(\n\trequest,\n\t{\n\t\tadmin: false,\n\t\tscope: "drive:write",\n\t},\n)'), [
+		{ guard: "requireDriveUser", app: true, scope: "drive:write", problem: null },
+	]);
+	// A scope that is not written out cannot be checked, so it is a problem.
+	assert.match(guardCalls("authorizeCalendarRequest(env, request, scope)")[0].problem, /not written out/);
+	assert.match(guardCalls("requireDriveUser(request, { admin: false, scope })")[0].problem, /not written out/);
+	assert.match(guardCalls("requireDriveUser(request, { scope: `drive:${mode}` })")[0].problem, /not written out/);
+	assert.match(guardCalls("requireDriveUser(request, options)")[0].problem, /options not written out/);
+	assert.match(guardCalls("requireDriveUser(request, { ...options })")[0].problem, /cannot be read/);
+	assert.match(guardCalls("const guard = requireDriveUser;")[0].problem, /other than in a call/);
+	assert.match(
+		guardCalls('import { requireDriveUser as driveUser } from "@/lib/drive/auth";')[0].problem,
+		/another name/,
+	);
+	// Drive without a scope is session-only, and a plain import is no call.
+	assert.deepEqual(
+		shape(
+			'import { driveJson, requireDriveUser } from "@/lib/drive/auth";\nrequireDriveUser(request);\nrequireDriveUser(\n\trequest,\n\t{ admin: true },\n);',
+		),
+		[
+			{ guard: "requireDriveUser", app: false, scope: null, problem: null },
+			{ guard: "requireDriveUser", app: false, scope: null, problem: null },
+		],
+	);
+	// Brackets and commas inside strings do not end an argument.
+	assert.deepEqual(shape('requireSessionOrAppUser(env, new Request("https://x/(a,b)"), "mail:read")'), [
+		{ guard: "requireSessionOrAppUser", app: true, scope: "mail:read", problem: null },
+	]);
+});
+
 test("only the listed routes take an app token, every method with its own scope written out", () => {
-	const files = routeFiles(API_ROOT);
-	// Every route file that lets an app token in (any guard with an app scope, or the session-or-app guard itself).
-	const users = files
-		.filter((file) => {
-			const source = readFileSync(file, "utf8");
-			return /\brequireSessionOrAppUser\b/.test(source) || [...source.matchAll(APP_GUARD_CALL)].length > 0;
-		})
-		.map(relative)
-		.sort();
-	assert.deepEqual(users, [...APP_TOKEN_ROUTES.keys()].sort(), "update APP_TOKEN_ROUTES with the route and its scopes");
+	// Every guard use under src, outside the files that define the guards, must be one this test can read.
+	const users = [];
+	for (const file of listSources("src")) {
+		const name = relative(file);
+		if (APP_GUARD_DEFINITIONS.has(name)) continue;
+		const calls = guardCalls(readFileSync(file, "utf8"));
+		for (const { guard, problem } of calls) assert.equal(problem, null, `${name}: ${guard} ${problem}`);
+		if (calls.some(({ app }) => app)) users.push(name);
+	}
+	assert.deepEqual(
+		users.sort(),
+		[...APP_TOKEN_ROUTES.keys()].sort(),
+		"update APP_TOKEN_ROUTES with the route and its scopes",
+	);
 	for (const [file, scopes] of APP_TOKEN_ROUTES) {
-		const blocks = methodBlocks(readFileSync(file, "utf8"));
+		const source = readFileSync(file, "utf8");
+		const blocks = methodBlocks(source);
 		assert.deepEqual(
 			blocks.map(({ method }) => method).sort(),
 			Object.keys(scopes).sort(),
 			`${file}: every exported method has its scope in APP_TOKEN_ROUTES`,
 		);
+		let seen = 0;
 		for (const { method, block } of blocks) {
-			const asked = [...block.matchAll(APP_GUARD_CALL)].map((match) => match[1]);
+			const asked = guardCalls(block)
+				.filter(({ app }) => app)
+				.map(({ scope }) => scope);
+			seen += asked.length;
 			assert.ok(asked.length > 0, `${file} ${method} calls its guard with the scope written out`);
 			assert.deepEqual(new Set(asked), new Set([scopes[method]]), `${file} ${method} asks for ${scopes[method]}`);
 		}
+		const all = guardCalls(source).filter(({ app }) => app).length;
+		assert.equal(seen, all, `${file}: every app guard call is inside an exported method`);
 	}
 	// Nothing else may read an app token: it goes through the session-or-app guard, the JMAP handler (and its event
 	// stream's re-check) or the app token module itself.
@@ -129,10 +299,13 @@ test("only the listed routes take an app token, every method with its own scope 
 });
 
 test("Drive keeps linked folders, its settings and All attachments session-only", () => {
-	for (const file of routeFiles(path.join(API_ROOT, "drive")).map(relative)) {
+	for (const file of [...listSources(path.join(API_ROOT, "drive"))].map(relative)) {
 		if (APP_TOKEN_ROUTES.has(file)) continue;
-		const source = readFileSync(file, "utf8");
-		assert.doesNotMatch(source, /scope:/, `${file} takes no app token`);
+		const calls = guardCalls(readFileSync(file, "utf8"));
+		assert.ok(
+			calls.every(({ app }) => !app),
+			`${file} takes no app token`,
+		);
 	}
 	const save = readFileSync("src/app/api/drive/attachments/[id]/save/route.ts", "utf8");
 	assert.match(save, /if \(toMount && app\)/, "an app saves an attachment to Drive only, never to a linked folder");

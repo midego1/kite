@@ -228,46 +228,43 @@ pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
 	}
 	// SAFETY: the shared panel, on the main thread (the caller's promise).
 	unsafe {
+		// Whether the panel says it is on screen does not decide anything: one closed a moment ago can still say so
+		// (CI's VM kept saying it), and then had lost its controller. Each opening finds the controller (`begin`
+		// sets the data source, which reads ITEMS), gives the panel the source when a controller kept it from
+		// before without beginning again (`give_source`), and orders it front.
 		let visible: Bool = msg_send![panel, isVisible];
-		if visible.as_bool() {
-			// Open, so a controller has it: show the new files.
-			let _: () = msg_send![panel, reloadData];
-			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
-		} else {
-			// Opening finds the controller (`begin` sets the data source), which reads ITEMS; asking the panel to
-			// look for it first lets `give_source` fill a panel the controller kept from before.
-			let _: () = msg_send![panel, updateController];
-			let mut controller: *mut AnyObject = msg_send![panel, currentController];
-			let found_first = !controller.is_null();
-			if controller.is_null() {
-				// The panel looks from the key window's first responder: start it from the app's own window.
-				let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-				let window: *mut AnyObject = msg_send![app, mainWindow];
-				if !window.is_null() {
-					let _: () = msg_send![window, makeKeyWindow];
-				}
-				let _: () = msg_send![panel, updateController];
-				controller = msg_send![panel, currentController];
-			}
-			let found = controller
-				.as_ref()
-				.map_or_else(|| "none".to_string(), |object| object.class().name().to_string_lossy().into_owned());
-			OPENINGS.with(|openings| {
-				openings.borrow_mut().push(if found_first {
-					found
-				} else {
-					format!("{found} after making the window key")
-				})
-			});
-			give_source(panel);
-			let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
-			give_source(panel);
-			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
+		let _: () = msg_send![panel, updateController];
+		let mut controller: *mut AnyObject = msg_send![panel, currentController];
+		let found_first = !controller.is_null();
+		if controller.is_null() {
+			// The panel looks from the key window's first responder: start it from the app's own window.
 			let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-			let active: Bool = msg_send![app, isActive];
-			let shown: Bool = msg_send![panel, isVisible];
-			LAST_SHOW.with(|last| last.set(Some((active.as_bool(), shown.as_bool()))));
+			let window: *mut AnyObject = msg_send![app, mainWindow];
+			if !window.is_null() {
+				let _: () = msg_send![window, makeKeyWindow];
+			}
+			let _: () = msg_send![panel, updateController];
+			controller = msg_send![panel, currentController];
 		}
+		let found = controller
+			.as_ref()
+			.map_or_else(|| "none".to_string(), |object| object.class().name().to_string_lossy().into_owned());
+		let opening = match (visible.as_bool(), found_first) {
+			(true, true) => format!("{found} (said visible)"),
+			(true, false) => format!("{found} after making the window key (said visible)"),
+			(false, true) => found,
+			(false, false) => format!("{found} after making the window key"),
+		};
+		OPENINGS.with(|openings| openings.borrow_mut().push(opening));
+		give_source(panel);
+		let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+		give_source(panel);
+		let _: () = msg_send![panel, reloadData];
+		let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
+		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+		let active: Bool = msg_send![app, isActive];
+		let shown: Bool = msg_send![panel, isVisible];
+		LAST_SHOW.with(|last| last.set(Some((active.as_bool(), shown.as_bool()))));
 	}
 	true
 }

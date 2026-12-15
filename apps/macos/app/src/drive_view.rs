@@ -508,7 +508,7 @@ impl DriveView {
 		self.notice = None;
 		self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
 		// Quick Look follows the choice, as in Finder.
-		if cx.global::<AppState>().platform.quick_look_visible() {
+		if self.quick_look {
 			self.preview_chosen(None, cx);
 		}
 		self.publish_state(cx);
@@ -662,9 +662,11 @@ impl DriveView {
 
 	// MARK: Files
 
-	/// Space: Quick Look of the chosen file (downloaded first when the cache has no current copy), or closes it.
+	/// Space: Quick Look of the chosen file (downloaded first when the cache has no current copy), or closes it. What
+	/// decides is whether this view showed it (its flag, which also follows the panel closing on its own):
+	/// a panel closed a moment ago can still say it is visible.
 	pub fn quick_look(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-		if cx.global::<AppState>().platform.quick_look_visible() {
+		if self.quick_look {
 			self.close_quick_look(cx);
 			return;
 		}

@@ -124,7 +124,8 @@ pub fn diagnostics(cx: &App) -> String {
 	let Some(view) = active(cx) else { return "no Drive".into() };
 	let view = view.read(cx);
 	format!(
-		"place {:?}, listed {:?}, reads asked {} applied {}{}, drawn {} times, shown {}",
+		"place {:?}, listed {:?}, reads asked {} applied {}{}, drawn {} times, shown {}, Quick Look answered {:?}, \
+		 visible {}{}",
 		view.place,
 		view.listed.as_ref().map(|listed| (&listed.place, listed.rows.len(), listed.found)),
 		view.reads_asked,
@@ -132,6 +133,9 @@ pub fn diagnostics(cx: &App) -> String {
 		view.read_error.as_deref().map(|error| format!(", error {error}")).unwrap_or_default(),
 		view.renders,
 		view.shown,
+		view.quick_look_answer,
+		cx.global::<AppState>().platform.quick_look_visible(),
+		view.problem.as_deref().map(|problem| format!(", problem {problem}")).unwrap_or_default(),
 	)
 }
 
@@ -214,6 +218,8 @@ pub struct DriveView {
 	frame_metrics: Vec<(Metric, Instant, String)>,
 	quick_look_watch: Option<Task<()>>,
 	quick_look: bool,
+	/// What the platform answered the last time it was asked to show Quick Look (diagnostics).
+	quick_look_answer: Option<bool>,
 	_subscriptions: Vec<Subscription>,
 }
 
@@ -264,6 +270,7 @@ impl DriveView {
 			frame_metrics: Vec::new(),
 			quick_look_watch: None,
 			quick_look: false,
+			quick_look_answer: None,
 			_subscriptions: subscriptions,
 		};
 		view.read(cx);
@@ -797,7 +804,9 @@ impl DriveView {
 		match then {
 			After::QuickLook(started) => {
 				let platform = cx.global::<AppState>().platform.clone();
-				if platform.quick_look(&[path.to_path_buf()], 0) {
+				let shown = platform.quick_look(&[path.to_path_buf()], 0);
+				self.quick_look_answer = Some(shown);
+				if shown {
 					self.quick_look = true;
 					self.watch_quick_look(started, cx);
 				} else {

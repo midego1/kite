@@ -325,6 +325,8 @@ const DRIVE_OPENS: usize = 5;
 const FOLDER_ID: &str = "drv_bench_archive";
 const FOLDER_ITEMS: usize = 10_000;
 const QUICK_LOOK_ID: &str = "drv_bench_notes";
+/// How long the benchmark waits for the Quick Look panel.
+const QUICK_LOOK_WAIT: Duration = Duration::from_secs(3);
 const DRIVE_SORT_KEYS: [&str; 5] =
 	["ctrl-alt-cmd-2", "ctrl-alt-cmd-3", "ctrl-alt-cmd-4", "ctrl-alt-cmd-1", "ctrl-alt-cmd-1"];
 
@@ -451,6 +453,7 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 async fn run_drive_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
 	let name = kite_core::drive::NAME;
 	let drive_state = |cx: &App| crate::drive_view::state(cx);
+	let mut quick_look = true;
 	for _ in 0..DRIVE_OPENS {
 		shell.update_in(cx, |shell, window, cx| shell.show_module(name, window, cx)).map_err(|e| e.to_string())?;
 		wait_for(shell, cx, "Drive listing My Drive", |_, _, cx| {
@@ -483,13 +486,9 @@ async fn run_drive_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext)
 		})
 		.await
 		.map_err(|error| drive_failure(error, shell, cx))?;
-		press(cx, &["space"])?;
-		wait_for(shell, cx, "Quick Look showing the file", |_, _, cx| {
-			drive_state(cx).filter(|state| state.quick_look).map(|_| ())
-		})
-		.await
-		.map_err(|error| drive_failure(error, shell, cx))?;
-		cx.background_executor().timer(KEYSTROKE_GAP).await;
+		if quick_look {
+			quick_look = look(shell, cx).await?;
+		}
 		press(cx, &["escape"])?;
 		shell
 			.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
@@ -497,6 +496,32 @@ async fn run_drive_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext)
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	Ok(())
+}
+
+/// Space on the chosen downloaded file, then waits for the Quick Look panel. A panel hides while its app is not the
+/// active one, so where the window is not active (CI's VM: `window_key=0`) a panel that does not show is said and the
+/// remaining runs skip it (false); on an active window it fails the run.
+async fn look(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<bool, String> {
+	cx.update(|_, cx| cx.activate(true)).map_err(|e| e.to_string())?;
+	press(cx, &["space"])?;
+	let started = Instant::now();
+	while started.elapsed() < QUICK_LOOK_WAIT {
+		if cx.update(|_, cx| crate::drive_view::state(cx).is_some_and(|state| state.quick_look)).unwrap_or(false) {
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+			return Ok(true);
+		}
+		cx.background_executor().timer(Duration::from_millis(20)).await;
+	}
+	let active = cx.update(|window, _| window.is_window_active()).unwrap_or(false);
+	if active {
+		return Err(drive_failure("Quick Look showing the file did not happen".into(), shell, cx));
+	}
+	eprintln!(
+		"[kite] search benchmark: Quick Look did not show with the window not active, so drive_quick_look is not \
+		 measured here ({})",
+		cx.update(|_, cx| crate::drive_view::diagnostics(cx)).unwrap_or_default()
+	);
+	Ok(false)
 }
 
 /// Chooses a seeded item in Drive's list, once it is listed.

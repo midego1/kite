@@ -1,0 +1,602 @@
+//! The local store. The UI reads only from here; in the real app a sync engine would write to it in the background.
+//! Same pragmas and queries as the spikes (PLAN.md, section 2.2).
+
+use std::path::Path;
+
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, Row, Transaction, TransactionBehavior, params};
+
+use crate::models::{ConversationRow, Folder, FolderCounts, ListScope, MailboxInfo, MessageDetail};
+use crate::schema;
+
+pub type Result<T> = rusqlite::Result<T>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchMode {
+	Shared,
+	Fast,
+}
+
+impl SearchMode {
+	pub fn name(self) -> &'static str {
+		match self {
+			SearchMode::Shared => "shared",
+			SearchMode::Fast => "fast",
+		}
+	}
+}
+
+/// Deletes a database and its WAL and shared-memory files. Missing files are fine.
+pub fn remove_database(path: &Path) {
+	for suffix in ["", "-wal", "-shm"] {
+		let mut file = path.as_os_str().to_owned();
+		file.push(suffix);
+		let _ = std::fs::remove_file(file);
+	}
+}
+
+fn schema_version(conn: &Connection) -> Result<i64> {
+	conn.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Runs every migration the database still lacks, each in its own transaction together with its `user_version`
+/// bump, so a crash leaves the database at a whole migration. Each transaction is `BEGIN IMMEDIATE` (it takes the
+/// write lock first) and reads `user_version` again inside it, so two processes opening a new database at once (the
+/// app and kite-bench, say) never both run a migration: the second waits, then finds it done.
+fn migrate(conn: &Connection) -> std::result::Result<(), OpenError> {
+	loop {
+		let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+		let version = schema_version(&transaction)?;
+		if version > schema::latest_version() {
+			return Err(OpenError::NewerSchema { found: version, supported: schema::latest_version() });
+		}
+		let Some(sql) = schema::MIGRATIONS.get(version.max(0) as usize) else {
+			return Ok(());
+		};
+		transaction.execute_batch(sql)?;
+		transaction.pragma_update(None, "user_version", version.max(0) + 1)?;
+		transaction.commit()?;
+	}
+}
+
+pub struct Store {
+	pub conn: Connection,
+}
+
+const CONVERSATION_COLUMNS: &str = "c.key, c.mailbox_key, c.thread_id, c.folder, c.subject, c.sender, c.snippet, \
+	c.latest_at, c.message_count, c.unread_count, c.starred, c.has_attachment";
+
+fn conversation(row: &Row<'_>) -> Result<ConversationRow> {
+	Ok(ConversationRow {
+		key: row.get(0)?,
+		mailbox_key: row.get(1)?,
+		thread_id: row.get(2)?,
+		folder: row.get(3)?,
+		subject: row.get(4)?,
+		sender: row.get(5)?,
+		snippet: row.get(6)?,
+		latest_at: row.get(7)?,
+		message_count: row.get(8)?,
+		unread_count: row.get(9)?,
+		starred: row.get(10)?,
+		has_attachment: row.get(11)?,
+	})
+}
+
+/// Why a database could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+	Sqlite(rusqlite::Error),
+	/// A newer build wrote this database (its `user_version` is past the migrations this build knows).
+	NewerSchema {
+		found: i64,
+		supported: i64,
+	},
+}
+
+impl std::fmt::Display for OpenError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			OpenError::Sqlite(error) => write!(f, "{error}"),
+			OpenError::NewerSchema { found, supported } => {
+				write!(f, "the database is at schema {found}, newer than this build's {supported}")
+			}
+		}
+	}
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<rusqlite::Error> for OpenError {
+	fn from(error: rusqlite::Error) -> Self {
+		OpenError::Sqlite(error)
+	}
+}
+
+impl Store {
+	/// Opens (and for a writer, creates and migrates) the database with the spike's settings: WAL, a 64 MB page
+	/// cache, 256 MB of memory-mapped reads, temp tables in memory. Foreign keys are enforced, and a connection waits
+	/// up to five seconds for another one's write lock.
+	pub fn open(path: &Path, readonly: bool) -> std::result::Result<Store, OpenError> {
+		let flags = if readonly {
+			OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+		} else {
+			OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+		};
+		let conn = Connection::open_with_flags(path, flags)?;
+		conn.busy_timeout(Duration::from_secs(5))?;
+		conn.execute_batch(
+			"PRAGMA cache_size = -65536;
+			 PRAGMA mmap_size = 268435456;
+			 PRAGMA temp_store = MEMORY;
+			 PRAGMA foreign_keys = ON;",
+		)?;
+		if readonly {
+			let version = schema_version(&conn)?;
+			if version > schema::latest_version() {
+				return Err(OpenError::NewerSchema { found: version, supported: schema::latest_version() });
+			}
+		} else {
+			conn.pragma_update(None, "journal_mode", "WAL")?;
+			conn.pragma_update(None, "synchronous", "NORMAL")?;
+			migrate(&conn)?;
+		}
+		conn.set_prepared_statement_cache_capacity(32);
+		Ok(Store { conn })
+	}
+
+	/// Opens the account's cache for writing. The store only caches the server, so a database this build cannot
+	/// use (written by a newer build) is deleted and created again; the next sync fills it. That is only safe while
+	/// this file holds nothing but server data: anything not yet on the server (the outbox, unsent drafts) belongs in
+	/// a database of its own that is never deleted this way.
+	pub fn open_cache(path: &Path) -> std::result::Result<Store, OpenError> {
+		match Store::open(path, false) {
+			Err(OpenError::NewerSchema { .. }) => {
+				remove_database(path);
+				Store::open(path, false)
+			}
+			other => other,
+		}
+	}
+
+	/// The database's schema version (`user_version`).
+	pub fn schema_version(&self) -> Result<i64> {
+		schema_version(&self.conn)
+	}
+
+	pub fn mailboxes(&self) -> Result<Vec<MailboxInfo>> {
+		let mut statement =
+			self.conn.prepare_cached("SELECT key, id, address, name, color FROM mailbox ORDER BY position, key")?;
+		let rows = statement.query_map([], |row| {
+			Ok(MailboxInfo {
+				key: row.get(0)?,
+				id: row.get(1)?,
+				address: row.get(2)?,
+				name: row.get(3)?,
+				color: row.get(4)?,
+			})
+		})?;
+		rows.collect()
+	}
+
+	pub fn message_count(&self) -> Result<i64> {
+		self.conn.query_row("SELECT count(*) FROM message", [], |row| row.get(0))
+	}
+
+	/// Every conversation key of a list, newest first, from a covering index.
+	pub fn conversation_ids(&self, scope: ListScope) -> Result<Vec<i64>> {
+		if let Some(mailbox_key) = scope.mailbox_key {
+			let mut statement = self.conn.prepare_cached(
+				"SELECT key FROM conversation WHERE mailbox_key = ? AND folder = ? ORDER BY latest_at DESC",
+			)?;
+			let rows = statement.query_map(params![mailbox_key, scope.folder.raw()], |row| row.get(0))?;
+			return rows.collect();
+		}
+		let mut statement =
+			self.conn.prepare_cached("SELECT key FROM conversation WHERE folder = ? ORDER BY latest_at DESC")?;
+		let rows = statement.query_map(params![scope.folder.raw()], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// The rows for a set of keys (a page of the list), by primary key, in chunks of 500 like the Swift spike.
+	pub fn conversations(&self, keys: &[i64]) -> Result<Vec<ConversationRow>> {
+		let mut result = Vec::with_capacity(keys.len());
+		for chunk in keys.chunks(500) {
+			let marks = vec!["?"; chunk.len()].join(",");
+			let sql = format!("SELECT {CONVERSATION_COLUMNS} FROM conversation c WHERE c.key IN ({marks})");
+			let mut statement = self.conn.prepare_cached(&sql)?;
+			let rows = statement.query_map(rusqlite::params_from_iter(chunk.iter()), conversation)?;
+			for row in rows {
+				result.push(row?);
+			}
+		}
+		Ok(result)
+	}
+
+	/// Every message of a conversation's thread in its mailbox (whatever folder each is in), oldest first, with its
+	/// body. One indexed read.
+	pub fn thread(&self, conversation_key: i64) -> Result<Vec<MessageDetail>> {
+		let mut statement = self.conn.prepare_cached(
+			"SELECT m.key, m.id, m.thread_id, m.mailbox_key, m.from_name, m.from_addr, m.to_addr, m.subject,
+			        m.received_at, m.read, b.html, b.text
+			 FROM conversation c
+			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
+			 LEFT JOIN body b ON b.message_key = m.key
+			 WHERE c.key = ? ORDER BY m.received_at",
+		)?;
+		let rows = statement.query_map(params![conversation_key], |row| {
+			Ok(MessageDetail {
+				key: row.get(0)?,
+				id: row.get(1)?,
+				thread_id: row.get(2)?,
+				mailbox_key: row.get(3)?,
+				from_name: row.get(4)?,
+				from_addr: row.get(5)?,
+				to_addr: row.get(6)?,
+				subject: row.get(7)?,
+				received_at: row.get(8)?,
+				read: row.get(9)?,
+				html: row.get(10)?,
+				text: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+			})
+		})?;
+		rows.collect()
+	}
+
+	/// Full-text search over subject, sender, snippet and body text (FTS5, prefix match per word, every word
+	/// required), returned as conversations of the scope's mailbox (every folder), newest first. The same SQL as the
+	/// Swift spike.
+	pub fn search(&self, text: &str, mailbox_key: Option<i64>, limit: i64) -> Result<Vec<ConversationRow>> {
+		let Some(expression) = schema::fts_expression(text) else {
+			return Ok(Vec::new());
+		};
+		self.search_expression(&expression, "rank", mailbox_key, limit)
+	}
+
+	/// Which search query the app runs. `Shared` is the Swift spike's SQL (FTS5 ordered by `rank`, bm25 over every
+	/// match); `Fast` takes the newest 2,000 matches by rowid instead of the best 2,000 by rank, and skips one-letter
+	/// words. Both return conversations newest first.
+	pub fn search_with(
+		&self,
+		mode: SearchMode,
+		text: &str,
+		mailbox_key: Option<i64>,
+		limit: i64,
+	) -> Result<Vec<ConversationRow>> {
+		match mode {
+			SearchMode::Shared => self.search(text, mailbox_key, limit),
+			SearchMode::Fast => {
+				let Some(expression) = schema::fts_expression_fast(text) else {
+					return Ok(Vec::new());
+				};
+				self.search_expression(&expression, "rowid DESC", mailbox_key, limit)
+			}
+		}
+	}
+
+	fn search_expression(
+		&self,
+		expression: &str,
+		order: &str,
+		mailbox_key: Option<i64>,
+		limit: i64,
+	) -> Result<Vec<ConversationRow>> {
+		// The matches are capped at 2,000 before conversations are looked up. For one mailbox the cap applies to that
+		// mailbox's matches, so newer mail elsewhere cannot crowd its results out.
+		let matches = match mailbox_key {
+			None => format!(
+				"SELECT rowid FROM message_fts WHERE message_fts MATCH ?1 AND ?2 IS NULL ORDER BY {order} LIMIT 2000"
+			),
+			Some(_) => format!(
+				"SELECT f.rowid FROM message_fts f JOIN message m ON m.key = f.rowid
+				 WHERE message_fts MATCH ?1 AND m.mailbox_key = ?2 ORDER BY f.{order} LIMIT 2000"
+			),
+		};
+		// Each match lists the conversation row of its own folder (the UNIQUE index finds it).
+		let sql = format!(
+			"SELECT {CONVERSATION_COLUMNS}
+			 FROM conversation c
+			 WHERE c.key IN (
+			   SELECT hit.key FROM message m
+			   JOIN conversation hit
+			     ON hit.mailbox_key = m.mailbox_key AND hit.thread_id = m.thread_id AND hit.folder = m.folder
+			   WHERE m.key IN ({matches}))
+			 ORDER BY c.latest_at DESC LIMIT ?3"
+		);
+		let mut statement = self.conn.prepare_cached(&sql)?;
+		let rows = statement.query_map(params![expression, mailbox_key, limit], conversation)?;
+		rows.collect()
+	}
+
+	/// Unread and total conversation counts for every mailbox and folder, plus "all" per folder.
+	pub fn counts(&self) -> Result<FolderCounts> {
+		let mut counts = FolderCounts::default();
+		let mut statement = self.conn.prepare_cached(
+			"SELECT mailbox_key, folder, count(*), sum(unread_count > 0) FROM conversation GROUP BY mailbox_key, folder",
+		)?;
+		let mut rows = statement.query([])?;
+		while let Some(row) = rows.next()? {
+			let mailbox_key: i64 = row.get(0)?;
+			let raw: String = row.get(1)?;
+			let total: i64 = row.get(2)?;
+			let unread: i64 = row.get(3)?;
+			let Some(folder) = Folder::from_raw(&raw) else { continue };
+			counts.total.insert((Some(mailbox_key), folder), total);
+			counts.unread.insert((Some(mailbox_key), folder), unread);
+			*counts.total.entry((None, folder)).or_insert(0) += total;
+			*counts.unread.entry((None, folder)).or_insert(0) += unread;
+		}
+		Ok(counts)
+	}
+
+	/// Marks every message of a conversation's thread read, in every folder of its mailbox. Optimistic in the UI,
+	/// written here in the background.
+	pub fn mark_thread_read(&self, conversation_key: i64) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		let (mailbox_key, thread_id): (i64, String) = transaction.query_row(
+			"SELECT mailbox_key, thread_id FROM conversation WHERE key = ?",
+			params![conversation_key],
+			|row| Ok((row.get(0)?, row.get(1)?)),
+		)?;
+		transaction.execute(
+			"UPDATE message SET read = 1 WHERE mailbox_key = ? AND thread_id = ? AND read = 0",
+			params![mailbox_key, thread_id],
+		)?;
+		transaction.execute(
+			"UPDATE conversation SET unread_count = 0 WHERE mailbox_key = ? AND thread_id = ?",
+			params![mailbox_key, thread_id],
+		)?;
+		transaction.commit()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::models::{Folder, ListScope};
+
+	struct TempDir(std::path::PathBuf);
+
+	impl TempDir {
+		fn new(name: &str) -> TempDir {
+			let dir = std::env::temp_dir().join(format!("kite-core-{name}-{}", std::process::id()));
+			let _ = std::fs::remove_dir_all(&dir);
+			std::fs::create_dir_all(&dir).expect("temp dir");
+			TempDir(dir)
+		}
+	}
+
+	impl Drop for TempDir {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
+	fn insert_thread(store: &Store, key: i64, subject: &str, unread: bool) {
+		insert_thread_in(store, 1, key, subject, unread);
+	}
+
+	/// One message `key` (server id `m<key>`) in a thread of its own (`<t<key>@example.com>`), listed in Inbox by
+	/// conversation `key`.
+	fn insert_thread_in(store: &Store, mailbox: i64, key: i64, subject: &str, unread: bool) {
+		insert_message(store, mailbox, key, &format!("<t{key}@example.com>"), "received", subject, unread);
+		store
+			.conn
+			.execute(
+				"INSERT INTO conversation (key, mailbox_key, thread_id, folder, subject, sender, snippet, latest_at,
+				   message_count, unread_count, starred, has_attachment)
+				 VALUES (?1, ?2, ?3, 'received', ?4, 'Ada', 'snippet', ?1, 1, ?5, 0, 0)",
+				params![key, mailbox, format!("<t{key}@example.com>"), subject, i64::from(unread)],
+			)
+			.expect("conversation");
+	}
+
+	fn insert_message(store: &Store, mailbox: i64, key: i64, thread: &str, folder: &str, subject: &str, unread: bool) {
+		store
+			.conn
+			.execute(
+				"INSERT OR IGNORE INTO mailbox (key, id, address, name, color, position)
+				 VALUES (?1, 'mbx-' || ?1, 'me' || ?1 || '@example.com', 'Box', 0, ?1)",
+				params![mailbox],
+			)
+			.expect("mailbox");
+		store
+			.conn
+			.execute(
+				"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
+				   subject, snippet, received_at, read, starred, has_attachment)
+				 VALUES (?1, 'm' || ?1, ?2, ?3, ?4, 'inbound', 'Ada', 'ada@example.net', 'me@example.com', ?5, 'snippet',
+				   ?1, ?6, 0, 0)",
+				params![key, mailbox, thread, folder, subject, i64::from(!unread)],
+			)
+			.expect("message");
+		store
+			.conn
+			.execute(
+				"INSERT INTO body (message_key, html, text) VALUES (?1, NULL, 'body of ' || ?2)",
+				params![key, subject],
+			)
+			.expect("body");
+		store
+			.conn
+			.execute(
+				"INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
+				 VALUES (?1, ?2, 'Ada', 'ada@example.net', 'snippet', 'body of ' || ?2)",
+				params![key, subject],
+			)
+			.expect("fts");
+	}
+
+	fn keys(rows: &[ConversationRow]) -> Vec<i64> {
+		rows.iter().map(|row| row.key).collect()
+	}
+
+	#[test]
+	fn a_new_database_gets_every_migration() {
+		let dir = TempDir::new("new");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		assert_eq!(store.schema_version().expect("version"), schema::latest_version());
+		let journal: String = store.conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).expect("pragma");
+		assert_eq!(journal, "wal");
+	}
+
+	#[test]
+	fn reopening_runs_nothing_twice() {
+		let dir = TempDir::new("reopen");
+		let path = dir.0.join("mail.sqlite");
+		insert_thread(&Store::open(&path, false).expect("open"), 1, "Kite launch", true);
+		let store = Store::open(&path, false).expect("reopen");
+		assert_eq!(store.message_count().expect("count"), 1);
+		let readonly = Store::open(&path, true).expect("readonly");
+		assert_eq!(readonly.schema_version().expect("version"), schema::latest_version());
+	}
+
+	#[test]
+	fn a_newer_database_is_refused_and_the_cache_starts_over() {
+		let dir = TempDir::new("newer");
+		let path = dir.0.join("mail.sqlite");
+		let store = Store::open(&path, false).expect("open");
+		insert_thread(&store, 1, "From the future", true);
+		store.conn.pragma_update(None, "user_version", schema::latest_version() + 1).expect("bump");
+		drop(store);
+		assert!(matches!(Store::open(&path, false), Err(OpenError::NewerSchema { .. })));
+		let fresh = Store::open_cache(&path).expect("cache");
+		assert_eq!(fresh.schema_version().expect("version"), schema::latest_version());
+		assert_eq!(fresh.message_count().expect("count"), 0);
+	}
+
+	#[test]
+	fn lists_searches_and_marks_read() {
+		let dir = TempDir::new("queries");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		insert_thread(&store, 1, "Kite launch plan", true);
+		insert_thread(&store, 2, "Invoice March", false);
+		let inbox = ListScope { folder: Folder::Inbox, mailbox_key: None };
+		assert_eq!(store.conversation_ids(inbox).expect("ids"), vec![2, 1]);
+		let rows = store.conversations(&[1, 2]).expect("rows");
+		assert_eq!(rows.len(), 2);
+		assert_eq!(rows[0].thread_id, "<t1@example.com>");
+		let hits = store.search("kite la", None, 10).expect("search");
+		assert_eq!(keys(&hits), vec![1]);
+		let fast = store.search_with(SearchMode::Fast, "invoice", Some(1), 10).expect("fast");
+		assert_eq!(keys(&fast), vec![2]);
+		assert_eq!(store.counts().expect("counts").unread(None, Folder::Inbox), 1);
+		store.mark_thread_read(1).expect("read");
+		assert_eq!(store.counts().expect("counts").unread(None, Folder::Inbox), 0);
+		let thread = store.thread(1).expect("thread");
+		assert_eq!(thread.len(), 1);
+		assert!(thread[0].read);
+		assert_eq!(thread[0].text, "body of Kite launch plan");
+		assert_eq!(thread[0].id, "m1");
+	}
+
+	#[test]
+	fn a_thread_is_a_row_per_folder_and_its_mailbox_own() {
+		let dir = TempDir::new("threads");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		// One thread with a message in Inbox and one in Sent, and the same thread id in another mailbox.
+		insert_message(&store, 1, 1, "<shared@example.com>", "received", "Kite launch", true);
+		insert_message(&store, 1, 2, "<shared@example.com>", "sent", "Re: Kite launch", false);
+		insert_message(&store, 2, 3, "<shared@example.com>", "received", "Kite launch", true);
+		for (key, mailbox, folder, unread) in [(10, 1, "received", 1), (11, 1, "sent", 0), (12, 2, "received", 1)] {
+			store
+				.conn
+				.execute(
+					"INSERT INTO conversation (key, mailbox_key, thread_id, folder, subject, sender, snippet, latest_at,
+					   message_count, unread_count, starred, has_attachment)
+					 VALUES (?, ?, '<shared@example.com>', ?, 'Kite launch', 'Ada', 'snippet', 1, 1, ?, 0, 0)",
+					params![key, mailbox, folder, unread],
+				)
+				.expect("conversation");
+		}
+		let duplicate = store.conn.execute(
+			"INSERT INTO conversation (mailbox_key, thread_id, folder, subject, sender, snippet, latest_at,
+			   message_count, unread_count, starred, has_attachment)
+			 VALUES (1, '<shared@example.com>', 'sent', '', '', '', 0, 0, 0, 0, 0)",
+			[],
+		);
+		assert!(duplicate.is_err(), "one row per thread, mailbox and folder");
+
+		// The reader shows the thread's messages of its own mailbox, from every folder.
+		assert_eq!(store.thread(10).expect("thread").iter().map(|m| m.key).collect::<Vec<_>>(), vec![1, 2]);
+		assert_eq!(store.thread(12).expect("thread").iter().map(|m| m.key).collect::<Vec<_>>(), vec![3]);
+		// Search lists the row of the folder each match is in.
+		assert_eq!(keys(&store.search("re kite", Some(1), 10).expect("search")), vec![11]);
+		let mut everywhere = keys(&store.search("kite", None, 10).expect("search"));
+		everywhere.sort();
+		assert_eq!(everywhere, vec![10, 11, 12]);
+		// Reading it in one mailbox leaves the other mailbox's copy unread.
+		store.mark_thread_read(11).expect("read");
+		assert_eq!(store.counts().expect("counts").unread(Some(1), Folder::Inbox), 0);
+		assert_eq!(store.counts().expect("counts").unread(Some(2), Folder::Inbox), 1);
+		assert!(store.thread(12).expect("thread").iter().all(|m| !m.read));
+	}
+
+	#[test]
+	fn foreign_keys_hold_and_a_deleted_message_leaves_search() {
+		let dir = TempDir::new("delete");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		insert_thread(&store, 1, "Kite launch plan", true);
+		insert_thread(&store, 2, "Kite invoice", false);
+		let orphan = store.conn.execute(
+			"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
+			   subject, snippet, received_at, read, starred, has_attachment)
+			 VALUES (9, 'm9', 99, '<t9>', 'received', 'inbound', '', '', '', '', '', 0, 0, 0, 0)",
+			[],
+		);
+		assert!(orphan.is_err(), "a message needs its mailbox");
+
+		store.conn.execute("DELETE FROM message WHERE key = 1", []).expect("delete");
+		assert_eq!(keys(&store.search("kite", None, 10).expect("search")), vec![2]);
+		let bodies: i64 = store.conn.query_row("SELECT count(*) FROM body", [], |row| row.get(0)).expect("bodies");
+		assert_eq!(bodies, 1, "the body goes with its message");
+
+		// contentless_delete: a row is replaced by its rowid alone, as a sync updates a message.
+		store
+			.conn
+			.execute(
+				"INSERT OR REPLACE INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
+				 VALUES (2, 'Receipt', 'Ada', 'ada@example.net', 'snippet', 'paid')",
+				[],
+			)
+			.expect("replace");
+		assert!(store.search("invoice", None, 10).expect("search").is_empty());
+		assert_eq!(keys(&store.search("receipt", None, 10).expect("search")), vec![2]);
+
+		// Removing a mailbox takes its mail with it.
+		store.conn.execute("DELETE FROM mailbox WHERE key = 1", []).expect("mailbox");
+		assert_eq!(store.message_count().expect("count"), 0);
+		assert!(store.search("receipt", None, 10).expect("search").is_empty());
+	}
+
+	#[test]
+	fn processes_opening_a_new_database_at_once_migrate_it_once() {
+		let dir = TempDir::new("race");
+		let path = dir.0.join("mail.sqlite");
+		let openers: Vec<_> = (0..6)
+			.map(|_| {
+				let path = path.clone();
+				std::thread::spawn(move || Store::open(&path, false).map(|store| store.schema_version()))
+			})
+			.collect();
+		for opener in openers {
+			let version = opener.join().expect("thread").expect("open").expect("version");
+			assert_eq!(version, schema::latest_version());
+		}
+	}
+
+	#[test]
+	fn newer_matches_in_another_mailbox_do_not_crowd_out_one_mailboxs_results() {
+		let dir = TempDir::new("scoped");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		insert_thread_in(&store, 1, 1, "needle one", false);
+		for id in 2..=2_002 {
+			insert_thread_in(&store, 2, id, "needle many", false);
+		}
+		for mode in [SearchMode::Shared, SearchMode::Fast] {
+			let hits = store.search_with(mode, "needle", Some(1), 10).expect("search");
+			assert_eq!(keys(&hits), vec![1], "{mode:?}");
+		}
+	}
+}

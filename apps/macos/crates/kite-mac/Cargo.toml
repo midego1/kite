@@ -1,0 +1,18 @@
+[package]
+name = "kite-mac"
+description = "The Kite macOS app's native glue (objc2): WKWebView and the Keychain behind the Platform trait, with an in-memory stand-in for tests on Linux"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+security-framework = "3"
+
+[lints]
+workspace = true

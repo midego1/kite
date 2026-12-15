@@ -1,0 +1,53 @@
+# cargo-deny for the Kite macOS app (docs/macos-app/PLAN.md, section 1.3): every crate's licence must fit Kite's
+# AGPL-3.0, advisories are checked, and crates come only from crates.io and the git repositories listed below. CI's
+# first layer runs `cargo deny check`.
+
+[graph]
+# The app ships for Apple silicon; the core also builds and tests on Linux.
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+
+[licenses]
+# Permissive licences and MPL-2.0 (file-level copyleft) fit AGPL-3.0. Nothing GPL is on the list on purpose: Zed's
+# application crates are GPL-3.0-or-later, and pulling one in by accident (instead of GPUI's Apache-2.0 crates)
+# should stop the build until someone decides.
+allow = [
+	"0BSD",
+	"Apache-2.0",
+	"Apache-2.0 WITH LLVM-exception",
+	"BSD-2-Clause",
+	"BSD-3-Clause",
+	"BSL-1.0",
+	"CC0-1.0",
+	"ISC",
+	"MIT",
+	"MPL-2.0",
+	"Unicode-3.0",
+	"Unlicense",
+	"Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Our own crates are not published; their licence (AGPL-3.0-only) is the project's.
+ignore = true
+
+[advisories]
+# Vulnerabilities always fail. Unmaintained crates fail only when we depend on them directly: GPUI's tree is Zed's
+# to keep, and a GPUI bump is where that is looked at again.
+unmaintained = "workspace"
+yanked = "deny"
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# GPUI and the forks Zed pins (font-kit, and on Linux wgpu, xim-rs and oo7).
+allow-git = [
+	"https://github.com/zed-industries/zed",
+	"https://github.com/zed-industries/font-kit",
+	"https://github.com/zed-industries/oo7",
+	"https://github.com/zed-industries/xim-rs.git",
+	"https://github.com/gfx-rs/wgpu",
+]

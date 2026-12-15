@@ -14,6 +14,7 @@ import {
 	STYLE_ESCAPE,
 	styleProblems,
 } from "../scripts/changelog-fragments.mjs";
+import { changedFiles, onlyMacApp } from "../scripts/changed-areas.mjs";
 import {
 	changelogSection,
 	checkPullRequest,
@@ -195,6 +196,31 @@ test("a feature pull request without a fragment needs the no-changelog label", (
 	assert.match(checkPullRequest(missing).join("\n"), /add a fragment in changelog\.d/);
 	assert.deepEqual(checkPullRequest({ ...missing, labels: ["no-changelog"] }), []);
 	assert.deepEqual(checkPullRequest({ ...missing, labels: ["no-changelog"], fragments: [] }), []);
+});
+
+test("a pull request that only changes the Mac app needs no fragment, but still leaves VERSION alone", () => {
+	const macApp = { ...feature, changedFragments: [], macAppOnly: true };
+	assert.deepEqual(checkPullRequest(macApp), []);
+	assert.match(checkPullRequest({ ...macApp, headVersion: "2026.10.28.0" }).join("\n"), /VERSION changed/);
+});
+
+test("only files under apps/macos and its workflow count as the Mac app's", () => {
+	assert.equal(onlyMacApp(["apps/macos/app/src/main.rs", ".github/workflows/macos.yml"]), true);
+	assert.equal(onlyMacApp(["apps/macos/README.md", "src/app/glass.css"]), false);
+	assert.equal(onlyMacApp(["apps/macos-gpui-spike/README.md"]), false);
+	assert.equal(onlyMacApp([".github/workflows/ci.yml"]), false);
+	assert.equal(onlyMacApp([]), false);
+});
+
+test("a file moved into apps/macos counts with its old path too", () => {
+	const calls = [];
+	const git = (...args) => {
+		calls.push(args);
+		return "src/components/messages/label-colors-utils.ts\napps/macos/label-colors-utils.ts\n";
+	};
+	const files = changedFiles(git, "base");
+	assert.ok(calls[0].includes("--no-renames"));
+	assert.equal(onlyMacApp(files), false);
 });
 
 test("a feature pull request may not bump VERSION, write under Unreleased or add a broken fragment", () => {

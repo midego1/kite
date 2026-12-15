@@ -1,0 +1,6 @@
+/target/
+/dist/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+timings.csv

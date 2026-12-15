@@ -17,6 +17,9 @@ const eslintConfig = [
 			"deploy/**/node_modules/**",
 			// The inbox design proof of concept: static reference files, not app code.
 			"docs/kite-inbox/**",
+			// The Mac app: a pull request that touches only it skips the web checks, so they must not read it;
+			// macos.yml lints it with these rules instead (scripts/quality/mac-app-check.mjs).
+			"apps/macos/**",
 			"cloudflare-env.d.ts",
 			"next-env.d.ts",
 		],

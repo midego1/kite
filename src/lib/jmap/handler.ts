@@ -1,6 +1,10 @@
 import { getDb } from "@/db";
 import { getContentDisposition } from "@/lib/http/content-disposition-utils";
 import { authenticateApiRequest, hasScope } from "@/lib/api/key-auth";
+import type { ApiAuthResult } from "@/lib/api/key-auth-types";
+import { authenticateAppToken, bearerAppToken } from "@/lib/api/app-token";
+import { appAuthenticateHeader, oauthIssuer } from "@/lib/mcp/oauth/utils";
+import { jmapCallerMay } from "./app-scope-utils";
 import { LIMITS } from "./constants";
 import { corsHeaders, JmapError, problemResponse } from "./errors";
 import { readBlob, storeUpload } from "./blobs";
@@ -30,19 +34,8 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	}
 	if (!path.startsWith("/jmap/")) return null;
 
-	const auth = await authenticateApiRequest(env, request);
-	if (!auth) {
-		return new Response(JSON.stringify({ error: "Unauthorized" }), {
-			status: 401,
-			headers: { ...JSON_HEADERS, "WWW-Authenticate": 'Basic realm="Kite JMAP", Bearer' },
-		});
-	}
-	if (!hasScope(auth.scopes, "jmap")) {
-		return new Response(JSON.stringify({ error: "This API key does not have the jmap scope" }), {
-			status: 403,
-			headers: JSON_HEADERS,
-		});
-	}
+	const auth = await authenticateJmap(request, env);
+	if (auth instanceof Response) return auth;
 	const ctx: JmapContext = {
 		env,
 		db: getDb(env),
@@ -103,6 +96,9 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	if (upload && request.method === "POST") {
 		if (decodeURIComponent(upload[1]) !== ctx.accountId)
 			return problemResponse("accountNotFound", 404, "Unknown account");
+		// Uploads become draft attachments or imported drafts: writing mail, which an app needs `mail:send` for.
+		if (!jmapCallerMay(ctx.auth, "mail:send"))
+			return problemResponse("forbidden", 403, "This app was not allowed mail:send");
 		const type = request.headers.get("content-type") || "application/octet-stream";
 		const disposition = request.headers.get("content-disposition") ?? "";
 		const name = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)?.[1] ?? null;
@@ -116,6 +112,32 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	}
 
 	return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: JSON_HEADERS });
+}
+
+/**
+ * The caller of a JMAP request, or the 401 or 403 to answer. An OAuth access token (`kite_at_…`) is only ever an app
+ * token here and needs `mail:read`; anything else is an API key or app password with the `jmap` scope.
+ */
+async function authenticateJmap(request: Request, env: CloudflareEnv): Promise<ApiAuthResult | Response> {
+	const appToken = bearerAppToken(request);
+	const auth = appToken
+		? await authenticateAppToken(env, request, appToken)
+		: await authenticateApiRequest(env, request);
+	if (!auth) {
+		// RFC 9728 §5.1: a native app finds the app resource's metadata, and from it Kite's authorization server.
+		const bearer = appAuthenticateHeader(oauthIssuer(env.APP_URL, request.url), appToken ? "invalid_token" : null);
+		return new Response(JSON.stringify({ error: "Unauthorized" }), {
+			status: 401,
+			headers: { ...JSON_HEADERS, "WWW-Authenticate": `Basic realm="Kite JMAP", ${bearer}` },
+		});
+	}
+	if (auth.app ? !jmapCallerMay(auth, "mail:read") : !hasScope(auth.scopes, "jmap")) {
+		return new Response(JSON.stringify({ error: "This API key does not have the jmap scope" }), {
+			status: 403,
+			headers: JSON_HEADERS,
+		});
+	}
+	return auth;
 }
 
 /**

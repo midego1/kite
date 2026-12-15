@@ -65,6 +65,7 @@ test("Settings holds the Account, Mail, Integrations, Data and Help groups, and 
 		"/settings/app-passwords",
 		"/settings/api-keys",
 		"/settings/mcp-apps",
+		"/settings/apps",
 	]);
 	for (const href of hrefs(settingsNavSections)) assert.match(href, /^\/settings\//);
 });

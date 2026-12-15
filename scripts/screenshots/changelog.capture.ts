@@ -422,6 +422,67 @@ async function connectDemoMcpApp(name: string): Promise<void> {
 	await session.dispose();
 }
 
+/** A demo native app's registration and its authorization request for the app resource, with a private-use redirect. */
+async function demoAppAuthorization(name: string): Promise<{ query: URLSearchParams; verifier: string }> {
+	const api = await apiContext();
+	const redirect = "net.midego.kite:/oauth";
+	const registered = await api.post("/api/oauth/register", {
+		headers: { Origin: "" },
+		data: { client_name: name, redirect_uris: [redirect] },
+	});
+	expect(registered.status(), await registered.text()).toBe(201);
+	const { client_id } = (await registered.json()) as { client_id: string };
+	const metadata = (await (await api.get("/.well-known/oauth-protected-resource/app")).json()) as { resource: string };
+	await api.dispose();
+	const verifier = randomBytes(32).toString("base64url");
+	const query = new URLSearchParams({
+		response_type: "code",
+		client_id,
+		redirect_uri: redirect,
+		code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+		code_challenge_method: "S256",
+		state: randomBytes(8).toString("hex"),
+		resource: metadata.resource,
+	});
+	return { query, verifier };
+}
+
+/** Signs a demo native app in for the demo admin once, through the same consent and token routes the app uses. */
+async function connectDemoApp(name: string): Promise<void> {
+	const session = await apiContext(STORAGE_STATE);
+	const { apps } = (await (await session.get("/api/oauth/grants?kind=app")).json()) as {
+		apps: { clientName: string }[];
+	};
+	if (apps.some((app) => app.clientName === name)) return session.dispose();
+	const { query, verifier } = await demoAppAuthorization(name);
+	await confirmIdentity(session);
+	const decided = await session.post("/api/oauth/authorize", {
+		data: { params: Object.fromEntries(query), decision: "allow", scopes: ["mail:read", "mail:organize", "mail:send"] },
+	});
+	expect(decided.ok(), await decided.text()).toBe(true);
+	const { redirectTo } = (await decided.json()) as { redirectTo: string };
+	const exchanged = await session.post("/api/oauth/token", {
+		headers: { Origin: "" },
+		form: {
+			grant_type: "authorization_code",
+			code: new URL(redirectTo).searchParams.get("code")!,
+			client_id: query.get("client_id")!,
+			redirect_uri: query.get("redirect_uri")!,
+			code_verifier: verifier,
+			resource: query.get("resource")!,
+		},
+	});
+	expect(exchanged.ok(), await exchanged.text()).toBe(true);
+	// One request with the token, so the list shows when it was last used.
+	const { access_token } = (await exchanged.json()) as { access_token: string };
+	const app = await apiContext();
+	expect((await app.get("/jmap/session", { headers: { Authorization: `Bearer ${access_token}`, Origin: "" } })).ok()).toBe(
+		true,
+	);
+	await app.dispose();
+	await session.dispose();
+}
+
 /** Two demo notes on the launch-plan thread (added once), then that thread open in the reader. */
 async function openConversationNotes(page: Page): Promise<Page> {
 	const api = await apiContext(STORAGE_STATE);
@@ -799,6 +860,28 @@ const SHOTS: Shot[] = [
 			await page.goto(`/drive/m/${id}`);
 			await expect(page.getByRole("heading", { level: 1, name: WEBDAV_LABEL })).toBeVisible();
 			await expect(page.locator('[data-drive-item="Team photo.jpg"]')).toBeVisible();
+			return page;
+		},
+	},
+	{
+		// Sign-in for native apps: the consent screen Kite for Mac opens, every permission ticked and reading required.
+		name: "2026-12-15-app-sign-in-consent-light",
+		viewport: { width: 1280, height: 1000 },
+		open: async (page) => {
+			const { query } = await demoAppAuthorization("Kite for Mac");
+			await page.goto(`/oauth/authorize?${query}`);
+			await expect(page.getByRole("heading", { name: "Sign in to Kite in Kite for Mac?" })).toBeVisible();
+			return page.locator("main");
+		},
+	},
+	{
+		// Settings → Apps and devices with Kite for Mac signed in.
+		name: "2026-12-15-apps-and-devices-light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await connectDemoApp("Kite for Mac");
+			await page.goto("/settings/apps");
+			await expect(page.locator("[data-signed-in-app]").filter({ hasText: "Kite for Mac" })).toBeVisible();
 			return page;
 		},
 	},

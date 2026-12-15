@@ -1,13 +1,16 @@
 import { allKeyScopes, scopeDeclarations } from "@/lib/modules/key-scope-utils";
 import { MODULE_MANIFESTS } from "@/lib/modules/registry";
 import { isMcpOAuthPending } from "./store";
-import { OAuthError, OAUTH_MAX_BODY_BYTES } from "./utils";
+import { APP_OAUTH_SCOPES, OAuthError, OAUTH_MAX_BODY_BYTES } from "./utils";
 
 /**
  * The scopes an OAuth client may ask for: the MCP key scopes, core and every module's whether it is on or off, as
  * for keys. Administrative scopes are never offered over OAuth.
  */
 export const OAUTH_SUPPORTED_SCOPES: readonly string[] = allKeyScopes(scopeDeclarations(MODULE_MANIFESTS), "mcp");
+
+/** Every scope the authorization server knows, for its metadata: the MCP ones, then the app ones. */
+export const OAUTH_SERVER_SCOPES: readonly string[] = [...OAUTH_SUPPORTED_SCOPES, ...APP_OAUTH_SCOPES];
 
 /**
  * Registration, token and revocation take no cookie, so browser-based MCP clients (MCP Inspector) may call them from

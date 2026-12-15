@@ -6,12 +6,15 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { mcpScopeOption, scopesNeedMailboxes } from "@/components/settings/api-keys-settings-utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { appScopeOption } from "./app-scope-utils";
 import type { McpConsentDetails } from "./mcp-consent-types";
 import { decideConsent, loadConsent, toggled } from "./mcp-consent-utils";
 
 /**
- * The consent screen of an MCP app signing in with OAuth: who asks, where the browser goes back to, and the
- * permissions and mailboxes to grant, of which only reading is ticked. Nothing is granted until **Allow**.
+ * The consent screen of an app signing in with OAuth: who asks, where the browser goes back to, and what to grant.
+ * An MCP client gets the permissions and mailboxes to choose, of which only reading is ticked. A native mail app
+ * (`resource` `app`) signs in to all the mail the person can open, with what it asked for ticked and reading required.
+ * Nothing is granted until **Allow**.
  */
 export function McpConsent({ query }: { query: string }) {
 	const [details, setDetails] = useState<McpConsentDetails | null>(null);
@@ -76,17 +79,28 @@ export function McpConsent({ query }: { query: string }) {
 				<p className="text-sm text-neutral-500">Loading…</p>
 			</AuthShell>
 		);
-	const needsMailbox = scopesNeedMailboxes("mcp", scopes);
-	const canAllow = !busy && scopes.length > 0 && (!needsMailbox || mailboxIds.length > 0);
+	const isApp = details.resource === "app";
+	const needsMailbox = !isApp && scopesNeedMailboxes("mcp", scopes);
+	const required = details.required ?? [];
+	const canAllow =
+		!busy &&
+		scopes.length > 0 &&
+		required.every((scope) => scopes.includes(scope)) &&
+		(!needsMailbox || mailboxIds.length > 0);
+	const returnsTo = <strong className="break-all text-neutral-900">{details.client.redirectHost}</strong>;
 	return (
 		<AuthShell
 			icon={PlugZap}
-			title={`Allow ${details.client.name} to use Kite?`}
+			title={isApp ? `Sign in to Kite in ${details.client.name}?` : `Allow ${details.client.name} to use Kite?`}
 			description={
-				<>
-					The app will act as you through MCP with the permissions you choose. It returns to{" "}
-					<strong className="break-all text-neutral-900">{details.client.redirectHost}</strong>.
-				</>
+				isApp ? (
+					<>
+						The app will reach all the mail you can open in Kite, with the permissions you choose. It returns to{" "}
+						{details.client.nativeApp ? <>the app {returnsTo}</> : returnsTo} on this device.
+					</>
+				) : (
+					<>The app will act as you through MCP with the permissions you choose. It returns to {returnsTo}.</>
+				)
 			}
 		>
 			<div className="space-y-5">
@@ -96,12 +110,12 @@ export function McpConsent({ query }: { query: string }) {
 				<fieldset className="space-y-2">
 					<legend className="text-sm font-medium">Permissions</legend>
 					{details.scopes.map((scope) => {
-						const option = mcpScopeOption(scope);
+						const option = isApp ? appScopeOption(scope) : mcpScopeOption(scope);
 						return (
 							<label key={scope} className="flex items-start gap-3 py-1 text-sm">
 								<Checkbox
 									checked={scopes.includes(scope)}
-									disabled={busy}
+									disabled={busy || required.includes(scope)}
 									onChange={(event) => setScopes((current) => toggled(current, scope, event.target.checked))}
 								/>
 								<span>
@@ -132,7 +146,9 @@ export function McpConsent({ query }: { query: string }) {
 					</fieldset>
 				)}
 				<p className="text-xs text-neutral-500">
-					Sending still needs your confirmation in Kite. You can revoke its access any time under Settings → MCP apps.
+					{isApp
+						? "You can sign the app out any time under Settings → Apps and devices; changing your password signs it out too."
+						: "Sending still needs your confirmation in Kite. You can revoke its access any time under Settings → MCP apps."}
 				</p>
 				{error && (
 					<p role="alert" className="auth-error-text text-sm text-red-600">

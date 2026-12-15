@@ -24,6 +24,41 @@ test("API route files do not use requireUser, which throws a 500 for unauthentic
 	assert.deepEqual(offenders, [], `use requireSessionUser or requireSessionAdmin in: ${offenders.join(", ")}`);
 });
 
+/**
+ * The REST routes a native app's OAuth token may call besides JMAP (B1 of the macOS plan), each with the app scope it
+ * needs. Adding a route here widens what every signed-in app can reach, so it is a deliberate, reviewed change.
+ */
+const APP_TOKEN_ROUTES = new Map([["src/app/api/remote-images/route.ts", "mail:read"]]);
+
+test("only the listed routes take an app token, each with its scope, and only for reading", () => {
+	const files = routeFiles(API_ROOT);
+	const users = files
+		.filter((file) => /\brequireSessionOrAppUser\b/.test(readFileSync(file, "utf8")))
+		.map((file) => path.relative(process.cwd(), file).split(path.sep).join("/"))
+		.sort();
+	assert.deepEqual(users, [...APP_TOKEN_ROUTES.keys()].sort(), "update APP_TOKEN_ROUTES with the route and its scope");
+	for (const [file, scope] of APP_TOKEN_ROUTES) {
+		const source = readFileSync(file, "utf8");
+		assert.ok(source.includes(`requireSessionOrAppUser(env, request, "${scope}")`), `${file} asks for ${scope}`);
+		// An app token skips the session's origin check, so these routes must not change anything.
+		assert.doesNotMatch(source, /export (async )?function (POST|PUT|PATCH|DELETE)\b/, `${file} only reads`);
+	}
+	// Nothing else may read an app token: it goes through this guard, the JMAP handler or the app token module itself.
+	const readers = [...listSources("src")]
+		.filter((file) => /\bauthenticateAppToken\b/.test(readFileSync(file, "utf8")))
+		.map((file) => path.relative(process.cwd(), file).split(path.sep).join("/"))
+		.sort();
+	assert.deepEqual(readers, ["src/lib/api/app-token.ts", "src/lib/api/auth.ts", "src/lib/jmap/handler.ts"]);
+});
+
+function* listSources(dir) {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) yield* listSources(full);
+		else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) yield full;
+	}
+}
+
 test("requireSessionAdmin is exported from the shared session auth module", () => {
 	const source = readFileSync("src/lib/api/auth.ts", "utf8");
 	assert.match(source, /export async function requireSessionAdmin\(/);

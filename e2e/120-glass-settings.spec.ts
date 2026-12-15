@@ -86,6 +86,7 @@ const PAGES = [
 	["/settings/app-passwords", "App passwords"],
 	["/settings/api-keys", "API keys"],
 	["/settings/mcp-apps", "MCP apps"],
+	["/settings/apps", "Apps and devices"],
 	["/settings/import", "Import"],
 	["/settings/export", "Export"],
 	["/settings/about", "Help & about"],

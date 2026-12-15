@@ -1,7 +1,8 @@
 /**
- * MCP over OAuth 2.1, the pure parts: lifetimes and limits, redirect URI and registration checks (RFC 7591, RFC 8252),
- * PKCE S256 (RFC 7636), token generation and hashing, the resource indicator (RFC 8707), the authorization request's
- * validation, and the metadata documents (RFC 8414, RFC 9728). Nothing here reads the database.
+ * OAuth 2.1 for MCP clients and native apps, the pure parts: lifetimes and limits, redirect URI and registration checks
+ * (RFC 7591, RFC 8252), PKCE S256 (RFC 7636), token generation and hashing, the two resources a token can be bound to
+ * (RFC 8707: `/mcp`, and `/app` for Kite's own apps), the authorization request's validation, and the metadata
+ * documents (RFC 8414, RFC 9728). Nothing here reads the database.
  */
 
 /** Access tokens live an hour; the client refreshes them. */
@@ -43,6 +44,27 @@ export const OAUTH_CLIENT_ID_PREFIX = "mcpc_";
 /** @public Exercised by the unit tests. The scope the consent screen ticks by default when the client asks for it: reading, never writing. */
 export const OAUTH_DEFAULT_SCOPE = "mcp:read";
 
+/**
+ * The scopes of the app resource (`/app`): what a native mail app such as Kite for macOS may do through JMAP and the
+ * few REST routes that take an app token. Reading is part of every app grant.
+ */
+export const APP_OAUTH_SCOPES = ["mail:read", "mail:organize", "mail:send"] as const;
+export type AppOAuthScope = (typeof APP_OAUTH_SCOPES)[number];
+export const APP_OAUTH_READ_SCOPE: AppOAuthScope = "mail:read";
+
+/** @public Exercised by the unit tests. Whether `value` is one of the app scopes. */
+export function isAppOAuthScope(value: unknown): value is AppOAuthScope {
+	return typeof value === "string" && (APP_OAUTH_SCOPES as readonly string[]).includes(value);
+}
+
+/** @public Exercised by the unit tests. Scopes an app grant may hold: app scopes only, reading among them. */
+export function isAppScopeSet(scopes: readonly string[]): boolean {
+	return scopes.length > 0 && scopes.every(isAppOAuthScope) && scopes.includes(APP_OAUTH_READ_SCOPE);
+}
+
+/** Which protected resource a token is for: the MCP endpoint, or Kite's own apps (JMAP and a few REST routes). */
+export type OAuthResourceKind = "mcp" | "app";
+
 export type OAuthClient = { id: string; name: string; redirectUris: string[] };
 
 export type OAuthErrorCode =
@@ -77,15 +99,43 @@ export function isLoopbackHost(hostname: string): boolean {
 	return LOOPBACK_HOSTS.has(hostname.toLowerCase());
 }
 
-/**
- * @public Exercised by the unit tests. A redirect URI a client may register: https anywhere, or http on a loopback host only (RFC 8252 §7.3, §8.3), with
- * no user info and no fragment (RFC 6749 §3.1.2). It is stored as given and later matched character for character,
- * so `http://127.0.0.1:3000/cb` and `http://127.0.0.1:3000/cb/` are different URIs. Private-use schemes are refused.
- */
-export function isAllowedRedirectUri(value: unknown): value is string {
+/** A URI Kite will store and compare as a string: bounded, without whitespace, control characters or a fragment. */
+function isPlainUriString(value: unknown): value is string {
 	if (typeof value !== "string" || value.length === 0 || value.length > OAUTH_MAX_REDIRECT_URI_LENGTH) return false;
 	// No whitespace or control characters anywhere: the URI is compared and rebuilt as a string.
-	if (/[\s\u0000-\u001f\u007f]/.test(value) || value.includes("#")) return false;
+	return !/[\s\u0000-\u001f\u007f]/.test(value) && !value.includes("#");
+}
+
+/**
+ * A private-use scheme in reverse-DNS form, as RFC 8252 §7.1 asks of a native app: lower case, at least two labels
+ * (`net.midego.kite`), so `javascript`, `data`, `file` and every other single-word scheme can never be one.
+ */
+const PRIVATE_USE_SCHEME = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)+$/;
+
+/**
+ * @public Exercised by the unit tests. A private-use redirect URI of a native app (RFC 8252 §7.1): a reverse-DNS
+ * scheme followed by `:/` and a path, with no authority (`net.midego.kite:/oauth`, never `net.midego.kite://host/`),
+ * no query, user info or fragment. Such a scheme is not exclusive to one app, which is why PKCE is always required.
+ */
+export function isPrivateUseRedirectUri(value: unknown): value is string {
+	if (!isPlainUriString(value)) return false;
+	const colon = value.indexOf(":");
+	if (colon <= 0 || !PRIVATE_USE_SCHEME.test(value.slice(0, colon))) return false;
+	const rest = value.slice(colon + 1);
+	if (!rest.startsWith("/") || rest.startsWith("//") || rest.includes("?") || rest.includes("\\")) return false;
+	return /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(rest);
+}
+
+/**
+ * @public Exercised by the unit tests. A redirect URI a client may register: https anywhere, http on a loopback host
+ * only (RFC 8252 §7.3, §8.3), or a native app's private-use URI (`isPrivateUseRedirectUri`, RFC 8252 §7.1), with no
+ * user info and no fragment (RFC 6749 §3.1.2). It is stored as given and later matched character for character, so
+ * `http://127.0.0.1:3000/cb` and `http://127.0.0.1:3000/cb/` are different URIs. Which of them a resource accepts is
+ * `redirectUriAllowedFor`.
+ */
+export function isAllowedRedirectUri(value: unknown): value is string {
+	if (!isPlainUriString(value)) return false;
+	if (isPrivateUseRedirectUri(value)) return true;
 	let url: URL;
 	try {
 		url = new URL(value);
@@ -95,6 +145,28 @@ export function isAllowedRedirectUri(value: unknown): value is string {
 	if (url.username || url.password || !url.hostname) return false;
 	if (url.protocol === "https:") return true;
 	return url.protocol === "http:" && isLoopbackHost(url.hostname);
+}
+
+/** @public Exercised by the unit tests. Whether `value` is an http redirect URI on a loopback host (RFC 8252 §7.3). */
+export function isLoopbackRedirectUri(value: string): boolean {
+	try {
+		const url = new URL(value);
+		return url.protocol === "http:" && isLoopbackHost(url.hostname);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * @public Exercised by the unit tests. The redirect URIs each resource accepts. MCP clients keep exactly the rule they
+ * always had: https or loopback http, never a private-use scheme. The app resource is for native apps only (RFC 8252):
+ * a private-use scheme or loopback http, so a web page can never be handed a token for a whole mailbox through a
+ * redirect to its own site.
+ */
+export function redirectUriAllowedFor(kind: OAuthResourceKind, uri: string): boolean {
+	if (!isAllowedRedirectUri(uri)) return false;
+	if (kind === "mcp") return !isPrivateUseRedirectUri(uri);
+	return isPrivateUseRedirectUri(uri) || isLoopbackRedirectUri(uri);
 }
 
 /**
@@ -120,8 +192,12 @@ export function redirectUriMatches(registered: string, given: string): boolean {
 	}
 }
 
-/** The host a consent screen names for a redirect URI: where the browser is sent back to. */
+/**
+ * The host a consent screen names for a redirect URI: where the browser is sent back to. A private-use URI has no
+ * host, so its scheme names the app (`net.midego.kite`).
+ */
 export function redirectUriHost(value: string): string {
+	if (isPrivateUseRedirectUri(value)) return value.slice(0, value.indexOf(":"));
 	try {
 		return new URL(value).host;
 	} catch {
@@ -156,7 +232,7 @@ export function parseClientRegistration(body: unknown): ClientRegistration {
 		if (!isAllowedRedirectUri(uri))
 			throw new OAuthError(
 				"invalid_redirect_uri",
-				"Redirect URIs must be https, or http on localhost, 127.0.0.1 or [::1], without a fragment",
+				"Redirect URIs must be https, http on localhost, 127.0.0.1 or [::1], or a reverse-DNS private-use scheme such as net.example.app:/oauth, without a fragment",
 			);
 	const method = input.token_endpoint_auth_method;
 	if (method !== undefined && method !== "none")
@@ -211,8 +287,13 @@ export function offeredScopes(requested: readonly string[] | null, supported: re
 	return supported.filter((scope) => requested.includes(scope));
 }
 
-/** Least privilege: only reading is ticked, and only when it is on offer. */
-export function defaultCheckedScopes(offered: readonly string[]): string[] {
+/**
+ * Least privilege for MCP: only reading is ticked, and only when it is on offer. An app (`kind` `app`) is a mail
+ * client the person is signing in to themselves, so what it asked for is ticked; they can untick organizing or
+ * sending, never reading.
+ */
+export function defaultCheckedScopes(offered: readonly string[], kind: OAuthResourceKind = "mcp"): string[] {
+	if (kind === "app") return [...offered];
 	return offered.includes(OAUTH_DEFAULT_SCOPE) ? [OAUTH_DEFAULT_SCOPE] : [];
 }
 
@@ -233,9 +314,43 @@ export function mcpResourceUrl(issuer: string): string {
 	return `${issuer}/mcp`;
 }
 
-/** @public Exercised by the unit tests. The Protected Resource Metadata of `/mcp` (RFC 9728 §3.1: the well-known path with the resource's path after it). */
-export function protectedResourceMetadataUrl(issuer: string): string {
-	return `${issuer}/.well-known/oauth-protected-resource/mcp`;
+/**
+ * The resource of Kite's own apps: one audience for JMAP (`/jmap`), the realtime socket and the few REST routes that
+ * take an app token. It names no endpoint of its own, as RFC 8707 allows.
+ */
+export function appResourceUrl(issuer: string): string {
+	return `${issuer}/app`;
+}
+
+/** The resource URL of a kind. */
+export function resourceUrlOf(kind: OAuthResourceKind, issuer: string): string {
+	return kind === "app" ? appResourceUrl(issuer) : mcpResourceUrl(issuer);
+}
+
+/** @public Exercised by the unit tests. Which kind a stored resource URL is, by its path: `/app` or anything else (`/mcp`). */
+export function resourceKindOf(resource: string): OAuthResourceKind {
+	try {
+		return new URL(resource).pathname === "/app" ? "app" : "mcp";
+	} catch {
+		return "mcp";
+	}
+}
+
+/**
+ * @public Exercised by the unit tests. The Protected Resource Metadata of a resource (RFC 9728 §3.1: the well-known
+ * path with the resource's path after it), `/mcp` unless the app resource is named.
+ */
+export function protectedResourceMetadataUrl(issuer: string, kind: OAuthResourceKind = "mcp"): string {
+	return `${issuer}/.well-known/oauth-protected-resource/${kind}`;
+}
+
+/**
+ * @public Exercised by the unit tests. The resource an authorization request is for. An app asks for `/app` by naming
+ * it in `resource`; anything else, nothing included, is an MCP request, as before there were apps, and
+ * `checkAuthorizationRequest` refuses a `resource` that names neither.
+ */
+export function requestedResourceKind(value: string | null | undefined, issuer: string): OAuthResourceKind {
+	return value && resourceMatches(value, appResourceUrl(issuer)) ? "app" : "mcp";
 }
 
 /**
@@ -305,6 +420,8 @@ export type AuthorizationRequest = {
 	redirectUriSent: boolean;
 	/** The scopes on offer (`offeredScopes`). */
 	scopes: string[];
+	/** Which resource the token will be bound to. */
+	kind: OAuthResourceKind;
 };
 
 export type AuthorizationCheck =
@@ -319,19 +436,29 @@ type ParamReader = { get(name: string): string | null };
 /**
  * Validates an authorization request (RFC 6749 §4.1.1, OAuth 2.1 §4.1.1, RFC 7636, RFC 8707). `client` is the
  * registration `client_id` names, or null. The redirect URI must match a registered one exactly (a loopback one on
- * any port); when the client registered just one, it may be left out.
+ * any port); when the client registered just one, it may be left out. It must also be one `kind`'s resource accepts
+ * (`redirectUriAllowedFor`); a redirect the resource does not accept is shown in Kite, never followed.
  */
 export function checkAuthorizationRequest(
 	params: ParamReader,
 	client: OAuthClient | null,
 	resource: string,
 	supportedScopes: readonly string[],
+	kind: OAuthResourceKind = "mcp",
 ): AuthorizationCheck {
 	if (!client) return { kind: "fatal", message: "This app is not registered with Kite, or its registration expired." };
 	const given = params.get("redirect_uri");
 	const redirectUri = given ?? (client.redirectUris.length === 1 ? client.redirectUris[0] : null);
 	if (!redirectUri || !client.redirectUris.some((registered) => redirectUriMatches(registered, redirectUri)))
 		return { kind: "fatal", message: "The app sent a redirect address it did not register." };
+	if (!redirectUriAllowedFor(kind, redirectUri))
+		return {
+			kind: "fatal",
+			message:
+				kind === "app"
+					? "Only an app on this device can sign in to Kite this way: its redirect address must be a private-use or loopback address."
+					: "This redirect address can only be used by an app signing in to Kite, not by an MCP client.",
+		};
 	const rawState = params.get("state");
 	const state = rawState && rawState.length <= OAUTH_MAX_STATE_LENGTH ? rawState : null;
 	const fail = (error: OAuthErrorCode, description: string): AuthorizationCheck => ({
@@ -348,7 +475,7 @@ export function checkAuthorizationRequest(
 	if (params.get("code_challenge_method") !== "S256")
 		return fail("invalid_request", "code_challenge_method must be S256");
 	if (!resourceMatches(params.get("resource"), resource))
-		return fail("invalid_target", "resource must be this server's MCP endpoint");
+		return fail("invalid_target", "resource must be this server's MCP endpoint or its app resource");
 	const scopes = offeredScopes(parseScopeParam(params.get("scope")), supportedScopes);
 	if (!scopes.length) return fail("invalid_scope", "None of the requested scopes is supported");
 	return {
@@ -361,6 +488,7 @@ export function checkAuthorizationRequest(
 			codeChallenge: challenge,
 			resource,
 			scopes,
+			kind,
 		},
 	};
 }
@@ -372,14 +500,26 @@ export function mcpAuthenticateHeader(issuer: string, invalidToken: boolean): st
 	return `Bearer ${parts.join(", ")}`;
 }
 
-/** RFC 9728 §2. */
-export function protectedResourceMetadata(issuer: string, scopes: readonly string[]) {
+/** The `WWW-Authenticate` challenge of a route that takes an app token (RFC 6750 §3, RFC 9728 §5.1). */
+export function appAuthenticateHeader(
+	issuer: string,
+	error: "invalid_token" | "insufficient_scope" | null,
+	scope?: string,
+): string {
+	const parts = [`resource_metadata="${protectedResourceMetadataUrl(issuer, "app")}"`];
+	if (error) parts.push(`error="${error}"`);
+	if (error === "insufficient_scope" && scope) parts.push(`scope="${scope}"`);
+	return `Bearer ${parts.join(", ")}`;
+}
+
+/** RFC 9728 §2, of `/mcp` unless `kind` names the app resource. */
+export function protectedResourceMetadata(issuer: string, scopes: readonly string[], kind: OAuthResourceKind = "mcp") {
 	return {
-		resource: mcpResourceUrl(issuer),
+		resource: resourceUrlOf(kind, issuer),
 		authorization_servers: [issuer],
 		scopes_supported: [...scopes],
 		bearer_methods_supported: ["header"],
-		resource_name: "Kite",
+		resource_name: kind === "app" ? "Kite apps" : "Kite",
 	};
 }
 

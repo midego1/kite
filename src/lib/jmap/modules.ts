@@ -15,11 +15,12 @@ const declaresJmap = MODULE_CAPABILITIES.some((entry) =>
 );
 
 /**
- * What the modules enabled for the key's user add to this request's session and method table.
+ * What the modules enabled for the key's user add to this request's session and method table; nothing for an app token.
  * With no module declaring JMAP (today's builtin modules) it reads no module state at all.
  */
 export async function loadJmapModules(env: CloudflareEnv, auth: ApiAuthResult): Promise<JmapModuleSurface> {
-	if (!declaresJmap) return NO_JMAP_MODULES;
+	// App tokens get core JMAP only: a module method has no app scope that could cover it.
+	if (!declaresJmap || auth.app) return NO_JMAP_MODULES;
 	const viewer = { userId: auth.user.id, role: auth.user.role, isPrimaryAdmin: auth.user.isPrimaryAdmin };
 	const enabled = await listEnabledModules(env, viewer);
 	const context = buildCallContext({

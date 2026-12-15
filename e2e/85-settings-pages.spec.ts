@@ -16,6 +16,7 @@ const SETTINGS_ROUTES: { path: string; heading: string }[] = [
 	{ path: "/settings/app-passwords", heading: "App passwords" },
 	{ path: "/settings/api-keys", heading: "API keys" },
 	{ path: "/settings/mcp-apps", heading: "MCP apps" },
+	{ path: "/settings/apps", heading: "Apps and devices" },
 	{ path: "/settings/import", heading: "Import" },
 	{ path: "/settings/export", heading: "Export" },
 ];

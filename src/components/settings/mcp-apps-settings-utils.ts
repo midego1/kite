@@ -7,8 +7,11 @@ async function responseData(response: Response): Promise<AppsResponse> {
 	return response.json<AppsResponse>().catch(() => ({}));
 }
 
-export async function loadConnectedMcpApps(): Promise<{ apps: ConnectedMcpApp[]; migrationPending: boolean }> {
-	const response = await authFetch("/api/oauth/grants");
+/** The OAuth connections of one kind: MCP apps, or (`app`) the native apps signed in to Kite. */
+export async function loadConnectedMcpApps(
+	kind: "mcp" | "app" = "mcp",
+): Promise<{ apps: ConnectedMcpApp[]; migrationPending: boolean }> {
+	const response = await authFetch(kind === "app" ? "/api/oauth/grants?kind=app" : "/api/oauth/grants");
 	const data = await responseData(response);
 	if (!response.ok || !data.apps)
 		throw new Error(typeof data.error === "string" ? data.error : "Could not load connected apps");

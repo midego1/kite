@@ -23,6 +23,7 @@ import {
 	identityGet,
 	identitySet,
 } from "./identities";
+import { jmapMethodRefusal } from "./app-scope-utils";
 import { moduleMethodResult } from "./module-utils";
 import { unescapePointerToken } from "./pointer-utils";
 import { getEmailState } from "./state";
@@ -134,6 +135,11 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 		const handler = Object.hasOwn(METHODS, name) ? METHODS[name] : moduleHandler(ctx, name);
 		if (!handler) {
 			responses.push(["error", { type: "unknownMethod" }, callId]);
+			continue;
+		}
+		const refusal = jmapMethodRefusal(ctx.auth, name);
+		if (refusal) {
+			responses.push(["error", refusal, callId]);
 			continue;
 		}
 		try {

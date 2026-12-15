@@ -116,9 +116,9 @@ test("the Node hub delivers a module notice to every open socket of the user onl
 	const registry = new RealtimeHubRegistry();
 	registry.bindEnv({ DB: sessionsDatabase(["session-1", "session-2"]) });
 	const [first, second, other] = [fakeSocket(), fakeSocket(), fakeSocket()];
-	registry.attach("owner", first, "session-1");
-	registry.attach("owner", second, "session-2");
-	registry.attach("someone-else", other, "session-3");
+	registry.attach("owner", first, { kind: "session", key: "session-1", scopes: [] });
+	registry.attach("owner", second, { kind: "session", key: "session-2", scopes: [] });
+	registry.attach("someone-else", other, { kind: "session", key: "session-3", scopes: [] });
 	await notifyUsersOfNewMessage({ REALTIME: registry.namespace() }, ["owner"], NOTICE);
 	for (const socket of [first, second]) {
 		assert.equal(socket.sent.length, 1);
@@ -154,8 +154,8 @@ test("the Node hub closes a socket whose session ended instead of sending to it"
 	const database = sessionsDatabase(["session-1"]);
 	registry.bindEnv({ DB: database });
 	const [live, signedOut] = [fakeSocket(), fakeSocket()];
-	registry.attach("owner", live, "session-1");
-	registry.attach("owner", signedOut, "session-2");
+	registry.attach("owner", live, { kind: "session", key: "session-1", scopes: [] });
+	registry.attach("owner", signedOut, { kind: "session", key: "session-2", scopes: [] });
 	await notifyUsersOfNewMessage({ REALTIME: registry.namespace() }, ["owner"], NOTICE);
 	assert.equal(live.sent.length, 1);
 	assert.deepEqual(signedOut.sent, []);

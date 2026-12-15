@@ -88,33 +88,40 @@ async function runAll() {
 fs.mkdirSync(path.join(outDir, "runs"), { recursive: true });
 const results = await runAll();
 const failed = results.filter((result) => result.code !== 0);
+// process.exitCode, never process.exit: the runs' output above may still be on its way down a pipe, and exiting at once
+// cut the CI log mid-line.
 if (failed.length) {
 	console.error(
 		`App unit tests failed in ${failed.map((result) => result.test).join(", ")}; coverage was not evaluated.`,
 	);
-	process.exit(1);
+	process.exitCode = 1;
+} else {
+	evaluateCoverage(results);
 }
-const lcovText = results.map((result) => fs.readFileSync(result.lcov, "utf8")).join("\n");
-fs.writeFileSync(lcovPath, lcovText);
 
-const measured = parseLcov(lcovText, { root });
-const summary = buildSummary(config, measured);
-fs.writeFileSync(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
+function evaluateCoverage(results) {
+	const lcovText = results.map((result) => fs.readFileSync(result.lcov, "utf8")).join("\n");
+	fs.writeFileSync(lcovPath, lcovText);
 
-const { aggregate } = summary;
-console.log(
-	`\nApp coverage (gated files): lines ${aggregate.lines}%, branches ${aggregate.branches}%, functions ${aggregate.functions}%`,
-);
-for (const entry of summary.files) {
+	const measured = parseLcov(lcovText, { root });
+	const summary = buildSummary(config, measured);
+	fs.writeFileSync(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
+
+	const { aggregate } = summary;
 	console.log(
-		`  ${entry.passed ? "ok  " : "FAIL"} ${entry.file}: lines ${entry.lines}% branches ${entry.branches}% functions ${entry.functions}%`,
+		`\nApp coverage (gated files): lines ${aggregate.lines}%, branches ${aggregate.branches}%, functions ${aggregate.functions}%`,
 	);
-}
-const failures = [
-	...aggregate.failures,
-	...summary.files.flatMap((entry) => entry.failures.map((failure) => `${entry.file}: ${failure}`)),
-];
-if (failures.length) {
-	console.error(`\nCoverage thresholds not met:\n${failures.map((failure) => `  - ${failure}`).join("\n")}`);
-	process.exit(1);
+	for (const entry of summary.files) {
+		console.log(
+			`  ${entry.passed ? "ok  " : "FAIL"} ${entry.file}: lines ${entry.lines}% branches ${entry.branches}% functions ${entry.functions}%`,
+		);
+	}
+	const failures = [
+		...aggregate.failures,
+		...summary.files.flatMap((entry) => entry.failures.map((failure) => `${entry.file}: ${failure}`)),
+	];
+	if (failures.length) {
+		console.error(`\nCoverage thresholds not met:\n${failures.map((failure) => `  - ${failure}`).join("\n")}`);
+		process.exitCode = 1;
+	}
 }

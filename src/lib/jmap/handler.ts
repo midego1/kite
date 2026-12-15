@@ -11,8 +11,7 @@ import { readBlob, storeUpload } from "./blobs";
 import { loadJmapModules } from "./modules";
 import { processRequest, sessionState, validateRequest } from "./processor";
 import { buildSession } from "./session";
-import { getEmailState, getMailboxState } from "./state";
-import { STREAM_RECHECK_MS, streamCredentialCheck } from "./stream-auth";
+import { eventSource } from "./event-source";
 import type { JmapContext } from "./types";
 
 const JSON_HEADERS = {
@@ -109,8 +108,8 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	}
 
 	if (path === "/jmap/eventsource" && request.method === "GET") {
-		// The stream outlives its request: its credential is checked again, cheaply, while it runs.
-		return eventSource(ctx, url, streamCredentialCheck(env, request, auth));
+		// The stream outlives its request: the hub, or the stream itself without one, checks its credential again.
+		return eventSource(env, request, ctx, auth, url);
 	}
 
 	return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: JSON_HEADERS });
@@ -140,92 +139,4 @@ async function authenticateJmap(request: Request, env: CloudflareEnv): Promise<A
 		});
 	}
 	return auth;
-}
-
-/**
- * Server-sent events. Kite has no per-account change log, so the stream
- * sends the current states on connect and again whenever they move, polling
- * every `ping` seconds (default 30, minimum 10) until the client leaves.
- * About once every `STREAM_RECHECK_MS`, on a timer of its own whatever the
- * `ping`, and again before an event when one is due, `stillAuthorized`
- * checks the credential, and the stream ends once it was revoked or expired
- * (an app token after its hour, a revoked sign-in or API key, a disabled
- * account): the client reconnects with a fresh token or not at all.
- */
-function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<boolean>): Response {
-	const ping = Math.max(Number(url.searchParams.get("ping") || 30), 10);
-	const closeAfter = url.searchParams.get("closeafter") === "state";
-	const encoder = new TextEncoder();
-	let last = "";
-	let timer: ReturnType<typeof setTimeout> | null = null;
-	let recheckTimer: ReturnType<typeof setInterval> | null = null;
-	let stopped = false;
-	const clearTimers = () => {
-		if (timer) clearTimeout(timer);
-		if (recheckTimer) clearInterval(recheckTimer);
-	};
-
-	const stream = new ReadableStream<Uint8Array>({
-		async start(controller) {
-			const end = () => {
-				if (stopped) return;
-				stopped = true;
-				clearTimers();
-				controller.close();
-			};
-			let checkedAt = Date.now();
-			let checking: Promise<boolean> | null = null;
-			// At most one check per STREAM_RECHECK_MS, whichever of the two timers asks first; an event due while it
-			// runs waits for its answer.
-			const authorized = (): Promise<boolean> => {
-				if (checking) return checking;
-				if (Date.now() - checkedAt < STREAM_RECHECK_MS) return Promise.resolve(true);
-				checkedAt = Date.now();
-				checking = stillAuthorized().finally(() => {
-					checking = null;
-				});
-				return checking;
-			};
-			const emit = async () => {
-				if (!(await authorized())) return end();
-				const email = await getEmailState(ctx);
-				const mailbox = await getMailboxState(ctx, email);
-				if (stopped) return;
-				const state = `${mailbox}|${email}`;
-				if (state === last) {
-					controller.enqueue(encoder.encode(`event: ping\ndata: {"interval": ${ping}}\n\n`));
-				} else {
-					last = state;
-					const changed = { [ctx.accountId]: { Mailbox: mailbox, Email: email, Thread: email } };
-					controller.enqueue(
-						encoder.encode(`event: state\ndata: ${JSON.stringify({ "@type": "StateChange", changed })}\n\n`),
-					);
-					if (closeAfter) end();
-				}
-				// A failed check or state read ends the stream rather than leaving it open and silent.
-				if (!stopped) timer = setTimeout(() => void emit().catch(end), ping * 1000);
-			};
-			await emit();
-			if (!stopped)
-				recheckTimer = setInterval(
-					() =>
-						void authorized().then((ok) => {
-							if (!ok) end();
-						}, end),
-					STREAM_RECHECK_MS,
-				);
-		},
-		cancel() {
-			stopped = true;
-			clearTimers();
-		},
-	});
-	return new Response(stream, {
-		headers: {
-			"Content-Type": "text/event-stream",
-			"Cache-Control": "no-store",
-			Connection: "keep-alive",
-			...corsHeaders(),
-		},
-	});
 }

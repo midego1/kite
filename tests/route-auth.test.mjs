@@ -90,7 +90,30 @@ function stringEnd(source, start) {
 	const quote = source[start];
 	for (let index = start + 1; index < source.length; index += 1) {
 		if (source[index] === "\\") index += 1;
+		else if (quote === "`" && source.startsWith("${", index)) index = placeholderEnd(source, index + 2) - 1;
 		else if (source[index] === quote) return index + 1;
+	}
+	return source.length;
+}
+
+/**
+ * The index just past the `}` that closes a template placeholder whose code starts at `start`, skipping the strings,
+ * templates and braces inside it, so a template nested in a placeholder does not end the outer one.
+ */
+function placeholderEnd(source, start) {
+	let depth = 0;
+	for (let index = start; index < source.length;) {
+		const char = source[index];
+		if (char === '"' || char === "'" || char === "`") {
+			index = stringEnd(source, index);
+			continue;
+		}
+		if (char === "{") depth += 1;
+		else if (char === "}") {
+			if (depth === 0) return index + 1;
+			depth -= 1;
+		}
+		index += 1;
 	}
 	return source.length;
 }
@@ -113,7 +136,19 @@ function regexEnd(source, start) {
 function startsRegex(source, index) {
 	const before = source.slice(Math.max(0, index - 200), index).trimEnd();
 	if (before === "" || /[(,=:[!&|?{};+\-*%<>~^]$/.test(before)) return true;
+	if (before.endsWith(")")) return closesStatementHead(source, source.lastIndexOf(")", index));
 	return /\b(?:return|typeof|case|in|of|void|yield|await|delete|throw|new|else|do)$/.test(before);
+}
+
+/** Whether the `)` at `close` ends the head of `if`, `while`, `for` or `with`, after which a `/` starts a regex. */
+function closesStatementHead(source, close) {
+	let depth = 0;
+	for (let index = close; index >= 0; index -= 1) {
+		if (source[index] === ")") depth += 1;
+		else if (source[index] === "(" && --depth === 0)
+			return /\b(?:if|while|for|with)\s*$/.test(source.slice(Math.max(0, index - 20), index));
+	}
+	return false;
 }
 
 const blank = (text) => text.replace(/[^\n]/g, " ");
@@ -398,6 +433,18 @@ test("guardCalls finds a guard by name, however the call is written", () => {
 		),
 		[{ guard: "requireDriveUser", app: true, scope: "drive:read", problem: null }],
 	);
+	// A regex right after an `if (…)` head is a regex, a `/` after a call's `)` a division, and a template nested in a
+	// placeholder does not end the outer one: none of them hides the guard call after it.
+	const driveRead = [{ guard: "requireDriveUser", app: true, scope: "drive:read", problem: null }];
+	for (const before of [
+		'if (ok) /"/.test(x);',
+		'while (next()) /\\/"/.exec(y);',
+		"const half = total(a) / 2; const third = total(b) / 3;",
+		'const s = `${`"`}`;',
+		'const t = `a ${`b ${"`"} c`} d`;',
+	])
+		assert.deepEqual(shape(`${before} requireDriveUser(request, { scope: "drive:read" });`), driveRead, before);
+	assert.deepEqual(shape('const u = `${`${await requireDriveUser(request, { scope: "drive:read" })}`}`;'), driveRead);
 });
 
 test("a guard's own module holds no other way in for an app token", () => {
@@ -460,7 +507,7 @@ test("only the listed routes take an app token, every method with its own scope 
 		assert.equal(seen, all, `${file}: every app guard call is inside an exported method`);
 	}
 	// Nothing else may read an app token: it goes through the session-or-app guard, the JMAP handler (and its event
-	// stream's re-check) or the app token module itself.
+	// stream's re-check), the realtime socket's connect check or the app token module itself.
 	const readers = [...listSources("src")]
 		.filter((file) => /\bauthenticateAppToken\b/.test(readFileSync(file, "utf8")))
 		.map(relative)
@@ -470,6 +517,7 @@ test("only the listed routes take an app token, every method with its own scope 
 		"src/lib/api/auth.ts",
 		"src/lib/jmap/handler.ts",
 		"src/lib/jmap/stream-auth.ts",
+		"src/lib/realtime/connect.ts",
 	]);
 	// Calendar and Drive pass the scope they were given on to the one guard and read no token themselves.
 	for (const file of ["src/lib/calendar/api-auth.ts", "src/lib/drive/auth.ts"])

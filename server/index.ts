@@ -6,9 +6,7 @@ import { join, resolve } from "node:path";
 import { parse } from "node:url";
 import next from "next";
 import { WebSocketServer } from "ws";
-import { getUserFromSession } from "@/lib/auth/session";
-import { getSessionTokenFromRequest } from "@/lib/realtime/utils";
-import { realtimeSessionKey } from "@/lib/realtime/sessions";
+import { authorizeRealtimeConnect } from "@/lib/realtime/connect";
 import { hasAdminAccount } from "@/lib/auth/setup";
 import { getAllowedMutationHosts, isAllowedMutationRequest, requiresCsrfCheck } from "@/lib/security/csrf";
 import { isTrustProxyEnabled, resolveClientIp } from "@/lib/security/client-ip";
@@ -168,24 +166,19 @@ async function main() {
 			else socket.destroy();
 			return;
 		}
-		if (!isBrowserRequestAllowed(request, env.APP_URL, true)) {
-			socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
-			socket.destroy();
-			return;
-		}
-		const cookie = request.headers.cookie ?? "";
-		const token = getSessionTokenFromRequest(new Request("http://localhost/", { headers: { cookie } }));
 		void (async () => {
-			const user = await getUserFromSession(env, token);
-			if (!token || !user || user.disabled) {
-				socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+			// A browser's session cookie from this site, or a native app's access token (`authorizeRealtimeConnect`).
+			const caller = await authorizeRealtimeConnect(env, upgradeRequest(request));
+			if (!caller.ok) {
+				const extra = Object.entries(caller.headers ?? {}).map(([name, value]) => `${name}: ${value}\r\n`);
+				const reason = caller.status === 401 ? "Unauthorized" : "Forbidden";
+				socket.write(`HTTP/1.1 ${caller.status} ${reason}\r\n${extra.join("")}\r\n`);
 				socket.destroy();
 				return;
 			}
-			const sessionKey = await realtimeSessionKey(token);
-			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(user.id, ws, sessionKey));
+			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(caller.userId, ws, caller.credential));
 		})().catch((error) => {
-			// A failed session lookup must not leave the socket hanging.
+			// A failed lookup must not leave the socket hanging.
 			console.error("Realtime session lookup failed", error);
 			socket.destroy();
 		});
@@ -222,19 +215,25 @@ async function main() {
 	process.on("SIGINT", shutdown);
 }
 
+/** The upgrade request as a fetch `Request`, with the headers the realtime check reads. */
+function upgradeRequest(request: IncomingMessage): Request {
+	const headers = new Headers();
+	for (const name of ["authorization", "cookie", "host", "origin", "sec-fetch-site"]) {
+		const value = headerValue(request, name);
+		if (value !== null) headers.set(name, value);
+	}
+	return new Request(`http://${headerValue(request, "host") ?? "localhost"}${request.url ?? "/"}`, { headers });
+}
+
 function headerValue(request: IncomingMessage, name: string): string | null {
 	const value = request.headers[name];
 	return Array.isArray(value) ? value.join(", ") : (value ?? null);
 }
 
-/** Same-origin check for mutations and the realtime socket, whose cookie a cross-site page could otherwise ride. */
-function isBrowserRequestAllowed(
-	request: IncomingMessage,
-	appUrl: string | undefined,
-	ignoreAuthorization = false,
-): boolean {
+/** Same-origin check for mutations (the realtime socket has its own, in `authorizeRealtimeConnect`). */
+function isBrowserRequestAllowed(request: IncomingMessage, appUrl: string | undefined): boolean {
 	return isAllowedMutationRequest({
-		authorization: ignoreAuthorization ? null : headerValue(request, "authorization"),
+		authorization: headerValue(request, "authorization"),
 		fetchSite: headerValue(request, "sec-fetch-site"),
 		origin: headerValue(request, "origin"),
 		allowedHosts: getAllowedMutationHosts(headerValue(request, "host"), appUrl),

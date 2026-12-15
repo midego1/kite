@@ -27,11 +27,9 @@ import { processWebhookRetry, type WebhookRetryMessage } from "./src/lib/email/w
 import { processMailboxPurge } from "./src/lib/mailboxes/delete";
 import { isMailboxPurgeMessage } from "./src/lib/mailboxes/delete-utils";
 import { resolveIncomingMail, forwardMessage, NO_ROUTE, NO_ROUTE_REJECT_REASON } from "./src/lib/email/incoming";
-import { getUserFromSession } from "./src/lib/auth/session";
-import { getSessionTokenFromRequest } from "./src/lib/realtime/utils";
-import { realtimeSessionKey } from "./src/lib/realtime/sessions";
+import { authorizeRealtimeConnect } from "./src/lib/realtime/connect";
+import { setRealtimeHeaders } from "./src/lib/realtime/hub-utils";
 import { inboundAttachmentLimitReasonFromRaw } from "./src/lib/email/inbound-attachments";
-import { hasValidSessionMutationOrigin } from "./src/lib/auth/origin";
 import { checkCsrf } from "./src/lib/security/csrf";
 import {
 	buildContentSecurityPolicy,
@@ -125,21 +123,14 @@ async function handleFetch(request: Request, env: CloudflareEnv, ctx: ExecutionC
 		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
 			return new Response("Expected WebSocket upgrade", { status: 426 });
 		}
-		if (!hasValidSessionMutationOrigin(request)) {
-			return new Response("Invalid origin", { status: 403 });
-		}
+		// A browser's session cookie from this site, or a native app's access token (`authorizeRealtimeConnect`).
+		const caller = await authorizeRealtimeConnect(env, request);
+		if (!caller.ok) return new Response(caller.error, { status: caller.status, headers: caller.headers });
 
-		const token = getSessionTokenFromRequest(request);
-		const user = await getUserFromSession(env, token);
-		if (!token || !user || user.disabled) {
-			return new Response("Unauthorized", { status: 401 });
-		}
-
-		const hub = env.REALTIME.getByName(user.id);
+		const hub = env.REALTIME.getByName(caller.userId);
 		const hubRequest = new Request("https://kite-realtime/connect", request);
-		hubRequest.headers.set("X-Kite-Realtime-User", user.id);
-		// The hub checks this session is still live before it sends the socket anything.
-		hubRequest.headers.set("X-Kite-Realtime-Session", await realtimeSessionKey(token));
+		// The hub checks this credential is still live before it sends the socket anything.
+		setRealtimeHeaders(hubRequest.headers, caller.userId, caller.credential);
 		return hub.fetch(hubRequest);
 	}
 

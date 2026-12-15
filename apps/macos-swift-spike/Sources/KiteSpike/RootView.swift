@@ -173,7 +173,7 @@ struct RailView: View {
 				mailboxButton(id: mailbox.id, name: mailbox.name, color: mailbox.color)
 			}
 			Spacer()
-			Text("Spike: local data only. j/k move, Enter opens, V lanes, B scroll bench, H hides the timings.")
+			Text("Spike: local data only. j/k or ↑/↓ move, Enter opens, / searches, V lanes, F search query, B scroll bench, H hides the timings.")
 				.font(.system(size: 11))
 				.foregroundStyle(Color.onDark2)
 				.padding(10)
@@ -337,7 +337,7 @@ struct ReaderPane: View {
 				if !open {
 					VStack(alignment: .leading, spacing: 4) {
 						Text("No message open").font(.system(size: 16, weight: .bold)).foregroundStyle(Color.ink)
-						Text("Use j and k to move through the list and Enter to open.")
+						Text("Use j and k, or the arrows, to move through the list and Enter to open.")
 							.font(.system(size: 13)).foregroundStyle(Color.ink2)
 					}
 					.padding(16)
@@ -363,7 +363,7 @@ struct HUDView: View {
 				row("launch → rows", hud.launchMs, budget: 400)
 				row("open: data", hud.openDataMs, budget: 16)
 				row("open: rendered", hud.openRenderedMs, budget: 50)
-				row("search keystroke", hud.searchMs, budget: 30)
+				row(hud.searchMode == .fast ? "search (fast)" : "search keystroke", hud.searchMs, budget: 30)
 				row("view switch", hud.switchMs, budget: 100)
 				HStack {
 					Text("scroll").frame(width: 120, alignment: .leading)

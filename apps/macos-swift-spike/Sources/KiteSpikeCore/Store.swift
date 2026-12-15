@@ -143,9 +143,14 @@ public final class SpikeStore: @unchecked Sendable {
 	}
 
 	/// Full-text search over subject, sender, snippet and body text (FTS5, prefix match per word, every word required),
-	/// returned as conversations of the scope's mailbox (every folder), newest first.
-	public func search(_ text: String, mailboxId: Int64?, limit: Int = 300) throws -> [ConversationRow] {
-		guard let match = SearchQuery.ftsExpression(text) else { return [] }
+	/// returned as conversations of the scope's mailbox (every folder), newest first. `shared` takes the best 2,000
+	/// matches by `rank` (bm25 scores every match); `fast` the newest 2,000 by rowid and skips one-letter words.
+	public func search(
+		_ text: String, mailboxId: Int64?, limit: Int = 300, mode: SearchMode = .shared
+	) throws -> [ConversationRow] {
+		let expression = mode == .fast ? SearchQuery.ftsExpressionFast(text) : SearchQuery.ftsExpression(text)
+		guard let match = expression else { return [] }
+		let order = mode == .fast ? "rowid DESC" : "rank"
 		return try pool.read { db in
 			let mailboxFilter = mailboxId == nil ? "" : "AND c.mailbox_id = ?"
 			var arguments: StatementArguments = [match]
@@ -159,7 +164,7 @@ public final class SpikeStore: @unchecked Sendable {
 						FROM conversation c
 						WHERE c.id IN (
 						  SELECT m.thread_id FROM message m
-						  WHERE m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY rank LIMIT 2000)
+						  WHERE m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY \(order) LIMIT 2000)
 						) \(mailboxFilter)
 						ORDER BY c.latest_at DESC LIMIT ?
 						"""),

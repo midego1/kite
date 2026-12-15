@@ -74,4 +74,14 @@ public enum SearchQuery {
 		// Quoted, so a word such as "and" or "near" is never read as an operator.
 		return words.prefix(8).map { "\"\($0)\"*" }.joined(separator: " ")
 	}
+
+	/// The faster variant (key F), the same as the GPUI spike's: words of one letter are left out (they are not in the
+	/// prefix index, `prefix = '2 3'`, so a one-letter prefix walks most of the vocabulary), and nothing is searched
+	/// until a word has two letters. Nil while there is nothing worth searching.
+	public static func ftsExpressionFast(_ text: String) -> String? {
+		guard let expression = ftsExpression(text) else { return nil }
+		// A word is quoted and starred, so one letter is four characters: "i"*
+		let words = expression.split(separator: " ").filter { $0.count > 4 }
+		return words.isEmpty ? nil : words.joined(separator: " ")
+	}
 }

@@ -23,7 +23,7 @@ struct MessageTable: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSScrollView {
-		let table = NSTableView()
+		let table = KeyTableView()
 		let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("conversation"))
 		column.resizingMask = .autoresizingMask
 		column.width = 400
@@ -56,6 +56,21 @@ struct MessageTable: NSViewRepresentable {
 
 	func updateNSView(_ nsView: NSScrollView, context: Context) {
 		context.coordinator.bind(source: source)
+	}
+}
+
+/// The conversation table. When it joins a window that has no focus yet (the first launch, or a lane table after
+/// Side by side), it takes the keyboard, so the keys are the list's and not the search field's. The keys themselves
+/// are handled by the app's key monitor (`AppModel.handleKey`), which sees them before any view does.
+final class KeyTableView: NSTableView {
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		guard let window else { return }
+		let responder = window.firstResponder
+		if responder == nil || responder === window {
+			window.initialFirstResponder = self
+			_ = window.makeFirstResponder(self)
+		}
 	}
 }
 
@@ -104,6 +119,8 @@ final class TableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelega
 		guard let table else { return }
 		suppressOpen = true
 		table.reloadData()
+		// A new list has no selection, as in the GPUI spike: Enter then opens its first row.
+		table.deselectAll(nil)
 		suppressOpen = false
 		table.scrollRowToVisible(0)
 		table.layoutSubtreeIfNeeded()
@@ -113,9 +130,12 @@ final class TableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelega
 	// MARK: Keys
 
 	func moveSelection(by delta: Int) {
-		guard let table, let source, source.count > 0 else { return }
+		guard let table, let source else { return }
 		let current = table.selectedRow
-		let next = current < 0 ? 0 : max(0, min(source.count - 1, current + delta))
+		guard
+			let next = KeyBindings.row(
+				after: delta < 0 ? .previous : .next, from: current < 0 ? nil : current, count: source.count)
+		else { return }
 		table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
 		table.scrollRowToVisible(next)
 		if table.window?.firstResponder !== table { _ = table.window?.makeFirstResponder(table) }

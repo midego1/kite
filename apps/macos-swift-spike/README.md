@@ -12,7 +12,24 @@ This branch (`spike/macos-swift`) is never merged. Nothing here talks to a serve
 - **List:** an `NSTableView` (cell reuse, fixed row heights, rows drawn directly, no text-field stacks) inside SwiftUI. It holds every conversation id of the folder (integers) and reads rows by page of 100 by primary key, reading the next pages ahead in the background. Read mark (ring, disc, or eighths for partly read), bold for unread, mailbox swatch and name.
 - **Side by side (lanes):** `V` or the switch shows one lane per mailbox, each its own table, with "N unread" or "All read" in the head. Left and Right move between lanes.
 - **Reader:** one warm `WKWebView`, created right after the first rows are drawn and reused for every conversation. JavaScript off, in-memory storage, and nothing remote loads: the document's Content-Security-Policy refuses every remote URL and a content rule list blocks http(s) as a second line. Earlier messages fold in `<details>`, the newest is open. Clicked links are cancelled.
-- **Keys:** `j`/`k` (and the arrows) move through the list, which opens the conversation in the reader, like a reading pane; `Enter` opens; `V` switches List and Side by side; `B` runs the scroll bench on the focused list; `H` hides the timing panel; `Esc` leaves the search field.
+- **Keys:** the same as the GPUI spike, handled in one place (`KeyBindings` in `KiteSpikeCore`, run by the app's key monitor before any view sees the key, so they work wherever the focus is: the list, the reader or a rail button).
+
+  | Key | Does |
+  |---|---|
+  | `j` or `↓` | next conversation: selects it and opens it in the reader, like a reading pane (from nothing selected, the first) |
+  | `k` or `↑` | previous conversation |
+  | `Enter` | open the selected conversation, or the first one when none is selected |
+  | `V` | switch between List and Side by side |
+  | `←` / `→` | in Side by side, move to the previous or next lane |
+  | `/` (also `⌘F`) | focus the search field |
+  | `Esc` | in the search field: back to the list |
+  | `Enter` | in the search field: back to the list and open the first result |
+  | `F` | switch between the two search queries (below); `KITE_SPIKE_SEARCH=fast` or `scripts/bench.sh --fast-search` starts with the faster one |
+  | `B` | run the scroll bench on the focused list |
+  | `H` | hide or show the timing panel |
+  | `⌘Q` | quit |
+
+  Letters are not case sensitive (`Shift+J` is `j`). `⌘`, `⌃` and `⌥` combinations are left to the system and the menus, and while the search field has the keyboard everything but `Esc` and `Enter` is the field's own (a real text field here: caret, selection, paste and input methods work; `Esc` and `Enter` are left alone while an input method is composing). `⌘F` is the one extra: the Mac's key for search.
 - **Optimistic read:** opening an unread conversation marks it read in the row at once; the write goes to SQLite in the background.
 
 ## The budgets and how each is measured
@@ -78,7 +95,7 @@ The window opens and closes by itself several times; keep your hands off the key
 scripts/bundle.sh && open .build/KiteSpike.app
 ```
 
-Scroll fast with the trackpad, hold `j`, type in the search field, press `V`. Every action adds rows to the log. Then print the table for everything recorded so far:
+Scroll fast with the trackpad, hold `j` or `↓`, press `/` and type a search (`F` for the faster query), press `V`. Every action adds rows to the log. Then print the table for everything recorded so far:
 
 ```bash
 swift run -c release kite-spike-report             # every run in the log
@@ -87,6 +104,10 @@ swift run -c release kite-spike-report --reset     # empty the log
 ```
 
 For a deeper look, open Instruments (Xcode → Open Developer Tool → Instruments), choose **Time Profiler** or **Animation Hitches**, target `KiteSpike.app`, and look at the Points of Interest track.
+
+## Two search queries
+
+`F` switches between the same two queries as the GPUI spike. The default takes the 2,000 best FTS5 matches by `rank` (bm25), then the newest conversations among them. Ranking scores every match, and in this mail almost every match is a one- or two-letter prefix, so the first letters of a search are slow. The faster query takes the newest 2,000 matches by rowid, leaves out one-letter words and waits for a word of two letters before it searches (the list stays as it is until then). Both return the newest conversations first. Timings carry the kind `live` or `auto`, and `live-fast` or `auto-fast` for the faster query.
 
 ## Reading the table
 

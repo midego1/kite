@@ -13,6 +13,15 @@ struct KiteSpikeApp: App {
 		}
 		.defaultSize(width: 1440, height: 900)
 		.windowStyle(.hiddenTitleBar)
+		.commands {
+			// The single keys (j, k, Enter, V, ...) are handled by the key monitor below, because a menu key
+			// equivalent without a modifier would also catch the letters typed into the search field. ⌘F is the
+			// Mac's own key for it; ⌘Q quits from the standard app menu.
+			CommandGroup(after: .textEditing) {
+				Button("Search") { AppModel.shared.focusSearch() }
+					.keyboardShortcut("f", modifiers: .command)
+			}
+		}
 	}
 }
 

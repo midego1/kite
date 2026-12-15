@@ -1,6 +1,7 @@
 import AppKit
 import KiteSpikeCore
 import SwiftUI
+import WebKit
 
 enum LayoutMode: String {
 	case list
@@ -19,6 +20,7 @@ final class HUDState: ObservableObject {
 	@Published var scrollWorstMs: Double?
 	@Published var displayHz: Double = 60
 	@Published var visible = true
+	@Published var searchMode: SearchMode = .shared
 	@Published var note = ""
 }
 
@@ -64,6 +66,8 @@ final class AppModel: ObservableObject {
 	var laneTables: [Int: TableCoordinator] = [:]
 	var focusedLane = 0
 	var searchKind = "live"
+	/// Key F switches it; KITE_SPIKE_SEARCH=fast starts with the faster query, as in the GPUI spike.
+	private(set) var searchMode: SearchMode = .shared
 
 	private var launchRecorded = false
 	private var pendingProbe: (metric: Metric, span: Span, detail: String)?
@@ -74,6 +78,7 @@ final class AppModel: ObservableObject {
 		launchKind = environment["KITE_SPIKE_LAUNCH_KIND"] ?? "manual"
 		autoBench = environment["KITE_SPIKE_AUTOBENCH"] == "1"
 		autoQuit = environment["KITE_SPIKE_AUTOQUIT"] == "1"
+		if environment["KITE_SPIKE_SEARCH"] == "fast" { searchMode = .fast }
 
 		let path = SpikePaths.database.path
 		var opened: SpikeStore?
@@ -90,6 +95,7 @@ final class AppModel: ObservableObject {
 		store = opened
 		listSource = ConversationSource(store: opened, mailboxId: nil)
 		loadError = problem
+		hud.searchMode = searchMode
 
 		// The launch path: two indexed reads, then the first rows are drawn. No network, no counts, no WebKit yet.
 		guard let store = opened else { return }
@@ -138,6 +144,7 @@ final class AppModel: ObservableObject {
 		hud.displayHz = hz
 		TimingLog.shared.record(name: "machine", 0, detail: MachineInfo.summary + ";display_hz=\(Int(hz))")
 		reader.webViewReady = true
+		focusList()
 		_ = WebViewPool.shared
 		if let store {
 			Task.detached(priority: .utility) {
@@ -225,13 +232,16 @@ final class AppModel: ObservableObject {
 		var hits = 0
 		if trimmed.isEmpty {
 			reloadLists()
+		} else if searchMode == .fast && SearchQuery.ftsExpressionFast(trimmed) == nil {
+			// The faster query waits for a word of two letters; the list stays as it is and nothing is measured.
+			return
 		} else if layout == .list {
-			let rows = (try? store.search(trimmed, mailboxId: mailboxFilter)) ?? []
+			let rows = (try? store.search(trimmed, mailboxId: mailboxFilter, mode: searchMode)) ?? []
 			hits = rows.count
 			listSource.replace(ids: rows.map(\.id), rows: rows)
 		} else {
 			for source in laneSources {
-				let rows = (try? store.search(trimmed, mailboxId: source.mailboxId)) ?? []
+				let rows = (try? store.search(trimmed, mailboxId: source.mailboxId, mode: searchMode)) ?? []
 				hits += rows.count
 				source.replace(ids: rows.map(\.id), rows: rows)
 			}
@@ -239,7 +249,8 @@ final class AppModel: ObservableObject {
 		let ms = span.end()
 		if !trimmed.isEmpty {
 			TimingLog.shared.record(
-				.searchKeystroke, ms, detail: "kind=\(searchKind);hits=\(hits);chars=\(trimmed.count);layout=\(layout.rawValue)")
+				.searchKeystroke, ms,
+				detail: "kind=\(searchMode.kind(searchKind));hits=\(hits);chars=\(trimmed.count);layout=\(layout.rawValue)")
 			hud.searchMs = ms
 		}
 	}
@@ -277,48 +288,73 @@ final class AppModel: ObservableObject {
 		layout == .list ? listTable : laneTables[focusedLane]
 	}
 
+	/// Called by the key monitor for every key press in the app, before any view sees it. Returns true when the key
+	/// was ours. The bindings are `KeyBindings` (KiteSpikeCore, unit-tested); this only finds out whether the search
+	/// field has the keyboard and runs the command, which is the same work as the click that would do it.
 	func handleKey(_ event: NSEvent) -> Bool {
-		let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-		if NSApp.keyWindow?.firstResponder is NSText {
-			if event.keyCode == 53 {  // Escape leaves the search field
-				_ = NSApp.keyWindow?.makeFirstResponder(activeTable?.table)
-				return true
-			}
+		let responder = NSApp.keyWindow?.firstResponder
+		let searching = responder is NSText
+		// An input method is composing in the field: Escape and Enter belong to it.
+		if searching, (responder as? NSTextView)?.hasMarkedText() == true { return false }
+		let chord = KeyChord(event)
+		guard let command = KeyBindings.command(for: chord, searching: searching, lanes: layout == .lanes) else {
 			return false
 		}
-		guard flags.isDisjoint(with: [.command, .control, .option]) else { return false }
-		switch event.keyCode {
-		case 36, 76:  // Return, Enter
-			activeTable?.openSelectedOrFirst()
-			return true
-		case 123:  // Left
-			if layout == .lanes { focusLane(focusedLane - 1); return true }
-			return false
-		case 124:  // Right
-			if layout == .lanes { focusLane(focusedLane + 1); return true }
-			return false
-		default:
-			break
-		}
-		switch event.charactersIgnoringModifiers {
-		case "j":
+		perform(command)
+		return true
+	}
+
+	func perform(_ command: KeyCommand) {
+		switch command {
+		case .next:
 			activeTable?.moveSelection(by: 1)
-			return true
-		case "k":
+		case .previous:
 			activeTable?.moveSelection(by: -1)
-			return true
-		case "v":
+		case .open:
+			activeTable?.openSelectedOrFirst()
+		case .toggleLayout:
 			toggleLayout()
-			return true
-		case "b":
+		case .scrollBench:
 			activeTable?.meter.runBench(seconds: 5)
-			return true
-		case "h":
+		case .toggleHUD:
 			hud.visible.toggle()
-			return true
-		default:
-			return false
+		case .toggleSearchMode:
+			searchMode = searchMode.toggled
+			hud.searchMode = searchMode
+		case .focusSearch:
+			focusSearch()
+		case .laneLeft, .laneRight:
+			focusLane(KeyBindings.lane(after: command, from: focusedLane, count: laneSources.count))
+		case .leaveSearch:
+			focusList()
+		case .submitSearch:
+			focusList()
+			activeTable?.openSelectedOrFirst()
 		}
+	}
+
+	/// The list takes the keyboard (the search field gives it up).
+	func focusList() {
+		guard let table = activeTable?.table else { return }
+		_ = (table.window ?? NSApp.keyWindow)?.makeFirstResponder(table)
+	}
+
+	/// `/` and ⌘F: the search field takes the keyboard. The text field is SwiftUI's, so it is found in the view tree
+	/// (a walk of a few dozen views, skipping the tables and the reader, once per press).
+	func focusSearch() {
+		guard let window = NSApp.keyWindow, let root = window.contentView, let field = Self.searchField(in: root) else {
+			return
+		}
+		_ = window.makeFirstResponder(field)
+	}
+
+	private static func searchField(in view: NSView) -> NSTextField? {
+		if view is NSScrollView || view is WKWebView { return nil }
+		if let field = view as? NSTextField, field.isEditable { return field }
+		for subview in view.subviews {
+			if let field = searchField(in: subview) { return field }
+		}
+		return nil
 	}
 
 	func focusLane(_ index: Int) {
@@ -328,5 +364,14 @@ final class AppModel: ObservableObject {
 			_ = NSApp.keyWindow?.makeFirstResponder(table.table)
 			if (table.table?.selectedRow ?? -1) < 0 { table.moveSelection(by: 1) }
 		}
+	}
+}
+
+extension KeyChord {
+	init(_ event: NSEvent) {
+		let flags = event.modifierFlags
+		self.init(
+			keyCode: event.keyCode, characters: event.characters ?? "", command: flags.contains(.command),
+			control: flags.contains(.control), option: flags.contains(.option), shift: flags.contains(.shift))
 	}
 }

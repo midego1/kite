@@ -34,6 +34,9 @@ thread_local! {
 	static LAST_SHOW: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
 	/// How often [`show`] gave a controlled panel the data source itself (for [`report`]).
 	static SOURCED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+	/// What each opening found, in order: the panel's controller after looking for one, and whether the main window
+	/// had to be made key first (for [`report`]).
+	static OPENINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn ns_url(path: &Path) -> Option<Retained<AnyObject>> {
@@ -166,7 +169,15 @@ unsafe fn install_controllers() {
 			window = msg_send![app, keyWindow];
 		}
 		if let Some(window) = window.as_ref() {
-			install_controller(window.class());
+			let class = window.class();
+			install_controller(class);
+			// Key-value observing swaps a window's class for a subclass of it, and back: the class it came from
+			// gets the methods too, so they stay whichever of the two the window has.
+			if class.name().to_bytes().starts_with(b"NSKVONotifying_")
+				&& let Some(base) = class.superclass()
+			{
+				install_controller(base);
+			}
 		}
 	}
 }
@@ -226,6 +237,28 @@ pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
 			// Opening finds the controller (`begin` sets the data source), which reads ITEMS; asking the panel to
 			// look for it first lets `give_source` fill a panel the controller kept from before.
 			let _: () = msg_send![panel, updateController];
+			let mut controller: *mut AnyObject = msg_send![panel, currentController];
+			let found_first = !controller.is_null();
+			if controller.is_null() {
+				// The panel looks from the key window's first responder: start it from the app's own window.
+				let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+				let window: *mut AnyObject = msg_send![app, mainWindow];
+				if !window.is_null() {
+					let _: () = msg_send![window, makeKeyWindow];
+				}
+				let _: () = msg_send![panel, updateController];
+				controller = msg_send![panel, currentController];
+			}
+			let found = controller
+				.as_ref()
+				.map_or_else(|| "none".to_string(), |object| object.class().name().to_string_lossy().into_owned());
+			OPENINGS.with(|openings| {
+				openings.borrow_mut().push(if found_first {
+					found
+				} else {
+					format!("{found} after making the window key")
+				})
+			});
 			give_source(panel);
 			let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
 			give_source(panel);
@@ -269,6 +302,7 @@ pub unsafe fn report() -> String {
 	let (ended, closed) = ENDS.with(std::cell::Cell::get);
 	let last = LAST_SHOW.with(std::cell::Cell::get);
 	let sourced = SOURCED.with(std::cell::Cell::get);
+	let openings = OPENINGS.with(|openings| openings.borrow().join("; "));
 	// SAFETY: NSApp and the panel, read on the main thread (the caller's promise).
 	unsafe {
 		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -288,7 +322,8 @@ pub unsafe fn report() -> String {
 		format!(
 			"app active {}, main window {}, key window {}, panel exists {}, visible {visible}, data source {source}, \
 			 controller {controller}, asked for a controller {asked} times, taken {taken}, ended {ended}, given the \
-			 source here {sourced}, closed here {closed}, controllers {}, right after ordering it front (app active, visible) {last:?}",
+			 source here {sourced}, closed here {closed}, controllers {}, right after ordering it front (app active, \
+			 visible) {last:?}, controllers found at each opening [{openings}]",
 			active.as_bool(),
 			class_name(main),
 			class_name(key),

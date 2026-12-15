@@ -1,0 +1,80 @@
+//! A pull request's measurements against `main`'s, taken in the same CI job on the same machine (PLAN.md, section
+//! 4.4): every metric and kind both runs have, compared on the value its budget looks at (p95, or the median for
+//! frame rates and hitches). A change worse than the allowed share, and by more than a small absolute floor so
+//! sub-millisecond noise never fails a build, is a regression.
+
+use crate::results::{Row, format};
+
+/// What a comparison found.
+pub struct Comparison {
+	/// The Markdown table, one line per metric both runs have.
+	pub table: String,
+	/// The keys that regressed, with a sentence each.
+	pub regressions: Vec<String>,
+}
+
+/// Compares `head` with `base`: `max_share` is the allowed change (0.25 for 25 %), `floor` the absolute change in
+/// the metric's unit below which nothing counts.
+pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Comparison {
+	let mut table = String::from("| Metric | main | this PR | change | Verdict |\n|---|---:|---:|---:|---|\n");
+	let mut regressions = Vec::new();
+	for row in head {
+		let Some(before) = base.iter().find(|candidate| candidate.key == row.key) else { continue };
+		let (was, now) = (before.judged(), row.judged());
+		if was.is_nan() || now.is_nan() {
+			continue;
+		}
+		let change = if was == 0.0 { 0.0 } else { (now - was) / was };
+		let worse = if row.higher_is_better() { was - now } else { now - was };
+		let regressed = worse > floor && worse > was.abs() * max_share;
+		let verdict = if regressed { "REGRESSED" } else { "ok" };
+		if regressed {
+			regressions.push(format!(
+				"{} went from {} to {} ({:+.0} %, more than {:.0} %)",
+				row.key,
+				format(was),
+				format(now),
+				change * 100.0,
+				max_share * 100.0
+			));
+		}
+		table +=
+			&format!("| {} | {} | {} | {:+.0} % | {verdict} |\n", row.key, format(was), format(now), change * 100.0);
+	}
+	Comparison { table, regressions }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::results::{parse, summarize};
+
+	fn rows(lines: &str) -> Vec<Row> {
+		summarize(&parse(&format!("time,run,metric,value,detail\n{lines}")), None)
+	}
+
+	#[test]
+	fn a_slower_launch_beyond_the_share_and_floor_regresses() {
+		let base = rows("t,a,launch_first_frame,100,kind=ci\n");
+		let head = rows("t,b,launch_first_frame,130,kind=ci\n");
+		let found = compare(&base, &head, 0.25, 1.0);
+		assert_eq!(found.regressions.len(), 1, "{}", found.table);
+		assert!(found.table.contains("| launch_first_frame (ci) | 100 | 130 | +30 % | REGRESSED |"), "{}", found.table);
+	}
+
+	#[test]
+	fn small_or_absolute_noise_does_not() {
+		let base = rows("t,a,launch_first_frame,100,kind=ci\nt,a,search_query,0.2,kind=headless-fast\n");
+		let head = rows("t,b,launch_first_frame,120,kind=ci\nt,b,search_query,0.4,kind=headless-fast\n");
+		assert!(compare(&base, &head, 0.25, 1.0).regressions.is_empty());
+	}
+
+	#[test]
+	fn frame_rates_regress_downwards_and_missing_metrics_are_skipped() {
+		let base = rows("t,a,scroll_fps,60,kind=bench;display_hz=60\nt,a,view_switch,5,kind=headless\n");
+		let head = rows("t,b,scroll_fps,40,kind=bench;display_hz=60\n");
+		let found = compare(&base, &head, 0.25, 1.0);
+		assert_eq!(found.regressions.len(), 1);
+		assert!(!found.table.contains("view_switch"));
+	}
+}

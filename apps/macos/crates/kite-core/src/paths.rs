@@ -1,0 +1,88 @@
+//! Where the app keeps its files (PLAN.md, section 2.2).
+//!
+//! - The app's own folder: `~/Library/Application Support/Kite` on macOS, `$XDG_DATA_HOME/kite` (or
+//!   `~/.local/share/kite`) elsewhere. `KITE_DATA_DIR` overrides it, which tests and CI use.
+//! - One database per account: `<app folder>/<account>/mail.sqlite`.
+//! - The benchmark's database and timing log: `<app folder>/bench/` (`KITE_BENCH_DIR` overrides it), so a
+//!   benchmark never touches an account's mail.
+
+use std::path::{Path, PathBuf};
+
+fn from_env(name: &str) -> Option<PathBuf> {
+	match std::env::var(name) {
+		Ok(value) if !value.is_empty() => Some(expand_tilde(&value)),
+		_ => None,
+	}
+}
+
+fn expand_tilde(path: &str) -> PathBuf {
+	match (path.strip_prefix("~/"), std::env::var("HOME")) {
+		(Some(rest), Ok(home)) => PathBuf::from(home).join(rest),
+		_ => PathBuf::from(path),
+	}
+}
+
+/// The app's own folder.
+pub fn app_directory() -> PathBuf {
+	if let Some(custom) = from_env("KITE_DATA_DIR") {
+		return custom;
+	}
+	let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+	if cfg!(target_os = "macos") {
+		return home.join("Library/Application Support/Kite");
+	}
+	match from_env("XDG_DATA_HOME") {
+		Some(data) => data.join("kite"),
+		None => home.join(".local/share/kite"),
+	}
+}
+
+/// Whether an account id is safe as one folder name: letters, digits, `-`, `_` and `.`, not starting with a dot.
+pub fn is_account_id(account: &str) -> bool {
+	!account.is_empty()
+		&& account.len() <= 128
+		&& !account.starts_with('.')
+		&& account.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// An account's database, or None for an id that is not a safe folder name.
+pub fn account_database(account: &str) -> Option<PathBuf> {
+	is_account_id(account).then(|| app_directory().join(account).join("mail.sqlite"))
+}
+
+/// The benchmark's folder.
+pub fn bench_directory() -> PathBuf {
+	from_env("KITE_BENCH_DIR").unwrap_or_else(|| app_directory().join("bench"))
+}
+
+/// The benchmark's seeded database.
+pub fn bench_database() -> PathBuf {
+	bench_directory().join("bench.sqlite")
+}
+
+/// The timing log every measurement is appended to (the spikes' `timings.csv` format).
+pub fn timings() -> PathBuf {
+	bench_directory().join("timings.csv")
+}
+
+/// Creates a file's folder.
+pub fn ensure_parent(file: &Path) -> std::io::Result<()> {
+	match file.parent() {
+		Some(parent) if !parent.as_os_str().is_empty() => std::fs::create_dir_all(parent),
+		_ => Ok(()),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::is_account_id;
+
+	#[test]
+	fn account_ids_stay_one_folder() {
+		assert!(is_account_id("acc-1.kite_example"));
+		for bad in ["", ".", "..", "../x", "a/b", ".hidden", "a b", "ä"] {
+			assert!(!is_account_id(bad), "{bad}");
+		}
+		assert!(!is_account_id(&"a".repeat(129)));
+	}
+}

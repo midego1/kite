@@ -1,0 +1,38 @@
+[package]
+name = "kite-app"
+description = "Kite for macOS: the window, its screens, keys and menus"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kite"
+path = "src/main.rs"
+
+[features]
+default = []
+# Compiles GPUI's Metal shaders at launch instead of at build time: only for a Mac without the Metal toolchain
+# (`xcodebuild -downloadComponent MetalToolchain`). It slows the launch, so it never counts for a measurement or a
+# release, and scripts/bundle.sh refuses it.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+
+[dependencies]
+kite-core.workspace = true
+kite-glass = { workspace = true, features = ["gpui"] }
+kite-mac.workspace = true
+gpui.workspace = true
+libc.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Only so the app type-checks on Linux (`RUST_FONTCONFIG_DLOPEN=1 cargo check -p kite-app`); it is not shipped there.
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }
+
+[lints]
+workspace = true

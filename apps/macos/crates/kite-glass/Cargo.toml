@@ -1,0 +1,20 @@
+[package]
+name = "kite-glass"
+description = "The Kite glass design for GPUI: tokens generated from the web app's glass.css, and the kit"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# The kit's GPUI elements, which the app turns on. Without it the crate is the tokens and the kit's pure rules,
+# which CI's first layer tests on Linux without building GPUI.
+gpui = ["dep:gpui"]
+
+[dependencies]
+gpui = { workspace = true, optional = true }
+
+[lints]
+workspace = true

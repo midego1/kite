@@ -1,0 +1,199 @@
+name: macOS app
+
+# The Mac app's CI (apps/macos/README.md, docs/macos-app/PLAN.md section 4.4). Layer 1 checks the UI-free core on
+# Linux; layer 2 builds, bundles, smoke-tests and benchmarks the app on a GitHub macOS VM. Layer 3 (the budgets on
+# real hardware, a self-hosted Mac mini) comes later. Web-only pull requests do not start it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/macos/**
+      - .github/workflows/macos.yml
+      # tokens.rs is generated from these, so a change there must keep it up to date.
+      - src/app/glass.css
+      - src/components/messages/label-colors-utils.ts
+      - tests/support/css-color.mjs
+  pull_request:
+    paths:
+      - apps/macos/**
+      - .github/workflows/macos.yml
+      # tokens.rs is generated from these, so a change there must keep it up to date.
+      - src/app/glass.css
+      - src/components/messages/label-colors-utils.ts
+      - tests/support/css-color.mjs
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/macos
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  core:
+    name: macOS app core (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KITE_BENCH_DIR: ${{ runner.temp }}/bench
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: The design tokens match the web's glass.css
+        run: node scripts/gen-tokens.mjs --check
+      - name: Install the pinned Rust (rust-toolchain.toml) and the Mac target for type checks
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin
+      - name: Restore the cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/macos/target
+          key: macos-core-${{ runner.os }}-${{ hashFiles('apps/macos/Cargo.lock', 'apps/macos/rust-toolchain.toml') }}
+          restore-keys: macos-core-${{ runner.os }}-
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy (the crates without a window; the app itself is checked on macOS)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy for the Mac target (kite-mac's objc2 glue)
+        run: cargo clippy --locked --target aarch64-apple-darwin -p kite-mac --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Licences, advisories and sources
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check
+      - name: Headless benchmark on 100,000 messages (hard budgets)
+        env:
+          KITE_QUIET: "1"
+        run: |
+          cargo build --release --locked -p kite-bench
+          target/release/kite-seed --count 100000
+          target/release/kite-bench-core --enforce | tee "$RUNNER_TEMP/headless.txt"
+      - name: Summarize the benchmark
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/headless.txt" ]; then
+            {
+              echo "### Headless benchmark (Linux, 100,000 messages)"
+              echo '```'
+              cat "$RUNNER_TEMP/headless.txt"
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+  app:
+    name: macOS app build and smoke (macOS VM)
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      KITE_BENCH_DIR: ${{ runner.temp }}/bench
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/macos/target
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Xcode and the Metal toolchain (the shaders are compiled at build time)
+        run: |
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx metal -v
+      - name: Install the pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Restore the cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/macos/target
+          key: macos-app-${{ runner.os }}-${{ hashFiles('apps/macos/Cargo.lock', 'apps/macos/rust-toolchain.toml') }}
+          restore-keys: macos-app-${{ runner.os }}-
+      - name: Clippy (everything, the app included)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests, the Keychain ones included (release build)
+        env:
+          KITE_KEYCHAIN_TESTS: "1"
+        run: cargo test --release --locked --workspace
+      - name: Bundle Kite.app and sign it ad hoc
+        run: scripts/bundle.sh
+      - name: Smoke run (window, keys, theme, the web view's first load)
+        env:
+          KITE_DATA_DIR: ${{ runner.temp }}/smoke
+          KITE_SMOKE: "1"
+        run: |
+          set -o pipefail
+          dist/Kite.app/Contents/MacOS/Kite 2>&1 | tee "$RUNNER_TEMP/smoke.txt"
+      - name: Build main's app for the comparison
+        id: base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if ! git cat-file -e "$BASE_SHA:apps/macos/scripts/bench.sh" 2>/dev/null; then
+            echo "main has no Mac app to compare with yet."
+            exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          # The same target folder, so main's build reuses the dependencies built above.
+          "$RUNNER_TEMP/base/apps/macos/scripts/bundle.sh"
+          echo "app=$RUNNER_TEMP/base/apps/macos/dist/Kite.app" >>"$GITHUB_OUTPUT"
+      - name: Launch benchmark (p95 within 150 ms; against main when it has the app)
+        env:
+          BASE_APP: ${{ steps.base.outputs.app }}
+        run: |
+          set -o pipefail
+          compare=()
+          if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP"); fi
+          scripts/bench.sh --runs 20 --kind ci --enforce --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
+            | tee "$RUNNER_TEMP/launch.txt"
+      - name: Summarize the smoke run and the launch
+        if: always()
+        run: |
+          {
+            echo "### Kite.app on a GitHub macOS VM"
+            echo
+            echo "A VM has no real GPU and a virtual 60 Hz display, so these timings vary more than on a Mac."
+            for part in Smoke Launch; do
+              file="$RUNNER_TEMP/$(echo "$part" | tr '[:upper:]' '[:lower:]').txt"
+              if [ -f "$file" ]; then
+                echo
+                echo "#### $part"
+                echo '```'
+                cat "$file"
+                echo '```'
+              fi
+            done
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Retain the timing logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-app-timings
+          path: |
+            ${{ runner.temp }}/launch*.csv
+            ${{ runner.temp }}/*.txt
+          if-no-files-found: ignore
+          retention-days: 14

@@ -124,6 +124,8 @@ launch() {
 		tail -n 20 "$WORK/app.log"
 		return 1
 	fi
+	# What the search benchmark said of a step it measured only in part (Quick Look that did not show, say).
+	if [ "$SEARCH" = 1 ]; then grep '^\[kite\] search benchmark:' "$WORK/app.log" || true; fi
 	sleep 0.5
 }
 

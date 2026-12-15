@@ -37,6 +37,9 @@ async function jmap(token: string, methodCalls: unknown[]) {
 test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, refreshes, and is signed out by Revoke", async ({
 	page,
 }) => {
+	// A name of its own for each attempt, so a retry never matches the Activity rows an earlier attempt wrote.
+	const appName = `${CLIENT_NAME} ${randomBytes(3).toString("hex")}`;
+
 	// Discovery: JMAP's 401 names the app resource's metadata, which names Kite as the authorization server.
 	const unauthorized = await client.get("/jmap/session", { headers: { Origin: "" } });
 	expect(unauthorized.status()).toBe(401);
@@ -64,7 +67,7 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	});
 	expect(refused.status()).toBe(400);
 	const registered = await client.post("/api/oauth/register", {
-		data: { client_name: CLIENT_NAME, redirect_uris: [REDIRECT_URI], token_endpoint_auth_method: "none" },
+		data: { client_name: appName, redirect_uris: [REDIRECT_URI], token_endpoint_auth_method: "none" },
 		headers: { Origin: "" },
 	});
 	expect(registered.status(), await registered.text()).toBe(201);
@@ -90,7 +93,7 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 
 	// The app consent screen: no mailbox choice, reading always included, what the app asked for ticked.
 	await page.goto(`/oauth/authorize?${authorize}`);
-	await expect(page.getByRole("heading", { name: `Sign in to Kite in ${CLIENT_NAME}?` })).toBeVisible();
+	await expect(page.getByRole("heading", { name: `Sign in to Kite in ${appName}?` })).toBeVisible();
 	await expect(page.getByText("net.midego.kite", { exact: true })).toBeVisible();
 	const read = page.getByRole("checkbox", { name: /^Read mail/ });
 	await expect(read).toBeChecked();
@@ -200,10 +203,10 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	// Settings → Apps and devices lists the app, not under MCP apps; Revoke signs it out.
 	await page.goto("/settings/mcp-apps");
 	await expect(page.getByRole("heading", { level: 1, name: "MCP apps" })).toBeVisible();
-	await expect(page.locator("[data-mcp-app]").filter({ hasText: CLIENT_NAME })).toHaveCount(0);
+	await expect(page.locator("[data-mcp-app]").filter({ hasText: appName })).toHaveCount(0);
 	await page.goto("/settings/apps");
 	await expect(page.getByRole("heading", { level: 1, name: "Apps and devices" })).toBeVisible();
-	const row = page.locator("[data-signed-in-app]").filter({ hasText: CLIENT_NAME });
+	const row = page.locator("[data-signed-in-app]").filter({ hasText: appName });
 	await expect(row).toHaveCount(1);
 	await expect(row).toContainText("net.midego.kite");
 	await expect(row).toContainText("Organize mail");
@@ -221,13 +224,13 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	});
 	expect(deadRefresh.status()).toBe(400);
 
-	// Admin → Activity records the sign-in and why it ended, like the other sign-in events (first: a retry adds rows).
+	// Admin → Activity records the sign-in and why it ended, like the other sign-in events.
 	await page.goto("/activity");
 	const activity = (text: string) => page.getByRole("row").filter({ hasText: text }).first();
-	await expect(activity(`${CLIENT_NAME} signed out in Settings`)).toContainText("App signed out");
-	await expect(activity(`${CLIENT_NAME} signed in`)).toContainText("App signed in");
+	await expect(activity(`${appName} signed out in Settings`)).toContainText("App signed out");
+	await expect(activity(`${appName} signed in`)).toContainText("App signed in");
 	// The code presented twice above ended that sign-in as theft.
-	await expect(activity(`${CLIENT_NAME} signed out: its sign-in code was used twice`)).toBeVisible();
+	await expect(activity(`${appName} signed out: its sign-in code was used twice`)).toBeVisible();
 });
 
 test("an app's own revocation endpoint signs it out (removing the account in the app)", async () => {

@@ -146,10 +146,11 @@ async function authenticateJmap(request: Request, env: CloudflareEnv): Promise<A
  * Server-sent events. Kite has no per-account change log, so the stream
  * sends the current states on connect and again whenever they move, polling
  * every `ping` seconds (default 30, minimum 10) until the client leaves.
- * At most once every `STREAM_RECHECK_MS` (before an event) `stillAuthorized`
- * checks the credential again, and the stream ends once it was revoked or
- * expired (an app token after its hour, a revoked sign-in or API key, a
- * disabled account): the client reconnects with a fresh token or not at all.
+ * About once every `STREAM_RECHECK_MS`, on a timer of its own whatever the
+ * `ping`, and again before an event when one is due, `stillAuthorized`
+ * checks the credential, and the stream ends once it was revoked or expired
+ * (an app token after its hour, a revoked sign-in or API key, a disabled
+ * account): the client reconnects with a fresh token or not at all.
  */
 function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<boolean>): Response {
 	const ping = Math.max(Number(url.searchParams.get("ping") || 30), 10);
@@ -157,20 +158,36 @@ function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<
 	const encoder = new TextEncoder();
 	let last = "";
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	let recheckTimer: ReturnType<typeof setInterval> | null = null;
 	let stopped = false;
+	const clearTimers = () => {
+		if (timer) clearTimeout(timer);
+		if (recheckTimer) clearInterval(recheckTimer);
+	};
 
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
+			const end = () => {
+				if (stopped) return;
+				stopped = true;
+				clearTimers();
+				controller.close();
+			};
 			let checkedAt = Date.now();
+			let checking: Promise<boolean> | null = null;
+			// At most one check per STREAM_RECHECK_MS, whichever of the two timers asks first; an event due while it
+			// runs waits for its answer.
+			const authorized = (): Promise<boolean> => {
+				if (checking) return checking;
+				if (Date.now() - checkedAt < STREAM_RECHECK_MS) return Promise.resolve(true);
+				checkedAt = Date.now();
+				checking = stillAuthorized().finally(() => {
+					checking = null;
+				});
+				return checking;
+			};
 			const emit = async () => {
-				if (Date.now() - checkedAt >= STREAM_RECHECK_MS) {
-					checkedAt = Date.now();
-					if (!(await stillAuthorized())) {
-						stopped = true;
-						controller.close();
-						return;
-					}
-				}
+				if (!(await authorized())) return end();
 				const email = await getEmailState(ctx);
 				const mailbox = await getMailboxState(ctx, email);
 				if (stopped) return;
@@ -183,28 +200,24 @@ function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<
 					controller.enqueue(
 						encoder.encode(`event: state\ndata: ${JSON.stringify({ "@type": "StateChange", changed })}\n\n`),
 					);
-					if (closeAfter) {
-						stopped = true;
-						controller.close();
-					}
+					if (closeAfter) end();
 				}
-				if (!stopped)
-					timer = setTimeout(
-						() =>
-							void emit().catch(() => {
-								// A failed check or state read ends the stream rather than leaving it open and silent.
-								if (stopped) return;
-								stopped = true;
-								controller.close();
-							}),
-						ping * 1000,
-					);
+				// A failed check or state read ends the stream rather than leaving it open and silent.
+				if (!stopped) timer = setTimeout(() => void emit().catch(end), ping * 1000);
 			};
 			await emit();
+			if (!stopped)
+				recheckTimer = setInterval(
+					() =>
+						void authorized().then((ok) => {
+							if (!ok) end();
+						}, end),
+					STREAM_RECHECK_MS,
+				);
 		},
 		cancel() {
 			stopped = true;
-			if (timer) clearTimeout(timer);
+			clearTimers();
 		},
 	});
 	return new Response(stream, {

@@ -785,11 +785,13 @@ test("JMAP send-as (decision 8): an app with mail:send sends from its user's con
  * An event stream on mocked timers (and clock): `step` moves ten seconds, the stream's `ping`, and reads what came,
  * the next event or null once the stream closed.
  */
-async function eventStream(t, env, credential) {
+async function eventStream(t, env, credential, ping = 10) {
 	const decoder = new TextDecoder();
 	const headers = credential.startsWith("Basic ") ? { Authorization: credential } : {};
 	const response = await m.handleJmapRequest(
-		request(`${ISSUER}/jmap/eventsource?ping=10`, credential.startsWith("Basic ") ? null : credential, { headers }),
+		request(`${ISSUER}/jmap/eventsource?ping=${ping}`, credential.startsWith("Basic ") ? null : credential, {
+			headers,
+		}),
 		env,
 	);
 	assert.equal(response.status, 200);
@@ -804,12 +806,21 @@ async function eventStream(t, env, credential) {
 			t.mock.timers.tick(10_000);
 			return next();
 		},
+		/** Moves the clock and reads what came within a few turns of the event loop, else "nothing". */
+		after: async (ms) => {
+			t.mock.timers.tick(ms);
+			const quiet = (async () => {
+				for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+				return "nothing";
+			})();
+			return Promise.race([next(), quiet]);
+		},
 	};
 }
 
 test("the JMAP event stream ends within a minute once the app token behind it is revoked, expired or its user disabled", async (t) => {
 	const { env, database } = await fixture(t);
-	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
 
 	// A live token keeps the stream going: the states, then pings, also past its re-checks.
 	const { client, tokens } = await signedIn(env, { scopes: ["mail:read"] });
@@ -825,6 +836,15 @@ test("the JMAP event stream ends within a minute once the app token behind it is
 	const after = [];
 	for (let event = await stream.step(); event !== null; event = await stream.step()) after.push(event);
 	assert.equal(after.length, 5, "five pings at 10 to 50 s, then the 60 s re-check closes it");
+
+	// A client asking for an hour between pings still gets its revoked token's stream closed after a minute: the
+	// re-check has a timer of its own.
+	const slow = await signedIn(env, { client, scopes: ["mail:read"] });
+	const quiet = await eventStream(t, env, slow.tokens.access_token, 3600);
+	assert.match(await quiet.first(), /^event: state\n/);
+	await m.revokeToken(env, slow.tokens.refresh_token, client.id);
+	assert.equal(await quiet.after(50_000), "nothing", "no event and no check before a minute");
+	assert.equal(await quiet.after(10_000), null, "closed by the 60 s re-check, long before the next ping");
 
 	// Expired: the access token's hour is over. Disabled account.
 	for (const end of [
@@ -843,7 +863,7 @@ test("the JMAP event stream ends within a minute once the app token behind it is
 
 test("the JMAP event stream re-checks an API key or app password by id, without bcrypt, at most once a minute", async (t) => {
 	const { env, database } = await fixture(t);
-	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
 	const KEY = "ep_streamkey123";
 	const PASSWORD = "ep_streampass12";
 	const insertKey = database.db.prepare(

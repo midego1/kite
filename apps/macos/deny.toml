@@ -36,6 +36,14 @@ ignore = true
 # to keep, and a GPUI bump is where that is looked at again.
 unmaintained = "workspace"
 yanked = "deny"
+# chrono and chrono-tz were declared unmaintained in December 2026; neither notice is a vulnerability, and both crates
+# still build and are correct. The Agenda uses them as the plan decided (PLAN.md 7.3, decision 20: chrono-tz carries
+# the IANA database into the binary). Moving to jiff, which the notices recommend, is a follow-up of its own; drop
+# these two lines when that lands.
+ignore = [
+	{ id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; GPUI depends on it too; jiff is a follow-up" },
+	{ id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no vulnerability; chosen by PLAN.md decision 20; jiff is a follow-up" },
+]
 
 [bans]
 multiple-versions = "allow"

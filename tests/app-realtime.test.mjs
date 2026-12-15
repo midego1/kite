@@ -194,6 +194,19 @@ test("deliversTo: a browser gets everything, an app what its scopes cover, a JMA
 	assert.equal(m.deliversTo({ type: "revision", revision: "r", changed: true }, stream), true);
 	assert.equal(m.deliversTo(notice("connected_accounts"), stream), false);
 	assert.equal(m.deliversTo(changed("calendar"), stream), false);
+
+	// Suggestions: core kinds read mail, Calendar's invitation needs the calendar too, other modules' kinds reach no app.
+	const suggestion = (kind) => ({ type: "agent_suggestion", mailboxId: "m", messageId: "x", suggestionId: "s", kind });
+	for (const kind of ["reply", "summary", "phishing"]) {
+		assert.equal(m.deliversTo(suggestion(kind), mailOnly), true, kind);
+		assert.equal(m.deliversTo(suggestion(kind), stream), true, kind);
+	}
+	assert.equal(m.deliversTo(suggestion("calendar_invite"), mailOnly), false);
+	assert.equal(m.deliversTo(suggestion("calendar_invite"), everything), true);
+	assert.equal(m.deliversTo(suggestion("calendar_invite"), stream), false);
+	for (const credential of [everything, stream])
+		assert.equal(m.deliversTo(suggestion("subscription"), credential), false);
+	assert.equal(m.deliversTo(suggestion("subscription"), session), true);
 });
 
 test("the hub's connect headers round-trip, refuse an unknown kind and read sockets from before app tokens", () => {
@@ -432,6 +445,39 @@ test("a JMAP event stream on an API key follows the hub and ends when the key is
 	assert.equal(registry.connections(), 0, "the client went away: the stream left the hub");
 });
 
+test("a stream whose first read fails ends and leaves the hub, and a close that throws does not keep other sockets open", async (t) => {
+	const { env, database, registry } = await fixture(t);
+	const signed = await signIn(env);
+	const prepare = database.prepare.bind(database);
+	let failStates = true;
+	database.prepare = (sql) => {
+		if (failStates && /jmap_mailbox_revisions/i.test(sql)) throw new Error("D1_ERROR: state read failed");
+		return prepare(sql);
+	};
+	const stream = await eventStream(t, env, `Bearer ${signed.tokens.access_token}`);
+	assert.equal(await stream.next(), null, "the failed first read ended the stream");
+	assert.equal(registry.connections(), 0, "and its subscription");
+	failStates = false;
+
+	// A socket whose close throws, beside one that closes normally, both of an ended credential.
+	const socket = (close) => ({
+		send: () => undefined,
+		close,
+		on: (event, listener) => (event === "close" ? (socket.onClose = listener) : undefined),
+	});
+	const closed = [];
+	const throwing = socket(() => {
+		throw new TypeError("Invalid state: Controller is already closed");
+	});
+	const normal = socket((code) => closed.push(code));
+	const credential = { kind: "app", key: await m.hashOAuthToken(signed.tokens.access_token), scopes: ["mail:read"] };
+	registry.attach("user-1", throwing, credential);
+	registry.attach("user-1", normal, credential);
+	await signed.revoke();
+	await registry.watch("user-1");
+	assert.deepEqual(closed, [1008], "the second socket was closed although the first close threw");
+});
+
 test("the Durable Object hub watches while an app is connected and closes it within one look of a revocation", async (t) => {
 	const { env, database } = await fixture(t, { hub: false });
 	const signed = await signIn(env);
@@ -521,12 +567,29 @@ test("the Durable Object hub watches while an app is connected and closes it wit
 	);
 	assert.equal(app.sent.at(-1).type, "revision", "no drive:read, no drive event");
 
+	// A failed database read is logged, closes nothing and still sets the next look: a thrown alarm is retried only a
+	// few times, and nothing but a new connection would start the watch again.
+	const prepare = database.prepare.bind(database);
+	database.prepare = () => {
+		throw new Error("D1_ERROR: database is locked");
+	};
+	const warn = t.mock.method(console, "warn", () => undefined);
+	await hub.alarm();
+	database.prepare = prepare;
+	assert.equal(alarms.length, 4, "the next look is set although this one failed");
+	assert.equal(warn.mock.callCount(), 1);
+	assert.deepEqual(app.closed, [], "a failed read closes no socket");
+	newMail(database, "message-3");
+	await hub.alarm();
+	assert.equal(app.sent.at(-1).type, "revision", "the look after it works again");
+	assert.equal(alarms.length, 5);
+
 	// Revoked: the next alarm closes the app's sockets and, with no app left, stops the watch.
 	await signed.revoke();
 	await hub.alarm();
 	assert.deepEqual(app.closed, [1008]);
 	assert.deepEqual(sockets[2].closed, [1008]);
-	assert.equal(alarms.length, 3, "no next look");
+	assert.equal(alarms.length, 5, "no next look");
 	assert.equal(storage.has("watchedRevision"), false);
 });
 

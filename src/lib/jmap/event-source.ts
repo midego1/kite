@@ -63,7 +63,11 @@ export function eventSource(
 				end: () => {
 					if (stopped) return;
 					stop();
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// The stream already failed or the client left.
+					}
 				},
 				onStop: (cleanup) => {
 					if (stopped) cleanup();
@@ -140,7 +144,13 @@ async function followHub(
 	});
 	if (!hub) return false;
 	io.onStop(() => hub.close());
-	await emitState();
+	try {
+		await emitState();
+	} catch {
+		// A failed first read ends the stream, and with it the subscription.
+		io.end();
+		return true;
+	}
 	if (io.stopped()) return true;
 	const timer = setInterval(() => io.write("ping", `{"interval": ${io.ping}}`), io.ping * 1000);
 	io.onStop(() => clearInterval(timer));

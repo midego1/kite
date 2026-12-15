@@ -19,6 +19,14 @@ interface RealtimeSocket {
 	on(event: "close", listener: () => void): unknown;
 }
 
+function closeQuietly(socket: RealtimeSocket, code: number, reason: string): void {
+	try {
+		socket.close(code, reason);
+	} catch {
+		// Already gone.
+	}
+}
+
 /**
  * The server end of a subscription made in this process (a JMAP event stream): what the registry sends goes to the
  * stream's handlers, and the stream's pings come back as messages, like a WebSocket's.
@@ -130,7 +138,8 @@ export class RealtimeHubRegistry {
 			},
 			live,
 		);
-		for (const socket of split.ended) socket.close(1008, "Session ended");
+		// One close that throws (a subscriber whose stream already failed) must not keep the others open.
+		for (const socket of split.ended) closeQuietly(socket, 1008, "Session ended");
 		return split.live;
 	}
 
@@ -141,7 +150,7 @@ export class RealtimeHubRegistry {
 			try {
 				socket.send(message);
 			} catch {
-				socket.close(1011, "Delivery failed");
+				closeQuietly(socket, 1011, "Delivery failed");
 			}
 		}
 	}

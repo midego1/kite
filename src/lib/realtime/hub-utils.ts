@@ -73,6 +73,24 @@ export const credentialId = (credential: Pick<RealtimeCredential, "kind" | "key"
 /** Whether a socket keeps the hub's watch going: an app or a JMAP stream, never a browser tab. */
 export const watchesRevisions = (credential: Pick<RealtimeCredential, "kind">) => credential.kind !== "session";
 
+/**
+ * The app scopes a suggestion kind needs: core kinds read mail, Calendar's invitation needs the calendar too, and the
+ * kinds other modules declare (Money Watch's `subscription`) never reach an app or a JMAP stream.
+ */
+const SUGGESTION_SCOPES: Record<string, string[]> = {
+	reply: ["mail:read"],
+	summary: ["mail:read"],
+	phishing: ["mail:read"],
+	calendar_invite: ["mail:read", "calendar:read"],
+};
+
+function suggestionReaches(payload: { kind?: string }, credential: RealtimeCredential): boolean {
+	const scopes = payload.kind ? SUGGESTION_SCOPES[payload.kind] : undefined;
+	if (!scopes) return false;
+	if (credential.kind === "key") return scopes.length === 1;
+	return scopes.every((scope) => credential.scopes.includes(scope));
+}
+
 /** The app scope a module's realtime events need; a module without one never reaches an app. */
 const MODULE_SCOPES: Record<string, string> = {
 	connected_accounts: "mail:read",
@@ -86,10 +104,11 @@ const MODULE_SCOPES: Record<string, string> = {
  * (an API key or app password) reads mail state only, so it gets mail events and nothing from modules.
  */
 export function deliversTo(
-	payload: RealtimePayload | { type: string; moduleId?: string },
+	payload: RealtimePayload | { type: string; moduleId?: string; kind?: string },
 	credential: RealtimeCredential,
 ) {
 	if (credential.kind === "session") return true;
+	if (payload.type === "agent_suggestion") return suggestionReaches(payload, credential);
 	const moduleId = "moduleId" in payload ? payload.moduleId : undefined;
 	if (moduleId !== undefined) {
 		if (credential.kind === "key") return false;

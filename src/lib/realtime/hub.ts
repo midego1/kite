@@ -18,6 +18,15 @@ const WATCHED_REVISION = "watchedRevision";
 
 const attachmentOf = (socket: WebSocket) => parseRealtimeAttachment(socket.deserializeAttachment());
 
+/** Closes a socket that may already be gone: one failing close must not stop the others. */
+function closeQuietly(socket: WebSocket, code: number, reason: string): void {
+	try {
+		socket.close(code, reason);
+	} catch {
+		// Already closed.
+	}
+}
+
 export class RealtimeHub extends DurableObject<CloudflareEnv> {
 	private cachedRevision: { value: string; at: number } | null = null;
 
@@ -97,14 +106,28 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 
 	/**
 	 * The watch (`REALTIME_WATCH_MS`), while an app or a JMAP stream is connected: closes the sockets whose credential
-	 * ended, then pushes `revision` to the others when the user's mail changed since the last look.
+	 * ended, then pushes `revision` to the others when the user's mail changed since the last look. The next look is set
+	 * whatever this one met: a failed database read is logged and the watch tries again in 15 s, since a thrown alarm is
+	 * retried only a few times and nothing but a new connection would start the watch again.
 	 */
 	async alarm(): Promise<void> {
+		let watching = true;
+		try {
+			watching = await this.watch();
+		} catch (error) {
+			console.warn("realtime.watch_failed", error instanceof Error ? error.message : error);
+		} finally {
+			if (watching) await this.ctx.storage.setAlarm(Date.now() + REALTIME_WATCH_MS);
+		}
+	}
+
+	/** One look of the watch; false once no app or stream is left to watch for. */
+	private async watch(): Promise<boolean> {
 		const live = await this.liveSockets(this.ctx.getWebSockets());
 		const watcher = live.map(attachmentOf).find((attachment) => attachment && watchesRevisions(attachment));
 		if (!watcher) {
 			await this.ctx.storage.delete(WATCHED_REVISION);
-			return;
+			return false;
 		}
 		const revision = await getUserMailRevision(this.env, watcher.userId);
 		this.cachedRevision = { value: revision, at: Date.now() };
@@ -114,7 +137,7 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 			const notification: RevisionNotification = { type: "revision", revision, changed: true };
 			if (last !== undefined) this.send(live, notification, JSON.stringify(notification));
 		}
-		await this.ctx.storage.setAlarm(Date.now() + REALTIME_WATCH_MS);
+		return true;
 	}
 
 	/** Starts the watch unless it runs, from the revision of now. */
@@ -132,7 +155,7 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 			try {
 				socket.send(message);
 			} catch {
-				socket.close(1011, "Delivery failed");
+				closeQuietly(socket, 1011, "Delivery failed");
 			}
 		}
 	}
@@ -150,7 +173,7 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 			return attachment ? credentialId(attachment) : null;
 		};
 		const split = partitionBySession(sockets, keyOf, live);
-		for (const socket of split.ended) socket.close(1008, "Session ended");
+		for (const socket of split.ended) closeQuietly(socket, 1008, "Session ended");
 		return split.live;
 	}
 }

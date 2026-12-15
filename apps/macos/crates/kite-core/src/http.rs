@@ -1,0 +1,261 @@
+//! HTTP for sign-in and sync (PLAN.md, section 2). Everything that talks to a Kite server goes through the
+//! [`Transport`] trait, so the OAuth flow, the JMAP client and the sync engine are tested on Linux against a fake
+//! server ([`FakeTransport`] in the tests), and the app uses [`UreqTransport`]: blocking, on the sync engine's own
+//! thread, never on the UI thread, with the system's TLS (Security.framework on macOS) and its trusted roots.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+/// An HTTP request. Bodies are bytes; JSON and forms are built by the callers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+	pub method: Method,
+	pub url: String,
+	pub headers: Vec<(String, String)>,
+	pub body: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+	Get,
+	Post,
+}
+
+impl Request {
+	pub fn get(url: impl Into<String>) -> Request {
+		Request { method: Method::Get, url: url.into(), headers: Vec::new(), body: None }
+	}
+
+	pub fn post(url: impl Into<String>, content_type: &str, body: Vec<u8>) -> Request {
+		Request {
+			method: Method::Post,
+			url: url.into(),
+			headers: vec![("Content-Type".into(), content_type.into())],
+			body: Some(body),
+		}
+	}
+
+	/// A JSON body.
+	pub fn post_json(url: impl Into<String>, body: &serde_json::Value) -> Request {
+		Request::post(url, "application/json", body.to_string().into_bytes())
+	}
+
+	/// An `application/x-www-form-urlencoded` body.
+	pub fn post_form(url: impl Into<String>, fields: &[(&str, &str)]) -> Request {
+		let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+		Request::post(url, "application/x-www-form-urlencoded", body.into_bytes())
+	}
+
+	pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
+		self.headers.push((name.into(), value.into()));
+		self
+	}
+
+	pub fn bearer(self, token: &str) -> Request {
+		self.header("Authorization", format!("Bearer {token}"))
+	}
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Response {
+	pub status: u16,
+	/// Header names in lower case.
+	pub headers: Vec<(String, String)>,
+	pub body: Vec<u8>,
+}
+
+impl Response {
+	pub fn header(&self, name: &str) -> Option<&str> {
+		let name = name.to_ascii_lowercase();
+		self.headers.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_str())
+	}
+
+	pub fn is_success(&self) -> bool {
+		(200..300).contains(&self.status)
+	}
+
+	pub fn json(&self) -> Result<serde_json::Value, HttpError> {
+		serde_json::from_slice(&self.body).map_err(|error| HttpError::Body(error.to_string()))
+	}
+
+	/// The body as text, cut to `max` characters, for error messages.
+	pub fn text_excerpt(&self, max: usize) -> String {
+		String::from_utf8_lossy(&self.body).chars().take(max).collect()
+	}
+}
+
+/// Why a request got no answer at all. An answer with an error status is a [`Response`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpError {
+	/// No connection: offline, the name does not resolve, the server is down, a timeout.
+	Network(String),
+	/// The TLS handshake failed (an untrusted or expired certificate).
+	Tls(String),
+	/// The body was not what it should be (not JSON, too large).
+	Body(String),
+	/// The address is not one we send requests to.
+	InvalidUrl(String),
+}
+
+impl std::fmt::Display for HttpError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			HttpError::Network(detail) => write!(f, "no connection: {detail}"),
+			HttpError::Tls(detail) => write!(f, "the secure connection failed: {detail}"),
+			HttpError::Body(detail) => write!(f, "unexpected answer: {detail}"),
+			HttpError::InvalidUrl(detail) => write!(f, "invalid address: {detail}"),
+		}
+	}
+}
+
+impl std::error::Error for HttpError {}
+
+/// Sends requests. Blocking: call it from a background thread.
+pub trait Transport: Send + Sync {
+	fn send(&self, request: Request) -> Result<Response, HttpError>;
+}
+
+impl<T: Transport + ?Sized> Transport for Arc<T> {
+	fn send(&self, request: Request) -> Result<Response, HttpError> {
+		(**self).send(request)
+	}
+}
+
+/// The largest body the app reads: a JMAP response is at most what 200 messages with bodies make.
+const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The real transport: ureq with the system's TLS and roots, a 30-second limit per request (60 for a body), at
+/// most five redirects, which never carry the `Authorization` header to another host (ureq's default).
+pub struct UreqTransport {
+	agent: ureq::Agent,
+}
+
+impl UreqTransport {
+	pub fn new() -> UreqTransport {
+		let tls = ureq::tls::TlsConfig::builder()
+			.provider(ureq::tls::TlsProvider::NativeTls)
+			.root_certs(ureq::tls::RootCerts::PlatformVerifier)
+			.build();
+		let config = ureq::Agent::config_builder()
+			.http_status_as_error(false)
+			.https_only(false)
+			.timeout_connect(Some(Duration::from_secs(15)))
+			.timeout_global(Some(Duration::from_secs(60)))
+			.max_redirects(5)
+			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
+			.tls_config(tls)
+			.build();
+		UreqTransport { agent: ureq::Agent::new_with_config(config) }
+	}
+}
+
+impl Default for UreqTransport {
+	fn default() -> Self {
+		UreqTransport::new()
+	}
+}
+
+fn classify(error: ureq::Error) -> HttpError {
+	match error {
+		ureq::Error::Tls(detail) => HttpError::Tls(detail.to_string()),
+		ureq::Error::NativeTls(detail) => HttpError::Tls(detail.to_string()),
+		ureq::Error::BadUri(detail) => HttpError::InvalidUrl(detail),
+		ureq::Error::BodyExceedsLimit(limit) => HttpError::Body(format!("larger than {limit} bytes")),
+		other => HttpError::Network(other.to_string()),
+	}
+}
+
+impl Transport for UreqTransport {
+	fn send(&self, request: Request) -> Result<Response, HttpError> {
+		let mut builder = ureq::http::Request::builder().uri(&request.url).method(match request.method {
+			Method::Get => "GET",
+			Method::Post => "POST",
+		});
+		for (name, value) in &request.headers {
+			builder = builder.header(name, value);
+		}
+		let http_request =
+			builder.body(request.body.unwrap_or_default()).map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
+		let response = self.agent.run(http_request).map_err(classify)?;
+		let status = response.status().as_u16();
+		let headers = response
+			.headers()
+			.iter()
+			.map(|(name, value)| (name.as_str().to_ascii_lowercase(), value.to_str().unwrap_or_default().to_string()))
+			.collect();
+		let body = response.into_body().with_config().limit(MAX_BODY_BYTES).read_to_vec().map_err(classify)?;
+		Ok(Response { status, headers, body })
+	}
+}
+
+#[cfg(test)]
+pub mod fake {
+	//! A scripted server for tests: answers by method and URL (prefix match on the path, the query ignored), records
+	//! every request.
+
+	use std::sync::Mutex;
+
+	use super::{HttpError, Method, Request, Response, Transport};
+
+	type Handler = Box<dyn Fn(&Request) -> Result<Response, HttpError> + Send + Sync>;
+
+	#[derive(Default)]
+	pub struct FakeTransport {
+		routes: Mutex<Vec<(Method, String, Handler)>>,
+		pub requests: Mutex<Vec<Request>>,
+	}
+
+	pub fn json(status: u16, body: serde_json::Value) -> Response {
+		Response {
+			status,
+			headers: vec![("content-type".into(), "application/json".into())],
+			body: body.to_string().into_bytes(),
+		}
+	}
+
+	impl FakeTransport {
+		pub fn on(
+			&self,
+			method: Method,
+			url: &str,
+			handler: impl Fn(&Request) -> Result<Response, HttpError> + Send + Sync + 'static,
+		) {
+			self.routes.lock().unwrap().push((method, url.to_string(), Box::new(handler)));
+		}
+
+		pub fn requests_to(&self, url: &str) -> Vec<Request> {
+			self.requests.lock().unwrap().iter().filter(|request| request.url.starts_with(url)).cloned().collect()
+		}
+	}
+
+	impl Transport for FakeTransport {
+		fn send(&self, request: Request) -> Result<Response, HttpError> {
+			self.requests.lock().unwrap().push(request.clone());
+			let path = request.url.split('?').next().unwrap_or_default().to_string();
+			let routes = self.routes.lock().unwrap();
+			// The latest route that matches wins, so a test can replace an answer.
+			for (method, url, handler) in routes.iter().rev() {
+				if *method == request.method && path == *url {
+					return handler(&request);
+				}
+			}
+			Ok(Response { status: 404, headers: Vec::new(), body: b"not found".to_vec() })
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn forms_and_headers() {
+		let request = Request::post_form("https://kite.example/t", &[("a", "1 2"), ("b", "x&y")]).bearer("tok");
+		assert_eq!(request.body.as_deref(), Some(&b"a=1+2&b=x%26y"[..]));
+		assert!(request.headers.contains(&("Authorization".into(), "Bearer tok".into())));
+		let response =
+			Response { status: 401, headers: vec![("www-authenticate".into(), "Bearer".into())], body: vec![] };
+		assert_eq!(response.header("WWW-Authenticate"), Some("Bearer"));
+		assert!(!response.is_success());
+	}
+}

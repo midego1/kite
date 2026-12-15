@@ -1,6 +1,6 @@
 [package]
 name = "kite-core"
-description = "The UI-free core of the Kite macOS app: the local store, its schema and migrations, the reader's text and document, metrics. Builds and tests on Linux."
+description = "The UI-free core of the Kite macOS app: the local store, its schema and migrations, sign-in, the JMAP client and the sync engine, the reader's text and document, metrics. Builds and tests on Linux."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -10,6 +10,13 @@ rust-version.workspace = true
 [dependencies]
 rusqlite.workspace = true
 libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+url.workspace = true
+ureq.workspace = true
 
 [lints]
 workspace = true

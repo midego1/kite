@@ -15,7 +15,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1];
+pub const MIGRATIONS: &[&str] = &[V1, V2];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -83,6 +83,65 @@ CREATE VIRTUAL TABLE message_fts USING fts5(
 CREATE TRIGGER message_fts_delete AFTER DELETE ON message BEGIN
   DELETE FROM message_fts WHERE rowid = old.key;
 END;
+";
+
+/// Migration 2: what syncing with a Kite server needs (PLAN.md, sections 2.2 and 2.3).
+///
+/// - `account`: the server, user and JMAP account this database caches (one row).
+/// - `sync_state`: named values: the JMAP states the last sync saw, and the revision string of the fallback.
+/// - `folder`: the JMAP Mailboxes below each Kite mailbox: its system folders (`role`) and its own folders. `list` is
+///   what `message.folder` and `conversation.folder` hold for mail in it: Kite's status for a system folder
+///   (`received`, `sent`, `draft`, `archived`, `spam`, `trash`), the JMAP id for an own folder (`<mailbox>~f~<id>`).
+///   `total` and `unread` are the server's counts (what the rail shows, beyond the offline window); `fetched` and
+///   `complete` track how far the offline window of this list has been filled.
+/// - `message.counterpart`: who a row shows (the sender, or for mail sent from here the first recipient);
+///   `message.body_state`: 0 until the body was fetched, 1 after.
+/// - `attachment`: metadata of a message's attachments (bytes are fetched when asked for).
+/// - A partial index for Starred, and `message_folder_idx` for comparing a list's window with the server's.
+const V2: &str = "
+CREATE TABLE account (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  server TEXT NOT NULL,
+  username TEXT NOT NULL,
+  jmap_account_id TEXT NOT NULL,
+  api_url TEXT NOT NULL,
+  download_url TEXT NOT NULL,
+  read_only INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE sync_state (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE folder (
+  key INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  mailbox_key INTEGER NOT NULL REFERENCES mailbox(key) ON DELETE CASCADE,
+  role TEXT,
+  name TEXT NOT NULL,
+  list TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  unread INTEGER NOT NULL DEFAULT 0,
+  fetched INTEGER NOT NULL DEFAULT 0,
+  complete INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (mailbox_key, list)
+);
+ALTER TABLE message ADD COLUMN counterpart TEXT NOT NULL DEFAULT '';
+ALTER TABLE message ADD COLUMN body_state INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX message_folder_idx ON message(mailbox_key, folder, received_at);
+CREATE INDEX message_body_idx ON message(received_at) WHERE body_state = 0;
+CREATE TABLE attachment (
+  key INTEGER PRIMARY KEY,
+  message_key INTEGER NOT NULL REFERENCES message(key) ON DELETE CASCADE,
+  blob_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  cid TEXT,
+  inline INTEGER NOT NULL
+);
+CREATE INDEX attachment_message_idx ON attachment(message_key);
+CREATE INDEX conversation_starred_idx ON conversation(latest_at DESC) WHERE starred = 1;
 ";
 
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix. Words are runs of

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction, TransactionBehavior, params};
 
-use crate::models::{ConversationRow, Folder, FolderCounts, ListScope, MailboxInfo, MessageDetail};
+use crate::models::{ConversationRow, Folder, FolderCounts, ListKind, ListScope, MailboxInfo, MessageDetail};
 use crate::schema;
 
 pub type Result<T> = rusqlite::Result<T>;
@@ -184,18 +184,29 @@ impl Store {
 		self.conn.query_row("SELECT count(*) FROM message", [], |row| row.get(0))
 	}
 
-	/// Every conversation key of a list, newest first, from a covering index.
-	pub fn conversation_ids(&self, scope: ListScope) -> Result<Vec<i64>> {
-		if let Some(mailbox_key) = scope.mailbox_key {
-			let mut statement = self.conn.prepare_cached(
-				"SELECT key FROM conversation WHERE mailbox_key = ? AND folder = ? ORDER BY latest_at DESC",
-			)?;
-			let rows = statement.query_map(params![mailbox_key, scope.folder.raw()], |row| row.get(0))?;
-			return rows.collect();
-		}
-		let mut statement =
-			self.conn.prepare_cached("SELECT key FROM conversation WHERE folder = ? ORDER BY latest_at DESC")?;
-		let rows = statement.query_map(params![scope.folder.raw()], |row| row.get(0))?;
+	/// Every conversation key of a list, newest first, from a covering index (Starred from a partial one).
+	pub fn conversation_ids(&self, scope: &ListScope) -> Result<Vec<i64>> {
+		let (sql, mailbox): (&str, Option<i64>) = match (&scope.list, scope.mailbox_key) {
+			(ListKind::Folder(_), Some(key)) => (
+				"SELECT key FROM conversation WHERE mailbox_key = ?2 AND folder = ?1 ORDER BY latest_at DESC",
+				Some(key),
+			),
+			(ListKind::Folder(_) | ListKind::Own(_), _) => {
+				("SELECT key FROM conversation WHERE folder = ?1 AND ?2 IS NULL ORDER BY latest_at DESC", None)
+			}
+			(ListKind::Starred, mailbox) => (
+				"SELECT key FROM conversation WHERE starred = 1 AND folder NOT IN ('spam', 'trash') AND ?1 IS NOT NULL
+				   AND (?2 IS NULL OR mailbox_key = ?2) ORDER BY latest_at DESC",
+				mailbox,
+			),
+		};
+		let raw = match &scope.list {
+			ListKind::Folder(folder) => folder.raw(),
+			ListKind::Own(list) => list.as_str(),
+			ListKind::Starred => "starred",
+		};
+		let mut statement = self.conn.prepare_cached(sql)?;
+		let rows = statement.query_map(params![raw, mailbox], |row| row.get(0))?;
 		rows.collect()
 	}
 
@@ -219,7 +230,7 @@ impl Store {
 	pub fn thread(&self, conversation_key: i64) -> Result<Vec<MessageDetail>> {
 		let mut statement = self.conn.prepare_cached(
 			"SELECT m.key, m.id, m.thread_id, m.mailbox_key, m.from_name, m.from_addr, m.to_addr, m.subject,
-			        m.received_at, m.read, b.html, b.text
+			        m.received_at, m.read, b.html, b.text, m.snippet, m.body_state
 			 FROM conversation c
 			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
 			 LEFT JOIN body b ON b.message_key = m.key
@@ -238,7 +249,12 @@ impl Store {
 				received_at: row.get(8)?,
 				read: row.get(9)?,
 				html: row.get(10)?,
-				text: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+				// Until the body is fetched, the preview stands in for it.
+				text: match row.get::<_, Option<String>>(11)? {
+					Some(text) => text,
+					None => row.get(12)?,
+				},
+				body_fetched: row.get::<_, i64>(13)? == 1,
 			})
 		})?;
 		rows.collect()
@@ -472,8 +488,8 @@ mod tests {
 		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
 		insert_thread(&store, 1, "Kite launch plan", true);
 		insert_thread(&store, 2, "Invoice March", false);
-		let inbox = ListScope { folder: Folder::Inbox, mailbox_key: None };
-		assert_eq!(store.conversation_ids(inbox).expect("ids"), vec![2, 1]);
+		let inbox = ListScope::folder(Folder::Inbox, None);
+		assert_eq!(store.conversation_ids(&inbox).expect("ids"), vec![2, 1]);
 		let rows = store.conversations(&[1, 2]).expect("rows");
 		assert_eq!(rows.len(), 2);
 		assert_eq!(rows[0].thread_id, "<t1@example.com>");

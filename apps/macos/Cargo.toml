@@ -21,6 +21,15 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 libc = "0.2"
 anyhow = "1"
 futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+url = "2"
+# The HTTP client of the sync engine and sign-in, on its own thread. TLS is the system's: Security.framework on macOS
+# (native-tls), OpenSSL on Linux, where only the tests build it. No bundled root certificates.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip"] }
 # GPUI, pinned to the Zed v1.31.0 release tag (7 December 2026). Bump only on purpose, in a PR of its own with the
 # benchmark (docs/macos-app/PLAN.md, section 1.1): GPUI is pre-1.0 and its API changes between releases. The
 # toolchain in rust-toolchain.toml moves with it.

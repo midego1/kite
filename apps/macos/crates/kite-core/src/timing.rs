@@ -36,10 +36,13 @@ pub enum Metric {
 	DbOpen,
 	/// Headless: one FTS5 query for a prefix, as typed (`kite-gpui-bench-core`).
 	SearchQuery,
+	/// 200 changed messages written to the store with their conversations and search rows (the sync engine's
+	/// thread; the UI only reads afterwards).
+	DeltaApply,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 11] = [
+	pub const ALL: [Metric; 12] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -51,6 +54,7 @@ impl Metric {
 		Metric::ScrollHitchPercent,
 		Metric::DbOpen,
 		Metric::SearchQuery,
+		Metric::DeltaApply,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -66,6 +70,7 @@ impl Metric {
 			Metric::ScrollHitchPercent => "scroll_hitch_pct",
 			Metric::DbOpen => "db_open_first_screen",
 			Metric::SearchQuery => "search_query",
+			Metric::DeltaApply => "delta_apply",
 		}
 	}
 
@@ -84,6 +89,7 @@ impl Metric {
 			Metric::ViewSwitch => Some(100.0),
 			Metric::ScrollWorstFrame => Some(25.0),
 			Metric::SearchQuery => Some(30.0),
+			Metric::DeltaApply => Some(50.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}

@@ -152,6 +152,7 @@ mod web {
 			read: true,
 			html: html.map(String::from),
 			text: text.into(),
+			body_fetched: true,
 		};
 		vec![
 			message(1, "Shall we look at the plan on Tuesday?", None),

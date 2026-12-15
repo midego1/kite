@@ -90,6 +90,7 @@ mod tests {
 			read: true,
 			html: html.map(String::from),
 			text: text.into(),
+			body_fetched: true,
 		}
 	}
 

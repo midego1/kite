@@ -14,9 +14,12 @@ export function onlyMacApp(files) {
 	return named.length > 0 && named.every((file) => MAC_APP_PATHS.some((prefix) => file.startsWith(prefix)));
 }
 
-/** The files that differ between `base` and HEAD; `git` runs a git command and returns its output. */
+/**
+ * The files that differ between `base` and HEAD; `git` runs a git command and returns its output. A renamed file
+ * counts with both its paths, so moving a web file into apps/macos is not a Mac-only change.
+ */
 export function changedFiles(git, base) {
-	return git("diff", "--name-only", base, "HEAD").split("\n").filter(Boolean);
+	return git("diff", "--name-only", "--no-renames", base, "HEAD").split("\n").filter(Boolean);
 }
 
 // `node scripts/changed-areas.mjs <base>` prints `web=true` or `web=false` (and appends it to GITHUB_OUTPUT when set):

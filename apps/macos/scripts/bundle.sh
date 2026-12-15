@@ -38,6 +38,12 @@ if [ ! -x "$BINARY" ]; then
 	echo "No release binary at $BINARY; run without --no-build."
 	exit 1
 fi
+# A build with the runtime-shaders feature compiles the shaders at every launch; never bundle it. Such a build
+# carries this marker (app/src/main.rs).
+if grep -qa "kite:runtime-shaders-build" "$BINARY"; then
+	echo "$BINARY was built with runtime shaders (--features runtime-shaders); rebuild without --no-build."
+	exit 1
+fi
 
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
 BUILD_NUMBER="${KITE_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"

@@ -256,15 +256,22 @@ impl Store {
 		mailbox_id: Option<i64>,
 		limit: i64,
 	) -> Result<Vec<ConversationRow>> {
-		let mailbox_filter = if mailbox_id.is_some() { "AND c.mailbox_id = ?2" } else { "AND ?2 IS NULL" };
+		// The matches are capped at 2,000 before conversations are looked up. For one mailbox the cap applies to that
+		// mailbox's matches, so newer mail elsewhere cannot crowd its results out.
+		let matches = match mailbox_id {
+			None => format!(
+				"SELECT rowid FROM message_fts WHERE message_fts MATCH ?1 AND ?2 IS NULL ORDER BY {order} LIMIT 2000"
+			),
+			Some(_) => format!(
+				"SELECT f.rowid FROM message_fts f JOIN message m ON m.id = f.rowid
+				 WHERE message_fts MATCH ?1 AND m.mailbox_id = ?2 ORDER BY f.{order} LIMIT 2000"
+			),
+		};
 		let sql = format!(
 			"SELECT c.id, c.mailbox_id, c.folder, c.subject, c.sender, c.snippet, c.latest_at, c.message_count,
 			        c.unread_count, c.starred, c.has_attachment
 			 FROM conversation c
-			 WHERE c.id IN (
-			   SELECT m.thread_id FROM message m
-			   WHERE m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?1 ORDER BY {order} LIMIT 2000)
-			 ) {mailbox_filter}
+			 WHERE c.id IN (SELECT m.thread_id FROM message m WHERE m.id IN ({matches}))
 			 ORDER BY c.latest_at DESC LIMIT ?3"
 		);
 		let mut statement = self.conn.prepare_cached(&sql)?;
@@ -325,18 +332,22 @@ mod tests {
 	}
 
 	fn insert_thread(store: &Store, id: i64, subject: &str, unread: bool) {
+		insert_thread_in(store, 1, id, subject, unread);
+	}
+
+	fn insert_thread_in(store: &Store, mailbox: i64, id: i64, subject: &str, unread: bool) {
 		store
 			.conn
 			.execute_batch(&format!(
-				"INSERT OR IGNORE INTO mailbox (id, address, name, color) VALUES (1, 'me@example.com', 'Personal', 0);
+				"INSERT OR IGNORE INTO mailbox (id, address, name, color) VALUES ({mailbox}, 'me{mailbox}@example.com', 'Box', 0);
 				 INSERT INTO message (id, mailbox_id, thread_id, folder, direction, from_name, from_addr, to_addr, subject,
 				   snippet, received_at, read, starred, has_attachment)
-				 VALUES ({id}, 1, {id}, 'received', 'inbound', 'Ada', 'ada@example.net', 'me@example.com', '{subject}',
+				 VALUES ({id}, {mailbox}, {id}, 'received', 'inbound', 'Ada', 'ada@example.net', 'me@example.com', '{subject}',
 				   'snippet', {id}, {read}, 0, 0);
 				 INSERT INTO body (message_id, html, text) VALUES ({id}, NULL, 'body of {subject}');
 				 INSERT INTO conversation (id, mailbox_id, folder, subject, sender, snippet, latest_at, message_count,
 				   unread_count, starred, has_attachment)
-				 VALUES ({id}, 1, 'received', '{subject}', 'Ada', 'snippet', {id}, 1, {unread}, 0, 0);
+				 VALUES ({id}, {mailbox}, 'received', '{subject}', 'Ada', 'snippet', {id}, 1, {unread}, 0, 0);
 				 INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
 				 VALUES ({id}, '{subject}', 'Ada', 'ada@example.net', 'snippet', 'body of {subject}');",
 				read = i64::from(!unread),
@@ -400,5 +411,19 @@ mod tests {
 		assert_eq!(thread.len(), 1);
 		assert!(thread[0].read);
 		assert_eq!(thread[0].text, "body of Kite launch plan");
+	}
+
+	#[test]
+	fn newer_matches_in_another_mailbox_do_not_crowd_out_one_mailboxs_results() {
+		let dir = TempDir::new("scoped");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		insert_thread_in(&store, 1, 1, "needle one", false);
+		for id in 2..=2_002 {
+			insert_thread_in(&store, 2, id, "needle many", false);
+		}
+		for mode in [SearchMode::Shared, SearchMode::Fast] {
+			let hits = store.search_with(mode, "needle", Some(1), 10).expect("search");
+			assert_eq!(hits.iter().map(|row| row.id).collect::<Vec<_>>(), vec![1], "{mode:?}");
+		}
 	}
 }

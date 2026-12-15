@@ -69,7 +69,8 @@ launch() {
 	env KITE_DATA_DIR="$WORK/data" KITE_BENCH_DIR="$dir" KITE_TIMINGS="$timings" KITE_QUIET=1 \
 		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 "$binary" >/dev/null 2>&1 &
 	local pid=$!
-	( sleep 60; kill "$pid" 2>/dev/null ) &
+	# Its output goes nowhere, so the sleep it leaves behind cannot hold a pipe the caller reads open.
+	( sleep 60; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
 	local watchdog=$!
 	local status=0
 	wait "$pid" || status=$?

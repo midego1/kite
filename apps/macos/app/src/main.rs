@@ -20,6 +20,11 @@ use kite_core::timing::TimingLog;
 
 use crate::shell::{AppState, Options, Shell};
 
+/// Marks a build that compiles its shaders at launch, so `scripts/bundle.sh` can refuse to bundle it.
+#[cfg(feature = "runtime-shaders")]
+#[used]
+static RUNTIME_SHADERS_MARK: [u8; 26] = *b"kite:runtime-shaders-build";
+
 /// One frame at 60 fps.
 const SIXTY_FPS: std::time::Duration = std::time::Duration::from_micros(16_667);
 
@@ -34,12 +39,17 @@ fn main() {
 		launch_marks: vec![("launch_main", at_main)],
 	};
 	let log = Rc::new(if env("KITE_TIMINGS") == "1" { TimingLog::new() } else { TimingLog::console_only() });
-	let platform = kite_mac::platform();
+	let platform: Rc<dyn kite_mac::Platform> = Rc::from(kite_mac::platform());
 
 	gpui_platform::application().run(move |cx: &mut App| {
 		let mut options = options;
 		options.launch_marks.push(("launch_app", launch_clock::ms_since_process_start()));
-		cx.set_global(AppState { appearance_override: None, reduce_transparency: platform.reduce_transparency(), log });
+		cx.set_global(AppState {
+			appearance_override: None,
+			reduce_transparency: platform.reduce_transparency(),
+			platform,
+			log,
+		});
 		commands::install(cx);
 		let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
 		let window = cx.open_window(
@@ -66,9 +76,9 @@ fn main() {
 			move |window, cx| cx.new(|cx| Shell::new(options, window, cx)),
 		);
 		if let Err(error) = window {
+			// Exit with an error, so a smoke run or a benchmark without a window fails instead of passing.
 			eprintln!("[kite] could not open the window: {error:#}");
-			cx.quit();
-			return;
+			std::process::exit(1);
 		}
 		cx.on_window_closed(|cx, _| {
 			if cx.windows().is_empty() {

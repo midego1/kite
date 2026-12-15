@@ -15,6 +15,15 @@ pub struct Comparison {
 
 /// Compares `head` with `base`: `max_share` is the allowed change (0.25 for 25 %), `floor` the absolute change in
 /// the metric's unit below which nothing counts.
+/// A relative change as a signed percentage; a change from zero is unbounded.
+fn percent(change: f64) -> String {
+	if change.is_infinite() {
+		if change > 0.0 { "+∞ %".into() } else { "−∞ %".into() }
+	} else {
+		format!("{:+.0} %", change * 100.0)
+	}
+}
+
 pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Comparison {
 	let mut table = String::from("| Metric | main | this PR | change | Verdict |\n|---|---:|---:|---:|---|\n");
 	let mut regressions = Vec::new();
@@ -24,7 +33,9 @@ pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Compar
 		if was.is_nan() || now.is_nan() {
 			continue;
 		}
-		let change = if was == 0.0 { 0.0 } else { (now - was) / was };
+		// From zero, any change is unbounded: shown as ±∞ rather than as +0 %.
+		let change =
+			if was == 0.0 { if now == 0.0 { 0.0 } else { f64::INFINITY.copysign(now) } } else { (now - was) / was };
 		let worse = if row.higher_is_better() { was - now } else { now - was };
 		// Only the named metrics are judged; the rest (the steps of a launch) are there to explain them.
 		let judged = row.metric.is_some();
@@ -38,16 +49,15 @@ pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Compar
 		};
 		if regressed {
 			regressions.push(format!(
-				"{} went from {} to {} ({:+.0} %, more than {:.0} %)",
+				"{} went from {} to {} ({}, more than {:.0} %)",
 				row.key,
 				format(was),
 				format(now),
-				change * 100.0,
+				percent(change),
 				max_share * 100.0
 			));
 		}
-		table +=
-			&format!("| {} | {} | {} | {:+.0} % | {verdict} |\n", row.key, format(was), format(now), change * 100.0);
+		table += &format!("| {} | {} | {} | {} | {verdict} |\n", row.key, format(was), format(now), percent(change));
 	}
 	Comparison { table, regressions }
 }
@@ -59,6 +69,14 @@ mod tests {
 
 	fn rows(lines: &str) -> Vec<Row> {
 		summarize(&parse(&format!("time,run,metric,value,detail\n{lines}")), None)
+	}
+
+	#[test]
+	fn a_change_from_zero_is_unbounded() {
+		let base = rows("t,a,search_query,0,kind=headless\n");
+		let head = rows("t,b,search_query,40,kind=headless\n");
+		let found = compare(&base, &head, 0.25, 1.0);
+		assert!(found.regressions[0].contains("+∞ %"), "{:?}", found.regressions);
 	}
 
 	#[test]

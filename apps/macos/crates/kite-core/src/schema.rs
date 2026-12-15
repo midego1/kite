@@ -68,12 +68,13 @@ CREATE VIRTUAL TABLE message_fts USING fts5(
 ";
 
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix. Words are runs of
-/// letters and digits (Unicode), lowercased, at most eight, each quoted so "and" or "near" is never an operator.
+/// letters and digits (Unicode) with their combining accents (a decomposed "résumé" stays one word, as the
+/// tokenizer reads it), lowercased, at most eight, each quoted so "and" or "near" is never an operator.
 pub fn fts_expression(text: &str) -> Option<String> {
 	let mut words: Vec<String> = Vec::new();
 	let mut current = String::new();
 	for character in text.to_lowercase().chars() {
-		if character.is_alphanumeric() {
+		if character.is_alphanumeric() || (is_combining_mark(character) && !current.is_empty()) {
 			current.push(character);
 		} else if !current.is_empty() {
 			words.push(std::mem::take(&mut current));
@@ -86,6 +87,11 @@ pub fn fts_expression(text: &str) -> Option<String> {
 		return None;
 	}
 	Some(words.iter().take(8).map(|word| format!("\"{word}\"*")).collect::<Vec<_>>().join(" "))
+}
+
+/// The combining diacritical marks (the blocks of U+0300, U+1AB0, U+1DC0, U+20D0 and U+FE20).
+fn is_combining_mark(character: char) -> bool {
+	matches!(character, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
 }
 
 /// The faster variant measured beside the shared one: words of one letter are left out (they are not in the
@@ -109,6 +115,7 @@ mod tests {
 	fn fts_expression_quotes_prefixes() {
 		assert_eq!(super::fts_expression("Kite  launch!").as_deref(), Some("\"kite\"* \"launch\"*"));
 		assert_eq!(super::fts_expression(" ,. "), None);
+		assert_eq!(super::fts_expression("re\u{0301}sume\u{0301}").as_deref(), Some("\"re\u{0301}sume\u{0301}\"*"));
 		assert_eq!(super::fts_expression_fast("kite l").as_deref(), Some("\"kite\"*"));
 		assert_eq!(super::fts_expression_fast("i"), None);
 	}

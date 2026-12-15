@@ -93,7 +93,7 @@ pub fn text_to_blocks(text: &str) -> Vec<Block> {
 			let mut rest = line;
 			let mut level = 0u8;
 			while let Some(stripped) = rest.strip_prefix('>') {
-				level += 1;
+				level = level.saturating_add(1);
 				rest = stripped.trim_start();
 			}
 			depth = depth.max(level);

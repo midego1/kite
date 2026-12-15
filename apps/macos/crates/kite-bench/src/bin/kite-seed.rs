@@ -7,6 +7,7 @@ use kite_core::{paths, store};
 
 fn main() {
 	let mut count: usize = 50_000;
+	let mut fingerprint = false;
 	let mut arguments = std::env::args().skip(1);
 	while let Some(argument) = arguments.next() {
 		match argument.as_str() {
@@ -17,12 +18,7 @@ fn main() {
 					std::process::exit(2);
 				}
 			},
-			"--fingerprint" => {
-				// A fixed clock, so the dates (and the hash) do not depend on today.
-				let (messages, threads, hash) = generator::fingerprint(count, 1_765_000_000);
-				println!("rust messages={messages} threads={threads} fnv={hash:x}");
-				return;
-			}
+			"--fingerprint" => fingerprint = true,
 			"-h" | "--help" => {
 				println!(
 					"usage: kite-seed [--count N] [--fingerprint]   (default 50000; database: {})",
@@ -35,6 +31,12 @@ fn main() {
 				std::process::exit(2);
 			}
 		}
+	}
+	if fingerprint {
+		// A fixed clock, so the dates (and the hash) do not depend on today.
+		let (messages, threads, hash) = generator::fingerprint(count, 1_765_000_000);
+		println!("rust messages={messages} threads={threads} fnv={hash:x}");
+		return;
 	}
 	let path = paths::bench_database();
 	if let Err(error) = paths::ensure_parent(&path) {

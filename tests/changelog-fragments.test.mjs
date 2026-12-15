@@ -14,7 +14,7 @@ import {
 	STYLE_ESCAPE,
 	styleProblems,
 } from "../scripts/changelog-fragments.mjs";
-import { onlyMacApp } from "../scripts/changed-areas.mjs";
+import { changedFiles, onlyMacApp } from "../scripts/changed-areas.mjs";
 import {
 	changelogSection,
 	checkPullRequest,
@@ -210,6 +210,17 @@ test("only files under apps/macos and its workflow count as the Mac app's", () =
 	assert.equal(onlyMacApp(["apps/macos-gpui-spike/README.md"]), false);
 	assert.equal(onlyMacApp([".github/workflows/ci.yml"]), false);
 	assert.equal(onlyMacApp([]), false);
+});
+
+test("a file moved into apps/macos counts with its old path too", () => {
+	const calls = [];
+	const git = (...args) => {
+		calls.push(args);
+		return "src/components/messages/label-colors-utils.ts\napps/macos/label-colors-utils.ts\n";
+	};
+	const files = changedFiles(git, "base");
+	assert.ok(calls[0].includes("--no-renames"));
+	assert.equal(onlyMacApp(files), false);
 });
 
 test("a feature pull request may not bump VERSION, write under Unreleased or add a broken fragment", () => {

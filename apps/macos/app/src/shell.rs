@@ -34,11 +34,14 @@ pub struct Options {
 	pub launch_marks: Vec<(&'static str, f64)>,
 }
 
-/// What every window reads: the theme override and the timing log.
+/// What every window reads: the theme override, the accessibility setting and the timing log.
 pub struct AppState {
 	/// Set by "Switch Light and Dark"; None follows the system.
 	pub appearance_override: Option<Appearance>,
+	/// The system's Reduce Transparency, read at launch and whenever a window becomes active again (the setting is
+	/// changed in System Settings, so Kite is not the active app meanwhile).
 	pub reduce_transparency: bool,
+	pub platform: Rc<dyn kite_mac::Platform>,
 	pub log: Rc<TimingLog>,
 }
 
@@ -67,8 +70,7 @@ pub fn toggle_appearance(cx: &mut App) {
 		Appearance::Light => Appearance::Dark,
 		Appearance::Dark => Appearance::Light,
 	};
-	let (reduce_transparency, log) = (state.reduce_transparency, state.log.clone());
-	cx.set_global(AppState { appearance_override: Some(next), reduce_transparency, log });
+	cx.global_mut::<AppState>().appearance_override = Some(next);
 	cx.refresh_windows();
 }
 
@@ -139,6 +141,17 @@ impl Shell {
 		window.focus(&focus, cx);
 		// Follow the system's light and dark until the person picks one.
 		cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+		cx.observe_window_activation(window, |_, window, cx| {
+			if !window.is_window_active() {
+				return;
+			}
+			let now = cx.global::<AppState>().platform.reduce_transparency();
+			if now != cx.global::<AppState>().reduce_transparency {
+				cx.global_mut::<AppState>().reduce_transparency = now;
+				cx.refresh_windows();
+			}
+		})
+		.detach();
 		let mut options = options;
 		options.launch_marks.push(("launch_window", launch_clock::ms_since_process_start()));
 		Shell { options, focus, launched: Rc::new(Cell::new(None)), smoke: None }

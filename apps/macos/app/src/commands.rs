@@ -155,8 +155,11 @@ commands! {
 		os_action: None,
 		enabled: |cx| cx.active_window().is_some(),
 		perform: |cx| {
+			// A key or the menu runs this while the window is being updated, so act on it once that is done.
 			if let Some(window) = cx.active_window() {
-				window.update(cx, |_, window, _| window.minimize_window()).ok();
+				cx.defer(move |cx| {
+					window.update(cx, |_, window, _| window.minimize_window()).ok();
+				});
 			}
 		},
 	},
@@ -168,8 +171,11 @@ commands! {
 		os_action: None,
 		enabled: |cx| cx.active_window().is_some(),
 		perform: |cx| {
+			// A key or the menu runs this while the window is being updated, so act on it once that is done.
 			if let Some(window) = cx.active_window() {
-				window.update(cx, |_, window, _| window.remove_window()).ok();
+				cx.defer(move |cx| {
+					window.update(cx, |_, window, _| window.remove_window()).ok();
+				});
 			}
 		},
 	},

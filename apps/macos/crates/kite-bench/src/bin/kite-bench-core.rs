@@ -25,7 +25,13 @@ fn main() {
 	let mut arguments = std::env::args().skip(1);
 	while let Some(argument) = arguments.next() {
 		match argument.as_str() {
-			"--rounds" => rounds = arguments.next().and_then(|v| v.parse().ok()).unwrap_or(3),
+			"--rounds" => match arguments.next().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) {
+				Some(n) => rounds = n,
+				None => {
+					eprintln!("--rounds needs a whole number above 0");
+					std::process::exit(2);
+				}
+			},
 			"--ranked" => ranked = true,
 			"--enforce" => enforce = true,
 			"-h" | "--help" => {
@@ -145,11 +151,18 @@ fn main() {
 	}
 
 	println!();
-	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_default();
+	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
+		eprintln!("Could not read {}: {error}", paths::timings().display());
+		std::process::exit(1);
+	});
 	let samples = results::parse(&csv);
 	let runs: HashSet<String> = [log.run_id.clone()].into();
 	print!("{}", results::render(&samples, Some(&runs)));
 	if enforce {
+		if log.lost_measurements() || !samples.iter().any(|sample| runs.contains(&sample.run)) {
+			eprintln!("\nSome measurements of this run were not saved, so its budgets cannot be checked.");
+			std::process::exit(1);
+		}
 		let failed: Vec<String> = results::summarize(&samples, Some(&runs))
 			.into_iter()
 			// The ranked query is the spikes' reference, not the app's; it is known to be over budget.

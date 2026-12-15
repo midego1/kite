@@ -19,7 +19,7 @@ A pull request with a user-visible change adds a file to `changelog.d/`, named a
 - Name every database update and every setting an operator has to add or change, in plain words ("needs a database update applied from the Admin overview"). When a note introduces or changes something a user can set, link to the page it lives on with an app path, for example `[Settings → Notifications](/settings/notifications)`: the **What's new in Kite** dialog opens such links in the app, while `https://` links open in a new tab and any other link stays plain text.
 - A user-visible UI change adds a screenshot to the fragment ([below](#screenshots-in-the-changelog)).
 - A change nobody can notice (CI, tests, refactoring) needs no fragment: label the pull request `no-changelog`.
-- A pull request that only touches the Mac app (`apps/macos/` and `.github/workflows/macos.yml`, `scripts/changed-areas.mjs`) needs no fragment either: the app keeps its own notes in `apps/macos/CHANGELOG.md` and its own versions.
+- A pull request that only touches the Mac app (`apps/macos/` and `.github/workflows/macos.yml`; `scripts/changed-areas.mjs` decides) needs no fragment either: the app keeps its own notes in `apps/macos/CHANGELOG.md` and its own versions.
 - Do not edit `VERSION`, the package versions, `docs/openapi.json`'s version or the "Unreleased" section of `CHANGELOG.md`; only release pull requests do.
 - Fragments ship with every deploy: the **What's new in Kite** dialog lists them under "Unreleased changes" (`scripts/generate-changelog-bundle.mjs`) until a release names them.
 

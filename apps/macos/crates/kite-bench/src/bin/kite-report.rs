@@ -26,6 +26,7 @@ fn main() {
 	let mut max_regression = 25.0;
 	let mut floor = 1.0;
 	let mut enforce = false;
+	let mut reset = false;
 	let mut arguments = std::env::args().skip(1);
 	let number = |value: Option<String>, name: &str| -> f64 {
 		value.and_then(|v| v.parse().ok()).unwrap_or_else(|| {
@@ -47,11 +48,7 @@ fn main() {
 			"--max-regression" => max_regression = number(arguments.next(), "--max-regression"),
 			"--floor" => floor = number(arguments.next(), "--floor"),
 			"--enforce" => enforce = true,
-			"--reset" => {
-				let _ = std::fs::remove_file(&log);
-				println!("Deleted {}", log.display());
-				return;
-			}
+			"--reset" => reset = true,
 			"-h" | "--help" => {
 				println!(
 					"usage: kite-report [--last N] [--reset] [--log FILE] [--enforce]\n       kite-report --compare BASE.csv HEAD.csv [--max-regression 25] [--floor 1]\n(log: {})",
@@ -64,6 +61,18 @@ fn main() {
 				std::process::exit(2);
 			}
 		}
+	}
+	if reset {
+		// After every argument is read, so `--reset --log FILE` deletes FILE.
+		match std::fs::remove_file(&log) {
+			Ok(()) => println!("Deleted {}", log.display()),
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => println!("No log at {}", log.display()),
+			Err(error) => {
+				eprintln!("Could not delete {}: {error}", log.display());
+				std::process::exit(1);
+			}
+		}
+		return;
 	}
 	if let Some((base, head)) = pair {
 		let base = results::summarize(&results::parse(&read(&base)), None);

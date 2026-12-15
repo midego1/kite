@@ -5,6 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::paths;
@@ -108,6 +109,8 @@ pub struct TimingLog {
 	/// Whether lines go to `timings.csv` (benchmarks and CI) or only to standard output.
 	to_file: bool,
 	quiet: bool,
+	/// Set once a measurement could not be written to the file; never cleared, since that sample stays lost.
+	lost: AtomicBool,
 }
 
 fn base36(mut value: u64) -> String {
@@ -163,6 +166,7 @@ impl TimingLog {
 			file: Mutex::new(None),
 			to_file,
 			quiet: std::env::var("KITE_QUIET").is_ok_and(|v| v == "1"),
+			lost: AtomicBool::new(false),
 		}
 	}
 
@@ -189,17 +193,25 @@ impl TimingLog {
 		slot.as_mut()
 	}
 
+	/// Whether a measurement meant for the file could not be written (a benchmark must not pass on missing data).
+	pub fn lost_measurements(&self) -> bool {
+		self.lost.load(Ordering::Relaxed)
+	}
+
 	pub fn record(&self, metric: Metric, value: f64, detail: &str) {
 		self.record_name(metric.name(), value, detail);
 	}
 
 	pub fn record_name(&self, name: &str, value: f64, detail: &str) {
 		let line = format!("{},{},{name},{value:.3},{}\n", iso_now(), self.run_id, detail.replace(',', " "));
-		if self.to_file
-			&& let Ok(mut slot) = self.file.lock()
-			&& let Some(file) = Self::open(&mut slot)
-		{
-			let _ = file.write_all(line.as_bytes());
+		if self.to_file {
+			let written = match self.file.lock() {
+				Ok(mut slot) => Self::open(&mut slot).is_some_and(|file| file.write_all(line.as_bytes()).is_ok()),
+				Err(_) => false,
+			};
+			if !written {
+				self.lost.store(true, Ordering::Relaxed);
+			}
 		}
 		if !self.quiet {
 			println!("[kite] {name} = {value:.2} {detail}");

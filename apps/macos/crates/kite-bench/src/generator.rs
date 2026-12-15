@@ -321,6 +321,8 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 				body.execute(params![draft.id, draft.html, draft.text])?;
 				fts.execute(params![draft.id, draft.subject, draft.from_name, draft.from_addr, snippet, draft.text])?;
 			}
+			// The clamp to "now" can put a later message before an earlier one, so the row shows the newest.
+			let newest = thread.iter().max_by_key(|d| d.received_at).unwrap_or(last);
 			let sender = match thread.iter().rev().find(|d| !d.outbound) {
 				Some(inbound) => inbound.from_name.clone(),
 				None => format!("To: {}", last.to_addr),
@@ -331,8 +333,8 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 				first.folder.raw(),
 				first.subject,
 				sender,
-				snippet_of(&last.text),
-				last.received_at,
+				snippet_of(&newest.text),
+				newest.received_at,
 				thread.len() as i64,
 				thread.iter().filter(|d| !d.read).count() as i64,
 				thread.iter().any(|d| d.starred),

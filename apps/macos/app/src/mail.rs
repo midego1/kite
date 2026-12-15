@@ -192,7 +192,8 @@ impl MailView {
 					self.show_reader_document();
 				}
 			}
-			SyncEvent::SignedOut(_) => {}
+			// The shell handles these.
+			SyncEvent::SignedOut(_) | SyncEvent::Stopped(_) => {}
 		}
 		cx.notify();
 	}

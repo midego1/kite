@@ -32,6 +32,7 @@ impl SecretStore for KeychainSecrets {
 }
 
 /// Where an account's data comes from.
+#[derive(Clone)]
 pub enum Source {
 	/// A Kite server, signed in.
 	Server(SignedIn),
@@ -43,6 +44,8 @@ pub enum Source {
 pub struct Account {
 	pub record: AccountRecord,
 	pub source: Source,
+	/// The account's folder (its cache and outbox).
+	pub directory: PathBuf,
 	/// The account's cache, which the UI only reads.
 	pub database: PathBuf,
 	sync: SyncHandle,
@@ -80,7 +83,7 @@ impl Account {
 				events.unbounded_send(event).ok();
 			}),
 		)?;
-		Ok(Account { record, source, database, sync })
+		Ok(Account { record, source, directory, database, sync })
 	}
 
 	pub fn send(&self, command: SyncCommand) {
@@ -102,9 +105,9 @@ impl Account {
 
 	/// Stops the engine and waits for it, so nothing writes to the account's folder afterwards. Blocks for at most
 	/// one request: call it off the UI thread.
-	pub fn stop(self) -> (AccountRecord, Source) {
+	pub fn stop(self) -> (AccountRecord, Source, PathBuf) {
 		self.sync.stop();
-		(self.record, self.source)
+		(self.record, self.source, self.directory)
 	}
 
 	pub fn is_demo(&self) -> bool {

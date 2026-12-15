@@ -5,8 +5,8 @@
 //! 2. [`finish`]: the URL Kite redirected to → the code exchanged for tokens, the JMAP session read for the person's
 //!    address, the tokens kept in the Keychain and the account listed in `accounts.json`.
 //!
-//! [`sign_out`] revokes the sign-in on the server (best effort), forgets the tokens and removes the account and its
-//! local data. Both halves block on the network: the app runs them off the UI thread.
+//! [`sign_out`] revokes the sign-in on the server (best effort), takes the account off the list, forgets the tokens
+//! and deletes its local data. Everything here blocks: the app runs it off the UI thread.
 
 use std::sync::Arc;
 
@@ -64,6 +64,7 @@ impl Credentials for FreshToken {
 }
 
 /// Completes a sign-in from the sheet's callback URL. Adding an account that is already listed replaces its tokens.
+/// The account goes first in the list, which is the one the next launch opens.
 pub fn finish(
 	transport: Arc<dyn Transport>,
 	secrets: Arc<dyn SecretStore>,
@@ -92,7 +93,7 @@ pub fn finish(
 	OAuthCredentials::save(&*secrets, &record.secret_account(), &stored)
 		.map_err(|error| SignInError::Refused(error.to_string()))?;
 	accounts.retain(|account| account.id != record.id);
-	accounts.push(record.clone());
+	accounts.insert(0, record.clone());
 	let credentials = Arc::new(OAuthCredentials::new(transport, secrets, record.secret_account(), stored));
 	Ok(SignedIn { record, credentials, session_url })
 }
@@ -110,23 +111,49 @@ pub fn resume(
 	}))
 }
 
-/// Signs an account out: revokes and forgets its tokens, removes it from the list and deletes its local data
-/// (cache and outbox). Revoking is best effort; the rest happens whatever the server says.
+/// Why signing out did not finish. Each step can be run again: [`sign_out`] skips nothing and repeats nothing harmful.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignOutError {
+	/// `accounts.json` could not be written: the account is still listed.
+	List(String),
+	/// The Keychain kept the tokens (the account is no longer listed).
+	Keychain(String),
+	/// The account's folder (cache and outbox) could not be deleted.
+	Files(String),
+}
+
+impl std::fmt::Display for SignOutError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			SignOutError::List(detail) => write!(f, "the account list could not be saved: {detail}"),
+			SignOutError::Keychain(detail) => write!(f, "the Keychain kept the sign-in: {detail}"),
+			SignOutError::Files(detail) => write!(f, "the account's mail on this Mac could not be deleted: {detail}"),
+		}
+	}
+}
+
+impl std::error::Error for SignOutError {}
+
+/// Signs an account out, in an order that never leaves a listed account without its tokens: revoke on the server
+/// (best effort), take it off the list and save the list with `save`, forget the tokens, delete its local data
+/// (cache and outbox). The first local step that fails stops it with the reason; run it again to finish.
 pub fn sign_out(
 	signed_in: Option<&SignedIn>,
 	secrets: &dyn SecretStore,
 	accounts: &mut Vec<AccountRecord>,
 	record: &AccountRecord,
-) -> Result<(), AuthError> {
-	match signed_in {
-		Some(signed_in) => signed_in.credentials.sign_out()?,
-		None => {
-			secrets.delete(&record.secret_account()).map_err(AuthError::Keychain)?;
-		}
+	save: &dyn Fn(&[AccountRecord]) -> std::io::Result<()>,
+) -> Result<(), SignOutError> {
+	if let Some(signed_in) = signed_in {
+		signed_in.credentials.revoke();
 	}
 	accounts.retain(|account| account.id != record.id);
-	let _ = std::fs::remove_dir_all(record.directory());
-	Ok(())
+	save(accounts).map_err(|error| SignOutError::List(error.to_string()))?;
+	secrets.delete(&record.secret_account()).map_err(SignOutError::Keychain)?;
+	match std::fs::remove_dir_all(record.directory()) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(SignOutError::Files(error.to_string())),
+		_ => Ok(()),
+	}
 }
 
 #[cfg(test)]
@@ -202,10 +229,41 @@ mod tests {
 			Err(SignInError::Mismatch(_))
 		));
 
-		sign_out(Some(&signed_in), &*secrets, &mut accounts, &signed_in.record).unwrap();
+		sign_out(Some(&signed_in), &*secrets, &mut accounts, &signed_in.record, &|_| Ok(())).unwrap();
 		assert!(accounts.is_empty());
 		assert!(secrets.get("ada@kite.example@https://kite.example").unwrap().is_none());
 		assert_eq!(server.requests_to(&format!("{ORIGIN}/api/oauth/revoke")).len(), 1);
+	}
+
+	#[test]
+	fn a_new_sign_in_goes_first_and_a_failed_sign_out_can_be_finished() {
+		let server = server();
+		let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecrets::default());
+		let pending = begin(&*server, "kite.example").unwrap();
+		let callback = format!(
+			"net.midego.kite:/oauth?code=the-code&state={}&iss=https%3A%2F%2Fkite.example",
+			pending.request.state
+		);
+		let older = AccountRecord::new("https://old.example", "ada@old.example", 1);
+		let mut accounts = vec![older.clone()];
+		let signed_in = finish(server.clone(), secrets.clone(), &mut accounts, &pending, &callback, 1_000).unwrap();
+		assert_eq!(accounts, vec![signed_in.record.clone(), older.clone()], "the next launch opens the new one");
+
+		// The list cannot be written: nothing else happens, and the reason comes back.
+		let refused = sign_out(Some(&signed_in), &*secrets, &mut accounts.clone(), &signed_in.record, &|_| {
+			Err(std::io::Error::other("disk full"))
+		});
+		assert!(matches!(refused, Err(SignOutError::List(_))));
+		assert!(secrets.get(&signed_in.record.secret_account()).unwrap().is_some(), "still signed in");
+
+		let saved = std::sync::Mutex::new(Vec::new());
+		sign_out(Some(&signed_in), &*secrets, &mut accounts, &signed_in.record, &|list| {
+			*saved.lock().unwrap() = list.to_vec();
+			Ok(())
+		})
+		.unwrap();
+		assert_eq!(*saved.lock().unwrap(), vec![older]);
+		assert!(secrets.get(&signed_in.record.secret_account()).unwrap().is_none());
 	}
 
 	#[test]

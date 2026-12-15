@@ -32,6 +32,8 @@ struct Kite {
 	mail: Vec<Mail>,
 	revisions: BTreeMap<String, i64>,
 	requests: Vec<Value>,
+	/// A method that answers with this error type instead (`serverFail` inside an HTTP 200, as Kite can).
+	fail: Option<(&'static str, &'static str)>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -135,6 +137,12 @@ impl Kite {
 		let mut responses = Vec::new();
 		for call in body["methodCalls"].as_array().unwrap() {
 			let (name, args, id) = (call[0].as_str().unwrap(), &call[1], call[2].as_str().unwrap().to_string());
+			if let Some((method, kind)) = self.fail
+				&& method == name
+			{
+				responses.push(json!(["error", { "type": kind }, id]));
+				continue;
+			}
 			let (name, result) = match name {
 				"Mailbox/get" => {
 					let list: Vec<Value> = self
@@ -152,7 +160,16 @@ impl Kite {
 					let folder = args["filter"]["inMailbox"].as_str().unwrap();
 					let mut mail: Vec<&Mail> = self.mail.iter().filter(|mail| mail.mailbox == folder).collect();
 					mail.sort_by_key(|mail| -mail.received_at);
-					let position = args["position"].as_u64().unwrap_or(0) as usize;
+					let position = match args["anchor"].as_str() {
+						Some(anchor) => match mail.iter().position(|mail| mail.id == anchor) {
+							Some(index) => (index as i64 + args["anchorOffset"].as_i64().unwrap_or(0)).max(0) as usize,
+							None => {
+								responses.push(json!(["error", { "type": "anchorNotFound" }, id]));
+								continue;
+							}
+						},
+						None => args["position"].as_u64().unwrap_or(0) as usize,
+					};
 					let limit = args["limit"].as_u64().unwrap_or(100) as usize;
 					let ids: Vec<&str> = mail.iter().skip(position).take(limit).map(|mail| mail.id.as_str()).collect();
 					("Email/query", json!({ "ids": ids, "queryState": self.state(), "position": position }))
@@ -161,7 +178,11 @@ impl Kite {
 					let ids: Vec<String> = match args.get("#ids") {
 						Some(reference) => {
 							let of = reference["resultOf"].as_str().unwrap();
-							results[of]["ids"]
+							let Some(result) = results.get(of) else {
+								responses.push(json!(["error", { "type": "invalidResultReference" }, id]));
+								continue;
+							};
+							result["ids"]
 								.as_array()
 								.unwrap()
 								.iter()
@@ -470,7 +491,9 @@ fn opening_a_conversation_inlines_its_images() {
 	}
 	let mut setup = setup("images", kite);
 	setup.engine.step().unwrap();
-	setup.transport.on(Method::Get, "https://kite.example/jmap/download/u1/att%7Ee2%7E0/image", |_| {
+	setup.transport.on(Method::Get, "https://kite.example/jmap/download/u1/att%7Ee2%7E0/image", |request| {
+		// Kite answers with the type it is asked for, so the part's own image type is asked for.
+		assert!(request.url.ends_with("?type=image%2Fpng"), "{}", request.url);
 		Ok(Response {
 			status: 200,
 			headers: vec![("content-type".into(), "image/png".into())],
@@ -598,4 +621,109 @@ fn an_offline_engine_works_on_local_mail_only() {
 	assert!(events.contains(&SyncEvent::BodiesReady(key)));
 	assert!(events.iter().any(|event| matches!(event, SyncEvent::Images { remote: true, failed: 0, .. })));
 	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_method_error_inside_a_200_changes_nothing_and_fails_the_step() {
+	let mut setup = setup("method-error", standard_mail());
+	run_until_idle(&mut setup.engine);
+	let before = inbox(setup.engine.store(), None).len();
+	let mailboxes = setup.engine.store().mailboxes().unwrap().len();
+	setup.kite.lock().unwrap().fail = Some(("Mailbox/get", "serverFail"));
+	setup.kite.lock().unwrap().add("e9", "t9", "m1~inbox", 3_000, false);
+	let error = setup.engine.sync().unwrap_err();
+	assert!(error.to_string().contains("Mailbox/get failed: serverFail"), "{error}");
+	assert_eq!(setup.engine.store().mailboxes().unwrap().len(), mailboxes, "the mailboxes are not emptied");
+	assert_eq!(inbox(setup.engine.store(), None).len(), before);
+	let state = setup.engine.store().sync_value(STATE_KEY).unwrap();
+
+	// A failed list read does not move the state on either: the next sync reads the list again.
+	setup.kite.lock().unwrap().fail = Some(("Email/query", "serverFail"));
+	assert!(setup.engine.sync().is_err());
+	assert_eq!(setup.engine.store().sync_value(STATE_KEY).unwrap(), state);
+	setup.kite.lock().unwrap().fail = None;
+	setup.engine.sync().unwrap();
+	assert_eq!(inbox(setup.engine.store(), None).len(), before + 1);
+}
+
+#[test]
+fn a_body_answer_too_large_to_read_is_asked_for_in_halves() {
+	let mut setup = setup("large", standard_mail());
+	setup.engine.step().unwrap();
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let call = &body["methodCalls"][0];
+		let bodies = call[1]["fetchHTMLBodyValues"] == true;
+		if bodies && call[1]["ids"].as_array().unwrap().len() > 1 {
+			return Err(HttpError::TooLarge(64));
+		}
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.store().messages_without_body(100).unwrap().is_empty());
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	let thread = setup.engine.store().thread(t1.key).unwrap();
+	assert!(thread.iter().all(|message| message.html.is_some()), "every body arrived, one at a time");
+}
+
+fn m1_inbox_ids(store: &Store) -> Vec<String> {
+	let list = store.sync_lists().unwrap().into_iter().find(|list| list.id == "m1~inbox").unwrap();
+	store.list_message_ids(list.mailbox_key, &list.list, None).unwrap()
+}
+
+fn long_inbox(count: i64) -> Kite {
+	let mut kite = Kite::new();
+	for index in 0..count {
+		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index, true);
+	}
+	kite
+}
+
+#[test]
+fn backfill_starts_after_the_last_message_read() {
+	let mut setup = setup("anchor", long_inbox(302));
+	setup.engine.step().unwrap();
+	assert!(setup.engine.step().unwrap(), "one page of backfill");
+	let list = setup.engine.store().sync_lists().unwrap().into_iter().find(|list| list.id == "m1~inbox").unwrap();
+	assert_eq!((list.fetched, list.last.as_deref(), list.complete), (300, Some("e2"), false));
+
+	// The newest message goes away: an offset of 300 would now skip e1.
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.mail.retain(|mail| mail.id != "e301");
+		kite.bump("m1~inbox");
+	}
+	setup.engine.sync().unwrap();
+	run_until_idle(&mut setup.engine);
+	let ids = m1_inbox_ids(setup.engine.store());
+	assert!(ids.contains(&"e1".to_string()) && ids.contains(&"e0".to_string()), "nothing skipped");
+	let list = setup.engine.store().sync_lists().unwrap().into_iter().find(|list| list.id == "m1~inbox").unwrap();
+	assert!(list.complete);
+}
+
+#[test]
+fn backfill_starts_over_when_its_anchor_is_gone() {
+	let mut setup = setup("anchor-gone", long_inbox(302));
+	setup.engine.step().unwrap();
+	setup.engine.step().unwrap();
+	setup.kite.lock().unwrap().mail.retain(|mail| mail.id != "e2");
+	run_until_idle(&mut setup.engine);
+	let ids = m1_inbox_ids(setup.engine.store());
+	assert!(ids.contains(&"e1".to_string()) && ids.contains(&"e0".to_string()));
+	let list = setup.engine.store().sync_lists().unwrap().into_iter().find(|list| list.id == "m1~inbox").unwrap();
+	assert!(list.complete);
+}
+
+#[test]
+fn the_outbox_holds_a_read_before_the_cache_does() {
+	let mut setup = setup("read-order", standard_mail());
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	let mut unread = setup.engine.store().conversation_unread_ids(t1.key).unwrap();
+	unread.sort();
+	assert_eq!(unread, ["e1", "e2"]);
+	setup.engine.mark_read(t1.key).unwrap();
+	assert!(setup.engine.store().conversation_unread_ids(t1.key).unwrap().is_empty());
+	assert_eq!(setup.engine.outbox.pending_targets(MAIL_SEEN).unwrap().len(), 2);
 }

@@ -6,14 +6,18 @@
 //!   `Email/query` with a back-referenced `Email/get`, 16 lists per request, so the list paints after the first
 //!   request. Kite's JMAP Mailbox ids are only known after `Mailbox/get`, which is why this is two steps and not one.
 //! - **Backfill.** Older mail in pages of 200 per list until the offline window is filled: 5,000 messages or 90 days,
-//!   whichever holds more. Paused in Low Power Mode and on a low battery (the app sends [`SyncCommand::SetPaused`]).
+//!   whichever holds more. Each page starts after the last message read (an anchor), so mail that leaves the list
+//!   above it cannot make a page skip any. Paused in Low Power Mode and on a low battery (the app sends [`SyncCommand::SetPaused`]).
 //! - **Bodies.** Fetched 50 per request, newest first, the open conversation before anything else.
 //! - **Changes.** Every poll asks `Email/changes` first. Kite answers `cannotCalculateChanges` until its change log
 //!   exists (B2), and then the revision fallback runs: the state string carries one revision per Kite mailbox, so
 //!   only the lists of mailboxes whose revision moved are read again, newest 200 each, and any message here that is
 //!   missing from that window is asked for by id: not found means deleted, found means moved.
-//! - **The outbox.** A local change (marking read) is written here at once, queued in the outbox database, and sent
-//!   as `Email/set`; until the server has confirmed it, a sync keeps the local state.
+//! - **The outbox.** A local change (marking read) is queued in the outbox database, then written here at once, and
+//!   sent as `Email/set`; until the server has confirmed it, a sync keeps the local state.
+//! - **Answers.** A method error inside an HTTP 200 (Kite's `serverFail`), or an answer without the fields it must
+//!   carry, fails the step before the cache changes; only the errors the engine expects (`cannotCalculateChanges`,
+//!   `anchorNotFound`) are handled in place.
 
 pub mod apply;
 pub mod revision;
@@ -30,7 +34,7 @@ use serde_json::{Value, json};
 pub use apply::{Applied, SyncList, Target};
 
 use crate::account::{AuthError, Credentials};
-use crate::http::Transport;
+use crate::http::{HttpError, Transport};
 use crate::images;
 use crate::jmap::{
 	Answer, Call, EmailBody, EmailSummary, JmapClient, JmapError, JmapMailbox, MAILBOX_PROPERTIES, SUMMARY_PROPERTIES,
@@ -97,6 +101,9 @@ pub enum SyncEvent {
 	},
 	/// The sign-in ended (revoked, expired): the account must sign in again. The engine has stopped.
 	SignedOut(String),
+	/// The engine could not start (its cache or outbox would not open) and has stopped; the account must be started
+	/// again once the cause is gone.
+	Stopped(String),
 }
 
 /// What the status line says.
@@ -238,9 +245,7 @@ pub fn spawn(config: EngineConfig, notify: Notify) -> std::io::Result<SyncHandle
 	let thread = std::thread::Builder::new().name("kite-sync".into()).spawn(move || {
 		match Engine::open(config, notify.clone()) {
 			Ok(mut engine) => engine.run(&receiver),
-			Err(error) => {
-				notify(SyncEvent::Status(SyncStatus { offline: Some(error.to_string()), ..SyncStatus::default() }))
-			}
+			Err(error) => notify(SyncEvent::Stopped(error.to_string())),
 		}
 	})?;
 	Ok(SyncHandle { commands, thread: Some(thread) })
@@ -255,6 +260,31 @@ struct Page {
 	list: SyncList,
 	ids: Vec<String>,
 	emails: Vec<EmailSummary>,
+}
+
+/// Where a page starts.
+enum Start {
+	Position(usize),
+	/// After this message (an `Email/query` anchor).
+	After(String),
+}
+
+enum PageResult {
+	Page(Page),
+	/// The anchor is no longer in the list (deleted or moved).
+	AnchorGone(SyncList),
+}
+
+impl PageResult {
+	fn pages(results: Vec<PageResult>) -> Vec<Page> {
+		results
+			.into_iter()
+			.filter_map(|result| match result {
+				PageResult::Page(page) => Some(page),
+				PageResult::AnchorGone(_) => None,
+			})
+			.collect()
+	}
 }
 
 pub struct Engine {
@@ -338,6 +368,14 @@ impl Engine {
 					self.sync_due = true;
 					self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
 				}
+			}
+			if self.config.offline {
+				// Nothing to poll: sleep until the UI asks for something (or the channel closes).
+				match commands.recv() {
+					Ok(command) => self.handle(command),
+					Err(_) => self.stop = true,
+				}
+				continue;
 			}
 			let wait = self.next_poll.saturating_duration_since(Instant::now());
 			match commands.recv_timeout(wait) {
@@ -476,37 +514,44 @@ impl Engine {
 			json!({ "ids": null, "properties": MAILBOX_PROPERTIES }),
 			"m",
 		)])?;
-		let answer = expect_answer(&answers, "m")?;
+		let answer = expect_method(&answers, "m", "Mailbox/get", &["list", "state"])?;
 		Ok((
 			answer.list().iter().filter_map(JmapMailbox::parse).collect(),
 			answer.text("state").unwrap_or_default().to_string(),
 		))
 	}
 
-	/// Reads pages of lists (`(list, position, limit)`), as many lists per request as allowed, and hands each
-	/// request's pages to `each` as they arrive.
+	/// Reads pages of lists (`(list, start, limit)`), as many lists per request as allowed, and hands each
+	/// request's pages to `each` as they arrive. A method error fails the step before anything of that request is
+	/// applied, so the engine backs off and its next attempt starts with a sync (which drops a folder that went
+	/// away: Kite answers `invalidArguments` for it). Only a gone anchor is about the page alone
+	/// ([`PageResult::AnchorGone`]).
 	fn read_pages(
 		&mut self,
-		requests: Vec<(SyncList, usize, usize)>,
-		mut each: impl FnMut(&mut Engine, Vec<Page>) -> Outcome<()>,
+		requests: Vec<(SyncList, Start, usize)>,
+		mut each: impl FnMut(&mut Engine, Vec<PageResult>) -> Outcome<()>,
 	) -> Outcome<()> {
 		let per_request = self.lists_per_request();
 		let mut requests = requests.into_iter().peekable();
 		while requests.peek().is_some() {
-			let chunk: Vec<(SyncList, usize, usize)> = requests.by_ref().take(per_request).collect();
+			let chunk: Vec<(SyncList, Start, usize)> = requests.by_ref().take(per_request).collect();
 			let mut calls = Vec::with_capacity(chunk.len() * 2);
-			for (index, (list, position, limit)) in chunk.iter().enumerate() {
+			for (index, (list, start, limit)) in chunk.iter().enumerate() {
 				let query = format!("q{index}");
-				calls.push(Call::new(
-					"Email/query",
-					json!({
-						"filter": { "inMailbox": list.id },
-						"sort": [{ "property": "receivedAt", "isAscending": false }],
-						"position": position,
-						"limit": limit,
-					}),
-					query.clone(),
-				));
+				let mut args = json!({
+					"filter": { "inMailbox": list.id },
+					"sort": [{ "property": "receivedAt", "isAscending": false }],
+					"limit": limit,
+				});
+				match start {
+					Start::Position(position) => args["position"] = json!(position),
+					// The page after a message this list already holds: deletions further up cannot shift it.
+					Start::After(id) => {
+						args["anchor"] = json!(id);
+						args["anchorOffset"] = json!(1);
+					}
+				}
+				calls.push(Call::new("Email/query", args, query.clone()));
 				calls.push(Call::new(
 					"Email/get",
 					json!({ "#ids": result_ids(&query, "Email/query"), "properties": SUMMARY_PROPERTIES }),
@@ -516,20 +561,23 @@ impl Engine {
 			let answers = self.client().call(calls)?;
 			let mut pages = Vec::with_capacity(chunk.len());
 			for (index, (list, _, _)) in chunk.into_iter().enumerate() {
-				let (Some(query), Some(get)) =
-					(find_answer(&answers, &format!("q{index}")), find_answer(&answers, &format!("g{index}")))
-				else {
-					continue;
+				let query = match method_answer(&answers, &format!("q{index}"), "Email/query")? {
+					Ok(query) => query,
+					Err(kind) if kind == "anchorNotFound" => {
+						pages.push(PageResult::AnchorGone(list));
+						continue;
+					}
+					Err(kind) => return Err(method_failed("Email/query", &kind)),
 				};
-				if query.error_type().is_some() || get.error_type().is_some() {
-					// A folder that went away between the two requests: the next Mailbox/get drops it.
-					continue;
+				if query.args.get("ids").is_none_or(|ids| !ids.is_array()) {
+					return Err(protocol("Email/query answered without ids".into()));
 				}
-				pages.push(Page {
+				let get = expect_method(&answers, &format!("g{index}"), "Email/get", &["list"])?;
+				pages.push(PageResult::Page(Page {
 					list,
 					ids: query.strings("ids"),
 					emails: get.list().iter().filter_map(EmailSummary::parse).collect(),
-				});
+				}));
 			}
 			each(self, pages)?;
 		}
@@ -571,11 +619,18 @@ impl Engine {
 		let (mailboxes, state) = self.read_mailboxes()?;
 		self.store.apply_mailboxes(&mailboxes)?;
 		(self.notify)(SyncEvent::Changed);
-		let requests = self.store.sync_lists()?.into_iter().map(|list| (list, 0, FIRST_PAGE)).collect();
-		self.read_pages(requests, |engine, pages| {
+		let requests =
+			self.store.sync_lists()?.into_iter().map(|list| (list, Start::Position(0), FIRST_PAGE)).collect();
+		self.read_pages(requests, |engine, results| {
+			let pages = PageResult::pages(results);
 			engine.apply_pages(&pages)?;
 			for page in &pages {
-				engine.store.set_list_progress(&page.list.id, page.ids.len() as i64, page.ids.len() < FIRST_PAGE)?;
+				engine.store.set_list_progress(
+					&page.list.id,
+					page.ids.len() as i64,
+					page.ids.last().map(String::as_str),
+					page.ids.len() < FIRST_PAGE,
+				)?;
 			}
 			(engine.notify)(SyncEvent::Changed);
 			Ok(())
@@ -590,13 +645,16 @@ impl Engine {
 			Call::new("Email/changes", json!({ "sinceState": old_state, "maxChanges": 500 }), "c"),
 			Call::new("Mailbox/get", json!({ "ids": null, "properties": MAILBOX_PROPERTIES }), "m"),
 		])?;
-		let mailbox_answer = expect_answer(&answers, "m")?;
+		let mailbox_answer = expect_method(&answers, "m", "Mailbox/get", &["list", "state"])?;
 		let mailboxes: Vec<JmapMailbox> = mailbox_answer.list().iter().filter_map(JmapMailbox::parse).collect();
 		let new_state = mailbox_answer.text("state").unwrap_or_default().to_string();
-		let changes = expect_answer(&answers, "c")?;
-		match changes.error_type() {
-			None => self.apply_change_log(changes, &mailboxes),
-			Some(_) => self.revision_fallback(old_state, &new_state, &mailboxes),
+		match method_answer(&answers, "c", "Email/changes")? {
+			Ok(changes) => {
+				check_fields(changes, "Email/changes", CHANGES_FIELDS)?;
+				self.apply_change_log(changes, &mailboxes)
+			}
+			Err(kind) if kind == "cannotCalculateChanges" => self.revision_fallback(old_state, &new_state, &mailboxes),
+			Err(kind) => Err(method_failed("Email/changes", &kind)),
 		}
 	}
 
@@ -620,11 +678,17 @@ impl Engine {
 				json!({ "sinceState": new_state, "maxChanges": 500 }),
 				"c",
 			)])?;
-			answer = expect_answer(&answers, "c")?.clone();
-			if answer.error_type().is_some() {
+			answer = match method_answer(&answers, "c", "Email/changes")? {
+				Ok(answer) => {
+					check_fields(answer, "Email/changes", CHANGES_FIELDS)?;
+					answer.clone()
+				}
 				// The log no longer reaches back far enough: read the changed lists again.
-				return self.revision_fallback("", &new_state, mailboxes);
-			}
+				Err(kind) if kind == "cannotCalculateChanges" => {
+					return self.revision_fallback("", &new_state, mailboxes);
+				}
+				Err(kind) => return Err(method_failed("Email/changes", &kind)),
+			};
 		}
 		(self.notify)(SyncEvent::Changed);
 		Ok(())
@@ -642,15 +706,16 @@ impl Engine {
 		let ids_by_key: HashMap<i64, String> =
 			self.store.mailboxes()?.into_iter().map(|mailbox| (mailbox.key, mailbox.id)).collect();
 		let changed: BTreeSet<String> = change.changed;
-		let requests: Vec<(SyncList, usize, usize)> = self
+		let requests: Vec<(SyncList, Start, usize)> = self
 			.store
 			.sync_lists()?
 			.into_iter()
 			.filter(|list| ids_by_key.get(&list.mailbox_key).is_some_and(|id| changed.contains(id)))
-			.map(|list| (list, 0, CHANGE_WINDOW))
+			.map(|list| (list, Start::Position(0), CHANGE_WINDOW))
 			.collect();
 		let mut missing: Vec<String> = Vec::new();
-		self.read_pages(requests, |engine, pages| {
+		self.read_pages(requests, |engine, results| {
+			let pages = PageResult::pages(results);
 			engine.apply_pages(&pages)?;
 			for page in &pages {
 				let window: HashSet<&str> = page.ids.iter().map(String::as_str).collect();
@@ -669,6 +734,7 @@ impl Engine {
 					engine.store.set_list_progress(
 						&page.list.id,
 						page.ids.len() as i64,
+						page.ids.last().map(String::as_str),
 						page.ids.len() < CHANGE_WINDOW,
 					)?;
 				}
@@ -691,7 +757,7 @@ impl Engine {
 				json!({ "ids": chunk, "properties": SUMMARY_PROPERTIES }),
 				"g",
 			)])?;
-			let answer = expect_answer(&answers, "g")?;
+			let answer = expect_method(&answers, "g", "Email/get", &["list"])?;
 			let emails: Vec<EmailSummary> = answer.list().iter().filter_map(EmailSummary::parse).collect();
 			let targets = self.store.targets()?;
 			let pending = self.outbox.pending_targets(MAIL_SEEN)?;
@@ -709,22 +775,48 @@ impl Engine {
 	}
 
 	/// Reads one page further back in the lists whose offline window is not filled. False when every list is.
+	///
+	/// A page starts after the last message the list read (an anchor), so mail deleted or moved further up cannot
+	/// shift it past messages not read yet. When that message itself is gone, the list starts over from the newest:
+	/// what is here already is only read again, never skipped.
 	fn backfill(&mut self) -> Outcome<bool> {
 		let open: Vec<SyncList> = self.store.sync_lists()?.into_iter().filter(|list| !list.complete).collect();
 		if open.is_empty() {
 			return Ok(false);
 		}
 		let per_request = self.lists_per_request();
-		let requests: Vec<(SyncList, usize, usize)> =
-			open.into_iter().take(per_request).map(|list| (list.clone(), list.fetched.max(0) as usize, PAGE)).collect();
+		let requests: Vec<(SyncList, Start, usize)> = open
+			.into_iter()
+			.take(per_request)
+			.map(|list| {
+				let start = match &list.last {
+					Some(id) if list.fetched > 0 => Start::After(id.clone()),
+					_ => Start::Position(0),
+				};
+				(list, start, PAGE)
+			})
+			.collect();
 		let horizon = now() - OFFLINE_DAYS * 86_400;
-		self.read_pages(requests, |engine, pages| {
+		self.read_pages(requests, |engine, results| {
+			let mut pages = Vec::with_capacity(results.len());
+			for result in results {
+				match result {
+					PageResult::Page(page) => pages.push(page),
+					PageResult::AnchorGone(list) => engine.store.set_list_progress(&list.id, 0, None, false)?,
+				}
+			}
 			engine.apply_pages(&pages)?;
 			let held = engine.store.message_count()?;
 			for page in &pages {
 				let oldest = page.emails.iter().map(|email| email.received_at).min().unwrap_or(i64::MIN);
 				let complete = page.ids.len() < PAGE || (held >= OFFLINE_MESSAGES && oldest < horizon);
-				engine.store.set_list_progress(&page.list.id, page.list.fetched + page.ids.len() as i64, complete)?;
+				let last = page.ids.last().or(page.list.last.as_ref()).map(String::as_str);
+				engine.store.set_list_progress(
+					&page.list.id,
+					page.list.fetched + page.ids.len() as i64,
+					last,
+					complete,
+				)?;
 			}
 			(engine.notify)(SyncEvent::Changed);
 			Ok(())
@@ -734,17 +826,36 @@ impl Engine {
 
 	fn fetch_bodies(&mut self, ids: &[String]) -> Outcome<()> {
 		for chunk in ids.chunks(BODY_BATCH) {
-			let answers = self.client().call(vec![Call::new("Email/get", body_get_args(json!(chunk)), "b")])?;
-			let answer = expect_answer(&answers, "b")?;
-			let bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
-			let not_found = answer.strings("notFound");
-			self.store.apply_bodies(&bodies)?;
-			self.store.remove_messages(&not_found)?;
-			let answered: HashSet<&str> =
-				bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
-			let unanswered: Vec<String> = chunk.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
-			self.store.mark_bodies_unavailable(&unanswered)?;
+			self.fetch_body_batch(chunk)?;
 		}
+		Ok(())
+	}
+
+	/// One `Email/get` of bodies. An answer larger than the app reads is asked for again in halves, and a single
+	/// message that is still too large is marked unavailable, so background fetching never stalls on one batch.
+	fn fetch_body_batch(&mut self, ids: &[String]) -> Outcome<()> {
+		let answers = match self.client().call(vec![Call::new("Email/get", body_get_args(json!(ids)), "b")]) {
+			Ok(answers) => answers,
+			Err(JmapError::Http(HttpError::TooLarge(_))) if ids.len() > 1 => {
+				let (first, second) = ids.split_at(ids.len() / 2);
+				self.fetch_body_batch(first)?;
+				return self.fetch_body_batch(second);
+			}
+			Err(JmapError::Http(HttpError::TooLarge(_))) => {
+				self.store.mark_bodies_unavailable(ids)?;
+				return Ok(());
+			}
+			Err(error) => return Err(error.into()),
+		};
+		let answer = expect_method(&answers, "b", "Email/get", &["list"])?;
+		let bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
+		let not_found = answer.strings("notFound");
+		self.store.apply_bodies(&bodies)?;
+		self.store.remove_messages(&not_found)?;
+		let answered: HashSet<&str> =
+			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
+		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
+		self.store.mark_bodies_unavailable(&unanswered)?;
 		Ok(())
 	}
 
@@ -764,15 +875,20 @@ impl Engine {
 		let mut budget = images::MAX_CONVERSATION_IMAGE_BYTES;
 		for message in self.store.thread(key)? {
 			let Some(html) = message.html.as_deref() else { continue };
-			let wanted: Vec<(String, Option<String>)> = if remote {
+			let wanted: Vec<(String, Option<(String, &'static str)>)> = if remote {
 				images::remote_sources(html).into_iter().map(|source| (source, None)).collect()
 			} else {
 				let attachments = self.store.attachments(message.key)?;
 				images::cid_sources(html)
 					.into_iter()
 					.map(|(source, cid)| {
-						let blob = attachments.iter().find(|file| file.cid.as_deref() == Some(cid.as_str()));
-						(source, blob.map(|file| file.blob_id.clone()))
+						// Kite answers a download with the type it was asked for, and only image types become a
+						// `data:` URI, so a part that is not an image is not fetched at all.
+						let blob = attachments
+							.iter()
+							.find(|file| file.cid.as_deref() == Some(cid.as_str()))
+							.and_then(|file| Some((file.blob_id.clone(), images::image_type(&file.content_type)?)));
+						(source, blob)
 					})
 					.collect()
 			};
@@ -782,8 +898,8 @@ impl Engine {
 				}
 				let fetched = match (remote, blob) {
 					(true, _) => self.client().get_bytes(&images::proxy_url(&self.config.server, &message.id, &source)),
-					(false, Some(blob)) => {
-						let url = self.client().session.blob_url(&blob, "image", "application/octet-stream");
+					(false, Some((blob, content_type))) => {
+						let url = self.client().session.blob_url(&blob, "image", content_type);
 						self.client().get_bytes(&url)
 					}
 					(false, None) => {
@@ -816,17 +932,18 @@ impl Engine {
 		if self.client.is_some() && !self.can_organize {
 			return Ok(());
 		}
-		let ids = self.store.mark_conversation_read(key)?;
+		// The outbox first: once it holds the change, a failed local write only leaves the row unread until the
+		// server's answer comes back with the next sync. The other way round, a failed queue would lose it for good.
+		let ids = self.store.conversation_unread_ids(key)?;
 		if ids.is_empty() {
 			return Ok(());
 		}
-		if self.config.offline {
-			(self.notify)(SyncEvent::Changed);
-			return Ok(());
+		if !self.config.offline {
+			let changes: Vec<(String, Value)> = ids.into_iter().map(|id| (id, Value::Bool(true))).collect();
+			self.outbox.queue(MAIL_SEEN, &changes, now())?;
+			self.outbox_retry_at = None;
 		}
-		let changes: Vec<(String, Value)> = ids.into_iter().map(|id| (id, Value::Bool(true))).collect();
-		self.outbox.queue(MAIL_SEEN, &changes, now())?;
-		self.outbox_retry_at = None;
+		self.store.mark_conversation_read(key)?;
 		(self.notify)(SyncEvent::Changed);
 		Ok(())
 	}
@@ -861,12 +978,14 @@ impl Engine {
 				return Err(error.into());
 			}
 		};
-		let answer = expect_answer(&answers, "s")?;
-		if let Some(kind) = answer.error_type() {
-			self.outbox.failed(&batch, kind)?;
-			self.outbox_retry_at = Some(Instant::now() + self.backoff);
-			return Ok(false);
-		}
+		let answer = match method_answer(&answers, "s", "Email/set")? {
+			Ok(answer) => answer,
+			Err(kind) => {
+				self.outbox.failed(&batch, &kind)?;
+				self.outbox_retry_at = Some(Instant::now() + self.backoff);
+				return Ok(false);
+			}
+		};
 		let updated: HashSet<String> = answer
 			.args
 			.get("updated")
@@ -900,12 +1019,45 @@ impl Engine {
 	}
 }
 
-fn find_answer<'a>(answers: &'a [Answer], id: &str) -> Option<&'a Answer> {
-	answers.iter().find(|answer| answer.id == id)
+/// What an `Email/changes` answer must carry before anything is applied.
+const CHANGES_FIELDS: &[&str] = &["newState", "created", "updated", "destroyed"];
+
+fn protocol(detail: String) -> SyncError {
+	SyncError::Jmap(JmapError::Protocol(detail))
 }
 
-fn expect_answer<'a>(answers: &'a [Answer], id: &str) -> Outcome<&'a Answer> {
-	find_answer(answers, id).ok_or_else(|| SyncError::Jmap(JmapError::Protocol(format!("no answer to call {id}"))))
+fn method_failed(method: &str, kind: &str) -> SyncError {
+	protocol(format!("{method} failed: {kind}"))
+}
+
+/// The answer to call `id`: `method`'s own (`Ok`), or the type of the error the server gave instead (`Err`), for a
+/// caller that handles some errors itself. A missing answer, or one from another method, fails the step.
+fn method_answer<'a>(answers: &'a [Answer], id: &str, method: &str) -> Outcome<Result<&'a Answer, String>> {
+	let answer =
+		answers.iter().find(|answer| answer.id == id).ok_or_else(|| protocol(format!("no answer to call {id}")))?;
+	if answer.name == "error" {
+		return Ok(Err(answer.text("type").unwrap_or("serverFail").to_string()));
+	}
+	if answer.name != method {
+		return Err(protocol(format!("call {id} was answered by {} instead of {method}", answer.name)));
+	}
+	Ok(Ok(answer))
+}
+
+/// Fails unless the answer carries every one of `fields`: a server that answers without them must not read as
+/// "nothing there", which would empty the cache.
+fn check_fields(answer: &Answer, method: &str, fields: &[&str]) -> Outcome<()> {
+	match fields.iter().find(|field| answer.args.get(**field).is_none_or(Value::is_null)) {
+		Some(field) => Err(protocol(format!("{method} answered without {field}"))),
+		None => Ok(()),
+	}
+}
+
+/// `method`'s successful answer to call `id`, with `fields`; anything else fails the step before the cache changes.
+fn expect_method<'a>(answers: &'a [Answer], id: &str, method: &str, fields: &[&str]) -> Outcome<&'a Answer> {
+	let answer = method_answer(answers, id, method)?.map_err(|kind| method_failed(method, &kind))?;
+	check_fields(answer, method, fields)?;
+	Ok(answer)
 }
 
 #[cfg(test)]

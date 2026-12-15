@@ -22,7 +22,7 @@ use kite_core::account::{AccountRecord, SecretStore, load_accounts, save_account
 use kite_core::http::Transport;
 use kite_core::models::{Folder, ListKind};
 use kite_core::signin;
-use kite_core::sync::{SyncCommand, SyncEvent};
+use kite_core::sync::{SyncCommand, SyncEvent, SyncStatus};
 use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
 use kite_glass::{Appearance, Depth, Theme};
@@ -184,6 +184,44 @@ struct Running {
 	_power: Task<()>,
 }
 
+/// How long a stopped engine waits before it is started again.
+const RESTART_DELAY: Duration = Duration::from_secs(15);
+
+/// What signing out still has to do: the account's engine has stopped, its listing, tokens and folder go.
+struct Forget {
+	record: AccountRecord,
+	source: Source,
+	directory: std::path::PathBuf,
+}
+
+impl Forget {
+	/// Runs off the UI thread. Each step can run again after a failure.
+	fn run(&self, platform: Arc<dyn kite_mac::Platform>) -> Result<(), String> {
+		match &self.source {
+			Source::Demo => match std::fs::remove_dir_all(&self.directory) {
+				Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+					Err(format!("the demo mailbox could not be deleted: {error}"))
+				}
+				_ => Ok(()),
+			},
+			Source::Server(signed_in) => {
+				let mut accounts = load_accounts();
+				let secrets = KeychainSecrets(platform);
+				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &|list| save_accounts(list))
+					.map_err(|error| error.to_string())
+			}
+		}
+	}
+}
+
+/// Signing out, while it runs and when a step of it failed (the person tries again or goes on).
+struct SigningOut {
+	/// Why the last attempt did not finish.
+	error: Option<String>,
+	/// What is left to do, once the engine has stopped.
+	forget: Option<Arc<Forget>>,
+}
+
 pub struct Shell {
 	options: Options,
 	focus: FocusHandle,
@@ -193,6 +231,11 @@ pub struct Shell {
 	running: Option<Running>,
 	/// The record of the account being resumed, while its credentials are read.
 	resuming: Option<AccountRecord>,
+	/// Starts a stopped engine again ([`SyncEvent::Stopped`]).
+	restart: Option<Task<()>>,
+	/// Signing out: no sign-in is offered until it is done, so it never deletes what a new sign-in wrote.
+	signing_out: Option<SigningOut>,
+	cleanup: Option<Task<()>>,
 	pub(crate) sign_in: Option<Entity<SignInView>>,
 	_sign_in_events: Option<gpui::Subscription>,
 	pub(crate) mail: Option<Entity<MailView>>,
@@ -232,6 +275,9 @@ impl Shell {
 			smoke: None,
 			running: None,
 			resuming: None,
+			restart: None,
+			signing_out: None,
+			cleanup: None,
 			sign_in: None,
 			_sign_in_events: None,
 			mail: None,
@@ -242,24 +288,30 @@ impl Shell {
 		};
 		if demo {
 			shell.start_demo(window, cx);
-		} else if let Some(record) = load_accounts().into_iter().next() {
-			shell.resume(record, window, cx);
 		} else {
-			shell.show_sign_in(None, window, cx);
+			let accounts = load_accounts();
+			if accounts.is_empty() {
+				shell.show_sign_in(None, window, cx);
+			} else {
+				shell.resume(accounts, window, cx);
+			}
 		}
 		shell
 	}
 
 	// MARK: The account
 
-	/// Opens a listed account: its cached mail at once, its sync once the Keychain gave its credentials.
-	fn resume(&mut self, record: AccountRecord, window: &mut Window, cx: &mut Context<Self>) {
-		if record.database().exists() {
+	/// Opens the first listed account that still has its sign-in (the one signed in last comes first): its cached
+	/// mail at once, its sync once the Keychain gave its credentials. An account the Keychain holds nothing for is
+	/// passed over; a Keychain that cannot be read is said as such, not taken for a sign-out.
+	fn resume(&mut self, accounts: Vec<AccountRecord>, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(first) = accounts.first().cloned() else { return };
+		if first.database().exists() {
 			let (sender, receiver) = std::sync::mpsc::channel();
 			self.early_commands = Some(receiver);
-			self.open_mail(record.database(), sender, window, cx);
+			self.open_mail(first.database(), sender, window, cx);
 		}
-		self.resuming = Some(record.clone());
+		self.resuming = Some(first.clone());
 		let state = cx.global::<AppState>();
 		let (transport, platform) = (state.transport.clone(), state.platform.clone());
 		self.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -267,13 +319,22 @@ impl Shell {
 				.background_executor()
 				.spawn(async move {
 					let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets(platform));
-					signin::resume(transport, secrets, &record)
+					for record in &accounts {
+						if let Some(signed_in) = signin::resume(transport.clone(), secrets.clone(), record)? {
+							return Ok(Some(signed_in));
+						}
+					}
+					Ok::<_, kite_core::account::AuthError>(None)
 				})
 				.await;
 			this.update_in(cx, |shell, window, cx| {
 				shell.resuming = None;
 				match resumed {
 					Ok(Some(signed_in)) => {
+						if signed_in.record.id != first.id {
+							// The mail on screen is another account's cache.
+							shell.close_views(cx);
+						}
 						let directory = signed_in.record.directory();
 						shell.start(signed_in.record.clone(), Source::Server(signed_in), directory, window, cx);
 					}
@@ -396,9 +457,20 @@ impl Shell {
 			match event {
 				SyncEvent::Changed => changed = true,
 				SyncEvent::SignedOut(reason) => {
-					self.end_session(false, cx);
+					self.close_account(cx);
 					self.show_sign_in(Some(format!("Your sign-in ended ({reason}). Sign in again.")), window, cx);
 					return;
+				}
+				SyncEvent::Stopped(reason) => {
+					// Its cache or outbox would not open: say so, and start it again in a while.
+					let status = SyncStatus {
+						offline: Some(format!("Sync stopped ({reason}); trying again shortly")),
+						..SyncStatus::default()
+					};
+					if let Some(mail) = &self.mail {
+						mail.update(cx, |mail, cx| mail.on_event(SyncEvent::Status(status), cx));
+					}
+					self.restart_later(window, cx);
 				}
 				other => {
 					if let Some(mail) = &self.mail {
@@ -413,43 +485,85 @@ impl Shell {
 		cx.notify();
 	}
 
-	/// Signs out: the engine stops, the sign-in is revoked and forgotten, and the account's local data is deleted.
-	pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		self.end_session(true, cx);
-		self.show_sign_in(None, window, cx);
+	/// After [`SyncEvent::Stopped`]: starts the account's engine again in a while (the mail view stays and gets the
+	/// new engine's commands).
+	fn restart_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.restart = Some(cx.spawn_in(window, async move |this, cx| {
+			cx.background_executor().timer(RESTART_DELAY).await;
+			this.update_in(cx, |shell, window, cx| {
+				let Some(running) = shell.running.as_ref() else { return };
+				let account = &running.account;
+				let (record, source, directory) =
+					(account.record.clone(), account.source.clone(), account.directory.clone());
+				shell.start(record, source, directory, window, cx);
+			})
+			.ok();
+		}));
 	}
 
-	/// Closes the open account. `forget`: also revoke it and delete its data and its listing.
-	fn end_session(&mut self, forget: bool, cx: &mut Context<Self>) {
+	/// Signs out: the engine stops, then the account leaves the list and its sign-in and local data are deleted. The
+	/// sign-in screen comes once that is done; until then (and when a step fails) the window says so.
+	pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.signing_out.is_some() {
+			return;
+		}
+		self.restart = None;
 		self.close_views(cx);
-		let Some(running) = self.running.take() else { return };
+		let Some(Running { account, .. }) = self.running.take() else { return };
 		set_has_account(false, cx);
+		self.signing_out = Some(SigningOut { error: None, forget: None });
+		self.cleanup = Some(cx.spawn_in(window, async move |this, cx| {
+			let (record, source, directory) = cx.background_executor().spawn(async move { account.stop() }).await;
+			let forget = Arc::new(Forget { record, source, directory });
+			this.update_in(cx, |shell, window, cx| shell.forget(forget, window, cx)).ok();
+		}));
+		cx.notify();
+	}
+
+	/// Runs (or runs again) what signing out has left to do.
+	fn forget(&mut self, forget: Arc<Forget>, window: &mut Window, cx: &mut Context<Self>) {
+		self.signing_out = Some(SigningOut { error: None, forget: None });
 		let platform = cx.global::<AppState>().platform.clone();
+		self.cleanup = Some(cx.spawn_in(window, async move |this, cx| {
+			let job = forget.clone();
+			let result = cx.background_executor().spawn(async move { job.run(platform) }).await;
+			this.update_in(cx, |shell, window, cx| match result {
+				Ok(()) => {
+					shell.signing_out = None;
+					shell.show_sign_in(None, window, cx);
+				}
+				Err(error) => {
+					eprintln!("[kite] signing out: {error}");
+					shell.signing_out = Some(SigningOut { error: Some(error), forget: Some(forget) });
+					cx.notify();
+				}
+			})
+			.ok();
+		}));
+		cx.notify();
+	}
+
+	fn retry_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if let Some(forget) = self.signing_out.as_mut().and_then(|state| state.forget.take()) {
+			self.forget(forget, window, cx);
+		}
+	}
+
+	/// Leaves a sign-out that did not finish as it is and offers the sign-in again.
+	fn skip_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(SigningOut { error: Some(error), .. }) = self.signing_out.take() else { return };
+		self.show_sign_in(Some(format!("Signing out did not finish: {error}.")), window, cx);
+	}
+
+	/// Stops the open account without forgetting it (its sign-in ended): the engine stops off the UI thread.
+	fn close_account(&mut self, cx: &mut Context<Self>) {
+		self.restart = None;
+		self.close_views(cx);
+		let Some(Running { account, .. }) = self.running.take() else { return };
+		set_has_account(false, cx);
 		cx.background_executor()
 			.spawn(async move {
-				let account = running.account;
-				let directory = account.record.directory();
-				let demo = account.is_demo();
-				let (record, source) = account.stop();
-				if !forget {
-					return;
-				}
-				if demo {
-					let _ = std::fs::remove_dir_all(directory);
-					return;
-				}
-				let signed_in = match &source {
-					Source::Server(signed_in) => Some(signed_in),
-					Source::Demo => None,
-				};
-				let mut accounts = load_accounts();
-				let secrets = KeychainSecrets(platform);
-				if let Err(error) = signin::sign_out(signed_in, &secrets, &mut accounts, &record) {
-					eprintln!("[kite] signing out: {error}");
-				}
-				if let Err(error) = save_accounts(&accounts) {
-					eprintln!("[kite] the account list could not be saved: {error}");
-				}
+				account.stop();
 			})
 			.detach();
 		cx.notify();
@@ -724,6 +838,55 @@ impl Shell {
 		cx.notify();
 	}
 
+	/// "Signing out…", or why it did not finish with Try again.
+	fn signing_out_sheet(&self, state: &SigningOut, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+		let p = &theme.palette;
+		let sheet = kit::sheet(theme, Depth::Float)
+			.id("signing-out")
+			.role(Role::Dialog)
+			.aria_label("Signing out")
+			.w(px(400.))
+			.p(px(28.))
+			.flex()
+			.flex_col()
+			.gap(px(14.))
+			.child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(p.ink).child("Signing out"));
+		let sheet = match &state.error {
+			None => sheet.child(
+				div()
+					.id("signing-out-status")
+					.role(Role::Status)
+					.text_size(px(13.))
+					.text_color(p.ink_2)
+					.child("Stopping sync and removing this account from your Mac…"),
+			),
+			Some(error) => sheet
+				.child(
+					div()
+						.id("signing-out-status")
+						.role(Role::Alert)
+						.text_size(px(13.))
+						.text_color(p.warn)
+						.child(SharedString::from(format!("Signing out did not finish: {error}."))),
+				)
+				.child(
+					div()
+						.flex()
+						.justify_between()
+						.items_center()
+						.child(
+							kit::glass_button(theme, "sign-out-skip", "Continue", ButtonKind::Plain)
+								.on_click(cx.listener(|shell, _, window, cx| shell.skip_sign_out(window, cx))),
+						)
+						.child(
+							kit::glass_button(theme, "sign-out-retry", "Try again", ButtonKind::Primary)
+								.on_click(cx.listener(|shell, _, window, cx| shell.retry_sign_out(window, cx))),
+						),
+				),
+		};
+		div().size_full().flex().items_center().justify_center().child(sheet).into_any_element()
+	}
+
 	fn host(&self, theme: &Theme) -> AnyElement {
 		match self.section {
 			Section::Module(id) if let Some(view) = self.module_views.get(id) => {
@@ -748,8 +911,14 @@ impl Render for Shell {
 		let theme = theme(window, cx);
 		let launched = self.launched.clone();
 		let entity = cx.entity().downgrade();
-		let frame: AnyElement = match &self.sign_in {
-			Some(sign_in) => {
+		let frame: AnyElement = match (&self.signing_out, &self.sign_in) {
+			(Some(state), _) => div()
+				.absolute()
+				.inset_0()
+				.p(px(theme.metrics.gap))
+				.child(self.signing_out_sheet(state, &theme, cx))
+				.into_any_element(),
+			(None, Some(sign_in)) => {
 				div().absolute().inset_0().p(px(theme.metrics.gap)).child(sign_in.clone()).into_any_element()
 			}
 			_ => div()

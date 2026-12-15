@@ -32,6 +32,8 @@ pub struct SyncList {
 	pub total: i64,
 	/// How many of the newest the offline window has read so far.
 	pub fetched: i64,
+	/// The last (oldest) message read, where the next page starts.
+	pub last: Option<String>,
 	pub complete: bool,
 }
 
@@ -247,7 +249,7 @@ impl Store {
 	/// The lists the sync fills, Inbox folders first (they paint first), then by mailbox and position.
 	pub fn sync_lists(&self) -> Result<Vec<SyncList>> {
 		let mut statement = self.conn.prepare_cached(
-			"SELECT f.id, f.mailbox_key, f.list, f.role, f.total, f.fetched, f.complete
+			"SELECT f.id, f.mailbox_key, f.list, f.role, f.total, f.fetched, f.complete, f.fetched_last
 			 FROM folder f JOIN mailbox m ON m.key = f.mailbox_key
 			 ORDER BY f.role IS NOT 'inbox', m.position, f.position, f.key",
 		)?;
@@ -260,16 +262,17 @@ impl Store {
 				total: row.get(4)?,
 				fetched: row.get(5)?,
 				complete: row.get::<_, i64>(6)? == 1,
+				last: row.get(7)?,
 			})
 		})?;
 		rows.collect()
 	}
 
-	/// Records how far a list's offline window is filled.
-	pub fn set_list_progress(&self, id: &str, fetched: i64, complete: bool) -> Result<()> {
+	/// Records how far a list's offline window is filled: how many were read, the last of them, and whether it is full.
+	pub fn set_list_progress(&self, id: &str, fetched: i64, last: Option<&str>, complete: bool) -> Result<()> {
 		self.conn
-			.prepare_cached("UPDATE folder SET fetched = ?2, complete = ?3 WHERE id = ?1")?
-			.execute(params![id, fetched, complete])?;
+			.prepare_cached("UPDATE folder SET fetched = ?2, fetched_last = ?3, complete = ?4 WHERE id = ?1")?
+			.execute(params![id, fetched, last, complete])?;
 		Ok(())
 	}
 
@@ -490,8 +493,17 @@ impl Store {
 		rows.collect()
 	}
 
-	/// Marks a conversation's unread messages read (its whole thread in its mailbox) and returns their server ids,
-	/// for the outbox.
+	/// The server ids of a conversation's unread messages (its whole thread in its mailbox).
+	pub fn conversation_unread_ids(&self, conversation_key: i64) -> Result<Vec<String>> {
+		let mut statement = self.conn.prepare_cached(
+			"SELECT m.id FROM conversation c JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
+			 WHERE c.key = ?1 AND m.read = 0 ORDER BY m.key",
+		)?;
+		let rows = statement.query_map(params![conversation_key], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// Marks a conversation's unread messages read (its whole thread in its mailbox) and returns their server ids.
 	pub fn mark_conversation_read(&self, conversation_key: i64) -> Result<Vec<String>> {
 		let transaction = self.conn.unchecked_transaction()?;
 		let thread: Option<(i64, String)> = transaction

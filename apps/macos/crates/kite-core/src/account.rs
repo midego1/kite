@@ -79,7 +79,7 @@ struct AccountsFile {
 	accounts: Vec<AccountRecord>,
 }
 
-/// The accounts, oldest first. A missing or unreadable file is no accounts.
+/// The accounts, the one signed in last first. A missing or unreadable file is no accounts.
 pub fn load_accounts() -> Vec<AccountRecord> {
 	load_accounts_from(&accounts_file())
 }
@@ -154,8 +154,15 @@ pub struct OAuthCredentials {
 	transport: Arc<dyn Transport>,
 	secrets: Arc<dyn SecretStore>,
 	account: String,
-	state: Mutex<StoredCredentials>,
+	state: Mutex<State>,
 	now: fn() -> i64,
+}
+
+struct State {
+	stored: StoredCredentials,
+	/// A refresh rotated the pair but the Keychain did not take it. The server has already retired the old refresh
+	/// token, so this pair is kept and saved again before anything uses it.
+	unsaved: bool,
 }
 
 impl OAuthCredentials {
@@ -165,7 +172,13 @@ impl OAuthCredentials {
 		account: String,
 		credentials: StoredCredentials,
 	) -> OAuthCredentials {
-		OAuthCredentials { transport, secrets, account, state: Mutex::new(credentials), now: crate::dates::now }
+		OAuthCredentials {
+			transport,
+			secrets,
+			account,
+			state: Mutex::new(State { stored: credentials, unsaved: false }),
+			now: crate::dates::now,
+		}
 	}
 
 	/// Reads the account's credentials from the Keychain; None when there are none (signed out).
@@ -191,61 +204,68 @@ impl OAuthCredentials {
 		self
 	}
 
-	fn lock(&self) -> std::sync::MutexGuard<'_, StoredCredentials> {
-		self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+	/// The state, with a rotated pair the Keychain did not take saved first: nothing uses a pair that is not kept.
+	fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, AuthError> {
+		let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		if state.unsaved {
+			OAuthCredentials::save(&*self.secrets, &self.account, &state.stored)?;
+			state.unsaved = false;
+		}
+		Ok(state)
 	}
 
 	/// Refreshes under the lock, so two threads never present the same refresh token. The new pair is kept in the
-	/// Keychain before anything uses it.
-	fn refresh(&self, state: &mut StoredCredentials) -> Result<String, AuthError> {
+	/// Keychain before anything uses it; when the Keychain refuses, it stays in memory and is saved again first.
+	fn refresh(&self, state: &mut State) -> Result<String, AuthError> {
+		let stored = &state.stored;
 		let fresh = oauth::refresh_tokens(
 			&*self.transport,
-			&state.token_endpoint,
-			&state.client_id,
-			&state.resource,
-			&state.tokens.refresh_token,
+			&stored.token_endpoint,
+			&stored.client_id,
+			&stored.resource,
+			&stored.tokens.refresh_token,
 			(self.now)(),
 		)
 		.map_err(|error| match error {
 			RefreshError::SignedOut(detail) => AuthError::SignedOut(detail),
 			RefreshError::Unavailable(detail) => AuthError::Unavailable(detail),
 		})?;
-		let mut next = state.clone();
-		next.tokens = fresh;
-		OAuthCredentials::save(&*self.secrets, &self.account, &next)?;
-		*state = next;
-		Ok(state.tokens.access_token.clone())
+		state.stored.tokens = fresh;
+		if let Err(error) = OAuthCredentials::save(&*self.secrets, &self.account, &state.stored) {
+			state.unsaved = true;
+			return Err(error);
+		}
+		Ok(state.stored.tokens.access_token.clone())
 	}
 
-	/// Signs the app out: revokes the refresh token on the server (best effort) and forgets the tokens.
-	pub fn sign_out(&self) -> Result<(), AuthError> {
-		let state = self.lock().clone();
+	/// Revokes the refresh token on the server, best effort: signing out goes on whatever the server says.
+	pub fn revoke(&self) {
+		let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stored.clone();
 		if let Some(endpoint) = &state.revocation_endpoint {
 			let _ = oauth::revoke_token(&*self.transport, endpoint, &state.client_id, &state.tokens.refresh_token);
 		}
-		self.secrets.delete(&self.account).map(|_| ()).map_err(AuthError::Keychain)
 	}
 }
 
 impl Credentials for OAuthCredentials {
 	fn access_token(&self) -> Result<String, AuthError> {
-		let mut state = self.lock();
-		if state.tokens.access_expired((self.now)()) {
+		let mut state = self.lock()?;
+		if state.stored.tokens.access_expired((self.now)()) {
 			return self.refresh(&mut state);
 		}
-		Ok(state.tokens.access_token.clone())
+		Ok(state.stored.tokens.access_token.clone())
 	}
 
 	fn refresh_after_rejection(&self, token: &str) -> Result<String, AuthError> {
-		let mut state = self.lock();
-		if state.tokens.access_token != token {
-			return Ok(state.tokens.access_token.clone());
+		let mut state = self.lock()?;
+		if state.stored.tokens.access_token != token {
+			return Ok(state.stored.tokens.access_token.clone());
 		}
 		self.refresh(&mut state)
 	}
 
 	fn scopes(&self) -> Vec<String> {
-		self.lock().tokens.scopes.clone()
+		self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stored.tokens.scopes.clone()
 	}
 }
 
@@ -359,6 +379,58 @@ mod tests {
 		assert_eq!(kept.tokens.expires_at, 4_600);
 	}
 
+	/// A Keychain that refuses writes while `refuse` is set.
+	#[derive(Default)]
+	struct FlakySecrets {
+		inner: MemorySecrets,
+		refuse: Mutex<bool>,
+	}
+
+	impl SecretStore for FlakySecrets {
+		fn set(&self, account: &str, secret: &[u8]) -> Result<(), String> {
+			if *self.refuse.lock().unwrap() {
+				return Err("the keychain is locked".into());
+			}
+			self.inner.set(account, secret)
+		}
+
+		fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+			self.inner.get(account)
+		}
+
+		fn delete(&self, account: &str) -> Result<bool, String> {
+			self.inner.delete(account)
+		}
+	}
+
+	#[test]
+	fn a_rotated_pair_the_keychain_refused_is_kept_and_saved_before_use() {
+		let server = Arc::new(FakeTransport::default());
+		let calls = Arc::new(Mutex::new(0));
+		let counter = calls.clone();
+		server.on(Method::Post, "https://kite.example/api/oauth/token", move |_| {
+			*counter.lock().unwrap() += 1;
+			Ok(json(
+				200,
+				json!({ "access_token": "at2", "refresh_token": "rt2", "expires_in": 3600, "scope": "mail:read" }),
+			))
+		});
+		let secrets = Arc::new(FlakySecrets::default());
+		*secrets.refuse.lock().unwrap() = true;
+		let credentials =
+			OAuthCredentials::new(server.clone(), secrets.clone(), "acct".into(), stored("at1", "rt1", 100))
+				.with_clock(|| 1_000);
+		assert!(matches!(credentials.access_token(), Err(AuthError::Keychain(_))), "not handed out unsaved");
+		assert!(matches!(credentials.access_token(), Err(AuthError::Keychain(_))));
+		assert_eq!(*calls.lock().unwrap(), 1, "the retired refresh token is never presented again");
+
+		*secrets.refuse.lock().unwrap() = false;
+		assert_eq!(credentials.access_token().unwrap(), "at2");
+		assert_eq!(*calls.lock().unwrap(), 1);
+		let kept: StoredCredentials = serde_json::from_slice(&secrets.get("acct").unwrap().unwrap()).unwrap();
+		assert_eq!(kept.tokens.refresh_token, "rt2");
+	}
+
 	#[test]
 	fn an_expired_token_is_renewed_before_use_and_a_revoked_sign_in_says_so() {
 		let server = Arc::new(FakeTransport::default());
@@ -373,8 +445,7 @@ mod tests {
 			.unwrap()
 			.with_clock(|| 1_000);
 		assert!(matches!(credentials.access_token(), Err(AuthError::SignedOut(_))));
-		credentials.sign_out().unwrap();
-		assert_eq!(secrets.get("acct").unwrap(), None);
+		credentials.revoke();
 		let revoked = server.requests_to("https://kite.example/api/oauth/revoke");
 		assert_eq!(crate::oauth::tests::form(&revoked[0])["token"], "rt1");
 	}

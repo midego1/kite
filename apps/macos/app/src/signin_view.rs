@@ -198,8 +198,14 @@ impl Render for SignInView {
 						.justify_between()
 						.items_center()
 						.child(
+							// Not while a sign-in is under way: it could still save an account the person never saw open.
 							kit::glass_button(&theme, "demo", "Look around first", ButtonKind::Plain)
-								.on_click(cx.listener(|_, _, _, cx| cx.emit(SignInEvent::Demo))),
+								.when(working, |button| {
+									button.opacity(0.5).aria_description("Unavailable while a sign-in is under way")
+								})
+								.when(!working, |button| {
+									button.on_click(cx.listener(|_, _, _, cx| cx.emit(SignInEvent::Demo)))
+								}),
 						)
 						.child(
 							kit::glass_button(

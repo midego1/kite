@@ -92,8 +92,9 @@ END;
 /// - `folder`: the JMAP Mailboxes below each Kite mailbox: its system folders (`role`) and its own folders. `list` is
 ///   what `message.folder` and `conversation.folder` hold for mail in it: Kite's status for a system folder
 ///   (`received`, `sent`, `draft`, `archived`, `spam`, `trash`), the JMAP id for an own folder (`<mailbox>~f~<id>`).
-///   `total` and `unread` are the server's counts (what the rail shows, beyond the offline window); `fetched` and
-///   `complete` track how far the offline window of this list has been filled.
+///   `total` and `unread` are the server's counts (what the rail shows, beyond the offline window); `fetched`,
+///   `fetched_last` (the id of the oldest message read, where the next page starts) and `complete` track how far
+///   the offline window of this list has been filled.
 /// - `message.counterpart`: who a row shows (the sender, or for mail sent from here the first recipient);
 ///   `message.body_state`: 0 until the body was fetched, 1 after.
 /// - `attachment`: metadata of a message's attachments (bytes are fetched when asked for).
@@ -124,6 +125,7 @@ CREATE TABLE folder (
   total INTEGER NOT NULL DEFAULT 0,
   unread INTEGER NOT NULL DEFAULT 0,
   fetched INTEGER NOT NULL DEFAULT 0,
+  fetched_last TEXT,
   complete INTEGER NOT NULL DEFAULT 0,
   UNIQUE (mailbox_key, list)
 );

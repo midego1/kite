@@ -91,8 +91,10 @@ pub enum HttpError {
 	Network(String),
 	/// The TLS handshake failed (an untrusted or expired certificate).
 	Tls(String),
-	/// The body was not what it should be (not JSON, too large).
+	/// The body was not what it should be (not JSON).
 	Body(String),
+	/// The body was larger than the app reads (the limit in bytes): ask for less.
+	TooLarge(u64),
 	/// The address is not one we send requests to.
 	InvalidUrl(String),
 }
@@ -103,6 +105,7 @@ impl std::fmt::Display for HttpError {
 			HttpError::Network(detail) => write!(f, "no connection: {detail}"),
 			HttpError::Tls(detail) => write!(f, "the secure connection failed: {detail}"),
 			HttpError::Body(detail) => write!(f, "unexpected answer: {detail}"),
+			HttpError::TooLarge(limit) => write!(f, "the answer is larger than {limit} bytes"),
 			HttpError::InvalidUrl(detail) => write!(f, "invalid address: {detail}"),
 		}
 	}
@@ -160,7 +163,7 @@ fn classify(error: ureq::Error) -> HttpError {
 		ureq::Error::Tls(detail) => HttpError::Tls(detail.to_string()),
 		ureq::Error::NativeTls(detail) => HttpError::Tls(detail.to_string()),
 		ureq::Error::BadUri(detail) => HttpError::InvalidUrl(detail),
-		ureq::Error::BodyExceedsLimit(limit) => HttpError::Body(format!("larger than {limit} bytes")),
+		ureq::Error::BodyExceedsLimit(limit) => HttpError::TooLarge(limit),
 		other => HttpError::Network(other.to_string()),
 	}
 }

@@ -92,12 +92,20 @@ pub fn has_remote_images(html: &str) -> bool {
 	!remote_sources(html).is_empty()
 }
 
+/// The image types the reader shows.
+const IMAGE_TYPES: &[&str] =
+	&["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/svg+xml"];
+
+/// The image type a `Content-Type` names (lowercase, without parameters), or None when the reader does not show it.
+pub fn image_type(content_type: &str) -> Option<&'static str> {
+	let kind = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+	IMAGE_TYPES.iter().copied().find(|allowed| *allowed == kind)
+}
+
 /// A `data:` URI for image bytes, or None when they are not an image the reader shows or are too large.
 pub fn data_uri(bytes: &[u8], content_type: &str) -> Option<String> {
-	let kind = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-	let allowed =
-		["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/svg+xml"];
-	if !allowed.contains(&kind.as_str()) || bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+	let kind = image_type(content_type)?;
+	if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
 		return None;
 	}
 	Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))

@@ -28,6 +28,10 @@ thread_local! {
 	static CONTROLLERS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 	/// How often the panel asked for a controller, and how often one took it (for [`report`]).
 	static ASKED: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+	/// Ends of control, closes asked for here, and what the last `show` saw right after ordering the panel front
+	/// (app active, panel visible) (for [`report`]).
+	static ENDS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+	static LAST_SHOW: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
 }
 
 fn ns_url(path: &Path) -> Option<Retained<AnyObject>> {
@@ -108,6 +112,7 @@ extern "C" fn begin(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
 
 /// `-endPreviewPanelControl:`.
 extern "C" fn end(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
+	ENDS.with(|ends| ends.set((ends.get().0 + 1, ends.get().1)));
 	// SAFETY: the panel the system passes.
 	unsafe {
 		let _: () = msg_send![panel, setDataSource: std::ptr::null_mut::<AnyObject>()];
@@ -198,6 +203,10 @@ pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
 			// Opening finds the controller (`begin` sets the data source), which reads ITEMS.
 			let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
 			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
+			let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+			let active: Bool = msg_send![app, isActive];
+			let shown: Bool = msg_send![panel, isVisible];
+			LAST_SHOW.with(|last| last.set(Some((active.as_bool(), shown.as_bool()))));
 		}
 	}
 	true
@@ -230,6 +239,8 @@ pub unsafe fn report() -> String {
 			.map_or_else(|| "none".into(), |object| object.class().name().to_string_lossy().into())
 	}
 	let (asked, taken) = ASKED.with(std::cell::Cell::get);
+	let (ended, closed) = ENDS.with(std::cell::Cell::get);
+	let last = LAST_SHOW.with(std::cell::Cell::get);
 	// SAFETY: NSApp and the panel, read on the main thread (the caller's promise).
 	unsafe {
 		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -247,7 +258,8 @@ pub unsafe fn report() -> String {
 		};
 		format!(
 			"app active {}, main window {}, key window {}, panel exists {}, visible {visible}, data source {source}, \
-			 asked for a controller {asked} times, taken {taken}, controllers {}",
+			 asked for a controller {asked} times, taken {taken}, ended {ended}, closed here {closed}, controllers {}, \
+			 right after ordering it front (app active, visible) {last:?}",
 			active.as_bool(),
 			class_name(main),
 			class_name(key),
@@ -265,6 +277,7 @@ pub unsafe fn close() {
 	// SAFETY: as in `is_visible`.
 	unsafe {
 		if is_visible() {
+			ENDS.with(|ends| ends.set((ends.get().0, ends.get().1 + 1)));
 			let _: () = msg_send![shared_panel(), orderOut: std::ptr::null_mut::<AnyObject>()];
 		}
 	}

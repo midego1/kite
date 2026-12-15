@@ -321,7 +321,7 @@ impl<'a> Deltas<'a> {
 	/// part of it.
 	fn mail(&self, writer: &Store, log: &TimingLog) {
 		let targets = writer.targets().expect("targets");
-		let pending = HashSet::new();
+		let pending = kite_core::outbox::PendingMail::default();
 		for batch_index in 0..Self::MAIL_BATCHES {
 			let picked = self.done * Self::MAIL_BATCHES + batch_index;
 			let mut statement = writer

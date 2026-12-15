@@ -1,0 +1,554 @@
+//! Triage (PLAN.md 2.4 and phase 3): every action made here at once and sent through the outbox, what a sync does
+//! while changes wait, undo before and after sending, and what each kind of failure does to a waiting change.
+
+use super::*;
+use crate::models::ListKind;
+use crate::outbox::{DESTROY_GRACE, MAIL_DESTROY, MAIL_MOVE, MAX_ATTEMPTS, field_value};
+
+/// The standard mail, with Trash, Spam, Drafts and an own folder in the first mailbox, a draft and mail in Trash.
+fn triage_mail() -> Kite {
+	let mut kite = standard_mail();
+	for (id, role) in
+		[("m1~trash", Some("trash")), ("m1~junk", Some("junk")), ("m1~drafts", Some("drafts")), ("m1~f~f1", None)]
+	{
+		kite.folders.push((id.into(), Some("m1".into()), role.map(String::from)));
+	}
+	kite.add("e6", "t6", "m1~trash", 1_100, true);
+	kite.add("e7", "t7", "m1~drafts", 1_300, true);
+	kite
+}
+
+fn triage_setup(name: &str) -> Setup {
+	let mut setup = setup(name, triage_mail());
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().requests.clear();
+	setup.events.lock().unwrap().clear();
+	setup
+}
+
+/// The key of the conversation of a thread in a list.
+fn conversation(engine: &Engine, list: ListKind, thread: &str) -> Option<i64> {
+	let store = engine.store();
+	let keys = store.conversation_ids(&ListScope { list, mailbox_key: None }).unwrap();
+	store.conversations(&keys).unwrap().into_iter().find(|row| row.thread_id == thread).map(|row| row.key)
+}
+
+fn in_inbox(engine: &Engine, thread: &str) -> Option<i64> {
+	conversation(engine, ListKind::Folder(Folder::Inbox), thread)
+}
+
+fn act(setup: &mut Setup, conversation: i64, action: MailAction, token: &str) {
+	setup.engine.handle(SyncCommand::Mail {
+		conversations: vec![conversation],
+		action,
+		token: Some(token.to_string()),
+	});
+}
+
+fn server_mailbox(setup: &Setup, id: &str) -> Option<String> {
+	setup.kite.lock().unwrap().mail.iter().find(|mail| mail.id == id).map(|mail| mail.mailbox.clone())
+}
+
+/// The `Email/set` calls the server got.
+fn sets(setup: &Setup) -> Vec<Value> {
+	let kite = setup.kite.lock().unwrap();
+	kite.requests
+		.iter()
+		.flat_map(|request| request["methodCalls"].as_array().unwrap().clone())
+		.filter(|call| call[0] == "Email/set")
+		.map(|call| call[1].clone())
+		.collect()
+}
+
+fn mail_notices(setup: &Setup) -> Vec<String> {
+	setup
+		.events
+		.lock()
+		.unwrap()
+		.iter()
+		.filter_map(|event| match event {
+			SyncEvent::MailNotice(notice) => Some(notice["kind"].as_str().unwrap_or_default().to_string()),
+			_ => None,
+		})
+		.collect()
+}
+
+/// `Email/set` answers this instead (everything else is served), until put back with [`serve_sets`].
+fn fail_sets(setup: &Setup, failure: impl Fn() -> Result<Response, HttpError> + Send + Sync + 'static) {
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		if body["methodCalls"][0][0] == "Email/set" {
+			shared.lock().unwrap().requests.push(body.clone());
+			return failure();
+		}
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+}
+
+fn serve_sets(setup: &Setup) {
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+}
+
+fn waiting(setup: &Setup) -> Vec<Action> {
+	setup.engine.outbox.pending("mail").unwrap()
+}
+
+#[test]
+fn every_action_is_made_here_at_once_and_sent_in_one_request() {
+	let mut setup = triage_setup("triage-all");
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	let t5 = in_inbox(&setup.engine, "t5").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "archive");
+	act(&mut setup, t2, MailAction::Star(true), "star");
+	act(&mut setup, t5, MailAction::Read(true), "read");
+
+	// Here at once: t1 left the Inbox for Archive (its Sent message stays), t2 is starred, t5 read.
+	assert!(in_inbox(&setup.engine, "t1").is_none());
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Archived), "t1").is_some());
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Sent), "t1").is_some());
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_some());
+	let t5_row = setup.engine.store().conversations(&[t5]).unwrap();
+	assert_eq!(t5_row[0].unread_count, 0);
+	{
+		let events = setup.events.lock().unwrap();
+		for token in ["archive", "star", "read"] {
+			assert!(events.contains(&SyncEvent::Applied(token.into())), "{token} is announced");
+		}
+	}
+	assert_eq!(waiting(&setup).len(), 4, "two moves, a star and a read mark");
+	assert_eq!(setup.engine.status.waiting, 4, "the status counts what waits");
+	assert!(sets(&setup).is_empty(), "nothing went out yet");
+
+	run_until_idle(&mut setup.engine);
+	let sent = sets(&setup);
+	assert_eq!(sent.len(), 1, "one request for every change");
+	let update = &sent[0]["update"];
+	assert_eq!(update["e1"]["mailboxIds"], json!({ "m1~archive": true }));
+	assert_eq!(update["e2"]["mailboxIds"], json!({ "m1~archive": true }));
+	assert_eq!(update["e3"]["keywords/$flagged"], true);
+	assert_eq!(update["e5"]["keywords/$seen"], true);
+	assert!(sent[0].get("destroy").is_none());
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~archive"));
+	assert_eq!(server_mailbox(&setup, "e4").as_deref(), Some("m1~sent"), "only the row's folder moves");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(setup.engine.status.waiting, 0);
+
+	// The next sync agrees with what was made here.
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert!(in_inbox(&setup.engine, "t1").is_none());
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_some());
+
+	// Unread, unstar and a move into an own folder and back to the Inbox.
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::Read(false), "unread");
+	act(&mut setup, t2, MailAction::Star(false), "unstar");
+	act(&mut setup, t2, MailAction::Move("m1~f~f1".into()), "file");
+	assert_eq!(setup.engine.store().own_folders().unwrap()[0].unread, 1, "the folder's count follows");
+	run_until_idle(&mut setup.engine);
+	let mail = setup.kite.lock().unwrap().mail.iter().find(|mail| mail.id == "e3").cloned().unwrap();
+	assert_eq!((mail.seen, mail.flagged, mail.mailbox.as_str()), (false, false, "m1~f~f1"));
+	let filed = conversation(&setup.engine, ListKind::Own("m1~f~f1".into()), "t2").unwrap();
+	act(&mut setup, filed, MailAction::move_to(Folder::Inbox), "back");
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e3").as_deref(), Some("m1~inbox"));
+}
+
+#[test]
+fn a_sync_keeps_what_waits_and_never_brings_back_what_was_deleted_here() {
+	let mut setup = triage_setup("triage-sync");
+	fail_sets(&setup, || Err(HttpError::Network("offline".into())));
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	let t6 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Spam), "spam");
+	act(&mut setup, t2, MailAction::Star(true), "star");
+	act(&mut setup, t6, MailAction::DeleteForever, "forever");
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").is_none());
+
+	// The Email/set never leaves (no connection): the changes wait, uncounted and not marked as maybe done.
+	setup.engine.outbox.make_due().unwrap();
+	assert!(setup.engine.step().is_err());
+	for action in waiting(&setup) {
+		assert_eq!((action.attempts, action.step.as_deref()), (0, None), "{}", action.kind);
+	}
+
+	// A sync while they wait: the server still has t1 in the Inbox, t2 without a star and e6 in Trash.
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.bump("m1");
+		kite.add("e9", "t9", "m1~inbox", 3_000, false);
+	}
+	setup.engine.sync().unwrap();
+	assert!(in_inbox(&setup.engine, "t1").is_none(), "the move waits, so the local place wins");
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t1").is_some());
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_some(), "the star waits");
+	assert!(setup.engine.store().message_state("e6").unwrap().is_none(), "a deletion here is never undone by a sync");
+	assert!(in_inbox(&setup.engine, "t9").is_some(), "the rest of the sync applies");
+	// A check of the messages by id says the same.
+	setup.engine.reconcile(&["e1".into(), "e3".into(), "e6".into()]).unwrap();
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t1").is_some());
+	assert!(setup.engine.store().message_state("e6").unwrap().is_none());
+
+	// Back online: everything goes, the deletion once its undo time is over.
+	serve_sets(&setup);
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~junk"));
+	assert!(server_mailbox(&setup, "e6").is_none(), "deleted for good on the server");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+}
+
+#[test]
+fn changes_wait_in_the_outbox_across_a_restart_and_are_sent_then() {
+	let mut setup = triage_setup("triage-restart");
+	fail_sets(&setup, || Err(HttpError::Network("offline".into())));
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "archive");
+	assert!(setup.engine.step().is_err());
+
+	// The app quits and starts again.
+	let config = &setup.engine.config;
+	let reopened = EngineConfig {
+		server: config.server.clone(),
+		session_url: config.session_url.clone(),
+		database: config.database.clone(),
+		outbox: config.outbox.clone(),
+		transport: config.transport.clone(),
+		credentials: config.credentials.clone(),
+		poll_interval: config.poll_interval,
+		offline: false,
+		domains: Vec::new(),
+	};
+	let sink = setup.events.clone();
+	setup.engine = Engine::open(reopened, Arc::new(move |event| sink.lock().unwrap().push(event))).unwrap();
+	assert_eq!(setup.engine.status.waiting, 2, "the count is there from the start");
+	serve_sets(&setup);
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~archive"));
+	assert!(in_inbox(&setup.engine, "t1").is_none());
+}
+
+#[test]
+fn undo_drops_what_has_not_gone_out_and_sends_the_opposite_of_what_has() {
+	let mut setup = triage_setup("triage-undo");
+
+	// Not gone out yet: dropped, and back here; nothing is ever sent.
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
+	setup.engine.handle(SyncCommand::Undo("a".into()));
+	assert!(setup.engine.outbox.is_empty().unwrap(), "the move and its undo cancel out");
+	assert!(in_inbox(&setup.engine, "t1").is_some());
+	run_until_idle(&mut setup.engine);
+	assert!(sets(&setup).is_empty());
+
+	// Read then unread cancel out too, as do a star and taking it off.
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::Read(true), "r");
+	act(&mut setup, t1, MailAction::Read(false), "u");
+	act(&mut setup, t1, MailAction::Star(true), "s");
+	act(&mut setup, t1, MailAction::Star(false), "n");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// Gone out: the opposite is sent.
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "b");
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~archive"));
+	setup.engine.handle(SyncCommand::Undo("b".into()));
+	assert!(in_inbox(&setup.engine, "t1").is_some(), "back at once");
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~inbox"));
+	assert_eq!(server_mailbox(&setup, "e2").as_deref(), Some("m1~inbox"));
+
+	// Sent, but the answer was lost: it may have been done, so undo never just drops it.
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::move_to(Folder::Trash), "c");
+	fail_sets(&setup, || Err(HttpError::Dropped("reset".into())));
+	assert!(setup.engine.step().is_err());
+	let action = setup.engine.outbox.waiting(MAIL_MOVE, "e3").unwrap().unwrap();
+	assert_eq!((action.step.as_deref(), action.attempts), (Some(crate::outbox::SENT), 0));
+	setup.engine.handle(SyncCommand::Undo("c".into()));
+	let action = setup.engine.outbox.waiting(MAIL_MOVE, "e3").unwrap().expect("still sent, with the way back");
+	assert_eq!(field_value(&action.payload), "m1~inbox");
+	serve_sets(&setup);
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e3").as_deref(), Some("m1~inbox"));
+
+	// Changed again since (the server moved it on): left as it is, and the person is told.
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::move_to(Folder::Archived), "d");
+	run_until_idle(&mut setup.engine);
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.find("e3").mailbox = "m1~f~f1".into();
+		kite.bump("m1");
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().requests.clear();
+	setup.engine.handle(SyncCommand::Undo("d".into()));
+	run_until_idle(&mut setup.engine);
+	assert!(sets(&setup).is_empty());
+	assert_eq!(server_mailbox(&setup, "e3").as_deref(), Some("m1~f~f1"));
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("changed_since"));
+
+	// An unknown token (the engine restarted, or used up).
+	setup.engine.handle(SyncCommand::Undo("d".into()));
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("no_undo"));
+}
+
+#[test]
+fn a_deletion_for_good_waits_for_its_undo_and_comes_back_whole() {
+	let mut setup = triage_setup("triage-forever");
+	let t6 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").unwrap();
+	let before = setup.engine.store().thread(t6).unwrap();
+	act(&mut setup, t6, MailAction::DeleteForever, "x");
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").is_none());
+	// It waits its undo time: nothing goes before.
+	run_until_idle(&mut setup.engine);
+	assert!(sets(&setup).is_empty());
+	let held = setup.engine.outbox.waiting(MAIL_DESTROY, "e6").unwrap().unwrap();
+	assert!(setup.engine.outbox.ready("mail", super::now()).unwrap().is_empty());
+	assert_eq!(setup.engine.outbox.ready("mail", super::now() + DESTROY_GRACE).unwrap(), vec![held]);
+
+	setup.engine.handle(SyncCommand::Undo("x".into()));
+	let t6 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").expect("back in Trash");
+	let after = setup.engine.store().thread(t6).unwrap();
+	assert_eq!(after.len(), before.len());
+	assert_eq!(after[0].html, before[0].html, "with its body");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// Once it went out, it cannot come back.
+	act(&mut setup, t6, MailAction::DeleteForever, "y");
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(sets(&setup)[0]["destroy"], json!(["e6"]));
+	assert!(server_mailbox(&setup, "e6").is_none());
+	setup.engine.handle(SyncCommand::Undo("y".into()));
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("no_undo"));
+	assert!(setup.engine.store().message_state("e6").unwrap().is_none());
+
+	// Outside Trash, Spam and Drafts it deletes nothing (the view moves to Trash there).
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::DeleteForever, "z");
+	assert!(in_inbox(&setup.engine, "t2").is_some());
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// A draft is deleted, never moved.
+	let t7 = conversation(&setup.engine, ListKind::Folder(Folder::Drafts), "t7").unwrap();
+	act(&mut setup, t7, MailAction::move_to(Folder::Archived), "draft-move");
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("drafts"));
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	act(&mut setup, t7, MailAction::DeleteForever, "draft-delete");
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e7").as_deref(), Some("m1~trash"), "the fake server's own rule for drafts");
+}
+
+#[test]
+fn a_change_the_server_refuses_is_put_back_and_said() {
+	let mut setup = triage_setup("triage-refused");
+	setup.kite.lock().unwrap().refuse.push(("e3".into(), "forbidden"));
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::Star(true), "star");
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_some());
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.outbox.is_empty().unwrap(), "given up at once");
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_none(), "the server's state is read again");
+	assert_eq!(mail_notices(&setup), ["refused"]);
+
+	// A folder of another mailbox: refused here, before anything is queued.
+	let t5 = in_inbox(&setup.engine, "t5").unwrap();
+	act(&mut setup, t5, MailAction::Move("m1~f~f1".into()), "elsewhere");
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("no_folder"));
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert!(in_inbox(&setup.engine, "t5").is_some());
+
+	// Any other refusal of the message counts and backs off on its own, then is given up the same way.
+	setup.kite.lock().unwrap().refuse = vec![("e3".into(), "overQuota")];
+	act(&mut setup, t2, MailAction::move_to(Folder::Archived), "archive");
+	for attempt in 1..MAX_ATTEMPTS {
+		setup.engine.outbox.make_due().unwrap();
+		run_until_idle(&mut setup.engine);
+		assert_eq!(setup.engine.outbox.attempts("e3").unwrap(), attempt);
+		assert!(in_inbox(&setup.engine, "t2").is_none(), "still archived here while it is tried");
+	}
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert!(in_inbox(&setup.engine, "t2").is_some(), "back where the server has it");
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("refused"));
+
+	// A refused deletion for good brings the message back from the server.
+	setup.kite.lock().unwrap().refuse = vec![("e6".into(), "forbidden")];
+	let t6 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").unwrap();
+	act(&mut setup, t6, MailAction::DeleteForever, "forever");
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").is_some());
+}
+
+#[test]
+fn each_kind_of_failure_does_what_it_should_to_a_waiting_change() {
+	let mut setup = triage_setup("triage-failures");
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
+	let first = |setup: &Setup| setup.engine.outbox.waiting(MAIL_MOVE, "e1").unwrap().unwrap();
+
+	// Refused as a whole (409, 412): counted, since the same request would be refused again; never maybe done.
+	for status in [409, 412] {
+		fail_sets(&setup, move || Ok(Response { status, headers: Vec::new(), body: b"{}".to_vec() }));
+		setup.engine.outbox.make_due().unwrap();
+		assert!(setup.engine.step().unwrap());
+		assert_eq!(first(&setup).step, None, "{status}");
+	}
+	assert_eq!(first(&setup).attempts, 2);
+	// Too many requests: waits, uncounted.
+	fail_sets(&setup, || Ok(Response { status: 429, headers: Vec::new(), body: Vec::new() }));
+	setup.engine.outbox.make_due().unwrap();
+	setup.engine.step().unwrap();
+	assert_eq!(first(&setup).attempts, 2);
+	assert!(setup.engine.outbox.ready("mail", super::now()).unwrap().is_empty(), "it waits");
+
+	// No connection, a failed lookup, a refused certificate: never left, uncounted, not maybe done.
+	for error in [HttpError::Network("refused".into()), HttpError::Tls("expired".into())] {
+		let shown = error.to_string();
+		fail_sets(&setup, move || Err(error.clone()));
+		setup.engine.outbox.make_due().unwrap();
+		assert!(setup.engine.step().is_err(), "{shown}");
+		assert_eq!((first(&setup).step.as_deref(), first(&setup).attempts), (None, 2), "{shown}");
+	}
+	// A server error (5xx) waits uncounted too: an outage must not use the changes up. It may have been done.
+	fail_sets(&setup, || Ok(Response { status: 503, headers: Vec::new(), body: Vec::new() }));
+	setup.engine.outbox.make_due().unwrap();
+	assert!(setup.engine.step().is_err());
+	assert_eq!((first(&setup).step.as_deref(), first(&setup).attempts), (Some(crate::outbox::SENT), 2));
+	// Sent and no answer in time: the same.
+	fail_sets(&setup, || Err(HttpError::Timeout("slow".into())));
+	setup.engine.outbox.make_due().unwrap();
+	assert!(setup.engine.step().is_err());
+	assert_eq!(first(&setup).attempts, 2);
+
+	// A method error for the whole call: a server failure waits; a refusal counts.
+	serve_sets(&setup);
+	setup.kite.lock().unwrap().fail = Some(("Email/set", "serverFail"));
+	setup.engine.outbox.make_due().unwrap();
+	setup.engine.step().unwrap();
+	assert_eq!(first(&setup).attempts, 2);
+	setup.kite.lock().unwrap().fail = Some(("Email/set", "invalidArguments"));
+	setup.engine.outbox.make_due().unwrap();
+	setup.engine.step().unwrap();
+	assert_eq!(first(&setup).attempts, 3);
+
+	// Then it goes.
+	setup.kite.lock().unwrap().fail = None;
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~archive"));
+	assert!(mail_notices(&setup).is_empty(), "nothing was given up");
+}
+
+#[test]
+fn a_message_deleted_on_the_server_drops_its_changes_without_a_word() {
+	let mut setup = triage_setup("triage-gone");
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::Star(true), "star");
+	// Deleted on the server before the star went out.
+	setup.kite.lock().unwrap().mail.retain(|mail| mail.id != "e3");
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert!(setup.engine.store().message_state("e3").unwrap().is_none(), "gone here too");
+	assert!(mail_notices(&setup).is_empty());
+
+	// Deleted on the server while a change waits offline: the sync takes the change away with it.
+	fail_sets(&setup, || Err(HttpError::Network("offline".into())));
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "archive");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.mail.retain(|mail| mail.id != "e1");
+		kite.bump("m1");
+	}
+	setup.engine.reconcile(&["e1".into(), "e2".into()]).unwrap();
+	let left: Vec<String> = waiting(&setup).into_iter().map(|action| action.entity_id).collect();
+	assert_eq!(left, ["e2"], "only the deleted message's change goes");
+	assert!(setup.engine.store().message_state("e1").unwrap().is_none());
+	assert!(mail_notices(&setup).is_empty());
+}
+
+#[test]
+fn a_sign_in_that_may_only_read_changes_nothing() {
+	let mut setup = setup("triage-read-only", triage_mail());
+	setup.engine.config.credentials = Arc::new(Without(&[crate::oauth::ORGANIZE_SCOPE]));
+	run_until_idle(&mut setup.engine);
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "archive");
+	assert!(in_inbox(&setup.engine, "t1").is_some());
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(mail_notices(&setup), ["read_only"]);
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::Applied("archive".into())), "the view hears back");
+}
+
+#[test]
+fn the_demo_triages_here_only_and_undo_works_there_too() {
+	let dir = std::env::temp_dir().join(format!("kite-sync-triage-demo-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&dir);
+	std::fs::create_dir_all(&dir).unwrap();
+	{
+		let store = Store::open_cache(&dir.join("mail.sqlite")).unwrap();
+		crate::demo::seed(&store, super::now()).unwrap();
+	}
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let sink = events.clone();
+	let mut engine = Engine::open(
+		EngineConfig {
+			server: ORIGIN.into(),
+			session_url: format!("{ORIGIN}/jmap/session"),
+			database: dir.join("mail.sqlite"),
+			outbox: dir.join("outbox.sqlite"),
+			transport: Arc::new(FakeTransport::default()),
+			credentials: Arc::new(StaticCredentials("at".into())),
+			poll_interval: Duration::from_secs(3600),
+			offline: true,
+			domains: Vec::new(),
+		},
+		Arc::new(move |event| sink.lock().unwrap().push(event)),
+	)
+	.unwrap();
+	let first = engine.store().conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap()[0];
+	engine.handle(SyncCommand::Mail {
+		conversations: vec![first],
+		action: MailAction::move_to(Folder::Trash),
+		token: Some("t".into()),
+	});
+	assert!(!engine.store().conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap().contains(&first));
+	assert!(engine.outbox.is_empty().unwrap(), "nothing to send without a server");
+	let thread = |engine: &Engine, key: i64| engine.store().conversations(&[key]).unwrap()[0].thread_id.clone();
+	let first_thread = {
+		let trash = engine.store().conversation_ids(&ListScope::folder(Folder::Trash, None)).unwrap();
+		trash.iter().map(|key| thread(&engine, *key)).collect::<Vec<_>>()
+	};
+	engine.handle(SyncCommand::Undo("t".into()));
+	let back = engine.store().conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap()[0];
+	assert!(first_thread.contains(&thread(&engine, back)), "the newest is back at the top");
+	let trash = engine.store().conversation_ids(&ListScope::folder(Folder::Trash, None)).unwrap();
+	if let Some(&trashed) = trash.first() {
+		engine.handle(SyncCommand::Mail {
+			conversations: vec![trashed],
+			action: MailAction::DeleteForever,
+			token: Some("f".into()),
+		});
+		engine.handle(SyncCommand::Undo("f".into()));
+		assert!(engine.store().conversation_ids(&ListScope::folder(Folder::Trash, None)).unwrap().contains(&trashed));
+	}
+	drop(engine);
+	let _ = std::fs::remove_dir_all(dir);
+}

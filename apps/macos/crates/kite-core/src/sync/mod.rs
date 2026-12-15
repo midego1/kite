@@ -17,10 +17,18 @@
 //!   beyond that window is then checked by id for where it is and its flags (`id`, `mailboxIds`, `keywords`, 200 per
 //!   get): not found means deleted, another list means moved (read in full), else its read and star are updated.
 //!   The Email state (for `Email/changes`) and the Mailbox state (for the revisions) are kept apart.
-//! - **The outbox.** A local change (marking read) is queued in the outbox database, then written here at once, and
-//!   sent as `Email/set`; until the server has confirmed it, a sync keeps the local state. A request that does not
-//!   get through (offline, a server error) never counts against an action; only a refusal of the action itself
-//!   does, with its own backoff.
+//! - **The outbox.** A local change (marking read or unread, a star, a move to Archive, Trash, Spam, Inbox or a
+//!   folder, a deletion for good: [`SyncCommand::Mail`]) is queued in the outbox database, then written here at once
+//!   in one transaction ([`triage`]), and sent as one `Email/set` of every change that is due; until the server has
+//!   confirmed a field, a sync keeps the local state of it, and a message deleted here is never brought back. A
+//!   request that never left (no connection) or was not answered never counts against an action, and one that may
+//!   have been done is marked so; only a refusal counts, with its own backoff. A change the server refuses for good is
+//!   dropped and the message read again from the server, and the person is told ([`SyncEvent::MailNotice`]). A
+//!   message the server deleted meanwhile drops its waiting changes without a word.
+//! - **Undo.** An action made with a token can be undone ([`SyncCommand::Undo`]): what has not gone out is dropped
+//!   (read then unread cancel out), what went out gets the opposite change, for the messages that still have what
+//!   the action gave them. A deletion for good waits [`crate::outbox::DESTROY_GRACE`] seconds before it goes, and
+//!   until then comes back whole.
 //! - **Other domains** (PLAN.md 7.7: calendar, drive) run as [`DomainSync`] tasks on this thread, with the same
 //!   client, token and outbox, after mail's urgent work. One request is out at a time per account, within the plan's
 //!   limit of four. A task's failure is its own: it backs off alone and mail goes on. A 401 that a fresh token does
@@ -34,6 +42,7 @@
 
 pub mod apply;
 pub mod revision;
+pub mod triage;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -45,6 +54,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 pub use apply::{Applied, SyncList, Target};
+pub use triage::MailAction;
 
 use crate::account::{AuthError, Credentials};
 use crate::http::{HttpError, Transport};
@@ -54,7 +64,9 @@ use crate::jmap::{
 	MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
 };
 use crate::oauth::ORGANIZE_SCOPE;
-use crate::outbox::{Action, MAIL_SEEN, Outbox};
+use crate::outbox::{
+	Action, DESTROY_GRACE, MAIL_DESTROY, MAIL_FLAGGED, MAIL_MOVE, MAIL_SEEN, Outbox, SENT, field_value,
+};
 use crate::realtime::Realtime;
 use crate::store::{OpenError, Store};
 
@@ -78,6 +90,42 @@ const RECONCILE_DONE: &str = "done";
 const RECONCILE_FROM: &str = "reconcile_from";
 /// How many times a server search that failed on the way is asked again before it ends with the cache's results.
 const SEARCH_ATTEMPTS: u32 = 3;
+/// How many triage actions can be undone (the newest).
+pub const UNDO_DEPTH: usize = 20;
+/// How long mail changes wait when the server asked for less (429), uncounted.
+const WRITE_PAUSE: i64 = 30;
+/// The outbox kinds mail sends.
+const MAIL_KINDS: [&str; 4] = [MAIL_SEEN, MAIL_FLAGGED, MAIL_MOVE, MAIL_DESTROY];
+
+/// What the person is told about mail ([`SyncEvent::MailNotice`]): `kind` and the `text` to show. Kinds:
+/// `read_only` (this sign-in may not change mail), `refused` (the server did not take a change, which is put back),
+/// `no_undo` (already done on the server, with no way back), `changed_since` (changed again since, so not undone),
+/// `no_folder` (the folder is in another mailbox) and `drafts` (drafts are not moved).
+pub fn mail_notice(kind: &str, detail: &str) -> Value {
+	let text = match kind {
+		"read_only" => "This sign-in can only read mail. Sign in again to allow changes.".to_string(),
+		"refused" if detail.is_empty() => "Kite did not take a change, so it was put back".to_string(),
+		"refused" => format!("Kite did not take a change, so it was put back: {detail}"),
+		"no_undo" => "This was already done on the server and cannot be undone".to_string(),
+		"changed_since" => "This changed again since, so it was not undone".to_string(),
+		"no_folder" => "That folder is in another mailbox".to_string(),
+		"drafts" => "Drafts stay in Drafts: delete them instead".to_string(),
+		_ => detail.to_string(),
+	};
+	json!({ "kind": kind, "text": text })
+}
+
+/// What undoing a triage action takes back.
+struct MailUndo {
+	token: String,
+	/// The outbox kind it queued.
+	kind: &'static str,
+	/// Per message: its id, the value of the field before and after (a read mark or star as a bool, a place as its
+	/// JMAP mailbox id).
+	changes: Vec<(String, Value, Value)>,
+	/// A deletion for good: the rows taken out.
+	snapshot: triage::Snapshot,
+}
 
 /// A search waiting for the server ([`SyncCommand::Search`]).
 #[derive(Clone, Debug)]
@@ -124,6 +172,15 @@ pub enum SyncCommand {
 	Open(i64),
 	/// Mark a conversation's messages read (the UI already shows them read).
 	MarkRead(i64),
+	/// A triage action on conversations (their keys), made here at once and queued for the server. With a token it
+	/// can be undone ([`SyncCommand::Undo`]), and [`SyncEvent::Applied`] says when it is in the store.
+	Mail {
+		conversations: Vec<i64>,
+		action: MailAction,
+		token: Option<String>,
+	},
+	/// Undo the triage action made with this token.
+	Undo(String),
 	/// Load a conversation's remote images through Kite's proxy.
 	LoadImages(i64),
 	/// Pause or resume background work (backfill and bodies); what the person asks for still runs.
@@ -154,6 +211,11 @@ pub enum SyncEvent {
 	Changed,
 	/// The bodies of an opened conversation are in the store.
 	BodiesReady(i64),
+	/// The triage action made with this token is in the store (or changed nothing): read the list and counts again.
+	Applied(String),
+	/// Something about mail the person is told ([`mail_notice`]: a change the server refused, a sign-in that may
+	/// only read, an undo that came too late).
+	MailNotice(Value),
 	/// Images of a conversation, by their source in the HTML, as `data:` URIs.
 	Images {
 		conversation_key: i64,
@@ -199,6 +261,8 @@ pub struct SyncStatus {
 	pub last_synced: Option<i64>,
 	/// Background work is paused (Low Power Mode, battery).
 	pub paused: bool,
+	/// Mail changes waiting in the outbox for the server.
+	pub waiting: i64,
 }
 
 /// What the engine needs to run.
@@ -449,6 +513,10 @@ pub struct Engine {
 	remote_images: VecDeque<i64>,
 	/// The search the server is to be asked.
 	search: Option<PendingSearch>,
+	/// Triage actions that can be undone, the newest last.
+	undo: VecDeque<MailUndo>,
+	/// Messages whose waiting changes the server refused for good: read again from the server, to show its state.
+	refetch: Vec<String>,
 	domains: Vec<Domain>,
 	/// When the JMAP session was last read (connect), for [`MODULE_RECHECK`].
 	session_read_at: Option<Instant>,
@@ -475,6 +543,7 @@ impl Engine {
 			})
 			.collect();
 		let last_synced = store.sync_value("last_synced")?.and_then(|value| value.parse().ok());
+		let waiting = outbox.count("mail")?;
 		Ok(Engine {
 			config,
 			notify,
@@ -490,9 +559,11 @@ impl Engine {
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
 			search: None,
+			undo: VecDeque::new(),
+			refetch: Vec::new(),
 			domains,
 			session_read_at: None,
-			status: SyncStatus { first_sync, last_synced, ..SyncStatus::default() },
+			status: SyncStatus { first_sync, last_synced, waiting, ..SyncStatus::default() },
 			stop: false,
 		})
 	}
@@ -572,6 +643,16 @@ impl Engine {
 			SyncCommand::MarkRead(key) => {
 				if let Err(error) = self.mark_read(key) {
 					eprintln!("kite-sync: marking read failed: {error}");
+				}
+			}
+			SyncCommand::Mail { conversations, action, token } => {
+				if let Err(error) = self.mail_action(&conversations, &action, token) {
+					eprintln!("kite-sync: a mail action failed: {error}");
+				}
+			}
+			SyncCommand::Undo(token) => {
+				if let Err(error) = self.take_back(&token) {
+					eprintln!("kite-sync: undo failed: {error}");
 				}
 			}
 			SyncCommand::LoadImages(key) => {
@@ -657,6 +738,17 @@ impl Engine {
 			return Ok(true);
 		}
 		if self.flush_outbox()? {
+			return Ok(true);
+		}
+		if !self.refetch.is_empty() {
+			// What the server has of changes it refused, so the list shows its state again.
+			let ids = std::mem::take(&mut self.refetch);
+			let fetched = self.get_and_apply(&ids);
+			if fetched.is_err() {
+				self.refetch = ids;
+			}
+			fetched?;
+			(self.notify)(SyncEvent::Changed);
 			return Ok(true);
 		}
 		if let Some(key) = self.opened.pop_front() {
@@ -947,7 +1039,7 @@ impl Engine {
 
 	fn apply_pages(&mut self, pages: &[Page]) -> Outcome<()> {
 		let targets = self.store.targets()?;
-		let pending = self.outbox.pending_entities(MAIL_SEEN)?;
+		let pending = self.outbox.pending_mail()?;
 		let emails: Vec<EmailSummary> = pages.iter().flat_map(|page| page.emails.iter().cloned()).collect();
 		self.store.apply_summaries(&emails, &targets, &pending)?;
 		Ok(())
@@ -1050,7 +1142,7 @@ impl Engine {
 			ids.extend(answer.strings("updated"));
 			let destroyed = answer.strings("destroyed");
 			self.get_and_apply(&ids)?;
-			self.store.remove_messages(&destroyed)?;
+			self.remove_gone(&destroyed)?;
 			let new_state = answer.text("newState").unwrap_or_default().to_string();
 			self.store.set_sync_value(EMAIL_STATE, &new_state)?;
 			if answer.args.get("hasMoreChanges").and_then(Value::as_bool) != Some(true) {
@@ -1196,10 +1288,10 @@ impl Engine {
 				gone.extend(answer.strings("notFound"));
 			}
 			let targets = self.store.targets()?;
-			let pending = self.outbox.pending_entities(MAIL_SEEN)?;
+			let pending = self.outbox.pending_mail()?;
 			let (moved, elsewhere) = self.store.apply_flags(&flags, &targets, &pending)?;
 			gone.extend(elsewhere);
-			self.store.remove_messages(&gone)?;
+			self.remove_gone(&gone)?;
 			self.get_and_apply(&moved)?;
 		}
 		Ok(())
@@ -1252,7 +1344,7 @@ impl Engine {
 			let answer = expect_method(&answers, "g", "Email/get", &["list"])?;
 			let emails: Vec<EmailSummary> = answer.list().iter().filter_map(EmailSummary::parse).collect();
 			let targets = self.store.targets()?;
-			let pending = self.outbox.pending_entities(MAIL_SEEN)?;
+			let pending = self.outbox.pending_mail()?;
 			self.store.apply_summaries(&emails, &targets, &pending)?;
 			let mut gone = answer.strings("notFound");
 			gone.extend(
@@ -1261,7 +1353,7 @@ impl Engine {
 					.filter(|email| email.mailbox_id.as_ref().is_none_or(|id| !targets.contains_key(id)))
 					.map(|email| email.id.clone()),
 			);
-			self.store.remove_messages(&gone)?;
+			self.remove_gone(&gone)?;
 		}
 		Ok(())
 	}
@@ -1353,7 +1445,7 @@ impl Engine {
 		let bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
 		let not_found = answer.strings("notFound");
 		self.store.apply_bodies(&bodies)?;
-		self.store.remove_messages(&not_found)?;
+		self.remove_gone(&not_found)?;
 		let answered: HashSet<&str> =
 			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
 		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
@@ -1442,90 +1534,464 @@ impl Engine {
 			return Ok(());
 		}
 		if !self.config.offline {
-			let changes: Vec<(String, Value)> = ids.into_iter().map(|id| (id, Value::Bool(true))).collect();
-			self.outbox.queue_latest(MAIL_SEEN, &changes, now())?;
+			let changes: Vec<(String, Value, Value)> =
+				ids.into_iter().map(|id| (id, Value::Bool(true), Value::Bool(false))).collect();
+			self.outbox.queue_field(MAIL_SEEN, &changes, now())?;
 		}
 		self.store.mark_conversation_read(key)?;
+		self.count_waiting()?;
 		(self.notify)(SyncEvent::Changed);
 		Ok(())
 	}
 
-	/// Sends the read marks that are due as one `Email/set` (at most `maxObjectsInSet`). False when there was nothing
+	/// A triage action on conversations ([`MailAction`]): queued in the outbox, then made here in one transaction.
+	/// The UI is told [`SyncEvent::Applied`] with the token (or `Changed` without one) whatever came of it, so a row
+	/// it took out at once is read again.
+	pub fn mail_action(&mut self, conversations: &[i64], action: &MailAction, token: Option<String>) -> Outcome<()> {
+		let result = self.make_mail_action(conversations, action, token.as_deref());
+		let counted = self.count_waiting();
+		(self.notify)(match token {
+			Some(token) => SyncEvent::Applied(token),
+			None => SyncEvent::Changed,
+		});
+		result.and(counted)
+	}
+
+	fn make_mail_action(&mut self, conversations: &[i64], action: &MailAction, token: Option<&str>) -> Outcome<()> {
+		if self.client.is_some() && !self.can_organize {
+			self.tell(mail_notice("read_only", ""));
+			return Ok(());
+		}
+		let now = now();
+		// The demo and the smoke run have no server: the change is only made here.
+		let queue = !self.config.offline;
+		let touched = self.store.conversation_messages(conversations, action.whole_thread())?;
+		let mut undo = MailUndo {
+			token: token.unwrap_or_default().to_string(),
+			kind: MAIL_SEEN,
+			changes: Vec::new(),
+			snapshot: triage::Snapshot::default(),
+		};
+		match action {
+			MailAction::Read(read) => {
+				// A folder this account may only read (`maySetSeen` false) keeps its marks: the server would refuse.
+				let mut allowed = HashSet::new();
+				for &conversation in conversations {
+					if self.store.conversation_may_set_seen(conversation)? {
+						allowed.insert(conversation);
+					}
+				}
+				// Sent mail and drafts are always read (as the sync keeps them).
+				let chosen: Vec<&triage::Touched> = touched
+					.iter()
+					.filter(|message| {
+						message.read != *read
+							&& allowed.contains(&message.conversation_key)
+							&& !triage::outgoing(&message.folder)
+					})
+					.collect();
+				undo.changes =
+					chosen.iter().map(|message| (message.id.clone(), json!(message.read), json!(read))).collect();
+				if queue {
+					self.outbox.queue_field(MAIL_SEEN, &field_changes(&undo.changes), now)?;
+				}
+				let flags: Vec<_> = chosen.iter().map(|message| (message.key, Some(*read), None)).collect();
+				self.store.set_flags_local(&flags)?;
+			}
+			MailAction::Star(star) => {
+				undo.kind = MAIL_FLAGGED;
+				let chosen: Vec<&triage::Touched> = if *star {
+					// The newest message of each conversation without a star.
+					let starred: HashSet<i64> = touched
+						.iter()
+						.filter(|message| message.starred)
+						.map(|message| message.conversation_key)
+						.collect();
+					let mut newest: HashMap<i64, &triage::Touched> = HashMap::new();
+					for message in touched.iter().filter(|message| !starred.contains(&message.conversation_key)) {
+						newest.insert(message.conversation_key, message);
+					}
+					newest.into_values().collect()
+				} else {
+					touched.iter().filter(|message| message.starred).collect()
+				};
+				undo.changes =
+					chosen.iter().map(|message| (message.id.clone(), json!(message.starred), json!(star))).collect();
+				if queue {
+					self.outbox.queue_field(MAIL_FLAGGED, &field_changes(&undo.changes), now)?;
+				}
+				let flags: Vec<_> = chosen.iter().map(|message| (message.key, None, Some(*star))).collect();
+				self.store.set_flags_local(&flags)?;
+			}
+			MailAction::Move(list) => {
+				undo.kind = MAIL_MOVE;
+				let mut moves = Vec::new();
+				let mut drafts = false;
+				let mut elsewhere = false;
+				for message in &touched {
+					if message.folder == *list {
+						continue;
+					}
+					if message.folder == crate::models::Folder::Drafts.raw() {
+						drafts = true;
+						continue;
+					}
+					let (Some(to), Some(from)) = (
+						self.store.folder_id(message.mailbox_key, list)?,
+						self.store.folder_id(message.mailbox_key, &message.folder)?,
+					) else {
+						elsewhere = true;
+						continue;
+					};
+					undo.changes.push((message.id.clone(), json!(from), json!(to)));
+					moves.push((message.key, list.clone()));
+				}
+				if moves.is_empty() && drafts {
+					self.tell(mail_notice("drafts", ""));
+				} else if moves.is_empty() && elsewhere {
+					self.tell(mail_notice("no_folder", ""));
+				}
+				if queue {
+					self.outbox.queue_field(MAIL_MOVE, &field_changes(&undo.changes), now)?;
+				}
+				self.store.move_local(&moves)?;
+			}
+			MailAction::DeleteForever => {
+				undo.kind = MAIL_DESTROY;
+				let mut keys = Vec::new();
+				for message in touched.iter().filter(|message| triage::deletes_for_good(&message.folder)) {
+					let from = self.store.folder_id(message.mailbox_key, &message.folder)?;
+					if queue {
+						let payload = json!({ "from": from });
+						self.outbox.push_due(MAIL_DESTROY, &message.id, &payload, now, now + DESTROY_GRACE)?;
+					}
+					undo.changes.push((message.id.clone(), json!(from), Value::Null));
+					keys.push(message.key);
+				}
+				undo.snapshot = self.store.remove_local(&keys)?;
+			}
+		}
+		if token.is_some() && !undo.changes.is_empty() {
+			self.undo.push_back(undo);
+			while self.undo.len() > UNDO_DEPTH {
+				self.undo.pop_front();
+			}
+		}
+		Ok(())
+	}
+
+	/// Undoes the triage action made with `token`. A deletion for good that has not gone out comes back whole; one
+	/// that went out cannot. A read mark, star or move is set back for the messages that still have what the action
+	/// gave them: a change still waiting cancels out, one that went out gets the opposite.
+	pub fn take_back(&mut self, token: &str) -> Outcome<()> {
+		let result = self.undo_action(token);
+		let counted = self.count_waiting();
+		(self.notify)(SyncEvent::Changed);
+		result.and(counted)
+	}
+
+	fn undo_action(&mut self, token: &str) -> Outcome<()> {
+		let Some(position) = self.undo.iter().position(|undo| undo.token == token) else {
+			self.tell(mail_notice("no_undo", ""));
+			return Ok(());
+		};
+		let undo = self.undo.remove(position).expect("position");
+		let queue = !self.config.offline;
+		if undo.kind == MAIL_DESTROY {
+			let mut back = HashSet::new();
+			let mut gone_out = 0;
+			for (id, _, _) in &undo.changes {
+				match self.outbox.waiting(MAIL_DESTROY, id)? {
+					Some(action) if action.step.is_none() => {
+						self.outbox.drop_actions(&[&action])?;
+						back.insert(id.clone());
+					}
+					None if !queue => {
+						back.insert(id.clone());
+					}
+					_ => gone_out += 1,
+				}
+			}
+			self.store.restore_local(&undo.snapshot.only(&back))?;
+			if gone_out > 0 {
+				self.tell(mail_notice("no_undo", ""));
+			}
+			return Ok(());
+		}
+		let mut changes = Vec::new();
+		let mut flags = Vec::new();
+		let mut moves = Vec::new();
+		for (id, before, after) in &undo.changes {
+			let Some(state) = self.store.message_state(id)? else { continue };
+			let current = match undo.kind {
+				MAIL_SEEN => json!(state.read),
+				MAIL_FLAGGED => json!(state.starred),
+				_ => json!(self.store.folder_id(state.mailbox_key, &state.folder)?),
+			};
+			// Changed again since (here or on the server): left as it is now.
+			if current != *after {
+				continue;
+			}
+			match undo.kind {
+				MAIL_SEEN => flags.push((state.key, before.as_bool(), None)),
+				MAIL_FLAGGED => flags.push((state.key, None, before.as_bool())),
+				_ => match self.store.list_of_folder(before.as_str().unwrap_or_default())? {
+					Some((_, list)) => moves.push((state.key, list)),
+					None => continue,
+				},
+			}
+			changes.push((id.clone(), before.clone(), after.clone()));
+		}
+		if changes.is_empty() {
+			self.tell(mail_notice("changed_since", ""));
+			return Ok(());
+		}
+		if queue {
+			// Back to `before` from what it is now (`after`).
+			self.outbox.queue_field(undo.kind, &changes, now())?;
+		}
+		self.store.set_flags_local(&flags)?;
+		self.store.move_local(&moves)?;
+		Ok(())
+	}
+
+	/// Messages the server no longer has (or this account no longer sees): gone here too, and whatever waited to be
+	/// sent about them is dropped without a word (PLAN.md 2.4).
+	fn remove_gone(&mut self, ids: &[String]) -> Outcome<()> {
+		for id in ids {
+			self.outbox.drop_entity("mail", id)?;
+		}
+		self.store.remove_messages(ids)?;
+		Ok(())
+	}
+
+	fn tell(&self, notice: Value) {
+		(self.notify)(SyncEvent::MailNotice(notice));
+	}
+
+	/// Updates the status's count of mail changes waiting for the server.
+	fn count_waiting(&mut self) -> Outcome<()> {
+		let waiting = self.outbox.count("mail")?;
+		self.set_status(|status| status.waiting = waiting);
+		Ok(())
+	}
+
+	/// Drops changes the server will never take and reads their messages again, so the list shows its state.
+	fn give_up_mail(&mut self, actions: &[&Action]) -> Outcome<()> {
+		self.outbox.drop_actions(actions)?;
+		for action in actions {
+			if !self.refetch.contains(&action.entity_id) {
+				self.refetch.push(action.entity_id.clone());
+			}
+		}
+		Ok(())
+	}
+
+	/// Sends the mail changes that are due as one `Email/set` (at most `maxObjectsInSet`): read marks and stars as
+	/// keyword patches, moves as one `mailboxIds` each, deletions for good as `destroy`. False when there was nothing
 	/// to send.
 	///
-	/// A request that does not get through, or a method error for the whole request, never counts against the
-	/// actions: they wait (the engine's backoff) and go again. Only an action the server refused itself counts, with
-	/// a backoff of its own; one it refused for good (gone, not allowed) is dropped, since the next sync shows the
-	/// server's state.
+	/// What the request came to decides: one that never left (no connection) or failed on the server (a 5xx: an
+	/// outage must not use the changes up) waits uncounted, with the engine's backoff; one that may have been done
+	/// (sent with the answer lost, or a 5xx) is marked [`SENT`], so undo never just drops it; a request the server
+	/// refused as a whole (a 4xx such as 409 or 412) counts against its actions, since it would be refused again. Per message, the
+	/// server's own answer: taken is done; not found means the message is gone (its changes go, and so does the
+	/// message here, except a deletion, which is then done); refused for good (forbidden, invalid) is dropped, the
+	/// message read again and the person told; anything else counts, and is given up after
+	/// [`crate::outbox::MAX_ATTEMPTS`] the same way.
 	fn flush_outbox(&mut self) -> Outcome<bool> {
 		let now = now();
-		let actions: Vec<Action> =
-			self.outbox.ready("mail", now)?.into_iter().filter(|action| action.kind == MAIL_SEEN).collect();
+		let actions: Vec<Action> = self
+			.outbox
+			.ready("mail", now)?
+			.into_iter()
+			.filter(|action| MAIL_KINDS.contains(&action.kind.as_str()))
+			.collect();
 		if actions.is_empty() {
 			return Ok(false);
 		}
 		if !self.can_organize {
 			// Signed in without `mail:organize` (or read-only): the server would refuse every one.
-			self.outbox.drop_actions(&actions.iter().collect::<Vec<_>>())?;
-			return Ok(false);
+			self.give_up_mail(&actions.iter().collect::<Vec<_>>())?;
+			self.tell(mail_notice("read_only", ""));
+			self.count_waiting()?;
+			return Ok(true);
 		}
 		let per_set = self.client().session.max_objects_in_set.max(1);
-		let batch: Vec<&Action> = actions.iter().take(per_set).collect();
+		let mut batch: Vec<Action> = actions.into_iter().take(per_set).collect();
 		let mut update = serde_json::Map::new();
+		let mut destroy = Vec::new();
 		for action in &batch {
-			update.insert(
-				action.entity_id.clone(),
-				json!({ "keywords/$seen": action.payload.as_bool().unwrap_or(true) }),
-			);
+			let value = field_value(&action.payload);
+			match action.kind.as_str() {
+				MAIL_SEEN => {
+					update
+						.insert(action.entity_id.clone(), json!({ "keywords/$seen": value.as_bool().unwrap_or(true) }));
+				}
+				MAIL_FLAGGED => {
+					update.insert(
+						action.entity_id.clone(),
+						json!({ "keywords/$flagged": value.as_bool().unwrap_or(false) }),
+					);
+				}
+				MAIL_MOVE => {
+					let mut to = serde_json::Map::new();
+					to.insert(value.as_str().unwrap_or_default().to_string(), Value::Bool(true));
+					update.insert(action.entity_id.clone(), json!({ "mailboxIds": to }));
+				}
+				_ => destroy.push(action.entity_id.clone()),
+			}
 		}
+		let mut args = serde_json::Map::new();
+		if !update.is_empty() {
+			args.insert("update".into(), Value::Object(update));
+		}
+		if !destroy.is_empty() {
+			args.insert("destroy".into(), json!(destroy));
+		}
+		let outcome = self.client().call(vec![Call::new("Email/set", Value::Object(args), "s")]);
+		if may_have_been_done(&outcome) {
+			for action in batch.iter_mut().filter(|action| action.step.is_none()) {
+				self.outbox.set_step(action, SENT)?;
+				action.step = Some(SENT.into());
+			}
+		}
+		let batch: Vec<&Action> = batch.iter().collect();
 		let delay = self.backoff.as_secs() as i64;
-		let answers = match self.client().call(vec![Call::new("Email/set", json!({ "update": update }), "s")]) {
+		let answers = match outcome {
 			Ok(answers) => answers,
+			Err(JmapError::Status(429, _)) => {
+				self.outbox.postpone(&batch, "the server asked to wait", now, WRITE_PAUSE)?;
+				return Ok(false);
+			}
+			Err(JmapError::InsufficientScope(scopes)) if scopes.iter().any(|scope| scope == ORGANIZE_SCOPE) => {
+				self.can_organize = false;
+				self.give_up_mail(&batch)?;
+				self.tell(mail_notice("read_only", ""));
+				self.count_waiting()?;
+				return Ok(true);
+			}
+			Err(JmapError::Status(status, detail))
+				if (400..500).contains(&status) && !matches!(status, 401 | 403 | 404 | 408) =>
+			{
+				// Refused as a whole: the same request would be refused again, so it counts.
+				let reason = format!("the server answered {status}");
+				self.count_refusal(&batch, &reason, now)?;
+				eprintln!("kite-sync: Email/set refused ({status}): {detail}");
+				return Ok(true);
+			}
 			Err(error) => {
 				self.outbox.postpone(&batch, &error.to_string(), now, delay)?;
 				return Err(error.into());
 			}
 		};
 		let answer = match method_answer(&answers, "s", "Email/set")? {
-			Ok(answer) => answer,
-			Err(kind) => {
+			Ok(answer) => answer.clone(),
+			Err(kind) if matches!(kind.as_str(), "forbidden" | "accountReadOnly") => {
+				self.give_up_mail(&batch)?;
+				self.tell(mail_notice("read_only", ""));
+				self.count_waiting()?;
+				return Ok(true);
+			}
+			Err(kind) if matches!(kind.as_str(), "serverFail" | "serverUnavailable" | "serverPartialFail") => {
 				self.outbox.postpone(&batch, &kind, now, delay)?;
 				return Ok(false);
 			}
+			Err(kind) => {
+				self.count_refusal(&batch, &kind, now)?;
+				return Ok(true);
+			}
 		};
-		let updated: HashSet<String> = answer
-			.args
-			.get("updated")
-			.and_then(Value::as_object)
-			.map(|map| map.keys().cloned().collect())
-			.unwrap_or_default();
+		let keys = |name: &str| -> HashSet<String> {
+			match answer.args.get(name) {
+				Some(Value::Object(map)) => map.keys().cloned().collect(),
+				Some(Value::Array(ids)) => ids.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+				_ => HashSet::new(),
+			}
+		};
+		let updated = keys("updated");
+		let destroyed = keys("destroyed");
 		let not_updated = answer.args.get("notUpdated").and_then(Value::as_object).cloned().unwrap_or_default();
+		let not_destroyed = answer.args.get("notDestroyed").and_then(Value::as_object).cloned().unwrap_or_default();
 		let mut done = Vec::new();
+		let mut gone = Vec::new();
 		let mut given_up = Vec::new();
 		let mut refused: Vec<(&Action, String)> = Vec::new();
+		let mut reasons = Vec::new();
 		for action in &batch {
-			if updated.contains(&action.entity_id) {
+			let destroying = action.kind == MAIL_DESTROY;
+			if (destroying && destroyed.contains(&action.entity_id))
+				|| (!destroying && updated.contains(&action.entity_id))
+			{
 				done.push(*action);
 				continue;
 			}
-			let kind = not_updated
-				.get(&action.entity_id)
-				.and_then(|error| error.get("type"))
-				.and_then(Value::as_str)
-				.unwrap_or("not updated");
-			// The message is gone or this account may not change it.
-			if matches!(kind, "notFound" | "forbidden" | "invalidPatch" | "invalidProperties") {
-				given_up.push(*action);
-			} else {
-				refused.push((*action, kind.to_string()));
+			let error =
+				if destroying { not_destroyed.get(&action.entity_id) } else { not_updated.get(&action.entity_id) };
+			let kind = error.and_then(|error| error.get("type")).and_then(Value::as_str).unwrap_or("notUpdated");
+			match kind {
+				// Deleting what is gone is done; anything else of a message that is gone goes with it.
+				"notFound" if destroying => done.push(*action),
+				"notFound" => gone.push(action.entity_id.clone()),
+				"forbidden" | "invalidPatch" | "invalidProperties" | "tooLarge" => {
+					let description = error.and_then(|error| error.get("description")).and_then(Value::as_str);
+					reasons.push(description.unwrap_or_default().to_string());
+					given_up.push(*action);
+				}
+				_ => refused.push((*action, kind.to_string())),
 			}
 		}
 		self.outbox.done(&done)?;
-		self.outbox.drop_actions(&given_up)?;
+		self.remove_gone(&gone)?;
 		for (action, kind) in &refused {
-			self.outbox.refused(&[*action], kind, now)?;
+			let dropped = self.outbox.refused(&[*action], kind, now)?;
+			if !dropped.is_empty() {
+				given_up.push(*action);
+				reasons.push(String::new());
+			}
 		}
-		Ok(!done.is_empty() || !given_up.is_empty())
+		if !given_up.is_empty() {
+			self.give_up_mail(&given_up)?;
+			let reason = reasons.into_iter().find(|reason| !reason.is_empty()).unwrap_or_default();
+			self.tell(mail_notice("refused", &reason));
+		}
+		if !gone.is_empty() {
+			(self.notify)(SyncEvent::Changed);
+		}
+		self.count_waiting()?;
+		Ok(true)
+	}
+
+	/// The server refused these changes (the request as a whole): each counts, and one refused
+	/// [`crate::outbox::MAX_ATTEMPTS`] times is given up (dropped, its message read again, the person told).
+	fn count_refusal(&mut self, batch: &[&Action], reason: &str, now: i64) -> Outcome<()> {
+		let given_up = self.outbox.refused(batch, reason, now)?;
+		if !given_up.is_empty() {
+			self.give_up_mail(&given_up.iter().collect::<Vec<_>>())?;
+			self.tell(mail_notice("refused", ""));
+			self.count_waiting()?;
+		}
+		Ok(())
+	}
+}
+
+/// The field changes an undo record holds, as [`Outbox::queue_field`] takes them: `(id, new value, value now)`.
+fn field_changes(changes: &[(String, Value, Value)]) -> Vec<(String, Value, Value)> {
+	changes.iter().map(|(id, before, after)| (id.clone(), after.clone(), before.clone())).collect()
+}
+
+/// Whether the server may have done what a request asked, from what it came to: an answer (whatever it says per
+/// message), a server error, or a request sent whose answer was lost. One that never left (no connection, a name
+/// that did not resolve), a refusal or a failed sign-in did nothing.
+fn may_have_been_done(outcome: &Result<Vec<Answer>, JmapError>) -> bool {
+	match outcome {
+		Ok(_) => true,
+		Err(JmapError::Status(status, _)) => *status >= 500,
+		Err(JmapError::Protocol(_)) => true,
+		Err(JmapError::Http(error)) => {
+			matches!(error, HttpError::Dropped(_) | HttpError::Timeout(_) | HttpError::Body(_) | HttpError::TooLarge(_))
+		}
+		Err(_) => false,
 	}
 }
 

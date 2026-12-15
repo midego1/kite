@@ -11,15 +11,16 @@
 //! - `payload` (JSON), `step` (how far a request of several steps got), `attempts`, `last_error` and
 //!   `next_attempt_at` (each row backs off on its own).
 //!
-//! Only `mail.seen` merges ([`Outbox::queue_latest`]): a newer read mark of a message replaces the waiting one, and a
-//! confirmation only removes the version that was sent. Every other kind is appended ([`Outbox::push`]).
+//! The mail fields merge ([`Outbox::queue_field`]: `mail.seen`, `mail.flagged` and `mail.move`): a newer value of a
+//! message's field replaces the waiting one, a value back to where it started drops it (read, then unread: nothing to
+//! send), and a confirmation only removes the version that was sent. Every other kind is appended ([`Outbox::push`]).
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Result<T> = rusqlite::Result<T>;
 
@@ -44,8 +45,49 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS action (
 );
 CREATE INDEX IF NOT EXISTS action_kind_idx ON action(kind, entity_id);";
 
-/// Setting a message's `$seen` keyword; the payload is `true` or `false`. The entity is the message's JMAP id.
+/// Setting a message's `$seen` keyword. The entity is the message's JMAP id; the payload is `{"value", "from"}`
+/// ([`Outbox::queue_field`]), or a bare `true`/`false` from a build before that.
 pub const MAIL_SEEN: &str = "mail.seen";
+/// Setting a message's `$flagged` keyword (the star): `{"value": bool, "from": bool}`.
+pub const MAIL_FLAGGED: &str = "mail.flagged";
+/// Moving a message to another JMAP mailbox of its Kite mailbox (archive, trash, spam, a folder):
+/// `{"value": "<to>", "from": "<from>"}`, sent as one `mailboxIds` patch.
+pub const MAIL_MOVE: &str = "mail.move";
+/// Deleting a message for good (`Email/set` destroy, from Trash, Spam or Drafts): `{"from": "<its JMAP mailbox>"}`.
+/// It waits [`DESTROY_GRACE`] before it is sent, so it can still be undone.
+pub const MAIL_DESTROY: &str = "mail.destroy";
+/// Seconds a deletion for good waits in the outbox before it goes: the time its Undo has.
+pub const DESTROY_GRACE: i64 = 10;
+/// The `step` of an action whose request went out at least once and may have been done (no answer came back, or the
+/// server failed on it): it is never dropped by a merge, only sent again with its newest value.
+pub const SENT: &str = "sent";
+
+/// Which messages have a change of each mail kind waiting ([`Outbox::pending_mail`]): a sync keeps their local
+/// state of that field (PLAN.md 2.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingMail {
+	pub seen: HashSet<String>,
+	pub flagged: HashSet<String>,
+	pub moved: HashSet<String>,
+	pub destroyed: HashSet<String>,
+}
+
+impl PendingMail {
+	/// Anything waits for the message.
+	pub fn any(&self, id: &str) -> bool {
+		self.seen.contains(id) || self.flagged.contains(id) || self.moved.contains(id) || self.destroyed.contains(id)
+	}
+
+	/// Its place is the local one (a move or a deletion waits).
+	pub fn placed(&self, id: &str) -> bool {
+		self.moved.contains(id) || self.destroyed.contains(id)
+	}
+}
+
+/// The value a field change sets (`{"value": …}`, or a bare value from an older build).
+pub fn field_value(payload: &Value) -> &Value {
+	payload.get("value").unwrap_or(payload)
+}
 
 /// A change waiting for the server.
 #[derive(Clone, Debug, PartialEq)]
@@ -159,6 +201,97 @@ impl Outbox {
 			}
 		}
 		transaction.commit()
+	}
+
+	/// Queues new values of one field of messages (`mail.seen`, `mail.flagged`, `mail.move`), each change
+	/// `(message id, value, from)`, `from` being the value the message has now. A change of the same kind waiting for
+	/// the message is replaced, keeping its place in the message's order and the `from` it started at; when the new
+	/// value is that `from` again, the two cancel out and the waiting one is dropped, unless it may have been done
+	/// already ([`SENT`]), when it is sent again with the value back. A change to the value the message already has
+	/// is no change. Returns how many actions wait for these messages of this kind afterwards.
+	pub fn queue_field(&self, kind: &str, changes: &[(String, Value, Value)], now: i64) -> Result<usize> {
+		let domain = domain_of(kind);
+		let transaction = self.conn.unchecked_transaction()?;
+		let mut waiting = 0;
+		{
+			let mut existing = transaction
+				.prepare_cached("SELECT key, payload, step FROM action WHERE kind = ?1 AND entity_id = ?2")?;
+			let mut replace = transaction.prepare_cached(
+				"UPDATE action SET payload = ?2, version = version + 1, created_at = ?3, attempts = 0,
+				   next_attempt_at = 0, last_error = NULL
+				 WHERE key = ?1",
+			)?;
+			let mut delete = transaction.prepare_cached("DELETE FROM action WHERE key = ?1")?;
+			let mut insert = transaction.prepare_cached(
+				"INSERT INTO action (domain, kind, entity_id, client_id, seq, payload, created_at)
+				 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+			)?;
+			for (entity_id, value, from) in changes {
+				let held: Option<(i64, String, Option<String>)> = existing
+					.query_row(params![kind, entity_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+					.optional()?;
+				match held {
+					Some((key, payload, step)) => {
+						let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+						// A bare value (an older build) has no start: the new value simply replaces it.
+						let start = payload.get("from").cloned();
+						if start.as_ref() == Some(value) && step.as_deref() != Some(SENT) {
+							delete.execute(params![key])?;
+							continue;
+						}
+						let start = start.unwrap_or_else(|| from.clone());
+						replace.execute(params![key, json!({ "value": value, "from": start }).to_string(), now])?;
+						waiting += 1;
+					}
+					None if value == from => {}
+					None => {
+						let seq = Outbox::next_seq(&transaction, domain, entity_id)?;
+						let payload = json!({ "value": value, "from": from }).to_string();
+						insert.execute(params![domain, kind, entity_id, new_client_id(), seq, payload, now])?;
+						waiting += 1;
+					}
+				}
+			}
+		}
+		transaction.commit()?;
+		Ok(waiting)
+	}
+
+	/// Appends an action that may not go before `due_at` (a deletion for good, held for its Undo), and returns it.
+	pub fn push_due(&self, kind: &str, entity_id: &str, payload: &Value, now: i64, due_at: i64) -> Result<Action> {
+		let action = self.push(kind, entity_id, payload, now)?;
+		self.conn.execute("UPDATE action SET next_attempt_at = ?2 WHERE key = ?1", params![action.key, due_at])?;
+		Ok(action)
+	}
+
+	/// The waiting action of a kind for a message, if any (a field change: there is at most one).
+	pub fn waiting(&self, kind: &str, entity_id: &str) -> Result<Option<Action>> {
+		let sql = format!("SELECT {COLUMNS} FROM action WHERE kind = ?1 AND entity_id = ?2 ORDER BY seq LIMIT 1");
+		self.conn.prepare_cached(&sql)?.query_row(params![kind, entity_id], action).optional()
+	}
+
+	/// Which messages wait for a change of each mail kind, in one read.
+	pub fn pending_mail(&self) -> Result<PendingMail> {
+		let mut pending = PendingMail::default();
+		let mut statement = self.conn.prepare_cached("SELECT kind, entity_id FROM action WHERE domain = 'mail'")?;
+		let mut rows = statement.query([])?;
+		while let Some(row) = rows.next()? {
+			let kind: String = row.get(0)?;
+			let id: String = row.get(1)?;
+			match kind.as_str() {
+				MAIL_SEEN => pending.seen.insert(id),
+				MAIL_FLAGGED => pending.flagged.insert(id),
+				MAIL_MOVE => pending.moved.insert(id),
+				MAIL_DESTROY => pending.destroyed.insert(id),
+				_ => false,
+			};
+		}
+		Ok(pending)
+	}
+
+	/// How many actions of a domain wait (the title bar's count).
+	pub fn count(&self, domain: &str) -> Result<i64> {
+		self.conn.query_row("SELECT count(*) FROM action WHERE domain = ?1", params![domain], |row| row.get(0))
 	}
 
 	/// Appends an action after everything already waiting for its entity, and returns it.
@@ -449,6 +582,51 @@ mod tests {
 		outbox.done(&[&again[0]]).unwrap();
 		assert_eq!(outbox.ready("example", 100).unwrap()[0].key, rename.key, "then the rename");
 		assert_eq!(outbox.drop_entity("example", "n1").unwrap(), 1);
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	#[test]
+	fn field_changes_merge_and_cancel_out_unless_they_may_have_been_done() {
+		let (outbox, dir) = open("fields");
+		let change = |id: &str, value: Value, from: Value| (id.to_string(), value, from);
+		// A move, then another: one action, still starting where the message was.
+		outbox.queue_field(MAIL_MOVE, &[change("e1", json!("m~archive"), json!("m~inbox"))], 1).unwrap();
+		outbox.queue_field(MAIL_MOVE, &[change("e1", json!("m~trash"), json!("m~archive"))], 2).unwrap();
+		let moved = outbox.waiting(MAIL_MOVE, "e1").unwrap().unwrap();
+		assert_eq!(moved.payload, json!({ "value": "m~trash", "from": "m~inbox" }));
+		assert_eq!(moved.version, 2);
+		// Back where it started: nothing to send.
+		assert_eq!(outbox.queue_field(MAIL_MOVE, &[change("e1", json!("m~inbox"), json!("m~trash"))], 3).unwrap(), 0);
+		assert!(outbox.is_empty().unwrap());
+		// A change to what the message already has is none.
+		assert_eq!(outbox.queue_field(MAIL_SEEN, &[change("e1", json!(true), json!(true))], 4).unwrap(), 0);
+		assert!(outbox.is_empty().unwrap());
+
+		// Sent once with no answer: it may have been done, so going back sends the way back.
+		outbox.queue_field(MAIL_FLAGGED, &[change("e2", json!(true), json!(false))], 5).unwrap();
+		let sent = outbox.waiting(MAIL_FLAGGED, "e2").unwrap().unwrap();
+		outbox.set_step(&sent, SENT).unwrap();
+		assert_eq!(outbox.queue_field(MAIL_FLAGGED, &[change("e2", json!(false), json!(true))], 6).unwrap(), 1);
+		let back = outbox.waiting(MAIL_FLAGGED, "e2").unwrap().unwrap();
+		assert_eq!((field_value(&back.payload), back.step.as_deref()), (&json!(false), Some(SENT)));
+		// The confirmation of the first value leaves the newer one waiting.
+		outbox.done(&[&sent]).unwrap();
+		assert!(outbox.waiting(MAIL_FLAGGED, "e2").unwrap().is_some());
+
+		// A bare value from an older build is replaced, never cancelled.
+		outbox.queue_latest(MAIL_SEEN, &[("e3".into(), json!(true))], 7).unwrap();
+		outbox.queue_field(MAIL_SEEN, &[change("e3", json!(false), json!(true))], 8).unwrap();
+		let old = outbox.waiting(MAIL_SEEN, "e3").unwrap().unwrap();
+		assert_eq!(old.payload, json!({ "value": false, "from": true }));
+
+		// A deletion for good waits its grace, and everything shows in the pending sets and the count.
+		outbox.push_due(MAIL_DESTROY, "e4", &json!({ "from": "m~trash" }), 9, 9 + DESTROY_GRACE).unwrap();
+		assert!(outbox.ready("mail", 10).unwrap().iter().all(|action| action.kind != MAIL_DESTROY));
+		assert!(outbox.ready("mail", 9 + DESTROY_GRACE).unwrap().iter().any(|action| action.kind == MAIL_DESTROY));
+		let pending = outbox.pending_mail().unwrap();
+		assert!(pending.flagged.contains("e2") && pending.seen.contains("e3") && pending.destroyed.contains("e4"));
+		assert!(pending.placed("e4") && !pending.placed("e2") && pending.any("e2") && !pending.any("e9"));
+		assert_eq!(outbox.count("mail").unwrap(), 3);
 		let _ = std::fs::remove_dir_all(dir);
 	}
 }

@@ -21,6 +21,7 @@ struct Mail {
 	thread: String,
 	mailbox: String,
 	seen: bool,
+	flagged: bool,
 	received_at: i64,
 	html: Option<String>,
 	attachments: Vec<Value>,
@@ -38,6 +39,8 @@ struct Kite {
 	fail_id: Option<(&'static str, &'static str)>,
 	/// Folders this account may only read (`myRights.maySetSeen` false).
 	read_only: Vec<String>,
+	/// `Email/set` refuses a change of these messages with this error type.
+	refuse: Vec<(String, &'static str)>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -82,6 +85,7 @@ impl Kite {
 			thread: thread.into(),
 			mailbox: mailbox.into(),
 			seen,
+			flagged: false,
 			received_at: at,
 			html: Some(format!("<p>Body of {id}</p>")),
 			attachments: Vec::new(),
@@ -114,6 +118,9 @@ impl Kite {
 			"m3" => "sales@kite.example",
 			_ if id.ends_with("~inbox") => "Inbox",
 			_ if id.ends_with("~sent") => "Sent",
+			_ if id.ends_with("~trash") => "Trash",
+			_ if id.ends_with("~junk") => "Spam",
+			_ if id.contains("~f~") => "Receipts",
 			_ => "Archive",
 		}
 	}
@@ -121,7 +128,7 @@ impl Kite {
 	fn email(&self, mail: &Mail, bodies: bool) -> Value {
 		let mut value = json!({
 			"id": mail.id, "threadId": mail.thread, "mailboxIds": { mail.mailbox.clone(): true },
-			"keywords": if mail.seen { json!({ "$seen": true }) } else { json!({}) },
+			"keywords": { "$seen": mail.seen, "$flagged": mail.flagged },
 			"from": [{ "name": "Bo", "email": "bo@example.net" }], "to": [{ "name": "Ada", "email": "ada@kite.example" }],
 			"subject": format!("Subject {}", mail.id), "receivedAt": rfc3339(mail.received_at),
 			"preview": format!("preview {}", mail.id), "hasAttachment": !mail.attachments.is_empty(),
@@ -244,20 +251,78 @@ impl Kite {
 				"Email/set" => {
 					let mut updated = Map::new();
 					let mut not_updated = Map::new();
-					for (id, patch) in args["update"].as_object().unwrap() {
-						if self.mail.iter().any(|mail| &mail.id == id) {
-							let mailbox = {
-								let mail = self.find(id);
-								mail.seen = patch["keywords/$seen"].as_bool().unwrap();
-								mail.mailbox.clone()
-							};
-							self.bump(&mailbox);
-							updated.insert(id.clone(), Value::Null);
-						} else {
-							not_updated.insert(id.clone(), json!({ "type": "notFound" }));
+					let empty = Map::new();
+					for (id, patch) in args["update"].as_object().unwrap_or(&empty) {
+						if let Some((_, kind)) = self.refuse.iter().find(|(refused, _)| refused == id) {
+							not_updated.insert(id.clone(), json!({ "type": kind, "description": "not allowed" }));
+							continue;
 						}
+						if !self.mail.iter().any(|mail| &mail.id == id) {
+							not_updated.insert(id.clone(), json!({ "type": "notFound" }));
+							continue;
+						}
+						// Like Kite: one mailbox, of the message's own Kite mailbox.
+						let target = patch.get("mailboxIds").map(|ids| {
+							let ids: Vec<&String> = ids.as_object().unwrap().keys().collect();
+							ids[0].clone()
+						});
+						let top = self.find(id).mailbox.split('~').next().unwrap().to_string();
+						if let Some(target) = &target
+							&& (!self.folders.iter().any(|(folder, _, _)| folder == target)
+								|| !target.starts_with(&format!("{top}~")))
+						{
+							not_updated.insert(
+								id.clone(),
+								json!({ "type": "invalidProperties", "description": "Unknown mailbox" }),
+							);
+							continue;
+						}
+						let (before, after) = {
+							let mail = self.find(id);
+							let before = mail.mailbox.clone();
+							if let Some(seen) = patch["keywords/$seen"].as_bool() {
+								mail.seen = seen;
+							}
+							if let Some(flagged) = patch["keywords/$flagged"].as_bool() {
+								mail.flagged = flagged;
+							}
+							if let Some(target) = target {
+								mail.mailbox = target;
+							}
+							(before, mail.mailbox.clone())
+						};
+						self.bump(&before);
+						self.bump(&after);
+						updated.insert(id.clone(), Value::Null);
 					}
-					("Email/set", json!({ "updated": updated, "notUpdated": not_updated }))
+					let mut destroyed = Vec::new();
+					let mut not_destroyed = Map::new();
+					for id in args["destroy"].as_array().cloned().unwrap_or_default() {
+						let id = id.as_str().unwrap().to_string();
+						if let Some((_, kind)) = self.refuse.iter().find(|(refused, _)| *refused == id) {
+							not_destroyed.insert(id.clone(), json!({ "type": kind }));
+							continue;
+						}
+						let Some(index) = self.mail.iter().position(|mail| mail.id == id) else {
+							not_destroyed.insert(id.clone(), json!({ "type": "notFound" }));
+							continue;
+						};
+						// Like Kite: from Trash or Spam it is gone; elsewhere it goes to Trash.
+						let mailbox = self.mail[index].mailbox.clone();
+						if mailbox.ends_with("~trash") || mailbox.ends_with("~junk") {
+							self.mail.remove(index);
+						} else {
+							let top = mailbox.split('~').next().unwrap().to_string();
+							self.mail[index].mailbox = format!("{top}~trash");
+						}
+						self.bump(&mailbox);
+						destroyed.push(id);
+					}
+					(
+						"Email/set",
+						json!({ "updated": updated, "notUpdated": not_updated, "destroyed": destroyed,
+							"notDestroyed": not_destroyed }),
+					)
 				}
 				"Email/changes" => ("error", json!({ "type": "cannotCalculateChanges" })),
 				other => panic!("unexpected {other}"),
@@ -364,6 +429,8 @@ fn standard_mail() -> Kite {
 	kite.add("e5", "t5", "m2~inbox", 1_200, false);
 	kite
 }
+
+mod triage;
 
 #[test]
 fn the_first_sync_paints_from_two_requests_then_reads_bodies() {

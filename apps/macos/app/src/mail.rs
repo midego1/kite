@@ -485,10 +485,13 @@ impl MailView {
 			self.frame_metrics.push((
 				Metric::SearchKeystroke,
 				typed,
+				// ready_ms: the key to the results listed on the UI thread, before the frame. A window that is not
+				// visible (a CI VM's) has no display link, so its frame waits for the next input; ready_ms does not.
 				format!(
-					"kind={kind};hits={hits};chars={};query_ms={:.2}",
+					"kind={kind};hits={hits};chars={};query_ms={:.2};ready_ms={:.2}",
 					self.search.text.trim().chars().count(),
-					results.query_ms
+					results.query_ms,
+					typed.elapsed().as_secs_f64() * 1000.0
 				),
 			));
 		}

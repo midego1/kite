@@ -158,7 +158,10 @@ scripts/bench.sh --search --enforce             # search instead: types queries 
 
 `--search` seeds an account of 100,000 messages and has the app type the benchmark's queries into its search field,
 one keystroke every 150 ms (`KITE_BENCH_SEARCH=1`), three times: `search_keystroke` is the time from a key to the
-frame that lists its results.
+frame that lists its results. Its detail adds `query_ms` (the search thread) and `ready_ms` (the key to the
+results listed on the UI thread). On CI's VM the window is not visible, so it has no display link and draws only when
+input arrives: its `search_keystroke` there is about the 150 ms between keys, and `ready_ms` is the part that says
+something.
 
 The UI-free half runs on any OS:
 

@@ -259,6 +259,11 @@ jobs:
         run: |
           set -o pipefail
           scripts/bench.sh --no-build --search --kind vm --log "$RUNNER_TEMP/search.csv" | tee "$RUNNER_TEMP/search.txt"
+          # The VM's window draws only on input, so the key to the results on the UI thread (ready_ms) is the part
+          # that says something here.
+          grep ',search_keystroke,' "$RUNNER_TEMP/search.csv" | sed -n 's/.*ready_ms=\([0-9.]*\).*/\1/p' | sort -g \
+            | awk '{ v[NR] = $1 } END { if (NR) printf "ready_ms (key to results on the UI thread): n %d, p50 %.1f, p95 %.1f, worst %.1f\n", NR, v[int((NR + 1) * 0.5)], v[int(NR * 0.95 + 0.999)], v[NR] }' \
+            | tee -a "$RUNNER_TEMP/search.txt"
       - name: Summarize the smoke run, the launch and the search
         if: always()
         run: |

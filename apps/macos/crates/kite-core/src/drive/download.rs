@@ -12,14 +12,18 @@
 //!   one is followed *without* the token: the store is another host.
 //! - **Recorded.** The caller tells the sync task ([`super::sync::cached`]), which keeps the cache within its limit.
 //!
+//! - **One writer a part.** A download waits until no other is writing its part (a cancelled one still finishing
+//!   its last write), and [`stop_downloads`] stops an account's downloads and waits for them before its caches are
+//!   deleted at sign-out.
+//!
 //! Blocking: run it off the UI thread. A download is cancelled through its flag; its `.part` stays for next time.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -125,6 +129,86 @@ fn part_path(cache: &Path, item: &Item) -> PathBuf {
 	cache.join(safe_name(&item.id)).join(format!(".{tag}.part"))
 }
 
+/// A download in progress: the part it writes, and its stop flag (set by [`stop_downloads`]).
+struct Flight {
+	id: u64,
+	part: PathBuf,
+	stop: Arc<AtomicBool>,
+}
+
+/// The downloads in progress, and the cache folders closed to new ones while they are deleted.
+#[derive(Default)]
+struct Flights {
+	flying: Vec<Flight>,
+	closed: Vec<PathBuf>,
+	next: u64,
+}
+
+static FLIGHTS: Mutex<Flights> = Mutex::new(Flights { flying: Vec::new(), closed: Vec::new(), next: 0 });
+/// Told whenever a download ends.
+static LANDED: Condvar = Condvar::new();
+
+fn flights() -> MutexGuard<'static, Flights> {
+	FLIGHTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A download's hold on its part, given up when it ends (however it ends).
+struct Boarding {
+	id: u64,
+	stop: Arc<AtomicBool>,
+}
+
+impl Drop for Boarding {
+	fn drop(&mut self) {
+		flights().flying.retain(|flight| flight.id != self.id);
+		LANDED.notify_all();
+	}
+}
+
+/// Takes `part` for one download, once no other one writes it; refused while its cache folder is being deleted or
+/// when the download is cancelled meanwhile.
+fn board(part: &Path, progress: &Progress) -> Result<Boarding, DownloadError> {
+	let mut flights = flights();
+	loop {
+		if progress.cancel.load(Ordering::Relaxed) || flights.closed.iter().any(|root| part.starts_with(root)) {
+			return Err(DownloadError::Cancelled);
+		}
+		if !flights.flying.iter().any(|flight| flight.part == part) {
+			flights.next += 1;
+			let (id, stop) = (flights.next, Arc::new(AtomicBool::new(false)));
+			flights.flying.push(Flight { id, part: part.to_path_buf(), stop: stop.clone() });
+			return Ok(Boarding { id, stop });
+		}
+		flights =
+			LANDED.wait_timeout(flights, Duration::from_millis(100)).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+	}
+}
+
+/// Stops the downloads into `cache` (an account's caches, at sign-out), keeps new ones out and waits up to `wait`
+/// for them to end, so the folder can be deleted. False when one is still running then.
+pub fn stop_downloads(cache: &Path, wait: Duration) -> bool {
+	let deadline = Instant::now() + wait;
+	let mut flights = flights();
+	flights.closed.push(cache.to_path_buf());
+	loop {
+		let mut running = false;
+		for flight in flights.flying.iter().filter(|flight| flight.part.starts_with(cache)) {
+			flight.stop.store(true, Ordering::Relaxed);
+			running = true;
+		}
+		let now = Instant::now();
+		if !running || now >= deadline {
+			return !running;
+		}
+		flights = LANDED.wait_timeout(flights, deadline - now).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+	}
+}
+
+/// Lets downloads into `cache` start again ([`stop_downloads`] closed it).
+pub fn reopen_downloads(cache: &Path) {
+	flights().closed.retain(|root| root != cache);
+}
+
 /// Writes a body into the item's `.part`, counts it and stops when the download is cancelled. Where it writes is
 /// chosen once the head is in: after what the part holds for a 206 that goes on where it ends, over it from the
 /// start for a whole file (a 200), and nowhere for a 206 that starts elsewhere (the caller starts over).
@@ -134,11 +218,12 @@ struct Sink<'a> {
 	offset: u64,
 	file: Option<File>,
 	progress: &'a Progress,
+	stop: &'a AtomicBool,
 }
 
 impl<'a> Sink<'a> {
-	fn new(part: &'a Path, offset: u64, progress: &'a Progress) -> Sink<'a> {
-		Sink { part, offset, file: None, progress }
+	fn new(part: &'a Path, offset: u64, progress: &'a Progress, stop: &'a AtomicBool) -> Sink<'a> {
+		Sink { part, offset, file: None, progress, stop }
 	}
 }
 
@@ -161,7 +246,7 @@ impl DownloadSink for Sink<'_> {
 
 impl Write for Sink<'_> {
 	fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-		if self.progress.cancel.load(Ordering::Relaxed) {
+		if self.progress.cancel.load(Ordering::Relaxed) || self.stop.load(Ordering::Relaxed) {
 			return Err(std::io::Error::other("cancelled"));
 		}
 		let Some(file) = self.file.as_mut() else { return Ok(bytes.len()) };
@@ -175,7 +260,7 @@ impl Write for Sink<'_> {
 	}
 }
 
-/// Deletes the parts in `cache` other than `keep` that are older than [`PART_MAX_AGE`] or past [`PART_LIMIT`]
+/// Deletes the parts in `cache` other than `keep` and those other downloads write that are older than [`PART_MAX_AGE`] or past [`PART_LIMIT`]
 /// (the newest are kept), and the item folders that leaves empty.
 fn sweep_parts(cache: &Path, keep: &Path, now: SystemTime) {
 	let Ok(folders) = std::fs::read_dir(cache) else { return };
@@ -185,6 +270,9 @@ fn sweep_parts(cache: &Path, keep: &Path, now: SystemTime) {
 		for path in files.flatten().map(|entry| entry.path()) {
 			let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
 			if !(name.starts_with('.') && name.ends_with(".part")) || path == keep {
+				continue;
+			}
+			if flights().flying.iter().any(|flight| flight.part == path) {
 				continue;
 			}
 			if let Ok(meta) = std::fs::metadata(&path) {
@@ -223,6 +311,10 @@ impl Downloader {
 	pub fn fetch(&self, cache: &Path, item: &Item, progress: &Progress) -> Result<Downloaded, DownloadError> {
 		let target = file_path(cache, item);
 		let part = part_path(cache, item);
+		let boarding = board(&part, progress)?;
+		let stop = &*boarding.stop;
+		let halted = || progress.cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed);
+		let failed = |error: DownloadError| if halted() { DownloadError::Cancelled } else { error };
 		sweep_parts(cache, &part, SystemTime::now());
 		let folder = target.parent().unwrap_or(cache).to_path_buf();
 		std::fs::create_dir_all(&folder).map_err(DownloadError::Disk)?;
@@ -230,7 +322,7 @@ impl Downloader {
 		loop {
 			let offset = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
 			progress.received.store(offset, Ordering::Relaxed);
-			let mut sink = Sink::new(&part, offset, progress);
+			let mut sink = Sink::new(&part, offset, progress, stop);
 			let etag = item.etag();
 			let build = |token: &str| {
 				let request = Request::get(self.content_url(item)).bearer(token).header("Accept-Encoding", "identity");
@@ -240,13 +332,20 @@ impl Downloader {
 					request
 				}
 			};
-			let response = self.authorized(&build, &mut sink).map_err(|error| self.failed(error, progress))?;
+			let response = self.authorized(&build, &mut sink).map_err(failed)?;
+			// The tag the file is kept under is Drive's: a store's own ETag (after a redirect) is another validator,
+			// which no listing would ever match, so the copy would never count as current.
+			let mut drive_tag = response.header("etag").map(str::to_string);
 			let response = match response.status {
 				302 | 303 | 307 => {
 					let location = response.header("location").unwrap_or_default().to_string();
-					// Only a fresh download is redirected: the store's whole file goes over the part.
-					let mut sink = Sink::new(&part, 0, progress);
-					self.presigned(&location, &mut sink).map_err(|error| self.failed(error, progress))?
+					// Only a fresh download is redirected: the store's whole file goes over the part. Kite's redirect
+					// names no tag, so the file keeps the one of the version asked for.
+					drive_tag = drive_tag.or_else(|| Some(etag.clone()));
+					let mut sink = Sink::new(&part, 0, progress, stop);
+					let stored = self.presigned(&location, &mut sink).map_err(failed)?;
+					// The answer's status is what counts below; its validator is not Drive's.
+					Response { headers: Vec::new(), ..stored }
 				}
 				_ => response,
 			};
@@ -278,15 +377,14 @@ impl Downloader {
 				}
 				status => return Err(DownloadError::Status(status)),
 			}
+			if halted() {
+				return Err(DownloadError::Cancelled);
+			}
 			let bytes = std::fs::metadata(&part).map_err(DownloadError::Disk)?.len() as i64;
-			let tag = response.header("etag").map(str::to_string).unwrap_or(etag);
+			let tag = drive_tag.unwrap_or(etag);
 			std::fs::rename(&part, &target).map_err(DownloadError::Disk)?;
 			return Ok(Downloaded { path: target, etag: tag, bytes });
 		}
-	}
-
-	fn failed(&self, error: DownloadError, progress: &Progress) -> DownloadError {
-		if progress.cancel.load(Ordering::Relaxed) { DownloadError::Cancelled } else { error }
 	}
 
 	/// A request with the account's token; a 401 refreshes it once.
@@ -412,10 +510,11 @@ mod tests {
 		server.on(Method::Get, CONTENT, |_| Ok(bytes(302, &[("location", "https://store.example/obj?sig=1")], b"")));
 		server.on(Method::Get, "https://store.example/obj", |request| {
 			assert!(!request.headers.iter().any(|(name, _)| name == "Authorization"), "no token to the store");
-			Ok(bytes(200, &[], b"0123456789"))
+			Ok(bytes(200, &[("etag", "\"store-md5\"")], b"0123456789"))
 		});
 		let done = downloader(&server).fetch(&scratch.0, &item, &Progress::default()).unwrap();
 		assert_eq!(std::fs::read(&done.path).unwrap(), b"0123456789");
+		assert_eq!(done.etag, item.etag(), "kept under Drive's tag, not the store's");
 		let to_store = server.requests_to("https://store.example/obj");
 		assert_eq!(to_store.len(), 1);
 	}
@@ -458,5 +557,37 @@ mod tests {
 		assert!(!scratch.0.join("f2").exists(), "with its empty folder");
 		assert!(keep.exists(), "the download's own part stays");
 		assert!(finished.exists(), "finished files are the cache's to keep");
+	}
+
+	#[test]
+	fn one_download_writes_a_part_and_sign_out_stops_them() {
+		let scratch = Scratch::new("flights");
+		let part = scratch.0.join("f9").join(".part");
+		let progress = Progress::default();
+		let first = board(&part, &progress).unwrap();
+		// A second download of the same part waits for the first to end.
+		let (waiting, done) = std::sync::mpsc::channel();
+		let waiter = {
+			let part = part.clone();
+			std::thread::spawn(move || {
+				let second = board(&part, &Progress::default()).map(|_| ());
+				waiting.send(second.is_ok()).unwrap();
+			})
+		};
+		assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "still waiting");
+		// Sign-out: the running download is told to stop, and the folder waits for it.
+		let stopper = {
+			let cache = scratch.0.clone();
+			std::thread::spawn(move || stop_downloads(&cache, Duration::from_secs(5)))
+		};
+		while !first.stop.load(Ordering::Relaxed) {
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		drop(first);
+		assert!(stopper.join().unwrap(), "every download ended");
+		assert!(!done.recv_timeout(Duration::from_secs(5)).unwrap(), "no new download while the folder is closed");
+		waiter.join().unwrap();
+		reopen_downloads(&scratch.0);
+		assert!(board(&part, &Progress::default()).is_ok(), "open again");
 	}
 }

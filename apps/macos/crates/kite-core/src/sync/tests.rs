@@ -3003,3 +3003,52 @@ fn undo_after_a_reset_takes_it_back_on_the_server() {
 	assert!(local_state(&setup.engine, "Brunch").is_none());
 	assert!(setup.engine.outbox.is_empty().unwrap());
 }
+
+/// Opening another place while one is still paging asks for the new one first: the old fetch is dropped, and its
+/// listing cut short is fetched again from its first page if it is opened again. A socket that opens checks the
+/// place on screen once, the first one too.
+#[test]
+fn drive_follows_the_place_on_screen() {
+	use crate::drive::Place;
+	use crate::drive::sync::{self as drive_sync, DriveSync};
+
+	let mut setup = setup_with("drive-follow", standard_mail(), vec![Box::new(DriveSync::default())]);
+	let drive = serve_drive(&setup.transport, true);
+	{
+		let mut server = drive.lock().unwrap();
+		server.items.push((None, drive_item("docs", "folder", "Docs", None, 0)));
+		server.items.push((None, drive_item("other", "folder", "Other", None, 1)));
+		server.items.push((Some("other".into()), drive_item("note", "file", "Note.txt", Some("other"), 2)));
+		for index in 0..1_200 {
+			let id = format!("f{index:04}");
+			server.items.push((Some("docs".into()), drive_item(&id, "file", &id, Some("docs"), index)));
+		}
+	}
+	drive_command(&mut setup, drive_sync::visible(true));
+	let docs = Place::Folder("docs".into());
+	setup.engine.handle(SyncCommand::Domain { domain: crate::drive::NAME, command: drive_sync::open(&docs) });
+	while drive_requests(&setup).is_empty() {
+		assert!(setup.engine.step().unwrap(), "the engine asks for the first page");
+	}
+	let other = Place::Folder("other".into());
+	drive_command(&mut setup, drive_sync::open(&other));
+	let requests = drive_requests(&setup);
+	assert_eq!(requests.len(), 2, "no more pages of the folder left behind");
+	assert!(requests[1].url.contains("parent=other"), "{}", requests[1].url);
+	assert_eq!(drive_ids(&setup.engine, &other), ["note"]);
+	assert!(!crate::drive::store::listing(&setup.engine.store().conn, &docs).unwrap().unwrap().complete);
+
+	// The socket opens for the first time: one check of the place on screen (a 304 here).
+	drive_command(&mut setup, json!({ "live": true }));
+	let requests = drive_requests(&setup);
+	assert_eq!(requests.len(), 3);
+	assert!(requests[2].url.contains("parent=other"));
+	assert!(requests[2].headers.iter().any(|(name, _)| name == "If-None-Match"));
+	drive_command(&mut setup, json!({ "live": true }));
+	assert_eq!(drive_requests(&setup).len(), 3, "only when it opens");
+
+	// Opened again, the folder cut short is fetched whole from its first page.
+	drive_command(&mut setup, drive_sync::open(&docs));
+	assert_eq!(drive_ids(&setup.engine, &docs).len(), 1_200);
+	assert!(crate::drive::store::listing(&setup.engine.store().conn, &docs).unwrap().unwrap().complete);
+}

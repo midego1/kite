@@ -1,7 +1,7 @@
 //! Drive's tables (migration 6): what the sync task writes from the lists, and what the view reads. The sync task
 //! writes on the account's cache connection; the view reads on its own read-only connection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -279,11 +279,23 @@ pub fn current_files(db: &Connection, items: &[Item]) -> rusqlite::Result<std::c
 /// among them; an older copy at another path is returned too.
 pub fn record_file(db: &Connection, file: &CachedFile, limit: i64) -> rusqlite::Result<Vec<PathBuf>> {
 	let mut gone = Vec::new();
+	// A file let go of earlier and downloaded again to the same place is not to be deleted any more.
+	file_deleted(db, &file.path)?;
 	if let Some(previous) = cached_file(db, &file.item_id)?
 		&& previous.path != file.path
 	{
 		gone.push(previous.path);
 	}
+	// What goes here is deleted from disk by the caller, once this is committed (see `files_to_delete`).
+	let note_gone = |gone: &[PathBuf]| -> rusqlite::Result<()> {
+		for path in gone {
+			db.execute(
+				"INSERT INTO drive_file_gone (path) VALUES (?1) ON CONFLICT(path) DO NOTHING",
+				params![path.to_string_lossy()],
+			)?;
+		}
+		Ok(())
+	};
 	db.execute(
 		"INSERT INTO drive_file (item_id, etag, path, bytes, opened_at) VALUES (?1, ?2, ?3, ?4, ?5)
 		 ON CONFLICT(item_id) DO UPDATE SET etag = excluded.etag, path = excluded.path, bytes = excluded.bytes,
@@ -292,6 +304,7 @@ pub fn record_file(db: &Connection, file: &CachedFile, limit: i64) -> rusqlite::
 	)?;
 	let total: i64 = db.query_row("SELECT coalesce(sum(bytes), 0) FROM drive_file", [], |row| row.get(0))?;
 	if total <= limit {
+		note_gone(&gone)?;
 		return Ok(gone);
 	}
 	let oldest: Vec<CachedFile> = {
@@ -309,7 +322,22 @@ pub fn record_file(db: &Connection, file: &CachedFile, limit: i64) -> rusqlite::
 		total -= old.bytes;
 		gone.push(old.path);
 	}
+	note_gone(&gone)?;
 	Ok(gone)
+}
+
+/// Files the cache let go of whose deletion from disk is still to be done ([`record_file`] writes them, in the same
+/// transaction): kept until the deletion went through, so one that failed (a folder not writable for a while) is
+/// tried again, also after a restart.
+pub fn files_to_delete(db: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+	let mut statement = db.prepare("SELECT path FROM drive_file_gone ORDER BY path")?;
+	statement.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?.collect()
+}
+
+/// The file at `path` is off the disk.
+pub fn file_deleted(db: &Connection, path: &Path) -> rusqlite::Result<()> {
+	db.execute("DELETE FROM drive_file_gone WHERE path = ?1", params![path.to_string_lossy()])?;
+	Ok(())
 }
 
 /// The person opened a downloaded file again: it is the last to go.
@@ -396,6 +424,16 @@ mod tests {
 		let mut again = file("a", 40, 5);
 		again.path = PathBuf::from("/cache/a2");
 		assert_eq!(record_file(db, &again, 100).unwrap(), vec![PathBuf::from("/cache/a")]);
+		// Both stay to be deleted until the deletion went through; one downloaded again is kept.
+		let to_delete = files_to_delete(db).unwrap();
+		assert_eq!(to_delete, [PathBuf::from("/cache/a"), PathBuf::from("/cache/b")]);
+		file_deleted(db, Path::new("/cache/b")).unwrap();
+		let mut back = file("a", 40, 6);
+		back.path = PathBuf::from("/cache/a");
+		record_file(db, &back, 100).unwrap();
+		assert_eq!(files_to_delete(db).unwrap(), [PathBuf::from("/cache/a2")]);
+		again.opened_at = 7;
+		record_file(db, &again, 100).unwrap();
 		let mut item_a = item("a", "a");
 		item_a.size = 40;
 		assert!(current_files(db, &[item_a.clone()]).unwrap().is_empty(), "its tag is not the item's");

@@ -295,6 +295,9 @@ CREATE TABLE drive_file (
   bytes INTEGER NOT NULL,
   opened_at INTEGER NOT NULL
 );
+CREATE TABLE drive_file_gone (
+  path TEXT PRIMARY KEY
+) WITHOUT ROWID;
 ";
 
 /// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).

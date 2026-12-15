@@ -138,6 +138,10 @@ pub fn forget(
 }
 
 /// The tokens and the folder, each tried.
+/// How long sign-out waits for the account's Drive downloads to stop (one read of a stalled connection ends within
+/// a minute; a running one stops at its next write).
+const DOWNLOADS_STOP: std::time::Duration = std::time::Duration::from_secs(15);
+
 fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOutError> {
 	let keychain = secrets.delete(&record.secret_account()).map(|_| ()).map_err(SignOutError::Keychain);
 	// The account's folder, then its caches (Drive's downloads), which live in the caches folder instead.
@@ -146,7 +150,18 @@ fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOut
 		_ => Ok(()),
 	};
 	let files = remove(record.directory());
-	let caches = crate::paths::account_cache(&record.id).map_or(Ok(()), remove);
+	let caches = crate::paths::account_cache(&record.id).map_or(Ok(()), |cache| {
+		// Drive's downloads write there off the UI thread: stopped and waited for first, and kept out until the
+		// folder is gone.
+		let stopped = crate::drive::download::stop_downloads(&cache, DOWNLOADS_STOP);
+		let removed = if stopped {
+			remove(cache.clone())
+		} else {
+			Err(SignOutError::Files("a Drive download did not stop; try signing out again".into()))
+		};
+		crate::drive::download::reopen_downloads(&cache);
+		removed
+	});
 	keychain.and(files).and(caches)
 }
 

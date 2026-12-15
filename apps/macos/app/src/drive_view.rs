@@ -174,6 +174,8 @@ enum After {
 }
 
 struct Download {
+	/// Which transfer this is: a cancelled one's answer for the same file must not end the one that replaced it.
+	serial: u64,
 	item: Item,
 	progress: Arc<Progress>,
 	/// What to do with the file once it is in, in the order asked (Quick Look, then Download To… for the same file
@@ -203,6 +205,10 @@ pub struct DriveView {
 	search: Entity<TextField>,
 	search_pause: Option<Task<()>>,
 	download: Option<Download>,
+	/// Transfers another one took the place of that still carry a Download To… the person confirmed: they go on (only
+	/// their saves) instead of being cancelled.
+	saving: Vec<Download>,
+	downloads_started: u64,
 	/// A word about the last thing that went wrong (a download, a save), until the next action.
 	problem: Option<String>,
 	/// A word about the last thing done (a save), until the next action.
@@ -260,6 +266,8 @@ impl DriveView {
 			search,
 			search_pause: None,
 			download: None,
+			saving: Vec::new(),
+			downloads_started: 0,
 			problem: None,
 			notice: None,
 			shown: false,
@@ -406,6 +414,8 @@ impl DriveView {
 		self.place = place;
 		self.chosen = None;
 		self.chosen_row = None;
+		// A search still waiting for its pause goes too, or it would be sent after this one.
+		self.search_pause = None;
 		if self.search_text(cx).is_some() {
 			self.search.update(cx, |field, cx| field.set_text("", cx));
 			self.host.send(NAME, sync::search(""));
@@ -682,6 +692,10 @@ impl DriveView {
 		cx.global::<AppState>().platform.close_quick_look();
 		self.quick_look_watch = None;
 		self.quick_look = false;
+		// A preview still downloading would open the panel again once in; the file still comes, and saves stay.
+		for download in self.download.iter_mut().chain(self.saving.iter_mut()) {
+			download.then.retain(|then| !matches!(then, After::QuickLook(_)));
+		}
 		self.publish_state(cx);
 	}
 
@@ -742,7 +756,9 @@ impl DriveView {
 			cx.notify();
 			return;
 		};
-		if let Some(download) = self.download.as_mut().filter(|download| download.item.id == item.id) {
+		if let Some(download) =
+			self.download.iter_mut().chain(self.saving.iter_mut()).find(|download| download.item.id == item.id)
+		{
 			download.then.push(then);
 			return;
 		}
@@ -752,9 +768,17 @@ impl DriveView {
 			transport: cx.global::<AppState>().transport.clone(),
 		};
 		let progress = Arc::new(Progress::default());
-		if let Some(previous) = self.download.take() {
-			previous.progress.cancel.store(true, Ordering::Relaxed);
+		if let Some(mut previous) = self.download.take() {
+			// A Download To… the person confirmed goes on; a preview or an opening for a file left behind does not.
+			previous.then.retain(|then| matches!(then, After::SaveTo(_)));
+			if previous.then.is_empty() {
+				previous.progress.cancel.store(true, Ordering::Relaxed);
+			} else {
+				self.saving.push(previous);
+			}
 		}
+		self.downloads_started += 1;
+		let serial = self.downloads_started;
 		let task = {
 			let (item, progress) = (item.clone(), progress.clone());
 			cx.spawn(async move |this, cx| {
@@ -764,7 +788,7 @@ impl DriveView {
 					let _ = sender.send(downloader.fetch(&cache, &fetched, &progress));
 				});
 				let outcome = receiver.await.unwrap_or(Err(DownloadError::Cancelled));
-				this.update(cx, |view, cx| view.downloaded(item, outcome, cx)).ok();
+				this.update(cx, |view, cx| view.downloaded(serial, item, outcome, cx)).ok();
 			})
 		};
 		let ticker = cx.spawn(async move |this, cx| {
@@ -773,7 +797,7 @@ impl DriveView {
 				let going = this
 					.update(cx, |view, cx| {
 						cx.notify();
-						view.download.is_some()
+						view.download.is_some() || !view.saving.is_empty()
 					})
 					.unwrap_or(false);
 				if !going {
@@ -781,15 +805,25 @@ impl DriveView {
 				}
 			}
 		});
-		self.download = Some(Download { item, progress, then: vec![then], _task: task, _ticker: ticker });
+		self.download = Some(Download { serial, item, progress, then: vec![then], _task: task, _ticker: ticker });
 		cx.notify();
 	}
 
-	fn downloaded(&mut self, item: Item, outcome: Result<Downloaded, DownloadError>, cx: &mut Context<Self>) {
-		// A transfer another one replaced was cancelled; what it was asked to do went with it.
-		let thens = match self.download.take_if(|download| download.item.id == item.id) {
+	fn downloaded(
+		&mut self,
+		serial: u64,
+		item: Item,
+		outcome: Result<Downloaded, DownloadError>,
+		cx: &mut Context<Self>,
+	) {
+		// A transfer another one replaced was cancelled, unless it carried a save; what else it was asked to do
+		// went with it.
+		let thens = match self.download.take_if(|download| download.serial == serial) {
 			Some(download) => download.then,
-			None => Vec::new(),
+			None => match self.saving.iter().position(|download| download.serial == serial) {
+				Some(index) => self.saving.remove(index).then,
+				None => Vec::new(),
+			},
 		};
 		match outcome {
 			Ok(file) => {

@@ -133,6 +133,12 @@ impl DomainSync for DriveSync {
 
 	fn handle(&mut self, command: Value, context: &mut DomainContext<'_>) -> Outcome<()> {
 		if let Some(place) = command["open"].as_str().and_then(Place::parse) {
+			// What was asked for the place left behind waits no longer: a listing it leaves cut short is fetched
+			// again from its first page when it is opened again.
+			if self.fetch.as_ref().is_some_and(|fetch| fetch.place != place) {
+				self.fetch = None;
+			}
+			self.wanted.retain(|wanted| *wanted == place);
 			self.place = Some(place.clone());
 			self.want(place);
 		}
@@ -143,6 +149,11 @@ impl DomainSync for DriveSync {
 			{
 				self.want(place);
 			}
+			if !on {
+				// Hidden: nothing is fetched for a screen nobody sees; showing it again checks the place.
+				self.fetch = None;
+				self.wanted.clear();
+			}
 			self.shown = on;
 		}
 		if command["refresh"] == json!(true)
@@ -151,6 +162,15 @@ impl DomainSync for DriveSync {
 			self.want(place);
 		}
 		if let Some(live) = command["live"].as_bool() {
+			// A socket that just opened says nothing of what changed before it did (the first one too): the
+			// place on screen is checked once, after which its announcements take over from the timed checks.
+			if live
+				&& !self.live
+				&& self.shown
+				&& let Some(place) = self.place.clone()
+			{
+				self.want(place);
+			}
 			self.live = live;
 		}
 		if let Some(text) = command["search"].as_str() {
@@ -175,17 +195,19 @@ impl DomainSync for DriveSync {
 				opened_at: context.now,
 			};
 			let transaction = context.db.unchecked_transaction()?;
-			let gone = store::record_file(&transaction, &file, CACHE_LIMIT)?;
+			store::record_file(&transaction, &file, CACHE_LIMIT)?;
 			transaction.commit()?;
-			for path in gone {
-				remove_cached(&path);
-			}
+			delete_let_go(context)?;
 			(context.notify)(SyncEvent::DomainChanged(NAME));
 		}
 		Ok(())
 	}
 
 	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool> {
+		if context.due {
+			// Deletions from disk that failed before (no network needed).
+			delete_let_go(context)?;
+		}
 		let Some(client) = context.client else { return Ok(false) };
 		if !offered(client) {
 			return Ok(false);
@@ -233,16 +255,36 @@ impl DomainSync for DriveSync {
 	}
 }
 
-/// Deletes a downloaded file the cache let go of: only a file in a `drive` folder of the caches.
-fn remove_cached(path: &Path) {
-	let in_cache = path.components().any(|part| part.as_os_str() == "drive");
-	if in_cache && path.is_file() {
-		let _ = std::fs::remove_file(path);
-		if let Some(folder) = path.parent() {
-			// The item's own folder, when it is left empty.
-			let _ = std::fs::remove_dir(folder);
+/// Deletes the downloaded files the cache let go of ([`store::files_to_delete`]); one that cannot be deleted now
+/// stays listed for the next try.
+fn delete_let_go(context: &DomainContext<'_>) -> Outcome<()> {
+	for path in store::files_to_delete(context.db)? {
+		if remove_cached(&path) {
+			store::file_deleted(context.db, &path)?;
 		}
 	}
+	Ok(())
+}
+
+/// Deletes a downloaded file the cache let go of: only a file in a `drive` folder of the caches. True when it is
+/// off the disk (or was never one of the cache's to delete).
+fn remove_cached(path: &Path) -> bool {
+	let in_cache = path.components().any(|part| part.as_os_str() == "drive");
+	if !in_cache {
+		return true;
+	}
+	match std::fs::remove_file(path) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+			eprintln!("kite-drive: deleting a file the cache let go of failed, tried again later: {error}");
+			return false;
+		}
+		_ => {}
+	}
+	if let Some(folder) = path.parent() {
+		// The item's own folder, when it is left empty.
+		let _ = std::fs::remove_dir(folder);
+	}
+	true
 }
 
 /// Whether a step failed for a while only (the network, a 5xx, a 429), so its work is worth another try.

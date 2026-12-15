@@ -529,7 +529,12 @@ async fn look(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, looked: us
 	press(cx, &["space"])?;
 	let started = Instant::now();
 	while started.elapsed() < QUICK_LOOK_WAIT {
-		if cx.update(|_, cx| crate::drive_view::state(cx).is_some_and(|state| state.quick_look)).unwrap_or(false) {
+		// Drive having asked for the panel is not enough: it has to be on screen.
+		let shown = cx.update(|_, cx| {
+			crate::drive_view::state(cx).is_some_and(|state| state.quick_look)
+				&& cx.global::<AppState>().platform.quick_look_visible()
+		});
+		if shown.unwrap_or(false) {
 			cx.background_executor().timer(KEYSTROKE_GAP).await;
 			return Ok(true);
 		}

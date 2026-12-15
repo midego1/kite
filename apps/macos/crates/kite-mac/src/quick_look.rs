@@ -2,11 +2,13 @@
 //! more than the web can (Office, Keynote, code). Plain objc2 messaging, no Quartz bindings crate.
 //!
 //! The panel asks the responder chain for a controller (`-acceptsPreviewPanelControl:`) when it opens and gives it
-//! the panel to fill (`-beginPreviewPanelControl:`). GPUI's window knows nothing of it, so those three methods are
-//! added to `NSApplication`, which is always in the chain, and they hand the panel this module's data source. The
-//! files on show are kept here, on the main thread.
+//! the panel to fill (`-beginPreviewPanelControl:`); without one it ignores its data source and does not open. It
+//! walks the chain from the main window's first responder through its views to the window, so those three methods
+//! are added to the class of the app's own window (GPUI's), and to `NSApplication` as well; they hand the panel this
+//! module's data source. The files on show are kept here, on the main thread.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::{CString, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -22,6 +24,8 @@ thread_local! {
 	/// The files on show, as `NSURL`s.
 	static ITEMS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
 	static SOURCE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+	/// The classes the controller's methods were added to.
+	static CONTROLLERS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 }
 
 fn ns_url(path: &Path) -> Option<Retained<AnyObject>> {
@@ -106,34 +110,54 @@ extern "C" fn end(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
 	}
 }
 
-/// Adds the controller's methods to `NSApplication`, once.
-fn install_controller() {
-	static INSTALLED: OnceLock<()> = OnceLock::new();
-	INSTALLED.get_or_init(|| {
-		let class = class!(NSApplication) as *const AnyClass as *mut AnyClass;
-		// `BOOL` is `bool` on Apple silicon and a signed char on Intel.
-		let returns_bool: &std::ffi::CStr = if cfg!(target_arch = "aarch64") { c"B@:@" } else { c"c@:@" };
-		type Takes = extern "C" fn(&AnyObject, Sel, *mut AnyObject);
-		type Answers = extern "C" fn(&AnyObject, Sel, *mut AnyObject) -> Bool;
-		// SAFETY: `Imp` is the untyped form of a method's function pointer; the runtime calls it with the arguments
-		// these functions take.
-		let accepts = unsafe { std::mem::transmute::<Answers, Imp>(accepts) };
-		// SAFETY: as above.
-		let begin = unsafe { std::mem::transmute::<Takes, Imp>(begin) };
-		// SAFETY: as above.
-		let end = unsafe { std::mem::transmute::<Takes, Imp>(end) };
-		let methods: [(Sel, Imp, *const c_char); 3] = [
-			(sel!(acceptsPreviewPanelControl:), accepts, returns_bool.as_ptr()),
-			(sel!(beginPreviewPanelControl:), begin, c"v@:@".as_ptr()),
-			(sel!(endPreviewPanelControl:), end, c"v@:@".as_ptr()),
-		];
-		for (name, imp, types) in methods {
-			// SAFETY: adds a method the class does not have (an existing one is left as it is); the types match.
-			unsafe {
-				objc2::ffi::class_addMethod(class, name, imp, types);
-			}
+/// Adds the controller's methods to `class`, once per class.
+fn install_controller(class: &AnyClass) {
+	let key = class as *const AnyClass as usize;
+	if !CONTROLLERS.with(|done| done.borrow_mut().insert(key)) {
+		return;
+	}
+	let class = class as *const AnyClass as *mut AnyClass;
+	// `BOOL` is `bool` on Apple silicon and a signed char on Intel.
+	let returns_bool: &std::ffi::CStr = if cfg!(target_arch = "aarch64") { c"B@:@" } else { c"c@:@" };
+	type Takes = extern "C" fn(&AnyObject, Sel, *mut AnyObject);
+	type Answers = extern "C" fn(&AnyObject, Sel, *mut AnyObject) -> Bool;
+	// SAFETY: `Imp` is the untyped form of a method's function pointer; the runtime calls it with the arguments
+	// these functions take.
+	let accepts = unsafe { std::mem::transmute::<Answers, Imp>(accepts) };
+	// SAFETY: as above.
+	let begin = unsafe { std::mem::transmute::<Takes, Imp>(begin) };
+	// SAFETY: as above.
+	let end = unsafe { std::mem::transmute::<Takes, Imp>(end) };
+	let methods: [(Sel, Imp, *const c_char); 3] = [
+		(sel!(acceptsPreviewPanelControl:), accepts, returns_bool.as_ptr()),
+		(sel!(beginPreviewPanelControl:), begin, c"v@:@".as_ptr()),
+		(sel!(endPreviewPanelControl:), end, c"v@:@".as_ptr()),
+	];
+	for (name, imp, types) in methods {
+		// SAFETY: adds a method the class does not have (an existing one is left as it is); the types match.
+		unsafe {
+			objc2::ffi::class_addMethod(class, name, imp, types);
 		}
-	});
+	}
+}
+
+/// Makes the app's main window (else its key window) and `NSApplication` controllers of the panel.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn install_controllers() {
+	install_controller(class!(NSApplication));
+	// SAFETY: NSApp's windows, read on the main thread; the class of a live object.
+	unsafe {
+		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+		let mut window: *mut AnyObject = msg_send![app, mainWindow];
+		if window.is_null() {
+			window = msg_send![app, keyWindow];
+		}
+		if let Some(window) = window.as_ref() {
+			install_controller(window.class());
+		}
+	}
 }
 
 fn shared_panel() -> *mut AnyObject {
@@ -152,7 +176,8 @@ pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
 		return false;
 	}
 	let index = index.min(urls.len() - 1) as isize;
-	install_controller();
+	// SAFETY: the caller's promise: the main thread.
+	unsafe { install_controllers() };
 	ITEMS.with(|items| *items.borrow_mut() = urls);
 	let panel = shared_panel();
 	if panel.is_null() {
@@ -160,17 +185,15 @@ pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
 	}
 	// SAFETY: the shared panel, on the main thread (the caller's promise).
 	unsafe {
-		let source: *mut AnyObject = msg_send![panel, dataSource];
-		if source.is_null() {
-			// No controller took it yet (the panel asks only when it opens): fill it here.
-			let ours = self::source();
-			let _: () = msg_send![panel, setDataSource: &*ours];
-		}
-		let _: () = msg_send![panel, reloadData];
-		let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
 		let visible: Bool = msg_send![panel, isVisible];
-		if !visible.as_bool() {
+		if visible.as_bool() {
+			// Open, so a controller has it: show the new files.
+			let _: () = msg_send![panel, reloadData];
+			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
+		} else {
+			// Opening finds the controller (`begin` sets the data source), which reads ITEMS.
 			let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+			let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
 		}
 	}
 	true

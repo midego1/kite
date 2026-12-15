@@ -9,11 +9,11 @@ import { withModule } from "@/lib/modules/route-guard";
 const MAX_QUERY_LENGTH = 200;
 
 /**
- * One page of a Drive view. Every page carries a weak ETag, and an `If-None-Match` that still names it answers 304
- * (`driveListingResponse`); `limit` asks for 1 to 500 rows instead of 100.
+ * One page of a Drive view. For an app token every page carries a weak ETag, and an `If-None-Match` that still names
+ * it answers 304 (`driveListingResponse`); `limit` asks for 1 to 500 rows instead of 100.
  */
 export const GET = withModule("drive", async (request, { checkAuth }) => {
-	const { env, user, error } = await checkAuth(requireDriveUser(request, { scope: "drive:read" }));
+	const { env, user, app, error } = await checkAuth(requireDriveUser(request, { scope: "drive:read" }));
 	if (error) return error;
 	const search = new URL(request.url).searchParams;
 	const view = parseDriveView(search.get("view"));
@@ -30,5 +30,5 @@ export const GET = withModule("drive", async (request, { checkAuth }) => {
 		cursor: decodeDriveCursor(search.get("cursor")),
 		limit,
 	};
-	return driveListingResponse(env, user, query, request);
+	return driveListingResponse(env, user, query, request, app);
 });

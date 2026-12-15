@@ -1,15 +1,10 @@
 /** The most rows a listing page may ask for with `limit`; without one a page holds `DRIVE_PAGE_SIZE`. */
 export const DRIVE_MAX_PAGE_SIZE = 500;
 
-/** The users a Drive change raises: the audience, the share holders of a renamed owner, extras, and that owner. */
-export function driveRevisionUsers(
-	audience: readonly string[],
-	holders: readonly string[],
-	extra: readonly string[],
-	ownerRenamed?: string,
-): string[] {
-	const all = [...audience, ...holders, ...extra, ...(ownerRenamed ? [ownerRenamed] : [])];
-	return [...new Set(all.filter((id) => typeof id === "string" && id.length > 0))];
+/** The distinct user ids in the given lists, in order of first appearance; empty or non-string values are dropped. */
+export function driveRevisionUsers(...lists: readonly (readonly unknown[])[]): string[] {
+	const all = lists.flat().filter((id): id is string => typeof id === "string" && id.length > 0);
+	return [...new Set(all)];
 }
 
 /**
@@ -29,13 +24,16 @@ export type DriveListingTagInput = {
 	query: string;
 	user: string;
 	usage: { used: number; limit: number | null };
-} & ({ epoch: string; revision: number; nextLinkExpiry: number | null } | { body: string });
+} & ({ epoch: string; revision: number; nextLinkExpiry: number | null; hour: number } | { body: string });
+
+/** How long a tag over the revision lives at most: a raise that never happened (see `bumpDriveRevisions`) heals. */
+export const DRIVE_TAG_HOUR_MS = 3_600_000;
 
 /** The text the ETag digests; the hash is taken by the caller (Web Crypto is async). */
 export function driveListingTagSource(input: DriveListingTagInput): string {
 	const base = ["drive-list-1", input.user, input.query, input.usage.used, input.usage.limit ?? "none"];
 	if ("body" in input) return JSON.stringify([...base, "body", input.body]);
-	return JSON.stringify([...base, input.epoch, input.revision, input.nextLinkExpiry ?? "none"]);
+	return JSON.stringify([...base, input.epoch, input.revision, input.nextLinkExpiry ?? "none", input.hour]);
 }
 
 /** A weak ETag (`W/"…"`): equal pages, not equal bytes, which is all a listing promises. */

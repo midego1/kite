@@ -20,7 +20,7 @@ import { driveObjectKey, normalizeDriveName } from "./name-utils";
 import { newDriveStore } from "./objects";
 import { getQuotaLimit, reserveDriveFile } from "./quota";
 import { QUOTA_ERROR } from "./quota-utils";
-import { bumpDriveRevisions } from "./revisions";
+import { writeDriveChange } from "./revisions";
 import { normalizeUploadContentType } from "./upload-utils";
 import type { DriveAnswer, DriveItemDto } from "./types";
 
@@ -195,13 +195,15 @@ export async function saveAttachmentToDrive(
 		await store.bucket.put(file.objectKey, sizedBody(source.file.body, size), {
 			httpMetadata: { contentType: file.contentType },
 		});
-		await db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id));
+		await writeDriveChange(
+			env,
+			[db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id))],
+			{ items: [id] },
+		);
 	} catch (error) {
-		await db.delete(driveItems).where(eq(driveItems.id, id));
-		await bumpDriveRevisions(env, { users: [ownerId] });
+		await writeDriveChange(env, [db.delete(driveItems).where(eq(driveItems.id, id))], { users: [ownerId] });
 		throw error;
 	}
-	await bumpDriveRevisions(env, { items: [id] });
 	const [row] = await db.select().from(driveItems).where(eq(driveItems.id, id)).limit(1);
 	const [item] = await toDriveItemDtos(db, [row], () => (ownerId === user.id ? "owner" : "edit"));
 	return ok({ item }, 201);

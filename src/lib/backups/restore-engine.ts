@@ -173,6 +173,17 @@ async function epochBumps(db: D1Database): Promise<RestoreStatement[]> {
 }
 
 /**
+ * Gives the change epochs a new value again once every row is in. A restore that runs call after call commits its
+ * segments one by one, so a state or a Drive ETag taken between them (after the deletes, before the rows) would
+ * otherwise stay valid for a database that went on changing under it. Runs outside the writer: it changes no row the
+ * resume probes look at, and running it twice is harmless.
+ */
+async function renewEpochs(db: D1Database): Promise<void> {
+	const bumps = await epochBumps(db);
+	if (bumps.length) await db.batch(bumps.map((statement) => db.prepare(statement.sql).bind(...statement.params)));
+}
+
+/**
  * Statements that may run twice (the DELETEs, the kept upserts): only the last one moves the restore past the
  * segment, so a resume after a batch in the middle runs the whole segment again rather than skipping its rest.
  */
@@ -235,6 +246,7 @@ export async function executeDatabaseRestore(
 			context.checkDeadline();
 		}
 		await writer.flush();
+		await renewEpochs(db);
 		return null;
 	} catch (error) {
 		if (!(error instanceof Deadline)) throw error;

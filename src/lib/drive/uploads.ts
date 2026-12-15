@@ -10,7 +10,7 @@ import { canEditDrive, driveObjectKey, normalizeDriveName } from "./name-utils";
 import { browserSigner, bucketOfItem, multipartOf, newDriveStore, storeOfItem } from "./objects";
 import { countUploadsInProgress, getQuotaLimit, reserveDriveFile } from "./quota";
 import { QUOTA_ERROR } from "./quota-utils";
-import { bumpDriveRevisions } from "./revisions";
+import { writeDriveChange } from "./revisions";
 import {
 	DRIVE_DIRECT_PART_BYTES,
 	DRIVE_MAX_UPLOADS_IN_PROGRESS,
@@ -90,8 +90,12 @@ async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, siz
 		uploadExpiresAt: null,
 		updatedAt: new Date(),
 	};
-	const finished = await db.update(driveItems).set(done).where(stillUploading(row.id)).returning({ id: driveItems.id });
-	if (!finished.length) {
+	const [finished] = await writeDriveChange(
+		env,
+		[db.update(driveItems).set(done).where(stillUploading(row.id)).returning({ id: driveItems.id })],
+		{ items: [row.id] },
+	);
+	if (!finished?.results.length) {
 		const current = await getDriveItem(db, row.id);
 		if (current) {
 			const [item] = await toDriveItemDtos(db, [current], () => (current.ownerId === user.id ? "owner" : "edit"));
@@ -101,7 +105,6 @@ async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, siz
 		return fail(409, "The upload was cancelled");
 	}
 	await db.delete(driveUploadParts).where(eq(driveUploadParts.itemId, row.id));
-	await bumpDriveRevisions(env, { items: [row.id] });
 	const [item] = await toDriveItemDtos(db, [{ ...row, ...done }], () => (row.ownerId === user.id ? "owner" : "edit"));
 	return ok({ item, complete: true });
 }
@@ -162,8 +165,7 @@ export async function startUpload(env: CloudflareEnv, user: DriveUser, body: unk
 		await db.update(driveItems).set({ uploadId: upload.uploadId }).where(eq(driveItems.id, id));
 		return uploadAnswer({ ...row, uploadId: upload.uploadId }, [], false, mode);
 	} catch (error) {
-		await db.delete(driveItems).where(eq(driveItems.id, id));
-		await bumpDriveRevisions(env, { users: [ownerId] });
+		await writeDriveChange(env, [db.delete(driveItems).where(eq(driveItems.id, id))], { users: [ownerId] });
 		throw error;
 	}
 }
@@ -258,10 +260,13 @@ export async function presignUploadParts(
  */
 async function discardUpload(env: CloudflareEnv, item: DriveRow): Promise<boolean> {
 	await (await multipartFor(env, item))?.abort().catch(() => undefined);
-	const removed = await getDb(env).delete(driveItems).where(stillUploading(item.id)).returning({ id: driveItems.id });
 	// The reservation no longer counts toward the owner's usage.
-	if (removed.length) await bumpDriveRevisions(env, { users: [item.ownerId] });
-	return removed.length > 0;
+	const [removed] = await writeDriveChange(
+		env,
+		[getDb(env).delete(driveItems).where(stillUploading(item.id)).returning({ id: driveItems.id })],
+		{ users: [item.ownerId] },
+	);
+	return (removed?.results.length ?? 0) > 0;
 }
 
 /** `POST /api/drive/uploads/[id]/complete`: joins the recorded parts and checks the stored size. */
@@ -286,8 +291,9 @@ export async function completeUpload(env: CloudflareEnv, user: DriveUser, id: st
 	}
 	if (size !== item.size) {
 		await (await bucketOfItem(env, item))?.delete(item.objectKey!);
-		await getDb(env).delete(driveItems).where(eq(driveItems.id, item.id));
-		await bumpDriveRevisions(env, { users: [item.ownerId] });
+		await writeDriveChange(env, [getDb(env).delete(driveItems).where(eq(driveItems.id, item.id))], {
+			users: [item.ownerId],
+		});
 		return fail(409, "The uploaded file does not match its declared size");
 	}
 	return finishRow(env, user, item, size);

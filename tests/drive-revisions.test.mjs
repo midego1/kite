@@ -39,14 +39,17 @@ writeFileSync(
 		`export { FileBucket } from ${source("server/runtime/file-bucket.ts")};`,
 		`export { registerClient, createAuthorizationCode, exchangeAuthorizationCode } from ${source("src/lib/mcp/oauth/service.ts")};`,
 		`export { clearModuleStateCache } from ${source("src/lib/modules/state.ts")};`,
-		`export { exportDatabaseRecords, restoreDatabaseRecords } from ${source("src/lib/backups/export.ts")};`,
+		`export { exportDatabaseRecords, prepareDatabaseRestore, restoreDatabaseRecords } from ${source("src/lib/backups/export.ts")};`,
+		`export { executeDatabaseRestore } from ${source("src/lib/backups/restore-engine.ts")};`,
+		`export { RestoreBatchWriter } from ${source("src/lib/backups/restore-writer.ts")};`,
+		`export { driveListingResponse } from ${source("src/lib/drive/listing-response.ts")};`,
 		`export { createFolder, updateItem, bulkItems, deleteItemForever } from ${source("src/lib/drive/items.ts")};`,
 		`export { addShare, removeShare } from ${source("src/lib/drive/shares.ts")};`,
 		`export { createLink, revokeLink } from ${source("src/lib/drive/links.ts")};`,
 		`export { startUpload, abortUpload } from ${source("src/lib/drive/uploads.ts")};`,
 		`export { purgeDrive } from ${source("src/lib/drive/retention.ts")};`,
 		`export { answerDrive } from ${source("src/lib/drive/errors.ts")};`,
-		`export { bumpDriveRevisions, driveAudience } from ${source("src/lib/drive/revisions.ts")};`,
+		`export { bumpDriveRevisions, writeDriveChange } from ${source("src/lib/drive/revisions.ts")};`,
 		`export * from ${source("src/lib/drive/revision-utils.ts")};`,
 		`export { updateAccountCredentials } from ${source("src/app/api/accounts/[id]/utils.ts")};`,
 		`export { syncPersonalIdentity } from ${source("src/lib/profile/sync.ts")};`,
@@ -475,6 +478,84 @@ test("a restore gives the revisions a new epoch, so no tag from before it matche
 	assert.notEqual(after.etag, before.etag);
 });
 
+test("a listing taken while a restore runs call after call never matches once it is done", async (t) => {
+	const f = await fixture(t);
+	// The listing as an app sees it, without the token (a restore signs apps out part way).
+	const shared = { view: "shared", parentId: null, query: "", types: [], foldersOnly: false, cursor: null, limit: 100 };
+	const listShared = async (etag) => {
+		const response = await lib.driveListingResponse(
+			f.env,
+			MEMBER,
+			shared,
+			new Request(`${ORIGIN}/api/drive/items?view=shared`, { headers: etag ? { "If-None-Match": etag } : {} }),
+			{ clientId: "app" },
+		);
+		return {
+			status: response.status,
+			etag: response.headers.get("etag"),
+			body: response.status === 200 ? await response.json() : null,
+		};
+	};
+	const document = await lib.exportDatabaseRecords(f.database);
+	const prepared = await lib.prepareDatabaseRestore(f.database, document);
+	let from;
+	let calls = 0;
+	let during;
+	do {
+		// Every call stops after one statement, so the deletes and each table's rows commit apart.
+		const writer = new lib.RestoreBatchWriter(f.database, { maxStatements: 1, maxBytes: 500_000 });
+		from = await lib.executeDatabaseRestore(f.database, prepared, { writer, from, deadline: 0 });
+		calls++;
+		const present = (table) => f.database.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+		if (!during && from && present("drive_shares") === 0 && present("drive_items") > 0) {
+			const listed = await listShared();
+			if (listed.status === 200) during = listed;
+		}
+	} while (from && calls < 5000);
+	assert.equal(from, null);
+	lib.clearModuleStateCache();
+	assert.ok(during, "a listing was taken between the restore's segments");
+	assert.deepEqual(during.body.items, []);
+	const after = await listShared(during.etag);
+	assert.equal(after.status, 200);
+	assert.deepEqual(
+		after.body.items.map((item) => item.id),
+		["plans"],
+	);
+});
+
+test("a browser session gets the listing exactly as before: no tag, no cache headers, never 304", async (t) => {
+	const f = await fixture(t);
+	const query = { view: "my", parentId: null, query: "", types: [], foldersOnly: false, cursor: null, limit: 100 };
+	const request = (headers = {}) => new Request(`${ORIGIN}/api/drive/items`, { headers });
+	const session = await lib.driveListingResponse(f.env, OWNER, query, request(), null);
+	assert.equal(session.status, 200);
+	assert.equal(session.headers.get("etag"), null);
+	assert.equal(session.headers.get("cache-control"), null);
+	const app = await lib.driveListingResponse(f.env, OWNER, query, request(), { clientId: "app" });
+	const etag = app.headers.get("etag");
+	assert.ok(etag);
+	assert.equal(
+		(await lib.driveListingResponse(f.env, OWNER, query, request({ "If-None-Match": etag }), null)).status,
+		200,
+	);
+	assert.equal(
+		(await lib.driveListingResponse(f.env, OWNER, query, request({ "If-None-Match": etag }), { clientId: "app" }))
+			.status,
+		304,
+	);
+});
+
+test("a write and its raise are one batch: a failing write raises nobody", async (t) => {
+	const f = await fixture(t);
+	const before = f.revisions();
+	f.noticed();
+	const broken = { toSQL: () => ({ sql: "INSERT INTO drive_items (id) VALUES ('broken')", params: [] }) };
+	await assert.rejects(lib.writeDriveChange(f.env, [broken], { items: ["plans"] }));
+	assert.deepEqual(f.raisedSince(before), []);
+	assert.deepEqual(f.noticed(), []);
+});
+
 test("before migration 0119 the tag digests the page itself, and a write still tells the apps", async (t) => {
 	const migrations = copyMigrationsBefore(makeBundleDirectory("kite-drive-revisions-before-"), 119);
 	const f = await fixture(t, { migrations });
@@ -497,7 +578,7 @@ test("the tag helpers follow RFC 9110's weak comparison", () => {
 	assert.equal(lib.ifNoneMatchHits('"abc"', tag), true);
 	assert.equal(lib.ifNoneMatchHits(' W/"x" ,W/"abc"', tag), true);
 	assert.equal(lib.ifNoneMatchHits('W/"abcd"', tag), false);
-	assert.deepEqual(lib.driveRevisionUsers(["a", "b"], ["b", "c"], ["", "d"], "e"), ["a", "b", "c", "d", "e"]);
+	assert.deepEqual(lib.driveRevisionUsers(["a", "b"], ["b", "c"], ["", "d", null], ["e"]), ["a", "b", "c", "d", "e"]);
 	const base = { query: "?view=my", user: "u", usage: { used: 1, limit: null } };
 	assert.notEqual(
 		lib.driveListingTagSource({ ...base, epoch: "e", revision: 1, nextLinkExpiry: null }),

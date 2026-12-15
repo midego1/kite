@@ -5,9 +5,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 /**
- * Every place that writes what a Drive list shows raises the revision of the users who see it and tells their apps
- * (`bumpDriveRevisions` in `src/lib/drive/revisions.ts`, B10 of the macOS plan), so `GET /api/drive/items` never
- * answers 304 to a page that changed. A trigger cannot do it (who to raise follows the folder chain and the subtree,
+ * Every place that writes what a Drive list shows raises the revision of the users who see it in the same batch and
+ * tells their apps (`writeDriveChange` in `src/lib/drive/revisions.ts`, B10 of the macOS plan; `bumpDriveRevisions`
+ * for a change that is not a Drive write), so `GET /api/drive/items` never answers 304 to a page that changed. A trigger cannot do it (who to raise follows the folder chain and the subtree,
  * and SQLite allows no CTE in a trigger), so a new writer that does not call it fails here. A restore writes these
  * tables by name and gives the revision epoch a new value instead (`CHANGE_EPOCH_TABLES`).
  */
@@ -17,7 +17,7 @@ const WRITES = [
 	/\.(insert|update|delete)\(\s*drive(Items|ItemColdView|Shares|Links)\s*\)/,
 	/\b(INSERT\s+(OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+[`"]?drive_(items|shares|links)\b/i,
 ];
-const TELLS = /\bbumpDriveRevisions\(/;
+const TELLS = /\b(writeDriveChange|bumpDriveRevisions)\(/;
 
 /** Writers whose writes no list shows, each with the reason. Keep it short. */
 const EXEMPT = {

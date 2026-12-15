@@ -5,7 +5,7 @@ import { driveItems, driveShares } from "@/db/schema/drive";
 import type { KiteBucket } from "@/lib/storage/types";
 import { DRIVE_MAX_DEPTH } from "./name-utils";
 import { bucketOfItem } from "./objects";
-import { bumpDriveRevisions, driveAudience } from "./revisions";
+import { writeDriveChange } from "./revisions";
 import type { DriveRole, DriveRow } from "./types";
 
 type Db = ReturnType<typeof getDb>;
@@ -147,17 +147,14 @@ export async function deleteDriveItems(env: CloudflareEnv, roots: DriveRow[]): P
 		roots.filter((row) => row.kind === "folder").map((row) => row.id),
 	);
 	const all = [...new Map([...roots, ...descendants].map((row) => [row.id, row])).values()];
-	// Who sees these rows is read while they are still there; the raise follows the delete.
-	const audience = await driveAudience(
-		env,
-		roots.map((row) => row.id),
-	);
 	await deleteDriveObjects(env, all);
-	await runInChunks(
-		all.map((row) => row.id),
-		(chunk) => db.delete(driveItems).where(inArray(driveItems.id, chunk)),
-	);
-	await bumpDriveRevisions(env, { users: audience });
+	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
+	// they are still there.
+	const ids = all.map((row) => row.id);
+	await writeDriveChange(env, [db.delete(driveItems).where(inJsonArray(driveItems.id, ids))], {
+		items: roots.map((row) => row.id),
+		before: true,
+	});
 	return all.length;
 }
 

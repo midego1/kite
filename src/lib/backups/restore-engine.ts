@@ -7,6 +7,8 @@ import { detachMissingExternalAccount, detachMissingReportMessage, restoredBacku
 import { BackupDocumentScanner, INVALID_BACKUP_MESSAGE, parseJsonBytes, readSourcePages } from "./backup-reader-utils";
 import {
 	legacyBodyStatement,
+	CHANGE_EPOCH_TABLES,
+	planEpochBumps,
 	planRestoreDeletes,
 	probeStatement,
 	rowDigest,
@@ -159,6 +161,17 @@ async function writeBodies(segment: Extract<RestoreSegment, { kind: "bodies" }>,
 	}
 }
 
+/** The change epoch tables this database has, given a new epoch with the deletes (`planEpochBumps`). */
+async function epochBumps(db: D1Database): Promise<RestoreStatement[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${CHANGE_EPOCH_TABLES.map(() => "?").join(", ")})`,
+		)
+		.bind(...CHANGE_EPOCH_TABLES)
+		.all<{ name: string }>();
+	return planEpochBumps(results.map((row) => row.name));
+}
+
 /**
  * Statements that may run twice (the DELETEs, the kept upserts): only the last one moves the restore past the
  * segment, so a resume after a batch in the middle runs the whole segment again rather than skipping its rest.
@@ -207,7 +220,7 @@ export async function executeDatabaseRestore(
 			const next = { segment: context.index + 1, offset: null, rows: 0 };
 			if (segment.kind === "deletes") {
 				const emptied = prepared.tables.filter((table) => !table.merge).map((table) => table.name);
-				await writeRepeatable(writer, planRestoreDeletes(emptied), context);
+				await writeRepeatable(writer, [...planRestoreDeletes(emptied), ...(await epochBumps(db))], context);
 				// Its own batches: until they are in, rows that look restored may simply be the live ones, so no probe
 				// of a later batch can be trusted before them.
 				await writer.flush();

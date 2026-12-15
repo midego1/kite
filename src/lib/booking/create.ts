@@ -7,6 +7,7 @@ import { moduleHost } from "@/lib/modules/host";
 // Binds the payload schemas `emitWebhook` validates against.
 import "@/lib/modules/invoke";
 import { buildCallContext } from "@/lib/modules/capability-utils";
+import { notifyCalendarChanged } from "@/lib/calendar/webhook-events";
 import type { BookingEventRecord } from "./types";
 import { BOOKING_APPOINTMENT_CREATED, bookingAppointmentPayload, type BookedAppointment } from "./webhook-event-utils";
 
@@ -113,7 +114,8 @@ export async function createBookedCalendarEvents(
 	if (links) await env.DB.batch([insert, links]);
 	else await insert.run();
 	const booked = (await insertedCount(env, eventIds)) === hostIds.length;
-	if (booked)
+	if (booked) {
+		await notifyCalendarChanged(hostIds);
 		await emitAppointmentCreated(env, event, {
 			eventTypeId: event.id,
 			eventIds: ownerEventFirst(hostIds, eventIds, event.userId),
@@ -123,5 +125,6 @@ export async function createBookedCalendarEvents(
 			bookerName: guestName,
 			bookerEmail: guestEmail,
 		});
+	}
 	return booked;
 }

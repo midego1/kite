@@ -34,6 +34,15 @@ export interface ModuleNoticeNotification {
 	type: "module_notice";
 }
 
+/**
+ * A module's records changed for this user (B9 and B10 of the macOS plan): no detail, the client reads the
+ * module's own change feed. Reaches an app only with the module's read scope (`deliversTo`).
+ */
+export interface ModuleChangedNotification {
+	moduleId: string;
+	type: "module_changed";
+}
+
 /** A message's one-line summary arrived; sent to everyone who can read the mailbox, so the list row refreshes. */
 export interface MessageSummaryNotification {
 	mailboxId: string;
@@ -46,6 +55,7 @@ export type RealtimePayload =
 	| AgentDraftNotification
 	| AgentSuggestionNotification
 	| ModuleNoticeNotification
+	| ModuleChangedNotification
 	| MessageSummaryNotification;
 
 export interface MailboxRevisionRow {

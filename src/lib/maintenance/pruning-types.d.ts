@@ -13,6 +13,8 @@ export type PruningPolicy = {
 	assistantEmailRequestsDays: number;
 	/** A `queued`/`running` request whose job never finished: its raw object is swept after this many days. */
 	assistantEmailStaleRawDays: number;
+	/** The calendar change log (B9 of the macOS plan); a state older than what is left answers `cannotCalculateChanges`. */
+	calendarChangesDays: number;
 };
 
 export type PruningResult = Record<string, number>;

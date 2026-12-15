@@ -112,6 +112,43 @@ export async function pruneStaleAssistantEmailRequests(
 }
 
 /**
+ * The calendar change log past its retention, oldest first, in batches. Each batch first raises `pruned_seq` to the
+ * last row it deletes, in the same transaction, so a state the log can no longer answer is always refused. Nothing
+ * to do before migration 0118.
+ */
+export async function pruneCalendarChanges(
+	env: CloudflareEnv,
+	now = new Date(),
+	policy: PruningPolicy = PRUNING_POLICY,
+): Promise<number> {
+	const cutoff = getRetentionCutoff(now, policy.calendarChangesDays);
+	if (!cutoff) return 0;
+	const cutoffSeconds = Math.floor(cutoff.getTime() / 1000);
+	const due = `SELECT seq FROM calendar_changes WHERE created_at < ? ORDER BY seq LIMIT ${PRUNING_BATCH_SIZE}`;
+	let total = 0;
+	for (let batch = 0; batch < PRUNING_MAX_BATCHES_PER_TABLE; batch++) {
+		const counted = await env.DB.prepare(`SELECT count(*) AS rows FROM (${due})`)
+			.bind(cutoffSeconds)
+			.first<{ rows: number }>()
+			.catch((error: unknown) => {
+				if (/no such table/i.test(String(error))) return null;
+				throw error;
+			});
+		const rows = counted?.rows ?? 0;
+		if (rows === 0) return total;
+		await env.DB.batch([
+			env.DB.prepare(
+				`UPDATE calendar_change_state SET pruned_seq = max(pruned_seq, coalesce((SELECT max(seq) FROM (${due})), 0)) WHERE id = 1`,
+			).bind(cutoffSeconds),
+			env.DB.prepare(`DELETE FROM calendar_changes WHERE seq IN (${due})`).bind(cutoffSeconds),
+		]);
+		total += rows;
+		if (rows < PRUNING_BATCH_SIZE) return total;
+	}
+	return total;
+}
+
+/**
  * Delete operational rows past their retention so D1 stays small and indexes stay hot.
  * Every table is pruned independently, and a failure in one does not stop the others.
  */
@@ -126,6 +163,11 @@ export async function runDatabasePruning(
 		result.assistant_email_stale_raw = await pruneStaleAssistantEmailRequests(env, now, policy);
 	} catch (error) {
 		console.error("Pruning assistant_email_stale_raw failed", error);
+	}
+	try {
+		result.calendar_changes = await pruneCalendarChanges(env, now, policy);
+	} catch (error) {
+		console.error("Pruning calendar_changes failed", error);
 	}
 	try {
 		// MCP over OAuth: expired codes and tokens, grants without a live refresh token and unused registrations.

@@ -54,6 +54,21 @@ export function planRestoreDeletes(tables: string[]): RestoreStatement[] {
 	return [...tables].reverse().map((table) => ({ sql: `DELETE FROM ${quoteIdentifier(table)}`, params: [] }));
 }
 
+/**
+ * The states of change logs that clients keep between reads (the calendar's, migration 0118): internal tables a
+ * restore leaves alone, holding an epoch that each state names. A restore gives each a new epoch, so a state from
+ * before it answers `cannotCalculateChanges` and the client fetches everything again.
+ */
+export const CHANGE_EPOCH_TABLES = ["calendar_change_state"] as const;
+
+/** A new random epoch for each of `present`, the change epoch tables the target database has. */
+export function planEpochBumps(present: readonly string[]): RestoreStatement[] {
+	return CHANGE_EPOCH_TABLES.filter((table) => present.includes(table)).map((table) => ({
+		sql: `UPDATE ${quoteIdentifier(table)} SET epoch = lower(hex(randomblob(8)))`,
+		params: [],
+	}));
+}
+
 type TableInsertOptions = {
 	/** INSERT OR IGNORE: rows that hit a constraint are skipped instead of failing the statement. */
 	ignoreConflicts?: boolean;

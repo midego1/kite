@@ -127,6 +127,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/boot-report`                                           | POST                   | [source](../src/app/api/boot-report/route.ts)                                           |
 | `/api/branding/icon`                                         | GET                    | [source](../src/app/api/branding/icon/route.ts)                                         |
 | `/api/branding`                                              | GET, PUT               | [source](../src/app/api/branding/route.ts)                                              |
+| `/api/calendar/changes`                                      | GET                    | [source](../src/app/api/calendar/changes/route.ts)                                      |
 | `/api/calendar/events/[eventId]`                             | DELETE, PATCH          | [source](../src/app/api/calendar/events/[eventId]/route.ts)                             |
 | `/api/calendar/events`                                       | GET, POST              | [source](../src/app/api/calendar/events/route.ts)                                       |
 | `/api/calendar/feed`                                         | DELETE, GET, POST      | [source](../src/app/api/calendar/feed/route.ts)                                         |

@@ -41,16 +41,20 @@ export function weakEtag(digestHex: string): string {
 	return `W/"${digestHex}"`;
 }
 
+/** An `If-None-Match` field (RFC 9110 §13.1.2): `*` alone, or the opaque tags it lists, `W/` dropped. */
+export function parseIfNoneMatch(header: string | null): { any: boolean; tags: string[] } {
+	const value = header?.trim() ?? "";
+	if (value === "*") return { any: true, tags: [] };
+	// An opaque tag is a quoted string without quotes inside, and may hold commas, so it is read whole, never split.
+	return { any: false, tags: [...value.matchAll(/(?:W\/)?("[^"]*")/g)].map((match) => match[1]!) };
+}
+
 /**
- * Whether `If-None-Match` names `etag`, by the weak comparison RFC 9110 §13.1.2 prescribes for GET: `*` matches,
- * and a tag matches with or without its `W/` prefix.
+ * Whether `If-None-Match` names `etag`, by the weak comparison RFC 9110 §13.1.2 prescribes for GET: a tag matches with
+ * or without its `W/` prefix. `*` is not answered here: it matches only when the page exists, which the caller
+ * learns by listing it.
  */
 export function ifNoneMatchHits(header: string | null, etag: string): boolean {
-	if (!header) return false;
-	const opaque = (tag: string) => tag.trim().replace(/^W\//, "");
-	const wanted = opaque(etag);
-	return header.split(",").some((tag) => {
-		const value = tag.trim();
-		return value === "*" || opaque(value) === wanted;
-	});
+	const wanted = etag.replace(/^W\//, "");
+	return parseIfNoneMatch(header).tags.includes(wanted);
 }

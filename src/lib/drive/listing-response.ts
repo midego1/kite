@@ -7,6 +7,7 @@ import {
 	DRIVE_TAG_HOUR_MS,
 	driveListingTagSource,
 	ifNoneMatchHits,
+	parseIfNoneMatch,
 	weakEtag,
 	type DriveListingTagInput,
 } from "./revision-utils";
@@ -57,14 +58,20 @@ export async function driveListingResponse(
 	if (state) {
 		const usage = await getDriveUsage(env, user.id);
 		const etag = await etagOf({ ...base, usage, ...state, hour: Math.floor(Date.now() / DRIVE_TAG_HOUR_MS) });
+		// A listed tag only ever came from a 200 for this query, and anything that could turn it into a
+		// refusal (a delete, a lost share) raises the revision, so it may answer without listing. A
+		// wildcard names no answer, so it answers 304 only once the listing itself succeeded.
 		if (ifNoneMatchHits(ifNoneMatch, etag)) return notModified(etag);
 		const answer = await answerDrive(env, () => listDriveItems(env, user, query, usage), EMPTY_LISTING);
-		return answer.status === 200 ? tagged(answer, etag) : NextResponse.json(answer.body, { status: answer.status });
+		if (answer.status !== 200) return NextResponse.json(answer.body, { status: answer.status });
+		return parseIfNoneMatch(ifNoneMatch).any ? notModified(etag) : tagged(answer, etag);
 	}
 	const answer = await answerDrive(env, () => listDriveItems(env, user, query), EMPTY_LISTING);
 	if (answer.status !== 200 || answer.body.migrationPending)
 		return NextResponse.json(answer.body, { status: answer.status });
 	const usage = answer.body.usage as DriveListingTagInput["usage"];
 	const etag = await etagOf({ ...base, usage, body: JSON.stringify(answer.body) });
-	return ifNoneMatchHits(ifNoneMatch, etag) ? notModified(etag) : tagged(answer, etag);
+	return ifNoneMatchHits(ifNoneMatch, etag) || parseIfNoneMatch(ifNoneMatch).any
+		? notModified(etag)
+		: tagged(answer, etag);
 }

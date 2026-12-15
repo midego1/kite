@@ -54,6 +54,7 @@ writeFileSync(
 		`export { updateAccountCredentials } from ${source("src/app/api/accounts/[id]/utils.ts")};`,
 		`export { syncPersonalIdentity } from ${source("src/lib/profile/sync.ts")};`,
 		`export { getDb } from ${source("src/db/index.ts")};`,
+		`export { createSession } from ${source("src/lib/auth/session.ts")};`,
 	].join("\n"),
 );
 
@@ -248,6 +249,8 @@ test("a listing carries a weak ETag and answers 304 to it, per query, without li
 	assert.equal((await f.list("owner", "", `W/"nope", ${first.etag}`)).status, 304);
 	assert.equal((await f.list("owner", "", "*")).status, 304);
 	assert.equal((await f.list("owner", "", 'W/"nope"')).status, 200);
+	// A comma inside a quoted tag is part of the tag, not a list holding `*`.
+	assert.equal((await f.list("owner", "", '"a,*,b"')).status, 200);
 	// Each view, folder and page size has its own tag, and each user.
 	const folder = await f.list("owner", "?parent=plans");
 	assert.notEqual(folder.etag, first.etag);
@@ -257,9 +260,12 @@ test("a listing carries a weak ETag and answers 304 to it, per query, without li
 	const missing = await f.list("owner", "?parent=nowhere");
 	assert.equal(missing.status, 404);
 	assert.equal(missing.etag, null);
+	// `*` names no answer, so it answers 304 only once the listing succeeded: a refusal stays a refusal.
+	assert.equal((await f.list("owner", "?parent=nowhere", "*")).status, 404);
+	assert.equal((await f.list("member", "?parent=other", "*")).status, 404);
 });
 
-test("limit asks for 1 to 500 rows a page; anything else is refused", async (t) => {
+test("an app's limit asks for 1 to 500 rows a page; anything else is refused, and a browser ignores it", async (t) => {
 	const f = await fixture(t);
 	const two = await f.list("owner", "?limit=2");
 	assert.equal(two.status, 200);
@@ -274,6 +280,19 @@ test("limit asks for 1 to 500 rows a page; anything else is refused", async (t) 
 	assert.equal((await f.list("owner", "?limit=500")).status, 200);
 	for (const bad of ["0", "501", "-1", "1.5", "ten", "99999"])
 		assert.equal((await f.list("owner", `?limit=${bad}`)).status, 400, bad);
+	// A browser session never asked for a page size: it still lists 100 rows and refuses nothing.
+	const session = await lib.createSession(f.env, "owner");
+	const page = await items.GET(
+		new Request(`${ORIGIN}/api/drive/items?limit=2`, { headers: { Authorization: `Bearer ${session}` } }),
+		{},
+	);
+	assert.equal(page.status, 200);
+	assert.equal((await page.json()).items.length, 3);
+	const refused = await items.GET(
+		new Request(`${ORIGIN}/api/drive/items?limit=ten`, { headers: { Authorization: `Bearer ${session}` } }),
+		{},
+	);
+	assert.equal(refused.status, 200);
 	assert.equal(lib.parseDriveLimit(null, 100), 100);
 	assert.equal(lib.parseDriveLimit("", 100), 100);
 	assert.equal(lib.parseDriveLimit("500", 100), 500);
@@ -391,6 +410,28 @@ test("a link expiring changes the tag without a write", async (t) => {
 	const after = await f.list("owner", "", before.etag);
 	assert.equal(after.status, 200);
 	assert.equal(after.body.items.find((item) => item.id === "loose").shared, false);
+});
+
+test("only links the user's lists can show move the tag when they expire", async (t) => {
+	const f = await fixture(t);
+	const soon = Math.floor(Date.now() / 1000) + 600;
+	const addLink = (id, itemId, createdBy) =>
+		f.database.db
+			.prepare(
+				"INSERT INTO drive_links (id, item_id, token_hash, expires_at, created_by_user_id, created_at) VALUES (?, ?, ?, ?, ?, 1)",
+			)
+			.run(id, itemId, `hash-${id}`, soon, createdBy);
+	const owner = await f.list("owner");
+	const member = await f.list("member", "?view=shared");
+	// A link in a Drive that shares nothing with the owner (written here without a raise) leaves the owner's tag alone.
+	addLink("theirs-link", "theirs", "stranger");
+	assert.equal((await f.list("owner", "", owner.etag)).status, 304);
+	assert.equal((await f.list("member", "?view=shared", member.etag)).status, 304);
+	// A link in the Drive of an owner who shared something with the member moves the member's tag too.
+	addLink("loose-link", "loose", "owner");
+	assert.equal((await f.list("owner", "", owner.etag)).status, 200);
+	assert.equal((await f.list("member", "?view=shared", member.etag)).status, 200);
+	assert.equal((await f.list("stranger")).status, 200);
 });
 
 test("an upload raises its owner when it reserves, finishes or is cancelled, and the usage moves the tag", async (t) => {
@@ -550,10 +591,20 @@ test("a write and its raise are one batch: a failing write raises nobody", async
 	const f = await fixture(t);
 	const before = f.revisions();
 	f.noticed();
+	// A write that works, then one that fails, with a raise before and after them: none of it may stay.
+	const rename = {
+		toSQL: () => ({ sql: "UPDATE drive_items SET name = ? WHERE id = ?", params: ["Renamed", "plans"] }),
+	};
 	const broken = { toSQL: () => ({ sql: "INSERT INTO drive_items (id) VALUES ('broken')", params: [] }) };
-	await assert.rejects(lib.writeDriveChange(f.env, [broken], { items: ["plans"] }));
+	await assert.rejects(lib.writeDriveChange(f.env, [rename, broken], { items: ["plans"], before: true }));
+	assert.equal(f.database.db.prepare("SELECT name FROM drive_items WHERE id = 'plans'").get().name, "Plans");
 	assert.deepEqual(f.raisedSince(before), []);
 	assert.deepEqual(f.noticed(), []);
+	// The same writes without the failing one go through, and raise the item's audience once each side.
+	await lib.writeDriveChange(f.env, [rename], { items: ["plans"], before: true });
+	assert.equal(f.database.db.prepare("SELECT name FROM drive_items WHERE id = 'plans'").get().name, "Renamed");
+	assert.deepEqual(f.raisedSince(before), ["owner", "member"]);
+	assert.deepEqual(f.noticed(), ["member", "owner"]);
 });
 
 test("before migration 0119 the tag digests the page itself, and a write still tells the apps", async (t) => {
@@ -578,6 +629,10 @@ test("the tag helpers follow RFC 9110's weak comparison", () => {
 	assert.equal(lib.ifNoneMatchHits('"abc"', tag), true);
 	assert.equal(lib.ifNoneMatchHits(' W/"x" ,W/"abc"', tag), true);
 	assert.equal(lib.ifNoneMatchHits('W/"abcd"', tag), false);
+	assert.equal(lib.ifNoneMatchHits("*", tag), false, "a wildcard is the listing's to answer");
+	assert.deepEqual(lib.parseIfNoneMatch(" * "), { any: true, tags: [] });
+	assert.deepEqual(lib.parseIfNoneMatch('"a,*,b"'), { any: false, tags: ['"a,*,b"'] });
+	assert.deepEqual(lib.parseIfNoneMatch('W/"x", "y,z"'), { any: false, tags: ['"x"', '"y,z"'] });
 	assert.deepEqual(lib.driveRevisionUsers(["a", "b"], ["b", "c"], ["", "d", null], ["e"]), ["a", "b", "c", "d", "e"]);
 	const base = { query: "?view=my", user: "u", usage: { used: 1, limit: null } };
 	assert.notEqual(

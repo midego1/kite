@@ -2660,8 +2660,8 @@ fn a_busy_server_holds_a_change_back_without_counting_it() {
 	assert!(notices(&setup).is_empty());
 }
 
-/// Re-review of #617, finding 6: undoing an older edit after a newer one made here says to undo the newer one
-/// first, not that the event was changed elsewhere.
+/// Re-review of #617, finding 6: undoing an older edit after a newer one made here says it was changed again
+/// since, not that it was changed elsewhere; and offers nothing more, since that undo is used up.
 #[test]
 fn undoing_an_older_edit_names_the_newer_one_made_here() {
 	use crate::calendar::write::{Change, Fields, Scope};
@@ -2676,11 +2676,18 @@ fn undoing_an_older_edit_names_the_newer_one_made_here() {
 	run_until_idle(&mut setup.engine);
 	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("second") });
 	assert_eq!(notices(&setup), ["changed_since"]);
-	// The newer one first, then the older one goes back too.
+	let text = setup.events.lock().unwrap().iter().rev().find_map(|event| match event {
+		SyncEvent::DomainNotice("calendar", notice) => notice["text"].as_str().map(str::to_string),
+		_ => None,
+	});
+	assert_eq!(text.as_deref(), Some("“Third” was changed again since, so this change can no longer be undone"));
+	// The newer one can still be undone; the older one is used up, as the text says.
 	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("third") });
 	run_until_idle(&mut setup.engine);
 	assert_eq!(calendar_titles(&setup.engine), ["Second"]);
 	assert_eq!(server_event(&calendar, "Second").unwrap()["id"], json!(id));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("second") });
+	assert_eq!(notices(&setup), ["changed_since", "no_undo"]);
 }
 
 /// An outbox key is used again once its row is gone: undoing a change taken long ago must not find, and drop, a
@@ -2970,4 +2977,29 @@ fn drive_checks_again_after_a_change_during_its_pages() {
 	assert_eq!(first.name, "Renamed");
 	let last = crate::drive::store::item(&setup.engine.store().conn, "f1199").unwrap().unwrap();
 	assert_eq!(last.name, "Last");
+}
+
+/// Review of #617 at a8774e55, finding 2: a change whose connection was reset after it went out may have been made
+/// by the server, so undoing it takes it back there too, as after an answer that timed out.
+#[test]
+fn undo_after_a_reset_takes_it_back_on_the_server() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-undo-reset");
+	calendar.lock().unwrap().reset_after_next = true;
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Brunch", "2026-12-20T10:00:00.000Z", "2026-12-20T11:00:00.000Z"),
+		},
+		Some("brunch"),
+	);
+	let _ = setup.engine.step();
+	assert_eq!(calendar.lock().unwrap().events.len(), 1, "the server made it before the reset");
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("brunch") });
+	assert!(local_state(&setup.engine, "Brunch").is_none(), "gone here at once");
+	retry_now(&mut setup);
+	assert!(calendar.lock().unwrap().events.is_empty(), "and deleted on the server");
+	assert!(local_state(&setup.engine, "Brunch").is_none());
+	assert!(setup.engine.outbox.is_empty().unwrap());
 }

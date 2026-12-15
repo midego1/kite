@@ -63,11 +63,22 @@ When you add attendees and choose a sending mailbox, Kite emails each attendee a
 | Kite route | Purpose |
 | --- | --- |
 | `GET /api/calendar/events?start=&end=` | List events in an ISO 8601 range (default: the next 31 days). Repeating events are returned once, with their rule |
-| `POST /api/calendar/events` | Create an event (`{ title, startsAt, endsAt, description?, location?, attendees?, color?, repeat?, repeatDays?, timeZone?, mailboxId?, from? }`) |
-| `PATCH /api/calendar/events/[eventId]` | Update an event or series. For a repeating event, pass an occurrence ID or `effectiveFrom` to change it from that occurrence onward |
-| `DELETE /api/calendar/events/[eventId]` | Delete an event, or a series from an occurrence onward |
+| `POST /api/calendar/events` | Create an event (`{ id?, title, startsAt, endsAt, description?, location?, attendees?, color?, repeat?, repeatDays?, timeZone?, mailboxId?, from? }`); answers `{ event }` |
+| `PATCH /api/calendar/events/[eventId]` | Update an event or series. For a repeating event, pass an occurrence ID or `effectiveFrom` to change it from that occurrence onward, or an occurrence ID with `scope: "occurrence"` to change only that one. `newId` names the row a split or a single occurrence writes. Answers `{ ok, changed, removed }` |
+| `DELETE /api/calendar/events/[eventId]` | Delete an event, or a series from an occurrence onward, or with `{ "scope": "occurrence" }` only that occurrence. Answers `{ ok, changed, removed }` |
+| `GET /api/calendar/changes?since=<state>` | What changed since a state: `{ state, changed, removed, hasMore }`. Without `since`, only the current state |
 
 These routes accept the dashboard session or an API key (`Authorization: Bearer <key>`) with the **Read calendar** (`calendar:read`) or **Manage calendar** (`calendar:write`) scope, which you choose when creating the key in **Settings → API keys**. A key can only send invitations if it also has the `send` scope for the chosen mailbox. A native app signed in with OAuth ([Signing in to Kite from an app](app-sign-in.md)) may call them too with the app scopes of the same names; it sends invitations only with `mail:send`. MCP and the assistant use separate calendar tools, described in [Email assistant and MCP](email-assistant-and-mcp.md).
+
+#### Changes, retries and single occurrences
+
+These are for an app that keeps its own copy of the calendar, such as Kite for Mac.
+
+- **Change log.** `GET /api/calendar/changes` without `since` answers the current `state`; read it before fetching a window of events, so nothing written in between is missed. With `since`, it answers the events of yours that changed after that state as whole rows in `changed` (the shape `GET /api/calendar/events` returns), the ids of those that were deleted in `removed`, and a new `state`. `hasMore: true` means read again from the new state at once. Every write is logged, also those of Booking, Money Watch reminders, the assistant and MCP. A state is opaque; it stops working after 30 days, and every state stops working when a backup is restored. Then the answer is `410` with `code: "cannotCalculateChanges"`: fetch the window again. A malformed state answers `400`, and a database that has not applied the update answers `409 MIGRATION_PENDING`.
+- **Your own ids.** `POST` takes an `id` you choose, and a split or a single occurrence takes `newId`: `evt_` followed by 21 to 36 letters, digits, `_` or `-` (another format answers `400 INVALID_ID`). Sending the same request again is safe: when the id already names one of your events, Kite answers that event with `replayed: true` and writes nothing and mails no invitation. A `PATCH` looks at `newId` before anything else, so a retried split or occurrence is answered even though the series has changed since. An id another user's event has answers `409 ID_TAKEN`; choose another. A split or a single occurrence writes the new row and the change to the series together, so a retry never sees half of it.
+- **Only this occurrence.** `PATCH /api/calendar/events/<series>@<time>` with `scope: "occurrence"` takes that time out of the series (`excludedOccurrences`) and writes the changed occurrence as an event of its own, in the past or in the future; invitations go out as an update of that event. `DELETE` with `scope: "occurrence"` only takes the time out of the series, and a retry answers `ok` with `replayed: true`. A time already moved with another `newId` answers `409`.
+- **Not found.** A `404` from these routes says what is gone: `code: "EVENT_NOT_FOUND"` (no such event for you) or `"OCCURRENCE_GONE"` (that occurrence, or the part of the series from it, is no longer there). A `404` without a code means Calendar is off for you.
+- **Live.** Every write sends `{ "type": "module_changed", "moduleId": "calendar" }` on the realtime socket of the event's owner; read the change log when it arrives.
 
 #### Subscribing from another calendar app
 

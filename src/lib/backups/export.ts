@@ -198,6 +198,11 @@ const INTERNAL_TABLES = [
 	"oauth_states",
 	// Passkey ceremonies in progress (migration 0112): single-use challenges that expire within minutes.
 	"passkey_challenges",
+	// The calendar's change log and its epoch (migration 0118): derived from `calendar_events` by triggers, which log
+	// the restored rows themselves, and a restore gives the epoch a new value (`CHANGE_EPOCH_TABLES`), so every app
+	// fetches its calendar again instead of reading changes from before it.
+	"calendar_changes",
+	"calendar_change_state",
 	// The time step of each user's last re-authentication code (migration 0112): replay protection for this install.
 	"totp_used_steps",
 	// MCP over OAuth (migration 0106): client registrations, single-use codes, grants and token hashes. They are tied

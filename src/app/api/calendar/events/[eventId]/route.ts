@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { calendarEvents } from "@/db/schema";
@@ -16,11 +16,223 @@ import {
 	parseCalendarRepeatDays,
 	parseExcludedOccurrences,
 } from "@/lib/calendar/recurrence";
-import { newId } from "@/lib/ids";
 import { getRequestTimeZone, normalizeTimeZone } from "@/lib/time/utils";
 import { authorizeCalendarRequest, calendarKeyCanSendInvitations } from "@/lib/calendar/api-auth";
+import type { CalendarPrincipal } from "@/lib/calendar/api-auth-types";
+import type { users } from "@/db/schema";
 import { emitCalendarWrites } from "@/lib/calendar/webhook-events";
+import {
+	claimNewRowId,
+	eventNotFound,
+	hasOccurrence,
+	newRow,
+	occurrenceGone,
+	ownEvent,
+	scopeProblem,
+	withExcluded,
+	writeWithSeries,
+	written,
+	type CalendarEventRow,
+} from "@/lib/calendar/event-writes";
 import { withModule } from "@/lib/modules/route-guard";
+
+type Occurrence = { seriesId: string; startsAt: Date };
+type User = typeof users.$inferSelect;
+
+/** What a `PATCH` checked before writing anything. */
+type PatchPlan = {
+	existing: CalendarEventRow;
+	startsAt: Date;
+	endsAt: Date;
+	effectiveFrom: Date | undefined;
+	attendees: string[];
+	invitationMailbox: string | null;
+};
+
+function eventTimes(input: CalendarEventInput, occurrence: Occurrence | null) {
+	const startsAt = new Date(input.startsAt);
+	const endsAt = new Date(input.endsAt);
+	const effectiveFrom = input.effectiveFrom ? new Date(input.effectiveFrom) : occurrence?.startsAt;
+	if (!input.title?.trim() || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt)
+		return NextResponse.json({ error: "Enter a title and valid event times" }, { status: 400 });
+	if (effectiveFrom && Number.isNaN(effectiveFrom.getTime()))
+		return NextResponse.json({ error: "Invalid repeat start" }, { status: 400 });
+	return { startsAt, endsAt, effectiveFrom };
+}
+
+/** The 404s about the event and the occurrence the id names, before anything is written. */
+function rangeProblem(existing: CalendarEventRow, occurrence: Occurrence | null, effectiveFrom: Date | undefined) {
+	if (occurrence && !hasOccurrence(existing, occurrence.startsAt)) return occurrenceGone();
+	if (existing.repeat !== "none" && effectiveFrom && existing.repeatUntil && effectiveFrom >= existing.repeatUntil)
+		return occurrenceGone("No future occurrences remain");
+	return null;
+}
+
+async function planPatch(
+	env: CloudflareEnv,
+	user: User,
+	principal: CalendarPrincipal,
+	input: CalendarEventInput,
+	eventId: string,
+	occurrence: Occurrence | null,
+): Promise<PatchPlan | NextResponse> {
+	const problem = scopeProblem(input.scope);
+	if (problem) return problem;
+	const times = eventTimes(input, occurrence);
+	if (times instanceof NextResponse) return times;
+	const existing = await ownEvent(env, user.id, occurrence?.seriesId ?? eventId);
+	if (!existing) return eventNotFound();
+	const outside = rangeProblem(existing, occurrence, times.effectiveFrom);
+	if (outside) return outside;
+	const attendees = (input.attendees ?? [])
+		.map((email) => email.trim())
+		.filter((email) => /^\S+@\S+\.\S+$/.test(email));
+	// Invitations go out only from the event's mailbox, and only when the editor chose a From address.
+	const invitationMailbox = attendees.length && input.from ? existing.mailboxId : null;
+	if (invitationMailbox && !calendarKeyCanSendInvitations(principal, invitationMailbox))
+		return NextResponse.json(
+			{ error: "Sending invitations requires mail send permission for this mailbox" },
+			{ status: 403 },
+		);
+	// Asked before anything is written, so a refused invitation never leaves a half-saved change behind.
+	const listed = await listedAttendees(user, attendees, invitationMailbox);
+	if (listed.length) return NextResponse.json(listedAttendeesBody(listed), { status: 409 });
+	return { existing, ...times, attendees, invitationMailbox };
+}
+
+async function sendUpdate(user: User, plan: PatchPlan, from: string | undefined, event: CalendarEventRow, uid: string) {
+	if (!plan.invitationMailbox) return;
+	await sendInvitationMail(user, {
+		mailboxId: plan.invitationMailbox,
+		from,
+		attendees: plan.attendees,
+		kind: "update",
+		event,
+		file: createCalendarInvitation({ ...event, uid }),
+	});
+}
+
+/**
+ * Only this occurrence: its time leaves the series and the changed occurrence becomes a row of its own, past or
+ * future, in one batch. The web's "move to the past" is the same operation, limited to past times.
+ */
+async function moveOccurrence(
+	env: CloudflareEnv,
+	user: User,
+	plan: PatchPlan,
+	input: CalendarEventInput,
+	occurrence: Occurrence | null,
+	id: string | null,
+) {
+	if (!occurrence || (input.moveOccurrenceToPast && plan.startsAt >= new Date()))
+		return NextResponse.json(
+			{
+				error: input.moveOccurrenceToPast
+					? "Choose a past time for this occurrence"
+					: "Choose one occurrence of a repeating event",
+			},
+			{ status: 400 },
+		);
+	const { existing } = plan;
+	const time = occurrence.startsAt.getTime();
+	if (parseExcludedOccurrences(existing.excludedOccurrences).includes(time))
+		return NextResponse.json({ error: "Occurrence already moved" }, { status: 409 });
+	const now = new Date();
+	const moved = newRow(existing, id, now, {
+		title: input.title.trim(),
+		description: input.description?.trim() ?? "",
+		location: input.location?.trim() ?? "",
+		attendees: JSON.stringify(plan.attendees),
+		color: normalizeCalendarColor(input.color ?? existing.color),
+		repeat: "none",
+		repeatDays: "[]",
+		repeatAnchorDay: null,
+		repeatUntil: null,
+		excludedOccurrences: "[]",
+		startsAt: plan.startsAt,
+		endsAt: plan.endsAt,
+	});
+	const series = withExcluded(existing, time, now);
+	await writeWithSeries(env, user, moved, series, { excludedOccurrences: series.excludedOccurrences });
+	await sendUpdate(user, plan, input.from, moved, moved.id);
+	return written([moved, series]);
+}
+
+function repeatFields(input: CalendarEventInput, existing: CalendarEventRow) {
+	const repeat = normalizeCalendarRepeat(input.repeat ?? existing.repeat);
+	const storedDays =
+		existing.repeat === "weekdays" ? parseCalendarRepeatDays(existing.repeatDays) : DEFAULT_REPEAT_DAYS;
+	const repeatDays = repeat === "weekdays" ? normalizeCalendarRepeatDays(input.repeatDays ?? storedDays) : [];
+	if (repeat === "weekdays" && repeatDays.length === 0)
+		return NextResponse.json({ error: "Choose at least one weekday" }, { status: 400 });
+	const anchor = input.repeatAnchorDay;
+	const validAnchor = Number.isInteger(anchor) && anchor! >= 1 && anchor! <= 31 ? anchor! : null;
+	const repeatAnchorDay = repeat === "monthly" ? (validAnchor ?? existing.repeatAnchorDay) : null;
+	return {
+		repeat,
+		repeatDays: JSON.stringify(repeatDays),
+		repeatAnchorDay,
+		repeatUntil: repeat === "none" ? null : existing.repeatUntil,
+	};
+}
+
+/** The event, or with an occurrence or `effectiveFrom` inside a series, the series from there on as a new one. */
+async function updateEvent(
+	env: CloudflareEnv,
+	request: Request,
+	user: User,
+	plan: PatchPlan,
+	input: CalendarEventInput,
+	id: string | null,
+) {
+	const { existing, startsAt, endsAt } = plan;
+	const repeat = repeatFields(input, existing);
+	if (repeat instanceof NextResponse) return repeat;
+	const timeZone = input.timeZone
+		? normalizeTimeZone(input.timeZone)
+		: (existing.timeZone ?? getRequestTimeZone(request, user.timeZone));
+	const event: CalendarEventRow = {
+		...existing,
+		...repeat,
+		timeZone,
+		title: input.title.trim(),
+		description: input.description?.trim() ?? "",
+		location: input.location?.trim() ?? "",
+		attendees: JSON.stringify(plan.attendees),
+		color: normalizeCalendarColor(input.color ?? existing.color),
+		startsAt,
+		endsAt,
+	};
+	const splitAt = existing.repeat !== "none" ? plan.effectiveFrom : null;
+	const now = new Date();
+	let changed: CalendarEventRow[];
+	if (splitAt && splitAt > existing.startsAt) {
+		const split = newRow(event, id, now, {});
+		const series = { ...existing, repeatUntil: splitAt, updatedAt: now };
+		await writeWithSeries(env, user, split, series, { repeatUntil: splitAt });
+		changed = [split, series];
+	} else {
+		await getDb(env)
+			.update(calendarEvents)
+			.set({
+				title: event.title,
+				description: event.description,
+				location: event.location,
+				attendees: event.attendees,
+				color: event.color,
+				...repeat,
+				timeZone,
+				startsAt,
+				endsAt,
+				updatedAt: now,
+			})
+			.where(eq(calendarEvents.id, existing.id));
+		await emitCalendarWrites(user, [["updated", event]]);
+		changed = [{ ...event, updatedAt: now }];
+	}
+	await sendUpdate(user, plan, input.from, event, existing.id);
+	return written(changed);
+}
 
 export const PATCH = withModule<RouteParams>("calendar", async function PATCH(request, { params, checkAuth }) {
 	const env = getEnv();
@@ -29,171 +241,50 @@ export const PATCH = withModule<RouteParams>("calendar", async function PATCH(re
 	const { eventId } = await params;
 	const occurrence = parseCalendarOccurrenceId(eventId);
 	const input = (await request.json()) as CalendarEventInput;
-	const startsAt = new Date(input.startsAt);
-	const endsAt = new Date(input.endsAt);
-	const effectiveFrom = input.effectiveFrom ? new Date(input.effectiveFrom) : occurrence?.startsAt;
-	if (!input.title?.trim() || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt)
-		return NextResponse.json({ error: "Enter a title and valid event times" }, { status: 400 });
-	if (effectiveFrom && Number.isNaN(effectiveFrom.getTime()))
-		return NextResponse.json({ error: "Invalid repeat start" }, { status: 400 });
-	const db = getDb(env);
-	const [existing] = await db
-		.select()
-		.from(calendarEvents)
-		.where(and(eq(calendarEvents.id, occurrence?.seriesId ?? eventId), eq(calendarEvents.userId, user.id)))
-		.limit(1);
-	if (!existing) return NextResponse.json({ error: "Event not found" }, { status: 404 });
-	const timeZone = input.timeZone
-		? normalizeTimeZone(input.timeZone)
-		: (existing.timeZone ?? getRequestTimeZone(request, user.timeZone));
-	if (
-		occurrence &&
-		(existing.repeat === "none" ||
-			occurrence.startsAt < existing.startsAt ||
-			(existing.repeatUntil && occurrence.startsAt >= existing.repeatUntil))
-	)
-		return NextResponse.json({ error: "Occurrence not found" }, { status: 404 });
-	if (existing.repeat !== "none" && effectiveFrom && existing.repeatUntil && effectiveFrom >= existing.repeatUntil)
-		return NextResponse.json({ error: "No future occurrences remain" }, { status: 404 });
-	const attendees = (input.attendees ?? [])
-		.map((email) => email.trim())
-		.filter((email) => /^\S+@\S+\.\S+$/.test(email));
-	// Invitations go out only from the event's mailbox, and only when the editor chose a From address.
-	const invitationMailbox = attendees.length && input.from ? existing.mailboxId : null;
-	if (invitationMailbox && !calendarKeyCanSendInvitations({ key, app }, invitationMailbox))
-		return NextResponse.json(
-			{ error: "Sending invitations requires mail send permission for this mailbox" },
-			{ status: 403 },
-		);
-	// Asked before anything is written, so a refused invitation never leaves a half-saved change behind.
-	const listed = await listedAttendees(user, attendees, invitationMailbox);
-	if (listed.length) return NextResponse.json(listedAttendeesBody(listed), { status: 409 });
-	if (input.moveOccurrenceToPast) {
-		if (!occurrence || existing.repeat === "none" || startsAt >= new Date())
-			return NextResponse.json({ error: "Choose a past time for this occurrence" }, { status: 400 });
-		const excluded = parseExcludedOccurrences(existing.excludedOccurrences);
-		if (excluded.includes(occurrence.startsAt.getTime()))
-			return NextResponse.json({ error: "Occurrence already moved" }, { status: 409 });
-		const now = new Date();
-		const moved = {
-			...existing,
-			id: newId("evt"),
-			title: input.title.trim(),
-			description: input.description?.trim() ?? "",
-			location: input.location?.trim() ?? "",
-			attendees: JSON.stringify(attendees),
-			color: normalizeCalendarColor(input.color ?? existing.color),
-			repeat: "none" as const,
-			repeatDays: "[]",
-			repeatAnchorDay: null,
-			repeatUntil: null,
-			excludedOccurrences: "[]",
-			startsAt,
-			endsAt,
-			createdAt: now,
-			updatedAt: now,
-		};
-		await db.insert(calendarEvents).values(moved);
-		await db
-			.update(calendarEvents)
-			.set({ excludedOccurrences: JSON.stringify([...excluded, occurrence.startsAt.getTime()]), updatedAt: now })
-			.where(eq(calendarEvents.id, existing.id));
-		await emitCalendarWrites(user, [
-			["created", moved],
-			["updated", existing],
-		]);
-		if (invitationMailbox) {
-			await sendInvitationMail(user, {
-				mailboxId: invitationMailbox,
-				from: input.from,
-				attendees,
-				kind: "update",
-				event: moved,
-				file: createCalendarInvitation({ ...moved, uid: moved.id }),
-			});
-		}
-		return NextResponse.json({ ok: true });
-	}
-	const repeat = normalizeCalendarRepeat(input.repeat ?? existing.repeat);
-	const repeatDays =
-		repeat === "weekdays"
-			? normalizeCalendarRepeatDays(
-					input.repeatDays ??
-						(existing.repeat === "weekdays" ? parseCalendarRepeatDays(existing.repeatDays) : DEFAULT_REPEAT_DAYS),
-				)
-			: [];
-	if (repeat === "weekdays" && repeatDays.length === 0)
-		return NextResponse.json({ error: "Choose at least one weekday" }, { status: 400 });
-	const repeatAnchorDay =
-		repeat === "monthly" &&
-		Number.isInteger(input.repeatAnchorDay) &&
-		input.repeatAnchorDay! >= 1 &&
-		input.repeatAnchorDay! <= 31
-			? input.repeatAnchorDay
-			: repeat === "monthly"
-				? existing.repeatAnchorDay
-				: null;
-	const event = {
-		...existing,
-		timeZone,
-		title: input.title.trim(),
-		description: input.description?.trim() ?? "",
-		location: input.location?.trim() ?? "",
-		attendees: JSON.stringify(attendees),
-		color: normalizeCalendarColor(input.color ?? existing.color),
-		repeat,
-		repeatDays: JSON.stringify(repeatDays),
-		repeatAnchorDay,
-		repeatUntil: repeat === "none" ? null : existing.repeatUntil,
-		startsAt,
-		endsAt,
-	};
-	const splitAt = existing.repeat !== "none" ? effectiveFrom : null;
-	if (splitAt && splitAt > existing.startsAt) {
-		const now = new Date();
-		const split = { ...event, id: newId("evt"), createdAt: now, updatedAt: now };
-		await db.insert(calendarEvents).values(split);
-		await db
-			.update(calendarEvents)
-			.set({ repeatUntil: splitAt, updatedAt: now })
-			.where(eq(calendarEvents.id, existing.id));
-		await emitCalendarWrites(user, [
-			["created", split],
-			["updated", existing],
-		]);
-	} else {
-		await db
-			.update(calendarEvents)
-			.set({
-				title: event.title,
-				description: event.description,
-				location: event.location,
-				attendees: event.attendees,
-				color: event.color,
-				repeat: event.repeat,
-				repeatDays: event.repeatDays,
-				repeatAnchorDay: event.repeatAnchorDay,
-				repeatUntil: event.repeatUntil,
-				timeZone,
-				startsAt,
-				endsAt,
-				updatedAt: new Date(),
-			})
-			.where(eq(calendarEvents.id, existing.id));
-		await emitCalendarWrites(user, [["updated", event]]);
-	}
-	if (invitationMailbox) {
-		await sendInvitationMail(user, {
-			mailboxId: invitationMailbox,
-			from: input.from,
-			attendees,
-			kind: "update",
-			event,
-			file: createCalendarInvitation({ ...event, uid: existing.id }),
-		});
-	}
-	return NextResponse.json({ ok: true });
+	const claim = await claimNewRowId(env, user.id, input.newId, occurrence?.seriesId ?? eventId);
+	if ("response" in claim) return claim.response;
+	const plan = await planPatch(env, user, { key, app }, input, eventId, occurrence);
+	if (plan instanceof NextResponse) return plan;
+	if (input.scope === "occurrence" || input.moveOccurrenceToPast)
+		return moveOccurrence(env, user, plan, input, occurrence, claim.id);
+	return updateEvent(env, request, user, plan, input, claim.id);
 });
+
+/** Only this occurrence: its time joins the series' exclusions. A retry finds it there and is answered as done. */
+async function removeOccurrence(env: CloudflareEnv, user: User, existing: CalendarEventRow, occurrence: Occurrence) {
+	const time = occurrence.startsAt.getTime();
+	if (parseExcludedOccurrences(existing.excludedOccurrences).includes(time)) return written([existing], [], true);
+	if (!hasOccurrence(existing, occurrence.startsAt)) return occurrenceGone();
+	const series = withExcluded(existing, time, new Date());
+	await getDb(env)
+		.update(calendarEvents)
+		.set({ excludedOccurrences: series.excludedOccurrences, updatedAt: series.updatedAt })
+		.where(eq(calendarEvents.id, existing.id));
+	await emitCalendarWrites(user, [["updated", series]]);
+	return written([series]);
+}
+
+/** The event, or a series from an occurrence or `effectiveFrom` onward. */
+async function removeEvent(
+	env: CloudflareEnv,
+	user: User,
+	existing: CalendarEventRow,
+	effectiveFrom: Date | undefined,
+) {
+	const db = getDb(env);
+	if (existing.repeat !== "none" && effectiveFrom && effectiveFrom > existing.startsAt) {
+		const series = { ...existing, repeatUntil: effectiveFrom, updatedAt: new Date() };
+		await db
+			.update(calendarEvents)
+			.set({ repeatUntil: effectiveFrom, updatedAt: series.updatedAt })
+			.where(eq(calendarEvents.id, existing.id));
+		await emitCalendarWrites(user, [["updated", existing]]);
+		return written([series]);
+	}
+	await db.delete(calendarEvents).where(eq(calendarEvents.id, existing.id));
+	await emitCalendarWrites(user, [["deleted", existing]]);
+	return written([], [existing.id]);
+}
 
 export const DELETE = withModule<RouteParams>("calendar", async (request, { params, checkAuth }) => {
 	const env = getEnv();
@@ -201,33 +292,18 @@ export const DELETE = withModule<RouteParams>("calendar", async (request, { para
 	if (error) return error;
 	const { eventId } = await params;
 	const occurrence = parseCalendarOccurrenceId(eventId);
-	const input = (await request.json().catch(() => ({}))) as CalendarEventInput;
+	const input = (await request.json().catch(() => ({}))) as Partial<CalendarEventInput>;
+	const problem = scopeProblem(input.scope);
+	if (problem) return problem;
+	const onlyThis = input.scope === "occurrence";
+	if (onlyThis && !occurrence)
+		return NextResponse.json({ error: "Choose one occurrence of a repeating event" }, { status: 400 });
 	const effectiveFrom = input.effectiveFrom ? new Date(input.effectiveFrom) : occurrence?.startsAt;
-	if (effectiveFrom && Number.isNaN(effectiveFrom.getTime()))
+	if (!onlyThis && effectiveFrom && Number.isNaN(effectiveFrom.getTime()))
 		return NextResponse.json({ error: "Invalid repeat start" }, { status: 400 });
-	const db = getDb(env);
-	const [existing] = await db
-		.select()
-		.from(calendarEvents)
-		.where(and(eq(calendarEvents.id, occurrence?.seriesId ?? eventId), eq(calendarEvents.userId, user.id)))
-		.limit(1);
-	if (!existing) return NextResponse.json({ error: "Event not found" }, { status: 404 });
-	if (
-		occurrence &&
-		(existing.repeat === "none" ||
-			occurrence.startsAt < existing.startsAt ||
-			(existing.repeatUntil && occurrence.startsAt >= existing.repeatUntil))
-	)
-		return NextResponse.json({ error: "Occurrence not found" }, { status: 404 });
-	if (existing.repeat !== "none" && effectiveFrom && effectiveFrom > existing.startsAt) {
-		await db
-			.update(calendarEvents)
-			.set({ repeatUntil: effectiveFrom, updatedAt: new Date() })
-			.where(eq(calendarEvents.id, existing.id));
-		await emitCalendarWrites(user, [["updated", existing]]);
-	} else {
-		await db.delete(calendarEvents).where(eq(calendarEvents.id, existing.id));
-		await emitCalendarWrites(user, [["deleted", existing]]);
-	}
-	return NextResponse.json({ ok: true });
+	const existing = await ownEvent(env, user.id, occurrence?.seriesId ?? eventId);
+	if (!existing) return eventNotFound();
+	if (onlyThis) return removeOccurrence(env, user, existing, occurrence!);
+	if (occurrence && !hasOccurrence(existing, occurrence.startsAt)) return occurrenceGone();
+	return removeEvent(env, user, existing, effectiveFrom);
 });

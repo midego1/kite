@@ -83,6 +83,7 @@ const LATER_MIGRATIONS = [
 	"0115_add_conversation_notes.sql",
 	"0116_add_email_suppressions.sql",
 	"0117_add_default_inbox_design.sql",
+	"0118_add_calendar_changes.sql",
 ];
 /** Columns a later migration adds to a table this test pins; everything else must stay as it was. */
 const LATER_COLUMNS = {

@@ -11,7 +11,8 @@ import { DEFAULT_REPEAT_DAYS, normalizeCalendarRepeat, normalizeCalendarRepeatDa
 import type { CalendarEventInput } from "./types";
 import { getRequestTimeZone, normalizeTimeZone } from "@/lib/time/utils";
 import { authorizeCalendarRequest, calendarKeyCanSendInvitations } from "@/lib/calendar/api-auth";
-import { emitCalendarWrites } from "@/lib/calendar/webhook-events";
+import { claimCreateId } from "@/lib/calendar/client-ids";
+import { insertCreated } from "@/lib/calendar/event-writes";
 import { withModule } from "@/lib/modules/route-guard";
 
 export const GET = withModule("calendar", async (request, { checkUser }) => {
@@ -37,11 +38,19 @@ export const GET = withModule("calendar", async (request, { checkUser }) => {
 	return NextResponse.json({ events });
 });
 
+/** A monthly series' day of the month, when the client sent a usable one. */
+function monthDay(value: number | undefined): number | null {
+	return Number.isInteger(value) && value! >= 1 && value! <= 31 ? value! : null;
+}
+
 export const POST = withModule("calendar", async function POST(request, { checkAuth }) {
 	const env = getEnv();
 	const { user, key, app, error } = await checkAuth(authorizeCalendarRequest(env, request, "calendar:write"));
 	if (error) return error;
 	const input = (await request.json()) as CalendarEventInput;
+	// A retried create with the client's own id answers the event it already made, and sends no invitation again.
+	const claim = await claimCreateId(env, user.id, input.id);
+	if ("response" in claim) return claim.response;
 	const startsAt = new Date(input.startsAt);
 	const endsAt = new Date(input.endsAt);
 	if (!input.title?.trim() || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt)
@@ -63,7 +72,7 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 	const listed = await listedAttendees(user, attendees, invitationMailbox);
 	if (listed.length) return NextResponse.json(listedAttendeesBody(listed), { status: 409 });
 	const event = {
-		id: newId("evt"),
+		id: claim.id ?? newId("evt"),
 		userId: user.id,
 		mailboxId: input.mailboxId ?? null,
 		title: input.title.trim(),
@@ -73,13 +82,7 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 		color: normalizeCalendarColor(input.color),
 		repeat,
 		repeatDays: JSON.stringify(repeatDays),
-		repeatAnchorDay:
-			repeat === "monthly" &&
-			Number.isInteger(input.repeatAnchorDay) &&
-			input.repeatAnchorDay! >= 1 &&
-			input.repeatAnchorDay! <= 31
-				? input.repeatAnchorDay
-				: null,
+		repeatAnchorDay: repeat === "monthly" ? monthDay(input.repeatAnchorDay) : null,
 		startsAt,
 		endsAt,
 	};
@@ -87,8 +90,8 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 		...event,
 		timeZone: input.timeZone ? normalizeTimeZone(input.timeZone) : getRequestTimeZone(request, user.timeZone),
 	};
-	await getDb(env).insert(calendarEvents).values(savedEvent);
-	await emitCalendarWrites(user, [["created", savedEvent]]);
+	const stored = await insertCreated(env, user, savedEvent);
+	if (stored instanceof NextResponse) return stored;
 	if (invitationMailbox) {
 		await sendInvitationMail(user, {
 			mailboxId: invitationMailbox,
@@ -99,5 +102,5 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 			file: createCalendarInvitation({ ...event, uid: event.id }),
 		});
 	}
-	return NextResponse.json({ event: savedEvent });
+	return NextResponse.json({ event: stored });
 });

@@ -114,6 +114,7 @@
 	"/api/boot-report",
 	"/api/branding/icon",
 	"/api/branding",
+	"/api/calendar/changes",
 	"/api/calendar/events/[eventId]",
 	"/api/calendar/events",
 	"/api/calendar/feed",

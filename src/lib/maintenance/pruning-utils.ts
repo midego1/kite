@@ -40,6 +40,8 @@ export const PRUNING_POLICY: PruningPolicy = {
 	unsubscribeAuditDays: 30,
 	assistantEmailRequestsDays: 30,
 	assistantEmailStaleRawDays: 7,
+	// The calendar's change log (migration 0118): an app that has not read it for this long fetches its window again.
+	calendarChangesDays: 30,
 };
 
 export const PRUNABLE_OUTBOUND_JOB_STATUSES = ["sent", "failed", "cancelled"] as const;

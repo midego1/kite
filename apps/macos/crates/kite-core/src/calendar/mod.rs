@@ -8,10 +8,12 @@
 
 pub mod expand;
 pub mod layout;
+pub mod reminders;
 pub mod screen;
 pub mod store;
 pub mod sync;
 pub mod text;
+pub mod write;
 pub mod zone;
 
 use chrono::DateTime;
@@ -230,12 +232,14 @@ fn whole_number(value: &Value) -> Option<i64> {
 	(number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER as f64).then_some(number as i64)
 }
 
-/// The web's event colours (`FOLDER_COLOR_VALUES`), in the order of the label colours, and the names the first
-/// calendar used (`normalizeCalendarColor`); anything else is the first.
+/// The web's event colours (`FOLDER_COLOR_VALUES`), in the order of the label colours: what an event is saved with.
+pub const COLORS: [&str; 8] = ["#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#d97706", "#16a34a", "#0d9488"];
+
+/// An event colour's place in [`COLORS`], also for the names the first calendar used (`normalizeCalendarColor`);
+/// anything else is the first.
 pub fn color_index(color: &str) -> usize {
-	const VALUES: [&str; 8] = ["#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#d97706", "#16a34a", "#0d9488"];
 	const LEGACY: [(&str, usize); 5] = [("blue", 0), ("violet", 1), ("rose", 2), ("orange", 4), ("emerald", 6)];
-	VALUES
+	COLORS
 		.iter()
 		.position(|value| *value == color)
 		.or_else(|| LEGACY.iter().find(|(name, _)| *name == color).map(|(_, index)| *index))

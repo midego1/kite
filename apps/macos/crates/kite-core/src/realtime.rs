@@ -8,8 +8,10 @@
 //!
 //! It runs on a thread of its own and keeps trying: a lost connection is made again after 2 s, doubling to 5
 //! minutes. Every 25 s it sends the hub's keep-alive `ping` (answered `pong`); 70 s without a word from the hub
-//! counts as a lost connection. A refused token is refreshed once, as for any request; a sign-in that is over stops
-//! it (the engine says so to the account).
+//! counts as a lost connection. A refused token is refreshed once, as for any request, but not again on the next
+//! tries while the hub keeps refusing the refreshed one (only a token renewed elsewhere is tried, so a hub that
+//! refuses every token does not spend a refresh each time); a sign-in that is over stops it (the engine says so to
+//! the account).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -121,8 +123,9 @@ enum End {
 fn run(url: &str, credentials: &dyn Credentials, commands: &Sender<SyncCommand>, stop: &AtomicBool) {
 	let mut retry = FIRST_RETRY;
 	let mut connected_before = false;
+	let mut refused = None;
 	while !stop.load(Ordering::Relaxed) {
-		match session(url, credentials, commands, stop, connected_before) {
+		match session(url, credentials, commands, stop, connected_before, &mut refused) {
 			End::Stop => break,
 			End::Lost { was_open } => {
 				if was_open {
@@ -146,8 +149,9 @@ fn session(
 	commands: &Sender<SyncCommand>,
 	stop: &AtomicBool,
 	connected_before: bool,
+	refused: &mut Option<String>,
 ) -> End {
-	let mut socket = match connect(url, credentials) {
+	let mut socket = match connect(url, credentials, refused) {
 		Ok(socket) => socket,
 		Err(Connect::SignedOut) => return End::Stop,
 		Err(Connect::Failed(detail)) => {
@@ -211,18 +215,28 @@ enum Connect {
 
 type Socket = WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
 
-/// Connects and signs in; a refused token is refreshed once.
-fn connect(url: &str, credentials: &dyn Credentials) -> Result<Socket, Connect> {
+/// Connects and signs in. A refused token is refreshed once; `refused` holds a refreshed token the hub refused as
+/// well, which is not refreshed again on the next tries (only a token renewed meanwhile, by a request of the
+/// engine's, is).
+fn connect(url: &str, credentials: &dyn Credentials, refused: &mut Option<String>) -> Result<Socket, Connect> {
 	let auth = |error: AuthError| match error {
 		AuthError::SignedOut(_) => Connect::SignedOut,
 		other => Connect::Failed(other.to_string()),
 	};
 	let mut token = credentials.access_token().map_err(auth)?;
+	let may_refresh = refused.as_deref() != Some(token.as_str());
 	for attempt in 0..2 {
 		match handshake(url, &token) {
-			Ok(socket) => return Ok(socket),
-			Err(Handshake::Refused(401)) if attempt == 0 => {
+			Ok(socket) => {
+				*refused = None;
+				return Ok(socket);
+			}
+			Err(Handshake::Refused(401)) if attempt == 0 && may_refresh => {
 				token = credentials.refresh_after_rejection(&token).map_err(auth)?;
+			}
+			Err(Handshake::Refused(401)) => {
+				*refused = Some(token);
+				return Err(Connect::Failed("the hub refused the token".into()));
 			}
 			Err(Handshake::Refused(status)) => return Err(Connect::Failed(format!("the hub answered {status}"))),
 			Err(Handshake::Failed(detail)) => return Err(Connect::Failed(detail)),
@@ -289,6 +303,46 @@ mod tests {
 		fn scopes(&self) -> Vec<String> {
 			Vec::new()
 		}
+	}
+
+	/// A hub that refuses every token: the first try refreshes it once, later tries with the same token do not.
+	#[test]
+	fn a_refused_token_is_refreshed_once_not_on_every_try() {
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let hub = std::thread::spawn(move || {
+			for stream in listener.incoming().take(4) {
+				let callback = |_: &tungstenite::handshake::server::Request,
+				                _: tungstenite::handshake::server::Response| {
+					Err(tungstenite::http::Response::builder().status(401).body(None).unwrap())
+				};
+				let _ = tungstenite::accept_hdr(stream.unwrap(), callback);
+			}
+		});
+		struct Counting(Mutex<(String, usize)>);
+		impl Credentials for Counting {
+			fn access_token(&self) -> Result<String, AuthError> {
+				Ok(self.0.lock().unwrap().0.clone())
+			}
+			fn refresh_after_rejection(&self, _: &str) -> Result<String, AuthError> {
+				let mut state = self.0.lock().unwrap();
+				state.1 += 1;
+				state.0 = format!("token-{}", state.1);
+				Ok(state.0.clone())
+			}
+			fn scopes(&self) -> Vec<String> {
+				Vec::new()
+			}
+		}
+		let credentials = Counting(Mutex::new(("first".into(), 0)));
+		let url = format!("ws://127.0.0.1:{port}{PATH}");
+		let mut refused = None;
+		for _ in 0..3 {
+			assert!(connect(&url, &credentials, &mut refused).is_err());
+		}
+		assert_eq!(credentials.0.lock().unwrap().1, 1, "one refresh for three refused tries");
+		assert_eq!(refused.as_deref(), Some("token-1"));
+		hub.join().unwrap();
 	}
 
 	#[test]

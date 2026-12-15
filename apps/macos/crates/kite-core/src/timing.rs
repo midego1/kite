@@ -50,8 +50,18 @@ pub enum Metric {
 	/// Headless: a month grid's occurrences expanded and laid out from the events in the cache (5,000 events, 500
 	/// of them series).
 	CalendarExpand,
-	/// Headless: 200 changed events written to the cache as the sync task writes them (its thread, never the UI's).
+	/// Headless: 200 changed events written to the cache as the sync task writes them (its thread, never the UI's),
+	/// then the period on screen read and laid out again as the view does once told (PLAN.md 7.6: "plus de UI
+	/// bijgewerkt"). The write alone is in the detail.
 	CalendarDeltaApply,
+	/// Release of a drag, or Return in the editor or the quick field, to the frame with the event in its place (the
+	/// view applies the change to what it holds before the sync task stores and sends it).
+	CalendarWrite,
+	/// `↩`, `c` or a double click to the frame with the editor ready to type in.
+	CalendarEditorOpen,
+	/// Headless: a change saved on the server reaching the screen: the realtime word to the change log read, written
+	/// and the period read and laid out again (the network is in-process; its time on a real link is not in it).
+	CalendarRemoteChange,
 	/// ⌘3, `g f` or a click to the frame with Drive's place drawn (PLAN.md 7.6).
 	DriveOpen,
 	/// `⌘↓`, a double click or `⌘↑` to the frame with the folder's rows drawn from the cache.
@@ -65,7 +75,7 @@ pub enum Metric {
 }
 
 impl Metric {
-	pub const ALL: [Metric; 23] = [
+	pub const ALL: [Metric; 26] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -84,6 +94,9 @@ impl Metric {
 		Metric::CalendarPeriod,
 		Metric::CalendarExpand,
 		Metric::CalendarDeltaApply,
+		Metric::CalendarWrite,
+		Metric::CalendarEditorOpen,
+		Metric::CalendarRemoteChange,
 		Metric::DriveOpen,
 		Metric::DriveFolder,
 		Metric::DriveSortFrame,
@@ -111,6 +124,9 @@ impl Metric {
 			Metric::CalendarPeriod => "calendar_period",
 			Metric::CalendarExpand => "calendar_expand",
 			Metric::CalendarDeltaApply => "calendar_delta_apply",
+			Metric::CalendarWrite => "calendar_write",
+			Metric::CalendarEditorOpen => "calendar_editor_open",
+			Metric::CalendarRemoteChange => "calendar_remote_change",
 			Metric::DriveOpen => "drive_open",
 			Metric::DriveFolder => "drive_folder",
 			Metric::DriveSortFrame => "drive_sort_frame",
@@ -142,6 +158,10 @@ impl Metric {
 			Metric::CalendarPeriod => Some(16.0),
 			Metric::CalendarExpand => Some(2.0),
 			Metric::CalendarDeltaApply => Some(20.0),
+			// One frame at 120 Hz.
+			Metric::CalendarWrite => Some(8.3),
+			Metric::CalendarEditorOpen => Some(50.0),
+			Metric::CalendarRemoteChange => Some(2000.0),
 			Metric::DriveOpen | Metric::DriveQuickLook => Some(100.0),
 			Metric::DriveFolder => Some(50.0),
 			Metric::DriveSortFrame => Some(16.0),
@@ -168,6 +188,8 @@ impl Metric {
 				| Metric::PaletteFilter
 				| Metric::CalendarOpen
 				| Metric::CalendarPeriod
+				| Metric::CalendarWrite
+				| Metric::CalendarEditorOpen
 				| Metric::DriveOpen
 				| Metric::DriveFolder
 				| Metric::DriveSortFrame

@@ -13,4 +13,5 @@ pub mod drive;
 pub mod generator;
 pub mod html_bodies;
 pub mod random;
+pub mod remote;
 pub mod results;

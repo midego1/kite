@@ -151,6 +151,7 @@ if [ "$SEARCH" = 1 ]; then
 	echo "search_keystroke: from a key typed into the search field to the frame that lists its results, on 100,000"
 	echo "messages. palette_open and palette_filter: the command palette's first frame, and each filtering key's."
 	echo "calendar_open and calendar_period: the Agenda's first frame with its week, and each period key's frame."
+	echo "calendar_editor_open and calendar_write: the event editor's first frame, and ↩ to the frame showing the event."
 	echo "drive_open, drive_folder, drive_sort_frame and drive_quick_look: Drive's first frame with My Drive, the frame"
 	echo "with its folder of 10,000 items, each sort's frame, and Quick Look's panel on screen."
 	status=0
@@ -165,9 +166,9 @@ if [ "$SEARCH" = 1 ]; then
 	echo
 	echo "Verdict (PLAN.md 5.4, decision 1: the key to its results within 30 ms at p95 on a Mac; the palette within"
 	echo "a frame at 120 Hz; PLAN.md 7.6: the Agenda and Drive within 100 ms, a period and a sort within two frames,"
-	echo "a folder within 50 ms, Quick Look within 100 ms; a VM's frames say nothing of a Mac's, so kind=vm is"
-	echo "information):"
-	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|drive_open|drive_folder|drive_sort_frame|drive_quick_look) ' "$WORK/report.txt" |
+	echo "the editor and a folder within 50 ms, a write within a frame, Quick Look within 100 ms; a VM's frames say"
+	echo "nothing of a Mac's, so kind=vm is information):"
+	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|calendar_editor_open|calendar_write|drive_open|drive_folder|drive_sort_frame|drive_quick_look) ' "$WORK/report.txt" |
 		awk -F'|' '{ for (i = 2; i <= NF; i++) gsub(/^ +| +$/, "", $i); printf "  %s: p95 %s ms, budget %s: %s\n", $2, $5, $7, $8 }'
 	exit "$status"
 fi

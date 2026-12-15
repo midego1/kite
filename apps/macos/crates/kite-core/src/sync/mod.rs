@@ -110,6 +110,9 @@ pub const BODY_BYTES: i64 = 8 * 1024 * 1024;
 pub const SERVER_SEARCH_LIMIT: usize = 100;
 /// How long a domain task waits after its first failure (doubling, at most [`MAX_BACKOFF`]).
 const DOMAIN_BACKOFF: Duration = Duration::from_secs(5);
+/// While a module is gone (off, or its scope refused), the session is read again this often, at a poll, to see
+/// whether it came back.
+pub const MODULE_RECHECK: Duration = Duration::from_secs(15 * 60);
 
 /// What the UI asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,9 +166,15 @@ pub enum SyncEvent {
 	/// The engine could not start (its cache or outbox would not open) and has stopped; the account must be started
 	/// again once the cause is gone.
 	Stopped(String),
-	/// A domain task was refused for lack of its own scope (a 403 `insufficient_scope`): its module leaves the rail
-	/// until the next sign-in.
+	/// A domain's module is gone: the session no longer offers it (turned off for this person), or a request was
+	/// refused for lack of its own scope (a 403 `insufficient_scope`). It leaves the rail and its data here is wiped;
+	/// the session is read again every [`MODULE_RECHECK`] to see whether it came back.
 	ModuleHidden(&'static str),
+	/// A module that was gone is offered again (turned back on, or a new grant): it comes back to the rail.
+	ModuleShown(&'static str),
+	/// Something a domain tells the person (a change that could not be saved, invitations that may not have gone
+	/// out): its own JSON, which its view reads.
+	DomainNotice(&'static str, Value),
 	/// A domain's own data changed (its view and rail count read it again).
 	DomainChanged(&'static str),
 	/// The server's answer to [`SyncCommand::Search`]: the ids of the messages it found, newest first (at most
@@ -222,6 +231,17 @@ pub trait DomainSync: Send {
 	fn start(&mut self, _context: &mut DomainContext<'_>) -> Outcome<()> {
 		Ok(())
 	}
+	/// Whether the session offers it now (a module turned off for the person is not listed). A domain that is not
+	/// available is not stepped, its data is wiped ([`DomainSync::forget`]) and its module leaves the rail until a
+	/// later session offers it again.
+	fn available(&self, _client: &JmapClient) -> bool {
+		true
+	}
+	/// Wipes what the domain keeps here (its tables, its state, its waiting actions): its module is gone for this
+	/// sign-in, and what it held must not stay readable on this Mac.
+	fn forget(&mut self, _context: &mut DomainContext<'_>) -> Outcome<()> {
+		Ok(())
+	}
 	/// One unit of work, most urgent first. `context.due` is set once per poll (and when a sync is asked for).
 	/// False when there is nothing to do until then. An error backs this task off alone.
 	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool>;
@@ -250,7 +270,11 @@ pub struct DomainContext<'a> {
 struct Domain {
 	task: Box<dyn DomainSync>,
 	started: bool,
-	hidden: bool,
+	/// Its scope was refused, at this moment: it rests until the session was read again after
+	/// [`MODULE_RECHECK`].
+	refused_at: Option<Instant>,
+	/// Whether the session offered it when last looked (None before the first look).
+	shown: Option<bool>,
 	retry_at: Option<Instant>,
 	backoff: Duration,
 	/// The session was read again for this task's last 404.
@@ -426,6 +450,8 @@ pub struct Engine {
 	/// The search the server is to be asked.
 	search: Option<PendingSearch>,
 	domains: Vec<Domain>,
+	/// When the JMAP session was last read (connect), for [`MODULE_RECHECK`].
+	session_read_at: Option<Instant>,
 	status: SyncStatus,
 	stop: bool,
 }
@@ -440,7 +466,8 @@ impl Engine {
 			.map(|task| Domain {
 				task,
 				started: false,
-				hidden: false,
+				refused_at: None,
+				shown: None,
 				retry_at: None,
 				backoff: DOMAIN_BACKOFF,
 				session_reread: false,
@@ -464,6 +491,7 @@ impl Engine {
 			remote_images: VecDeque::new(),
 			search: None,
 			domains,
+			session_read_at: None,
 			status: SyncStatus { first_sync, last_synced, ..SyncStatus::default() },
 			stop: false,
 		})
@@ -675,7 +703,7 @@ impl Engine {
 		let seconds = now();
 		let mut domains = vec!["mail"];
 		for domain in &self.domains {
-			if domain.hidden {
+			if domain.refused_at.is_some() || domain.shown == Some(false) {
 				continue;
 			}
 			if let Some(at) = domain.retry_at {
@@ -698,16 +726,53 @@ impl Engine {
 	/// at a poll). True when one did work.
 	///
 	/// A task's error is its own: it backs off alone and mail goes on, except a sign-out, which is the whole
-	/// account's. A 403 for a missing scope of the task's own hides it for this sign-in; a 404 reads the JMAP
-	/// session again (the routes may have moved) before the task's next try.
+	/// account's. A 403 for a missing scope of the task's own, or a session that no longer offers it, hides its
+	/// module and wipes its data; at a poll [`MODULE_RECHECK`] later the session is read again, and a module offered
+	/// again comes back ([`SyncEvent::ModuleShown`]). A 404 reads the JMAP session again (the routes may have moved,
+	/// or the module was turned off) before the task's next try.
 	fn step_domains(&mut self, due: bool) -> Outcome<bool> {
 		let mut worked = false;
 		let mut reread_session = false;
+		let mut recheck = false;
 		let instant = Instant::now();
+		let session_read_at = self.session_read_at;
 		for index in 0..self.domains.len() {
 			let domain = &mut self.domains[index];
-			if domain.hidden {
-				continue;
+			if let Some(refused_at) = domain.refused_at {
+				// Refused its scope: it tries again once the session was read after a while (a new grant shows there).
+				let rested = instant.duration_since(refused_at) >= MODULE_RECHECK;
+				if !(rested && session_read_at.is_some_and(|read| read > refused_at)) {
+					recheck |= due && rested;
+					continue;
+				}
+			}
+			if let Some(client) = self.client.as_ref() {
+				let available = domain.task.available(client);
+				if !available {
+					if domain.shown != Some(false) {
+						domain.shown = Some(false);
+						eprintln!("kite-sync: {} is not offered: hidden", domain.task.name());
+						let mut context = DomainContext {
+							client: self.client.as_ref(),
+							db: &self.store.conn,
+							outbox: &self.outbox,
+							notify: &self.notify,
+							paused: self.paused,
+							due: false,
+							now: now(),
+						};
+						if let Err(error) = domain.task.forget(&mut context) {
+							eprintln!("kite-sync: {}: forgetting failed: {error}", domain.task.name());
+						}
+						(self.notify)(SyncEvent::ModuleHidden(domain.task.name()));
+					}
+					recheck |= due;
+					continue;
+				}
+				if domain.shown == Some(false) && domain.refused_at.is_none() {
+					(self.notify)(SyncEvent::ModuleShown(domain.task.name()));
+				}
+				domain.shown = Some(true);
 			}
 			// A poll is owed to a task that was backing off until it gets one.
 			domain.due |= due;
@@ -732,6 +797,10 @@ impl Engine {
 			})();
 			match result {
 				Ok(did) => {
+					if domain.refused_at.take().is_some() {
+						eprintln!("kite-sync: {} is allowed again", domain.task.name());
+						(self.notify)(SyncEvent::ModuleShown(domain.task.name()));
+					}
 					domain.due = false;
 					domain.retry_at = None;
 					domain.backoff = DOMAIN_BACKOFF;
@@ -746,8 +815,23 @@ impl Engine {
 					if scopes.iter().any(|scope| scope.starts_with(domain.task.scope_prefix())) =>
 				{
 					eprintln!("kite-sync: {} hidden: missing {}", domain.task.name(), scopes.join(" "));
-					domain.hidden = true;
-					(self.notify)(SyncEvent::ModuleHidden(domain.task.name()));
+					let first = domain.refused_at.is_none();
+					domain.refused_at = Some(instant);
+					if first {
+						let mut context = DomainContext {
+							client: self.client.as_ref(),
+							db: &self.store.conn,
+							outbox: &self.outbox,
+							notify: &self.notify,
+							paused: self.paused,
+							due: false,
+							now: now(),
+						};
+						if let Err(error) = domain.task.forget(&mut context) {
+							eprintln!("kite-sync: {}: forgetting failed: {error}", domain.task.name());
+						}
+						(self.notify)(SyncEvent::ModuleHidden(domain.task.name()));
+					}
 				}
 				Err(SyncError::Jmap(JmapError::Status(404, _))) if !domain.session_reread => {
 					domain.session_reread = true;
@@ -760,7 +844,9 @@ impl Engine {
 				}
 			}
 		}
-		if reread_session && !self.config.offline {
+		// A module that is gone: the session is read again now and then, to see it come back.
+		let stale = self.session_read_at.is_none_or(|at| instant.duration_since(at) >= MODULE_RECHECK);
+		if (reread_session || (recheck && stale)) && !self.config.offline {
 			// The next step connects again, which reads the session before anything else is sent.
 			self.client = None;
 		}
@@ -782,6 +868,7 @@ impl Engine {
 		self.can_organize =
 			!client.session.read_only && self.config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
 		self.client = Some(client);
+		self.session_read_at = Some(Instant::now());
 		Ok(())
 	}
 

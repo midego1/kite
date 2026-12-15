@@ -178,7 +178,17 @@ fn calendar_shown(cx: &App) -> bool {
 
 /// The Agenda shows an event to choose, or has one chosen.
 fn calendar_has_events(cx: &App) -> bool {
-	calendar_shown(cx) && crate::calendar_view::state(cx).is_some_and(|state| state.occurrences > 0 || state.chosen)
+	calendar_ready(cx, |state| state.occurrences > 0 || state.chosen)
+}
+
+/// The Agenda is on screen with nothing being edited, and `check` holds for what it shows.
+fn calendar_ready(cx: &App, check: fn(&crate::calendar_view::CalendarState) -> bool) -> bool {
+	calendar_shown(cx) && crate::calendar_view::state(cx).is_some_and(|state| !state.editing && check(&state))
+}
+
+/// The Agenda is on screen with nothing being edited: its keys move it.
+fn calendar_idle(cx: &App) -> bool {
+	calendar_ready(cx, |_| true)
 }
 
 fn calendar(cx: &mut App, f: fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>)) {
@@ -421,7 +431,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::today),
 	},
 	CalendarNext {
@@ -432,7 +442,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::next),
 	},
 	CalendarPrevious {
@@ -443,7 +453,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::previous),
 	},
 	CalendarDay {
@@ -453,7 +463,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::show_day),
 	},
 	CalendarWeek {
@@ -463,7 +473,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::show_week),
 	},
 	CalendarMonth {
@@ -473,7 +483,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::show_month),
 	},
 	CalendarGoToDate {
@@ -483,7 +493,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::go_to_date),
 	},
 	CalendarNextEvent {
@@ -523,7 +533,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: |cx| calendar_shown(cx) && calendar_view::state(cx).is_some_and(|state| state.chosen || state.searching),
+		enabled: |cx| calendar_shown(cx) && calendar_view::state(cx).is_some_and(|state| state.chosen || state.searching || state.editing),
 		perform: |cx| calendar(cx, CalendarView::close),
 	},
 	CalendarSearch {
@@ -533,7 +543,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::focus_search),
 	},
 	CalendarOpenInBrowser {
@@ -543,7 +553,7 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::open_in_browser),
 	},
 	CalendarRefresh {
@@ -553,8 +563,70 @@ commands! {
 		context: calendar_view::CONTEXT,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
-		enabled: calendar_shown,
+		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::refresh),
+	},
+	CalendarNew {
+		id: "calendar.new",
+		name: "New Event",
+		key: Some("c"),
+		also: &["cmd-n"],
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: |cx| calendar_ready(cx, |state| state.writable),
+		perform: |cx| calendar(cx, CalendarView::new_event),
+	},
+	CalendarEdit {
+		id: "calendar.edit",
+		name: "Edit Event",
+		key: Some("cmd-e"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: |cx| calendar_ready(cx, |state| state.writable && state.chosen),
+		perform: |cx| calendar(cx, CalendarView::edit_event),
+	},
+	CalendarDelete {
+		id: "calendar.delete",
+		name: "Delete Event",
+		key: Some("backspace"),
+		also: &["delete"],
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: |cx| calendar_ready(cx, |state| state.writable && state.chosen),
+		perform: |cx| calendar(cx, CalendarView::delete),
+	},
+	CalendarUndo {
+		id: "calendar.undo",
+		name: "Undo Calendar Change",
+		key: Some("cmd-z"),
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: |cx| calendar_ready(cx, |state| state.can_undo),
+		perform: |cx| calendar(cx, CalendarView::undo),
+	},
+	CalendarReminders {
+		id: "calendar.reminders",
+		name: "Change Reminder Time",
+		key: None,
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_idle,
+		perform: |cx| calendar(cx, CalendarView::next_reminder),
+	},
+	CalendarRemindersOnOff {
+		id: "calendar.reminders_on_off",
+		name: "Turn Reminders On or Off",
+		key: None,
+		context: calendar_view::CONTEXT,
+		menu: Some(MenuGroup::Calendar),
+		os_action: None,
+		enabled: calendar_idle,
+		perform: |cx| calendar(cx, CalendarView::toggle_reminders),
 	},
 	DriveMine {
 		id: "drive.my_drive",
@@ -1029,6 +1101,11 @@ mod tests {
 		assert_eq!(keys("cmd-2", &mail).0, 1);
 		assert_eq!(keys("cmd-1", &calendar_field).0, 1);
 		assert_eq!(keys("cmd-r", &calendar).0, 1, "⌘R checks the calendar there");
+		assert_eq!(keys("c", &calendar).0, 1, "c makes an event in the Agenda");
+		assert_eq!(keys("c", &calendar_field).0, 0, "and types in its fields");
+		let editor = stack(&["Kite", crate::calendar_view::CONTEXT, crate::calendar_edit::CONTEXT]);
+		assert_eq!(keys("backspace", &calendar).0, 1);
+		assert!(applies_in(find("calendar.undo").expect("undo"), &editor));
 		let today = find("calendar.today").expect("today");
 		assert!(applies_in(today, &calendar) && !applies_in(today, &mail));
 		assert_eq!(find("calendar.previous").expect("previous").keys().collect::<Vec<_>>(), ["k", "left"]);

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Phase 1 signs ad hoc with the hardened runtime and asks for nothing extra. The direct download build
+	     (Developer ID, notarised, Sparkle) adds what it needs then: network client access is not an entitlement
+	     outside the App Sandbox, and the Keychain works for the app's own items without one. -->
+</dict>
+</plist>

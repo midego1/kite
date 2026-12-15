@@ -144,6 +144,7 @@ export function checkPullRequest({
 	fragments,
 	changedFragments,
 	root,
+	macAppOnly = false,
 }) {
 	const problems = fragmentProblems(fragments, { root });
 	if (isReleaseBranch(branch)) {
@@ -170,7 +171,8 @@ export function checkPullRequest({
 	if (unreleased && ENTRY.test(unreleased.body)) {
 		problems.push('CHANGELOG.md has entries under "Unreleased"; move them to a fragment in changelog.d');
 	}
-	if (!changedFragments.length && !labels.includes(NO_CHANGELOG_LABEL)) {
+	// A pull request that only touches the Mac app keeps its notes in apps/macos/CHANGELOG.md (changed-areas.mjs).
+	if (!changedFragments.length && !labels.includes(NO_CHANGELOG_LABEL) && !macAppOnly) {
 		problems.push(
 			`add a fragment in changelog.d (see changelog.d/README.md), or the "${NO_CHANGELOG_LABEL}" label when nobody can notice the change`,
 		);

@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { imageProblems } from "./changelog-images.mjs";
 import { readFragments } from "./changelog-fragments.mjs";
+import { changedFiles, onlyMacApp } from "./changed-areas.mjs";
 import { changedFragmentFiles, pullRequestLabels, resolveBase } from "./release-check-utils.mjs";
 import { checkPullRequest, isReleaseBranch } from "./version-utils.mjs";
 
@@ -41,6 +42,7 @@ async function main() {
 		fragments: readFragments(root),
 		changedFragments,
 		root,
+		macAppOnly: onlyMacApp(changedFiles(git, base)),
 	});
 	problems.push(...imageProblems(changelog, "CHANGELOG.md", root));
 	if (!problems.length) {
@@ -49,7 +51,7 @@ async function main() {
 				? `Release ${headVersion.trim()} follows ${baseVersion.trim()} at ${base}.`
 				: changedFragments.length
 					? `Changelog fragments: ${changedFragments.join(", ")}.`
-					: "No changelog fragment; the pull request is labelled no-changelog.",
+					: "No changelog fragment: the pull request is labelled no-changelog or changes only the Mac app.",
 		);
 		return 0;
 	}

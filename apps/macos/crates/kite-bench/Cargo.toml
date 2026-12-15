@@ -1,0 +1,27 @@
+[package]
+name = "kite-bench"
+description = "The Kite macOS app's benchmark tools: the seeder (the spikes' synthetic mail), the headless benchmark with its budgets, and the results table and comparison"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kite-seed"
+path = "src/bin/kite-seed.rs"
+
+[[bin]]
+name = "kite-bench-core"
+path = "src/bin/kite-bench-core.rs"
+
+[[bin]]
+name = "kite-report"
+path = "src/bin/kite-report.rs"
+
+[dependencies]
+kite-core.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true

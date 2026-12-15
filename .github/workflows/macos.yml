@@ -1,0 +1,319 @@
+name: macOS app
+
+# The Mac app's CI (apps/macos/README.md, docs/macos-app/PLAN.md section 4.4). Layer 1 checks the UI-free core on
+# Linux; layer 2 builds, bundles, smoke-tests and benchmarks the app on a GitHub macOS VM. Layer 3 (the budgets on
+# real hardware, a self-hosted Mac mini) comes later.
+#
+# It runs on every pull request, without `paths:` filters, so that its one required check, "macOS gate", always
+# reports: a filtered workflow that does not start leaves a required check pending for ever. The changes job decides
+# whether the Rust and macOS jobs have anything to check (scripts/changed-areas.mjs: any file under apps/macos or this
+# workflow); the scripts job always runs, because it is cheap and checks what a web change can break here (the Mac
+# app's files under the web's Prettier and ESLint rules, and tokens.rs against glass.css).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  # Pushes to main each check their own change, so one must not cancel the one before it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/macos
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  changes:
+    # Whether this change touches the Mac app. A pull request is diffed from GitHub's merge commit to its first
+    # parent (the base), a push from the commit main was at before it. A dispatch, a new branch, or a base that cannot
+    # be fetched runs everything, and so does a failure here (the jobs below run unless this answered mac=false).
+    name: macOS changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      mac: ${{ steps.areas.outputs.mac || 'true' }}
+    steps:
+      - if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - if: github.event_name != 'workflow_dispatch'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - id: areas
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [ "$EVENT" = "push" ]; then
+            if ! printf '%s' "$BEFORE" | grep -Eq '^[0-9a-f]{40}$' || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              echo "No earlier commit to compare with; running everything."
+              exit 0
+            fi
+            if ! git fetch --no-tags --depth=1 origin "$BEFORE"; then
+              echo "Could not fetch $BEFORE; running everything."
+              exit 0
+            fi
+            base="$BEFORE"
+          fi
+          node scripts/changed-areas.mjs "$base"
+
+  scripts:
+    # The web's file checks for the Mac app's own files, which the web jobs leave out (a Mac-only pull request skips
+    # them): Prettier, ESLint and task markers (scripts/quality/mac-app-check.mjs), plus tokens.rs against glass.css.
+    name: macOS app scripts and tokens
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # The same node_modules cache as ci.yml, keyed by package-lock.json.
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Prettier, ESLint and task markers on the Mac app's files
+        run: node scripts/quality/mac-app-check.mjs
+      - name: The design tokens match the web's, and the web checks leave the Mac app alone
+        run: node --test tests/mac-app-checks.test.mjs
+
+  core:
+    name: macOS app core (Linux)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.mac != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust (rust-toolchain.toml) and the Mac target for type checks
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin
+      - name: Restore the cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/macos/target
+          key: macos-core-${{ runner.os }}-${{ hashFiles('apps/macos/Cargo.lock', 'apps/macos/rust-toolchain.toml') }}
+          restore-keys: macos-core-${{ runner.os }}-
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy (the crates without a window; the app itself is checked on macOS)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy for the Mac target (kite-mac's objc2 glue)
+        run: cargo clippy --locked --target aarch64-apple-darwin -p kite-mac --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Licences, advisories and sources
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check
+      - name: Headless benchmark on 100,000 messages (hard budgets)
+        env:
+          KITE_QUIET: "1"
+        run: |
+          export KITE_BENCH_DIR="$RUNNER_TEMP/bench"
+          cargo build --release --locked -p kite-bench
+          target/release/kite-seed --count 100000
+          target/release/kite-bench-core --enforce | tee "$RUNNER_TEMP/headless.txt"
+      - name: Summarize the benchmark
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/headless.txt" ]; then
+            {
+              echo "### Headless benchmark (Linux, 100,000 messages)"
+              echo '```'
+              cat "$RUNNER_TEMP/headless.txt"
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+  app:
+    name: macOS app build and smoke (macOS VM)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.mac != 'false' }}
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/macos/target
+    steps:
+      # The whole history without file contents: bundle.sh numbers the build by the commit count, which a shallow
+      # clone cannot give.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Xcode and the Metal toolchain (the shaders are compiled at build time)
+        run: |
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx metal -v
+      - name: Install the pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+      # Restored here and saved right after the build, so a smoke or benchmark failure still keeps the build: a
+      # cold GPUI release build takes most of this job.
+      - name: Restore the cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/macos/target
+          key: macos-app-${{ runner.os }}-${{ hashFiles('apps/macos/Cargo.lock', 'apps/macos/rust-toolchain.toml') }}
+          restore-keys: macos-app-${{ runner.os }}-
+      - name: Clippy (everything, the app included)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests, the Keychain ones included (release build)
+        env:
+          KITE_KEYCHAIN_TESTS: "1"
+        run: cargo test --release --locked --workspace
+      - name: Bundle Kite.app and sign it ad hoc
+        run: scripts/bundle.sh
+      - name: Save the cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/macos/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Smoke run (window, keys, theme, the web view's first load)
+        env:
+          KITE_DATA_DIR: ${{ runner.temp }}/smoke
+          KITE_SMOKE: "1"
+        run: |
+          set -o pipefail
+          dist/Kite.app/Contents/MacOS/Kite 2>&1 | tee "$RUNNER_TEMP/smoke.txt"
+      - name: Build main's app for the comparison
+        id: base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The merge commit's first parent, so the full clone above already has it.
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --filter=blob:none origin "$BASE_SHA"
+          if ! git cat-file -e "$BASE_SHA:apps/macos/scripts/bench.sh" 2>/dev/null; then
+            echo "main has no Mac app to compare with yet."
+            exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          # The same target folder, so main's build reuses the dependencies built above.
+          "$RUNNER_TEMP/base/apps/macos/scripts/bundle.sh"
+          echo "app=$RUNNER_TEMP/base/apps/macos/dist/Kite.app" >>"$GITHUB_OUTPUT"
+      # A launch on a VM says little about a Mac (no real GPU: 270 to 690 ms where the budget is 150 ms), so it is
+      # recorded as kind=vm without a budget, with the steps it took, and fails only on a regression against main
+      # measured on the same VM. The 150 ms budget is checked on real hardware (layer 3) and by bench.sh on a Mac.
+      - name: Launch benchmark (against main when it has the app)
+        env:
+          BASE_APP: ${{ steps.base.outputs.app }}
+        run: |
+          set -o pipefail
+          compare=()
+          if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP"); fi
+          scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
+            | tee "$RUNNER_TEMP/launch.txt"
+      - name: Summarize the smoke run and the launch
+        if: always()
+        run: |
+          {
+            echo "### Kite.app on a GitHub macOS VM"
+            echo
+            echo "A VM has no real GPU and a virtual 60 Hz display, so these timings vary more than on a Mac."
+            for part in Smoke Launch; do
+              file="$RUNNER_TEMP/$(echo "$part" | tr '[:upper:]' '[:lower:]').txt"
+              if [ -f "$file" ]; then
+                echo
+                echo "#### $part"
+                echo '```'
+                cat "$file"
+                echo '```'
+              fi
+            done
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Retain the timing logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-app-timings
+          path: |
+            ${{ runner.temp }}/launch*.csv
+            ${{ runner.temp }}/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  gate:
+    # The one check to require ("Protect main"). `if: always()` makes it run when a job fails or is cancelled, and a
+    # skipped required check would count as passing, so every result but success fails it, except the Rust and
+    # macOS jobs skipped because the changes job found nothing of the Mac app in this change.
+    name: macOS gate
+    needs: [changes, scripts, core, app]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # No checkout here, so not the workflow's apps/macos.
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Require every macOS job that had something to check to have succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          MAC: ${{ needs.changes.outputs.mac }}
+          SCRIPTS_RESULT: ${{ needs.scripts.result }}
+          CORE_RESULT: ${{ needs.core.result }}
+          APP_RESULT: ${{ needs.app.result }}
+        run: |
+          if [ "$SCRIPTS_RESULT" != "success" ]; then
+            echo "::error::The scripts and tokens job finished as '$SCRIPTS_RESULT', not 'success'."
+            exit 1
+          fi
+          if [ "$CHANGES_RESULT" = "success" ] && [ "$MAC" = "false" ] \
+            && [ "$CORE_RESULT" = "skipped" ] && [ "$APP_RESULT" = "skipped" ]; then
+            echo "Nothing of the Mac app changed; the Rust and macOS jobs had nothing to check."
+            exit 0
+          fi
+          if [ "$CORE_RESULT" != "success" ] || [ "$APP_RESULT" != "success" ]; then
+            echo "::error::The core job finished as '$CORE_RESULT' and the app job as '$APP_RESULT'; both must succeed."
+            exit 1
+          fi
+          echo "Every macOS job succeeded."

@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/kite-core", "crates/kite-glass", "crates/kite-mac", "crates/kite-bench", "app"]
+# `cargo build` and `cargo test` in this folder skip the app, which needs GPUI (and on Linux, X11 and Wayland
+# development libraries). Build it with `-p kite-app` or `--workspace`.
+default-members = ["crates/kite-core", "crates/kite-glass", "crates/kite-mac", "crates/kite-bench"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "AGPL-3.0-only"
+rust-version = "1.100"
+
+[workspace.dependencies]
+kite-core = { path = "crates/kite-core" }
+kite-glass = { path = "crates/kite-glass", default-features = false }
+kite-mac = { path = "crates/kite-mac" }
+# Bundled SQLite (compiled with FTS5), so macOS and Linux run the same engine.
+rusqlite = { version = "0.44", features = ["bundled"] }
+libc = "0.2"
+anyhow = "1"
+futures = "0.3"
+# GPUI, pinned to the Zed v1.31.0 release tag (7 December 2026). Bump only on purpose, in a PR of its own with the
+# benchmark (docs/macos-app/PLAN.md, section 1.1): GPUI is pre-1.0 and its API changes between releases. The
+# toolchain in rust-toolchain.toml moves with it.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e" }
+objc2 = "0.6"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+# Speed is what the budgets measure; keep line tables so Instruments can name frames.
+debug = "line-tables-only"
+codegen-units = 16
+lto = "thin"
+
+[profile.dev.package."*"]
+# GPUI and SQLite are unusably slow unoptimised, even in a debug build of the app.
+opt-level = 2

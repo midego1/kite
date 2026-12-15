@@ -8,6 +8,7 @@ import prettier from "prettier";
 import ts from "typescript";
 import { findTodoMarkers, isScannedFile } from "./todo-utils.mjs";
 import { packageVersion } from "../version-utils.mjs";
+import { isMacAppPath } from "../changed-areas.mjs";
 
 const update = process.argv.includes("--update-baseline");
 // --staged checks the index copy of staged files only, for the pre-commit hook.
@@ -20,7 +21,9 @@ const listed = stagedOnly
 	? spawnSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], { encoding: "utf8" })
 	: spawnSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" });
 if (listed.status !== 0) throw new Error(listed.stderr);
-const files = [...new Set(listed.stdout.split("\0").filter(Boolean))].sort();
+// The Mac app's files are checked by scripts/quality/mac-app-check.mjs in macos.yml: a pull request that touches
+// only them skips this check, so a problem in one must not surface here, on main, after it merged.
+const files = [...new Set(listed.stdout.split("\0").filter(Boolean))].filter((file) => !isMacAppPath(file)).sort();
 const findings = {};
 const add = (key, value = 1) => {
 	findings[key] = (findings[key] || 0) + value;

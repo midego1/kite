@@ -49,8 +49,35 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run release:check -- "$BASE_SHA"
 
+  changes:
+    # Whether the web jobs below have anything to check: a pull request that only touches the Mac app
+    # (apps/macos and its own workflow, macos.yml) skips them. Pushes and dispatches always run them.
+    # CI checks out GitHub's merge commit, whose first parent is the base, so the diff against that
+    # parent is exactly the pull request's change (scripts/changed-areas.mjs).
+    name: Changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.areas.outputs.web || 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - id: areas
+        if: github.event_name == 'pull_request'
+        run: node scripts/changed-areas.mjs HEAD^1
+
   mission-validation:
     name: Mission validation
+    needs: changes
+    # Runs when the changes job could not tell (it failed), so a broken check never skips the web jobs.
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Boat bills per runner start (the $20 plan allows 12 starts a minute, 60 an
     # hour, 200 a day and 277 h of boat-large a month), so only this job uses it by
     # default: on every run whose actor rules hold below. Mission validation took a
@@ -118,6 +145,8 @@ jobs:
     # Public repositories get standard runners for free; the job count is the only
     # knob, kept low enough that a pull request's jobs fit the account's concurrent-job limit.
     name: E2E (shard ${{ matrix.shard }} of 10)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Stays on ubuntu-latest: measured on boat-large the shards took 718-896 s against
     # 586-804 s here, because a slice mostly waits and does not use the CPU. Do not retry.
     runs-on: ubuntu-latest
@@ -183,17 +212,24 @@ jobs:
     # The ten shards are not required checks one by one (a matrix has no stable single name);
     # this one job is. `if: always()` makes it run when a shard fails or is cancelled instead of
     # being skipped, and a skipped required check counts as passing, so every result other than
-    # success fails it.
+    # success fails it. The one exception: the changes job found that only the Mac app changed,
+    # so the shards were skipped on purpose.
     name: E2E
-    needs: e2e
+    needs: [changes, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every E2E shard to have succeeded
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          WEB: ${{ needs.changes.outputs.web }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
+          if [ "$CHANGES_RESULT" = "success" ] && [ "$WEB" = "false" ] && [ "$E2E_RESULT" = "skipped" ]; then
+            echo "Only the Mac app changed; the E2E shards had nothing to check."
+            exit 0
+          fi
           if [ "$E2E_RESULT" != "success" ]; then
             echo "::error::The E2E shards finished as '$E2E_RESULT', not 'success'."
             exit 1
@@ -202,6 +238,8 @@ jobs:
 
   node-build:
     name: Node build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

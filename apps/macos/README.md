@@ -106,7 +106,7 @@ from):
    ones included), `Kite.app` bundled and signed ad hoc, the smoke run, and this build's launch against `main`'s on
    the same VM (fails on a regression of more than 25 %), with the tables in the step summary.
 
-A VM has no real GPU: an empty Kite takes 400 to 700 ms to its first frame there, so its launch is recorded as
+A VM has no real GPU: an empty Kite took 270 to 690 ms (p50 to p95 across runs) to its first frame there, so its launch is recorded as
 `kind=vm` without a budget, together with the steps before the first frame (`launch_main`, `launch_app`,
 `launch_window`). The 150 ms budget applies on a Mac (`scripts/bench.sh --enforce`) and on the self-hosted Mac mini of
 layer 3, which comes with phase 3.

@@ -4,13 +4,15 @@
 //!
 //! Phase 1 has the Keychain (secrets per Kite server and user) and the reader's WKWebView ([`webview`], macOS only,
 //! composited into the GPUI window by the app through `gpui::NativeView`). Phase 2 adds the web sign-in sheet
-//! (`ASWebAuthenticationSession`) and the power state that pauses background sync. Notifications, the Dock badge,
-//! Sparkle, Quick Look and sharing follow in later phases, each behind the same trait.
+//! (`ASWebAuthenticationSession`) and the power state that pauses background sync; Drive (D1) adds Quick Look.
+//! Notifications, the Dock badge, Sparkle and sharing follow in later phases, each behind the same trait.
 
 #[cfg(target_os = "macos")]
 mod auth_session;
 mod keychain;
 pub mod power;
+#[cfg(target_os = "macos")]
+mod quick_look;
 #[cfg(target_os = "macos")]
 pub mod webview;
 
@@ -56,6 +58,13 @@ pub trait Platform: Send + Sync {
 	fn web_sign_in(&self, url: &str, callback_scheme: &str, done: AuthSessionDone);
 	/// Closes an open sign-in sheet.
 	fn cancel_web_sign_in(&self);
+	/// Shows `files` in the Quick Look panel, starting at `index`; false when it cannot (no panel here, no file).
+	/// Main thread only.
+	fn quick_look(&self, files: &[std::path::PathBuf], index: usize) -> bool;
+	/// Whether the Quick Look panel is on screen. Main thread only.
+	fn quick_look_visible(&self) -> bool;
+	/// Closes the Quick Look panel. Main thread only.
+	fn close_quick_look(&self);
 }
 
 /// The stand-in: secrets in memory, nothing persisted. For tests and for running the core on Linux.
@@ -86,6 +95,16 @@ impl Platform for MemoryPlatform {
 	}
 
 	fn cancel_web_sign_in(&self) {}
+
+	fn quick_look(&self, _files: &[std::path::PathBuf], _index: usize) -> bool {
+		false
+	}
+
+	fn quick_look_visible(&self) -> bool {
+		false
+	}
+
+	fn close_quick_look(&self) {}
 }
 
 /// The real thing on macOS: the login Keychain.
@@ -120,6 +139,21 @@ impl Platform for MacPlatform {
 
 	fn cancel_web_sign_in(&self) {
 		auth_session::cancel();
+	}
+
+	fn quick_look(&self, files: &[std::path::PathBuf], index: usize) -> bool {
+		// SAFETY: the trait's contract: called on the main thread.
+		unsafe { quick_look::show(files, index) }
+	}
+
+	fn quick_look_visible(&self) -> bool {
+		// SAFETY: as above.
+		unsafe { quick_look::is_visible() }
+	}
+
+	fn close_quick_look(&self) {
+		// SAFETY: as above.
+		unsafe { quick_look::close() }
 	}
 }
 

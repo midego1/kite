@@ -1,0 +1,206 @@
+//! Quick Look (PLAN.md 7.4): the system's preview panel (`QLPreviewPanel`) for files Drive downloaded, which shows
+//! more than the web can (Office, Keynote, code). Plain objc2 messaging, no Quartz bindings crate.
+//!
+//! The panel asks the responder chain for a controller (`-acceptsPreviewPanelControl:`) when it opens and gives it
+//! the panel to fill (`-beginPreviewPanelControl:`). GPUI's window knows nothing of it, so those three methods are
+//! added to `NSApplication`, which is always in the chain, and they hand the panel this module's data source. The
+//! files on show are kept here, on the main thread.
+
+use std::cell::RefCell;
+use std::ffi::{CString, c_char};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Imp, Sel};
+use objc2::{class, msg_send, sel};
+
+#[link(name = "Quartz", kind = "framework")]
+unsafe extern "C" {}
+
+thread_local! {
+	/// The files on show, as `NSURL`s.
+	static ITEMS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+	static SOURCE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+fn ns_url(path: &Path) -> Option<Retained<AnyObject>> {
+	let text = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+	// SAFETY: Foundation class methods with a NUL-terminated UTF-8 string; both results are retained.
+	unsafe {
+		let string: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()];
+		if string.is_null() {
+			return None;
+		}
+		let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: string];
+		Retained::retain(url)
+	}
+}
+
+/// `-numberOfPreviewItemsInPreviewPanel:`.
+extern "C" fn item_count(_: &AnyObject, _: Sel, _panel: *mut AnyObject) -> isize {
+	ITEMS.with(|items| items.borrow().len() as isize)
+}
+
+/// `-previewPanel:previewItemAtIndex:`: an `NSURL`, which is a `QLPreviewItem`.
+extern "C" fn item_at(_: &AnyObject, _: Sel, _panel: *mut AnyObject, index: isize) -> *mut AnyObject {
+	ITEMS.with(|items| {
+		items.borrow().get(index.max(0) as usize).map_or(std::ptr::null_mut(), |url| Retained::as_ptr(url).cast_mut())
+	})
+}
+
+fn source() -> Retained<AnyObject> {
+	SOURCE.with(|source| {
+		source
+			.borrow_mut()
+			.get_or_insert_with(|| {
+				static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+				let class = CLASS.get_or_init(|| {
+					let mut builder = ClassBuilder::new(c"KiteQuickLookSource", class!(NSObject))
+						.expect("the class is only registered here");
+					if let Some(protocol) = AnyProtocol::get(c"QLPreviewPanelDataSource") {
+						builder.add_protocol(protocol);
+					}
+					// SAFETY: the functions match the data source's two methods.
+					unsafe {
+						builder.add_method(
+							sel!(numberOfPreviewItemsInPreviewPanel:),
+							item_count as extern "C" fn(_, _, _) -> _,
+						);
+						builder.add_method(
+							sel!(previewPanel:previewItemAtIndex:),
+							item_at as extern "C" fn(_, _, _, _) -> _,
+						);
+					}
+					builder.register()
+				});
+				// SAFETY: a plain NSObject subclass.
+				unsafe {
+					let object: Allocated<AnyObject> = msg_send![*class, alloc];
+					msg_send![object, init]
+				}
+			})
+			.clone()
+	})
+}
+
+/// `-acceptsPreviewPanelControl:`: only while this module has files to show.
+extern "C" fn accepts(_: &AnyObject, _: Sel, _panel: *mut AnyObject) -> Bool {
+	Bool::new(ITEMS.with(|items| !items.borrow().is_empty()))
+}
+
+/// `-beginPreviewPanelControl:`: the panel is ours to fill.
+extern "C" fn begin(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
+	let source = source();
+	// SAFETY: the panel the system passes, and a data source that lives in SOURCE for the app's life.
+	unsafe {
+		let _: () = msg_send![panel, setDataSource: &*source];
+	}
+}
+
+/// `-endPreviewPanelControl:`.
+extern "C" fn end(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
+	// SAFETY: the panel the system passes.
+	unsafe {
+		let _: () = msg_send![panel, setDataSource: std::ptr::null_mut::<AnyObject>()];
+	}
+}
+
+/// Adds the controller's methods to `NSApplication`, once.
+fn install_controller() {
+	static INSTALLED: OnceLock<()> = OnceLock::new();
+	INSTALLED.get_or_init(|| {
+		let class = class!(NSApplication) as *const AnyClass as *mut AnyClass;
+		// `BOOL` is `bool` on Apple silicon and a signed char on Intel.
+		let returns_bool: &std::ffi::CStr = if cfg!(target_arch = "aarch64") { c"B@:@" } else { c"c@:@" };
+		type Takes = extern "C" fn(&AnyObject, Sel, *mut AnyObject);
+		type Answers = extern "C" fn(&AnyObject, Sel, *mut AnyObject) -> Bool;
+		// SAFETY: `Imp` is the untyped form of a method's function pointer; the runtime calls it with the arguments
+		// these functions take.
+		let accepts = unsafe { std::mem::transmute::<Answers, Imp>(accepts) };
+		// SAFETY: as above.
+		let begin = unsafe { std::mem::transmute::<Takes, Imp>(begin) };
+		// SAFETY: as above.
+		let end = unsafe { std::mem::transmute::<Takes, Imp>(end) };
+		let methods: [(Sel, Imp, *const c_char); 3] = [
+			(sel!(acceptsPreviewPanelControl:), accepts, returns_bool.as_ptr()),
+			(sel!(beginPreviewPanelControl:), begin, c"v@:@".as_ptr()),
+			(sel!(endPreviewPanelControl:), end, c"v@:@".as_ptr()),
+		];
+		for (name, imp, types) in methods {
+			// SAFETY: adds a method the class does not have (an existing one is left as it is); the types match.
+			unsafe {
+				objc2::ffi::class_addMethod(class, name, imp, types);
+			}
+		}
+	});
+}
+
+fn shared_panel() -> *mut AnyObject {
+	// SAFETY: a class method of Quartz's QLPreviewPanel, main thread.
+	unsafe { msg_send![class!(QLPreviewPanel), sharedPreviewPanel] }
+}
+
+/// Shows `files` in the Quick Look panel, starting at `index` (it moves to that file when the panel is open).
+/// Returns false when there is nothing to show.
+///
+/// # Safety
+/// Main thread only.
+pub unsafe fn show(files: &[PathBuf], index: usize) -> bool {
+	let urls: Vec<Retained<AnyObject>> = files.iter().filter_map(|path| ns_url(path)).collect();
+	if urls.is_empty() {
+		return false;
+	}
+	let index = index.min(urls.len() - 1) as isize;
+	install_controller();
+	ITEMS.with(|items| *items.borrow_mut() = urls);
+	let panel = shared_panel();
+	if panel.is_null() {
+		return false;
+	}
+	// SAFETY: the shared panel, on the main thread (the caller's promise).
+	unsafe {
+		let source: *mut AnyObject = msg_send![panel, dataSource];
+		if source.is_null() {
+			// No controller took it yet (the panel asks only when it opens): fill it here.
+			let ours = self::source();
+			let _: () = msg_send![panel, setDataSource: &*ours];
+		}
+		let _: () = msg_send![panel, reloadData];
+		let _: () = msg_send![panel, setCurrentPreviewItemIndex: index];
+		let visible: Bool = msg_send![panel, isVisible];
+		if !visible.as_bool() {
+			let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+		}
+	}
+	true
+}
+
+/// Whether the panel is on screen.
+///
+/// # Safety
+/// Main thread only.
+pub unsafe fn is_visible() -> bool {
+	// SAFETY: the shared panel exists once asked for; `+sharedPreviewPanelExists` avoids making it.
+	unsafe {
+		let exists: Bool = msg_send![class!(QLPreviewPanel), sharedPreviewPanelExists];
+		if !exists.as_bool() {
+			return false;
+		}
+		let visible: Bool = msg_send![shared_panel(), isVisible];
+		visible.as_bool()
+	}
+}
+
+/// Closes the panel when it is open.
+///
+/// # Safety
+/// Main thread only.
+pub unsafe fn close() {
+	// SAFETY: as in `is_visible`.
+	unsafe {
+		if is_visible() {
+			let _: () = msg_send![shared_panel(), orderOut: std::ptr::null_mut::<AnyObject>()];
+		}
+	}
+}

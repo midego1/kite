@@ -6,11 +6,15 @@
 //!
 //! The search is the fast query (newest matches first, words of two letters or more), which phase 2 builds on;
 //! `--ranked` also runs the spikes' bm25-ranked query for comparison (kind=headless-ranked, information only).
+//! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
+//! written back, so the database ends as it was.
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use kite_bench::results::{self, Verdict};
+use kite_core::jmap::EmailSummary;
 use kite_core::models::{Folder, ListScope};
 use kite_core::store::{SearchMode, Store};
 use kite_core::timing::{Metric, Span, TimingLog};
@@ -61,7 +65,7 @@ fn main() {
 		let span = Span::begin();
 		let store = Store::open(&path, true).expect("open");
 		let mailboxes = store.mailboxes().expect("mailboxes");
-		let ids = store.conversation_ids(ListScope { folder: Folder::Inbox, mailbox_key: None }).expect("ids");
+		let ids = store.conversation_ids(&ListScope::folder(Folder::Inbox, None)).expect("ids");
 		let rows = store.conversations(&ids[..ids.len().min(60)]).expect("rows");
 		let ms = span.elapsed_ms();
 		log.record(
@@ -84,7 +88,7 @@ fn main() {
 			let scopes = std::iter::once(None).chain(mailboxes.iter().map(|m| Some(m.key)));
 			for mailbox_key in scopes {
 				let span = Span::begin();
-				let ids = store.conversation_ids(ListScope { folder, mailbox_key }).expect("ids");
+				let ids = store.conversation_ids(&ListScope::folder(folder, mailbox_key)).expect("ids");
 				let rows = store.conversations(&ids[..ids.len().min(60)]).expect("rows");
 				log.record(
 					Metric::ViewSwitch,
@@ -97,7 +101,7 @@ fn main() {
 
 	// Opening conversations: 200 spread over the inbox, the thread read plus the native blocks (what a GPUI reader
 	// draws), and separately plus the HTML document (what the WKWebView reader loads).
-	let inbox = store.conversation_ids(ListScope { folder: Folder::Inbox, mailbox_key: None }).expect("ids");
+	let inbox = store.conversation_ids(&ListScope::folder(Folder::Inbox, None)).expect("ids");
 	let step = (inbox.len() / 200).max(1);
 	for _ in 0..rounds {
 		for id in inbox.iter().step_by(step).take(200) {
@@ -150,6 +154,8 @@ fn main() {
 		}
 	}
 
+	measure_delta(&path, rounds, &log);
+
 	println!();
 	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
 		eprintln!("Could not read {}: {error}", paths::timings().display());
@@ -172,6 +178,76 @@ fn main() {
 		if !failed.is_empty() {
 			eprintln!("\nOver budget:\n- {}", failed.join("\n- "));
 			std::process::exit(1);
+		}
+	}
+}
+
+/// 200 messages spread over the database, as the server would describe them after a change elsewhere (read and
+/// starred flipped, a quarter moved between Inbox and Archive), applied in one batch; then the original state applied
+/// back. Both count. Changes to the indexed text (subject, sender, preview) are rare in a delta and not part of it.
+fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
+	let writer = Store::open(path, false).expect("open for writing");
+	let targets = writer.targets().expect("targets");
+	let pending = HashSet::new();
+	for round in 0..5 * rounds {
+		let mut statement = writer
+			.conn
+			.prepare(
+				"SELECT m.id, m.thread_id, f.id, m.read, m.starred, m.from_name, m.from_addr, m.to_addr, m.counterpart,
+				   m.subject, m.received_at, m.snippet, m.has_attachment, m.size
+				 FROM message m JOIN folder f ON f.mailbox_key = m.mailbox_key AND f.list = m.folder
+				 WHERE m.key % 499 = ?1 LIMIT 200",
+			)
+			.expect("select");
+		let original: Vec<EmailSummary> = statement
+			.query_map([round as i64 % 499], |row| {
+				Ok(EmailSummary {
+					id: row.get(0)?,
+					thread_id: row.get(1)?,
+					mailbox_id: row.get(2)?,
+					seen: row.get(3)?,
+					flagged: row.get(4)?,
+					from_name: row.get(5)?,
+					from_addr: row.get(6)?,
+					to: row.get(7)?,
+					to_first: row.get(8)?,
+					subject: row.get(9)?,
+					received_at: row.get(10)?,
+					preview: row.get(11)?,
+					has_attachment: row.get(12)?,
+					size: row.get(13)?,
+				})
+			})
+			.expect("rows")
+			.collect::<Result<_, _>>()
+			.expect("rows");
+		let changed: Vec<EmailSummary> = original
+			.iter()
+			.cloned()
+			.enumerate()
+			.map(|(index, mut email)| {
+				email.seen = !email.seen;
+				email.flagged = !email.flagged;
+				// A quarter archived (or moved back to the Inbox), which moves their conversations between lists.
+				if index % 4 == 0
+					&& let Some(folder) = email.mailbox_id.take()
+				{
+					email.mailbox_id = Some(match folder.strip_suffix("~inbox") {
+						Some(mailbox) => format!("{mailbox}~archive"),
+						None => folder.replace("~archive", "~inbox"),
+					});
+				}
+				email
+			})
+			.collect();
+		for (batch, label) in [(&changed, "changed"), (&original, "restored")] {
+			let span = Span::begin();
+			let applied = writer.apply_summaries(batch, &targets, &pending).expect("apply");
+			log.record(
+				Metric::DeltaApply,
+				span.elapsed_ms(),
+				&format!("kind=headless;messages={};updated={};step={label}", batch.len(), applied.updated),
+			);
 		}
 	}
 }

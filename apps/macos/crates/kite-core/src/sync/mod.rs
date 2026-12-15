@@ -1,0 +1,1330 @@
+//! The sync engine (PLAN.md, sections 2.2 to 2.4). It runs on a thread of its own with its own write connection to
+//! the account's cache, takes commands from the UI over a channel and tells the UI what changed through a callback;
+//! the UI only ever reads the store. Nothing here waits on the UI, and the UI never waits on the network.
+//!
+//! - **First sync.** `Mailbox/get` of everything, then the newest 100 of every list (Inbox lists first) as
+//!   `Email/query` with a back-referenced `Email/get`, 16 lists per request, so the list paints after the first
+//!   request. Kite's JMAP Mailbox ids are only known after `Mailbox/get`, which is why this is two steps and not one.
+//! - **Backfill.** Older mail in pages of 200 per list until the offline window is filled: 5,000 messages or 90 days,
+//!   whichever holds more. Each page starts after the last message read (an anchor), so mail that leaves the list
+//!   above it cannot make a page skip any. Paused in Low Power Mode and on a low battery (the app sends [`SyncCommand::SetPaused`]).
+//! - **Bodies.** Fetched newest first, at most 50 or 8 MB of mail per request, the open conversation before
+//!   anything else. A request that is too large or too slow is asked for again in halves, and a single message that
+//!   still fails is marked unavailable, so background work never stalls on one batch.
+//! - **Changes.** Every poll asks `Email/changes` first. Kite answers `cannotCalculateChanges` until its change log
+//!   exists (B2), and then the revision fallback runs: the state string carries one revision per Kite mailbox, so
+//!   only the lists of mailboxes whose revision moved are read again, newest 200 each. Every message held here
+//!   beyond that window is then checked by id for where it is and its flags (`id`, `mailboxIds`, `keywords`, 200 per
+//!   get): not found means deleted, another list means moved (read in full), else its read and star are updated.
+//!   The Email state (for `Email/changes`) and the Mailbox state (for the revisions) are kept apart.
+//! - **The outbox.** A local change (marking read) is queued in the outbox database, then written here at once, and
+//!   sent as `Email/set`; until the server has confirmed it, a sync keeps the local state. A request that does not
+//!   get through (offline, a server error) never counts against an action; only a refusal of the action itself
+//!   does, with its own backoff.
+//! - **Other domains** (PLAN.md 7.7: calendar, drive) run as [`DomainSync`] tasks on this thread, with the same
+//!   client, token and outbox, after mail's urgent work. One request is out at a time per account, within the plan's
+//!   limit of four. A task's failure is its own: it backs off alone and mail goes on. A 401 that a fresh token does
+//!   not cure signs the whole account out (the outbox stays); a 403 `insufficient_scope` hides the module only when
+//!   the scope is its own; a 404 makes the engine read the JMAP session again before the task's next try.
+//! - **Answers.** A method error inside an HTTP 200 (Kite's `serverFail`), or an answer without the fields it must
+//!   carry, fails the step before the cache changes; only the errors the engine expects (`cannotCalculateChanges`,
+//!   `anchorNotFound`) are handled in place.
+
+pub mod apply;
+pub mod revision;
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+pub use apply::{Applied, SyncList, Target};
+
+use crate::account::{AuthError, Credentials};
+use crate::http::{HttpError, Transport};
+use crate::images;
+use crate::jmap::{
+	Answer, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError, JmapMailbox,
+	MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
+};
+use crate::oauth::ORGANIZE_SCOPE;
+use crate::outbox::{Action, MAIL_SEEN, Outbox};
+use crate::store::{OpenError, Store};
+
+/// The newest messages of a list the first request reads.
+pub const FIRST_PAGE: usize = 100;
+/// A backfill page.
+pub const PAGE: usize = 200;
+/// How many of a changed list's newest messages the revision fallback compares.
+pub const CHANGE_WINDOW: usize = 200;
+/// Bodies per request.
+pub const BODY_BATCH: usize = 50;
+/// The offline window, per list: this many messages or this many days, whichever holds more.
+pub const OFFLINE_MESSAGES: i64 = 5_000;
+pub const OFFLINE_DAYS: i64 = 90;
+/// Lists per request (two calls each, within Kite's 32 calls per request).
+pub const LISTS_PER_REQUEST: usize = 16;
+/// How often the server is asked for changes while nothing else asks.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_BACKOFF: Duration = Duration::from_secs(300);
+
+/// The Email state `Email/changes` starts from.
+const EMAIL_STATE: &str = "email_state";
+/// The Mailbox/get state: Kite's per-mailbox revisions, compared by the revision fallback.
+const MAILBOX_STATE: &str = "mailbox_state";
+/// The most mail (by the server's sizes) one body request asks for.
+pub const BODY_BYTES: i64 = 8 * 1024 * 1024;
+/// How long a domain task waits after its first failure (doubling, at most [`MAX_BACKOFF`]).
+const DOMAIN_BACKOFF: Duration = Duration::from_secs(5);
+
+/// What the UI asks the engine to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncCommand {
+	/// Ask the server for changes now (the person asked, the window came forward, the Mac woke): mail and every
+	/// domain task run as at a poll.
+	SyncNow,
+	/// A conversation was opened: fetch its bodies first, then inline its `cid:` images.
+	Open(i64),
+	/// Mark a conversation's messages read (the UI already shows them read).
+	MarkRead(i64),
+	/// Load a conversation's remote images through Kite's proxy.
+	LoadImages(i64),
+	/// Pause or resume background work (backfill and bodies); what the person asks for still runs.
+	SetPaused(bool),
+	/// A command for another domain's sync ([`DomainSync::name`]).
+	Domain {
+		domain: &'static str,
+		command: Value,
+	},
+	Shutdown,
+}
+
+/// What the engine tells the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncEvent {
+	Status(SyncStatus),
+	/// The store changed: read the list and counts again.
+	Changed,
+	/// The bodies of an opened conversation are in the store.
+	BodiesReady(i64),
+	/// Images of a conversation, by their source in the HTML, as `data:` URIs.
+	Images {
+		conversation_key: i64,
+		remote: bool,
+		images: HashMap<String, String>,
+		failed: usize,
+	},
+	/// The sign-in ended (revoked, expired): the account must sign in again. The engine has stopped.
+	SignedOut(String),
+	/// The engine could not start (its cache or outbox would not open) and has stopped; the account must be started
+	/// again once the cause is gone.
+	Stopped(String),
+	/// A domain task was refused for lack of its own scope (a 403 `insufficient_scope`): its module leaves the rail
+	/// until the next sign-in.
+	ModuleHidden(&'static str),
+	/// A domain's own data changed (its view and rail count read it again).
+	DomainChanged(&'static str),
+}
+
+/// What the status line says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncStatus {
+	/// A request is out.
+	pub syncing: bool,
+	/// Nothing has been synced yet.
+	pub first_sync: bool,
+	/// Why the last attempt failed, while it keeps failing.
+	pub offline: Option<String>,
+	/// When the server was last read completely (Unix seconds).
+	pub last_synced: Option<i64>,
+	/// Background work is paused (Low Power Mode, battery).
+	pub paused: bool,
+}
+
+/// What the engine needs to run.
+pub struct EngineConfig {
+	/// The Kite origin (`https://mail.example.com`).
+	pub server: String,
+	pub session_url: String,
+	pub database: PathBuf,
+	pub outbox: PathBuf,
+	pub transport: Arc<dyn Transport>,
+	pub credentials: Arc<dyn Credentials>,
+	pub poll_interval: Duration,
+	/// Never reach the server: only local changes (the demo account and the smoke run).
+	pub offline: bool,
+	/// The other domains' sync tasks (calendar, drive), run on this thread with the same client and outbox.
+	pub domains: Vec<Box<dyn DomainSync>>,
+}
+
+/// Another domain's sync (PLAN.md 7.7: calendar and drive): it runs on the engine's thread, with the engine's JMAP
+/// client (one token, one session) and the one outbox (its own `kind`s), after mail's urgent work and before mail's
+/// background work.
+pub trait DomainSync: Send {
+	/// Its name in logs, in [`SyncCommand::Domain`] and [`SyncEvent::ModuleHidden`], and its outbox domain (the
+	/// part of its action kinds before the dot).
+	fn name(&self) -> &'static str;
+	/// The prefix of its own scopes (`calendar:`): a 403 for a missing scope with this prefix hides the module, one
+	/// for any other scope (`mail:send` for an invitation) is the task's to handle.
+	fn scope_prefix(&self) -> &'static str;
+	/// Once, before its first step or command (read its state; its tables come with the shared migrations).
+	fn start(&mut self, _context: &mut DomainContext<'_>) -> Outcome<()> {
+		Ok(())
+	}
+	/// One unit of work, most urgent first. `context.due` is set once per poll (and when a sync is asked for).
+	/// False when there is nothing to do until then. An error backs this task off alone.
+	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool>;
+	/// A command the UI sent to this domain (an edit: write it locally and queue it in the outbox).
+	fn handle(&mut self, command: Value, context: &mut DomainContext<'_>) -> Outcome<()>;
+}
+
+/// What a domain task works with: the account's client, its cache's write connection (where the domain's tables
+/// are), the one outbox, and how to tell the UI.
+pub struct DomainContext<'a> {
+	/// None while there is no session (offline, the demo, before the first connect): work that needs the server
+	/// waits, local edits do not.
+	pub client: Option<&'a JmapClient>,
+	pub db: &'a rusqlite::Connection,
+	pub outbox: &'a Outbox,
+	pub notify: &'a Notify,
+	/// Background work waits (Low Power Mode, a low battery).
+	pub paused: bool,
+	/// The poll interval has passed, or a sync was asked for.
+	pub due: bool,
+	/// Unix seconds, for the outbox.
+	pub now: i64,
+}
+
+/// A domain task and how it is doing.
+struct Domain {
+	task: Box<dyn DomainSync>,
+	started: bool,
+	hidden: bool,
+	retry_at: Option<Instant>,
+	backoff: Duration,
+	/// The session was read again for this task's last 404.
+	session_reread: bool,
+	/// A poll came while the task was backing off: its next step is told it is due.
+	due: bool,
+}
+
+pub type Notify = Arc<dyn Fn(SyncEvent) + Send + Sync>;
+
+/// Why a step failed.
+#[derive(Debug)]
+pub enum SyncError {
+	Jmap(JmapError),
+	Store(rusqlite::Error),
+	Open(OpenError),
+}
+
+impl std::fmt::Display for SyncError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			SyncError::Jmap(error) => write!(f, "{error}"),
+			SyncError::Store(error) => write!(f, "the local store failed: {error}"),
+			SyncError::Open(error) => write!(f, "the local store could not be opened: {error}"),
+		}
+	}
+}
+
+impl std::error::Error for SyncError {}
+
+impl From<JmapError> for SyncError {
+	fn from(error: JmapError) -> Self {
+		SyncError::Jmap(error)
+	}
+}
+
+impl From<rusqlite::Error> for SyncError {
+	fn from(error: rusqlite::Error) -> Self {
+		SyncError::Store(error)
+	}
+}
+
+impl SyncError {
+	fn signed_out(&self) -> Option<String> {
+		match self {
+			SyncError::Jmap(JmapError::Auth(AuthError::SignedOut(detail))) => Some(detail.clone()),
+			SyncError::Jmap(JmapError::Status(401, detail)) => Some(detail.clone()),
+			_ => None,
+		}
+	}
+}
+
+pub type Outcome<T> = std::result::Result<T, SyncError>;
+
+/// The running engine, from the UI's side.
+pub struct SyncHandle {
+	commands: Sender<SyncCommand>,
+	thread: Option<JoinHandle<()>>,
+}
+
+impl SyncHandle {
+	pub fn send(&self, command: SyncCommand) {
+		let _ = self.commands.send(command);
+	}
+
+	/// A sender of commands for a view that outlives no account (each view of an account holds one).
+	pub fn sender(&self) -> Sender<SyncCommand> {
+		self.commands.clone()
+	}
+
+	/// Stops the engine and waits for it (at most one request's timeout).
+	pub fn stop(mut self) {
+		let _ = self.commands.send(SyncCommand::Shutdown);
+		if let Some(thread) = self.thread.take() {
+			let _ = thread.join();
+		}
+	}
+}
+
+impl Drop for SyncHandle {
+	fn drop(&mut self) {
+		// Never wait here: the UI may be dropping it. The thread ends after its current request.
+		let _ = self.commands.send(SyncCommand::Shutdown);
+	}
+}
+
+/// Starts the engine on a thread of its own.
+pub fn spawn(config: EngineConfig, notify: Notify) -> std::io::Result<SyncHandle> {
+	let (commands, receiver) = mpsc::channel();
+	let thread = std::thread::Builder::new().name("kite-sync".into()).spawn(move || {
+		// A panic here must not leave the account looking alive with nothing syncing it: it is reported like a
+		// failure to start, and the app starts the account again later.
+		let run =
+			std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match Engine::open(config, notify.clone()) {
+				Ok(mut engine) => engine.run(&receiver),
+				Err(error) => notify(SyncEvent::Stopped(error.to_string())),
+			}));
+		if let Err(panic) = run {
+			let detail = panic
+				.downcast_ref::<&str>()
+				.map(|text| text.to_string())
+				.or_else(|| panic.downcast_ref::<String>().cloned())
+				.unwrap_or_default();
+			notify(SyncEvent::Stopped(format!("the sync stopped unexpectedly {detail}").trim_end().to_string()));
+		}
+	})?;
+	Ok(SyncHandle { commands, thread: Some(thread) })
+}
+
+fn now() -> i64 {
+	std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// One list's page as the server gave it.
+struct Page {
+	list: SyncList,
+	ids: Vec<String>,
+	emails: Vec<EmailSummary>,
+}
+
+/// Where a page starts.
+enum Start {
+	Position(usize),
+	/// After this message (an `Email/query` anchor).
+	After(String),
+}
+
+enum PageResult {
+	Page(Page),
+	/// The anchor is no longer in the list (deleted or moved).
+	AnchorGone(SyncList),
+}
+
+impl PageResult {
+	fn pages(results: Vec<PageResult>) -> Vec<Page> {
+		results
+			.into_iter()
+			.filter_map(|result| match result {
+				PageResult::Page(page) => Some(page),
+				PageResult::AnchorGone(_) => None,
+			})
+			.collect()
+	}
+}
+
+pub struct Engine {
+	config: EngineConfig,
+	notify: Notify,
+	store: Store,
+	outbox: Outbox,
+	client: Option<JmapClient>,
+	can_organize: bool,
+	paused: bool,
+	sync_due: bool,
+	next_poll: Instant,
+	backoff: Duration,
+	/// Single messages whose body request timed out once: a second time marks the body unavailable.
+	body_timeouts: HashSet<String>,
+	opened: VecDeque<i64>,
+	remote_images: VecDeque<i64>,
+	domains: Vec<Domain>,
+	status: SyncStatus,
+	stop: bool,
+}
+
+impl Engine {
+	pub fn open(mut config: EngineConfig, notify: Notify) -> Outcome<Engine> {
+		let store = Store::open_cache(&config.database).map_err(SyncError::Open)?;
+		let outbox = Outbox::open(&config.outbox)?;
+		let first_sync = store.sync_value(MAILBOX_STATE)?.is_none() || store.sync_value(EMAIL_STATE)?.is_none();
+		let domains = std::mem::take(&mut config.domains)
+			.into_iter()
+			.map(|task| Domain {
+				task,
+				started: false,
+				hidden: false,
+				retry_at: None,
+				backoff: DOMAIN_BACKOFF,
+				session_reread: false,
+				due: false,
+			})
+			.collect();
+		let last_synced = store.sync_value("last_synced")?.and_then(|value| value.parse().ok());
+		Ok(Engine {
+			config,
+			notify,
+			store,
+			outbox,
+			client: None,
+			can_organize: false,
+			paused: false,
+			sync_due: true,
+			next_poll: Instant::now(),
+			backoff: Duration::from_secs(5),
+			body_timeouts: HashSet::new(),
+			opened: VecDeque::new(),
+			remote_images: VecDeque::new(),
+			domains,
+			status: SyncStatus { first_sync, last_synced, ..SyncStatus::default() },
+			stop: false,
+		})
+	}
+
+	pub fn store(&self) -> &Store {
+		&self.store
+	}
+
+	fn set_status(&mut self, change: impl FnOnce(&mut SyncStatus)) {
+		let before = self.status.clone();
+		change(&mut self.status);
+		if self.status != before {
+			(self.notify)(SyncEvent::Status(self.status.clone()));
+		}
+	}
+
+	pub fn run(&mut self, commands: &Receiver<SyncCommand>) {
+		while !self.stop {
+			while let Ok(command) = commands.try_recv() {
+				self.handle(command);
+			}
+			if self.stop {
+				break;
+			}
+			match self.step() {
+				Ok(true) => continue,
+				Ok(false) => {}
+				Err(error) => {
+					if let Some(detail) = error.signed_out() {
+						(self.notify)(SyncEvent::SignedOut(detail));
+						return;
+					}
+					self.client = None;
+					let message = error.to_string();
+					self.set_status(|status| {
+						status.syncing = false;
+						status.offline = Some(message);
+					});
+					self.next_poll = Instant::now() + self.backoff;
+					self.sync_due = true;
+					self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+				}
+			}
+			if self.config.offline {
+				// Nothing to poll: sleep until the UI asks for something (or the channel closes).
+				match commands.recv() {
+					Ok(command) => self.handle(command),
+					Err(_) => self.stop = true,
+				}
+				continue;
+			}
+			let wake = self.next_wake();
+			let wait = wake.saturating_duration_since(Instant::now());
+			match commands.recv_timeout(wait) {
+				Ok(command) => self.handle(command),
+				Err(RecvTimeoutError::Timeout) if Instant::now() >= self.next_poll => self.sync_due = true,
+				Err(RecvTimeoutError::Timeout) => {}
+				Err(RecvTimeoutError::Disconnected) => self.stop = true,
+			}
+		}
+	}
+
+	pub fn handle(&mut self, command: SyncCommand) {
+		match command {
+			SyncCommand::SyncNow => {
+				self.sync_due = true;
+				self.next_poll = Instant::now();
+				for domain in &mut self.domains {
+					domain.retry_at = None;
+				}
+			}
+			SyncCommand::Open(key) => {
+				self.opened.retain(|other| *other != key);
+				self.opened.push_front(key);
+			}
+			SyncCommand::MarkRead(key) => {
+				if let Err(error) = self.mark_read(key) {
+					eprintln!("kite-sync: marking read failed: {error}");
+				}
+			}
+			SyncCommand::LoadImages(key) => {
+				if !self.remote_images.contains(&key) {
+					self.remote_images.push_back(key);
+				}
+			}
+			SyncCommand::SetPaused(paused) => {
+				self.paused = paused;
+				self.set_status(|status| status.paused = paused);
+			}
+			SyncCommand::Domain { domain, command } => {
+				let now = now();
+				let Some(state) = self.domains.iter_mut().find(|state| state.task.name() == domain) else { return };
+				let mut context = DomainContext {
+					client: self.client.as_ref(),
+					db: &self.store.conn,
+					outbox: &self.outbox,
+					notify: &self.notify,
+					paused: self.paused,
+					due: false,
+					now,
+				};
+				let result = (|| {
+					if !state.started {
+						state.task.start(&mut context)?;
+						state.started = true;
+					}
+					state.task.handle(command, &mut context)
+				})();
+				if let Err(error) = result {
+					eprintln!("kite-sync: {domain}: {error}");
+				}
+			}
+			SyncCommand::Shutdown => self.stop = true,
+		}
+	}
+
+	/// One unit of work, most urgent first. False when there is nothing to do until the next poll.
+	pub fn step(&mut self) -> Outcome<bool> {
+		if self.config.offline {
+			// Everything is local: what was opened is there, and remote images have nowhere to come from.
+			if let Some(key) = self.opened.pop_front() {
+				(self.notify)(SyncEvent::BodiesReady(key));
+				return Ok(true);
+			}
+			if let Some(key) = self.remote_images.pop_front() {
+				let images = HashMap::new();
+				(self.notify)(SyncEvent::Images { conversation_key: key, remote: true, images, failed: 0 });
+				return Ok(true);
+			}
+			return self.step_domains(false);
+		}
+		if self.client.is_none() {
+			self.connect()?;
+		}
+		if self.sync_due && Instant::now() >= self.next_poll {
+			self.sync()?;
+			return Ok(true);
+		}
+		if self.flush_outbox()? {
+			return Ok(true);
+		}
+		if let Some(key) = self.opened.pop_front() {
+			self.open_conversation(key)?;
+			return Ok(true);
+		}
+		if let Some(key) = self.remote_images.pop_front() {
+			self.load_images(key, true)?;
+			return Ok(true);
+		}
+		if self.step_domains(false)? {
+			return Ok(true);
+		}
+		if self.paused {
+			return Ok(false);
+		}
+		if self.backfill()? {
+			return Ok(true);
+		}
+		let waiting = self.store.messages_without_body_sized(BODY_BATCH as i64)?;
+		if !waiting.is_empty() {
+			// The newest first, up to BODY_BYTES of mail (always at least one message).
+			let mut bytes = 0;
+			let ids: Vec<String> = waiting
+				.into_iter()
+				.enumerate()
+				.take_while(|(index, (_, size))| {
+					bytes += size.max(&0);
+					*index == 0 || bytes <= BODY_BYTES
+				})
+				.map(|(_, (id, _))| id)
+				.collect();
+			self.fetch_bodies(&ids)?;
+			return Ok(true);
+		}
+		Ok(false)
+	}
+
+	/// When the loop must look again without a command: the next poll, a domain's retry, or an outbox action
+	/// coming due (a postponed or refused one).
+	fn next_wake(&self) -> Instant {
+		let mut wake = self.next_poll;
+		let instant = Instant::now();
+		let seconds = now();
+		let mut domains = vec!["mail"];
+		for domain in &self.domains {
+			if domain.hidden {
+				continue;
+			}
+			if let Some(at) = domain.retry_at {
+				wake = wake.min(at);
+			}
+			domains.push(domain.task.name());
+		}
+		for domain in domains {
+			// Only a moment still to come: one already due was offered to the step just now, which had no use for it.
+			if let Ok(Some(due)) = self.outbox.next_due(domain)
+				&& due > seconds
+			{
+				wake = wake.min(instant + Duration::from_secs((due - seconds) as u64));
+			}
+		}
+		wake
+	}
+
+	/// Runs the other domains' tasks: one step of the first that has work (`due` false), or a step of each (`due`,
+	/// at a poll). True when one did work.
+	///
+	/// A task's error is its own: it backs off alone and mail goes on, except a sign-out, which is the whole
+	/// account's. A 403 for a missing scope of the task's own hides it for this sign-in; a 404 reads the JMAP
+	/// session again (the routes may have moved) before the task's next try.
+	fn step_domains(&mut self, due: bool) -> Outcome<bool> {
+		let mut worked = false;
+		let mut reread_session = false;
+		let instant = Instant::now();
+		for index in 0..self.domains.len() {
+			let domain = &mut self.domains[index];
+			if domain.hidden {
+				continue;
+			}
+			// A poll is owed to a task that was backing off until it gets one.
+			domain.due |= due;
+			if domain.retry_at.is_some_and(|at| instant < at) {
+				continue;
+			}
+			let mut context = DomainContext {
+				client: self.client.as_ref(),
+				db: &self.store.conn,
+				outbox: &self.outbox,
+				notify: &self.notify,
+				paused: self.paused,
+				due: domain.due,
+				now: now(),
+			};
+			let result = (|| {
+				if !domain.started {
+					domain.task.start(&mut context)?;
+					domain.started = true;
+				}
+				domain.task.step(&mut context)
+			})();
+			match result {
+				Ok(did) => {
+					domain.due = false;
+					domain.retry_at = None;
+					domain.backoff = DOMAIN_BACKOFF;
+					domain.session_reread = false;
+					worked |= did;
+					if did && !due {
+						break;
+					}
+				}
+				Err(error) if error.signed_out().is_some() => return Err(error),
+				Err(SyncError::Jmap(JmapError::InsufficientScope(scopes)))
+					if scopes.iter().any(|scope| scope.starts_with(domain.task.scope_prefix())) =>
+				{
+					eprintln!("kite-sync: {} hidden: missing {}", domain.task.name(), scopes.join(" "));
+					domain.hidden = true;
+					(self.notify)(SyncEvent::ModuleHidden(domain.task.name()));
+				}
+				Err(SyncError::Jmap(JmapError::Status(404, _))) if !domain.session_reread => {
+					domain.session_reread = true;
+					reread_session = true;
+				}
+				Err(error) => {
+					eprintln!("kite-sync: {}: {error}", domain.task.name());
+					domain.retry_at = Some(instant + domain.backoff);
+					domain.backoff = (domain.backoff * 2).min(MAX_BACKOFF);
+				}
+			}
+		}
+		if reread_session && !self.config.offline {
+			// The next step connects again, which reads the session before anything else is sent.
+			self.client = None;
+		}
+		Ok(worked)
+	}
+
+	fn client(&self) -> &JmapClient {
+		self.client.as_ref().expect("connected before use")
+	}
+
+	fn connect(&mut self) -> Outcome<()> {
+		self.set_status(|status| status.syncing = true);
+		let client = JmapClient::connect(
+			self.config.transport.clone(),
+			self.config.credentials.clone(),
+			&self.config.session_url,
+		)?;
+		self.store.save_account(&self.config.server, &client.session)?;
+		self.can_organize =
+			!client.session.read_only && self.config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
+		self.client = Some(client);
+		Ok(())
+	}
+
+	fn lists_per_request(&self) -> usize {
+		(self.client().session.max_calls / 2).clamp(1, LISTS_PER_REQUEST)
+	}
+
+	/// Reads every JMAP Mailbox: the mailboxes, the Mailbox state they were read at, and the Email state then.
+	fn read_mailboxes(&self) -> Outcome<Mailboxes> {
+		let answers = self.client().call(mailbox_calls())?;
+		Mailboxes::from_answers(&answers)
+	}
+
+	/// Reads pages of lists (`(list, start, limit)`), as many lists per request as allowed, and hands each
+	/// request's pages to `each` as they arrive. A method error fails the step before anything of that request is
+	/// applied, so the engine backs off and its next attempt starts with a sync (which drops a folder that went
+	/// away: Kite answers `invalidArguments` for it). Only a gone anchor is about the page alone
+	/// ([`PageResult::AnchorGone`]).
+	fn read_pages(
+		&mut self,
+		requests: Vec<(SyncList, Start, usize)>,
+		mut each: impl FnMut(&mut Engine, Vec<PageResult>) -> Outcome<()>,
+	) -> Outcome<()> {
+		let per_request = self.lists_per_request();
+		let mut requests = requests.into_iter().peekable();
+		while requests.peek().is_some() {
+			let chunk: Vec<(SyncList, Start, usize)> = requests.by_ref().take(per_request).collect();
+			let mut calls = Vec::with_capacity(chunk.len() * 2);
+			for (index, (list, start, limit)) in chunk.iter().enumerate() {
+				let query = format!("q{index}");
+				let mut args = json!({
+					"filter": { "inMailbox": list.id },
+					"sort": [{ "property": "receivedAt", "isAscending": false }],
+					"limit": limit,
+				});
+				match start {
+					Start::Position(position) => args["position"] = json!(position),
+					// The page after a message this list already holds: deletions further up cannot shift it.
+					Start::After(id) => {
+						args["anchor"] = json!(id);
+						args["anchorOffset"] = json!(1);
+					}
+				}
+				calls.push(Call::new("Email/query", args, query.clone()));
+				calls.push(Call::new(
+					"Email/get",
+					json!({ "#ids": result_ids(&query, "Email/query"), "properties": SUMMARY_PROPERTIES }),
+					format!("g{index}"),
+				));
+			}
+			let answers = self.client().call(calls)?;
+			let mut pages = Vec::with_capacity(chunk.len());
+			for (index, (list, _, _)) in chunk.into_iter().enumerate() {
+				let query = match method_answer(&answers, &format!("q{index}"), "Email/query")? {
+					Ok(query) => query,
+					Err(kind) if kind == "anchorNotFound" => {
+						pages.push(PageResult::AnchorGone(list));
+						continue;
+					}
+					Err(kind) => return Err(method_failed("Email/query", &kind)),
+				};
+				if query.args.get("ids").is_none_or(|ids| !ids.is_array()) {
+					return Err(protocol("Email/query answered without ids".into()));
+				}
+				let get = expect_method(&answers, &format!("g{index}"), "Email/get", &["list"])?;
+				pages.push(PageResult::Page(Page {
+					list,
+					ids: query.strings("ids"),
+					emails: get.list().iter().filter_map(EmailSummary::parse).collect(),
+				}));
+			}
+			each(self, pages)?;
+		}
+		Ok(())
+	}
+
+	fn apply_pages(&mut self, pages: &[Page]) -> Outcome<()> {
+		let targets = self.store.targets()?;
+		let pending = self.outbox.pending_entities(MAIL_SEEN)?;
+		let emails: Vec<EmailSummary> = pages.iter().flat_map(|page| page.emails.iter().cloned()).collect();
+		self.store.apply_summaries(&emails, &targets, &pending)?;
+		Ok(())
+	}
+
+	/// The first sync, or the changes since the last one.
+	pub fn sync(&mut self) -> Outcome<()> {
+		self.set_status(|status| status.syncing = true);
+		if self.store.sync_value(MAILBOX_STATE)?.is_none() || self.store.sync_value(EMAIL_STATE)?.is_none() {
+			self.first_sync()?;
+		} else {
+			self.changes()?;
+		}
+		self.step_domains(true)?;
+		self.sync_due = false;
+		self.backoff = Duration::from_secs(5);
+		self.next_poll = Instant::now() + self.config.poll_interval;
+		let synced = now();
+		self.store.set_sync_value("last_synced", &synced.to_string())?;
+		self.set_status(|status| {
+			status.syncing = false;
+			status.first_sync = false;
+			status.offline = None;
+			status.last_synced = Some(synced);
+		});
+		Ok(())
+	}
+
+	fn first_sync(&mut self) -> Outcome<()> {
+		self.set_status(|status| status.first_sync = true);
+		let read = self.read_mailboxes()?;
+		self.store.apply_mailboxes(&read.mailboxes)?;
+		(self.notify)(SyncEvent::Changed);
+		let requests =
+			self.store.sync_lists()?.into_iter().map(|list| (list, Start::Position(0), FIRST_PAGE)).collect();
+		self.read_pages(requests, |engine, results| {
+			let pages = PageResult::pages(results);
+			engine.apply_pages(&pages)?;
+			for page in &pages {
+				engine.store.set_list_progress(
+					&page.list.id,
+					page.ids.len() as i64,
+					page.ids.last().map(String::as_str),
+					page.ids.len() < FIRST_PAGE,
+				)?;
+			}
+			(engine.notify)(SyncEvent::Changed);
+			Ok(())
+		})?;
+		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
+		self.store.set_sync_value(MAILBOX_STATE, &read.mailbox_state)?;
+		Ok(())
+	}
+
+	/// `Email/changes` when the server keeps a change log; the revision fallback otherwise.
+	fn changes(&mut self) -> Outcome<()> {
+		let email_state = self.store.sync_value(EMAIL_STATE)?.unwrap_or_default();
+		let mailbox_state = self.store.sync_value(MAILBOX_STATE)?.unwrap_or_default();
+		let mut calls = vec![Call::new("Email/changes", json!({ "sinceState": email_state, "maxChanges": 500 }), "c")];
+		calls.extend(mailbox_calls());
+		let answers = self.client().call(calls)?;
+		let read = Mailboxes::from_answers(&answers)?;
+		match method_answer(&answers, "c", "Email/changes")? {
+			Ok(changes) => {
+				check_fields(changes, "Email/changes", CHANGES_FIELDS)?;
+				self.apply_change_log(changes, &read)?;
+			}
+			Err(kind) if kind == "cannotCalculateChanges" => self.revision_fallback(&mailbox_state, &read)?,
+			Err(kind) => return Err(method_failed("Email/changes", &kind)),
+		}
+		self.store.set_sync_value(MAILBOX_STATE, &read.mailbox_state)?;
+		Ok(())
+	}
+
+	/// The change log's answer (B2): get what was created or updated, delete what was destroyed.
+	fn apply_change_log(&mut self, first: &Answer, read: &Mailboxes) -> Outcome<()> {
+		self.store.apply_mailboxes(&read.mailboxes)?;
+		let mut answer = first.clone();
+		loop {
+			let mut ids = answer.strings("created");
+			ids.extend(answer.strings("updated"));
+			let destroyed = answer.strings("destroyed");
+			self.get_and_apply(&ids)?;
+			self.store.remove_messages(&destroyed)?;
+			let new_state = answer.text("newState").unwrap_or_default().to_string();
+			self.store.set_sync_value(EMAIL_STATE, &new_state)?;
+			if answer.args.get("hasMoreChanges").and_then(Value::as_bool) != Some(true) {
+				break;
+			}
+			let answers = self.client().call(vec![Call::new(
+				"Email/changes",
+				json!({ "sinceState": new_state, "maxChanges": 500 }),
+				"c",
+			)])?;
+			answer = match method_answer(&answers, "c", "Email/changes")? {
+				Ok(answer) => {
+					check_fields(answer, "Email/changes", CHANGES_FIELDS)?;
+					answer.clone()
+				}
+				// The log no longer reaches back far enough: read the changed lists again.
+				Err(kind) if kind == "cannotCalculateChanges" => {
+					return self.revision_fallback("", read);
+				}
+				Err(kind) => return Err(method_failed("Email/changes", &kind)),
+			};
+		}
+		(self.notify)(SyncEvent::Changed);
+		Ok(())
+	}
+
+	/// PLAN.md 2.3: compare the per-mailbox revisions, read the newest window of each changed mailbox's lists again,
+	/// and check every message held here beyond it (where it is, its flags), so nothing outside the window stays
+	/// stale (M5).
+	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<()> {
+		let mailboxes = &read.mailboxes;
+		let all = mailboxes.iter().filter(|mailbox| mailbox.parent_id.is_none()).map(|mailbox| mailbox.id.clone());
+		let change = revision::compare(old_state, &read.mailbox_state, all.collect::<Vec<_>>().into_iter());
+		if change.is_empty() {
+			self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
+			return Ok(());
+		}
+		self.store.apply_mailboxes(mailboxes)?;
+		let ids_by_key: HashMap<i64, String> =
+			self.store.mailboxes()?.into_iter().map(|mailbox| (mailbox.key, mailbox.id)).collect();
+		let changed: BTreeSet<String> = change.changed;
+		let requests: Vec<(SyncList, Start, usize)> = self
+			.store
+			.sync_lists()?
+			.into_iter()
+			.filter(|list| ids_by_key.get(&list.mailbox_key).is_some_and(|id| changed.contains(id)))
+			.map(|list| (list, Start::Position(0), CHANGE_WINDOW))
+			.collect();
+		let mut beyond: Vec<String> = Vec::new();
+		self.read_pages(requests, |engine, results| {
+			let pages = PageResult::pages(results);
+			engine.apply_pages(&pages)?;
+			for page in &pages {
+				let window: HashSet<&str> = page.ids.iter().map(String::as_str).collect();
+				for id in engine.store.list_message_ids(page.list.mailbox_key, &page.list.list, None)? {
+					if !window.contains(id.as_str()) {
+						beyond.push(id);
+					}
+				}
+				if page.list.fetched == 0 {
+					// A list that is new here (a new mailbox or folder): its first page is read.
+					engine.store.set_list_progress(
+						&page.list.id,
+						page.ids.len() as i64,
+						page.ids.last().map(String::as_str),
+						page.ids.len() < CHANGE_WINDOW,
+					)?;
+				}
+			}
+			Ok(())
+		})?;
+		self.reconcile(&beyond)?;
+		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
+		(self.notify)(SyncEvent::Changed);
+		Ok(())
+	}
+
+	/// Checks messages held here by id for where they are and their flags (`id`, `mailboxIds`, `keywords`): as many
+	/// gets per request as the session allows. Not found means deleted; another list means moved (read in full);
+	/// otherwise the read mark (unless one waits in the outbox) and the star are the server's.
+	fn reconcile(&mut self, ids: &[String]) -> Outcome<()> {
+		let per_get = self.client().session.max_objects_in_get.max(1);
+		let per_request = self.client().session.max_calls.max(1);
+		let chunks: Vec<&[String]> = ids.chunks(per_get).collect();
+		for group in chunks.chunks(per_request) {
+			let calls = group
+				.iter()
+				.enumerate()
+				.map(|(index, chunk)| {
+					Call::new("Email/get", json!({ "ids": chunk, "properties": FLAG_PROPERTIES }), format!("f{index}"))
+				})
+				.collect();
+			let answers = self.client().call(calls)?;
+			let mut flags = Vec::new();
+			let mut gone = Vec::new();
+			for index in 0..group.len() {
+				let answer = expect_method(&answers, &format!("f{index}"), "Email/get", &["list"])?;
+				flags.extend(answer.list().iter().filter_map(EmailFlags::parse));
+				gone.extend(answer.strings("notFound"));
+			}
+			let targets = self.store.targets()?;
+			let pending = self.outbox.pending_entities(MAIL_SEEN)?;
+			let (moved, elsewhere) = self.store.apply_flags(&flags, &targets, &pending)?;
+			gone.extend(elsewhere);
+			self.store.remove_messages(&gone)?;
+			self.get_and_apply(&moved)?;
+		}
+		Ok(())
+	}
+
+	/// Gets messages by id and applies them: found ones where they are now, the rest removed (deleted, or moved
+	/// where this account cannot see them).
+	fn get_and_apply(&mut self, ids: &[String]) -> Outcome<()> {
+		let per_get = self.client().session.max_objects_in_get.max(1);
+		for chunk in ids.chunks(per_get) {
+			let answers = self.client().call(vec![Call::new(
+				"Email/get",
+				json!({ "ids": chunk, "properties": SUMMARY_PROPERTIES }),
+				"g",
+			)])?;
+			let answer = expect_method(&answers, "g", "Email/get", &["list"])?;
+			let emails: Vec<EmailSummary> = answer.list().iter().filter_map(EmailSummary::parse).collect();
+			let targets = self.store.targets()?;
+			let pending = self.outbox.pending_entities(MAIL_SEEN)?;
+			self.store.apply_summaries(&emails, &targets, &pending)?;
+			let mut gone = answer.strings("notFound");
+			gone.extend(
+				emails
+					.iter()
+					.filter(|email| email.mailbox_id.as_ref().is_none_or(|id| !targets.contains_key(id)))
+					.map(|email| email.id.clone()),
+			);
+			self.store.remove_messages(&gone)?;
+		}
+		Ok(())
+	}
+
+	/// Reads one page further back in the lists whose offline window is not filled. False when every list is.
+	///
+	/// A page starts after the last message the list read (an anchor), so mail deleted or moved further up cannot
+	/// shift it past messages not read yet. When that message itself is gone, the list starts over from the newest:
+	/// what is here already is only read again, never skipped.
+	fn backfill(&mut self) -> Outcome<bool> {
+		let open: Vec<SyncList> = self.store.sync_lists()?.into_iter().filter(|list| !list.complete).collect();
+		if open.is_empty() {
+			return Ok(false);
+		}
+		let per_request = self.lists_per_request();
+		let requests: Vec<(SyncList, Start, usize)> = open
+			.into_iter()
+			.take(per_request)
+			.map(|list| {
+				let start = match &list.last {
+					Some(id) if list.fetched > 0 => Start::After(id.clone()),
+					_ => Start::Position(0),
+				};
+				(list, start, PAGE)
+			})
+			.collect();
+		let horizon = now() - OFFLINE_DAYS * 86_400;
+		self.read_pages(requests, |engine, results| {
+			let mut pages = Vec::with_capacity(results.len());
+			for result in results {
+				match result {
+					PageResult::Page(page) => pages.push(page),
+					PageResult::AnchorGone(list) => engine.store.set_list_progress(&list.id, 0, None, false)?,
+				}
+			}
+			engine.apply_pages(&pages)?;
+			for page in &pages {
+				let held = engine.store.list_message_count(page.list.mailbox_key, &page.list.list)?;
+				let oldest = page.emails.iter().map(|email| email.received_at).min().unwrap_or(i64::MIN);
+				let complete = page.ids.len() < PAGE || (held >= OFFLINE_MESSAGES && oldest < horizon);
+				let last = page.ids.last().or(page.list.last.as_ref()).map(String::as_str);
+				engine.store.set_list_progress(
+					&page.list.id,
+					page.list.fetched + page.ids.len() as i64,
+					last,
+					complete,
+				)?;
+			}
+			(engine.notify)(SyncEvent::Changed);
+			Ok(())
+		})?;
+		Ok(true)
+	}
+
+	fn fetch_bodies(&mut self, ids: &[String]) -> Outcome<()> {
+		for chunk in ids.chunks(BODY_BATCH) {
+			self.fetch_body_batch(chunk)?;
+		}
+		Ok(())
+	}
+
+	/// One `Email/get` of bodies. An answer larger than the app reads, or one that does not come in time, is asked
+	/// for again in halves. A single message that is still too large is marked unavailable at once, one that times
+	/// out alone the second time, so background fetching never stalls on one message (and a dropped connection,
+	/// which fails the halves too, does not mark a whole batch).
+	fn fetch_body_batch(&mut self, ids: &[String]) -> Outcome<()> {
+		let answers = match self.client().call(vec![Call::new("Email/get", body_get_args(json!(ids)), "b")]) {
+			Ok(answers) => answers,
+			Err(JmapError::Http(HttpError::TooLarge(_) | HttpError::Timeout(_))) if ids.len() > 1 => {
+				let (first, second) = ids.split_at(ids.len() / 2);
+				self.fetch_body_batch(first)?;
+				return self.fetch_body_batch(second);
+			}
+			Err(JmapError::Http(HttpError::TooLarge(_))) => {
+				self.store.mark_bodies_unavailable(ids)?;
+				return Ok(());
+			}
+			Err(error @ JmapError::Http(HttpError::Timeout(_))) => {
+				if self.body_timeouts.remove(&ids[0]) {
+					self.store.mark_bodies_unavailable(ids)?;
+					return Ok(());
+				}
+				self.body_timeouts.insert(ids[0].clone());
+				return Err(error.into());
+			}
+			Err(error) => return Err(error.into()),
+		};
+		let answer = expect_method(&answers, "b", "Email/get", &["list"])?;
+		let bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
+		let not_found = answer.strings("notFound");
+		self.store.apply_bodies(&bodies)?;
+		self.store.remove_messages(&not_found)?;
+		let answered: HashSet<&str> =
+			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
+		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
+		self.store.mark_bodies_unavailable(&unanswered)?;
+		Ok(())
+	}
+
+	fn open_conversation(&mut self, key: i64) -> Outcome<()> {
+		let ids = self.store.conversation_messages_without_body(&[key])?;
+		if !ids.is_empty() {
+			self.fetch_bodies(&ids)?;
+		}
+		(self.notify)(SyncEvent::BodiesReady(key));
+		self.load_images(key, false)
+	}
+
+	/// Inlines a conversation's `cid:` images (`remote` false) or remote images (`remote` true).
+	pub fn load_images(&mut self, key: i64, remote: bool) -> Outcome<()> {
+		let mut found = HashMap::new();
+		let mut failed = 0;
+		let mut budget = images::MAX_CONVERSATION_IMAGE_BYTES;
+		for message in self.store.thread(key)? {
+			let Some(html) = message.html.as_deref() else { continue };
+			let wanted: Vec<(String, Option<(String, &'static str)>)> = if remote {
+				images::remote_sources(html).into_iter().map(|source| (source, None)).collect()
+			} else {
+				let attachments = self.store.attachments(message.key)?;
+				images::cid_sources(html)
+					.into_iter()
+					.map(|(source, cid)| {
+						// Kite answers a download with the type it was asked for, and only image types become a
+						// `data:` URI, so a part that is not an image is not fetched at all.
+						let blob = attachments
+							.iter()
+							.find(|file| file.cid.as_deref() == Some(cid.as_str()))
+							.and_then(|file| Some((file.blob_id.clone(), images::image_type(&file.content_type)?)));
+						(source, blob)
+					})
+					.collect()
+			};
+			for (source, blob) in wanted {
+				if found.contains_key(&source) {
+					continue;
+				}
+				let fetched = match (remote, blob) {
+					(true, _) => self.client().get_bytes(&images::proxy_url(&self.config.server, &message.id, &source)),
+					(false, Some((blob, content_type))) => {
+						let url = self.client().session.blob_url(&blob, "image", content_type);
+						self.client().get_bytes(&url)
+					}
+					(false, None) => {
+						failed += 1;
+						continue;
+					}
+				};
+				match fetched {
+					Ok((bytes, content_type)) => match images::data_uri(&bytes, &content_type) {
+						Some(uri) if uri.len() <= budget => {
+							budget -= uri.len();
+							found.insert(source, uri);
+						}
+						_ => failed += 1,
+					},
+					Err(error @ JmapError::Auth(_)) => return Err(error.into()),
+					Err(_) => failed += 1,
+				}
+			}
+		}
+		if remote || !found.is_empty() || failed > 0 {
+			(self.notify)(SyncEvent::Images { conversation_key: key, remote, images: found, failed });
+		}
+		Ok(())
+	}
+
+	/// Marks a conversation read here and queues it for the server (only with `mail:organize` on a writable
+	/// session; without, nothing changes, since the server would undo it).
+	pub fn mark_read(&mut self, key: i64) -> Outcome<()> {
+		if self.client.is_some() && !self.can_organize {
+			return Ok(());
+		}
+		// The outbox first: once it holds the change, a failed local write only leaves the row unread until the
+		// server's answer comes back with the next sync. The other way round, a failed queue would lose it for good.
+		let ids = self.store.conversation_unread_ids(key)?;
+		// A folder this account may only read (`myRights.maySetSeen` false): the server would refuse it.
+		if ids.is_empty() || !self.store.conversation_may_set_seen(key)? {
+			return Ok(());
+		}
+		if !self.config.offline {
+			let changes: Vec<(String, Value)> = ids.into_iter().map(|id| (id, Value::Bool(true))).collect();
+			self.outbox.queue_latest(MAIL_SEEN, &changes, now())?;
+		}
+		self.store.mark_conversation_read(key)?;
+		(self.notify)(SyncEvent::Changed);
+		Ok(())
+	}
+
+	/// Sends the read marks that are due as one `Email/set` (at most `maxObjectsInSet`). False when there was nothing
+	/// to send.
+	///
+	/// A request that does not get through, or a method error for the whole request, never counts against the
+	/// actions: they wait (the engine's backoff) and go again. Only an action the server refused itself counts, with
+	/// a backoff of its own; one it refused for good (gone, not allowed) is dropped, since the next sync shows the
+	/// server's state.
+	fn flush_outbox(&mut self) -> Outcome<bool> {
+		let now = now();
+		let actions: Vec<Action> =
+			self.outbox.ready("mail", now)?.into_iter().filter(|action| action.kind == MAIL_SEEN).collect();
+		if actions.is_empty() {
+			return Ok(false);
+		}
+		if !self.can_organize {
+			// Signed in without `mail:organize` (or read-only): the server would refuse every one.
+			self.outbox.drop_actions(&actions.iter().collect::<Vec<_>>())?;
+			return Ok(false);
+		}
+		let per_set = self.client().session.max_objects_in_set.max(1);
+		let batch: Vec<&Action> = actions.iter().take(per_set).collect();
+		let mut update = serde_json::Map::new();
+		for action in &batch {
+			update.insert(
+				action.entity_id.clone(),
+				json!({ "keywords/$seen": action.payload.as_bool().unwrap_or(true) }),
+			);
+		}
+		let delay = self.backoff.as_secs() as i64;
+		let answers = match self.client().call(vec![Call::new("Email/set", json!({ "update": update }), "s")]) {
+			Ok(answers) => answers,
+			Err(error) => {
+				self.outbox.postpone(&batch, &error.to_string(), now, delay)?;
+				return Err(error.into());
+			}
+		};
+		let answer = match method_answer(&answers, "s", "Email/set")? {
+			Ok(answer) => answer,
+			Err(kind) => {
+				self.outbox.postpone(&batch, &kind, now, delay)?;
+				return Ok(false);
+			}
+		};
+		let updated: HashSet<String> = answer
+			.args
+			.get("updated")
+			.and_then(Value::as_object)
+			.map(|map| map.keys().cloned().collect())
+			.unwrap_or_default();
+		let not_updated = answer.args.get("notUpdated").and_then(Value::as_object).cloned().unwrap_or_default();
+		let mut done = Vec::new();
+		let mut given_up = Vec::new();
+		let mut refused: Vec<(&Action, String)> = Vec::new();
+		for action in &batch {
+			if updated.contains(&action.entity_id) {
+				done.push(*action);
+				continue;
+			}
+			let kind = not_updated
+				.get(&action.entity_id)
+				.and_then(|error| error.get("type"))
+				.and_then(Value::as_str)
+				.unwrap_or("not updated");
+			// The message is gone or this account may not change it.
+			if matches!(kind, "notFound" | "forbidden" | "invalidPatch" | "invalidProperties") {
+				given_up.push(*action);
+			} else {
+				refused.push((*action, kind.to_string()));
+			}
+		}
+		self.outbox.done(&done)?;
+		self.outbox.drop_actions(&given_up)?;
+		for (action, kind) in &refused {
+			self.outbox.refused(&[*action], kind, now)?;
+		}
+		Ok(!done.is_empty() || !given_up.is_empty())
+	}
+}
+
+/// The calls that read the mailboxes (`m`) and the Email state at that moment (`e`, an `Email/get` of no ids).
+fn mailbox_calls() -> Vec<Call> {
+	vec![
+		Call::new("Mailbox/get", json!({ "ids": null, "properties": MAILBOX_PROPERTIES }), "m"),
+		Call::new("Email/get", json!({ "ids": [], "properties": ["id"] }), "e"),
+	]
+}
+
+/// The mailboxes and both states, as [`mailbox_calls`] read them.
+struct Mailboxes {
+	mailboxes: Vec<JmapMailbox>,
+	mailbox_state: String,
+	email_state: String,
+}
+
+impl Mailboxes {
+	fn from_answers(answers: &[Answer]) -> Outcome<Mailboxes> {
+		let mailbox = expect_method(answers, "m", "Mailbox/get", &["list", "state"])?;
+		let email = expect_method(answers, "e", "Email/get", &["state"])?;
+		Ok(Mailboxes {
+			mailboxes: mailbox.list().iter().filter_map(JmapMailbox::parse).collect(),
+			mailbox_state: mailbox.text("state").unwrap_or_default().to_string(),
+			email_state: email.text("state").unwrap_or_default().to_string(),
+		})
+	}
+}
+
+/// What an `Email/changes` answer must carry before anything is applied.
+const CHANGES_FIELDS: &[&str] = &["newState", "created", "updated", "destroyed"];
+
+fn protocol(detail: String) -> SyncError {
+	SyncError::Jmap(JmapError::Protocol(detail))
+}
+
+fn method_failed(method: &str, kind: &str) -> SyncError {
+	protocol(format!("{method} failed: {kind}"))
+}
+
+/// The answer to call `id`: `method`'s own (`Ok`), or the type of the error the server gave instead (`Err`), for a
+/// caller that handles some errors itself. A missing answer, or one from another method, fails the step.
+fn method_answer<'a>(answers: &'a [Answer], id: &str, method: &str) -> Outcome<Result<&'a Answer, String>> {
+	let answer =
+		answers.iter().find(|answer| answer.id == id).ok_or_else(|| protocol(format!("no answer to call {id}")))?;
+	if answer.name == "error" {
+		return Ok(Err(answer.text("type").unwrap_or("serverFail").to_string()));
+	}
+	if answer.name != method {
+		return Err(protocol(format!("call {id} was answered by {} instead of {method}", answer.name)));
+	}
+	Ok(Ok(answer))
+}
+
+/// Fails unless the answer carries every one of `fields`: a server that answers without them must not read as
+/// "nothing there", which would empty the cache.
+fn check_fields(answer: &Answer, method: &str, fields: &[&str]) -> Outcome<()> {
+	match fields.iter().find(|field| answer.args.get(**field).is_none_or(Value::is_null)) {
+		Some(field) => Err(protocol(format!("{method} answered without {field}"))),
+		None => Ok(()),
+	}
+}
+
+/// `method`'s successful answer to call `id`, with `fields`; anything else fails the step before the cache changes.
+fn expect_method<'a>(answers: &'a [Answer], id: &str, method: &str, fields: &[&str]) -> Outcome<&'a Answer> {
+	let answer = method_answer(answers, id, method)?.map_err(|kind| method_failed(method, &kind))?;
+	check_fields(answer, method, fields)?;
+	Ok(answer)
+}
+
+#[cfg(test)]
+mod tests;

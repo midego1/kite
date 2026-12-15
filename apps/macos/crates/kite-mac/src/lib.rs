@@ -3,14 +3,42 @@
 //! has an in-memory stand-in ([`MemoryPlatform`]) so the core and the app's logic test on Linux.
 //!
 //! Phase 1 has the Keychain (secrets per Kite server and user) and the reader's WKWebView ([`webview`], macOS only,
-//! composited into the GPUI window by the app through `gpui::NativeView`). Notifications, the Dock badge, Sparkle,
-//! Quick Look, sharing and the sign-in session follow in later phases, each behind the same trait.
+//! composited into the GPUI window by the app through `gpui::NativeView`). Phase 2 adds the web sign-in sheet
+//! (`ASWebAuthenticationSession`) and the power state that pauses background sync. Notifications, the Dock badge,
+//! Sparkle, Quick Look and sharing follow in later phases, each behind the same trait.
 
+#[cfg(target_os = "macos")]
+mod auth_session;
 mod keychain;
+pub mod power;
 #[cfg(target_os = "macos")]
 pub mod webview;
 
 pub use keychain::{KEYCHAIN_SERVICE, Keychain, KeychainError, MemoryKeychain, token_account};
+pub use power::PowerState;
+
+/// Why the sign-in sheet gave no callback URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthSessionError {
+	/// The person closed the sheet.
+	Cancelled,
+	/// The sheet could not open, or the system reported an error.
+	Failed(String),
+}
+
+impl std::fmt::Display for AuthSessionError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			AuthSessionError::Cancelled => write!(f, "the sign-in was cancelled"),
+			AuthSessionError::Failed(detail) => write!(f, "{detail}"),
+		}
+	}
+}
+
+impl std::error::Error for AuthSessionError {}
+
+/// What the sign-in sheet answers with: the callback URL.
+pub type AuthSessionDone = Box<dyn FnOnce(Result<String, AuthSessionError>) + Send>;
 
 /// What the app needs from the operating system. One implementation per platform; [`platform`] picks it.
 pub trait Platform: Send + Sync {
@@ -21,6 +49,13 @@ pub trait Platform: Send + Sync {
 	/// Whether the person asked for less transparency (Accessibility, Display): the glass then uses its
 	/// near-opaque fills (PLAN.md, section 3.2).
 	fn reduce_transparency(&self) -> bool;
+	/// Whether the Mac is saving energy (Low Power Mode, the battery).
+	fn power(&self) -> PowerState;
+	/// Opens `url` in the system's web sign-in sheet on the app's window; `done` gets the URL Kite redirected to on
+	/// `callback_scheme`. Main thread only. Starting another closes one that is open.
+	fn web_sign_in(&self, url: &str, callback_scheme: &str, done: AuthSessionDone);
+	/// Closes an open sign-in sheet.
+	fn cancel_web_sign_in(&self);
 }
 
 /// The stand-in: secrets in memory, nothing persisted. For tests and for running the core on Linux.
@@ -41,6 +76,16 @@ impl Platform for MemoryPlatform {
 	fn reduce_transparency(&self) -> bool {
 		false
 	}
+
+	fn power(&self) -> PowerState {
+		PowerState::default()
+	}
+
+	fn web_sign_in(&self, _url: &str, _callback_scheme: &str, done: AuthSessionDone) {
+		done(Err(AuthSessionError::Failed("there is no web sign-in sheet on this platform".into())));
+	}
+
+	fn cancel_web_sign_in(&self) {}
 }
 
 /// The real thing on macOS: the login Keychain.
@@ -62,6 +107,19 @@ impl Platform for MacPlatform {
 
 	fn reduce_transparency(&self) -> bool {
 		appkit::reduce_transparency()
+	}
+
+	fn power(&self) -> PowerState {
+		power::read()
+	}
+
+	fn web_sign_in(&self, url: &str, callback_scheme: &str, done: AuthSessionDone) {
+		// SAFETY: the trait's contract: called on the main thread.
+		unsafe { auth_session::start(url, callback_scheme, done) }
+	}
+
+	fn cancel_web_sign_in(&self) {
+		auth_session::cancel();
 	}
 }
 

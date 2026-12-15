@@ -1,0 +1,121 @@
+//! The modules beside mail (PLAN.md 7.7: Agenda and Drive): how one joins the app without changing the shell.
+//!
+//! A module declares itself once in [`MODULES`]:
+//! - the rail lists it in the fixed module group under the mail folders, with its `count` (read from the account's
+//!   cache), while the account's JMAP session offers its `capability` (saved with the account,
+//!   `Store::capabilities`) and the server has not refused it its own scope;
+//! - choosing it puts the view its `open` builds where the list and reader are (the shell's host keeps the view, so
+//!   switching back and forth does not rebuild it). `open` gets a [`ModuleHost`]: the account, its cache, its
+//!   credentials, the engine's commands and the module's change events;
+//! - its `sync`, when it has one, runs as a task of the account's sync engine with the same JMAP client and token
+//!   ([`kite_core::sync::DomainSync`]): its own errors back it off alone, a 403 for its own scope hides it, a 404
+//!   reads the session again, a sign-out pauses it with its outbox kept. It queues its writes in the one outbox under
+//!   its own `kind`s (in order per entity, with a client id for replay) and hears the UI through
+//!   `SyncCommand::Domain`;
+//! - its tables come with the shell's numbered migrations (`kite_core::schema`), added in the module's own pull
+//!   request;
+//! - its commands sit in the registry (`commands.rs`) with its own key `context`, which its view's root element sets,
+//!   so its keys apply only while it is shown.
+//!
+//! `kite_core::example` with `example_view.rs` is the worked example ("Voorbeeld"), shown in debug builds only.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+use gpui::{AnyView, App, Entity, EventEmitter, Window};
+use kite_core::account::{AccountRecord, Credentials};
+use kite_core::store::Store;
+use kite_core::sync::{DomainSync, SyncCommand};
+
+/// One module.
+pub struct Module {
+	/// Stable (`calendar`, `drive`): the section's id, its sync task's name, its outbox kinds' prefix, its view's key
+	/// context prefix, its commands' id prefix.
+	pub id: &'static str,
+	/// As the rail shows it.
+	pub title: &'static str,
+	/// The JMAP capability the server must offer (B8's for the calendar); None for the debug example.
+	pub capability: Option<&'static str>,
+	/// Builds its view the first time it is chosen.
+	pub open: fn(&ModuleHost, &mut Window, &mut App) -> AnyView,
+	/// Its sync, run on the account's engine.
+	pub sync: Option<fn() -> Box<dyn DomainSync>>,
+	/// The rail's count, read from the account's cache off the UI thread (None: no count, or not readable yet).
+	pub count: Option<fn(&Store) -> Option<i64>>,
+}
+
+/// What a module's view works with.
+#[derive(Clone)]
+#[allow(dead_code, reason = "the Agenda and Drive modules are the first to read the account and its credentials")]
+pub struct ModuleHost {
+	pub record: AccountRecord,
+	/// The account's cache, where the module's tables are. Views open it read-only (`Store::open(.., true)`); only
+	/// the sync task writes.
+	pub database: PathBuf,
+	/// The account's credentials, for a request the engine does not make (None for the demo).
+	pub credentials: Option<Arc<dyn Credentials>>,
+	pub commands: Sender<SyncCommand>,
+	/// [`ModuleEvent`]s from the engine, on the UI thread.
+	pub events: Entity<ModuleEvents>,
+}
+
+#[cfg_attr(not(debug_assertions), allow(dead_code, reason = "release builds have no module yet"))]
+impl ModuleHost {
+	/// Sends a command to the module's sync task.
+	pub fn send(&self, domain: &'static str, command: serde_json::Value) {
+		let _ = self.commands.send(SyncCommand::Domain { domain, command });
+	}
+}
+
+/// The engine's word about the modules, carried to their views by the shell.
+pub struct ModuleEvents;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleEvent {
+	/// The module's data changed in the cache: read it again.
+	Changed(&'static str),
+}
+
+impl EventEmitter<ModuleEvent> for ModuleEvents {}
+
+#[cfg(debug_assertions)]
+pub static MODULES: &[Module] = &[Module {
+	id: kite_core::example::NAME,
+	title: "Voorbeeld",
+	capability: None,
+	open: crate::example_view::open,
+	sync: Some(|| Box::new(kite_core::example::ExampleSync)),
+	count: Some(|store| kite_core::example::count(&store.conn).ok()),
+}];
+
+/// Release builds ship the hooks and no module yet.
+#[cfg(not(debug_assertions))]
+pub static MODULES: &[Module] = &[];
+
+/// The modules the account's server offers and has not refused, in the rail's order.
+pub fn available<'a>(
+	capabilities: &'a [String],
+	hidden: &'a std::collections::HashSet<&'static str>,
+) -> impl Iterator<Item = &'static Module> + 'a {
+	MODULES.iter().filter(move |module| {
+		!hidden.contains(module.id)
+			&& module.capability.is_none_or(|wanted| capabilities.iter().any(|capability| capability == wanted))
+	})
+}
+
+pub fn find(id: &str) -> Option<&'static Module> {
+	MODULES.iter().find(|module| module.id == id)
+}
+
+/// Every module's sync task for a new engine. A task checks the session's capabilities itself
+/// (`context.client.session.capabilities`), since the engine starts before the first session is read.
+pub fn domain_syncs() -> Vec<Box<dyn DomainSync>> {
+	MODULES.iter().filter_map(|module| module.sync.map(|make| make())).collect()
+}
+
+/// The rail's counts from the account's cache (blocking: run it off the UI thread).
+pub fn counts(database: &std::path::Path) -> Vec<(&'static str, i64)> {
+	let Ok(store) = Store::open(database, true) else { return Vec::new() };
+	MODULES.iter().filter_map(|module| Some((module.id, module.count.and_then(|count| count(&store))?))).collect()
+}

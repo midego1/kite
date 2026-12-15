@@ -1,0 +1,393 @@
+//! The outbox (PLAN.md, sections 2.4 and 7.7): changes made here that the server has not confirmed yet. It is a
+//! database of its own, next to the cache, because the cache may be deleted and filled again at any time and this
+//! holds the only copy of what the user did.
+//!
+//! One outbox for every domain. A row has:
+//! - `kind` (`mail.seen`, later `calendar.create`, `calendar.update`, …); its domain is the part before the first dot;
+//! - `entity_id`, the message or event it changes, and `client_id`, the id the server recognises a replay by (made
+//!   here, never reused);
+//! - `seq`, strictly increasing per domain and entity: the rows of one entity are sent in order, and one that waits
+//!   or fails holds back only its own entity's later rows;
+//! - `payload` (JSON), `step` (how far a request of several steps got), `attempts`, `last_error` and
+//!   `next_attempt_at` (each row backs off on its own).
+//!
+//! Only `mail.seen` merges ([`Outbox::queue_latest`]): a newer read mark of a message replaces the waiting one, and a
+//! confirmation only removes the version that was sent. Every other kind is appended ([`Outbox::push`]).
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::Value;
+
+pub type Result<T> = rusqlite::Result<T>;
+
+/// The outbox's schema version (`user_version`). Bump it with a migration once a build has shipped.
+const VERSION: i64 = 1;
+
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS action (
+  key INTEGER PRIMARY KEY,
+  domain TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  client_id TEXT NOT NULL UNIQUE,
+  seq INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  step TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  UNIQUE (domain, entity_id, seq)
+);
+CREATE INDEX IF NOT EXISTS action_kind_idx ON action(kind, entity_id);";
+
+/// Setting a message's `$seen` keyword; the payload is `true` or `false`. The entity is the message's JMAP id.
+pub const MAIL_SEEN: &str = "mail.seen";
+
+/// A change waiting for the server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+	pub key: i64,
+	pub kind: String,
+	pub entity_id: String,
+	pub client_id: String,
+	pub seq: i64,
+	pub payload: Value,
+	pub step: Option<String>,
+	/// Raised each time a newer change replaces this one (`mail.seen` only).
+	pub version: i64,
+	pub attempts: i64,
+}
+
+/// How many refusals of its own an action gets before it is given up (the next sync then shows the server's state
+/// again). Failures of the whole request (no connection, a server error) never count.
+pub const MAX_ATTEMPTS: i64 = 8;
+
+/// How long an action waits after its `attempts`-th refusal: 5 s doubling, at most an hour.
+pub fn retry_delay(attempts: i64) -> i64 {
+	(5_i64 << attempts.clamp(0, 10)).min(3_600)
+}
+
+/// A fresh client id: 128 random bits in hex.
+pub fn new_client_id() -> String {
+	let mut bytes = [0u8; 16];
+	getrandom::fill(&mut bytes).expect("the system's random source");
+	bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn domain_of(kind: &str) -> &str {
+	kind.split('.').next().unwrap_or(kind)
+}
+
+pub struct Outbox {
+	conn: Connection,
+}
+
+const COLUMNS: &str = "key, kind, entity_id, client_id, seq, payload, step, version, attempts";
+
+fn action(row: &rusqlite::Row<'_>) -> Result<Action> {
+	let payload: String = row.get(5)?;
+	Ok(Action {
+		key: row.get(0)?,
+		kind: row.get(1)?,
+		entity_id: row.get(2)?,
+		client_id: row.get(3)?,
+		seq: row.get(4)?,
+		payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+		step: row.get(6)?,
+		version: row.get(7)?,
+		attempts: row.get(8)?,
+	})
+}
+
+impl Outbox {
+	pub fn open(path: &Path) -> Result<Outbox> {
+		let conn = Connection::open_with_flags(
+			path,
+			OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+		)?;
+		conn.busy_timeout(Duration::from_secs(5))?;
+		conn.pragma_update(None, "journal_mode", "WAL")?;
+		conn.pragma_update(None, "synchronous", "FULL")?;
+		// A development build before this schema (nothing shipped) made a narrower table: start it again.
+		let old: bool = conn
+			.query_row("SELECT 1 FROM pragma_table_info('action') WHERE name = 'kind'", [], |_| Ok(true))
+			.optional()?
+			.is_some()
+			&& conn
+				.query_row("SELECT 1 FROM pragma_table_info('action') WHERE name = 'entity_id'", [], |_| Ok(true))
+				.optional()?
+				.is_none();
+		if old {
+			conn.execute_batch("DROP TABLE action")?;
+		}
+		conn.execute_batch(SCHEMA)?;
+		conn.pragma_update(None, "user_version", VERSION)?;
+		Ok(Outbox { conn })
+	}
+
+	fn next_seq(transaction: &Connection, domain: &str, entity_id: &str) -> Result<i64> {
+		transaction.query_row(
+			"SELECT coalesce(max(seq), 0) + 1 FROM action WHERE domain = ?1 AND entity_id = ?2",
+			params![domain, entity_id],
+			|row| row.get(0),
+		)
+	}
+
+	/// Queues the latest value of a setting per entity (`mail.seen`): a waiting change of the same kind and entity is
+	/// replaced (keeping its place in the entity's order), so only the last one is sent.
+	pub fn queue_latest(&self, kind: &str, changes: &[(String, Value)], now: i64) -> Result<()> {
+		let domain = domain_of(kind);
+		let transaction = self.conn.unchecked_transaction()?;
+		for (entity_id, payload) in changes {
+			let replaced = transaction.execute(
+				"UPDATE action SET payload = ?3, version = version + 1, created_at = ?4, attempts = 0,
+				   next_attempt_at = 0, last_error = NULL
+				 WHERE kind = ?1 AND entity_id = ?2",
+				params![kind, entity_id, payload.to_string(), now],
+			)?;
+			if replaced == 0 {
+				let seq = Outbox::next_seq(&transaction, domain, entity_id)?;
+				transaction.execute(
+					"INSERT INTO action (domain, kind, entity_id, client_id, seq, payload, created_at)
+					 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+					params![domain, kind, entity_id, new_client_id(), seq, payload.to_string(), now],
+				)?;
+			}
+		}
+		transaction.commit()
+	}
+
+	/// Appends an action after everything already waiting for its entity, and returns it.
+	pub fn push(&self, kind: &str, entity_id: &str, payload: &Value, now: i64) -> Result<Action> {
+		let domain = domain_of(kind);
+		let transaction = self.conn.unchecked_transaction()?;
+		let seq = Outbox::next_seq(&transaction, domain, entity_id)?;
+		let client_id = new_client_id();
+		transaction.execute(
+			"INSERT INTO action (domain, kind, entity_id, client_id, seq, payload, created_at)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+			params![domain, kind, entity_id, client_id, seq, payload.to_string(), now],
+		)?;
+		let key = transaction.last_insert_rowid();
+		transaction.commit()?;
+		Ok(Action {
+			key,
+			kind: kind.into(),
+			entity_id: entity_id.into(),
+			client_id,
+			seq,
+			payload: payload.clone(),
+			step: None,
+			version: 1,
+			attempts: 0,
+		})
+	}
+
+	/// What a domain may send now: for each entity, its first waiting action, unless that one is backing off (then
+	/// nothing of the entity goes). Oldest first.
+	pub fn ready(&self, domain: &str, now: i64) -> Result<Vec<Action>> {
+		let mut statement = self.conn.prepare_cached(&format!(
+			"SELECT {COLUMNS} FROM action a
+			 WHERE a.domain = ?1 AND a.next_attempt_at <= ?2
+			   AND a.seq = (SELECT min(seq) FROM action b WHERE b.domain = a.domain AND b.entity_id = a.entity_id)
+			 ORDER BY a.key"
+		))?;
+		let rows = statement.query_map(params![domain, now], action)?;
+		rows.collect()
+	}
+
+	/// Every waiting action of a domain, in order (for a view that shows what is not sent yet).
+	pub fn pending(&self, domain: &str) -> Result<Vec<Action>> {
+		let mut statement = self
+			.conn
+			.prepare_cached(&format!("SELECT {COLUMNS} FROM action WHERE domain = ?1 ORDER BY entity_id, seq"))?;
+		let rows = statement.query_map(params![domain], action)?;
+		rows.collect()
+	}
+
+	/// The entities of one kind that wait here: a sync keeps their local state.
+	pub fn pending_entities(&self, kind: &str) -> Result<HashSet<String>> {
+		let mut statement = self.conn.prepare_cached("SELECT entity_id FROM action WHERE kind = ?1")?;
+		let rows = statement.query_map(params![kind], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// The earliest moment an action of the domain is due again (Unix seconds), if any waits.
+	pub fn next_due(&self, domain: &str) -> Result<Option<i64>> {
+		self.conn
+			.query_row("SELECT min(next_attempt_at) FROM action WHERE domain = ?1", params![domain], |row| row.get(0))
+	}
+
+	/// Removes actions the server confirmed (or refused for good). Only the version sent is removed: a newer value
+	/// queued meanwhile stays.
+	pub fn done(&self, actions: &[&Action]) -> Result<()> {
+		let mut statement = self.conn.prepare_cached("DELETE FROM action WHERE key = ?1 AND version = ?2")?;
+		for action in actions {
+			statement.execute(params![action.key, action.version])?;
+		}
+		Ok(())
+	}
+
+	/// Gives actions up whatever their version (the server refused them for good, or their entity is gone).
+	pub fn drop_actions(&self, actions: &[&Action]) -> Result<()> {
+		let mut statement = self.conn.prepare_cached("DELETE FROM action WHERE key = ?1")?;
+		for action in actions {
+			statement.execute(params![action.key])?;
+		}
+		Ok(())
+	}
+
+	/// Drops everything waiting for an entity (it was deleted on the server meanwhile).
+	pub fn drop_entity(&self, domain: &str, entity_id: &str) -> Result<usize> {
+		self.conn.execute("DELETE FROM action WHERE domain = ?1 AND entity_id = ?2", params![domain, entity_id])
+	}
+
+	/// The server refused these actions themselves (not the whole request): count it, back each off on its own, and
+	/// give up an action after [`MAX_ATTEMPTS`]. Returns the actions given up.
+	pub fn refused(&self, actions: &[&Action], error: &str, now: i64) -> Result<Vec<Action>> {
+		let mut given_up = Vec::new();
+		let mut statement = self.conn.prepare_cached(
+			"UPDATE action SET attempts = attempts + 1, last_error = ?2, next_attempt_at = ?3 WHERE key = ?1",
+		)?;
+		for action in actions {
+			let attempts = action.attempts + 1;
+			if attempts >= MAX_ATTEMPTS {
+				given_up.push((*action).clone());
+				continue;
+			}
+			statement.execute(params![action.key, error, now + retry_delay(attempts)])?;
+		}
+		self.drop_actions(&given_up.iter().collect::<Vec<_>>())?;
+		Ok(given_up)
+	}
+
+	/// The request did not get through (offline, a server error): note why and wait `delay` seconds, without
+	/// counting it against the actions.
+	pub fn postpone(&self, actions: &[&Action], error: &str, now: i64, delay: i64) -> Result<()> {
+		let mut statement =
+			self.conn.prepare_cached("UPDATE action SET last_error = ?2, next_attempt_at = ?3 WHERE key = ?1")?;
+		for action in actions {
+			statement.execute(params![action.key, error, now + delay])?;
+		}
+		Ok(())
+	}
+
+	/// Records how far an action of several requests got, so a replay after a restart goes on from there.
+	pub fn set_step(&self, action: &Action, step: &str) -> Result<()> {
+		self.conn.execute("UPDATE action SET step = ?2 WHERE key = ?1", params![action.key, step])?;
+		Ok(())
+	}
+
+	/// Makes every waiting action due now (tests stand in for the time passing).
+	#[cfg(test)]
+	pub fn make_due(&self) -> Result<()> {
+		self.conn.execute("UPDATE action SET next_attempt_at = 0", [])?;
+		Ok(())
+	}
+
+	/// The refusals counted against an entity's first action (tests).
+	#[cfg(test)]
+	pub fn attempts(&self, entity_id: &str) -> Result<i64> {
+		self.conn.query_row(
+			"SELECT coalesce(max(attempts), 0) FROM action WHERE entity_id = ?1",
+			params![entity_id],
+			|row| row.get(0),
+		)
+	}
+
+	pub fn len(&self) -> Result<i64> {
+		self.conn.query_row("SELECT count(*) FROM action", [], |row| row.get(0))
+	}
+
+	pub fn is_empty(&self) -> Result<bool> {
+		Ok(self.len()? == 0)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::*;
+
+	fn open(name: &str) -> (Outbox, std::path::PathBuf) {
+		let dir = std::env::temp_dir().join(format!("kite-outbox-{name}-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		(Outbox::open(&dir.join("outbox.sqlite")).unwrap(), dir)
+	}
+
+	#[test]
+	fn read_marks_merge_and_wait_until_confirmed() {
+		let (outbox, dir) = open("seen");
+		outbox.queue_latest(MAIL_SEEN, &[("e1".into(), json!(true)), ("e2".into(), json!(true))], 10).unwrap();
+		outbox.queue_latest(MAIL_SEEN, &[("e1".into(), json!(true))], 11).unwrap();
+		assert_eq!(outbox.len().unwrap(), 2, "one read mark per message");
+		assert_eq!(outbox.pending_entities(MAIL_SEEN).unwrap(), HashSet::from(["e1".to_string(), "e2".to_string()]));
+
+		let sent = outbox.ready("mail", 20).unwrap();
+		// A change queued after the send is not removed by the confirmation of the older one.
+		outbox.queue_latest(MAIL_SEEN, &[("e2".into(), json!(false))], 12).unwrap();
+		outbox.done(&sent.iter().collect::<Vec<_>>()).unwrap();
+		let left = outbox.ready("mail", 20).unwrap();
+		assert_eq!(left.len(), 1);
+		assert_eq!((left[0].entity_id.as_str(), &left[0].payload), ("e2", &json!(false)));
+
+		// A refusal backs the action off on its own; after MAX_ATTEMPTS it is given up.
+		let mut action = left[0].clone();
+		for attempt in 1..MAX_ATTEMPTS {
+			assert!(outbox.refused(&[&action], "forbidden", 100).unwrap().is_empty());
+			assert!(outbox.ready("mail", 100).unwrap().is_empty(), "backing off");
+			action = outbox.ready("mail", 100 + retry_delay(attempt)).unwrap().remove(0);
+			assert_eq!(action.attempts, attempt);
+		}
+		assert_eq!(outbox.refused(&[&action], "forbidden", 100).unwrap().len(), 1);
+		assert!(outbox.is_empty().unwrap());
+
+		// A request that did not get through is not counted.
+		outbox.queue_latest(MAIL_SEEN, &[("e3".into(), json!(true))], 13).unwrap();
+		let waiting = outbox.ready("mail", 13).unwrap();
+		outbox.postpone(&waiting.iter().collect::<Vec<_>>(), "offline", 13, 30).unwrap();
+		assert!(outbox.ready("mail", 20).unwrap().is_empty());
+		assert_eq!(outbox.ready("mail", 43).unwrap()[0].attempts, 0);
+
+		// It survives a reopen.
+		drop(outbox);
+		assert_eq!(Outbox::open(&dir.join("outbox.sqlite")).unwrap().len().unwrap(), 1);
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	#[test]
+	fn an_entitys_actions_go_in_order_and_others_are_not_held_up() {
+		let (outbox, dir) = open("order");
+		let create = outbox.push("example.create", "n1", &json!({ "title": "a" }), 1).unwrap();
+		let rename = outbox.push("example.rename", "n1", &json!({ "title": "b" }), 2).unwrap();
+		let other = outbox.push("example.create", "n2", &json!({ "title": "c" }), 3).unwrap();
+		outbox.queue_latest(MAIL_SEEN, &[("n1".into(), json!(true))], 4).unwrap();
+		assert_eq!((create.seq, rename.seq, other.seq), (1, 2, 1));
+		assert_ne!(create.client_id, rename.client_id);
+
+		let ready = outbox.ready("example", 10).unwrap();
+		assert_eq!(ready.iter().map(|action| action.key).collect::<Vec<_>>(), [create.key, other.key]);
+		assert_eq!(outbox.ready("mail", 10).unwrap().len(), 1, "domains are apart");
+
+		// n1's create is refused for now: n1 waits, n2 goes on.
+		outbox.refused(&[&ready[0]], "serverFail", 10).unwrap();
+		assert_eq!(
+			outbox.ready("example", 10).unwrap().iter().map(|action| action.key).collect::<Vec<_>>(),
+			[other.key]
+		);
+		outbox.set_step(&ready[0], "uploaded").unwrap();
+		let again = outbox.ready("example", 10 + retry_delay(1)).unwrap();
+		assert_eq!(again[0].step.as_deref(), Some("uploaded"));
+		assert_eq!(again[0].client_id, create.client_id, "a replay carries the same client id");
+		outbox.done(&[&again[0]]).unwrap();
+		assert_eq!(outbox.ready("example", 100).unwrap()[0].key, rename.key, "then the rename");
+		assert_eq!(outbox.drop_entity("example", "n1").unwrap(), 1);
+		let _ = std::fs::remove_dir_all(dir);
+	}
+}

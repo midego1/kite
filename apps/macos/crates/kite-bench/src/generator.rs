@@ -137,6 +137,20 @@ pub fn seed(
 			"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (?, ?, ?, ?, ?, ?)",
 			params![mailbox.key, mailbox.id, mailbox.address, mailbox.name, mailbox.color, mailbox.key],
 		)?;
+		// Its folders, as a first sync records them from Mailbox/get (the JMAP id ends with the role).
+		for (position, folder) in Folder::ALL.into_iter().enumerate() {
+			store.conn.execute(
+				"INSERT INTO folder (id, mailbox_key, role, name, list, position, complete) VALUES (?, ?, ?, ?, ?, ?, 1)",
+				params![
+					format!("{}~{}", mailbox.id, folder.role()),
+					mailbox.key,
+					folder.role(),
+					folder.title(),
+					folder.raw(),
+					position as i64
+				],
+			)?;
+		}
 	}
 
 	let mut produced = 0usize;
@@ -300,13 +314,22 @@ fn make_thread(
 	drafts
 }
 
+/// The name a Sent row shows: the first recipient's name, else address.
+fn counterpart(to: &str) -> String {
+	let first = to.split(',').next().unwrap_or_default().trim();
+	match first.find('<') {
+		Some(open) if open > 0 => first[..open].trim().to_string(),
+		_ => first.trim_matches(['<', '>']).to_string(),
+	}
+}
+
 fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 	let transaction = store.conn.unchecked_transaction()?;
 	{
 		let mut message = transaction.prepare_cached(
 			"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
-			   subject, snippet, received_at, read, starred, has_attachment)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			   subject, snippet, received_at, read, starred, has_attachment, counterpart, body_state)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
 		)?;
 		let mut body = transaction.prepare_cached("INSERT INTO body (message_key, html, text) VALUES (?, ?, ?)")?;
 		let mut fts = transaction.prepare_cached(
@@ -338,6 +361,7 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 					draft.read,
 					draft.starred,
 					draft.has_attachment,
+					if draft.outbound { counterpart(&draft.to_addr) } else { draft.from_name.clone() },
 				])?;
 				body.execute(params![draft.id, draft.html, draft.text])?;
 				fts.execute(params![draft.id, draft.subject, draft.from_name, draft.from_addr, snippet, draft.text])?;

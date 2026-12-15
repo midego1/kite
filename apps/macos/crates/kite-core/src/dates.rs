@@ -39,6 +39,44 @@ pub fn now() -> i64 {
 	SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Unix seconds of an RFC 3339 UTC date as JMAP sends them (`2026-12-15T09:30:00Z`, with or without fractions or
+/// an offset). None when it does not parse.
+pub fn parse_rfc3339(text: &str) -> Option<i64> {
+	let bytes = text.as_bytes();
+	if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ') {
+		return None;
+	}
+	let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+	let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+	let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+	if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+		return None;
+	}
+	let mut rest = &text[19..];
+	if let Some(fraction) = rest.strip_prefix('.') {
+		rest = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+	}
+	let offset = match rest {
+		"Z" | "z" | "" => 0,
+		// `get`, not slicing: a zone with a multibyte character must not panic (it is the server's text).
+		zone if zone.len() == 6 && (zone.starts_with('+') || zone.starts_with('-')) && zone.get(3..4) == Some(":") => {
+			let hours: i64 = zone.get(1..3)?.parse().ok()?;
+			let minutes: i64 = zone.get(4..6)?.parse().ok()?;
+			let sign = if zone.starts_with('-') { -1 } else { 1 };
+			sign * (hours * 3600 + minutes * 60)
+		}
+		_ => return None,
+	};
+	// Days from 1970-01-01 to the date (Howard Hinnant's days_from_civil).
+	let y = if month <= 2 { year - 1 } else { year };
+	let era = y.div_euclid(400);
+	let year_of_era = y - era * 400;
+	let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+	let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+	let days = era * 146_097 + day_of_era - 719_468;
+	Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
 /// The list's date column: `14:05` today, `Mon` this week, `12 Mar` this year, `12 Mar 2025` before.
 pub fn list_date(timestamp: i64, now: i64) -> String {
 	let then = local(timestamp);
@@ -61,4 +99,21 @@ pub fn full_date(timestamp: i64) -> String {
 		"{} {} {} {}, {:02}:{:02}",
 		WEEKDAYS[then.weekday], then.day, MONTHS[then.month], then.year, then.hour, then.minute
 	)
+}
+
+#[cfg(test)]
+mod rfc3339_tests {
+	#[test]
+	fn jmap_dates_parse() {
+		assert_eq!(super::parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00.123Z"), Some(1_797_327_000));
+		assert_eq!(super::parse_rfc3339("2026-12-15T10:30:00+01:00"), Some(1_797_327_000));
+		assert_eq!(super::parse_rfc3339("2000-02-29T00:00:00Z"), Some(951_782_400));
+		assert_eq!(super::parse_rfc3339("yesterday"), None);
+		assert_eq!(super::parse_rfc3339("2026-13-01T00:00:00Z"), None);
+		// Text from the server that would split a character must not panic.
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+0é00"), None);
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+é:00"), None);
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:é0Z"), None);
+	}
 }

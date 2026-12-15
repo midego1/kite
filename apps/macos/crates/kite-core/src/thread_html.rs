@@ -1,8 +1,9 @@
 //! The HTML document the reader loads into its WKWebView: earlier messages folded in `<details>`, the newest open,
 //! bodies inserted as stored (Kite sanitizes HTML before it stores it), plain text escaped, and a
 //! Content-Security-Policy that refuses every remote load, every form submission and any `<base>` that would point
-//! relative URLs elsewhere. Links are inert here until the reader gets its navigation policy (phase 2: cancel every
-//! navigation but the document's own load). Ported from the GPUI spike, which ported it from the Swift spike.
+//! relative URLs elsewhere. Links stay clickable: the reader's navigation policy cancels every navigation but the
+//! document's own load and hands a clicked link to the browser (`kite_mac::webview`). Images reach the document only
+//! as `data:` URIs ([`crate::images`]). Ported from the GPUI spike, which ported it from the Swift spike.
 
 use crate::dates;
 use crate::html::escape;
@@ -28,7 +29,7 @@ pub fn head() -> String {
 		.body{{max-width:46em;overflow-x:auto}}\n\
 		.plain{{white-space:pre-wrap}}\n\
 		img{{max-width:100%;height:auto}}\n\
-		a{{pointer-events:none}}\n\
+		a{{color:#3651c9}}\n\
 		</style></head><body>\n"
 	)
 }
@@ -42,12 +43,17 @@ fn time_of_day(timestamp: i64) -> String {
 }
 
 pub fn document(messages: &[MessageDetail]) -> String {
+	document_with_images(messages, &std::collections::HashMap::new())
+}
+
+/// The document with the images found so far inlined (`src` as written in the stored HTML → a `data:` URI).
+pub fn document_with_images(messages: &[MessageDetail], images: &std::collections::HashMap<String, String>) -> String {
 	let mut html = head();
 	html.reserve(messages.iter().map(|m| m.html.as_ref().map_or(m.text.len(), String::len) + 600).sum::<usize>());
 	for (index, message) in messages.iter().enumerate() {
 		let is_last = index == messages.len() - 1;
 		let body = match &message.html {
-			Some(stored) => stored.clone(),
+			Some(stored) => crate::images::inline_images(stored, images),
 			None => format!("<div class=\"plain\">{}</div>", escape(&message.text)),
 		};
 		let section = format!(
@@ -90,6 +96,7 @@ mod tests {
 			read: true,
 			html: html.map(String::from),
 			text: text.into(),
+			body_fetched: true,
 		}
 	}
 

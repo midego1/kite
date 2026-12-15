@@ -61,14 +61,14 @@ pub trait Platform: Send + Sync {
 	fn web_sign_in(&self, url: &str, callback_scheme: &str, done: AuthSessionDone);
 	/// Closes an open sign-in sheet.
 	fn cancel_web_sign_in(&self);
-	/// Shows `files` in the Quick Look panel, starting at `index`; false when it cannot (no panel here, no file).
-	/// Main thread only.
+	/// Shows `files` in the Quick Look panel, starting at `index`; false when it cannot (no panel here, no file, or
+	/// called off the main thread, where AppKit may not be used).
 	fn quick_look(&self, files: &[std::path::PathBuf], index: usize) -> bool;
-	/// Whether the Quick Look panel is on screen. Main thread only.
+	/// Whether the Quick Look panel is on screen (false off the main thread).
 	fn quick_look_visible(&self) -> bool;
-	/// Closes the Quick Look panel. Main thread only.
+	/// Closes the Quick Look panel (nothing off the main thread).
 	fn close_quick_look(&self);
-	/// What the Quick Look panel and the app's windows are like, for diagnostics. Main thread only.
+	/// What the Quick Look panel and the app's windows are like, for diagnostics (on the main thread).
 	fn quick_look_report(&self) -> String {
 		String::new()
 	}
@@ -149,24 +149,35 @@ impl Platform for MacPlatform {
 	}
 
 	fn quick_look(&self, files: &[std::path::PathBuf], index: usize) -> bool {
-		// SAFETY: the trait's contract: called on the main thread.
-		unsafe { quick_look::show(files, index) }
+		// SAFETY: checked to be the main thread.
+		on_main_thread() && unsafe { quick_look::show(files, index) }
 	}
 
 	fn quick_look_visible(&self) -> bool {
 		// SAFETY: as above.
-		unsafe { quick_look::is_visible() }
+		on_main_thread() && unsafe { quick_look::is_visible() }
 	}
 
 	fn close_quick_look(&self) {
-		// SAFETY: as above.
-		unsafe { quick_look::close() }
+		if on_main_thread() {
+			// SAFETY: as above.
+			unsafe { quick_look::close() }
+		}
 	}
 
 	fn quick_look_report(&self) -> String {
-		// SAFETY: the trait's contract: called on the main thread.
+		if !on_main_thread() {
+			return "asked off the main thread".into();
+		}
+		// SAFETY: as above.
 		unsafe { quick_look::report() }
 	}
+}
+
+/// Whether this is the main thread, the only one AppKit's panels may be used from.
+#[cfg(target_os = "macos")]
+fn on_main_thread() -> bool {
+	objc2::MainThreadMarker::new().is_some()
 }
 
 #[cfg(target_os = "macos")]

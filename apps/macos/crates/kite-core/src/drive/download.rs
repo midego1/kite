@@ -4,7 +4,10 @@
 //!   name, so Quick Look and the default app know what it is. It is written beside it as a hidden `.part` file first
 //!   and renamed once complete, so a half file is never opened.
 //! - **Resumed.** A `.part` of the same version (its name carries a digest of the file's ETag) goes on from where it
-//!   stopped with `Range` and `If-Range`; a 200 instead of a 206 (the file changed) starts it over.
+//!   stopped with `Range` and `If-Range`; a 200 instead of a 206 (the file changed) is written over it from the start,
+//!   so a part never holds two versions.
+//! - **Kept within bounds.** Parts left by downloads that stopped are kept for a retry, the newest within
+//!   [`PART_LIMIT`] bytes and for [`PART_MAX_AGE`]; each download deletes the rest before it starts.
 //! - **Redirected.** For a large file Kite answers a fresh download with a 302 to a presigned URL on the store. That
 //!   one is followed *without* the token: the store is another host.
 //! - **Recorded.** The caller tells the sync task ([`super::sync::cached`]), which keeps the cache within its limit.
@@ -16,12 +19,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
 use super::Item;
 use crate::account::{AuthError, Credentials};
-use crate::http::{HttpError, Request, Response, Transport};
+use crate::http::{DownloadSink, HttpError, Request, Response, Transport};
+
+/// The most bytes the parts of stopped downloads keep, besides the cache's finished files.
+pub const PART_LIMIT: u64 = 1_000_000_000;
+/// How long a stopped download's part is kept for a retry.
+pub const PART_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Why a download did not finish.
 #[derive(Debug)]
@@ -116,10 +125,38 @@ fn part_path(cache: &Path, item: &Item) -> PathBuf {
 	cache.join(safe_name(&item.id)).join(format!(".{tag}.part"))
 }
 
-/// Counts what is written and stops when the download is cancelled.
+/// Writes a body into the item's `.part`, counts it and stops when the download is cancelled. Where it writes is
+/// chosen once the head is in: after what the part holds for a 206 that goes on where it ends, over it from the
+/// start for a whole file (a 200), and nowhere for a 206 that starts elsewhere (the caller starts over).
 struct Sink<'a> {
-	file: File,
+	part: &'a Path,
+	/// What the part held when the request was sent (the start of the range asked for).
+	offset: u64,
+	file: Option<File>,
 	progress: &'a Progress,
+}
+
+impl<'a> Sink<'a> {
+	fn new(part: &'a Path, offset: u64, progress: &'a Progress) -> Sink<'a> {
+		Sink { part, offset, file: None, progress }
+	}
+}
+
+impl DownloadSink for Sink<'_> {
+	fn begin(&mut self, head: &Response) -> std::io::Result<()> {
+		self.file = match head.status {
+			206 if range_start(head) == Some(self.offset) => {
+				self.progress.received.store(self.offset, Ordering::Relaxed);
+				Some(OpenOptions::new().create(true).append(true).open(self.part)?)
+			}
+			206 => None,
+			_ => {
+				self.progress.received.store(0, Ordering::Relaxed);
+				Some(File::create(self.part)?)
+			}
+		};
+		Ok(())
+	}
 }
 
 impl Write for Sink<'_> {
@@ -127,13 +164,46 @@ impl Write for Sink<'_> {
 		if self.progress.cancel.load(Ordering::Relaxed) {
 			return Err(std::io::Error::other("cancelled"));
 		}
-		let written = self.file.write(bytes)?;
+		let Some(file) = self.file.as_mut() else { return Ok(bytes.len()) };
+		let written = file.write(bytes)?;
 		self.progress.received.fetch_add(written as u64, Ordering::Relaxed);
 		Ok(written)
 	}
 
 	fn flush(&mut self) -> std::io::Result<()> {
-		self.file.flush()
+		self.file.as_mut().map_or(Ok(()), File::flush)
+	}
+}
+
+/// Deletes the parts in `cache` other than `keep` that are older than [`PART_MAX_AGE`] or past [`PART_LIMIT`]
+/// (the newest are kept), and the item folders that leaves empty.
+fn sweep_parts(cache: &Path, keep: &Path, now: SystemTime) {
+	let Ok(folders) = std::fs::read_dir(cache) else { return };
+	let mut parts: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+	for folder in folders.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()) {
+		let Ok(files) = std::fs::read_dir(&folder) else { continue };
+		for path in files.flatten().map(|entry| entry.path()) {
+			let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+			if !(name.starts_with('.') && name.ends_with(".part")) || path == keep {
+				continue;
+			}
+			if let Ok(meta) = std::fs::metadata(&path) {
+				parts.push((path, meta.len(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+			}
+		}
+	}
+	parts.sort_by_key(|part| std::cmp::Reverse(part.2));
+	let mut kept = 0u64;
+	for (path, bytes, modified) in parts {
+		let young = now.duration_since(modified).unwrap_or_default() < PART_MAX_AGE;
+		if young && kept + bytes <= PART_LIMIT {
+			kept += bytes;
+			continue;
+		}
+		let _ = std::fs::remove_file(&path);
+		if let Some(folder) = path.parent() {
+			let _ = std::fs::remove_dir(folder);
+		}
 	}
 }
 
@@ -153,14 +223,14 @@ impl Downloader {
 	pub fn fetch(&self, cache: &Path, item: &Item, progress: &Progress) -> Result<Downloaded, DownloadError> {
 		let target = file_path(cache, item);
 		let part = part_path(cache, item);
+		sweep_parts(cache, &part, SystemTime::now());
 		let folder = target.parent().unwrap_or(cache).to_path_buf();
 		std::fs::create_dir_all(&folder).map_err(DownloadError::Disk)?;
 		let mut restarted = false;
 		loop {
 			let offset = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
 			progress.received.store(offset, Ordering::Relaxed);
-			let file = OpenOptions::new().create(true).append(true).open(&part).map_err(DownloadError::Disk)?;
-			let mut sink = Sink { file, progress };
+			let mut sink = Sink::new(&part, offset, progress);
 			let etag = item.etag();
 			let build = |token: &str| {
 				let request = Request::get(self.content_url(item)).bearer(token).header("Accept-Encoding", "identity");
@@ -174,11 +244,8 @@ impl Downloader {
 			let response = match response.status {
 				302 | 303 | 307 => {
 					let location = response.header("location").unwrap_or_default().to_string();
-					// Only a fresh download is redirected: start the part over.
-					drop(sink);
-					let file = File::create(&part).map_err(DownloadError::Disk)?;
-					let mut sink = Sink { file, progress };
-					progress.received.store(0, Ordering::Relaxed);
+					// Only a fresh download is redirected: the store's whole file goes over the part.
+					let mut sink = Sink::new(&part, 0, progress);
 					self.presigned(&location, &mut sink).map_err(|error| self.failed(error, progress))?
 				}
 				_ => response,
@@ -194,18 +261,9 @@ impl Downloader {
 					restarted = true;
 					continue;
 				}
-				200 => {
-					if offset > 0 {
-						// The whole file came (it changed, or the server ignored the range): only what was just
-						// written counts. Write it again from the start.
-						let _ = std::fs::remove_file(&part);
-						if restarted {
-							return Err(DownloadError::Status(200));
-						}
-						restarted = true;
-						continue;
-					}
-				}
+				// The whole file (a fresh download, or it changed, or the server ignored the range): the sink wrote it
+				// over the part from the start.
+				200 => {}
 				404 | 410 => {
 					let _ = std::fs::remove_file(&part);
 					return Err(DownloadError::Gone);
@@ -232,7 +290,11 @@ impl Downloader {
 	}
 
 	/// A request with the account's token; a 401 refreshes it once.
-	fn authorized(&self, build: &dyn Fn(&str) -> Request, sink: &mut dyn Write) -> Result<Response, DownloadError> {
+	fn authorized(
+		&self,
+		build: &dyn Fn(&str) -> Request,
+		sink: &mut dyn DownloadSink,
+	) -> Result<Response, DownloadError> {
 		let token = self.credentials.access_token().map_err(DownloadError::Auth)?;
 		let response = self.transport.download(build(&token), sink).map_err(DownloadError::Http)?;
 		if response.status != 401 {
@@ -247,7 +309,7 @@ impl Downloader {
 	}
 
 	/// The store's presigned URL, without the token (the URL itself is the permission).
-	fn presigned(&self, location: &str, sink: &mut dyn Write) -> Result<Response, DownloadError> {
+	fn presigned(&self, location: &str, sink: &mut dyn DownloadSink) -> Result<Response, DownloadError> {
 		let url = url::Url::parse(location).map_err(|_| DownloadError::Status(302))?;
 		if !matches!(url.scheme(), "https" | "http") {
 			return Err(DownloadError::Status(302));
@@ -326,20 +388,28 @@ mod tests {
 	}
 
 	#[test]
-	fn a_changed_file_starts_over_and_a_presigned_url_gets_no_token() {
-		let scratch = Scratch::new("redirect");
+	fn a_changed_file_comes_whole_over_the_part() {
+		let scratch = Scratch::new("changed");
 		let server = Arc::new(FakeTransport::default());
 		let item = item();
 		std::fs::create_dir_all(scratch.0.join("f1")).unwrap();
 		std::fs::write(part_path(&scratch.0, &item), b"old").unwrap();
-		server.on(Method::Get, CONTENT, |request| {
-			if request.headers.iter().any(|(name, _)| name == "Range") {
-				// If-Range did not match: the whole file.
-				Ok(bytes(200, &[("etag", "\"new\"")], b"something"))
-			} else {
-				Ok(bytes(302, &[("location", "https://store.example/obj?sig=1")], b""))
-			}
-		});
+		// If-Range did not match: the whole file, written from the start, once.
+		server.on(Method::Get, CONTENT, |_| Ok(bytes(200, &[("etag", "\"new\"")], b"something")));
+		let progress = Progress::default();
+		let done = downloader(&server).fetch(&scratch.0, &item, &progress).unwrap();
+		assert_eq!(std::fs::read(&done.path).unwrap(), b"something");
+		assert_eq!(done.etag, "\"new\"");
+		assert_eq!(progress.received.load(Ordering::Relaxed), 9);
+		assert_eq!(server.requests_to(CONTENT).len(), 1);
+	}
+
+	#[test]
+	fn a_presigned_url_gets_no_token() {
+		let scratch = Scratch::new("redirect");
+		let server = Arc::new(FakeTransport::default());
+		let item = item();
+		server.on(Method::Get, CONTENT, |_| Ok(bytes(302, &[("location", "https://store.example/obj?sig=1")], b"")));
 		server.on(Method::Get, "https://store.example/obj", |request| {
 			assert!(!request.headers.iter().any(|(name, _)| name == "Authorization"), "no token to the store");
 			Ok(bytes(200, &[], b"0123456789"))
@@ -363,5 +433,30 @@ mod tests {
 		let long = format!("{}.pdf", "x".repeat(300));
 		let cut = safe_name(&long);
 		assert!(cut.len() <= 200 && cut.ends_with(".pdf"), "{cut}");
+	}
+
+	#[test]
+	fn parts_of_stopped_downloads_stay_within_bounds() {
+		let scratch = Scratch::new("parts");
+		let item = item();
+		let keep = part_path(&scratch.0, &item);
+		std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
+		std::fs::write(&keep, b"mine").unwrap();
+		let write = |folder: &str, name: &str| {
+			let path = scratch.0.join(folder).join(name);
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(&path, b"x").unwrap();
+			path
+		};
+		let other = write("f2", ".0011223344556677.part");
+		let finished = write("f3", "Done.pdf");
+		let now = SystemTime::now();
+		sweep_parts(&scratch.0, &keep, now);
+		assert!(keep.exists() && other.exists() && finished.exists(), "young parts within the limit stay");
+		sweep_parts(&scratch.0, &keep, now + PART_MAX_AGE + Duration::from_secs(60));
+		assert!(!other.exists(), "an old part goes");
+		assert!(!scratch.0.join("f2").exists(), "with its empty folder");
+		assert!(keep.exists(), "the download's own part stays");
+		assert!(finished.exists(), "finished files are the cache's to keep");
 	}
 }

@@ -71,9 +71,15 @@ pub fn cache_directory() -> PathBuf {
 	}
 }
 
+/// An account's caches (its Drive downloads among them), removed when it signs out, or None for an id that is not a
+/// safe folder name.
+pub fn account_cache(account: &str) -> Option<PathBuf> {
+	is_account_id(account).then(|| cache_directory().join(account))
+}
+
 /// An account's Drive downloads (PLAN.md 7.3), or None for an id that is not a safe folder name.
 pub fn drive_cache(account: &str) -> Option<PathBuf> {
-	is_account_id(account).then(|| cache_directory().join(account).join("drive"))
+	account_cache(account).map(|cache| cache.join("drive"))
 }
 
 /// The benchmark's folder.

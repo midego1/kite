@@ -8,6 +8,7 @@
 //! [`sign_out`] revokes the sign-in on the server (best effort), takes the account off the list, forgets the tokens
 //! and deletes its local data. Everything here blocks: the app runs it off the UI thread.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::account::{AccountRecord, AuthError, Credentials, OAuthCredentials, SecretStore, StoredCredentials};
@@ -139,11 +140,14 @@ pub fn forget(
 /// The tokens and the folder, each tried.
 fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOutError> {
 	let keychain = secrets.delete(&record.secret_account()).map(|_| ()).map_err(SignOutError::Keychain);
-	let files = match std::fs::remove_dir_all(record.directory()) {
+	// The account's folder, then its caches (Drive's downloads), which live in the caches folder instead.
+	let remove = |folder: PathBuf| match std::fs::remove_dir_all(folder) {
 		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(SignOutError::Files(error.to_string())),
 		_ => Ok(()),
 	};
-	keychain.and(files)
+	let files = remove(record.directory());
+	let caches = crate::paths::account_cache(&record.id).map_or(Ok(()), remove);
+	keychain.and(files).and(caches)
 }
 
 /// The listed account's credentials from the Keychain; None when it holds none (signed out meanwhile).

@@ -99,6 +99,9 @@ struct Fetch {
 	/// Rows written or held so far.
 	position: usize,
 	pages: usize,
+	/// The place was asked for again while its pages came in (a change announced meanwhile): it is checked once
+	/// more when they are all in, so a change on a page already read is not missed.
+	again: bool,
 }
 
 /// The task.
@@ -187,19 +190,30 @@ impl DomainSync for DriveSync {
 		if !offered(client) {
 			return Ok(false);
 		}
-		if self.fetch.is_some() {
-			self.next_page(client, context)?;
+		// Work that fails for a while (the network, a 5xx, a 429) is put back for the engine's next try, after its
+		// back-off; a listing cut short starts over at its first page.
+		if let Some(place) = self.fetch.as_ref().map(|fetch| fetch.place.clone()) {
+			let paged = self.next_page(client, context);
+			self.again_after(&paged, place);
+			paged?;
 			return Ok(true);
 		}
 		if let Some(text) = self.search.take() {
-			self.server_search(client, context, &text)?;
+			let searched = self.server_search(client, context, &text);
+			if passing(&searched) {
+				// A newer search typed meanwhile replaces this one.
+				self.search.get_or_insert(text);
+			}
+			searched?;
 			return Ok(true);
 		}
 		if let Some(place) = self.wanted.pop_front() {
 			if self.place.as_ref() == Some(&place) {
 				self.checked_at = Some(context.now);
 			}
-			self.revalidate(client, context, place)?;
+			let checked = self.revalidate(client, context, place.clone());
+			self.again_after(&checked, place);
+			checked?;
 			return Ok(true);
 		}
 		let on_time = self.checked_at.is_none_or(|at| context.now - at >= VISIBLE_INTERVAL - SLACK);
@@ -210,7 +224,9 @@ impl DomainSync for DriveSync {
 			&& let Some(place) = self.place.clone()
 		{
 			self.checked_at = Some(context.now);
-			self.revalidate(client, context, place)?;
+			let checked = self.revalidate(client, context, place.clone());
+			self.again_after(&checked, place);
+			checked?;
 			return Ok(true);
 		}
 		Ok(false)
@@ -227,6 +243,11 @@ fn remove_cached(path: &Path) {
 			let _ = std::fs::remove_dir(folder);
 		}
 	}
+}
+
+/// Whether a step failed for a while only (the network, a 5xx, a 429), so its work is worth another try.
+fn passing<T>(outcome: &Outcome<T>) -> bool {
+	matches!(outcome, Err(SyncError::Jmap(error)) if error.is_transient())
 }
 
 fn unreadable(what: &str) -> SyncError {
@@ -255,11 +276,22 @@ fn page_of(answer: &Value) -> Outcome<Page> {
 
 impl DriveSync {
 	fn want(&mut self, place: Place) {
-		if self.fetch.as_ref().is_some_and(|fetch| fetch.place == place) {
+		if let Some(fetch) = self.fetch.as_mut().filter(|fetch| fetch.place == place) {
+			fetch.again = true;
 			return;
 		}
 		self.wanted.retain(|wanted| *wanted != place);
 		self.wanted.push_back(place);
+	}
+
+	/// Puts `place` back first in line when checking it failed for a while (see [`passing`]).
+	fn again_after(&mut self, outcome: &Outcome<()>, place: Place) {
+		if passing(outcome) {
+			self.fetch = None;
+			if !self.wanted.contains(&place) {
+				self.wanted.push_front(place);
+			}
+		}
 	}
 
 	/// Asks for a place's first page with the tag held; a 304 is the end of it.
@@ -296,6 +328,7 @@ impl DriveSync {
 			items: Vec::new(),
 			position: 0,
 			pages: 1,
+			again: false,
 		};
 		match page.next {
 			None => {
@@ -342,9 +375,13 @@ impl DriveSync {
 			}
 		}
 		fetch.position += page.items.len();
-		if !last && let Some(cursor) = page.next {
-			fetch.cursor = cursor;
-			self.fetch = Some(fetch);
+		match page.next {
+			Some(cursor) if !last => {
+				fetch.cursor = cursor;
+				self.fetch = Some(fetch);
+			}
+			_ if fetch.again => self.want(fetch.place),
+			_ => {}
 		}
 		Ok(())
 	}

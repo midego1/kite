@@ -2712,6 +2712,8 @@ struct Drive {
 	/// `(parent, item)`: None is the top level.
 	items: Vec<(Option<String>, Value)>,
 	revision: u64,
+	/// A list request whose URL holds this is answered 503 once.
+	fail_once: Option<String>,
 }
 
 fn drive_item(id: &str, kind: &str, name: &str, parent: Option<&str>, minute: u32) -> Value {
@@ -2731,7 +2733,11 @@ fn serve_drive(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Drive>> {
 	});
 	let shared = drive.clone();
 	transport.on(Method::Get, &format!("{ORIGIN}{}", crate::drive::ITEMS_PATH), move |request| {
-		let drive = shared.lock().unwrap();
+		let mut drive = shared.lock().unwrap();
+		if drive.fail_once.as_ref().is_some_and(|part| request.url.contains(part.as_str())) {
+			drive.fail_once = None;
+			return Ok(answer(503, json!({ "error": "Try again" })));
+		}
 		let query = query(&request.url);
 		let parent = query.get("parent").cloned();
 		if let Some(parent) = &parent
@@ -2877,4 +2883,91 @@ fn drive_waits_for_a_server_that_offers_it() {
 	drive_command(&mut setup, drive_sync::open(&crate::drive::Place::View(crate::drive::View::Recent)));
 	assert!(drive_requests(&setup).is_empty());
 	assert_eq!(inbox(setup.engine.store(), None).len(), 3);
+}
+
+fn drive_retries_now(setup: &mut Setup) {
+	for domain in &mut setup.engine.domains {
+		domain.retry_at = None;
+	}
+	run_until_idle(&mut setup.engine);
+}
+
+/// A listing or a search that fails for a while is asked for again after the back-off: a listing cut short starts
+/// over at its first page, and a search is not lost.
+#[test]
+fn drive_tries_failed_work_again() {
+	use crate::drive::Place;
+	use crate::drive::sync::{self as drive_sync, DriveSync, PAGE_SIZE};
+
+	let mut setup = setup_with("drive-retry", standard_mail(), vec![Box::new(DriveSync::default())]);
+	let drive = serve_drive(&setup.transport, true);
+	{
+		let mut server = drive.lock().unwrap();
+		server.items.push((None, drive_item("docs", "folder", "Docs", None, 0)));
+		server.items.push((None, drive_item("plan", "file", "Plan.txt", None, 1)));
+		for index in 0..1_200 {
+			let id = format!("f{index:04}");
+			server.items.push((Some("docs".into()), drive_item(&id, "file", &id, Some("docs"), index)));
+		}
+		server.fail_once = Some(format!("cursor={PAGE_SIZE}"));
+	}
+	let docs = Place::Folder("docs".into());
+	drive_command(&mut setup, drive_sync::open(&docs));
+	assert_eq!(drive_requests(&setup).len(), 2, "the first page, then the second refused");
+	let held = crate::drive::store::listing(&setup.engine.store().conn, &docs).unwrap().unwrap();
+	assert!(!held.complete, "cut short");
+	drive_retries_now(&mut setup);
+	assert_eq!(drive_requests(&setup).len(), 2 + 3, "all three pages again");
+	assert_eq!(drive_ids(&setup.engine, &docs).len(), 1_200);
+	assert!(crate::drive::store::listing(&setup.engine.store().conn, &docs).unwrap().unwrap().complete);
+
+	drive.lock().unwrap().fail_once = Some("q=plan".into());
+	drive_command(&mut setup, drive_sync::search("plan"));
+	assert!(drive_ids(&setup.engine, &Place::Search).is_empty());
+	drive_retries_now(&mut setup);
+	assert_eq!(drive_ids(&setup.engine, &Place::Search), ["plan"], "the search was asked for again");
+}
+
+/// A change announced while a place's pages come in is checked once they are all in, so a change on a page already
+/// read shows.
+#[test]
+fn drive_checks_again_after_a_change_during_its_pages() {
+	use crate::drive::Place;
+	use crate::drive::sync::{self as drive_sync, DriveSync};
+
+	let mut setup = setup_with("drive-again", standard_mail(), vec![Box::new(DriveSync::default())]);
+	let drive = serve_drive(&setup.transport, true);
+	{
+		let mut server = drive.lock().unwrap();
+		server.items.push((None, drive_item("docs", "folder", "Docs", None, 0)));
+		for index in 0..1_200 {
+			let id = format!("f{index:04}");
+			server.items.push((Some("docs".into()), drive_item(&id, "file", &id, Some("docs"), index)));
+		}
+	}
+	let docs = Place::Folder("docs".into());
+	drive_command(&mut setup, drive_sync::open(&docs));
+	let before = drive_requests(&setup).len();
+
+	// A change on the last page starts a fetch of the whole folder.
+	{
+		let mut server = drive.lock().unwrap();
+		server.items[1_200].1["name"] = json!("Last");
+		server.revision += 1;
+	}
+	setup.engine.handle(SyncCommand::Domain { domain: crate::drive::NAME, command: drive_sync::refresh() });
+	while drive_requests(&setup).len() == before {
+		assert!(setup.engine.step().unwrap(), "the engine asks for the first page");
+	}
+	// Then the first page changes after it was read, and the socket says so while the other pages come in.
+	{
+		let mut server = drive.lock().unwrap();
+		server.items[1].1["name"] = json!("Renamed");
+		server.revision += 1;
+	}
+	drive_command(&mut setup, drive_sync::refresh());
+	let first = crate::drive::store::item(&setup.engine.store().conn, "f0000").unwrap().unwrap();
+	assert_eq!(first.name, "Renamed");
+	let last = crate::drive::store::item(&setup.engine.store().conn, "f1199").unwrap().unwrap();
+	assert_eq!(last.name, "Last");
 }

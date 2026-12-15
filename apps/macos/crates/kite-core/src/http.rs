@@ -149,19 +149,27 @@ impl std::fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
+/// Where a download's body goes ([`Transport::download`]): told the answer's status and headers before the first
+/// byte of a successful body, so it can choose where the bytes go (a resumed part, or a fresh one for a whole file).
+pub trait DownloadSink: std::io::Write {
+	fn begin(&mut self, head: &Response) -> std::io::Result<()>;
+}
+
 /// Sends requests. Blocking: call it from a background thread.
 pub trait Transport: Send + Sync {
 	fn send(&self, request: Request) -> Result<Response, HttpError>;
 
 	/// Like [`Transport::send`], but a successful body (2xx) is written to `sink` as it arrives instead of being
-	/// kept, so a file of any size never sits in memory (Drive's downloads); the response comes back without it. An
-	/// error body is kept as `send` keeps it. A sink that fails (a full disk, a cancelled download) ends the request
-	/// with [`HttpError::Body`]. This default reads the whole body first, which is what a test server does.
-	fn download(&self, request: Request, sink: &mut dyn std::io::Write) -> Result<Response, HttpError> {
+	/// kept, so a file of any size never sits in memory (Drive's downloads); the response comes back without it. The
+	/// sink is shown the head first ([`DownloadSink::begin`]). An error body is kept as `send` keeps it. A sink that
+	/// fails (a full disk, a cancelled download) ends the request with [`HttpError::Body`]. This default reads the
+	/// whole body first, which is what a test server does.
+	fn download(&self, request: Request, sink: &mut dyn DownloadSink) -> Result<Response, HttpError> {
 		let mut response = self.send(request)?;
 		if response.is_success() {
-			sink.write_all(&response.body).map_err(|error| HttpError::Body(format!("writing the file: {error}")))?;
-			response.body.clear();
+			let body = std::mem::take(&mut response.body);
+			sink.begin(&response).map_err(writing)?;
+			sink.write_all(&body).map_err(writing)?;
 		}
 		Ok(response)
 	}
@@ -172,9 +180,13 @@ impl<T: Transport + ?Sized> Transport for Arc<T> {
 		(**self).send(request)
 	}
 
-	fn download(&self, request: Request, sink: &mut dyn std::io::Write) -> Result<Response, HttpError> {
+	fn download(&self, request: Request, sink: &mut dyn DownloadSink) -> Result<Response, HttpError> {
 		(**self).download(request, sink)
 	}
+}
+
+fn writing(error: std::io::Error) -> HttpError {
+	HttpError::Body(format!("writing the file: {error}"))
 }
 
 /// The largest body the app reads: a JMAP response is at most what 200 messages with bodies make.
@@ -292,13 +304,14 @@ impl Transport for UreqTransport {
 		Ok(answer)
 	}
 
-	fn download(&self, request: Request, sink: &mut dyn std::io::Write) -> Result<Response, HttpError> {
+	fn download(&self, request: Request, sink: &mut dyn DownloadSink) -> Result<Response, HttpError> {
 		let response = self.downloads.run(http_request(request)?).map_err(classify)?;
 		let mut answer = head_of(&response);
 		if !answer.is_success() {
 			answer.body = response.into_body().with_config().limit(64 * 1024).read_to_vec().map_err(classify)?;
 			return Ok(answer);
 		}
+		sink.begin(&answer).map_err(writing)?;
 		let mut reader = response.into_body().into_with_config().reader();
 		let mut buffer = vec![0u8; 256 * 1024];
 		loop {
@@ -311,7 +324,7 @@ impl Transport for UreqTransport {
 				}
 				Err(error) => return Err(HttpError::Network(error.to_string())),
 			};
-			sink.write_all(&buffer[..read]).map_err(|error| HttpError::Body(format!("writing the file: {error}")))?;
+			sink.write_all(&buffer[..read]).map_err(writing)?;
 		}
 		Ok(answer)
 	}

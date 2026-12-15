@@ -176,6 +176,9 @@ enum After {
 struct Download {
 	item: Item,
 	progress: Arc<Progress>,
+	/// What to do with the file once it is in, in the order asked (Quick Look, then Download To… for the same file
+	/// while it downloads, say): one transfer serves them all.
+	then: Vec<After>,
 	_task: Task<()>,
 	_ticker: Task<()>,
 }
@@ -458,7 +461,7 @@ impl DriveView {
 
 	/// ⌘↓, ⌘O, a double click: a folder opens here, a file in its own app.
 	pub fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		let Some(item) = self.chosen_item() else { return };
+		let Some(item) = self.chosen_item(cx) else { return };
 		self.open_item(item, window, cx);
 	}
 
@@ -477,15 +480,29 @@ impl DriveView {
 
 	// MARK: Choosing
 
-	fn chosen_item(&self) -> Option<Item> {
-		let (listed, row) = (self.listed.as_ref()?, self.chosen_row?);
+	/// The listing on screen, the only one whose rows can be chosen or opened: a search's while a search is typed,
+	/// else the place's. None while the read of a new place is out, so the rows of the place left behind (hidden by
+	/// then) can no longer be chosen in it.
+	fn current(&self, cx: &App) -> Option<&Listed> {
+		let searching = self.search_text(cx).is_some();
+		self.listed
+			.as_ref()
+			.filter(|listed| if listed.search.is_some() { searching } else { listed.place == self.place })
+	}
+
+	fn chosen_item(&self, cx: &App) -> Option<Item> {
+		let (listed, row) = (self.current(cx)?, self.chosen_row?);
 		Some(listed.items[*listed.rows.get(row)? as usize].clone())
 	}
 
 	fn choose_row(&mut self, row: usize, cx: &mut Context<Self>) {
-		let Some(listed) = &self.listed else { return };
-		let Some(&index) = listed.rows.get(row) else { return };
-		self.chosen = Some(listed.items[index as usize].id.clone());
+		let Some(id) = self
+			.current(cx)
+			.and_then(|listed| listed.rows.get(row).map(|&index| listed.items[index as usize].id.clone()))
+		else {
+			return;
+		};
+		self.chosen = Some(id);
 		self.chosen_row = Some(row);
 		self.problem = None;
 		self.notice = None;
@@ -500,8 +517,7 @@ impl DriveView {
 
 	fn choose_id(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
 		let row = self
-			.listed
-			.as_ref()
+			.current(cx)
 			.and_then(|listed| listed.rows.iter().position(|&index| listed.items[index as usize].id == id));
 		if let Some(row) = row {
 			self.choose_row(row, cx);
@@ -510,7 +526,7 @@ impl DriveView {
 	}
 
 	fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-		let rows = self.listed.as_ref().map_or(0, |listed| listed.rows.len());
+		let rows = self.current(cx).map_or(0, |listed| listed.rows.len());
 		if rows == 0 {
 			return;
 		}
@@ -656,7 +672,7 @@ impl DriveView {
 	}
 
 	fn preview_chosen(&mut self, started: Option<Instant>, cx: &mut Context<Self>) {
-		let Some(item) = self.chosen_item().filter(|item| !item.is_folder()) else { return };
+		let Some(item) = self.chosen_item(cx).filter(|item| !item.is_folder()) else { return };
 		self.with_file(item, After::QuickLook(started), cx);
 	}
 
@@ -668,7 +684,7 @@ impl DriveView {
 	}
 
 	pub fn download_to(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-		let Some(item) = self.chosen_item().filter(|item| !item.is_folder()) else { return };
+		let Some(item) = self.chosen_item(cx).filter(|item| !item.is_folder()) else { return };
 		let folder = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")).unwrap_or_default();
 		let answer = cx.prompt_for_new_path(&folder, Some(&item.name));
 		cx.spawn(async move |this, cx| {
@@ -679,12 +695,12 @@ impl DriveView {
 	}
 
 	pub fn show_in_finder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-		let Some(item) = self.chosen_item().filter(|item| !item.is_folder()) else { return };
+		let Some(item) = self.chosen_item(cx).filter(|item| !item.is_folder()) else { return };
 		self.with_file(item, After::Reveal, cx);
 	}
 
 	pub fn open_in_browser(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-		let path = match (self.chosen_item(), &self.place) {
+		let path = match (self.chosen_item(cx), &self.place) {
 			(Some(item), _) => item.browser_path(),
 			(None, Place::Folder(id)) => format!("/drive/f/{}", url_component(id)),
 			(None, _) => self.root.browser_path().to_string(),
@@ -724,7 +740,8 @@ impl DriveView {
 			cx.notify();
 			return;
 		};
-		if self.download.as_ref().is_some_and(|download| download.item.id == item.id) {
+		if let Some(download) = self.download.as_mut().filter(|download| download.item.id == item.id) {
+			download.then.push(then);
 			return;
 		}
 		let downloader = Downloader {
@@ -745,7 +762,7 @@ impl DriveView {
 					let _ = sender.send(downloader.fetch(&cache, &fetched, &progress));
 				});
 				let outcome = receiver.await.unwrap_or(Err(DownloadError::Cancelled));
-				this.update(cx, |view, cx| view.downloaded(item, outcome, then, cx)).ok();
+				this.update(cx, |view, cx| view.downloaded(item, outcome, cx)).ok();
 			})
 		};
 		let ticker = cx.spawn(async move |this, cx| {
@@ -762,28 +779,26 @@ impl DriveView {
 				}
 			}
 		});
-		self.download = Some(Download { item, progress, _task: task, _ticker: ticker });
+		self.download = Some(Download { item, progress, then: vec![then], _task: task, _ticker: ticker });
 		cx.notify();
 	}
 
-	fn downloaded(
-		&mut self,
-		item: Item,
-		outcome: Result<Downloaded, DownloadError>,
-		then: After,
-		cx: &mut Context<Self>,
-	) {
-		if self.download.as_ref().is_some_and(|download| download.item.id == item.id) {
-			self.download = None;
-		}
+	fn downloaded(&mut self, item: Item, outcome: Result<Downloaded, DownloadError>, cx: &mut Context<Self>) {
+		// A transfer another one replaced was cancelled; what it was asked to do went with it.
+		let thens = match self.download.take_if(|download| download.item.id == item.id) {
+			Some(download) => download.then,
+			None => Vec::new(),
+		};
 		match outcome {
 			Ok(file) => {
 				self.host.send(NAME, sync::cached(&item.id, &file.etag, &file.path, file.bytes));
 				self.cached.insert(item.id.clone());
-				// Quick Look that was asked for another file meanwhile does not jump back.
-				let stale = matches!(then, After::QuickLook(_)) && self.chosen.as_deref() != Some(item.id.as_str());
-				if !stale {
-					self.finish(&item, &file.path, then, cx);
+				for then in thens {
+					// Quick Look that was asked for another file meanwhile does not jump back.
+					let stale = matches!(then, After::QuickLook(_)) && self.chosen.as_deref() != Some(item.id.as_str());
+					if !stale {
+						self.finish(&item, &file.path, then, cx);
+					}
 				}
 			}
 			Err(DownloadError::Cancelled) => {}
@@ -879,14 +894,14 @@ impl DriveView {
 
 	/// What the registry's enabled checks read ([`state`]): published as it changes and with every frame.
 	fn publish_state(&self, cx: &mut Context<Self>) {
-		let chosen = self.chosen_item();
+		let chosen = self.chosen_item(cx);
 		let file = chosen.as_ref().is_some_and(|item| !item.is_folder());
 		let state = DriveState {
 			ready: self
 				.listed
 				.as_ref()
 				.is_some_and(|listed| listed.place == self.place && (listed.found || listed.search.is_some())),
-			rows: self.listed.as_ref().map_or(0, |listed| listed.rows.len()),
+			rows: self.current(cx).map_or(0, |listed| listed.rows.len()),
 			in_folder: matches!(self.place, Place::Folder(_)),
 			searching: self.listed.as_ref().is_some_and(|listed| listed.search.is_some()),
 			chosen: chosen.is_some(),
@@ -1171,7 +1186,7 @@ impl DriveView {
 		let theme = theme(window, cx);
 		let p = &theme.palette;
 		let (zone, now) = (self.zone, now_ms());
-		let Some(listed) = &self.listed else { return Vec::new() };
+		let Some(listed) = self.current(cx) else { return Vec::new() };
 		let downloading = self.download.as_ref().map(|download| download.item.id.clone());
 		range
 			.filter_map(|row| {
@@ -1270,8 +1285,7 @@ impl DriveView {
 	}
 
 	fn list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-		let searching = self.search_text(cx).is_some();
-		let Some(listed) = self.listed.as_ref().filter(|listed| listed.place == self.place || searching) else {
+		let Some(listed) = self.current(cx) else {
 			return div().flex_1().into_any_element();
 		};
 		if listed.rows.is_empty() {
@@ -1363,7 +1377,7 @@ impl DriveView {
 			.flex()
 			.flex_col()
 			.text_color(p.ink);
-		let Some(item) = self.chosen_item() else {
+		let Some(item) = self.chosen_item(cx) else {
 			return sheet.child(div().h(px(220.)).child(kit::empty_state(
 				theme,
 				"drive-no-choice",

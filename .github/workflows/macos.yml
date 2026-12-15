@@ -240,10 +240,12 @@ jobs:
           # The same target folder, so main's build reuses the dependencies built above.
           "$RUNNER_TEMP/base/apps/macos/scripts/bundle.sh"
           echo "app=$RUNNER_TEMP/base/apps/macos/dist/Kite.app" >>"$GITHUB_OUTPUT"
-          # main's own seed, kept apart before bench.sh builds this branch's into the same target folder: main's
-          # build cannot open a cache from a newer schema and would launch without mail.
-          (cd "$RUNNER_TEMP/base/apps/macos" && cargo build --release --locked --quiet -p kite-bench --bin kite-seed)
-          cp "$CARGO_TARGET_DIR/release/kite-seed" "$RUNNER_TEMP/base-seed"
+          # main's own seed: main's build cannot open a cache from a newer schema and would launch without mail. It
+          # gets a target folder of its own (kite-core alone, quick): in the shared one, its kite-seed would stay in
+          # target/release, since cargo does not copy this branch's there again when that is already built.
+          (cd "$RUNNER_TEMP/base/apps/macos" &&
+            CARGO_TARGET_DIR="$RUNNER_TEMP/base-target" cargo build --release --locked --quiet -p kite-bench --bin kite-seed)
+          cp "$RUNNER_TEMP/base-target/release/kite-seed" "$RUNNER_TEMP/base-seed"
           echo "seed=$RUNNER_TEMP/base-seed" >>"$GITHUB_OUTPUT"
       # A launch on a VM says little about a Mac (no real GPU: 270 to 690 ms where the budget is 150 ms), so it is
       # recorded as kind=vm without a budget, with the steps it took, and fails only on a regression against main

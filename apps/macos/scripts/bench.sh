@@ -159,6 +159,16 @@ for i in $(seq 1 "$RUNS"); do
 done
 
 cp "$HEAD_TMP" "$LOG"
+# Every launch opens the seeded account: one that drew no rows opened nothing (a cache it could not read), and its
+# first frame would be an empty window's, which says nothing.
+if ! grep -q ',launch_first_rows,' "$LOG"; then
+	echo "This build launched without the seeded account's mail (no launch_first_rows): its timings mean nothing."
+	exit 1
+fi
+if [ -n "$BASE" ] && ! grep -q ',launch_first_rows,' "$BASE_TMP"; then
+	echo "$BASE launched without the seeded account's mail (an older schema? see --base-seed): no comparison."
+	exit 1
+fi
 echo
 echo "Steps, in ms since the process started: launch_main (main runs), launch_app (GPUI is ready),"
 echo "launch_window (the window exists), launch_first_frame (the first frame is on screen; the budget)."

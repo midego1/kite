@@ -22,7 +22,9 @@ jobs:
     # never conflict on VERSION or CHANGELOG.md; release/* branches must be a complete release
     # (docs/releasing.md). The check uses only Node built-ins: no npm ci.
     name: Release version
-    if: github.event_name == 'pull_request'
+    # spike/* branches hold native-app prototypes under apps/ that never merge (docs/releasing.md); they skip the
+    # web jobs below and get compile feedback from their own workflow instead (macos-swift-spike.yml).
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'spike/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -51,6 +53,7 @@ jobs:
 
   mission-validation:
     name: Mission validation
+    if: ${{ !startsWith(github.head_ref, 'spike/') }}
     # Boat bills per runner start (the $20 plan allows 12 starts a minute, 60 an
     # hour, 200 a day and 277 h of boat-large a month), so only this job uses it by
     # default: on every run whose actor rules hold below. Mission validation took a
@@ -118,6 +121,7 @@ jobs:
     # Public repositories get standard runners for free; the job count is the only
     # knob, kept low enough that a pull request's jobs fit the account's concurrent-job limit.
     name: E2E (shard ${{ matrix.shard }} of 10)
+    if: ${{ !startsWith(github.head_ref, 'spike/') }}
     # Stays on ubuntu-latest: measured on boat-large the shards took 718-896 s against
     # 586-804 s here, because a slice mostly waits and does not use the CPU. Do not retry.
     runs-on: ubuntu-latest
@@ -193,7 +197,13 @@ jobs:
       - name: Require every E2E shard to have succeeded
         env:
           E2E_RESULT: ${{ needs.e2e.result }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
+          # A spike branch skips the shards; this required check then fails on purpose, so a spike cannot be merged.
+          case "$HEAD_REF" in spike/*)
+            echo "::error::spike/* branches are prototypes and are never merged."
+            exit 1 ;;
+          esac
           if [ "$E2E_RESULT" != "success" ]; then
             echo "::error::The E2E shards finished as '$E2E_RESULT', not 'success'."
             exit 1
@@ -202,6 +212,7 @@ jobs:
 
   node-build:
     name: Node build
+    if: ${{ !startsWith(github.head_ref, 'spike/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

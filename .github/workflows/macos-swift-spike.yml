@@ -1,0 +1,67 @@
+name: macOS Swift spike
+
+# Compile feedback for the native macOS spike (apps/macos-swift-spike), which never merges and never deploys.
+# Runs only on pull requests that touch the spike or this file; nothing else in the repository builds it.
+on:
+  pull_request:
+    paths:
+      - "apps/macos-swift-spike/**"
+      - ".github/workflows/macos-swift-spike.yml"
+
+concurrency:
+  group: macos-swift-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS Swift spike (build)
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/macos-swift-spike
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
+          xcodebuild -version
+          swift --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos-swift-spike/.build
+          key: macos-swift-spike-${{ runner.os }}-${{ hashFiles('apps/macos-swift-spike/Package.swift', 'apps/macos-swift-spike/Package.resolved') }}
+          restore-keys: macos-swift-spike-${{ runner.os }}-
+      - name: Build (release)
+        run: swift build -c release
+      - name: Smoke test
+        run: swift test
+      - name: Seed a small database and print a report
+        env:
+          KITE_SPIKE_DIR: ${{ runner.temp }}/kite-spike
+        run: |
+          BIN="$(swift build -c release --show-bin-path)"
+          "$BIN/kite-spike-seed" --count 3000
+          "$BIN/kite-spike-report" || true
+      - name: Bundle the app
+        run: scripts/bundle.sh
+      - name: Scripted run on the runner (informative only, a VM has no real GPU or ProMotion)
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          KITE_SPIKE_DIR: ${{ runner.temp }}/kite-spike
+        run: |
+          KITE_SPIKE_LAUNCH_KIND=ci KITE_SPIKE_AUTOBENCH=1 .build/KiteSpike.app/Contents/MacOS/KiteSpike &
+          PID=$!
+          for _ in $(seq 1 180); do
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          kill "$PID" 2>/dev/null || true
+          "$(swift build -c release --show-bin-path)/kite-spike-report" | tee -a "$GITHUB_STEP_SUMMARY"

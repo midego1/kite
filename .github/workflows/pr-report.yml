@@ -12,6 +12,8 @@ concurrency:
 jobs:
   report:
     name: PR report
+    # Not for spike/* branches (native-app prototypes under apps/ that never merge; see ci.yml).
+    if: ${{ !startsWith(github.head_ref, 'spike/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

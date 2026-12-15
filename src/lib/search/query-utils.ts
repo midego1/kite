@@ -181,3 +181,18 @@ export function buildFtsMatch(parsed: ParsedSearchQuery): string | null {
 	const base = positives.length > 0 ? positives.join(" AND ") : `${ftsString("")}*`;
 	return negatives.length > 0 ? `(${base}) NOT (${negatives.join(" OR ")})` : base;
 }
+
+/**
+ * The FTS5 MATCH expression for one JMAP text value (`Email/query` `text` and `body`, RFC 8621 §4.4.1): every word
+ * of the value must occur, a word matches by prefix and a "quoted phrase" as whole words. JMAP has no negation, so
+ * a leading `-` is just punctuation. `columns` restricts the match to those index columns, none meaning all of them.
+ * Returns null when the value has no letter or digit to index, which the caller answers with a plain substring match.
+ */
+export function buildJmapTextMatch(value: string, columns?: readonly string[]): string | null {
+	const terms = tokenizeSearchText(value)
+		.map((token) => ftsTerm(token.term, token.phrase))
+		.filter(Boolean);
+	if (terms.length === 0) return null;
+	const all = terms.join(" AND ");
+	return columns?.length ? `{${columns.join(" ")}} : (${all})` : all;
+}

@@ -18,6 +18,7 @@ import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
+import { queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
 import { getEmailState } from "./state";
 import { unescapePointerToken } from "./pointer-utils";
@@ -154,43 +155,31 @@ export const emailQuery: JmapMethodHandler = async (ctx, args) => {
 	const { ids: accessibleIds, condition } = await scope(ctx);
 	const sizing = { bodySizeColumn: await canOffloadHtmlBodies(ctx.env) };
 	const filter = filterToSql(args.filter as Filter | null | undefined, new Set(accessibleIds), sizing);
-	const where = filter ? and(condition, filter) : condition;
+	const where = filter ? and(condition, filter)! : condition;
 	const order = sortToSql(args.sort as Comparator[] | null | undefined, sizing);
-	const collapse = !!args.collapseThreads;
-	const limit = Math.min(Math.max(Number(args.limit ?? LIMITS.maxQueryLimit), 0), LIMITS.maxQueryLimit);
-	let position = Number(args.position ?? 0);
+	const requested = Number(args.limit ?? LIMITS.maxQueryLimit);
+	const limit = Number.isFinite(requested) ? Math.min(Math.max(Math.trunc(requested), 0), LIMITS.maxQueryLimit) : 0;
+	const position = Number(args.position ?? 0);
 
-	// Anchors are resolved by materialising the ordered id list up to a bound;
-	// mailboxes here are small enough that this stays cheap.
-	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
-	const allRows = await ctx.db
-		.select({ id: messages.id, thread: threadKey })
-		.from(messages)
-		.where(where)
-		.orderBy(...order)
-		.limit(10_000);
-	let ordered = allRows.map((row) => row.id);
-	if (collapse) {
-		const seen = new Set<string>();
-		ordered = allRows
-			.filter((row) => (seen.has(row.thread) ? false : (seen.add(row.thread), true)))
-			.map((row) => row.id);
-	}
-	if (args.anchor) {
-		const index = ordered.indexOf(String(args.anchor));
-		if (index < 0) return { type: "anchorNotFound" };
-		position = index + Number(args.anchorOffset ?? 0);
-	}
-	if (position < 0) position = Math.max(ordered.length + position, 0);
-	const page = ordered.slice(position, position + limit);
+	const page = await queryEmailPage(ctx, {
+		where,
+		order,
+		collapseThreads: !!args.collapseThreads,
+		limit,
+		position: Number.isFinite(position) ? Math.trunc(position) : 0,
+		anchor: args.anchor ? String(args.anchor) : undefined,
+		anchorOffset: Number(args.anchorOffset ?? 0) || 0,
+		calculateTotal: !!args.calculateTotal,
+	});
+	if (!page.found) return { type: "anchorNotFound" };
 
 	return {
 		accountId: ctx.accountId,
 		queryState: await getEmailState(ctx),
 		canCalculateChanges: false,
-		position,
-		ids: page,
-		...(args.calculateTotal ? { total: ordered.length } : {}),
+		position: page.position,
+		ids: page.ids,
+		...(page.total === undefined ? {} : { total: page.total }),
 	};
 };
 

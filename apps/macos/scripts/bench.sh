@@ -13,6 +13,10 @@
 #   scripts/bench.sh --log FILE              keep the timing log there (with --compare, main's beside it as
 #                                            FILE-base.csv)
 #   scripts/bench.sh --no-build              launch the dist/Kite.app that is there (also implied by --app)
+#   scripts/bench.sh --search                the search instead of the launch: on an account of 100,000 messages,
+#                                            the app types the benchmark's queries a keystroke at a time
+#                                            (KITE_BENCH_SEARCH=1), --runs times (default 3), and the table shows
+#                                            search_keystroke: the key to the frame with its results (budget 30 ms)
 #
 # Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. Every launch
 # opens the same seeded account (kite-seed --account: 5,000 messages in its cache, no sign-in), so it records the
@@ -22,7 +26,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-RUNS=20
+RUNS=
+SEARCH=0
 KIND=warm
 APP=dist/Kite.app
 BASE=
@@ -38,9 +43,17 @@ while [ $# -gt 0 ]; do
 	--compare) BASE="$2"; shift 2 ;;
 	--log) LOG="$2"; shift 2 ;;
 	--enforce) ENFORCE=(--enforce); shift ;;
-	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce] [--no-build]"; exit 2 ;;
+	--search) SEARCH=1; shift ;;
+	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce] [--no-build] [--search]"; exit 2 ;;
 	esac
 done
+if [ "$SEARCH" = 1 ] && [ -n "$BASE" ]; then
+	echo "--search measures this build alone; leave out --compare."
+	exit 2
+fi
+if [ -z "$RUNS" ]; then
+	if [ "$SEARCH" = 1 ]; then RUNS=3; else RUNS=20; fi
+fi
 
 if [ "$BUILD" = 1 ]; then
 	scripts/bundle.sh
@@ -59,7 +72,9 @@ LOG="${LOG:-$WORK/timings.csv}"
 BASE_LOG="${LOG%.csv}-base.csv"
 
 # The account every launch opens, copied fresh for each (a launch may write to it).
-KITE_DATA_DIR="$WORK/seed" "$TARGET_DIR/release/kite-seed" --account --count 5000 >/dev/null
+COUNT=5000
+if [ "$SEARCH" = 1 ]; then COUNT=100000; fi
+KITE_DATA_DIR="$WORK/seed" "$TARGET_DIR/release/kite-seed" --account --count "$COUNT" >/dev/null
 
 # Launches one app once with a watchdog, so a hang never blocks the script. $1: the app, $2: the log or "" for none.
 launch() {
@@ -74,10 +89,10 @@ launch() {
 	rm -rf "$WORK/data"
 	cp -R "$WORK/seed" "$WORK/data"
 	env KITE_DATA_DIR="$WORK/data" KITE_BENCH_DIR="$dir" KITE_TIMINGS="$timings" KITE_QUIET=1 \
-		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 "$binary" >/dev/null 2>&1 &
+		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 KITE_BENCH_SEARCH="$SEARCH" "$binary" >/dev/null 2>&1 &
 	local pid=$!
 	# Its output goes nowhere, so the sleep it leaves behind cannot hold a pipe the caller reads open.
-	( sleep 60; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+	( sleep $((60 + 120 * SEARCH)); kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
 	local watchdog=$!
 	local status=0
 	wait "$pid" || status=$?
@@ -95,6 +110,21 @@ launch() {
 mkdir -p "$WORK/head" "$WORK/base"
 HEAD_TMP="$WORK/head/timings.csv"
 BASE_TMP="$WORK/base/timings.csv"
+
+if [ "$SEARCH" = 1 ]; then
+	echo "Warm-up search run (not recorded)"
+	launch "$APP" ""
+	for i in $(seq 1 "$RUNS"); do
+		echo "Search run $i of $RUNS (kind=$KIND)"
+		launch "$APP" "$HEAD_TMP"
+	done
+	cp "$HEAD_TMP" "$LOG"
+	echo
+	echo "search_keystroke: from a key typed into the search field to the frame that lists its results, on 100,000"
+	echo "messages (the query alone is search_query in kite-bench-core)."
+	"$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"}
+	exit 0
+fi
 
 echo "Warm-up launch (not recorded)"
 launch "$APP" ""

@@ -252,14 +252,21 @@ jobs:
           if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP"); fi
           scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
             | tee "$RUNNER_TEMP/launch.txt"
-      - name: Summarize the smoke run and the launch
+      # Typing the benchmark's queries into the app on 100,000 messages: search_keystroke, the key to the frame that
+      # lists its results. Information on a VM (kind=vm has no budget); the query itself is held to 30 ms by the
+      # headless benchmark above, and the whole keystroke by bench.sh --search on a Mac.
+      - name: Search benchmark (100,000 messages)
+        run: |
+          set -o pipefail
+          scripts/bench.sh --no-build --search --kind vm --log "$RUNNER_TEMP/search.csv" | tee "$RUNNER_TEMP/search.txt"
+      - name: Summarize the smoke run, the launch and the search
         if: always()
         run: |
           {
             echo "### Kite.app on a GitHub macOS VM"
             echo
             echo "A VM has no real GPU and a virtual 60 Hz display, so these timings vary more than on a Mac."
-            for part in Smoke Launch; do
+            for part in Smoke Launch Search; do
               file="$RUNNER_TEMP/$(echo "$part" | tr '[:upper:]' '[:lower:]').txt"
               if [ -f "$file" ]; then
                 echo
@@ -277,6 +284,7 @@ jobs:
           name: macos-app-timings
           path: |
             ${{ runner.temp }}/launch*.csv
+            ${{ runner.temp }}/search.csv
             ${{ runner.temp }}/*.txt
           if-no-files-found: ignore
           retention-days: 14

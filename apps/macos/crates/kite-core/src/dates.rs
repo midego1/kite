@@ -67,14 +67,64 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
 		}
 		_ => return None,
 	};
-	// Days from 1970-01-01 to the date (Howard Hinnant's days_from_civil).
+	Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+/// Days from 1970-01-01 to a date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 	let y = if month <= 2 { year - 1 } else { year };
 	let era = y.div_euclid(400);
 	let year_of_era = y - era * 400;
 	let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
 	let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-	let days = era * 146_097 + day_of_era - 719_468;
-	Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+	era * 146_097 + day_of_era - 719_468
+}
+
+/// Unix seconds of the start of a day in local time (search's `before:` and `after:`), from `2026-12-15` or
+/// `2026/12/15`. None when it is not such a date.
+pub fn local_day_start(text: &str) -> Option<i64> {
+	let mut parts = text.split(['-', '/']);
+	let year: i64 = parts.next()?.parse().ok()?;
+	let month: i64 = parts.next()?.parse().ok()?;
+	let day: i64 = parts.next()?.parse().ok()?;
+	if parts.next().is_some()
+		|| !(1000..=9999).contains(&year)
+		|| !(1..=12).contains(&month)
+		|| !(1..=31).contains(&day)
+	{
+		return None;
+	}
+	let utc = days_from_civil(year, month, day) * 86_400;
+	// The zone's offset at that moment, then once more at the corrected one (a day that starts a DST change).
+	let first = utc - offset_at(utc);
+	Some(utc - offset_at(first))
+}
+
+/// The local zone's offset from UTC at a moment, in seconds.
+fn offset_at(timestamp: i64) -> i64 {
+	let time = timestamp as libc::time_t;
+	// SAFETY: as in `local`.
+	let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+	// SAFETY: as in `local`.
+	unsafe { libc::localtime_r(&time, &mut tm) };
+	tm.tm_gmtoff as i64
+}
+
+/// A moment as JMAP takes it (`2026-12-15T09:30:00Z`).
+pub fn rfc3339(timestamp: i64) -> String {
+	let days = timestamp.div_euclid(86_400);
+	let seconds = timestamp.rem_euclid(86_400);
+	// Howard Hinnant's civil_from_days.
+	let z = days + 719_468;
+	let era = z.div_euclid(146_097);
+	let day_of_era = z - era * 146_097;
+	let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+	let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+	let mp = (5 * day_of_year + 2) / 153;
+	let day = day_of_year - (153 * mp + 2) / 5 + 1;
+	let month = if mp < 10 { mp + 3 } else { mp - 9 };
+	let year = year_of_era + era * 400 + i64::from(month <= 2);
+	format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", seconds / 3600, seconds % 3600 / 60, seconds % 60)
 }
 
 /// The list's date column: `14:05` today, `Mon` this week, `12 Mar` this year, `12 Mar 2025` before.
@@ -115,5 +165,21 @@ mod rfc3339_tests {
 		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+0é00"), None);
 		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+é:00"), None);
 		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:é0Z"), None);
+	}
+
+	#[test]
+	fn dates_go_back_to_jmap_and_days_start_locally() {
+		for timestamp in [0, 951_782_400, 1_797_327_000, -86_400] {
+			assert_eq!(super::parse_rfc3339(&super::rfc3339(timestamp)), Some(timestamp));
+		}
+		assert_eq!(super::rfc3339(1_797_327_000), "2026-12-15T09:30:00Z");
+		let start = super::local_day_start("2026-12-15").expect("a date");
+		assert_eq!(super::local_day_start("2026/12/15"), Some(start));
+		// It is the start of that day where the Mac is: local midnight.
+		let local = super::local(start);
+		assert_eq!((local.year, local.month, local.day, local.hour, local.minute), (2026, 11, 15, 0, 0));
+		for text in ["2026-13-01", "26-12-15", "2026-12", "2026-12-15-1", "today", "2026-é-01"] {
+			assert_eq!(super::local_day_start(text), None, "{text}");
+		}
 	}
 }

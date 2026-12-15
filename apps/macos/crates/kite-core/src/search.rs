@@ -1,0 +1,503 @@
+//! Search (PLAN.md 3.1 and 4.3): what the person typed, with the web's operators, turned into one query over the
+//! local full-text index ([`Store::search_keys`]), a worker thread that runs it per keystroke and drops what a newer
+//! keystroke made stale ([`SearchWorker`]), and the same query as a JMAP filter for the server's fill-in
+//! ([`SearchQuery::jmap_filter`]).
+//!
+//! Operators: `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:starred`, `before:` and `after:` (a day,
+//! `2026-12-15` or `2026/12/15`, in local time: `after:` includes that day, `before:` does not) and "phrases"; a
+//! value with spaces is quoted (`from:"Robin Smith"`). Everything else is words, each matched as the start of a
+//! word, all required. An operator the app does not know, or one with a value it cannot read, counts as words.
+//!
+//! A search lists conversations of the scope's mailbox (or every mailbox) in every folder except Spam and Trash,
+//! newest first; searching while Spam or Trash is shown searches that folder alone. The index is asked for the
+//! newest [`MATCH_LIMIT`] matching messages (by local key, the order they were stored in), and one-letter words are
+//! left out of it (they are not in its prefix index): the fast query of the spikes, which the headless benchmark
+//! holds to its budget.
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{InterruptHandle, params_from_iter};
+use serde_json::{Value, json};
+
+use crate::models::ConversationRow;
+use crate::schema;
+use crate::store::{Result, Store};
+
+/// How many matching messages the index is asked for, newest first.
+pub const MATCH_LIMIT: i64 = 2_000;
+/// How many conversations a search lists at most.
+pub const RESULT_LIMIT: i64 = 2_000;
+/// The rows read with the keys, on the search thread (PLAN.md 4.3, point 2): more than a window shows.
+pub const FIRST_ROWS: usize = 60;
+/// At most this many terms reach the index (the rest of a long paste is ignored).
+const MAX_TERMS: usize = 12;
+
+/// What the person typed, read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+	/// Free words, lowercased, each a prefix.
+	pub words: Vec<String>,
+	/// "Phrases": their words in this order.
+	pub phrases: Vec<String>,
+	pub from: Vec<String>,
+	pub to: Vec<String>,
+	pub subject: Vec<String>,
+	pub has_attachment: bool,
+	pub unread: bool,
+	pub starred: bool,
+	/// Unix seconds: received before this moment (the start of the `before:` day).
+	pub before: Option<i64>,
+	/// Unix seconds: received at or after this moment (the start of the `after:` day).
+	pub after: Option<i64>,
+}
+
+/// Which conversations a search may list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchScope {
+	/// One mailbox, or every mailbox (None).
+	pub mailbox_key: Option<i64>,
+	/// One folder alone (`spam`, `trash`), or every folder but those two (None).
+	pub folder: Option<String>,
+}
+
+/// Splits text into the index's words: runs of letters and digits with their combining accents, lowercased (the
+/// tokenizer's `unicode61`).
+pub fn words(text: &str) -> Vec<String> {
+	let mut words = Vec::new();
+	let mut current = String::new();
+	for character in text.to_lowercase().chars() {
+		if character.is_alphanumeric() || (schema::is_combining_mark(character) && !current.is_empty()) {
+			current.push(character);
+		} else if !current.is_empty() {
+			words.push(std::mem::take(&mut current));
+		}
+	}
+	if !current.is_empty() {
+		words.push(current);
+	}
+	words
+}
+
+/// One piece of the typed text: a quoted phrase, or a run without spaces (`from:"Robin Smith"` is one run).
+fn tokens(text: &str) -> Vec<(String, bool)> {
+	let mut tokens = Vec::new();
+	let mut characters = text.chars().peekable();
+	while let Some(&character) = characters.peek() {
+		if character.is_whitespace() {
+			characters.next();
+			continue;
+		}
+		if character == '"' {
+			characters.next();
+			let phrase: String = characters.by_ref().take_while(|character| *character != '"').collect();
+			tokens.push((phrase, true));
+			continue;
+		}
+		let mut token = String::new();
+		while let Some(&character) = characters.peek() {
+			if character.is_whitespace() {
+				break;
+			}
+			characters.next();
+			if character == '"' && token.ends_with(':') {
+				token.extend(characters.by_ref().take_while(|character| *character != '"'));
+				break;
+			}
+			token.push(character);
+		}
+		tokens.push((token, false));
+	}
+	tokens
+}
+
+impl SearchQuery {
+	pub fn parse(text: &str) -> SearchQuery {
+		let mut query = SearchQuery::default();
+		for (token, quoted) in tokens(text) {
+			if quoted {
+				if !words(&token).is_empty() {
+					query.phrases.push(token.trim().to_lowercase());
+				}
+				continue;
+			}
+			if !query.operator(&token) {
+				query.words.extend(words(&token));
+			}
+		}
+		query
+	}
+
+	/// Reads `name:value`; false when the token is not an operator this app knows (then it is words).
+	fn operator(&mut self, token: &str) -> bool {
+		let Some((name, value)) = token.split_once(':') else { return false };
+		let value = value.trim();
+		if value.is_empty() {
+			return false;
+		}
+		match name.to_lowercase().as_str() {
+			"from" if !words(value).is_empty() => self.from.push(value.to_lowercase()),
+			"to" => self.to.push(value.to_lowercase()),
+			"subject" if !words(value).is_empty() => self.subject.push(value.to_lowercase()),
+			"has" if matches!(value.to_lowercase().as_str(), "attachment" | "attachments") => {
+				self.has_attachment = true;
+			}
+			"is" if value.eq_ignore_ascii_case("unread") => self.unread = true,
+			"is" if value.eq_ignore_ascii_case("starred") => self.starred = true,
+			"before" => match crate::dates::local_day_start(value) {
+				Some(start) => self.before = Some(start),
+				None => return false,
+			},
+			"after" => match crate::dates::local_day_start(value) {
+				Some(start) => self.after = Some(start),
+				None => return false,
+			},
+			_ => return false,
+		}
+		true
+	}
+
+	/// Nothing to search for yet (no word of two letters, no operator).
+	pub fn is_empty(&self) -> bool {
+		self.fts_expression().is_none() && !self.has_filters()
+	}
+
+	/// Conditions on the message row itself, beside the index.
+	fn has_filters(&self) -> bool {
+		!self.to.is_empty()
+			|| self.has_attachment
+			|| self.unread
+			|| self.starred
+			|| self.before.is_some()
+			|| self.after.is_some()
+	}
+
+	/// The FTS5 expression: every term required, each word a prefix, a phrase exact, `from:` over the sender's name
+	/// and address, `subject:` over the subject. Each is quoted, so "and" or "near" is never an operator.
+	pub fn fts_expression(&self) -> Option<String> {
+		let mut terms: Vec<String> = Vec::new();
+		for word in &self.words {
+			// One letter is not in the prefix index: it would walk most of the vocabulary.
+			if word.chars().count() > 1 {
+				terms.push(format!("\"{word}\"*"));
+			}
+		}
+		for phrase in &self.phrases {
+			terms.push(format!("\"{}\"", words(phrase).join(" ")));
+		}
+		let column_terms = |column: &str, values: &[String], terms: &mut Vec<String>| {
+			for value in values {
+				let words = words(value).join(" ");
+				if words.chars().count() > 1 {
+					terms.push(format!("{column} : \"{words}\"*"));
+				}
+			}
+		};
+		column_terms("{from_name from_addr}", &self.from, &mut terms);
+		column_terms("subject", &self.subject, &mut terms);
+		terms.truncate(MAX_TERMS);
+		if terms.is_empty() { None } else { Some(terms.join(" ")) }
+	}
+
+	/// The query as a JMAP `Email/query` filter (RFC 8621 4.4.1) for the server's fill-in, within one Kite mailbox
+	/// (its JMAP id) or every one. None when there is nothing to search for.
+	pub fn jmap_filter(&self, mailbox_id: Option<&str>) -> Option<Value> {
+		if self.is_empty() {
+			return None;
+		}
+		let mut conditions: Vec<Value> = Vec::new();
+		let mut text: Vec<String> = self.words.clone();
+		text.extend(self.phrases.iter().map(|phrase| format!("\"{phrase}\"")));
+		if !text.is_empty() {
+			conditions.push(json!({ "text": text.join(" ") }));
+		}
+		conditions.extend(self.from.iter().map(|value| json!({ "from": value })));
+		conditions.extend(self.to.iter().map(|value| json!({ "to": value })));
+		conditions.extend(self.subject.iter().map(|value| json!({ "subject": value })));
+		if self.has_attachment {
+			conditions.push(json!({ "hasAttachment": true }));
+		}
+		if self.unread {
+			conditions.push(json!({ "notKeyword": "$seen" }));
+		}
+		if self.starred {
+			conditions.push(json!({ "hasKeyword": "$flagged" }));
+		}
+		if let Some(before) = self.before {
+			conditions.push(json!({ "before": crate::dates::rfc3339(before) }));
+		}
+		if let Some(after) = self.after {
+			conditions.push(json!({ "after": crate::dates::rfc3339(after) }));
+		}
+		if let Some(mailbox) = mailbox_id {
+			conditions.push(json!({ "inMailbox": mailbox }));
+		}
+		Some(if conditions.len() == 1 {
+			conditions.remove(0)
+		} else {
+			json!({ "operator": "AND", "conditions": conditions })
+		})
+	}
+}
+
+/// `%value%` for LIKE, with the wildcards in the value escaped.
+fn contains_pattern(value: &str) -> String {
+	let mut pattern = String::from("%");
+	for character in value.chars() {
+		if matches!(character, '%' | '_' | '\\') {
+			pattern.push('\\');
+		}
+		pattern.push(character);
+	}
+	pattern.push('%');
+	pattern
+}
+
+impl Store {
+	/// The conversations a search lists, newest first: the local matches of `query`, plus the conversations of
+	/// `extra_ids` (messages the server found, already in the store), within `scope`.
+	pub fn search_keys(&self, query: &SearchQuery, scope: &SearchScope, extra_ids: &[String]) -> Result<Vec<i64>> {
+		let expression = query.fts_expression();
+		if expression.is_none() && !query.has_filters() && extra_ids.is_empty() {
+			return Ok(Vec::new());
+		}
+		let mut values: Vec<SqlValue> = Vec::new();
+		let mut message_conditions: Vec<String> = Vec::new();
+		if let Some(mailbox) = scope.mailbox_key {
+			message_conditions.push("m.mailbox_key = ?".into());
+			values.push(mailbox.into());
+		}
+		match &scope.folder {
+			Some(folder) => {
+				message_conditions.push("m.folder = ?".into());
+				values.push(folder.clone().into());
+			}
+			None => message_conditions.push("m.folder NOT IN ('spam', 'trash')".into()),
+		}
+		let scope_values = values.clone();
+		let scope_sql = message_conditions.join(" AND ");
+		for value in &query.to {
+			message_conditions.push("m.to_addr LIKE ? ESCAPE '\\'".into());
+			values.push(contains_pattern(value).into());
+		}
+		if query.has_attachment {
+			message_conditions.push("m.has_attachment = 1".into());
+		}
+		if query.unread {
+			message_conditions.push("m.read = 0".into());
+		}
+		if query.starred {
+			message_conditions.push("m.starred = 1".into());
+		}
+		if let Some(before) = query.before {
+			message_conditions.push("m.received_at < ?".into());
+			values.push(before.into());
+		}
+		if let Some(after) = query.after {
+			message_conditions.push("m.received_at >= ?".into());
+			values.push(after.into());
+		}
+		let filters = message_conditions.join(" AND ");
+		let mut sources: Vec<String> = Vec::new();
+		let mut bound: Vec<SqlValue> = Vec::new();
+		if expression.is_some() || query.has_filters() {
+			match &expression {
+				// Unread or starred mail is usually a small part of the cache: its partial index is read newest
+				// first and each message is looked up in the full-text matches, which are gathered once.
+				Some(expression) if query.unread || query.starred => {
+					sources.push(format!(
+						"SELECT key FROM (SELECT m.key AS key FROM message m WHERE {filters}
+						 AND m.key IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)
+						 ORDER BY m.key DESC LIMIT {MATCH_LIMIT})"
+					));
+					bound.extend(values);
+					bound.push(expression.clone().into());
+				}
+				// The index in key order, newest first: it stops after MATCH_LIMIT rows that pass.
+				Some(expression) => {
+					sources.push(format!(
+						"SELECT key FROM (SELECT f.rowid AS key FROM message_fts f JOIN message m ON m.key = f.rowid
+						 WHERE message_fts MATCH ? AND {filters} ORDER BY f.rowid DESC LIMIT {MATCH_LIMIT})"
+					));
+					bound.push(expression.clone().into());
+					bound.extend(values);
+				}
+				// Filters alone: the messages newest first by key, the same order.
+				None => {
+					sources.push(format!(
+						"SELECT key FROM (SELECT m.key AS key FROM message m WHERE {filters} ORDER BY m.key DESC
+						 LIMIT {MATCH_LIMIT})"
+					));
+					bound.extend(values);
+				}
+			}
+		}
+		if !extra_ids.is_empty() {
+			sources.push(format!(
+				"SELECT m.key FROM message m WHERE m.id IN (SELECT value FROM json_each(?)) AND {scope_sql}"
+			));
+			bound.push(serde_json::to_string(extra_ids).unwrap_or_else(|_| "[]".into()).into());
+			bound.extend(scope_values);
+		}
+		// Each matching message lists the conversation row of its own folder (the UNIQUE index finds it).
+		let sql = format!(
+			"SELECT c.key FROM conversation c
+			 WHERE c.key IN (
+			   SELECT hit.key FROM message m
+			   JOIN conversation hit
+			     ON hit.mailbox_key = m.mailbox_key AND hit.thread_id = m.thread_id AND hit.folder = m.folder
+			   WHERE m.key IN ({}))
+			 ORDER BY c.latest_at DESC LIMIT {RESULT_LIMIT}",
+			sources.join(" UNION ")
+		);
+		let mut statement = self.conn.prepare_cached(&sql)?;
+		let rows = statement.query_map(params_from_iter(bound), |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// The rows of `keys`, in that order (keys without a row are left out).
+	pub fn conversations_in_order(&self, keys: &[i64]) -> Result<Vec<ConversationRow>> {
+		let mut by_key: std::collections::HashMap<i64, ConversationRow> =
+			self.conversations(keys)?.into_iter().map(|row| (row.key, row)).collect();
+		Ok(keys.iter().filter_map(|key| by_key.remove(key)).collect())
+	}
+}
+
+/// One search to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchRequest {
+	/// The UI's number for it; a result carries it back, so a stale one can be dropped.
+	pub generation: u64,
+	pub text: String,
+	pub scope: SearchScope,
+	/// Messages the server found for this text (its fill-in), listed with the local matches.
+	pub extra_ids: Vec<String>,
+}
+
+/// What a search found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchResults {
+	pub generation: u64,
+	/// Every listed conversation, newest first.
+	pub keys: Vec<i64>,
+	/// The rows of the first [`FIRST_ROWS`] keys, in their order.
+	pub rows: Vec<ConversationRow>,
+	/// The query and the rows on the search thread, in milliseconds.
+	pub query_ms: f64,
+	/// The search could not run (the cache would not open, a query failed).
+	pub error: Option<String>,
+}
+
+/// Runs one search to its results, reading the first rows too.
+pub fn run(store: &Store, request: &SearchRequest) -> Result<SearchResults> {
+	let started = Instant::now();
+	let query = SearchQuery::parse(&request.text);
+	let keys = store.search_keys(&query, &request.scope, &request.extra_ids)?;
+	let rows = store.conversations_in_order(&keys[..keys.len().min(FIRST_ROWS)])?;
+	Ok(SearchResults {
+		generation: request.generation,
+		keys,
+		rows,
+		query_ms: started.elapsed().as_secs_f64() * 1000.0,
+		error: None,
+	})
+}
+
+/// The search thread (PLAN.md 4.3, point 4): it has its own read-only connection to the cache, runs the latest
+/// request it has, and a new request interrupts the query still running for an older one. The UI draws a result
+/// only when it carries the generation of the last keystroke.
+pub struct SearchWorker {
+	sender: Option<Sender<SearchRequest>>,
+	interrupt: Arc<Mutex<Option<InterruptHandle>>>,
+	thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SearchWorker {
+	/// Starts the thread. `deliver` gets each result, on that thread.
+	pub fn spawn(
+		database: std::path::PathBuf,
+		deliver: Arc<dyn Fn(SearchResults) + Send + Sync>,
+	) -> std::io::Result<SearchWorker> {
+		let (sender, receiver) = mpsc::channel::<SearchRequest>();
+		let interrupt: Arc<Mutex<Option<InterruptHandle>>> = Arc::new(Mutex::new(None));
+		let handle = interrupt.clone();
+		let thread = std::thread::Builder::new()
+			.name("kite-search".into())
+			.spawn(move || serve(&database, &receiver, &handle, &*deliver))?;
+		Ok(SearchWorker { sender: Some(sender), interrupt, thread: Some(thread) })
+	}
+
+	/// Asks for a search, stopping the one still running.
+	pub fn search(&self, request: SearchRequest) {
+		if let Ok(handle) = self.interrupt.lock()
+			&& let Some(handle) = handle.as_ref()
+		{
+			handle.interrupt();
+		}
+		if let Some(sender) = &self.sender {
+			sender.send(request).ok();
+		}
+	}
+}
+
+impl Drop for SearchWorker {
+	fn drop(&mut self) {
+		self.sender = None;
+		if let Ok(handle) = self.interrupt.lock()
+			&& let Some(handle) = handle.as_ref()
+		{
+			handle.interrupt();
+		}
+		if let Some(thread) = self.thread.take() {
+			thread.join().ok();
+		}
+	}
+}
+
+fn serve(
+	database: &std::path::Path,
+	receiver: &Receiver<SearchRequest>,
+	interrupt: &Mutex<Option<InterruptHandle>>,
+	deliver: &(dyn Fn(SearchResults) + Send + Sync),
+) {
+	let mut store: Option<Store> = None;
+	while let Ok(mut request) = receiver.recv() {
+		// Only the newest request counts.
+		while let Ok(newer) = receiver.try_recv() {
+			request = newer;
+		}
+		if store.is_none() {
+			// The engine creates the cache: until it has, there is nothing to search.
+			store = Store::open(database, true)
+				.ok()
+				.filter(|store| store.schema_version().ok() == Some(schema::latest_version()));
+			if let (Some(store), Ok(mut handle)) = (store.as_ref(), interrupt.lock()) {
+				*handle = Some(store.conn.get_interrupt_handle());
+			}
+		}
+		let Some(open) = store.as_ref() else {
+			deliver(SearchResults {
+				generation: request.generation,
+				error: Some("the mail cache is not there yet".into()),
+				..SearchResults::default()
+			});
+			continue;
+		};
+		match run(open, &request) {
+			Ok(results) => deliver(results),
+			// Interrupted by a newer request, which is waiting: run that one.
+			Err(rusqlite::Error::SqliteFailure(error, _))
+				if error.code == rusqlite::ErrorCode::OperationInterrupted => {}
+			Err(error) => deliver(SearchResults {
+				generation: request.generation,
+				error: Some(error.to_string()),
+				..SearchResults::default()
+			}),
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests;

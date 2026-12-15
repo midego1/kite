@@ -1,12 +1,16 @@
 //! Kite for macOS (docs/macos-app/PLAN.md). Phase 1 made the window's frame in the glass design, the command
 //! registry, the launch measurement and the smoke run; phase 2a adds sign-in, the sync engine, the rail, the list and
-//! the reader.
+//! the reader; phase 2b search, `KiteTextField` and the command palette.
 //!
 //! Environment:
 //! - `KITE_LAUNCH_KIND`: the `kind` of the launch measurement (`warm`, `cold`, `ci`; default `manual`).
 //! - `KITE_AUTOQUIT=1`: quit shortly after the first frame (the launch benchmark).
 //! - `KITE_SMOKE=1`: run the smoke checks after the first frame (on the demo mailbox) and exit with their result.
 //! - `KITE_DEMO=1`: open an invented demo mailbox instead of an account; nothing reaches a server.
+//! - `KITE_EXAMPLE_MODULE=1` (debug builds only): register the example module "Voorbeeld" (`modules.rs`), which
+//!   reaches the server's example routes and adds its table to the account's cache.
+//! - `KITE_BENCH_SEARCH=1`: after the first rows, type the search benchmark's queries into the search field one
+//!   keystroke at a time, record each (`search_keystroke`) and quit (`scripts/bench.sh --search`).
 //! - `KITE_TIMINGS=1`: append measurements to `timings.csv` (`kite_core::paths::timings`); otherwise they are only
 //!   printed (`KITE_QUIET=1` keeps them off standard output too).
 
@@ -18,6 +22,7 @@ mod launch_clock;
 mod list_source;
 mod mail;
 mod modules;
+mod palette;
 mod shell;
 mod signin_view;
 mod smoke;
@@ -48,6 +53,7 @@ fn main() {
 		autoquit: env("KITE_AUTOQUIT") == "1",
 		smoke: env("KITE_SMOKE") == "1",
 		demo: env("KITE_DEMO") == "1",
+		bench_search: env("KITE_BENCH_SEARCH") == "1",
 		launch_marks: vec![("launch_main", at_main)],
 	};
 	let log = Rc::new(if env("KITE_TIMINGS") == "1" { TimingLog::new() } else { TimingLog::console_only() });

@@ -15,7 +15,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -150,6 +150,13 @@ CREATE INDEX attachment_message_idx ON attachment(message_key);
 CREATE INDEX conversation_starred_idx ON conversation(latest_at DESC) WHERE starred = 1;
 ";
 
+/// Phase 2b's search: `is:unread` and `is:starred` read only the few messages they name (most mail is read and not
+/// starred, so walking every message newest first for them took a whole 30 ms on 100,000).
+const V3: &str = "
+CREATE INDEX message_unread_idx ON message(key) WHERE read = 0;
+CREATE INDEX message_starred_idx ON message(key) WHERE starred = 1;
+";
+
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix. Words are runs of
 /// letters and digits (Unicode) with their combining accents (a decomposed "résumé" stays one word, as the
 /// tokenizer reads it), lowercased, at most eight, each quoted so "and" or "near" is never an operator.
@@ -173,7 +180,7 @@ pub fn fts_expression(text: &str) -> Option<String> {
 }
 
 /// The combining diacritical marks (the blocks of U+0300, U+1AB0, U+1DC0, U+20D0 and U+FE20).
-fn is_combining_mark(character: char) -> bool {
+pub(crate) fn is_combining_mark(character: char) -> bool {
 	matches!(character, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
 }
 

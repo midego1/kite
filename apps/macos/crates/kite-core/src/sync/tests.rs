@@ -166,6 +166,33 @@ impl Kite {
 						.collect();
 					("Mailbox/get", json!({ "list": list, "state": self.state(), "notFound": [] }))
 				}
+				// A search (the fill-in): `text` matches the subject, `inMailbox` a whole Kite mailbox.
+				"Email/query" if !args["filter"]["inMailbox"].is_string() || args["filter"].get("text").is_some() => {
+					let filter = &args["filter"];
+					let conditions: Vec<&Value> = match filter["conditions"].as_array() {
+						Some(conditions) => conditions.iter().collect(),
+						None => vec![filter],
+					};
+					let mut mail: Vec<&Mail> = self
+						.mail
+						.iter()
+						.filter(|mail| {
+							conditions.iter().all(|condition| {
+								let text = condition["text"]
+									.as_str()
+									.is_none_or(|text| format!("subject {}", mail.id).contains(&text.to_lowercase()));
+								let root = condition["inMailbox"]
+									.as_str()
+									.is_none_or(|root| mail.mailbox.starts_with(&format!("{root}~")));
+								text && root
+							})
+						})
+						.collect();
+					mail.sort_by_key(|mail| -mail.received_at);
+					let limit = args["limit"].as_u64().unwrap_or(100) as usize;
+					let ids: Vec<&str> = mail.iter().take(limit).map(|mail| mail.id.as_str()).collect();
+					("Email/query", json!({ "ids": ids, "queryState": self.state(), "position": 0 }))
+				}
 				"Email/query" => {
 					let folder = args["filter"]["inMailbox"].as_str().unwrap();
 					let mut mail: Vec<&Mail> = self.mail.iter().filter(|mail| mail.mailbox == folder).collect();
@@ -448,6 +475,58 @@ fn every_message_beyond_the_window_is_checked_by_id() {
 		.filter(|call| call[0] == "Email/get" && call[1]["properties"] == json!(crate::jmap::FLAG_PROPERTIES))
 		.collect();
 	assert_eq!(checks.len(), 1, "one get of flags for the 20 beyond the window");
+}
+
+#[test]
+fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
+	let mut kite = Kite::new();
+	let held = CHANGE_WINDOW + RECONCILE_BATCH + 50;
+	for index in 0..held {
+		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index as i64, true);
+	}
+	let mut setup = setup("reconcile-batch", kite);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().message_count().unwrap(), held as i64, "backfilled");
+	let checked = |setup: &Setup| -> usize {
+		let kite = setup.kite.lock().unwrap();
+		kite.requests
+			.iter()
+			.flat_map(|request| request["methodCalls"].as_array().unwrap())
+			.filter(|call| call[0] == "Email/get" && call[1]["properties"] == json!(crate::jmap::FLAG_PROPERTIES))
+			.map(|call| call[1]["ids"].as_array().unwrap().len())
+			.sum()
+	};
+	let unread = |setup: &Setup| {
+		inbox(setup.engine.store(), None).iter().find(|row| row.thread_id == "t5").unwrap().unread_count
+	};
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		// The oldest, past the first batch.
+		kite.find("e5").seen = false;
+		kite.bump("m1");
+		kite.requests.clear();
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	setup.engine.step().unwrap();
+	assert_eq!(checked(&setup), RECONCILE_BATCH, "one batch, newest first");
+	assert_eq!(unread(&setup), 0, "not reached yet");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.bump("m1");
+		kite.requests.clear();
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	setup.engine.step().unwrap();
+	assert_eq!(checked(&setup), 50, "the rest");
+	assert_eq!(unread(&setup), 1, "checked on the next change");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.bump("m1");
+		kite.requests.clear();
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	setup.engine.step().unwrap();
+	assert_eq!(checked(&setup), RECONCILE_BATCH, "from the top again");
 }
 
 #[test]
@@ -1176,4 +1255,55 @@ fn a_module_error_never_stalls_mail() {
 	run_until_idle(&mut setup.engine);
 	assert_eq!(setup.transport.requests_to(&format!("{ORIGIN}{}", crate::example::NOTES_PATH)).len(), asked);
 	assert!(inbox(setup.engine.store(), None).iter().any(|row| row.thread_id == "t10"));
+}
+
+#[test]
+fn the_server_fills_in_a_search_with_mail_not_held_here() {
+	let mut kite = Kite::new();
+	for index in 0..150 {
+		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index, true);
+	}
+	kite.add("e12x", "t12x", "m2~inbox", 5_000, true);
+	let mut setup = setup("server-search", kite);
+	setup.engine.handle(SyncCommand::SetPaused(true));
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().message_count().unwrap(), FIRST_PAGE as i64 + 1, "e12 is beyond the first page");
+	setup.kite.lock().unwrap().requests.clear();
+	setup.events.lock().unwrap().clear();
+
+	// Typing on: only the newest search is sent.
+	setup.engine.handle(SyncCommand::Search { generation: 1, text: "e1".into(), mailbox_key: None });
+	setup.engine.handle(SyncCommand::Search { generation: 2, text: "E12".into(), mailbox_key: Some(1) });
+	assert!(setup.engine.step().unwrap());
+	let kite = setup.kite.lock().unwrap();
+	assert_eq!(kite.requests.len(), 2, "the query, then the one message not held here");
+	assert_eq!(
+		kite.requests[0]["methodCalls"][0][1]["filter"],
+		json!({ "operator": "AND", "conditions": [{ "text": "e12" }, { "inMailbox": "m1" }] })
+	);
+	assert_eq!(kite.requests[0]["methodCalls"][0][1]["limit"], json!(SERVER_SEARCH_LIMIT));
+	assert_eq!(kite.requests[1]["methodCalls"][0][1]["ids"], json!(["e12"]));
+	drop(kite);
+	let events = setup.events.lock().unwrap().clone();
+	let expected: Vec<String> =
+		std::iter::once("e12".to_string()).chain((120..130).rev().map(|index| format!("e{index}"))).collect();
+	let mut newest_first = expected[1..].to_vec();
+	newest_first.push("e12".into());
+	assert_eq!(events.last(), Some(&SyncEvent::SearchHits { generation: 2, ids: newest_first.clone() }));
+	assert!(events.contains(&SyncEvent::Changed), "e12 is in the store now");
+	assert_eq!(setup.engine.store().unknown_message_ids(&expected).unwrap(), Vec::<String>::new());
+	let query = crate::search::SearchQuery::parse("e12");
+	let scope = crate::search::SearchScope { mailbox_key: Some(1), folder: None };
+	assert_eq!(setup.engine.store().search_keys(&query, &scope, &newest_first).unwrap().len(), 11);
+	assert!(!setup.engine.step().unwrap(), "nothing more to do");
+}
+
+#[test]
+fn an_offline_engine_answers_a_search_with_nothing_more() {
+	let mut setup = setup("offline-search", standard_mail());
+	setup.engine.config.offline = true;
+	setup.engine.handle(SyncCommand::Search { generation: 7, text: "kite".into(), mailbox_key: None });
+	assert!(setup.engine.step().unwrap());
+	assert_eq!(setup.events.lock().unwrap().last(), Some(&SyncEvent::SearchHits { generation: 7, ids: Vec::new() }));
+	assert!(setup.kite.lock().unwrap().requests.is_empty());
 }

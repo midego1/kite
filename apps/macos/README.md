@@ -1,9 +1,10 @@
 # Kite for macOS
 
 A native Mac client for Kite in Rust on [GPUI](https://www.gpui.rs), Zed's UI framework. The plan, the budgets and
-the roadmap are in `docs/macos-app/PLAN.md`. This is **phase 2a**: it signs in to a Kite, syncs its mail into a local
-cache and shows the rail, the conversation list and the reader, and marks what you open as read. It does not search,
-write or move mail yet.
+the roadmap are in `docs/macos-app/PLAN.md`. This is **phase 2b**: it signs in to a Kite, syncs its mail into a local
+cache, shows the rail, the conversation list and the reader, marks what you open as read, searches the cache as you
+type (with Kite's server filling in mail the Mac does not hold) and has a command palette. It does not write or move
+mail yet.
 
 Apple silicon and macOS 14 or later only. The core crates also build and test on Linux, which is where CI runs them
 first.
@@ -17,15 +18,15 @@ apps/macos/
 ├─ deny.toml             licences, advisories and sources (cargo-deny)
 ├─ crates/
 │  ├─ kite-core/         no UI: OAuth sign-in, the JMAP client, the sync engine and its outbox, the store
-│  │                       (rusqlite with bundled SQLite and FTS5, schema migrations), the reader's HTML and
-│  │                       images, the demo mailbox, paths, timing log
+│  │                       (rusqlite with bundled SQLite and FTS5, schema migrations), search and its thread,
+│  │                       the reader's HTML and images, the demo mailbox, paths, timing log
 │  ├─ kite-glass/        the design: colours, tokens.rs (generated from the web's glass.css), theme and the first
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
 │  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView, the Keychain, the web sign-in
 │  │                       sheet (ASWebAuthenticationSession) and the power state (objc2, IOKit)
 │  └─ kite-bench/        seed, headless benchmark and report
-├─ app/                  the binary: window, rail and host, sign-in, mail list and reader, command registry,
-│                          module registry, smoke run
+├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the text
+│                          field, command registry and palette, module registry, smoke run
 ├─ resources/            Info.plist and entitlements
 └─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs
 ```
@@ -52,8 +53,27 @@ Type the address of your Kite, or your email address on it (the app then looks f
 someone else removes the previous account's tokens and mail from the Mac.
 **Look around first** opens an invented demo mailbox instead, which never reaches a server (`KITE_DEMO=1` does the
 same). In the list, `j` and `k` move, `↩` opens, `⎋` closes, `g` then `i`, `s`, `t`, `d` or `a` goes to Inbox,
-Starred, Sent, Drafts or Archive, and `⌘R` checks for mail. `⌘K` is reserved for the command palette (phase 2b),
-`⇧⌘L` switches between light and night, and `⌘Q` quits.
+Starred, Sent, Drafts or Archive, `/` searches, and `⌘R` checks for mail. `⌘K` opens the command palette,
+`⇧⌘L` switches between light and night, and `⌘Q` quits. Keys without ⌘, ⌥ or ⌃ never act while you type in a
+field: there they type.
+
+### Search
+
+Search (`crates/kite-core/src/search.rs`) runs on a thread of its own with a read-only connection to the cache, so
+typing never waits for it: each keystroke interrupts the query still running and asks again, and only the newest
+answer is drawn (PLAN.md 4.3). An answer is every matching conversation's key, newest first (at most 2,000), plus the
+rows of the first 60, read on that thread; the list keeps its model and swaps the keys, and each row's text is made
+once per conversation and kept while it is listed. Words match as prefixes from two letters on, `"quoted words"` as a
+phrase, and these operators narrow it, as on the web: `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`,
+`is:starred`, `before:2026-01-31` and `after:` (local days). Every folder is searched but Spam and Trash, unless one
+of those is open; a mailbox chosen in the rail narrows it to that mailbox. Once typing pauses for 250 ms the sync
+engine asks Kite (`Email/query`, at most 100) for the same search, fetches what the Mac does not hold yet, and the
+list adds it. `⎋` clears the search, then goes back to the list; `↩` or `↓` moves into the results.
+
+The search field is `KiteTextField` (`app/src/text_field.rs`), the one text field of the app: the macOS input
+handler (marked text and IME), word moves and deletes with ⌥, line moves and deletes with ⌘, selection with ⇧,
+undo and redo (`⌘Z`, `⇧⌘Z`, typing grouped by the second), copy, cut and paste, and a clear button where a view asks
+for one.
 
 ### Sign-in and sync
 
@@ -65,7 +85,8 @@ sync engine (`crates/kite-core/src/sync/`) runs on a thread of its own with its 
 5,000 messages or 90 days per list, and the bodies follow in the background (at most 50 messages or 8 MB a request),
 which waits in Low Power Mode and on a battery under 20 %. Every minute, when the window comes forward and when the
 Mac wakes it asks for changes; until Kite can answer `Email/changes` it compares per-mailbox revisions, reads the
-newest 200 of the mailboxes that moved and checks every other message held of them by id. Marking read is written
+newest 200 of the mailboxes that moved and checks the other messages held of them by id, at most 500 a list per
+change, newest first, the next change going on where that one stopped. Marking read is written
 locally first and sent from the outbox (`outbox.sqlite`, apart from the cache); a sync keeps the local state until
 the server confirms it. A request that does not get through never counts against an action; a refusal of the action
 itself backs it off on its own.
@@ -84,14 +105,20 @@ count, and its sync task, which runs on the account's engine with the same JMAP 
 each other up, and a replay never makes a thing twice. Its errors back it off without stopping mail; a 403 for its own
 scope hides it, a 404 reads the JMAP session again, and a sign-out pauses it with its outbox kept. Its commands carry
 its key `context`, so its keys apply only in its view. `crates/kite-core/src/example.rs` and `app/src/example_view.rs`
-("Voorbeeld", debug builds only) run that whole chain, and `the_example_module_runs_through_the_chain` does it
+("Voorbeeld", debug builds with `KITE_EXAMPLE_MODULE=1` only, since it reaches the server's example routes and adds
+its table to the account's cache) run that whole chain, and `the_example_module_runs_through_the_chain` does it
 headless.
 
 ### Commands
 
 Every command lives in one registry (`app/src/commands.rs`): an id (`view.toggle_appearance`), a name, an optional key,
-the key context it applies in (`Mail`, or everywhere), a menu and a check for when it is available. Key bindings, the menu bar and the handlers are all made from it, so the
-command palette can list every command later without wiring of its own. A new command is one entry there.
+the key context it applies in (`Mail`, or everywhere), a menu and a check for when it is available. Key bindings, the
+menu bar, the handlers and the command palette are all made from it. A new command is one entry there. A key
+without ⌘, ⌥ or ⌃ is bound with `&& !TextField`, so it never acts inside a field.
+
+The command palette (`⌘K`, `app/src/palette.rs`) lists the commands that are available where the focus was, the
+open view's own first, each with its key; typing filters them (words in order, initials too), `↑` and `↓` choose,
+`↩` runs one and `⎋` or a click outside closes it, giving the focus back where it was.
 
 ### Design tokens
 
@@ -126,7 +153,12 @@ p95 of `launch_first_frame` against its budget, and the steps before it, in mill
 scripts/bench.sh --runs 40 --enforce            # more launches
 scripts/bench.sh --no-build --log launch.csv    # the dist/Kite.app that is there; keep the log
 scripts/bench.sh --compare other/Kite.app       # interleaved launches of another build, with a comparison table
+scripts/bench.sh --search --enforce             # search instead: types queries on 100,000 messages (30 ms at p95)
 ```
+
+`--search` seeds an account of 100,000 messages and has the app type the benchmark's queries into its search field,
+one keystroke every 150 ms (`KITE_BENCH_SEARCH=1`), three times: `search_keystroke` is the time from a key to the
+frame that lists its results.
 
 The UI-free half runs on any OS:
 
@@ -138,12 +170,16 @@ cargo run --release -p kite-bench --bin kite-report                   # the tabl
 
 Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the default is
 `~/Library/Application Support/Kite`), `KITE_BENCH_DIR`, `KITE_TIMINGS=1` (append measurements to `timings.csv`),
-`KITE_QUIET=1`, `KITE_LAUNCH_KIND`, `KITE_AUTOQUIT=1` (quit after the first frame), `KITE_DEMO=1` (the demo mailbox)
-and `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
-into the web view, the read state written by the engine, the mail view's own keys; exits with the result).
+`KITE_QUIET=1`, `KITE_LAUNCH_KIND`, `KITE_AUTOQUIT=1` (quit after the first frame), `KITE_DEMO=1` (the demo mailbox),
+`KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
+`KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
+into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
+palette; exits with the result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
-`thread_open_data` and `view_switch`; the headless benchmark adds `delta_apply` (200 changed messages written by the
+`thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,
+8.3 ms); the headless benchmark adds `search_query` (the search thread's work for one keystroke: the fast query, and
+the app's own with its operators as `headless-app`, both 30 ms at p95) and `delta_apply` (200 changed messages written by the
 sync engine, budget 50 ms at p95).
 
 ## CI
@@ -159,8 +195,9 @@ only then do the two heavy jobs run, and otherwise the gate passes without them:
 1. **Core, on Linux:** `cargo fmt`, `clippy -D warnings`, the tests of the core crates, `cargo-deny`, and the headless
    benchmark on 100,000 messages with hard budgets.
 2. **Build and smoke, on a GitHub macOS VM:** a release build with precompiled shaders, every test (the Keychain
-   ones included), `Kite.app` bundled and signed ad hoc, the smoke run, and this build's launch against `main`'s on
-   the same VM (fails on a regression of more than 25 %), with the tables in the step summary.
+   ones included), `Kite.app` bundled and signed ad hoc, the smoke run, this build's launch against `main`'s on
+   the same VM (fails on a regression of more than 25 %), and the search benchmark on 100,000 messages (information
+   there: `kind=vm` has no budget), with the tables in the step summary.
 
 A VM has no real GPU: an empty Kite took 270 to 690 ms (p50 to p95 across runs) to its first frame there, so its launch is recorded as
 `kind=vm` without a budget, together with the steps before the first frame (`launch_main`, `launch_app`,

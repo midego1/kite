@@ -17,7 +17,9 @@
 //! - its commands sit in the registry (`commands.rs`) with its own key `context`, which its view's root element sets,
 //!   so its keys apply only while it is shown.
 //!
-//! `kite_core::example` with `example_view.rs` is the worked example ("Voorbeeld"), shown in debug builds only.
+//! `kite_core::example` with `example_view.rs` is the worked example ("Voorbeeld"): built into debug builds only, and
+//! registered only when `KITE_EXAMPLE_MODULE=1` asks for it, since it calls the server's example routes and adds its
+//! table to the account's real cache. Its tests (`kite_core::sync::tests`) run it against a fake server.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +45,8 @@ pub struct Module {
 	pub sync: Option<fn() -> Box<dyn DomainSync>>,
 	/// The rail's count, read from the account's cache off the UI thread (None: no count, or not readable yet).
 	pub count: Option<fn(&Store) -> Option<i64>>,
+	/// Whether this run registers it at all (the example asks for an explicit flag).
+	pub registered: fn() -> bool,
 }
 
 /// What a module's view works with.
@@ -87,35 +91,41 @@ pub static MODULES: &[Module] = &[Module {
 	open: crate::example_view::open,
 	sync: Some(|| Box::new(kite_core::example::ExampleSync)),
 	count: Some(|store| kite_core::example::count(&store.conn).ok()),
+	registered: || std::env::var("KITE_EXAMPLE_MODULE").as_deref() == Ok("1"),
 }];
 
 /// Release builds ship the hooks and no module yet.
 #[cfg(not(debug_assertions))]
 pub static MODULES: &[Module] = &[];
 
+/// The modules this run registers.
+pub fn registered() -> impl Iterator<Item = &'static Module> {
+	MODULES.iter().filter(|module| (module.registered)())
+}
+
 /// The modules the account's server offers and has not refused, in the rail's order.
 pub fn available<'a>(
 	capabilities: &'a [String],
 	hidden: &'a std::collections::HashSet<&'static str>,
 ) -> impl Iterator<Item = &'static Module> + 'a {
-	MODULES.iter().filter(move |module| {
+	registered().filter(move |module| {
 		!hidden.contains(module.id)
 			&& module.capability.is_none_or(|wanted| capabilities.iter().any(|capability| capability == wanted))
 	})
 }
 
 pub fn find(id: &str) -> Option<&'static Module> {
-	MODULES.iter().find(|module| module.id == id)
+	registered().find(|module| module.id == id)
 }
 
 /// Every module's sync task for a new engine. A task checks the session's capabilities itself
 /// (`context.client.session.capabilities`), since the engine starts before the first session is read.
 pub fn domain_syncs() -> Vec<Box<dyn DomainSync>> {
-	MODULES.iter().filter_map(|module| module.sync.map(|make| make())).collect()
+	registered().filter_map(|module| module.sync.map(|make| make())).collect()
 }
 
 /// The rail's counts from the account's cache (blocking: run it off the UI thread).
 pub fn counts(database: &std::path::Path) -> Vec<(&'static str, i64)> {
 	let Ok(store) = Store::open(database, true) else { return Vec::new() };
-	MODULES.iter().filter_map(|module| Some((module.id, module.count.and_then(|count| count(&store))?))).collect()
+	registered().filter_map(|module| Some((module.id, module.count.and_then(|count| count(&store))?))).collect()
 }

@@ -6,6 +6,8 @@
 //!
 //! The search is the fast query (newest matches first, words of two letters or more), which phase 2 builds on;
 //! `--ranked` also runs the spikes' bm25-ranked query for comparison (kind=headless-ranked, information only).
+//! Then the app's own search (`kite_core::search::run`, kind=headless-app): the query with its operators, every
+//! listed conversation's key and the first 60 rows, as the search thread does on each keystroke (PLAN.md 4.3).
 //! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
 //! written back, so the database ends as it was.
 //! `--enforce` exits 1 when a row of this run is over its budget.
@@ -18,9 +20,11 @@ use kite_core::jmap::EmailSummary;
 use kite_core::models::{Folder, ListScope};
 use kite_core::store::{SearchMode, Store};
 use kite_core::timing::{Metric, Span, TimingLog};
-use kite_core::{machine, paths, reader_text, thread_html};
+use kite_core::{machine, paths, reader_text, search, thread_html};
 
 const QUERIES: [&str; 5] = ["invoice", "kite launch", "meeting notes", "refund", "rotterdam shipment"];
+/// The app's search with its operators, typed after the plain queries.
+const OPERATOR_QUERIES: [&str; 4] = ["from:anna invoice", "is:unread refund", "subject:launch", "has:attachment notes"];
 
 fn main() {
 	let mut rounds = 3;
@@ -150,6 +154,38 @@ fn main() {
 						&format!("kind={kind};hits={};chars={}", hits.len(), typed.trim().chars().count()),
 					);
 				}
+			}
+		}
+	}
+
+	// The app's search: the same keystrokes and the operators, through the search thread's one call.
+	for _ in 0..rounds {
+		for query in QUERIES.iter().chain(&OPERATOR_QUERIES) {
+			let mut typed = String::new();
+			for character in query.chars() {
+				typed.push(character);
+				if search::SearchQuery::parse(&typed).is_empty() {
+					continue;
+				}
+				let request = search::SearchRequest {
+					generation: 0,
+					text: typed.clone(),
+					scope: search::SearchScope { mailbox_key: None, folder: None },
+					extra_ids: Vec::new(),
+				};
+				let span = Span::begin();
+				let results = search::run(&store, &request).expect("search");
+				log.record(
+					Metric::SearchQuery,
+					span.elapsed_ms(),
+					&format!(
+						"kind=headless-app;hits={};rows={};chars={};q={}",
+						results.keys.len(),
+						results.rows.len(),
+						typed.trim().chars().count(),
+						typed.replace(' ', "_")
+					),
+				);
 			}
 		}
 	}

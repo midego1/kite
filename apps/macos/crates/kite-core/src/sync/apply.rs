@@ -568,6 +568,31 @@ impl Store {
 
 	/// The ids of a list's messages received at or after `since` (all of them for None), to compare a window of the
 	/// server's list with what is here.
+	/// Which of these message ids the store does not hold.
+	pub fn unknown_message_ids(&self, ids: &[String]) -> Result<Vec<String>> {
+		if ids.is_empty() {
+			return Ok(Vec::new());
+		}
+		let mut statement = self.conn.prepare_cached(
+			"SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM message WHERE id = json_each.value)",
+		)?;
+		let json = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+		let rows = statement.query_map(params![json], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// A list's messages held here, newest first: id, received time and key (the order the revision fallback
+	/// checks them in).
+	pub fn list_messages_newest_first(&self, mailbox_key: i64, list: &str) -> Result<Vec<(String, i64, i64)>> {
+		let mut statement = self.conn.prepare_cached(
+			"SELECT id, received_at, key FROM message WHERE mailbox_key = ?1 AND folder = ?2
+			 ORDER BY received_at DESC, key DESC",
+		)?;
+		let rows =
+			statement.query_map(params![mailbox_key, list], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+		rows.collect()
+	}
+
 	pub fn list_message_ids(&self, mailbox_key: i64, list: &str, since: Option<i64>) -> Result<Vec<String>> {
 		let mut statement = self
 			.conn

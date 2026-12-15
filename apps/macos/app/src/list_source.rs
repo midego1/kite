@@ -1,23 +1,69 @@
 //! One list's data (from the spike's `source.rs`): every conversation key of the list (integers, newest first) and
 //! the rows read so far, by page of 100 by primary key. Rows are read when the list asks for a range (one page of
 //! read-ahead), on the UI thread: a page is a fraction of a millisecond.
+//!
+//! The list model stays for the window's life (PLAN.md 4.3, point 1): another folder or a search result replaces
+//! its keys, never the list element. Each row carries the text it shows, built once when it is read (point 3), so a
+//! frame only clones shared strings; a search result arrives with its first rows already read on the search thread
+//! (point 2).
 
-use gpui::{ScrollStrategy, UniformListScrollHandle};
+use std::collections::HashMap;
+
+use gpui::{ScrollStrategy, SharedString, UniformListScrollHandle};
+use kite_core::dates;
 use kite_core::models::ConversationRow;
 use kite_core::store::Store;
 
 pub const PAGE: usize = 100;
 
+/// A row and the text it shows.
+#[derive(Clone)]
+pub struct ListRow {
+	pub row: ConversationRow,
+	pub sender: SharedString,
+	pub subject: SharedString,
+	pub snippet: SharedString,
+	pub date: SharedString,
+	pub count: Option<SharedString>,
+	/// What VoiceOver says for it.
+	pub label: SharedString,
+}
+
+impl ListRow {
+	pub fn new(row: ConversationRow, now: i64) -> ListRow {
+		let date = dates::list_date(row.latest_at, now);
+		let label =
+			format!("{}, {}, {date}{}", row.sender, row.subject, if row.unread_count > 0 { ", unread" } else { "" });
+		ListRow {
+			sender: row.sender.clone().into(),
+			subject: row.subject.clone().into(),
+			snippet: row.snippet.clone().into(),
+			date: date.into(),
+			count: (row.message_count > 1).then(|| row.message_count.to_string().into()),
+			label: label.into(),
+			row,
+		}
+	}
+}
+
 pub struct ConversationSource {
 	keys: Vec<i64>,
-	rows: Vec<Option<ConversationRow>>,
+	rows: Vec<Option<ListRow>>,
 	pub selected: Option<usize>,
 	pub scroll: UniformListScrollHandle,
+	/// The moment the rows' dates were written for (they say "Mon" or "14:05" relative to it).
+	now: i64,
 }
 
 impl ConversationSource {
 	pub fn new() -> Self {
-		Self { keys: Vec::new(), rows: Vec::new(), selected: None, scroll: UniformListScrollHandle::new() }
+		Self {
+			keys: Vec::new(),
+			rows: Vec::new(),
+			selected: None,
+			scroll: UniformListScrollHandle::new(),
+			now: dates::now(),
+		}
 	}
 
 	pub fn len(&self) -> usize {
@@ -30,6 +76,7 @@ impl ConversationSource {
 
 	/// Another list: back to the top, nothing selected.
 	pub fn replace(&mut self, keys: Vec<i64>) {
+		self.now = dates::now();
 		self.rows = vec![None; keys.len()];
 		self.keys = keys;
 		self.selected = None;
@@ -38,10 +85,38 @@ impl ConversationSource {
 
 	/// The same list after a sync: rows are read again, the selection follows its conversation, the scroll stays.
 	pub fn refresh(&mut self, keys: Vec<i64>) {
-		let selected = self.selected.and_then(|index| self.keys.get(index).copied());
+		self.now = dates::now();
+		let selected = self.selected_key();
 		self.rows = vec![None; keys.len()];
 		self.keys = keys;
 		self.selected = selected.and_then(|key| self.index_of(key));
+	}
+
+	/// A search's result: its keys, with the rows the search thread read. A new search (`from_top`) starts at the
+	/// top; either way rows already read for a key that stays are kept when `keep_rows` (typing on changes which
+	/// conversations match, not what they say), and the selection follows its conversation.
+	pub fn show_results(&mut self, keys: Vec<i64>, rows: Vec<ConversationRow>, from_top: bool, keep_rows: bool) {
+		let selected = self.selected_key();
+		let mut known: HashMap<i64, ListRow> = HashMap::new();
+		if keep_rows {
+			for row in self.rows.drain(..).flatten() {
+				known.insert(row.row.key, row);
+			}
+		}
+		let now = self.now;
+		for row in rows {
+			known.insert(row.key, ListRow::new(row, now));
+		}
+		self.rows = keys.iter().map(|key| known.remove(key)).collect();
+		self.keys = keys;
+		self.selected = selected.and_then(|key| self.index_of(key));
+		if from_top {
+			self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+		}
+	}
+
+	fn selected_key(&self) -> Option<i64> {
+		self.selected.and_then(|index| self.keys.get(index).copied())
 	}
 
 	pub fn key(&self, index: usize) -> Option<i64> {
@@ -53,12 +128,20 @@ impl ConversationSource {
 	}
 
 	pub fn row(&self, index: usize) -> Option<&ConversationRow> {
+		self.list_row(index).map(|row| &row.row)
+	}
+
+	pub fn list_row(&self, index: usize) -> Option<&ListRow> {
 		self.rows.get(index).and_then(Option::as_ref)
 	}
 
+	/// Changes a row's data and builds its text again.
 	pub fn update_row(&mut self, index: usize, update: impl FnOnce(&mut ConversationRow)) {
+		let now = self.now;
 		if let Some(Some(row)) = self.rows.get_mut(index) {
-			update(row);
+			let mut data = row.row.clone();
+			update(&mut data);
+			*row = ListRow::new(data, now);
 		}
 	}
 
@@ -75,11 +158,10 @@ impl ConversationSource {
 			if self.rows[from..to].iter().any(Option::is_none)
 				&& let Ok(rows) = store.conversations(&self.keys[from..to])
 			{
-				let mut by_key: std::collections::HashMap<i64, ConversationRow> =
-					rows.into_iter().map(|row| (row.key, row)).collect();
+				let mut by_key: HashMap<i64, ConversationRow> = rows.into_iter().map(|row| (row.key, row)).collect();
 				for index in from..to {
 					if self.rows[index].is_none() {
-						self.rows[index] = by_key.remove(&self.keys[index]);
+						self.rows[index] = by_key.remove(&self.keys[index]).map(|row| ListRow::new(row, self.now));
 					}
 				}
 			}

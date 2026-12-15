@@ -23,6 +23,7 @@ pub mod outbox;
 pub mod paths;
 pub mod reader_text;
 pub mod schema;
+pub mod search;
 pub mod signin;
 pub mod store;
 pub mod sync;

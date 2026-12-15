@@ -277,6 +277,30 @@ impl Store {
 		rows.collect()
 	}
 
+	/// A digest of what the reader shows of a conversation (its messages, their read marks, subjects and dates,
+	/// their bodies' state and sizes): when it has not changed, the reader need not be built again. One indexed
+	/// read; the bodies' sizes come from their record headers, not their text.
+	pub fn thread_signature(&self, conversation_key: i64) -> Result<[i64; 6]> {
+		let mut statement = self.conn.prepare_cached(
+			"SELECT count(*), total(m.key), total(m.read), total(m.body_state * 7 + m.received_at % 1000003),
+			        total(octet_length(b.text)) + total(octet_length(b.html)), total(length(m.subject))
+			 FROM conversation c
+			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
+			 LEFT JOIN body b ON b.message_key = m.key
+			 WHERE c.key = ?",
+		)?;
+		statement.query_row(params![conversation_key], |row| {
+			Ok([
+				row.get(0)?,
+				row.get::<_, f64>(1)? as i64,
+				row.get::<_, f64>(2)? as i64,
+				row.get::<_, f64>(3)? as i64,
+				row.get::<_, f64>(4)? as i64,
+				row.get::<_, f64>(5)? as i64,
+			])
+		})
+	}
+
 	/// Full-text search over subject, sender, snippet and body text (FTS5, prefix match per word, every word
 	/// required), returned as conversations of the scope's mailbox (every folder), newest first. The same SQL as the
 	/// Swift spike.
@@ -564,6 +588,21 @@ mod tests {
 		assert_eq!(store.counts().expect("counts").unread(Some(1), Folder::Inbox), 0);
 		assert_eq!(store.counts().expect("counts").unread(Some(2), Folder::Inbox), 1);
 		assert!(store.thread(12).expect("thread").iter().all(|m| !m.read));
+	}
+
+	#[test]
+	fn the_thread_signature_follows_what_the_reader_shows() {
+		let dir = TempDir::new("signature");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		insert_thread(&store, 1, "Kite launch", true);
+		let first = store.thread_signature(1).expect("signature");
+		assert_eq!(store.thread_signature(1).expect("again"), first, "nothing changed");
+		store.conn.execute("UPDATE message SET read = 1 WHERE key = 1", []).expect("read");
+		let read = store.thread_signature(1).expect("read");
+		assert_ne!(read, first);
+		store.conn.execute("UPDATE body SET text = text || ' edited' WHERE message_key = 1", []).expect("edit");
+		assert_ne!(store.thread_signature(1).expect("edited"), read, "a body edited on the server");
+		assert_eq!(store.thread_signature(99).expect("none")[0], 0, "a conversation that is gone");
 	}
 
 	#[test]

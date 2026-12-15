@@ -106,6 +106,8 @@ pub struct Reader {
 	pub html: bool,
 	/// Images found so far (`src` → `data:` URI).
 	images: HashMap<String, String>,
+	/// Bumped by every batch of images, also one that only replaces a source already there.
+	images_revision: u64,
 	/// It has remote images that were not asked for.
 	pub remote_images: bool,
 	pub loading_images: bool,
@@ -308,6 +310,7 @@ impl MailView {
 			SyncEvent::Images { conversation_key, remote, images, failed } => {
 				if let Some(reader) = self.reader.as_mut().filter(|reader| reader.key == conversation_key) {
 					reader.images.extend(images);
+					reader.images_revision += 1;
 					reader.images_failed += failed;
 					if remote {
 						reader.loading_images = false;
@@ -656,7 +659,7 @@ impl MailView {
 		}
 		let database = self.database.clone();
 		let images = reader.images.clone();
-		let image_count = images.len();
+		let images_revision = reader.images_revision;
 		self.reader_task = Some(cx.spawn(async move |this, cx| {
 			let built = cx
 				.background_executor()
@@ -672,16 +675,17 @@ impl MailView {
 					Some(Some((fresh, html)))
 				})
 				.await;
-			this.update(cx, |mail, cx| mail.apply_reader(key, image_count, built, cx)).ok();
+			this.update(cx, |mail, cx| mail.apply_reader(key, images_revision, built, cx)).ok();
 		}));
 	}
 
 	/// The open conversation read again (`None`: it could not be read, so it stays as it is; `Some(None)`: it is
-	/// gone). `image_count`: the images its document was built with; images that arrived meanwhile are put in.
+	/// gone). `images_revision`: that of the images its document was built with; images that arrived meanwhile are put
+	/// in.
 	fn apply_reader(
 		&mut self,
 		key: i64,
-		image_count: usize,
+		images_revision: u64,
 		built: Option<Option<(Reader, Option<String>)>>,
 		cx: &mut Context<Self>,
 	) {
@@ -704,7 +708,7 @@ impl MailView {
 		}
 		// Images that came while it was built (Load images) stay: the document is made again with them, here.
 		let html = match self.reader.as_ref() {
-			Some(reader) if html.is_some() && reader.images.len() != image_count => {
+			Some(reader) if html.is_some() && reader.images_revision != images_revision => {
 				Some(kite_core::thread_html::document_with_images(&reader.messages, &reader.images))
 			}
 			_ => html,
@@ -1048,6 +1052,7 @@ fn build_reader(key: i64, messages: Vec<MessageDetail>, signature: u64) -> Reade
 		doc,
 		html,
 		images: HashMap::new(),
+		images_revision: 0,
 		remote_images,
 		loading_images: false,
 		remote_loaded: false,

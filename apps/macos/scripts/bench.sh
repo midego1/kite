@@ -131,14 +131,16 @@ if [ "$SEARCH" = 1 ]; then
 	launch "$APP" ""
 	for i in $(seq 1 "$RUNS"); do
 		echo "Search run $i of $RUNS (kind=$KIND)"
+		before=$(grep -c ',search_keystroke,' "$HEAD_TMP" 2>/dev/null || true)
 		launch "$APP" "$HEAD_TMP"
+		after=$(grep -c ',search_keystroke,' "$HEAD_TMP" 2>/dev/null || true)
+		# A build that does not run the search benchmark launches and quits as usual: no search measured, no result.
+		if [ "${after:-0}" -le "${before:-0}" ]; then
+			echo "Run $i of $APP recorded no search_keystroke: it does not run the search benchmark (KITE_BENCH_SEARCH)."
+			exit 1
+		fi
 	done
 	cp "$HEAD_TMP" "$LOG"
-	# A build that does not run the search benchmark launches and quits as usual: no search measured, no result.
-	if [ "$(grep -c ',search_keystroke,' "$LOG" || true)" -lt "$RUNS" ]; then
-		echo "$APP recorded no search_keystroke in some runs: it does not run the search benchmark (KITE_BENCH_SEARCH)."
-		exit 1
-	fi
 	echo
 	echo "search_keystroke: from a key typed into the search field to the frame that lists its results, on 100,000"
 	echo "messages. palette_open and palette_filter: the command palette's first frame, and each filtering key's."

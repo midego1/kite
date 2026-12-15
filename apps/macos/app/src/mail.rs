@@ -581,6 +581,8 @@ impl MailView {
 		let started = Instant::now();
 		self.list.selected = Some(index);
 		let Some(store) = self.store.as_ref() else { return };
+		// Rows are read as they are drawn: one opened before its first frame (a key pressed at once) is read here.
+		self.list.ensure(store, index, index + 1);
 		let messages = store.thread(key).unwrap_or_default();
 		let signature = store.thread_signature(key).unwrap_or_default();
 		let unread = self.list.row(index).is_some_and(|row| row.unread_count > 0);

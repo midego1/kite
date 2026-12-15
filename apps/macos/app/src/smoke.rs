@@ -114,7 +114,8 @@ mod web {
 
 	pub struct WebReader {
 		pub view: NativeView,
-		web: WebView,
+		/// Owns the WKWebView the NativeView shows; declared after `view`, so it is dropped after it.
+		_web: WebView,
 		/// The navigation of the message document and when it was asked for.
 		pending: Option<(usize, Instant)>,
 		_finished: Task<()>,
@@ -171,7 +172,7 @@ mod web {
 			});
 			// SAFETY: main thread.
 			let navigation = unsafe { web.load(&thread_html::document(&sample())) };
-			Ok(WebReader { view, web, pending: Some((navigation, Instant::now())), _finished: task })
+			Ok(WebReader { view, _web: web, pending: Some((navigation, Instant::now())), _finished: task })
 		}
 	}
 

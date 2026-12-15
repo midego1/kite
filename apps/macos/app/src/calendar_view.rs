@@ -49,6 +49,8 @@ const UPCOMING_MAX: usize = 200;
 const SEARCH_MAX: usize = 50;
 /// Frames the grid waits for its hours to be laid out before it scrolls to the morning.
 const SCROLL_FRAMES: u8 = 3;
+/// A range asked of the sync task that the cache still does not hold is asked for again after this long.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// How often the line for now and the upcoming days move on.
 const TICK: Duration = Duration::from_secs(30);
 
@@ -182,8 +184,9 @@ pub struct CalendarView {
 	upcoming: Option<Upcoming>,
 	/// What the sync task holds (its window and the ranges fetched beyond it), as of the last read.
 	window: Option<store::Held>,
-	/// Ranges asked of the sync task, so a range is asked for once.
-	asked: Vec<(i64, i64)>,
+	/// Ranges asked of the sync task and not yet held, with when: asked once, and again after [`ASK_AGAIN`] (a fetch
+	/// that failed) or once the cache stops holding them (a full resync drops what lies outside the window).
+	asked: Vec<(i64, i64, Instant)>,
 	chosen: Option<Chosen>,
 	open: bool,
 	search: Entity<TextField>,
@@ -398,10 +401,13 @@ impl CalendarView {
 	fn ask_for_period(&mut self) {
 		let range = self.period.range(self.zone);
 		let Some(window) = &self.window else { return };
-		if window.covers(range.0, range.1) || self.asked.iter().any(|(from, to)| *from <= range.0 && range.1 <= *to) {
+		let now = Instant::now();
+		self.asked.retain(|(from, to, at)| now.duration_since(*at) < ASK_AGAIN && !window.covers(*from, *to));
+		if window.covers(range.0, range.1) || self.asked.iter().any(|(from, to, _)| *from <= range.0 && range.1 <= *to)
+		{
 			return;
 		}
-		self.asked.push(range);
+		self.asked.push((range.0, range.1, now));
 		self.host.send(calendar::NAME, sync::fetch(range.0, range.1));
 	}
 

@@ -493,6 +493,20 @@ impl Shell {
 		// A module opened from the cache keeps its view (and the events it listens to); what it sends now reaches the
 		// engine through the cache's channel for as long as the view holds it.
 		let cached = self.cached.take().filter(|cached| cached.record.id == account.record.id);
+		// Views built against an engine that is gone (this is a restart) are built again against this one, the one on
+		// screen at once: theirs would send to the old engine and listen to its events.
+		let reopen = if cached.is_none() && !self.module_views.is_empty() {
+			self.module_views.clear();
+			match self.section {
+				Section::Module(id) => {
+					self.section = Section::Mail;
+					Some(id)
+				}
+				Section::Mail => None,
+			}
+		} else {
+			None
+		};
 		if let Some(early) = self.early_commands.take() {
 			for command in early.try_iter() {
 				account.send(command);
@@ -509,8 +523,6 @@ impl Shell {
 						}
 					})
 					.ok();
-			} else {
-				self.module_views.clear();
 			}
 		}
 		let event_task = cx.spawn_in(window, async move |this, cx| {
@@ -569,6 +581,9 @@ impl Shell {
 		self.hidden_modules.clear();
 		self.module_counts.clear();
 		self.running = Some(Running { account, module_events, _events: event_task, _power: power_task });
+		if let Some(id) = reopen {
+			self.show_module(id, window, cx);
+		}
 		self.count_modules(cx);
 		set_has_account(true, cx);
 		cx.notify();

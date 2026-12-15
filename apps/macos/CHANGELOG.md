@@ -15,6 +15,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   it was written, with remote images held back until you load them, and plain text drawn by the app. What you open is
   marked read, also when you are offline, and Kite hears about it as soon as it can be reached.
 - A demo mailbox to look around in before signing in.
+- Sign in with your email address as well as your Kite's address. The app keeps one account: signing in as someone
+  else removes the previous account's sign-in and mail from the Mac.
+- New mail is also checked when you come back to the window and when the Mac wakes.
 - Phase 1, the foundation: the app's window in the glass design (sky, rail, list and reader sheets, light and night),
   the command registry that keys, menus and the coming command palette share, the local mail store, the launch
   measurement and the builds and checks behind it. The app does not sign in or show mail yet.

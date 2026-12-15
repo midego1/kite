@@ -123,11 +123,23 @@ impl SignInView {
 				.spawn(async move {
 					let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets(platform));
 					let mut accounts = load_accounts();
-					let signed_in =
-						signin::finish(transport, secrets, &mut accounts, &pending, &callback, kite_core::dates::now())
-							.map_err(|error| error.to_string())?;
+					let finished = signin::finish(
+						transport.clone(),
+						secrets.clone(),
+						&mut accounts,
+						&pending,
+						&callback,
+						kite_core::dates::now(),
+					)
+					.map_err(|error| error.to_string())?;
 					save_accounts(&accounts).map_err(|error| format!("The account could not be saved: {error}"))?;
-					Ok::<SignedIn, String>(signed_in)
+					// One account at a time: whoever was signed in before leaves nothing behind on this Mac.
+					for replaced in &finished.replaced {
+						if let Err(error) = signin::forget(transport.clone(), secrets.clone(), replaced) {
+							eprintln!("[kite] the previous account was not fully removed: {error}");
+						}
+					}
+					Ok::<SignedIn, String>(finished.signed_in)
 				})
 				.await;
 			this.update(cx, |this, cx| match finished {

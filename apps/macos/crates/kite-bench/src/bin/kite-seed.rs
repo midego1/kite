@@ -1,13 +1,17 @@
-//! kite-seed [--count 50000] [--fingerprint]
+//! kite-seed [--count 50000] [--fingerprint] [--account]
 //! Deletes the benchmark database (only that file, in KITE_BENCH_DIR or the default folder) and seeds it with the
-//! spikes' synthetic mail.
+//! spikes' synthetic mail. `--account` seeds a listed account's cache in the app's data folder instead
+//! (`KITE_DATA_DIR`, which must be set): what the launch benchmark (scripts/bench.sh) opens, so it measures the first
+//! rows from the cache as a returning person sees them.
 
 use kite_bench::generator;
+use kite_core::account::{AccountRecord, save_accounts};
 use kite_core::{paths, store};
 
 fn main() {
 	let mut count: usize = 50_000;
 	let mut fingerprint = false;
+	let mut account = false;
 	let mut arguments = std::env::args().skip(1);
 	while let Some(argument) = arguments.next() {
 		match argument.as_str() {
@@ -19,6 +23,7 @@ fn main() {
 				}
 			},
 			"--fingerprint" => fingerprint = true,
+			"--account" => account = true,
 			"-h" | "--help" => {
 				println!(
 					"usage: kite-seed [--count N] [--fingerprint]   (default 50000; database: {})",
@@ -38,7 +43,20 @@ fn main() {
 		println!("rust messages={messages} threads={threads} fnv={hash:x}");
 		return;
 	}
-	let path = paths::bench_database();
+	let path = if account {
+		if std::env::var_os("KITE_DATA_DIR").is_none() {
+			eprintln!("--account writes into the app's data folder: set KITE_DATA_DIR to a scratch folder");
+			std::process::exit(2);
+		}
+		let record = AccountRecord::new("https://bench.invalid", "bench@example.com", 0);
+		if let Err(error) = save_accounts(std::slice::from_ref(&record)) {
+			eprintln!("Could not write the account list: {error}");
+			std::process::exit(1);
+		}
+		record.database()
+	} else {
+		paths::bench_database()
+	};
 	if let Err(error) = paths::ensure_parent(&path) {
 		eprintln!("Could not create the folder of {}: {error}", path.display());
 		std::process::exit(1);

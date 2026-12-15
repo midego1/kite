@@ -46,8 +46,10 @@ scripts/bundle.sh                              # dist/Kite.app, release, signed 
 open dist/Kite.app
 ```
 
-Type the address of your Kite (or your address on it) and sign in in the sheet that opens; the app asks for reading,
-organizing and sending (`mail:read`, `mail:organize`, `mail:send`) and keeps only the tokens, in the login Keychain.
+Type the address of your Kite, or your email address on it (the app then looks for Kite at that domain and at
+`mail.<domain>`), and sign in in the sheet that opens; the app asks for reading, organizing and sending (`mail:read`,
+`mail:organize`, `mail:send`) and keeps only the tokens, in the login Keychain. It keeps one account: signing in as
+someone else removes the previous account's tokens and mail from the Mac.
 **Look around first** opens an invented demo mailbox instead, which never reaches a server (`KITE_DEMO=1` does the
 same). In the list, `j` and `k` move, `↩` opens, `⎋` closes, `g` then `i`, `s`, `t`, `d` or `a` goes to Inbox,
 Starred, Sent, Drafts or Archive, and `⌘R` checks for mail. `⌘K` is reserved for the command palette (phase 2b),
@@ -60,10 +62,13 @@ client, the system's web sign-in sheet shows Kite's own page, and `net.midego.ki
 sync engine (`crates/kite-core/src/sync/`) runs on a thread of its own with its own connection to the account's cache
 (`<data dir>/<account>/mail.sqlite`); the window only reads it. The first sync asks for the mailboxes, then the newest
 100 conversations of every list, Inbox lists first, so the list paints after the second request; older mail, up to
-5,000 messages or 90 days, and the bodies follow in the background, which waits in Low Power Mode and on a battery
-under 20 %. Every minute it asks for changes; until Kite can answer `Email/changes` it compares per-mailbox revisions
-and reads only the mailboxes that moved. Marking read is written locally first and sent from the outbox
-(`outbox.sqlite`, apart from the cache); a sync keeps the local state until the server confirms it.
+5,000 messages or 90 days per list, and the bodies follow in the background (at most 50 messages or 8 MB a request),
+which waits in Low Power Mode and on a battery under 20 %. Every minute, when the window comes forward and when the
+Mac wakes it asks for changes; until Kite can answer `Email/changes` it compares per-mailbox revisions, reads the
+newest 200 of the mailboxes that moved and checks every other message held of them by id. Marking read is written
+locally first and sent from the outbox (`outbox.sqlite`, apart from the cache); a sync keeps the local state until
+the server confirms it. A request that does not get through never counts against an action; a refusal of the action
+itself backs it off on its own.
 
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links
 open in the browser), and plain text natively. Images attached to the message show at once; remote images stay
@@ -72,10 +77,15 @@ blocked until **Load images**, which fetches them through Kite's image proxy.
 ### Modules
 
 Calendar and Drive (PLAN.md 7.7) join through `app/src/modules.rs` without changes to the shell: a module declares its
-id, title, the JMAP capability the server must offer, the view the host shows in place of the list and reader, and its
-sync task, which runs on the account's engine with the same JMAP client, token and outbox (`DomainSync`, its own
-outbox `kind`s). Its commands carry its key `context`, so its keys apply only in its view. Phase 2a ships the hooks and
-no module.
+id, title, the JMAP capability the server must offer, the view the host shows in place of the list and reader (built
+from a `ModuleHost`: the account, its cache, its credentials, the engine's commands and change events), the rail's
+count, and its sync task, which runs on the account's engine with the same JMAP client, token and outbox
+(`DomainSync`). Its outbox actions name an entity and carry a client id: one entity's go in order, entities do not hold
+each other up, and a replay never makes a thing twice. Its errors back it off without stopping mail; a 403 for its own
+scope hides it, a 404 reads the JMAP session again, and a sign-out pauses it with its outbox kept. Its commands carry
+its key `context`, so its keys apply only in its view. `crates/kite-core/src/example.rs` and `app/src/example_view.rs`
+("Voorbeeld", debug builds only) run that whole chain, and `the_example_module_runs_through_the_chain` does it
+headless.
 
 ### Commands
 

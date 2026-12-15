@@ -12,6 +12,8 @@
 
 mod account;
 mod commands;
+#[cfg(debug_assertions)]
+mod example_view;
 mod launch_clock;
 mod list_source;
 mod mail;
@@ -61,6 +63,7 @@ fn main() {
 			platform,
 			transport,
 			log,
+			launch_kind: options.launch_kind.clone(),
 		});
 		commands::install(cx);
 		text_field::bind_keys(cx);

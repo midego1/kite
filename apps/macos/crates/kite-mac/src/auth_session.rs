@@ -21,9 +21,25 @@ unsafe extern "C" {}
 /// `ASWebAuthenticationSessionErrorCodeCanceledLogin`.
 const CANCELED_LOGIN: isize = 1;
 
+/// A running session: its generation, the session and its presentation provider (the session holds the provider
+/// weakly).
+type Running = (u64, Retained<AnyObject>, Retained<AnyObject>);
+
 thread_local! {
-	/// The running session and its presentation provider (the session holds the provider weakly).
-	static RUNNING: RefCell<Option<(Retained<AnyObject>, Retained<AnyObject>)>> = const { RefCell::new(None) };
+	static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
+	/// Counts sessions, so a session's late completion (a cancelled one finishes after the next has started) clears
+	/// only itself.
+	static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Forgets the running session if it is still generation `generation`.
+fn clear(generation: u64) {
+	RUNNING.with(|running| {
+		let mut running = running.borrow_mut();
+		if running.as_ref().is_some_and(|(current, _, _)| *current == generation) {
+			running.take();
+		}
+	});
 }
 
 fn ns_string(text: &str) -> Retained<AnyObject> {
@@ -98,6 +114,10 @@ type Done = Box<dyn FnOnce(Result<String, AuthSessionError>) + Send>;
 /// Main thread only, with the app's window open.
 pub unsafe fn start(url: &str, callback_scheme: &str, done: Done) {
 	cancel();
+	let generation = GENERATION.with(|counter| {
+		counter.set(counter.get() + 1);
+		counter.get()
+	});
 	let done = Mutex::new(Some(done));
 	let finish = move |result: Result<String, AuthSessionError>| {
 		if let Some(done) = done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
@@ -124,7 +144,7 @@ pub unsafe fn start(url: &str, callback_scheme: &str, done: Done) {
 				}
 			}
 		};
-		RUNNING.with(|running| running.borrow_mut().take());
+		clear(generation);
 		on_complete(result);
 	});
 	// SAFETY: AuthenticationServices on the main thread (the caller's promise); every object is retained.
@@ -143,10 +163,10 @@ pub unsafe fn start(url: &str, callback_scheme: &str, done: Done) {
 		let _: () = msg_send![&*session, setPresentationContextProvider: &*presenter];
 		// The browser's session is shared, so someone already signed in to Kite there only approves.
 		let _: () = msg_send![&*session, setPrefersEphemeralWebBrowserSession: Bool::NO];
-		RUNNING.with(|running| *running.borrow_mut() = Some((session.clone(), presenter)));
+		RUNNING.with(|running| *running.borrow_mut() = Some((generation, session.clone(), presenter)));
 		let started: Bool = msg_send![&*session, start];
 		if !started.as_bool() {
-			RUNNING.with(|running| running.borrow_mut().take());
+			clear(generation);
 			finish(Err(AuthSessionError::Failed("the sign-in sheet could not open".into())));
 		}
 	}
@@ -154,7 +174,7 @@ pub unsafe fn start(url: &str, callback_scheme: &str, done: Done) {
 
 /// Closes a sign-in sheet that is open (its `done` gets [`AuthSessionError::Cancelled`]).
 pub fn cancel() {
-	if let Some((session, _)) = RUNNING.with(|running| running.borrow_mut().take()) {
+	if let Some((_, session, _)) = RUNNING.with(|running| running.borrow_mut().take()) {
 		// SAFETY: a live ASWebAuthenticationSession, on the main thread (RUNNING is thread-local to it).
 		unsafe {
 			let _: () = msg_send![&*session, cancel];

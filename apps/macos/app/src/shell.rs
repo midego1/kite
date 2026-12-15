@@ -5,10 +5,10 @@
 //! paint hook that stops the launch clock.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -30,7 +30,7 @@ use kite_glass::{Appearance, Depth, Theme};
 use crate::account::{Account, KeychainSecrets, POWER_CHECK, Source};
 use crate::launch_clock;
 use crate::mail::{ActiveMail, MailView};
-use crate::modules;
+use crate::modules::{self, ModuleEvent, ModuleEvents, ModuleHost};
 use crate::signin_view::{SignInEvent, SignInView};
 use crate::smoke::Smoke;
 
@@ -61,6 +61,8 @@ pub struct AppState {
 	/// The network, for sign-in and sync (`UreqTransport`).
 	pub transport: Arc<dyn Transport>,
 	pub log: Rc<TimingLog>,
+	/// The launch measurement's `kind` (`Options::launch_kind`), for measurements taken outside the shell.
+	pub launch_kind: String,
 }
 
 impl Global for AppState {}
@@ -180,9 +182,14 @@ pub enum Section {
 /// The account's running parts, dropped together on sign-out.
 struct Running {
 	account: Account,
+	/// The engine's word about the modules, for their views.
+	module_events: Entity<ModuleEvents>,
 	_events: Task<()>,
 	_power: Task<()>,
 }
+
+/// The window coming forward asks for a sync at most this often.
+const FOCUS_SYNC: Duration = Duration::from_secs(30);
 
 /// How long a stopped engine waits before it is started again.
 const RESTART_DELAY: Duration = Duration::from_secs(15);
@@ -243,6 +250,13 @@ pub struct Shell {
 	early_commands: Option<std::sync::mpsc::Receiver<SyncCommand>>,
 	pub section: Section,
 	module_views: HashMap<&'static str, AnyView>,
+	/// The rail's module counts, read from the cache off the UI thread.
+	module_counts: HashMap<&'static str, i64>,
+	/// Modules the server refused their own scope (a 403 `insufficient_scope`), until the next sign-in.
+	hidden_modules: HashSet<&'static str>,
+	counting: Option<Task<()>>,
+	/// When the window's coming forward last asked for a sync.
+	last_focus_sync: Option<Instant>,
 	task: Option<Task<()>>,
 }
 
@@ -252,9 +266,16 @@ impl Shell {
 		window.focus(&focus, cx);
 		// Follow the system's light and dark until the person picks one.
 		cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
-		cx.observe_window_activation(window, |_, window, cx| {
+		cx.observe_window_activation(window, |shell: &mut Shell, window, cx| {
 			if !window.is_window_active() {
 				return;
+			}
+			// Coming back to Kite is when fresh mail matters (PLAN.md 7.7's focus trigger), at most twice a minute.
+			if let Some(running) = &shell.running
+				&& shell.last_focus_sync.is_none_or(|at| at.elapsed() >= FOCUS_SYNC)
+			{
+				shell.last_focus_sync = Some(Instant::now());
+				running.account.send(SyncCommand::SyncNow);
 			}
 			let now = cx.global::<AppState>().platform.reduce_transparency();
 			if now != cx.global::<AppState>().reduce_transparency {
@@ -284,6 +305,10 @@ impl Shell {
 			early_commands: None,
 			section: Section::Mail,
 			module_views: HashMap::new(),
+			module_counts: HashMap::new(),
+			hidden_modules: HashSet::new(),
+			counting: None,
+			last_focus_sync: None,
 			task: None,
 		};
 		if demo {
@@ -310,6 +335,11 @@ impl Shell {
 			let (sender, receiver) = std::sync::mpsc::channel();
 			self.early_commands = Some(receiver);
 			self.open_mail(first.database(), sender, window, cx);
+		}
+		if self.options.autoquit {
+			// The launch benchmark: it measures the cache's first rows and quits before any sync, so it never reads
+			// the Keychain (its data folder names an account the Keychain does not hold).
+			return;
 		}
 		self.resuming = Some(first.clone());
 		let state = cx.global::<AppState>();
@@ -354,19 +384,36 @@ impl Shell {
 		} else {
 			kite_core::paths::app_directory().join("demo")
 		};
-		let _ = std::fs::remove_dir_all(&directory);
-		let seeded = std::fs::create_dir_all(&directory)
-			.map_err(|error| error.to_string())
-			.and_then(|()| {
-				kite_core::store::Store::open(&directory.join("mail.sqlite"), false).map_err(|e| e.to_string())
+		// Writing the demo mailbox takes a few hundred milliseconds of disk: never on the UI thread.
+		self.task = Some(cx.spawn_in(window, async move |this, cx| {
+			let folder = directory.clone();
+			let seeded = cx
+				.background_executor()
+				.spawn(async move {
+					let _ = std::fs::remove_dir_all(&folder);
+					std::fs::create_dir_all(&folder)
+						.map_err(|error| error.to_string())
+						.and_then(|()| {
+							kite_core::store::Store::open(&folder.join("mail.sqlite"), false)
+								.map_err(|error| error.to_string())
+						})
+						.and_then(|store| {
+							kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|error| error.to_string())
+						})
+				})
+				.await;
+			this.update_in(cx, |shell, window, cx| match seeded {
+				Ok(()) => {
+					let record =
+						AccountRecord::new("https://demo.invalid", "robin@example.com", kite_core::dates::now());
+					shell.start(record, Source::Demo, directory, window, cx);
+				}
+				Err(error) => {
+					shell.show_sign_in(Some(format!("The demo mailbox could not be made: {error}")), window, cx)
+				}
 			})
-			.and_then(|store| kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|e| e.to_string()));
-		if let Err(error) = seeded {
-			self.show_sign_in(Some(format!("The demo mailbox could not be made: {error}")), window, cx);
-			return;
-		}
-		let record = AccountRecord::new("https://demo.invalid", "robin@example.com", kite_core::dates::now());
-		self.start(record, Source::Demo, directory, window, cx);
+			.ok();
+		}));
 	}
 
 	/// Starts an account's engine and shows its mail.
@@ -415,13 +462,28 @@ impl Shell {
 		let platform = cx.global::<AppState>().platform.clone();
 		let power_task = cx.spawn(async move |this, cx| {
 			let mut paused = None;
+			let mut last = (Instant::now(), SystemTime::now());
 			loop {
-				let saving = platform.power().saves_energy();
-				if paused != Some(saving) {
-					paused = Some(saving);
+				// IOKit's read can take a while: off the UI thread.
+				let reading = platform.clone();
+				let saving = cx.background_executor().spawn(async move { reading.power().saves_energy() }).await;
+				// The wall clock runs on while the Mac sleeps and the monotonic one does not: a gap between them
+				// means it woke (PLAN.md 7.7's wake trigger).
+				let (instant, wall) = (Instant::now(), SystemTime::now());
+				let slept = wall.duration_since(last.1).unwrap_or_default().saturating_sub(instant - last.0);
+				last = (instant, wall);
+				let woke = slept > POWER_CHECK;
+				let changed = paused != Some(saving);
+				paused = Some(saving);
+				if changed || woke {
 					let sent = this.update(cx, |shell, _| {
 						if let Some(running) = shell.running.as_ref() {
-							running.account.send(SyncCommand::SetPaused(saving));
+							if changed {
+								running.account.send(SyncCommand::SetPaused(saving));
+							}
+							if woke {
+								running.account.send(SyncCommand::SyncNow);
+							}
 						}
 					});
 					if sent.is_err() {
@@ -433,9 +495,30 @@ impl Shell {
 		});
 		self.sign_in = None;
 		self._sign_in_events = None;
-		self.running = Some(Running { account, _events: event_task, _power: power_task });
+		let module_events = cx.new(|_| ModuleEvents);
+		self.hidden_modules.clear();
+		self.module_counts.clear();
+		self.running = Some(Running { account, module_events, _events: event_task, _power: power_task });
+		self.count_modules(cx);
 		set_has_account(true, cx);
 		cx.notify();
+	}
+
+	/// Reads the rail's module counts again, off the UI thread.
+	fn count_modules(&mut self, cx: &mut Context<Self>) {
+		let Some(running) = &self.running else { return };
+		if modules::MODULES.is_empty() {
+			return;
+		}
+		let database = running.account.database.clone();
+		self.counting = Some(cx.spawn(async move |this, cx| {
+			let counts = cx.background_executor().spawn(async move { modules::counts(&database) }).await;
+			this.update(cx, |shell, cx| {
+				shell.module_counts = counts.into_iter().collect();
+				cx.notify();
+			})
+			.ok();
+		}));
 	}
 
 	fn open_mail(
@@ -460,6 +543,19 @@ impl Shell {
 					self.close_account(cx);
 					self.show_sign_in(Some(format!("Your sign-in ended ({reason}). Sign in again.")), window, cx);
 					return;
+				}
+				SyncEvent::DomainChanged(module) => {
+					if let Some(running) = &self.running {
+						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Changed(module)));
+					}
+					self.count_modules(cx);
+				}
+				SyncEvent::ModuleHidden(module) => {
+					self.hidden_modules.insert(module);
+					self.module_views.remove(module);
+					if self.section == Section::Module(module) {
+						self.section = Section::Mail;
+					}
 				}
 				SyncEvent::Stopped(reason) => {
 					// Its cache or outbox would not open: say so, and start it again in a while.
@@ -606,10 +702,22 @@ impl Shell {
 	}
 
 	fn show_module(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(running) = &self.running else { return };
+		if self.hidden_modules.contains(id) {
+			return;
+		}
 		if !self.module_views.contains_key(id)
 			&& let Some(module) = modules::find(id)
 		{
-			let view = (module.open)(window, cx);
+			let account = &running.account;
+			let host = ModuleHost {
+				record: account.record.clone(),
+				database: account.database.clone(),
+				credentials: account.credentials(),
+				commands: account.sender(),
+				events: running.module_events.clone(),
+			};
+			let view = (module.open)(&host, window, cx);
 			self.module_views.insert(id, view);
 		}
 		self.section = Section::Module(id);
@@ -774,13 +882,19 @@ impl Shell {
 						.on_click(cx.listener(move |shell, _, _, cx| shell.filter_mailbox(Some(key), cx)))
 				}));
 		}
-		// The fixed module group (PLAN.md 7.7), under the mail folders: the modules the server offers.
-		let available: Vec<&'static modules::Module> = modules::available(&capabilities).collect();
+		// The fixed module group (PLAN.md 7.7), under the mail folders: the modules the server offers and has not
+		// refused, each with its count.
+		let available: Vec<&'static modules::Module> = if self.running.is_some() {
+			modules::available(&capabilities, &self.hidden_modules).collect()
+		} else {
+			Vec::new()
+		};
 		let module_group =
 			div().id("rail-modules").role(Role::Group).aria_label("Apps").flex().flex_col().gap(px(2.)).children(
 				available.into_iter().map(|module| {
 					let id = module.id;
-					item(format!("module-{id}").into(), module.title.into(), 0, self.section == Section::Module(id))
+					let count = self.module_counts.get(id).copied().unwrap_or(0);
+					item(format!("module-{id}").into(), module.title.into(), count, self.section == Section::Module(id))
 						.on_click(cx.listener(move |shell, _, window, cx| shell.show_module(id, window, cx)))
 				}),
 			);

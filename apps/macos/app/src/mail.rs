@@ -193,7 +193,10 @@ impl MailView {
 				}
 			}
 			// The shell handles these.
-			SyncEvent::SignedOut(_) | SyncEvent::Stopped(_) => {}
+			SyncEvent::SignedOut(_)
+			| SyncEvent::Stopped(_)
+			| SyncEvent::ModuleHidden(_)
+			| SyncEvent::DomainChanged(_) => {}
 		}
 		cx.notify();
 	}
@@ -394,7 +397,8 @@ impl MailView {
 		}
 		if drew && !self.launch_rows_recorded {
 			self.launch_rows_recorded = true;
-			self.log.record(Metric::LaunchFirstRows, launch_clock::ms_since_process_start(), "kind=cache");
+			let kind = format!("kind={}", cx.global::<AppState>().launch_kind);
+			self.log.record(Metric::LaunchFirstRows, launch_clock::ms_since_process_start(), &kind);
 		}
 		items
 	}
@@ -806,9 +810,15 @@ mod web {
 		pub view: NativeView,
 		/// Owns the WKWebView the NativeView shows; declared after `view`, so it is dropped after it.
 		web: WebView,
-		/// The last navigation asked for, and the last one WebKit finished.
-		pub asked: usize,
-		pub finished: usize,
+		/// Documents loaded, and how many of them WebKit has finished: equal once the last one is on screen. (Counted,
+		/// not compared by navigation address: WebKit's addresses say nothing about order.)
+		pub loads: u64,
+		pub loaded: u64,
+		/// The navigation of the last load, to tell its finish from an older one's.
+		current: usize,
+		/// A digest of the document on screen: the same document is not loaded again (a sync that changed nothing in
+		/// this conversation would otherwise reload it, losing the scroll and flashing).
+		shown: Option<u64>,
 		_tasks: Vec<Task<()>>,
 	}
 
@@ -835,8 +845,10 @@ mod web {
 			let finished_task = cx.spawn(async move |this, cx| {
 				while let Some(navigation) = finished.next().await {
 					let updated = this.update(cx, |mail, cx| {
-						if let Some(web) = mail.web.as_mut() {
-							web.finished = web.finished.max(navigation);
+						if let Some(web) = mail.web.as_mut()
+							&& navigation == web.current
+						{
+							web.loaded = web.loads;
 						}
 						cx.notify();
 					});
@@ -853,12 +865,21 @@ mod web {
 					}
 				}
 			});
-			Ok(Web { view, web, asked: 0, finished: 0, _tasks: vec![finished_task, links_task] })
+			Ok(Web { view, web, loads: 0, loaded: 0, current: 0, shown: None, _tasks: vec![finished_task, links_task] })
 		}
 
 		pub fn load(&mut self, html: &str) {
+			use std::hash::{Hash as _, Hasher as _};
+			let mut hasher = std::collections::hash_map::DefaultHasher::new();
+			html.hash(&mut hasher);
+			let digest = hasher.finish();
+			if self.shown == Some(digest) {
+				return;
+			}
+			self.shown = Some(digest);
+			self.loads += 1;
 			// SAFETY: main thread (MailView is only updated there).
-			self.asked = unsafe { self.web.load(html) };
+			self.current = unsafe { self.web.load(html) };
 		}
 	}
 }

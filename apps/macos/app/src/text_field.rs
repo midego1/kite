@@ -190,13 +190,17 @@ impl TextField {
 
 	fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
 		if !self.selected_range.is_empty() {
-			cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
+			cx.write_to_clipboard(ClipboardItem::new_string(
+				self.content[self.clamp_range(self.selected_range.clone())].to_string(),
+			));
 		}
 	}
 
 	fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
 		if !self.selected_range.is_empty() {
-			cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
+			cx.write_to_clipboard(ClipboardItem::new_string(
+				self.content[self.clamp_range(self.selected_range.clone())].to_string(),
+			));
 			self.replace_text_in_range(None, "", window, cx)
 		}
 	}
@@ -223,7 +227,23 @@ impl TextField {
 		if position.y > bounds.bottom() {
 			return self.content.len();
 		}
-		line.closest_index_for_x(position.x - bounds.left())
+		self.clamp_offset(line.closest_index_for_x(position.x - bounds.left()))
+	}
+
+	/// An offset that is safe to slice the content at. The layout a click is measured against is the last one
+	/// drawn, which can be from before the last edit: its index may lie past the end or inside a character.
+	fn clamp_offset(&self, offset: usize) -> usize {
+		let mut offset = offset.min(self.content.len());
+		while !self.content.is_char_boundary(offset) {
+			offset -= 1;
+		}
+		offset
+	}
+
+	/// A range that is safe to slice the content with.
+	fn clamp_range(&self, range: Range<usize>) -> Range<usize> {
+		let (start, end) = (self.clamp_offset(range.start), self.clamp_offset(range.end));
+		start.min(end)..end.max(start)
 	}
 
 	fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -294,7 +314,7 @@ impl EntityInputHandler for TextField {
 		_window: &mut Window,
 		_cx: &mut Context<Self>,
 	) -> Option<String> {
-		let range = self.range_from_utf16(&range_utf16);
+		let range = self.clamp_range(self.range_from_utf16(&range_utf16));
 		actual_range.replace(self.range_to_utf16(&range));
 		Some(self.content[range].to_string())
 	}
@@ -341,6 +361,7 @@ impl EntityInputHandler for TextField {
 			.map(|range_utf16| self.range_from_utf16(range_utf16))
 			.or(self.marked_range.clone())
 			.unwrap_or(self.selected_range.clone());
+		let range = self.clamp_range(range);
 		self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
 		self.selected_range = range.start + new_text.len()..range.start + new_text.len();
 		self.selection_reversed = false;
@@ -362,6 +383,7 @@ impl EntityInputHandler for TextField {
 			.map(|range_utf16| self.range_from_utf16(range_utf16))
 			.or(self.marked_range.clone())
 			.unwrap_or(self.selected_range.clone());
+		let range = self.clamp_range(range);
 		self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
 		self.marked_range = if new_text.is_empty() { None } else { Some(range.start..range.start + new_text.len()) };
 		let insertion_start_utf16 = self.offset_to_utf16(range.start);

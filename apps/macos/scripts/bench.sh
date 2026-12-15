@@ -14,8 +14,10 @@
 #                                            FILE-base.csv)
 #   scripts/bench.sh --no-build              launch the dist/Kite.app that is there (also implied by --app)
 #
-# Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. One launch
-# before the measured ones warms the file cache and is not recorded. The window opens and closes by itself; do not
+# Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. Every launch
+# opens the same seeded account (kite-seed --account: 5,000 messages in its cache, no sign-in), so it records the
+# first rows from the cache (launch_first_rows) as well as the first frame; the app reads no Keychain item while it
+# benchmarks. One launch before the measured ones warms the file cache and is not recorded. The window opens and closes by itself; do not
 # touch the keyboard or mouse while it runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -49,12 +51,15 @@ if [ ! -x "$APP/Contents/MacOS/Kite" ]; then
 fi
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 REPORT="$TARGET_DIR/release/kite-report"
-cargo build --release --locked --quiet -p kite-bench --bin kite-report
+cargo build --release --locked --quiet -p kite-bench --bin kite-report --bin kite-seed
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kite-bench.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 LOG="${LOG:-$WORK/timings.csv}"
 BASE_LOG="${LOG%.csv}-base.csv"
+
+# The account every launch opens, copied fresh for each (a launch may write to it).
+KITE_DATA_DIR="$WORK/seed" "$TARGET_DIR/release/kite-seed" --account --count 5000 >/dev/null
 
 # Launches one app once with a watchdog, so a hang never blocks the script. $1: the app, $2: the log or "" for none.
 launch() {
@@ -65,7 +70,9 @@ launch() {
 		dir="$(dirname "$2")"
 		timings=1
 	fi
-	# Each launch gets an empty data folder of its own, as a first start would, and writes its timing where asked.
+	# Each launch gets its own copy of the seeded data folder, and writes its timing where asked.
+	rm -rf "$WORK/data"
+	cp -R "$WORK/seed" "$WORK/data"
 	env KITE_DATA_DIR="$WORK/data" KITE_BENCH_DIR="$dir" KITE_TIMINGS="$timings" KITE_QUIET=1 \
 		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 "$binary" >/dev/null 2>&1 &
 	local pid=$!

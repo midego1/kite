@@ -95,7 +95,6 @@ impl Account {
 	}
 
 	/// The account's credentials, for a module that talks to the server itself (the engine already shares them).
-	#[allow(dead_code, reason = "the calendar and drive modules (PLAN.md 7.7) are the first callers")]
 	pub fn credentials(&self) -> Option<Arc<dyn Credentials>> {
 		match &self.source {
 			Source::Server(signed_in) => Some(signed_in.credentials.clone()),

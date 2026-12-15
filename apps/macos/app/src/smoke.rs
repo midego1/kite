@@ -120,7 +120,7 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 	{
 		let web = wait_for(shell, cx, "WebKit loading the conversation", |shell, _, cx| {
 			let web = shell.mail.as_ref()?.read(cx).web.as_ref()?;
-			(web.asked > 0 && web.finished >= web.asked).then_some(())
+			(web.loads > 0 && web.loaded == web.loads).then_some(())
 		})
 		.await;
 		if let Ok((_, ms)) = &web {

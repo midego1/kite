@@ -1448,11 +1448,52 @@ struct Calendar {
 	lose_next_answer: bool,
 	/// Invitations sent: `(event id, kind)`.
 	invitations: Vec<(String, String)>,
+	/// Invitations are refused (403: the token may not send mail from the mailbox).
+	refuse_invites: bool,
+	/// Addresses on the bounced list (409 `SUPPRESSED_RECIPIENT` for an invitation to one).
+	suppressed: Vec<String>,
+	/// The next writes fail with a 500 before anything is done.
+	fail_next: u32,
+	/// The next write is done (invitations too), and then the server fails with a 500.
+	fail_after_next: bool,
+	/// The next writes are refused with a 400.
+	refuse_next: u32,
+	/// A change to one time of a series answers that the time is gone (`OCCURRENCE_GONE`).
+	occurrence_gone: bool,
 }
 
 const CALENDAR_PAGE: usize = 2;
 
 impl Calendar {
+	/// The failure asked for before a write, if any.
+	fn fails(&mut self) -> Option<Response> {
+		if self.fail_next > 0 {
+			self.fail_next -= 1;
+			return Some(answer(500, json!({ "error": "Internal error" })));
+		}
+		if self.refuse_next > 0 {
+			self.refuse_next -= 1;
+			return Some(answer(400, json!({ "error": "Enter a title and valid event times" })));
+		}
+		None
+	}
+
+	/// The refusal of an invitation to `attendees`, if any.
+	fn refuses_invites(&self, attendees: &Value) -> Option<Response> {
+		if self.refuse_invites {
+			return Some(answer(
+				403,
+				json!({ "error": "Sending invitations requires mail send permission for this mailbox" }),
+			));
+		}
+		let listed = attendees
+			.as_array()
+			.into_iter()
+			.flatten()
+			.any(|address| self.suppressed.iter().any(|listed| address == listed.as_str()));
+		listed.then(|| answer(409, json!({ "error": "ana@example.com bounced", "code": "SUPPRESSED_RECIPIENT" })))
+	}
+
 	fn head(&self) -> u64 {
 		self.log.last().map_or(0, |(seq, _)| *seq)
 	}
@@ -1501,6 +1542,9 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		}
 		let input: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
 		let id = input["id"].as_str().unwrap().to_string();
+		if let Some(failed) = calendar.fails() {
+			return Ok(failed);
+		}
 		if calendar.taken.contains(&id) {
 			return Ok(answer(409, json!({ "error": "taken", "code": "ID_TAKEN" })));
 		}
@@ -1509,6 +1553,9 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		}
 		let row = server_row(&id, &input, None);
 		if input["mailboxId"].is_string() && input["attendees"].as_array().is_some_and(|a| !a.is_empty()) {
+			if let Some(refused) = calendar.refuses_invites(&input["attendees"]) {
+				return Ok(refused);
+			}
 			calendar.invitations.push((id.clone(), "invitation".into()));
 		}
 		calendar.write(row.clone());
@@ -1521,6 +1568,9 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		let target = target_of(&request.url);
 		let input: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
 		let (series_id, at) = split_target(&target);
+		if let Some(failed) = calendar.fails() {
+			return Ok(failed);
+		}
 		if let Some(new_id) = input["newId"].as_str()
 			&& let Some(row) = calendar.events.iter().find(|event| event["id"] == new_id)
 		{
@@ -1531,7 +1581,13 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		let Some(existing) = calendar.events.iter().find(|event| event["id"] == series_id.as_str()).cloned() else {
 			return Ok(answer(404, json!({ "error": "Event not found", "code": "EVENT_NOT_FOUND" })));
 		};
+		if at.is_some() && calendar.occurrence_gone {
+			return Ok(answer(404, json!({ "error": "That time is gone", "code": "OCCURRENCE_GONE" })));
+		}
 		if input["from"].is_string() {
+			if let Some(refused) = calendar.refuses_invites(&input["attendees"]) {
+				return Ok(refused);
+			}
 			calendar.invitations.push((series_id.clone(), "update".into()));
 		}
 		let answer_rows = match (input["scope"].as_str(), at) {
@@ -1570,6 +1626,12 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		let (series_id, at) = split_target(&target);
 		let input: Value =
 			request.body.as_deref().map(|body| serde_json::from_slice(body).unwrap()).unwrap_or(json!({}));
+		if let Some(failed) = calendar.fails() {
+			return Ok(failed);
+		}
+		if at.is_some() && calendar.occurrence_gone {
+			return Ok(answer(404, json!({ "error": "That time is gone", "code": "OCCURRENCE_GONE" })));
+		}
 		let Some(existing) = calendar.events.iter().find(|event| event["id"] == series_id.as_str()).cloned() else {
 			return Ok(answer(404, json!({ "error": "Event not found", "code": "EVENT_NOT_FOUND" })));
 		};
@@ -1688,6 +1750,9 @@ fn split_target(target: &str) -> (String, Option<i64>) {
 fn lost_or(calendar: &mut Calendar, body: Value) -> Result<Response, crate::http::HttpError> {
 	if std::mem::take(&mut calendar.lose_next_answer) {
 		return Err(crate::http::HttpError::Timeout("the answer was lost".into()));
+	}
+	if std::mem::take(&mut calendar.fail_after_next) {
+		return Ok(answer(500, json!({ "error": "Internal error" })));
 	}
 	Ok(answer(200, body))
 }
@@ -1835,7 +1900,13 @@ fn the_calendar_waits_for_a_server_that_offers_it_and_reads_in_full_without_a_lo
 }
 
 fn calendar_setup(name: &str) -> (Setup, Arc<Mutex<Calendar>>) {
+	calendar_setup_as(name, Arc::new(StaticCredentials("at".into())))
+}
+
+/// [`calendar_setup`] signed in with `credentials`.
+fn calendar_setup_as(name: &str, credentials: Arc<dyn Credentials>) -> (Setup, Arc<Mutex<Calendar>>) {
 	let mut setup = setup_with(name, standard_mail(), vec![Box::new(crate::calendar::sync::CalendarSync::default())]);
+	setup.engine.config.credentials = credentials;
 	let calendar = serve_calendar(&setup.transport, true);
 	run_until_idle(&mut setup.engine);
 	(setup, calendar)
@@ -1954,7 +2025,7 @@ fn a_series_changes_only_this_this_and_following_or_all() {
 	let mut moved = Fields::of(&stored);
 	moved.starts_at = at("2026-01-07T09:00:00.000Z");
 	moved.ends_at = at("2026-01-07T09:15:00.000Z");
-	let only = Change::Update { id: series_id.into(), at: Some(third), scope: Scope::Only, fields: moved.clone() };
+	let only = Change::update(series_id, Some(third), Scope::Only, moved.clone());
 	write_calendar(&mut setup, &only, None);
 	run_until_idle(&mut setup.engine);
 	let local = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
@@ -1967,22 +2038,21 @@ fn a_series_changes_only_this_this_and_following_or_all() {
 	later.title = "Standup (new time)".into();
 	later.starts_at = at("2026-01-10T08:30:00.000Z");
 	later.ends_at = at("2026-01-10T08:45:00.000Z");
-	let following = Change::Update { id: series_id.into(), at: Some(tenth), scope: Scope::Following, fields: later };
+	// The view chose the new series' id: the sync task sends that one.
+	let following = Change::update(series_id, Some(tenth), Scope::Following, later).with_ids();
+	let Change::Update { new_id: Some(chosen), .. } = &following else { panic!("an id was chosen") };
+	let chosen = chosen.clone();
 	write_calendar(&mut setup, &following, None);
 	run_until_idle(&mut setup.engine);
 	let local = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
 	assert_eq!(local.repeat_until, Some(tenth));
-	assert_eq!(local_state(&setup.engine, "Standup (new time)").unwrap().1, 0, "the server's split row is here");
+	assert_eq!(local_state(&setup.engine, "Standup (new time)"), Some((chosen, 0)), "the server's split row is here");
 	assert_eq!(calendar.lock().unwrap().events.len(), 3);
 
 	// All: the title of the whole (first) series.
 	let mut renamed = Fields::of(&local);
 	renamed.title = "Daily".into();
-	write_calendar(
-		&mut setup,
-		&Change::Update { id: series_id.into(), at: None, scope: Scope::All, fields: renamed },
-		None,
-	);
+	write_calendar(&mut setup, &Change::update(series_id, None, Scope::All, renamed), None);
 	run_until_idle(&mut setup.engine);
 	assert_eq!(local_state(&setup.engine, "Daily").unwrap().1, 0);
 	assert!(calendar.lock().unwrap().events.iter().any(|event| event["title"] == "Daily"));
@@ -2022,13 +2092,9 @@ fn the_servers_answers_about_ids_and_gone_events() {
 	let mut renamed = Fields::of(&stored);
 	renamed.title = "Renamed".into();
 	let id = stored.id.clone();
-	write_calendar(
-		&mut setup,
-		&Change::Update { id: id.clone(), at: None, scope: Scope::All, fields: renamed.clone() },
-		None,
-	);
+	write_calendar(&mut setup, &Change::update(id.clone(), None, Scope::All, renamed.clone()), None);
 	renamed.title = "Renamed again".into();
-	write_calendar(&mut setup, &Change::Update { id: id.clone(), at: None, scope: Scope::All, fields: renamed }, None);
+	write_calendar(&mut setup, &Change::update(id.clone(), None, Scope::All, renamed), None);
 	assert_eq!(setup.engine.outbox.len().unwrap(), 2);
 	run_until_idle(&mut setup.engine);
 	assert!(crate::calendar::store::event(&setup.engine.store().conn, &id).unwrap().is_none());
@@ -2106,6 +2172,7 @@ fn a_module_turned_off_is_wiped_and_one_turned_back_on_comes_back() {
 	assert!(calendar_titles(&setup.engine).is_empty(), "wiped");
 	assert!(crate::calendar::store::held(&setup.engine.store().conn).unwrap().is_none());
 	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(notices(&setup), ["dropped"], "the person is told a waiting change went");
 
 	// Turned back on: a poll a while later reads the session and the calendar comes back.
 	calendar.lock().unwrap().offered = true;
@@ -2116,4 +2183,339 @@ fn a_module_turned_off_is_wiped_and_one_turned_back_on_comes_back() {
 	run_until_idle(&mut setup.engine);
 	assert!(setup.events.lock().unwrap().contains(&SyncEvent::ModuleShown("calendar")));
 	assert_eq!(calendar_titles(&setup.engine), ["Kept"]);
+}
+
+/// Credentials missing some of the app's scopes.
+struct Without(&'static [&'static str]);
+
+impl Credentials for Without {
+	fn access_token(&self) -> Result<String, AuthError> {
+		Ok("at".into())
+	}
+	fn refresh_after_rejection(&self, _: &str) -> Result<String, AuthError> {
+		Ok("at".into())
+	}
+	fn scopes(&self) -> Vec<String> {
+		crate::oauth::APP_SCOPES.iter().filter(|scope| !self.0.contains(scope)).map(|scope| scope.to_string()).collect()
+	}
+}
+
+/// Stands in for the time passing: every waiting change and the task are due again.
+fn retry_now(setup: &mut Setup) {
+	setup.engine.outbox.make_due().unwrap();
+	for domain in &mut setup.engine.domains {
+		domain.retry_at = None;
+	}
+	run_until_idle(&mut setup.engine);
+}
+
+fn server_event(calendar: &Arc<Mutex<Calendar>>, title: &str) -> Option<Value> {
+	calendar.lock().unwrap().events.iter().find(|event| event["title"] == title).cloned()
+}
+
+fn invitations(calendar: &Arc<Mutex<Calendar>>) -> usize {
+	calendar.lock().unwrap().invitations.len()
+}
+
+/// Review of #617, findings 4 and 6: every new event has its mailbox (a `PATCH` cannot set one later); invitations
+/// are left out without leave to send mail, when the server refuses them, and for a guest on the bounced list, and
+/// the event is saved with its guests all the same.
+#[test]
+fn invitations_are_left_out_without_leave_or_when_refused() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-invites");
+	let create = |title: &str| Change::Create {
+		id: None,
+		fields: new_fields(title, "2026-12-16T09:00:00.000Z", "2026-12-16T10:00:00.000Z"),
+	};
+	let guests = json!("[\"ana@example.com\"]");
+
+	// No guests: one request, with the mailbox.
+	let Change::Create { fields: mut alone, .. } = create("Alone") else { unreachable!() };
+	alone.attendees.clear();
+	write_calendar(&mut setup, &Change::Create { id: None, fields: alone }, None);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_event(&calendar, "Alone").unwrap()["mailboxId"], json!("m1"));
+
+	// This sign-in may not send mail: made with its mailbox and guests, nobody invited, and the person told.
+	{
+		let (mut setup, calendar) = calendar_setup_as("calendar-invites-no-send", Arc::new(Without(&["mail:send"])));
+		write_calendar(&mut setup, &create("Quiet"), None);
+		run_until_idle(&mut setup.engine);
+		let quiet = server_event(&calendar, "Quiet").unwrap();
+		assert_eq!((&quiet["mailboxId"], &quiet["attendees"]), (&json!("m1"), &guests));
+		assert_eq!(local_state(&setup.engine, "Quiet").unwrap().1, 0, "the server's copy is here");
+		assert_eq!(invitations(&calendar), 0);
+		assert_eq!(notices(&setup), ["invites_left_out"]);
+	}
+
+	// Refused by the server (403), and a guest whose mail bounced (409): the same.
+	calendar.lock().unwrap().refuse_invites = true;
+	write_calendar(&mut setup, &create("Refused"), None);
+	run_until_idle(&mut setup.engine);
+	{
+		let mut server = calendar.lock().unwrap();
+		server.refuse_invites = false;
+		server.suppressed = vec!["ana@example.com".into()];
+	}
+	write_calendar(&mut setup, &create("Bounced"), None);
+	run_until_idle(&mut setup.engine);
+	for title in ["Refused", "Bounced"] {
+		let event = server_event(&calendar, title).unwrap();
+		assert_eq!((&event["mailboxId"], &event["attendees"]), (&json!("m1"), &guests), "{title}");
+	}
+	assert_eq!(invitations(&calendar), 0);
+	assert_eq!(notices(&setup), ["invites_left_out"; 2]);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+}
+
+/// Finding 6: a sign-in that may only read the Agenda gives its changes up, the window is read again, and the
+/// person is told.
+#[test]
+fn a_read_only_sign_in_gives_up_its_changes() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup_as("calendar-read-only", Arc::new(Without(&["calendar:write"])));
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Nope", "2026-12-16T09:00:00.000Z", "2026-12-16T10:00:00.000Z"),
+		},
+		None,
+	);
+	assert!(local_state(&setup.engine, "Nope").is_some());
+	run_until_idle(&mut setup.engine);
+	assert!(local_state(&setup.engine, "Nope").is_none(), "the full read took it away");
+	assert!(calendar.lock().unwrap().events.is_empty());
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(notices(&setup), ["read_only"]);
+}
+
+/// Finding 6: a time of a series that is gone (`OCCURRENCE_GONE`) is done, without a word; the series is read again.
+#[test]
+fn a_change_to_a_time_that_is_gone_is_done() {
+	use crate::calendar::write::{Change, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-occurrence-gone");
+	let series_id = "evt_series00000000000000000000002";
+	calendar.lock().unwrap().write(calendar_event(
+		series_id,
+		"Standup",
+		"2026-01-05T08:00:00.000Z",
+		"2026-01-05T08:15:00.000Z",
+		"daily",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	calendar.lock().unwrap().occurrence_gone = true;
+	let third = crate::calendar::parse_instant("2026-01-07T08:00:00.000Z").unwrap();
+	write_calendar(&mut setup, &Change::Delete { id: series_id.into(), at: Some(third), scope: Scope::Only }, None);
+	let local = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
+	assert_eq!(local.excluded, vec![third], "left out here at once");
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert!(notices(&setup).is_empty());
+	let local = crate::calendar::store::event(&setup.engine.store().conn, series_id).unwrap().unwrap();
+	assert!(local.excluded.is_empty(), "the server's copy, read again");
+	assert_eq!(local_state(&setup.engine, "Standup").unwrap().1, 0);
+}
+
+/// Findings 1 and 6: a refused change is counted and given up after the last try, and the window read again puts
+/// the server's copy back; a server error neither holds up reading nor is tried without end; a change that sends
+/// invitations stops sending them after a server error, which may have sent them, and says so.
+#[test]
+fn refusals_and_server_errors_are_counted_and_reading_goes_on() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-errors");
+	let id = "evt_plain0000000000000000000000001";
+	calendar.lock().unwrap().write(calendar_event(
+		id,
+		"Plain",
+		"2026-12-16T09:00:00.000Z",
+		"2026-12-16T10:00:00.000Z",
+		"none",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	let stored = crate::calendar::store::event(&setup.engine.store().conn, id).unwrap().unwrap();
+	let rename =
+		|title: &str| Change::update(id, None, Scope::All, Fields { title: title.into(), ..Fields::of(&stored) });
+
+	// A server error: the change waits, counted, and what changed on the server still arrives meanwhile.
+	calendar.lock().unwrap().fail_next = 100;
+	write_calendar(&mut setup, &rename("Renamed"), None);
+	calendar.lock().unwrap().write(calendar_event(
+		"evt_arrived00000000000000000000001",
+		"Arrived",
+		"2026-12-17T09:00:00.000Z",
+		"2026-12-17T10:00:00.000Z",
+		"none",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Arrived", "Renamed"]);
+	assert_eq!(setup.engine.outbox.attempts(id).unwrap(), 1);
+	// It is given up after the last try, and the window read again puts the server's copy back.
+	for _ in 1..crate::outbox::MAX_ATTEMPTS {
+		retry_now(&mut setup);
+	}
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(calendar_titles(&setup.engine), ["Arrived", "Plain"]);
+	assert_eq!(notices(&setup), ["failed"]);
+
+	// A refusal (400): the same.
+	{
+		let mut server = calendar.lock().unwrap();
+		server.fail_next = 0;
+		server.refuse_next = 100;
+	}
+	write_calendar(&mut setup, &rename("Refused"), None);
+	run_until_idle(&mut setup.engine);
+	for _ in 1..crate::outbox::MAX_ATTEMPTS {
+		retry_now(&mut setup);
+	}
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(calendar_titles(&setup.engine), ["Arrived", "Plain"]);
+	assert_eq!(notices(&setup), ["failed", "failed"]);
+	calendar.lock().unwrap().refuse_next = 0;
+
+	// A new event with guests, made by the server, which then fails: the invitations went out once; the retry
+	// sends none, and the person is told they may not have.
+	calendar.lock().unwrap().fail_after_next = true;
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Party", "2026-12-18T18:00:00.000Z", "2026-12-18T22:00:00.000Z"),
+		},
+		None,
+	);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(invitations(&calendar), 1);
+	assert_eq!(notices(&setup).last().map(String::as_str), Some("invites_maybe"));
+	retry_now(&mut setup);
+	assert_eq!(invitations(&calendar), 1, "no second invitation");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	let party = server_event(&calendar, "Party").unwrap();
+	assert_eq!(party["attendees"], json!("[\"ana@example.com\"]"));
+	assert_eq!(local_state(&setup.engine, "Party").unwrap().1, 0);
+	let told = setup.events.lock().unwrap().iter().rev().find_map(|event| match event {
+		SyncEvent::DomainNotice("calendar", notice) if notice["kind"] == "invites_maybe" => Some(notice.clone()),
+		_ => None,
+	});
+	let told = told.unwrap();
+	assert_eq!((&told["id"], &told["from"]), (&party["id"], &json!("ada@kite.example")), "what Resend needs");
+}
+
+/// Findings 2, 3 and 10: undoing a change that was sent but whose answer was lost takes it back on the server too;
+/// a delete retried after a lost answer is done without a word; an event made again by undoing its delete sends
+/// its guests no second invitation.
+#[test]
+fn undo_after_a_lost_answer_and_of_a_delete() {
+	use crate::calendar::write::{Change, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-undo-lost");
+
+	// Made, answer lost, undone: made on the server and then deleted there.
+	calendar.lock().unwrap().lose_next_answer = true;
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Lunch", "2026-12-16T12:00:00.000Z", "2026-12-16T13:00:00.000Z"),
+		},
+		Some("made"),
+	);
+	setup.engine.step().unwrap();
+	assert_eq!(calendar.lock().unwrap().events.len(), 1, "the server made it");
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("made") });
+	assert!(local_state(&setup.engine, "Lunch").is_none(), "gone here at once");
+	retry_now(&mut setup);
+	assert!(calendar.lock().unwrap().events.is_empty(), "and deleted on the server");
+	assert!(local_state(&setup.engine, "Lunch").is_none());
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// Made with guests (one invitation), deleted (answer lost), undone: the delete's retry finds it gone and is
+	// done; it is made again with its id, guests and mailbox, and nobody is invited again.
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Dinner", "2026-12-17T18:00:00.000Z", "2026-12-17T20:00:00.000Z"),
+		},
+		None,
+	);
+	run_until_idle(&mut setup.engine);
+	let (id, _) = local_state(&setup.engine, "Dinner").unwrap();
+	let sent = invitations(&calendar);
+	calendar.lock().unwrap().lose_next_answer = true;
+	write_calendar(&mut setup, &Change::Delete { id: id.clone(), at: None, scope: Scope::All }, Some("deleted"));
+	setup.engine.step().unwrap();
+	assert!(server_event(&calendar, "Dinner").is_none());
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("deleted") });
+	assert!(local_state(&setup.engine, "Dinner").is_some(), "back here at once");
+	retry_now(&mut setup);
+	let dinner = server_event(&calendar, "Dinner").expect("made again");
+	assert_eq!((&dinner["id"], &dinner["mailboxId"]), (&json!(id), &json!("m1")));
+	assert_eq!(dinner["attendees"], json!("[\"ana@example.com\"]"));
+	assert_eq!(invitations(&calendar), sent, "no second invitation");
+	assert_eq!(local_state(&setup.engine, "Dinner"), Some((id.clone(), 0)));
+	assert!(!notices(&setup).contains(&"gone".to_string()), "{:?}", notices(&setup));
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// And a delete whose answer came back, undone: the same.
+	write_calendar(&mut setup, &Change::Delete { id: id.clone(), at: None, scope: Scope::All }, Some("again"));
+	run_until_idle(&mut setup.engine);
+	assert!(server_event(&calendar, "Dinner").is_none());
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("again") });
+	run_until_idle(&mut setup.engine);
+	assert!(server_event(&calendar, "Dinner").is_some());
+	assert_eq!(invitations(&calendar), sent);
+}
+
+/// Finding 5: undoing an edit the server took is refused once the event was changed elsewhere since, rather than
+/// overwrite that change; otherwise it is changed back.
+#[test]
+fn undoing_an_edit_changed_elsewhere_is_refused() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-undo-elsewhere");
+	let id = "evt_review000000000000000000000001";
+	calendar.lock().unwrap().write(calendar_event(
+		id,
+		"Review",
+		"2026-12-16T09:00:00.000Z",
+		"2026-12-16T10:00:00.000Z",
+		"none",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	let rename = |setup: &Setup, title: &str| {
+		let stored = crate::calendar::store::event(&setup.engine.store().conn, id).unwrap().unwrap();
+		Change::update(id, None, Scope::All, Fields { title: title.into(), ..Fields::of(&stored) })
+	};
+
+	// Changed here, then elsewhere: undoing it would overwrite that.
+	let change = rename(&setup, "Mine");
+	write_calendar(&mut setup, &change, Some("mine"));
+	run_until_idle(&mut setup.engine);
+	{
+		let mut server = calendar.lock().unwrap();
+		let mut row = server.events.iter().find(|event| event["id"] == id).cloned().unwrap();
+		row["title"] = json!("Theirs");
+		server.write(row);
+	}
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("mine") });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(notices(&setup), ["changed_elsewhere"]);
+	assert_eq!(server_event(&calendar, "Theirs").unwrap()["id"], json!(id), "left alone");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// Changed here only: changed back.
+	let change = rename(&setup, "Mine again");
+	write_calendar(&mut setup, &change, Some("again"));
+	run_until_idle(&mut setup.engine);
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("again") });
+	run_until_idle(&mut setup.engine);
+	assert!(server_event(&calendar, "Theirs").is_some(), "changed back");
+	assert_eq!(calendar_titles(&setup.engine), ["Theirs"]);
 }

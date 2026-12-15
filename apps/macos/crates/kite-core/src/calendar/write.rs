@@ -127,18 +127,45 @@ pub enum Change {
 		id: Option<String>,
 		fields: Fields,
 	},
-	/// `at` is the start of the occurrence it was asked for (None for the event or series itself).
+	/// `at` is the start of the occurrence it was asked for (None for the event or series itself). `new_id` is the
+	/// id of the event or series a change to part of a series makes (made here when None), so the view and the sync
+	/// task, which both plan the change, give it the same one.
 	Update {
 		id: String,
 		at: Option<i64>,
 		scope: Scope,
 		fields: Fields,
+		#[serde(default)]
+		new_id: Option<String>,
 	},
 	Delete {
 		id: String,
 		at: Option<i64>,
 		scope: Scope,
 	},
+}
+
+impl Change {
+	/// An edit, with the id of what it makes still to be chosen ([`Change::with_ids`]).
+	pub fn update(id: impl Into<String>, at: Option<i64>, scope: Scope, fields: Fields) -> Change {
+		Change::Update { id: id.into(), at, scope, fields, new_id: None }
+	}
+
+	/// The change with the ids of what it makes chosen now: a create's id, and the new event or series of a change
+	/// to part of a series. Whoever plans it after this (the view, then the sync task) makes the same rows.
+	pub fn with_ids(self) -> Change {
+		match self {
+			Change::Create { id: None, fields } => Change::Create { id: Some(new_event_id()), fields },
+			Change::Update {
+				id,
+				at: Some(at),
+				scope: scope @ (Scope::Only | Scope::Following),
+				fields,
+				new_id: None,
+			} => Change::Update { id, at: Some(at), scope, fields, new_id: Some(new_event_id()) },
+			other => other,
+		}
+	}
 }
 
 /// A local write, applied in one transaction with the action that sends it.
@@ -165,6 +192,10 @@ pub struct Plan {
 	/// The event or series it is about (a create's new id).
 	pub entity: String,
 	pub request: Request,
+	/// A second request the same action sends once the first is taken: a new event with guests that is to send no
+	/// invitations is made without them and then given them by a `PATCH` without `from` (the server invites on a
+	/// create whenever it names guests and a mailbox, and a `PATCH` cannot set a mailbox).
+	pub then: Option<Request>,
 	pub local: Vec<LocalWrite>,
 	/// The event's attendees are sent invitations or updates when the server takes it.
 	pub invites: bool,
@@ -246,28 +277,28 @@ pub fn plan(change: &Change, stored: Option<&Event>, mac: Zone, may_invite: bool
 			let mut body = body_of(fields, &event, &zone);
 			body.insert("id".into(), json!(id));
 			let guests = fields.guests();
-			let invites = may_invite && !guests.is_empty() && fields.mailbox_id.is_some();
-			// Invitations go out from the event's mailbox: without leave to send, it is saved without one.
-			if invites {
-				body.insert("mailboxId".into(), json!(fields.mailbox_id));
-				if let Some(from) = &fields.from {
-					body.insert("from".into(), json!(from));
-				}
-			} else if guests.is_empty() {
-				body.insert("mailboxId".into(), json!(fields.mailbox_id));
+			// Invitations go out from the event's mailbox when a sender was chosen and this sign-in may send mail.
+			// The mailbox is sent either way: it is what later updates are sent from, and a `PATCH` cannot set it.
+			let invites = may_invite && !guests.is_empty() && fields.mailbox_id.is_some() && fields.from.is_some();
+			if let Some(mailbox) = &fields.mailbox_id {
+				body.insert("mailboxId".into(), json!(mailbox));
 			}
-			Ok(Plan {
-				kind: CREATE,
-				entity: id,
-				request: Request { method: "POST", target: None, body: Value::Object(body) },
-				local: vec![LocalWrite::Put(Box::new(event))],
-				invites,
-			})
+			if invites {
+				body.insert("from".into(), json!(fields.from));
+			}
+			let request = Request { method: "POST", target: None, body: Value::Object(body) };
+			let (request, then) = if !invites && fields.mailbox_id.is_some() && !guests.is_empty() {
+				quiet(&request)
+			} else {
+				(request, None)
+			};
+			Ok(Plan { kind: CREATE, entity: id, request, then, local: vec![LocalWrite::Put(Box::new(event))], invites })
 		}
-		Change::Update { at, scope, fields, .. } => {
+		Change::Update { at, scope, fields, new_id, .. } => {
 			check(fields)?;
 			let stored = stored.ok_or(PlanError::Gone)?;
-			update(stored, *at, *scope, fields, mac, may_invite)
+			let new_id = new_id.clone().filter(|id| is_client_id(id)).unwrap_or_else(new_event_id);
+			update(stored, *at, *scope, fields, mac, may_invite, new_id)
 		}
 		Change::Delete { at, scope, .. } => {
 			let stored = stored.ok_or(PlanError::Gone)?;
@@ -311,6 +342,7 @@ fn update(
 	fields: &Fields,
 	mac: Zone,
 	may_invite: bool,
+	new_id: String,
 ) -> Result<Plan, PlanError> {
 	let (scope, at) = effective_scope(stored, at, scope);
 	if let Some(at) = at
@@ -345,13 +377,13 @@ fn update(
 				kind: UPDATE,
 				entity: stored.id.clone(),
 				request: Request { method: "PATCH", target: Some(stored.id.clone()), body: Value::Object(body) },
+				then: None,
 				local: vec![LocalWrite::Put(Box::new(event))],
 				invites,
 			})
 		}
 		Scope::Following => {
 			let at = at.unwrap_or(stored.starts_at);
-			let new_id = new_event_id();
 			let anchor = Some((at, stored.repeat_anchor_day));
 			let mut split = local_event(&new_id, &fields, &zone, anchor, Some(stored));
 			split.repeat_until = if split.repeat == Repeat::None { None } else { stored.repeat_until };
@@ -372,13 +404,13 @@ fn update(
 					target: Some(occurrence_id(&stored.id, at)),
 					body: Value::Object(body),
 				},
+				then: None,
 				local: vec![LocalWrite::Put(Box::new(series)), LocalWrite::Put(Box::new(split))],
 				invites,
 			})
 		}
 		Scope::Only => {
 			let at = at.unwrap_or(stored.starts_at);
-			let new_id = new_event_id();
 			fields.repeat = "none".into();
 			fields.repeat_days = Vec::new();
 			let single = local_event(&new_id, &fields, &zone, None, Some(stored));
@@ -400,6 +432,7 @@ fn update(
 					target: Some(occurrence_id(&stored.id, at)),
 					body: Value::Object(body),
 				},
+				then: None,
 				local: vec![LocalWrite::Put(Box::new(series)), LocalWrite::Put(Box::new(single))],
 				invites,
 			})
@@ -443,6 +476,7 @@ fn delete(stored: &Event, at: Option<i64>, scope: Scope) -> Result<Plan, PlanErr
 		kind,
 		entity: stored.id.clone(),
 		request: Request { method: "DELETE", target: Some(target), body },
+		then: None,
 		local,
 		invites: false,
 	})
@@ -502,17 +536,57 @@ fn body_of(fields: &Fields, event: &Event, zone: &str) -> Map<String, Value> {
 	body
 }
 
-/// The same request without invitations (the server refused them: no leave to send mail, or a guest whose mail
-/// bounced): the event is saved, and the person told.
-pub fn without_invites(body: &Value) -> Value {
-	let mut body = body.clone();
-	if let Some(map) = body.as_object_mut() {
+/// A create that is to send no invitations although it names guests and a mailbox: made without the guests, then
+/// given them by a `PATCH` of the whole event without `from`, which sends nothing.
+fn quiet(create: &Request) -> (Request, Option<Request>) {
+	let mut first = create.body.clone();
+	let mut second = create.body.clone();
+	if let Some(map) = first.as_object_mut() {
 		map.remove("from");
-		if map.get("attendees").and_then(Value::as_array).is_some_and(|guests| !guests.is_empty()) {
-			map.remove("mailboxId");
+		map.insert("attendees".into(), json!([]));
+	}
+	let target = create.body["id"].as_str().map(str::to_string);
+	if let Some(map) = second.as_object_mut() {
+		for key in ["id", "mailboxId", "from"] {
+			map.remove(key);
 		}
 	}
-	body
+	(
+		Request { method: "POST", target: None, body: first },
+		target.map(|target| Request { method: "PATCH", target: Some(target), body: second }),
+	)
+}
+
+/// An outbox payload without invitations (no leave to send mail, or the server refused them: a guest whose mail
+/// bounced): an edit loses its `from`; a create keeps its mailbox and gets its guests from a second request that
+/// sends nothing ([`Plan::then`]). The event is saved, and the person told.
+pub fn without_invites(payload: &Value) -> Value {
+	let mut payload = payload.clone();
+	let request = request_of(&payload);
+	if request.method == "POST" && payload["then"].is_null() {
+		let guests = request.body["attendees"].as_array().is_some_and(|guests| !guests.is_empty());
+		if guests && request.body["mailboxId"].is_string() {
+			let (first, then) = quiet(&request);
+			payload["body"] = first.body;
+			payload["then"] = then.map_or(Value::Null, |then| request_json(&then));
+		}
+	}
+	if let Some(map) = payload["body"].as_object_mut() {
+		map.remove("from");
+	}
+	payload["invites"] = json!(false);
+	payload
+}
+
+/// Whether sending the action's request again cannot send its invitations twice: a create and a change to part of a
+/// series carry an id the server answers a retry by (`replayed`), and a request without `from` invites nobody.
+pub fn replay_safe(payload: &Value) -> bool {
+	let body = &payload["body"];
+	payload["invites"] != json!(true) || body["id"].is_string() || body["newId"].is_string()
+}
+
+fn request_json(request: &Request) -> Value {
+	json!({ "method": request.method, "target": request.target, "body": request.body })
 }
 
 /// The request with the server's answer to an id it would not take (`ID_TAKEN`): a new one in its place.
@@ -526,6 +600,12 @@ pub fn with_new_id(body: &Value, old: &str, new: &str) -> Value {
 		}
 	}
 	body
+}
+
+/// Whether a request would send invitations: an edit with a sender, or a create naming guests and a mailbox.
+fn invites_in(request: &Request) -> bool {
+	let guests = request.body["attendees"].as_array().is_some_and(|guests| !guests.is_empty());
+	request.body["from"].is_string() || (request.method == "POST" && guests && request.body["mailboxId"].is_string())
 }
 
 /// What the server said about a write it would not do, from its status and body.
@@ -563,9 +643,7 @@ pub fn refusal(status: u16, body: &str, request: &Request) -> Refusal {
 		(404, "OCCURRENCE_GONE") => Refusal::OccurrenceGone,
 		(404, _) => Refusal::Unknown404,
 		(409, "SUPPRESSED_RECIPIENT") => Refusal::Invites(error),
-		(403, _) if request.body.get("mailboxId").is_some() || request.body.get("from").is_some() => {
-			Refusal::Invites(error)
-		}
+		(403, _) if invites_in(request) => Refusal::Invites(error),
 		_ => Refusal::Other(error),
 	}
 }
@@ -595,15 +673,21 @@ pub fn held_ids(entity: &str, payload: &Value) -> Vec<String> {
 	ids
 }
 
-/// The outbox payload of a plan: the request, and what the person is told about it later.
+/// The outbox payload of a plan: the request (and the one after it), and what the person is told about it later.
 pub fn payload(plan: &Plan, title: &str) -> Value {
 	json!({
 		"method": plan.request.method,
 		"target": plan.request.target,
 		"body": plan.request.body,
+		"then": plan.then.as_ref().map(request_json),
 		"invites": plan.invites,
 		"title": title,
 	})
+}
+
+/// The request a payload sends after its first was taken, if any.
+pub fn then_of(payload: &Value) -> Option<Request> {
+	payload["then"].is_object().then(|| request_of(&payload["then"]))
 }
 
 /// A payload's request.
@@ -676,7 +760,8 @@ mod tests {
 	#[test]
 	fn a_create_carries_its_id_and_invites_only_with_leave_to_send() {
 		let change =
-			Change::Create { id: None, fields: fields("2026-12-16T09:00:00.000Z", "2026-12-16T10:00:00.000Z") };
+			Change::Create { id: None, fields: fields("2026-12-16T09:00:00.000Z", "2026-12-16T10:00:00.000Z") }
+				.with_ids();
 		let plan = plan(&change, None, Zone::UTC, true).unwrap();
 		assert_eq!(plan.kind, CREATE);
 		assert_eq!(plan.request.method, "POST");
@@ -688,11 +773,43 @@ mod tests {
 		let LocalWrite::Put(event) = &plan.local[0] else { panic!() };
 		assert_eq!(event.id, plan.entity);
 
+		// Without leave to send mail: the mailbox is kept (later updates are sent from it), the event is made
+		// without its guests, and they are given to it by an edit without a sender, which invites nobody.
 		let quiet = super::plan(&change, None, Zone::UTC, false).unwrap();
 		assert!(!quiet.invites);
-		assert!(quiet.request.body.get("mailboxId").is_none(), "no invitations without mail:send");
-		let left_out = without_invites(&plan.request.body);
-		assert!(left_out.get("mailboxId").is_none() && left_out.get("from").is_none());
+		assert_eq!(quiet.request.body["mailboxId"], json!("mbx1"));
+		assert_eq!(quiet.request.body["attendees"], json!([]));
+		assert!(quiet.request.body.get("from").is_none());
+		let then = quiet.then.clone().expect("a second request");
+		assert_eq!((then.method, then.target.as_deref()), ("PATCH", Some(plan.entity.as_str())));
+		assert_eq!(then.body["attendees"], json!(["ana@example.com"]));
+		assert!(
+			then.body.get("from").is_none() && then.body.get("mailboxId").is_none() && then.body.get("id").is_none()
+		);
+		assert!(!invites_in(&quiet.request) && !invites_in(&then));
+		assert!(invites_in(&plan.request));
+
+		// No sender chosen: the same, even with leave to send.
+		let mut unsent = change.clone();
+		if let Change::Create { fields, .. } = &mut unsent {
+			fields.from = None;
+		}
+		let unsent = super::plan(&unsent, None, Zone::UTC, true).unwrap();
+		assert!(!unsent.invites && unsent.then.is_some());
+
+		// No guests: one request, with the mailbox.
+		let mut alone = change.clone();
+		if let Change::Create { fields, .. } = &mut alone {
+			fields.attendees.clear();
+		}
+		let alone = super::plan(&alone, None, Zone::UTC, true).unwrap();
+		assert_eq!((alone.request.body["mailboxId"].clone(), alone.then.is_none()), (json!("mbx1"), true));
+
+		// Invitations left out of a waiting create: the same two requests, from the payload.
+		let left_out = without_invites(&payload(&plan, "Planning"));
+		assert_eq!(left_out, payload(&quiet, "Planning"));
+		assert_eq!(then_of(&left_out), quiet.then);
+		assert!(replay_safe(&payload(&plan, "x")), "a create is known by its id");
 
 		let mut empty = fields("2026-12-16T09:00:00.000Z", "2026-12-16T09:00:00.000Z");
 		assert_eq!(
@@ -712,28 +829,44 @@ mod tests {
 		moved.repeat = "daily".into();
 
 		// All: the series moves by as much as the occurrence did.
-		let all = Change::Update { id: series.id.clone(), at: Some(third), scope: Scope::All, fields: moved.clone() };
+		let all = Change::update(series.id.clone(), Some(third), Scope::All, moved.clone());
 		let plan = super::plan(&all, Some(&series), Zone::UTC, false).unwrap();
 		assert_eq!(plan.request.target.as_deref(), Some(series.id.as_str()));
 		assert_eq!(plan.request.body["startsAt"], json!("2026-01-05T09:00:00.000Z"));
 		assert!(plan.request.body.get("scope").is_none());
 
 		// This and following: the series ends at the occurrence, a new one starts there.
-		let following =
-			Change::Update { id: series.id.clone(), at: Some(third), scope: Scope::Following, fields: moved.clone() };
+		let following = Change::update(series.id.clone(), Some(third), Scope::Following, moved.clone());
 		let plan = super::plan(&following, Some(&series), Zone::UTC, false).unwrap();
 		assert_eq!(plan.kind, UPDATE);
 		assert_eq!(plan.request.target, Some(occurrence_id(&series.id, third)));
 		assert_eq!(plan.request.body["scope"], json!("following"));
 		let new_id = plan.request.body["newId"].as_str().unwrap().to_string();
 		assert!(is_client_id(&new_id));
+		// Ids chosen once are the ones every plan of the change uses (the view's and the sync task's).
+		let chosen = following.clone().with_ids();
+		let once = super::plan(&chosen, Some(&series), Zone::UTC, false).unwrap();
+		let again = super::plan(&chosen, Some(&series), Zone::UTC, false).unwrap();
+		assert_eq!(once.request.body["newId"], again.request.body["newId"]);
+		assert_ne!(once.request.body["newId"], json!(new_id));
+		assert_eq!(chosen.clone().with_ids(), chosen, "chosen once");
 		let [LocalWrite::Put(cut), LocalWrite::Put(split)] = plan.local.as_slice() else { panic!() };
 		assert_eq!(cut.repeat_until, Some(third));
 		assert_eq!((split.id.as_str(), split.starts_at), (new_id.as_str(), moved.starts_at));
 		assert_eq!(held_ids(&plan.entity, &payload(&plan, "x")), vec![series.id.clone(), new_id]);
 
+		// An edit of the whole series that invites is not known by an id: sent again, it would invite again.
+		let mut inviting = moved.clone();
+		inviting.from = Some("me@example.com".into());
+		let whole =
+			super::plan(&Change::update(series.id.clone(), None, Scope::All, inviting), Some(&series), Zone::UTC, true)
+				.unwrap();
+		assert!(whole.invites && !replay_safe(&payload(&whole, "x")));
+		let quiet = without_invites(&payload(&whole, "x"));
+		assert!(quiet["body"].get("from").is_none() && quiet["invites"] == json!(false) && replay_safe(&quiet));
+
 		// Only this: the time leaves the series and becomes an event of its own.
-		let only = Change::Update { id: series.id.clone(), at: Some(third), scope: Scope::Only, fields: moved };
+		let only = Change::update(series.id.clone(), Some(third), Scope::Only, moved);
 		let plan = super::plan(&only, Some(&series), Zone::UTC, false).unwrap();
 		assert_eq!(plan.kind, OCCURRENCE);
 		assert_eq!(plan.request.body["scope"], json!("occurrence"));
@@ -743,12 +876,7 @@ mod tests {
 		assert_eq!(single.repeat, Repeat::None);
 
 		// The first occurrence's "this and following" is the whole series.
-		let first = Change::Update {
-			id: series.id.clone(),
-			at: Some(series.starts_at),
-			scope: Scope::Following,
-			fields: Fields::of(&series),
-		};
+		let first = Change::update(series.id.clone(), Some(series.starts_at), Scope::Following, Fields::of(&series));
 		let plan = super::plan(&first, Some(&series), Zone::UTC, false).unwrap();
 		assert_eq!(plan.request.target.as_deref(), Some(series.id.as_str()));
 
@@ -791,7 +919,7 @@ mod tests {
 		let request = Request {
 			method: "POST",
 			target: None,
-			body: json!({ "id": "evt_0123456789abcdef0123456789abcdef", "mailboxId": "m" }),
+			body: json!({ "id": "evt_0123456789abcdef0123456789abcdef", "mailboxId": "m", "attendees": ["a@b.co"] }),
 		};
 		assert_eq!(
 			refusal(409, r#"{"error":"x","code":"ID_TAKEN"}"#, &request),
@@ -802,6 +930,9 @@ mod tests {
 		assert_eq!(refusal(404, "", &request), Refusal::Unknown404);
 		assert!(matches!(refusal(403, r#"{"error":"Sending invitations requires"}"#, &request), Refusal::Invites(_)));
 		assert!(matches!(refusal(400, r#"{"error":"Invalid scope"}"#, &request), Refusal::Other(_)));
+		// A 403 of a request that invites nobody is not about invitations.
+		let alone = Request { body: json!({ "mailboxId": "m", "attendees": [] }), ..request.clone() };
+		assert!(matches!(refusal(403, r#"{"error":"Forbidden"}"#, &alone), Refusal::Other(_)));
 		let renamed = with_new_id(&request.body, "evt_0123456789abcdef0123456789abcdef", "evt_new");
 		assert_eq!(renamed["id"], json!("evt_new"));
 

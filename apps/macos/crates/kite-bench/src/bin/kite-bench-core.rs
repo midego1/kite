@@ -371,7 +371,9 @@ fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
 	let writer = Store::open(path, false).expect("open for writing");
 	let now_ms = now;
 	let rows = kite_bench::calendar::rows(now_ms);
-	for round in 0..5 * rounds {
+	// 40 samples a round (20 changes, each written back): with 30 a p95 rested on two of them, and one slow write
+	// on a busy runner's disk was enough to cross the budget.
+	for round in 0..20 * rounds {
 		let moved = kite_bench::calendar::changed(&rows, round);
 		let back: Vec<serde_json::Value> =
 			rows.iter().filter(|row| moved.iter().any(|m| m["id"] == row["id"])).cloned().collect();

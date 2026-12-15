@@ -308,6 +308,12 @@ impl Outbox {
 		transaction.commit()
 	}
 
+	/// An action still waiting, by its key.
+	pub fn get(&self, key: i64) -> Result<Option<Action>> {
+		let sql = format!("SELECT {COLUMNS} FROM action WHERE key = ?1");
+		self.conn.query_row(&sql, params![key], action).optional()
+	}
+
 	/// Whether an action is still waiting (not confirmed, refused for good or dropped).
 	pub fn contains(&self, key: i64) -> Result<bool> {
 		Ok(self.conn.query_row("SELECT 1 FROM action WHERE key = ?1", params![key], |_| Ok(())).optional()?.is_some())

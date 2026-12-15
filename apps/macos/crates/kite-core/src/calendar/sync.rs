@@ -101,8 +101,8 @@ pub fn resend(id: &str, from: &str) -> Value {
 }
 
 /// What the person is told, as [`SyncEvent::DomainNotice`] carries it: `kind` (`gone`, `invites_left_out`,
-/// `invites_maybe`, `failed`, `not_saved`, `no_undo`, `read_only`), `text` to show, and for `invites_maybe` the
-/// event's `id` and `from`, for **Resend**.
+/// `invites_maybe`, `failed`, `not_saved`, `no_undo`, `changed_elsewhere`, `read_only`, `dropped`), `text` to show,
+/// and for `invites_maybe` the event's `id` and `from`, for **Resend**.
 pub fn notice(kind: &str, title: &str, detail: &str) -> Value {
 	let name = if title.trim().is_empty() { "This event".to_string() } else { format!("“{}”", title.trim()) };
 	let text = match kind {
@@ -112,6 +112,8 @@ pub fn notice(kind: &str, title: &str, detail: &str) -> Value {
 		"failed" => format!("{name} could not be saved: {detail}"),
 		"not_saved" => detail.to_string(),
 		"no_undo" => "This change was saved and can no longer be undone".to_string(),
+		"changed_elsewhere" => format!("{name} was changed elsewhere since, so this change can no longer be undone"),
+		"dropped" => format!("{detail} not sent: the Agenda is no longer available to this sign-in"),
 		"read_only" => "This sign-in can only read the Agenda. Sign in again to allow changes.".to_string(),
 		_ => detail.to_string(),
 	};
@@ -127,7 +129,18 @@ struct Undo {
 	rows: Vec<(String, Option<HeldRow>)>,
 	/// The opposite change, for when it was sent already.
 	inverse: Option<Change>,
+	/// For an edit, what the server made of it, once it answered: undoing it after someone changed the event again
+	/// elsewhere would overwrite that, so it is refused then.
+	after: Option<Fields>,
 }
+
+/// The `step` of an action whose request went out at least once: undoing it can no longer just drop it.
+const SENT: &str = "sent";
+/// The `step` of an action whose first request was taken and whose second ([`write::Plan::then`]) is to go.
+const THEN: &str = "then";
+/// How long a write waits after the server asked for less (429) or did not answer, uncounted: what else there is to
+/// read goes on meanwhile.
+const WRITE_PAUSE: i64 = 30;
 
 /// A full read of the window under way.
 struct Reading {
@@ -187,7 +200,11 @@ impl DomainSync for CalendarSync {
 		let transaction = context.db.unchecked_transaction()?;
 		store::clear(&transaction)?;
 		transaction.commit()?;
-		context.outbox.drop_domain(NAME)?;
+		let dropped = context.outbox.drop_domain(NAME)?;
+		if dropped > 0 {
+			let what = if dropped == 1 { "A change".to_string() } else { format!("{dropped} changes") };
+			Self::tell(context, notice("dropped", "", &what));
+		}
 		*self = CalendarSync { visible: self.visible, live: self.live, ..CalendarSync::default() };
 		(context.notify)(SyncEvent::DomainChanged(NAME));
 		Ok(())
@@ -226,7 +243,7 @@ impl DomainSync for CalendarSync {
 			match store::event(context.db, id)? {
 				Some(event) => {
 					let fields = Fields { from: Some(from.to_string()), ..Fields::of(&event) };
-					self.make(Change::Update { id: id.into(), at: None, scope: Scope::All, fields }, None, context)?;
+					self.make(Change::update(id, None, Scope::All, fields), None, context)?;
 				}
 				None => (context.notify)(SyncEvent::DomainNotice(NAME, notice("gone", "", ""))),
 			}
@@ -539,6 +556,7 @@ impl CalendarSync {
 	/// Makes a change here and queues it: the outbox first, so a local write that fails only hides the change until
 	/// the server's answer comes back.
 	fn make(&mut self, change: Change, token: Option<String>, context: &DomainContext<'_>) -> Outcome<()> {
+		let change = change.with_ids();
 		let stored = match &change {
 			Change::Create { .. } => None,
 			Change::Update { id, .. } | Change::Delete { id, .. } => store::event(context.db, id)?,
@@ -576,7 +594,7 @@ impl CalendarSync {
 		transaction.commit()?;
 		if let Some(token) = token {
 			let inverse = inverse(&change, stored.as_ref(), &plan);
-			self.undo.push_back(Undo { token, key: action.key, rows, inverse });
+			self.undo.push_back(Undo { token, key: action.key, rows, inverse, after: None });
 			while self.undo.len() > UNDO_DEPTH {
 				self.undo.pop_front();
 			}
@@ -593,7 +611,10 @@ impl CalendarSync {
 			return Ok(());
 		};
 		let undo = self.undo.remove(position).expect("position");
-		if context.outbox.contains(undo.key)? {
+		let waiting = context.outbox.get(undo.key)?;
+		// Never sent: dropped, and the rows put back. Sent (even if no answer came back), it may have gone through:
+		// it stays, and its opposite goes after it.
+		if waiting.as_ref().is_some_and(|action| action.step.is_none()) {
 			context.outbox.drop_keys(&[undo.key])?;
 			let transaction = context.db.unchecked_transaction()?;
 			store::restore(&transaction, &undo.rows)?;
@@ -606,6 +627,20 @@ impl CalendarSync {
 			return Ok(());
 		}
 		match undo.inverse {
+			Some(Change::Update { id, fields, .. }) if waiting.is_none() => {
+				// The edit was taken: changed back only while the event is still what the server made of it.
+				let current = store::event(context.db, &id)?;
+				match (&undo.after, current) {
+					(Some(after), Some(current)) if same_fields(after, &Fields::of(&current)) => {
+						self.make(Change::update(id, None, Scope::All, fields), None, context)
+					}
+					(_, current) => {
+						let title = current.map(|event| event.title).unwrap_or(fields.title);
+						Self::tell(context, notice("changed_elsewhere", &title, ""));
+						Ok(())
+					}
+				}
+			}
 			Some(change) => self.make(change, None, context),
 			None => {
 				Self::tell(context, notice("no_undo", "", ""));
@@ -626,7 +661,14 @@ impl CalendarSync {
 		if action.payload["invites"] == json!(true) && !scopes.iter().any(|scope| scope == crate::oauth::SEND_SCOPE) {
 			self.leave_out_invites(&mut action, context, "this sign-in may not send mail")?;
 		}
-		let request = write::request_of(&action.payload);
+		let then = write::then_of(&action.payload);
+		let second = action.step.as_deref() == Some(THEN) && then.is_some();
+		let request = if second { then.clone().expect("then") } else { write::request_of(&action.payload) };
+		if action.step.is_none() {
+			// From here on it may go through without an answer coming back.
+			context.outbox.set_step(&action, SENT)?;
+			action.step = Some(SENT.into());
+		}
 		let body = (request.method != "DELETE" || request.body.as_object().is_some_and(|body| !body.is_empty()))
 			.then_some(&request.body);
 		let response = match client.api_answer(method_of(request.method), &write::path_of(&request), body) {
@@ -634,15 +676,37 @@ impl CalendarSync {
 			Err(JmapError::InsufficientScope(scopes)) if scopes.iter().any(|scope| scope == "calendar:write") => {
 				return self.give_up(&action, context, notice("read_only", &title, ""));
 			}
+			Err(JmapError::Status(429, _)) => {
+				// Asked to send less: it waits, uncounted, and reading goes on.
+				context.outbox.postpone(&[&action], "the server asked to wait", context.now, WRITE_PAUSE)?;
+				return Ok(false);
+			}
+			Err(JmapError::Status(status, _)) if status >= 500 => {
+				return self.server_failed(&mut action, context, &format!("the server answered {status}"));
+			}
+			Err(JmapError::Http(error @ (HttpError::Timeout(_) | HttpError::Body(_)))) => {
+				// Sent, but the answer was lost: sending it again is safe when the server knows it by its id, and
+				// otherwise it goes again without invitations, which may have gone out already.
+				if !second && !write::replay_safe(&action.payload) {
+					self.maybe_invited(&mut action, context)?;
+				}
+				context.outbox.postpone(&[&action], &error.to_string(), context.now, WRITE_PAUSE)?;
+				return Err(JmapError::Http(error).into());
+			}
 			Err(error) => {
-				// Not through (offline, a server error) or refused as a whole: it waits, uncounted, and the engine
-				// backs the task off.
-				context.outbox.postpone(&[&action], &error.to_string(), context.now, 0)?;
+				// Not through (offline) or refused as a whole: it waits, uncounted, and the engine backs the task off.
+				// Once it tries again, what there is to read goes first while this one waits.
+				context.outbox.postpone(&[&action], &error.to_string(), context.now, WRITE_PAUSE)?;
 				return Err(error.into());
 			}
 		};
 		if response.is_success() {
 			let answer = response.json().map_err(JmapError::Http)?;
+			if then.is_some() && !second {
+				// The event is made; its guests are given to it next, without invitations.
+				context.outbox.set_step(&action, THEN)?;
+				return Ok(true);
+			}
 			self.confirmed(&action, &answer, context)?;
 			return Ok(true);
 		}
@@ -653,6 +717,14 @@ impl CalendarSync {
 				let new = write::new_event_id();
 				context.outbox.rename_entity(NAME, &old, &new)?;
 				context.db.execute("UPDATE calendar_event SET id = ?2 WHERE id = ?1", rusqlite::params![old, new])?;
+				Ok(true)
+			}
+			Refusal::EventGone
+				if request.method == "DELETE" && request.target.as_deref() == Some(action.entity_id.as_str()) =>
+			{
+				// Deleting an event that is gone: done (a retry of one that went through without an answer).
+				context.outbox.drop_actions(&[&action])?;
+				self.released(&action, context)?;
 				Ok(true)
 			}
 			Refusal::EventGone => {
@@ -680,7 +752,7 @@ impl CalendarSync {
 				Ok(true)
 			}
 			Refusal::Unknown404 => {
-				context.outbox.postpone(&[&action], "not found", context.now, 0)?;
+				context.outbox.postpone(&[&action], "not found", context.now, WRITE_PAUSE)?;
 				Err(SyncError::Jmap(JmapError::Status(404, body)))
 			}
 			Refusal::IdTaken(_) | Refusal::Other(_) => {
@@ -696,6 +768,38 @@ impl CalendarSync {
 				Ok(true)
 			}
 		}
+	}
+
+	/// The server failed on a write (5xx): it may have done it all, part or nothing. An action that sends invitations
+	/// goes again without them (and the person is told they may not have gone out); every one is counted, and given
+	/// up after [`crate::outbox::MAX_ATTEMPTS`], when the window is read again. Reading goes on meanwhile.
+	fn server_failed(&mut self, action: &mut Action, context: &DomainContext<'_>, reason: &str) -> Outcome<bool> {
+		if action.payload["invites"] == json!(true) {
+			self.maybe_invited(action, context)?;
+		}
+		let given_up = context.outbox.refused(&[action], reason, context.now)?;
+		if !given_up.is_empty() {
+			self.released(action, context)?;
+			let title = action.payload["title"].as_str().unwrap_or_default();
+			Self::tell(context, notice("failed", title, reason));
+		}
+		Ok(false)
+	}
+
+	/// An action whose invitations may have gone out with a request whose outcome is unknown: it goes on without
+	/// them, so nobody is invited twice, and the person can send them again (**Resend**).
+	fn maybe_invited(&mut self, action: &mut Action, context: &DomainContext<'_>) -> Outcome<()> {
+		let from = action.payload["body"]["from"].clone();
+		let payload = write::without_invites(&action.payload);
+		context.outbox.replace_payload(action, &payload)?;
+		action.payload = payload;
+		let title = action.payload["title"].as_str().unwrap_or_default();
+		let mut told = notice("invites_maybe", title, "");
+		let body = &action.payload["body"];
+		told["id"] = json!(body["id"].as_str().or(body["newId"].as_str()).unwrap_or(&action.entity_id));
+		told["from"] = from;
+		Self::tell(context, told);
+		Ok(())
 	}
 
 	/// Drops an action the server will never take, reads the window again, and tells the person.
@@ -716,9 +820,7 @@ impl CalendarSync {
 	}
 
 	fn leave_out_invites(&mut self, action: &mut Action, context: &DomainContext<'_>, reason: &str) -> Outcome<()> {
-		let mut payload = action.payload.clone();
-		payload["body"] = write::without_invites(&payload["body"]);
-		payload["invites"] = json!(false);
+		let payload = write::without_invites(&action.payload);
 		context.outbox.replace_payload(action, &payload)?;
 		let title = payload["title"].as_str().unwrap_or_default().to_string();
 		action.payload = payload;
@@ -743,6 +845,13 @@ impl CalendarSync {
 			told["id"] = json!(id);
 			told["from"] = action.payload["body"]["from"].clone();
 			Self::tell(context, told);
+		}
+		if let Some(undo) = self.undo.iter_mut().find(|undo| undo.key == action.key) {
+			undo.after = changed
+				.iter()
+				.filter(|row| row["id"].as_str() == Some(action.entity_id.as_str()))
+				.find_map(super::Event::from_server)
+				.map(|event| Fields::of(&event));
 		}
 		if context.outbox.has_entity(NAME, &action.entity_id)? {
 			return Ok(());
@@ -770,15 +879,34 @@ fn inverse(change: &Change, stored: Option<&super::Event>, plan: &write::Plan) -
 		Change::Create { .. } => Some(Change::Delete { id: plan.entity.clone(), at: None, scope: Scope::All }),
 		Change::Update { .. } if plan.request.target.as_deref() == Some(plan.entity.as_str()) => {
 			let before = stored?;
-			Some(Change::Update { id: before.id.clone(), at: None, scope: Scope::All, fields: Fields::of(before) })
+			Some(Change::update(before.id.clone(), None, Scope::All, Fields::of(before)))
 		}
+		// Made again without a sender: the guests get no second invitation ([`write::Plan::then`]).
 		Change::Delete { .. } if plan.local == vec![LocalWrite::Remove(plan.entity.clone())] => {
 			let before = stored?;
-			(before.excluded.is_empty() && before.repeat_until.is_none())
-				.then(|| Change::Create { id: Some(before.id.clone()), fields: Fields::of(before) })
+			(before.excluded.is_empty() && before.repeat_until.is_none()).then(|| Change::Create {
+				id: Some(before.id.clone()),
+				fields: Fields { from: None, ..Fields::of(before) },
+			})
 		}
 		_ => None,
 	}
+}
+
+/// Whether an event still has what an edit gave it (what a person can change, not the server's bookkeeping).
+fn same_fields(a: &Fields, b: &Fields) -> bool {
+	(&a.title, &a.description, &a.location, &a.attendees, &a.color, &a.repeat, &a.repeat_days, a.starts_at, a.ends_at)
+		== (
+			&b.title,
+			&b.description,
+			&b.location,
+			&b.attendees,
+			&b.color,
+			&b.repeat,
+			&b.repeat_days,
+			b.starts_at,
+			b.ends_at,
+		)
 }
 
 #[cfg(test)]

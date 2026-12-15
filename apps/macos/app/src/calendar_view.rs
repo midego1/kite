@@ -920,6 +920,8 @@ impl CalendarView {
 			self.say(READ_ONLY, None, cx);
 			return;
 		}
+		// The ids of what it makes are chosen once, here, so the sync task makes the same rows as this plan.
+		let change = change.with_ids();
 		let stored = match &change {
 			Change::Create { .. } => None,
 			Change::Update { id, .. } | Change::Delete { id, .. } => self.stored(id),
@@ -1136,12 +1138,12 @@ impl CalendarView {
 		let title = quoted(&fields.title);
 		match target {
 			Target::New => {
-				let change = Change::Create { id: Some(write::new_event_id()), fields };
+				let change = Change::Create { id: None, fields };
 				self.commit(change, &format!("Created {title}"), started, "editor", cx);
 			}
 			Target::Existing { event, at: Some(at) } => self.ask(*event, at, Pending::Edit(Box::new(fields)), cx),
 			Target::Existing { event, at: None } => {
-				let change = Change::Update { id: event.id, at: None, scope: Scope::All, fields };
+				let change = Change::update(event.id, None, Scope::All, fields);
 				self.commit(change, &format!("Saved {title}"), started, "editor", cx);
 			}
 		}
@@ -1166,10 +1168,9 @@ impl CalendarView {
 		};
 		let title = quoted(&ask.event.title);
 		let (change, done) = match ask.pending {
-			Pending::Edit(fields) => (
-				Change::Update { id: ask.event.id, at: Some(ask.at), scope, fields: *fields },
-				format!("Saved {title}"),
-			),
+			Pending::Edit(fields) => {
+				(Change::update(ask.event.id, Some(ask.at), scope, *fields), format!("Saved {title}"))
+			}
 			Pending::Delete => {
 				if self
 					.chosen
@@ -1266,10 +1267,11 @@ impl CalendarView {
 			time_zone: None,
 			starts_at: quick.starts_at,
 			ends_at: quick.ends_at,
-			mailbox_id: None,
+			// The default mailbox, as on the web: what invitations to guests added later are sent from.
+			mailbox_id: self.mailboxes.first().map(|mailbox| mailbox.id.clone()),
 			from: None,
 		};
-		let change = Change::Create { id: Some(write::new_event_id()), fields };
+		let change = Change::Create { id: None, fields };
 		self.commit(change, &format!("Created {}", quoted(&title)), started, "quick", cx);
 	}
 
@@ -1447,7 +1449,7 @@ impl CalendarView {
 			return self.ask(event, occurrence.starts_at, Pending::Edit(Box::new(fields)), cx);
 		}
 		let done = format!("{verb} {}", quoted(&event.title));
-		self.commit(Change::Update { id: event.id, at: None, scope: Scope::All, fields }, &done, started, "drag", cx);
+		self.commit(Change::update(event.id, None, Scope::All, fields), &done, started, "drag", cx);
 	}
 
 	// MARK: Reminders

@@ -15,8 +15,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   drag its bottom edge to change its end, and edit or delete it from its details (`↩` edits, `⌫` deletes). For a
   repeating event Kite asks whether you mean only this one, this and the following, or all of them. Every change shows
   at once, works offline and can be undone with `⌘Z` or from the note at the bottom.
-- Invitations go out from the mailbox you choose when you add guests; a sign-in that may not send mail saves the event
-  without them.
+- Invitations go out from the mailbox you choose when you add guests, and updates from the event's own mailbox; a
+  sign-in that may not send mail saves the event and its guests without inviting them. Undoing a delete never invites
+  the guests again, and a change that may already have sent invitations is never sent twice.
 - Reminders for your events, 10 minutes before by default: change the time or turn them off from the command palette.
 - A calendar that was turned off for you, or that this sign-in may no longer read, is removed from the Mac, and comes
   back without restarting the app once it is turned on again.

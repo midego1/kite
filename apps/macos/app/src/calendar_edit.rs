@@ -199,6 +199,20 @@ impl Editor {
 	}
 
 	/// What was typed and chosen as the fields of a change, or None with the problem said under the fields.
+	/// The mailboxes invitations may go from (indexes into `mailboxes`): any for a new event; for one that exists,
+	/// only its own, which the server sends from and an edit cannot change. None: it has none here.
+	fn senders(&self) -> Vec<usize> {
+		senders(self.existing(), &self.mailboxes)
+	}
+
+	/// For an event that exists, its mailbox (None inside: it has none); None for a new one.
+	fn existing(&self) -> Option<Option<&str>> {
+		match &self.target {
+			Target::New => None,
+			Target::Existing { event, .. } => Some(event.mailbox_id.as_deref()),
+		}
+	}
+
 	/// Fills in the title (what the quick field held), its caret at the end.
 	pub fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
 		self.title.update(cx, |field, cx| field.set_text(title, cx));
@@ -256,11 +270,8 @@ impl Editor {
 		if self.repeat == Repeat::Weekdays && days.is_empty() {
 			days.push(self.start_date.weekday().num_days_from_sunday() as u8);
 		}
-		let stored_mailbox = match &self.target {
-			Target::Existing { event, .. } => event.mailbox_id.clone(),
-			Target::New => None,
-		};
-		let inviting = self.from.filter(|_| self.may_invite && !guests.is_empty()).and_then(|i| self.mailboxes.get(i));
+		let inviting = self.from.filter(|_| self.may_invite && !guests.is_empty());
+		let (mailbox_id, inviting) = mailbox_of(self.existing(), &self.mailboxes, inviting);
 		Ok(Fields {
 			title,
 			description: self.description.read(cx).text().trim().to_string(),
@@ -272,8 +283,8 @@ impl Editor {
 			time_zone,
 			starts_at,
 			ends_at,
-			mailbox_id: inviting.map(|mailbox| mailbox.id.clone()).or(stored_mailbox),
-			from: inviting.map(|mailbox| mailbox.address.clone()),
+			mailbox_id,
+			from: inviting,
 		})
 	}
 
@@ -492,17 +503,15 @@ impl Render for Editor {
 				}),
 			);
 		let guests_named = self.has_guests(cx);
+		let senders = self.senders();
+		let note = |text: &'static str| div().text_size(px(12.)).text_color(p.ink_2).child(text).into_any_element();
 		let invite: Option<gpui::AnyElement> = if !guests_named {
 			None
 		} else if !self.may_invite {
-			Some(
-				div()
-					.text_size(px(12.))
-					.text_color(p.ink_2)
-					.child("This sign-in may not send mail, so the event is saved without invitations.")
-					.into_any_element(),
-			)
-		} else if self.mailboxes.is_empty() {
+			Some(note("This sign-in may not send mail, so the event is saved without invitations."))
+		} else if senders.is_empty() && matches!(self.target, Target::Existing { .. }) {
+			Some(note("This event has no mailbox here to send invitations from, so it is saved without them."))
+		} else if senders.is_empty() {
 			None
 		} else {
 			Some(
@@ -513,7 +522,8 @@ impl Render for Editor {
 							cx.notify();
 						}),
 					))
-					.children(self.mailboxes.iter().enumerate().map(|(index, mailbox)| {
+					.children(senders.iter().map(|&index| {
+						let mailbox = &self.mailboxes[index];
 						segment(
 							&theme,
 							format!("calendar-editor-from-{index}"),
@@ -601,5 +611,67 @@ impl Render for Editor {
 impl Focusable for Editor {
 	fn focus_handle(&self, _: &App) -> FocusHandle {
 		self.focus.clone()
+	}
+}
+
+/// The mailboxes invitations may go from (indexes into `mailboxes`): any for a new event (`existing` None); for one
+/// that exists, only its own, which the server sends from and an edit cannot change (none: it has none here).
+fn senders(existing: Option<Option<&str>>, mailboxes: &[MailboxInfo]) -> Vec<usize> {
+	match existing {
+		None => (0..mailboxes.len()).collect(),
+		Some(own) => mailboxes.iter().position(|mailbox| own == Some(mailbox.id.as_str())).into_iter().collect(),
+	}
+}
+
+/// The event's mailbox and the address invitations go from, with `chosen` the sender picked (an index into
+/// `mailboxes`, None: none are sent). A new event always gets a mailbox, the one inviting else the first, as on the
+/// web: an edit cannot set one, and invitations to guests added later are sent from it.
+fn mailbox_of(
+	existing: Option<Option<&str>>,
+	mailboxes: &[MailboxInfo],
+	chosen: Option<usize>,
+) -> (Option<String>, Option<String>) {
+	let inviting = chosen.filter(|index| senders(existing, mailboxes).contains(index)).map(|index| &mailboxes[index]);
+	let mailbox = match existing {
+		Some(own) => own.map(str::to_string),
+		None => inviting.or(mailboxes.first()).map(|mailbox| mailbox.id.clone()),
+	};
+	(mailbox, inviting.map(|mailbox| mailbox.address.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn mailboxes() -> Vec<MailboxInfo> {
+		["m1", "m2"]
+			.iter()
+			.enumerate()
+			.map(|(key, id)| MailboxInfo {
+				key: key as i64,
+				id: id.to_string(),
+				address: format!("{id}@kite.example"),
+				name: id.to_string(),
+				color: 0,
+			})
+			.collect()
+	}
+
+	/// Review of #617, finding 4: a new event always has a mailbox; one that exists offers only its own, and none
+	/// when it has none.
+	#[test]
+	fn invitations_go_from_the_events_own_mailbox() {
+		let all = mailboxes();
+		assert_eq!(senders(None, &all), [0, 1]);
+		assert_eq!(mailbox_of(None, &all, None), (Some("m1".into()), None), "the first, without inviting");
+		assert_eq!(mailbox_of(None, &all, Some(1)), (Some("m2".into()), Some("m2@kite.example".into())));
+		assert_eq!(mailbox_of(None, &[], None), (None, None));
+
+		assert_eq!(senders(Some(Some("m2")), &all), [1]);
+		assert_eq!(mailbox_of(Some(Some("m2")), &all, Some(1)), (Some("m2".into()), Some("m2@kite.example".into())));
+		assert_eq!(mailbox_of(Some(Some("m2")), &all, Some(0)), (Some("m2".into()), None), "not another mailbox");
+		assert!(senders(Some(None), &all).is_empty(), "no mailbox: nothing to send from");
+		assert_eq!(mailbox_of(Some(None), &all, Some(0)), (None, None));
+		assert!(senders(Some(Some("elsewhere")), &all).is_empty());
 	}
 }

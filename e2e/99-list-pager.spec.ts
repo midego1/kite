@@ -142,3 +142,128 @@ test("in a short glass window a row reached by keyboard lands below the pager, n
 	await expect(links.nth(8)).toBeFocused();
 	await expect.poll(async () => (await links.nth(8).boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
 });
+
+// The glass list: the label and the pager are one header line on the sheet, not a lighter box laid over the first row.
+test("in the glass list the label and the pager are one transparent line that never covers a row", async ({ page }) => {
+	const api = await apiContext(STORAGE_STATE);
+	await deliverMany(api, `Glass pager ${uniqueToken()}`, 28);
+	await api.dispose();
+	await suppressMailboxTour(page);
+	await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/inbox?inbox=glass&view=list");
+	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
+	await expect(next(page)).toBeVisible({ timeout: 60_000 });
+	await settled(page);
+
+	const column = page.locator(".glass-list[data-selection-scope]");
+	const bar = column.locator("[data-list-bar]");
+	const row = column.locator("[data-message-row]").first();
+	await expect(row).toBeVisible();
+	// The header line holds the label and the arrows; it has no ground of its own at rest.
+	await expect(bar.getByText("Primary", { exact: true })).toBeVisible();
+	const fills = await bar.evaluate((el) => [
+		getComputedStyle(el).backgroundColor,
+		getComputedStyle(el.querySelector("[data-list-bar-surface]")!).backgroundColor,
+	]);
+	expect(fills).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+
+	const barBox = (await bar.boundingBox())!;
+	const rowBox = (await row.boundingBox())!;
+	const nextBox = (await next(page).boundingBox())!;
+	// Across the list, above the first row without touching it, and the arrows end within the rows' own width.
+	expect(barBox.x).toBeLessThanOrEqual(rowBox.x);
+	expect(barBox.x + barBox.width).toBeGreaterThanOrEqual(rowBox.x + rowBox.width);
+	expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+	expect(nextBox.x + nextBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+	await shot(page, "glass-header-line");
+
+	// The first row's hover actions are not under the header line.
+	await row.hover();
+	const actions = row.getByRole("button", { name: /Archive/ });
+	await expect(actions.first()).toBeVisible();
+	const actionBox = (await actions.first().boundingBox())!;
+	expect(actionBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+
+	// Scrolled, the line is stuck at the top of the list: the rows are blurred behind it and a hairline marks its edge.
+	const scroller = column.locator("[data-density]");
+	await scroller.evaluate((el) => (el.scrollTop = 200));
+	await expect.poll(async () => (await row.boundingBox())!.y).toBeLessThan(barBox.y);
+	// The scroll-state query applies a frame after the scroll, so the stuck surface is polled.
+	const surfaceOf = () =>
+		bar.evaluate((el) => {
+			const surface = getComputedStyle(el.querySelector("[data-list-bar-surface]")!);
+			return { blur: surface.backdropFilter, edge: surface.boxShadow, fill: surface.backgroundColor };
+		});
+	await expect.poll(async () => (await surfaceOf()).edge).not.toBe("none");
+	await expect.poll(async () => (await surfaceOf()).blur).toContain("blur");
+	expect((await surfaceOf()).fill).toBe("rgba(0, 0, 0, 0)");
+	const top = await bar.evaluate(
+		(el) => el.getBoundingClientRect().top - el.closest("[data-density]")!.getBoundingClientRect().top,
+	);
+	expect(top).toBe(0);
+	await shot(page, "glass-header-line-stuck");
+});
+
+// Starred mail on the page is grouped as Pinned above Primary: one stuck label would name the wrong section.
+for (const design of ["glass", "classic"] as const) {
+	test(`in the ${design} list with Pinned and Primary sections the pager line carries no section label`, async ({
+		page,
+	}) => {
+		const api = await apiContext(STORAGE_STATE);
+		const label = `Starred pager ${uniqueToken()}`;
+		await deliverMany(api, label, 28);
+		// The list sorts by arrival second, so the first three sent are not necessarily on page one: star the first
+		// three rows page one really holds (the same order and size the list asks for).
+		const pageOne = await api.get("/api/messages?status=received&group=thread&limit=25");
+		expect(pageOne.ok()).toBe(true);
+		const rows = ((await pageOne.json()) as { messages: { id: string; subject: string | null }[] }).messages;
+		const onPage = rows.filter((message) => message.subject?.startsWith(label)).slice(0, 3);
+		expect(onPage).toHaveLength(3);
+		for (const { id } of onPage) expect((await api.post(`/api/messages/${id}/star`)).ok()).toBe(true);
+		await api.dispose();
+		await suppressMailboxTour(page);
+		await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.goto(`/inbox?inbox=${design}&view=list`);
+		await expect(next(page)).toBeVisible({ timeout: 60_000 });
+		await settled(page);
+
+		const list = page.getByRole("list", { name: "Inbox" });
+		const bar = pagerRow(page);
+		// Both section labels are ordinary rows of the list; the pager's line holds the arrows alone.
+		await expect(list.getByText(/^Pinned/)).toBeVisible();
+		await expect(list.getByText("Primary", { exact: true })).toBeVisible();
+		await expect(bar.getByText(/Pinned|Primary/)).toHaveCount(0);
+		await shot(page, `${design}-pinned-primary`);
+
+		// Scrolled past the Pinned label, the stuck line still says nothing about a section.
+		const scroller = list.locator("xpath=..");
+		await scroller.evaluate((el) => (el.scrollTop = 150));
+		await expect(next(page)).toBeInViewport();
+		await expect(bar.getByText(/Pinned|Primary/)).toHaveCount(0);
+		const barBox = (await bar.boundingBox())!;
+		const labelBox = (await list.getByText("Primary", { exact: true }).boundingBox())!;
+		// The Primary label is its own row below the line, not behind it.
+		expect(labelBox.y + labelBox.height).toBeGreaterThan(barBox.y + barBox.height - 1);
+	});
+}
+
+// One page, one section: no pager, so the section label stands on its own row instead of being lost with it.
+test("a grouped list on one page, with no pager, still shows its Primary label", async ({ page }) => {
+	const api = await apiContext(STORAGE_STATE);
+	const token = uniqueToken();
+	await deliverMany(api, `Single page ${token}`, 3);
+	await api.dispose();
+	await suppressMailboxTour(page);
+	await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+	await page.setViewportSize({ width: 1280, height: 800 });
+	for (const design of ["glass", "classic"]) {
+		await page.goto(`/inbox?inbox=${design}&view=list&q=${encodeURIComponent(`Single page ${token}`)}`);
+		const list = page.getByRole("list", { name: "Inbox" });
+		await expect(list.locator("[data-message-row]")).toHaveCount(3, { timeout: 60_000 });
+		await settled(page);
+		await expect(next(page)).toHaveCount(0);
+		await expect(list.getByText("Primary", { exact: true })).toBeVisible();
+	}
+});

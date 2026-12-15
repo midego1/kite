@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { calendarEvents } from "@/db/schema";
@@ -29,12 +29,17 @@ import {
 	occurrenceGone,
 	ownEvent,
 	scopeProblem,
-	withExcluded,
+	stillHasTime,
+	stillRunsPast,
+	withTimeExcluded,
 	writeWithSeries,
 	written,
 	type CalendarEventRow,
 } from "@/lib/calendar/event-writes";
 import { withModule } from "@/lib/modules/route-guard";
+
+/** The time was taken out of the series already, by this or another request. */
+const occurrenceMoved = () => NextResponse.json({ error: "Occurrence already moved" }, { status: 409 });
 
 type Occurrence = { seriesId: string; startsAt: Date };
 type User = typeof users.$inferSelect;
@@ -135,8 +140,7 @@ async function moveOccurrence(
 		);
 	const { existing } = plan;
 	const time = occurrence.startsAt.getTime();
-	if (parseExcludedOccurrences(existing.excludedOccurrences).includes(time))
-		return NextResponse.json({ error: "Occurrence already moved" }, { status: 409 });
+	if (parseExcludedOccurrences(existing.excludedOccurrences).includes(time)) return occurrenceMoved();
 	const now = new Date();
 	const moved = newRow(existing, id, now, {
 		title: input.title.trim(),
@@ -152,10 +156,14 @@ async function moveOccurrence(
 		startsAt: plan.startsAt,
 		endsAt: plan.endsAt,
 	});
-	const series = withExcluded(existing, time, now);
-	await writeWithSeries(env, user, moved, series, { excludedOccurrences: series.excludedOccurrences });
+	const result = await writeWithSeries(env, user, moved, existing.id, {
+		change: { excludedOccurrences: withTimeExcluded(time) },
+		guard: stillHasTime(time),
+		lost: occurrenceMoved,
+	});
+	if ("response" in result) return result.response;
 	await sendUpdate(user, plan, input.from, moved, moved.id);
-	return written([moved, series]);
+	return written(result.written);
 }
 
 function repeatFields(input: CalendarEventInput, existing: CalendarEventRow) {
@@ -208,9 +216,13 @@ async function updateEvent(
 	let changed: CalendarEventRow[];
 	if (splitAt && splitAt > existing.startsAt) {
 		const split = newRow(event, id, now, {});
-		const series = { ...existing, repeatUntil: splitAt, updatedAt: now };
-		await writeWithSeries(env, user, split, series, { repeatUntil: splitAt });
-		changed = [split, series];
+		const result = await writeWithSeries(env, user, split, existing.id, {
+			change: { repeatUntil: splitAt },
+			guard: stillRunsPast(splitAt),
+			lost: () => occurrenceGone("No future occurrences remain"),
+		});
+		if ("response" in result) return result.response;
+		changed = result.written;
 	} else {
 		await getDb(env)
 			.update(calendarEvents)
@@ -250,16 +262,23 @@ export const PATCH = withModule<RouteParams>("calendar", async function PATCH(re
 	return updateEvent(env, request, user, plan, input, claim.id);
 });
 
-/** Only this occurrence: its time joins the series' exclusions. A retry finds it there and is answered as done. */
+/**
+ * Only this occurrence: its time joins the series' exclusions, appended in the statement so a change to the series at
+ * the same time keeps its own. A retry, or another request that excluded it first, is answered as done.
+ */
 async function removeOccurrence(env: CloudflareEnv, user: User, existing: CalendarEventRow, occurrence: Occurrence) {
 	const time = occurrence.startsAt.getTime();
 	if (parseExcludedOccurrences(existing.excludedOccurrences).includes(time)) return written([existing], [], true);
 	if (!hasOccurrence(existing, occurrence.startsAt)) return occurrenceGone();
-	const series = withExcluded(existing, time, new Date());
-	await getDb(env)
+	const [series] = await getDb(env)
 		.update(calendarEvents)
-		.set({ excludedOccurrences: series.excludedOccurrences, updatedAt: series.updatedAt })
-		.where(eq(calendarEvents.id, existing.id));
+		.set({ excludedOccurrences: withTimeExcluded(time), updatedAt: new Date() })
+		.where(and(eq(calendarEvents.id, existing.id), stillHasTime(time)))
+		.returning();
+	if (!series) {
+		const current = await ownEvent(env, user.id, existing.id);
+		return current ? written([current], [], true) : eventNotFound();
+	}
 	await emitCalendarWrites(user, [["updated", series]]);
 	return written([series]);
 }

@@ -98,7 +98,42 @@ const HOUR = 3_600_000;
 // A weekly series from 2030-01-07 10:00 UTC (a Monday), for an hour.
 const SERIES_START = Date.UTC(2030, 0, 7, 10);
 
-async function fixture(t) {
+/**
+ * Holds the first `requests` reads of a series (`ownEvent`: one event by id and user) until all of them were made, so
+ * requests sent together each read the series before any of them writes, as two devices can. The local store reads
+ * synchronously, so without this one request would always finish before the next got that far.
+ */
+function seriesReadBarrier(database, requests) {
+	const prepare = database.prepare.bind(database);
+	const waiting = [];
+	const arrive = () =>
+		new Promise((resolve) => {
+			waiting.push(resolve);
+			if (waiting.length === requests) for (const release of waiting) release();
+		});
+	const wrap = (statement, gated) => {
+		const bind = statement.bind.bind(statement);
+		statement.bind = (...values) => wrap(bind(...values), gated);
+		if (gated)
+			for (const name of ["first", "all", "raw"]) {
+				const read = statement[name].bind(statement);
+				statement[name] = async (...args) => {
+					if (waiting.length < requests) await arrive();
+					return read(...args);
+				};
+			}
+		return statement;
+	};
+	database.prepare = (sql) =>
+		wrap(
+			prepare(sql),
+			/^select .* from "calendar_events" where \("calendar_events"."id" = \? and "calendar_events"."user_id" = \?\)/.test(
+				sql,
+			),
+		);
+}
+
+async function fixture(t, { concurrent = 0 } = {}) {
 	const database = new lib.SqliteDatabase(":memory:");
 	t.after(() => database.db.close());
 	await lib.applyMigrations(database, join(root, "drizzle/migrations"));
@@ -138,6 +173,7 @@ async function fixture(t) {
 	});
 	const scopes = ["mail:read", "mail:send", "calendar:read", "calendar:write"];
 	let token = await appToken(env, scopes);
+	if (concurrent) seriesReadBarrier(database, concurrent);
 	const call = async (handler, method, path, body, eventId) => {
 		const response = await handler(
 			new Request(`${ORIGIN}${path}`, {
@@ -488,4 +524,98 @@ test("every calendar write tells the user's tabs and apps that the calendar chan
 		changed().map((notice) => notice.userId),
 		["user-1", "user-1", "user-2"],
 	);
+});
+
+test("concurrent only-this operations on one series keep every exclusion", async (t) => {
+	const { api, row, count } = await fixture(t, { concurrent: 3 });
+	const week = 7 * 86_400_000;
+	const [second, third, fourth] = [SERIES_START + week, SERIES_START + 2 * week, SERIES_START + 3 * week];
+	const moveBody = {
+		...newEvent({ title: "Moved", startsAt: at(fourth + HOUR), endsAt: at(fourth + 2 * HOUR) }),
+		scope: "occurrence",
+		newId: clientId("moved"),
+	};
+	// Two devices at once: each reads the series before either writes.
+	const answers = await Promise.all([
+		api.remove(occurrenceOf(second), { scope: "occurrence" }),
+		api.remove(occurrenceOf(third), { scope: "occurrence" }),
+		api.patch(occurrenceOf(fourth), moveBody),
+	]);
+	assert.deepEqual(
+		answers.map((answer) => answer.status),
+		[200, 200, 200],
+	);
+	assert.deepEqual(JSON.parse(row("evt-series").excluded_occurrences).sort(), [second, third, fourth]);
+	assert.equal(row(clientId("moved")).title, "Moved");
+	assert.equal(count(), 3);
+	// The series each answer carries is the stored one, with what the others excluded too.
+	const moved = answers[2].body.changed.find((changed) => changed.id === "evt-series");
+	assert.ok(JSON.parse(moved.excludedOccurrences).includes(fourth));
+});
+
+test("one occurrence moved twice at once is moved once", async (t) => {
+	const { api, row, count } = await fixture(t, { concurrent: 2 });
+	const second = SERIES_START + 7 * 86_400_000;
+	const body = (suffix) => ({
+		...newEvent({ startsAt: at(second + HOUR), endsAt: at(second + 2 * HOUR) }),
+		scope: "occurrence",
+		newId: clientId(suffix),
+	});
+	const answers = await Promise.all([
+		api.patch(occurrenceOf(second), body("one")),
+		api.patch(occurrenceOf(second), body("two")),
+	]);
+	assert.deepEqual(answers.map((answer) => answer.status).sort(), [200, 409]);
+	assert.equal(count(), 3);
+	assert.deepEqual(JSON.parse(row("evt-series").excluded_occurrences), [second]);
+});
+
+test("identical retries at once of a split or an occurrence answer replayed, not an error", async (t) => {
+	const { api, row, count } = await fixture(t, { concurrent: 2 });
+	const week = 7 * 86_400_000;
+	const second = SERIES_START + week;
+	const occurrence = {
+		...newEvent({ startsAt: at(second + HOUR), endsAt: at(second + 2 * HOUR) }),
+		scope: "occurrence",
+		newId: clientId("moved"),
+	};
+	const moved = await Promise.all([
+		api.patch(occurrenceOf(second), occurrence),
+		api.patch(occurrenceOf(second), occurrence),
+	]);
+	assert.deepEqual(
+		moved.map((answer) => answer.status),
+		[200, 200],
+	);
+	assert.deepEqual(moved.map((answer) => answer.body.replayed === true).sort(), [false, true]);
+	assert.equal(count(), 3);
+	assert.deepEqual(JSON.parse(row("evt-series").excluded_occurrences), [second]);
+
+	const fourth = SERIES_START + 3 * week;
+	const split = {
+		...newEvent({ title: "Later", startsAt: at(fourth), endsAt: at(fourth + HOUR) }),
+		newId: clientId("split"),
+	};
+	const splits = await Promise.all([api.patch(occurrenceOf(fourth), split), api.patch(occurrenceOf(fourth), split)]);
+	assert.deepEqual(
+		splits.map((answer) => answer.status),
+		[200, 200],
+	);
+	assert.deepEqual(splits.map((answer) => answer.body.replayed === true).sort(), [false, true]);
+	assert.equal(count(), 4);
+	assert.equal(row("evt-series").repeat_until, fourth / 1000);
+
+	// Two different splits at the same point at once: one new series, and the other finds nothing left to split.
+	const third = SERIES_START + 2 * week;
+	const other = (suffix) => ({
+		...newEvent({ startsAt: at(third), endsAt: at(third + HOUR) }),
+		newId: clientId(suffix),
+	});
+	const racing = await Promise.all([
+		api.patch(occurrenceOf(third), other("a")),
+		api.patch(occurrenceOf(third), other("b")),
+	]);
+	assert.deepEqual(racing.map((answer) => answer.status).sort(), [200, 404]);
+	assert.equal(racing.find((answer) => answer.status === 404).body.code, "OCCURRENCE_GONE");
+	assert.equal(count(), 5);
 });

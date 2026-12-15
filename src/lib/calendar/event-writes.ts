@@ -1,11 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { calendarEvents } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import type { CalendarWebhookUser } from "./webhook-event-utils";
 import { claimClientEventId, idTaken, replayed } from "./client-ids";
-import { parseExcludedOccurrences } from "./recurrence";
 import { emitCalendarWrites } from "@/lib/calendar/webhook-events";
 
 /**
@@ -68,35 +67,90 @@ export async function claimNewRowId(
 	return { response: written(rows, [], true) };
 }
 
-/** The series with one more time taken out of it. */
-export function withExcluded(series: CalendarEventRow, time: number, now: Date): CalendarEventRow {
-	const excluded = parseExcludedOccurrences(series.excludedOccurrences);
-	return { ...series, excludedOccurrences: JSON.stringify([...excluded, time]), updatedAt: now };
+/**
+ * The series' skipped times as SQL, read as none when the stored value is not a JSON array (as
+ * `parseExcludedOccurrences` reads it), so the statements below never fail on it.
+ */
+const excludedTimes = sql`(case when json_valid(${calendarEvents.excludedOccurrences}) and json_type(${calendarEvents.excludedOccurrences}) = 'array' then ${calendarEvents.excludedOccurrences} else '[]' end)`;
+
+/** The series does not skip `time` yet. */
+export function stillHasTime(time: number): SQL {
+	return sql`not exists (select 1 from json_each(${excludedTimes}) where value = cast(${time} as integer))`;
 }
 
 /**
- * Writes a new row (a split's new series, or one occurrence made its own event) and the change to the series it
- * came from in one batch, so a retry never finds the series changed without the row that continues it.
+ * `time` appended to the series' skipped times in the statement itself, so two changes to one series at once (two
+ * devices, or the web and an app) each add theirs instead of the later writing back what it read before the other.
+ * Pair it with `stillHasTime`, so a time is never added twice.
+ */
+export function withTimeExcluded(time: number): SQL {
+	return sql`json_insert(${excludedTimes}, '$[#]', cast(${time} as integer))`;
+}
+
+/** The series still runs past `splitAt`: no other split cut it there or earlier meanwhile. */
+export function stillRunsPast(splitAt: Date): SQL {
+	return sql`(${calendarEvents.repeatUntil} is null or ${calendarEvents.repeatUntil} > ${sql.param(splitAt, calendarEvents.repeatUntil)})`;
+}
+
+type SeriesChange = { excludedOccurrences: SQL } | { repeatUntil: Date };
+
+/**
+ * Writes a new row (a split's new series, or one occurrence made its own event) and the change to the series it came
+ * from in one batch, both only while `guard` still holds for the series, so a retry never finds the series changed
+ * without the row that continues it, and two requests at once never both write. Answers the rows written, or, when
+ * nothing was written, what the request is told: the row of an identical retry that got there first (`replayed`),
+ * 409 `ID_TAKEN` when another user's event has the id, else `lost` (the guard no longer held).
  */
 export async function writeWithSeries(
 	env: CloudflareEnv,
 	user: CalendarWebhookUser,
 	row: CalendarEventRow,
-	series: CalendarEventRow,
-	change: Partial<CalendarEventRow>,
-): Promise<void> {
+	seriesId: string,
+	write: { change: SeriesChange; guard: SQL; lost: () => NextResponse },
+): Promise<{ written: CalendarEventRow[] } | { response: NextResponse }> {
 	const db = getDb(env);
-	await db.batch([
-		db.insert(calendarEvents).values(row),
+	const values = Object.entries(getTableColumns(calendarEvents)).map(([key, column]) =>
+		sql.param(row[key as keyof CalendarEventRow], column),
+	);
+	const seriesHolds = and(eq(calendarEvents.id, seriesId), write.guard);
+	const [inserted] = await db.batch([
+		db
+			.insert(calendarEvents)
+			.select(
+				sql`select ${sql.join(values, sql`, `)} where exists (select 1 from ${calendarEvents} where ${seriesHolds})`,
+			)
+			.onConflictDoNothing()
+			.returning({ id: calendarEvents.id }),
 		db
 			.update(calendarEvents)
-			.set({ ...change, updatedAt: series.updatedAt })
-			.where(eq(calendarEvents.id, series.id)),
+			.set({ ...write.change, updatedAt: row.updatedAt })
+			.where(
+				and(
+					seriesHolds,
+					sql`exists (select 1 from ${calendarEvents} as added where added.id = ${row.id} and added.user_id = ${row.userId} and added.created_at = ${sql.param(row.createdAt, calendarEvents.createdAt)})`,
+				),
+			),
 	]);
-	await emitCalendarWrites(user, [
-		["created", row],
-		["updated", series],
-	]);
+	if (inserted.length === 0) {
+		const [taken] = await db.select().from(calendarEvents).where(eq(calendarEvents.id, row.id)).limit(1);
+		if (!taken) return { response: write.lost() };
+		if (taken.userId !== user.id) return { response: idTaken() };
+		const series = await ownEvent(env, user.id, seriesId);
+		return { response: written(series ? [taken, series] : [taken], [], true) };
+	}
+	// Read again: the stored series also holds what other requests changed meanwhile. A delete right after the batch
+	// leaves only the new row to tell about.
+	const series = await ownEvent(env, user.id, seriesId);
+	await emitCalendarWrites(
+		user,
+		series
+			? [
+					["created", row],
+					["updated", series],
+				]
+			: [["created", row]],
+	);
+	return { written: series ? [row, series] : [row] };
 }
 
 /** A new row made from `base`: the client's id when it sent one, else a new one. */

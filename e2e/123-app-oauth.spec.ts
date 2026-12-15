@@ -1,0 +1,239 @@
+import { createHash, randomBytes } from "node:crypto";
+import { expect, test, type APIRequestContext } from "@playwright/test";
+import { ADMIN, STORAGE_STATE } from "./support/constants";
+import { apiContext } from "./support/helpers";
+
+// Sign-in for native apps (B1 of the macOS plan) end to end: the app resource's discovery from JMAP's 401, Dynamic
+// Client Registration with a private-use redirect URI, the app consent screen (every mailbox, reading required), the
+// code exchange with PKCE, JMAP with the access token limited to its scopes, the remote image proxy, a refresh, and
+// every token refused after Revoke in Settings → Apps and devices.
+
+const REDIRECT_URI = "net.midego.kite:/oauth";
+const CLIENT_NAME = "E2E Kite for Mac";
+
+type Tokens = { access_token: string; refresh_token: string; scope: string; token_type: string };
+
+/** Requests a native app makes: no cookies and no Origin header. */
+let client: APIRequestContext;
+
+test.beforeAll(async () => {
+	client = await apiContext();
+});
+
+test.afterAll(async () => {
+	await client.dispose();
+});
+
+const base64Url = (bytes: Buffer) => bytes.toString("base64url");
+const bearer = (token: string) => ({ Authorization: `Bearer ${token}`, Origin: "" });
+
+async function jmap(token: string, methodCalls: unknown[]) {
+	return client.post("/jmap/api", {
+		headers: bearer(token),
+		data: { using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], methodCalls },
+	});
+}
+
+test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, refreshes, and is signed out by Revoke", async ({
+	page,
+}) => {
+	// Discovery: JMAP's 401 names the app resource's metadata, which names Kite as the authorization server.
+	const unauthorized = await client.get("/jmap/session", { headers: { Origin: "" } });
+	expect(unauthorized.status()).toBe(401);
+	const challenge = unauthorized.headers()["www-authenticate"] ?? "";
+	const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
+	expect(metadataUrl, challenge).toMatch(/\/\.well-known\/oauth-protected-resource\/app$/);
+	const resourceMetadata = (await (await client.get(new URL(metadataUrl!).pathname)).json()) as {
+		resource: string;
+		authorization_servers: string[];
+		scopes_supported: string[];
+	};
+	expect(resourceMetadata.resource).toMatch(/\/app$/);
+	expect(resourceMetadata.scopes_supported).toEqual(["mail:read", "mail:organize", "mail:send"]);
+	const server = (await (await client.get("/.well-known/oauth-authorization-server")).json()) as {
+		issuer: string;
+		scopes_supported: string[];
+	};
+	expect(server.issuer).toBe(resourceMetadata.authorization_servers[0]);
+	expect(server.scopes_supported).toContain("mail:read");
+
+	// Registration with the app's private-use scheme; one with an authority is refused.
+	const refused = await client.post("/api/oauth/register", {
+		data: { client_name: "Bad", redirect_uris: ["net.midego.kite://oauth"] },
+		headers: { Origin: "" },
+	});
+	expect(refused.status()).toBe(400);
+	const registered = await client.post("/api/oauth/register", {
+		data: { client_name: CLIENT_NAME, redirect_uris: [REDIRECT_URI], token_endpoint_auth_method: "none" },
+		headers: { Origin: "" },
+	});
+	expect(registered.status(), await registered.text()).toBe(201);
+	const { client_id: clientId } = (await registered.json()) as { client_id: string };
+
+	const verifier = base64Url(randomBytes(32));
+	const state = base64Url(randomBytes(16));
+	const authorize = new URLSearchParams({
+		response_type: "code",
+		client_id: clientId,
+		redirect_uri: REDIRECT_URI,
+		code_challenge: base64Url(createHash("sha256").update(verifier).digest()),
+		code_challenge_method: "S256",
+		state,
+		resource: resourceMetadata.resource,
+		scope: "mail:read mail:organize",
+	});
+	// Without a resource it would be an MCP request, which never goes back to a private-use address.
+	const asMcp = new URLSearchParams(authorize);
+	asMcp.delete("resource");
+	await page.goto(`/oauth/authorize?${asMcp}`);
+	await expect(page.getByRole("heading", { name: "This app cannot connect" })).toBeVisible();
+
+	// The app consent screen: no mailbox choice, reading always included, what the app asked for ticked.
+	await page.goto(`/oauth/authorize?${authorize}`);
+	await expect(page.getByRole("heading", { name: `Sign in to Kite in ${CLIENT_NAME}?` })).toBeVisible();
+	await expect(page.getByText("net.midego.kite", { exact: true })).toBeVisible();
+	const read = page.getByRole("checkbox", { name: /^Read mail/ });
+	await expect(read).toBeChecked();
+	await expect(read).toBeDisabled();
+	await expect(page.getByRole("checkbox", { name: /^Organize mail/ })).toBeChecked();
+	await expect(page.getByRole("checkbox", { name: /^Write and send mail/ })).toHaveCount(0);
+	await expect(page.getByRole("group", { name: "Mailboxes" })).toHaveCount(0);
+	// The browser cannot follow a private-use address here, so the answer the page follows is read instead.
+	const decided = () =>
+		page.waitForResponse(
+			(response) =>
+				response.url().endsWith("/api/oauth/authorize") &&
+				response.request().method() === "POST" &&
+				response.status() === 200,
+		);
+	const decision = decided();
+	await page.getByRole("button", { name: "Allow" }).click();
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await confirm.getByLabel("Password").fill(ADMIN.password);
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	const { redirectTo } = (await (await decision).json()) as { redirectTo: string };
+	expect(redirectTo.startsWith(`${REDIRECT_URI}?`), redirectTo).toBe(true);
+	const callback = new URL(redirectTo);
+	expect(callback.searchParams.get("state")).toBe(state);
+	expect(callback.searchParams.get("iss")).toBe(server.issuer);
+	const code = callback.searchParams.get("code")!;
+
+	const token = (form: Record<string, string>) => client.post("/api/oauth/token", { form, headers: { Origin: "" } });
+	const exchanged = await token({
+		grant_type: "authorization_code",
+		code,
+		client_id: clientId,
+		redirect_uri: REDIRECT_URI,
+		code_verifier: verifier,
+		resource: resourceMetadata.resource,
+	});
+	expect(exchanged.status(), await exchanged.text()).toBe(200);
+	const first = (await exchanged.json()) as Tokens;
+	expect(first.scope).toBe("mail:read mail:organize");
+	// The code works once.
+	const again = await token({
+		grant_type: "authorization_code",
+		code,
+		client_id: clientId,
+		redirect_uri: REDIRECT_URI,
+		code_verifier: verifier,
+	});
+	expect(again.status()).toBe(400);
+	// …and presenting it again revoked what it got: sign in once more.
+	await page.goto(`/oauth/authorize?${authorize}`);
+	const second = decided();
+	await page.getByRole("button", { name: "Allow" }).click();
+	const secondCode = new URL(((await (await second).json()) as { redirectTo: string }).redirectTo).searchParams.get(
+		"code",
+	)!;
+	const tokens = (await (
+		await token({
+			grant_type: "authorization_code",
+			code: secondCode,
+			client_id: clientId,
+			redirect_uri: REDIRECT_URI,
+			code_verifier: verifier,
+			resource: resourceMetadata.resource,
+		})
+	).json()) as Tokens;
+
+	// JMAP with the app token: the session, a query, and a send refused because sending was not approved.
+	const session = await client.get("/jmap/session", { headers: bearer(tokens.access_token) });
+	expect(session.status(), await session.text()).toBe(200);
+	const { username, primaryAccounts } = (await session.json()) as {
+		username: string;
+		primaryAccounts: Record<string, string>;
+	};
+	expect(username).toBe(ADMIN.email);
+	const accountId = primaryAccounts["urn:ietf:params:jmap:mail"];
+	const result = (await (
+		await jmap(tokens.access_token, [
+			["Email/query", { accountId, limit: 1 }, "0"],
+			["EmailSubmission/set", { accountId, create: { s: { emailId: "x", identityId: "y" } } }, "1"],
+		])
+	).json()) as { methodResponses: [string, Record<string, unknown>, string][] };
+	expect(result.methodResponses[0][0]).toBe("Email/query");
+	expect((result.methodResponses[0][1].ids as string[]).length).toBe(1);
+	expect(result.methodResponses[1]).toEqual(["error", expect.objectContaining({ type: "forbidden" }), "1"]);
+	// The remote image proxy takes the token too (it then asks for the image's message), but /api/v1 does not.
+	expect((await client.get("/api/remote-images", { headers: bearer(tokens.access_token) })).status()).toBe(400);
+	expect((await client.get("/api/remote-images", { headers: { Origin: "" } })).status()).toBe(401);
+	expect((await client.get("/api/v1/messages", { headers: bearer(tokens.access_token) })).status()).toBe(401);
+	// …nor /mcp.
+	const mcp = await client.post("/mcp", {
+		headers: { ...bearer(tokens.access_token), Accept: "application/json, text/event-stream" },
+		data: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+	});
+	expect(mcp.status()).toBe(401);
+
+	// Refresh: a new pair; the old access token stops working.
+	const refreshed = await token({
+		grant_type: "refresh_token",
+		refresh_token: tokens.refresh_token,
+		client_id: clientId,
+	});
+	expect(refreshed.status(), await refreshed.text()).toBe(200);
+	const renewed = (await refreshed.json()) as Tokens;
+	expect((await client.get("/jmap/session", { headers: bearer(tokens.access_token) })).status()).toBe(401);
+	expect((await client.get("/jmap/session", { headers: bearer(renewed.access_token) })).status()).toBe(200);
+
+	// Settings → Apps and devices lists the app, not under MCP apps; Revoke signs it out.
+	await page.goto("/settings/mcp-apps");
+	await expect(page.getByRole("heading", { level: 1, name: "MCP apps" })).toBeVisible();
+	await expect(page.locator("[data-mcp-app]").filter({ hasText: CLIENT_NAME })).toHaveCount(0);
+	await page.goto("/settings/apps");
+	await expect(page.getByRole("heading", { level: 1, name: "Apps and devices" })).toBeVisible();
+	const row = page.locator("[data-signed-in-app]").filter({ hasText: CLIENT_NAME });
+	await expect(row).toHaveCount(1);
+	await expect(row).toContainText("net.midego.kite");
+	await expect(row).toContainText("Organize mail");
+	await expect(row).toContainText("Last used");
+	await row.getByRole("button", { name: "Revoke" }).click();
+	await page.getByRole("button", { name: "Revoke access" }).click();
+	await expect(row).toHaveCount(0);
+	const afterRevoke = await client.get("/jmap/session", { headers: bearer(renewed.access_token) });
+	expect(afterRevoke.status()).toBe(401);
+	expect(afterRevoke.headers()["www-authenticate"]).toContain('error="invalid_token"');
+	const deadRefresh = await token({
+		grant_type: "refresh_token",
+		refresh_token: renewed.refresh_token,
+		client_id: clientId,
+	});
+	expect(deadRefresh.status()).toBe(400);
+});
+
+test("an app's own revocation endpoint signs it out (removing the account in the app)", async () => {
+	const api = await apiContext(STORAGE_STATE);
+	try {
+		const grants = (await (await api.get("/api/oauth/grants?kind=app")).json()) as { apps: unknown[] };
+		expect(Array.isArray(grants.apps)).toBe(true);
+	} finally {
+		await api.dispose();
+	}
+	const revoked = await client.post("/api/oauth/revoke", {
+		form: { token: "kite_rt_unknown", client_id: "mcpc_unknown" },
+		headers: { Origin: "" },
+	});
+	// RFC 7009 §2.2: an unknown token is not an error.
+	expect(revoked.status()).toBe(200);
+});

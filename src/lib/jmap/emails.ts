@@ -12,6 +12,7 @@ import { canOffloadHtmlBodies, loadMessageBodies } from "@/lib/email/bodies";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { messageColumnsWithoutBodies, withStoredBodies } from "@/lib/messages/body-batches";
+import { emailSetGate, jmapSender } from "./app-scope-utils";
 import { LIMITS, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { JmapError, invalidArguments } from "./errors";
 import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
@@ -300,7 +301,7 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	if (!from) return { error: { type: "invalidProperties", properties: ["from"] } };
 	let sender: { fromAddr: string; mailboxId: string };
 	try {
-		sender = await getAuthorizedSenderAddress(ctx.env, { userId: ctx.auth.userId, from, mailboxId: target.mailboxId });
+		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, from, target.mailboxId));
 	} catch (error) {
 		return {
 			error: {
@@ -370,9 +371,11 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 	const notCreated: Record<string, unknown> = {};
 	const updated: Record<string, null> = {};
 	const notUpdated: Record<string, unknown> = {};
+	// An app token writes drafts with `mail:send` and moves, flags or deletes mail with `mail:organize`; keys may all.
+	const gate = emailSetGate(ctx.auth);
 
 	for (const [creationId, value] of Object.entries((args.create ?? {}) as Record<string, Record<string, unknown>>)) {
-		const result = await createDraft(ctx, value, writable);
+		const result = gate.create ? { error: gate.create } : await createDraft(ctx, value, writable);
 		if ("error" in result) {
 			notCreated[creationId] = result.error;
 			continue;
@@ -396,8 +399,8 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 			notUpdated[id] = { type: "notFound" };
 			continue;
 		}
-		if (!canChange(row, row.mailboxId)) {
-			notUpdated[id] = { type: "forbidden" };
+		if (gate.update || !canChange(row, row.mailboxId)) {
+			notUpdated[id] = gate.update ?? { type: "forbidden" };
 			continue;
 		}
 		const move = targetFromMailboxIds(row, patch, accessible);
@@ -425,7 +428,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		ctx,
 		await loadMessages(ctx, destroyIds),
 		destroyIds,
-		canChange,
+		(row, mailboxId) => canChange(row, mailboxId) && gate.mayDestroy(row),
 	);
 
 	return {
@@ -482,11 +485,7 @@ async function importEmail(
 
 	let sender: { fromAddr: string; mailboxId: string };
 	try {
-		sender = await getAuthorizedSenderAddress(ctx.env, {
-			userId: ctx.auth.userId,
-			from: draftFrom.fromAddr,
-			mailboxId: target.mailboxId,
-		});
+		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, draftFrom.fromAddr, target.mailboxId));
 	} catch (error) {
 		return {
 			error: {

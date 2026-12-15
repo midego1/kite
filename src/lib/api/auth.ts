@@ -4,6 +4,8 @@ import { getCurrentUser } from "@/lib/auth/cookies";
 import type { SessionUser } from "@/lib/auth/types";
 import { authenticateApiKeyValue, hasScope } from "@/lib/api/key-auth";
 import type { ApiAuthResult } from "@/lib/api/key-auth-types";
+import { authenticateAppToken, bearerAppToken } from "@/lib/api/app-token";
+import { appAuthenticateHeader, oauthIssuer, type AppOAuthScope } from "@/lib/mcp/oauth/utils";
 
 export type { ApiAuthResult };
 
@@ -45,4 +47,38 @@ export async function requireSessionAdmin(
 		return { user: null, error: NextResponse.json({ error: "Forbidden" }, { status: 403 }) } as const;
 	}
 	return { user: auth.user, error: null } as const;
+}
+
+/**
+ * Session auth, or a native app's OAuth access token holding `scope` (`authenticateAppToken`), for the short list of
+ * routes an app may call besides JMAP (`APP_TOKEN_ROUTES` in `tests/route-auth.test.mjs`). An app token that is
+ * invalid answers 401, one without `scope` 403, both with the app resource's `WWW-Authenticate` challenge (RFC 6750
+ * §3.1, RFC 9728 §5.1). Anything else, cookie or session Bearer, is `requireSessionUser`. Use it only on routes that
+ * change nothing: an app token never passes a session mutation's origin check because it never needs one.
+ */
+export async function requireSessionOrAppUser(env: CloudflareEnv, request: Request, scope: AppOAuthScope) {
+	const token = bearerAppToken(request);
+	if (!token) {
+		const auth = await requireSessionUser(env, request);
+		return auth.error ? auth : ({ user: auth.user, app: null, error: null } as const);
+	}
+	const issuer = oauthIssuer(env.APP_URL, request.url);
+	const app = await authenticateAppToken(env, request, token);
+	if (!app?.app)
+		return {
+			user: null,
+			error: NextResponse.json(
+				{ error: "Unauthorized" },
+				{ status: 401, headers: { "WWW-Authenticate": appAuthenticateHeader(issuer, "invalid_token") } },
+			),
+		} as const;
+	if (!app.app.scopes.includes(scope))
+		return {
+			user: null,
+			error: NextResponse.json(
+				{ error: `This app was not allowed ${scope}` },
+				{ status: 403, headers: { "WWW-Authenticate": appAuthenticateHeader(issuer, "insufficient_scope", scope) } },
+			),
+		} as const;
+	return { user: app.user, app: app.app, error: null } as const;
 }

@@ -135,7 +135,8 @@ test("the owner gets the image from this origin with private, sandboxed, no-snif
 	assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [...PNG]);
 	assert.equal(response.headers.get("content-type"), "image/png");
 	assert.equal(response.headers.get("cache-control"), "private, max-age=3600");
-	assert.equal(response.headers.get("vary"), "Cookie");
+	// Apps reach the proxy with an app token (docs/app-sign-in.md), so the answer depends on either credential.
+	assert.equal(response.headers.get("vary"), "Cookie, Authorization");
 	assert.equal(response.headers.get("content-security-policy"), "default-src 'none'; sandbox");
 	assert.equal(response.headers.get("cross-origin-resource-policy"), "same-origin");
 	assert.equal(response.headers.get("x-content-type-options"), "nosniff");

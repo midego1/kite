@@ -151,6 +151,7 @@ test("an admin's Settings menu has the mode switch and only the Account, Mail, I
 		"App passwords",
 		"API keys",
 		"MCP apps",
+		"Apps and devices",
 	]);
 	await expect(menu.getByRole("navigation", { name: "Data" })).toBeVisible();
 	await expect(menu.getByRole("navigation", { name: "Help" }).getByRole("link")).toHaveText(["Help & about"]);

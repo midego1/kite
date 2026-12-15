@@ -4,28 +4,41 @@ import { sendEmail } from "@/lib/email/send";
 import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
+import { listSendIdentities } from "@/lib/external-accounts/identities";
+import { jmapSendsAsConnected } from "./app-scope-utils";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
 import { getEmailState } from "./state";
 import { JmapError } from "./errors";
 import type { JmapContext, JmapMethodHandler } from "./types";
 
-/** One Identity per address the account may send from. */
+const identityObject = (mailboxId: string, address: string, name: string) => ({
+	id: identityId(mailboxId, address),
+	name,
+	email: address,
+	replyTo: null,
+	bcc: null,
+	textSignature: "",
+	htmlSignature: "",
+	mayDelete: false,
+});
+
+/**
+ * One Identity per address the account may send from. An app token with `mail:send` also gets the user's own
+ * connected accounts that can send right now, under the mailbox they deliver into (decision 8 of the macOS plan);
+ * keys and app passwords never do, as `getAuthorizedSenderAddress` would refuse them.
+ */
 export async function buildIdentities(ctx: JmapContext) {
 	const list: Array<Record<string, unknown>> = [];
+	const connected = jmapSendsAsConnected(ctx.auth) ? await listSendIdentities(ctx.env, ctx.auth.userId) : null;
 	for (const mailbox of await listJmapMailboxes(ctx)) {
 		if (mailbox.permission === "read_only") continue;
-		for (const address of await listSendableAddresses(ctx, mailbox)) {
-			list.push({
-				id: identityId(mailbox.id, address),
-				name: mailbox.displayName ?? "",
-				email: address,
-				replyTo: null,
-				bcc: null,
-				textSignature: "",
-				htmlSignature: "",
-				mayDelete: false,
-			});
+		const addresses = await listSendableAddresses(ctx, mailbox);
+		for (const address of addresses) list.push(identityObject(mailbox.id, address, mailbox.displayName ?? ""));
+		for (const identity of connected?.get(mailbox.id) ?? []) {
+			const address = identity.address.toLowerCase();
+			if (!identity.available || addresses.includes(address)) continue;
+			list.push(identityObject(mailbox.id, address, identity.displayName ?? ""));
 		}
 	}
 	return list;
@@ -130,6 +143,8 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 				mailboxId: identity.mailboxId,
 				attachments,
 				publicOrigin: ctx.origin,
+				// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
+				connectedAccounts: jmapSendsAsConnected(ctx.auth),
 			});
 			try {
 				await deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key);

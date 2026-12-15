@@ -2,7 +2,14 @@ import { getDb } from "@/db";
 import { listAccessibleMailboxes } from "@/lib/mailboxes/access";
 import { OAUTH_SUPPORTED_SCOPES } from "./http";
 import { findClient } from "./service";
-import { checkAuthorizationRequest, mcpResourceUrl, type AuthorizationCheck, type OAuthClient } from "./utils";
+import {
+	APP_OAUTH_SCOPES,
+	checkAuthorizationRequest,
+	requestedResourceKind,
+	resourceUrlOf,
+	type AuthorizationCheck,
+	type OAuthClient,
+} from "./utils";
 
 type Params = { get(name: string): string | null; getAll?(name: string): string[]; keys?(): Iterable<string> };
 
@@ -13,7 +20,10 @@ function repeatsParameter(params: Params): boolean {
 	return false;
 }
 
-/** An authorization request checked against its registration, for the consent screen and the decision route. */
+/**
+ * An authorization request checked against its registration, for the consent screen and the decision route. A
+ * `resource` naming the app resource asks for an app sign-in (JMAP, the app scopes); anything else is MCP.
+ */
 export async function readAuthorization(
 	env: CloudflareEnv,
 	params: Params,
@@ -22,8 +32,10 @@ export async function readAuthorization(
 	if (repeatsParameter(params))
 		return { check: { kind: "fatal", message: "The app sent a parameter more than once." }, client: null };
 	const client = await findClient(env, params.get("client_id"));
+	const kind = requestedResourceKind(params.get("resource"), issuer);
+	const scopes = kind === "app" ? APP_OAUTH_SCOPES : OAUTH_SUPPORTED_SCOPES;
 	return {
-		check: checkAuthorizationRequest(params, client, mcpResourceUrl(issuer), OAUTH_SUPPORTED_SCOPES),
+		check: checkAuthorizationRequest(params, client, resourceUrlOf(kind, issuer), scopes, kind),
 		client,
 	};
 }

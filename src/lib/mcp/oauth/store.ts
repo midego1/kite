@@ -145,6 +145,11 @@ export type NewGrant = {
 	resource: string;
 	scopes: string[];
 	mailboxIds: string[];
+	/**
+	 * An app grant: every mailbox the user can read, like a session (`mailbox_scope_enabled` 0, no listed mailboxes),
+	 * checked on every request. An MCP grant is limited to `mailboxIds`.
+	 */
+	allMailboxes: boolean;
 	codeHash: string;
 	accessHash: string;
 	refreshHash: string;
@@ -158,7 +163,7 @@ const INSERT_TOKEN =
 /**
  * Creates a grant in one batch: the `api_keys` row of kind `oauth` (its hash `!` is no bcrypt hash, so no key ever
  * matches it, and its prefix never equals the first 12 characters of a key), its mailboxes, the grant, both tokens,
- * and the code's link to it.
+ * and the code's link to it. An app grant (`allMailboxes`) lists no mailboxes and is not limited to any.
  */
 export async function insertGrant(env: StoreEnv, grant: NewGrant, now: Date): Promise<void> {
 	const at = toSeconds(now);
@@ -166,10 +171,10 @@ export async function insertGrant(env: StoreEnv, grant: NewGrant, now: Date): Pr
 	await db.batch([
 		db
 			.prepare(
-				"INSERT INTO api_keys (id, kind, user_id, name, prefix, key_hash, scopes, mailbox_scope_enabled, created_at) VALUES (?, 'oauth', ?, ?, 'oauth', '!', ?, 1, ?)",
+				"INSERT INTO api_keys (id, kind, user_id, name, prefix, key_hash, scopes, mailbox_scope_enabled, created_at) VALUES (?, 'oauth', ?, ?, 'oauth', '!', ?, ?, ?)",
 			)
-			.bind(grant.keyId, grant.userId, grant.clientName, JSON.stringify(grant.scopes), at),
-		...grant.mailboxIds.map((mailboxId) =>
+			.bind(grant.keyId, grant.userId, grant.clientName, JSON.stringify(grant.scopes), grant.allMailboxes ? 0 : 1, at),
+		...(grant.allMailboxes ? [] : grant.mailboxIds).map((mailboxId) =>
 			db.prepare("INSERT INTO mcp_key_mailboxes (key_id, mailbox_id) VALUES (?, ?)").bind(grant.keyId, mailboxId),
 		),
 		db
@@ -293,12 +298,19 @@ export async function deleteGrant(env: StoreEnv, keyId: string): Promise<void> {
 	]);
 }
 
-/** The grants of one user, newest first; with `clientId`, only that client's. */
-export async function listGrantIds(env: StoreEnv, userId: string, clientId?: string): Promise<string[]> {
-	const statement = clientId
+/**
+ * The grants of one user, newest first; with `client`, only that client's grants for that resource, so an app that
+ * is also an MCP client keeps both.
+ */
+export async function listGrantIds(
+	env: StoreEnv,
+	userId: string,
+	client?: { clientId: string; resource: string },
+): Promise<string[]> {
+	const statement = client
 		? env.DB.prepare(
-				"SELECT key_id FROM mcp_oauth_grants WHERE user_id = ? AND client_id = ? ORDER BY created_at DESC, rowid DESC",
-			).bind(userId, clientId)
+				"SELECT key_id FROM mcp_oauth_grants WHERE user_id = ? AND client_id = ? AND resource = ? ORDER BY created_at DESC, rowid DESC",
+			).bind(userId, client.clientId, client.resource)
 		: env.DB.prepare("SELECT key_id FROM mcp_oauth_grants WHERE user_id = ? ORDER BY created_at DESC, rowid DESC").bind(
 				userId,
 			);
@@ -310,6 +322,8 @@ export type GrantListRow = {
 	id: string;
 	clientName: string;
 	redirectUri: string;
+	/** The resource the grant's tokens are bound to (`/mcp` or `/app` on this Kite's origin). */
+	resource: string;
 	scopes: string[];
 	mailboxIds: string[];
 	createdAt: number;
@@ -318,12 +332,13 @@ export type GrantListRow = {
 
 export async function listGrants(env: StoreEnv, userId: string): Promise<GrantListRow[]> {
 	const { results } = await env.DB.prepare(
-		"SELECT g.key_id, g.redirect_uri, g.created_at, c.name, k.scopes, k.last_used_at, (SELECT json_group_array(m.mailbox_id) FROM mcp_key_mailboxes m WHERE m.key_id = g.key_id) AS mailbox_ids FROM mcp_oauth_grants g JOIN mcp_oauth_clients c ON c.id = g.client_id JOIN api_keys k ON k.id = g.key_id WHERE g.user_id = ? ORDER BY g.created_at DESC, g.rowid DESC",
+		"SELECT g.key_id, g.redirect_uri, g.resource, g.created_at, c.name, k.scopes, k.last_used_at, (SELECT json_group_array(m.mailbox_id) FROM mcp_key_mailboxes m WHERE m.key_id = g.key_id) AS mailbox_ids FROM mcp_oauth_grants g JOIN mcp_oauth_clients c ON c.id = g.client_id JOIN api_keys k ON k.id = g.key_id WHERE g.user_id = ? ORDER BY g.created_at DESC, g.rowid DESC",
 	)
 		.bind(userId)
 		.all<{
 			key_id: string;
 			redirect_uri: string;
+			resource: string;
 			created_at: number;
 			name: string;
 			scopes: string;
@@ -334,6 +349,7 @@ export async function listGrants(env: StoreEnv, userId: string): Promise<GrantLi
 		id: row.key_id,
 		clientName: row.name,
 		redirectUri: row.redirect_uri,
+		resource: row.resource,
 		scopes: parseList(row.scopes),
 		mailboxIds: parseList(row.mailbox_ids),
 		createdAt: Number(row.created_at),

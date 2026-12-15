@@ -28,6 +28,7 @@ import {
 import {
 	clientNetwork,
 	hashOAuthToken,
+	isAppScopeSet,
 	networkHash,
 	openSuccessor,
 	OAuthError,
@@ -44,6 +45,7 @@ import {
 	OAUTH_REFRESH_TOKEN_TTL_SECONDS,
 	OAUTH_UNUSED_CLIENT_TTL_SECONDS,
 	randomOAuthToken,
+	resourceKindOf,
 	resourceMatches,
 	sealSuccessor,
 	tokenResponse,
@@ -174,10 +176,14 @@ export async function exchangeAuthorizationCode(env: CloudflareEnv, input: CodeE
 		throw new OAuthError("invalid_target", "resource does not match the authorization request");
 	const client = await readClient(env, code.clientId);
 	if (!client) throw new OAuthError("invalid_client", "Unknown client", 401);
-	const mailboxIds = await readableMailboxes(env, code.userId, code.mailboxIds);
+	// An app grant reaches every mailbox its user can read, checked on each request, so it keeps none of its own.
+	const allMailboxes = resourceKindOf(code.resource) === "app";
+	// The consent route only issues app codes with app scopes, reading among them; a code that says otherwise is refused.
+	if (allMailboxes && !isAppScopeSet(code.scopes)) throw invalidGrant();
+	const mailboxIds = await readableMailboxes(env, code.userId, allMailboxes ? [] : code.mailboxIds);
 	if (!mailboxIds) throw invalidGrant();
-	// A client connecting again replaces its earlier grant for this user.
-	const earlier = await listGrantIds(env, code.userId, client.id);
+	// A client connecting again replaces its earlier grant for this user and resource.
+	const earlier = await listGrantIds(env, code.userId, { clientId: client.id, resource: code.resource });
 	const tokens = await newTokenPair();
 	const keyId = newId("key");
 	const at = toSeconds(now);
@@ -192,6 +198,7 @@ export async function exchangeAuthorizationCode(env: CloudflareEnv, input: CodeE
 			resource: code.resource,
 			scopes: code.scopes,
 			mailboxIds,
+			allMailboxes,
 			codeHash,
 			accessHash: tokens.accessHash,
 			refreshHash: tokens.refreshHash,
@@ -202,7 +209,7 @@ export async function exchangeAuthorizationCode(env: CloudflareEnv, input: CodeE
 	);
 	for (const id of earlier) await deleteGrant(env, id);
 	for (const id of (await listGrantIds(env, code.userId)).slice(OAUTH_MAX_GRANTS_PER_USER)) await deleteGrant(env, id);
-	log.info("mcp.oauth.grant_created", { keyId, clientId: client.id });
+	log.info("mcp.oauth.grant_created", { keyId, clientId: client.id, resource: resourceKindOf(code.resource) });
 	return tokenResponse(tokens.accessToken, tokens.refreshToken, code.scopes);
 }
 

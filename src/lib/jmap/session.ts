@@ -25,7 +25,8 @@ export function buildSession(ctx: JmapContext, sessionState: string) {
 			[ctx.accountId]: {
 				name: ctx.auth.email,
 				isPersonal: true,
-				isReadOnly: false,
+				// An app token that may only read says so (RFC 8620 §2); keys and app passwords may write.
+				isReadOnly: !!ctx.auth.app && ctx.auth.app.scopes.every((scope) => scope === "mail:read"),
 				accountCapabilities: {
 					...moduleCapabilities,
 					[CAPABILITY_MAIL]: {

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireSessionUser } from "@/lib/api/auth";
+import { requireSessionOrAppUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
 import {
 	fetchRemoteImage,
@@ -15,7 +15,7 @@ import { assertPublicHttpUrl, OutboundUrlError } from "@/lib/security/outbound-u
 const IMAGE_HEADERS = {
 	// The URL names a message only its readers can open; private keeps it out of shared caches.
 	"Cache-Control": "private, max-age=3600",
-	Vary: "Cookie",
+	Vary: "Cookie, Authorization",
 	"Content-Security-Policy": "default-src 'none'; sandbox",
 	"Cross-Origin-Resource-Policy": "same-origin",
 	"Referrer-Policy": "no-referrer",
@@ -43,11 +43,12 @@ async function checkPublicHop(env: CloudflareEnv, url: URL, policy: { allowLoopb
  * has allowed remote images. Every hop, the first URL and each redirect, goes through
  * `assertPublicHttpUrl`, which on the self-hosted server also resolves the name and refuses a
  * private address, and the fetch itself (`outboundFetch`) connects only to an address it checked,
- * so the name cannot rebind in between. Adapted from upstream Mailflare #220.
+ * so the name cannot rebind in between. Adapted from upstream Mailflare #220. A native app signed in with OAuth may
+ * call it too with an app token holding `mail:read`, so the reader's address stays hidden from senders there as well.
  */
 export async function GET(request: Request) {
 	const env = getEnv();
-	const auth = await requireSessionUser(env, request);
+	const auth = await requireSessionOrAppUser(env, request, "mail:read");
 	if (auth.error) return auth.error;
 
 	const requestUrl = new URL(request.url);

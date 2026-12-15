@@ -1,0 +1,44 @@
+# Signing in to Kite from an app
+
+A mail app on your computer, such as Kite for Mac, signs in to Kite through your browser instead of asking for your password or a pasted key. You type the address of your Kite in the app; the app opens Kite's sign-in in a browser sheet, you sign in (with your second factor or a passkey if you use one), and Kite asks whether the app may use your mail. After **Allow**, the browser hands the app a one-time code and closes; the app keeps its own token in the system keychain. Kite never shows your password to the app.
+
+## What you approve
+
+The consent screen names the app (the app chooses its own name, so Kite marks it as unverified: only allow it if you started the sign-in yourself), where it returns to (for a Mac app the app's own address, such as `net.midego.kite`) and three permissions:
+
+| Permission | What the app may do |
+| --- | --- |
+| **Read mail** | Your mailboxes, folders and messages, with their attachments, and remote images through Kite. Always included. |
+| **Organize mail** | Mark as read or unread, star, move, archive and delete messages, and manage folders. |
+| **Write and send mail** | Save drafts and send them right away, also from your [connected accounts](external-accounts.md). |
+
+The permissions the app asked for are ticked; untick **Organize mail** or **Write and send mail** to keep the app from doing that. Unlike an MCP app, a mail app is not limited to some mailboxes: it reaches every mailbox you can open in Kite, as the web app does, including ones shared with you later, and loses a mailbox when you lose access to it. Sending from the app is not reviewed in Kite first; it is your own mail client. Because handing out a credential is sensitive, Kite asks you to confirm it is you (your password, a code or a passkey) before the first app you allow in ten minutes.
+
+## Signing an app out
+
+**[Settings → Apps and devices](/settings/apps)** lists every app signed in to your account, with the permissions you approved, when you signed in and when it was last used. **Revoke** signs the app out at once: its tokens stop working within the request. Removing the account in the app does the same from the app's side. Changing your password, turning two-step sign-in on or off, or an admin resetting your second factors signs every app out, as it ends your other sessions and API keys. An app you have not used for 30 days is signed out by itself and asks you to sign in again.
+
+Apps are listed apart from **[Settings → MCP apps](/settings/mcp-apps)**: an MCP app (an AI tool) and a mail app use the same sign-in, but different permissions, and a token for one never works for the other.
+
+## For app developers
+
+Kite is an OAuth 2.1 authorization server for native apps (RFC 8252). It is the same server MCP clients use ([Connecting an MCP app with OAuth](email-assistant-and-mcp.md#connecting-an-mcp-app-with-oauth)), with a second protected resource, the **app resource** `https://<origin>/app`, whose tokens JMAP and a short list of other routes take. The code is in `src/lib/mcp/oauth/` and `src/lib/api/app-token.ts`.
+
+- **Discovery.** `GET /jmap/session` without a credential answers `401` with `WWW-Authenticate: Basic realm="Kite JMAP", Bearer resource_metadata="https://<origin>/.well-known/oauth-protected-resource/app"` (RFC 9728 §5.1). That document names `https://<origin>/app` as the resource, Kite as its authorization server and `mail:read`, `mail:organize` and `mail:send` as its scopes. The authorization server's metadata is at `/.well-known/oauth-authorization-server` (RFC 8414). The origin is `APP_URL` when set. Check these documents and their scopes, not a version number: a deploy can run ahead of its database updates.
+- **Registration.** `POST /api/oauth/register` (RFC 7591), a public client (`token_endpoint_auth_method` `none`, no secret). A native app registers a **private-use redirect URI** in reverse-DNS form, `net.example.app:/oauth` (RFC 8252 §7.1): a lower-case scheme of at least two labels, a single slash and a path, without an authority (`//`), a query, user info or a fragment. A loopback `http://127.0.0.1:<port>/…` or `http://[::1]:<port>/…` works too (RFC 8252 §7.3). The other registration rules and limits are those of MCP clients.
+- **Which redirect each resource takes.** The app resource takes only private-use and loopback redirect URIs, so a web page can never be handed a token for someone's mail through a redirect to its own site. MCP keeps exactly its earlier rule (https or loopback); a private-use redirect URI is never used for an MCP request. A redirect the resource does not take is shown in Kite and never followed.
+- **Authorization.** Open `/oauth/authorize` with `response_type=code`, `client_id`, `redirect_uri`, an S256 `code_challenge` (PKCE is required, `plain` is refused), `state`, `scope` (a space-separated subset of the app scopes; left out, all three are offered) and **`resource=https://<origin>/app`**. Without `resource`, or with `/mcp`, the request is an MCP request; a `resource` naming anything else answers `invalid_target`. A private-use redirect URI must match the registered one character for character; a loopback one on any port. In `ASWebAuthenticationSession`, use the redirect's scheme as `callbackURLScheme`. The answer comes back to the redirect URI with `code`, `state` and `iss` (RFC 9207), or `error` (`access_denied` after **Deny**). The code is single-use and valid for two minutes.
+- **Tokens.** `POST /api/oauth/token` (form-encoded) with `grant_type=authorization_code`, `code`, the same `client_id` and `redirect_uri`, the `code_verifier` and `resource=https://<origin>/app`. The answer holds an access token (`kite_at_…`, one hour) and a refresh token (`kite_rt_…`, 30 days), with the approved `scope`. `grant_type=refresh_token` returns a new pair and retires the old one; it keeps the approved scopes and refuses a `scope` that adds one (`invalid_scope`). A refresh token presented again more than a minute after it was replaced, or a code redeemed twice, revokes the whole sign-in, as a sign of theft (RFC 9700). A wrong verifier, another client, another redirect URI or resource, or an expired code answer `invalid_grant` (or `invalid_target`), and a code that failed once is used up. Only SHA-256 hashes of codes and tokens are stored.
+- **Revocation.** `POST /api/oauth/revoke` (RFC 7009) with `token` and `client_id`: a refresh token signs the app out entirely, an access token ends only itself. Call it with the refresh token when the person removes the account in the app. Unknown tokens answer `200` as well.
+- **Using the token.** Send `Authorization: Bearer <access token>`. Tokens are bound to the app resource (RFC 8707): `/mcp`, `/api/v1` and every route below that is not listed refuse them, and an MCP token is never an app token. A token answers `401` with `error="invalid_token"` once it expired or was revoked: refresh, and sign in again when the refresh fails too.
+
+| Where | App scope needed |
+| --- | --- |
+| `/jmap/session`, `/jmap/eventsource`, `/jmap/download/…` and every read method (`*/get`, `*/query`, `*/changes`, `SearchSnippet/get`) | `mail:read` |
+| `Email/set` `update` and `destroy`, `Mailbox/set` | `mail:organize` |
+| `Email/set` `create` (drafts), `Email/import`, `/jmap/upload/…`, `EmailSubmission/set`, `Identity/set`; destroying the app's own drafts | `mail:send` |
+| `GET /api/remote-images` | `mail:read` |
+
+A JMAP method the token's scopes do not cover answers the method error `forbidden`; an object of `Email/set` it may not touch answers the SetError `forbidden`. A token that may only read says `isReadOnly: true` in its session's account. App tokens get core JMAP only: methods a module adds are refused for them. With `mail:send`, `Identity/get` also lists the person's own [connected accounts](external-accounts.md#send-as-the-accounts-address) that can send right now, and `Email/set`, `Email/import` and `EmailSubmission/set` accept them as From, as the web composer does; API keys, app passwords and MCP never may. The realtime socket (`/api/realtime`) does not take app tokens yet.
+
+Behind it, a sign-in is an `api_keys` row of kind `oauth` without listed mailboxes (`mailbox_scope_enabled` 0), whose scopes are the app scopes, with its grant and tokens in the `mcp_oauth_*` tables of migration 0106; the grant's `resource` tells an app sign-in from an MCP one. Every request reads the token, the grant and the user from the primary database, so a revoked sign-in or a disabled account stops working at once, and refreshes the grant's last use at most once a minute. A route takes an app token only through `requireSessionOrAppUser` (`src/lib/api/auth.ts`), and `tests/route-auth.test.mjs` fails when a route outside its list does, or when a listed route changes anything.

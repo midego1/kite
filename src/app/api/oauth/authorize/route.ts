@@ -10,8 +10,11 @@ import { offeredMailboxes, readAuthorization } from "@/lib/mcp/oauth/consent";
 import { createAuthorizationCode } from "@/lib/mcp/oauth/service";
 import { isMcpOAuthPending } from "@/lib/mcp/oauth/store";
 import {
+	APP_OAUTH_READ_SCOPE,
 	authorizationRedirect,
 	defaultCheckedScopes,
+	isAppScopeSet,
+	isPrivateUseRedirectUri,
 	oauthIssuer,
 	redirectUriHost,
 	type AuthorizationCheck,
@@ -52,8 +55,9 @@ function refusal(check: Exclude<AuthorizationCheck, { kind: "ok" }>, issuer: str
 
 /**
  * What the consent screen shows for an authorization request: the app's self-chosen name, where it returns to, the
- * permissions on offer (only reading ticked) and the user's mailboxes. A request that cannot go on answers either a
- * message to show or the URL that tells the client why.
+ * permissions on offer (for MCP only reading ticked) and, for MCP, the user's mailboxes. An app sign-in (`resource`
+ * `app`) offers the app scopes, all of them ticked and reading required, and no mailbox choice. A request that cannot
+ * go on answers either a message to show or the URL that tells the client why.
  */
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -63,11 +67,29 @@ export async function GET(request: Request) {
 	try {
 		const { check, client } = await readAuthorization(env, new URL(request.url).searchParams, issuer);
 		if (check.kind !== "ok") return refusal(check, issuer);
+		const { kind, redirectUri } = check.request;
+		const clientDetails = {
+			name: client!.name,
+			redirectHost: redirectUriHost(redirectUri),
+			nativeApp: isPrivateUseRedirectUri(redirectUri),
+		};
+		// An app signs in to all of the user's mail, like a session, so no mailbox is chosen and reading is always part.
+		if (kind === "app")
+			return NextResponse.json({
+				resource: kind,
+				client: clientDetails,
+				scopes: check.request.scopes,
+				checked: defaultCheckedScopes(check.request.scopes, kind),
+				required: [APP_OAUTH_READ_SCOPE],
+				mailboxes: [],
+			});
 		const scopes = await availableKeyScopes(env, user, "mcp", check.request.scopes);
 		return NextResponse.json({
-			client: { name: client!.name, redirectHost: redirectUriHost(check.request.redirectUri) },
+			resource: kind,
+			client: clientDetails,
 			scopes,
 			checked: defaultCheckedScopes(scopes),
+			required: [],
 			mailboxes: await offeredMailboxes(env, user),
 		});
 	} catch (cause) {
@@ -106,15 +128,24 @@ export async function POST(request: Request) {
 		const scopes = [...new Set(parsed.data.scopes)];
 		if (!scopes.length || scopes.some((scope) => !authorization.scopes.includes(scope)))
 			return NextResponse.json({ error: "Choose at least one of the permissions on offer" }, { status: 400 });
-		const disabled = await refuseDisabledKeyScopes(env, user, "mcp", scopes);
-		if (disabled) return disabled;
-		const mailboxIds = [...new Set(parsed.data.mailboxIds)];
-		if (!mailboxIds.length && keyScopesNeedMailbox("mcp", scopes))
-			return NextResponse.json({ error: "Choose a mailbox for mail permissions" }, { status: 400 });
-		// Only what the consent screen offered: readable and not disabled.
-		const offered = new Set((await offeredMailboxes(env, user)).map((mailbox) => mailbox.id));
-		if (mailboxIds.some((mailboxId) => !offered.has(mailboxId)))
-			return NextResponse.json({ error: "Mailbox not found" }, { status: 403 });
+		let mailboxIds: string[] = [];
+		if (authorization.kind === "app") {
+			// An app grant names no mailboxes (it reaches every one the user can read) and always includes reading.
+			if (parsed.data.mailboxIds.length)
+				return NextResponse.json({ error: "Apps are not limited to mailboxes" }, { status: 400 });
+			if (!isAppScopeSet(scopes))
+				return NextResponse.json({ error: "Reading mail is part of every app sign-in" }, { status: 400 });
+		} else {
+			const disabled = await refuseDisabledKeyScopes(env, user, "mcp", scopes);
+			if (disabled) return disabled;
+			mailboxIds = [...new Set(parsed.data.mailboxIds)];
+			if (!mailboxIds.length && keyScopesNeedMailbox("mcp", scopes))
+				return NextResponse.json({ error: "Choose a mailbox for mail permissions" }, { status: 400 });
+			// Only what the consent screen offered: readable and not disabled.
+			const offered = new Set((await offeredMailboxes(env, user)).map((mailbox) => mailbox.id));
+			if (mailboxIds.some((mailboxId) => !offered.has(mailboxId)))
+				return NextResponse.json({ error: "Mailbox not found" }, { status: 403 });
+		}
 		// The app gets a credential that outlives this session, like a new API key.
 		const stepUp = await requireStepUp(env, request, user);
 		if (stepUp) return stepUp;

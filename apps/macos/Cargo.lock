@@ -2635,6 +2635,7 @@ name = "kite-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures",
  "gpui",
  "gpui_platform",
@@ -2650,8 +2651,10 @@ dependencies = [
 name = "kite-bench"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "kite-core",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

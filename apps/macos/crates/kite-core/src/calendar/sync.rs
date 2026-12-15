@@ -25,10 +25,13 @@ use super::store::{self, Held};
 use super::zone::DAY_MS;
 use super::{NAME, layout};
 use crate::http::{HttpError, Method};
-use crate::jmap::{JmapClient, JmapError, KITE_APP};
+use crate::jmap::{JmapClient, JmapError};
 use crate::sync::{DomainContext, DomainSync, Outcome, SyncError, SyncEvent};
 
 pub const SCOPE_PREFIX: &str = "calendar:";
+/// The session names the Agenda in `urn:kite:app` (`jmap::capabilities` lists it under this name): the person's
+/// grant has `calendar:read` and the module is on for them.
+pub const CAPABILITY: &str = "urn:kite:app#calendar";
 pub const EVENTS_PATH: &str = "/api/calendar/events";
 pub const CHANGES_PATH: &str = "/api/calendar/changes";
 /// How far back and ahead the window reaches.
@@ -143,8 +146,7 @@ impl DomainSync for CalendarSync {
 
 /// Whether the server offers the calendar to this token (B8: its app capability names it).
 pub fn offered(client: &JmapClient) -> bool {
-	let wanted = format!("{KITE_APP}#{NAME}");
-	client.session.capabilities.contains(&wanted)
+	client.session.capabilities.iter().any(|capability| capability == CAPABILITY)
 }
 
 /// The window for a moment: whole UTC days from a year back to two years ahead.
@@ -311,6 +313,11 @@ impl CalendarSync {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_capability_is_the_one_the_session_lists() {
+		assert_eq!(CAPABILITY, format!("{}#{NAME}", crate::jmap::KITE_APP));
+	}
 
 	#[test]
 	fn windows_and_months() {

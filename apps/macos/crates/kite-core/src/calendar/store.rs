@@ -82,9 +82,9 @@ pub fn upsert(db: &Connection, rows: &[Value]) -> rusqlite::Result<usize> {
 		 WHERE calendar_event.hash <> excluded.hash
 		 RETURNING key",
 	)?;
-	let mut unindex = db.prepare_cached("DELETE FROM calendar_fts WHERE rowid = ?1")?;
-	let mut index =
-		db.prepare_cached("INSERT INTO calendar_fts (rowid, title, location, description) VALUES (?1, ?2, ?3, ?4)")?;
+	let mut index = db.prepare_cached(
+		"INSERT OR REPLACE INTO calendar_fts (rowid, title, location, description) VALUES (?1, ?2, ?3, ?4)",
+	)?;
 	let mut written = 0;
 	for row in rows {
 		let Some(event) = Event::from_server(row) else { continue };
@@ -117,7 +117,6 @@ pub fn upsert(db: &Connection, rows: &[Value]) -> rusqlite::Result<usize> {
 			)
 			.optional()?;
 		if let Some(key) = key {
-			unindex.execute(params![key])?;
 			index.execute(params![key, event.title, event.location, event.description])?;
 			written += 1;
 		}

@@ -69,27 +69,7 @@ impl Zone {
 		if let Zone::Fixed(seconds) = self {
 			return wall_ms - *seconds as i64 * 1000;
 		}
-		let before = self.offset_ms(wall_ms - DAY_MS);
-		let at = self.offset_ms(wall_ms);
-		let after = self.offset_ms(wall_ms + DAY_MS);
-		// One offset around it: the one candidate is the answer, whatever it reads as.
-		if before == at && at == after {
-			return wall_ms - at;
-		}
-		let mut candidates: Vec<i64> = Vec::with_capacity(3);
-		for offset in [before, at, after] {
-			let candidate = wall_ms - offset;
-			if !candidates.contains(&candidate) {
-				candidates.push(candidate);
-			}
-		}
-		candidates.sort_unstable();
-		candidates
-			.iter()
-			.copied()
-			.find(|candidate| self.wall_ms(*candidate) == wall_ms)
-			.or_else(|| candidates.iter().copied().find(|candidate| self.wall_ms(*candidate) > wall_ms))
-			.unwrap_or(candidates[candidates.len() - 1])
+		instant_with(|at| self.offset_ms(at), wall_ms)
 	}
 
 	/// The Mac's own zone (System Settings), UTC when it cannot be read.
@@ -104,6 +84,122 @@ impl Zone {
 }
 
 pub const DAY_MS: i64 = 86_400_000;
+
+/// `dateFromZonedFields` over any way of reading the offset at an instant.
+fn instant_with(offset_ms: impl Fn(i64) -> i64, wall_ms: i64) -> i64 {
+	let before = offset_ms(wall_ms - DAY_MS);
+	let at = offset_ms(wall_ms);
+	let after = offset_ms(wall_ms + DAY_MS);
+	// One offset around it: the one candidate is the answer, whatever it reads as.
+	if before == at && at == after {
+		return wall_ms - at;
+	}
+	let mut candidates: Vec<i64> = Vec::with_capacity(3);
+	for offset in [before, at, after] {
+		let candidate = wall_ms - offset;
+		if !candidates.contains(&candidate) {
+			candidates.push(candidate);
+		}
+	}
+	candidates.sort_unstable();
+	let wall = |candidate: i64| candidate + offset_ms(candidate);
+	candidates
+		.iter()
+		.copied()
+		.find(|candidate| wall(*candidate) == wall_ms)
+		.or_else(|| candidates.iter().copied().find(|candidate| wall(*candidate) > wall_ms))
+		.unwrap_or(candidates[candidates.len() - 1])
+}
+
+/// Reading a zone's wall clock: [`Zone`] itself, or its [`Offsets`] over a stretch of time.
+pub trait Clock: Copy {
+	fn wall_ms(self, utc_ms: i64) -> i64;
+	fn instant_ms(self, wall_ms: i64) -> i64;
+}
+
+impl Clock for Zone {
+	fn wall_ms(self, utc_ms: i64) -> i64 {
+		Zone::wall_ms(&self, utc_ms)
+	}
+
+	fn instant_ms(self, wall_ms: i64) -> i64 {
+		Zone::instant_ms(&self, wall_ms)
+	}
+}
+
+/// The longest stretch [`Offsets`] works out ahead; a longer one reads the zone each time.
+const OFFSETS_MAX_SPAN: i64 = 400 * DAY_MS;
+/// How often [`Offsets`] samples the zone: no zone changes its offset twice within this.
+const OFFSETS_SAMPLE: i64 = DAY_MS / 2;
+
+/// A zone's offsets over a stretch of time, worked out once (a screen of the grid, the range a series is expanded
+/// over), so converting thousands of occurrences costs a comparison each instead of a look into the zone database.
+/// Each change of offset inside the stretch is found to the millisecond; outside it, or for a stretch too long,
+/// the zone is read as usual. The answers are the zone's own.
+#[derive(Clone, Debug)]
+pub struct Offsets {
+	zone: Zone,
+	from: i64,
+	to: i64,
+	/// From which instant on each offset holds, in order; empty: read the zone.
+	steps: Vec<(i64, i64)>,
+}
+
+impl Offsets {
+	pub fn new(zone: Zone, from: i64, to: i64) -> Offsets {
+		let mut steps = Vec::new();
+		if matches!(zone, Zone::Named(_)) && to > from && to - from <= OFFSETS_MAX_SPAN {
+			let mut offset = zone.offset_ms(from);
+			steps.push((from, offset));
+			let mut at = from;
+			while at < to {
+				let next = (at + OFFSETS_SAMPLE).min(to);
+				let next_offset = zone.offset_ms(next);
+				if next_offset != offset {
+					// The first millisecond of the new offset.
+					let (mut low, mut high) = (at, next);
+					while high - low > 1 {
+						let middle = low + (high - low) / 2;
+						if zone.offset_ms(middle) == offset {
+							low = middle;
+						} else {
+							high = middle;
+						}
+					}
+					steps.push((high, next_offset));
+					offset = next_offset;
+				}
+				at = next;
+			}
+		}
+		Offsets { zone, from, to, steps }
+	}
+
+	pub fn zone(&self) -> Zone {
+		self.zone
+	}
+
+	pub fn offset_ms(&self, utc_ms: i64) -> i64 {
+		if self.steps.is_empty() || utc_ms < self.from || utc_ms > self.to {
+			return self.zone.offset_ms(utc_ms);
+		}
+		let index = self.steps.partition_point(|(start, _)| *start <= utc_ms);
+		self.steps[index.saturating_sub(1)].1
+	}
+}
+
+impl Clock for &Offsets {
+	fn wall_ms(self, utc_ms: i64) -> i64 {
+		utc_ms + self.offset_ms(utc_ms)
+	}
+
+	fn instant_ms(self, wall_ms: i64) -> i64 {
+		match self.zone {
+			Zone::Fixed(seconds) => wall_ms - seconds as i64 * 1000,
+			Zone::Named(_) => instant_with(|at| self.offset_ms(at), wall_ms),
+		}
+	}
+}
 
 /// `±HH:MM`, `±HHMM` or `±HH`, as `Intl` accepts it.
 fn fixed_offset(name: &str) -> Option<i32> {
@@ -188,5 +284,24 @@ mod tests {
 		);
 		assert_eq!(days_in_month(2028, 2), 29);
 		assert_eq!(weekday(utc("2026-12-13T12:00:00Z")), 0);
+	}
+
+	#[test]
+	fn offsets_worked_out_once_read_as_the_zone() {
+		for name in ["Europe/Amsterdam", "America/Santiago", "Australia/Lord_Howe", "Asia/Tokyo", "+05:30"] {
+			let zone = Zone::parse(Some(name));
+			let (from, to) = (utc("2026-09-01T00:00:00Z"), utc("2027-05-01T00:00:00Z"));
+			let offsets = Offsets::new(zone, from, to);
+			// Every 7 minutes and 13 seconds across both clock changes, and a little outside the stretch.
+			let mut at = from - 3 * DAY_MS;
+			while at < to + 3 * DAY_MS {
+				assert_eq!((&offsets).wall_ms(at), zone.wall_ms(at), "{name} at {at}");
+				let wall = zone.wall_ms(at);
+				assert_eq!((&offsets).instant_ms(wall), zone.instant_ms(wall), "{name} wall {wall}");
+				// The hour skipped in spring and the one repeated in autumn, from the wall clock's side.
+				assert_eq!((&offsets).instant_ms(wall + 1_800_000), zone.instant_ms(wall + 1_800_000), "{name}");
+				at += 433_000;
+			}
+		}
 	}
 }

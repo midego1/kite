@@ -159,6 +159,10 @@ impl Render for About {
 pub struct ActiveShell {
 	pub shell: Option<WeakEntity<Shell>>,
 	pub has_account: bool,
+	/// The modules the rail lists (the server offers them and has not refused them), as of the last frame.
+	pub modules: Vec<&'static str>,
+	/// What the host shows, as of the last frame.
+	pub section: Option<Section>,
 }
 
 impl Global for ActiveShell {}
@@ -169,6 +173,16 @@ pub fn active_shell(cx: &App) -> Option<Entity<Shell>> {
 
 pub fn has_account(cx: &App) -> bool {
 	cx.try_global::<ActiveShell>().is_some_and(|active| active.has_account)
+}
+
+/// Whether the rail lists a module (`⌘2` and `g c` check this).
+pub fn module_available(cx: &App, id: &str) -> bool {
+	cx.try_global::<ActiveShell>().is_some_and(|active| active.modules.contains(&id))
+}
+
+/// Whether the host shows mail (`⌘1`) or a module.
+pub fn shows(cx: &App, section: Section) -> bool {
+	cx.try_global::<ActiveShell>().is_some_and(|active| active.section == Some(section))
 }
 
 fn set_has_account(has_account: bool, cx: &mut App) {
@@ -297,7 +311,7 @@ impl Shell {
 		})
 		.detach();
 		let weak = cx.entity().downgrade();
-		cx.set_global(ActiveShell { shell: Some(weak), has_account: false });
+		cx.set_global(ActiveShell { shell: Some(weak), ..ActiveShell::default() });
 		let mut options = options;
 		options.launch_marks.push(("launch_window", launch_clock::ms_since_process_start()));
 		let demo = options.demo || options.smoke;
@@ -568,10 +582,10 @@ impl Shell {
 				}
 				SyncEvent::ModuleHidden(module) => {
 					self.hidden_modules.insert(module);
-					self.module_views.remove(module);
 					if self.section == Section::Module(module) {
-						self.section = Section::Mail;
+						self.set_section(Section::Mail, window, cx);
 					}
+					self.module_views.remove(module);
 				}
 				SyncEvent::Stopped(reason) => {
 					// Its cache or outbox would not open: say so, and start it again in a while.
@@ -692,6 +706,11 @@ impl Shell {
 		self.module_views.clear();
 		self.section = Section::Mail;
 		cx.set_global(ActiveMail::of(None));
+		if cx.has_global::<ActiveShell>() {
+			let active = cx.global_mut::<ActiveShell>();
+			active.modules.clear();
+			active.section = None;
+		}
 	}
 
 	fn show_sign_in(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -713,9 +732,35 @@ impl Shell {
 
 	// MARK: Sections
 
+	/// What the host shows. A module hears that it was shown or hidden ([`ModuleEvent::Shown`], `Hidden`): it takes
+	/// the focus itself when shown and tells its sync whether it is on screen. Back to mail, the mail view takes it.
+	pub fn set_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+		let previous = std::mem::replace(&mut self.section, section);
+		if previous != section
+			&& let Some(running) = &self.running
+		{
+			running.module_events.update(cx, |_, cx| {
+				if let Section::Module(id) = previous {
+					cx.emit(ModuleEvent::Hidden(id));
+				}
+				if let Section::Module(id) = section {
+					cx.emit(ModuleEvent::Shown(id));
+				}
+			});
+		}
+		if previous != section
+			&& section == Section::Mail
+			&& let Some(mail) = &self.mail
+		{
+			let focus = mail.read(cx).focus_handle(cx);
+			window.focus(&focus, cx);
+		}
+		cx.notify();
+	}
+
 	/// Shows a mail list, from the rail or a key.
-	pub fn show_list(&mut self, list: ListKind, cx: &mut Context<Self>) {
-		self.section = Section::Mail;
+	pub fn show_list(&mut self, list: ListKind, window: &mut Window, cx: &mut Context<Self>) {
+		self.set_section(Section::Mail, window, cx);
 		if let Some(mail) = &self.mail {
 			mail.update(cx, |mail, cx| mail.show(list, cx));
 		}
@@ -761,7 +806,8 @@ impl Shell {
 		cx.notify();
 	}
 
-	fn show_module(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+	/// Shows a module's view, building it the first time (`⌘2`, the rail).
+	pub fn show_module(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(running) = &self.running else { return };
 		if self.hidden_modules.contains(id) {
 			return;
@@ -780,8 +826,9 @@ impl Shell {
 			let view = (module.open)(&host, window, cx);
 			self.module_views.insert(id, view);
 		}
-		self.section = Section::Module(id);
-		cx.notify();
+		if self.module_views.contains_key(id) {
+			self.set_section(Section::Module(id), window, cx);
+		}
 	}
 
 	// MARK: The first frame
@@ -912,8 +959,9 @@ impl Shell {
 							_ => ("starred", "Starred", 0),
 						};
 						let current = in_mail && scope.as_ref().is_some_and(|scope| scope.list == kind);
-						item(format!("folder-{id}").into(), title.into(), count, current)
-							.on_click(cx.listener(move |shell, _, _, cx| shell.show_list(kind.clone(), cx)))
+						item(format!("folder-{id}").into(), title.into(), count, current).on_click(
+							cx.listener(move |shell, _, window, cx| shell.show_list(kind.clone(), window, cx)),
+						)
 					}))
 				},
 			);
@@ -927,7 +975,7 @@ impl Shell {
 				let kind = ListKind::Own(folder.list.clone());
 				let current = in_mail && scope.as_ref().is_some_and(|scope| scope.list == kind);
 				item(format!("own-{}", folder.key).into(), folder.name.into(), folder.unread, current)
-					.on_click(cx.listener(move |shell, _, _, cx| shell.show_list(kind.clone(), cx)))
+					.on_click(cx.listener(move |shell, _, window, cx| shell.show_list(kind.clone(), window, cx)))
 			}));
 		}
 		if mailboxes.len() > 1 {
@@ -935,13 +983,13 @@ impl Shell {
 				.child(heading("Mailboxes"))
 				.child(
 					item("mailbox-all".into(), "All mailboxes".into(), 0, mailbox_key.is_none())
-						.on_click(cx.listener(|shell, _, _, cx| shell.filter_mailbox(None, cx))),
+						.on_click(cx.listener(|shell, _, window, cx| shell.filter_mailbox(None, window, cx))),
 				)
 				.children(mailboxes.into_iter().map(|mailbox| {
 					let key = mailbox.key;
 					let unread = counts.as_ref().map_or(0, |counts| counts.unread(Some(key), Folder::Inbox));
 					item(format!("mailbox-{key}").into(), mailbox.name.into(), unread, mailbox_key == Some(key))
-						.on_click(cx.listener(move |shell, _, _, cx| shell.filter_mailbox(Some(key), cx)))
+						.on_click(cx.listener(move |shell, _, window, cx| shell.filter_mailbox(Some(key), window, cx)))
 				}));
 		}
 		// The fixed module group (PLAN.md 7.7), under the mail folders: the modules the server offers and has not
@@ -951,6 +999,16 @@ impl Shell {
 		} else {
 			Vec::new()
 		};
+		// For the commands' enabled checks, which cannot read the shell while it is being updated.
+		let ids: Vec<&'static str> = available.iter().map(|module| module.id).collect();
+		if cx
+			.try_global::<ActiveShell>()
+			.is_some_and(|active| active.modules != ids || active.section != Some(self.section))
+		{
+			let active = cx.global_mut::<ActiveShell>();
+			active.modules = ids;
+			active.section = Some(self.section);
+		}
 		let module_group =
 			div().id("rail-modules").role(Role::Group).aria_label("Apps").flex().flex_col().gap(px(2.)).children(
 				available.into_iter().map(|module| {
@@ -1006,8 +1064,8 @@ impl Shell {
 			})
 	}
 
-	fn filter_mailbox(&mut self, mailbox_key: Option<i64>, cx: &mut Context<Self>) {
-		self.section = Section::Mail;
+	fn filter_mailbox(&mut self, mailbox_key: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+		self.set_section(Section::Mail, window, cx);
 		if let Some(mail) = &self.mail {
 			mail.update(cx, |mail, cx| mail.filter_mailbox(mailbox_key, cx));
 		}

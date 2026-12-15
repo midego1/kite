@@ -19,6 +19,7 @@ default = []
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 
 [dependencies]
+chrono.workspace = true
 kite-core.workspace = true
 kite-glass = { workspace = true, features = ["gpui"] }
 kite-mac.workspace = true

@@ -401,9 +401,7 @@ function cases() {
 		},
 		{
 			name: "a series that starts after the range has nothing in it",
-			events: [
-				row({ repeat: "daily", startsAt: "2026-07-01T08:00:00.000Z", endsAt: "2026-07-01T09:00:00.000Z" }),
-			],
+			events: [row({ repeat: "daily", startsAt: "2026-07-01T08:00:00.000Z", endsAt: "2026-07-01T09:00:00.000Z" })],
 			start: "2026-06-01T00:00:00.000Z",
 			end: "2026-07-01T08:00:00.000Z",
 		},
@@ -451,7 +449,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 			// Missing counts as out of date.
 		}
 		if (current !== output) {
-			console.error(`${name} is out of date with the web's repeat rules. Run: node apps/macos/scripts/gen-calendar-fixtures.mjs`);
+			console.error(
+				`${name} is out of date with the web's repeat rules. Run: node apps/macos/scripts/gen-calendar-fixtures.mjs`,
+			);
 			process.exit(1);
 		}
 		console.log(`${name} matches the web's repeat rules.`);

@@ -7,6 +7,11 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- Your calendar on the Mac: week, day and month, and the next 90 days beside them, also offline. Repeating events keep
+  their own time zone, as on the web. Open it with `⌘2` or `g c` and go back to mail with `⌘1`; inside it, `t` is
+  today, `j` and `k` (or the arrows) move a period, `d`, `w` and `m` switch the view, and `/` searches your events.
+- Changes made on another device show up on the Mac within moments while the app is open.
+
 - Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
   has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac
   does not hold yet. `/` searches, `⎋` clears.
@@ -31,6 +36,7 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Changed
 
+- The app's copy of your mail takes less room on disk after many changes.
 - Keys without ⌘ (such as `j` or `g`) now type in a field instead of acting on the list.
 - Opening a conversation that changed rebuilds it in the background, and only when what it shows changed.
 - After a change in a large mailbox, the app checks its older mail in batches instead of all at once.

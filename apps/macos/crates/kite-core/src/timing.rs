@@ -43,10 +43,19 @@ pub enum Metric {
 	PaletteOpen,
 	/// A keystroke in the palette to the frame with the filtered list drawn.
 	PaletteFilter,
+	/// ⌘2, `g c` or a click to the frame with the Agenda's period drawn (PLAN.md 7.6).
+	CalendarOpen,
+	/// `j`/`k`/`←`/`→`/`t` (or a view key) to the frame with the new period drawn.
+	CalendarPeriod,
+	/// Headless: a month grid's occurrences expanded and laid out from the events in the cache (5,000 events, 500
+	/// of them series).
+	CalendarExpand,
+	/// Headless: 200 changed events written to the cache as the sync task writes them (its thread, never the UI's).
+	CalendarDeltaApply,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 14] = [
+	pub const ALL: [Metric; 18] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -61,6 +70,10 @@ impl Metric {
 		Metric::DeltaApply,
 		Metric::PaletteOpen,
 		Metric::PaletteFilter,
+		Metric::CalendarOpen,
+		Metric::CalendarPeriod,
+		Metric::CalendarExpand,
+		Metric::CalendarDeltaApply,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -79,6 +92,10 @@ impl Metric {
 			Metric::DeltaApply => "delta_apply",
 			Metric::PaletteOpen => "palette_open",
 			Metric::PaletteFilter => "palette_filter",
+			Metric::CalendarOpen => "calendar_open",
+			Metric::CalendarPeriod => "calendar_period",
+			Metric::CalendarExpand => "calendar_expand",
+			Metric::CalendarDeltaApply => "calendar_delta_apply",
 		}
 	}
 
@@ -100,6 +117,11 @@ impl Metric {
 			Metric::DeltaApply => Some(50.0),
 			// One frame at 120 Hz.
 			Metric::PaletteOpen | Metric::PaletteFilter => Some(8.3),
+			Metric::CalendarOpen => Some(100.0),
+			// Two frames at 120 Hz.
+			Metric::CalendarPeriod => Some(16.0),
+			Metric::CalendarExpand => Some(2.0),
+			Metric::CalendarDeltaApply => Some(20.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -119,7 +141,9 @@ impl Metric {
 				| Metric::LaunchFirstRows
 				| Metric::SearchKeystroke
 				| Metric::PaletteOpen
-				| Metric::PaletteFilter,
+				| Metric::PaletteFilter
+				| Metric::CalendarOpen
+				| Metric::CalendarPeriod,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

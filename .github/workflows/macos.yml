@@ -141,7 +141,7 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check
-      - name: Headless benchmark on 100,000 messages (hard budgets)
+      - name: Headless benchmark on 100,000 messages and 5,000 events (hard budgets)
         env:
           KITE_QUIET: "1"
         run: |
@@ -155,7 +155,7 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/headless.txt" ]; then
             {
-              echo "### Headless benchmark (Linux, 100,000 messages)"
+              echo "### Headless benchmark (Linux, 100,000 messages, 5,000 events)"
               echo '```'
               cat "$RUNNER_TEMP/headless.txt"
               echo '```'
@@ -261,12 +261,13 @@ jobs:
           if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP" --base-seed "$BASE_SEED"); fi
           scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
             | tee "$RUNNER_TEMP/launch.txt"
-      # Typing the benchmark's queries into the app on 100,000 messages, then the palette: search_keystroke, the key
-      # to the frame that lists its results, and the palette's frames. Information on a VM (kind=vm has no budget:
-      # its window draws only on input, so bench.sh also prints where a keystroke's time goes, the query on the
-      # search thread and the key to the results on the UI thread). The query is held to 30 ms by the headless
-      # benchmark (Linux, above), the whole keystroke and the palette by bench.sh --search on a Mac.
-      - name: Search benchmark (100,000 messages)
+      # Typing the benchmark's queries into the app on 100,000 messages, then the palette, then the Agenda on 5,000
+      # events: search_keystroke, the key to the frame that lists its results, the palette's frames, and the
+      # Agenda's first frame and each period key's. Information on a VM (kind=vm has no budget: its window draws
+      # only on input, so bench.sh also prints where a keystroke's time goes, the query on the search thread and the
+      # key to the results on the UI thread). The query, the Agenda's expansion and its delta are held to their
+      # budgets by the headless benchmark (Linux, above), the frames by bench.sh --search on a Mac.
+      - name: Search and Agenda benchmark (100,000 messages, 5,000 events)
         run: |
           set -o pipefail
           scripts/bench.sh --no-build --search --kind vm --log "$RUNNER_TEMP/search.csv" | tee "$RUNNER_TEMP/search.txt"

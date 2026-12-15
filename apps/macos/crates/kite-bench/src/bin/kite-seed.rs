@@ -2,9 +2,10 @@
 //! Deletes the benchmark database (only that file, in KITE_BENCH_DIR or the default folder) and seeds it with the
 //! spikes' synthetic mail. `--account` seeds a listed account's cache in the app's data folder instead
 //! (`KITE_DATA_DIR`, which must be set): what the launch benchmark (scripts/bench.sh) opens, so it measures the first
-//! rows from the cache as a returning person sees them.
+//! rows from the cache as a returning person sees them. Either way the database also gets the benchmark's calendar
+//! (5,000 events, 500 series, around today: `kite_bench::calendar`).
 
-use kite_bench::generator;
+use kite_bench::{calendar, generator};
 use kite_core::account::{AccountRecord, save_accounts};
 use kite_core::{paths, store};
 
@@ -80,6 +81,14 @@ fn main() {
 		),
 		Err(error) => {
 			eprintln!("Seeding failed: {error}");
+			std::process::exit(1);
+		}
+	}
+	let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+	match calendar::seed(&store.conn, now_ms) {
+		Ok(events) => println!("Calendar: {events} events ({} series)", calendar::SERIES),
+		Err(error) => {
+			eprintln!("Seeding the calendar failed: {error}");
 			std::process::exit(1);
 		}
 	}

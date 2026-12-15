@@ -12,12 +12,21 @@
 //! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
 //! written back, so the database ends as it was; after each, the WAL is checkpointed outside the measured time, as
 //! the engine does once it has announced a change (`checkpoint_ms` in the detail).
+//! Then the Agenda (PLAN.md 7.6), on the seeded calendar (5,000 events, 500 series): a month grid and a week
+//! expanded and laid out from the events the app holds around them (`calendar_expand`, the read itself as the
+//! information row `calendar_read`), and 200 changed events applied as the sync task applies a page of the change
+//! log (`calendar_delta_apply`), then 200 more, so the next run starts from rows that differ again.
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use std::sync::Arc;
+
 use kite_bench::results::{self, Verdict};
+use kite_core::calendar::layout::{Period, View};
+use kite_core::calendar::screen::{self, Screen};
+use kite_core::calendar::{self, Zone};
 use kite_core::jmap::EmailSummary;
 use kite_core::models::{Folder, ListScope};
 use kite_core::store::{SearchMode, Store};
@@ -204,6 +213,7 @@ fn main() {
 	}
 
 	measure_delta(&path, rounds, &log);
+	measure_calendar(&path, rounds, &log);
 
 	println!();
 	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
@@ -305,6 +315,74 @@ fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
 					applied.updated,
 					checkpoint.elapsed_ms()
 				),
+			);
+		}
+	}
+}
+
+/// The Agenda's budgets: the grid's expansion and layout, and a page of the change log applied.
+fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
+	let store = Store::open(path, true).expect("open");
+	let events = calendar::store::count(&store.conn).unwrap_or(0);
+	if events == 0 {
+		eprintln!("The benchmark database has no calendar; seed it again (kite-seed) to measure the Agenda.");
+		return;
+	}
+	let zone = Zone::system();
+	let now = kite_core::dates::now() * 1000;
+	let today = calendar::layout::date_of(zone, now);
+	for _ in 0..rounds {
+		// Two months back to three ahead, each read as the app reads around the period on screen.
+		for months in -2..=3 {
+			for view in [View::Month, View::Week] {
+				let anchor = calendar::layout::add_months(today, months);
+				let period =
+					Period::new(view, if view == View::Week { anchor + chrono::Duration::days(10) } else { anchor });
+				let (start, end) = screen::span(zone, &period);
+				let span = Span::begin();
+				let held = Arc::new(calendar::store::events_in_range(&store.conn, start, end).expect("events"));
+				log.record_name(
+					"calendar_read",
+					span.elapsed_ms(),
+					&format!("kind=headless;events={};view={}", held.len(), view.name().to_lowercase()),
+				);
+				for _ in 0..10 {
+					let span = Span::begin();
+					let built = Screen::build(held.clone(), zone, period);
+					let ms = span.elapsed_ms();
+					log.record(
+						Metric::CalendarExpand,
+						ms,
+						&format!(
+							"kind=headless-{};events={};occurrences={}",
+							view.name().to_lowercase(),
+							held.len(),
+							built.occurrences.len()
+						),
+					);
+				}
+			}
+		}
+	}
+	drop(store);
+	let writer = Store::open(path, false).expect("open for writing");
+	let now_ms = now;
+	let rows = kite_bench::calendar::rows(now_ms);
+	for round in 0..5 * rounds {
+		let moved = kite_bench::calendar::changed(&rows, round);
+		let back: Vec<serde_json::Value> =
+			rows.iter().filter(|row| moved.iter().any(|m| m["id"] == row["id"])).cloned().collect();
+		for (batch, label) in [(&moved, "changed"), (&back, "restored")] {
+			let span = Span::begin();
+			let transaction = writer.conn.unchecked_transaction().expect("transaction");
+			let written = calendar::sync::apply_changes(&transaction, batch, &[]).expect("apply");
+			transaction.commit().expect("commit");
+			let elapsed = span.elapsed_ms();
+			writer.checkpoint().expect("checkpoint");
+			log.record(
+				Metric::CalendarDeltaApply,
+				elapsed,
+				&format!("kind=headless;events={};written={written};step={label}", batch.len()),
 			);
 		}
 	}

@@ -6,7 +6,7 @@
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
 
 use super::Occurrence;
-use super::zone::{self, DAY_MS, Zone};
+use super::zone::{self, Clock, DAY_MS};
 
 /// The shortest block the grid draws, in minutes: shorter events are laid out as if this long, so their blocks
 /// never cover each other.
@@ -79,7 +79,7 @@ impl Period {
 	}
 
 	/// Its instants: the start of its first day to the start of the day after its last.
-	pub fn range(&self, zone: Zone) -> (i64, i64) {
+	pub fn range(&self, zone: impl Clock) -> (i64, i64) {
 		(day_start(zone, self.first), day_start(zone, self.last() + Duration::days(1)))
 	}
 
@@ -101,17 +101,17 @@ pub fn add_months(date: NaiveDate, months: i32) -> NaiveDate {
 }
 
 /// The instant a day begins (`startOfDay`: midnight, or the first moment after it on a day that skips it).
-pub fn day_start(zone: Zone, date: NaiveDate) -> i64 {
+pub fn day_start(zone: impl Clock, date: NaiveDate) -> i64 {
 	zone.instant_ms(zone::wall(date.and_hms_opt(0, 0, 0).unwrap_or_default()))
 }
 
 /// The day an instant falls on.
-pub fn date_of(zone: Zone, at: i64) -> NaiveDate {
+pub fn date_of(zone: impl Clock, at: i64) -> NaiveDate {
 	zone::fields(zone.wall_ms(at)).date()
 }
 
 /// The wall clock at an instant.
-pub fn wall_time(zone: Zone, at: i64) -> NaiveDateTime {
+pub fn wall_time(zone: impl Clock, at: i64) -> NaiveDateTime {
 	zone::fields(zone.wall_ms(at))
 }
 
@@ -122,7 +122,7 @@ fn minutes(fields: NaiveDateTime) -> f32 {
 
 /// Whether an occurrence takes whole days, so the strip above the grid shows it instead of a column: a day or
 /// more, or midnight to midnight.
-pub fn is_all_day(occurrence: &Occurrence, zone: Zone) -> bool {
+pub fn is_all_day(occurrence: &Occurrence, zone: impl Clock) -> bool {
 	if occurrence.ends_at - occurrence.starts_at >= DAY_MS {
 		return true;
 	}
@@ -150,7 +150,7 @@ pub struct Block {
 /// The blocks of one day's column: every occurrence that overlaps the day and does not take whole days, with
 /// overlapping ones side by side. A group of blocks that overlap each other, directly or through others, shares one
 /// number of columns; a block takes the first column free at its top.
-pub fn day_blocks(occurrences: &[Occurrence], zone: Zone, date: NaiveDate) -> Vec<Block> {
+pub fn day_blocks(occurrences: &[Occurrence], zone: impl Clock, date: NaiveDate) -> Vec<Block> {
 	let day = day_start(zone, date);
 	let next = day_start(zone, date + Duration::days(1));
 	let mut blocks: Vec<Block> = occurrences
@@ -214,7 +214,7 @@ pub struct Bar {
 }
 
 /// The strip above a day or week: the occurrences that take whole days, each in the first lane free across its days.
-pub fn all_day_bars(occurrences: &[Occurrence], zone: Zone, period: &Period) -> Vec<Bar> {
+pub fn all_day_bars(occurrences: &[Occurrence], zone: impl Clock, period: &Period) -> Vec<Bar> {
 	let starts: Vec<i64> =
 		(0..=period.days).map(|day| day_start(zone, period.first + Duration::days(day as i64))).collect();
 	let mut bars: Vec<Bar> = occurrences
@@ -246,7 +246,7 @@ pub fn all_day_bars(occurrences: &[Occurrence], zone: Zone, period: &Period) -> 
 }
 
 /// A month's cells: for each of its days, the occurrences on it (those taking whole days first, then by start).
-pub fn month_cells(occurrences: &[Occurrence], zone: Zone, period: &Period) -> Vec<Vec<usize>> {
+pub fn month_cells(occurrences: &[Occurrence], zone: impl Clock, period: &Period) -> Vec<Vec<usize>> {
 	let starts: Vec<i64> =
 		(0..=period.days).map(|day| day_start(zone, period.first + Duration::days(day as i64))).collect();
 	let mut cells: Vec<Vec<usize>> = vec![Vec::new(); period.days as usize];
@@ -271,7 +271,7 @@ pub fn month_cells(occurrences: &[Occurrence], zone: Zone, period: &Period) -> V
 }
 
 /// "Upcoming": the occurrences from `now` grouped by the day they start (one under way is under today).
-pub fn upcoming_days(occurrences: &[Occurrence], zone: Zone, now: i64) -> Vec<(NaiveDate, Vec<usize>)> {
+pub fn upcoming_days(occurrences: &[Occurrence], zone: impl Clock, now: i64) -> Vec<(NaiveDate, Vec<usize>)> {
 	let today = date_of(zone, now);
 	let mut days: Vec<(NaiveDate, Vec<usize>)> = Vec::new();
 	for (index, occurrence) in occurrences.iter().enumerate() {
@@ -288,7 +288,7 @@ pub fn upcoming_days(occurrences: &[Occurrence], zone: Zone, now: i64) -> Vec<(N
 }
 
 /// The range "Upcoming" reads: from the start of today, 90 days.
-pub fn upcoming_range(zone: Zone, now: i64) -> (i64, i64) {
+pub fn upcoming_range(zone: impl Clock, now: i64) -> (i64, i64) {
 	let today = date_of(zone, now);
 	(day_start(zone, today), day_start(zone, today + Duration::days(UPCOMING_DAYS)))
 }
@@ -296,6 +296,7 @@ pub fn upcoming_range(zone: Zone, now: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::calendar::Zone;
 
 	fn date(text: &str) -> NaiveDate {
 		NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()

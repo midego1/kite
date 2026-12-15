@@ -17,7 +17,7 @@
 
 use chrono::{Datelike, Duration, NaiveDate};
 
-use super::zone::{self, DAY_MS, Zone};
+use super::zone::{self, Clock, DAY_MS, Offsets};
 use super::{Event, Repeat};
 
 /// The web's cap for its assistant tool; the views ask for more.
@@ -45,8 +45,18 @@ impl Occurrence {
 /// The occurrences of `events` that overlap `[start, end)` (Unix milliseconds), at most `max`.
 pub fn expand(events: &[Event], start: i64, end: i64, max: usize) -> Vec<Occurrence> {
 	let mut result = Vec::new();
+	// Each zone's offsets over the stretch the steps look at (a month before the range for a monthly series), once.
+	let mut zones: Vec<Offsets> = Vec::new();
 	for (index, event) in events.iter().enumerate() {
-		if expand_event(index, event, start, end, max, &mut result) {
+		let zone = event.zone();
+		let offsets = match zones.iter().position(|offsets| offsets.zone() == zone) {
+			Some(position) => &zones[position],
+			None => {
+				zones.push(Offsets::new(zone, start - 40 * DAY_MS, end + 2 * DAY_MS));
+				&zones[zones.len() - 1]
+			}
+		};
+		if expand_event(index, event, offsets, start, end, max, &mut result) {
 			break;
 		}
 	}
@@ -56,7 +66,15 @@ pub fn expand(events: &[Event], start: i64, end: i64, max: usize) -> Vec<Occurre
 }
 
 /// One event's occurrences into `result`. True when `result` reached `max`.
-fn expand_event(index: usize, event: &Event, start: i64, end: i64, max: usize, result: &mut Vec<Occurrence>) -> bool {
+fn expand_event(
+	index: usize,
+	event: &Event,
+	zone: &Offsets,
+	start: i64,
+	end: i64,
+	max: usize,
+	result: &mut Vec<Occurrence>,
+) -> bool {
 	let duration = event.ends_at - event.starts_at;
 	if event.repeat == Repeat::None {
 		let at = event.starts_at;
@@ -69,7 +87,6 @@ fn expand_event(index: usize, event: &Event, start: i64, end: i64, max: usize, r
 		result.push(Occurrence { event: index, starts_at: at, ends_at: at + duration });
 		return result.len() >= max;
 	}
-	let zone = event.zone();
 	let first = zone.wall_ms(event.starts_at);
 	let target = zone.wall_ms(start - duration);
 	let initial = if event.repeat == Repeat::Monthly {
@@ -104,12 +121,12 @@ fn expand_event(index: usize, event: &Event, start: i64, end: i64, max: usize, r
 
 /// `occurrenceStart`: the `step`th start, with its wall-clock time when that is certainly what the instant reads as
 /// (so the weekday check need not convert it back).
-fn occurrence_start(event: &Event, zone: Zone, first_wall: i64, step: i64) -> (i64, Option<i64>) {
+fn occurrence_start(event: &Event, zone: impl Clock, first_wall: i64, step: i64) -> (i64, Option<i64>) {
 	if step == 0 {
 		return (event.starts_at, Some(first_wall));
 	}
-	let fields = zone::fields(first_wall);
 	let wall = if event.repeat == Repeat::Monthly {
+		let fields = zone::fields(first_wall);
 		let day = event.repeat_anchor_day.unwrap_or(fields.day() as i64);
 		let months = fields.year() as i64 * 12 + fields.month0() as i64 + step;
 		let (year, month) = (months.div_euclid(12) as i32, months.rem_euclid(12) as u32 + 1);

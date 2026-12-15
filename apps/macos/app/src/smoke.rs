@@ -314,11 +314,17 @@ const BENCH_QUERIES: [&str; 8] = [
 const KEYSTROKE_GAP: Duration = Duration::from_millis(150);
 /// How often the search benchmark opens the palette and types into it, after the queries.
 const PALETTE_OPENS: usize = 10;
+/// How often it then opens the Agenda, and the keys it presses there each time (PLAN.md 7.6: each period drawn
+/// within two frames at 120 Hz).
+const CALENDAR_OPENS: usize = 5;
+const CALENDAR_KEYS: [&str; 12] = ["j", "j", "k", "right", "left", "m", "j", "k", "d", "j", "t", "w"];
 
 /// `KITE_BENCH_SEARCH=1` (`scripts/bench.sh --search`): once the first rows are listed, types each of
 /// [`BENCH_QUERIES`] into the search field as a person would, so every keystroke records `search_keystroke` (from
 /// the key to the frame that shows its results), clears the field between queries, then opens the command palette
-/// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), and quits.
+/// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), then opens the Agenda
+/// on the seeded calendar [`CALENDAR_OPENS`] times (`calendar_open`) and moves through its periods with its keys
+/// (`calendar_period`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
 	cx.spawn_in(window, async move |shell, cx| {
 		let outcome = run_search_bench(&shell, cx).await;
@@ -392,6 +398,33 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 		.await?;
 		press(cx, &["escape"])?;
 		wait_for(shell, cx, "Escape closing the palette", |shell, _, _| shell.palette.is_none().then_some(())).await?;
+		cx.background_executor().timer(KEYSTROKE_GAP).await;
+	}
+	run_calendar_bench(shell, cx).await
+}
+
+/// The Agenda's part: opened straight from the shell (the seeded account has no session naming it, so the rail does
+/// not list it), its period moved with its keys, then mail again, [`CALENDAR_OPENS`] times.
+async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	let name = kite_core::calendar::NAME;
+	for _ in 0..CALENDAR_OPENS {
+		shell.update_in(cx, |shell, window, cx| shell.show_module(name, window, cx)).map_err(|e| e.to_string())?;
+		wait_for(shell, cx, "the Agenda drawing its period", |_, _, cx| {
+			crate::calendar_view::state(cx).filter(|state| state.ready).map(|_| ())
+		})
+		.await?;
+		settle(cx).await;
+		for key in CALENDAR_KEYS {
+			press(cx, &[key])?;
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+		wait_for(shell, cx, "the Agenda's last period", |_, _, cx| {
+			crate::calendar_view::state(cx).filter(|state| state.ready).map(|_| ())
+		})
+		.await?;
+		shell
+			.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
+			.map_err(|e| e.to_string())?;
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	Ok(())

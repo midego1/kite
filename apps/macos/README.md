@@ -153,6 +153,9 @@ p95 of `launch_first_frame` against its budget, and the steps before it, in mill
 scripts/bench.sh --runs 40 --enforce            # more launches
 scripts/bench.sh --no-build --log launch.csv    # the dist/Kite.app that is there; keep the log
 scripts/bench.sh --compare other/Kite.app       # interleaved launches of another build, with a comparison table
+scripts/bench.sh --compare other/Kite.app --base-seed other/kite-seed
+                                                # the same, its account seeded by its own kite-seed (needed when
+                                                # this build migrated the cache: an older build cannot open it)
 scripts/bench.sh --search --enforce             # search instead: types queries on 100,000 messages (30 ms at p95)
 ```
 

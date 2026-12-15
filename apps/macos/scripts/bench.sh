@@ -10,6 +10,9 @@
 #                                            build is slower by more than 25 % and 1 ms at p95 (the CI comparison
 #                                            with main; both run on the same machine, interleaved, so the VM's
 #                                            noise hits both alike)
+#   scripts/bench.sh --base-seed BIN         with --compare: seed BASE.app's account with BASE's own kite-seed, so a
+#                                            base that predates a cache migration opens its account too (without
+#                                            it, both use this build's seed)
 #   scripts/bench.sh --log FILE              keep the timing log there (with --compare, main's beside it as
 #                                            FILE-base.csv)
 #   scripts/bench.sh --no-build              launch the dist/Kite.app that is there (also implied by --app)
@@ -31,6 +34,7 @@ SEARCH=0
 KIND=warm
 APP=dist/Kite.app
 BASE=
+BASE_SEED=
 LOG=
 ENFORCE=()
 BUILD=1
@@ -41,10 +45,11 @@ while [ $# -gt 0 ]; do
 	--app) APP="$2"; BUILD=0; shift 2 ;;
 	--no-build) BUILD=0; shift ;;
 	--compare) BASE="$2"; shift 2 ;;
+	--base-seed) BASE_SEED="$2"; shift 2 ;;
 	--log) LOG="$2"; shift 2 ;;
 	--enforce) ENFORCE=(--enforce); shift ;;
 	--search) SEARCH=1; shift ;;
-	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--log FILE] [--enforce] [--no-build] [--search]"; exit 2 ;;
+	*) echo "usage: scripts/bench.sh [--runs N] [--kind warm|ci|cold|vm] [--app PATH] [--compare BASE.app] [--base-seed BIN] [--log FILE] [--enforce] [--no-build] [--search]"; exit 2 ;;
 	esac
 done
 if [ "$SEARCH" = 1 ] && [ -n "$BASE" ]; then
@@ -75,6 +80,10 @@ BASE_LOG="${LOG%.csv}-base.csv"
 COUNT=5000
 if [ "$SEARCH" = 1 ]; then COUNT=100000; fi
 KITE_DATA_DIR="$WORK/seed" "$TARGET_DIR/release/kite-seed" --account --count "$COUNT" >/dev/null
+# A base build cannot open a cache from a newer schema (it would launch without mail), so it gets its own.
+if [ -n "$BASE" ] && [ -n "$BASE_SEED" ]; then
+	KITE_DATA_DIR="$WORK/seed-base" "$BASE_SEED" --account --count "$COUNT" >/dev/null
+fi
 
 # Launches one app once with a watchdog, so a hang never blocks the script. $1: the app, $2: the log or "" for none.
 launch() {
@@ -86,8 +95,10 @@ launch() {
 		timings=1
 	fi
 	# Each launch gets its own copy of the seeded data folder, and writes its timing where asked.
+	local seed="$WORK/seed"
+	if [ "$1" = "$BASE" ] && [ -d "$WORK/seed-base" ]; then seed="$WORK/seed-base"; fi
 	rm -rf "$WORK/data"
-	cp -R "$WORK/seed" "$WORK/data"
+	cp -R "$seed" "$WORK/data"
 	env KITE_DATA_DIR="$WORK/data" KITE_BENCH_DIR="$dir" KITE_TIMINGS="$timings" KITE_QUIET=1 \
 		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 KITE_BENCH_SEARCH="$SEARCH" "$binary" >"$WORK/app.log" 2>&1 &
 	local pid=$!

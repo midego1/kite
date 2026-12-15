@@ -240,16 +240,22 @@ jobs:
           # The same target folder, so main's build reuses the dependencies built above.
           "$RUNNER_TEMP/base/apps/macos/scripts/bundle.sh"
           echo "app=$RUNNER_TEMP/base/apps/macos/dist/Kite.app" >>"$GITHUB_OUTPUT"
+          # main's own seed, kept apart before bench.sh builds this branch's into the same target folder: main's
+          # build cannot open a cache from a newer schema and would launch without mail.
+          (cd "$RUNNER_TEMP/base/apps/macos" && cargo build --release --locked --quiet -p kite-bench --bin kite-seed)
+          cp "$CARGO_TARGET_DIR/release/kite-seed" "$RUNNER_TEMP/base-seed"
+          echo "seed=$RUNNER_TEMP/base-seed" >>"$GITHUB_OUTPUT"
       # A launch on a VM says little about a Mac (no real GPU: 270 to 690 ms where the budget is 150 ms), so it is
       # recorded as kind=vm without a budget, with the steps it took, and fails only on a regression against main
       # measured on the same VM. The 150 ms budget is checked on real hardware (layer 3) and by bench.sh on a Mac.
       - name: Launch benchmark (against main when it has the app)
         env:
           BASE_APP: ${{ steps.base.outputs.app }}
+          BASE_SEED: ${{ steps.base.outputs.seed }}
         run: |
           set -o pipefail
           compare=()
-          if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP"); fi
+          if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP" --base-seed "$BASE_SEED"); fi
           scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
             | tee "$RUNNER_TEMP/launch.txt"
       # Typing the benchmark's queries into the app on 100,000 messages: search_keystroke, the key to the frame that

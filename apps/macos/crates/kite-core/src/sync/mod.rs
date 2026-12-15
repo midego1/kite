@@ -476,7 +476,8 @@ impl Engine {
 			}
 			match self.step() {
 				Ok(true) => continue,
-				Ok(false) => {}
+				// Nothing to do: a good moment to write the WAL back (`Store::checkpoint`).
+				Ok(false) => self.checkpoint(),
 				Err(error) => {
 					if let Some(detail) = error.signed_out() {
 						(self.notify)(SyncEvent::SignedOut(detail));
@@ -870,7 +871,15 @@ impl Engine {
 			status.offline = None;
 			status.last_synced = Some(synced);
 		});
+		// The changes are announced; their write-back to the database file comes after, off that path.
+		self.checkpoint();
 		Ok(())
+	}
+
+	fn checkpoint(&self) {
+		if let Err(error) = self.store.checkpoint() {
+			eprintln!("kite-sync: checkpoint failed: {error}");
+		}
 	}
 
 	fn first_sync(&mut self) -> Outcome<()> {

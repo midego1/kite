@@ -192,7 +192,8 @@ With an account, the app also records `launch_first_rows` (process start to the 
 8.3 ms); the headless benchmark adds `search_query` (the search thread's work for one keystroke: the fast query, and
 the app's own with its operators as `headless-app`, both 30 ms at p95; its first round, on a store just opened with
 cold caches, is recorded apart as `headless-app-first`) and `delta_apply` (200 changed messages written by the sync
-engine, budget 50 ms at p95).
+engine, budget 50 ms at p95; the WAL checkpoint the engine runs once the change is announced is in its detail as
+`checkpoint_ms`, not in the time).
 
 ## CI
 

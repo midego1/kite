@@ -10,7 +10,8 @@
 //! listed conversation's key and the first 60 rows, as the search thread does on each keystroke (PLAN.md 4.3); its
 //! first round on a connection opened for it, as the app's first queries are, is kind=headless-app-first.
 //! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
-//! written back, so the database ends as it was.
+//! written back, so the database ends as it was; after each, the WAL is checkpointed outside the measured time, as
+//! the engine does once it has announced a change (`checkpoint_ms` in the detail).
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
@@ -291,10 +292,19 @@ fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
 		for (batch, label) in [(&changed, "changed"), (&original, "restored")] {
 			let span = Span::begin();
 			let applied = writer.apply_summaries(batch, &targets, &pending).expect("apply");
+			let elapsed = span.elapsed_ms();
+			// The engine checkpoints once the change is announced (`Engine::sync`): its time is in the detail.
+			let checkpoint = Span::begin();
+			writer.checkpoint().expect("checkpoint");
 			log.record(
 				Metric::DeltaApply,
-				span.elapsed_ms(),
-				&format!("kind=headless;messages={};updated={};step={label}", batch.len(), applied.updated),
+				elapsed,
+				&format!(
+					"kind=headless;messages={};updated={};step={label};checkpoint_ms={:.1}",
+					batch.len(),
+					applied.updated,
+					checkpoint.elapsed_ms()
+				),
 			);
 		}
 	}

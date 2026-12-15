@@ -129,10 +129,25 @@ impl From<rusqlite::Error> for OpenError {
 	}
 }
 
+/// The WAL size (in 4 KB pages, so 32 MB) at which a commit checkpoints by itself. SQLite's default of 1,000 pages
+/// put a checkpoint, with its write-back and fsync, inside nearly every sync that changed a few hundred messages
+/// (about 700 pages for 200); the engine checkpoints after a sync and when it is idle instead (`Store::checkpoint`),
+/// and this stays as the bound for a long busy stretch (the first sync, backfill).
+pub const AUTO_CHECKPOINT_PAGES: i64 = 8192;
+
 impl Store {
+	/// Copies what the WAL holds into the database file without waiting for readers (a passive checkpoint): what a
+	/// reader still uses stays for the next one. The sync engine calls it after its changes were announced, so the
+	/// write-back and its fsync are never between a change on the server and the list showing it.
+	pub fn checkpoint(&self) -> Result<()> {
+		self.conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+		Ok(())
+	}
+
 	/// Opens (and for a writer, creates and migrates) the database with the spike's settings: WAL, a 64 MB page
 	/// cache, 256 MB of memory-mapped reads, temp tables in memory. Foreign keys are enforced, and a connection waits
-	/// up to five seconds for another one's write lock.
+	/// up to five seconds for another one's write lock. A writer checkpoints the WAL by itself only past
+	/// `AUTO_CHECKPOINT_PAGES`: the sync engine calls `checkpoint` once the UI has been told about its changes.
 	pub fn open(path: &Path, readonly: bool) -> std::result::Result<Store, OpenError> {
 		let flags = if readonly {
 			OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -154,6 +169,7 @@ impl Store {
 			}
 		} else {
 			conn.pragma_update(None, "synchronous", "NORMAL")?;
+			conn.pragma_update(None, "wal_autocheckpoint", AUTO_CHECKPOINT_PAGES)?;
 			// Switching a new file to WAL, and the first write transaction, can answer BUSY at once when another
 			// process opens it at the same moment (SQLite does not call the busy handler there): try again briefly.
 			retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL").map_err(OpenError::from))?;
@@ -503,6 +519,23 @@ mod tests {
 
 	fn keys(rows: &[ConversationRow]) -> Vec<i64> {
 		rows.iter().map(|row| row.key).collect()
+	}
+
+	#[test]
+	fn a_writer_leaves_the_checkpoint_to_the_engine_until_the_wal_is_large() {
+		let dir = TempDir::new("checkpoint");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		let pages: i64 = store.conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0)).expect("pragma");
+		assert_eq!(pages, AUTO_CHECKPOINT_PAGES);
+		store.set_sync_value("probe", "1").expect("write");
+		store.checkpoint().expect("checkpoint");
+		// (busy, frames in the WAL, frames written back): everything was written back.
+		let (log, written): (i64, i64) = store
+			.conn
+			.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| Ok((row.get(1)?, row.get(2)?)))
+			.expect("status");
+		assert!(log > 0);
+		assert_eq!(log, written);
 	}
 
 	#[test]

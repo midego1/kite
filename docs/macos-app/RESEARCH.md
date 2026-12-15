@@ -2,6 +2,8 @@
 
 Status: research and proposal, 7 December 2026. Nothing is built. No app code, no PRs. "Kite" is a working name throughout.
 
+> **Superseded in part (15 December 2026).** This is the background research the plan builds on: Mailflare's Mac app, the Kite API and the backend gaps are still current (re-checked at `e99e26da`). The stack recommendation below (native Swift) is not: after the A/B test of both spikes Michiel chose Rust + GPUI. The plan to build from is [PLAN.md](PLAN.md).
+
 The brief: a macOS app for Kite that is clearly better than Mailflare's Mac app, wears the new glass design (`docs/kite-inbox/` on `origin/docs/kite-inbox-plan`: `HANDOFF.md`, `DESIGN.md`, `PRODUCT.md`, `PLAN.md`, screenshots), and above all is **ultra fast**: instant launch, instant list scroll and thread open, instant search, offline reading.
 
 The short answer: a **native Swift app (SwiftUI shell, AppKit for the message list and window chrome) on a local SQLite store (GRDB, WAL, FTS5)**. The UI only ever reads the local database; a background sync engine talks to Kite over **JMAP**, which Kite already serves, once Kite gains a change log (`Email/changes`), token sign-in for apps (OAuth with PKCE, reusing the MCP authorization server) and a token-authenticated realtime stream. Distribution is direct download, Developer ID signed and notarized, updated with Sparkle. Sections 1 to 7 give the evidence and the details; the numbered open questions are in section 7.

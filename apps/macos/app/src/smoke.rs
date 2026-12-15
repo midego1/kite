@@ -404,7 +404,8 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 }
 
 /// The Agenda's part: opened straight from the shell (the seeded account has no session naming it, so the rail does
-/// not list it), its period moved with its keys, then mail again, [`CALENDAR_OPENS`] times.
+/// not list it, and no engine runs: it opens from the cache), its period moved with its keys, then mail again,
+/// [`CALENDAR_OPENS`] times.
 async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
 	let name = kite_core::calendar::NAME;
 	for _ in 0..CALENDAR_OPENS {

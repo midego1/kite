@@ -207,6 +207,14 @@ struct Running {
 	_power: Task<()>,
 }
 
+/// The cached account on screen before its engine runs (its sign-in is being resumed, or never is: the launch and
+/// search benchmarks): a module opens from the cache through it, its commands wait for the engine.
+struct Cached {
+	record: AccountRecord,
+	commands: std::sync::mpsc::Sender<SyncCommand>,
+	module_events: Entity<ModuleEvents>,
+}
+
 /// The window coming forward asks for a sync at most this often.
 const FOCUS_SYNC: Duration = Duration::from_secs(30);
 
@@ -267,6 +275,8 @@ pub struct Shell {
 	pub(crate) mail: Option<Entity<MailView>>,
 	/// Commands the mail view sent before its engine ran (shown from the cache while the sign-in is resumed).
 	early_commands: Option<std::sync::mpsc::Receiver<SyncCommand>>,
+	/// The account shown from its cache before its engine runs.
+	cached: Option<Cached>,
 	pub section: Section,
 	module_views: HashMap<&'static str, AnyView>,
 	/// The rail's module counts, read from the cache off the UI thread.
@@ -329,6 +339,7 @@ impl Shell {
 			_sign_in_events: None,
 			mail: None,
 			early_commands: None,
+			cached: None,
 			section: Section::Mail,
 			module_views: HashMap::new(),
 			module_counts: HashMap::new(),
@@ -364,6 +375,11 @@ impl Shell {
 		if first.database().exists() {
 			let (sender, receiver) = std::sync::mpsc::channel();
 			self.early_commands = Some(receiver);
+			self.cached = Some(Cached {
+				record: first.clone(),
+				commands: sender.clone(),
+				module_events: cx.new(|_| ModuleEvents),
+			});
 			self.open_mail(first.database(), sender, window, cx);
 		}
 		if self.options.autoquit {
@@ -471,9 +487,27 @@ impl Shell {
 			}
 			None => self.open_mail(account.database.clone(), account.sender(), window, cx),
 		}
+		// A module opened from the cache keeps its view (and the events it listens to); what it sends now reaches the
+		// engine through the cache's channel for as long as the view holds it.
+		let cached = self.cached.take().filter(|cached| cached.record.id == account.record.id);
 		if let Some(early) = self.early_commands.take() {
 			for command in early.try_iter() {
 				account.send(command);
+			}
+			if cached.is_some() && !self.module_views.is_empty() {
+				let engine = account.sender();
+				std::thread::Builder::new()
+					.name("kite-cached-commands".into())
+					.spawn(move || {
+						while let Ok(command) = early.recv() {
+							if engine.send(command).is_err() {
+								break;
+							}
+						}
+					})
+					.ok();
+			} else {
+				self.module_views.clear();
 			}
 		}
 		let event_task = cx.spawn_in(window, async move |this, cx| {
@@ -525,7 +559,10 @@ impl Shell {
 		});
 		self.sign_in = None;
 		self._sign_in_events = None;
-		let module_events = cx.new(|_| ModuleEvents);
+		let module_events = match cached {
+			Some(cached) => cached.module_events,
+			None => cx.new(|_| ModuleEvents),
+		};
 		self.hidden_modules.clear();
 		self.module_counts.clear();
 		self.running = Some(Running { account, module_events, _events: event_task, _power: power_task });
@@ -703,6 +740,7 @@ impl Shell {
 	fn close_views(&mut self, cx: &mut Context<Self>) {
 		self.mail = None;
 		self.early_commands = None;
+		self.cached = None;
 		self.module_views.clear();
 		self.section = Section::Mail;
 		cx.set_global(ActiveMail::of(None));
@@ -736,10 +774,15 @@ impl Shell {
 	/// the focus itself when shown and tells its sync whether it is on screen. Back to mail, the mail view takes it.
 	pub fn set_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
 		let previous = std::mem::replace(&mut self.section, section);
+		let events = self
+			.running
+			.as_ref()
+			.map(|running| running.module_events.clone())
+			.or_else(|| self.cached.as_ref().map(|cached| cached.module_events.clone()));
 		if previous != section
-			&& let Some(running) = &self.running
+			&& let Some(events) = events
 		{
-			running.module_events.update(cx, |_, cx| {
+			events.update(cx, |_, cx| {
 				if let Section::Module(id) = previous {
 					cx.emit(ModuleEvent::Hidden(id));
 				}
@@ -808,20 +851,31 @@ impl Shell {
 
 	/// Shows a module's view, building it the first time (`⌘2`, the rail).
 	pub fn show_module(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-		let Some(running) = &self.running else { return };
 		if self.hidden_modules.contains(id) {
 			return;
 		}
 		if !self.module_views.contains_key(id)
 			&& let Some(module) = modules::find(id)
 		{
-			let account = &running.account;
-			let host = ModuleHost {
-				record: account.record.clone(),
-				database: account.database.clone(),
-				credentials: account.credentials(),
-				commands: account.sender(),
-				events: running.module_events.clone(),
+			let host = if let Some(running) = &self.running {
+				let account = &running.account;
+				ModuleHost {
+					record: account.record.clone(),
+					database: account.database.clone(),
+					credentials: account.credentials(),
+					commands: account.sender(),
+					events: running.module_events.clone(),
+				}
+			} else if let Some(cached) = &self.cached {
+				ModuleHost {
+					record: cached.record.clone(),
+					database: cached.record.database(),
+					credentials: None,
+					commands: cached.commands.clone(),
+					events: cached.module_events.clone(),
+				}
+			} else {
+				return;
 			};
 			let view = (module.open)(&host, window, cx);
 			self.module_views.insert(id, view);

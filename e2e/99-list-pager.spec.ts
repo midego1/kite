@@ -189,19 +189,19 @@ test("in the glass list the label and the pager are one transparent line that ne
 	const scroller = column.locator("[data-density]");
 	await scroller.evaluate((el) => (el.scrollTop = 200));
 	await expect.poll(async () => (await row.boundingBox())!.y).toBeLessThan(barBox.y);
-	const stuck = await bar.evaluate((el) => {
-		const surface = getComputedStyle(el.querySelector("[data-list-bar-surface]")!);
-		return {
-			top: el.getBoundingClientRect().top - el.closest("[data-density]")!.getBoundingClientRect().top,
-			blur: surface.backdropFilter,
-			edge: surface.boxShadow,
-			fill: surface.backgroundColor,
-		};
-	});
-	expect(stuck.top).toBe(0);
-	expect(stuck.blur).toContain("blur");
-	expect(stuck.edge).not.toBe("none");
-	expect(stuck.fill).toBe("rgba(0, 0, 0, 0)");
+	// The scroll-state query applies a frame after the scroll, so the stuck surface is polled.
+	const surfaceOf = () =>
+		bar.evaluate((el) => {
+			const surface = getComputedStyle(el.querySelector("[data-list-bar-surface]")!);
+			return { blur: surface.backdropFilter, edge: surface.boxShadow, fill: surface.backgroundColor };
+		});
+	await expect.poll(async () => (await surfaceOf()).edge).not.toBe("none");
+	await expect.poll(async () => (await surfaceOf()).blur).toContain("blur");
+	expect((await surfaceOf()).fill).toBe("rgba(0, 0, 0, 0)");
+	const top = await bar.evaluate(
+		(el) => el.getBoundingClientRect().top - el.closest("[data-density]")!.getBoundingClientRect().top,
+	);
+	expect(top).toBe(0);
 	await shot(page, "glass-header-line-stuck");
 });
 
@@ -240,3 +240,22 @@ for (const design of ["glass", "classic"] as const) {
 		expect(labelBox.y + labelBox.height).toBeGreaterThan(barBox.y + barBox.height - 1);
 	});
 }
+
+// One page, one section: no pager, so the section label stands on its own row instead of being lost with it.
+test("a grouped list on one page, with no pager, still shows its Primary label", async ({ page }) => {
+	const api = await apiContext(STORAGE_STATE);
+	const token = uniqueToken();
+	await deliverMany(api, `Single page ${token}`, 3);
+	await api.dispose();
+	await suppressMailboxTour(page);
+	await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+	await page.setViewportSize({ width: 1280, height: 800 });
+	for (const design of ["glass", "classic"]) {
+		await page.goto(`/inbox?inbox=${design}&view=list&q=${encodeURIComponent(`Single page ${token}`)}`);
+		const list = page.getByRole("list", { name: "Inbox" });
+		await expect(list.locator("[data-message-row]")).toHaveCount(3, { timeout: 60_000 });
+		await settled(page);
+		await expect(next(page)).toHaveCount(0);
+		await expect(list.getByText("Primary", { exact: true })).toBeVisible();
+	}
+});

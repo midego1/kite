@@ -649,7 +649,7 @@ export function MessageFolderPage({
 						<ListSectionLabel
 							key={`section-${section.key}`}
 							section={section}
-							withPager={index === 0 && joinedLabel !== undefined}
+							withPager={index === 0 && paged && joinedLabel !== undefined}
 						/>,
 						...section.messages.map((message) => (
 							<MessageListRow

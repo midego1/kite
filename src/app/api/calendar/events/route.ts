@@ -39,7 +39,7 @@ export const GET = withModule("calendar", async (request, { checkUser }) => {
 
 export const POST = withModule("calendar", async function POST(request, { checkAuth }) {
 	const env = getEnv();
-	const { user, key, error } = await checkAuth(authorizeCalendarRequest(env, request, "calendar:write"));
+	const { user, key, app, error } = await checkAuth(authorizeCalendarRequest(env, request, "calendar:write"));
 	if (error) return error;
 	const input = (await request.json()) as CalendarEventInput;
 	const startsAt = new Date(input.startsAt);
@@ -54,7 +54,7 @@ export const POST = withModule("calendar", async function POST(request, { checkA
 		.map((email) => email.trim())
 		.filter((email) => /^\S+@\S+\.\S+$/.test(email));
 	const invitationMailbox = attendees.length ? input.mailboxId : undefined;
-	if (invitationMailbox && !calendarKeyCanSendInvitations(key, invitationMailbox))
+	if (invitationMailbox && !calendarKeyCanSendInvitations({ key, app }, invitationMailbox))
 		return NextResponse.json(
 			{ error: "Sending invitations requires mail send permission for this mailbox" },
 			{ status: 403 },

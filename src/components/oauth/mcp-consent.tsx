@@ -6,14 +6,15 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { mcpScopeOption, scopesNeedMailboxes } from "@/components/settings/api-keys-settings-utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { appScopeOption } from "./app-scope-utils";
+import { appScopeOption, toggledAppScope } from "./app-scope-utils";
 import type { McpConsentDetails } from "./mcp-consent-types";
 import { decideConsent, loadConsent, toggled } from "./mcp-consent-utils";
 
 /**
  * The consent screen of an app signing in with OAuth: who asks, where the browser goes back to, and what to grant.
  * An MCP client gets the permissions and mailboxes to choose, of which only reading is ticked. A native mail app
- * (`resource` `app`) signs in to all the mail the person can open, with what it asked for ticked and reading required.
+ * (`resource` `app`) signs in to all the mail the person can open, with what it asked for ticked and reading required;
+ * ticking a calendar or Drive write scope ticks its read scope, and clearing a read scope clears its write scope.
  * Nothing is granted until **Allow**.
  */
 export function McpConsent({ query }: { query: string }) {
@@ -95,8 +96,9 @@ export function McpConsent({ query }: { query: string }) {
 			description={
 				isApp ? (
 					<>
-						The app will reach all the mail you can open in Kite, with the permissions you choose. It returns to{" "}
-						{details.client.nativeApp ? <>the app {returnsTo}</> : returnsTo} on this device.
+						The app will reach all the mail you can open in Kite, and your calendar and files if you allow them, with
+						the permissions you choose. It returns to {details.client.nativeApp ? <>the app {returnsTo}</> : returnsTo}{" "}
+						on this device.
 					</>
 				) : (
 					<>The app will act as you through MCP with the permissions you choose. It returns to {returnsTo}.</>
@@ -116,7 +118,13 @@ export function McpConsent({ query }: { query: string }) {
 								<Checkbox
 									checked={scopes.includes(scope)}
 									disabled={busy || required.includes(scope)}
-									onChange={(event) => setScopes((current) => toggled(current, scope, event.target.checked))}
+									onChange={(event) =>
+										setScopes((current) =>
+											isApp
+												? toggledAppScope(current, scope, event.target.checked)
+												: toggled(current, scope, event.target.checked),
+										)
+									}
 								/>
 								<span>
 									<strong>{option.label}</strong>

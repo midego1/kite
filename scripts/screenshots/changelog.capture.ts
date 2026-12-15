@@ -8,7 +8,14 @@ import { useFakeProvider as connectFakeProvider } from "../../e2e/support/agent"
 import { createFolder, createLink, uploadFile } from "../../e2e/support/drive";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import type { FakeModel } from "../../e2e/support/fake-model-types";
-import { apiContext, confirmIdentity, deliverInbound, postInbound, waitForMessage } from "../../e2e/support/helpers";
+import {
+	apiContext,
+	confirmIdentity,
+	deliverInbound,
+	postInbound,
+	waitForMessage,
+	waitForStartupScreen,
+} from "../../e2e/support/helpers";
 import { turnScreenerOff } from "../../e2e/support/screener";
 import { chooseOption } from "../../e2e/support/select";
 import { addVirtualAuthenticator } from "../../e2e/support/passkeys";
@@ -871,6 +878,21 @@ const SHOTS: Shot[] = [
 			const { query } = await demoAppAuthorization("Kite for Mac");
 			await page.goto(`/oauth/authorize?${query}`);
 			await expect(page.getByRole("heading", { name: "Sign in to Kite in Kite for Mac?" })).toBeVisible();
+			return page.locator("main");
+		},
+	},
+	{
+		// App sign-in with Calendar and Drive (B8): the consent screen with all seven permissions, the new ones in view.
+		name: "2026-12-15-app-scopes-calendar-drive-light",
+		viewport: { width: 1280, height: 1200 },
+		open: async (page) => {
+			const { query } = await demoAppAuthorization("Kite for Mac");
+			await page.goto(`/oauth/authorize?${query}`);
+			const heading = page.getByRole("heading", { name: "Sign in to Kite in Kite for Mac?" });
+			await expect(heading).toBeVisible();
+			await expect(page.getByRole("checkbox", { name: /^Add, change and share files/ })).toBeChecked();
+			// The startup screen lies over the page until it has faded.
+			await waitForStartupScreen(page);
 			return page.locator("main");
 		},
 	},

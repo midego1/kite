@@ -45,21 +45,66 @@ export const OAUTH_CLIENT_ID_PREFIX = "mcpc_";
 export const OAUTH_DEFAULT_SCOPE = "mcp:read";
 
 /**
- * The scopes of the app resource (`/app`): what a native mail app such as Kite for macOS may do through JMAP and the
- * few REST routes that take an app token. Reading is part of every app grant.
+ * The scopes of the app resource (`/app`): what a native app such as Kite for macOS may do through JMAP and the few
+ * REST routes that take an app token (mail, and the Calendar and Drive modules). Reading mail is part of every app
+ * grant, and each write scope needs its read scope (`APP_OAUTH_READ_FOR_WRITE`).
  */
-export const APP_OAUTH_SCOPES = ["mail:read", "mail:organize", "mail:send"] as const;
+export const APP_OAUTH_SCOPES = [
+	"mail:read",
+	"mail:organize",
+	"mail:send",
+	"calendar:read",
+	"calendar:write",
+	"drive:read",
+	"drive:write",
+] as const;
 export type AppOAuthScope = (typeof APP_OAUTH_SCOPES)[number];
 export const APP_OAUTH_READ_SCOPE: AppOAuthScope = "mail:read";
+/**
+ * @public Exercised by the unit tests (the consent screen keeps an equal copy). The read scope a module's write scope
+ * implies: writing to a calendar or a drive one cannot read means nothing.
+ */
+export const APP_OAUTH_READ_FOR_WRITE: Readonly<Partial<Record<AppOAuthScope, AppOAuthScope>>> = {
+	"calendar:write": "calendar:read",
+	"drive:write": "drive:read",
+};
 
 /** @public Exercised by the unit tests. Whether `value` is one of the app scopes. */
 export function isAppOAuthScope(value: unknown): value is AppOAuthScope {
 	return typeof value === "string" && (APP_OAUTH_SCOPES as readonly string[]).includes(value);
 }
 
-/** @public Exercised by the unit tests. Scopes an app grant may hold: app scopes only, reading among them. */
+/** @public Exercised by the unit tests. The first write scope in `scopes` whose read scope is missing, as `[write, read]`. */
+export function missingAppReadScope(scopes: readonly string[]): [AppOAuthScope, AppOAuthScope] | null {
+	for (const scope of scopes) {
+		const read = isAppOAuthScope(scope) ? APP_OAUTH_READ_FOR_WRITE[scope] : undefined;
+		if (read && !scopes.includes(read)) return [scope as AppOAuthScope, read];
+	}
+	return null;
+}
+
+/**
+ * @public Exercised by the unit tests. Scopes an app grant may hold: app scopes only, reading mail among them, and
+ * the read scope of every write scope.
+ */
 export function isAppScopeSet(scopes: readonly string[]): boolean {
-	return scopes.length > 0 && scopes.every(isAppOAuthScope) && scopes.includes(APP_OAUTH_READ_SCOPE);
+	return (
+		scopes.length > 0 &&
+		scopes.every(isAppOAuthScope) &&
+		scopes.includes(APP_OAUTH_READ_SCOPE) &&
+		!missingAppReadScope(scopes)
+	);
+}
+
+/**
+ * Why an app's requested scopes could never be allowed, or null. Reading mail is part of every app sign-in (the consent
+ * screen cannot leave it out), and a write scope needs its read scope, so such a request could only show a screen that
+ * can never be allowed: the app hears it at once instead (RFC 6749 §4.1.2.1).
+ */
+function appScopeRequestProblem(scopes: readonly string[]): string | null {
+	if (!scopes.includes(APP_OAUTH_READ_SCOPE)) return `An app sign-in always includes ${APP_OAUTH_READ_SCOPE}`;
+	const unread = missingAppReadScope(scopes);
+	return unread ? `${unread[0]} needs ${unread[1]}` : null;
 }
 
 /** Which protected resource a token is for: the MCP endpoint, or Kite's own apps (JMAP and a few REST routes). */
@@ -478,10 +523,8 @@ export function checkAuthorizationRequest(
 		return fail("invalid_target", "resource must be this server's MCP endpoint or its app resource");
 	const scopes = offeredScopes(parseScopeParam(params.get("scope")), supportedScopes);
 	if (!scopes.length) return fail("invalid_scope", "None of the requested scopes is supported");
-	// Reading is part of every app sign-in (the consent screen cannot leave it out), so a request without it could only
-	// show a screen that can never be allowed: the app hears it now instead (RFC 6749 §4.1.2.1).
-	if (kind === "app" && !scopes.includes(APP_OAUTH_READ_SCOPE))
-		return fail("invalid_scope", `An app sign-in always includes ${APP_OAUTH_READ_SCOPE}`);
+	const scopeProblem = kind === "app" ? appScopeRequestProblem(scopes) : null;
+	if (scopeProblem) return fail("invalid_scope", scopeProblem);
 	return {
 		kind: "ok",
 		request: {

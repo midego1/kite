@@ -8,7 +8,7 @@ import { withModule } from "@/lib/modules/route-guard";
 const MAX_QUERY_LENGTH = 200;
 
 export const GET = withModule("drive", async (request, { checkAuth }) => {
-	const { env, user, error } = await checkAuth(requireDriveUser(request));
+	const { env, user, error } = await checkAuth(requireDriveUser(request, { scope: "drive:read" }));
 	if (error) return error;
 	const search = new URL(request.url).searchParams;
 	const view = parseDriveView(search.get("view"));

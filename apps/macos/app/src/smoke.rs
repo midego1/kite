@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Keystroke, Window};
+use gpui::{App, Context, Keystroke, Window};
 use kite_core::timing::TimingLog;
 
 use crate::shell::{AppState, Shell, theme};
@@ -20,7 +20,9 @@ pub struct Smoke {
 }
 
 impl Smoke {
-	pub fn start(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+	/// Starts the run. Called while the shell is being updated, so the keys are pressed from a deferred callback:
+	/// a dispatched key reaches the shell's own listeners, and GPUI refuses to update an entity twice at once.
+	pub fn start(_shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 		cx.spawn(async move |_, cx| {
 			cx.background_executor().timer(WATCHDOG).await;
 			eprintln!("[kite] smoke: timed out after {} s", WATCHDOG.as_secs());
@@ -28,12 +30,25 @@ impl Smoke {
 		})
 		.detach();
 
+		let shell = cx.entity();
+		window.defer(cx, move |window, cx| {
+			let keys = check_keys(window, cx);
+			shell.update(cx, |shell, cx| Smoke::continue_with(keys, shell, window, cx));
+		});
+	}
+
+	fn continue_with(
+		keys: Result<String, String>,
+		shell: &mut Shell,
+		#[cfg_attr(not(target_os = "macos"), allow(unused_variables))] window: &mut Window,
+		cx: &mut Context<Shell>,
+	) {
+		#[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
 		let mut smoke = Smoke {
-			results: Vec::new(),
+			results: vec![("keys", keys)],
 			#[cfg(target_os = "macos")]
 			web: None,
 		};
-		smoke.results.push(("keys", check_keys(window, cx)));
 
 		#[cfg(target_os = "macos")]
 		{
@@ -66,11 +81,13 @@ impl Smoke {
 
 /// "Switch Light and Dark" is bound to ⇧⌘L by the registry: pressing it must flip the theme, and pressing it again
 /// must flip it back.
-fn check_keys(window: &mut Window, cx: &mut Context<Shell>) -> Result<String, String> {
+fn check_keys(window: &mut Window, cx: &mut App) -> Result<String, String> {
 	let key = crate::commands::find("view.toggle_appearance").and_then(|command| command.key).ok_or("no key")?;
 	let keystroke = Keystroke::parse(key).map_err(|error| format!("{key} does not parse: {error:?}"))?;
 	let before = theme(window, cx).appearance;
-	window.dispatch_keystroke(keystroke.clone(), cx);
+	if !window.dispatch_keystroke(keystroke.clone(), cx) {
+		return Err(format!("{key} was not handled"));
+	}
 	let flipped = theme(window, cx).appearance;
 	window.dispatch_keystroke(keystroke, cx);
 	let back = theme(window, cx).appearance;

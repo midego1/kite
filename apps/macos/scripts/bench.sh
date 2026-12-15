@@ -17,9 +17,12 @@
 #                                            FILE-base.csv)
 #   scripts/bench.sh --no-build              launch the dist/Kite.app that is there (also implied by --app)
 #   scripts/bench.sh --search                the search instead of the launch: on an account of 100,000 messages,
-#                                            the app types the benchmark's queries a keystroke at a time
-#                                            (KITE_BENCH_SEARCH=1), --runs times (default 3), and the table shows
-#                                            search_keystroke: the key to the frame with its results (budget 30 ms)
+#                                            the app types the benchmark's queries a keystroke at a time and then
+#                                            opens the command palette (KITE_BENCH_SEARCH=1), --runs times (default
+#                                            3); it prints the table, where the time of a keystroke goes, and the
+#                                            verdict: search_keystroke, the key to the frame with its results, at
+#                                            p95 against 30 ms (PLAN.md 5.4, decision 1), and the palette's frames
+#                                            against 8.3 ms. With --enforce it exits 1 when one is over.
 #
 # Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. Every launch
 # opens the same seeded account (kite-seed --account: 5,000 messages in its cache, no sign-in), so it records the
@@ -138,9 +141,22 @@ if [ "$SEARCH" = 1 ]; then
 	fi
 	echo
 	echo "search_keystroke: from a key typed into the search field to the frame that lists its results, on 100,000"
-	echo "messages (the query alone is search_query in kite-bench-core)."
-	"$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"}
-	exit 0
+	echo "messages. palette_open and palette_filter: the command palette's first frame, and each filtering key's."
+	status=0
+	"$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"} | tee "$WORK/report.txt" || status=$?
+	echo
+	echo "Where a keystroke's time goes (query_ms: the query on the search thread; ready_ms: the key to the results on"
+	echo "the UI thread, before the frame):"
+	for part in query_ms ready_ms; do
+		grep ',search_keystroke,' "$LOG" | sed -n "s/.*;$part=\([0-9.]*\).*/\1/p" | sort -g |
+			awk -v part="$part" '{ v[NR] = $1 } END { if (NR) printf "  %s: n %d, p50 %.1f, p95 %.1f, worst %.1f\n", part, NR, v[int((NR + 1) * 0.5)], v[int(NR * 0.95 + 0.999)], v[NR] }'
+	done
+	echo
+	echo "Verdict (PLAN.md 5.4, decision 1: the key to its results within 30 ms at p95 on a Mac; the palette within"
+	echo "a frame at 120 Hz; a VM's frames say nothing of a Mac's, so kind=vm is information):"
+	grep -E '^\| (search_keystroke|palette_open|palette_filter) ' "$WORK/report.txt" |
+		awk -F'|' '{ for (i = 2; i <= NF; i++) gsub(/^ +| +$/, "", $i); printf "  %s: p95 %s ms, budget %s: %s\n", $2, $5, $7, $8 }'
+	exit "$status"
 fi
 
 echo "Warm-up launch (not recorded)"

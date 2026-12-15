@@ -7,7 +7,8 @@
 //! The search is the fast query (newest matches first, words of two letters or more), which phase 2 builds on;
 //! `--ranked` also runs the spikes' bm25-ranked query for comparison (kind=headless-ranked, information only).
 //! Then the app's own search (`kite_core::search::run`, kind=headless-app): the query with its operators, every
-//! listed conversation's key and the first 60 rows, as the search thread does on each keystroke (PLAN.md 4.3).
+//! listed conversation's key and the first 60 rows, as the search thread does on each keystroke (PLAN.md 4.3); its
+//! first round on a connection opened for it, as the app's first queries are, is kind=headless-app-first.
 //! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
 //! written back, so the database ends as it was.
 //! `--enforce` exits 1 when a row of this run is over its budget.
@@ -158,8 +159,18 @@ fn main() {
 		}
 	}
 
-	// The app's search: the same keystrokes and the operators, through the search thread's one call.
-	for _ in 0..rounds {
+	// The app's search: the same keystrokes and the operators, through the search thread's one call. The first round
+	// runs on a connection of its own, opened for it, as the search thread's first queries do: nothing compiled yet
+	// and SQLite's page cache empty (the OS keeps the file's pages, as it does for the app right after a sync). It is
+	// its own kind, so the warm rounds after it do not average it away.
+	for round in 0..=rounds {
+		let fresh;
+		let (store, kind) = if round == 0 {
+			fresh = Store::open(&path, true).expect("open");
+			(&fresh, "headless-app-first")
+		} else {
+			(&store, "headless-app")
+		};
 		for query in QUERIES.iter().chain(&OPERATOR_QUERIES) {
 			let mut typed = String::new();
 			for character in query.chars() {
@@ -175,12 +186,12 @@ fn main() {
 					extra_ids: Vec::new(),
 				};
 				let span = Span::begin();
-				let results = search::run(&store, &request).expect("search");
+				let results = search::run(store, &request).expect("search");
 				log.record(
 					Metric::SearchQuery,
 					span.elapsed_ms(),
 					&format!(
-						"kind=headless-app;hits={};rows={};chars={};q={}",
+						"kind={kind};hits={};rows={};chars={};q={}",
 						results.keys.len(),
 						results.rows.len(),
 						typed.trim().chars().count(),

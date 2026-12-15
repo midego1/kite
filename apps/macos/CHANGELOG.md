@@ -36,3 +36,11 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - After a change in a large mailbox, the app checks its older mail in batches instead of all at once.
 - Signing in again right after signing out waits until the previous account has fully stopped.
 - The example module is off unless asked for (debug builds only).
+- A search with more matches than it lists shows the newest mail, by the date it arrived. The app updates its copy of
+  your mail once to keep it in that order.
+- Searching for unread or starred mail with words is faster, and so is writing a batch of changes from Kite.
+- Kite's own results for from: and subject: are filtered like the Mac's, so a search for "anna" no longer adds mail
+  from Joanna.
+- Typing with an input method (such as Japanese) searches when you confirm the text, not for every mark.
+- With one letter left in the search, the earlier results are dimmed and the app asks for one more letter.
+- After a change, all of your folders are checked again together, so the check ends sooner.

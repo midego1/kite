@@ -312,10 +312,13 @@ const BENCH_QUERIES: [&str; 8] = [
 ];
 /// The pause between two keystrokes of the search benchmark: a quick typist's.
 const KEYSTROKE_GAP: Duration = Duration::from_millis(150);
+/// How often the search benchmark opens the palette and types into it, after the queries.
+const PALETTE_OPENS: usize = 10;
 
 /// `KITE_BENCH_SEARCH=1` (`scripts/bench.sh --search`): once the first rows are listed, types each of
 /// [`BENCH_QUERIES`] into the search field as a person would, so every keystroke records `search_keystroke` (from
-/// the key to the frame that shows its results), clears the field between queries, and quits.
+/// the key to the frame that shows its results), clears the field between queries, then opens the command palette
+/// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
 	cx.spawn_in(window, async move |shell, cx| {
 		let outcome = run_search_bench(&shell, cx).await;
@@ -369,6 +372,26 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 			(!mail.searching() && mail.search_text().is_empty()).then_some(())
 		})
 		.await?;
+		cx.background_executor().timer(KEYSTROKE_GAP).await;
+	}
+	// The palette, opened as often: its first frame (palette_open) and each filtering keystroke's (palette_filter),
+	// which a Mac holds to one frame at 120 Hz.
+	let palette =
+		crate::commands::find("view.command_palette").and_then(|command| command.key).ok_or("no palette key")?;
+	for _ in 0..PALETTE_OPENS {
+		press(cx, &[palette])?;
+		wait_for(shell, cx, "the palette opening", |shell, _, _| shell.palette.is_some().then_some(())).await?;
+		settle(cx).await;
+		for key in ["g", "o"] {
+			type_keys(cx, &[key]).await.map_err(|error| format!("typing into the palette: {error}"))?;
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+		wait_for(shell, cx, "the palette filtering", |shell, _, cx| {
+			(shell.palette.as_ref()?.read(cx).query(cx) == "go").then_some(())
+		})
+		.await?;
+		press(cx, &["escape"])?;
+		wait_for(shell, cx, "Escape closing the palette", |shell, _, _| shell.palette.is_none().then_some(())).await?;
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	Ok(())

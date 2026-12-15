@@ -145,6 +145,7 @@ jobs:
         env:
           KITE_QUIET: "1"
         run: |
+          set -o pipefail
           export KITE_BENCH_DIR="$RUNNER_TEMP/bench"
           cargo build --release --locked -p kite-bench
           target/release/kite-seed --count 100000
@@ -260,18 +261,26 @@ jobs:
           if [ -n "$BASE_APP" ]; then compare=(--compare "$BASE_APP" --base-seed "$BASE_SEED"); fi
           scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
             | tee "$RUNNER_TEMP/launch.txt"
-      # Typing the benchmark's queries into the app on 100,000 messages: search_keystroke, the key to the frame that
-      # lists its results. Information on a VM (kind=vm has no budget); the query itself is held to 30 ms by the
-      # headless benchmark above, and the whole keystroke by bench.sh --search on a Mac.
+      # Typing the benchmark's queries into the app on 100,000 messages, then the palette: search_keystroke, the key
+      # to the frame that lists its results, and the palette's frames. Information on a VM (kind=vm has no budget:
+      # its window draws only on input, so bench.sh also prints where a keystroke's time goes, the query on the
+      # search thread and the key to the results on the UI thread). The query is held to 30 ms by the headless
+      # benchmark (Linux, above), the whole keystroke and the palette by bench.sh --search on a Mac.
       - name: Search benchmark (100,000 messages)
         run: |
           set -o pipefail
           scripts/bench.sh --no-build --search --kind vm --log "$RUNNER_TEMP/search.csv" | tee "$RUNNER_TEMP/search.txt"
-          # The VM's window draws only on input, so the key to the results on the UI thread (ready_ms) is the part
-          # that says something here.
-          grep ',search_keystroke,' "$RUNNER_TEMP/search.csv" | sed -n 's/.*ready_ms=\([0-9.]*\).*/\1/p' | sort -g \
-            | awk '{ v[NR] = $1 } END { if (NR) printf "ready_ms (key to results on the UI thread): n %d, p50 %.1f, p95 %.1f, worst %.1f\n", NR, v[int((NR + 1) * 0.5)], v[int(NR * 0.95 + 0.999)], v[NR] }' \
-            | tee -a "$RUNNER_TEMP/search.txt"
+      # The same headless benchmark as on Linux, on this VM: how much slower the VM runs the very same queries,
+      # without the app, its window or its threads. Information only.
+      - name: Headless benchmark on the VM (100,000 messages)
+        env:
+          KITE_QUIET: "1"
+        run: |
+          set -o pipefail
+          export KITE_BENCH_DIR="$RUNNER_TEMP/bench-vm"
+          cargo build --release --locked --quiet -p kite-bench --bin kite-seed --bin kite-bench-core
+          target/release/kite-seed --count 100000 >/dev/null
+          target/release/kite-bench-core | tee "$RUNNER_TEMP/headless.txt"
       - name: Summarize the smoke run, the launch and the search
         if: always()
         run: |
@@ -279,7 +288,7 @@ jobs:
             echo "### Kite.app on a GitHub macOS VM"
             echo
             echo "A VM has no real GPU and a virtual 60 Hz display, so these timings vary more than on a Mac."
-            for part in Smoke Launch Search; do
+            for part in Smoke Launch Search Headless; do
               file="$RUNNER_TEMP/$(echo "$part" | tr '[:upper:]' '[:lower:]').txt"
               if [ -f "$file" ]; then
                 echo

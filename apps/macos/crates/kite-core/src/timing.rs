@@ -112,8 +112,16 @@ impl Metric {
 	pub fn budget_for(self, kind: Option<&str>) -> Option<f64> {
 		match (self, kind) {
 			(Metric::LaunchFirstFrame | Metric::LaunchFirstRows, Some("warm" | "ci")) => Some(150.0),
-			// A frame on a VM says nothing of a Mac's (no real GPU): its keystroke-to-frame times are information.
-			(Metric::LaunchFirstFrame | Metric::LaunchFirstRows | Metric::SearchKeystroke, Some("vm")) => None,
+			// A frame on a VM says nothing of a Mac's (no real GPU, and a window that is not visible draws only on
+			// input): its keystroke-to-frame and palette times are information.
+			(
+				Metric::LaunchFirstFrame
+				| Metric::LaunchFirstRows
+				| Metric::SearchKeystroke
+				| Metric::PaletteOpen
+				| Metric::PaletteFilter,
+				Some("vm"),
+			) => None,
 			_ => self.budget_ms(),
 		}
 	}
@@ -277,6 +285,8 @@ mod tests {
 		assert_eq!(Metric::LaunchFirstFrame.budget_for(Some("vm")), None);
 		assert_eq!(Metric::SearchKeystroke.budget_for(Some("vm")), None);
 		assert_eq!(Metric::SearchKeystroke.budget_for(Some("warm")), Some(30.0));
+		assert_eq!(Metric::PaletteOpen.budget_for(Some("vm")), None);
+		assert_eq!(Metric::PaletteFilter.budget_for(Some("warm")), Some(8.3));
 		assert_eq!(Metric::SearchQuery.budget_for(Some("headless")), Some(30.0));
 		assert_eq!(Metric::DbOpen.budget_for(None), None);
 	}

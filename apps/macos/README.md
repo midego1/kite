@@ -164,9 +164,12 @@ scripts/bench.sh --search --enforce             # search instead: types queries 
 `--search` seeds an account of 100,000 messages and has the app type the benchmark's queries into its search field,
 one keystroke every 150 ms (`KITE_BENCH_SEARCH=1`), three times: `search_keystroke` is the time from a key to the
 frame that lists its results. Its detail adds `query_ms` (the search thread) and `ready_ms` (the key to the
-results listed on the UI thread). On CI's VM the window is not visible, so it has no display link and draws only when
-input arrives: its `search_keystroke` there is about the 150 ms between keys, and `ready_ms` is the part that says
-something.
+results listed on the UI thread). When the run ends it prints p50, p95 and the worst of both, then the verdict that
+PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, and `palette_open` and
+`palette_filter` (the run also opens the palette ten times and types into it) against one frame, 8.3 ms. On a Mac
+that one command is the whole check; with `--enforce` it exits 1 over budget. On CI's VM the window is not visible,
+so it has no display link and draws only when input arrives: its `search_keystroke` there is about the 150 ms
+between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
 
 The UI-free half runs on any OS:
 
@@ -187,8 +190,9 @@ palette; exits with the result).
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,
 8.3 ms); the headless benchmark adds `search_query` (the search thread's work for one keystroke: the fast query, and
-the app's own with its operators as `headless-app`, both 30 ms at p95) and `delta_apply` (200 changed messages written by the
-sync engine, budget 50 ms at p95).
+the app's own with its operators as `headless-app`, both 30 ms at p95; its first round, on a store just opened with
+cold caches, is recorded apart as `headless-app-first`) and `delta_apply` (200 changed messages written by the sync
+engine, budget 50 ms at p95).
 
 ## CI
 
@@ -204,8 +208,10 @@ only then do the two heavy jobs run, and otherwise the gate passes without them:
    benchmark on 100,000 messages with hard budgets.
 2. **Build and smoke, on a GitHub macOS VM:** a release build with precompiled shaders, every test (the Keychain
    ones included), `Kite.app` bundled and signed ad hoc, the smoke run, this build's launch against `main`'s on
-   the same VM (fails on a regression of more than 25 %), and the search benchmark on 100,000 messages (information
-   there: `kind=vm` has no budget), with the tables in the step summary.
+   the same VM (fails on a regression of more than 25 %), the search benchmark on 100,000 messages (information
+   there: `kind=vm` has no budget), and the headless benchmark on the VM as well, without budgets, so its
+   `search_query` can be read beside Linux's: the same query on the same seed, the difference is the VM's disk and
+   CPU, not the app. The tables go in the step summary.
 
 A VM has no real GPU: an empty Kite took 270 to 690 ms (p50 to p95 across runs) to its first frame there, so its launch is recorded as
 `kind=vm` without a budget, together with the steps before the first frame (`launch_main`, `launch_app`,

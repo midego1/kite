@@ -2,30 +2,13 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { BellOff, Blocks, LogIn, LogOut } from "lucide-react";
-import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
-import { APP_SIGNED_OUT_ACTION } from "@/lib/mcp/oauth/audit-actions";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-	describeAgentProviderActivity,
-	describeAppActivity,
-	describeModuleActivity,
-	fetchActivity,
-	formatActivityDate,
-	getActivityLabel,
-	getActivityMetadata,
-	describeUnsubscribeActivity,
-	isDevicelessActivity,
-	isModuleActivity,
-} from "./utils";
+import { fetchActivity, formatActivityDate, getActivityMetadata } from "./utils";
 import { TABLE_HEAD_CLASS } from "@/components/ui/page-utils";
 import { PageHeader } from "@/components/ui/page";
 
-function activityIcon(action: string) {
-	if (isModuleActivity(action)) return Blocks;
-	if (action === UNSUBSCRIBE_ONE_CLICK_ACTION) return BellOff;
-	return action === "auth.logout" || action === APP_SIGNED_OUT_ACTION ? LogOut : LogIn;
-}
+const ACTIVITY_ICONS = { module: Blocks, unsubscribe: BellOff, signIn: LogIn, signOut: LogOut };
 
 export default function ActivityPage() {
 	const activity = useQuery({
@@ -87,19 +70,14 @@ export default function ActivityPage() {
 						)}
 						{(activity.data ?? []).map((log) => {
 							const metadata = getActivityMetadata(log);
-							const deviceless = isDevicelessActivity(log.action);
-							const summary =
-								describeModuleActivity(log, metadata) ??
-								describeAgentProviderActivity(log, metadata) ??
-								describeAppActivity(log, metadata) ??
-								describeUnsubscribeActivity(log, metadata);
-							const Icon = activityIcon(log.action);
+							const { deviceless, summary } = log;
+							const Icon = ACTIVITY_ICONS[log.icon] ?? LogIn;
 							return (
 								<tr key={log.id} className="align-top hover:bg-neutral-50/70">
 									<td className="px-5 py-4">
 										<Badge variant="outline" className="gap-1">
 											<Icon className="h-3 w-3" />
-											{getActivityLabel(log.action)}
+											{log.label}
 										</Badge>
 									</td>
 									<td className="px-5 py-4">

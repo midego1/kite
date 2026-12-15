@@ -9,6 +9,7 @@ import { TELEMETRY_AUDIT_ACTIONS } from "@/lib/telemetry/telemetry-utils";
 import { AGENT_PROVIDER_AUDIT_ACTIONS } from "@/lib/agent/provider-constants";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 import { APP_SIGNED_IN_ACTION, APP_SIGNED_OUT_ACTION } from "@/lib/mcp/oauth/audit-actions";
+import { describeActivity } from "@/lib/auth/activity-rows";
 
 export async function GET(request: Request) {
 	const access = await authorizeActivityRead(request);
@@ -45,5 +46,5 @@ export async function GET(request: Request) {
 		.orderBy(desc(auditLogs.createdAt))
 		.limit(limit);
 
-	return NextResponse.json({ activities: rows });
+	return NextResponse.json({ activities: rows.map((row) => ({ ...row, ...describeActivity(row) })) });
 }

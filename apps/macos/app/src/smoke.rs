@@ -16,7 +16,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, EntityInputHandler as _, Keystroke, WeakEntity, Window};
 use kite_core::models::{Folder, ListKind};
 use kite_core::timing::TimingLog;
 
@@ -238,7 +238,42 @@ async fn check_search(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 		(!mail.searching() && mail.search_text().is_empty() && !mail.search_focused(window, cx)).then_some(())
 	})
 	.await?;
-	Ok(format!("\"launch\" listed {} conversation(s), first \"{}\", after {ms:.0} ms", found.0, found.1))
+	// Text an input method is composing is not searched; once it is committed, it is.
+	let field = shell
+		.update(cx, |shell, cx| shell.mail.as_ref().map(|mail| mail.read(cx).search_field()))
+		.map_err(|error| error.to_string())?
+		.ok_or("no mail view")?;
+	field
+		.update_in(cx, |field, window, cx| field.replace_and_mark_text_in_range(None, "kite", None, window, cx))
+		.map_err(|error| error.to_string())?;
+	settle(cx).await;
+	let (text, searching) = shell
+		.update(cx, |shell, cx| {
+			shell.mail.as_ref().map(|mail| (mail.read(cx).search_text().to_string(), mail.read(cx).searching()))
+		})
+		.map_err(|error| error.to_string())?
+		.ok_or("no mail view")?;
+	if !text.is_empty() || searching {
+		return Err(format!("marked text was searched: {text:?}"));
+	}
+	field.update_in(cx, |field, window, cx| field.unmark_text(window, cx)).map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the committed text being searched", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.searching() && mail.search_text() == "kite").then_some(())
+	})
+	.await?;
+	field
+		.update_in(cx, |field, window, cx| field.replace_text_in_range(Some(0..4), "", window, cx))
+		.map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the emptied field ending the search", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(!mail.searching() && mail.search_text().is_empty()).then_some(())
+	})
+	.await?;
+	Ok(format!(
+		"\"launch\" listed {} conversation(s), first \"{}\", after {ms:.0} ms; marked text waited for its commit",
+		found.0, found.1
+	))
 }
 
 async fn check_palette(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {

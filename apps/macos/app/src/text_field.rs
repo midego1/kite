@@ -189,6 +189,13 @@ impl TextField {
 		&self.content
 	}
 
+	/// Whether an input method is composing (marked text, such as romaji on its way to kana): the text is not what
+	/// the person means yet, so an owner that acts on each change (search) waits for the [`TextFieldEvent::Changed`]
+	/// that ends it.
+	pub fn composing(&self) -> bool {
+		self.marked_range.is_some()
+	}
+
 	/// Replaces the text (the caret at its end) without a [`TextFieldEvent::Changed`]: the owner knows. Undo can
 	/// bring the old text back.
 	pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -639,8 +646,12 @@ impl EntityInputHandler for TextField {
 	}
 
 	fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		self.marked_range = None;
+		// The composition ends with its text as it stands: a change for an owner that waited for it.
+		let was_composing = self.marked_range.take().is_some();
 		window.notify_text_input_changed(&self.focus);
+		if was_composing {
+			cx.emit(TextFieldEvent::Changed);
+		}
 		cx.notify();
 	}
 

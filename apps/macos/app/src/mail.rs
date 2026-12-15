@@ -401,9 +401,14 @@ impl MailView {
 		cx.notify();
 	}
 
-	/// The search text changed: ask the search thread at once, and the server once typing pauses.
+	/// The search text changed: ask the search thread at once, and the server once typing pauses. Text an input
+	/// method is still composing is not searched (nor sent to the server): its end is a change of its own.
 	fn on_search_changed(&mut self, cx: &mut Context<Self>) {
-		let text = self.search.field.read(cx).text().to_string();
+		let field = self.search.field.read(cx);
+		if field.composing() {
+			return;
+		}
+		let text = field.text().to_string();
 		if text == self.search.text {
 			return;
 		}
@@ -421,7 +426,9 @@ impl MailView {
 			return;
 		}
 		if SearchQuery::parse(&text).is_empty() {
-			// One letter: nothing worth searching yet; what is listed stays.
+			// One letter: nothing worth searching yet; what is listed stays, dimmed, until a second letter
+			// (`search_waits`).
+			cx.notify();
 			return;
 		}
 		let generation = self.search.generation;
@@ -540,6 +547,17 @@ impl MailView {
 	/// Whether the listed results are those of the text as it is now (the smoke run and the search benchmark).
 	pub fn search_settled(&self) -> bool {
 		self.search.active && self.search.shown == self.search.generation
+	}
+
+	/// Whether the listed results are an earlier text's, kept while the text is too short to search (deleting back
+	/// to one letter): they are dimmed, and the count says so.
+	fn search_waits(&self) -> bool {
+		self.search.active && SearchQuery::parse(&self.search.text).is_empty()
+	}
+
+	/// The search field (the smoke run types into it as an input method would).
+	pub fn search_field(&self) -> Entity<TextField> {
+		self.search.field.clone()
 	}
 
 	/// Whether the search field has the focus (the smoke run).
@@ -799,7 +817,9 @@ impl MailView {
 			ListKind::Folder(folder) => self.counts.unread(self.scope.mailbox_key, *folder),
 			_ => 0,
 		};
+		let waits = self.search_waits();
 		let found = self.search.active.then(|| match self.list.len() {
+			_ if waits => "Type one more letter".to_string(),
 			0 => "No matches".to_string(),
 			1 => "1 conversation".to_string(),
 			count => format!("{count} conversations"),
@@ -876,6 +896,7 @@ impl MailView {
 			.flex_1()
 			.min_h_0()
 			.px(px(6.))
+			.when(waits, |list| list.opacity(0.5))
 			.into_any_element()
 		};
 		kit::sheet(theme, Depth::Middle)

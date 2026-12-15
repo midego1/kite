@@ -1,5 +1,6 @@
 {
 	"gated": [
+		"src/lib/drive/revision-utils.ts",
 		"src/lib/email/suppression-utils.ts",
 		"src/lib/email/delivered-to-utils.ts",
 		"src/lib/notes/note-utils.ts",

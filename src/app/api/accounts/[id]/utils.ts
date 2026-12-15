@@ -5,6 +5,7 @@ import { hashPassword } from "@/lib/auth/password";
 import { endAccessStatements } from "@/lib/auth/session";
 import { requireStepUp } from "@/lib/auth/step-up";
 import { addressChangeNeedsProof } from "@/lib/auth/step-up-utils";
+import { emitLifecycleEvent } from "@/lib/modules/lifecycle";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -53,8 +54,10 @@ export async function updateAccountCredentials(
 	input: { email?: string; name: string; password: string | null; disabled?: boolean },
 ) {
 	// A password set here is a reset: in the same batch, whoever held the old one is signed out everywhere and the
-	// account's calendar subscription links end.
-	await db.batch([
+	// account's calendar subscription links end. The name and address it replaces are read in the batch too, so two
+	// saves at once each compare with what their own write replaced.
+	const [beforeRows] = await db.batch([
+		db.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, id)).limit(1),
 		db
 			.update(users)
 			.set({
@@ -70,4 +73,8 @@ export async function updateAccountCredentials(
 			.where(and(eq(mailboxes.userId, id), eq(mailboxes.type, "personal"))),
 		...(input.password ? await endAccessStatements(db, id) : []),
 	]);
+	const before = beforeRows[0];
+	const email = input.email?.trim().toLowerCase();
+	if (before && (before.name !== input.name || (email && before.email !== email)))
+		await emitLifecycleEvent({ type: "user.identity_changed", userId: id });
 }

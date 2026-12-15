@@ -3,14 +3,19 @@ import type { AppDatabase } from "@/db";
 import { contacts, domains, mailboxes, users } from "@/db/schema";
 import { getContactId } from "@/lib/contacts/utils";
 import { getMailboxDomainAddresses, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { emitLifecycleEvent } from "@/lib/modules/lifecycle";
 import { tracksAccountIdentity } from "./identity-utils";
 import type { PersonalIdentity } from "./sync-types";
 
 export async function syncPersonalIdentity(db: AppDatabase, identity: PersonalIdentity): Promise<void> {
-	await db
-		.update(users)
-		.set({ name: identity.name, avatarKey: identity.avatarKey })
-		.where(eq(users.id, identity.userId));
+	// The name it replaces is read in the same batch as the write, so two saves at once each compare with their own.
+	const [[before]] = await db.batch([
+		db.select({ name: users.name }).from(users).where(eq(users.id, identity.userId)).limit(1),
+		db.update(users).set({ name: identity.name, avatarKey: identity.avatarKey }).where(eq(users.id, identity.userId)),
+	]);
+	// Drive lists show the name as the owner of what this user shares.
+	if (before && before.name !== identity.name)
+		await emitLifecycleEvent({ type: "user.identity_changed", userId: identity.userId });
 
 	const [account] = await db.select({ email: users.email }).from(users).where(eq(users.id, identity.userId)).limit(1);
 

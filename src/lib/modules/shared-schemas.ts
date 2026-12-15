@@ -162,11 +162,13 @@ export const actionSchemas: CapabilitySchemas = {
 	}),
 };
 
-export function lifecycleSchemas(event: "user.created" | "user.time_zone_changed"): CapabilitySchemas {
+export function lifecycleSchemas(
+	event: "user.created" | "user.time_zone_changed" | "user.identity_changed",
+): CapabilitySchemas {
 	const userId = z.string().min(1);
 	return {
 		input:
-			event === "user.created"
+			event !== "user.time_zone_changed"
 				? z.object({ type: z.literal(event), userId })
 				: z.object({
 						type: z.literal(event),

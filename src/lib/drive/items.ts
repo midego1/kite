@@ -1,12 +1,13 @@
 import { inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { queryInChunks, runInChunks } from "@/db/chunk-utils";
+import { inJsonArray, queryInChunks } from "@/db/chunk-utils";
 import { driveItems } from "@/db/schema/drive";
 import { newId } from "@/lib/ids";
 import { deleteDriveItems, getDriveItem, getDriveRole, hiddenFolderIds, subtreeHeight } from "./access";
 import { toDriveItemDtos } from "./dto";
 import { DriveRefusal, fail, notFound, ok } from "./errors";
 import { canEditDrive, DRIVE_MAX_DEPTH, normalizeDriveName, toDriveCrumbs } from "./name-utils";
+import { writeDriveChange } from "./revisions";
 import type { DriveAnswer, DriveRole, DriveRow, DriveUser } from "./types";
 
 type Db = ReturnType<typeof getDb>;
@@ -61,7 +62,7 @@ export async function createFolder(env: CloudflareEnv, user: DriveUser, body: un
 		createdAt: now,
 		updatedAt: now,
 	};
-	await db.insert(driveItems).values(row);
+	await writeDriveChange(env, [db.insert(driveItems).values(row)], { items: [row.id] });
 	const [item] = await toDriveItemDtos(db, [row], () => (ownerId === user.id ? "owner" : "edit"));
 	return ok({ item }, 201);
 }
@@ -125,10 +126,20 @@ export async function updateItem(env: CloudflareEnv, user: DriveUser, id: string
 		await checkMove(env, user, [item], parentId);
 		patch.parentId = parentId;
 	}
-	await db
-		.update(driveItems)
-		.set(patch)
-		.where(inArray(driveItems.id, [item.id]));
+	// A move takes the item off its old chain, whose share holders see it leave.
+	await writeDriveChange(
+		env,
+		[
+			db
+				.update(driveItems)
+				.set(patch)
+				.where(inArray(driveItems.id, [item.id])),
+		],
+		{
+			items: [item.id],
+			before: patch.parentId !== undefined,
+		},
+	);
 	const [dto] = await toDriveItemDtos(db, [{ ...item, ...patch }], () => role!);
 	return ok({ item: dto });
 }
@@ -201,14 +212,14 @@ export async function bulkItems(env: CloudflareEnv, user: DriveUser, body: unkno
 	for (const row of rows) if (!(await mayApply(db, user, row, parsed.action))) return notFound();
 	const now = new Date();
 	const update = async (targets: DriveRow[], set: Partial<DriveRow>) => {
-		await runInChunks(
-			targets.map((row) => row.id),
-			(chunk) =>
-				db
-					.update(driveItems)
-					.set({ ...set, updatedAt: now })
-					.where(inArray(driveItems.id, chunk)),
-		);
+		const ids = targets.map((row) => row.id);
+		if (!ids.length) return ok({ count: 0 });
+		const write = db
+			.update(driveItems)
+			.set({ ...set, updatedAt: now })
+			.where(inJsonArray(driveItems.id, ids));
+		// A move or a restore to the top level takes items off their old chain.
+		await writeDriveChange(env, [write], { items: ids, before: set.parentId !== undefined });
 		return ok({ count: targets.length });
 	};
 	if (parsed.action === "trash")

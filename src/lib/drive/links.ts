@@ -9,6 +9,7 @@ import { getDriveItem, getDriveRole } from "./access";
 import { fail, notFound, ok } from "./errors";
 import { generateLinkToken, hashLinkToken, isLinkActive, linkExpiry, parseLinkPassword } from "./link-utils";
 import { getDriveSettings } from "./quota";
+import { writeDriveChange } from "./revisions";
 import type { DriveAnswer, DriveLinkDto, DriveLinkRow, DriveRow, DriveUser } from "./types";
 
 const linkUrl = (origin: string, token: string) => `${origin}/d/${token}`;
@@ -103,7 +104,8 @@ export async function createLink(
 		createdByUserId: user.id,
 		createdAt: now,
 	};
-	await getDb(env).insert(driveLinks).values(row);
+	// A live link marks the item shared in every list it appears in.
+	await writeDriveChange(env, [getDb(env).insert(driveLinks).values(row)], { items: [itemId] });
 	await createAuditLog(env, {
 		actorUserId: user.id,
 		action: "drive.link_created",
@@ -130,7 +132,9 @@ export async function updateLink(
 	const value = (body ?? {}) as { expiresInDays?: unknown };
 	const expiresAt = linkExpiry(value.expiresInDays, (await getDriveSettings(env)).linkMaxDays, new Date());
 	if (!(expiresAt instanceof Date)) return fail(expiresAt.status, expiresAt.error);
-	await getDb(env).update(driveLinks).set({ expiresAt }).where(eq(driveLinks.id, link.id));
+	await writeDriveChange(env, [getDb(env).update(driveLinks).set({ expiresAt }).where(eq(driveLinks.id, link.id))], {
+		items: [link.itemId],
+	});
 	return ok({ link: await toLinkDto(env, { ...link, expiresAt }, origin) });
 }
 
@@ -138,6 +142,10 @@ export async function updateLink(
 export async function revokeLink(env: CloudflareEnv, user: DriveUser, linkId: string): Promise<DriveAnswer> {
 	const link = await ownedLink(env, user, linkId);
 	if (!link) return notFound();
-	await getDb(env).update(driveLinks).set({ revokedAt: new Date() }).where(eq(driveLinks.id, link.id));
+	await writeDriveChange(
+		env,
+		[getDb(env).update(driveLinks).set({ revokedAt: new Date() }).where(eq(driveLinks.id, link.id))],
+		{ items: [link.itemId] },
+	);
 	return ok({ ok: true });
 }

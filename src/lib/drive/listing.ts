@@ -9,7 +9,7 @@ import { notFound, ok } from "./errors";
 import { containsPattern, DRIVE_PAGE_SIZE, nextDriveCursor, type DriveCursor } from "./list-utils";
 import { toDriveCrumbs } from "./name-utils";
 import { getDriveUsage } from "./quota";
-import type { DriveAnswer, DriveRole, DriveRow, DriveUser, DriveView } from "./types";
+import type { DriveAnswer, DriveRole, DriveRow, DriveUsage, DriveUser, DriveView } from "./types";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -21,6 +21,8 @@ export type ListQuery = {
 	/** Only folders, for folder pickers such as Move and Save to Drive. */
 	foldersOnly: boolean;
 	cursor: DriveCursor | null;
+	/** Rows per page: `DRIVE_PAGE_SIZE` unless the request asks for up to `DRIVE_MAX_PAGE_SIZE`. */
+	limit?: number;
 };
 
 const folderFilter = (query: ListQuery) => (query.foldersOnly ? eq(driveItems.kind, "folder") : undefined);
@@ -39,16 +41,17 @@ const visible = and(eq(driveItems.status, "ready"), isNull(driveItems.trashedAt)
 async function page(
 	db: Db,
 	where: (SQL | undefined)[],
-	cursor: DriveCursor | null,
+	query: Pick<ListQuery, "cursor" | "limit">,
 	column: typeof driveItems.updatedAt | typeof driveItems.trashedAt = driveItems.updatedAt,
 ) {
+	const size = query.limit ?? DRIVE_PAGE_SIZE;
 	const rows = await db
 		.select()
 		.from(driveItems)
-		.where(and(...where, afterCursor(column, cursor)))
+		.where(and(...where, afterCursor(column, query.cursor)))
 		.orderBy(desc(column), desc(driveItems.id))
-		.limit(DRIVE_PAGE_SIZE);
-	const nextCursor = nextDriveCursor(rows, DRIVE_PAGE_SIZE, (row) => ({
+		.limit(size);
+	const nextCursor = nextDriveCursor(rows, size, (row) => ({
 		at: seconds((column === driveItems.trashedAt ? row.trashedAt : row.updatedAt) ?? row.updatedAt),
 		id: row.id,
 	}));
@@ -79,7 +82,7 @@ async function listFolder(env: CloudflareEnv, user: DriveUser, query: ListQuery)
 	const { rows, nextCursor } = await page(
 		db,
 		[eq(driveItems.parentId, folder.id), visible, typeFilter, folderFilter(query)],
-		query.cursor,
+		query,
 	);
 	const path = role === "owner" ? chain : await trimToSharedRoot(db, user.id, chain);
 	return ok({
@@ -100,7 +103,7 @@ async function listShared(env: CloudflareEnv, user: DriveUser, query: ListQuery)
 	const { rows, nextCursor } = await page(
 		db,
 		[shared, ne(driveItems.ownerId, user.id), visible, typeFilter, folderFilter(query)],
-		query.cursor,
+		query,
 	);
 	const roles = new Map(
 		(
@@ -125,7 +128,7 @@ async function listTrash(env: CloudflareEnv, user: DriveUser, query: ListQuery):
 	const { rows, nextCursor } = await page(
 		db,
 		[eq(driveItems.ownerId, user.id), isNotNull(driveItems.trashedAt), eq(driveItems.status, "ready"), typeFilter],
-		query.cursor,
+		query,
 		driveItems.trashedAt,
 	);
 	return ok({ items: await toDriveItemDtos(db, rows, () => "owner"), path: [], role: "owner", nextCursor });
@@ -141,13 +144,18 @@ async function listMine(env: CloudflareEnv, user: DriveUser, query: ListQuery): 
 	if (query.types.length) where.push(eq(driveItems.kind, "file"), driveTypesCondition(query.types));
 	if (recent) where.push(eq(driveItems.kind, "file"));
 	if (!everywhere) where.push(isNull(driveItems.parentId));
-	const { rows, nextCursor } = await page(db, where, query.cursor);
+	const { rows, nextCursor } = await page(db, where, query);
 	const kept = everywhere ? await withoutTrashedAncestors(env, rows) : rows;
 	return ok({ items: await toDriveItemDtos(db, kept, () => "owner"), path: [], role: "owner", nextCursor });
 }
 
-/** `GET /api/drive/items`: one page of a view, with the viewer's own usage. */
-export async function listDriveItems(env: CloudflareEnv, user: DriveUser, query: ListQuery): Promise<DriveAnswer> {
+/** `GET /api/drive/items`: one page of a view, with the viewer's own usage (read here unless the caller has it). */
+export async function listDriveItems(
+	env: CloudflareEnv,
+	user: DriveUser,
+	query: ListQuery,
+	usage?: DriveUsage,
+): Promise<DriveAnswer> {
 	const answer = query.parentId
 		? await listFolder(env, user, query)
 		: query.view === "shared"
@@ -156,7 +164,7 @@ export async function listDriveItems(env: CloudflareEnv, user: DriveUser, query:
 				? await listTrash(env, user, query)
 				: await listMine(env, user, query);
 	if (answer.status !== 200) return answer;
-	return ok({ ...answer.body, usage: await getDriveUsage(env, user.id) });
+	return ok({ ...answer.body, usage: usage ?? (await getDriveUsage(env, user.id)) });
 }
 
 export const EMPTY_LISTING = { items: [], path: [], role: "owner", nextCursor: null, usage: { used: 0, limit: null } };

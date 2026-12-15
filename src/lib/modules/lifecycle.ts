@@ -6,7 +6,7 @@ import { createLifecycleEmitter } from "./lifecycle-utils";
 const log = createLogger("modules");
 
 /**
- * Tells the modules that a user was created or changed time zone. Call it after the core write has
+ * Tells the modules that a user was created, changed time zone, or got a new name or sign-in address. Call it after the core write has
  * committed: a failing hook is logged here and never throws, and a data hook runs even while its module is off.
  */
 export const emitLifecycleEvent = createLifecycleEmitter({

@@ -16,6 +16,7 @@ import { sizedBody } from "./attachments";
 import { getQuotaLimit, reserveDriveFile } from "./quota";
 import { driveObjectKey, normalizeDriveName } from "./name-utils";
 import { newDriveStore } from "./objects";
+import { writeDriveChange } from "./revisions";
 import type { DriveRow } from "./types";
 
 export type ReceiptSkipReason = "not_found" | "forbidden" | "nothing_available";
@@ -132,20 +133,27 @@ function folderRow(id: string, ownerId: string, parentId: string | null, name: s
 }
 
 async function ensureFolder(
-	db: ReturnType<typeof getDb>,
+	env: CloudflareEnv,
 	ownerId: string,
 	parentId: string | null,
 	name: string,
 ): Promise<string> {
+	const db = getDb(env);
 	const existing = await findExistingItem(db, ownerId, parentId, "folder", name);
 	if (existing) return existing;
 	const now = new Date();
 	for (let generation = 0; generation < MAX_FOLDER_CLAIM_GENERATIONS; generation += 1) {
 		const id = await folderClaimId(ownerId, parentId, name, generation);
-		await db
-			.insert(driveItems)
-			.values(folderRow(id, ownerId, parentId, name, now))
-			.onConflictDoNothing();
+		await writeDriveChange(
+			env,
+			[
+				db
+					.insert(driveItems)
+					.values(folderRow(id, ownerId, parentId, name, now))
+					.onConflictDoNothing(),
+			],
+			{ items: [id] },
+		);
 		const [current] = await db
 			.select({ parentId: driveItems.parentId, name: driveItems.name, trashedAt: driveItems.trashedAt })
 			.from(driveItems)
@@ -154,22 +162,27 @@ async function ensureFolder(
 		if (!current) continue; // Lost the row to a concurrent delete between the insert and this read; try again.
 		if (current.parentId !== parentId || current.name !== name) continue; // Moved or renamed away; try the next id.
 		if (current.trashedAt !== null)
-			await db.update(driveItems).set({ trashedAt: null, updatedAt: now }).where(eq(driveItems.id, id));
+			await writeDriveChange(
+				env,
+				[db.update(driveItems).set({ trashedAt: null, updatedAt: now }).where(eq(driveItems.id, id))],
+				{ items: [id] },
+			);
 		return id;
 	}
 	// Exhausted every generation (practically never): a fresh random id cannot collide with anything above.
 	const id = newId("drv");
-	await db.insert(driveItems).values(folderRow(id, ownerId, parentId, name, now));
+	await writeDriveChange(env, [db.insert(driveItems).values(folderRow(id, ownerId, parentId, name, now))], {
+		items: [id],
+	});
 	return id;
 }
 
 /** Finds or creates every segment of a folder path under the owner's Drive root, in order. */
 export async function ensureFolderPath(env: CloudflareEnv, ownerId: string, segments: string[]): Promise<string> {
-	const db = getDb(env);
 	let parentId: string | null = null;
 	for (const segment of segments) {
 		const name = normalizeDriveName(segment) ?? segment;
-		parentId = await ensureFolder(db, ownerId, parentId, name);
+		parentId = await ensureFolder(env, ownerId, parentId, name);
 	}
 	if (parentId === null) throw new Error("A receipts folder path needs at least one segment");
 	return parentId;
@@ -216,9 +229,13 @@ async function writeGeneratedDriveFile(env: CloudflareEnv, file: GeneratedFile):
 	}
 	try {
 		await store.bucket.put(reserved.objectKey, body, { httpMetadata: { contentType: file.contentType } });
-		await db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id));
+		await writeDriveChange(
+			env,
+			[db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id))],
+			{ items: [id] },
+		);
 	} catch (error) {
-		await db.delete(driveItems).where(eq(driveItems.id, id));
+		await writeDriveChange(env, [db.delete(driveItems).where(eq(driveItems.id, id))], { users: [file.ownerId] });
 		throw error;
 	}
 	return id;
@@ -289,9 +306,13 @@ async function copyAttachmentIntoFolder(
 		await store.bucket.put(reserved.objectKey, sizedBody(source.file.body, size), {
 			httpMetadata: { contentType: reserved.contentType },
 		});
-		await db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id));
+		await writeDriveChange(
+			env,
+			[db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id))],
+			{ items: [id] },
+		);
 	} catch (error) {
-		await db.delete(driveItems).where(eq(driveItems.id, id));
+		await writeDriveChange(env, [db.delete(driveItems).where(eq(driveItems.id, id))], { users: [user.id] });
 		throw error;
 	}
 	return { id };

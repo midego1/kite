@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { driveItems, driveSettings, driveUserQuotas } from "@/db/schema/drive";
 import { effectiveQuota } from "./quota-utils";
+import { writeDriveChange } from "./revisions";
 import { DEFAULT_DRIVE_SETTINGS } from "./settings-utils";
 import type { DriveSettingsValues, DriveUsage } from "./types";
 
@@ -84,16 +85,17 @@ const seconds = (date: Date | null) => (date ? Math.floor(date.getTime() / 1000)
  * Inserts an `uploading` file row only if its size still fits the owner's quota, in one statement, so
  * concurrent uploads cannot overshoot. `limit` is resolved by the caller; the explicit `IS NULL` branch
  * is what lets an unlimited owner through, since `sum + size <= NULL` is NULL. Returns false when it did not fit.
+ * A reservation is listed nowhere but counts toward the owner's usage, so it raises the owner's revision in the same
+ * batch (a raise when it did not fit is harmless).
  */
 export async function reserveDriveFile(env: CloudflareEnv, file: ReservedFile, limit: number | null): Promise<boolean> {
 	const now = seconds(file.now);
-	const result = await env.DB.prepare(
-		`INSERT INTO drive_items (id, owner_id, parent_id, kind, name, size, content_type, store_id, object_key, status,
+	const insert = {
+		sql: `INSERT INTO drive_items (id, owner_id, parent_id, kind, name, size, content_type, store_id, object_key, status,
 			upload_part_size, upload_fingerprint, upload_expires_at, source_attachment_id, created_at, updated_at)
 		SELECT ?, ?, ?, 'file', ?, ?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?
 		WHERE ? IS NULL OR (SELECT coalesce(sum(size), 0) FROM drive_items WHERE owner_id = ?) + ? <= ?`,
-	)
-		.bind(
+		params: [
 			file.id,
 			file.ownerId,
 			file.parentId,
@@ -112,7 +114,8 @@ export async function reserveDriveFile(env: CloudflareEnv, file: ReservedFile, l
 			file.ownerId,
 			file.size,
 			limit,
-		)
-		.run();
-	return (result.meta.changes ?? 0) > 0;
+		],
+	};
+	const [result] = await writeDriveChange(env, [{ toSQL: () => insert }], { users: [file.ownerId] });
+	return (result?.meta.changes ?? 0) > 0;
 }

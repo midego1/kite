@@ -305,7 +305,7 @@ export type CapabilityDescriptor = {
 	 */
 	approval?: { preview: string; editable?: string[] };
 	event?: { value: string };
-	lifecycle?: { event: "user.created" | "user.time_zone_changed"; dataHook: boolean };
+	lifecycle?: { event: "user.created" | "user.time_zone_changed" | "user.identity_changed"; dataHook: boolean };
 	cron?: { task: string };
 	queue?: { kind: string };
 	/**

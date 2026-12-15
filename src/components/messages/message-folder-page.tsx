@@ -641,7 +641,7 @@ export function MessageFolderPage({
 							onSelectAll={() => void selectAllMatching()}
 						/>
 					)}
-					{paged && <PagerSlot pager={pager} labelled={!!sections[0]?.label} />}
+					{paged && <PagerSlot pager={pager} section={sections[0]} />}
 					{sections.map((section, index) => [
 						<ListSectionLabel key={`section-${section.key}`} section={section} withPager={index === 0 && paged} />,
 						...section.messages.map((message) => (

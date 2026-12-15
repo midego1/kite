@@ -142,3 +142,46 @@ test("in a short glass window a row reached by keyboard lands below the pager, n
 	await expect(links.nth(8)).toBeFocused();
 	await expect.poll(async () => (await links.nth(8).boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
 });
+
+// The glass list: the label and the pager are one header line on the sheet, not a lighter box laid over the first row.
+test("in the glass list the label and the pager are one transparent line that never covers a row", async ({ page }) => {
+	const api = await apiContext(STORAGE_STATE);
+	await deliverMany(api, `Glass pager ${uniqueToken()}`, 28);
+	await api.dispose();
+	await suppressMailboxTour(page);
+	await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/inbox?inbox=glass&view=list");
+	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
+	await expect(next(page)).toBeVisible({ timeout: 60_000 });
+	await settled(page);
+
+	const column = page.locator(".glass-list[data-selection-scope]");
+	const bar = column.locator("[data-list-bar]");
+	const row = column.locator("[data-message-row]").first();
+	await expect(row).toBeVisible();
+	// The header line holds the label and the arrows; it has no ground of its own at rest.
+	await expect(bar.getByText("Primary", { exact: true })).toBeVisible();
+	const fills = await bar.evaluate((el) => [
+		getComputedStyle(el).backgroundColor,
+		getComputedStyle(el, "::before").backgroundColor,
+	]);
+	expect(fills).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+
+	const barBox = (await bar.boundingBox())!;
+	const rowBox = (await row.boundingBox())!;
+	const nextBox = (await next(page).boundingBox())!;
+	// Across the list, above the first row without touching it, and the arrows end within the rows' own width.
+	expect(barBox.x).toBeLessThanOrEqual(rowBox.x);
+	expect(barBox.x + barBox.width).toBeGreaterThanOrEqual(rowBox.x + rowBox.width);
+	expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+	expect(nextBox.x + nextBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+	await shot(page, "glass-header-line");
+
+	// The first row's hover actions are not under the header line.
+	await row.hover();
+	const actions = row.getByRole("button", { name: /Archive/ });
+	await expect(actions.first()).toBeVisible();
+	const actionBox = (await actions.first().boundingBox())!;
+	expect(actionBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+});

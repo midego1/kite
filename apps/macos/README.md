@@ -61,14 +61,16 @@ field: there they type.
 
 Search (`crates/kite-core/src/search.rs`) runs on a thread of its own with a read-only connection to the cache, so
 typing never waits for it: each keystroke interrupts the query still running and asks again, and only the newest
-answer is drawn (PLAN.md 4.3). An answer is every matching conversation's key, newest first (at most 2,000), plus the
-rows of the first 60, read on that thread; the list keeps its model and swaps the keys, and each row's text is made
+answer is drawn (PLAN.md 4.3). An answer is the conversations of the newest 1,000 matching messages by date (a
+message's local key follows the date it was received, so the index lists matches in that order), newest first, plus
+the rows of the first 60, read on that thread; the list keeps its model and swaps the keys, and each row's text is made
 once per conversation and kept while it is listed. Words match as prefixes from two letters on, `"quoted words"` as a
 phrase, and these operators narrow it, as on the web: `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`,
 `is:starred`, `before:2026-01-31` and `after:` (local days). Every folder is searched but Spam and Trash, unless one
 of those is open; a mailbox chosen in the rail narrows it to that mailbox. Once typing pauses for 250 ms the sync
 engine asks Kite (`Email/query`, at most 100) for the same search, fetches what the Mac does not hold yet, and the
-list adds it. `⎋` clears the search, then goes back to the list; `↩` or `↓` moves into the results.
+list adds it: what matches the cache's own rules (Kite matches `from:` and `subject:` inside words, the cache by
+word, so the server's `from:anna` for Joanna is left out). `⎋` clears the search, then goes back to the list; `↩` or `↓` moves into the results.
 
 The search field is `KiteTextField` (`app/src/text_field.rs`), the one text field of the app: the macOS input
 handler (marked text and IME), word moves and deletes with ⌥, line moves and deletes with ⌘, selection with ⇧,

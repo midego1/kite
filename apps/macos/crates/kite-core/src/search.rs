@@ -27,7 +27,7 @@ use crate::schema;
 use crate::store::{Result, Store};
 
 /// How many matching messages the index is asked for, newest first by date.
-pub const MATCH_LIMIT: i64 = 2_000;
+pub const MATCH_LIMIT: i64 = 1_000;
 /// How many conversations a search lists at most.
 pub const RESULT_LIMIT: i64 = 2_000;
 /// The rows read with the keys, on the search thread (PLAN.md 4.3, point 2): more than a window shows.
@@ -187,9 +187,24 @@ impl SearchQuery {
 		for phrase in &self.phrases {
 			terms.push(format!("\"{}\"", words(phrase).join(" ")));
 		}
+		terms.extend(self.field_terms());
+		terms.truncate(MAX_TERMS);
+		if terms.is_empty() { None } else { Some(terms.join(" ")) }
+	}
+
+	/// The `from:` and `subject:` terms alone: what a message the server found must match here too, since the
+	/// server matches those fields by substring (`from:anna` finds "Joanna") and the cache by word.
+	pub fn field_expression(&self) -> Option<String> {
+		let mut terms = self.field_terms();
+		terms.truncate(MAX_TERMS);
+		if terms.is_empty() { None } else { Some(terms.join(" ")) }
+	}
+
+	fn field_terms(&self) -> Vec<String> {
+		let mut terms = Vec::new();
 		// A field holds few words, so one letter there is worth searching: as a whole word (`subject:a` finds "A"),
 		// since one letter is not in the prefix index.
-		let column_terms = |column: &str, values: &[String], terms: &mut Vec<String>| {
+		let mut column_terms = |column: &str, values: &[String]| {
 			for value in values {
 				let words = words(value).join(" ");
 				match words.chars().count() {
@@ -199,10 +214,9 @@ impl SearchQuery {
 				}
 			}
 		};
-		column_terms("{from_name from_addr}", &self.from, &mut terms);
-		column_terms("subject", &self.subject, &mut terms);
-		terms.truncate(MAX_TERMS);
-		if terms.is_empty() { None } else { Some(terms.join(" ")) }
+		column_terms("{from_name from_addr}", &self.from);
+		column_terms("subject", &self.subject);
+		terms
 	}
 
 	/// The query as a JMAP `Email/query` filter (RFC 8621 4.4.1) for the server's fill-in, within one Kite mailbox
@@ -307,16 +321,17 @@ impl Store {
 		let mut bound: Vec<SqlValue> = Vec::new();
 		if expression.is_some() || query.has_filters() {
 			match &expression {
-				// Unread or starred mail is usually a small part of the cache: its partial index is read newest
-				// first and each message is looked up in the full-text matches, which are gathered once.
+				// Unread or starred mail is usually a small part of the cache: its partial index gives that part once,
+				// and the index is read newest first until MATCH_LIMIT of its matches are in it. (Gathering every
+				// match of the words instead costs the whole list of a common prefix, 25 ms for "re" on 100,000.)
 				Some(expression) if query.unread || query.starred => {
 					sources.push(format!(
-						"SELECT key FROM (SELECT m.key AS key FROM message m WHERE {filters}
-						 AND m.key IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)
-						 ORDER BY m.key DESC LIMIT {MATCH_LIMIT})"
+						"SELECT key FROM (SELECT f.rowid AS key FROM message_fts f WHERE message_fts MATCH ?
+						 AND +f.rowid IN (SELECT m.key FROM message m WHERE {filters})
+						 ORDER BY f.rowid DESC LIMIT {MATCH_LIMIT})"
 					));
-					bound.extend(values);
 					bound.push(expression.clone().into());
+					bound.extend(values);
 				}
 				// The index in key order, which is date order, newest first: it stops after MATCH_LIMIT rows that pass.
 				Some(expression) => {
@@ -338,13 +353,23 @@ impl Store {
 			}
 		}
 		// The server's hits, held to the same scope and flags as local matches (a hit for `is:unread` read since
-		// leaves). Their words are the server's to judge: a body not fetched yet is not in the index.
+		// leaves), and to the same sender and subject: the server matches those by substring, the cache by word. Their
+		// other words are the server's to judge: a body not fetched yet is not in the index.
 		if !extra_ids.is_empty() {
+			let fields = query.field_expression();
 			sources.push(format!(
-				"SELECT m.key FROM message m WHERE m.id IN (SELECT value FROM json_each(?)) AND {filters}"
+				"SELECT m.key FROM message m WHERE m.id IN (SELECT value FROM json_each(?)) AND {filters}{}",
+				if fields.is_some() {
+					" AND m.key IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)"
+				} else {
+					""
+				}
 			));
 			bound.push(serde_json::to_string(extra_ids).unwrap_or_else(|_| "[]".into()).into());
 			bound.extend(filter_values);
+			if let Some(fields) = fields {
+				bound.push(fields.into());
+			}
 		}
 		// Each matching message lists the conversation row of its own folder (the UNIQUE index finds it).
 		let sql = format!(

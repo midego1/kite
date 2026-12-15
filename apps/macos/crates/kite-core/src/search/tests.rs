@@ -228,6 +228,14 @@ fn messages_the_server_found_are_listed_with_the_local_matches() {
 	assert_eq!(store.search_keys(&SearchQuery::parse("x"), &all, &extra).unwrap(), [2]);
 	// The server's hits are held to the flags too: e2 is read, so `is:unread` leaves it out.
 	assert_eq!(store.search_keys(&SearchQuery::parse("is:unread"), &all, &extra).unwrap(), [3]);
+	// And to the sender and subject as words, which the server matches by substring: its hit for `from:anna` sent
+	// by Joanna is not listed, Anna's is.
+	Mail { from: ("Joanna Berg", "joanna@berg.example"), ..Mail::new(11, "Lunch") }.insert(&store);
+	Mail { from: ("Anna Berg", "anna@berg.example"), ..Mail::new(12, "Lunch too") }.insert(&store);
+	let server = ["e11".to_string(), "e12".into()];
+	assert_eq!(store.search_keys(&SearchQuery::parse("from:anna"), &all, &server).unwrap(), [12]);
+	assert_eq!(store.search_keys(&SearchQuery::parse("subject:unch"), &all, &server).unwrap(), Vec::<i64>::new());
+	assert_eq!(store.search_keys(&SearchQuery::parse("subject:lunch"), &all, &server).unwrap(), [12, 11]);
 }
 
 #[test]

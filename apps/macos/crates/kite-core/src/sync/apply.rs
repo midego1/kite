@@ -71,30 +71,176 @@ fn searchable_text(body: &EmailBody) -> String {
 	}
 }
 
+/// What a message row holds of a summary, to compare with a new one: (mailbox, thread, folder, direction,
+/// counterpart) and (from name, from address, to, subject, snippet, received at, attachment, size).
+struct HeldMessage {
+	key: i64,
+	placement: (i64, String, String, String, String),
+	texts: (String, String, String, String, String, i64, bool, i64),
+	read: bool,
+	starred: bool,
+}
+
+impl HeldMessage {
+	fn placement_ref(&self) -> (i64, &str, &str, &str, &str) {
+		let (mailbox_key, thread_id, folder, direction, counterpart) = &self.placement;
+		(*mailbox_key, thread_id, folder, direction, counterpart)
+	}
+
+	#[allow(clippy::type_complexity)]
+	fn texts_ref(&self) -> (&str, &str, &str, &str, &str, i64, bool, i64) {
+		let (from_name, from_addr, to, subject, snippet, received_at, has_attachment, size) = &self.texts;
+		(from_name, from_addr, to, subject, snippet, *received_at, *has_attachment, *size)
+	}
+}
+
+/// A conversation row as its messages make it: the newest message's subject, counterpart and snippet, the newest
+/// date, the counts and the flags.
+struct ConversationParts {
+	subject: String,
+	sender: String,
+	snippet: String,
+	latest_at: i64,
+	message_count: i64,
+	unread_count: i64,
+	starred: bool,
+	has_attachment: bool,
+}
+
+impl ConversationParts {
+	fn read(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<ConversationParts> {
+		Ok(ConversationParts {
+			subject: row.get(first)?,
+			sender: row.get(first + 1)?,
+			snippet: row.get(first + 2)?,
+			latest_at: row.get(first + 3)?,
+			message_count: row.get(first + 4)?,
+			unread_count: row.get(first + 5)?,
+			starred: row.get(first + 6)?,
+			has_attachment: row.get(first + 7)?,
+		})
+	}
+}
+
 /// Rebuilds the conversation rows of threads from their messages: one row per folder the thread has mail in, with
 /// the newest message's subject, counterpart and snippet. Rows keep their key (the list's row identity) across
-/// updates, and a folder the thread left loses its row.
+/// updates, and a folder the thread left loses its row. Only what changed is written: a column in an index costs a
+/// write in that index too, and a delta (read marks, mostly) changes little of a row.
 fn refresh_conversations(transaction: &Transaction<'_>, threads: &HashSet<(i64, String)>) -> Result<()> {
-	// SQLite takes the bare columns from the row of the one max(): subject, counterpart and snippet come from the
-	// newest message (no other min or max in the select).
-	let mut upsert = transaction.prepare_cached(
+	// The thread's messages oldest first, in the order of its index (no sort): each folder's row takes the newest
+	// message's subject, counterpart and snippet (the first of the newest, when several share a date).
+	let mut messages = transaction.prepare_cached(
+		"SELECT folder, subject, counterpart, snippet, received_at, read, starred, has_attachment
+		 FROM message WHERE mailbox_key = ?1 AND thread_id = ?2 ORDER BY received_at, key",
+	)?;
+	let mut held = transaction.prepare_cached(
+		"SELECT key, folder, subject, sender, snippet, latest_at, message_count, unread_count, starred, has_attachment
+		 FROM conversation WHERE mailbox_key = ?1 AND thread_id = ?2",
+	)?;
+	let mut insert = transaction.prepare_cached(
 		"INSERT INTO conversation (mailbox_key, thread_id, folder, subject, sender, snippet, latest_at, message_count,
 		   unread_count, starred, has_attachment)
-		 SELECT mailbox_key, thread_id, folder, subject, counterpart, snippet, max(received_at), count(*),
-		   sum(read = 0), sum(starred) > 0, sum(has_attachment) > 0
-		 FROM message WHERE mailbox_key = ?1 AND thread_id = ?2 GROUP BY folder
-		 ON CONFLICT (mailbox_key, thread_id, folder) DO UPDATE SET
-		   subject = excluded.subject, sender = excluded.sender, snippet = excluded.snippet,
-		   latest_at = excluded.latest_at, message_count = excluded.message_count,
-		   unread_count = excluded.unread_count, starred = excluded.starred, has_attachment = excluded.has_attachment",
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
 	)?;
-	let mut prune = transaction.prepare_cached(
-		"DELETE FROM conversation WHERE mailbox_key = ?1 AND thread_id = ?2
-		   AND folder NOT IN (SELECT folder FROM message WHERE mailbox_key = ?1 AND thread_id = ?2)",
+	let mut texts = transaction.prepare_cached(
+		"UPDATE conversation SET subject = ?2, sender = ?3, snippet = ?4, message_count = ?5, unread_count = ?6,
+		   has_attachment = ?7
+		 WHERE key = ?1",
 	)?;
+	let mut latest = transaction.prepare_cached("UPDATE conversation SET latest_at = ?2 WHERE key = ?1")?;
+	let mut starred = transaction.prepare_cached("UPDATE conversation SET starred = ?2 WHERE key = ?1")?;
+	let mut delete = transaction.prepare_cached("DELETE FROM conversation WHERE key = ?1")?;
 	for (mailbox_key, thread_id) in threads {
-		upsert.execute(params![mailbox_key, thread_id])?;
-		prune.execute(params![mailbox_key, thread_id])?;
+		let mut rows: HashMap<String, (i64, ConversationParts)> = held
+			.query_map(params![mailbox_key, thread_id], |row| {
+				Ok((row.get(1)?, (row.get(0)?, ConversationParts::read(row, 2)?)))
+			})?
+			.collect::<rusqlite::Result<_>>()?;
+		let mut wanted: Vec<(String, ConversationParts)> = Vec::new();
+		let mut rows_of_thread = messages.query(params![mailbox_key, thread_id])?;
+		while let Some(row) = rows_of_thread.next()? {
+			let folder: String = row.get(0)?;
+			let received_at: i64 = row.get(4)?;
+			let (read, starred, has_attachment): (bool, bool, bool) = (row.get(5)?, row.get(6)?, row.get(7)?);
+			let index = match wanted.iter().position(|(name, _)| *name == folder) {
+				Some(index) => index,
+				None => {
+					wanted.push((
+						folder,
+						ConversationParts {
+							subject: String::new(),
+							sender: String::new(),
+							snippet: String::new(),
+							latest_at: i64::MIN,
+							message_count: 0,
+							unread_count: 0,
+							starred: false,
+							has_attachment: false,
+						},
+					));
+					wanted.len() - 1
+				}
+			};
+			let parts = &mut wanted[index].1;
+			if received_at > parts.latest_at {
+				parts.latest_at = received_at;
+				parts.subject = row.get(1)?;
+				parts.sender = row.get(2)?;
+				parts.snippet = row.get(3)?;
+			}
+			parts.message_count += 1;
+			parts.unread_count += i64::from(!read);
+			parts.starred |= starred;
+			parts.has_attachment |= has_attachment;
+		}
+		drop(rows_of_thread);
+		for (folder, parts) in wanted {
+			let Some((key, old)) = rows.remove(&folder) else {
+				insert.execute(params![
+					mailbox_key,
+					thread_id,
+					folder,
+					parts.subject,
+					parts.sender,
+					parts.snippet,
+					parts.latest_at,
+					parts.message_count,
+					parts.unread_count,
+					parts.starred,
+					parts.has_attachment
+				])?;
+				continue;
+			};
+			if (&old.subject, &old.sender, &old.snippet, old.message_count, old.unread_count, old.has_attachment)
+				!= (
+					&parts.subject,
+					&parts.sender,
+					&parts.snippet,
+					parts.message_count,
+					parts.unread_count,
+					parts.has_attachment,
+				) {
+				texts.execute(params![
+					key,
+					parts.subject,
+					parts.sender,
+					parts.snippet,
+					parts.message_count,
+					parts.unread_count,
+					parts.has_attachment
+				])?;
+			}
+			if old.latest_at != parts.latest_at {
+				latest.execute(params![key, parts.latest_at])?;
+			}
+			if old.starred != parts.starred {
+				starred.execute(params![key, parts.starred])?;
+			}
+		}
+		// The folders the thread has left.
+		for (key, _) in rows.into_values() {
+			delete.execute(params![key])?;
+		}
 	}
 	Ok(())
 }
@@ -325,48 +471,37 @@ impl Store {
 		let mut threads: HashSet<(i64, String)> = HashSet::new();
 		{
 			let mut existing = transaction.prepare_cached(
-				"SELECT mailbox_key, thread_id, subject, from_name, from_addr, snippet FROM message WHERE id = ?1",
+				"SELECT key, mailbox_key, thread_id, folder, direction, counterpart, from_name, from_addr, to_addr, subject,
+				   snippet, received_at, has_attachment, size, read, starred
+				 FROM message WHERE id = ?1",
 			)?;
-			// A message whose text changed on the server (a draft edited on the web) has its body fetched again. A
-			// new message's key follows its date (`schema::first_message_key`); an update keeps the key it has.
-			let mut upsert = transaction.prepare_cached(&format!(
-				"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
-				   subject, snippet, received_at, read, starred, has_attachment, counterpart, size)
-				 VALUES ({}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)
-				 ON CONFLICT (id) DO UPDATE SET mailbox_key = excluded.mailbox_key, thread_id = excluded.thread_id,
-				   folder = excluded.folder, direction = excluded.direction, from_name = excluded.from_name,
-				   from_addr = excluded.from_addr, to_addr = excluded.to_addr, subject = excluded.subject,
-				   snippet = excluded.snippet, received_at = excluded.received_at,
-				   read = CASE WHEN ?16 THEN message.read ELSE excluded.read END,
-				   starred = excluded.starred, has_attachment = excluded.has_attachment, counterpart = excluded.counterpart,
-				   body_state = CASE WHEN message.snippet != excluded.snippet OR message.size != excluded.size
-				     THEN 0 ELSE message.body_state END,
-				   size = excluded.size
+			// A new message's key follows its date (`schema::first_message_key`); an update keeps the key it has.
+			let mut insert = transaction.prepare_cached(&format!(
+				"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, counterpart, from_name,
+				   from_addr, to_addr, subject, snippet, received_at, has_attachment, size, read, starred)
+				 VALUES ({}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
 				 RETURNING key",
-				schema::new_message_key_sql(18)
+				schema::new_message_key_sql(17)
 			))?;
+			// An update writes only the columns that changed, each group with its own statement: a column in an
+			// index costs a write in that index too, and most of a delta is a read mark or a move.
+			let mut place = transaction.prepare_cached(
+				"UPDATE message SET mailbox_key = ?2, thread_id = ?3, folder = ?4, direction = ?5, counterpart = ?6
+				 WHERE key = ?1",
+			)?;
+			// A message whose text changed on the server (a draft edited on the web) has its body fetched again.
+			let mut content = transaction.prepare_cached(
+				"UPDATE message SET from_name = ?2, from_addr = ?3, to_addr = ?4, subject = ?5, snippet = ?6,
+				   received_at = ?7, has_attachment = ?8, size = ?9,
+				   body_state = CASE WHEN snippet != ?6 OR size != ?9 THEN 0 ELSE body_state END
+				 WHERE key = ?1",
+			)?;
+			let mut read = transaction.prepare_cached("UPDATE message SET read = ?2 WHERE key = ?1")?;
+			let mut starred = transaction.prepare_cached("UPDATE message SET starred = ?2 WHERE key = ?1")?;
 			for email in emails {
 				let Some(target) = email.mailbox_id.as_ref().and_then(|id| targets.get(id)) else {
 					applied.skipped += 1;
 					continue;
-				};
-				let before: Option<((i64, String), [String; 4])> = existing
-					.query_row(params![email.id], |row| {
-						Ok(((row.get(0)?, row.get(1)?), [row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?]))
-					})
-					.optional()?;
-				// The search index is only written when what it holds changed: a read state or a move is not
-				// re-tokenized (most of a delta).
-				let reindex = match before {
-					Some((old, indexed)) => {
-						applied.updated += 1;
-						threads.insert(old);
-						indexed != [email.subject.as_str(), &email.from_name, &email.from_addr, &email.preview]
-					}
-					None => {
-						applied.inserted += 1;
-						true
-					}
 				};
 				let counterpart = if target.outgoing {
 					email.to_first.clone()
@@ -375,33 +510,114 @@ impl Store {
 				} else {
 					email.from_name.clone()
 				};
-				let key: i64 = upsert.query_row(
-					params![
-						email.id,
+				let direction = if target.outgoing { "outbound" } else { "inbound" };
+				let placement = (
+					target.mailbox_key,
+					email.thread_id.as_str(),
+					target.list.as_str(),
+					direction,
+					counterpart.as_str(),
+				);
+				let texts = (
+					email.from_name.as_str(),
+					email.from_addr.as_str(),
+					email.to.as_str(),
+					email.subject.as_str(),
+					email.preview.as_str(),
+					email.received_at,
+					email.has_attachment,
+					email.size,
+				);
+				let seen = email.seen || target.outgoing;
+				let held = existing
+					.query_row(params![email.id], |row| {
+						Ok(HeldMessage {
+							key: row.get(0)?,
+							placement: (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?),
+							texts: (
+								row.get(6)?,
+								row.get(7)?,
+								row.get(8)?,
+								row.get(9)?,
+								row.get(10)?,
+								row.get(11)?,
+								row.get(12)?,
+								row.get(13)?,
+							),
+							read: row.get(14)?,
+							starred: row.get(15)?,
+						})
+					})
+					.optional()?;
+				let Some(held) = held else {
+					applied.inserted += 1;
+					let key: i64 = insert.query_row(
+						params![
+							email.id,
+							target.mailbox_key,
+							email.thread_id,
+							target.list,
+							direction,
+							counterpart,
+							email.from_name,
+							email.from_addr,
+							email.to,
+							email.subject,
+							email.preview,
+							email.received_at,
+							email.has_attachment,
+							email.size,
+							seen,
+							email.flagged,
+							schema::first_message_key(email.received_at),
+						],
+						|row| row.get(0),
+					)?;
+					index_message(&transaction, key)?;
+					threads.insert((target.mailbox_key, email.thread_id.clone()));
+					continue;
+				};
+				applied.updated += 1;
+				threads.insert((held.placement.0, held.placement.1.clone()));
+				threads.insert((target.mailbox_key, email.thread_id.clone()));
+				let key = held.key;
+				if held.placement_ref() != placement {
+					place.execute(params![
+						key,
 						target.mailbox_key,
 						email.thread_id,
 						target.list,
-						if target.outgoing { "outbound" } else { "inbound" },
+						direction,
+						counterpart
+					])?;
+				}
+				if held.texts_ref() != texts {
+					content.execute(params![
+						key,
 						email.from_name,
 						email.from_addr,
 						email.to,
 						email.subject,
 						email.preview,
 						email.received_at,
-						email.seen || target.outgoing,
-						email.flagged,
 						email.has_attachment,
-						counterpart,
-						pending_reads.contains(&email.id),
-						email.size,
-						schema::first_message_key(email.received_at),
-					],
-					|row| row.get(0),
-				)?;
-				if reindex {
-					index_message(&transaction, key)?;
+						email.size
+					])?;
+					// The search index is only written when what it holds changed: a read state or a move is not
+					// re-tokenized (most of a delta).
+					if (held.texts.3.as_str(), held.texts.0.as_str(), held.texts.1.as_str(), held.texts.4.as_str())
+						!= (texts.3, texts.0, texts.1, texts.4)
+					{
+						index_message(&transaction, key)?;
+					}
 				}
-				threads.insert((target.mailbox_key, email.thread_id.clone()));
+				// The local read mark wins while it waits in the outbox.
+				if held.read != seen && !pending_reads.contains(&email.id) {
+					read.execute(params![key, seen])?;
+				}
+				if held.starred != email.flagged {
+					starred.execute(params![key, email.flagged])?;
+				}
 			}
 		}
 		refresh_conversations(&transaction, &threads)?;

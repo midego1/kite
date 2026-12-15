@@ -211,8 +211,16 @@ for (const design of ["glass", "classic"] as const) {
 		page,
 	}) => {
 		const api = await apiContext(STORAGE_STATE);
-		const ids = await deliverMany(api, `Starred pager ${uniqueToken()}`, 28);
-		for (const id of ids.slice(0, 3)) expect((await api.post(`/api/messages/${id}/star`)).ok()).toBe(true);
+		const label = `Starred pager ${uniqueToken()}`;
+		await deliverMany(api, label, 28);
+		// The list sorts by arrival second, so the first three sent are not necessarily on page one: star the first
+		// three rows page one really holds (the same order and size the list asks for).
+		const pageOne = await api.get("/api/messages?status=received&group=thread&limit=25");
+		expect(pageOne.ok()).toBe(true);
+		const rows = ((await pageOne.json()) as { messages: { id: string; subject: string | null }[] }).messages;
+		const onPage = rows.filter((message) => message.subject?.startsWith(label)).slice(0, 3);
+		expect(onPage).toHaveLength(3);
+		for (const { id } of onPage) expect((await api.post(`/api/messages/${id}/star`)).ok()).toBe(true);
 		await api.dispose();
 		await suppressMailboxTour(page);
 		await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));

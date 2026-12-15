@@ -180,6 +180,28 @@ fn press(cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step {
 	.unwrap_or_else(|error| Err(error.to_string()))
 }
 
+/// Types keys into the focused field, one after the other. A key the window could not take (no field has drawn
+/// with the focus yet, so there is no input handler) is pressed again a frame later, for a second at most.
+async fn type_keys(cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Result<(), String> {
+	for key in keys {
+		let keystroke = Keystroke::parse(key).map_err(|error| format!("{key}: {error:?}"))?;
+		let mut attempts = 0;
+		loop {
+			let taken =
+				cx.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx)).map_err(|e| e.to_string())?;
+			if taken {
+				break;
+			}
+			attempts += 1;
+			if attempts > 60 {
+				return Err(format!("{key} was not taken by the focused field"));
+			}
+			cx.background_executor().timer(Duration::from_millis(16)).await;
+		}
+	}
+	Ok(())
+}
+
 /// Lets a frame or two be drawn: a field takes typed text once it has painted with the focus.
 async fn settle(cx: &mut AsyncWindowContext) {
 	cx.background_executor().timer(Duration::from_millis(150)).await;
@@ -197,12 +219,12 @@ async fn check_search(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 		(mail.map(|mail| mail.search_text().to_string()), mail.and_then(|mail| mail.list.selected))
 	};
 	let (_, selected_before) = shell.update(cx, read).map_err(|error| error.to_string())?;
-	press(cx, &["j"])?;
+	type_keys(cx, &["j"]).await?;
 	let (text, selected_after) = shell.update(cx, read).map_err(|error| error.to_string())?;
 	if text.as_deref() != Some("j") || selected_after != selected_before {
 		return Err(format!("j in the field: text {text:?}, selection {selected_before:?} → {selected_after:?}"));
 	}
-	press(cx, &["backspace", "l", "a", "u", "n", "c", "h"])?;
+	type_keys(cx, &["backspace", "l", "a", "u", "n", "c", "h"]).await?;
 	let (found, ms) = wait_for(shell, cx, "the search results", |shell, _, cx| {
 		let mail = shell.mail.as_ref()?.read(cx);
 		let first = mail.list.row(0)?;
@@ -224,7 +246,7 @@ async fn check_palette(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	press(cx, &[key])?;
 	wait_for(shell, cx, "the palette opening", |shell, _, _| shell.palette.is_some().then_some(())).await?;
 	settle(cx).await;
-	press(cx, &["i", "n", "b", "o", "x"])?;
+	type_keys(cx, &["i", "n", "b", "o", "x"]).await?;
 	let (first, _) = wait_for(shell, cx, "the palette filtering", |shell, _, cx| {
 		let palette = shell.palette.as_ref()?.read(cx);
 		(palette.query(cx) == "inbox").then(|| palette.listed().first().copied())
@@ -288,15 +310,16 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 	for query in BENCH_QUERIES {
 		for (index, character) in query.char_indices() {
 			let key = if character == ' ' { "space" } else { &query[index..index + character.len_utf8()] };
-			press(cx, &[key])?;
+			type_keys(cx, &[key]).await.map_err(|error| format!("typing \"{query}\": {error}"))?;
 			cx.background_executor().timer(KEYSTROKE_GAP).await;
 		}
-		wait_for(shell, cx, "the results of the whole query", |shell, _, cx| {
+		let what = format!("the results of \"{query}\"");
+		wait_for(shell, cx, &what, |shell, _, cx| {
 			let mail = shell.mail.as_ref()?.read(cx);
 			(mail.searching() && mail.search_text() == query).then_some(())
 		})
 		.await?;
-		press(cx, &["cmd-backspace"])?;
+		type_keys(cx, &["cmd-backspace"]).await?;
 		wait_for(shell, cx, "the field emptying", |shell, _, cx| {
 			let mail = shell.mail.as_ref()?.read(cx);
 			(!mail.searching() && mail.search_text().is_empty()).then_some(())

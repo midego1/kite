@@ -89,7 +89,7 @@ launch() {
 	rm -rf "$WORK/data"
 	cp -R "$WORK/seed" "$WORK/data"
 	env KITE_DATA_DIR="$WORK/data" KITE_BENCH_DIR="$dir" KITE_TIMINGS="$timings" KITE_QUIET=1 \
-		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 KITE_BENCH_SEARCH="$SEARCH" "$binary" >/dev/null 2>&1 &
+		KITE_LAUNCH_KIND="$KIND" KITE_AUTOQUIT=1 KITE_BENCH_SEARCH="$SEARCH" "$binary" >"$WORK/app.log" 2>&1 &
 	local pid=$!
 	# Its output goes nowhere, so the sleep it leaves behind cannot hold a pipe the caller reads open.
 	( sleep $((60 + 120 * SEARCH)); kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
@@ -100,7 +100,8 @@ launch() {
 	wait "$watchdog" 2>/dev/null || true
 	rm -rf "$WORK/data"
 	if [ "$status" != 0 ]; then
-		echo "Launch of $1 exited with $status"
+		echo "Launch of $1 exited with $status; the end of its output:"
+		tail -n 20 "$WORK/app.log"
 		return 1
 	fi
 	sleep 0.5

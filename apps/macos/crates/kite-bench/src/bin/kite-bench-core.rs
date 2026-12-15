@@ -169,6 +169,7 @@ fn main() {
 				}
 				let request = search::SearchRequest {
 					generation: 0,
+					revision: 0,
 					text: typed.clone(),
 					scope: search::SearchScope { mailbox_key: None, folder: None },
 					extra_ids: Vec::new(),

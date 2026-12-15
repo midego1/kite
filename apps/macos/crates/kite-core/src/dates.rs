@@ -81,7 +81,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// Unix seconds of the start of a day in local time (search's `before:` and `after:`), from `2026-12-15` or
-/// `2026/12/15`. None when it is not such a date.
+/// `2026/12/15`. None when it is not such a date (also `2026-02-31`).
 pub fn local_day_start(text: &str) -> Option<i64> {
 	let mut parts = text.split(['-', '/']);
 	let year: i64 = parts.next()?.parse().ok()?;
@@ -90,14 +90,45 @@ pub fn local_day_start(text: &str) -> Option<i64> {
 	if parts.next().is_some()
 		|| !(1000..=9999).contains(&year)
 		|| !(1..=12).contains(&month)
-		|| !(1..=31).contains(&day)
+		|| !(1..=days_in_month(year, month)).contains(&day)
 	{
 		return None;
 	}
-	let utc = days_from_civil(year, month, day) * 86_400;
-	// The zone's offset at that moment, then once more at the corrected one (a day that starts a DST change).
-	let first = utc - offset_at(utc);
-	Some(utc - offset_at(first))
+	Some(first_local_instant(days_from_civil(year, month, day) * 86_400))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+	match month {
+		2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+		2 => 28,
+		4 | 6 | 9 | 11 => 30,
+		_ => 31,
+	}
+}
+
+/// The first moment whose local wall clock reads `wall` (a midnight, as Unix seconds of that wall time in UTC) or
+/// later. Midnight twice (clocks going back): the earlier. Midnight skipped (clocks going forward at midnight):
+/// the moment the day begins, such as 01:00.
+fn first_local_instant(wall: i64) -> i64 {
+	// The zone's offsets around that day: a change of offset near it shows as two of them.
+	let offsets = [offset_at(wall - 86_400), offset_at(wall), offset_at(wall + 86_400)];
+	let low = offsets.iter().map(|offset| wall - offset).min().unwrap_or(wall);
+	let high = offsets.iter().map(|offset| wall - offset).max().unwrap_or(wall);
+	// Local wall time never goes backwards across a skipped hour, and the first moment it reaches `wall` is the
+	// earliest candidate that does (a repeated midnight's first occurrence).
+	let reaches = |moment: i64| moment + offset_at(moment) >= wall;
+	if !reaches(high) {
+		return high;
+	}
+	let (mut lo, mut hi) = (low, high);
+	if reaches(lo) {
+		return lo;
+	}
+	while hi - lo > 1 {
+		let mid = lo + (hi - lo) / 2;
+		if reaches(mid) { hi = mid } else { lo = mid }
+	}
+	hi
 }
 
 /// The local zone's offset from UTC at a moment, in seconds.
@@ -178,7 +209,10 @@ mod rfc3339_tests {
 		// It is the start of that day where the Mac is: local midnight.
 		let local = super::local(start);
 		assert_eq!((local.year, local.month, local.day, local.hour, local.minute), (2026, 11, 15, 0, 0));
-		for text in ["2026-13-01", "26-12-15", "2026-12", "2026-12-15-1", "today", "2026-é-01"] {
+		assert!(super::local_day_start("2028-02-29").is_some(), "a leap day");
+		for text in
+			["2026-13-01", "26-12-15", "2026-12", "2026-12-15-1", "today", "2026-é-01", "2026-02-31", "2026-02-29"]
+		{
 			assert_eq!(super::local_day_start(text), None, "{text}");
 		}
 	}

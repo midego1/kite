@@ -131,6 +131,11 @@ if [ "$SEARCH" = 1 ]; then
 		launch "$APP" "$HEAD_TMP"
 	done
 	cp "$HEAD_TMP" "$LOG"
+	# A build that does not run the search benchmark launches and quits as usual: no search measured, no result.
+	if [ "$(grep -c ',search_keystroke,' "$LOG" || true)" -lt "$RUNS" ]; then
+		echo "$APP recorded no search_keystroke in some runs: it does not run the search benchmark (KITE_BENCH_SEARCH)."
+		exit 1
+	fi
 	echo
 	echo "search_keystroke: from a key typed into the search field to the frame that lists its results, on 100,000"
 	echo "messages (the query alone is search_query in kite-bench-core)."

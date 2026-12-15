@@ -187,11 +187,15 @@ impl SearchQuery {
 		for phrase in &self.phrases {
 			terms.push(format!("\"{}\"", words(phrase).join(" ")));
 		}
+		// A field holds few words, so one letter there is worth searching: as a whole word (`subject:a` finds "A"),
+		// since one letter is not in the prefix index.
 		let column_terms = |column: &str, values: &[String], terms: &mut Vec<String>| {
 			for value in values {
 				let words = words(value).join(" ");
-				if words.chars().count() > 1 {
-					terms.push(format!("{column} : \"{words}\"*"));
+				match words.chars().count() {
+					0 => {}
+					1 => terms.push(format!("{column} : \"{words}\"")),
+					_ => terms.push(format!("{column} : \"{words}\"*")),
 				}
 			}
 		};
@@ -203,12 +207,14 @@ impl SearchQuery {
 
 	/// The query as a JMAP `Email/query` filter (RFC 8621 4.4.1) for the server's fill-in, within one Kite mailbox
 	/// (its JMAP id) or every one. None when there is nothing to search for.
-	pub fn jmap_filter(&self, mailbox_id: Option<&str>) -> Option<Value> {
+	pub fn jmap_filter(&self, scope: &[Value]) -> Option<Value> {
 		if self.is_empty() {
 			return None;
 		}
 		let mut conditions: Vec<Value> = Vec::new();
-		let mut text: Vec<String> = self.words.clone();
+		// The words the local index searches, so the server finds what the cache would: one letter alone is left
+		// out here too (the server would take it as a whole word).
+		let mut text: Vec<String> = self.words.iter().filter(|word| word.chars().count() > 1).cloned().collect();
 		text.extend(self.phrases.iter().map(|phrase| format!("\"{phrase}\"")));
 		if !text.is_empty() {
 			conditions.push(json!({ "text": text.join(" ") }));
@@ -231,9 +237,7 @@ impl SearchQuery {
 		if let Some(after) = self.after {
 			conditions.push(json!({ "after": crate::dates::rfc3339(after) }));
 		}
-		if let Some(mailbox) = mailbox_id {
-			conditions.push(json!({ "inMailbox": mailbox }));
-		}
+		conditions.extend(scope.iter().cloned());
 		Some(if conditions.len() == 1 {
 			conditions.remove(0)
 		} else {
@@ -276,8 +280,6 @@ impl Store {
 			}
 			None => message_conditions.push("m.folder NOT IN ('spam', 'trash')".into()),
 		}
-		let scope_values = values.clone();
-		let scope_sql = message_conditions.join(" AND ");
 		for value in &query.to {
 			message_conditions.push("m.to_addr LIKE ? ESCAPE '\\'".into());
 			values.push(contains_pattern(value).into());
@@ -300,6 +302,7 @@ impl Store {
 			values.push(after.into());
 		}
 		let filters = message_conditions.join(" AND ");
+		let filter_values = values.clone();
 		let mut sources: Vec<String> = Vec::new();
 		let mut bound: Vec<SqlValue> = Vec::new();
 		if expression.is_some() || query.has_filters() {
@@ -334,12 +337,14 @@ impl Store {
 				}
 			}
 		}
+		// The server's hits, held to the same scope and flags as local matches (a hit for `is:unread` read since
+		// leaves). Their words are the server's to judge: a body not fetched yet is not in the index.
 		if !extra_ids.is_empty() {
 			sources.push(format!(
-				"SELECT m.key FROM message m WHERE m.id IN (SELECT value FROM json_each(?)) AND {scope_sql}"
+				"SELECT m.key FROM message m WHERE m.id IN (SELECT value FROM json_each(?)) AND {filters}"
 			));
 			bound.push(serde_json::to_string(extra_ids).unwrap_or_else(|_| "[]".into()).into());
-			bound.extend(scope_values);
+			bound.extend(filter_values);
 		}
 		// Each matching message lists the conversation row of its own folder (the UNIQUE index finds it).
 		let sql = format!(
@@ -370,6 +375,9 @@ impl Store {
 pub struct SearchRequest {
 	/// The UI's number for it; a result carries it back, so a stale one can be dropped.
 	pub generation: u64,
+	/// The UI's count of the cache's changes seen: a result carries it back, so rows read before a change are
+	/// never taken for rows read after it.
+	pub revision: u64,
 	pub text: String,
 	pub scope: SearchScope,
 	/// Messages the server found for this text (its fill-in), listed with the local matches.
@@ -380,6 +388,7 @@ pub struct SearchRequest {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchResults {
 	pub generation: u64,
+	pub revision: u64,
 	/// Every listed conversation, newest first.
 	pub keys: Vec<i64>,
 	/// The rows of the first [`FIRST_ROWS`] keys, in their order.
@@ -398,6 +407,7 @@ pub fn run(store: &Store, request: &SearchRequest) -> Result<SearchResults> {
 	let rows = store.conversations_in_order(&keys[..keys.len().min(FIRST_ROWS)])?;
 	Ok(SearchResults {
 		generation: request.generation,
+		revision: request.revision,
 		keys,
 		rows,
 		query_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -480,6 +490,7 @@ fn serve(
 		let Some(open) = store.as_ref() else {
 			deliver(SearchResults {
 				generation: request.generation,
+				revision: request.revision,
 				error: Some("the mail cache is not there yet".into()),
 				..SearchResults::default()
 			});
@@ -492,6 +503,7 @@ fn serve(
 				if error.code == rusqlite::ErrorCode::OperationInterrupted => {}
 			Err(error) => deliver(SearchResults {
 				generation: request.generation,
+				revision: request.revision,
 				error: Some(error.to_string()),
 				..SearchResults::default()
 			}),

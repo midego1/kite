@@ -504,21 +504,31 @@ fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
 		// The oldest, past the first batch.
 		kite.find("e5").seen = false;
 		kite.bump("m1");
+		// The first check fails: its batch is checked again, not passed over.
+		kite.fail_id = Some(("f0", "serverFail"));
+		kite.requests.clear();
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	assert!(setup.engine.step().is_err());
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.fail_id = None;
 		kite.requests.clear();
 	}
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
-	assert_eq!(checked(&setup), RECONCILE_BATCH, "one batch, newest first");
+	assert_eq!(checked(&setup), RECONCILE_BATCH, "one batch, newest first, the failed one again");
 	assert_eq!(unread(&setup), 0, "not reached yet");
-	{
-		let mut kite = setup.kite.lock().unwrap();
-		kite.bump("m1");
-		kite.requests.clear();
-	}
+	// No new change: the next poll goes on where this one stopped.
+	setup.kite.lock().unwrap().requests.clear();
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
 	assert_eq!(checked(&setup), 50, "the rest");
-	assert_eq!(unread(&setup), 1, "checked on the next change");
+	assert_eq!(unread(&setup), 1, "checked without another change");
+	setup.kite.lock().unwrap().requests.clear();
+	setup.engine.handle(SyncCommand::SyncNow);
+	setup.engine.step().unwrap();
+	assert_eq!(checked(&setup), 0, "all checked: nothing until the next change");
 	{
 		let mut kite = setup.kite.lock().unwrap();
 		kite.bump("m1");
@@ -1272,8 +1282,8 @@ fn the_server_fills_in_a_search_with_mail_not_held_here() {
 	setup.events.lock().unwrap().clear();
 
 	// Typing on: only the newest search is sent.
-	setup.engine.handle(SyncCommand::Search { generation: 1, text: "e1".into(), mailbox_key: None });
-	setup.engine.handle(SyncCommand::Search { generation: 2, text: "E12".into(), mailbox_key: Some(1) });
+	setup.engine.handle(SyncCommand::Search { generation: 1, text: "e1".into(), mailbox_key: None, folder: None });
+	setup.engine.handle(SyncCommand::Search { generation: 2, text: "E12".into(), mailbox_key: Some(1), folder: None });
 	assert!(setup.engine.step().unwrap());
 	let kite = setup.kite.lock().unwrap();
 	assert_eq!(kite.requests.len(), 2, "the query, then the one message not held here");
@@ -1302,8 +1312,46 @@ fn the_server_fills_in_a_search_with_mail_not_held_here() {
 fn an_offline_engine_answers_a_search_with_nothing_more() {
 	let mut setup = setup("offline-search", standard_mail());
 	setup.engine.config.offline = true;
-	setup.engine.handle(SyncCommand::Search { generation: 7, text: "kite".into(), mailbox_key: None });
+	setup.engine.handle(SyncCommand::Search { generation: 7, text: "kite".into(), mailbox_key: None, folder: None });
 	assert!(setup.engine.step().unwrap());
 	assert_eq!(setup.events.lock().unwrap().last(), Some(&SyncEvent::SearchHits { generation: 7, ids: Vec::new() }));
 	assert!(setup.kite.lock().unwrap().requests.is_empty());
+}
+
+#[test]
+fn a_server_search_covers_the_folders_the_local_one_does() {
+	let mut kite = standard_mail();
+	kite.folders.push(("m1~junk".into(), Some("m1".into()), Some("junk".into())));
+	let mut setup = setup("search-scope", kite);
+	setup.engine.handle(SyncCommand::SetPaused(true));
+	run_until_idle(&mut setup.engine);
+	let store = setup.engine.store();
+	// Every folder but Spam and Trash, in every mailbox or one.
+	assert_eq!(
+		store.search_scope_filter(None, None).unwrap(),
+		Some(vec![json!({ "inMailboxOtherThan": ["m1~junk"] })])
+	);
+	assert_eq!(
+		store.search_scope_filter(Some(1), None).unwrap(),
+		Some(vec![json!({ "inMailbox": "m1" }), json!({ "inMailboxOtherThan": ["m1~junk"] })])
+	);
+	assert_eq!(store.search_scope_filter(Some(2), None).unwrap(), Some(vec![json!({ "inMailbox": "m2" })]));
+	// Spam open: that folder alone; a mailbox without one has nothing to ask.
+	assert_eq!(store.search_scope_filter(None, Some("spam")).unwrap(), Some(vec![json!({ "inMailbox": "m1~junk" })]));
+	assert_eq!(store.search_scope_filter(Some(2), Some("spam")).unwrap(), None);
+
+	// A search that fails on the way is asked again once the engine is back, then ends with nothing more.
+	setup.engine.handle(SyncCommand::SetPaused(false));
+	setup
+		.transport
+		.on(Method::Post, API, |_: &Request| Ok(Response { status: 503, headers: Vec::new(), body: Vec::new() }));
+	setup.events.lock().unwrap().clear();
+	setup.engine.handle(SyncCommand::Search { generation: 3, text: "kite".into(), mailbox_key: None, folder: None });
+	for _ in 0..SEARCH_ATTEMPTS - 1 {
+		assert!(setup.engine.step().is_err());
+		assert!(setup.engine.search.is_some(), "kept for another try");
+	}
+	assert!(setup.engine.step().is_err());
+	assert!(setup.engine.search.is_none());
+	assert_eq!(setup.events.lock().unwrap().last(), Some(&SyncEvent::SearchHits { generation: 3, ids: Vec::new() }));
 }

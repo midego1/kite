@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
+use serde_json::{Value, json};
 
 use crate::jmap::{EmailBody, EmailSummary, JmapMailbox, Session};
 use crate::models::{Folder, OwnFolder};
@@ -566,8 +567,47 @@ impl Store {
 		Ok(ids)
 	}
 
-	/// The ids of a list's messages received at or after `since` (all of them for None), to compare a window of the
-	/// server's list with what is here.
+	/// The `Email/query` conditions that hold a server search to what the local search covers: one mailbox (its
+	/// root) or every one, and one folder (`spam`, `trash`) or every folder but those two. None when that folder
+	/// is in no mailbox here, so there is nothing to ask.
+	pub fn search_scope_filter(&self, mailbox_key: Option<i64>, folder: Option<&str>) -> Result<Option<Vec<Value>>> {
+		let folder_ids = |lists: &[&str]| -> Result<Vec<String>> {
+			let mut statement = self.conn.prepare_cached(
+				"SELECT id FROM folder WHERE list IN (SELECT value FROM json_each(?1))
+				 AND (?2 IS NULL OR mailbox_key = ?2) ORDER BY key",
+			)?;
+			let lists = serde_json::to_string(lists).unwrap_or_else(|_| "[]".into());
+			let rows = statement.query_map(params![lists, mailbox_key], |row| row.get(0))?;
+			rows.collect()
+		};
+		let mut scope = Vec::new();
+		if let Some(folder) = folder {
+			let ids = folder_ids(&[folder])?;
+			match ids.len() {
+				0 => return Ok(None),
+				1 => scope.push(json!({ "inMailbox": ids[0] })),
+				_ => scope.push(json!({
+					"operator": "OR",
+					"conditions": ids.iter().map(|id| json!({ "inMailbox": id })).collect::<Vec<_>>(),
+				})),
+			}
+			return Ok(Some(scope));
+		}
+		if let Some(key) = mailbox_key {
+			let root: Option<String> = self
+				.conn
+				.query_row("SELECT id FROM mailbox WHERE key = ?1", params![key], |row| row.get(0))
+				.optional()?;
+			let Some(root) = root else { return Ok(None) };
+			scope.push(json!({ "inMailbox": root }));
+		}
+		let excluded = folder_ids(&[Folder::Spam.raw(), Folder::Trash.raw()])?;
+		if !excluded.is_empty() {
+			scope.push(json!({ "inMailboxOtherThan": excluded }));
+		}
+		Ok(Some(scope))
+	}
+
 	/// Which of these message ids the store does not hold.
 	pub fn unknown_message_ids(&self, ids: &[String]) -> Result<Vec<String>> {
 		if ids.is_empty() {
@@ -593,6 +633,8 @@ impl Store {
 		rows.collect()
 	}
 
+	/// The ids of a list's messages received at or after `since` (all of them for None), to compare a window of the
+	/// server's list with what is here.
 	pub fn list_message_ids(&self, mailbox_key: i64, list: &str, since: Option<i64>) -> Result<Vec<String>> {
 		let mut statement = self
 			.conn

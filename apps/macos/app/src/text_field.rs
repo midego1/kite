@@ -117,6 +117,8 @@ pub enum TextFieldEvent {
 struct Snapshot {
 	content: SharedString,
 	selected_range: Range<usize>,
+	/// Which end of the selection moves with ⇧ and an arrow (as it was, so undo gives the same selection back).
+	selection_reversed: bool,
 }
 
 /// What an edit was, so typing in a row is undone as one.
@@ -211,16 +213,24 @@ impl TextField {
 		if grouped {
 			return;
 		}
-		self.undo.push(Snapshot { content: self.content.clone(), selected_range: self.selected_range.clone() });
+		self.undo.push(self.snapshot());
 		if self.undo.len() > HISTORY {
 			self.undo.remove(0);
+		}
+	}
+
+	fn snapshot(&self) -> Snapshot {
+		Snapshot {
+			content: self.content.clone(),
+			selected_range: self.selected_range.clone(),
+			selection_reversed: self.selection_reversed,
 		}
 	}
 
 	fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
 		self.content = snapshot.content;
 		self.selected_range = self.clamp_range(snapshot.selected_range);
-		self.selection_reversed = false;
+		self.selection_reversed = snapshot.selection_reversed && !self.selected_range.is_empty();
 		self.marked_range = None;
 		self.last_edit = None;
 		window.notify_text_input_changed(&self.focus);
@@ -233,7 +243,7 @@ impl TextField {
 			window.play_system_bell();
 			return;
 		};
-		self.redo.push(Snapshot { content: self.content.clone(), selected_range: self.selected_range.clone() });
+		self.redo.push(self.snapshot());
 		self.restore(snapshot, window, cx);
 	}
 
@@ -242,7 +252,7 @@ impl TextField {
 			window.play_system_bell();
 			return;
 		};
-		self.undo.push(Snapshot { content: self.content.clone(), selected_range: self.selected_range.clone() });
+		self.undo.push(self.snapshot());
 		self.restore(snapshot, window, cx);
 	}
 

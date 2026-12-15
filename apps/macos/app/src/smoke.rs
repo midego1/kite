@@ -228,7 +228,7 @@ async fn check_search(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 	let (found, ms) = wait_for(shell, cx, "the search results", |shell, _, cx| {
 		let mail = shell.mail.as_ref()?.read(cx);
 		let first = mail.list.row(0)?;
-		(mail.searching() && mail.search_text() == "launch" && first.subject.contains("launch plan"))
+		(mail.search_settled() && mail.search_text() == "launch" && first.subject.contains("launch plan"))
 			.then(|| (mail.list.len(), first.subject.clone()))
 	})
 	.await?;
@@ -324,7 +324,8 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 		let what = format!("the results of \"{query}\"");
 		wait_for(shell, cx, &what, |shell, _, cx| {
 			let mail = shell.mail.as_ref()?.read(cx);
-			(mail.searching() && mail.search_text() == query).then_some(())
+			// The answer for the whole query, not one for a shorter part still listed.
+			(mail.search_settled() && mail.search_text() == query).then_some(())
 		})
 		.await?;
 		type_keys(cx, &["cmd-backspace"]).await?;

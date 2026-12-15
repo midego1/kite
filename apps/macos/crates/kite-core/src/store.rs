@@ -277,28 +277,44 @@ impl Store {
 		rows.collect()
 	}
 
-	/// A digest of what the reader shows of a conversation (its messages, their read marks, subjects and dates,
-	/// their bodies' state and sizes): when it has not changed, the reader need not be built again. One indexed
-	/// read; the bodies' sizes come from their record headers, not their text.
-	pub fn thread_signature(&self, conversation_key: i64) -> Result<[i64; 6]> {
+	/// A digest of what the reader shows of a conversation: each message's header fields as they are (an edit of
+	/// the same length changes it too), read mark, star, date, its body's state and its body's size. When it has not
+	/// changed, the reader need not be built again. One indexed read of a few short columns per message; the
+	/// bodies' sizes come from their record headers, not their text.
+	pub fn thread_signature(&self, conversation_key: i64) -> Result<u64> {
+		use std::hash::{Hash as _, Hasher as _};
 		let mut statement = self.conn.prepare_cached(
-			"SELECT count(*), total(m.key), total(m.read), total(m.body_state * 7 + m.received_at % 1000003),
-			        total(octet_length(b.text)) + total(octet_length(b.html)), total(length(m.subject))
+			"SELECT m.key, m.read, m.starred, m.body_state, m.received_at, m.subject, m.from_name, m.from_addr,
+			        m.to_addr, m.snippet, octet_length(b.text), octet_length(b.html)
 			 FROM conversation c
 			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
 			 LEFT JOIN body b ON b.message_key = m.key
-			 WHERE c.key = ?",
+			 WHERE c.key = ?
+			 ORDER BY m.key",
 		)?;
-		statement.query_row(params![conversation_key], |row| {
-			Ok([
-				row.get(0)?,
-				row.get::<_, f64>(1)? as i64,
-				row.get::<_, f64>(2)? as i64,
-				row.get::<_, f64>(3)? as i64,
-				row.get::<_, f64>(4)? as i64,
-				row.get::<_, f64>(5)? as i64,
-			])
-		})
+		let mut hasher = std::collections::hash_map::DefaultHasher::new();
+		let mut rows = statement.query(params![conversation_key])?;
+		while let Some(row) = rows.next()? {
+			for column in 0..5 {
+				row.get::<_, i64>(column)?.hash(&mut hasher);
+			}
+			for column in 5..10 {
+				row.get_ref(column)?.as_str().unwrap_or_default().hash(&mut hasher);
+			}
+			row.get::<_, Option<i64>>(10)?.hash(&mut hasher);
+			row.get::<_, Option<i64>>(11)?.hash(&mut hasher);
+		}
+		Ok(hasher.finish())
+	}
+
+	/// A conversation's messages and their [`Store::thread_signature`], read from one snapshot of the cache, so a
+	/// sync committing in between cannot pair old messages with a new signature.
+	pub fn thread_with_signature(&self, conversation_key: i64) -> Result<(Vec<MessageDetail>, u64)> {
+		let snapshot = self.conn.unchecked_transaction()?;
+		let messages = self.thread(conversation_key)?;
+		let signature = self.thread_signature(conversation_key)?;
+		snapshot.finish()?;
+		Ok((messages, signature))
 	}
 
 	/// Full-text search over subject, sender, snippet and body text (FTS5, prefix match per word, every word
@@ -601,8 +617,15 @@ mod tests {
 		let read = store.thread_signature(1).expect("read");
 		assert_ne!(read, first);
 		store.conn.execute("UPDATE body SET text = text || ' edited' WHERE message_key = 1", []).expect("edit");
-		assert_ne!(store.thread_signature(1).expect("edited"), read, "a body edited on the server");
-		assert_eq!(store.thread_signature(99).expect("none")[0], 0, "a conversation that is gone");
+		let edited = store.thread_signature(1).expect("edited");
+		assert_ne!(edited, read, "a body edited on the server");
+		// A draft's subject changed, its length the same.
+		store.conn.execute("UPDATE message SET subject = 'Kite lunch!' WHERE key = 1", []).expect("subject");
+		assert_ne!(store.thread_signature(1).expect("subject"), edited, "an edit of the same length");
+		let (messages, signature) = store.thread_with_signature(1).expect("snapshot");
+		assert_eq!(signature, store.thread_signature(1).expect("again"));
+		assert!(!messages.is_empty());
+		assert_eq!(store.thread_signature(99).expect("none"), store.thread_signature(98).expect("none"), "gone");
 	}
 
 	#[test]

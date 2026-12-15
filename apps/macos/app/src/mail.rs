@@ -115,7 +115,7 @@ pub struct Reader {
 	/// Earlier messages unfolded in the native reader (the newest is always open).
 	unfolded: HashSet<i64>,
 	/// The store's digest of the conversation this was built from (`Store::thread_signature`).
-	signature: [i64; 6],
+	signature: u64,
 }
 
 /// The list's search (PLAN.md 3.1 and 4.3).
@@ -135,8 +135,11 @@ struct Search {
 	shown: u64,
 	/// When the keystroke of a generation came, until its results are drawn.
 	typed_at: Option<(u64, Instant)>,
-	/// The store changed since the rows were read: the next answer's rows replace them all.
-	stale_rows: bool,
+	/// Counts the cache's changes during a search: an answer read before the newest one is dropped, and the rows it
+	/// lists are read again when the answer is from a newer one than the rows shown.
+	revision: u64,
+	/// The revision the listed rows were read at.
+	rows_revision: u64,
 	/// The messages the server found for `text`.
 	server_ids: Vec<String>,
 	/// Waits for typing to pause before asking the server.
@@ -220,7 +223,8 @@ impl MailView {
 				active: false,
 				shown: 0,
 				typed_at: None,
-				stale_rows: false,
+				revision: 0,
+				rows_revision: 0,
 				server_ids: Vec::new(),
 				server_wait: None,
 			},
@@ -267,7 +271,7 @@ impl MailView {
 		}
 		if self.search.active {
 			// The search's results stay listed; it runs again over the new data.
-			self.search.stale_rows = true;
+			self.search.revision += 1;
 			self.request_search();
 			return;
 		}
@@ -295,7 +299,8 @@ impl MailView {
 				}
 			}
 			SyncEvent::SearchHits { generation, ids } => {
-				if generation == self.search.generation && self.search.active && !ids.is_empty() {
+				// Also before the first local answer is listed: it takes these in when it runs again.
+				if generation == self.search.generation && !self.search.text.trim().is_empty() && !ids.is_empty() {
 					self.search.server_ids = ids;
 					self.request_search();
 				}
@@ -345,14 +350,15 @@ impl MailView {
 			self.scope.list = ListKind::INBOX;
 		}
 		self.close_reader(cx);
-		if self.search.active {
-			// The same search, in the mailbox now chosen.
+		// A search listed or on its way (its first answer not in yet): the same search, in the mailbox now chosen.
+		if self.search.active || !SearchQuery::parse(&self.search.text).is_empty() {
 			self.search.generation += 1;
 			self.search.server_ids.clear();
+			self.search.server_wait = None;
 			self.request_search();
 			self.reload(false);
-			let (generation, text) = (self.search.generation, self.search.text.clone());
-			self.send(SyncCommand::Search { generation, text, mailbox_key });
+			let (generation, text, folder) = (self.search.generation, self.search.text.clone(), self.search_folder());
+			self.send(SyncCommand::Search { generation, text, mailbox_key, folder });
 			cx.notify();
 			return;
 		}
@@ -421,16 +427,24 @@ impl MailView {
 		let generation = self.search.generation;
 		self.search.typed_at = Some((generation, Instant::now()));
 		self.request_search();
-		let mailbox_key = self.scope.mailbox_key;
+		let (mailbox_key, folder) = (self.scope.mailbox_key, self.search_folder());
 		self.search.server_wait = Some(cx.spawn(async move |this, cx| {
 			cx.background_executor().timer(SERVER_SEARCH_DELAY).await;
 			this.update(cx, |mail, _| {
 				if mail.search.generation == generation {
-					mail.send(SyncCommand::Search { generation, text, mailbox_key });
+					mail.send(SyncCommand::Search { generation, text, mailbox_key, folder });
 				}
 			})
 			.ok();
 		}));
+	}
+
+	/// The one folder a search covers (Spam or Trash, while it is open), or None for every other folder.
+	fn search_folder(&self) -> Option<String> {
+		match self.scope.list {
+			ListKind::Folder(folder @ (Folder::Spam | Folder::Trash)) => Some(folder.raw().to_string()),
+			_ => None,
+		}
 	}
 
 	/// Asks the search thread for the current text (and what the server found for it).
@@ -448,13 +462,11 @@ impl MailView {
 				}
 			}
 		}
-		let folder = match self.scope.list {
-			ListKind::Folder(folder @ (Folder::Spam | Folder::Trash)) => Some(folder.raw().to_string()),
-			_ => None,
-		};
+		let folder = self.search_folder();
 		if let Some(worker) = &self.search.worker {
 			worker.search(SearchRequest {
 				generation: self.search.generation,
+				revision: self.search.revision,
 				text: self.search.text.clone(),
 				scope: SearchScope { mailbox_key: self.scope.mailbox_key, folder },
 				extra_ids: self.search.server_ids.clone(),
@@ -464,7 +476,10 @@ impl MailView {
 
 	/// The search thread's answer: listed when it is for the newest text.
 	fn apply_results(&mut self, results: SearchResults, cx: &mut Context<Self>) {
-		if results.generation != self.search.generation || self.search.text.trim().is_empty() {
+		if results.generation != self.search.generation
+			|| results.revision != self.search.revision
+			|| self.search.text.trim().is_empty()
+		{
 			return;
 		}
 		if let Some(error) = &results.error {
@@ -473,7 +488,8 @@ impl MailView {
 		}
 		let hits = results.keys.len();
 		let from_top = self.search.shown != results.generation;
-		let keep_rows = !std::mem::take(&mut self.search.stale_rows);
+		let keep_rows = results.revision == self.search.rows_revision;
+		self.search.rows_revision = results.revision;
 		self.search.active = true;
 		self.search.shown = results.generation;
 		self.list.show_results(results.keys, results.rows, from_top, keep_rows);
@@ -519,6 +535,11 @@ impl MailView {
 	/// Whether a search's results are listed (the smoke run).
 	pub fn searching(&self) -> bool {
 		self.search.active
+	}
+
+	/// Whether the listed results are those of the text as it is now (the smoke run and the search benchmark).
+	pub fn search_settled(&self) -> bool {
+		self.search.active && self.search.shown == self.search.generation
 	}
 
 	/// Whether the search field has the focus (the smoke run).
@@ -586,8 +607,7 @@ impl MailView {
 		let Some(store) = self.store.as_ref() else { return };
 		// Rows are read as they are drawn: one opened before its first frame (a key pressed at once) is read here.
 		self.list.ensure(store, index, index + 1);
-		let messages = store.thread(key).unwrap_or_default();
-		let signature = store.thread_signature(key).unwrap_or_default();
+		let (messages, signature) = store.thread_with_signature(key).unwrap_or_default();
 		let unread = self.list.row(index).is_some_and(|row| row.unread_count > 0);
 		self.reader_task = None;
 		self.reader = Some(build_reader(key, messages, signature));
@@ -618,13 +638,13 @@ impl MailView {
 		}
 		let database = self.database.clone();
 		let images = reader.images.clone();
+		let image_count = images.len();
 		self.reader_task = Some(cx.spawn(async move |this, cx| {
 			let built = cx
 				.background_executor()
 				.spawn(async move {
 					let store = Store::open(&database, true).ok()?;
-					let signature = store.thread_signature(key).ok()?;
-					let messages = store.thread(key).ok()?;
+					let (messages, signature) = store.thread_with_signature(key).ok()?;
 					if messages.is_empty() {
 						return Some(None);
 					}
@@ -634,13 +654,19 @@ impl MailView {
 					Some(Some((fresh, html)))
 				})
 				.await;
-			this.update(cx, |mail, cx| mail.apply_reader(key, built, cx)).ok();
+			this.update(cx, |mail, cx| mail.apply_reader(key, image_count, built, cx)).ok();
 		}));
 	}
 
 	/// The open conversation read again (`None`: it could not be read, so it stays as it is; `Some(None)`: it is
-	/// gone).
-	fn apply_reader(&mut self, key: i64, built: Option<Option<(Reader, Option<String>)>>, cx: &mut Context<Self>) {
+	/// gone). `image_count`: the images its document was built with; images that arrived meanwhile are put in.
+	fn apply_reader(
+		&mut self,
+		key: i64,
+		image_count: usize,
+		built: Option<Option<(Reader, Option<String>)>>,
+		cx: &mut Context<Self>,
+	) {
 		let Some(built) = built else { return };
 		if self.reader.as_ref().is_none_or(|reader| reader.key != key) {
 			return;
@@ -658,6 +684,13 @@ impl MailView {
 			reader.messages = fresh.messages;
 			reader.signature = fresh.signature;
 		}
+		// Images that came while it was built (Load images) stay: the document is made again with them, here.
+		let html = match self.reader.as_ref() {
+			Some(reader) if html.is_some() && reader.images.len() != image_count => {
+				Some(kite_core::thread_html::document_with_images(&reader.messages, &reader.images))
+			}
+			_ => html,
+		};
 		#[cfg(target_os = "macos")]
 		if let (Some(html), Some(web)) = (html.as_deref(), self.web.as_mut()) {
 			web.load(html);
@@ -983,7 +1016,7 @@ impl MailView {
 	}
 }
 
-fn build_reader(key: i64, messages: Vec<MessageDetail>, signature: [i64; 6]) -> Reader {
+fn build_reader(key: i64, messages: Vec<MessageDetail>, signature: u64) -> Reader {
 	let doc = reader_text::build(key, &messages);
 	let html = messages.iter().any(|message| message.html.is_some());
 	let remote_images = messages.iter().any(|message| message.html.as_deref().is_some_and(images::has_remote_images));

@@ -226,6 +226,21 @@ fn messages_the_server_found_are_listed_with_the_local_matches() {
 	assert_eq!(store.search_keys(&query, &mailbox_two, &extra).unwrap(), [7]);
 	// With nothing to search for locally, the server's alone.
 	assert_eq!(store.search_keys(&SearchQuery::parse("x"), &all, &extra).unwrap(), [2]);
+	// The server's hits are held to the flags too: e2 is read, so `is:unread` leaves it out.
+	assert_eq!(store.search_keys(&SearchQuery::parse("is:unread"), &all, &extra).unwrap(), [3]);
+}
+
+#[test]
+fn one_letter_in_a_field_is_searched_as_a_word() {
+	let dir = TempDir::new("letter");
+	let store = store(&dir);
+	Mail { from: ("Q", "q@example.org"), ..Mail::new(10, "A note") }.insert(&store);
+	let all = SearchScope::default();
+	assert_eq!(search(&store, "subject:a", &all), [10]);
+	assert_eq!(search(&store, "from:q", &all), [10]);
+	assert!(!SearchQuery::parse("subject:a").is_empty());
+	// Free words still wait for a second letter.
+	assert!(SearchQuery::parse("a").is_empty());
 }
 
 #[test]
@@ -243,7 +258,7 @@ fn a_result_carries_its_first_rows_in_order() {
 fn the_server_filter_says_the_same() {
 	let query = SearchQuery::parse("kite \"the plan\" from:robin to:team subject:notes has:attachment is:unread");
 	assert_eq!(
-		query.jmap_filter(Some("m1")),
+		query.jmap_filter(&[json!({ "inMailbox": "m1" })]),
 		Some(json!({ "operator": "AND", "conditions": [
 			{ "text": "kite \"the plan\"" },
 			{ "from": "robin" },
@@ -254,11 +269,13 @@ fn the_server_filter_says_the_same() {
 			{ "inMailbox": "m1" },
 		]}))
 	);
-	assert_eq!(SearchQuery::parse("kite").jmap_filter(None), Some(json!({ "text": "kite" })));
-	let dated = SearchQuery::parse("is:starred after:2026-12-01").jmap_filter(None).unwrap();
+	assert_eq!(SearchQuery::parse("kite").jmap_filter(&[]), Some(json!({ "text": "kite" })));
+	// One letter is left out of the server's words, as the local index leaves it out.
+	assert_eq!(SearchQuery::parse("invoice x").jmap_filter(&[]), Some(json!({ "text": "invoice" })));
+	let dated = SearchQuery::parse("is:starred after:2026-12-01").jmap_filter(&[]).unwrap();
 	assert_eq!(dated["conditions"][0], json!({ "hasKeyword": "$flagged" }));
 	assert!(dated["conditions"][1]["after"].as_str().unwrap().starts_with("2026-1"));
-	assert_eq!(SearchQuery::parse("k").jmap_filter(Some("m1")), None);
+	assert_eq!(SearchQuery::parse("k").jmap_filter(&[json!({ "inMailbox": "m1" })]), None);
 }
 
 #[test]

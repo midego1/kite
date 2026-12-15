@@ -118,8 +118,11 @@ jobs:
           xcrun -sdk macosx metal -v
       - name: Install the pinned Rust (rust-toolchain.toml)
         run: rustup toolchain install
+      # Restored here and saved right after the build, so a smoke or benchmark failure still keeps the build: a
+      # cold GPUI release build takes most of this job.
       - name: Restore the cargo cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -136,6 +139,16 @@ jobs:
         run: cargo test --release --locked --workspace
       - name: Bundle Kite.app and sign it ad hoc
         run: scripts/bundle.sh
+      - name: Save the cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/macos/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Smoke run (window, keys, theme, the web view's first load)
         env:
           KITE_DATA_DIR: ${{ runner.temp }}/smoke

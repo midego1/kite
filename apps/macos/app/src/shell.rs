@@ -55,17 +55,15 @@ pub fn theme(window: &Window, cx: &App) -> Theme {
 	Theme::new(appearance, state.reduce_transparency)
 }
 
-/// "Switch Light and Dark": flips what the windows show, from whatever they show now.
+/// "Switch Light and Dark": flips what the windows show, from whatever they show now (the last choice, else the
+/// system's). It reads no window: a key runs this while its window is being updated, so the window cannot be read.
 pub fn toggle_appearance(cx: &mut App) {
-	let current = cx
-		.active_window()
-		.and_then(|window| window.update(cx, |_, window, cx| theme(window, cx).appearance).ok())
-		.unwrap_or_default();
+	let state = cx.global::<AppState>();
+	let current = state.appearance_override.unwrap_or_else(|| system_appearance(cx.window_appearance()));
 	let next = match current {
 		Appearance::Light => Appearance::Dark,
 		Appearance::Dark => Appearance::Light,
 	};
-	let state = cx.global::<AppState>();
 	let (reduce_transparency, log) = (state.reduce_transparency, state.log.clone());
 	cx.set_global(AppState { appearance_override: Some(next), reduce_transparency, log });
 	cx.refresh_windows();

@@ -11,6 +11,15 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   their own time zone, as on the web. Open it with `⌘2` or `g c` and go back to mail with `⌘1`; inside it, `t` is
   today, `j` and `k` (or the arrows) move a period, `d`, `w` and `m` switch the view, and `/` searches your events.
 - Changes made on another device show up on the Mac within moments while the app is open.
+- Plan your week on the Mac: make an event with `c`, `⌘N`, a click or a drag in the day grid, drag it to move it or
+  drag its bottom edge to change its end, and edit or delete it from its details (`↩` edits, `⌫` deletes). For a
+  repeating event Kite asks whether you mean only this one, this and the following, or all of them. Every change shows
+  at once, works offline and can be undone with `⌘Z` or from the note at the bottom.
+- Invitations go out from the mailbox you choose when you add guests; a sign-in that may not send mail saves the event
+  without them.
+- Reminders for your events, 10 minutes before by default: change the time or turn them off from the command palette.
+- A calendar that was turned off for you, or that this sign-in may no longer read, is removed from the Mac, and comes
+  back without restarting the app once it is turned on again.
 
 - Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
   has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac

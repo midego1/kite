@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-	App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
+	App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
 	StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -23,7 +23,7 @@ pub fn date_picker(
 	today: NaiveDate,
 	on_pick: OnDate,
 	on_month: OnDate,
-) -> Div {
+) -> Stateful<Div> {
 	let p = &theme.palette;
 	let arrow = |label: &'static str, name: &'static str, by: i32| {
 		let on_month = on_month.clone();
@@ -81,7 +81,9 @@ pub fn date_picker(
 		}))
 	});
 	div()
+		.id(SharedString::from(id.to_string()))
 		.role(Role::Group)
+		.aria_label(SharedString::from(page.format("%B %Y").to_string()))
 		.flex()
 		.flex_col()
 		.gap(px(2.))

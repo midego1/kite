@@ -148,6 +148,7 @@ if [ "$SEARCH" = 1 ]; then
 	echo "search_keystroke: from a key typed into the search field to the frame that lists its results, on 100,000"
 	echo "messages. palette_open and palette_filter: the command palette's first frame, and each filtering key's."
 	echo "calendar_open and calendar_period: the Agenda's first frame with its week, and each period key's frame."
+	echo "calendar_editor_open and calendar_write: the event editor's first frame, and ↩ to the frame showing the event."
 	status=0
 	"$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"} | tee "$WORK/report.txt" || status=$?
 	echo
@@ -161,7 +162,7 @@ if [ "$SEARCH" = 1 ]; then
 	echo "Verdict (PLAN.md 5.4, decision 1: the key to its results within 30 ms at p95 on a Mac; the palette within"
 	echo "a frame at 120 Hz; PLAN.md 7.6: the Agenda within 100 ms, a period within two frames; a VM's frames say"
 	echo "nothing of a Mac's, so kind=vm is information):"
-	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period) ' "$WORK/report.txt" |
+	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|calendar_editor_open|calendar_write) ' "$WORK/report.txt" |
 		awk -F'|' '{ for (i = 2; i <= NF; i++) gsub(/^ +| +$/, "", $i); printf "  %s: p95 %s ms, budget %s: %s\n", $2, $5, $7, $8 }'
 	exit "$status"
 fi

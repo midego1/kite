@@ -336,6 +336,8 @@ impl MailView {
 			SyncEvent::SignedOut(_)
 			| SyncEvent::Stopped(_)
 			| SyncEvent::ModuleHidden(_)
+			| SyncEvent::ModuleShown(_)
+			| SyncEvent::DomainNotice(..)
 			| SyncEvent::DomainChanged(_) => {}
 		}
 		cx.notify();

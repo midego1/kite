@@ -201,8 +201,9 @@ results listed on the UI thread). When the run ends it prints p50, p95 and the w
 PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, and `palette_open` and
 `palette_filter` (the run also opens the palette ten times and types into it) against one frame, 8.3 ms. On a Mac
 that one command is the whole check; with `--enforce` it exits 1 over budget. The run then opens the Agenda five
-times on the seeded calendar and presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
-frames at 120 Hz; PLAN.md 7.6). On CI's VM the window is not visible,
+times on the seeded calendar, presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
+frames at 120 Hz; PLAN.md 7.6) and makes an event with `c`, a title and ↩ (`calendar_editor_open`, the editor's first
+frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that shows the change, 8.3 ms). On CI's VM the window is not visible,
 so it has no display link and draws only when input arrives: its `search_keystroke` there is about the 150 ms
 between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
 
@@ -232,7 +233,9 @@ engine, budget 50 ms at p95; the WAL checkpoint the engine runs once the change 
 (`kite_bench::calendar`), and the headless benchmark adds `calendar_expand` (a month grid and a week expanded and
 laid out from the events held around them, 2 ms at p95; reading them from the cache, off the UI thread, is the
 information row `calendar_read`) and `calendar_delta_apply` (200 changed events written as the sync task writes a
-page of the change log, 20 ms at p95).
+page of the change log and the view reading and laying out its period again, 20 ms at p95) and
+`calendar_remote_change` (a change made on another device: from the realtime word to the change laid out, through the
+Agenda's own sync task over an in-process server, 2 s).
 
 ## CI
 

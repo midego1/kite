@@ -4,12 +4,15 @@
 //!
 //! Phase 1 has the Keychain (secrets per Kite server and user) and the reader's WKWebView ([`webview`], macOS only,
 //! composited into the GPUI window by the app through `gpui::NativeView`). Phase 2 adds the web sign-in sheet
-//! (`ASWebAuthenticationSession`) and the power state that pauses background sync. Notifications, the Dock badge,
-//! Sparkle, Quick Look and sharing follow in later phases, each behind the same trait.
+//! (`ASWebAuthenticationSession`) and the power state that pauses background sync. The Agenda adds local
+//! notifications for its reminders ([`notifications`], macOS only). The Dock badge, Sparkle, Quick Look and sharing
+//! follow in later phases, each behind the same trait.
 
 #[cfg(target_os = "macos")]
 mod auth_session;
 mod keychain;
+#[cfg(target_os = "macos")]
+pub mod notifications;
 pub mod power;
 #[cfg(target_os = "macos")]
 pub mod webview;

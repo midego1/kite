@@ -194,7 +194,7 @@ fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
 			.conn
 			.prepare(
 				"SELECT m.id, m.thread_id, f.id, m.read, m.starred, m.from_name, m.from_addr, m.to_addr, m.counterpart,
-				   m.subject, m.received_at, m.snippet, m.has_attachment
+				   m.subject, m.received_at, m.snippet, m.has_attachment, m.size
 				 FROM message m JOIN folder f ON f.mailbox_key = m.mailbox_key AND f.list = m.folder
 				 WHERE m.key % 499 = ?1 LIMIT 200",
 			)
@@ -215,6 +215,7 @@ fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
 					received_at: row.get(10)?,
 					preview: row.get(11)?,
 					has_attachment: row.get(12)?,
+					size: row.get(13)?,
 				})
 			})
 			.expect("rows")

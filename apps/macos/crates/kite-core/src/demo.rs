@@ -17,6 +17,7 @@ fn mailbox(id: &str, name: &str, parent: Option<&str>, role: Option<&str>, unrea
 		sort_order: 0,
 		total_emails: 0,
 		unread_emails: unread,
+		may_set_seen: true,
 	}
 }
 
@@ -143,6 +144,7 @@ pub fn seed(store: &Store, now: i64) -> Result<()> {
 			received_at: now - mail.ago,
 			preview: mail.text.lines().next().unwrap_or_default().into(),
 			has_attachment: false,
+			size: mail.text.len() as i64,
 		})
 		.collect();
 	store.apply_summaries(&summaries, &store.targets()?, &HashSet::new())?;

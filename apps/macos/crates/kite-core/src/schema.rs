@@ -94,9 +94,10 @@ END;
 ///   (`received`, `sent`, `draft`, `archived`, `spam`, `trash`), the JMAP id for an own folder (`<mailbox>~f~<id>`).
 ///   `total` and `unread` are the server's counts (what the rail shows, beyond the offline window); `fetched`,
 ///   `fetched_last` (the id of the oldest message read, where the next page starts) and `complete` track how far
-///   the offline window of this list has been filled.
+///   the offline window of this list has been filled; `may_set_seen` is the folder's `myRights.maySetSeen`.
 /// - `message.counterpart`: who a row shows (the sender, or for mail sent from here the first recipient);
-///   `message.body_state`: 0 until the body was fetched, 1 after.
+///   `message.body_state`: 0 until the body was fetched, 1 after, 2 when it could not be had; `message.size` is
+///   the server's size of the message, which body requests are batched by.
 /// - `attachment`: metadata of a message's attachments (bytes are fetched when asked for).
 /// - A partial index for Starred, and `message_folder_idx` for comparing a list's window with the server's.
 const V2: &str = "
@@ -127,10 +128,12 @@ CREATE TABLE folder (
   fetched INTEGER NOT NULL DEFAULT 0,
   fetched_last TEXT,
   complete INTEGER NOT NULL DEFAULT 0,
+  may_set_seen INTEGER NOT NULL DEFAULT 1,
   UNIQUE (mailbox_key, list)
 );
 ALTER TABLE message ADD COLUMN counterpart TEXT NOT NULL DEFAULT '';
 ALTER TABLE message ADD COLUMN body_state INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE message ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX message_folder_idx ON message(mailbox_key, folder, received_at);
 CREATE INDEX message_body_idx ON message(received_at) WHERE body_state = 0;
 CREATE TABLE attachment (

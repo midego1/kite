@@ -60,6 +60,21 @@ fn migrate(conn: &Connection) -> std::result::Result<(), OpenError> {
 	}
 }
 
+/// Runs `step` again while it fails with SQLITE_BUSY, for up to five seconds.
+fn retry_busy<T>(mut step: impl FnMut() -> std::result::Result<T, OpenError>) -> std::result::Result<T, OpenError> {
+	let deadline = std::time::Instant::now() + Duration::from_secs(5);
+	loop {
+		match step() {
+			Err(OpenError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+				if error.code == rusqlite::ErrorCode::DatabaseBusy && std::time::Instant::now() < deadline =>
+			{
+				std::thread::sleep(Duration::from_millis(10));
+			}
+			other => return other,
+		}
+	}
+}
+
 pub struct Store {
 	pub conn: Connection,
 }
@@ -138,9 +153,11 @@ impl Store {
 				return Err(OpenError::NewerSchema { found: version, supported: schema::latest_version() });
 			}
 		} else {
-			conn.pragma_update(None, "journal_mode", "WAL")?;
 			conn.pragma_update(None, "synchronous", "NORMAL")?;
-			migrate(&conn)?;
+			// Switching a new file to WAL, and the first write transaction, can answer BUSY at once when another
+			// process opens it at the same moment (SQLite does not call the busy handler there): try again briefly.
+			retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL").map_err(OpenError::from))?;
+			retry_busy(|| migrate(&conn))?;
 		}
 		conn.set_prepared_statement_cache_capacity(32);
 		Ok(Store { conn })

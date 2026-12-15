@@ -34,6 +34,10 @@ struct Kite {
 	requests: Vec<Value>,
 	/// A method that answers with this error type instead (`serverFail` inside an HTTP 200, as Kite can).
 	fail: Option<(&'static str, &'static str)>,
+	/// The same for one call id (`g0`: the first list's page; `b`: bodies).
+	fail_id: Option<(&'static str, &'static str)>,
+	/// Folders this account may only read (`myRights.maySetSeen` false).
+	read_only: Vec<String>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -107,6 +111,7 @@ impl Kite {
 		match id {
 			"m1" => "Ada <ada@kite.example>",
 			"m2" => "team@kite.example",
+			"m3" => "sales@kite.example",
 			_ if id.ends_with("~inbox") => "Inbox",
 			_ if id.ends_with("~sent") => "Sent",
 			_ => "Archive",
@@ -120,6 +125,7 @@ impl Kite {
 			"from": [{ "name": "Bo", "email": "bo@example.net" }], "to": [{ "name": "Ada", "email": "ada@kite.example" }],
 			"subject": format!("Subject {}", mail.id), "receivedAt": rfc3339(mail.received_at),
 			"preview": format!("preview {}", mail.id), "hasAttachment": !mail.attachments.is_empty(),
+			"size": 2_000,
 		});
 		if bodies {
 			let html = mail.html.clone().unwrap_or_default();
@@ -137,9 +143,12 @@ impl Kite {
 		let mut responses = Vec::new();
 		for call in body["methodCalls"].as_array().unwrap() {
 			let (name, args, id) = (call[0].as_str().unwrap(), &call[1], call[2].as_str().unwrap().to_string());
-			if let Some((method, kind)) = self.fail
-				&& method == name
-			{
+			let failure = match (self.fail, self.fail_id) {
+				(_, Some((call, kind))) if call == id => Some(kind),
+				(Some((method, kind)), _) if method == name => Some(kind),
+				_ => None,
+			};
+			if let Some(kind) = failure {
 				responses.push(json!(["error", { "type": kind }, id]));
 				continue;
 			}
@@ -151,7 +160,8 @@ impl Kite {
 						.map(|(id, parent, role)| {
 							let unread = self.mail.iter().filter(|mail| &mail.mailbox == id && !mail.seen).count();
 							json!({ "id": id, "name": Kite::name(id), "parentId": parent, "role": role, "sortOrder": 0,
-								"totalEmails": self.mail.iter().filter(|mail| &mail.mailbox == id).count(), "unreadEmails": unread })
+								"totalEmails": self.mail.iter().filter(|mail| &mail.mailbox == id).count(), "unreadEmails": unread,
+								"myRights": { "maySetSeen": !self.read_only.contains(id) } })
 						})
 						.collect();
 					("Mailbox/get", json!({ "list": list, "state": self.state(), "notFound": [] }))
@@ -335,7 +345,7 @@ fn the_first_sync_paints_from_two_requests_then_reads_bodies() {
 	{
 		let kite = setup.kite.lock().unwrap();
 		assert_eq!(kite.requests.len(), 2, "Mailbox/get, then every list in one request");
-		assert_eq!(kite.requests[0]["methodCalls"].as_array().unwrap().len(), 1);
+		assert_eq!(kite.requests[0]["methodCalls"].as_array().unwrap().len(), 2, "the mailboxes and the Email state");
 		let folders = queried_folders(&kite.requests[1]);
 		assert_eq!(&folders[..2], ["m1~inbox", "m2~inbox"], "Inbox lists first");
 		assert_eq!(folders.len(), 4);
@@ -379,7 +389,11 @@ fn the_revision_fallback_reads_only_changed_mailboxes() {
 		let kite = setup.kite.lock().unwrap();
 		let methods: Vec<&str> =
 			kite.requests[0]["methodCalls"].as_array().unwrap().iter().map(|call| call[0].as_str().unwrap()).collect();
-		assert_eq!(methods, ["Email/changes", "Mailbox/get"], "the change log is asked first, in the same request");
+		assert_eq!(
+			methods,
+			["Email/changes", "Mailbox/get", "Email/get"],
+			"the change log is asked first, in the same request as the mailboxes and the Email state"
+		);
 		let folders = queried_folders(&kite.requests[1]);
 		assert!(folders.iter().all(|folder| folder.starts_with("m1~")), "m2 did not change: {folders:?}");
 	}
@@ -399,7 +413,7 @@ fn the_revision_fallback_reads_only_changed_mailboxes() {
 }
 
 #[test]
-fn a_message_that_left_the_window_is_asked_for_by_id() {
+fn every_message_beyond_the_window_is_checked_by_id() {
 	let mut kite = Kite::new();
 	for index in 0..(CHANGE_WINDOW + 20) {
 		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index as i64, true);
@@ -409,16 +423,31 @@ fn a_message_that_left_the_window_is_asked_for_by_id() {
 	assert_eq!(setup.engine.store().message_count().unwrap(), (CHANGE_WINDOW + 20) as i64, "backfilled");
 	{
 		let mut kite = setup.kite.lock().unwrap();
-		// The newest is archived (leaves the Inbox window), an old one is deleted (outside the window: not checked).
+		// The newest is archived (leaves the Inbox window); far below the window, one is deleted, one is marked
+		// unread and one is moved.
 		kite.find(&format!("e{}", CHANGE_WINDOW + 19)).mailbox = "m1~archive".into();
 		kite.mail.retain(|mail| mail.id != "e0");
+		kite.find("e5").seen = false;
+		kite.find("e6").mailbox = "m1~archive".into();
 		kite.bump("m1");
+		kite.requests.clear();
 	}
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
 	let store = setup.engine.store();
-	assert_eq!(store.conversation_ids(&ListScope::folder(Folder::Archived, None)).unwrap().len(), 1);
-	assert_eq!(inbox(store, None).len(), CHANGE_WINDOW + 19, "the moved message left the Inbox");
+	assert_eq!(store.conversation_ids(&ListScope::folder(Folder::Archived, None)).unwrap().len(), 2);
+	let rows = inbox(store, None);
+	assert_eq!(rows.len(), CHANGE_WINDOW + 17, "moved twice, deleted once");
+	assert!(!rows.iter().any(|row| row.thread_id == "t0"), "deleted beyond the window");
+	assert_eq!(rows.iter().find(|row| row.thread_id == "t5").unwrap().unread_count, 1, "unread elsewhere");
+	let kite = setup.kite.lock().unwrap();
+	let checks: Vec<&Value> = kite
+		.requests
+		.iter()
+		.flat_map(|request| request["methodCalls"].as_array().unwrap())
+		.filter(|call| call[0] == "Email/get" && call[1]["properties"] == json!(crate::jmap::FLAG_PROPERTIES))
+		.collect();
+	assert_eq!(checks.len(), 1, "one get of flags for the 20 beyond the window");
 }
 
 #[test]
@@ -547,21 +576,27 @@ struct Counting {
 
 impl DomainSync for Counting {
 	fn name(&self) -> &'static str {
-		"test.calendar"
+		"calendar"
+	}
+
+	fn scope_prefix(&self) -> &'static str {
+		"calendar:"
 	}
 
 	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool> {
-		self.seen.lock().unwrap().push((context.client.session.username.clone(), context.due, context.paused));
+		let user = context.client.map(|client| client.session.username.clone()).unwrap_or_default();
+		self.seen.lock().unwrap().push((user, context.due, context.paused));
 		if !self.queued {
 			self.queued = true;
-			context.outbox.queue("calendar.rsvp", &[("e1".into(), json!("accepted"))], 0)?;
+			context.outbox.push("calendar.rsvp", "e1", &json!("accepted"), 0)?;
 			return Ok(true);
 		}
 		Ok(false)
 	}
 
-	fn handle(&mut self, command: Value) {
+	fn handle(&mut self, command: Value, _: &mut DomainContext<'_>) -> Outcome<()> {
 		self.seen.lock().unwrap().push((command.to_string(), false, false));
+		Ok(())
 	}
 }
 
@@ -575,13 +610,13 @@ fn other_domains_sync_on_the_same_client_and_outbox() {
 	assert!(steps.iter().any(|(user, due, _)| user == "ada@kite.example" && *due), "a due step after the sync");
 	assert!(steps.iter().any(|(_, due, _)| !due), "background steps between syncs");
 	// Mail's flush leaves another domain's action alone.
-	assert!(setup.engine.outbox.pending_targets("calendar.rsvp").unwrap().contains("e1"));
+	assert!(setup.engine.outbox.pending_entities("calendar.rsvp").unwrap().contains("e1"));
 	assert_eq!(
 		setup.engine.store().capabilities().unwrap(),
 		vec![crate::jmap::CORE.to_string(), crate::jmap::MAIL.to_string()]
 	);
 
-	setup.engine.handle(SyncCommand::Domain { domain: "test.calendar", command: json!({ "refresh": 1 }) });
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: json!({ "refresh": 1 }) });
 	assert_eq!(seen.lock().unwrap().last().unwrap().0, r#"{"refresh":1}"#);
 }
 
@@ -635,15 +670,44 @@ fn a_method_error_inside_a_200_changes_nothing_and_fails_the_step() {
 	assert!(error.to_string().contains("Mailbox/get failed: serverFail"), "{error}");
 	assert_eq!(setup.engine.store().mailboxes().unwrap().len(), mailboxes, "the mailboxes are not emptied");
 	assert_eq!(inbox(setup.engine.store(), None).len(), before);
-	let state = setup.engine.store().sync_value(STATE_KEY).unwrap();
+	let states = |engine: &Engine| {
+		(engine.store().sync_value(EMAIL_STATE).unwrap(), engine.store().sync_value(MAILBOX_STATE).unwrap())
+	};
+	let state = states(&setup.engine);
 
-	// A failed list read does not move the state on either: the next sync reads the list again.
-	setup.kite.lock().unwrap().fail = Some(("Email/query", "serverFail"));
-	assert!(setup.engine.sync().is_err());
-	assert_eq!(setup.engine.store().sync_value(STATE_KEY).unwrap(), state);
-	setup.kite.lock().unwrap().fail = None;
+	// A failed list read does not move the states on either: the next sync reads the list again. Neither does a
+	// failed get of a page (`g0`) or of the Email state (`e`).
+	for (method, call) in [(Some("Email/query"), None), (None, Some("g0")), (None, Some("e"))] {
+		{
+			let mut kite = setup.kite.lock().unwrap();
+			kite.fail = method.map(|method| (method, "serverFail"));
+			kite.fail_id = call.map(|call| (call, "serverFail"));
+		}
+		assert!(setup.engine.sync().is_err(), "{method:?} {call:?}");
+		assert_eq!(states(&setup.engine), state);
+		assert_eq!(inbox(setup.engine.store(), None).len(), before);
+	}
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.fail = None;
+		kite.fail_id = None;
+	}
 	setup.engine.sync().unwrap();
 	assert_eq!(inbox(setup.engine.store(), None).len(), before + 1);
+}
+
+#[test]
+fn a_failed_body_request_marks_nothing_unavailable() {
+	let mut setup = setup("body-error", standard_mail());
+	setup.engine.step().unwrap();
+	setup.kite.lock().unwrap().fail_id = Some(("b", "serverFail"));
+	assert!(setup.engine.step().is_err());
+	assert_eq!(setup.engine.store().messages_without_body(10).unwrap().len(), 5, "still to fetch");
+	setup.kite.lock().unwrap().fail_id = None;
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.store().messages_without_body(10).unwrap().is_empty());
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	assert!(setup.engine.store().thread(t1.key).unwrap().iter().all(|message| message.html.is_some()));
 }
 
 #[test]
@@ -725,5 +789,391 @@ fn the_outbox_holds_a_read_before_the_cache_does() {
 	assert_eq!(unread, ["e1", "e2"]);
 	setup.engine.mark_read(t1.key).unwrap();
 	assert!(setup.engine.store().conversation_unread_ids(t1.key).unwrap().is_empty());
-	assert_eq!(setup.engine.outbox.pending_targets(MAIL_SEEN).unwrap().len(), 2);
+	assert_eq!(setup.engine.outbox.pending_entities(MAIL_SEEN).unwrap().len(), 2);
+}
+
+#[test]
+fn a_body_answer_too_slow_is_asked_for_in_halves_and_one_slow_message_given_up() {
+	let mut setup = setup("slow", standard_mail());
+	setup.engine.step().unwrap();
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let call = &body["methodCalls"][0];
+		let ids = call[1]["ids"].as_array().cloned().unwrap_or_default();
+		if call[1]["fetchHTMLBodyValues"] == true && (ids.len() > 1 || ids[0] == "e3") {
+			return Err(HttpError::Timeout("slow".into()));
+		}
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+	// The first time e3 times out alone, the step fails (it may be the connection); the second time it is given up.
+	let mut failures = 0;
+	for _ in 0..100 {
+		match setup.engine.step() {
+			Ok(true) => {}
+			Ok(false) => break,
+			Err(_) => failures += 1,
+		}
+	}
+	assert_eq!(failures, 1);
+	let store = setup.engine.store();
+	assert!(store.messages_without_body(100).unwrap().is_empty());
+	let t2 = inbox(store, None).into_iter().find(|row| row.thread_id == "t2").unwrap();
+	assert!(store.thread(t2.key).unwrap()[0].html.is_none(), "e3 is unavailable");
+	let t1 = inbox(store, None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	assert!(store.thread(t1.key).unwrap().iter().all(|message| message.html.is_some()));
+}
+
+#[test]
+fn a_folder_this_account_may_only_read_is_never_marked_read() {
+	let mut kite = standard_mail();
+	kite.read_only.push("m2~inbox".into());
+	let mut setup = setup("may-set-seen", kite);
+	run_until_idle(&mut setup.engine);
+	let t5 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t5").unwrap();
+	setup.engine.mark_read(t5.key).unwrap();
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(inbox(setup.engine.store(), None).into_iter().find(|row| row.key == t5.key).unwrap().unread_count, 1);
+	// Its own mailbox's folder still can.
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.mark_read(t1.key).unwrap();
+	assert_eq!(setup.engine.outbox.len().unwrap(), 2);
+}
+
+#[test]
+fn three_mailboxes_sync_over_several_requests() {
+	let mut kite = standard_mail();
+	kite.folders.push(("m3".into(), None, None));
+	kite.folders.push(("m3~inbox".into(), Some("m3".into()), Some("inbox".into())));
+	kite.revisions.insert("m3".into(), 1);
+	kite.add("e7", "t7", "m3~inbox", 2_500, false);
+	let mut setup = setup("three", kite);
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		// Two lists (a query and a get each) per request.
+		document["capabilities"][crate::jmap::CORE]["maxCallsInRequest"] = json!(4);
+		Ok(answer(200, document))
+	});
+	run_until_idle(&mut setup.engine);
+	let rows = inbox(setup.engine.store(), None);
+	assert_eq!(rows.len(), 4, "every mailbox's Inbox");
+	assert!(rows.iter().any(|row| row.thread_id == "t7"));
+	let kite = setup.kite.lock().unwrap();
+	let list_requests = kite.requests.iter().filter(|request| !queried_folders(request).is_empty()).count();
+	assert_eq!(list_requests, 3, "five lists, two per request");
+	assert!(kite.requests.iter().all(|request| request["methodCalls"].as_array().unwrap().len() <= 4));
+}
+
+#[test]
+fn read_marks_go_in_sets_the_server_allows_and_failed_requests_never_count() {
+	let mut setup = setup("outbox-sets", standard_mail());
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		document["capabilities"][crate::jmap::CORE]["maxObjectsInSet"] = json!(1);
+		Ok(answer(200, document))
+	});
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.mark_read(t1.key).unwrap();
+
+	// The server is down: the marks wait, uncounted, and the engine backs off.
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		if body["methodCalls"][0][0] == "Email/set" {
+			return Ok(Response { status: 503, headers: Vec::new(), body: Vec::new() });
+		}
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+	assert!(setup.engine.step().is_err());
+	assert_eq!(setup.engine.outbox.len().unwrap(), 2);
+	assert_eq!(setup.engine.outbox.attempts("e1").unwrap() + setup.engine.outbox.attempts("e2").unwrap(), 0);
+
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+	setup.engine.outbox.make_due().unwrap();
+	setup.kite.lock().unwrap().requests.clear();
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	let kite = setup.kite.lock().unwrap();
+	let sets: Vec<&Value> =
+		kite.requests.iter().map(|request| &request["methodCalls"][0]).filter(|call| call[0] == "Email/set").collect();
+	assert_eq!(sets.len(), 2, "one message per set");
+	assert!(sets.iter().all(|call| call[1]["update"].as_object().unwrap().len() == 1));
+}
+
+#[test]
+fn a_mark_the_server_refuses_itself_counts_and_backs_off_alone() {
+	let mut setup = setup("outbox-refused", standard_mail());
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.mark_read(t1.key).unwrap();
+	let shared = setup.kite.clone();
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		if body["methodCalls"][0][0] == "Email/set" {
+			// e1 is refused (busy), e2 is gone.
+			let id = body["methodCalls"][0][2].clone();
+			let mut kite = shared.lock().unwrap();
+			kite.find("e1").seen = false;
+			let set = json!(["Email/set", { "updated": {}, "notUpdated": {
+				"e1": { "type": "rateLimit" }, "e2": { "type": "notFound" } } }, id]);
+			return Ok(answer(200, json!({ "methodResponses": [set], "sessionState": "s" })));
+		}
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.outbox.len().unwrap(), 1, "the gone message's mark is dropped");
+	assert_eq!(setup.engine.outbox.attempts("e1").unwrap(), 1, "the refused one counts once and waits");
+}
+
+#[test]
+fn a_rejected_token_is_renewed_once_and_the_sync_goes_on() {
+	struct Rotating(Mutex<String>);
+	impl Credentials for Rotating {
+		fn access_token(&self) -> Result<String, AuthError> {
+			Ok(self.0.lock().unwrap().clone())
+		}
+		fn refresh_after_rejection(&self, _: &str) -> Result<String, AuthError> {
+			*self.0.lock().unwrap() = "fresh".into();
+			Ok("fresh".into())
+		}
+		fn scopes(&self) -> Vec<String> {
+			crate::oauth::APP_SCOPES.iter().map(|scope| scope.to_string()).collect()
+		}
+	}
+	let mut setup = setup("refresh", standard_mail());
+	setup.engine.config.credentials = Arc::new(Rotating(Mutex::new("stale".into())));
+	let shared = setup.kite.clone();
+	let fresh_only = |request: &Request| request.headers.iter().any(|(_, value)| value == "Bearer fresh");
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", move |request| {
+		if !fresh_only(request) {
+			return Ok(Response { status: 401, headers: Vec::new(), body: Vec::new() });
+		}
+		Ok(answer(200, session()))
+	});
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		if !fresh_only(request) {
+			return Ok(Response { status: 401, headers: Vec::new(), body: Vec::new() });
+		}
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		Ok(answer(200, shared.lock().unwrap().handle(&body)))
+	});
+	run_until_idle(&mut setup.engine);
+	assert_eq!(inbox(setup.engine.store(), None).len(), 3);
+}
+
+#[test]
+fn a_sign_out_stops_every_task_and_keeps_the_outbox() {
+	let mut setup = setup_with("signed-out", standard_mail(), vec![Box::new(crate::example::ExampleSync)]);
+	let notes = serve_notes(&setup.transport);
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	notes.lock().unwrap().all = Some(Response { status: 503, headers: Vec::new(), body: Vec::new() });
+	setup.engine.handle(SyncCommand::Domain { domain: "example", command: crate::example::create_command("Kept") });
+	let _ = setup.engine.step();
+	setup.engine.mark_read(t1.key).unwrap();
+	let unauthorized = |_: &Request| Ok(Response { status: 401, headers: Vec::new(), body: Vec::new() });
+	setup.transport.on(Method::Post, API, unauthorized);
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", unauthorized);
+	notes.lock().unwrap().all = Some(Response { status: 401, headers: Vec::new(), body: Vec::new() });
+	setup.engine.outbox.make_due().unwrap();
+	let error = loop {
+		match setup.engine.step() {
+			Ok(_) => {}
+			Err(error) => break error,
+		}
+	};
+	assert!(error.signed_out().is_some(), "{error}");
+	assert_eq!(setup.engine.outbox.len().unwrap(), 3, "two read marks and the note wait for the next sign-in");
+	assert_eq!(setup.engine.outbox.attempts("e1").unwrap(), 0);
+}
+
+/// The fake server's side of the example module.
+#[derive(Default)]
+struct Notes {
+	notes: Vec<(String, String, String)>,
+	next: u32,
+	/// Creates with this title are refused once with this status.
+	refuse_once: Vec<(String, u16)>,
+	/// Creates with this title are made, but the answer is lost once.
+	lose_answer_once: Vec<String>,
+	/// Every request answers this instead, while set.
+	all: Option<Response>,
+	/// The client ids creates carried, in order.
+	client_ids: Vec<(String, String)>,
+}
+
+fn serve_notes(transport: &FakeTransport) -> Arc<Mutex<Notes>> {
+	let notes = Arc::new(Mutex::new(Notes::default()));
+	let url = format!("{ORIGIN}{}", crate::example::NOTES_PATH);
+	let shared = notes.clone();
+	transport.on(Method::Get, &url, move |_| {
+		let notes = shared.lock().unwrap();
+		if let Some(response) = &notes.all {
+			return Ok(response.clone());
+		}
+		let list: Vec<Value> = notes.notes.iter().map(|(id, title, _)| json!({ "id": id, "title": title })).collect();
+		Ok(answer(200, json!({ "notes": list })))
+	});
+	let shared = notes.clone();
+	transport.on(Method::Post, &url, move |request| {
+		let mut notes = shared.lock().unwrap();
+		if let Some(response) = &notes.all {
+			return Ok(response.clone());
+		}
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let (client_id, title) = (body["clientId"].as_str().unwrap(), body["title"].as_str().unwrap());
+		notes.client_ids.push((title.to_string(), client_id.to_string()));
+		if let Some(index) = notes.refuse_once.iter().position(|(refused, _)| refused == title) {
+			let (_, status) = notes.refuse_once.remove(index);
+			return Ok(answer(status, json!({ "error": "refused" })));
+		}
+		if let Some((id, title, _)) = notes.notes.iter().find(|(_, _, made)| made == client_id) {
+			return Ok(answer(200, json!({ "id": id, "title": title, "replayed": true })));
+		}
+		notes.next += 1;
+		let id = format!("n{}", notes.next);
+		notes.notes.push((id.clone(), title.to_string(), client_id.to_string()));
+		if let Some(index) = notes.lose_answer_once.iter().position(|lost| lost == title) {
+			notes.lose_answer_once.remove(index);
+			return Err(HttpError::Network("connection reset".into()));
+		}
+		Ok(answer(201, json!({ "id": id, "title": title })))
+	});
+	let shared = notes.clone();
+	transport.on(Method::Patch, &format!("{url}/*"), move |request| {
+		let mut notes = shared.lock().unwrap();
+		if let Some(response) = &notes.all {
+			return Ok(response.clone());
+		}
+		let id = request.url.rsplit('/').next().unwrap().to_string();
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		match notes.notes.iter_mut().find(|(note, _, _)| *note == id) {
+			Some(note) => {
+				note.1 = body["title"].as_str().unwrap().to_string();
+				Ok(answer(200, json!({ "id": id, "title": note.1 })))
+			}
+			None => Ok(answer(404, json!({ "error": "not found" }))),
+		}
+	});
+	notes
+}
+
+fn example_titles(engine: &Engine) -> Vec<String> {
+	let mut titles: Vec<String> =
+		crate::example::notes(&engine.store().conn).unwrap().into_iter().map(|note| note.title).collect();
+	titles.sort();
+	titles
+}
+
+/// PLAN.md 7.7's acceptance, headless: the example module registers, syncs on its own task with the account's
+/// client and token, writes its own table, and sends its outbox per note in order, with a replay that never makes
+/// a note twice.
+#[test]
+fn the_example_module_runs_through_the_chain() {
+	let mut setup = setup_with("example", standard_mail(), vec![Box::new(crate::example::ExampleSync)]);
+	let notes = serve_notes(&setup.transport);
+	notes.lock().unwrap().notes.push(("n0".into(), "From the web".into(), "web".into()));
+	run_until_idle(&mut setup.engine);
+	assert_eq!(example_titles(&setup.engine), ["From the web"], "the due refresh read the server's notes");
+	let reads = setup.transport.requests_to(&format!("{ORIGIN}{}", crate::example::NOTES_PATH));
+	assert!(reads.iter().all(|request| request.headers.contains(&("Authorization".into(), "Bearer at".into()))));
+	assert_eq!(inbox(setup.engine.store(), None).len(), 3, "and mail synced as ever");
+
+	// A's create is refused once; B is another note and is not held up; A's rename waits behind A's create.
+	notes.lock().unwrap().refuse_once.push(("A".into(), 422));
+	let domain = "example";
+	setup.engine.handle(SyncCommand::Domain { domain, command: crate::example::create_command("A") });
+	let a = crate::example::notes(&setup.engine.store().conn).unwrap().into_iter().find(|n| n.title == "A").unwrap();
+	setup.engine.handle(SyncCommand::Domain { domain, command: crate::example::rename_command(&a.id, "A2") });
+	setup.engine.handle(SyncCommand::Domain { domain, command: crate::example::create_command("B") });
+	assert_eq!(example_titles(&setup.engine), ["A2", "B", "From the web"], "local first");
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::DomainChanged("example")));
+	run_until_idle(&mut setup.engine);
+	{
+		let notes = notes.lock().unwrap();
+		let titles: Vec<&str> = notes.notes.iter().map(|(_, title, _)| title.as_str()).collect();
+		assert_eq!(titles, ["From the web", "B"]);
+	}
+	assert!(setup.transport.requests.lock().unwrap().iter().all(|request| request.method != Method::Patch));
+	assert_eq!(setup.engine.outbox.attempts(&a.id).unwrap(), 1);
+
+	// Its time comes: the create, then the rename of the note the server made.
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	{
+		let notes = notes.lock().unwrap();
+		let titles: Vec<&str> = notes.notes.iter().map(|(_, title, _)| title.as_str()).collect();
+		assert_eq!(titles, ["From the web", "B", "A2"]);
+		let ids: Vec<&String> = notes.client_ids.iter().filter(|(title, _)| title == "A").map(|(_, id)| id).collect();
+		assert_eq!(ids.len(), 2);
+		assert_eq!(ids[0], ids[1], "the same client id each time");
+	}
+	assert!(setup.engine.outbox.pending("example").unwrap().is_empty());
+
+	// The answer to C's create is lost: it goes again with the same client id and the server answers the note it
+	// made, so there is one C.
+	notes.lock().unwrap().lose_answer_once.push("C".into());
+	setup.engine.handle(SyncCommand::Domain { domain, command: crate::example::create_command("C") });
+	run_until_idle(&mut setup.engine);
+	setup.engine.handle(SyncCommand::SyncNow);
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	let notes = notes.lock().unwrap();
+	assert_eq!(notes.notes.iter().filter(|(_, title, _)| title == "C").count(), 1);
+	assert_eq!(notes.client_ids.iter().filter(|(title, _)| title == "C").count(), 2);
+	drop(notes);
+	assert!(setup.engine.outbox.pending("example").unwrap().is_empty());
+	assert_eq!(example_titles(&setup.engine), ["A2", "B", "C", "From the web"]);
+}
+
+#[test]
+fn a_module_error_never_stalls_mail() {
+	let mut setup = setup_with("module-errors", standard_mail(), vec![Box::new(crate::example::ExampleSync)]);
+	let notes = serve_notes(&setup.transport);
+	run_until_idle(&mut setup.engine);
+	let sessions = || setup.transport.requests_to("https://kite.example/jmap/session").len();
+
+	// A 500 on every route: the task backs off alone, mail goes on.
+	notes.lock().unwrap().all = Some(answer(500, json!({ "error": "boom" })));
+	setup.kite.lock().unwrap().add("e8", "t8", "m1~inbox", 3_000, false);
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert!(inbox(setup.engine.store(), None).iter().any(|row| row.thread_id == "t8"));
+
+	// A 404: the session is read again once before the task's next try, then the task backs off.
+	notes.lock().unwrap().all = Some(answer(404, json!({ "error": "not found" })));
+	let before = sessions();
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(sessions(), before + 1);
+	setup.kite.lock().unwrap().add("e9", "t9", "m1~inbox", 3_100, false);
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert!(inbox(setup.engine.store(), None).iter().any(|row| row.thread_id == "t9"));
+
+	// A 403 for a scope that is not the module's own (sending mail) counts against the action, nothing is hidden.
+	notes.lock().unwrap().all = Some(answer(403, json!({ "error": "insufficient_scope", "scope": "mail:send" })));
+	setup.engine.handle(SyncCommand::Domain { domain: "example", command: crate::example::create_command("Invite") });
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert!(!setup.events.lock().unwrap().iter().any(|event| matches!(event, SyncEvent::ModuleHidden(_))));
+	let invite = crate::example::notes(&setup.engine.store().conn).unwrap().into_iter().find(|n| n.title == "Invite");
+	assert_eq!(setup.engine.outbox.attempts(&invite.unwrap().id).unwrap(), 1);
+
+	// A 403 for its own scope hides it, and nothing more is asked of it.
+	notes.lock().unwrap().all = Some(answer(403, json!({ "error": "insufficient_scope", "scope": "example:read" })));
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::ModuleHidden("example")));
+	let asked = setup.transport.requests_to(&format!("{ORIGIN}{}", crate::example::NOTES_PATH)).len();
+	setup.kite.lock().unwrap().add("e10", "t10", "m1~inbox", 3_200, false);
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.transport.requests_to(&format!("{ORIGIN}{}", crate::example::NOTES_PATH)).len(), asked);
+	assert!(inbox(setup.engine.store(), None).iter().any(|row| row.thread_id == "t10"));
 }

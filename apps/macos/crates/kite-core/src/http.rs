@@ -19,6 +19,21 @@ pub struct Request {
 pub enum Method {
 	Get,
 	Post,
+	Put,
+	Patch,
+	Delete,
+}
+
+impl Method {
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Method::Get => "GET",
+			Method::Post => "POST",
+			Method::Put => "PUT",
+			Method::Patch => "PATCH",
+			Method::Delete => "DELETE",
+		}
+	}
 }
 
 impl Request {
@@ -38,6 +53,16 @@ impl Request {
 	/// A JSON body.
 	pub fn post_json(url: impl Into<String>, body: &serde_json::Value) -> Request {
 		Request::post(url, "application/json", body.to_string().into_bytes())
+	}
+
+	/// Any method, with an optional JSON body.
+	pub fn json(method: Method, url: impl Into<String>, body: Option<&serde_json::Value>) -> Request {
+		let mut request = Request { method, url: url.into(), headers: Vec::new(), body: None };
+		if let Some(body) = body {
+			request.headers.push(("Content-Type".into(), "application/json".into()));
+			request.body = Some(body.to_string().into_bytes());
+		}
+		request.header("Accept", "application/json")
 	}
 
 	/// An `application/x-www-form-urlencoded` body.
@@ -95,6 +120,8 @@ pub enum HttpError {
 	Body(String),
 	/// The body was larger than the app reads (the limit in bytes): ask for less.
 	TooLarge(u64),
+	/// The answer did not come within the time limit (a slow link, or too much asked at once).
+	Timeout(String),
 	/// The address is not one we send requests to.
 	InvalidUrl(String),
 }
@@ -106,6 +133,7 @@ impl std::fmt::Display for HttpError {
 			HttpError::Tls(detail) => write!(f, "the secure connection failed: {detail}"),
 			HttpError::Body(detail) => write!(f, "unexpected answer: {detail}"),
 			HttpError::TooLarge(limit) => write!(f, "the answer is larger than {limit} bytes"),
+			HttpError::Timeout(detail) => write!(f, "no answer in time: {detail}"),
 			HttpError::InvalidUrl(detail) => write!(f, "invalid address: {detail}"),
 		}
 	}
@@ -127,8 +155,10 @@ impl<T: Transport + ?Sized> Transport for Arc<T> {
 /// The largest body the app reads: a JMAP response is at most what 200 messages with bodies make.
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The real transport: ureq with the system's TLS and roots, a 30-second limit per request (60 for a body), at
-/// most five redirects, which never carry the `Authorization` header to another host (ureq's default).
+/// The real transport: ureq with the system's TLS and roots, 15 seconds to connect and 60 for the whole request.
+/// It follows no redirect: Kite's own routes never answer with one, and a redirect would carry a token or a form
+/// body (a code verifier, a refresh token) where the app did not send it. A caller that expects one (a presigned
+/// download, later) gets the 3xx and follows it itself.
 pub struct UreqTransport {
 	agent: ureq::Agent,
 }
@@ -144,7 +174,7 @@ impl UreqTransport {
 			.https_only(false)
 			.timeout_connect(Some(Duration::from_secs(15)))
 			.timeout_global(Some(Duration::from_secs(60)))
-			.max_redirects(5)
+			.max_redirects(0)
 			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
 			.tls_config(tls)
 			.build();
@@ -164,16 +194,14 @@ fn classify(error: ureq::Error) -> HttpError {
 		ureq::Error::NativeTls(detail) => HttpError::Tls(detail.to_string()),
 		ureq::Error::BadUri(detail) => HttpError::InvalidUrl(detail),
 		ureq::Error::BodyExceedsLimit(limit) => HttpError::TooLarge(limit),
+		ureq::Error::Timeout(detail) => HttpError::Timeout(detail.to_string()),
 		other => HttpError::Network(other.to_string()),
 	}
 }
 
 impl Transport for UreqTransport {
 	fn send(&self, request: Request) -> Result<Response, HttpError> {
-		let mut builder = ureq::http::Request::builder().uri(&request.url).method(match request.method {
-			Method::Get => "GET",
-			Method::Post => "POST",
-		});
+		let mut builder = ureq::http::Request::builder().uri(&request.url).method(request.method.as_str());
 		for (name, value) in &request.headers {
 			builder = builder.header(name, value);
 		}
@@ -236,9 +264,14 @@ pub mod fake {
 			self.requests.lock().unwrap().push(request.clone());
 			let path = request.url.split('?').next().unwrap_or_default().to_string();
 			let routes = self.routes.lock().unwrap();
-			// The latest route that matches wins, so a test can replace an answer.
+			// The latest route that matches wins, so a test can replace an answer. A route ending in `*` matches
+			// every path that starts with what comes before it.
 			for (method, url, handler) in routes.iter().rev() {
-				if *method == request.method && path == *url {
+				let matches = match url.strip_suffix('*') {
+					Some(prefix) => path.starts_with(prefix),
+					None => path == *url,
+				};
+				if *method == request.method && matches {
 					return handler(&request);
 				}
 			}

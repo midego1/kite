@@ -198,11 +198,11 @@ impl Store {
 				None => mailbox.id.clone(),
 			};
 			transaction.execute(
-				"INSERT INTO folder (id, mailbox_key, role, name, list, position, total, unread)
-				 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+				"INSERT INTO folder (id, mailbox_key, role, name, list, position, total, unread, may_set_seen)
+				 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 				 ON CONFLICT (id) DO UPDATE SET mailbox_key = excluded.mailbox_key, role = excluded.role,
 				   name = excluded.name, list = excluded.list, position = excluded.position, total = excluded.total,
-				   unread = excluded.unread",
+				   unread = excluded.unread, may_set_seen = excluded.may_set_seen",
 				params![
 					mailbox.id,
 					mailbox_key,
@@ -211,7 +211,8 @@ impl Store {
 					list,
 					mailbox.sort_order,
 					mailbox.total_emails,
-					mailbox.unread_emails
+					mailbox.unread_emails,
+					mailbox.may_set_seen
 				],
 			)?;
 			seen_folders.push(mailbox.id.as_str());
@@ -317,16 +318,20 @@ impl Store {
 			let mut existing = transaction.prepare_cached(
 				"SELECT mailbox_key, thread_id, subject, from_name, from_addr, snippet FROM message WHERE id = ?1",
 			)?;
+			// A message whose text changed on the server (a draft edited on the web) has its body fetched again.
 			let mut upsert = transaction.prepare_cached(
 				"INSERT INTO message (id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr, subject,
-				   snippet, received_at, read, starred, has_attachment, counterpart)
-				 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+				   snippet, received_at, read, starred, has_attachment, counterpart, size)
+				 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)
 				 ON CONFLICT (id) DO UPDATE SET mailbox_key = excluded.mailbox_key, thread_id = excluded.thread_id,
 				   folder = excluded.folder, direction = excluded.direction, from_name = excluded.from_name,
 				   from_addr = excluded.from_addr, to_addr = excluded.to_addr, subject = excluded.subject,
 				   snippet = excluded.snippet, received_at = excluded.received_at,
 				   read = CASE WHEN ?16 THEN message.read ELSE excluded.read END,
-				   starred = excluded.starred, has_attachment = excluded.has_attachment, counterpart = excluded.counterpart
+				   starred = excluded.starred, has_attachment = excluded.has_attachment, counterpart = excluded.counterpart,
+				   body_state = CASE WHEN message.snippet != excluded.snippet OR message.size != excluded.size
+				     THEN 0 ELSE message.body_state END,
+				   size = excluded.size
 				 RETURNING key",
 			)?;
 			for email in emails {
@@ -377,6 +382,7 @@ impl Store {
 						email.has_attachment,
 						counterpart,
 						pending_reads.contains(&email.id),
+						email.size,
 					],
 					|row| row.get(0),
 				)?;
@@ -460,11 +466,88 @@ impl Store {
 
 	/// Up to `limit` messages whose body is not here yet, newest first.
 	pub fn messages_without_body(&self, limit: i64) -> Result<Vec<String>> {
+		Ok(self.messages_without_body_sized(limit)?.into_iter().map(|(id, _)| id).collect())
+	}
+
+	/// Up to `limit` messages whose body is not here yet, newest first, with their sizes.
+	pub fn messages_without_body_sized(&self, limit: i64) -> Result<Vec<(String, i64)>> {
 		let mut statement = self
 			.conn
-			.prepare_cached("SELECT id FROM message WHERE body_state = 0 ORDER BY received_at DESC LIMIT ?1")?;
-		let rows = statement.query_map(params![limit], |row| row.get(0))?;
+			.prepare_cached("SELECT id, size FROM message WHERE body_state = 0 ORDER BY received_at DESC LIMIT ?1")?;
+		let rows = statement.query_map(params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
 		rows.collect()
+	}
+
+	/// How many messages a list holds here.
+	pub fn list_message_count(&self, mailbox_key: i64, list: &str) -> Result<i64> {
+		self.conn
+			.prepare_cached("SELECT count(*) FROM message WHERE mailbox_key = ?1 AND folder = ?2")?
+			.query_row(params![mailbox_key, list], |row| row.get(0))
+	}
+
+	/// Whether the folder a conversation is in lets this account mark mail read (`myRights.maySetSeen`).
+	pub fn conversation_may_set_seen(&self, conversation_key: i64) -> Result<bool> {
+		let may: Option<bool> = self
+			.conn
+			.prepare_cached(
+				"SELECT f.may_set_seen FROM conversation c JOIN folder f ON f.mailbox_key = c.mailbox_key AND f.list = c.folder
+				 WHERE c.key = ?1",
+			)?
+			.query_row(params![conversation_key], |row| row.get(0))
+			.optional()?;
+		Ok(may.unwrap_or(true))
+	}
+
+	/// Applies where messages are and their flags (a check of messages already here). A message still in the same
+	/// list takes the server's read (unless a read waits in the outbox) and star; the ids of the ones that moved come
+	/// back, to be read in full, and those in no list this account sees come back as gone.
+	pub fn apply_flags(
+		&self,
+		flags: &[crate::jmap::EmailFlags],
+		targets: &HashMap<String, Target>,
+		pending_reads: &HashSet<String>,
+	) -> Result<(Vec<String>, Vec<String>)> {
+		let transaction = self.conn.unchecked_transaction()?;
+		let mut moved = Vec::new();
+		let mut gone = Vec::new();
+		let mut threads: HashSet<(i64, String)> = HashSet::new();
+		{
+			let mut here = transaction
+				.prepare_cached("SELECT mailbox_key, folder, thread_id, read, starred FROM message WHERE id = ?1")?;
+			let mut update = transaction.prepare_cached("UPDATE message SET read = ?2, starred = ?3 WHERE id = ?1")?;
+			for item in flags {
+				let Some(target) = item.mailbox_id.as_ref().and_then(|id| targets.get(id)) else {
+					gone.push(item.id.clone());
+					continue;
+				};
+				let Some((mailbox_key, folder, thread, read, starred)) = here
+					.query_row(params![item.id], |row| {
+						Ok((
+							row.get::<_, i64>(0)?,
+							row.get::<_, String>(1)?,
+							row.get::<_, String>(2)?,
+							row.get::<_, bool>(3)?,
+							row.get::<_, bool>(4)?,
+						))
+					})
+					.optional()?
+				else {
+					continue;
+				};
+				if (mailbox_key, folder.as_str()) != (target.mailbox_key, target.list.as_str()) {
+					moved.push(item.id.clone());
+					continue;
+				}
+				let new_read = if pending_reads.contains(&item.id) { read } else { item.seen || target.outgoing };
+				if (new_read, item.flagged) != (read, starred) {
+					update.execute(params![item.id, new_read, item.flagged])?;
+					threads.insert((mailbox_key, thread));
+				}
+			}
+		}
+		refresh_conversations(&transaction, &threads)?;
+		transaction.commit()?;
+		Ok((moved, gone))
 	}
 
 	/// The messages of conversations (their whole thread in its mailbox) whose body is not here yet.
@@ -575,6 +658,7 @@ mod tests {
 			sort_order: 0,
 			total_emails: 0,
 			unread_emails: unread,
+			may_set_seen: true,
 		};
 		vec![
 			mailbox("m1", "Ada <ada@kite.example>", None, None, 0),
@@ -602,6 +686,7 @@ mod tests {
 			received_at: at,
 			preview: format!("preview {id}"),
 			has_attachment: false,
+			size: 1_000,
 		}
 	}
 

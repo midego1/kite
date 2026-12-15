@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::account::{AuthError, Credentials};
 use crate::dates;
-use crate::http::{HttpError, Request, Response, Transport};
+use crate::http::{HttpError, Method, Request, Response, Transport};
 
 pub const CORE: &str = "urn:ietf:params:jmap:core";
 pub const MAIL: &str = "urn:ietf:params:jmap:mail";
@@ -32,6 +32,8 @@ pub enum JmapError {
 	Status(u16, String),
 	/// An answer that is not JMAP.
 	Protocol(String),
+	/// A 403 for a missing scope (RFC 6750 `insufficient_scope`): the scopes the server named.
+	InsufficientScope(Vec<String>),
 }
 
 impl std::fmt::Display for JmapError {
@@ -41,6 +43,7 @@ impl std::fmt::Display for JmapError {
 			JmapError::Http(error) => write!(f, "{error}"),
 			JmapError::Status(status, detail) => write!(f, "the server answered {status}: {detail}"),
 			JmapError::Protocol(detail) => write!(f, "unexpected JMAP answer: {detail}"),
+			JmapError::InsufficientScope(scopes) => write!(f, "this app may not do that (needs {})", scopes.join(" ")),
 		}
 	}
 }
@@ -51,7 +54,8 @@ impl JmapError {
 	/// Whether trying again later can help (no connection, a server hiccup), as opposed to being signed out.
 	pub fn is_transient(&self) -> bool {
 		match self {
-			JmapError::Auth(AuthError::Unavailable(_)) | JmapError::Http(HttpError::Network(_)) => true,
+			JmapError::Auth(AuthError::Unavailable(_))
+			| JmapError::Http(HttpError::Network(_) | HttpError::Timeout(_)) => true,
 			JmapError::Status(status, _) => *status == 429 || *status >= 500,
 			_ => false,
 		}
@@ -69,6 +73,7 @@ pub struct Session {
 	pub read_only: bool,
 	pub max_calls: usize,
 	pub max_objects_in_get: usize,
+	pub max_objects_in_set: usize,
 	pub state: String,
 	/// The capabilities the server offers (`urn:ietf:params:jmap:mail`, and later Kite's calendar and drive ones),
 	/// which tell the app which domains it can sync.
@@ -96,6 +101,7 @@ impl Session {
 			read_only: account.get("isReadOnly").and_then(Value::as_bool).unwrap_or(false),
 			max_calls: limit("maxCallsInRequest", 16).clamp(1, 64),
 			max_objects_in_get: limit("maxObjectsInGet", 200).clamp(1, 1000),
+			max_objects_in_set: limit("maxObjectsInSet", 100).clamp(1, 1000),
 			state: text("state").unwrap_or_default(),
 			capabilities: document
 				.get("capabilities")
@@ -169,7 +175,32 @@ impl Answer {
 pub struct JmapClient {
 	transport: Arc<dyn Transport>,
 	credentials: Arc<dyn Credentials>,
+	/// The server's origin (`https://mail.example.com`): the session, the API and Kite's own routes are all here,
+	/// and the token goes nowhere else.
+	pub origin: String,
 	pub session: Session,
+}
+
+/// The origin of a URL (`scheme://host[:port]`), or None when it has none.
+pub fn origin_of(url: &str) -> Option<String> {
+	let url = url::Url::parse(url).ok()?;
+	let origin = url.origin();
+	origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// The scopes a 403 says are missing: `WWW-Authenticate: Bearer error="insufficient_scope", scope="a b"` (RFC 6750
+/// §3), else a JSON body `{ "error": "insufficient_scope", "scope": "a b" }`. None for any other 403.
+pub fn insufficient_scope(response: &Response) -> Option<Vec<String>> {
+	let split = |scope: &str| scope.split_whitespace().map(String::from).collect::<Vec<_>>();
+	if let Some(header) = response.header("www-authenticate")
+		&& header.contains("insufficient_scope")
+	{
+		let scope = header.split("scope=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+		return Some(split(scope));
+	}
+	let body: Value = serde_json::from_slice(&response.body).ok()?;
+	(body.get("error").and_then(Value::as_str) == Some("insufficient_scope"))
+		.then(|| split(body.get("scope").and_then(Value::as_str).unwrap_or_default()))
 }
 
 /// Sends a request with the current token, renewing it once when the server refuses it.
@@ -206,7 +237,15 @@ impl JmapClient {
 		}
 		let document = response.json().map_err(|error| JmapError::Protocol(error.to_string()))?;
 		let session = Session::parse(&document)?;
-		Ok(JmapClient { transport, credentials, session })
+		let origin =
+			origin_of(session_url).ok_or_else(|| JmapError::Protocol("the session URL has no origin".into()))?;
+		// The token goes only to the server it was issued by.
+		for (name, url) in [("apiUrl", &session.api_url), ("downloadUrl", &session.download_url)] {
+			if origin_of(url).as_deref() != Some(origin.as_str()) {
+				return Err(JmapError::Protocol(format!("the session's {name} is on another server")));
+			}
+		}
+		Ok(JmapClient { transport, credentials, origin, session })
 	}
 
 	/// A client for a session already known (tests, or a session read earlier).
@@ -215,7 +254,30 @@ impl JmapClient {
 		credentials: Arc<dyn Credentials>,
 		session: Session,
 	) -> JmapClient {
-		JmapClient { transport, credentials, session }
+		let origin = origin_of(&session.api_url).unwrap_or_default();
+		JmapClient { transport, credentials, origin, session }
+	}
+
+	/// Calls one of Kite's own routes beside JMAP (`/api/calendar/events`) with the account's token: what a module's
+	/// sync reads and writes with. A 403 for a missing scope comes back as [`JmapError::InsufficientScope`], any
+	/// other error status as [`JmapError::Status`] (a 404 included, which the engine answers by reading the session
+	/// again).
+	pub fn api(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response, JmapError> {
+		if !path.starts_with('/') || path.starts_with("//") {
+			return Err(JmapError::Protocol(format!("not a path of this server: {path}")));
+		}
+		let url = format!("{}{path}", self.origin);
+		let response =
+			send_authorized(&*self.transport, &*self.credentials, &|| Request::json(method, url.clone(), body))?;
+		if response.status == 403
+			&& let Some(scopes) = insufficient_scope(&response)
+		{
+			return Err(JmapError::InsufficientScope(scopes));
+		}
+		if !response.is_success() {
+			return Err(JmapError::Status(response.status, response.text_excerpt(300)));
+		}
+		Ok(response)
 	}
 
 	pub fn credentials(&self) -> &Arc<dyn Credentials> {
@@ -271,6 +333,9 @@ impl JmapClient {
 
 	/// GETs a URL of the same server with the account's token: bytes and content type.
 	pub fn get_bytes(&self, url: &str) -> Result<(Vec<u8>, String), JmapError> {
+		if origin_of(url).as_deref() != Some(self.origin.as_str()) {
+			return Err(JmapError::Protocol("a download from another server".into()));
+		}
 		let response = send_authorized(&*self.transport, &*self.credentials, &|| Request::get(url))?;
 		if !response.is_success() {
 			return Err(JmapError::Status(response.status, response.text_excerpt(200)));
@@ -290,10 +355,12 @@ pub struct JmapMailbox {
 	pub sort_order: i64,
 	pub total_emails: i64,
 	pub unread_emails: i64,
+	/// `myRights.maySetSeen`: false in a mailbox shared read-only, where marking read is not offered.
+	pub may_set_seen: bool,
 }
 
-pub const MAILBOX_PROPERTIES: [&str; 7] =
-	["id", "name", "parentId", "role", "sortOrder", "totalEmails", "unreadEmails"];
+pub const MAILBOX_PROPERTIES: [&str; 8] =
+	["id", "name", "parentId", "role", "sortOrder", "totalEmails", "unreadEmails", "myRights"];
 
 impl JmapMailbox {
 	pub fn parse(value: &Value) -> Option<JmapMailbox> {
@@ -307,6 +374,7 @@ impl JmapMailbox {
 			sort_order: number("sortOrder"),
 			total_emails: number("totalEmails"),
 			unread_emails: number("unreadEmails"),
+			may_set_seen: value.pointer("/myRights/maySetSeen").and_then(Value::as_bool).unwrap_or(true),
 		})
 	}
 }
@@ -330,10 +398,56 @@ pub struct EmailSummary {
 	pub received_at: i64,
 	pub preview: String,
 	pub has_attachment: bool,
+	/// The message's size in bytes, which body requests are batched by.
+	pub size: i64,
 }
 
-pub const SUMMARY_PROPERTIES: [&str; 10] =
-	["id", "threadId", "mailboxIds", "keywords", "from", "to", "subject", "receivedAt", "preview", "hasAttachment"];
+pub const SUMMARY_PROPERTIES: [&str; 11] = [
+	"id",
+	"threadId",
+	"mailboxIds",
+	"keywords",
+	"from",
+	"to",
+	"subject",
+	"receivedAt",
+	"preview",
+	"hasAttachment",
+	"size",
+];
+
+/// What a check of messages already here asks for: where each is and its flags, nothing else.
+pub const FLAG_PROPERTIES: [&str; 3] = ["id", "mailboxIds", "keywords"];
+
+/// Where a message is and its flags (`Email/get` with [`FLAG_PROPERTIES`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailFlags {
+	pub id: String,
+	pub mailbox_id: Option<String>,
+	pub seen: bool,
+	pub flagged: bool,
+}
+
+impl EmailFlags {
+	pub fn parse(value: &Value) -> Option<EmailFlags> {
+		let keyword =
+			|name: &str| value.pointer(&format!("/keywords/{name}")).and_then(Value::as_bool).unwrap_or(false);
+		Some(EmailFlags {
+			id: value.get("id").and_then(Value::as_str)?.to_string(),
+			mailbox_id: one_mailbox(value),
+			seen: keyword("$seen"),
+			flagged: keyword("$flagged"),
+		})
+	}
+}
+
+/// The one JMAP Mailbox an Email is in (Kite puts a message in exactly one).
+fn one_mailbox(value: &Value) -> Option<String> {
+	value
+		.get("mailboxIds")
+		.and_then(Value::as_object)
+		.and_then(|ids| ids.iter().find(|(_, on)| on.as_bool() == Some(true)).map(|(id, _)| id.clone()))
+}
 
 fn addresses(value: Option<&Value>) -> Vec<(String, String)> {
 	value
@@ -363,10 +477,7 @@ impl EmailSummary {
 		let id = value.get("id").and_then(Value::as_str)?.to_string();
 		let keyword =
 			|name: &str| value.pointer(&format!("/keywords/{name}")).and_then(Value::as_bool).unwrap_or(false);
-		let mailbox_id = value
-			.get("mailboxIds")
-			.and_then(Value::as_object)
-			.and_then(|ids| ids.iter().find(|(_, on)| on.as_bool() == Some(true)).map(|(id, _)| id.clone()));
+		let mailbox_id = one_mailbox(value);
 		let from = addresses(value.get("from"));
 		let to = addresses(value.get("to"));
 		let (from_name, from_addr) = from.first().cloned().unwrap_or_default();
@@ -387,6 +498,7 @@ impl EmailSummary {
 			received_at: value.get("receivedAt").and_then(Value::as_str).and_then(dates::parse_rfc3339).unwrap_or(0),
 			preview: text("preview"),
 			has_attachment: value.get("hasAttachment").and_then(Value::as_bool).unwrap_or(false),
+			size: value.get("size").and_then(Value::as_i64).unwrap_or(0),
 			id,
 		})
 	}
@@ -418,11 +530,18 @@ pub const BODY_PROPERTIES: [&str; 5] = ["id", "bodyValues", "textBody", "htmlBod
 impl EmailBody {
 	pub fn parse(value: &Value) -> Option<EmailBody> {
 		let id = value.get("id").and_then(Value::as_str)?.to_string();
+		// A value cut at `maxBodyValueBytes` (`isTruncated`) says so at its end, so the reader never passes a part
+		// of a message off as the whole.
 		let part_value = |list: &str, wanted: &str| -> Option<String> {
 			let parts = value.get(list)?.as_array()?;
 			let part = parts.iter().find(|part| part.get("type").and_then(Value::as_str) == Some(wanted))?;
 			let part_id = part.get("partId")?.as_str()?;
-			value.pointer(&format!("/bodyValues/{part_id}/value")).and_then(Value::as_str).map(String::from)
+			let body = value.pointer(&format!("/bodyValues/{part_id}"))?;
+			let mut text = body.get("value")?.as_str()?.to_string();
+			if body.get("isTruncated").and_then(Value::as_bool) == Some(true) {
+				text.push_str(if wanted == "text/html" { TRUNCATED_HTML } else { TRUNCATED_TEXT });
+			}
+			Some(text)
 		};
 		let attachments = value
 			.get("attachments")
@@ -458,6 +577,11 @@ impl EmailBody {
 	}
 }
 
+const TRUNCATED_TEXT: &str =
+	"\n\n[This message is longer than Kite for Mac shows. Open it in Kite in your browser to read the rest.]";
+const TRUNCATED_HTML: &str =
+	"<p><em>This message is longer than Kite for Mac shows. Open it in Kite in your browser to read the rest.</em></p>";
+
 /// `Email/get` arguments for bodies: both parts' values, each at most 2 MB (a longer one is cut, which the reader
 /// says).
 pub fn body_get_args(ids: Value) -> Value {
@@ -474,7 +598,6 @@ pub fn body_get_args(ids: Value) -> Value {
 mod tests {
 	use super::*;
 	use crate::account::StaticCredentials;
-	use crate::http::Method;
 	use crate::http::fake::{FakeTransport, json as answer};
 
 	pub fn session_document() -> Value {

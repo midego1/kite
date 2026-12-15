@@ -16,11 +16,13 @@ import {
 	or,
 	sql,
 } from "drizzle-orm";
-import type { SQL } from "drizzle-orm";
+import type { Column, SQL } from "drizzle-orm";
 import { messageAttachments, messages } from "@/db/schema";
 import { KEYWORD_DRAFT, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { invalidArguments, unsupportedFilter } from "./errors";
 import { normalizeMessageId } from "@/lib/email/threading";
+import { ftsRowidCondition } from "@/lib/search/fts-condition";
+import { buildJmapTextMatch } from "@/lib/search/query-utils";
 import { decodeMailboxRef, roleToStatus } from "./ids";
 import type { Comparator, Filter, FilterCondition, MailboxRef } from "./types";
 
@@ -102,6 +104,42 @@ function messageSizeSql(sizing: QuerySizing): SQL {
 	return sql`(${bodies} + (SELECT coalesce(sum(${messageAttachments.size}), 0) FROM ${messageAttachments} WHERE ${messageAttachments.messageId} = ${messages.id}))`;
 }
 
+/** Index columns `body` searches: the text part and the HTML (`messages_fts`, migration 0030). */
+const BODY_COLUMNS = ["text_body", "html_body"] as const;
+
+/** The condition for one JMAP text value over `columns`: the index for words, a substring match for the rest. */
+function textMatchCondition(value: string, indexColumns: readonly string[] | undefined, columns: Column[]): SQL {
+	const { match, substrings } = buildJmapTextMatch(value, indexColumns);
+	const parts: SQL[] = match ? [ftsRowidCondition(match)] : [];
+	for (const term of substrings) parts.push(or(...columns.map((column) => like(column, likePattern(term))))!);
+	return and(...parts)!;
+}
+
+/**
+ * `body` (RFC 8621 §4.4.1): the text in the body parts. It reads the full-text index, which holds what D1 keeps: the
+ * text part and the HTML, or for HTML offloaded at import the row's text body (the text part, or the readable text
+ * of the HTML).
+ */
+function bodyCondition(value: string): SQL {
+	return textMatchCondition(value, BODY_COLUMNS, [messages.textBody, messages.htmlBody]);
+}
+
+/**
+ * `text`: the From, To, Cc and Subject fields and the body, through the full-text index. Each word of the value
+ * may sit in a different field, the words must all occur, and a word matches the start of a word, so "inv" finds
+ * "invoice" and a mid-word piece does not. Bcc is not in the index, so it is not searched.
+ */
+function textCondition(value: string): SQL {
+	return textMatchCondition(value, undefined, [
+		messages.subject,
+		messages.fromAddr,
+		messages.toAddr,
+		messages.ccAddr,
+		messages.textBody,
+		messages.htmlBody,
+	]);
+}
+
 function conditionToSql(condition: FilterCondition, accessible: Set<string>, sizing: QuerySizing): SQL[] {
 	const parts: SQL[] = [];
 	if (condition.inMailbox !== undefined) {
@@ -127,25 +165,8 @@ function conditionToSql(condition: FilterCondition, accessible: Set<string>, siz
 	if (condition.cc) parts.push(like(messages.ccAddr, likePattern(condition.cc)));
 	if (condition.bcc) parts.push(like(messages.bccAddr, likePattern(condition.bcc)));
 	if (condition.subject) parts.push(like(messages.subject, likePattern(condition.subject)));
-	// The body filter reads what D1 keeps: the text part, and the HTML unless it was offloaded at import, in which
-	// case the row's text body (the text part, or the readable text of the HTML) is what matches.
-	if (condition.body)
-		parts.push(
-			or(like(messages.textBody, likePattern(condition.body)), like(messages.htmlBody, likePattern(condition.body)))!,
-		);
-	if (condition.text) {
-		const pattern = likePattern(condition.text);
-		parts.push(
-			or(
-				like(messages.subject, pattern),
-				like(messages.fromAddr, pattern),
-				like(messages.toAddr, pattern),
-				like(messages.ccAddr, pattern),
-				like(messages.textBody, pattern),
-				like(messages.snippet, pattern),
-			)!,
-		);
-	}
+	if (condition.body) parts.push(bodyCondition(condition.body));
+	if (condition.text) parts.push(textCondition(condition.text));
 	if (condition.header) parts.push(headerCondition(condition.header));
 	if (condition.hasAttachment !== undefined) {
 		const hasOne = exists(
@@ -179,13 +200,18 @@ export function filterToSql(
 	return parts.length ? and(...parts) : undefined;
 }
 
+/** RFC 8620 §5.5: a comparator with no `isAscending` sorts ascending. */
+function isAscending(comparator: Comparator): boolean {
+	return comparator.isAscending !== false;
+}
+
 export function sortToSql(
 	sort: Comparator[] | null | undefined,
 	sizing: QuerySizing = { bodySizeColumn: false },
 ): SQL[] {
 	const comparators = sort && sort.length ? sort : [{ property: "receivedAt", isAscending: false }];
-	return comparators.map((item) => {
-		const direction = item.isAscending ? asc : desc;
+	const ordered = comparators.map((item) => {
+		const direction = isAscending(item) ? asc : desc;
 		switch (item.property) {
 			case "receivedAt":
 			case "sentAt":
@@ -208,6 +234,9 @@ export function sortToSql(
 				throw invalidArguments(`Cannot sort by ${item.property}`);
 		}
 	});
+	// Messages that tie on every comparator (one second's mail) still have one fixed order, so a page boundary never
+	// repeats or skips one. It follows the first comparator, so `messages_inbox_page_idx` still serves the default sort.
+	return [...ordered, (isAscending(comparators[0]) ? asc : desc)(messages.id)];
 }
 
 export { gt };

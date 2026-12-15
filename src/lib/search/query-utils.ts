@@ -132,7 +132,7 @@ function ftsString(value: string): string {
  * finds "invoice". Punctuation FTS5 treats as separators is normalised to
  * spaces first, so "maya@acme.test" becomes the phrase "maya acme test".
  */
-function ftsTerm(term: string, phrase: boolean): string {
+function ftsTerm(term: string, phrase: boolean, minPrefixLength = 1): string {
 	const cleaned = term
 		.replace(/[^\p{L}\p{N}\s]+/gu, " ")
 		.replace(/\s+/g, " ")
@@ -143,6 +143,8 @@ function ftsTerm(term: string, phrase: boolean): string {
 		// allows inside a phrase as `"a b" *`; keep it simple and require whole words.
 		return ftsString(cleaned);
 	}
+	// A word shorter than `minPrefixLength` is a whole word: a one-letter prefix would expand to every indexed term.
+	if ([...cleaned].length < minPrefixLength) return ftsString(cleaned);
 	return `${ftsString(cleaned)}*`;
 }
 
@@ -180,4 +182,38 @@ export function buildFtsMatch(parsed: ParsedSearchQuery): string | null {
 	const negatives = parts.filter((part) => part.startsWith("NOT ")).map((part) => part.slice(4));
 	const base = positives.length > 0 ? positives.join(" AND ") : `${ftsString("")}*`;
 	return negatives.length > 0 ? `(${base}) NOT (${negatives.join(" OR ")})` : base;
+}
+
+/**
+ * Scripts written without spaces between words. `unicode61` indexes a whole run of letters as one token, so the
+ * index cannot find "会議" inside "東京都の会議について"; a term holding such a character is matched as a substring.
+ */
+const UNSPACED_SCRIPT =
+	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/** What a JMAP text value (`Email/query` `text` and `body`, RFC 8621 §4.4.1) asks of the index and of the columns. */
+export type JmapTextTerms = {
+	/** FTS5 MATCH expression, or null when no term is left for the index. */
+	match: string | null;
+	/** Terms the index cannot answer, each of which must occur as a substring. */
+	substrings: string[];
+};
+
+/**
+ * Splits a JMAP text value into words. Every word must occur; a word matches by prefix (a one-letter word as a whole
+ * word, so a search-as-you-type "a" does not expand to every term), and a "quoted phrase" matches as whole words.
+ * JMAP has no negation, so a leading `-` is just punctuation. `columns` restricts the index match to those columns,
+ * none meaning all of them. A term in an unspaced script, or a value with no letter or digit at all, is a substring.
+ */
+export function buildJmapTextMatch(value: string, columns?: readonly string[]): JmapTextTerms {
+	const indexed: string[] = [];
+	const substrings: string[] = [];
+	for (const token of tokenizeSearchText(value)) {
+		const expr = ftsTerm(token.term, token.phrase, 2);
+		if (UNSPACED_SCRIPT.test(token.term)) substrings.push(token.term);
+		else if (expr) indexed.push(expr);
+	}
+	if (indexed.length === 0 && substrings.length === 0 && value.trim()) substrings.push(value.trim());
+	const all = indexed.join(" AND ");
+	return { match: !all ? null : columns?.length ? `{${columns.join(" ")}} : (${all})` : all, substrings };
 }

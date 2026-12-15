@@ -69,7 +69,7 @@ pub struct ActiveCalendar {
 
 impl Global for ActiveCalendar {}
 
-/// What the Agenda shows, as of its last frame.
+/// What the Agenda shows: its last period laid out, its chosen event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CalendarState {
 	/// An event is chosen (`↓`/`↑` or a click).
@@ -379,6 +379,9 @@ impl CalendarView {
 		}
 		self.refresh_chosen();
 		self.ask_for_period();
+		// Said now, not only when drawn: a window the system is not redrawing (hidden, or a CI machine's) would
+		// otherwise keep the commands' checks on the period before.
+		self.publish_state(cx);
 		cx.notify();
 	}
 
@@ -435,6 +438,7 @@ impl CalendarView {
 			}
 		}
 		self.ask_for_period();
+		self.publish_state(cx);
 		cx.notify();
 	}
 
@@ -711,7 +715,7 @@ impl CalendarView {
 		}
 	}
 
-	/// What the registry's enabled checks read ([`state`]), as this frame shows it.
+	/// What the registry's enabled checks read ([`state`]): published as it changes and with every frame.
 	fn publish_state(&self, cx: &mut Context<Self>) {
 		let state = CalendarState {
 			chosen: self.chosen.is_some(),

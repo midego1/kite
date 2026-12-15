@@ -410,7 +410,7 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 	let name = kite_core::calendar::NAME;
 	for _ in 0..CALENDAR_OPENS {
 		shell.update_in(cx, |shell, window, cx| shell.show_module(name, window, cx)).map_err(|e| e.to_string())?;
-		wait_for(shell, cx, "the Agenda drawing its period", |_, _, cx| {
+		wait_for(shell, cx, "the Agenda laying out its period", |_, _, cx| {
 			crate::calendar_view::state(cx).filter(|state| state.ready).map(|_| ())
 		})
 		.await

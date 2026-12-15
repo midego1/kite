@@ -55,7 +55,7 @@ impl JmapError {
 	pub fn is_transient(&self) -> bool {
 		match self {
 			JmapError::Auth(AuthError::Unavailable(_))
-			| JmapError::Http(HttpError::Network(_) | HttpError::Timeout(_)) => true,
+			| JmapError::Http(HttpError::Network(_) | HttpError::Dropped(_) | HttpError::Timeout(_)) => true,
 			JmapError::Status(status, _) => *status == 429 || *status >= 500,
 			_ => false,
 		}

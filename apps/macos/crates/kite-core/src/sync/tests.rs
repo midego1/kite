@@ -1460,20 +1460,33 @@ struct Calendar {
 	refuse_next: u32,
 	/// A change to one time of a series answers that the time is gone (`OCCURRENCE_GONE`).
 	occurrence_gone: bool,
+	/// The next write never reaches the server: no connection is made.
+	unreachable_next: bool,
+	/// The next write is done (invitations too), and then the connection is reset before the answer.
+	reset_after_next: bool,
+	/// The next writes are answered 429 (too many requests) before anything is done.
+	busy_next: u32,
 }
 
 const CALENDAR_PAGE: usize = 2;
 
 impl Calendar {
 	/// The failure asked for before a write, if any.
-	fn fails(&mut self) -> Option<Response> {
+	fn fails(&mut self) -> Option<Result<Response, crate::http::HttpError>> {
+		if std::mem::take(&mut self.unreachable_next) {
+			return Some(Err(crate::http::HttpError::Network("connection refused".into())));
+		}
+		if self.busy_next > 0 {
+			self.busy_next -= 1;
+			return Some(Ok(answer(429, json!({ "error": "Too many requests" }))));
+		}
 		if self.fail_next > 0 {
 			self.fail_next -= 1;
-			return Some(answer(500, json!({ "error": "Internal error" })));
+			return Some(Ok(answer(500, json!({ "error": "Internal error" }))));
 		}
 		if self.refuse_next > 0 {
 			self.refuse_next -= 1;
-			return Some(answer(400, json!({ "error": "Enter a title and valid event times" })));
+			return Some(Ok(answer(400, json!({ "error": "Enter a title and valid event times" }))));
 		}
 		None
 	}
@@ -1543,7 +1556,7 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		let input: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
 		let id = input["id"].as_str().unwrap().to_string();
 		if let Some(failed) = calendar.fails() {
-			return Ok(failed);
+			return failed;
 		}
 		if calendar.taken.contains(&id) {
 			return Ok(answer(409, json!({ "error": "taken", "code": "ID_TAKEN" })));
@@ -1569,7 +1582,7 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		let input: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
 		let (series_id, at) = split_target(&target);
 		if let Some(failed) = calendar.fails() {
-			return Ok(failed);
+			return failed;
 		}
 		if let Some(new_id) = input["newId"].as_str()
 			&& let Some(row) = calendar.events.iter().find(|event| event["id"] == new_id)
@@ -1627,7 +1640,7 @@ fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calenda
 		let input: Value =
 			request.body.as_deref().map(|body| serde_json::from_slice(body).unwrap()).unwrap_or(json!({}));
 		if let Some(failed) = calendar.fails() {
-			return Ok(failed);
+			return failed;
 		}
 		if at.is_some() && calendar.occurrence_gone {
 			return Ok(answer(404, json!({ "error": "That time is gone", "code": "OCCURRENCE_GONE" })));
@@ -1753,6 +1766,9 @@ fn lost_or(calendar: &mut Calendar, body: Value) -> Result<Response, crate::http
 	}
 	if std::mem::take(&mut calendar.fail_after_next) {
 		return Ok(answer(500, json!({ "error": "Internal error" })));
+	}
+	if std::mem::take(&mut calendar.reset_after_next) {
+		return Err(crate::http::HttpError::Dropped("connection reset".into()));
 	}
 	Ok(answer(200, body))
 }
@@ -2518,4 +2534,173 @@ fn undoing_an_edit_changed_elsewhere_is_refused() {
 	run_until_idle(&mut setup.engine);
 	assert!(server_event(&calendar, "Theirs").is_some(), "changed back");
 	assert_eq!(calendar_titles(&setup.engine), ["Theirs"]);
+}
+
+fn update_mails(calendar: &Arc<Mutex<Calendar>>) -> usize {
+	calendar.lock().unwrap().invitations.iter().filter(|(_, kind)| kind == "update").count()
+}
+
+/// The bodies of the `PATCH`es sent to one event.
+fn patches(setup: &Setup, id: &str) -> Vec<Value> {
+	setup
+		.transport
+		.requests_to(&format!("{ORIGIN}{}/{id}", crate::calendar::sync::EVENTS_PATH))
+		.iter()
+		.filter(|request| request.method == Method::Patch)
+		.map(|request| serde_json::from_slice(request.body.as_deref().unwrap()).unwrap())
+		.collect()
+}
+
+/// An event the server holds, read here.
+fn served_event(setup: &mut Setup, calendar: &Arc<Mutex<Calendar>>, id: &str, title: &str) -> crate::calendar::Event {
+	let mut row = calendar_event(id, title, "2026-12-16T09:00:00.000Z", "2026-12-16T10:00:00.000Z", "none");
+	row["mailboxId"] = json!("m1");
+	calendar.lock().unwrap().write(row);
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	crate::calendar::store::event(&setup.engine.store().conn, id).unwrap().unwrap()
+}
+
+/// Re-review of #617, finding 1: a change whose request never left the Mac (no connection was made) is still only
+/// waiting, so undoing it drops it, and its guests are never invited.
+#[test]
+fn undoing_a_change_that_never_left_drops_it() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-never-left");
+	calendar.lock().unwrap().unreachable_next = true;
+	write_calendar(
+		&mut setup,
+		&Change::Create {
+			id: None,
+			fields: new_fields("Offline", "2026-12-16T12:00:00.000Z", "2026-12-16T13:00:00.000Z"),
+		},
+		Some("offline"),
+	);
+	let _ = setup.engine.step();
+	assert_eq!(setup.engine.outbox.len().unwrap(), 1, "it waits");
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("offline") });
+	assert!(local_state(&setup.engine, "Offline").is_none(), "gone here at once");
+	assert!(setup.engine.outbox.is_empty().unwrap(), "dropped, not taken back behind itself");
+	retry_now(&mut setup);
+	let server = calendar.lock().unwrap();
+	assert!(server.events.is_empty());
+	assert!(server.invitations.is_empty(), "nobody invited to an event that was undone");
+}
+
+/// Re-review of #617, findings 2 and 3: an edit of a whole event that sends its guests an update has no id the
+/// server knows a retry by, so when its answer is lost (no answer in time, or the connection reset after it went
+/// out) it goes again without its sender: the update goes out once, and the person is told it may not have.
+#[test]
+fn a_lost_answer_never_sends_an_update_twice() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-lost-update");
+	let id = "evt_update00000000000000000000001";
+	let stored = served_event(&mut setup, &calendar, id, "Sync");
+	let inviting = |title: &str| {
+		let fields = Fields {
+			title: title.into(),
+			attendees: vec!["ana@example.com".into()],
+			from: Some("ada@kite.example".into()),
+			..Fields::of(&stored)
+		};
+		Change::update(id, None, Scope::All, fields)
+	};
+
+	for (round, (title, lose)) in [("Timed out", "timeout"), ("Reset", "reset")].into_iter().enumerate() {
+		{
+			let mut server = calendar.lock().unwrap();
+			match lose {
+				"timeout" => server.lose_next_answer = true,
+				_ => server.reset_after_next = true,
+			}
+		}
+		write_calendar(&mut setup, &inviting(title), None);
+		let _ = setup.engine.step();
+		assert_eq!(update_mails(&calendar), round + 1, "{lose}: the server sent the update");
+		assert_eq!(notices(&setup).last().map(String::as_str), Some("invites_maybe"), "{lose}");
+		retry_now(&mut setup);
+		assert_eq!(update_mails(&calendar), round + 1, "{lose}: not twice");
+		let sent = patches(&setup, id);
+		assert!(sent.last().unwrap().get("from").is_none(), "{lose}: the retry has no sender");
+		assert!(setup.engine.outbox.is_empty().unwrap());
+		assert_eq!(server_event(&calendar, title).unwrap()["id"], json!(id));
+		assert_eq!(local_state(&setup.engine, title).unwrap().1, 0);
+	}
+}
+
+/// Re-review of #617, finding 3: a server that asks to wait (429) holds a change back without counting it against
+/// the change, and what changed on the server still arrives meanwhile.
+#[test]
+fn a_busy_server_holds_a_change_back_without_counting_it() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-busy");
+	let id = "evt_busy0000000000000000000000001";
+	let stored = served_event(&mut setup, &calendar, id, "Busy");
+	calendar.lock().unwrap().busy_next = 1;
+	write_calendar(
+		&mut setup,
+		&Change::update(id, None, Scope::All, Fields { title: "Later".into(), ..Fields::of(&stored) }),
+		None,
+	);
+	calendar.lock().unwrap().write(calendar_event(
+		"evt_arrived00000000000000000000002",
+		"Arrived",
+		"2026-12-17T09:00:00.000Z",
+		"2026-12-17T10:00:00.000Z",
+		"none",
+	));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Arrived", "Later"], "reading went on");
+	assert_eq!(setup.engine.outbox.len().unwrap(), 1, "the change waits");
+	assert_eq!(setup.engine.outbox.attempts(id).unwrap(), 0, "uncounted");
+	retry_now(&mut setup);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert!(server_event(&calendar, "Later").is_some());
+	assert!(notices(&setup).is_empty());
+}
+
+/// Re-review of #617, finding 6: undoing an older edit after a newer one made here says to undo the newer one
+/// first, not that the event was changed elsewhere.
+#[test]
+fn undoing_an_older_edit_names_the_newer_one_made_here() {
+	use crate::calendar::write::{Change, Fields, Scope};
+	let (mut setup, calendar) = calendar_setup("calendar-undo-order");
+	let id = "evt_order0000000000000000000000001";
+	let stored = served_event(&mut setup, &calendar, id, "First");
+	let rename =
+		|title: &str| Change::update(id, None, Scope::All, Fields { title: title.into(), ..Fields::of(&stored) });
+	write_calendar(&mut setup, &rename("Second"), Some("second"));
+	run_until_idle(&mut setup.engine);
+	write_calendar(&mut setup, &rename("Third"), Some("third"));
+	run_until_idle(&mut setup.engine);
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("second") });
+	assert_eq!(notices(&setup), ["changed_since"]);
+	// The newer one first, then the older one goes back too.
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("third") });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Second"]);
+	assert_eq!(server_event(&calendar, "Second").unwrap()["id"], json!(id));
+}
+
+/// An outbox key is used again once its row is gone: undoing a change taken long ago must not find, and drop, a
+/// newer change that happens to have its old key.
+#[test]
+fn undoing_an_old_change_leaves_a_newer_one_with_its_key_alone() {
+	use crate::calendar::write::Change;
+	let (mut setup, calendar) = calendar_setup("calendar-undo-key");
+	let make = |title: &str| Change::Create {
+		id: None,
+		fields: new_fields(title, "2026-12-16T12:00:00.000Z", "2026-12-16T13:00:00.000Z"),
+	};
+	write_calendar(&mut setup, &make("Old"), Some("old"));
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	write_calendar(&mut setup, &make("New"), Some("new"));
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::undo("old") });
+	assert!(local_state(&setup.engine, "New").is_some(), "the newer change stays");
+	run_until_idle(&mut setup.engine);
+	assert!(server_event(&calendar, "Old").is_none(), "the old one is taken back");
+	assert!(server_event(&calendar, "New").is_some(), "the newer one is sent");
+	assert_eq!(calendar_titles(&setup.engine), ["New"]);
 }

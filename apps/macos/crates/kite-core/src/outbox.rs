@@ -308,10 +308,10 @@ impl Outbox {
 		transaction.commit()
 	}
 
-	/// An action still waiting, by its key.
-	pub fn get(&self, key: i64) -> Result<Option<Action>> {
-		let sql = format!("SELECT {COLUMNS} FROM action WHERE key = ?1");
-		self.conn.query_row(&sql, params![key], action).optional()
+	/// An action still waiting, by its client id (unlike its key, never used again for another action).
+	pub fn by_client_id(&self, client_id: &str) -> Result<Option<Action>> {
+		let sql = format!("SELECT {COLUMNS} FROM action WHERE client_id = ?1");
+		self.conn.query_row(&sql, params![client_id], action).optional()
 	}
 
 	/// Whether an action is still waiting (not confirmed, refused for good or dropped).

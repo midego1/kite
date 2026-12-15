@@ -101,8 +101,8 @@ pub fn resend(id: &str, from: &str) -> Value {
 }
 
 /// What the person is told, as [`SyncEvent::DomainNotice`] carries it: `kind` (`gone`, `invites_left_out`,
-/// `invites_maybe`, `failed`, `not_saved`, `no_undo`, `changed_elsewhere`, `read_only`, `dropped`), `text` to show,
-/// and for `invites_maybe` the event's `id` and `from`, for **Resend**.
+/// `invites_maybe`, `failed`, `not_saved`, `no_undo`, `changed_since`, `changed_elsewhere`, `read_only`, `dropped`),
+/// `text` to show, and for `invites_maybe` the event's `id` and `from`, for **Resend**.
 pub fn notice(kind: &str, title: &str, detail: &str) -> Value {
 	let name = if title.trim().is_empty() { "This event".to_string() } else { format!("“{}”", title.trim()) };
 	let text = match kind {
@@ -112,6 +112,7 @@ pub fn notice(kind: &str, title: &str, detail: &str) -> Value {
 		"failed" => format!("{name} could not be saved: {detail}"),
 		"not_saved" => detail.to_string(),
 		"no_undo" => "This change was saved and can no longer be undone".to_string(),
+		"changed_since" => format!("{name} was changed again since: undo that change first"),
 		"changed_elsewhere" => format!("{name} was changed elsewhere since, so this change can no longer be undone"),
 		"dropped" => format!("{detail} not sent: the Agenda is no longer available to this sign-in"),
 		"read_only" => "This sign-in can only read the Agenda. Sign in again to allow changes.".to_string(),
@@ -123,8 +124,8 @@ pub fn notice(kind: &str, title: &str, detail: &str) -> Value {
 /// What undoing a change takes back.
 struct Undo {
 	token: String,
-	/// The action that sends it.
-	key: i64,
+	/// The client id of the action that sends it (unique for good: an outbox key is used again once its row is gone).
+	action: String,
 	/// The rows it changed, as they were.
 	rows: Vec<(String, Option<HeldRow>)>,
 	/// The opposite change, for when it was sent already.
@@ -594,7 +595,7 @@ impl CalendarSync {
 		transaction.commit()?;
 		if let Some(token) = token {
 			let inverse = inverse(&change, stored.as_ref(), &plan);
-			self.undo.push_back(Undo { token, key: action.key, rows, inverse, after: None });
+			self.undo.push_back(Undo { token, action: action.client_id.clone(), rows, inverse, after: None });
 			while self.undo.len() > UNDO_DEPTH {
 				self.undo.pop_front();
 			}
@@ -611,11 +612,11 @@ impl CalendarSync {
 			return Ok(());
 		};
 		let undo = self.undo.remove(position).expect("position");
-		let waiting = context.outbox.get(undo.key)?;
+		let waiting = context.outbox.by_client_id(&undo.action)?;
 		// Never sent: dropped, and the rows put back. Sent (even if no answer came back), it may have gone through:
 		// it stays, and its opposite goes after it.
-		if waiting.as_ref().is_some_and(|action| action.step.is_none()) {
-			context.outbox.drop_keys(&[undo.key])?;
+		if let Some(action) = waiting.as_ref().filter(|action| action.step.is_none()) {
+			context.outbox.drop_keys(&[action.key])?;
 			let transaction = context.db.unchecked_transaction()?;
 			store::restore(&transaction, &undo.rows)?;
 			transaction.commit()?;
@@ -635,8 +636,12 @@ impl CalendarSync {
 						self.make(Change::update(id, None, Scope::All, fields), None, context)
 					}
 					(_, current) => {
+						// Changed again since: by a later change made here (still on the undo stack), or elsewhere.
+						let here =
+							self.undo.iter().skip(position).any(|later| later.rows.iter().any(|(row, _)| *row == id));
+						let kind = if here { "changed_since" } else { "changed_elsewhere" };
 						let title = current.map(|event| event.title).unwrap_or(fields.title);
-						Self::tell(context, notice("changed_elsewhere", &title, ""));
+						Self::tell(context, notice(kind, &title, ""));
 						Ok(())
 					}
 				}
@@ -664,14 +669,15 @@ impl CalendarSync {
 		let then = write::then_of(&action.payload);
 		let second = action.step.as_deref() == Some(THEN) && then.is_some();
 		let request = if second { then.clone().expect("then") } else { write::request_of(&action.payload) };
-		if action.step.is_none() {
-			// From here on it may go through without an answer coming back.
+		let body = (request.method != "DELETE" || request.body.as_object().is_some_and(|body| !body.is_empty()))
+			.then_some(&request.body);
+		let outcome = client.api_answer(method_of(request.method), &write::path_of(&request), body);
+		if action.step.is_none() && may_have_been_done(&outcome) {
+			// It may have gone through: undoing it can no longer just drop it.
 			context.outbox.set_step(&action, SENT)?;
 			action.step = Some(SENT.into());
 		}
-		let body = (request.method != "DELETE" || request.body.as_object().is_some_and(|body| !body.is_empty()))
-			.then_some(&request.body);
-		let response = match client.api_answer(method_of(request.method), &write::path_of(&request), body) {
+		let response = match outcome {
 			Ok(response) => response,
 			Err(JmapError::InsufficientScope(scopes)) if scopes.iter().any(|scope| scope == "calendar:write") => {
 				return self.give_up(&action, context, notice("read_only", &title, ""));
@@ -684,9 +690,10 @@ impl CalendarSync {
 			Err(JmapError::Status(status, _)) if status >= 500 => {
 				return self.server_failed(&mut action, context, &format!("the server answered {status}"));
 			}
-			Err(JmapError::Http(error @ (HttpError::Timeout(_) | HttpError::Body(_)))) => {
-				// Sent, but the answer was lost: sending it again is safe when the server knows it by its id, and
-				// otherwise it goes again without invitations, which may have gone out already.
+			Err(JmapError::Http(error @ (HttpError::Dropped(_) | HttpError::Timeout(_) | HttpError::Body(_)))) => {
+				// Sent, but the answer was lost (the connection dropped, or no answer in time): sending it again is
+				// safe when the server knows it by its id, and otherwise it goes again without invitations, which may
+				// have gone out already.
 				if !second && !write::replay_safe(&action.payload) {
 					self.maybe_invited(&mut action, context)?;
 				}
@@ -694,7 +701,8 @@ impl CalendarSync {
 				return Err(JmapError::Http(error).into());
 			}
 			Err(error) => {
-				// Not through (offline) or refused as a whole: it waits, uncounted, and the engine backs the task off.
+				// Not through (no connection was made) or refused as a whole: it waits, uncounted, and the engine
+				// backs the task off.
 				// Once it tries again, what there is to read goes first while this one waits.
 				context.outbox.postpone(&[&action], &error.to_string(), context.now, WRITE_PAUSE)?;
 				return Err(error.into());
@@ -846,7 +854,7 @@ impl CalendarSync {
 			told["from"] = action.payload["body"]["from"].clone();
 			Self::tell(context, told);
 		}
-		if let Some(undo) = self.undo.iter_mut().find(|undo| undo.key == action.key) {
+		if let Some(undo) = self.undo.iter_mut().find(|undo| undo.action == action.client_id) {
 			undo.after = changed
 				.iter()
 				.filter(|row| row["id"].as_str() == Some(action.entity_id.as_str()))
@@ -890,6 +898,19 @@ fn inverse(change: &Change, stored: Option<&super::Event>, plan: &write::Plan) -
 			})
 		}
 		_ => None,
+	}
+}
+
+/// Whether the server may have done a write, from what its request came to: taken, failed on (5xx), or sent
+/// with the answer lost. A connection never made, a refusal, or a sign-in that failed did nothing.
+fn may_have_been_done(outcome: &Result<crate::http::Response, JmapError>) -> bool {
+	match outcome {
+		Ok(response) => response.is_success(),
+		Err(JmapError::Status(status, _)) => *status >= 500,
+		Err(JmapError::Http(error)) => {
+			matches!(error, HttpError::Dropped(_) | HttpError::Timeout(_) | HttpError::Body(_) | HttpError::TooLarge(_))
+		}
+		Err(_) => false,
 	}
 }
 

@@ -117,9 +117,10 @@ takes the focus and tells its sync it is on screen.
 
 The Agenda (PLAN.md 7, steps A1 reading and A2 writing) is the first module. The rail lists it while the account's
 JMAP session names it in `urn:kite:app` (the sign-in granted `calendar:read` and the module is on for the person);
-`⌘2`, `g c` or the rail open it, `⌘1` goes back to mail. When the session stops naming it (the module turned off, or a
-write refused for want of the scope), it leaves the rail, its cache and any waiting changes are wiped (the person is
-told when changes went), and the session is read again every 15 minutes, at a poll, to see it come back.
+`⌘2`, `g c` or the rail open it, `⌘1` goes back to mail. When the session stops naming it (the module turned off, or
+`calendar:read` refused), it leaves the rail, its cache and any waiting changes are wiped (the person is told when
+changes went), and the session is read again every 15 minutes, at a poll, to see it come back. A sign-in without
+`calendar:write` only reads: a change it made is given up and the window read again.
 
 - **Store** (`kite_core::calendar::store`, migration 5): `calendar_event` holds the server's rows as they are, with a
   hash of each whole row, and `calendar_fts` their titles, places and descriptions. A series is one row.
@@ -141,11 +142,15 @@ told when changes went), and the session is read again every 15 minutes, at a po
   says it has none. Invitations go out only with `mail:send` and a sender chosen; a guest list without them is given
   by a second request that sends nothing. A refusal is counted and given up after eight tries, a server error too
   (reading goes on meanwhile, and a change that invites stops inviting after one, saying they may not have gone out,
-  with Resend), and the window is then read again so the server's copy comes back.
-- **Undo** (`⌘Z`, and the toast's Undo): a change never sent is dropped and its rows put back; one sent, even without
-  an answer, stays and its opposite goes after it (an event made is deleted, an edit changed back, a deleted event
-  made again with its id and without inviting its guests again). Undoing an edit is refused once the event was
-  changed elsewhere since.
+  with Resend), and the window is then read again so the server's copy comes back. A change sent whose answer was lost
+  (no answer in time, or the connection lost after it went out) is sent again as it was when the server knows it by
+  its id, and otherwise without its invitations, so they never go out twice; one that never left the Mac (no
+  connection was made) simply waits.
+- **Undo** (`⌘Z`, and the toast's Undo): a change the server cannot have received yet is dropped and its rows put
+  back; one it may have received, even without an answer, stays and its opposite goes after it (an event made is
+  deleted, an edit changed back, a deleted event made again with its id and without inviting its guests again).
+  Undoing an edit is refused once the event was changed since: elsewhere, or by a later change here (undo that first).
+  Undo finds its change by the action's client id, since an outbox key is used again once its row is gone.
 - **Reminders** (`app/src/calendar_reminders.rs`, `kite_core::calendar::reminders`): every 30 seconds the app hands
   the reminders that fell due to macOS as local notifications, once; on by default, 10 minutes before, changed per
   account from the Calendar menu.

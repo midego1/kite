@@ -198,7 +198,6 @@ impl Editor {
 		}
 	}
 
-	/// What was typed and chosen as the fields of a change, or None with the problem said under the fields.
 	/// The mailboxes invitations may go from (indexes into `mailboxes`): any for a new event; for one that exists,
 	/// only its own, which the server sends from and an edit cannot change. None: it has none here.
 	fn senders(&self) -> Vec<usize> {
@@ -218,6 +217,7 @@ impl Editor {
 		self.title.update(cx, |field, cx| field.set_text(title, cx));
 	}
 
+	/// What was typed and chosen as the fields of a change, or None with the problem said under the fields.
 	pub fn fields(&mut self, cx: &mut Context<Self>) -> Option<Fields> {
 		match self.gather(cx) {
 			Ok(fields) => Some(fields),

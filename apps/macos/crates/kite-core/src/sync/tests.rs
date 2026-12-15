@@ -477,6 +477,17 @@ fn every_message_beyond_the_window_is_checked_by_id() {
 	assert_eq!(checks.len(), 1, "one get of flags for the 20 beyond the window");
 }
 
+/// The flag checks of the last poll, in ids.
+fn flag_checks(setup: &Setup) -> usize {
+	let kite = setup.kite.lock().unwrap();
+	kite.requests
+		.iter()
+		.flat_map(|request| request["methodCalls"].as_array().unwrap())
+		.filter(|call| call[0] == "Email/get" && call[1]["properties"] == json!(crate::jmap::FLAG_PROPERTIES))
+		.map(|call| call[1]["ids"].as_array().unwrap().len())
+		.sum()
+}
+
 #[test]
 fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
 	let mut kite = Kite::new();
@@ -487,15 +498,6 @@ fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
 	let mut setup = setup("reconcile-batch", kite);
 	run_until_idle(&mut setup.engine);
 	assert_eq!(setup.engine.store().message_count().unwrap(), held as i64, "backfilled");
-	let checked = |setup: &Setup| -> usize {
-		let kite = setup.kite.lock().unwrap();
-		kite.requests
-			.iter()
-			.flat_map(|request| request["methodCalls"].as_array().unwrap())
-			.filter(|call| call[0] == "Email/get" && call[1]["properties"] == json!(crate::jmap::FLAG_PROPERTIES))
-			.map(|call| call[1]["ids"].as_array().unwrap().len())
-			.sum()
-	};
 	let unread = |setup: &Setup| {
 		inbox(setup.engine.store(), None).iter().find(|row| row.thread_id == "t5").unwrap().unread_count
 	};
@@ -517,18 +519,18 @@ fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
 	}
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
-	assert_eq!(checked(&setup), RECONCILE_BATCH, "one batch, newest first, the failed one again");
+	assert_eq!(flag_checks(&setup), RECONCILE_BATCH, "one batch, newest first, the failed one again");
 	assert_eq!(unread(&setup), 0, "not reached yet");
 	// No new change: the next poll goes on where this one stopped.
 	setup.kite.lock().unwrap().requests.clear();
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
-	assert_eq!(checked(&setup), 50, "the rest");
+	assert_eq!(flag_checks(&setup), 50, "the rest");
 	assert_eq!(unread(&setup), 1, "checked without another change");
 	setup.kite.lock().unwrap().requests.clear();
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
-	assert_eq!(checked(&setup), 0, "all checked: nothing until the next change");
+	assert_eq!(flag_checks(&setup), 0, "all checked: nothing until the next change");
 	{
 		let mut kite = setup.kite.lock().unwrap();
 		kite.bump("m1");
@@ -536,7 +538,78 @@ fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
 	}
 	setup.engine.handle(SyncCommand::SyncNow);
 	setup.engine.step().unwrap();
-	assert_eq!(checked(&setup), RECONCILE_BATCH, "from the top again");
+	assert_eq!(flag_checks(&setup), RECONCILE_BATCH, "from the top again");
+}
+
+#[test]
+fn lists_of_different_lengths_finish_one_change_together_after_the_longest() {
+	let mut kite = Kite::new();
+	// The Inbox needs two batches beyond its window, the Archive three.
+	let inbox = CHANGE_WINDOW + RECONCILE_BATCH + 50;
+	let archive = CHANGE_WINDOW + 2 * RECONCILE_BATCH + 50;
+	for index in 0..inbox {
+		kite.add(&format!("i{index}"), &format!("ti{index}"), "m1~inbox", 10_000 + index as i64, true);
+	}
+	for index in 0..archive {
+		kite.add(&format!("a{index}"), &format!("ta{index}"), "m1~archive", 10_000 + index as i64, true);
+	}
+	let mut setup = setup("reconcile-lists", kite);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().message_count().unwrap(), (inbox + archive) as i64, "backfilled");
+	let poll = |setup: &mut Setup, change: bool| -> usize {
+		{
+			let mut kite = setup.kite.lock().unwrap();
+			if change {
+				kite.bump("m1");
+			}
+			kite.requests.clear();
+		}
+		setup.engine.handle(SyncCommand::SyncNow);
+		setup.engine.step().unwrap();
+		flag_checks(setup)
+	};
+	let checks: Vec<usize> = (0..5).map(|index| poll(&mut setup, index == 0)).collect();
+	assert_eq!(
+		checks,
+		vec![2 * RECONCILE_BATCH, RECONCILE_BATCH + 50, 50, 0, 0],
+		"one round of three polls: the Inbox waits once it is done, and the change is then handled"
+	);
+
+	// A change during a round is checked by the next one: the round counts as handling the state it began from.
+	let checks: Vec<usize> = (0..5).map(|index| poll(&mut setup, index < 2)).collect();
+	assert_eq!(checks, vec![2 * RECONCILE_BATCH, RECONCILE_BATCH + 50, 50, 2 * RECONCILE_BATCH, RECONCILE_BATCH + 50]);
+	let checks: Vec<usize> = (0..2).map(|_| poll(&mut setup, false)).collect();
+	assert_eq!(checks, vec![50, 0], "and then that one is handled too");
+}
+
+#[test]
+fn a_search_past_its_match_limit_keeps_the_newest_mail_of_a_backfilled_cache() {
+	// The first sync stores the newest page, backfill older and older pages after it: storage order is not date
+	// order, and the search's cut at its newest matches must still keep the newest by date.
+	let count = crate::search::MATCH_LIMIT as usize + 300;
+	let mut kite = Kite::new();
+	for index in 0..count {
+		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 100_000 + index as i64, true);
+	}
+	let mut setup = setup("search-newest", kite);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().message_count().unwrap(), count as i64, "backfilled");
+	let request = crate::search::SearchRequest { text: "subject".into(), ..Default::default() };
+	let results = crate::search::run(setup.engine.store(), &request).unwrap();
+	let listed: Vec<String> = setup
+		.engine
+		.store()
+		.conversations_in_order(&results.keys)
+		.unwrap()
+		.into_iter()
+		.map(|row| row.thread_id)
+		.collect();
+	assert_eq!(listed.len(), crate::search::MATCH_LIMIT as usize, "cut at the limit");
+	let newest: Vec<String> = (0..10).map(|back| format!("t{}", count - 1 - back)).collect();
+	assert_eq!(listed[..10], newest[..], "the newest by date first");
+	assert!(!listed.contains(&"t0".to_string()), "the oldest are the ones left out");
+	assert!(!listed.contains(&format!("t{}", count - crate::search::MATCH_LIMIT as usize - 1)));
+	assert!(listed.contains(&format!("t{}", count - crate::search::MATCH_LIMIT as usize)));
 }
 
 #[test]

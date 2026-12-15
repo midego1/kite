@@ -4,7 +4,9 @@
 //!
 //! Ids: every row the server knows carries the server's id as TEXT (`id`, `thread_id`: Kite's JMAP ids and thread
 //! ids are strings) and a local `key`, an INTEGER PRIMARY KEY the app uses for list pages, foreign keys and the
-//! full-text index's rowid. Keys never leave the device.
+//! full-text index's rowid. Keys never leave the device. A message's key follows the second it was received
+//! ([`first_message_key`]), so the full-text index, whose rowid it is, lists matches newest first by date whatever
+//! order the sync stored them in.
 //!
 //! Conversations are keyed as the web keys them, by thread and mailbox (`conversationKey`), and one row is the thread
 //! as one folder lists it: a thread with mail in Inbox and Sent has a row in each, as the web's `group=thread` lists
@@ -150,12 +152,67 @@ CREATE INDEX attachment_message_idx ON attachment(message_key);
 CREATE INDEX conversation_starred_idx ON conversation(latest_at DESC) WHERE starred = 1;
 ";
 
-/// Phase 2b's search: `is:unread` and `is:starred` read only the few messages they name (most mail is read and not
-/// starred, so walking every message newest first for them took a whole 30 ms on 100,000).
+/// Phase 2b's search.
+///
+/// - Message keys follow dates ([`first_message_key`]): until now a message took the next free key, so mail the
+///   first sync stored (each list's newest page) had lower keys than the older pages backfill stored after it, and a
+///   search cut at its newest matches by key dropped the newest mail. The messages a database already holds are
+///   given their date's keys here, with their bodies and attachments, and the full-text index is written again
+///   under them (an empty database, the usual case, does nothing of this).
+/// - `is:unread` and `is:starred` read only the few messages they name (most mail is read and not starred, so
+///   walking every message newest first for them took a whole 30 ms on 100,000).
 const V3: &str = "
+PRAGMA defer_foreign_keys = ON;
+CREATE TEMP TABLE rekey (old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
+INSERT INTO temp.rekey (old, new)
+  SELECT old, position + max(at - position) OVER (ORDER BY at, old ROWS UNBOUNDED PRECEDING)
+  FROM (SELECT key AS old, min(max(received_at, 0), 4611686018427387903) AS at,
+          row_number() OVER (ORDER BY min(max(received_at, 0), 4611686018427387903), key) AS position
+        FROM message);
+UPDATE body SET message_key = -message_key;
+UPDATE body SET message_key = (SELECT new FROM temp.rekey WHERE old = -message_key);
+UPDATE attachment SET message_key = (SELECT new FROM temp.rekey WHERE old = message_key);
+UPDATE message SET key = -key;
+UPDATE message SET key = (SELECT new FROM temp.rekey WHERE old = -key);
+DROP TABLE temp.rekey;
+DELETE FROM sync_state WHERE name LIKE 'reconcile%';
+DROP TABLE message_fts;
+CREATE VIRTUAL TABLE message_fts USING fts5(
+  subject, from_name, from_addr, snippet, body,
+  content = '',
+  contentless_delete = 1,
+  tokenize = 'unicode61 remove_diacritics 2',
+  prefix = '2 3'
+);
+INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
+  SELECT m.key, m.subject, m.from_name, m.from_addr, m.snippet, coalesce(b.text, '')
+  FROM message m LEFT JOIN body b ON b.message_key = m.key;
 CREATE INDEX message_unread_idx ON message(key) WHERE read = 0;
 CREATE INDEX message_starred_idx ON message(key) WHERE starred = 1;
 ";
+
+/// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).
+pub const LATEST_KEYED_SECOND: i64 = (1 << 62) - 1;
+
+/// The key a message received at `received_at` (Unix seconds) asks for: keys follow dates, one key a second. The
+/// store gives it the first free key from there ([`new_message_key_sql`]), so mail of one second (an import, say)
+/// takes the seconds after it and may sort after a message received a few seconds later: an order a few seconds
+/// off, never more than the burst is long. One key a second keeps the gaps between keys small, which the full-text
+/// index stores in every list of matches (a key a microsecond made the index half as large again).
+pub fn first_message_key(received_at: i64) -> i64 {
+	received_at.clamp(0, LATEST_KEYED_SECOND)
+}
+
+/// The SQL of a new message's key, where `?{parameter}` is its [`first_message_key`]: that key when it is free,
+/// else the first free one after it (a walk along the keys taken, one index seek each).
+pub fn new_message_key_sql(parameter: usize) -> String {
+	format!(
+		"(SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM message WHERE key = ?{parameter}) THEN ?{parameter}
+		  ELSE (SELECT taken.key + 1 FROM message taken WHERE taken.key >= ?{parameter}
+		        AND NOT EXISTS (SELECT 1 FROM message free WHERE free.key = taken.key + 1)
+		        ORDER BY taken.key LIMIT 1) END)"
+	)
+}
 
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix. Words are runs of
 /// letters and digits (Unicode) with their combining accents (a decomposed "résumé" stays one word, as the
@@ -199,6 +256,15 @@ mod tests {
 	fn latest_version_counts_the_migrations() {
 		assert_eq!(super::latest_version(), super::MIGRATIONS.len() as i64);
 		assert!(super::latest_version() >= 1);
+	}
+
+	#[test]
+	fn migration_3_keys_messages_as_first_message_key_does() {
+		let second = format!("min(max(received_at, 0), {})", super::LATEST_KEYED_SECOND);
+		assert_eq!(super::V3.matches(&second).count(), 2, "{second}");
+		assert_eq!(super::first_message_key(i64::MAX), super::LATEST_KEYED_SECOND);
+		assert_eq!(super::first_message_key(-5), 0);
+		assert_eq!(super::first_message_key(1_800_000_000), 1_800_000_000);
 	}
 
 	#[test]

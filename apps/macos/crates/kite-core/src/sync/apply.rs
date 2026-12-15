@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::jmap::{EmailBody, EmailSummary, JmapMailbox, Session};
 use crate::models::{Folder, OwnFolder};
-use crate::reader_text;
 use crate::store::{Result, Store};
+use crate::{reader_text, schema};
 
 /// Where mail in a JMAP Mailbox goes locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +151,14 @@ impl Store {
 			.prepare_cached("SELECT value FROM sync_state WHERE name = ?1")?
 			.query_row(params![name], |row| row.get(0))
 			.optional()
+	}
+
+	/// Deletes the named values that start with `prefix` (the reconcile cursors once a change is handled).
+	pub fn clear_sync_values(&self, prefix: &str) -> Result<()> {
+		self.conn
+			.prepare_cached("DELETE FROM sync_state WHERE substr(name, 1, length(?1)) = ?1")?
+			.execute(params![prefix])?;
+		Ok(())
 	}
 
 	pub fn set_sync_value(&self, name: &str, value: &str) -> Result<()> {
@@ -319,11 +327,12 @@ impl Store {
 			let mut existing = transaction.prepare_cached(
 				"SELECT mailbox_key, thread_id, subject, from_name, from_addr, snippet FROM message WHERE id = ?1",
 			)?;
-			// A message whose text changed on the server (a draft edited on the web) has its body fetched again.
-			let mut upsert = transaction.prepare_cached(
-				"INSERT INTO message (id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr, subject,
-				   snippet, received_at, read, starred, has_attachment, counterpart, size)
-				 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)
+			// A message whose text changed on the server (a draft edited on the web) has its body fetched again. A
+			// new message's key follows its date (`schema::first_message_key`); an update keeps the key it has.
+			let mut upsert = transaction.prepare_cached(&format!(
+				"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
+				   subject, snippet, received_at, read, starred, has_attachment, counterpart, size)
+				 VALUES ({}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)
 				 ON CONFLICT (id) DO UPDATE SET mailbox_key = excluded.mailbox_key, thread_id = excluded.thread_id,
 				   folder = excluded.folder, direction = excluded.direction, from_name = excluded.from_name,
 				   from_addr = excluded.from_addr, to_addr = excluded.to_addr, subject = excluded.subject,
@@ -334,7 +343,8 @@ impl Store {
 				     THEN 0 ELSE message.body_state END,
 				   size = excluded.size
 				 RETURNING key",
-			)?;
+				schema::new_message_key_sql(18)
+			))?;
 			for email in emails {
 				let Some(target) = email.mailbox_id.as_ref().and_then(|id| targets.get(id)) else {
 					applied.skipped += 1;
@@ -384,6 +394,7 @@ impl Store {
 						counterpart,
 						pending_reads.contains(&email.id),
 						email.size,
+						schema::first_message_key(email.received_at),
 					],
 					|row| row.get(0),
 				)?;

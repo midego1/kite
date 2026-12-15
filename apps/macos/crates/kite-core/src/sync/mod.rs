@@ -64,6 +64,15 @@ pub const CHANGE_WINDOW: usize = 200;
 /// How many messages held beyond a changed list's window one change checks by id (M5). The next change goes on
 /// where this one stopped, so every message is checked in turn without one change reading thousands.
 pub const RECONCILE_BATCH: usize = 500;
+/// The prefix of a list's reconcile cursor in `sync_state`: `<received_at>:<key>` where its next batch starts,
+/// [`RECONCILE_DONE`] once every held message of the list was checked for the change being worked through.
+const RECONCILE_CURSOR: &str = "reconcile:";
+/// A list's cursor once its held messages were all checked: it is skipped until the change is handled, when every
+/// cursor is cleared, so lists that need different numbers of passes finish together after the longest.
+const RECONCILE_DONE: &str = "done";
+/// The mailbox state a reconcile round that takes several polls started from: saved as the handled state when the
+/// round ends, so a change that came in meanwhile (which lists already done did not check) starts the next round.
+const RECONCILE_FROM: &str = "reconcile_from";
 /// How many times a server search that failed on the way is asked again before it ends with the cache's results.
 const SEARCH_ATTEMPTS: u32 = 3;
 
@@ -908,8 +917,17 @@ impl Engine {
 		};
 		// While held messages of a changed mailbox are still to be checked, its change is not taken as handled: the
 		// next poll compares with the same state and goes on from the saved cursors, with or without a new change.
-		if !more_to_check {
-			self.store.set_sync_value(MAILBOX_STATE, &read.mailbox_state)?;
+		// Once it is, the cursors go: the next change checks every list from the top. A round of several polls counts
+		// as handling the state it started from, so whatever changed during it is checked by the next round.
+		if more_to_check {
+			if self.store.sync_value(RECONCILE_FROM)?.is_none() {
+				self.store.set_sync_value(RECONCILE_FROM, &read.mailbox_state)?;
+			}
+		} else {
+			let handled = self.store.sync_value(RECONCILE_FROM)?.unwrap_or_else(|| read.mailbox_state.clone());
+			self.store.set_sync_value(MAILBOX_STATE, &handled)?;
+			self.store.clear_sync_values(RECONCILE_CURSOR)?;
+			self.store.clear_sync_values(RECONCILE_FROM)?;
 		}
 		Ok(())
 	}
@@ -954,8 +972,8 @@ impl Engine {
 	/// PLAN.md 2.3: compare the per-mailbox revisions, read the newest window of each changed mailbox's lists again,
 	/// and check the messages held here beyond it (where they are, their flags), so nothing outside the window stays
 	/// stale (M5): [`RECONCILE_BATCH`] of them per list and pass, newest first. A list's cursor is saved only once its
-	/// batch was checked, so a failed request checks the same batch again; true when some list has more to check,
-	/// so the next poll goes on.
+	/// batch was checked, so a failed request checks the same batch again; a list that reached its end is marked
+	/// done and left alone while the others go on. True when some list has more to check, so the next poll goes on.
 	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<bool> {
 		let mailboxes = &read.mailboxes;
 		let all = mailboxes.iter().filter(|mailbox| mailbox.parent_id.is_none()).map(|mailbox| mailbox.id.clone());
@@ -982,32 +1000,33 @@ impl Engine {
 			engine.apply_pages(&pages)?;
 			for page in &pages {
 				let window: HashSet<&str> = page.ids.iter().map(String::as_str).collect();
-				let cursor_name = format!("reconcile:{}", page.list.id);
-				let cursor: Option<(i64, i64)> = engine
-					.store
-					.sync_value(&cursor_name)?
-					.and_then(|value| value.split_once(':').map(|(at, key)| (at.parse(), key.parse())))
-					.and_then(|(at, key)| Some((at.ok()?, key.ok()?)));
-				let held = engine.store.list_messages_newest_first(page.list.mailbox_key, &page.list.list)?;
-				let mut taken = 0;
-				let mut last = None;
-				for (id, at, key) in held {
-					if window.contains(id.as_str()) || cursor.is_some_and(|cursor| (at, key) >= cursor) {
-						continue;
+				let cursor_name = format!("{RECONCILE_CURSOR}{}", page.list.id);
+				let saved = engine.store.sync_value(&cursor_name)?;
+				if saved.as_deref() != Some(RECONCILE_DONE) {
+					let cursor: Option<(i64, i64)> = saved
+						.and_then(|value| value.split_once(':').map(|(at, key)| (at.parse(), key.parse())))
+						.and_then(|(at, key)| Some((at.ok()?, key.ok()?)));
+					let held = engine.store.list_messages_newest_first(page.list.mailbox_key, &page.list.list)?;
+					let mut taken = 0;
+					let mut last = None;
+					for (id, at, key) in held {
+						if window.contains(id.as_str()) || cursor.is_some_and(|cursor| (at, key) >= cursor) {
+							continue;
+						}
+						if taken == RECONCILE_BATCH {
+							break;
+						}
+						beyond.push(id);
+						taken += 1;
+						last = Some((at, key));
 					}
-					if taken == RECONCILE_BATCH {
-						break;
-					}
-					beyond.push(id);
-					taken += 1;
-					last = Some((at, key));
+					// Short of a whole batch: the end was reached, and the list waits for the others.
+					let next = match last {
+						Some((at, key)) if taken == RECONCILE_BATCH => format!("{at}:{key}"),
+						_ => RECONCILE_DONE.to_string(),
+					};
+					cursors.push((cursor_name, next));
 				}
-				// Short of a whole batch: the end was reached, and the next change starts at the top again.
-				let next = match last {
-					Some((at, key)) if taken == RECONCILE_BATCH => format!("{at}:{key}"),
-					_ => String::new(),
-				};
-				cursors.push((cursor_name, next));
 				if page.list.fetched == 0 {
 					// A list that is new here (a new mailbox or folder): its first page is read.
 					engine.store.set_list_progress(
@@ -1024,7 +1043,7 @@ impl Engine {
 		let mut more = false;
 		for (name, next) in &cursors {
 			self.store.set_sync_value(name, next)?;
-			more |= !next.is_empty();
+			more |= next != RECONCILE_DONE;
 		}
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		(self.notify)(SyncEvent::Changed);

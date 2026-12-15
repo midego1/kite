@@ -10,9 +10,9 @@
 //!
 //! A search lists conversations of the scope's mailbox (or every mailbox) in every folder except Spam and Trash,
 //! newest first; searching while Spam or Trash is shown searches that folder alone. The index is asked for the
-//! newest [`MATCH_LIMIT`] matching messages (by local key, the order they were stored in), and one-letter words are
-//! left out of it (they are not in its prefix index): the fast query of the spikes, which the headless benchmark
-//! holds to its budget.
+//! newest [`MATCH_LIMIT`] matching messages by date (its rowid is the message's key, which follows the date received:
+//! [`crate::schema::first_message_key`]), and one-letter words are left out of it (they are not in its prefix
+//! index): the fast query of the spikes, which the headless benchmark holds to its budget.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,7 @@ use crate::models::ConversationRow;
 use crate::schema;
 use crate::store::{Result, Store};
 
-/// How many matching messages the index is asked for, newest first.
+/// How many matching messages the index is asked for, newest first by date.
 pub const MATCH_LIMIT: i64 = 2_000;
 /// How many conversations a search lists at most.
 pub const RESULT_LIMIT: i64 = 2_000;
@@ -318,7 +318,7 @@ impl Store {
 					bound.extend(values);
 					bound.push(expression.clone().into());
 				}
-				// The index in key order, newest first: it stops after MATCH_LIMIT rows that pass.
+				// The index in key order, which is date order, newest first: it stops after MATCH_LIMIT rows that pass.
 				Some(expression) => {
 					sources.push(format!(
 						"SELECT key FROM (SELECT f.rowid AS key FROM message_fts f JOIN message m ON m.key = f.rowid
@@ -327,7 +327,7 @@ impl Store {
 					bound.push(expression.clone().into());
 					bound.extend(values);
 				}
-				// Filters alone: the messages newest first by key, the same order.
+				// Filters alone: the messages newest first by key, the same date order.
 				None => {
 					sources.push(format!(
 						"SELECT key FROM (SELECT m.key AS key FROM message m WHERE {filters} ORDER BY m.key DESC

@@ -515,6 +515,110 @@ mod tests {
 	}
 
 	#[test]
+	fn migration_3_gives_held_messages_the_keys_of_their_dates() {
+		let dir = TempDir::new("rekey");
+		let path = dir.0.join("mail.sqlite");
+		{
+			// A cache of migration 2, its keys in the order a sync stored the mail: newest page first, older after.
+			let conn = Connection::open(&path).expect("open");
+			conn.execute_batch("PRAGMA foreign_keys = ON;").expect("keys");
+			for sql in &schema::MIGRATIONS[..2] {
+				conn.execute_batch(sql).expect("migrate");
+			}
+			conn.pragma_update(None, "user_version", 2).expect("version");
+			conn.execute_batch(
+				"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (1, 'm1', 'me@x', 'Me', 0, 0);
+				 INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
+				   subject, snippet, received_at, read, starred, has_attachment)
+				 VALUES (1, 'new', 1, 't1', 'received', 'inbound', 'Ada', 'a@x', 'me@x', 'Launch plan', 's', 3000, 1, 0, 0),
+				   (2, 'old', 1, 't2', 'received', 'inbound', 'Bo', 'b@x', 'me@x', 'Launch budget', 's', 1000, 1, 0, 1),
+				   (3, 'mid', 1, 't3', 'received', 'inbound', 'Cy', 'c@x', 'me@x', 'Launch party', 's', 1000, 0, 0, 0);
+				 INSERT INTO body (message_key, html, text) VALUES (1, NULL, 'body new'), (2, NULL, 'body old'),
+				   (3, NULL, 'body mid');
+				 INSERT INTO attachment (message_key, blob_id, name, type, size, cid, inline)
+				   VALUES (2, 'blob', 'a.pdf', 'application/pdf', 10, NULL, 0);
+				 INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
+				   SELECT m.key, m.subject, m.from_name, m.from_addr, m.snippet, b.text
+				   FROM message m JOIN body b ON b.message_key = m.key;
+				 INSERT INTO sync_state (name, value) VALUES ('reconcile:m1~inbox', '1000:2');",
+			)
+			.expect("rows");
+		}
+		let store = Store::open(&path, false).expect("migrated");
+		assert_eq!(store.schema_version().expect("version"), schema::latest_version());
+		let key = |id: &str| -> i64 {
+			store.conn.query_row("SELECT key FROM message WHERE id = ?1", [id], |row| row.get(0)).expect("key")
+		};
+		assert_eq!(key("old"), 1000);
+		assert_eq!(key("mid"), 1001, "one second's messages keep their order, in the seconds after it");
+		assert_eq!(key("new"), 3000);
+		let body: String = store
+			.conn
+			.query_row("SELECT text FROM body WHERE message_key = ?1", [key("old")], |row| row.get(0))
+			.expect("body");
+		assert_eq!(body, "body old");
+		let attached: i64 =
+			store.conn.query_row("SELECT message_key FROM attachment", [], |row| row.get(0)).expect("attachment");
+		assert_eq!(attached, key("old"));
+		let violations: i64 =
+			store.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0)).expect("check");
+		assert_eq!(violations, 0);
+		let hits: Vec<i64> = store
+			.conn
+			.prepare("SELECT rowid FROM message_fts WHERE message_fts MATCH 'launch' ORDER BY rowid DESC")
+			.expect("fts")
+			.query_map([], |row| row.get(0))
+			.expect("hits")
+			.collect::<rusqlite::Result<_>>()
+			.expect("hits");
+		assert_eq!(hits, vec![key("new"), key("mid"), key("old")], "the index lists them newest first");
+		assert!(
+			store
+				.conn
+				.query_row("SELECT count(*) FROM message_fts WHERE message_fts MATCH 'body'", [], |row| {
+					row.get::<_, i64>(0)
+				})
+				.expect("bodies")
+				== 3
+		);
+		assert_eq!(store.sync_value("reconcile:m1~inbox").expect("cursor"), None, "cursors name old keys");
+	}
+
+	#[test]
+	fn a_new_message_takes_the_first_free_key_of_its_second() {
+		let dir = TempDir::new("datekey");
+		let store = Store::open(&dir.0.join("mail.sqlite"), false).expect("open");
+		store
+			.conn
+			.execute(
+				"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (1, 'm1', 'me@x', 'Me', 0, 0)",
+				[],
+			)
+			.expect("mailbox");
+		let insert = |id: &str, at: i64| -> i64 {
+			store
+				.conn
+				.query_row(
+					&format!(
+						"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr,
+						   to_addr, subject, snippet, received_at, read, starred, has_attachment)
+						 VALUES ({}, ?2, 1, 't', 'received', 'inbound', '', '', '', '', '', ?3, 1, 0, 0) RETURNING key",
+						schema::new_message_key_sql(1)
+					),
+					params![schema::first_message_key(at), id, at],
+					|row| row.get(0),
+				)
+				.expect("insert")
+		};
+		assert_eq!(insert("a", 5000), 5000);
+		assert_eq!(insert("b", 5000), 5001, "the next free key");
+		assert_eq!(insert("c", 4999), 4999, "an older message sorts before, whenever it is stored");
+		assert_eq!(insert("d", -20), 0, "before 1970 counts as 1970");
+		assert_eq!(insert("e", 5002), 5002);
+		assert_eq!(insert("f", 4999), 5003, "past the keys taken");
+	}
+
+	#[test]
 	fn reopening_runs_nothing_twice() {
 		let dir = TempDir::new("reopen");
 		let path = dir.0.join("mail.sqlite");

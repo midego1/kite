@@ -2626,6 +2626,8 @@ dependencies = [
  "kite-glass",
  "kite-mac",
  "libc",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -2662,6 +2664,7 @@ dependencies = [
 name = "kite-mac"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "security-framework",

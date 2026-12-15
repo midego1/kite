@@ -4,11 +4,12 @@
 //!
 //! Phase 1 holds what the spike proved: the store (rusqlite, bundled SQLite with FTS5), its schema with numbered
 //! migrations, the reader's plain-text rendering and its HTML document, and the metrics log every budget is measured
-//! with. Phase 2 adds signing in (`oauth`, `account`), the HTTP and JMAP clients (`http`, `jmap`), the sync engine
+//! with. Phase 2 adds signing in (`oauth`, `account`, `signin`), the HTTP and JMAP clients (`http`, `jmap`), the sync engine
 //! (`sync`) with its outbox, and the reader's image inlining (`images`).
 
 pub mod account;
 pub mod dates;
+pub mod demo;
 pub mod html;
 pub mod http;
 pub mod images;
@@ -20,6 +21,7 @@ pub mod outbox;
 pub mod paths;
 pub mod reader_text;
 pub mod schema;
+pub mod signin;
 pub mod store;
 pub mod sync;
 pub mod thread_html;

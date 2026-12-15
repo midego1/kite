@@ -26,6 +26,8 @@ gpui.workspace = true
 libc.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit"] }

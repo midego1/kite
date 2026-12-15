@@ -1,23 +1,37 @@
-//! The window's frame (phase 1, PLAN.md section 5.4): the still sky, the smoked rail, the list and the reader as
-//! sheets of glass, with empty states until sign-in and sync arrive in phase 2. Its last element is the paint hook
-//! that stops the launch clock.
+//! The window's frame (PLAN.md section 5.4): the still sky, the smoked rail and the host beside it, which shows mail
+//! (the list and the reader as sheets of glass) or a module's view (section 7.7). Before an account is open the host
+//! shows the sign-in screen instead. The shell owns the account: it starts its sync engine, carries the engine's
+//! events to the views, pauses background sync while the Mac saves energy, and signs out. Its last element is the
+//! paint hook that stops the launch clock.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 use gpui::{
-	App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _,
-	IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-	TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions, canvas, div, point, prelude::FluentBuilder,
-	px, size,
+	AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
+	InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+	StatefulInteractiveElement as _, Styled as _, Task, TitlebarOptions, WeakEntity, Window, WindowAppearance,
+	WindowBounds, WindowOptions, canvas, div, point, prelude::FluentBuilder, px, size,
 };
-use kite_core::models::Folder;
+use kite_core::account::{AccountRecord, SecretStore, load_accounts, save_accounts};
+use kite_core::http::Transport;
+use kite_core::models::{Folder, ListKind};
+use kite_core::signin;
+use kite_core::sync::{SyncCommand, SyncEvent};
 use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
 use kite_glass::{Appearance, Depth, Theme};
 
+use crate::account::{Account, KeychainSecrets, POWER_CHECK, Source};
 use crate::launch_clock;
+use crate::mail::{ActiveMail, MailView};
+use crate::modules;
+use crate::signin_view::{SignInEvent, SignInView};
 use crate::smoke::Smoke;
 
 /// How this run was started (environment variables, see main.rs).
@@ -27,8 +41,10 @@ pub struct Options {
 	pub launch_kind: String,
 	/// Quit shortly after the first frame (the launch benchmark).
 	pub autoquit: bool,
-	/// Run the smoke checks after the first frame and exit with their result.
+	/// Run the smoke checks after the first frame and exit with their result (on the demo mailbox).
 	pub smoke: bool,
+	/// Open the invented demo mailbox instead of an account (`KITE_DEMO=1`).
+	pub demo: bool,
 	/// Milliseconds since the process started at the steps before the first frame (`launch_main`: `main` runs,
 	/// `launch_app`: GPUI's application is ready), recorded with it, so a slow launch shows where the time went.
 	pub launch_marks: Vec<(&'static str, f64)>,
@@ -41,7 +57,9 @@ pub struct AppState {
 	/// The system's Reduce Transparency, read at launch and whenever a window becomes active again (the setting is
 	/// changed in System Settings, so Kite is not the active app meanwhile).
 	pub reduce_transparency: bool,
-	pub platform: Rc<dyn kite_mac::Platform>,
+	pub platform: Arc<dyn kite_mac::Platform>,
+	/// The network, for sign-in and sync (`UreqTransport`).
+	pub transport: Arc<dyn Transport>,
 	pub log: Rc<TimingLog>,
 }
 
@@ -127,12 +145,62 @@ impl Render for About {
 	}
 }
 
+/// The window's shell, for commands run from a key or a menu (sign out), and whether an account is open, which a
+/// command's enabled check reads here: the menus are rebuilt while the shell is being updated, when the shell itself
+/// cannot be read.
+#[derive(Default)]
+pub struct ActiveShell {
+	pub shell: Option<WeakEntity<Shell>>,
+	pub has_account: bool,
+}
+
+impl Global for ActiveShell {}
+
+pub fn active_shell(cx: &App) -> Option<Entity<Shell>> {
+	cx.try_global::<ActiveShell>().and_then(|active| active.shell.as_ref()).and_then(WeakEntity::upgrade)
+}
+
+pub fn has_account(cx: &App) -> bool {
+	cx.try_global::<ActiveShell>().is_some_and(|active| active.has_account)
+}
+
+fn set_has_account(has_account: bool, cx: &mut App) {
+	cx.global_mut::<ActiveShell>().has_account = has_account;
+	crate::commands::refresh_menus(cx);
+}
+
+/// What the host beside the rail shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+	Mail,
+	/// A module's view ([`modules::Module::id`]).
+	Module(&'static str),
+}
+
+/// The account's running parts, dropped together on sign-out.
+struct Running {
+	account: Account,
+	_events: Task<()>,
+	_power: Task<()>,
+}
+
 pub struct Shell {
 	options: Options,
 	focus: FocusHandle,
 	/// The launch time, set by the paint hook when the first frame is drawn.
 	launched: Rc<Cell<Option<f64>>>,
 	pub(crate) smoke: Option<Smoke>,
+	running: Option<Running>,
+	/// The record of the account being resumed, while its credentials are read.
+	resuming: Option<AccountRecord>,
+	pub(crate) sign_in: Option<Entity<SignInView>>,
+	_sign_in_events: Option<gpui::Subscription>,
+	pub(crate) mail: Option<Entity<MailView>>,
+	/// Commands the mail view sent before its engine ran (shown from the cache while the sign-in is resumed).
+	early_commands: Option<std::sync::mpsc::Receiver<SyncCommand>>,
+	pub section: Section,
+	module_views: HashMap<&'static str, AnyView>,
+	task: Option<Task<()>>,
 }
 
 impl Shell {
@@ -152,10 +220,289 @@ impl Shell {
 			}
 		})
 		.detach();
+		let weak = cx.entity().downgrade();
+		cx.set_global(ActiveShell { shell: Some(weak), has_account: false });
 		let mut options = options;
 		options.launch_marks.push(("launch_window", launch_clock::ms_since_process_start()));
-		Shell { options, focus, launched: Rc::new(Cell::new(None)), smoke: None }
+		let demo = options.demo || options.smoke;
+		let mut shell = Shell {
+			options,
+			focus,
+			launched: Rc::new(Cell::new(None)),
+			smoke: None,
+			running: None,
+			resuming: None,
+			sign_in: None,
+			_sign_in_events: None,
+			mail: None,
+			early_commands: None,
+			section: Section::Mail,
+			module_views: HashMap::new(),
+			task: None,
+		};
+		if demo {
+			shell.start_demo(window, cx);
+		} else if let Some(record) = load_accounts().into_iter().next() {
+			shell.resume(record, window, cx);
+		} else {
+			shell.show_sign_in(None, window, cx);
+		}
+		shell
 	}
+
+	// MARK: The account
+
+	/// Opens a listed account: its cached mail at once, its sync once the Keychain gave its credentials.
+	fn resume(&mut self, record: AccountRecord, window: &mut Window, cx: &mut Context<Self>) {
+		if record.database().exists() {
+			let (sender, receiver) = std::sync::mpsc::channel();
+			self.early_commands = Some(receiver);
+			self.open_mail(record.database(), sender, window, cx);
+		}
+		self.resuming = Some(record.clone());
+		let state = cx.global::<AppState>();
+		let (transport, platform) = (state.transport.clone(), state.platform.clone());
+		self.task = Some(cx.spawn_in(window, async move |this, cx| {
+			let resumed = cx
+				.background_executor()
+				.spawn(async move {
+					let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets(platform));
+					signin::resume(transport, secrets, &record)
+				})
+				.await;
+			this.update_in(cx, |shell, window, cx| {
+				shell.resuming = None;
+				match resumed {
+					Ok(Some(signed_in)) => {
+						let directory = signed_in.record.directory();
+						shell.start(signed_in.record.clone(), Source::Server(signed_in), directory, window, cx);
+					}
+					Ok(None) => shell.show_sign_in(None, window, cx),
+					Err(error) => {
+						shell.show_sign_in(Some(format!("Your sign-in could not be read: {error}")), window, cx)
+					}
+				}
+			})
+			.ok();
+		}));
+	}
+
+	fn start_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let directory = if self.options.smoke {
+			std::env::temp_dir().join(format!("kite-smoke-{}", std::process::id()))
+		} else {
+			kite_core::paths::app_directory().join("demo")
+		};
+		let _ = std::fs::remove_dir_all(&directory);
+		let seeded = std::fs::create_dir_all(&directory)
+			.map_err(|error| error.to_string())
+			.and_then(|()| {
+				kite_core::store::Store::open(&directory.join("mail.sqlite"), false).map_err(|e| e.to_string())
+			})
+			.and_then(|store| kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|e| e.to_string()));
+		if let Err(error) = seeded {
+			self.show_sign_in(Some(format!("The demo mailbox could not be made: {error}")), window, cx);
+			return;
+		}
+		let record = AccountRecord::new("https://demo.invalid", "robin@example.com", kite_core::dates::now());
+		self.start(record, Source::Demo, directory, window, cx);
+	}
+
+	/// Starts an account's engine and shows its mail.
+	fn start(
+		&mut self,
+		record: AccountRecord,
+		source: Source,
+		directory: std::path::PathBuf,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let (events_sender, mut events) = mpsc::unbounded::<SyncEvent>();
+		let transport = cx.global::<AppState>().transport.clone();
+		let account = match Account::start(record, source, directory, transport, events_sender) {
+			Ok(account) => account,
+			Err(error) => {
+				self.show_sign_in(Some(format!("The account could not open: {error}")), window, cx);
+				return;
+			}
+		};
+		match &self.mail {
+			Some(mail) => {
+				let sender = account.sender();
+				mail.update(cx, |mail, _| mail.set_commands(sender));
+			}
+			None => self.open_mail(account.database.clone(), account.sender(), window, cx),
+		}
+		if let Some(early) = self.early_commands.take() {
+			for command in early.try_iter() {
+				account.send(command);
+			}
+		}
+		let event_task = cx.spawn_in(window, async move |this, cx| {
+			while let Some(first) = events.next().await {
+				let mut batch = vec![first];
+				while let Ok(event) = events.try_recv() {
+					batch.push(event);
+				}
+				if this.update_in(cx, |shell, window, cx| shell.on_events(batch, window, cx)).is_err() {
+					break;
+				}
+				// Reading the lists again costs a few milliseconds on the UI thread: at most four times a second.
+				cx.background_executor().timer(Duration::from_millis(250)).await;
+			}
+		});
+		let platform = cx.global::<AppState>().platform.clone();
+		let power_task = cx.spawn(async move |this, cx| {
+			let mut paused = None;
+			loop {
+				let saving = platform.power().saves_energy();
+				if paused != Some(saving) {
+					paused = Some(saving);
+					let sent = this.update(cx, |shell, _| {
+						if let Some(running) = shell.running.as_ref() {
+							running.account.send(SyncCommand::SetPaused(saving));
+						}
+					});
+					if sent.is_err() {
+						break;
+					}
+				}
+				cx.background_executor().timer(POWER_CHECK).await;
+			}
+		});
+		self.sign_in = None;
+		self._sign_in_events = None;
+		self.running = Some(Running { account, _events: event_task, _power: power_task });
+		set_has_account(true, cx);
+		cx.notify();
+	}
+
+	fn open_mail(
+		&mut self,
+		database: std::path::PathBuf,
+		commands: std::sync::mpsc::Sender<SyncCommand>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let mail = cx.new(|cx| MailView::new(database, commands, window, cx));
+		cx.set_global(ActiveMail(Some(mail.downgrade())));
+		self.mail = Some(mail);
+		self.section = Section::Mail;
+	}
+
+	fn on_events(&mut self, events: Vec<SyncEvent>, window: &mut Window, cx: &mut Context<Self>) {
+		let mut changed = false;
+		for event in events {
+			match event {
+				SyncEvent::Changed => changed = true,
+				SyncEvent::SignedOut(reason) => {
+					self.end_session(false, cx);
+					self.show_sign_in(Some(format!("Your sign-in ended ({reason}). Sign in again.")), window, cx);
+					return;
+				}
+				other => {
+					if let Some(mail) = &self.mail {
+						mail.update(cx, |mail, cx| mail.on_event(other, cx));
+					}
+				}
+			}
+		}
+		if changed && let Some(mail) = &self.mail {
+			mail.update(cx, |mail, cx| mail.on_event(SyncEvent::Changed, cx));
+		}
+		cx.notify();
+	}
+
+	/// Signs out: the engine stops, the sign-in is revoked and forgotten, and the account's local data is deleted.
+	pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.end_session(true, cx);
+		self.show_sign_in(None, window, cx);
+	}
+
+	/// Closes the open account. `forget`: also revoke it and delete its data and its listing.
+	fn end_session(&mut self, forget: bool, cx: &mut Context<Self>) {
+		self.close_views(cx);
+		let Some(running) = self.running.take() else { return };
+		set_has_account(false, cx);
+		let platform = cx.global::<AppState>().platform.clone();
+		cx.background_executor()
+			.spawn(async move {
+				let account = running.account;
+				let directory = account.record.directory();
+				let demo = account.is_demo();
+				let (record, source) = account.stop();
+				if !forget {
+					return;
+				}
+				if demo {
+					let _ = std::fs::remove_dir_all(directory);
+					return;
+				}
+				let signed_in = match &source {
+					Source::Server(signed_in) => Some(signed_in),
+					Source::Demo => None,
+				};
+				let mut accounts = load_accounts();
+				let secrets = KeychainSecrets(platform);
+				if let Err(error) = signin::sign_out(signed_in, &secrets, &mut accounts, &record) {
+					eprintln!("[kite] signing out: {error}");
+				}
+				if let Err(error) = save_accounts(&accounts) {
+					eprintln!("[kite] the account list could not be saved: {error}");
+				}
+			})
+			.detach();
+		cx.notify();
+	}
+
+	/// Takes the account's views away (mail shown from the cache included).
+	fn close_views(&mut self, cx: &mut Context<Self>) {
+		self.mail = None;
+		self.early_commands = None;
+		self.module_views.clear();
+		self.section = Section::Mail;
+		cx.set_global(ActiveMail(None));
+	}
+
+	fn show_sign_in(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+		self.close_views(cx);
+		let view = cx.new(|cx| SignInView::new(message, window, cx));
+		self._sign_in_events =
+			Some(cx.subscribe_in(&view, window, |shell, _, event: &SignInEvent, window, cx| match event {
+				SignInEvent::SignedIn(signed_in) => {
+					let signed_in = signed_in.clone();
+					let directory = signed_in.record.directory();
+					shell.start(signed_in.record.clone(), Source::Server(signed_in), directory, window, cx);
+				}
+				SignInEvent::Demo => shell.start_demo(window, cx),
+			}));
+		self.sign_in = Some(view);
+		cx.notify();
+	}
+
+	// MARK: Sections
+
+	/// Shows a mail list, from the rail or a key.
+	pub fn show_list(&mut self, list: ListKind, cx: &mut Context<Self>) {
+		self.section = Section::Mail;
+		if let Some(mail) = &self.mail {
+			mail.update(cx, |mail, cx| mail.show(list, cx));
+		}
+		cx.notify();
+	}
+
+	fn show_module(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+		if !self.module_views.contains_key(id)
+			&& let Some(module) = modules::find(id)
+		{
+			let view = (module.open)(window, cx);
+			self.module_views.insert(id, view);
+		}
+		self.section = Section::Module(id);
+		cx.notify();
+	}
+
+	// MARK: The first frame
 
 	/// The first frame is on screen: record the launch, then quit (benchmark) or run the smoke checks.
 	fn after_first_frame(&mut self, ms: f64, window: &mut Window, cx: &mut Context<Self>) {
@@ -192,8 +539,137 @@ impl Shell {
 		}
 	}
 
-	fn rail(&self, theme: &Theme) -> impl IntoElement {
+	// MARK: Drawing
+
+	fn rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
 		let p = &theme.palette;
+		let mail = self.mail.as_ref().map(|mail| mail.read(cx));
+		let account_name = self
+			.running
+			.as_ref()
+			.map(|running| {
+				if running.account.is_demo() { "Demo mailbox".into() } else { running.account.record.username.clone() }
+			})
+			.or_else(|| self.resuming.as_ref().map(|record| record.username.clone()));
+		let (scope, counts, mailboxes, own_folders, capabilities) = match mail {
+			Some(mail) => (
+				Some(mail.scope.clone()),
+				Some(mail.counts.clone()),
+				mail.mailboxes.clone(),
+				mail.own_folders.clone(),
+				mail.capabilities.clone(),
+			),
+			None => (None, None, Vec::new(), Vec::new(), Vec::new()),
+		};
+		let in_mail = self.section == Section::Mail;
+		let item = |id: SharedString, label: SharedString, count: i64, current: bool| {
+			div()
+				.id(id)
+				.role(Role::Link)
+				.aria_label(if count > 0 {
+					SharedString::from(format!("{label}, {count} unread"))
+				} else {
+					label.clone()
+				})
+				.aria_selected(current)
+				.h(px(30.))
+				.px(px(10.))
+				.flex()
+				.items_center()
+				.justify_between()
+				.rounded(px(theme.metrics.r_ctl))
+				.text_size(px(kit::TEXT_SIZE))
+				.cursor_pointer()
+				.when(current, |item| item.bg(p.rail_pill).text_color(p.rail_pill_ink).font_weight(FontWeight::MEDIUM))
+				.when(!current, |item| {
+					let hover = p.rail_chosen;
+					item.text_color(p.on_dark_2).hover(move |style| style.bg(hover))
+				})
+				.child(div().truncate().child(label))
+				.when(count > 0, |item| {
+					item.child(div().text_size(px(12.)).child(SharedString::from(count.to_string())))
+				})
+		};
+		let heading = |text: &'static str| {
+			div()
+				.px(px(10.))
+				.pt(px(12.))
+				.pb(px(4.))
+				.text_size(px(11.))
+				.font_weight(FontWeight::SEMIBOLD)
+				.text_color(p.on_dark_2)
+				.child(text)
+		};
+		let mailbox_key = scope.as_ref().and_then(|scope| scope.mailbox_key);
+		let folders = [
+			ListKind::Folder(Folder::Inbox),
+			ListKind::Starred,
+			ListKind::Folder(Folder::Drafts),
+			ListKind::Folder(Folder::Sent),
+			ListKind::Folder(Folder::Archived),
+			ListKind::Folder(Folder::Spam),
+			ListKind::Folder(Folder::Trash),
+		];
+		let mut list =
+			div().id("rail-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.)).when(
+				mail.is_some(),
+				|list| {
+					list.children(folders.into_iter().map(|kind| {
+						let (id, title, count) = match &kind {
+							ListKind::Folder(folder) => (
+								folder.raw(),
+								folder.title(),
+								counts.as_ref().map_or(0, |counts| match folder {
+									Folder::Drafts => counts.total(mailbox_key, *folder),
+									Folder::Sent | Folder::Archived | Folder::Trash => 0,
+									_ => counts.unread(mailbox_key, *folder),
+								}),
+							),
+							_ => ("starred", "Starred", 0),
+						};
+						let current = in_mail && scope.as_ref().is_some_and(|scope| scope.list == kind);
+						item(format!("folder-{id}").into(), title.into(), count, current)
+							.on_click(cx.listener(move |shell, _, _, cx| shell.show_list(kind.clone(), cx)))
+					}))
+				},
+			);
+		let shown_folders: Vec<_> = own_folders
+			.iter()
+			.filter(|folder| mailbox_key.is_none_or(|key| key == folder.mailbox_key))
+			.cloned()
+			.collect();
+		if !shown_folders.is_empty() {
+			list = list.child(heading("Folders")).children(shown_folders.into_iter().map(|folder| {
+				let kind = ListKind::Own(folder.list.clone());
+				let current = in_mail && scope.as_ref().is_some_and(|scope| scope.list == kind);
+				item(format!("own-{}", folder.key).into(), folder.name.into(), folder.unread, current)
+					.on_click(cx.listener(move |shell, _, _, cx| shell.show_list(kind.clone(), cx)))
+			}));
+		}
+		if mailboxes.len() > 1 {
+			list = list
+				.child(heading("Mailboxes"))
+				.child(
+					item("mailbox-all".into(), "All mailboxes".into(), 0, mailbox_key.is_none())
+						.on_click(cx.listener(|shell, _, _, cx| shell.filter_mailbox(None, cx))),
+				)
+				.children(mailboxes.into_iter().map(|mailbox| {
+					let key = mailbox.key;
+					let unread = counts.as_ref().map_or(0, |counts| counts.unread(Some(key), Folder::Inbox));
+					item(format!("mailbox-{key}").into(), mailbox.name.into(), unread, mailbox_key == Some(key))
+						.on_click(cx.listener(move |shell, _, _, cx| shell.filter_mailbox(Some(key), cx)))
+				}));
+		}
+		// The fixed module group (PLAN.md 7.7), under the mail folders: the modules the server offers.
+		let available: Vec<&'static modules::Module> = modules::available(&capabilities).collect();
+		let module_group =
+			div().id("rail-modules").role(Role::Group).aria_label("Apps").flex().flex_col().gap(px(2.)).children(
+				available.into_iter().map(|module| {
+					let id = module.id;
+					item(format!("module-{id}").into(), module.title.into(), 0, self.section == Section::Module(id))
+						.on_click(cx.listener(move |shell, _, window, cx| shell.show_module(id, window, cx)))
+				}),
+			);
 		kit::sheet(theme, Depth::Far)
 			.id("rail")
 			.role(Role::Navigation)
@@ -207,84 +683,57 @@ impl Shell {
 			// The traffic lights sit on the rail's top.
 			.pt(px(48.))
 			.px(px(10.))
+			.pb(px(10.))
 			.child(
 				div()
 					.px(px(10.))
 					.pb(px(10.))
-					.text_size(px(17.))
-					.font_weight(FontWeight::BOLD)
-					.text_color(p.on_dark)
-					.child("Kite"),
-			)
-			.children([Folder::Inbox, Folder::Archived, Folder::Sent, Folder::Spam, Folder::Trash].into_iter().map(
-				|folder| {
-					let current = folder == Folder::Inbox;
-					div()
-						.id(SharedString::from(format!("folder-{}", folder.raw())))
-						.role(Role::Link)
-						.aria_label(folder.title())
-						.h(px(32.))
-						.px(px(10.))
-						.flex()
-						.items_center()
-						.rounded(px(theme.metrics.r_ctl))
-						.text_size(px(kit::TEXT_SIZE))
-						.when(current, |item| {
-							item.bg(p.rail_pill).text_color(p.rail_pill_ink).font_weight(FontWeight::MEDIUM)
-						})
-						.when(!current, |item| item.text_color(p.on_dark_2))
-						.child(folder.title())
-				},
-			))
-	}
-
-	fn list(&self, theme: &Theme) -> impl IntoElement {
-		kit::sheet(theme, Depth::Middle)
-			.id("list")
-			.role(Role::Region)
-			.aria_label("Message list")
-			.w(px(336.))
-			.h_full()
-			.flex_none()
-			.flex()
-			.flex_col()
-			.child(
-				div()
-					.h(px(56.))
-					.px(px(18.))
 					.flex()
-					.items_center()
-					.justify_between()
-					.child(
-						div()
-							.text_size(px(17.))
-							.font_weight(FontWeight::BOLD)
-							.text_color(theme.palette.ink)
-							.child("Inbox"),
-					)
-					.child(kit::glass_button(theme, "sign-in", "Sign in", ButtonKind::Primary)),
+					.flex_col()
+					.child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(p.on_dark).child("Kite"))
+					.when_some(account_name, |header, name| {
+						header.child(
+							div().text_size(px(12.)).text_color(p.on_dark_2).truncate().child(SharedString::from(name)),
+						)
+					}),
 			)
-			.child(kit::empty_state(
-				theme,
-				"list-empty",
-				"No mail yet",
-				"Sign in to your Kite to see your mail here. Signing in comes in the next version of the app.",
-			))
+			.child(list)
+			.child(module_group)
+			.when(self.running.is_some(), |rail| {
+				let demo = self.running.as_ref().is_some_and(|running| running.account.is_demo());
+				rail.child(
+					div().pt(px(8.)).child(
+						kit::glass_button(
+							theme,
+							"sign-out",
+							if demo { "Leave the demo" } else { "Sign out" },
+							ButtonKind::Rail,
+						)
+						.w_full()
+						.on_click(cx.listener(|shell, _, window, cx| shell.sign_out(window, cx))),
+					),
+				)
+			})
 	}
 
-	fn reader(&self, theme: &Theme) -> impl IntoElement {
-		let showing = self.smoke.as_ref().and_then(Smoke::reader_view);
-		let depth = if showing.is_some() { Depth::Near } else { Depth::Clear };
-		kit::sheet(theme, depth)
-			.id("reader")
-			.role(Role::Region)
-			.aria_label("Reading pane")
-			.flex_1()
-			.h_full()
-			.min_w(px(320.))
-			.flex()
-			.flex_col()
-			.when_some(showing, |sheet, view| sheet.child(div().flex_1().min_h_0().p(px(2.)).child(view)))
+	fn filter_mailbox(&mut self, mailbox_key: Option<i64>, cx: &mut Context<Self>) {
+		self.section = Section::Mail;
+		if let Some(mail) = &self.mail {
+			mail.update(cx, |mail, cx| mail.filter_mailbox(mailbox_key, cx));
+		}
+		cx.notify();
+	}
+
+	fn host(&self, theme: &Theme) -> AnyElement {
+		match self.section {
+			Section::Module(id) if let Some(view) = self.module_views.get(id) => {
+				div().flex_1().h_full().min_w_0().child(view.clone()).into_any_element()
+			}
+			_ => match &self.mail {
+				Some(mail) => div().flex_1().h_full().min_w_0().child(mail.clone()).into_any_element(),
+				None => kit::sheet(theme, Depth::Clear).flex_1().h_full().into_any_element(),
+			},
+		}
 	}
 }
 
@@ -299,6 +748,20 @@ impl Render for Shell {
 		let theme = theme(window, cx);
 		let launched = self.launched.clone();
 		let entity = cx.entity().downgrade();
+		let frame: AnyElement = match &self.sign_in {
+			Some(sign_in) => {
+				div().absolute().inset_0().p(px(theme.metrics.gap)).child(sign_in.clone()).into_any_element()
+			}
+			_ => div()
+				.absolute()
+				.inset_0()
+				.flex()
+				.gap(px(theme.metrics.gap))
+				.p(px(theme.metrics.gap))
+				.child(self.rail(&theme, cx))
+				.child(self.host(&theme))
+				.into_any_element(),
+		};
 		div()
 			.id("kite")
 			.role(Role::Application)
@@ -309,17 +772,7 @@ impl Render for Shell {
 			.font_family(".SystemUIFont")
 			.text_size(px(kit::TEXT_SIZE))
 			.child(kit::sky(&theme))
-			.child(
-				div()
-					.absolute()
-					.inset_0()
-					.flex()
-					.gap(px(theme.metrics.gap))
-					.p(px(theme.metrics.gap))
-					.child(self.rail(&theme))
-					.child(self.list(&theme))
-					.child(self.reader(&theme)),
-			)
+			.child(frame)
 			// Painted last: everything above is drawn when this runs.
 			.child(
 				canvas(

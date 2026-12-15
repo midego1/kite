@@ -1,0 +1,218 @@
+//! The sign-in screen (PLAN.md, section 2.1): the person types their Kite's address, the app finds the server and
+//! registers itself (off the UI thread), the system's web sign-in sheet shows Kite's own sign-in and consent, and the
+//! callback finishes the sign-in (again off the UI thread). The tokens go to the Keychain and the account to
+//! `accounts.json`; the shell then opens the mail.
+
+use std::sync::Arc;
+
+use futures::channel::oneshot;
+use gpui::{
+	App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
+	IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+	Window, div, prelude::FluentBuilder as _, px,
+};
+use kite_core::account::{SecretStore, load_accounts, save_accounts};
+use kite_core::oauth::CALLBACK_SCHEME;
+use kite_core::signin::{self, SignedIn};
+use kite_glass::Depth;
+use kite_glass::kit::{self, ButtonKind};
+use kite_mac::AuthSessionError;
+
+use crate::account::KeychainSecrets;
+use crate::shell::{AppState, theme};
+use crate::text_field::{TextField, TextFieldEvent};
+
+/// What the screen tells the shell.
+pub enum SignInEvent {
+	SignedIn(SignedIn),
+	/// "Look around first": the invented demo mailbox.
+	Demo,
+}
+
+enum State {
+	Idle,
+	Working(&'static str),
+	Failed(String),
+}
+
+pub struct SignInView {
+	field: Entity<TextField>,
+	state: State,
+	task: Option<Task<()>>,
+	_submit: gpui::Subscription,
+}
+
+impl EventEmitter<SignInEvent> for SignInView {}
+
+impl SignInView {
+	/// `message`: why the person must sign in again, if they must.
+	pub fn new(message: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> SignInView {
+		let field = cx.new(|cx| TextField::new("Your Kite address", "mail.example.com or you@example.com", cx));
+		let submit = cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, window, cx| match event {
+			TextFieldEvent::Submit => this.submit(window, cx),
+		});
+		field.read(cx).focus_handle(cx).focus(window, cx);
+		let state = message.map_or(State::Idle, State::Failed);
+		SignInView { field, state, task: None, _submit: submit }
+	}
+
+	fn set_state(&mut self, state: State, cx: &mut Context<Self>) {
+		self.state = state;
+		cx.notify();
+	}
+
+	fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+		if matches!(self.state, State::Working(_)) {
+			return;
+		}
+		let address = self.field.read(cx).text().trim().to_string();
+		if address.is_empty() {
+			self.set_state(State::Failed("Type the address of your Kite, or your email address on it.".into()), cx);
+			return;
+		}
+		let state = cx.global::<AppState>();
+		let (transport, platform) = (state.transport.clone(), state.platform.clone());
+		self.set_state(State::Working("Looking for your Kite…"), cx);
+		self.task = Some(cx.spawn(async move |this, cx| {
+			let begun = cx
+				.background_executor()
+				.spawn({
+					let transport = transport.clone();
+					async move { signin::begin(&*transport, &address) }
+				})
+				.await;
+			let pending = match begun {
+				Ok(pending) => pending,
+				Err(error) => {
+					this.update(cx, |this, cx| this.set_state(State::Failed(error.to_string()), cx)).ok();
+					return;
+				}
+			};
+			this.update(cx, |this, cx| this.set_state(State::Working("Sign in to your Kite in the sheet…"), cx)).ok();
+			let (sender, answer) = oneshot::channel();
+			let url = pending.url().to_string();
+			let sheet_platform = platform.clone();
+			cx.update(move |_| {
+				sheet_platform.web_sign_in(
+					&url,
+					CALLBACK_SCHEME,
+					Box::new(move |result| {
+						sender.send(result).ok();
+					}),
+				)
+			});
+			let callback = match answer.await {
+				Ok(Ok(callback)) => callback,
+				Ok(Err(AuthSessionError::Cancelled)) => {
+					this.update(cx, |this, cx| this.set_state(State::Idle, cx)).ok();
+					return;
+				}
+				Ok(Err(error)) => {
+					this.update(cx, |this, cx| this.set_state(State::Failed(error.to_string()), cx)).ok();
+					return;
+				}
+				Err(_) => {
+					this.update(cx, |this, cx| this.set_state(State::Failed("The sign-in sheet closed.".into()), cx))
+						.ok();
+					return;
+				}
+			};
+			this.update(cx, |this, cx| this.set_state(State::Working("Signing in…"), cx)).ok();
+			let finished = cx
+				.background_executor()
+				.spawn(async move {
+					let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets(platform));
+					let mut accounts = load_accounts();
+					let signed_in =
+						signin::finish(transport, secrets, &mut accounts, &pending, &callback, kite_core::dates::now())
+							.map_err(|error| error.to_string())?;
+					save_accounts(&accounts).map_err(|error| format!("The account could not be saved: {error}"))?;
+					Ok::<SignedIn, String>(signed_in)
+				})
+				.await;
+			this.update(cx, |this, cx| match finished {
+				Ok(signed_in) => {
+					this.set_state(State::Idle, cx);
+					cx.emit(SignInEvent::SignedIn(signed_in));
+				}
+				Err(error) => this.set_state(State::Failed(error), cx),
+			})
+			.ok();
+		}));
+	}
+
+	/// The smoke run and tests: whether a sign-in is under way.
+	#[allow(dead_code, reason = "read by the smoke run on macOS")]
+	pub fn is_working(&self) -> bool {
+		matches!(self.state, State::Working(_))
+	}
+}
+
+impl Focusable for SignInView {
+	fn focus_handle(&self, cx: &App) -> FocusHandle {
+		self.field.read(cx).focus_handle(cx)
+	}
+}
+
+impl Render for SignInView {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		let theme = theme(window, cx);
+		let p = &theme.palette;
+		let working = matches!(self.state, State::Working(_));
+		let message: Option<(SharedString, bool)> = match &self.state {
+			State::Idle => None,
+			State::Working(text) => Some(((*text).into(), false)),
+			State::Failed(text) => Some((text.clone().into(), true)),
+		};
+		div().size_full().flex().items_center().justify_center().child(
+			kit::sheet(&theme, Depth::Float)
+				.id("sign-in")
+				.role(Role::Dialog)
+				.aria_label("Sign in to Kite")
+				.w(px(400.))
+				.p(px(28.))
+				.flex()
+				.flex_col()
+				.gap(px(14.))
+				.child(
+					div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(p.ink).child("Sign in to Kite"),
+				)
+				.child(div().text_size(px(13.)).text_color(p.ink_2).child(
+					"Kite for Mac reads your mail from your own Kite. Your password stays in Kite's sign-in page; the \
+					 app keeps only a token, in your Keychain.",
+				))
+				.child(self.field.clone())
+				.when_some(message, |sheet, (text, failed)| {
+					sheet.child(
+						div()
+							.id("sign-in-status")
+							.role(if failed { Role::Alert } else { Role::Status })
+							.text_size(px(13.))
+							.text_color(if failed { p.warn } else { p.ink_2 })
+							.child(text),
+					)
+				})
+				.child(
+					div()
+						.flex()
+						.justify_between()
+						.items_center()
+						.child(
+							kit::glass_button(&theme, "demo", "Look around first", ButtonKind::Plain)
+								.on_click(cx.listener(|_, _, _, cx| cx.emit(SignInEvent::Demo))),
+						)
+						.child(
+							kit::glass_button(
+								&theme,
+								"sign-in-button",
+								if working { "Signing in…" } else { "Sign in" },
+								ButtonKind::Primary,
+							)
+							.when(!working, |button| {
+								button.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+							}),
+						),
+				),
+		)
+	}
+}

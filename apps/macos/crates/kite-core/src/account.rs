@@ -268,11 +268,9 @@ impl SecretStore for MemorySecrets {
 	}
 }
 
-/// A fixed token, for tests.
-#[cfg(test)]
+/// A fixed token: tests, and the demo mailbox's engine, which never reaches a server.
 pub struct StaticCredentials(pub String);
 
-#[cfg(test)]
 impl Credentials for StaticCredentials {
 	fn access_token(&self) -> Result<String, AuthError> {
 		Ok(self.0.clone())

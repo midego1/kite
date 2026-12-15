@@ -1,19 +1,28 @@
-//! Kite for macOS (docs/macos-app/PLAN.md). Phase 1: the window's frame in the glass design, the command registry,
-//! the launch measurement and the smoke run. Sign-in, sync and the mail screens follow in phase 2.
+//! Kite for macOS (docs/macos-app/PLAN.md). Phase 1 made the window's frame in the glass design, the command
+//! registry, the launch measurement and the smoke run; phase 2a adds sign-in, the sync engine, the rail, the list and
+//! the reader.
 //!
 //! Environment:
 //! - `KITE_LAUNCH_KIND`: the `kind` of the launch measurement (`warm`, `cold`, `ci`; default `manual`).
 //! - `KITE_AUTOQUIT=1`: quit shortly after the first frame (the launch benchmark).
-//! - `KITE_SMOKE=1`: run the smoke checks after the first frame and exit with their result.
+//! - `KITE_SMOKE=1`: run the smoke checks after the first frame (on the demo mailbox) and exit with their result.
+//! - `KITE_DEMO=1`: open an invented demo mailbox instead of an account; nothing reaches a server.
 //! - `KITE_TIMINGS=1`: append measurements to `timings.csv` (`kite_core::paths::timings`); otherwise they are only
 //!   printed (`KITE_QUIET=1` keeps them off standard output too).
 
+mod account;
 mod commands;
 mod launch_clock;
+mod list_source;
+mod mail;
+mod modules;
 mod shell;
+mod signin_view;
 mod smoke;
+mod text_field;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use kite_core::timing::TimingLog;
@@ -36,10 +45,12 @@ fn main() {
 		launch_kind: Some(env("KITE_LAUNCH_KIND")).filter(|kind| !kind.is_empty()).unwrap_or_else(|| "manual".into()),
 		autoquit: env("KITE_AUTOQUIT") == "1",
 		smoke: env("KITE_SMOKE") == "1",
+		demo: env("KITE_DEMO") == "1",
 		launch_marks: vec![("launch_main", at_main)],
 	};
 	let log = Rc::new(if env("KITE_TIMINGS") == "1" { TimingLog::new() } else { TimingLog::console_only() });
-	let platform: Rc<dyn kite_mac::Platform> = Rc::from(kite_mac::platform());
+	let platform: Arc<dyn kite_mac::Platform> = Arc::from(kite_mac::platform());
+	let transport: Arc<dyn kite_core::http::Transport> = Arc::new(kite_core::http::UreqTransport::new());
 
 	gpui_platform::application().run(move |cx: &mut App| {
 		let mut options = options;
@@ -48,9 +59,11 @@ fn main() {
 			appearance_override: None,
 			reduce_transparency: platform.reduce_transparency(),
 			platform,
+			transport,
 			log,
 		});
 		commands::install(cx);
+		text_field::bind_keys(cx);
 		let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
 		let window = cx.open_window(
 			WindowOptions {

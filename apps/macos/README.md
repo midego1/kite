@@ -1,8 +1,9 @@
 # Kite for macOS
 
 A native Mac client for Kite in Rust on [GPUI](https://www.gpui.rs), Zed's UI framework. The plan, the budgets and
-the roadmap are in `docs/macos-app/PLAN.md`. This is **phase 1, the foundation**: an empty app that starts fast, in the
-glass design, with everything the next phases build on. It does not sign in or sync yet.
+the roadmap are in `docs/macos-app/PLAN.md`. This is **phase 2a**: it signs in to a Kite, syncs its mail into a local
+cache and shows the rail, the conversation list and the reader, and marks what you open as read. It does not search,
+write or move mail yet.
 
 Apple silicon and macOS 14 or later only. The core crates also build and test on Linux, which is where CI runs them
 first.
@@ -15,13 +16,16 @@ apps/macos/
 ├─ rust-toolchain.toml   the Rust that GPUI's Zed tag builds with
 ├─ deny.toml             licences, advisories and sources (cargo-deny)
 ├─ crates/
-│  ├─ kite-core/         no UI: the store (rusqlite with bundled SQLite and FTS5, schema migrations), paths,
-│  │                       timing log, reader HTML for the web view
+│  ├─ kite-core/         no UI: OAuth sign-in, the JMAP client, the sync engine and its outbox, the store
+│  │                       (rusqlite with bundled SQLite and FTS5, schema migrations), the reader's HTML and
+│  │                       images, the demo mailbox, paths, timing log
 │  ├─ kite-glass/        the design: colours, tokens.rs (generated from the web's glass.css), theme and the first
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
-│  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView and the Keychain (objc2)
+│  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView, the Keychain, the web sign-in
+│  │                       sheet (ASWebAuthenticationSession) and the power state (objc2, IOKit)
 │  └─ kite-bench/        seed, headless benchmark and report
-├─ app/                  the binary: window, command registry, smoke run
+├─ app/                  the binary: window, rail and host, sign-in, mail list and reader, command registry,
+│                          module registry, smoke run
 ├─ resources/            Info.plist and entitlements
 └─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs
 ```
@@ -42,12 +46,41 @@ scripts/bundle.sh                              # dist/Kite.app, release, signed 
 open dist/Kite.app
 ```
 
-`⌘K` is reserved for the command palette (phase 2), `⇧⌘L` switches between light and night, and `⌘Q` quits.
+Type the address of your Kite (or your address on it) and sign in in the sheet that opens; the app asks for reading,
+organizing and sending (`mail:read`, `mail:organize`, `mail:send`) and keeps only the tokens, in the login Keychain.
+**Look around first** opens an invented demo mailbox instead, which never reaches a server (`KITE_DEMO=1` does the
+same). In the list, `j` and `k` move, `↩` opens, `⎋` closes, `g` then `i`, `s`, `t`, `d` or `a` goes to Inbox,
+Starred, Sent, Drafts or Archive, and `⌘R` checks for mail. `⌘K` is reserved for the command palette (phase 2b),
+`⇧⌘L` switches between light and night, and `⌘Q` quits.
+
+### Sign-in and sync
+
+Sign-in is OAuth with PKCE against Kite's app resource (`docs/app-sign-in.md`): the app registers itself as a public
+client, the system's web sign-in sheet shows Kite's own page, and `net.midego.kite:/oauth` brings the code back. The
+sync engine (`crates/kite-core/src/sync/`) runs on a thread of its own with its own connection to the account's cache
+(`<data dir>/<account>/mail.sqlite`); the window only reads it. The first sync asks for the mailboxes, then the newest
+100 conversations of every list, Inbox lists first, so the list paints after the second request; older mail, up to
+5,000 messages or 90 days, and the bodies follow in the background, which waits in Low Power Mode and on a battery
+under 20 %. Every minute it asks for changes; until Kite can answer `Email/changes` it compares per-mailbox revisions
+and reads only the mailboxes that moved. Marking read is written locally first and sent from the outbox
+(`outbox.sqlite`, apart from the cache); a sync keeps the local state until the server confirms it.
+
+The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links
+open in the browser), and plain text natively. Images attached to the message show at once; remote images stay
+blocked until **Load images**, which fetches them through Kite's image proxy.
+
+### Modules
+
+Calendar and Drive (PLAN.md 7.7) join through `app/src/modules.rs` without changes to the shell: a module declares its
+id, title, the JMAP capability the server must offer, the view the host shows in place of the list and reader, and its
+sync task, which runs on the account's engine with the same JMAP client, token and outbox (`DomainSync`, its own
+outbox `kind`s). Its commands carry its key `context`, so its keys apply only in its view. Phase 2a ships the hooks and
+no module.
 
 ### Commands
 
 Every command lives in one registry (`app/src/commands.rs`): an id (`view.toggle_appearance`), a name, an optional key,
-a menu and a check for when it is available. Key bindings, the menu bar and the handlers are all made from it, so the
+the key context it applies in (`Mail`, or everywhere), a menu and a check for when it is available. Key bindings, the menu bar and the handlers are all made from it, so the
 command palette can list every command later without wiring of its own. A new command is one entry there.
 
 ### Design tokens
@@ -95,8 +128,13 @@ cargo run --release -p kite-bench --bin kite-report                   # the tabl
 
 Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the default is
 `~/Library/Application Support/Kite`), `KITE_BENCH_DIR`, `KITE_TIMINGS=1` (append measurements to `timings.csv`),
-`KITE_QUIET=1`, `KITE_LAUNCH_KIND`, `KITE_AUTOQUIT=1` (quit after the first frame) and `KITE_SMOKE=1` (the smoke run:
-keys, theme, the web view's first load; exits with the result).
+`KITE_QUIET=1`, `KITE_LAUNCH_KIND`, `KITE_AUTOQUIT=1` (quit after the first frame), `KITE_DEMO=1` (the demo mailbox)
+and `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
+into the web view, the read state written by the engine, the mail view's own keys; exits with the result).
+
+With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
+`thread_open_data` and `view_switch`; the headless benchmark adds `delta_apply` (200 changed messages written by the
+sync engine, budget 50 ms at p95).
 
 ## CI
 

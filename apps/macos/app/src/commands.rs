@@ -3,25 +3,32 @@
 //! enabled check. Key bindings and the menu bar are built from this list, and the palette (phase 2) will list it, so
 //! a command added here is reachable everywhere without more wiring.
 //!
-//! Keys use GPUI's keystroke syntax (`cmd-shift-l`); [`key_label`] shows them the Mac way (`⇧⌘L`).
+//! Keys use GPUI's keystroke syntax (`cmd-shift-l`, `g i` for a sequence); [`key_label`] shows them the Mac way
+//! (`⇧⌘L`). A command with a `context` is a view's own (mail's, later a module's, PLAN.md 7.7): its key applies only
+//! while that view (whose root element sets the key context) has the focus, and the palette lists it only there.
 
-use gpui::{Action, App, KeyBinding, Menu, MenuItem, NativeView, OsAction, actions};
+use std::rc::Rc;
+
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, NativeView, OsAction, actions};
+use kite_core::models::{Folder, ListKind};
 
 /// The menu a command is listed in, in the menu bar's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuGroup {
 	App,
 	View,
+	Mailbox,
 	Window,
 }
 
 impl MenuGroup {
-	const ALL: [MenuGroup; 3] = [MenuGroup::App, MenuGroup::View, MenuGroup::Window];
+	const ALL: [MenuGroup; 4] = [MenuGroup::App, MenuGroup::View, MenuGroup::Mailbox, MenuGroup::Window];
 
 	fn title(self) -> &'static str {
 		match self {
 			MenuGroup::App => "Kite",
 			MenuGroup::View => "View",
+			MenuGroup::Mailbox => "Mailbox",
 			MenuGroup::Window => "Window",
 		}
 	}
@@ -35,6 +42,8 @@ pub struct Command {
 	pub name: &'static str,
 	/// The key binding, in GPUI's syntax, or None.
 	pub key: Option<&'static str>,
+	/// The key context its key applies in (`Mail`), or None for everywhere.
+	pub context: Option<&'static str>,
 	pub menu: Option<MenuGroup>,
 	/// The macOS standard action it stands for (Undo, Copy, ...), so text fields get it too.
 	pub os_action: Option<OsAction>,
@@ -63,6 +72,7 @@ macro_rules! commands {
 		id: $id:literal,
 		name: $name:literal,
 		key: $key:expr,
+		$(context: $context:expr,)?
 		menu: $menu:expr,
 		os_action: $os:expr,
 		enabled: $enabled:expr,
@@ -74,6 +84,7 @@ macro_rules! commands {
 			id: $id,
 			name: $name,
 			key: $key,
+			context: commands!(@context $($context)?),
 			menu: $menu,
 			os_action: $os,
 			action: || Box::new($action),
@@ -98,6 +109,18 @@ macro_rules! commands {
 			$(view.reserve_action::<$action>();)*
 		}
 	};
+	(@context) => { None };
+	(@context $context:expr) => { Some($context) };
+}
+
+fn has_mail(cx: &App) -> bool {
+	crate::mail::active(cx).is_some()
+}
+
+/// Shows a mail list (the `g` keys).
+fn go(cx: &mut App, list: ListKind) {
+	let Some(shell) = crate::shell::active_shell(cx) else { return };
+	cx.defer(move |cx| shell.update(cx, |shell, cx| shell.show_list(list, cx)));
 }
 
 commands! {
@@ -147,6 +170,131 @@ commands! {
 		enabled: |_| false,
 		perform: |_| {},
 	},
+	SyncNow {
+		id: "mail.sync",
+		name: "Check for Mail",
+		key: Some("cmd-r"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.sync_now(window, cx)),
+	},
+	NextConversation {
+		id: "mail.next",
+		name: "Next Conversation",
+		key: Some("j"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.select_next(window, cx)),
+	},
+	PreviousConversation {
+		id: "mail.previous",
+		name: "Previous Conversation",
+		key: Some("k"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.select_previous(window, cx)),
+	},
+	OpenConversation {
+		id: "mail.open",
+		name: "Open Conversation",
+		key: Some("enter"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.open_selected(window, cx)),
+	},
+	CloseConversation {
+		id: "mail.close",
+		name: "Close Conversation",
+		key: Some("escape"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, _, cx| mail.close_reader(cx)),
+	},
+	LoadImages {
+		id: "mail.load_images",
+		name: "Load Images",
+		key: Some("cmd-shift-i"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.load_images(window, cx)),
+	},
+	GoInbox {
+		id: "mail.go_inbox",
+		name: "Go to Inbox",
+		key: Some("g i"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Folder(Folder::Inbox)),
+	},
+	GoStarred {
+		id: "mail.go_starred",
+		name: "Go to Starred",
+		key: Some("g s"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Starred),
+	},
+	GoSent {
+		id: "mail.go_sent",
+		name: "Go to Sent",
+		key: Some("g t"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Folder(Folder::Sent)),
+	},
+	GoDrafts {
+		id: "mail.go_drafts",
+		name: "Go to Drafts",
+		key: Some("g d"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Folder(Folder::Drafts)),
+	},
+	GoArchive {
+		id: "mail.go_archive",
+		name: "Go to Archive",
+		key: Some("g a"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Folder(Folder::Archived)),
+	},
+	SignOut {
+		id: "account.sign_out",
+		name: "Sign Out",
+		key: None,
+		menu: Some(MenuGroup::App),
+		os_action: None,
+		enabled: crate::shell::has_account,
+		perform: |cx| {
+			let Some(shell) = crate::shell::active_shell(cx) else { return };
+			let Some(window) = cx.active_window() else { return };
+			cx.defer(move |cx| {
+				window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.sign_out(window, cx))).ok();
+			});
+		},
+	},
 	Minimize {
 		id: "window.minimize",
 		name: "Minimize",
@@ -192,7 +340,10 @@ pub fn install(cx: &mut App) {
 	let mut bindings = Vec::new();
 	for command in COMMANDS {
 		if let Some(key) = command.key {
-			match KeyBinding::load(key, (command.action)(), None, false, None, cx) {
+			let context = command.context.map(|context| {
+				Rc::new(KeyBindingContextPredicate::parse(context).expect("a context is a plain identifier"))
+			});
+			match KeyBinding::load(key, (command.action)(), context, false, None, cx) {
 				Ok(binding) => bindings.push(binding),
 				Err(error) => eprintln!("[kite] the key of {} does not parse: {error:?}", command.id),
 			}
@@ -226,8 +377,11 @@ pub fn refresh_menus(cx: &mut App) {
 }
 
 /// A key binding the Mac way: `cmd-shift-l` is `⇧⌘L`, modifiers in Apple's order (⌃⌥⇧⌘), then the key.
-#[cfg_attr(not(test), allow(dead_code, reason = "the command palette (phase 2) shows each command's key with it"))]
+#[cfg_attr(not(test), allow(dead_code, reason = "the command palette (phase 2b) shows each command's key with it"))]
 pub fn key_label(key: &str) -> String {
+	if key.contains(' ') {
+		return key.split(' ').map(key_label).collect::<Vec<_>>().join(" ");
+	}
 	let mut modifiers = [false; 4];
 	let mut last = "";
 	for part in key.split('-') {
@@ -273,8 +427,13 @@ mod tests {
 	fn keys_are_unique_and_parse() {
 		for (index, command) in COMMANDS.iter().enumerate() {
 			let Some(key) = command.key else { continue };
-			assert!(gpui::Keystroke::parse(key).is_ok(), "{} has key {key}", command.id);
-			assert!(COMMANDS[..index].iter().all(|other| other.key != Some(key)), "{key} is bound twice");
+			for stroke in key.split(' ') {
+				assert!(gpui::Keystroke::parse(stroke).is_ok(), "{} has key {key}", command.id);
+			}
+			assert!(
+				COMMANDS[..index].iter().all(|other| other.key != Some(key) || other.context != command.context),
+				"{key} is bound twice in one context"
+			);
 		}
 	}
 
@@ -292,5 +451,6 @@ mod tests {
 		assert_eq!(key_label("cmd-shift-l"), "⇧⌘L");
 		assert_eq!(key_label("ctrl-alt-cmd-enter"), "⌃⌥⌘↩");
 		assert_eq!(key_label("j"), "J");
+		assert_eq!(key_label("g i"), "G I");
 	}
 }

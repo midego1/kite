@@ -37,7 +37,7 @@ use crate::jmap::{
 	body_get_args, result_ids,
 };
 use crate::oauth::ORGANIZE_SCOPE;
-use crate::outbox::{Action, ActionKind, Outbox};
+use crate::outbox::{Action, MAIL_SEEN, Outbox};
 use crate::store::{OpenError, Store};
 
 /// The newest messages of a list the first request reads.
@@ -72,6 +72,11 @@ pub enum SyncCommand {
 	LoadImages(i64),
 	/// Pause or resume background work (backfill and bodies); what the person asks for still runs.
 	SetPaused(bool),
+	/// A command for another domain's sync ([`DomainSync::name`]).
+	Domain {
+		domain: &'static str,
+		command: Value,
+	},
 	Shutdown,
 }
 
@@ -119,6 +124,34 @@ pub struct EngineConfig {
 	pub transport: Arc<dyn Transport>,
 	pub credentials: Arc<dyn Credentials>,
 	pub poll_interval: Duration,
+	/// Never reach the server: only local changes (the demo account and the smoke run).
+	pub offline: bool,
+	/// The other domains' sync tasks (calendar, drive), run on this thread with the same client and outbox.
+	pub domains: Vec<Box<dyn DomainSync>>,
+}
+
+/// Another domain's sync (PLAN.md 7.7: calendar and drive): it runs on the engine's thread, with the engine's JMAP
+/// client (one token, one session) and the one outbox (its own `kind`s), after mail's urgent work and before mail's
+/// background work.
+pub trait DomainSync: Send {
+	/// Its name in logs and in [`SyncCommand::Domain`].
+	fn name(&self) -> &'static str;
+	/// One unit of work, most urgent first. `context.due` is set once per poll (and when a sync is asked for). False
+	/// when there is nothing to do until then.
+	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool>;
+	/// A command the UI sent to this domain.
+	fn handle(&mut self, command: Value);
+}
+
+/// What a domain's step works with.
+pub struct DomainContext<'a> {
+	pub client: &'a JmapClient,
+	pub outbox: &'a Outbox,
+	pub notify: &'a Notify,
+	/// Background work waits (Low Power Mode, a low battery).
+	pub paused: bool,
+	/// The poll interval has passed, or a sync was asked for.
+	pub due: bool,
 }
 
 pub type Notify = Arc<dyn Fn(SyncEvent) + Send + Sync>;
@@ -176,6 +209,11 @@ pub struct SyncHandle {
 impl SyncHandle {
 	pub fn send(&self, command: SyncCommand) {
 		let _ = self.commands.send(command);
+	}
+
+	/// A sender of commands for a view that outlives no account (each view of an account holds one).
+	pub fn sender(&self) -> Sender<SyncCommand> {
+		self.commands.clone()
 	}
 
 	/// Stops the engine and waits for it (at most one request's timeout).
@@ -335,12 +373,30 @@ impl Engine {
 				self.paused = paused;
 				self.set_status(|status| status.paused = paused);
 			}
+			SyncCommand::Domain { domain, command } => {
+				if let Some(task) = self.config.domains.iter_mut().find(|task| task.name() == domain) {
+					task.handle(command);
+				}
+			}
 			SyncCommand::Shutdown => self.stop = true,
 		}
 	}
 
 	/// One unit of work, most urgent first. False when there is nothing to do until the next poll.
 	pub fn step(&mut self) -> Outcome<bool> {
+		if self.config.offline {
+			// Everything is local: what was opened is there, and remote images have nowhere to come from.
+			if let Some(key) = self.opened.pop_front() {
+				(self.notify)(SyncEvent::BodiesReady(key));
+				return Ok(true);
+			}
+			if let Some(key) = self.remote_images.pop_front() {
+				let images = HashMap::new();
+				(self.notify)(SyncEvent::Images { conversation_key: key, remote: true, images, failed: 0 });
+				return Ok(true);
+			}
+			return Ok(false);
+		}
 		if self.client.is_none() {
 			self.connect()?;
 		}
@@ -359,6 +415,9 @@ impl Engine {
 			self.load_images(key, true)?;
 			return Ok(true);
 		}
+		if self.step_domains(false)? {
+			return Ok(true);
+		}
 		if self.paused {
 			return Ok(false);
 		}
@@ -371,6 +430,21 @@ impl Engine {
 			return Ok(true);
 		}
 		Ok(false)
+	}
+
+	/// Runs one step of each other domain; true when one did work.
+	fn step_domains(&mut self, due: bool) -> Outcome<bool> {
+		let Some(client) = self.client.as_ref() else { return Ok(false) };
+		let mut context =
+			DomainContext { client, outbox: &self.outbox, notify: &self.notify, paused: self.paused, due };
+		let mut worked = false;
+		for task in &mut self.config.domains {
+			worked |= task.step(&mut context)?;
+			if worked && !due {
+				break;
+			}
+		}
+		Ok(worked)
 	}
 
 	fn client(&self) -> &JmapClient {
@@ -464,7 +538,7 @@ impl Engine {
 
 	fn apply_pages(&mut self, pages: &[Page]) -> Outcome<()> {
 		let targets = self.store.targets()?;
-		let pending = self.outbox.pending_seen_ids()?;
+		let pending = self.outbox.pending_targets(MAIL_SEEN)?;
 		let emails: Vec<EmailSummary> = pages.iter().flat_map(|page| page.emails.iter().cloned()).collect();
 		self.store.apply_summaries(&emails, &targets, &pending)?;
 		Ok(())
@@ -477,6 +551,7 @@ impl Engine {
 			None => self.first_sync()?,
 			Some(state) => self.changes(&state)?,
 		}
+		self.step_domains(true)?;
 		self.sync_due = false;
 		self.backoff = Duration::from_secs(5);
 		self.next_poll = Instant::now() + self.config.poll_interval;
@@ -619,7 +694,7 @@ impl Engine {
 			let answer = expect_answer(&answers, "g")?;
 			let emails: Vec<EmailSummary> = answer.list().iter().filter_map(EmailSummary::parse).collect();
 			let targets = self.store.targets()?;
-			let pending = self.outbox.pending_seen_ids()?;
+			let pending = self.outbox.pending_targets(MAIL_SEEN)?;
 			self.store.apply_summaries(&emails, &targets, &pending)?;
 			let mut gone = answer.strings("notFound");
 			gone.extend(
@@ -745,7 +820,12 @@ impl Engine {
 		if ids.is_empty() {
 			return Ok(());
 		}
-		self.outbox.queue_seen(&ids, true, now())?;
+		if self.config.offline {
+			(self.notify)(SyncEvent::Changed);
+			return Ok(());
+		}
+		let changes: Vec<(String, Value)> = ids.into_iter().map(|id| (id, Value::Bool(true))).collect();
+		self.outbox.queue(MAIL_SEEN, &changes, now())?;
 		self.outbox_retry_at = None;
 		(self.notify)(SyncEvent::Changed);
 		Ok(())
@@ -756,7 +836,8 @@ impl Engine {
 		if self.outbox_retry_at.is_some_and(|at| Instant::now() < at) {
 			return Ok(false);
 		}
-		let actions = self.outbox.pending()?;
+		let actions: Vec<Action> =
+			self.outbox.pending()?.into_iter().filter(|action| action.kind == MAIL_SEEN).collect();
 		if actions.is_empty() {
 			return Ok(false);
 		}
@@ -769,11 +850,7 @@ impl Engine {
 		let batch: Vec<&Action> = actions.iter().take(per_set).collect();
 		let mut update = serde_json::Map::new();
 		for action in &batch {
-			match action.kind {
-				ActionKind::Seen => {
-					update.insert(action.email_id.clone(), json!({ "keywords/$seen": action.value }));
-				}
-			}
+			update.insert(action.target.clone(), json!({ "keywords/$seen": action.payload.as_bool().unwrap_or(true) }));
 		}
 		let answers = match self.client().call(vec![Call::new("Email/set", json!({ "update": update }), "s")]) {
 			Ok(answers) => answers,
@@ -800,9 +877,9 @@ impl Engine {
 		let mut done = Vec::new();
 		let mut retry = Vec::new();
 		for action in &batch {
-			if updated.contains(&action.email_id) {
+			if updated.contains(&action.target) {
 				done.push(*action);
-			} else if let Some(error) = refused.get(&action.email_id) {
+			} else if let Some(error) = refused.get(&action.target) {
 				let kind = error.get("type").and_then(Value::as_str).unwrap_or_default();
 				// The message is gone or this account may not change it: the next sync shows the server's state.
 				if matches!(kind, "notFound" | "forbidden" | "invalidPatch" | "invalidProperties") {

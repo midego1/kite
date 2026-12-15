@@ -1,87 +1,167 @@
-//! The smoke run (`KITE_SMOKE=1`, CI's second layer, PLAN.md section 4.4): after the first frame it presses a key
-//! bound through the command registry and checks the command ran, and on macOS it puts the reader's WKWebView into
-//! the window with `gpui::NativeView`, loads a message document and waits for WebKit to finish it. Then it prints
-//! one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
+//! The smoke run (`KITE_SMOKE=1`, CI's second layer, PLAN.md section 4.4), on the invented demo mailbox with its
+//! sync engine offline. After the first frame it checks, one step after the other:
+//!
+//! 1. `keys`: a key bound through the command registry runs its command (⇧⌘L flips the theme and back);
+//! 2. `rows`: the list shows the demo Inbox from the cache;
+//! 3. `open`: opening the newest conversation builds the reader from the cache and shows it read at once;
+//! 4. `webview` (macOS): its HTML is in the reader's WKWebView and WebKit finished loading it;
+//! 5. `mark_read`: the engine wrote the read state, and the rail's counts followed;
+//! 6. `context_keys`: `g` then `t`, the mail view's own keys, show Sent.
+//!
+//! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Keystroke, Window};
+use gpui::{App, AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
+use kite_core::models::{Folder, ListKind};
 use kite_core::timing::TimingLog;
 
 use crate::shell::{AppState, Shell, theme};
 
 /// How long the whole run may take on a slow CI machine before it counts as hung.
 const WATCHDOG: Duration = Duration::from_secs(90);
+/// How long one step may wait for what it checks.
+const STEP: Duration = Duration::from_secs(15);
 
+#[derive(Default)]
 pub struct Smoke {
 	results: Vec<(&'static str, Result<String, String>)>,
-	#[cfg(target_os = "macos")]
-	web: Option<web::WebReader>,
 }
+
+type Step = Result<String, String>;
 
 impl Smoke {
 	/// Starts the run. Called while the shell is being updated, so the keys are pressed from a deferred callback:
 	/// a dispatched key reaches the shell's own listeners, and GPUI refuses to update an entity twice at once.
-	pub fn start(_shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+	pub fn start(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+		shell.smoke = Some(Smoke::default());
 		cx.spawn(async move |_, cx| {
 			cx.background_executor().timer(WATCHDOG).await;
 			eprintln!("[kite] smoke: timed out after {} s", WATCHDOG.as_secs());
 			std::process::exit(2);
 		})
 		.detach();
-
-		let shell = cx.entity();
-		window.defer(cx, move |window, cx| {
-			let keys = check_keys(window, cx);
-			shell.update(cx, |shell, cx| Smoke::continue_with(keys, shell, window, cx));
-		});
+		cx.spawn_in(window, async move |shell, cx| {
+			let keys = cx.update(check_keys).unwrap_or_else(|error| Err(error.to_string()));
+			push(&shell, cx, "keys", keys);
+			run_mail_steps(&shell, cx).await;
+			shell.update(cx, finish).ok();
+		})
+		.detach();
 	}
+}
 
-	fn continue_with(
-		keys: Result<String, String>,
-		shell: &mut Shell,
-		#[cfg_attr(not(target_os = "macos"), allow(unused_variables))] window: &mut Window,
-		cx: &mut Context<Shell>,
-	) {
-		#[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-		let mut smoke = Smoke {
-			results: vec![("keys", keys)],
-			#[cfg(target_os = "macos")]
-			web: None,
-		};
-
-		#[cfg(target_os = "macos")]
-		{
-			match web::WebReader::new(window, cx) {
-				Ok(reader) => {
-					smoke.web = Some(reader);
-					shell.smoke = Some(smoke);
-					cx.notify();
-					return;
-				}
-				Err(error) => smoke.results.push(("webview", Err(error))),
+fn push(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, step: &'static str, result: Step) {
+	shell
+		.update(cx, |shell, _| {
+			if let Some(smoke) = shell.smoke.as_mut() {
+				smoke.results.push((step, result));
 			}
+		})
+		.ok();
+}
+
+/// Waits until `check` answers `Some`, or fails the step after [`STEP`].
+async fn wait_for<T>(
+	shell: &WeakEntity<Shell>,
+	cx: &mut AsyncWindowContext,
+	what: &str,
+	mut check: impl FnMut(&mut Shell, &mut Window, &mut Context<Shell>) -> Option<T>,
+) -> Result<(T, f64), String> {
+	let started = Instant::now();
+	loop {
+		let answer = shell.update_in(cx, |shell, window, cx| check(shell, window, cx)).map_err(|e| e.to_string())?;
+		if let Some(value) = answer {
+			return Ok((value, started.elapsed().as_secs_f64() * 1000.0));
 		}
-		shell.smoke = Some(smoke);
-		finish(shell, cx);
+		if started.elapsed() > STEP {
+			return Err(format!("{what} did not happen within {} s", STEP.as_secs()));
+		}
+		cx.background_executor().timer(Duration::from_millis(25)).await;
+	}
+}
+
+async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
+	let rows = wait_for(shell, cx, "the Inbox rows", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.list.len() >= 3).then(|| mail.list.len())
+	})
+	.await
+	.map(|(count, ms)| format!("{count} conversations listed after {ms:.0} ms"));
+	let rows_ok = rows.is_ok();
+	push(shell, cx, "rows", rows);
+	if !rows_ok {
+		return;
 	}
 
-	/// The reader's web view while the smoke run shows it.
-	pub fn reader_view(&self) -> Option<gpui::NativeView> {
-		#[cfg(target_os = "macos")]
-		{
-			self.web.as_ref().map(|web| web.view.clone())
+	let open = shell
+		.update_in(cx, |shell, window, cx| {
+			let mail = shell.mail.clone().ok_or("no mail view")?;
+			mail.update(cx, |mail, cx| {
+				mail.open(0, window, cx);
+				let reader = mail.reader.as_ref().ok_or("nothing opened")?;
+				let unread = mail.list.row(0).map_or(-1, |row| row.unread_count);
+				if reader.messages.len() == 2 && reader.html && unread == 0 && reader.remote_images {
+					Ok(format!("\"{}\": 2 messages, HTML, read at once, remote images held back", reader.subject))
+				} else {
+					Err(format!(
+						"{} messages, html {}, unread {unread}, remote images {}",
+						reader.messages.len(),
+						reader.html,
+						reader.remote_images
+					))
+				}
+			})
+		})
+		.unwrap_or_else(|error| Err(error.to_string()));
+	push(shell, cx, "open", open);
+
+	#[cfg(target_os = "macos")]
+	{
+		let web = wait_for(shell, cx, "WebKit loading the conversation", |shell, _, cx| {
+			let web = shell.mail.as_ref()?.read(cx).web.as_ref()?;
+			(web.asked > 0 && web.finished >= web.asked).then_some(())
+		})
+		.await;
+		if let Ok((_, ms)) = &web {
+			cx.update(|_, cx| cx.global::<AppState>().log.record_name("webview_first_load", *ms, "kind=smoke")).ok();
 		}
-		#[cfg(not(target_os = "macos"))]
-		{
-			None
-		}
+		push(shell, cx, "webview", web.map(|(_, ms)| format!("document loaded in {ms:.1} ms")));
 	}
+
+	let marked = wait_for(shell, cx, "the read state in the store", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		// The demo Inbox had two unread conversations; the opened one is read now, in the store too.
+		(mail.counts.unread(None, Folder::Inbox) == 1).then_some(())
+	})
+	.await
+	.map(|(_, ms)| format!("written by the engine and counted after {ms:.0} ms"));
+	push(shell, cx, "mark_read", marked);
+
+	let keys = cx
+		.update(|window, cx| -> Step {
+			for key in ["escape", "g", "t"] {
+				let keystroke = Keystroke::parse(key).map_err(|error| format!("{key}: {error:?}"))?;
+				window.dispatch_keystroke(keystroke, cx);
+			}
+			Ok(String::new())
+		})
+		.unwrap_or_else(|error| Err(error.to_string()));
+	let context_keys = match keys {
+		Err(error) => Err(error),
+		Ok(_) => wait_for(shell, cx, "g t showing Sent", |shell, _, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			(mail.scope.list == ListKind::Folder(Folder::Sent)).then(|| mail.list.len())
+		})
+		.await
+		.map(|(count, _)| format!("g t showed Sent ({count} conversation)")),
+	};
+	push(shell, cx, "context_keys", context_keys);
 }
 
 /// "Switch Light and Dark" is bound to ⇧⌘L by the registry: pressing it must flip the theme, and pressing it again
 /// must flip it back.
-fn check_keys(window: &mut Window, cx: &mut App) -> Result<String, String> {
+fn check_keys(window: &mut Window, cx: &mut App) -> Step {
 	let key = crate::commands::find("view.toggle_appearance").and_then(|command| command.key).ok_or("no key")?;
 	let keystroke = Keystroke::parse(key).map_err(|error| format!("{key} does not parse: {error:?}"))?;
 	let before = theme(window, cx).appearance;
@@ -112,101 +192,6 @@ fn finish(shell: &mut Shell, cx: &mut Context<Shell>) {
 		}
 	}
 	log.record_name("smoke", if failed { 0.0 } else { 1.0 }, &format!("steps={}", smoke.results.len()));
+	let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("kite-smoke-{}", std::process::id())));
 	std::process::exit(i32::from(failed));
-}
-
-#[cfg(target_os = "macos")]
-mod web {
-	use std::time::Instant;
-
-	use futures::StreamExt as _;
-	use futures::channel::mpsc;
-	use gpui::{Context, NativeView, Task, Window};
-	use kite_core::models::MessageDetail;
-	use kite_core::thread_html;
-	use kite_mac::webview::WebView;
-
-	use super::{Shell, finish};
-	use crate::shell::AppState;
-
-	pub struct WebReader {
-		pub view: NativeView,
-		/// Owns the WKWebView the NativeView shows; declared after `view`, so it is dropped after it.
-		_web: WebView,
-		/// The navigation of the message document and when it was asked for.
-		pending: Option<(usize, Instant)>,
-		_finished: Task<()>,
-	}
-
-	fn sample() -> Vec<MessageDetail> {
-		let message = |id: i64, text: &str, html: Option<&str>| MessageDetail {
-			key: id,
-			id: format!("m{id}"),
-			thread_id: "<t1@example.com>".into(),
-			mailbox_key: 1,
-			from_name: "Ada Lovelace".into(),
-			from_addr: "ada@example.net".into(),
-			to_addr: "me@example.com".into(),
-			subject: "The launch plan".into(),
-			received_at: 1_765_000_000 + id * 3600,
-			read: true,
-			html: html.map(String::from),
-			text: text.into(),
-			body_fetched: true,
-		};
-		vec![
-			message(1, "Shall we look at the plan on Tuesday?", None),
-			message(
-				2,
-				"Here it is.",
-				Some(
-					"<p>Here it is. <img src=\"https://tracker.example/pixel.gif\" alt=\"\"> Remote images stay blocked.</p>",
-				),
-			),
-		]
-	}
-
-	impl WebReader {
-		pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Result<WebReader, String> {
-			let (sender, mut finished) = mpsc::unbounded::<usize>();
-			// SAFETY: called on the main thread, from a window callback.
-			let web = unsafe {
-				WebView::new(
-					&thread_html::blank(),
-					Box::new(move |navigation| {
-						sender.unbounded_send(navigation).ok();
-					}),
-				)
-			};
-			// SAFETY: `web` is a live WKWebView in no other view hierarchy, and it outlives the NativeView (both are
-			// fields of this reader, the view dropped first).
-			let view = unsafe { NativeView::new(web.ns_view(), window, cx) }.map_err(|error| format!("{error:#}"))?;
-			crate::commands::reserve_keys(&view);
-			let task = cx.spawn(async move |this, cx| {
-				while let Some(navigation) = finished.next().await {
-					if this.update(cx, |shell, cx| finished_loading(shell, navigation, cx)).is_err() {
-						break;
-					}
-				}
-			});
-			// SAFETY: main thread.
-			let navigation = unsafe { web.load(&thread_html::document(&sample())) };
-			Ok(WebReader { view, _web: web, pending: Some((navigation, Instant::now())), _finished: task })
-		}
-	}
-
-	fn finished_loading(shell: &mut Shell, navigation: usize, cx: &mut Context<Shell>) {
-		let Some(smoke) = shell.smoke.as_mut() else { return };
-		let Some(reader) = smoke.web.as_mut() else { return };
-		let Some((pending, asked)) = reader.pending else { return };
-		if pending != navigation {
-			return;
-		}
-		reader.pending = None;
-		let ms = asked.elapsed().as_secs_f64() * 1000.0;
-		cx.global::<AppState>().log.record_name("webview_first_load", ms, "kind=smoke");
-		smoke.results.push(("webview", Ok(format!("document loaded in {ms:.1} ms"))));
-		cx.notify();
-		finish(shell, cx);
-	}
 }

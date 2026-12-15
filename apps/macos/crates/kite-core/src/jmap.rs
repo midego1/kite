@@ -70,6 +70,9 @@ pub struct Session {
 	pub max_calls: usize,
 	pub max_objects_in_get: usize,
 	pub state: String,
+	/// The capabilities the server offers (`urn:ietf:params:jmap:mail`, and later Kite's calendar and drive ones),
+	/// which tell the app which domains it can sync.
+	pub capabilities: Vec<String>,
 }
 
 impl Session {
@@ -94,6 +97,11 @@ impl Session {
 			max_calls: limit("maxCallsInRequest", 16).clamp(1, 64),
 			max_objects_in_get: limit("maxObjectsInGet", 200).clamp(1, 1000),
 			state: text("state").unwrap_or_default(),
+			capabilities: document
+				.get("capabilities")
+				.and_then(Value::as_object)
+				.map(|map| map.keys().cloned().collect())
+				.unwrap_or_default(),
 			account_id,
 		})
 	}

@@ -112,21 +112,30 @@ impl Store {
 	/// Records which server, user and JMAP account this database caches.
 	pub fn save_account(&self, server: &str, session: &Session) -> Result<()> {
 		self.conn.execute(
-			"INSERT INTO account (id, server, username, jmap_account_id, api_url, download_url, read_only)
-			 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+			"INSERT INTO account (id, server, username, jmap_account_id, api_url, download_url, read_only, capabilities)
+			 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
 			 ON CONFLICT (id) DO UPDATE SET server = excluded.server, username = excluded.username,
 			   jmap_account_id = excluded.jmap_account_id, api_url = excluded.api_url,
-			   download_url = excluded.download_url, read_only = excluded.read_only",
+			   download_url = excluded.download_url, read_only = excluded.read_only,
+			   capabilities = excluded.capabilities",
 			params![
 				server,
 				session.username,
 				session.account_id,
 				session.api_url,
 				session.download_url,
-				session.read_only
+				session.read_only,
+				serde_json::to_string(&session.capabilities).unwrap_or_else(|_| "[]".into())
 			],
 		)?;
 		Ok(())
+	}
+
+	/// The capabilities the server offered at the last sign-in or sync (empty before the first one).
+	pub fn capabilities(&self) -> Result<Vec<String>> {
+		let text: Option<String> =
+			self.conn.query_row("SELECT capabilities FROM account WHERE id = 1", [], |row| row.get(0)).optional()?;
+		Ok(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 	}
 
 	/// The JMAP account this database caches, when it caches one.

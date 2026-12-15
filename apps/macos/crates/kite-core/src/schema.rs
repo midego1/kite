@@ -87,7 +87,7 @@ END;
 
 /// Migration 2: what syncing with a Kite server needs (PLAN.md, sections 2.2 and 2.3).
 ///
-/// - `account`: the server, user and JMAP account this database caches (one row).
+/// - `account`: the server, user and JMAP account this database caches (one row), with the session's capabilities.
 /// - `sync_state`: named values: the JMAP states the last sync saw, and the revision string of the fallback.
 /// - `folder`: the JMAP Mailboxes below each Kite mailbox: its system folders (`role`) and its own folders. `list` is
 ///   what `message.folder` and `conversation.folder` hold for mail in it: Kite's status for a system folder
@@ -106,7 +106,8 @@ CREATE TABLE account (
   jmap_account_id TEXT NOT NULL,
   api_url TEXT NOT NULL,
   download_url TEXT NOT NULL,
-  read_only INTEGER NOT NULL DEFAULT 0
+  read_only INTEGER NOT NULL DEFAULT 0,
+  capabilities TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE sync_state (
   name TEXT PRIMARY KEY,

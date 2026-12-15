@@ -239,6 +239,10 @@ fn session() -> Value {
 }
 
 fn setup(name: &str, kite: Kite) -> Setup {
+	setup_with(name, kite, Vec::new())
+}
+
+fn setup_with(name: &str, kite: Kite, domains: Vec<Box<dyn DomainSync>>) -> Setup {
 	let dir = std::env::temp_dir().join(format!("kite-sync-{name}-{}", std::process::id()));
 	let _ = std::fs::remove_dir_all(&dir);
 	std::fs::create_dir_all(&dir).unwrap();
@@ -261,6 +265,8 @@ fn setup(name: &str, kite: Kite) -> Setup {
 			transport: transport.clone(),
 			credentials: Arc::new(StaticCredentials("at".into())),
 			poll_interval: Duration::from_secs(3600),
+			offline: false,
+			domains,
 		},
 		Arc::new(move |event| sink.lock().unwrap().push(event)),
 	)
@@ -508,4 +514,88 @@ fn a_revoked_sign_in_stops_the_engine() {
 	});
 	let error = setup.engine.step().unwrap_err();
 	assert!(error.signed_out().is_some(), "{error}");
+}
+
+/// A stand-in for calendar or drive: counts its steps and queues one action of its own kind.
+struct Counting {
+	seen: Arc<Mutex<Vec<(String, bool, bool)>>>,
+	queued: bool,
+}
+
+impl DomainSync for Counting {
+	fn name(&self) -> &'static str {
+		"test.calendar"
+	}
+
+	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool> {
+		self.seen.lock().unwrap().push((context.client.session.username.clone(), context.due, context.paused));
+		if !self.queued {
+			self.queued = true;
+			context.outbox.queue("calendar.rsvp", &[("e1".into(), json!("accepted"))], 0)?;
+			return Ok(true);
+		}
+		Ok(false)
+	}
+
+	fn handle(&mut self, command: Value) {
+		self.seen.lock().unwrap().push((command.to_string(), false, false));
+	}
+}
+
+#[test]
+fn other_domains_sync_on_the_same_client_and_outbox() {
+	let seen = Arc::new(Mutex::new(Vec::new()));
+	let domain = Counting { seen: seen.clone(), queued: false };
+	let mut setup = setup_with("domains", standard_mail(), vec![Box::new(domain)]);
+	run_until_idle(&mut setup.engine);
+	let steps = seen.lock().unwrap().clone();
+	assert!(steps.iter().any(|(user, due, _)| user == "ada@kite.example" && *due), "a due step after the sync");
+	assert!(steps.iter().any(|(_, due, _)| !due), "background steps between syncs");
+	// Mail's flush leaves another domain's action alone.
+	assert!(setup.engine.outbox.pending_targets("calendar.rsvp").unwrap().contains("e1"));
+	assert_eq!(
+		setup.engine.store().capabilities().unwrap(),
+		vec![crate::jmap::CORE.to_string(), crate::jmap::MAIL.to_string()]
+	);
+
+	setup.engine.handle(SyncCommand::Domain { domain: "test.calendar", command: json!({ "refresh": 1 }) });
+	assert_eq!(seen.lock().unwrap().last().unwrap().0, r#"{"refresh":1}"#);
+}
+
+#[test]
+fn an_offline_engine_works_on_local_mail_only() {
+	let dir = std::env::temp_dir().join(format!("kite-sync-offline-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&dir);
+	std::fs::create_dir_all(&dir).unwrap();
+	crate::demo::seed(&Store::open(&dir.join("mail.sqlite"), false).unwrap(), 1_800_000_000).unwrap();
+	let transport = Arc::new(FakeTransport::default());
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let sink = events.clone();
+	let mut engine = Engine::open(
+		EngineConfig {
+			server: "https://demo.invalid".into(),
+			session_url: String::new(),
+			database: dir.join("mail.sqlite"),
+			outbox: dir.join("outbox.sqlite"),
+			transport: transport.clone(),
+			credentials: Arc::new(StaticCredentials(String::new())),
+			poll_interval: Duration::from_secs(3600),
+			offline: true,
+			domains: Vec::new(),
+		},
+		Arc::new(move |event| sink.lock().unwrap().push(event)),
+	)
+	.unwrap();
+	let key = inbox(engine.store(), None)[0].key;
+	engine.handle(SyncCommand::Open(key));
+	engine.handle(SyncCommand::MarkRead(key));
+	engine.handle(SyncCommand::LoadImages(key));
+	run_until_idle(&mut engine);
+	assert_eq!(inbox(engine.store(), None)[0].unread_count, 0, "read here");
+	assert!(engine.outbox.is_empty().unwrap(), "and nothing waits for a server");
+	assert!(transport.requests_to("").is_empty(), "no request at all");
+	let events = events.lock().unwrap();
+	assert!(events.contains(&SyncEvent::BodiesReady(key)));
+	assert!(events.iter().any(|event| matches!(event, SyncEvent::Images { remote: true, failed: 0, .. })));
+	let _ = std::fs::remove_dir_all(&dir);
 }

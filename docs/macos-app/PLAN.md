@@ -17,7 +17,7 @@ De regels waar alles hieronder op terug te voeren is:
 - **Stack:** Rust, met GPUI (de UI-laag van Zed) vastgezet op een Zed-releasetag. Wat GPUI niet kan, doen we met de systeemonderdelen via `objc2`: HTML-mail (WKWebView), Keychain, meldingen, Dock-badge, Sparkle, Delen en Quick Look.
 - **Data:** de UI leest alleen uit een lokale SQLite-database (WAL + FTS5), net als in de spike. Een sync-engine op de achtergrond praat met Kite over **JMAP**. Acties gaan eerst lokaal en dan via een outbox naar de server.
 - **Server:** Kite heeft JMAP, maar mist vier dingen voor een snelle native client: aanmelden voor apps, een wijzigingslog (`Email/changes`), realtime met een app-token en zoeken via FTS5 in JMAP. Dat zijn vier kleine tot middelgrote Kite-PR's (sectie 2.6).
-- **v1:** één Kite-account met al zijn mailboxen. Lezen, triëren, zoeken, schrijven en offline werken, in licht en donker glas, getekend, genotariseerd en bijgewerkt via Sparkle. Lanes, AI, Screener, notities en snooze komen in v1.x.
+- **v1:** één Kite-account met al zijn mailboxen. Lezen, triëren, zoeken, schrijven en offline werken, met een commandopalet (⌘K), in licht en donker glas, getekend, genotariseerd en bijgewerkt via Sparkle. Lanes, AI, Screener, notities en snooze komen in v1.x.
 - **Plaats:** `apps/macos/` in deze repo, met een gedeelde Rust-kern in `apps/macos/crates/kite-core` die ook op Linux bouwt en test.
 - **Tijd:** ruwweg **12 tot 16 weken** tot v1, met de serverwerk-PR's parallel (sectie 5.4).
 
@@ -215,6 +215,7 @@ Het risico op bijlagen: JMAP-blobdownloads slaan de risicocontrole van het web o
   - Bijlagen met Quick Look en Opslaan, met de risicowaarschuwing.
 - **Triëren:** archiveren, verwijderen, gelezen of ongelezen, ster, verplaatsen en spam. Alles optimistisch, met een toast en ⌘Z.
 - **Toetsen:** de enkele toetsen van het web (`j`/`k`, `e`, `#`, `!`, `s`, `⇧I`/`⇧U`, `r`/`a`/`f`, `c`, `/`, `g`-reeksen, `?`) plus de Mac-combinaties in de menubalk.
+- **Commandopalet (⌘K):** elke actie van de app is erin te vinden en te doorzoeken, met zijn toets erbij. Het toont ook wat bij het open bericht en de geselecteerde rijen hoort, net als op het web. Palet, menubalk, toetsen en het `?`-overzicht lezen allemaal uit één actieregister (`kite-core`), zodat geen actie ergens ontbreekt of twee keer gebouwd wordt.
 - **Zoeken:**
   - lokaal via FTS5, met de operatoren `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:starred`, `before:`, `after:` en "zinnen";
   - de server vult aan na 250 ms zonder typen.
@@ -231,7 +232,6 @@ Het risico op bijlagen: JMAP-blobdownloads slaan de risicocontrole van het web o
 **Expliciet niet in v1** (de meeste komen in v1.x):
 
 - Lanes (Naast elkaar). Die werkten al in de spike: v1.1.
-- Het commandopalet: v1.1.
 - Snooze, Screener en conversatie-notities (hebben B5 nodig): v1.x. Afzender- en phishing-waarschuwingen komen in v1 als B5 op tijd is, anders in v1.1 (besluit 7).
 - AI: samenvattingen, Write with Kite, For you, vertalen: v1.x, alleen via de assistent van de server, zonder AI-sleutels in de app.
 - Meer dan één server of gebruiker tegelijk: v1.x (het schema houdt er al rekening mee).
@@ -289,6 +289,8 @@ Gemeten op een Apple-silicon Mac met 120 Hz, op **100.000 berichten**. Dezelfde 
 | Weergave of map wisselen | toets of klik → frame met de nieuwe rijen | ≤ 100 ms |
 | Actie (archiveren, ster, …) | toets → rij veranderd op het scherm | ≤ 1 frame (≤ 16 ms) |
 | Composer openen | `c` of `r` → venster klaar om te typen | ≤ 100 ms |
+| Commandopalet openen | ⌘K → frame met het palet en de eerste resultaten | ≤ 16 ms (1 frame) |
+| Commandopalet filteren | toets → frame met de gefilterde lijst | ≤ 16 ms (1 frame) |
 | Nieuwe mail op het scherm | server slaat op → rij zichtbaar (app open, netwerk aan) | ≤ 2 s |
 | Delta toepassen | 200 gewijzigde berichten in de database plus de UI bijgewerkt | ≤ 50 ms, nooit op de UI-thread |
 | In rust | CPU zonder interactie en zonder nieuwe mail | ≈ 0 % (geen frames) |
@@ -384,12 +386,12 @@ Grootte: S ≈ 1 week, M ≈ 2 tot 3 weken, L ≈ 4 weken. Uitgaande van één o
 | Fase | Wat | Grootte | Klaar als |
 |---|---|---|---|
 | **0. Spikes** (klaar) | GPUI- en Swift-spike, A/B op Michiels Mac, plan goedgekeurd op 15-12-2026 | – | Stack gekozen (GPUI, voorlopig tot het beslismoment in fase 2) |
-| **1. Fundament** | `apps/macos`-workspace, `kite-core`-store en schema uit de spike, `kite-glass` met tokens-generator en de eerste kit-onderdelen, `kite-mac` met WKWebView en Keychain, CI-lagen 1 en 2, bundle plus ad-hoc tekenen, opstartmeting met vooraf gecompileerde shaders. **Server: B1 en B4** | M | De lege app start in ≤ 150 ms. CI is groen |
-| **2. Lezen** | Aanmelden (B1), JMAP-client, eerste sync en de revisie-terugval, lijst en lezer en mappen, lokaal zoeken met de fix uit 4.3, `KiteTextField`, gelezen markeren. **Beslismoment** | L | Michiel leest zijn mail er dagelijks in. Zoeken ≤ 30 ms p95. Anders: heroverwegen (1.3) |
+| **1. Fundament** | `apps/macos`-workspace, `kite-core`-store en schema uit de spike, `kite-glass` met tokens-generator en de eerste kit-onderdelen, `kite-mac` met WKWebView en Keychain, CI-lagen 1 en 2, bundle plus ad-hoc tekenen, opstartmeting met vooraf gecompileerde shaders, het actieregister (elke actie met naam, toets en context, één bron voor toetsen, menu's en palet). **Server: B1 en B4** | M | De lege app start in ≤ 150 ms. CI is groen |
+| **2. Lezen** | Aanmelden (B1), JMAP-client, eerste sync en de revisie-terugval, lijst en lezer en mappen, lokaal zoeken met de fix uit 4.3, `KiteTextField`, gelezen markeren, het commandopalet (⌘K) op het actieregister. **Beslismoment** | L | Michiel leest zijn mail er dagelijks in. Zoeken ≤ 30 ms p95. Anders: heroverwegen (1.3) |
 | **3. Triëren en live** | Outbox, alle acties, ongedaan maken, realtime (B3), `/changes` (B2), meldingen, Dock-badge, offline. CI-laag 3 (de bench-Mac) | M | Michiel triëert de hele dag zonder het web. Nieuwe mail ≤ 2 s |
 | **4. Schrijven** | De composer in een WKWebView, concepten, bijlagen, identiteiten, versturen met ongedaan maken, teruggekaatste adressen | M tot L | Een week lang al zijn mail vanuit de app versturen |
 | **5. v1** | Donker glas, Sparkle, tekenen en notariseren, release-workflow, VoiceOver-ronde, alle budgetten groen op de bench-Mac, twee weken dogfooden | M | `macos-v1.0.0` |
-| **v1.x** | Lanes, commandopalet, bewegende lucht, Nederlands, B5 (snooze, Screener, notities; de waarschuwingen al in v1 als B5 op tijd is), samenvattingen via de server, meer accounts, Spotlight, Handoff | doorlopend | |
+| **v1.x** | Lanes, bewegende lucht, Nederlands, B5 (snooze, Screener, notities; de waarschuwingen al in v1 als B5 op tijd is), samenvattingen via de server, meer accounts, Spotlight, Handoff | doorlopend | |
 | Later | iOS: eerst `gpui_ios` beoordelen, anders SwiftUI op dezelfde `kite-core` via UniFFI. Push via een relay (B7) | | |
 
 Totaal tot v1: ongeveer **12 tot 16 weken**. Serverwerk: B1 (M), B2 (M), B3 (S) en B4 (S), samen ongeveer 4 tot 6 weken, parallel aan fase 1 tot en met 3.
@@ -398,7 +400,7 @@ Totaal tot v1: ongeveer **12 tot 16 weken**. Serverwerk: B1 (M), B2 (M), B3 (S) 
 
 ## 6. Besluiten
 
-Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorgesteld ("Ja, alle adviezen"). Dit zijn de besluiten, allemaal van die datum.
+Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorgesteld ("Ja, alle adviezen"), en voegde het commandopalet aan v1 toe (besluit 15). Dit zijn de besluiten, allemaal van die datum.
 
 | # | Vraag | Besluit (15-12-2026) |
 |---|---|---|
@@ -416,5 +418,6 @@ Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorg
 | 12 | Bundle-id en naam? | **`net.midego.kite`, naam "Kite"**, vast vanaf de eerste getekende build |
 | 13 | Lanes in v1? | **Nee, in v1.1.** De lijstweergave eerst |
 | 14 | Eigen versienummers en releasenotes voor de app? | **Ja:** `macos-vX.Y.Z` en `apps/macos/CHANGELOG.md`, los van de webrelease, met een Beta-kanaal dat Michiel draait |
+| 15 | Het commandopalet in v1? (toegevoegd door Michiel) | **Ja, in v1**, niet in v1.x: ⌘K, elke actie bereikbaar en doorzoekbaar, met zijn toets erbij. Het actieregister in fase 1, het palet in fase 2 |
 
 Nog open: alleen het beslismoment van besluit 1, aan het eind van fase 2.

@@ -437,7 +437,12 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 fn calendar_failure(error: String, shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> String {
 	let seen = shell
 		.update_in(cx, |shell, _, cx| {
-			format!("section {:?}, Agenda {:?}", shell.section, crate::calendar_view::state(cx))
+			format!(
+				"section {:?}, Agenda {:?}, {}",
+				shell.section,
+				crate::calendar_view::state(cx),
+				crate::calendar_view::diagnostics(cx)
+			)
 		})
 		.unwrap_or_default();
 	format!("{error} ({seen})")

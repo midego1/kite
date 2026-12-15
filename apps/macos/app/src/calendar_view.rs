@@ -104,6 +104,36 @@ pub fn with_calendar(cx: &mut App, f: fn(&mut CalendarView, &mut Window, &mut Co
 	});
 }
 
+/// Counts of the reads of the cache.
+#[derive(Default)]
+struct ReadLog {
+	asked: u32,
+	done: u32,
+	applied: u32,
+	last_ms: f64,
+	error: Option<String>,
+}
+
+/// What the window's Agenda read and holds, said for a smoke run that waited in vain.
+pub fn diagnostics(cx: &App) -> String {
+	let Some(view) = active(cx) else { return "no Agenda".into() };
+	let view = view.read(cx);
+	let reads = &view.reads;
+	format!(
+		"zone {}, period {:?} from {}, reads asked {} done {} applied {} (last {:.0} ms){}, screen {:?}, held {}",
+		view.zone.name(),
+		view.period.view,
+		view.period.first,
+		reads.asked,
+		reads.done,
+		reads.applied,
+		reads.last_ms,
+		reads.error.as_deref().map(|error| format!(", error {error}")).unwrap_or_default(),
+		view.screen.as_ref().map(|screen| (screen.period.first, screen.occurrences.len())),
+		view.held.as_ref().map_or(0, |held| held.events.len()),
+	)
+}
+
 /// The events read from the cache around a period.
 struct Held {
 	span: (i64, i64),
@@ -163,6 +193,8 @@ pub struct CalendarView {
 	scroll_pending: u8,
 	shown: bool,
 	reading: Option<Task<()>>,
+	/// What the reads of the cache did, for a smoke run that waited in vain.
+	reads: ReadLog,
 	/// Counts reads: one applies only while it is the newest asked for.
 	read_generation: u64,
 	searching: Option<Task<()>>,
@@ -231,6 +263,7 @@ impl CalendarView {
 			scroll_pending: SCROLL_FRAMES,
 			shown: false,
 			reading: None,
+			reads: ReadLog::default(),
 			read_generation: 0,
 			searching: None,
 			opened_at: Some(Instant::now()),
@@ -276,15 +309,31 @@ impl CalendarView {
 		let generation = self.read_generation;
 		let (database, zone, period, now) = (self.host.database.clone(), self.zone, self.period, now_ms());
 		let chosen_id = self.chosen.as_ref().map(|chosen| chosen.event.id.clone());
+		self.reads.asked += 1;
 		self.reading = Some(cx.spawn(async move |this, cx| {
 			let read = cx
 				.background_executor()
-				.spawn(async move { read_cache(&database, zone, period, now, chosen_id.as_deref()) })
+				.spawn(async move {
+					let started = Instant::now();
+					let read = read_cache(&database, zone, period, now, chosen_id.as_deref());
+					(read, started.elapsed().as_secs_f64() * 1000.0)
+				})
 				.await;
-			this.update(cx, |view, cx| match read {
-				Ok(read) if generation == view.read_generation => view.apply(read, cx),
-				Ok(_) => {}
-				Err(error) => eprintln!("kite-calendar: {error}"),
+			this.update(cx, |view, cx| {
+				let (read, ms) = read;
+				view.reads.done += 1;
+				view.reads.last_ms = ms;
+				match read {
+					Ok(read) if generation == view.read_generation => {
+						view.reads.applied += 1;
+						view.apply(read, cx);
+					}
+					Ok(_) => {}
+					Err(error) => {
+						eprintln!("kite-calendar: {error}");
+						view.reads.error = Some(error);
+					}
+				}
 			})
 			.ok();
 		}));

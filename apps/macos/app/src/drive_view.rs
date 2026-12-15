@@ -125,7 +125,7 @@ pub fn diagnostics(cx: &App) -> String {
 	let view = view.read(cx);
 	format!(
 		"place {:?}, listed {:?}, reads asked {} applied {}{}, drawn {} times, shown {}, Quick Look answered {:?}, \
-		 visible {}{}",
+		 visible {} ({}){}",
 		view.place,
 		view.listed.as_ref().map(|listed| (&listed.place, listed.rows.len(), listed.found)),
 		view.reads_asked,
@@ -135,6 +135,7 @@ pub fn diagnostics(cx: &App) -> String {
 		view.shown,
 		view.quick_look_answer,
 		cx.global::<AppState>().platform.quick_look_visible(),
+		cx.global::<AppState>().platform.quick_look_report(),
 		view.problem.as_deref().map(|problem| format!(", problem {problem}")).unwrap_or_default(),
 	)
 }

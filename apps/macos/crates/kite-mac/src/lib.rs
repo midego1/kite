@@ -65,6 +65,10 @@ pub trait Platform: Send + Sync {
 	fn quick_look_visible(&self) -> bool;
 	/// Closes the Quick Look panel. Main thread only.
 	fn close_quick_look(&self);
+	/// What the Quick Look panel and the app's windows are like, for diagnostics. Main thread only.
+	fn quick_look_report(&self) -> String {
+		String::new()
+	}
 }
 
 /// The stand-in: secrets in memory, nothing persisted. For tests and for running the core on Linux.
@@ -154,6 +158,11 @@ impl Platform for MacPlatform {
 	fn close_quick_look(&self) {
 		// SAFETY: as above.
 		unsafe { quick_look::close() }
+	}
+
+	fn quick_look_report(&self) -> String {
+		// SAFETY: the trait's contract: called on the main thread.
+		unsafe { quick_look::report() }
 	}
 }
 

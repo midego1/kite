@@ -26,6 +26,8 @@ thread_local! {
 	static SOURCE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
 	/// The classes the controller's methods were added to.
 	static CONTROLLERS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+	/// How often the panel asked for a controller, and how often one took it (for [`report`]).
+	static ASKED: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 fn ns_url(path: &Path) -> Option<Retained<AnyObject>> {
@@ -90,11 +92,13 @@ fn source() -> Retained<AnyObject> {
 
 /// `-acceptsPreviewPanelControl:`: only while this module has files to show.
 extern "C" fn accepts(_: &AnyObject, _: Sel, _panel: *mut AnyObject) -> Bool {
+	ASKED.with(|asked| asked.set((asked.get().0 + 1, asked.get().1)));
 	Bool::new(ITEMS.with(|items| !items.borrow().is_empty()))
 }
 
 /// `-beginPreviewPanelControl:`: the panel is ours to fill.
 extern "C" fn begin(_: &AnyObject, _: Sel, panel: *mut AnyObject) {
+	ASKED.with(|asked| asked.set((asked.get().0, asked.get().1 + 1)));
 	let source = source();
 	// SAFETY: the panel the system passes, and a data source that lives in SOURCE for the app's life.
 	unsafe {
@@ -212,6 +216,44 @@ pub unsafe fn is_visible() -> bool {
 		}
 		let visible: Bool = msg_send![shared_panel(), isVisible];
 		visible.as_bool()
+	}
+}
+
+/// What the panel and the app's windows are like, for a run that waited in vain for the panel.
+///
+/// # Safety
+/// Main thread only.
+pub unsafe fn report() -> String {
+	fn class_name(object: *mut AnyObject) -> String {
+		// SAFETY: a live object or null.
+		unsafe { object.as_ref() }
+			.map_or_else(|| "none".into(), |object| object.class().name().to_string_lossy().into())
+	}
+	let (asked, taken) = ASKED.with(std::cell::Cell::get);
+	// SAFETY: NSApp and the panel, read on the main thread (the caller's promise).
+	unsafe {
+		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+		let active: Bool = msg_send![app, isActive];
+		let main: *mut AnyObject = msg_send![app, mainWindow];
+		let key: *mut AnyObject = msg_send![app, keyWindow];
+		let exists: Bool = msg_send![class!(QLPreviewPanel), sharedPreviewPanelExists];
+		let (visible, source) = if exists.as_bool() {
+			let panel = shared_panel();
+			let visible: Bool = msg_send![panel, isVisible];
+			let source: *mut AnyObject = msg_send![panel, dataSource];
+			(visible.as_bool(), !source.is_null())
+		} else {
+			(false, false)
+		};
+		format!(
+			"app active {}, main window {}, key window {}, panel exists {}, visible {visible}, data source {source}, \
+			 asked for a controller {asked} times, taken {taken}, controllers {}",
+			active.as_bool(),
+			class_name(main),
+			class_name(key),
+			exists.as_bool(),
+			CONTROLLERS.with(|done| done.borrow().len()),
+		)
 	}
 }
 

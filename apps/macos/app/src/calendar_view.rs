@@ -281,12 +281,10 @@ impl CalendarView {
 				.background_executor()
 				.spawn(async move { read_cache(&database, zone, period, now, chosen_id.as_deref()) })
 				.await;
-			this.update(cx, |view, cx| {
-				if generation == view.read_generation
-					&& let Some(read) = read
-				{
-					view.apply(read, cx);
-				}
+			this.update(cx, |view, cx| match read {
+				Ok(read) if generation == view.read_generation => view.apply(read, cx),
+				Ok(_) => {}
+				Err(error) => eprintln!("kite-calendar: {error}"),
 			})
 			.ok();
 		}));
@@ -680,18 +678,28 @@ impl CalendarView {
 
 /// One read of the cache: the span around the period, laid out; the next 90 days; the sync's ranges; the chosen
 /// event again.
-fn read_cache(database: &std::path::Path, zone: Zone, period: Period, now: i64, chosen: Option<&str>) -> Option<Read> {
-	let store = Store::open(database, true).ok()?;
+fn read_cache(
+	database: &std::path::Path,
+	zone: Zone,
+	period: Period,
+	now: i64,
+	chosen: Option<&str>,
+) -> Result<Read, String> {
+	let store = Store::open(database, true).map_err(|error| format!("opening the cache: {error}"))?;
 	let span = screen::span(zone, &period);
-	let events = Arc::new(store::events_in_range(&store.conn, span.0, span.1).ok()?);
+	let events = Arc::new(
+		store::events_in_range(&store.conn, span.0, span.1).map_err(|error| format!("reading the period: {error}"))?,
+	);
 	let built = Screen::build(events.clone(), zone, period);
 	let (start, end) = layout::upcoming_range(zone, now);
-	let upcoming_events = Arc::new(store::events_in_range(&store.conn, now, end).ok()?);
+	let upcoming_events = Arc::new(
+		store::events_in_range(&store.conn, now, end).map_err(|error| format!("reading the next 90 days: {error}"))?,
+	);
 	let mut occurrences = calendar::expand(&upcoming_events, start.max(now), end, screen::SCREEN_MAX);
 	occurrences.retain(|occurrence| occurrence.ends_at > now);
 	occurrences.truncate(UPCOMING_MAX);
 	let chosen = chosen.map(|id| store::event(&store.conn, id).ok().flatten());
-	Some(Read {
+	Ok(Read {
 		period,
 		held: Held { span, events },
 		screen: built,

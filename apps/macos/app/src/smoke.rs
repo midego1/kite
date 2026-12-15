@@ -412,7 +412,8 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 		wait_for(shell, cx, "the Agenda drawing its period", |_, _, cx| {
 			crate::calendar_view::state(cx).filter(|state| state.ready).map(|_| ())
 		})
-		.await?;
+		.await
+		.map_err(|error| calendar_failure(error, shell, cx))?;
 		settle(cx).await;
 		for key in CALENDAR_KEYS {
 			press(cx, &[key])?;
@@ -421,13 +422,24 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 		wait_for(shell, cx, "the Agenda's last period", |_, _, cx| {
 			crate::calendar_view::state(cx).filter(|state| state.ready).map(|_| ())
 		})
-		.await?;
+		.await
+		.map_err(|error| calendar_failure(error, shell, cx))?;
 		shell
 			.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
 			.map_err(|e| e.to_string())?;
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	Ok(())
+}
+
+/// A failed Agenda step, with what the Agenda showed and which section was on screen.
+fn calendar_failure(error: String, shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> String {
+	let seen = shell
+		.update_in(cx, |shell, _, cx| {
+			format!("section {:?}, Agenda {:?}", shell.section, crate::calendar_view::state(cx))
+		})
+		.unwrap_or_default();
+	format!("{error} ({seen})")
 }
 
 /// "Switch Light and Dark" is bound to ⇧⌘L by the registry: pressing it must flip the theme, and pressing it again

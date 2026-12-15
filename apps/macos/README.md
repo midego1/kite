@@ -181,7 +181,7 @@ is on for the person); `⌘3`, `g f` or the rail open it.
 - **Store** (`kite_core::drive::store`, migration 6): `drive_item` holds the rows of the lists, `drive_listing` each
   place (My Drive, Recent, Shared with me, Trash, a folder, the server's half of a search) with its ETag, when it was
   fetched and whether it is whole, `drive_entry` which items a place lists in the server's order, and `drive_file` the
-  downloaded files.
+  downloaded files. Folders are kept the same way as files: the 100 checked last, the rest fetched again when opened.
 - **Sync** (`kite_core::drive::sync`, its own `DomainSync` task): it checks only the place on screen, with
   `If-None-Match` and the ETag of its first page (B10), so a 304 costs the server no listing and stands for the whole
   place. A changed place is fetched again 500 rows a page, one page a step; the first time it is written page by page,
@@ -189,6 +189,10 @@ is on for the person); `⌘3`, `g f` or the rail open it.
   (`module_changed`), on ⌘R, and every minute while Drive is on screen without the socket. A folder that answers 404
   is forgotten. A search is answered from the cache at once and, once typing pauses, by the server (`q=`, the
   person's own files, as on the web).
+- **Gone from the sign-in**: when the session stops naming Drive (`drive:read` taken back, the module turned off) or
+  the server refuses `drive:read`, the engine hides the module and the task forgets it: its downloads are stopped,
+  `~/Library/Caches/Kite/<account>/drive/` is deleted and Drive's tables are emptied (a download that ends after that
+  is deleted too). It comes back, fetched afresh, once a later session offers it again.
 - **Sorting** (`kite_core::drive::sort`): the server sorts by date alone, so the app sorts by Name (as Finder does,
   numbers by value), Owner, Modified and Size, folders first. The ranks of a list are worked out when it is read, off
   the UI thread, so a click on a column sorts 10,000 items in about a millisecond.
@@ -196,7 +200,11 @@ is on for the person); `⌘3`, `g f` or the rail open it.
   with Range, so a download resumes; a redirect to the store is followed without the token. The server's ETag says
   whether a copy is current, and the most recently opened files are kept within 2 GB. Space shows a file with Quick
   Look (`kite-mac`, `QLPreviewPanel`), `⌘O` or `⌘↓` opens it in its own app (a copy: changes are not sent back),
-  and Download To… and Show in Finder work on the downloaded copy.
+  and Download To… and Show in Finder work on the downloaded copy. Downloads (and copies saved with Download To…)
+  carry `com.apple.quarantine`, as a browser's do, since the app is not sandboxed; a file that can run code or hide
+  other files (`kite_core::drive::risk`: the web's `needsRiskReview` rules plus `.terminal`, `.fileloc`, `.workflow`
+  and other Mac types) is never opened by the app: it is shown in Finder with a note saying why, and Gatekeeper
+  checks it when the person opens it there. File names lose bidi and other invisible characters.
 - **Keys** (context `Drive`, also in the palette and the Drive menu, as in Finder): `↓`/`↑` (or `j`/`k`) choose,
   `⌘↓`, `⌘O` or a double click open, `⌘↑` the enclosing folder, Space or `⌘Y` Quick Look, `/` or `⌘F` search, `⎋`
   closes Quick Look or the search, `⌃⌥⌘1` to `4` sort by a column (again reverses it), `⇧⌘I` My Drive, `⇧⌘F` Recent,

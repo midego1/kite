@@ -15,7 +15,11 @@
 //! - **Search.** The view searches the cache itself; the task asks the server for the person's own files that match
 //!   (`q=`, as the web does) and keeps them as the place `search`, so the next local search finds them too.
 //! - **Downloaded files** are recorded here (the view downloads them, `drive::download`): the cache keeps the most
-//!   recently opened within [`CACHE_LIMIT`] bytes and deletes the rest from disk.
+//!   recently opened within [`CACHE_LIMIT`] bytes and deletes the rest from disk. Folders are kept the same way:
+//!   the [`FOLDERS_KEPT`] checked last.
+//! - **Gone from this sign-in.** When the session stops offering Drive (`drive:read` taken back, the module turned
+//!   off) or the server refuses the scope, the engine has the task forget it: the downloads into the account's Drive
+//!   cache are stopped, the folder is deleted and Drive's tables are emptied, so nothing of it stays readable here.
 //!
 //! The view tells it what it needs with commands ([`open`], [`visible`], [`search`], [`cached`], [`opened`]); it
 //! answers with `SyncEvent::DomainChanged("drive")` after every write.
@@ -43,6 +47,10 @@ const SLACK: i64 = 5;
 pub const CACHE_LIMIT: i64 = 2_000_000_000;
 /// The most pages a place is fetched in (100,000 rows): a longer folder is shown as far as that.
 const MAX_PAGES: usize = 200;
+/// The folders kept in the cache, checked last first; older ones are fetched again when opened.
+pub const FOLDERS_KEPT: usize = 100;
+/// How long forgetting Drive waits for its downloads to stop (each stops at its next write).
+const DOWNLOADS_STOP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The view shows `place` now: check it.
 pub fn open(place: &Place) -> Value {
@@ -107,6 +115,11 @@ struct Fetch {
 /// The task.
 #[derive(Default)]
 pub struct DriveSync {
+	/// The account's Drive cache folder ([`crate::paths::drive_cache`]): downloads are deleted only inside it.
+	cache: Option<PathBuf>,
+	/// Forgotten (the module left this sign-in) and not offered again since: a download that finishes meanwhile is
+	/// deleted, not recorded.
+	forgotten: bool,
 	/// The place the view shows.
 	place: Option<Place>,
 	/// Drive is on screen.
@@ -129,6 +142,38 @@ impl DomainSync for DriveSync {
 
 	fn scope_prefix(&self) -> &'static str {
 		SCOPE_PREFIX
+	}
+
+	fn available(&self, client: &JmapClient) -> bool {
+		offered(client)
+	}
+
+	fn forget(&mut self, context: &mut DomainContext<'_>) -> Outcome<()> {
+		if let Some(cache) = self.cache.clone() {
+			// Downloads write there off the engine's thread: stopped first, and kept out until the folder is gone.
+			if !super::download::stop_downloads(&cache, DOWNLOADS_STOP) {
+				eprintln!("kite-drive: a download did not stop in time; its file is deleted when it ends");
+			}
+			match std::fs::remove_dir_all(&cache) {
+				Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+					eprintln!("kite-drive: deleting the downloaded files failed: {error}");
+				}
+				_ => {}
+			}
+			super::download::reopen_downloads(&cache);
+		}
+		let transaction = context.db.unchecked_transaction()?;
+		store::clear(&transaction)?;
+		transaction.commit()?;
+		*self = DriveSync {
+			cache: self.cache.take(),
+			forgotten: true,
+			shown: self.shown,
+			live: self.live,
+			..DriveSync::default()
+		};
+		(context.notify)(SyncEvent::DomainChanged(NAME));
+		Ok(())
 	}
 
 	fn handle(&mut self, command: Value, context: &mut DomainContext<'_>) -> Outcome<()> {
@@ -187,6 +232,11 @@ impl DomainSync for DriveSync {
 		if let (Some(item), Some(etag), Some(path), Some(bytes)) =
 			(cached["item"].as_str(), cached["etag"].as_str(), cached["path"].as_str(), cached["bytes"].as_i64())
 		{
+			if self.forgotten {
+				// It finished after Drive was forgotten: it goes too.
+				remove_cached(self.cache.as_deref(), Path::new(path));
+				return Ok(());
+			}
 			let file = CachedFile {
 				item_id: item.to_string(),
 				etag: etag.to_string(),
@@ -197,7 +247,7 @@ impl DomainSync for DriveSync {
 			let transaction = context.db.unchecked_transaction()?;
 			store::record_file(&transaction, &file, CACHE_LIMIT)?;
 			transaction.commit()?;
-			delete_let_go(context)?;
+			self.delete_let_go(context)?;
 			(context.notify)(SyncEvent::DomainChanged(NAME));
 		}
 		Ok(())
@@ -206,12 +256,13 @@ impl DomainSync for DriveSync {
 	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool> {
 		if context.due {
 			// Deletions from disk that failed before (no network needed).
-			delete_let_go(context)?;
+			self.delete_let_go(context)?;
 		}
 		let Some(client) = context.client else { return Ok(false) };
 		if !offered(client) {
 			return Ok(false);
 		}
+		self.forgotten = false;
 		// Work that fails for a while (the network, a 5xx, a 429) is put back for the engine's next try, after its
 		// back-off; a listing cut short starts over at its first page.
 		if let Some(place) = self.fetch.as_ref().map(|fetch| fetch.place.clone()) {
@@ -255,21 +306,12 @@ impl DomainSync for DriveSync {
 	}
 }
 
-/// Deletes the downloaded files the cache let go of ([`store::files_to_delete`]); one that cannot be deleted now
-/// stays listed for the next try.
-fn delete_let_go(context: &DomainContext<'_>) -> Outcome<()> {
-	for path in store::files_to_delete(context.db)? {
-		if remove_cached(&path) {
-			store::file_deleted(context.db, &path)?;
-		}
-	}
-	Ok(())
-}
-
-/// Deletes a downloaded file the cache let go of: only a file in a `drive` folder of the caches. True when it is
-/// off the disk (or was never one of the cache's to delete).
-fn remove_cached(path: &Path) -> bool {
-	let in_cache = path.components().any(|part| part.as_os_str() == "drive");
+/// Deletes a downloaded file the cache let go of: only a file inside `cache`, the account's Drive cache folder (a
+/// path that leaves it with `..` is not). True when it is off the disk (or was never one of the cache's to delete).
+fn remove_cached(cache: Option<&Path>, path: &Path) -> bool {
+	let in_cache = cache.is_some_and(|cache| {
+		path.starts_with(cache) && !path.components().any(|part| part == std::path::Component::ParentDir)
+	});
 	if !in_cache {
 		return true;
 	}
@@ -317,6 +359,22 @@ fn page_of(answer: &Value) -> Outcome<Page> {
 }
 
 impl DriveSync {
+	/// The task for an account whose Drive cache folder is `cache` (None: no folder, so nothing is deleted from disk).
+	pub fn new(cache: Option<PathBuf>) -> DriveSync {
+		DriveSync { cache, ..DriveSync::default() }
+	}
+
+	/// Deletes the downloaded files the cache let go of ([`store::files_to_delete`]); one that cannot be deleted now
+	/// stays listed for the next try.
+	fn delete_let_go(&self, context: &DomainContext<'_>) -> Outcome<()> {
+		for path in store::files_to_delete(context.db)? {
+			if remove_cached(self.cache.as_deref(), &path) {
+				store::file_deleted(context.db, &path)?;
+			}
+		}
+		Ok(())
+	}
+
 	fn want(&mut self, place: Place) {
 		if let Some(fetch) = self.fetch.as_mut().filter(|fetch| fetch.place == place) {
 			fetch.again = true;
@@ -440,6 +498,9 @@ impl DriveSync {
 			PlaceHead { etag: fetch.etag.as_deref(), now: context.now, complete, path: &fetch.path, role: &fetch.role };
 		let transaction = context.db.unchecked_transaction()?;
 		store::write_place(&transaction, &fetch.place, &head, position, items)?;
+		if position == 0 {
+			store::evict_folders(&transaction, &fetch.place, FOLDERS_KEPT)?;
+		}
 		transaction.commit()?;
 		(context.notify)(SyncEvent::DomainChanged(NAME));
 		Ok(())
@@ -465,6 +526,30 @@ impl DriveSync {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// Review of #618 at 7047f144, finding 3: only files inside the account's Drive cache are deleted, not any
+	/// path with a folder named `drive` in it, nor one that leaves the cache with `..`.
+	#[test]
+	fn only_files_in_the_cache_are_deleted() {
+		let scratch = crate::drive::testing::Scratch::new("remove-cached");
+		let cache = scratch.0.join("caches").join("drive");
+		let write = |path: &Path| {
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(path, b"x").unwrap();
+		};
+		let outside = scratch.0.join("Documents").join("drive").join("Keep.txt");
+		let escaping = cache.join("..").join("Keep.txt");
+		let inside = cache.join("f1").join("Old.txt");
+		for path in [&outside, &escaping, &inside] {
+			write(path);
+		}
+		assert!(remove_cached(Some(&cache), &outside), "not the cache's: dropped from the list, left on disk");
+		assert!(remove_cached(Some(&cache), &escaping));
+		assert!(remove_cached(None, &inside), "no cache folder known: nothing deleted");
+		assert!(outside.exists() && escaping.exists() && inside.exists());
+		assert!(remove_cached(Some(&cache), &inside));
+		assert!(!inside.exists() && !cache.join("f1").exists(), "the file and its empty folder");
+	}
 
 	#[test]
 	fn the_capability_is_the_one_the_session_lists() {

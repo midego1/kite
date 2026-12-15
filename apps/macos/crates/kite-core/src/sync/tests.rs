@@ -2721,6 +2721,10 @@ struct Drive {
 	revision: u64,
 	/// A list request whose URL holds this is answered 503 once.
 	fail_once: Option<String>,
+	/// The session names Drive (the module on, `drive:read` granted); off, the lists answer 404.
+	offered: bool,
+	/// The lists answer 403 for a missing `drive:read`.
+	refused: bool,
 }
 
 fn drive_item(id: &str, kind: &str, name: &str, parent: Option<&str>, minute: u32) -> Value {
@@ -2730,10 +2734,11 @@ fn drive_item(id: &str, kind: &str, name: &str, parent: Option<&str>, minute: u3
 }
 
 fn serve_drive(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Drive>> {
-	let drive = Arc::new(Mutex::new(Drive::default()));
+	let drive = Arc::new(Mutex::new(Drive { offered, ..Drive::default() }));
+	let shared = drive.clone();
 	transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
 		let mut document = session();
-		if offered {
+		if shared.lock().unwrap().offered {
 			document["capabilities"][crate::jmap::KITE_APP] = json!({ "modules": ["drive"] });
 		}
 		Ok(answer(200, document))
@@ -2741,6 +2746,12 @@ fn serve_drive(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Drive>> {
 	let shared = drive.clone();
 	transport.on(Method::Get, &format!("{ORIGIN}{}", crate::drive::ITEMS_PATH), move |request| {
 		let mut drive = shared.lock().unwrap();
+		if drive.refused {
+			return Ok(answer(403, json!({ "error": "insufficient_scope", "scope": "drive:read" })));
+		}
+		if !drive.offered {
+			return Ok(answer(404, json!({ "error": "Not found" })));
+		}
 		if drive.fail_once.as_ref().is_some_and(|part| request.url.contains(part.as_str())) {
 			drive.fail_once = None;
 			return Ok(answer(503, json!({ "error": "Try again" })));
@@ -2880,6 +2891,62 @@ fn drive_revalidates_the_place_on_screen() {
 	let search = drive_requests(&setup).pop().unwrap();
 	assert!(search.url.contains("q=plan"), "{}", search.url);
 	assert_eq!(drive_ids(&setup.engine, &Place::Search), ["plan"]);
+}
+
+/// Review of #618 at 7047f144, finding 1: when the session stops offering Drive (`drive:read` taken back, the module
+/// turned off) or the server refuses the scope, the module is hidden and everything Drive kept is wiped: its tables,
+/// the usage and the downloaded files, also one that finishes afterwards.
+#[test]
+fn drive_is_wiped_when_it_leaves_the_sign_in() {
+	use crate::drive::sync::{self as drive_sync, DriveSync};
+	use crate::drive::{Place, View};
+
+	for refused in [false, true] {
+		let name = if refused { "drive-refused" } else { "drive-gone" };
+		let caches = std::env::temp_dir().join(format!("kite-sync-{name}-{}", std::process::id())).join("caches");
+		let cache = caches.join("drive");
+		let mut setup = setup_with(name, standard_mail(), vec![Box::new(DriveSync::new(Some(cache.clone())))]);
+		let drive = serve_drive(&setup.transport, true);
+		drive.lock().unwrap().items.push((None, drive_item("plan", "file", "Plan.txt", None, 1)));
+		let mine = Place::View(View::Mine);
+		drive_command(&mut setup, drive_sync::open(&mine));
+		assert_eq!(drive_ids(&setup.engine, &mine), ["plan"]);
+		let file = cache.join("plan").join("Plan.txt");
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		std::fs::write(&file, b"secret").unwrap();
+		drive_command(&mut setup, drive_sync::cached("plan", "\"e\"", &file, 6));
+		let files = |setup: &Setup| -> i64 {
+			setup.engine.store().conn.query_row("SELECT count(*) FROM drive_file", [], |row| row.get(0)).unwrap()
+		};
+		assert_eq!(files(&setup), 1);
+
+		{
+			let mut server = drive.lock().unwrap();
+			if refused {
+				server.refused = true;
+			} else {
+				server.offered = false;
+			}
+		}
+		drive_command(&mut setup, drive_sync::refresh());
+		run_until_idle(&mut setup.engine);
+		assert!(setup.events.lock().unwrap().contains(&SyncEvent::ModuleHidden("drive")), "refused: {refused}");
+		let db = &setup.engine.store().conn;
+		assert!(crate::drive::store::listing(db, &mine).unwrap().is_none(), "the places go");
+		assert!(crate::drive::store::item(db, "plan").unwrap().is_none(), "and their items");
+		assert_eq!(crate::drive::store::usage(db).unwrap(), None, "and the usage");
+		assert_eq!(files(&setup), 0, "and the downloaded files' rows");
+		assert!(!cache.exists(), "the downloaded files are deleted");
+
+		// A download that ends after that is deleted, not kept.
+		let late = cache.join("late").join("Late.txt");
+		std::fs::create_dir_all(late.parent().unwrap()).unwrap();
+		std::fs::write(&late, b"late").unwrap();
+		drive_command(&mut setup, drive_sync::cached("late", "\"l\"", &late, 4));
+		assert!(!late.exists());
+		assert_eq!(files(&setup), 0);
+		let _ = std::fs::remove_dir_all(&caches);
+	}
 }
 
 #[test]

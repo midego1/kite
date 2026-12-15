@@ -75,7 +75,7 @@ impl Account {
 			credentials,
 			poll_interval: sync::POLL_INTERVAL,
 			offline,
-			domains: crate::modules::domain_syncs(),
+			domains: crate::modules::domain_syncs(&record.id),
 		};
 		let sync = sync::spawn(
 			config,

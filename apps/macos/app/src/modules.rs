@@ -33,6 +33,9 @@ use kite_core::account::{AccountRecord, Credentials};
 use kite_core::store::Store;
 use kite_core::sync::{DomainSync, SyncCommand};
 
+/// Makes a module's sync task for the account with this id.
+pub type MakeSync = fn(&str) -> Box<dyn DomainSync>;
+
 /// One module.
 pub struct Module {
 	/// Stable (`calendar`, `drive`): the section's id, its sync task's name, its outbox kinds' prefix, its view's key
@@ -45,7 +48,7 @@ pub struct Module {
 	/// Builds its view the first time it is chosen.
 	pub open: fn(&ModuleHost, &mut Window, &mut App) -> AnyView,
 	/// Its sync, run on the account's engine.
-	pub sync: Option<fn() -> Box<dyn DomainSync>>,
+	pub sync: Option<MakeSync>,
 	/// The rail's count, read from the account's cache off the UI thread (None: no count, or not readable yet).
 	pub count: Option<fn(&Store) -> Option<i64>>,
 	/// Whether this run registers it at all (the example asks for an explicit flag).
@@ -102,7 +105,7 @@ const CALENDAR: Module = Module {
 	title: "Calendar",
 	capability: Some(kite_core::calendar::sync::CAPABILITY),
 	open: crate::calendar_view::open,
-	sync: Some(|| Box::new(kite_core::calendar::sync::CalendarSync::default())),
+	sync: Some(|_| Box::new(kite_core::calendar::sync::CalendarSync::default())),
 	count: Some(|store| {
 		let now = kite_core::dates::now() * 1000;
 		kite_core::calendar::store::left_today(&store.conn, kite_core::calendar::Zone::system(), now).ok()
@@ -118,7 +121,7 @@ const DRIVE: Module = Module {
 	title: "Drive",
 	capability: Some(kite_core::drive::CAPABILITY),
 	open: crate::drive_view::open,
-	sync: Some(|| Box::new(kite_core::drive::sync::DriveSync::default())),
+	sync: Some(|account| Box::new(kite_core::drive::sync::DriveSync::new(kite_core::paths::drive_cache(account)))),
 	count: None,
 	registered: || true,
 	background: None,
@@ -133,7 +136,7 @@ pub static MODULES: &[Module] = &[
 		title: "Voorbeeld",
 		capability: None,
 		open: crate::example_view::open,
-		sync: Some(|| Box::new(kite_core::example::ExampleSync)),
+		sync: Some(|_| Box::new(kite_core::example::ExampleSync)),
 		count: Some(|store| kite_core::example::count(&store.conn).ok()),
 		registered: || std::env::var("KITE_EXAMPLE_MODULE").as_deref() == Ok("1"),
 		background: None,
@@ -163,10 +166,11 @@ pub fn find(id: &str) -> Option<&'static Module> {
 	registered().find(|module| module.id == id)
 }
 
-/// Every module's sync task for a new engine. A task checks the session's capabilities itself
-/// (`context.client.session.capabilities`), since the engine starts before the first session is read.
-pub fn domain_syncs() -> Vec<Box<dyn DomainSync>> {
-	registered().filter_map(|module| module.sync.map(|make| make())).collect()
+/// Every module's sync task for a new engine of the account `account` (its id). A task checks the session's
+/// capabilities itself (`context.client.session.capabilities`), since the engine starts before the first session is
+/// read.
+pub fn domain_syncs(account: &str) -> Vec<Box<dyn DomainSync>> {
+	registered().filter_map(|module| module.sync.map(|make| make(account))).collect()
 }
 
 /// Every module's work of its own for an account that starts running, kept until it stops.

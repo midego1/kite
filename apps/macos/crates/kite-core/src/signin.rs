@@ -137,11 +137,11 @@ pub fn forget(
 	wipe(&*secrets, record)
 }
 
-/// The tokens and the folder, each tried.
 /// How long sign-out waits for the account's Drive downloads to stop (one read of a stalled connection ends within
 /// a minute; a running one stops at its next write).
 const DOWNLOADS_STOP: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The tokens and the folder, each tried.
 fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOutError> {
 	let keychain = secrets.delete(&record.secret_account()).map(|_| ()).map_err(SignOutError::Keychain);
 	// The account's folder, then its caches (Drive's downloads), which live in the caches folder instead.

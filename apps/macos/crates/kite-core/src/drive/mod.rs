@@ -8,6 +8,7 @@
 //! - [`download`]: a file's bytes into the account's cache folder, resumed with `Range`.
 
 pub mod download;
+pub mod risk;
 pub mod sort;
 pub mod store;
 pub mod sync;

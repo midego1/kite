@@ -11,6 +11,8 @@
 //! - **Redirected.** For a large file Kite answers a fresh download with a 302 to a presigned URL on the store. That
 //!   one is followed *without* the token: the store is another host.
 //! - **Recorded.** The caller tells the sync task ([`super::sync::cached`]), which keeps the cache within its limit.
+//! - **Quarantined.** A finished file carries `com.apple.quarantine` ([`quarantine`]), as a browser's downloads do,
+//!   so Gatekeeper checks what someone shared before it runs (the app is not sandboxed, so macOS adds none itself).
 //!
 //! - **One writer a part.** A download waits until no other is writing its part (a cancelled one still finishing
 //!   its last write), and [`stop_downloads`] stops an account's downloads and waits for them before its caches are
@@ -92,10 +94,30 @@ pub struct Progress {
 	pub cancel: AtomicBool,
 }
 
-/// A file name that stays one name in one folder: no slashes, no NUL, not hidden, at most 200 bytes.
+/// Characters that reorder or hide text without showing: the bidi marks, embeddings, overrides and isolates
+/// (U+202E makes `invoice\u{202E}fdp.exe` read as `invoiceexe.pdf`), and the invisible joiners and spaces that can
+/// split an extension. The zero-width (non-)joiners stay: Persian and Indic names need them.
+fn is_hidden(c: char) -> bool {
+	matches!(
+		c,
+		'\u{061C}'
+			| '\u{180E}' | '\u{200B}'
+			| '\u{200E}' | '\u{200F}'
+			| '\u{202A}'..='\u{202E}'
+			| '\u{2060}'..='\u{2064}'
+			| '\u{2066}'..='\u{2069}'
+			| '\u{FEFF}'
+	)
+}
+
+/// A file name that stays one name in one folder and reads as what it is: no slashes, no NUL, no bidi or other
+/// hidden characters (dropped), not hidden, at most 200 bytes.
 pub fn safe_name(name: &str) -> String {
-	let cleaned: String =
-		name.chars().map(|c| if matches!(c, '/' | '\\' | '\0' | ':') || c.is_control() { '_' } else { c }).collect();
+	let cleaned: String = name
+		.chars()
+		.filter(|c| !is_hidden(*c))
+		.map(|c| if matches!(c, '/' | '\\' | '\0' | ':') || c.is_control() { '_' } else { c })
+		.collect();
 	let trimmed = cleaned.trim().trim_start_matches('.');
 	let mut out = String::new();
 	for c in trimmed.chars() {
@@ -219,27 +241,47 @@ struct Sink<'a> {
 	file: Option<File>,
 	progress: &'a Progress,
 	stop: &'a AtomicBool,
+	/// Why the part could not be written (a full disk, a folder not writable), kept so the download says so rather
+	/// than blaming the network the transport reports the failed write as.
+	disk: Option<std::io::Error>,
 }
 
 impl<'a> Sink<'a> {
 	fn new(part: &'a Path, offset: u64, progress: &'a Progress, stop: &'a AtomicBool) -> Sink<'a> {
-		Sink { part, offset, file: None, progress, stop }
+		Sink { part, offset, file: None, progress, stop, disk: None }
+	}
+
+	/// Notes a failed write to the part and passes it on.
+	fn disk<T>(&mut self, result: std::io::Result<T>) -> std::io::Result<T> {
+		result.inspect_err(|error| {
+			self.disk = Some(std::io::Error::new(error.kind(), error.to_string()));
+		})
+	}
+
+	/// What a request that wrote here came to: a failure while writing the part is a disk error, whatever the
+	/// transport called it.
+	fn settle(&mut self, result: Result<Response, DownloadError>) -> Result<Response, DownloadError> {
+		match (result, self.disk.take()) {
+			(Err(_), Some(error)) => Err(DownloadError::Disk(error)),
+			(result, _) => result,
+		}
 	}
 }
 
 impl DownloadSink for Sink<'_> {
 	fn begin(&mut self, head: &Response) -> std::io::Result<()> {
-		self.file = match head.status {
+		let opened = match head.status {
 			206 if range_start(head) == Some(self.offset) => {
 				self.progress.received.store(self.offset, Ordering::Relaxed);
-				Some(OpenOptions::new().create(true).append(true).open(self.part)?)
+				OpenOptions::new().create(true).append(true).open(self.part).map(Some)
 			}
-			206 => None,
+			206 => Ok(None),
 			_ => {
 				self.progress.received.store(0, Ordering::Relaxed);
-				Some(File::create(self.part)?)
+				File::create(self.part).map(Some)
 			}
 		};
+		self.file = self.disk(opened)?;
 		Ok(())
 	}
 }
@@ -250,14 +292,55 @@ impl Write for Sink<'_> {
 			return Err(std::io::Error::other("cancelled"));
 		}
 		let Some(file) = self.file.as_mut() else { return Ok(bytes.len()) };
-		let written = file.write(bytes)?;
+		let written = file.write(bytes);
+		let written = self.disk(written)?;
 		self.progress.received.fetch_add(written as u64, Ordering::Relaxed);
 		Ok(written)
 	}
 
 	fn flush(&mut self) -> std::io::Result<()> {
-		self.file.as_mut().map_or(Ok(()), File::flush)
+		let flushed = self.file.as_mut().map_or(Ok(()), File::flush);
+		self.disk(flushed)
 	}
+}
+
+/// The `com.apple.quarantine` value of a file Kite downloaded now: "downloaded, not yet approved", the time, the
+/// agent.
+pub fn quarantine_value(now: SystemTime) -> String {
+	let seconds = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+	format!("0081;{seconds:08x};Kite;")
+}
+
+/// Marks a downloaded file as from the internet, as a browser does, so Gatekeeper checks it before it runs (an app,
+/// an installer, a script, a `.terminal` or `.fileloc` that someone shared). A file already marked keeps its mark:
+/// one the person approved stays approved. Nothing on other systems.
+#[cfg(target_os = "macos")]
+pub fn quarantine(path: &Path) -> std::io::Result<()> {
+	use std::os::unix::ffi::OsStrExt;
+	let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+	let name = c"com.apple.quarantine";
+	// SAFETY: both strings are NUL-terminated; a null buffer of size 0 only asks whether the attribute is there.
+	let held =
+		unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) };
+	if held >= 0 {
+		return Ok(());
+	}
+	let error = std::io::Error::last_os_error();
+	if error.raw_os_error() != Some(libc::ENOATTR) {
+		return Err(error);
+	}
+	let value = quarantine_value(SystemTime::now());
+	// SAFETY: the value is `value.len()` readable bytes; the strings are NUL-terminated.
+	let set = unsafe {
+		libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW)
+	};
+	if set == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// Marks a downloaded file as from the internet (macOS only).
+#[cfg(not(target_os = "macos"))]
+pub fn quarantine(_path: &Path) -> std::io::Result<()> {
+	Ok(())
 }
 
 /// Deletes the parts in `cache` other than `keep` and those other downloads write that are older than [`PART_MAX_AGE`] or past [`PART_LIMIT`]
@@ -332,7 +415,8 @@ impl Downloader {
 					request
 				}
 			};
-			let response = self.authorized(&build, &mut sink).map_err(failed)?;
+			let response = self.authorized(&build, &mut sink);
+			let response = sink.settle(response).map_err(failed)?;
 			// The tag the file is kept under is Drive's: a store's own ETag (after a redirect) is another validator,
 			// which no listing would ever match, so the copy would never count as current.
 			let mut drive_tag = response.header("etag").map(str::to_string);
@@ -343,7 +427,8 @@ impl Downloader {
 					// names no tag, so the file keeps the one of the version asked for.
 					drive_tag = drive_tag.or_else(|| Some(etag.clone()));
 					let mut sink = Sink::new(&part, 0, progress, stop);
-					let stored = self.presigned(&location, &mut sink).map_err(failed)?;
+					let stored = self.presigned(&location, &mut sink);
+					let stored = sink.settle(stored).map_err(failed)?;
 					// The answer's status is what counts below; its validator is not Drive's.
 					Response { headers: Vec::new(), ..stored }
 				}
@@ -382,6 +467,7 @@ impl Downloader {
 			}
 			let bytes = std::fs::metadata(&part).map_err(DownloadError::Disk)?.len() as i64;
 			let tag = drive_tag.unwrap_or(etag);
+			quarantine(&part).map_err(DownloadError::Disk)?;
 			std::fs::rename(&part, &target).map_err(DownloadError::Disk)?;
 			return Ok(Downloaded { path: target, etag: tag, bytes });
 		}
@@ -532,6 +618,165 @@ mod tests {
 		let long = format!("{}.pdf", "x".repeat(300));
 		let cut = safe_name(&long);
 		assert!(cut.len() <= 200 && cut.ends_with(".pdf"), "{cut}");
+	}
+
+	/// Review of #618 at 7047f144, finding 4: bidi and other invisible characters are dropped from file names, so a
+	/// name cannot read as another type in Finder.
+	#[test]
+	fn names_lose_their_hidden_characters() {
+		assert_eq!(safe_name("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+		assert_eq!(safe_name("a\u{2066}b\u{2069}\u{200F}\u{FEFF}\u{200B}.pdf"), "ab.pdf");
+		assert_eq!(safe_name("\u{202E}.hidden"), "hidden");
+		assert_eq!(safe_name("می\u{200C}خواهم.txt"), "می\u{200C}خواهم.txt", "a joiner a script needs stays");
+	}
+
+	/// A transport that streams a body in two writes and runs `between` after the first (a real download's chunks).
+	struct Chunked<F: Fn() + Send + Sync> {
+		between: F,
+	}
+
+	impl<F: Fn() + Send + Sync> Transport for Chunked<F> {
+		fn send(&self, _: Request) -> Result<Response, HttpError> {
+			unreachable!("downloads only")
+		}
+
+		fn download(&self, _: Request, sink: &mut dyn DownloadSink) -> Result<Response, HttpError> {
+			let head = bytes(200, &[("etag", "\"v1\"")], b"");
+			sink.begin(&head).map_err(|error| HttpError::Body(error.to_string()))?;
+			sink.write_all(b"01234").map_err(|error| HttpError::Body(error.to_string()))?;
+			(self.between)();
+			sink.write_all(b"56789").map_err(|error| HttpError::Body(error.to_string()))?;
+			Ok(head)
+		}
+	}
+
+	/// Review of #618 at 7047f144: a download cancelled in the middle of its body stops writing, keeps what it has
+	/// as its part for next time and leaves no finished file.
+	#[test]
+	fn a_download_cancelled_mid_stream_keeps_its_part() {
+		let scratch = Scratch::new("cancel");
+		let item = item();
+		let progress = Arc::new(Progress::default());
+		let cancel = progress.clone();
+		let downloader = Downloader {
+			origin: "https://kite.example".into(),
+			credentials: Arc::new(StaticCredentials("tok".into())),
+			transport: Arc::new(Chunked { between: move || cancel.cancel.store(true, Ordering::Relaxed) }),
+		};
+		assert!(matches!(downloader.fetch(&scratch.0, &item, &progress), Err(DownloadError::Cancelled)));
+		assert_eq!(std::fs::read(part_path(&scratch.0, &item)).unwrap(), b"01234");
+		assert!(!file_path(&scratch.0, &item).exists());
+	}
+
+	/// Credentials whose first token the server refuses and whose refresh gives a fresh one.
+	struct Refreshing(std::sync::atomic::AtomicUsize);
+
+	impl Credentials for Refreshing {
+		fn access_token(&self) -> Result<String, AuthError> {
+			Ok("old".into())
+		}
+
+		fn refresh_after_rejection(&self, rejected: &str) -> Result<String, AuthError> {
+			assert_eq!(rejected, "old");
+			self.0.fetch_add(1, Ordering::Relaxed);
+			Ok("new".into())
+		}
+
+		fn scopes(&self) -> Vec<String> {
+			Vec::new()
+		}
+	}
+
+	/// Review of #618 at 7047f144: a 401 refreshes the token once and the download goes on with the new one; the
+	/// refused answer writes nothing into the part.
+	#[test]
+	fn a_refused_token_is_refreshed_once_during_a_download() {
+		let scratch = Scratch::new("refresh");
+		let server = Arc::new(FakeTransport::default());
+		server.on(Method::Get, CONTENT, |request| {
+			let bearer =
+				request.headers.iter().find(|(name, _)| name == "Authorization").map(|(_, value)| value.clone());
+			Ok(match bearer.as_deref() {
+				Some("Bearer new") => bytes(200, &[("etag", "\"v1\"")], b"0123456789"),
+				_ => bytes(401, &[], b"{\"error\":\"expired\"}"),
+			})
+		});
+		let credentials = Arc::new(Refreshing(Default::default()));
+		let downloader = Downloader {
+			origin: "https://kite.example".into(),
+			credentials: credentials.clone(),
+			transport: server.clone(),
+		};
+		let done = downloader.fetch(&scratch.0, &item(), &Progress::default()).unwrap();
+		assert_eq!(std::fs::read(&done.path).unwrap(), b"0123456789");
+		assert_eq!(credentials.0.load(Ordering::Relaxed), 1);
+		assert_eq!(server.requests_to(CONTENT).len(), 2);
+	}
+
+	/// Review of #618 at 7047f144, finding 5: a part that cannot be written is a disk error, not a network one.
+	#[test]
+	fn a_part_that_cannot_be_written_is_a_disk_error() {
+		let scratch = Scratch::new("disk");
+		let server = Arc::new(FakeTransport::default());
+		let item = item();
+		server.on(Method::Get, CONTENT, |_| Ok(bytes(200, &[("etag", "\"v1\"")], b"0123456789")));
+		// Something that is not a file where the part goes: opening it fails as a full disk would.
+		std::fs::create_dir_all(part_path(&scratch.0, &item)).unwrap();
+		let failed = downloader(&server).fetch(&scratch.0, &item, &Progress::default());
+		assert!(matches!(failed, Err(DownloadError::Disk(_))), "{failed:?}");
+	}
+
+	/// Review of #618 at 7047f144, finding 2: a downloaded file is marked as from the internet, so Gatekeeper checks
+	/// it, and a mark already there (one the person approved) is kept.
+	#[test]
+	fn downloads_are_quarantined() {
+		let value = quarantine_value(SystemTime::UNIX_EPOCH + Duration::from_secs(0x6000_0000));
+		assert_eq!(value, "0081;60000000;Kite;");
+		#[cfg(target_os = "macos")]
+		{
+			use std::os::unix::ffi::OsStrExt;
+			let read = |path: &Path| -> Option<String> {
+				let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+				let mut buffer = [0u8; 256];
+				// SAFETY: the buffer is 256 writable bytes; the strings are NUL-terminated.
+				let size = unsafe {
+					libc::getxattr(
+						path.as_ptr(),
+						c"com.apple.quarantine".as_ptr(),
+						buffer.as_mut_ptr().cast(),
+						buffer.len(),
+						0,
+						libc::XATTR_NOFOLLOW,
+					)
+				};
+				(size >= 0).then(|| String::from_utf8_lossy(&buffer[..size as usize]).into_owned())
+			};
+			let scratch = Scratch::new("quarantine");
+			let server = Arc::new(FakeTransport::default());
+			server.on(Method::Get, CONTENT, |_| Ok(bytes(200, &[("etag", "\"v1\"")], b"0123456789")));
+			let done = downloader(&server).fetch(&scratch.0, &item(), &Progress::default()).unwrap();
+			let mark = read(&done.path).expect("marked");
+			assert!(mark.starts_with("0081;") && mark.ends_with(";Kite;"), "{mark}");
+			let approved = scratch.0.join("approved");
+			std::fs::write(&approved, b"x").unwrap();
+			quarantine(&approved).unwrap();
+			let path = std::ffi::CString::new(approved.as_os_str().as_bytes()).unwrap();
+			let value = b"00c1;60000000;Kite;";
+			// SAFETY: the value is its length in readable bytes; the strings are NUL-terminated.
+			let set = unsafe {
+				libc::setxattr(
+					path.as_ptr(),
+					c"com.apple.quarantine".as_ptr(),
+					value.as_ptr().cast(),
+					value.len(),
+					0,
+					libc::XATTR_NOFOLLOW,
+				)
+			};
+			assert_eq!(set, 0);
+			quarantine(&approved).unwrap();
+			assert_eq!(read(&approved).as_deref(), Some("00c1;60000000;Kite;"), "an approval stays");
+		}
 	}
 
 	#[test]

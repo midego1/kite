@@ -188,10 +188,34 @@ pub fn remove_place(db: &Connection, place: &Place) -> rusqlite::Result<()> {
 	remove_orphans(db)
 }
 
-/// Forgets every place but the four views' (a sign-in of another person into the same cache never happens: an
-/// account is one person; this is for a module turned off).
+/// Forgets everything Drive keeps in the database: the places, their items, the usage and the downloaded files'
+/// rows (also those still to be deleted). For a module gone from this sign-in (its scope refused, or the session no
+/// longer offers it): what it held must not stay readable on this Mac. The files themselves are the caller's to
+/// delete (the sync task deletes the whole cache folder). Call it inside a transaction.
 pub fn clear(db: &Connection) -> rusqlite::Result<()> {
-	db.execute_batch("DELETE FROM drive_listing; DELETE FROM drive_item;")
+	db.execute_batch(
+		"DELETE FROM drive_entry; DELETE FROM drive_listing; DELETE FROM drive_item; DELETE FROM drive_file;
+		 DELETE FROM drive_file_gone;",
+	)?;
+	db.execute("DELETE FROM sync_state WHERE name = ?1", params![USAGE_ROW])?;
+	Ok(())
+}
+
+/// Forgets the folders checked longest ago beyond the newest `keep` (a 304 counts as a check), except `current`, and
+/// the items no place lists any more: the cache keeps what the view showed lately, not every folder ever opened.
+/// The four views and the search are never forgotten here.
+pub fn evict_folders(db: &Connection, current: &Place, keep: usize) -> rusqlite::Result<()> {
+	let evicted = db.execute(
+		"DELETE FROM drive_listing WHERE place LIKE 'folder:%' AND place <> ?1 AND place NOT IN (
+		   SELECT place FROM drive_listing WHERE place LIKE 'folder:%' AND place <> ?1
+		   ORDER BY fetched_at DESC, place LIMIT ?2)",
+		params![current.key(), keep as i64],
+	)?;
+	if evicted > 0 {
+		db.execute("DELETE FROM drive_entry WHERE place NOT IN (SELECT place FROM drive_listing)", [])?;
+		remove_orphans(db)?;
+	}
+	Ok(())
 }
 
 fn remove_orphans(db: &Connection) -> rusqlite::Result<()> {
@@ -401,6 +425,60 @@ mod tests {
 		remove_place(db, &recent).unwrap();
 		assert_eq!(count(db).unwrap(), 1);
 		assert_eq!(listing_head(db, &mine).unwrap(), Some((Some("W/\"2\"".into()), true)));
+	}
+
+	/// Review of #618 at 7047f144: folders opened once are not kept for ever; the newest checked stay, as do the
+	/// views, the search and the place being written.
+	#[test]
+	fn folders_checked_longest_ago_are_let_go() {
+		let scratch = Scratch::new("evict");
+		let store = scratch.store();
+		let db = &store.conn;
+		let mine = Place::View(View::Mine);
+		write_place(db, &mine, &head(None, true), 0, &[item("top", "Top")]).unwrap();
+		for index in 0..5 {
+			let folder = Place::Folder(format!("d{index}"));
+			let at = PlaceHead { now: 10 + index, ..head(None, true) };
+			write_place(db, &folder, &at, 0, &[item(&format!("in{index}"), "In")]).unwrap();
+		}
+		// d0 is checked again (a 304): it counts as recent.
+		touch_place(db, &Place::Folder("d0".into()), 20).unwrap();
+		evict_folders(db, &Place::Folder("d1".into()), 2).unwrap();
+		let kept = |id: &str| listing(db, &Place::Folder(id.into())).unwrap().is_some();
+		assert!(kept("d0") && kept("d4") && kept("d1"), "the two checked last and the current one");
+		assert!(!kept("d2") && !kept("d3"));
+		assert!(super::item(db, "in2").unwrap().is_none(), "their items go with them");
+		assert!(super::item(db, "in1").unwrap().is_some());
+		assert!(listing(db, &mine).unwrap().is_some(), "the views stay");
+		assert_eq!(count(db).unwrap(), 4);
+	}
+
+	/// Review of #618 at 7047f144, finding 1: clearing leaves nothing of Drive in the database.
+	#[test]
+	fn clearing_forgets_every_row() {
+		let scratch = Scratch::new("clear");
+		let store = scratch.store();
+		let db = &store.conn;
+		write_place(db, &Place::View(View::Mine), &head(None, true), 0, &[item("a", "A")]).unwrap();
+		save_usage(db, Usage { used: 5, limit: Some(10) }).unwrap();
+		let file = |id: &str| CachedFile {
+			item_id: id.into(),
+			etag: "\"e\"".into(),
+			path: PathBuf::from(format!("/cache/{id}")),
+			bytes: 60,
+			opened_at: 1,
+		};
+		record_file(db, &file("a"), 100).unwrap();
+		record_file(db, &file("b"), 100).unwrap();
+		assert_eq!(files_to_delete(db).unwrap().len(), 1);
+		clear(db).unwrap();
+		assert_eq!(count(db).unwrap(), 0);
+		assert!(listing(db, &Place::View(View::Mine)).unwrap().is_none());
+		assert_eq!(usage(db).unwrap(), None);
+		assert!(current_files(db, &[item("b", "B")]).unwrap().is_empty());
+		let rows: i64 = db.query_row("SELECT count(*) FROM drive_file", [], |row| row.get(0)).unwrap();
+		assert_eq!(rows, 0);
+		assert!(files_to_delete(db).unwrap().is_empty());
 	}
 
 	#[test]

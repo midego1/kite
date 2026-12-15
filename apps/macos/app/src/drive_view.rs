@@ -9,7 +9,9 @@
 //!
 //! A file's content is downloaded when it is opened (Quick Look with Space, ⌘O or ⌘↓ in its own app, "Download
 //! To…", "Show in Finder") into the account's Drive cache (`paths::drive_cache`), with Range so a download resumes;
-//! the sync task records it and keeps the cache within its limit.
+//! the sync task records it and keeps the cache within its limit. Downloads are quarantined, and a file that can run
+//! code or hide other files (`drive::risk`, the web's rules) is shown in Finder instead of opened, so Gatekeeper and
+//! the person decide.
 //!
 //! Its commands are in the registry (`commands.rs`) under the key context [`CONTEXT`]; they reach the view through
 //! [`with_drive`] and read [`state`] for their enabled checks.
@@ -29,7 +31,7 @@ use gpui::{
 	canvas, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use kite_core::calendar::{Zone, layout};
-use kite_core::drive::download::{DownloadError, Downloaded, Downloader, Progress};
+use kite_core::drive::download::{self, DownloadError, Downloaded, Downloader, Progress};
 use kite_core::drive::sort::{self, Column, Order, Ranks};
 use kite_core::drive::store::{self, Listing};
 use kite_core::drive::{self, Crumb, Item, NAME, Place, Usage, View, sync};
@@ -863,10 +865,10 @@ impl DriveView {
 					self.watch_quick_look(started, cx);
 				} else {
 					// No Quick Look here (a platform without it): its own app instead.
-					cx.open_with_system(path);
+					self.open_downloaded(item, path, cx);
 				}
 			}
-			After::Open => cx.open_with_system(path),
+			After::Open => self.open_downloaded(item, path, cx),
 			After::Reveal => cx.reveal_path(path),
 			After::SaveTo(target) => {
 				let (source, name) = (path.to_path_buf(), item.name.clone());
@@ -875,7 +877,8 @@ impl DriveView {
 						.background_executor()
 						.spawn({
 							let target = target.clone();
-							async move { std::fs::copy(&source, &target) }
+							// The copy is from the internet too (fs::copy keeps the mark; this covers a copy that did not).
+							async move { std::fs::copy(&source, &target).and_then(|_| download::quarantine(&target)) }
 						})
 						.await;
 					this.update(cx, |view, cx| {
@@ -892,6 +895,22 @@ impl DriveView {
 		}
 		self.publish_state(cx);
 		cx.notify();
+	}
+
+	/// Opens a downloaded file in its own app, unless it can run code or hide other files ([`opening`]): that one is
+	/// shown in Finder with a word on why, where Gatekeeper checks it when the person opens it.
+	fn open_downloaded(&mut self, item: &Item, path: &Path, cx: &mut Context<Self>) {
+		// A copy downloaded before downloads were quarantined gets its mark now.
+		if let Err(error) = download::quarantine(path) {
+			eprintln!("kite-drive: marking {} as downloaded: {error}", item.id);
+		}
+		match opening(item) {
+			Ok(()) => cx.open_with_system(path),
+			Err(notice) => {
+				cx.reveal_path(path);
+				self.notice = Some(notice);
+			}
+		}
 	}
 
 	/// Records `drive_quick_look` once the panel is on screen (when `started` says since when), and keeps
@@ -1016,6 +1035,18 @@ fn url_component(text: &str) -> String {
 			other => format!("%{other:02X}"),
 		})
 		.collect()
+}
+
+/// Whether Kite opens a file in its own app: Err with the notice for one that goes to Finder instead
+/// (`drive::risk`).
+fn opening(item: &Item) -> Result<(), String> {
+	match drive::risk::risk(&item.name, &item.content_type) {
+		None => Ok(()),
+		Some(why) => Err(format!(
+			"{} is shown in Finder instead of opened, because {why}. Open it there only if you expected it.",
+			item.name
+		)),
+	}
 }
 
 fn folder_name(path: &Path) -> String {
@@ -1588,6 +1619,36 @@ mod tests {
 		assert_eq!(root_of(&folder, "view", View::Mine), View::Shared);
 		assert_eq!(root_of(&folder, "", View::Recent), View::Recent);
 		assert_eq!(root_of(&Place::View(View::Trash), "owner", View::Mine), View::Trash);
+	}
+
+	#[test]
+	fn files_that_run_code_go_to_finder() {
+		let file = |name: &str, content_type: &str| Item {
+			id: "f".into(),
+			kind: drive::Kind::File,
+			name: name.into(),
+			name_folded: name.to_lowercase(),
+			size: 1,
+			content_type: content_type.into(),
+			parent_id: None,
+			owner_id: "u".into(),
+			owner_name: "Ada".into(),
+			role: "view".into(),
+			shared: true,
+			trashed_at: None,
+			updated_at: 1,
+		};
+		assert!(opening(&file("Report.pdf", "application/pdf")).is_ok());
+		for (name, content_type) in [
+			("Run.terminal", ""),
+			("Link.fileloc", ""),
+			("Installer.pkg", ""),
+			("Tool.zip", "application/zip"),
+			("payload", "application/x-mach-binary"),
+		] {
+			let notice = opening(&file(name, content_type)).expect_err(name);
+			assert!(notice.starts_with(name) && notice.contains("Finder"), "{notice}");
+		}
 	}
 
 	#[test]

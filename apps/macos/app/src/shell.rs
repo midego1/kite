@@ -205,6 +205,8 @@ struct Running {
 	module_events: Entity<ModuleEvents>,
 	_events: Task<()>,
 	_power: Task<()>,
+	/// The modules' own work while the account runs (the Agenda's reminders).
+	_background: Vec<Task<()>>,
 }
 
 /// The cached account on screen before its engine runs (its sign-in is being resumed, or never is: the launch and
@@ -580,7 +582,9 @@ impl Shell {
 		};
 		self.hidden_modules.clear();
 		self.module_counts.clear();
-		self.running = Some(Running { account, module_events, _events: event_task, _power: power_task });
+		let background = modules::background(&account.database, cx);
+		self.running =
+			Some(Running { account, module_events, _events: event_task, _power: power_task, _background: background });
 		if let Some(id) = reopen {
 			self.show_module(id, window, cx);
 		}
@@ -634,6 +638,20 @@ impl Shell {
 						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Changed(module)));
 					}
 					self.count_modules(cx);
+				}
+				SyncEvent::ModuleShown(module) => {
+					// Offered again (turned back on, or the scope granted): the rail lists it from the session the
+					// mail view reads again.
+					self.hidden_modules.remove(module);
+					if let Some(mail) = &self.mail {
+						mail.update(cx, |mail, cx| mail.on_event(SyncEvent::Changed, cx));
+					}
+					self.count_modules(cx);
+				}
+				SyncEvent::DomainNotice(module, notice) => {
+					if let Some(running) = &self.running {
+						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Notice(module, notice)));
+					}
 				}
 				SyncEvent::ModuleHidden(module) => {
 					self.hidden_modules.insert(module);

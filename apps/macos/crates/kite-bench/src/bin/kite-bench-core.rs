@@ -15,7 +15,10 @@
 //! Then the Agenda (PLAN.md 7.6), on the seeded calendar (5,000 events, 500 series): a month grid and a week
 //! expanded and laid out from the events the app holds around them (`calendar_expand`, the read itself as the
 //! information row `calendar_read`), and 200 changed events applied as the sync task applies a page of the change
-//! log (`calendar_delta_apply`), then 200 more, so the next run starts from rows that differ again.
+//! log (`calendar_delta_apply`), each followed by the week on screen read and laid out again, as the view does once
+//! told, then 200 more, so the next run starts from rows that differ again. Last, a change saved on the server
+//! reaching the screen (`calendar_remote_change`): the realtime word handed to the Agenda's sync task, which reads
+//! the change log from an in-process server, writes it, and the week read and laid out again.
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
@@ -368,7 +371,9 @@ fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
 	let writer = Store::open(path, false).expect("open for writing");
 	let now_ms = now;
 	let rows = kite_bench::calendar::rows(now_ms);
-	for round in 0..5 * rounds {
+	// 40 samples a round (20 changes, each written back): with 30 a p95 rested on two of them, and one slow write
+	// on a busy runner's disk was enough to cross the budget.
+	for round in 0..20 * rounds {
 		let moved = kite_bench::calendar::changed(&rows, round);
 		let back: Vec<serde_json::Value> =
 			rows.iter().filter(|row| moved.iter().any(|m| m["id"] == row["id"])).cloned().collect();
@@ -377,13 +382,31 @@ fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
 			let transaction = writer.conn.unchecked_transaction().expect("transaction");
 			let written = calendar::sync::apply_changes(&transaction, batch, &[]).expect("apply");
 			transaction.commit().expect("commit");
+			let write_ms = span.elapsed_ms();
+			// The UI's part: the view is told and lays its week out from the cache again.
+			let shown = show_week(&writer, zone, today);
 			let elapsed = span.elapsed_ms();
 			writer.checkpoint().expect("checkpoint");
 			log.record(
 				Metric::CalendarDeltaApply,
 				elapsed,
-				&format!("kind=headless;events={};written={written};step={label}", batch.len()),
+				&format!(
+					"kind=headless;events={};written={written};step={label};write_ms={write_ms:.1};occurrences={shown}",
+					batch.len()
+				),
 			);
 		}
 	}
+	drop(writer);
+	kite_bench::remote::measure(path, rounds, log);
+}
+
+/// The week the Agenda opens on, read from the cache and laid out, as the view does first once told of a change
+/// (the period on screen alone; the months around it, which keep moving on instant, follow in a read of their own).
+/// Its occurrences.
+fn show_week(store: &Store, zone: Zone, today: chrono::NaiveDate) -> usize {
+	let period = Period::new(View::Week, today);
+	let (start, end) = period.range(zone);
+	let held = Arc::new(calendar::store::events_in_range(&store.conn, start, end).expect("events"));
+	Screen::build(held, zone, period).occurrences.len()
 }

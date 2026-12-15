@@ -323,8 +323,8 @@ const CALENDAR_KEYS: [&str; 12] = ["j", "j", "k", "right", "left", "m", "j", "k"
 /// [`BENCH_QUERIES`] into the search field as a person would, so every keystroke records `search_keystroke` (from
 /// the key to the frame that shows its results), clears the field between queries, then opens the command palette
 /// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), then opens the Agenda
-/// on the seeded calendar [`CALENDAR_OPENS`] times (`calendar_open`) and moves through its periods with its keys
-/// (`calendar_period`), and quits.
+/// on the seeded calendar [`CALENDAR_OPENS`] times (`calendar_open`), moves through its periods with its keys
+/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
 	cx.spawn_in(window, async move |shell, cx| {
 		let outcome = run_search_bench(&shell, cx).await;
@@ -404,8 +404,8 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 }
 
 /// The Agenda's part: opened straight from the shell (the seeded account has no session naming it, so the rail does
-/// not list it, and no engine runs: it opens from the cache), its period moved with its keys, then mail again,
-/// [`CALENDAR_OPENS`] times.
+/// not list it, and no engine runs: it opens from the cache), its period moved with its keys, an event made with the
+/// editor, then mail again, [`CALENDAR_OPENS`] times.
 async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
 	let name = kite_core::calendar::NAME;
 	for _ in 0..CALENDAR_OPENS {
@@ -425,6 +425,25 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 		})
 		.await
 		.map_err(|error| calendar_failure(error, shell, cx))?;
+		// A new event: the editor's first frame (calendar_editor_open), a title, ↩, and the frame that shows it
+		// (calendar_write). No engine runs, so it stays in the view alone, gone at the next read.
+		press(cx, &["c"])?;
+		wait_for(shell, cx, "the editor opening", |_, _, cx| {
+			crate::calendar_view::state(cx).filter(|state| state.editing).map(|_| ())
+		})
+		.await
+		.map_err(|error| calendar_failure(error, shell, cx))?;
+		settle(cx).await;
+		for key in ["b", "e", "n", "c", "h"] {
+			type_keys(cx, &[key]).await.map_err(|error| format!("typing a title: {error}"))?;
+		}
+		press(cx, &["enter"])?;
+		wait_for(shell, cx, "the editor saving", |_, _, cx| {
+			crate::calendar_view::state(cx).filter(|state| !state.editing && state.can_undo).map(|_| ())
+		})
+		.await
+		.map_err(|error| calendar_failure(error, shell, cx))?;
+		settle(cx).await;
 		shell
 			.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
 			.map_err(|e| e.to_string())?;

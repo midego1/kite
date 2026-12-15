@@ -4,6 +4,9 @@
 //! and redo (⌘Z ⇧⌘Z, typing grouped), a clear button, and text longer than the field scrolling with the caret.
 //! Ported from GPUI's `examples/input.rs` at the pinned revision and drawn in the glass design.
 //!
+//! [`TextField::multiline`] makes it a field of several lines (an event's description): Return starts a new line,
+//! ⌘↩ submits, the arrows up and down move between the lines (wrapped as drawn), and pasted lines stay lines.
+//!
 //! Its keys apply in its own key context, below whatever view holds it, so they win over the view's: Escape, Return
 //! and the arrows are the field's while it has the focus. The app's bare keys (`j`, `g i`, `/`) are switched off
 //! inside it by the command registry (`commands::install`), so they type.
@@ -17,8 +20,8 @@ use gpui::{
 	EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InteractiveElement as _, IntoElement,
 	KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _,
 	Pixels, Point, Render, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
-	TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::FluentBuilder as _, px,
-	relative, size,
+	TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+	prelude::FluentBuilder as _, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -54,6 +57,7 @@ actions!(
 		Cancel,
 		Up,
 		Down,
+		Commit,
 	]
 );
 
@@ -92,6 +96,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("end", End, context),
 		KeyBinding::new("cmd-right", End, context),
 		KeyBinding::new("enter", Submit, context),
+		KeyBinding::new("cmd-enter", Commit, context),
 		KeyBinding::new("escape", Cancel, context),
 		KeyBinding::new("up", Up, context),
 		KeyBinding::new("down", Down, context),
@@ -154,6 +159,22 @@ pub struct TextField {
 	redo: Vec<Snapshot>,
 	/// The last edit, to group typing for undo.
 	last_edit: Option<(EditKind, Instant)>,
+	/// Lines shown by a field of several lines; 0 for one line.
+	rows: usize,
+	/// A field of several lines as last drawn: each line of the text, wrapped, with where it starts.
+	last_rows: Vec<Row>,
+	/// How far a field of several lines is scrolled up, so the caret stays in view.
+	scroll_y: Pixels,
+	line_height: Pixels,
+}
+
+/// One line of a field of several lines (up to a newline), wrapped to the field's width.
+struct Row {
+	/// Its first byte in the text.
+	start: usize,
+	/// Its top, from the text's top.
+	top: Pixels,
+	line: WrappedLine,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -176,7 +197,41 @@ impl TextField {
 			undo: Vec::new(),
 			redo: Vec::new(),
 			last_edit: None,
+			rows: 0,
+			last_rows: Vec::new(),
+			scroll_y: px(0.),
+			line_height: px(20.),
 		}
+	}
+
+	/// A field of several lines, showing `rows` of them.
+	pub fn multiline(mut self, rows: usize) -> TextField {
+		self.rows = rows.max(2);
+		self
+	}
+
+	/// Where `offset` is drawn in a field of several lines, from the text's top start.
+	fn caret_point(&self, offset: usize) -> Option<Point<Pixels>> {
+		point_in(&self.last_rows, offset, self.line_height)
+	}
+
+	/// The offset nearest to a point of a field of several lines, from the text's top start.
+	fn offset_for_point(&self, at: Point<Pixels>) -> usize {
+		self.clamp_offset(offset_in(&self.last_rows, at, self.line_height))
+	}
+
+	/// ↑ and ↓ in a field of several lines: the caret a line up or down, as drawn.
+	fn move_line(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(caret) = self.caret_point(self.cursor_offset()) else { return };
+		let y = if down { caret.y + self.line_height * 1.5 } else { caret.y - self.line_height * 0.5 };
+		let offset = if y < px(0.) {
+			0
+		} else if self.last_rows.last().is_some_and(|row| y >= row.top + row.line.size(self.line_height).height) {
+			self.content.len()
+		} else {
+			self.offset_for_point(point(caret.x, y))
+		};
+		self.move_to(offset, window, cx);
 	}
 
 	/// With a clear button while there is text (search).
@@ -336,11 +391,17 @@ impl TextField {
 		cx.emit(TextFieldEvent::Cancel);
 	}
 
-	fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+	fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+		if self.rows > 0 {
+			return self.move_line(false, window, cx);
+		}
 		cx.emit(TextFieldEvent::Up);
 	}
 
-	fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+	fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+		if self.rows > 0 {
+			return self.move_line(true, window, cx);
+		}
 		cx.emit(TextFieldEvent::Down);
 	}
 
@@ -460,7 +521,15 @@ impl TextField {
 		self.edit(EditKind::Deleting, None, "", window, cx)
 	}
 
-	fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+	fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+		if self.rows > 0 {
+			return self.edit(EditKind::Other, None, "\n", window, cx);
+		}
+		cx.emit(TextFieldEvent::Submit);
+	}
+
+	/// ⌘↩: submits, also from a field of several lines.
+	fn commit(&mut self, _: &Commit, _: &mut Window, cx: &mut Context<Self>) {
 		cx.emit(TextFieldEvent::Submit);
 	}
 
@@ -486,7 +555,8 @@ impl TextField {
 
 	fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
 		if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-			self.edit(EditKind::Other, None, &text.replace('\n', " "), window, cx);
+			let text = if self.rows > 0 { text.replace("\r\n", "\n") } else { text.replace('\n', " ") };
+			self.edit(EditKind::Other, None, &text, window, cx);
 		}
 	}
 
@@ -521,6 +591,10 @@ impl TextField {
 	fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
 		if self.content.is_empty() {
 			return 0;
+		}
+		if self.rows > 0 {
+			let Some(bounds) = self.last_bounds else { return 0 };
+			return self.offset_for_point(point(position.x - bounds.left(), position.y - bounds.top() + self.scroll_y));
 		}
 		let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else { return 0 };
 		if position.y < bounds.top() {
@@ -707,6 +781,13 @@ impl EntityInputHandler for TextField {
 		_window: &mut Window,
 		_cx: &mut Context<Self>,
 	) -> Option<Bounds<Pixels>> {
+		if self.rows > 0 {
+			let range = self.range_from_utf16(&range_utf16);
+			let (start, end) = (self.caret_point(range.start)?, self.caret_point(range.end)?);
+			let origin = point(bounds.left(), bounds.top() - self.scroll_y);
+			let end = if end.y == start.y { end } else { start };
+			return Some(Bounds::from_corners(origin + start, origin + point(end.x, end.y + self.line_height)));
+		}
 		let last_layout = self.last_layout.as_ref()?;
 		if last_layout.text != self.content {
 			return None;
@@ -736,12 +817,66 @@ impl EntityInputHandler for TextField {
 		_cx: &mut Context<Self>,
 	) -> Option<usize> {
 		let line_point = self.last_bounds?.localize(&point)?;
+		if self.rows > 0 {
+			let at = self.offset_for_point(gpui::point(line_point.x, line_point.y + self.scroll_y));
+			return Some(self.offset_to_utf16(at));
+		}
 		let last_layout = self.last_layout.as_ref()?;
 		if last_layout.text != self.content {
 			return None;
 		}
 		Some(self.offset_to_utf16(last_layout.closest_index_for_x(line_point.x + self.scroll_x)))
 	}
+}
+
+/// Where `offset` is drawn among wrapped rows, from the text's top start.
+fn point_in(rows: &[Row], offset: usize, line_height: Pixels) -> Option<Point<Pixels>> {
+	let row = rows.iter().rev().find(|row| row.start <= offset)?;
+	let at = (offset - row.start).min(row.line.len());
+	let position = row.line.position_for_index(at, line_height)?;
+	Some(point(position.x, position.y + row.top))
+}
+
+/// The offset nearest to a point among wrapped rows, from the text's top start.
+fn offset_in(rows: &[Row], at: Point<Pixels>, line_height: Pixels) -> usize {
+	let Some(row) = rows.iter().find(|row| at.y < row.top + row.line.size(line_height).height).or_else(|| rows.last())
+	else {
+		return 0;
+	};
+	let local = point(at.x.max(px(0.)), (at.y - row.top).max(px(0.)));
+	let index = match row.line.closest_index_for_position(local, line_height) {
+		Ok(index) | Err(index) => index,
+	};
+	row.start + index.min(row.line.len())
+}
+
+/// The selection of a field of several lines as quads, one per drawn line it covers, from the text's top start.
+fn selection_quads(rows: &[Row], range: &Range<usize>, width: Pixels, line_height: Pixels) -> Vec<Bounds<Pixels>> {
+	let mut quads = Vec::new();
+	for row in rows {
+		let end = row.start + row.line.len();
+		let (from, to) = (range.start.max(row.start), range.end.min(end));
+		if from > to || (from == to && range.end <= end) {
+			continue;
+		}
+		let (Some(a), Some(b)) = (point_in(rows, from, line_height), point_in(rows, to, line_height)) else {
+			continue;
+		};
+		// A selection that goes on past the line's end covers it to the edge.
+		let b_x = if range.end > end { width } else { b.x };
+		if a.y == b.y {
+			quads.push(Bounds::from_corners(a, point(b_x, a.y + line_height)));
+			continue;
+		}
+		quads.push(Bounds::from_corners(a, point(width, a.y + line_height)));
+		let mut y = a.y + line_height;
+		while y < b.y {
+			quads.push(Bounds::from_corners(point(px(0.), y), point(width, y + line_height)));
+			y += line_height;
+		}
+		quads.push(Bounds::from_corners(point(px(0.), b.y), point(b_x, b.y + line_height)));
+	}
+	quads
 }
 
 struct TextElement {
@@ -753,6 +888,9 @@ struct PrepaintState {
 	cursor: Option<PaintQuad>,
 	selection: Option<PaintQuad>,
 	scroll: Pixels,
+	/// A field of several lines: its rows and selection.
+	rows: Vec<Row>,
+	selections: Vec<PaintQuad>,
 }
 
 impl Element for TextElement {
@@ -776,7 +914,8 @@ impl Element for TextElement {
 	) -> (LayoutId, Self::RequestLayoutState) {
 		let mut style = Style::default();
 		style.size.width = relative(1.).into();
-		style.size.height = window.line_height().into();
+		let rows = self.field.read(cx).rows.max(1);
+		style.size.height = (window.line_height() * rows as f32).into();
 		(window.request_layout(style, [], cx), ())
 	}
 
@@ -825,6 +964,9 @@ impl Element for TextElement {
 			vec![run]
 		};
 		let font_size = style.font_size.to_pixels(window.rem_size());
+		if field.rows > 0 {
+			return self.prepaint_rows(display_text, font_size, &runs, bounds, window, cx);
+		}
 		let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 		let cursor_x = line.x_for_index(cursor);
 		// Keep the caret in view: scroll as little as needed, and not at all when the text fits.
@@ -865,7 +1007,7 @@ impl Element for TextElement {
 		if scroll != field.scroll_x {
 			self.field.update(cx, |field, _| field.scroll_x = scroll);
 		}
-		PrepaintState { line: Some(line), cursor, selection, scroll }
+		PrepaintState { line: Some(line), cursor, selection, scroll, rows: Vec::new(), selections: Vec::new() }
 	}
 
 	fn paint(
@@ -880,6 +1022,9 @@ impl Element for TextElement {
 	) {
 		let focus = self.field.read(cx).focus.clone();
 		window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
+		if self.field.read(cx).rows > 0 {
+			return self.paint_rows(bounds, prepaint, &focus, window, cx);
+		}
 		let Some(line) = prepaint.line.take() else { return };
 		let origin = point(bounds.left() - prepaint.scroll, bounds.top());
 		let painted = window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -902,6 +1047,95 @@ impl Element for TextElement {
 		self.field.update(cx, |field, _| {
 			field.last_layout = Some(line);
 			field.last_bounds = Some(bounds);
+		});
+	}
+}
+
+impl TextElement {
+	/// A field of several lines: the text wrapped to the width, scrolled so the caret is in view.
+	fn prepaint_rows(
+		&mut self,
+		text: SharedString,
+		font_size: Pixels,
+		runs: &[TextRun],
+		bounds: Bounds<Pixels>,
+		window: &mut Window,
+		cx: &mut App,
+	) -> PrepaintState {
+		let theme = theme(window, cx);
+		let line_height = window.line_height();
+		let width = bounds.size.width - px(2.);
+		let wrapped = window.text_system().shape_text(text, font_size, runs, Some(width), None).unwrap_or_default();
+		let (mut rows, mut start, mut top) = (Vec::new(), 0, px(0.));
+		for line in wrapped {
+			let (len, height) = (line.len(), line.size(line_height).height);
+			rows.push(Row { start, top, line });
+			start += len + 1;
+			top += height;
+		}
+		let field = self.field.read(cx);
+		let (selected, cursor) = (field.selected_range.clone(), field.cursor_offset());
+		let caret = point_in(&rows, cursor, line_height).unwrap_or_default();
+		let height = bounds.size.height;
+		let mut scroll = field.scroll_y;
+		if caret.y + line_height - scroll > height {
+			scroll = caret.y + line_height - height;
+		}
+		if caret.y < scroll {
+			scroll = caret.y;
+		}
+		scroll = scroll.min((top - height).max(px(0.))).max(px(0.));
+		let origin = point(bounds.left(), bounds.top() - scroll);
+		let selections = if selected.is_empty() || field.content.is_empty() {
+			Vec::new()
+		} else {
+			selection_quads(&rows, &selected, width, line_height)
+				.into_iter()
+				.map(|quad| {
+					fill(Bounds::new(quad.origin + origin, quad.size), gpui::Hsla::from(theme.palette.row_open))
+				})
+				.collect()
+		};
+		let cursor = selected.is_empty().then(|| {
+			fill(Bounds::new(origin + caret, size(px(2.), line_height)), gpui::Hsla::from(theme.palette.kite_a))
+		});
+		if scroll != field.scroll_y {
+			self.field.update(cx, |field, _| field.scroll_y = scroll);
+		}
+		PrepaintState { line: None, cursor, selection: None, scroll, rows, selections }
+	}
+
+	fn paint_rows(
+		&mut self,
+		bounds: Bounds<Pixels>,
+		prepaint: &mut PrepaintState,
+		focus: &FocusHandle,
+		window: &mut Window,
+		cx: &mut App,
+	) {
+		let line_height = window.line_height();
+		let rows = std::mem::take(&mut prepaint.rows);
+		let origin = point(bounds.left(), bounds.top() - prepaint.scroll);
+		window.with_content_mask(Some(ContentMask { bounds }), |window| {
+			for quad in prepaint.selections.drain(..) {
+				window.paint_quad(quad);
+			}
+			for row in &rows {
+				let at = point(origin.x, origin.y + row.top);
+				if row.line.paint(at, line_height, gpui::TextAlign::Left, None, window, cx).is_err() {
+					return;
+				}
+			}
+			if focus.is_focused(window)
+				&& let Some(cursor) = prepaint.cursor.take()
+			{
+				window.paint_quad(cursor);
+			}
+		});
+		self.field.update(cx, |field, _| {
+			field.last_rows = rows;
+			field.last_bounds = Some(bounds);
+			field.line_height = line_height;
 		});
 	}
 }
@@ -945,15 +1179,16 @@ impl Render for TextField {
 			.on_action(cx.listener(Self::cancel))
 			.on_action(cx.listener(Self::up))
 			.on_action(cx.listener(Self::down))
+			.on_action(cx.listener(Self::commit))
 			.on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
 			.on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
 			.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
 			.on_mouse_move(cx.listener(Self::on_mouse_move))
-			.h(px(theme.metrics.control + 4.))
+			.when(self.rows == 0, |field| field.h(px(theme.metrics.control + 4.)).items_center())
+			.when(self.rows > 0, |field| field.py(px(8.)).items_start())
 			.w_full()
 			.px(px(12.))
 			.flex()
-			.items_center()
 			.rounded(px(theme.metrics.r_ctl))
 			.bg(p.chip)
 			.border_1()

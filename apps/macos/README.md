@@ -115,18 +115,45 @@ takes the focus and tells its sync it is on screen.
 
 ### Calendar
 
-The Agenda (PLAN.md 7, step A1: reading) is the first module. The rail lists it while the account's JMAP session names
-it in `urn:kite:app` (the sign-in granted `calendar:read` and the module is on for the person); `⌘2`, `g c` or the rail
-open it, `⌘1` goes back to mail.
+The Agenda (PLAN.md 7, steps A1 reading and A2 writing) is the first module. The rail lists it while the account's
+JMAP session names it in `urn:kite:app` (the sign-in granted `calendar:read` and the module is on for the person);
+`⌘2`, `g c` or the rail open it, `⌘1` goes back to mail. When the session stops naming it (the module turned off, or
+`calendar:read` refused), it leaves the rail, its cache and any waiting changes are wiped (the person is told when
+changes went), and the session is read again every 15 minutes, at a poll, to see it come back. A sign-in without
+`calendar:write` only reads: a change it made is given up and the window read again.
 
 - **Store** (`kite_core::calendar::store`, migration 5): `calendar_event` holds the server's rows as they are, with a
   hash of each whole row, and `calendar_fts` their titles, places and descriptions. A series is one row.
 - **Sync** (`kite_core::calendar::sync`, its own `DomainSync` task): the change log's state first, then every event
-  from a year back to two years ahead in one request; after that the change log (`GET /api/calendar/changes?since=`,
-  a page at a time). When the log cannot answer (410, or 409 before the server's update) the window is read in full
-  again and compared by row hash. A check runs at once when the Agenda opens and when the realtime socket says the
-  calendar changed (`kite_core::realtime`: `module_changed`), every minute while it is on screen, else every 15. A
-  month outside the window is fetched when it is shown.
+  from a year back to two years ahead, read half a year at a time, one request per step so mail's own work goes on
+  between them (six parts in all); after that the change log (`GET /api/calendar/changes?since=`, a page at a time).
+  When the log cannot answer (410, or 409 before the server's update) the window is read in full again and compared
+  by row hash. A check runs at once when the Agenda opens and when the realtime socket says the calendar changed
+  (`kite_core::realtime`: `module_changed`), every minute while it is on screen, else every 15. A month outside the
+  window is fetched when it is shown.
+- **Writing** (`kite_core::calendar::write`): a click in an empty slot asks for a title there; a drag on the grid makes
+  an event of that length, moves one or changes its end; `c` or `⌘N` opens the editor for a new event, `↩`, `⌘E` or
+  a double click for the chosen one, and `⌫` deletes it. A series asks first: only this time, this and the following,
+  or all. The change is drawn in the same frame, stored in one transaction and queued in the outbox
+  (`calendar.create`, `calendar.update`, `calendar.occurrence`, `calendar.delete`), which the sync task sends before
+  it reads. Every new event carries its id and the event or series a change makes its `newId` (both chosen once, by
+  the view), so a retry is answered with what the first made. A new event always has a mailbox (the one inviting,
+  else the first): an edit cannot set one, and an existing event offers only its own to send invitations from, or
+  says it has none. Invitations go out only with `mail:send` and a sender chosen; a guest list without them is given
+  by a second request that sends nothing. A refusal is counted and given up after eight tries, a server error too
+  (reading goes on meanwhile, and a change that invites stops inviting after one, saying they may not have gone out,
+  with Resend), and the window is then read again so the server's copy comes back. A change sent whose answer was lost
+  (no answer in time, or the connection lost after it went out) is sent again as it was when the server knows it by
+  its id, and otherwise without its invitations, so they never go out twice; one that never left the Mac (no
+  connection was made) simply waits.
+- **Undo** (`⌘Z`, and the toast's Undo): a change the server cannot have received yet is dropped and its rows put
+  back; one it may have received, even without an answer, stays and its opposite goes after it (an event made is
+  deleted, an edit changed back, a deleted event made again with its id and without inviting its guests again).
+  Undoing an edit is refused once the event was changed since: elsewhere, or by a later change here (undo that first).
+  Undo finds its change by the action's client id, since an outbox key is used again once its row is gone.
+- **Reminders** (`app/src/calendar_reminders.rs`, `kite_core::calendar::reminders`): every 30 seconds the app hands
+  the reminders that fell due to macOS as local notifications, once; on by default, 10 minutes before, changed per
+  account from the Calendar menu.
 - **Repeats** (`kite_core::calendar::expand`): a port of the web's `expandToolEvents`, in each event's own zone
   (decision 20, `chrono-tz`), worked out for the range on screen and never stored. `scripts/gen-calendar-fixtures.mjs`
   has the web's own code write `crates/kite-core/tests/fixtures/calendar-occurrences.json` (series around clock
@@ -140,7 +167,8 @@ open it, `⌘1` goes back to mail.
   what a search found, or Upcoming.
 - **Keys** (context `Calendar`, also in the palette and the Calendar menu): `t` today, `j`/`→` and `k`/`←` the next
   and previous period, `d`, `w`, `m` the views, `↓`/`↑` the next and previous event, `↩` its details, `⎋` closes
-  them, `/` searches events, `⇧⌘D` Go to Date…, `⌘R` checks for changes, and Open in Browser.
+  them, `/` searches events, `⇧⌘D` Go to Date…, `⌘R` checks for changes, `c`/`⌘N` New Event, `⌘E` Edit Event, `⌫`
+  Delete Event, `⌘Z` Undo Calendar Change, the reminder time and switch, and Open in Browser.
 
 ### Commands
 
@@ -201,8 +229,9 @@ results listed on the UI thread). When the run ends it prints p50, p95 and the w
 PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, and `palette_open` and
 `palette_filter` (the run also opens the palette ten times and types into it) against one frame, 8.3 ms. On a Mac
 that one command is the whole check; with `--enforce` it exits 1 over budget. The run then opens the Agenda five
-times on the seeded calendar and presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
-frames at 120 Hz; PLAN.md 7.6). On CI's VM the window is not visible,
+times on the seeded calendar, presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
+frames at 120 Hz; PLAN.md 7.6) and makes an event with `c`, a title and ↩ (`calendar_editor_open`, the editor's first
+frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that shows the change, 8.3 ms). On CI's VM the window is not visible,
 so it has no display link and draws only when input arrives: its `search_keystroke` there is about the 150 ms
 between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
 
@@ -232,7 +261,11 @@ engine, budget 50 ms at p95; the WAL checkpoint the engine runs once the change 
 (`kite_bench::calendar`), and the headless benchmark adds `calendar_expand` (a month grid and a week expanded and
 laid out from the events held around them, 2 ms at p95; reading them from the cache, off the UI thread, is the
 information row `calendar_read`) and `calendar_delta_apply` (200 changed events written as the sync task writes a
-page of the change log, 20 ms at p95).
+page of the change log and the view reading and laying out its period again, 20 ms at p95) and
+`calendar_remote_change` (a change made on another device: from the realtime word to the change laid out, through the
+Agenda's own sync task over an in-process server, 2 s). `calendar_delta_apply` takes 40 samples a round, so its p95
+rests on more than one or two of them. `calendar_remote_change` runs in one process and cannot miss its budget: it
+measures the app's part only, and the real path's network, server and realtime hub are not measured.
 
 ## CI
 

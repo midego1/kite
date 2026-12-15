@@ -14,6 +14,7 @@ default = []
 gpui = ["dep:gpui"]
 
 [dependencies]
+chrono.workspace = true
 gpui = { workspace = true, optional = true }
 
 [lints]

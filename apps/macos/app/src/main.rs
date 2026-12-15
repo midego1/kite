@@ -16,6 +16,8 @@
 //!   printed (`KITE_QUIET=1` keeps them off standard output too).
 
 mod account;
+mod calendar_edit;
+mod calendar_reminders;
 mod calendar_view;
 mod commands;
 #[cfg(debug_assertions)]

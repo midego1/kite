@@ -110,10 +110,17 @@ impl Response {
 }
 
 /// Why a request got no answer at all. An answer with an error status is a [`Response`].
+///
+/// `Network`, `Tls` and `InvalidUrl` mean the request never left the Mac; `Dropped`, `Timeout` and `Body` mean it
+/// may have reached the server (what a retry that is not safe to repeat must know).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HttpError {
-	/// No connection: offline, the name does not resolve, the server is down, a timeout.
+	/// No connection was made: offline, the name does not resolve, the server refused or could not be reached in
+	/// time. Nothing was sent.
 	Network(String),
+	/// The connection was made and then lost before the answer (reset, closed, an answer that was not HTTP): the
+	/// request may have reached the server.
+	Dropped(String),
 	/// The TLS handshake failed (an untrusted or expired certificate).
 	Tls(String),
 	/// The body was not what it should be (not JSON).
@@ -130,6 +137,7 @@ impl std::fmt::Display for HttpError {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			HttpError::Network(detail) => write!(f, "no connection: {detail}"),
+			HttpError::Dropped(detail) => write!(f, "the connection was lost: {detail}"),
 			HttpError::Tls(detail) => write!(f, "the secure connection failed: {detail}"),
 			HttpError::Body(detail) => write!(f, "unexpected answer: {detail}"),
 			HttpError::TooLarge(limit) => write!(f, "the answer is larger than {limit} bytes"),
@@ -189,13 +197,36 @@ impl Default for UreqTransport {
 }
 
 fn classify(error: ureq::Error) -> HttpError {
+	use std::io::ErrorKind;
 	match error {
 		ureq::Error::Tls(detail) => HttpError::Tls(detail.to_string()),
 		ureq::Error::NativeTls(detail) => HttpError::Tls(detail.to_string()),
 		ureq::Error::BadUri(detail) => HttpError::InvalidUrl(detail),
 		ureq::Error::BodyExceedsLimit(limit) => HttpError::TooLarge(limit),
+		// Finding the host or connecting to it took too long: nothing was sent.
+		ureq::Error::Timeout(timeout @ (ureq::Timeout::Resolve | ureq::Timeout::Connect)) => {
+			HttpError::Network(format!("timed out: {timeout}"))
+		}
 		ureq::Error::Timeout(detail) => HttpError::Timeout(detail.to_string()),
-		other => HttpError::Network(other.to_string()),
+		ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => HttpError::Network(error.to_string()),
+		// What a connect fails with (ureq tries each address of the host with these): nothing was sent.
+		ureq::Error::Io(ref io)
+			if matches!(
+				io.kind(),
+				ErrorKind::ConnectionRefused
+					| ErrorKind::HostUnreachable
+					| ErrorKind::NetworkUnreachable
+					| ErrorKind::NetworkDown
+					| ErrorKind::AddrNotAvailable
+					| ErrorKind::AddrInUse
+					| ErrorKind::NotConnected
+					| ErrorKind::PermissionDenied
+			) =>
+		{
+			HttpError::Network(error.to_string())
+		}
+		// Anything else came after the connection was made (a reset, a closed socket, an answer that was not HTTP).
+		other => HttpError::Dropped(other.to_string()),
 	}
 }
 
@@ -216,6 +247,32 @@ impl Transport for UreqTransport {
 			.collect();
 		let body = response.into_body().with_config().limit(MAX_BODY_BYTES).read_to_vec().map_err(classify)?;
 		Ok(Response { status, headers, body })
+	}
+}
+
+#[cfg(test)]
+mod classify_tests {
+	use std::io::{Error as IoError, ErrorKind};
+
+	use super::*;
+
+	/// Errors that never left the Mac are told apart from ones after the connection was made, which a request that
+	/// is not safe to repeat must treat as perhaps received.
+	#[test]
+	fn errors_say_whether_the_request_may_have_left() {
+		let io = |kind| classify(ureq::Error::Io(IoError::new(kind, "x")));
+		for kind in [ErrorKind::ConnectionRefused, ErrorKind::NetworkUnreachable, ErrorKind::HostUnreachable] {
+			assert!(matches!(io(kind), HttpError::Network(_)), "{kind:?}");
+		}
+		for kind in [ErrorKind::ConnectionReset, ErrorKind::BrokenPipe, ErrorKind::UnexpectedEof] {
+			assert!(matches!(io(kind), HttpError::Dropped(_)), "{kind:?}");
+		}
+		assert!(matches!(classify(ureq::Error::HostNotFound), HttpError::Network(_)));
+		assert!(matches!(classify(ureq::Error::ConnectionFailed), HttpError::Network(_)));
+		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Connect)), HttpError::Network(_)));
+		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Resolve)), HttpError::Network(_)));
+		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::RecvResponse)), HttpError::Timeout(_)));
+		assert!(matches!(classify(ureq::Error::Tls("bad certificate")), HttpError::Tls(_)));
 	}
 }
 

@@ -23,6 +23,9 @@ CREATE INDEX `mail_changes_mailbox_seq_idx` ON `mail_changes` (`mailbox_id`, `se
 -- Folder, mailbox and sharing rows, which Mailbox/changes reads apart from the far more numerous email rows.
 CREATE INDEX `mail_changes_structure_idx` ON `mail_changes` (`mailbox_id`, `seq`) WHERE `type` <> 'email';
 
+-- A thread's rows in order, which Thread/changes reads to tell which messages a thread held at the end of a page.
+CREATE INDEX `mail_changes_thread_seq_idx` ON `mail_changes` (`thread_id`, `seq`) WHERE `type` = 'email';
+
 CREATE TABLE `mail_change_state` (
 	`id` integer PRIMARY KEY NOT NULL CHECK (`id` = 1),
 	`epoch` text NOT NULL
@@ -36,10 +39,14 @@ CREATE TABLE `mail_change_floors` (
 );
 
 -- Email rows carry the thread key (`coalesce(thread_id, id)`) and, for a draft or a template, its author in
--- `private_to`: those are private, so only their author reads their rows. An update is logged only for the columns an
--- Email object is built from; spam analysis, snoozing, `trashed_at` and the connected account are not part of it.
+-- `private_to`: those are private, so only their author reads their rows. Screener mail is not part of JMAP until it
+-- is approved, so it writes no rows. An email's place is its mailbox, id, thread key and who reads it (`private_to`):
+-- when an update changes it, the old place logs `destroyed` and the new one `created`, so every row says on its own
+-- whether the email entered or left that mailbox and thread, and a reader of both places sees an update. An update is
+-- logged only for the columns an Email object is built from; spam analysis, snoozing, `trashed_at` and the connected
+-- account are not part of it.
 CREATE TRIGGER `mail_changes_messages_ai` AFTER INSERT ON `messages`
-WHEN NEW.mailbox_id IS NOT NULL BEGIN
+WHEN NEW.mailbox_id IS NOT NULL AND NEW.status IS NOT 'screening' BEGIN
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
 	VALUES (NEW.mailbox_id, 'email', NEW.id, coalesce(NEW.thread_id, NEW.id), 'created',
 		CASE WHEN NEW.status IN ('draft', 'template') THEN NEW.user_id END, CAST(strftime('%s', 'now') AS integer));
@@ -49,20 +56,29 @@ CREATE TRIGGER `mail_changes_messages_au` AFTER UPDATE OF `id`, `user_id`, `mail
 	`provider_message_id`, `folder_id`, `from_addr`, `to_addr`, `cc_addr`, `bcc_addr`, `subject`, `snippet`, `text_body`,
 	`html_body`, `raw_r2_key`, `status`, `read`, `starred`, `thread_id`, `in_reply_to`, `references_header`, `created_at`,
 	`html_body_key`, `body_size` ON `messages` BEGIN
-	-- Where it was, when it left that mailbox or thread: readers of the old place learn it is gone from there.
+	-- It left its old place: readers of that place learn it is gone from there.
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
-	SELECT OLD.mailbox_id, 'email', OLD.id, coalesce(OLD.thread_id, OLD.id), 'updated',
+	SELECT OLD.mailbox_id, 'email', OLD.id, coalesce(OLD.thread_id, OLD.id), 'destroyed',
 		CASE WHEN OLD.status IN ('draft', 'template') THEN OLD.user_id END, CAST(strftime('%s', 'now') AS integer)
-	WHERE OLD.mailbox_id IS NOT NULL AND (OLD.mailbox_id IS NOT NEW.mailbox_id OR OLD.id IS NOT NEW.id
-		OR coalesce(OLD.thread_id, OLD.id) IS NOT coalesce(NEW.thread_id, NEW.id));
+	WHERE OLD.mailbox_id IS NOT NULL AND OLD.status IS NOT 'screening'
+		AND (OLD.mailbox_id IS NOT NEW.mailbox_id OR OLD.id IS NOT NEW.id
+			OR coalesce(OLD.thread_id, OLD.id) IS NOT coalesce(NEW.thread_id, NEW.id)
+			OR (CASE WHEN OLD.status IN ('draft', 'template') THEN OLD.user_id END)
+				IS NOT (CASE WHEN NEW.status IN ('draft', 'template') THEN NEW.user_id END)
+			OR (OLD.status IS 'screening') IS NOT (NEW.status IS 'screening'));
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
-	SELECT NEW.mailbox_id, 'email', NEW.id, coalesce(NEW.thread_id, NEW.id), 'updated',
+	SELECT NEW.mailbox_id, 'email', NEW.id, coalesce(NEW.thread_id, NEW.id),
+		CASE WHEN (OLD.mailbox_id IS NOT NEW.mailbox_id OR OLD.id IS NOT NEW.id
+			OR coalesce(OLD.thread_id, OLD.id) IS NOT coalesce(NEW.thread_id, NEW.id)
+			OR (CASE WHEN OLD.status IN ('draft', 'template') THEN OLD.user_id END)
+				IS NOT (CASE WHEN NEW.status IN ('draft', 'template') THEN NEW.user_id END)
+			OR (OLD.status IS 'screening') IS NOT (NEW.status IS 'screening')) THEN 'created' ELSE 'updated' END,
 		CASE WHEN NEW.status IN ('draft', 'template') THEN NEW.user_id END, CAST(strftime('%s', 'now') AS integer)
-	WHERE NEW.mailbox_id IS NOT NULL;
+	WHERE NEW.mailbox_id IS NOT NULL AND NEW.status IS NOT 'screening';
 END;
 
 CREATE TRIGGER `mail_changes_messages_ad` AFTER DELETE ON `messages`
-WHEN OLD.mailbox_id IS NOT NULL BEGIN
+WHEN OLD.mailbox_id IS NOT NULL AND OLD.status IS NOT 'screening' BEGIN
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
 	VALUES (OLD.mailbox_id, 'email', OLD.id, coalesce(OLD.thread_id, OLD.id), 'destroyed',
 		CASE WHEN OLD.status IN ('draft', 'template') THEN OLD.user_id END, CAST(strftime('%s', 'now') AS integer));
@@ -74,14 +90,14 @@ CREATE TRIGGER `mail_changes_message_attachments_ai` AFTER INSERT ON `message_at
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
 	SELECT m.mailbox_id, 'email', m.id, coalesce(m.thread_id, m.id), 'updated',
 		CASE WHEN m.status IN ('draft', 'template') THEN m.user_id END, CAST(strftime('%s', 'now') AS integer)
-	FROM messages m WHERE m.id = NEW.message_id AND m.mailbox_id IS NOT NULL;
+	FROM messages m WHERE m.id = NEW.message_id AND m.mailbox_id IS NOT NULL AND m.status IS NOT 'screening';
 END;
 
 CREATE TRIGGER `mail_changes_message_attachments_ad` AFTER DELETE ON `message_attachments` BEGIN
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
 	SELECT m.mailbox_id, 'email', m.id, coalesce(m.thread_id, m.id), 'updated',
 		CASE WHEN m.status IN ('draft', 'template') THEN m.user_id END, CAST(strftime('%s', 'now') AS integer)
-	FROM messages m WHERE m.id = OLD.message_id AND m.mailbox_id IS NOT NULL;
+	FROM messages m WHERE m.id = OLD.message_id AND m.mailbox_id IS NOT NULL AND m.status IS NOT 'screening';
 END;
 
 CREATE TRIGGER `mail_changes_folders_ai` AFTER INSERT ON `folders` BEGIN

@@ -53,11 +53,12 @@ test("maxChanges: absent is the default, capped above, anything but a positive i
 	for (const value of [0, -1, 1.5, "5", Number.NaN, 2 ** 60]) assert.equal(utils.maxChangesArgument(value), null);
 });
 
-test("fingerprints and identity digests depend on the set, not its order", async () => {
-	const a = await utils.mailboxFingerprint(["b", "a", "a"]);
+test("fingerprints and identity digests depend on the set, not its order, and fingerprints on the user", async () => {
+	const a = await utils.mailboxFingerprint("u1", ["b", "a", "a"]);
 	assert.match(a, /^[0-9a-f]{12}$/);
-	assert.equal(a, await utils.mailboxFingerprint(["a", "b"]));
-	assert.notEqual(a, await utils.mailboxFingerprint(["a"]));
+	assert.equal(a, await utils.mailboxFingerprint("u1", ["a", "b"]));
+	assert.notEqual(a, await utils.mailboxFingerprint("u1", ["a"]));
+	assert.notEqual(a, await utils.mailboxFingerprint("u2", ["a", "b"]), "another user's state is not this one's");
 	const one = { id: "x", name: "X" };
 	const two = { id: "y", name: "Y" };
 	assert.equal(await utils.identityDigest([one, two]), await utils.identityDigest([two, one]));
@@ -110,28 +111,86 @@ test("changes fold: created then destroyed vanishes, destroyed then created is u
 	assert.deepEqual(settled, { created: ["seen"], updated: ["kept"], destroyed: ["gone", "moved"] });
 });
 
-test("threads: created when all their messages entered in the window, destroyed when none is left", () => {
+test("threads: where each message was at the start and end of the page decides created, updated or destroyed", () => {
 	const rows = [
 		{ objectId: "r1", threadId: "old", change: "updated" },
 		{ objectId: "n1", threadId: "new", change: "created" },
-		{ objectId: "m1", threadId: "from", change: "updated" },
-		{ objectId: "m1", threadId: "to", change: "updated" },
-		{ objectId: "h1", threadId: "held", change: "created" },
+		// A move writes both places: m1 left "from" (its only message) and entered "to".
+		{ objectId: "m1", threadId: "from", change: "destroyed" },
+		{ objectId: "m1", threadId: "to", change: "created" },
 		{ objectId: "g1", threadId: "gone", change: "destroyed" },
 		{ objectId: "s1", threadId: null, change: "created" },
+		{ objectId: "t1", threadId: "brief", change: "created" },
+		{ objectId: "t1", threadId: "brief", change: "destroyed" },
+		// A reply arrives and the thread's first message is deleted: the thread was there all along.
+		{ objectId: "b1", threadId: "kept", change: "created" },
+		{ objectId: "a1", threadId: "kept", change: "destroyed" },
 	];
 	const members = new Map([
 		["old", ["r1", "r0"]],
 		["new", ["n1"]],
 		["to", ["m1"]],
 		["s1", ["s1"]],
-		["held", []],
+		["kept", ["b1"]],
 	]);
 	assert.deepEqual(utils.settleThreads(rows, members), {
 		created: ["new", "to", "s1"],
-		updated: ["old"],
+		updated: ["old", "kept"],
 		destroyed: ["from", "gone"],
 	});
+	// A move into a thread that already held a message is an update of it.
+	assert.deepEqual(
+		utils.settleThreads(
+			[
+				{ objectId: "m1", threadId: "a", change: "destroyed" },
+				{ objectId: "m1", threadId: "b", change: "created" },
+			],
+			new Map([["b", ["m1", "m2"]]]),
+		),
+		{ created: [], updated: ["b"], destroyed: ["a"] },
+	);
+});
+
+test("threads: pages read one by one agree, using the rows each thread has after the page", () => {
+	// B and C are created in thread T, then B is deleted; read one row at a time.
+	const members = new Map([["T", ["C"]]]);
+	const page1 = utils.settleThreads(
+		[{ objectId: "B", threadId: "T", change: "created" }],
+		members,
+		new Map([
+			[
+				"T",
+				new Map([
+					["C", "created"],
+					["B", "destroyed"],
+				]),
+			],
+		]),
+	);
+	// B, created on page 1, leaves only on page 3: after page 2 it is still there.
+	const page2 = utils.settleThreads(
+		[{ objectId: "C", threadId: "T", change: "created" }],
+		members,
+		new Map([["T", new Map([["B", "destroyed"]])]]),
+	);
+	const page3 = utils.settleThreads([{ objectId: "B", threadId: "T", change: "destroyed" }], members);
+	assert.deepEqual(
+		[page1, page2, page3],
+		[
+			{ created: ["T"], updated: [], destroyed: [] },
+			{ created: [], updated: ["T"], destroyed: [] },
+			{ created: [], updated: ["T"], destroyed: [] },
+		],
+	);
+	// A member that entered the thread only after the page was not in it yet.
+	assert.deepEqual(
+		utils.settleThreads(
+			[{ objectId: "X", threadId: "T", change: "destroyed" }],
+			new Map([["T", ["Y"]]]),
+			new Map([["T", new Map([["Y", "created"]])]]),
+		),
+		{ created: [], updated: [], destroyed: ["T"] },
+	);
 });
 
 const fixed = (mailboxId) => [mailboxId, `${mailboxId}~inbox`];
@@ -179,6 +238,29 @@ test("Mailbox/changes: counts only, folders created, renamed and removed, and a 
 		9,
 	);
 	assert.equal(access.countsOnly, false);
+});
+
+test("Mailbox/changes: nothing touched is an empty page, and a new mailbox reports the others in full", () => {
+	assert.deepEqual(utils.planMailboxChanges([], [], 5, 9), {
+		ok: true,
+		lists: { created: [], updated: [], destroyed: [] },
+		countsOnly: true,
+		seq: 9,
+		hasMore: false,
+	});
+	const shifted = [
+		{ mailboxId: "a", ids: ["a", "a~inbox"] },
+		{ mailboxId: "c", ids: ["c", "c~inbox", "c~f~1"] },
+	];
+	const plan = utils.planMailboxChanges([touched("a", 3), touched("b", 4, [], true)], [], 100, 9, shifted);
+	assert.deepEqual(plan.lists, {
+		created: ["b", "b~inbox"],
+		updated: ["a", "a~inbox", "c", "c~inbox", "c~f~1"],
+		destroyed: [],
+	});
+	assert.equal(plan.countsOnly, false, "sortOrder moved");
+	const before = utils.planMailboxChanges([touched("a", 3), touched("b", 6, [], true)], [], 2, 9, shifted);
+	assert.deepEqual([before.lists.updated, before.seq, before.hasMore], [["a", "a~inbox"], 5, true]);
 });
 
 test("Mailbox/changes pages before the first mailbox that does not fit, and refuses when none does", () => {

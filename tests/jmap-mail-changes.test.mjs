@@ -8,15 +8,21 @@ import { limitBoundParameters } from "./support/jmap-database.mjs";
  * The mail change log (B2 of the macOS plan, migration 0120) behind Email/changes, Thread/changes, Mailbox/changes and
  * Identity/changes: the real JMAP processor, triggers, pruning and backup restore on a migrated SQLite database.
  */
-const lib = await bundleModules("kite-mail-changes-", [
-	["SqliteDatabase", "server/runtime/sqlite-database.ts"],
-	["applyMigrations", "server/runtime/migrate.ts"],
-	["getDb", "src/db/index.ts"],
-	["processRequest", "src/lib/jmap/processor.ts"],
-	["pruneMailChanges", "src/lib/maintenance/pruning.ts"],
-	["exportDatabaseRecords, restoreDatabaseRecords", "src/lib/backups/export.ts"],
-	["parseMailState, formatMailState, MAILBOX_COUNT_PROPERTIES", "src/lib/jmap/changes-utils.ts"],
-]);
+const lib = await bundleModules(
+	"kite-mail-changes-",
+	[
+		["SqliteDatabase", "server/runtime/sqlite-database.ts"],
+		["applyMigrations", "server/runtime/migrate.ts"],
+		["getDb", "src/db/index.ts"],
+		["processRequest", "src/lib/jmap/processor.ts"],
+		["pruneMailChanges", "src/lib/maintenance/pruning.ts"],
+		["exportDatabaseRecords, restoreDatabaseRecords", "src/lib/backups/export.ts"],
+		["parseMailState, formatMailState, MAILBOX_COUNT_PROPERTIES", "src/lib/jmap/changes-utils.ts"],
+	],
+	// The JMAP processor reaches many gated utility files this test never calls; tests/jmap-changes-utils.test.mjs
+	// covers the gated changes-utils.ts.
+	{ sourcemap: false },
+);
 
 for (const level of ["info", "warn", "error"]) console[level] = () => {};
 
@@ -187,7 +193,7 @@ test("Email/changes pages by maxChanges, and every page continues where the last
 	assert.equal(capped.hasMoreChanges, false);
 });
 
-test("Screener mail and other users' drafts stay out; an approved message arrives as a change", async (t) => {
+test("Screener mail and other users' drafts stay out; an approved message arrives as created", async (t) => {
 	const { call, insert, run, owner, member, state } = await fixture(t);
 	const ownerStart = await state(owner);
 	const memberStart = await state(member);
@@ -203,12 +209,68 @@ test("Screener mail and other users' drafts stay out; an approved message arrive
 	run("UPDATE messages SET status = 'received' WHERE id = ?", held);
 	run("DELETE FROM messages WHERE id = ?", draft);
 	const approved = await call(owner, "Email/changes", { sinceState: ownerView.newState });
-	assert.deepEqual([approved.created, approved.updated, approved.destroyed], [[], [held], []]);
+	assert.deepEqual([approved.created, approved.updated, approved.destroyed], [[held], [], []]);
 	const threads = await call(owner, "Thread/changes", { sinceState: ownerView.newState });
-	assert.deepEqual([threads.created, threads.updated, threads.destroyed], [[], [held], []]);
+	assert.deepEqual([threads.created, threads.updated, threads.destroyed], [[held], [], []]);
 	const memberGone = await call(member, "Email/changes", { sinceState: memberView.newState });
 	assert.deepEqual(memberGone.destroyed, [draft]);
 	assert.ok(!memberGone.updated.includes(draft));
+});
+
+test("a shared message that becomes its author's draft again is gone for everyone else, and back when sent", async (t) => {
+	const { call, insert, run, owner, member, state } = await fixture(t);
+	const sent = insert({ mailbox_id: "mbx-team", user_id: "owner", status: "sent", direction: "outbound" });
+	const memberStart = await state(member);
+	const ownerStart = await state(owner);
+	// Undo send puts the message back into its author's drafts.
+	run("UPDATE messages SET status = 'draft' WHERE id = ?", sent);
+	const gone = await call(member, "Email/changes", { sinceState: memberStart });
+	assert.deepEqual([gone.created, gone.updated, gone.destroyed], [[], [], [sent]]);
+	const author = await call(owner, "Email/changes", { sinceState: ownerStart });
+	assert.deepEqual([author.created, author.updated, author.destroyed], [[], [sent], []]);
+	run("UPDATE messages SET status = 'sent' WHERE id = ?", sent);
+	const back = await call(member, "Email/changes", { sinceState: gone.newState });
+	assert.deepEqual([back.created, back.updated, back.destroyed], [[sent], [], []]);
+	const threads = await call(member, "Thread/changes", { sinceState: memberStart, maxChanges: 1 });
+	assert.deepEqual([threads.created, threads.updated, threads.destroyed], [[], [], [sent]]);
+});
+
+test("Thread/changes pages agree: messages created and deleted across page boundaries", async (t) => {
+	const { insert, run, owner, state, walk } = await fixture(t);
+	const old = insert({ thread_id: "thr-a" });
+	const start = await state(owner);
+	// A new conversation of two, one of them deleted again.
+	const b = insert({ thread_id: "thr-t" });
+	insert({ thread_id: "thr-t" });
+	run("DELETE FROM messages WHERE id = ?", b);
+	// A reply to an existing conversation whose first message is then deleted: it existed all along.
+	insert({ thread_id: "thr-a" });
+	run("DELETE FROM messages WHERE id = ?", old);
+	// A message moved to another conversation, as a send gives a queued message its own thread.
+	const moved = insert({ thread_id: "thr-q" });
+	const one = await walk(owner, "Thread/changes", start);
+	run("UPDATE messages SET thread_id = 'thr-r' WHERE id = ?", moved);
+	const paged = await walk(owner, "Thread/changes", start, { maxChanges: 1 });
+	const whole = await walk(owner, "Thread/changes", start);
+	assert.deepEqual(
+		[sorted(whole.created), sorted(whole.updated), sorted(whole.destroyed)],
+		[["thr-r", "thr-t"], ["thr-a"], []],
+	);
+	assert.ok(one.created.includes("thr-q"));
+	// Page by page, a thread is never created after it was reported, and never updated before it was created.
+	const seen = new Map();
+	for (const page of paged.pages) {
+		for (const id of page.created) {
+			assert.ok(!seen.has(id) || seen.get(id) === "destroyed", `${id} created after ${seen.get(id)}`);
+			seen.set(id, "created");
+		}
+		for (const id of page.updated) seen.set(id, "updated");
+		for (const id of page.destroyed) seen.set(id, "destroyed");
+	}
+	assert.equal(seen.get("thr-t"), "updated");
+	assert.equal(seen.get("thr-a"), "updated");
+	assert.equal(seen.get("thr-q"), "destroyed");
+	assert.equal(seen.get("thr-r"), "created");
 });
 
 test("Thread/changes: a new conversation is created, a reply updates it, its last message destroys it", async (t) => {
@@ -352,6 +414,9 @@ test("a mailbox created after the state is reported as created, without a full s
 		JSON.stringify(mailboxes),
 	);
 	assert.ok(!mailboxes.updated.some((id) => id.startsWith("mbx-new")));
+	// Mailbox/get numbers sortOrder by position, so the mailboxes it read before are reported in full too.
+	assert.ok(mailboxes.updated.includes("mbx-own") && mailboxes.updated.includes("mbx-team"), JSON.stringify(mailboxes));
+	assert.equal(mailboxes.updatedProperties, null);
 	const emails = await call(owner, "Email/changes", { sinceState: start });
 	assert.deepEqual(emails.created, [first]);
 	// From the new state on, the new mailbox is simply one of the account's.
@@ -363,6 +428,28 @@ test("a mailbox created after the state is reported as created, without a full s
 	assert.equal((await call(owner, "Email/changes", { sinceState: before })).error.type, "cannotCalculateChanges");
 });
 
+test("Mailbox/changes reads a long folder history a page at a time", async (t) => {
+	const { run, owner, state, walk } = await fixture(t);
+	run("INSERT INTO folders (id, user_id, mailbox_id, name, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'F', 1)");
+	const start = await state(owner);
+	for (let index = 0; index < 120; index++) run("UPDATE folders SET name = ? WHERE id = 'fld-1'", `F${index}`);
+	const paged = await walk(owner, "Mailbox/changes", start, { maxChanges: 20 });
+	assert.equal(paged.error, undefined);
+	assert.ok(paged.pages.length > 1, `${paged.pages.length} pages`);
+	assert.ok(paged.updated.includes("mbx-own~f~fld-1"));
+	assert.equal(paged.pages.at(-1).newState, await state(owner));
+});
+
+test("a state is bound to the user it was issued to, even for the same mailboxes", async (t) => {
+	const { call, context, state } = await fixture(t);
+	const owner = context("owner", ["mbx-team"]);
+	const member = context("member", ["mbx-team"]);
+	const ownerState = await state(owner);
+	assert.notEqual(ownerState, await state(member));
+	assert.equal((await call(member, "Email/changes", { sinceState: ownerState })).error.type, "cannotCalculateChanges");
+	assert.equal((await call(owner, "Email/changes", { sinceState: ownerState })).error, undefined);
+});
+
 test("pruning ends only the states that need a pruned row, and keeps a quiet account's state", async (t) => {
 	const { env, database, call, insert, owner, member, state } = await fixture(t);
 	insert({ mailbox_id: "mbx-team" });
@@ -370,6 +457,9 @@ test("pruning ends only the states that need a pruned row, and keeps a quiet acc
 	const old = await state(owner);
 	insert({ mailbox_id: "mbx-own" });
 	const recent = await state(owner);
+	const before = database.db.prepare("SELECT count(*) AS n FROM mail_changes").get().n;
+	assert.equal(await lib.pruneMailChanges(env, new Date()), 0, "nothing younger than 30 days goes");
+	assert.equal(database.db.prepare("SELECT count(*) AS n FROM mail_changes").get().n, before);
 	const deleted = await lib.pruneMailChanges(env, new Date(Date.now() + 31 * DAY));
 	assert.ok(deleted >= 2);
 	assert.equal(database.db.prepare("SELECT count(*) AS n FROM mail_changes").get().n, 0);
@@ -381,7 +471,29 @@ test("pruning ends only the states that need a pruned row, and keeps a quiet acc
 	assert.equal((await call(member, "Email/changes", { sinceState: memberQuiet })).hasMoreChanges, false);
 	assert.equal(await state(owner), recent);
 	assert.equal(await lib.pruneMailChanges(env, new Date(Date.now() + 31 * DAY)), 0);
-	assert.equal(await lib.pruneMailChanges(env, new Date()), 0, "nothing younger than 30 days goes");
+});
+
+test("pruning that commits while a page is read ends the state instead of skipping rows", async (t) => {
+	const { database, call, insert, owner, state } = await fixture(t);
+	const start = await state(owner);
+	insert({ mailbox_id: "mbx-own" });
+	insert({ mailbox_id: "mbx-own" });
+	const prepare = database.prepare.bind(database);
+	t.after(() => (database.prepare = prepare));
+	for (const method of ["Email/changes", "Thread/changes", "Mailbox/changes"]) {
+		// The last check of a /changes call runs after its reads: raise a floor right before it, as a daily run that
+		// commits between the statements would.
+		database.prepare = (query) => {
+			if (/max\(f\.seq\)/.test(query))
+				database.db.exec("INSERT INTO mail_change_floors (mailbox_id, seq) VALUES ('mbx-own', 1000000)");
+			return prepare(query);
+		};
+		const answer = await call(owner, method, { sinceState: start });
+		database.prepare = prepare;
+		database.db.exec("DELETE FROM mail_change_floors");
+		assert.equal(answer.error?.type, "cannotCalculateChanges", method);
+		assert.equal((await call(owner, method, { sinceState: start })).error, undefined, method);
+	}
 });
 
 test("a state from another epoch or ahead of the log cannot be continued, and a restore gives a new epoch", async (t) => {
@@ -456,8 +568,10 @@ test("many mailboxes stay within D1's bound parameter limit", async (t) => {
 
 test("the head and window reads use the log's index, never a scan of the table", async (t) => {
 	const { database, call, insert, owner, state } = await fixture(t);
+	// A conversation with a message before the state, so Thread/changes also looks up where members were.
+	insert({ thread_id: "thr-p" });
 	const start = await state(owner);
-	insert();
+	insert({ thread_id: "thr-p" });
 	const plans = [];
 	const prepare = database.prepare.bind(database);
 	database.prepare = (sql) => {
@@ -473,9 +587,9 @@ test("the head and window reads use the log's index, never a scan of the table",
 	await call(owner, "Email/changes", { sinceState: start });
 	await call(owner, "Thread/changes", { sinceState: start });
 	await call(owner, "Mailbox/changes", { sinceState: start });
-	assert.ok(plans.length >= 4, `${plans.length} reads`);
+	assert.ok(plans.length >= 6, `${plans.length} reads`);
 	for (const plan of plans) {
-		assert.ok(!plan.some((detail) => /^SCAN (mail_changes|c)\b/.test(detail)), plan.join(" | "));
+		assert.ok(!plan.some((detail) => /^SCAN (mail_changes|[cfnp])\b/.test(detail)), plan.join(" | "));
 		assert.ok(
 			plan.some((detail) => /INDEX mail_changes_/.test(detail)),
 			plan.join(" | "),
@@ -541,9 +655,9 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 	run("UPDATE messages SET status = 'trash' WHERE id = ?", id);
 	assert.deepEqual(take(), ["mbx-own email m-1 thr-1 updated"], "the trashed_at trigger adds no second row");
 	run("UPDATE messages SET thread_id = 'thr-2' WHERE id = ?", id);
-	assert.deepEqual(take(), ["mbx-own email m-1 thr-1 updated", "mbx-own email m-1 thr-2 updated"]);
+	assert.deepEqual(take(), ["mbx-own email m-1 thr-1 destroyed", "mbx-own email m-1 thr-2 created"]);
 	run("UPDATE messages SET mailbox_id = 'mbx-team' WHERE id = ?", id);
-	assert.deepEqual(take(), ["mbx-own email m-1 thr-2 updated", "mbx-team email m-1 thr-2 updated"]);
+	assert.deepEqual(take(), ["mbx-own email m-1 thr-2 destroyed", "mbx-team email m-1 thr-2 created"]);
 	run(
 		"INSERT INTO message_attachments (id, message_id, filename, content_type, size, r2_key, created_at) VALUES ('att-1', 'm-1', 'a.pdf', 'application/pdf', 3, 'k', 1)",
 	);
@@ -560,11 +674,25 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 	assert.deepEqual(take(), [
 		"mbx-team email m-2 m-2 created @member",
 		"mbx-team email m-2 m-2 updated @member",
-		"mbx-team email m-2 m-2 updated",
+		"mbx-team email m-2 m-2 destroyed @member",
+		"mbx-team email m-2 m-2 created",
 	]);
 	run("DELETE FROM messages WHERE id = 'm-2'");
 	assert.deepEqual(take(), ["mbx-team email m-2 m-2 destroyed"], "the cascade to its attachments logs nothing more");
 	insert({ id: "m-3", mailbox_id: null });
+	assert.deepEqual(take(), []);
+	// Screener mail is not part of JMAP until approved: nothing while it is held, created when approved.
+	insert({ id: "m-4", status: "screening", thread_id: "thr-4" });
+	run("UPDATE messages SET subject = 'Held' WHERE id = 'm-4'");
+	run(
+		"INSERT INTO message_attachments (id, message_id, filename, content_type, size, r2_key, created_at) VALUES ('att-4', 'm-4', 'a.pdf', 'application/pdf', 3, 'k', 1)",
+	);
+	assert.deepEqual(take(), []);
+	run("UPDATE messages SET status = 'received' WHERE id = 'm-4'");
+	assert.deepEqual(take(), ["mbx-own email m-4 thr-4 created"]);
+	run("UPDATE messages SET status = 'screening' WHERE id = 'm-4'");
+	assert.deepEqual(take(), ["mbx-own email m-4 thr-4 destroyed"]);
+	run("DELETE FROM messages WHERE id = 'm-4'");
 	assert.deepEqual(take(), []);
 
 	run("INSERT INTO folders (id, user_id, mailbox_id, name, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'F', 1)");

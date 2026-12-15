@@ -124,6 +124,8 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	const fetchBodies = !!(args.fetchTextBodyValues || args.fetchHTMLBodyValues || args.fetchAllBodyValues);
 	const maxBodyValueBytes = Number(args.maxBodyValueBytes ?? 0);
 
+	// The state before the data: a change while reading is then reported again rather than skipped.
+	const state = await getEmailState(ctx);
 	const stored = await loadMessages(ctx, ids);
 	const rows =
 		fetchBodies || !properties || properties.some((key) => BODY_PROPERTIES.has(key))
@@ -147,7 +149,7 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	});
 	return {
 		accountId: ctx.accountId,
-		state: await getEmailState(ctx),
+		state,
 		list,
 		notFound: notFoundIds(ids, found),
 	};
@@ -573,6 +575,7 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	if (!ids) throw new JmapError("requestTooLarge", "Thread/get needs an explicit list of ids");
 	if (ids.length > LIMITS.maxObjectsInGet) throw new JmapError("requestTooLarge");
 	const { condition } = await scope(ctx);
+	const state = await getEmailState(ctx);
 	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
 	const rows = await queryInChunks(ids, (chunk) =>
 		ctx.db
@@ -582,10 +585,14 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 			.orderBy(asc(messages.createdAt)),
 	);
 	const grouped = new Map<string, string[]>();
-	for (const row of rows) grouped.set(row.thread, [...(grouped.get(row.thread) ?? []), row.id]);
+	for (const row of rows) {
+		const list = grouped.get(row.thread);
+		if (list) list.push(row.id);
+		else grouped.set(row.thread, [row.id]);
+	}
 	return {
 		accountId: ctx.accountId,
-		state: await getEmailState(ctx),
+		state,
 		list: Array.from(grouped, ([id, emailIds]) => ({ id, emailIds })),
 		notFound: notFoundIds(ids, grouped),
 	};

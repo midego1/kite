@@ -16,9 +16,11 @@ import {
 	settleThreads,
 	windowEnd,
 	MAILBOX_COUNT_PROPERTIES,
+	type ChangeKind,
 	type MailboxHead,
 	type MailChangeRow,
 	type MailState,
+	type ShiftedMailbox,
 	type TouchedMailbox,
 } from "./changes-utils";
 import { invalidArguments } from "./errors";
@@ -78,7 +80,7 @@ async function readMailChangeHead(ctx: JmapContext): Promise<MailChangeHead | nu
 	const heads = rows
 		.filter((row): row is typeof row & { mailboxId: string } => row.mailboxId !== null)
 		.map((row) => ({ mailboxId: row.mailboxId, head: row.head, floor: row.floor }));
-	const fingerprint = await mailboxFingerprint(ids);
+	const fingerprint = await mailboxFingerprint(ctx.auth.userId, ids);
 	const epoch = rows[0].epoch;
 	return { epoch, mailboxes, heads, fingerprint, state: { epoch, seq: headSeq(heads), fingerprint } };
 }
@@ -140,7 +142,8 @@ async function resolveSince(ctx: JmapContext, sinceState: unknown): Promise<Reso
 	const ids = head.mailboxes.map((mailbox) => mailbox.id);
 	const first = await readFirstRows(ctx, since.seq, ids);
 	const newMailboxes = new Set(ids.filter((id) => first.get(id)?.createdAfter));
-	if ((await mailboxFingerprint(ids.filter((id) => !newMailboxes.has(id)))) !== since.fingerprint)
+	const kept = ids.filter((id) => !newMailboxes.has(id));
+	if ((await mailboxFingerprint(ctx.auth.userId, kept)) !== since.fingerprint)
 		return cannotCalculate("The mailboxes this account reads changed; fetch again.");
 	return { head, since, newMailboxes };
 }
@@ -180,6 +183,24 @@ async function readEmailPage(ctx: JmapContext, resolved: Resolved, limit: number
 	return planPage(rows, limit, end, head);
 }
 
+/**
+ * Whether `since` still holds after the page was read: pruning or a restore that commits between the first check and
+ * the reads would otherwise let an answer move past rows it never saw. Pruning raises a floor in the batch that
+ * deletes the rows, so a floor still at or below the state means every row after it was there to be read.
+ */
+async function stillHolds(ctx: JmapContext, resolved: Resolved): Promise<boolean> {
+	const rows = await all<{ epoch: string; floor: number | null }>(
+		ctx,
+		`SELECT s.epoch AS epoch, (SELECT max(f.seq) FROM mail_change_floors f
+			WHERE f.mailbox_id IN (SELECT value FROM json_each(?))) AS floor
+		FROM mail_change_state s WHERE s.id = 1`,
+		JSON.stringify(resolved.head.heads.map((row) => row.mailboxId)),
+	);
+	return rows.length === 1 && rows[0].epoch === resolved.head.epoch && (rows[0].floor ?? 0) <= resolved.since.seq;
+}
+
+const PRUNED_MEANWHILE = "The change history was pruned while reading; fetch again.";
+
 function limitOf(args: Record<string, unknown>): number {
 	const limit = maxChangesArgument(args.maxChanges);
 	if (limit === null) throw invalidArguments("maxChanges must be a positive integer");
@@ -218,6 +239,7 @@ export async function mailEmailChanges(ctx: JmapContext, args: Record<string, un
 	const page = await readEmailPage(ctx, resolved, limit);
 	const lists = coalesceChanges(page.rows.map((row) => ({ id: row.objectId, change: row.change })));
 	const visible = await visibleEmails(ctx, resolved.head, [...lists.created, ...lists.updated]);
+	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
 	return { ...answer(ctx, args, resolved, page.seq, page.hasMore), ...settleEmails(lists, visible) };
 }
 
@@ -229,7 +251,42 @@ export async function mailThreadChanges(ctx: JmapContext, args: Record<string, u
 	const page = await readEmailPage(ctx, resolved, limit);
 	const threads = [...new Set(page.rows.map((row) => row.threadId ?? row.objectId))];
 	const members = await threadMembers(ctx, resolved.head, threads);
-	return { ...answer(ctx, args, resolved, page.seq, page.hasMore), ...settleThreads(page.rows, members) };
+	const after = await threadRowsAfter(ctx, resolved, page.seq, threads);
+	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
+	const lists = settleThreads(page.rows, members, after);
+	return { ...answer(ctx, args, resolved, page.seq, page.hasMore), ...lists };
+}
+
+/**
+ * For each thread, the first row each email has in it after `after`, in the account's mailboxes (rows of another
+ * user's draft left out): one range of the thread index per thread. SQLite takes `change` from the row `min(seq)`
+ * picked.
+ */
+async function threadRowsAfter(
+	ctx: JmapContext,
+	resolved: Resolved,
+	after: number,
+	threads: string[],
+): Promise<Map<string, Map<string, ChangeKind>>> {
+	const byThread = new Map<string, Map<string, ChangeKind>>();
+	if (threads.length === 0) return byThread;
+	const rows = await all<{ thread: string; id: string; first: number; change: ChangeKind }>(
+		ctx,
+		`SELECT thread_id AS thread, object_id AS id, min(seq) AS first, change FROM mail_changes
+		WHERE type = 'email' AND thread_id IN (SELECT value FROM json_each(?)) AND seq > ?
+			AND mailbox_id IN (SELECT value FROM json_each(?)) AND (private_to IS NULL OR private_to = ?)
+		GROUP BY thread_id, object_id`,
+		JSON.stringify(threads),
+		after,
+		JSON.stringify(resolved.head.heads.map((row) => row.mailboxId)),
+		ctx.auth.userId,
+	);
+	for (const row of rows) {
+		const emails = byThread.get(row.thread);
+		if (emails) emails.set(row.id, row.change);
+		else byThread.set(row.thread, new Map([[row.id, row.change]]));
+	}
+	return byThread;
 }
 
 /** The emails each thread holds that the account can read now, by thread id. */
@@ -266,9 +323,35 @@ async function threadMembers(
 	};
 	for (const row of rows) {
 		if (!inJmapEmailScope(row, scope)) continue;
-		members.set(row.thread, [...(members.get(row.thread) ?? []), row.id]);
+		const list = members.get(row.thread);
+		if (list) list.push(row.id);
+		else members.set(row.thread, [row.id]);
 	}
 	return members;
+}
+
+/**
+ * The most folder, mailbox and sharing rows one Mailbox/changes page reads, per id it may answer: past this the page
+ * ends before the row that does not fit, so a long history is read a page at a time.
+ */
+const STRUCTURAL_ROWS_PER_ID = 4;
+
+type StructuralLogRow = {
+	seq: number;
+	mailboxId: string;
+	type: MailChangeRow["type"];
+	objectId: string;
+	change: MailChangeRow["change"];
+};
+
+function jmapIdsOf(mailboxId: string, folderIds: readonly string[]) {
+	return {
+		fixedIds: [
+			encodeMailboxRef({ kind: "account", mailboxId }),
+			...SYSTEM_ROLES.map((role) => encodeMailboxRef({ kind: "role", mailboxId, role })),
+		],
+		folderIds: folderIds.map((folderId) => encodeMailboxRef({ kind: "folder", mailboxId, folderId })),
+	};
 }
 
 /** Mailbox/changes (RFC 8621 §2.2): see `planMailboxChanges`. */
@@ -277,42 +360,38 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 	const resolved = await resolveSince(ctx, args.sinceState);
 	if ("type" in resolved) return resolved;
 	const { head, since } = resolved;
-	const touchedHeads = head.heads.filter((row) => (row.head ?? 0) > since.seq);
-	const touchedIds = touchedHeads.map((row) => row.mailboxId);
-	const [first, folders, structural] = await Promise.all([
+	const touchedIds = head.heads.filter((row) => (row.head ?? 0) > since.seq).map((row) => row.mailboxId);
+	const readCap = limit * STRUCTURAL_ROWS_PER_ID;
+	const [first, folders, read] = await Promise.all([
 		touchedIds.length ? readFirstRows(ctx, since.seq, touchedIds) : (new Map() as FirstRows),
 		listFoldersByMailbox(ctx, touchedIds),
 		touchedIds.length
-			? all<{
-					seq: number;
-					mailboxId: string;
-					type: MailChangeRow["type"];
-					objectId: string;
-					change: MailChangeRow["change"];
-				}>(
+			? all<StructuralLogRow>(
 					ctx,
 					`SELECT seq, mailbox_id AS mailboxId, type, object_id AS objectId, change FROM mail_changes
 					WHERE mailbox_id IN (SELECT value FROM json_each(?)) AND type <> 'email' AND seq > ? AND seq <= ?
-					ORDER BY seq`,
+					ORDER BY seq LIMIT ?`,
 					JSON.stringify(touchedIds),
 					since.seq,
 					head.state.seq,
+					readCap + 1,
 				)
-			: [],
+			: ([] as StructuralLogRow[]),
 	]);
+	// More rows than one page reads: this page ends before the first row left out.
+	const end = read.length > readCap ? read[readCap].seq - 1 : head.state.seq;
+	const structural = read.slice(0, readCap);
 	const touched: TouchedMailbox[] = touchedIds
 		.map((mailboxId) => ({
 			mailboxId,
 			firstSeq: first.get(mailboxId)?.firstSeq ?? head.state.seq,
 			created: resolved.newMailboxes.has(mailboxId) || !!first.get(mailboxId)?.createdAfter,
-			fixedIds: [
-				encodeMailboxRef({ kind: "account", mailboxId }),
-				...SYSTEM_ROLES.map((role) => encodeMailboxRef({ kind: "role", mailboxId, role })),
-			],
-			folderIds: (folders.get(mailboxId) ?? []).map((folder) =>
-				encodeMailboxRef({ kind: "folder", mailboxId, folderId: folder.id }),
+			...jmapIdsOf(
+				mailboxId,
+				(folders.get(mailboxId) ?? []).map((folder) => folder.id),
 			),
 		}))
+		.filter((mailbox) => mailbox.firstSeq <= end)
 		.sort((a, b) => a.firstSeq - b.firstSeq);
 	const plan = planMailboxChanges(
 		touched,
@@ -324,12 +403,35 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 					: row.objectId,
 		})),
 		limit,
-		head.state.seq,
+		end,
+		touched.some((mailbox) => mailbox.created) ? await shiftedMailboxes(ctx, head, touched) : [],
 	);
 	if (!plan.ok) return cannotCalculate("maxChanges is too small for the changes of one mailbox; fetch again.");
+	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
 	return {
-		...answer(ctx, args, resolved, plan.seq, plan.hasMore),
+		...answer(ctx, args, resolved, plan.seq, plan.hasMore || plan.seq < head.state.seq),
 		updatedProperties: plan.countsOnly && plan.lists.updated.length ? MAILBOX_COUNT_PROPERTIES : null,
 		...plan.lists,
 	};
+}
+
+/**
+ * Every mailbox the account reads that is not new, with all its JMAP ids: Mailbox/get numbers `sortOrder` by position,
+ * so a new mailbox moves the ones after it.
+ */
+async function shiftedMailboxes(
+	ctx: JmapContext,
+	head: MailChangeHead,
+	touched: readonly TouchedMailbox[],
+): Promise<ShiftedMailbox[]> {
+	const created = new Set(touched.filter((mailbox) => mailbox.created).map((mailbox) => mailbox.mailboxId));
+	const ids = head.mailboxes.map((mailbox) => mailbox.id).filter((id) => !created.has(id));
+	const folders = await listFoldersByMailbox(ctx, ids);
+	return ids.map((mailboxId) => {
+		const jmap = jmapIdsOf(
+			mailboxId,
+			(folders.get(mailboxId) ?? []).map((folder) => folder.id),
+		);
+		return { mailboxId, ids: [...jmap.fixedIds, ...jmap.folderIds] };
+	});
 }

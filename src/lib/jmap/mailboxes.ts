@@ -151,6 +151,8 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 }
 
 export const mailboxGet: JmapMethodHandler = async (ctx, args) => {
+	// The state before the data: a change while reading is then reported again rather than skipped.
+	const state = await getMailboxState(ctx);
 	const all = await buildAllMailboxes(ctx);
 	const ids = args.ids as string[] | null | undefined;
 	const properties = args.properties as string[] | null | undefined;
@@ -158,7 +160,7 @@ export const mailboxGet: JmapMethodHandler = async (ctx, args) => {
 	const found = new Set(wanted.map((item) => item.id as string));
 	return {
 		accountId: ctx.accountId,
-		state: await getMailboxState(ctx),
+		state,
 		list: wanted.map((item) => pick(item, properties)),
 		notFound: ids ? ids.filter((id) => !found.has(id)) : [],
 	};

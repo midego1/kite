@@ -55,9 +55,12 @@ export function maxChangesArgument(value: unknown): number | null {
 	return Math.min(value, MAIL_CHANGES_MAX);
 }
 
-/** SHA-256 of the sorted mailbox ids, 12 hex characters: equal sets give equal fingerprints. */
-export async function mailboxFingerprint(mailboxIds: Iterable<string>): Promise<string> {
-	const material = JSON.stringify([...new Set(mailboxIds)].sort());
+/**
+ * SHA-256 of the user and the sorted mailbox ids, 12 hex characters: equal sets give equal fingerprints, and a state is
+ * bound to the user it was issued to, so another user reading the same mailboxes cannot continue from it.
+ */
+export async function mailboxFingerprint(userId: string, mailboxIds: Iterable<string>): Promise<string> {
+	const material = JSON.stringify([userId, ...[...new Set(mailboxIds)].sort()]);
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
 	return Array.from(new Uint8Array(digest).slice(0, 6), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -143,34 +146,52 @@ export function settleEmails(lists: ChangeLists, visible: ReadonlySet<string>): 
 	};
 }
 
+/** Per thread, the change of each email's first row in that thread after a page (emails without one absent). */
+type ThreadRowsAfter = ReadonlyMap<string, ReadonlyMap<string, ChangeKind>>;
+
 /**
- * Thread changes from the email rows of a window, in order, and the threads' visible messages now (`members`, thread
- * id to email ids). A thread with none is destroyed, unless the window only created messages in it (never seen); one
- * whose every message entered it in the window (created there, or moved there from another thread) is created; the
- * rest are updated.
+ * Thread changes of one page, from its email rows (in order), the threads' visible messages now (`members`, thread id
+ * to email ids) and, for the emails with no row in the page, the first row each has in the thread after it (`after`).
+ * Every row says where its email was: `created` entered that thread, `destroyed` left it, `updated` stayed (the
+ * triggers write a move as both). So an email of the page was in a thread at the page's start when its first row there
+ * is not `created`, and at its end when its last row there is not `destroyed`. Any other email was in the thread at
+ * both ends when its first row there after the page is not `created` (it can only enter with one), or, being a member
+ * now, when it has none. A thread with messages at both ends is updated, only at the end created, only at the start
+ * destroyed, so pages read one by one agree with each other.
  */
 export function settleThreads(
 	rows: ReadonlyArray<Pick<MailChangeRow, "objectId" | "threadId" | "change">>,
 	members: ReadonlyMap<string, readonly string[]>,
+	after: ThreadRowsAfter = new Map(),
 ): ChangeLists {
-	const onlyCreated = new Map<string, boolean>();
-	const lastThread = new Map<string, string>();
-	const entered = new Set<string>();
+	const first = new Map<string, { thread: string; change: ChangeKind }>();
+	const last = new Map<string, { thread: string; change: ChangeKind }>();
+	const threads = new Set<string>();
 	for (const row of rows) {
-		const thread = row.threadId ?? row.objectId;
-		onlyCreated.set(thread, (onlyCreated.get(thread) ?? true) && row.change === "created");
-		const previous = lastThread.get(row.objectId);
-		if (row.change === "created" || (previous !== undefined && previous !== thread))
-			entered.add(`${thread}\n${row.objectId}`);
-		lastThread.set(row.objectId, thread);
+		const place = { thread: row.threadId ?? row.objectId, change: row.change };
+		threads.add(place.thread);
+		if (!first.has(row.objectId)) first.set(row.objectId, place);
+		last.set(row.objectId, place);
+	}
+	const atStart = new Set<string>();
+	const atEnd = new Set<string>();
+	for (const place of first.values()) if (place.change !== "created") atStart.add(place.thread);
+	for (const place of last.values()) if (place.change !== "destroyed") atEnd.add(place.thread);
+	for (const thread of threads) {
+		const later = after.get(thread) ?? new Map<string, ChangeKind>();
+		const held =
+			[...later].some(([id, change]) => !first.has(id) && change !== "created") ||
+			(members.get(thread) ?? []).some((id) => !first.has(id) && !later.has(id));
+		if (held) {
+			atStart.add(thread);
+			atEnd.add(thread);
+		}
 	}
 	const lists: ChangeLists = { created: [], updated: [], destroyed: [] };
-	for (const [thread, created] of onlyCreated) {
-		const emails = members.get(thread);
-		if (!emails?.length) {
-			if (!created) lists.destroyed.push(thread);
-		} else if (emails.every((id) => entered.has(`${thread}\n${id}`))) lists.created.push(thread);
-		else lists.updated.push(thread);
+	for (const thread of threads) {
+		if (atStart.has(thread) && atEnd.has(thread)) lists.updated.push(thread);
+		else if (atEnd.has(thread)) lists.created.push(thread);
+		else if (atStart.has(thread)) lists.destroyed.push(thread);
 	}
 	return lists;
 }
@@ -193,42 +214,67 @@ export type MailboxChangesPlan =
 
 type StructuralRow = Pick<MailChangeRow, "seq" | "mailboxId" | "type" | "change"> & { id: string };
 
+/** A Kite mailbox's JMAP ids, reported in full when a new mailbox moves the sort order of the others. */
+export type ShiftedMailbox = { mailboxId: string; ids: readonly string[] };
+
+const emptyLists = (): ChangeLists => ({ created: [], updated: [], destroyed: [] });
+
+/** Adds one Kite mailbox's JMAP ids up to `end` to `lists`; false when more than its counts changed. */
+function foldMailbox(mailbox: TouchedMailbox, rows: readonly StructuralRow[], end: number, lists: ChangeLists) {
+	const upTo = rows.filter((row) => row.seq <= end);
+	let countsOnly = !upTo.some((row) => row.type === "mailbox" || row.type === "access");
+	const folderRows = upTo.filter((row) => row.type === "folder");
+	const folders = coalesceChanges(folderRows);
+	const updatedFolders = new Set(folders.updated);
+	if (folderRows.some((row) => row.change === "updated" && updatedFolders.has(row.id))) countsOnly = false;
+	// A folder first created after the end belongs to a later page.
+	const createdLater = new Set(
+		rows.filter((row) => row.seq > end && row.type === "folder" && row.change === "created").map((row) => row.id),
+	);
+	const listed = new Set([...folders.created, ...folders.updated, ...folders.destroyed]);
+	const current = mailbox.folderIds.filter((id) => !listed.has(id) && !createdLater.has(id));
+	if (mailbox.created) lists.created.push(...mailbox.fixedIds, ...folders.created, ...current);
+	else {
+		lists.updated.push(...mailbox.fixedIds, ...current);
+		lists.created.push(...folders.created);
+	}
+	lists.updated.push(...folders.updated);
+	lists.destroyed.push(...folders.destroyed);
+	return countsOnly;
+}
+
 /**
  * Mailbox/changes from the Kite mailboxes with log rows after the state (`touched`, in the order they were first
- * touched) and the folder, mailbox and sharing rows of the window (`structural`, folder rows with their JMAP id).
- * Any mail change changes a mailbox's counts, so every JMAP mailbox of a touched Kite mailbox is reported; folder rows
- * add the folders created and destroyed. When that is more than `limit` ids, the page ends just before the first Kite
- * mailbox that does not fit (`ok: false` when not even the first does).
+ * touched) and the folder, mailbox and sharing rows of the window (`structural`, folder rows with their JMAP id, in
+ * order). Any mail change changes a mailbox's counts, so every JMAP mailbox of a touched Kite mailbox is reported;
+ * folder rows add the folders created and destroyed. A new Kite mailbox moves the sort order of the others, so then
+ * every other mailbox (`shifted`) is reported too. When that is more than `limit` ids, the page ends just before the
+ * first Kite mailbox that does not fit (`ok: false` when not even the first does); nothing touched is an empty page.
  */
 export function planMailboxChanges(
 	touched: readonly TouchedMailbox[],
 	structural: readonly StructuralRow[],
 	limit: number,
 	head: number,
+	shifted: readonly ShiftedMailbox[] = [],
 ): MailboxChangesPlan {
+	if (touched.length === 0) return { ok: true, lists: emptyLists(), seq: head, hasMore: false, countsOnly: true };
+	const byMailbox = new Map<string, StructuralRow[]>();
+	for (const row of structural) {
+		const rows = byMailbox.get(row.mailboxId);
+		if (rows) rows.push(row);
+		else byMailbox.set(row.mailboxId, [row]);
+	}
 	const build = (count: number, end: number) => {
-		const lists: ChangeLists = { created: [], updated: [], destroyed: [] };
+		const lists = emptyLists();
+		const page = touched.slice(0, count);
 		let countsOnly = true;
-		for (const mailbox of touched.slice(0, count)) {
-			const rows = structural.filter((row) => row.mailboxId === mailbox.mailboxId && row.seq <= end);
-			const later = structural.filter((row) => row.mailboxId === mailbox.mailboxId && row.seq > end);
-			if (rows.some((row) => row.type === "mailbox" || row.type === "access")) countsOnly = false;
-			const folders = coalesceChanges(rows.filter((row) => row.type === "folder"));
-			if (rows.some((row) => row.type === "folder" && row.change === "updated" && folders.updated.includes(row.id)))
-				countsOnly = false;
-			// A folder first created after the end belongs to a later page.
-			const createdLater = new Set(
-				later.filter((row) => row.type === "folder" && row.change === "created").map((row) => row.id),
-			);
-			const listed = new Set([...folders.created, ...folders.updated, ...folders.destroyed]);
-			const current = mailbox.folderIds.filter((id) => !listed.has(id) && !createdLater.has(id));
-			if (mailbox.created) lists.created.push(...mailbox.fixedIds, ...folders.created, ...current);
-			else {
-				lists.updated.push(...mailbox.fixedIds, ...current);
-				lists.created.push(...folders.created);
-			}
-			lists.updated.push(...folders.updated);
-			lists.destroyed.push(...folders.destroyed);
+		for (const mailbox of page)
+			if (!foldMailbox(mailbox, byMailbox.get(mailbox.mailboxId) ?? [], end, lists)) countsOnly = false;
+		if (page.some((mailbox) => mailbox.created)) {
+			countsOnly = false;
+			const inPage = new Set(page.map((mailbox) => mailbox.mailboxId));
+			for (const other of shifted) if (!inPage.has(other.mailboxId)) lists.updated.push(...other.ids);
 		}
 		return { lists, countsOnly };
 	};

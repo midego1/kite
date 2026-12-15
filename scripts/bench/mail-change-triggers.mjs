@@ -15,8 +15,17 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const { values } = parseArgs({
 	options: { messages: { type: "string", default: "20000" }, batch: { type: "string", default: "50" } },
 });
-const MESSAGES = Number(values.messages);
-const BATCH = Number(values.batch);
+/** A positive whole number, or the run stops before anything is created. */
+function positive(name) {
+	const value = Number(values[name]);
+	if (!Number.isSafeInteger(value) || value < 1) {
+		console.error(`--${name} must be a positive whole number, not ${JSON.stringify(values[name])}`);
+		process.exit(2);
+	}
+	return value;
+}
+const MESSAGES = positive("messages");
+const BATCH = positive("batch");
 
 // Below the repository, so the bundle resolves better-sqlite3 from node_modules.
 mkdirSync(join(root, "test-results"), { recursive: true });

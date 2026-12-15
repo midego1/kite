@@ -43,8 +43,6 @@ jobs:
     name: macOS app core (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      KITE_BENCH_DIR: ${{ runner.temp }}/bench
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -85,6 +83,7 @@ jobs:
         env:
           KITE_QUIET: "1"
         run: |
+          export KITE_BENCH_DIR="$RUNNER_TEMP/bench"
           cargo build --release --locked -p kite-bench
           target/release/kite-seed --count 100000
           target/release/kite-bench-core --enforce | tee "$RUNNER_TEMP/headless.txt"
@@ -105,7 +104,6 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 75
     env:
-      KITE_BENCH_DIR: ${{ runner.temp }}/bench
       CARGO_TARGET_DIR: ${{ github.workspace }}/apps/macos/target
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

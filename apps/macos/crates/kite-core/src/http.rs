@@ -296,9 +296,14 @@ impl std::error::Error for NotSent {}
 
 fn not_sent(error: ureq::Error) -> ureq::Error {
 	match error {
+		// The limit ran out during the lookup or the connect: which limit (a lookup that never ends runs into the total
+		// one, `Global`) says nothing about the stage, and the stage is known here.
+		ureq::Error::Timeout(timeout) => ureq::Error::Io(std::io::Error::new(
+			std::io::ErrorKind::TimedOut,
+			NotSent(Box::new(ureq::Error::Timeout(timeout))),
+		)),
 		// `classify` already gives each of these a class of its own.
-		ureq::Error::Timeout(_)
-		| ureq::Error::Tls(_)
+		ureq::Error::Tls(_)
 		| ureq::Error::NativeTls(_)
 		| ureq::Error::BadUri(_)
 		| ureq::Error::HostNotFound
@@ -425,6 +430,11 @@ mod classify_tests {
 		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Connect)), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Resolve)), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::RecvResponse)), HttpError::Timeout(_)));
+		// A lookup that never ends runs into the total limit: a timeout like any other, but from before sending.
+		for timeout in [ureq::Timeout::Global, ureq::Timeout::PerCall, ureq::Timeout::Resolve] {
+			assert!(matches!(classify(not_sent(ureq::Error::Timeout(timeout))), HttpError::Network(_)), "{timeout:?}");
+		}
+		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Global)), HttpError::Timeout(_)));
 		assert!(matches!(classify(ureq::Error::Tls("bad certificate")), HttpError::Tls(_)));
 	}
 

@@ -1,6 +1,10 @@
 //! Reads `timings.csv` and sums it up per metric and `kind`: count, median, 95th percentile, worst, budget and a
 //! verdict, printed as the spikes' Markdown table (a port of the Swift spike's `ResultsTable.swift`: the same
 //! grouping, percentiles and verdicts).
+//!
+//! Samples measured in rounds spread over a run (a `round` in their detail, as `kite-bench-core`'s writes are) are
+//! judged on the median of the rounds' p95s instead of the p95 of them all: a busy runner stalls for a stretch, which
+//! covers several samples taken back to back and so decides one round, while a real slowdown moves every round.
 
 use std::collections::{HashMap, HashSet};
 
@@ -97,6 +101,10 @@ pub struct Row {
 	pub worst: f64,
 	pub budget: String,
 	pub verdict: Verdict,
+	/// The p95 limit, for a budget that is one.
+	pub limit: Option<f64>,
+	/// Each round's p95, from the lowest, when the samples were measured in rounds (at least two); else empty.
+	pub rounds: Vec<f64>,
 }
 
 impl Row {
@@ -105,10 +113,12 @@ impl Row {
 		self.metric == Some(Metric::ScrollFps)
 	}
 
-	/// The value a budget and a comparison look at: the median for frame rates and hitches, else the 95th percentile.
+	/// The value a budget and a comparison look at: the median for frame rates and hitches, else the 95th percentile,
+	/// of each round apart and their median when the samples were measured in rounds.
 	pub fn judged(&self) -> f64 {
 		match self.metric {
 			Some(Metric::ScrollFps | Metric::ScrollHitchPercent) => self.p50,
+			_ if !self.rounds.is_empty() => percentile(&self.rounds, 0.5),
 			_ => self.p95,
 		}
 	}
@@ -120,16 +130,41 @@ fn select<'a>(samples: &'a [Sample], runs: Option<&HashSet<String>>) -> Vec<&'a 
 	samples.iter().filter(|s| runs.is_none_or(|r| r.contains(&s.run))).collect()
 }
 
+/// The row a sample belongs to: `metric (kind)`, or the metric alone.
+fn key_of(sample: &Sample) -> String {
+	match sample.detail.get("kind") {
+		Some(kind) => format!("{} ({kind})", sample.metric),
+		None => sample.metric.clone(),
+	}
+}
+
+fn sorted(values: impl Iterator<Item = f64>) -> Vec<f64> {
+	let mut values: Vec<f64> = values.collect();
+	values.sort_by(|a, b| a.total_cmp(b));
+	values
+}
+
+/// Each round's p95, from the lowest, when every sample names its round and there are at least two (rounds of
+/// different runs apart); else empty.
+fn round_p95s(group: &[&Sample]) -> Vec<f64> {
+	let mut rounds: HashMap<(&str, &str), Vec<f64>> = HashMap::new();
+	for sample in group {
+		let Some(round) = sample.detail.get("round") else { return Vec::new() };
+		rounds.entry((&sample.run, round)).or_default().push(sample.value);
+	}
+	if rounds.len() < 2 {
+		return Vec::new();
+	}
+	sorted(rounds.into_values().map(|values| percentile(&sorted(values.into_iter()), 0.95)))
+}
+
 /// Every metric and kind in the samples, in the order of `Metric::ALL`.
 pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row> {
 	let selected = select(samples, runs);
 	let mut groups: HashMap<String, Vec<&Sample>> = HashMap::new();
 	let mut order: Vec<String> = Vec::new();
 	for sample in selected.iter().filter(|s| !NOT_METRICS.contains(&s.metric.as_str())) {
-		let mut key = sample.metric.clone();
-		if let Some(kind) = sample.detail.get("kind") {
-			key += &format!(" ({kind})");
-		}
+		let key = key_of(sample);
 		if !groups.contains_key(&key) {
 			order.push(key.clone());
 		}
@@ -150,12 +185,13 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 		.into_iter()
 		.map(|key| {
 			let group = &groups[&key];
-			let mut values: Vec<f64> = group.iter().map(|s| s.value).collect();
-			values.sort_by(|a, b| a.total_cmp(b));
+			let values = sorted(group.iter().map(|s| s.value));
 			let p50 = percentile(&values, 0.5);
 			let p95 = percentile(&values, 0.95);
 			let metric = Metric::from_name(key.split(' ').next().unwrap_or(""));
 			let kind = group.first().and_then(|s| s.detail.get("kind")).map(String::as_str);
+			let rounds = round_p95s(group);
+			let mut limit = None;
 			let (budget, verdict) = match metric {
 				Some(Metric::ScrollFps) => {
 					let display = group
@@ -173,10 +209,26 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 					("≤ 1 %".to_string(), if p50 <= 1.0 { Verdict::Pass } else { Verdict::Fail })
 				}
 				Some(m) => match m.budget_for(kind) {
-					Some(limit) => (
-						format!("≤ {} ms (p95)", format(limit)),
-						if p95 <= limit { Verdict::Pass } else { Verdict::Fail },
-					),
+					Some(budget) if rounds.is_empty() => {
+						limit = Some(budget);
+						(
+							format!("≤ {} ms (p95)", format(budget)),
+							if p95 <= budget { Verdict::Pass } else { Verdict::Fail },
+						)
+					}
+					Some(budget) => {
+						limit = Some(budget);
+						let median = percentile(&rounds, 0.5);
+						(
+							format!(
+								"≤ {} ms (median of {} rounds' p95: {})",
+								format(budget),
+								rounds.len(),
+								format(median)
+							),
+							if median <= budget { Verdict::Pass } else { Verdict::Fail },
+						)
+					}
 					None => ("–".to_string(), Verdict::Info),
 				},
 				None => ("–".to_string(), Verdict::Info),
@@ -186,9 +238,46 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 			} else {
 				values.last().copied().unwrap_or(f64::NAN)
 			};
-			Row { key, metric, n: values.len(), p50, p95, worst, budget, verdict }
+			Row { key, metric, n: values.len(), p50, p95, worst, budget, verdict, limit, rounds }
 		})
 		.collect()
+}
+
+/// For every row measured in rounds with a round over its budget, whether or not the median keeps the row within it:
+/// the slowest `count` samples with their detail (a write's `write_ms` tells a stalled disk from a slow layout).
+/// Empty when no round is over.
+pub fn slow_rounds(samples: &[Sample], runs: Option<&HashSet<String>>, count: usize) -> String {
+	let selected = select(samples, runs);
+	let mut out = String::new();
+	for row in summarize(samples, runs) {
+		let Some(limit) = row.limit else { continue };
+		let over = row.rounds.iter().filter(|p95| **p95 > limit).count();
+		if over == 0 {
+			continue;
+		}
+		let mut slowest: Vec<&&Sample> = selected.iter().filter(|s| key_of(s) == row.key).collect();
+		slowest.sort_by(|a, b| b.value.total_cmp(&a.value));
+		let rounds: Vec<String> = row.rounds.iter().map(|p95| format(*p95)).collect();
+		out += &format!(
+			"\n{}: {over} of {} rounds over {} ms (p95s {}), {}. Slowest samples:\n",
+			row.key,
+			row.rounds.len(),
+			format(limit),
+			rounds.join(", "),
+			if row.verdict == Verdict::Fail { "over budget" } else { "within it on the median" }
+		);
+		for sample in slowest.into_iter().take(count) {
+			let mut detail: Vec<String> = sample
+				.detail
+				.iter()
+				.filter(|(key, _)| key.as_str() != "kind")
+				.map(|(key, value)| format!("{key}={value}"))
+				.collect();
+			detail.sort();
+			out += &format!("- {} ms: {}\n", format(sample.value), detail.join(", "));
+		}
+	}
+	out
 }
 
 /// The Markdown table. `runs` limits it to those run ids (None means every run in the file).
@@ -280,6 +369,50 @@ mod tests {
 		assert!(table.contains("Machine: display_hz=120, model=X"), "{table}");
 		let headless_only = render(&parse("time,run,metric,value,detail\nt,b,machine,0,model=X;headless=1\n"), None);
 		assert!(headless_only.contains("Machine: headless=1, model=X"), "{headless_only}");
+	}
+
+	/// A stall that covers several samples of one round (the ten slowest here, a quarter of it) does not fail the
+	/// budget, which the pooled p95 would; the round is reported with its slowest samples.
+	#[test]
+	fn a_stall_in_one_round_decides_that_round_only() {
+		let mut csv = String::from("time,run,metric,value,detail\n");
+		for round in 0..3 {
+			for n in 0..40 {
+				let ms = if round == 1 && n < 10 { 120.0 } else { 8.0 + (n % 5) as f64 };
+				csv += &format!("t,a,calendar_delta_apply,{ms},kind=headless;round={round};write_ms={}\n", ms - 2.0);
+			}
+		}
+		let samples = parse(&csv);
+		let rows = summarize(&samples, None);
+		assert_eq!(rows[0].verdict, Verdict::Pass, "{:?}", rows[0]);
+		assert!(rows[0].p95 > 20.0, "the pooled p95 would fail: {:?}", rows[0]);
+		assert_eq!(rows[0].rounds.len(), 3);
+		assert!(rows[0].budget.contains("median of 3 rounds' p95: 12.0"), "{}", rows[0].budget);
+		let report = slow_rounds(&samples, None, 3);
+		assert!(report.contains("1 of 3 rounds over 20.0 ms"), "{report}");
+		assert!(report.contains("within it on the median"), "{report}");
+		assert!(report.contains("- 120 ms: round=1, write_ms=118"), "{report}");
+	}
+
+	/// A real slowdown moves every round, so it still fails; so does a stall over most rounds.
+	#[test]
+	fn a_slowdown_in_every_round_fails() {
+		let mut csv = String::from("time,run,metric,value,detail\n");
+		for round in 0..3 {
+			for n in 0..40 {
+				let ms = if round > 0 && n < 10 { 120.0 } else { 18.0 + (n % 5) as f64 };
+				csv += &format!("t,a,calendar_delta_apply,{ms},kind=headless;round={round}\n");
+			}
+		}
+		let samples = parse(&csv);
+		let rows = summarize(&samples, None);
+		assert_eq!(rows[0].verdict, Verdict::Fail, "{:?}", rows[0]);
+		assert!(slow_rounds(&samples, None, 3).contains("3 of 3 rounds over 20.0 ms"));
+		// Without rounds, the pooled p95 is judged, as before.
+		let pooled = csv.replace(";round=0", "").replace(";round=1", "").replace(";round=2", "");
+		let rows = summarize(&parse(&pooled), None);
+		assert!(rows[0].rounds.is_empty() && rows[0].budget == "≤ 20.0 ms (p95)", "{:?}", rows[0]);
+		assert!(slow_rounds(&parse(&pooled), None, 3).is_empty());
 	}
 
 	#[test]

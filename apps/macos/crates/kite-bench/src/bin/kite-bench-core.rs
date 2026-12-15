@@ -9,22 +9,31 @@
 //! Then the app's own search (`kite_core::search::run`, kind=headless-app): the query with its operators, every
 //! listed conversation's key and the first 60 rows, as the search thread does on each keystroke (PLAN.md 4.3); its
 //! first round on a connection opened for it, as the app's first queries are, is kind=headless-app-first.
-//! Last, applying a delta: 200 changed messages written as the sync engine writes them (on its own thread), then
-//! written back, so the database ends as it was; after each, the WAL is checkpointed outside the measured time, as
-//! the engine does once it has announced a change (`checkpoint_ms` in the detail).
 //! Then the Agenda (PLAN.md 7.6), on the seeded calendar (5,000 events, 500 series): a month grid and a week
 //! expanded and laid out from the events the app holds around them (`calendar_expand`, the read itself as the
-//! information row `calendar_read`), and 200 changed events applied as the sync task applies a page of the change
-//! log (`calendar_delta_apply`), each followed by the week on screen read and laid out again, as the view does once
-//! told, then 200 more, so the next run starts from rows that differ again. Last, a change saved on the server
-//! reaching the screen (`calendar_remote_change`): the realtime word handed to the Agenda's sync task, which reads
-//! the change log from an in-process server, writes it, and the week read and laid out again.
+//! information row `calendar_read`). Last, a change saved on the server reaching the screen
+//! (`calendar_remote_change`): the realtime word handed to the Agenda's sync task, which reads the change log from
+//! an in-process server, writes it, and the week read and laid out again.
+//!
+//! Between those, in rounds spread over the run (`round=` in the detail), the two writes ([`Deltas`]): applying a
+//! delta (`delta_apply`), 200 changed messages written as the sync engine writes them (on its own thread), then
+//! written back, so the database ends as it was; after each, the WAL is checkpointed outside the measured time, as
+//! the engine does once it has announced a change (`checkpoint_ms` in the detail); and 200 changed events applied as
+//! the sync task applies a page of the change log (`calendar_delta_apply`), each followed by the week on screen read
+//! and laid out again, as the view does once told, then 200 more, so the next run starts from rows that differ
+//! again. The rounds run where no read after them shares a connection with an earlier one (a write empties
+//! every other connection's page cache, which would make the next read a cold one), at least [`ROUND_GAP`] apart.
+//! Their budgets look at the median of the rounds' p95s (`results::summarize`): a busy runner's disk stalls for a
+//! stretch, which covers several samples taken back to back, so it decides one round at most, while a real slowdown
+//! moves every round. When a round is over its budget, its slowest samples are printed with their detail
+//! (`write_ms` tells a stalled disk from a slow layout).
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use kite_bench::results::{self, Verdict};
 use kite_core::calendar::layout::{Period, View};
@@ -78,6 +87,8 @@ fn main() {
 	// No window, so no display rate: the report takes the Machine line of a windowed run when there is one.
 	log.record_name("machine", 0.0, &(machine::summary() + ";headless=1"));
 
+	let mut deltas = Deltas::new(&path, rounds);
+
 	// Opening the database and reading the first screen, as the launch path does (a new connection each time).
 	for _ in 0..20 * rounds {
 		let span = Span::begin();
@@ -92,6 +103,9 @@ fn main() {
 			&format!("kind=headless;mailboxes={};ids={};rows={}", mailboxes.len(), ids.len(), rows.len()),
 		);
 	}
+
+	// Before the connection the reads below share is opened.
+	deltas.due(1, &log);
 
 	let store = Store::open(&path, true).expect("open");
 	let messages = store.message_count().unwrap_or(0);
@@ -215,8 +229,14 @@ fn main() {
 		}
 	}
 
-	measure_delta(&path, rounds, &log);
-	measure_calendar(&path, rounds, &log);
+	// The shared connection is not read again.
+	deltas.due(2, &log);
+	let calendar = measure_calendar(&path, rounds, &log);
+	deltas.due(STOPS, &log);
+	drop(deltas);
+	if calendar {
+		kite_bench::remote::measure(&path, rounds, &log);
+	}
 
 	println!();
 	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
@@ -226,6 +246,7 @@ fn main() {
 	let samples = results::parse(&csv);
 	let runs: HashSet<String> = [log.run_id.clone()].into();
 	print!("{}", results::render(&samples, Some(&runs)));
+	print!("{}", results::slow_rounds(&samples, Some(&runs), 5));
 	if enforce {
 		if log.lost_measurements() || !samples.iter().any(|sample| runs.contains(&sample.run)) {
 			eprintln!("\nSome measurements of this run were not saved, so its budgets cannot be checked.");
@@ -235,7 +256,7 @@ fn main() {
 			.into_iter()
 			// The ranked query is the spikes' reference, not the app's; it is known to be over budget.
 			.filter(|row| row.verdict == Verdict::Fail && !row.key.contains("ranked"))
-			.map(|row| format!("{}: p95 {} ms, budget {}", row.key, results::format(row.p95), row.budget))
+			.map(|row| format!("{}: {} ms, budget {}", row.key, results::format(row.judged()), row.budget))
 			.collect();
 		if !failed.is_empty() {
 			eprintln!("\nOver budget:\n- {}", failed.join("\n- "));
@@ -244,92 +265,145 @@ fn main() {
 	}
 }
 
-/// 200 messages spread over the database, as the server would describe them after a change elsewhere (read and
-/// starred flipped, a quarter moved between Inbox and Archive), applied in one batch; then the original state applied
-/// back. Both count. Changes to the indexed text (subject, sender, preview) are rare in a delta and not part of it.
-fn measure_delta(path: &Path, rounds: usize, log: &TimingLog) {
-	let writer = Store::open(path, false).expect("open for writing");
-	let targets = writer.targets().expect("targets");
-	let pending = HashSet::new();
-	for round in 0..5 * rounds {
-		let mut statement = writer
-			.conn
-			.prepare(
-				"SELECT m.id, m.thread_id, f.id, m.read, m.starred, m.from_name, m.from_addr, m.to_addr, m.counterpart,
-				   m.subject, m.received_at, m.snippet, m.has_attachment, m.size
-				 FROM message m JOIN folder f ON f.mailbox_key = m.mailbox_key AND f.list = m.folder
-				 WHERE m.key % 499 = ?1 LIMIT 200",
-			)
-			.expect("select");
-		let original: Vec<EmailSummary> = statement
-			.query_map([round as i64 % 499], |row| {
-				Ok(EmailSummary {
-					id: row.get(0)?,
-					thread_id: row.get(1)?,
-					mailbox_id: row.get(2)?,
-					seen: row.get(3)?,
-					flagged: row.get(4)?,
-					from_name: row.get(5)?,
-					from_addr: row.get(6)?,
-					to: row.get(7)?,
-					to_first: row.get(8)?,
-					subject: row.get(9)?,
-					received_at: row.get(10)?,
-					preview: row.get(11)?,
-					has_attachment: row.get(12)?,
-					size: row.get(13)?,
+/// How many points of the run [`Deltas::due`] is called at: the rounds are spread evenly over them.
+const STOPS: usize = 3;
+/// The least time between the end of a round and the start of the next.
+const ROUND_GAP: Duration = Duration::from_secs(1);
+
+/// The two writes, in `rounds` rounds spread over the run rather than back to back (see the module's comment).
+struct Deltas<'a> {
+	path: &'a Path,
+	rounds: usize,
+	/// Rounds measured so far.
+	done: usize,
+	/// When the last round ended.
+	ended: Option<Instant>,
+	/// The calendar to write, when the database has one: the seeded rows, the zone and the day on screen.
+	calendar: Option<(Vec<serde_json::Value>, Zone, chrono::NaiveDate)>,
+}
+
+impl<'a> Deltas<'a> {
+	/// Messages applied a round (each written back as well).
+	const MAIL_BATCHES: usize = 10;
+	/// Calendar changes applied a round (each written back as well): 40 samples, so a round's p95 does not rest on
+	/// its slowest one.
+	const CALENDAR_CHANGES: usize = 20;
+
+	fn new(path: &'a Path, rounds: usize) -> Deltas<'a> {
+		let reader = Store::open(path, true).expect("open");
+		let calendar = (calendar::store::count(&reader.conn).unwrap_or(0) > 0).then(|| {
+			let zone = Zone::system();
+			let now = kite_core::dates::now() * 1000;
+			(kite_bench::calendar::rows(now), zone, calendar::layout::date_of(zone, now))
+		});
+		Deltas { path, rounds, done: 0, ended: None, calendar }
+	}
+
+	/// Measures the rounds due once `stop` of the [`STOPS`] points of the run is reached.
+	fn due(&mut self, stop: usize, log: &TimingLog) {
+		while self.done < (stop * self.rounds).div_ceil(STOPS) {
+			if let Some(ended) = self.ended {
+				std::thread::sleep(ROUND_GAP.saturating_sub(ended.elapsed()));
+			}
+			let writer = Store::open(self.path, false).expect("open for writing");
+			self.mail(&writer, log);
+			if let Some((rows, zone, today)) = &self.calendar {
+				calendar_round(&writer, rows, *zone, *today, self.done, log);
+			}
+			self.done += 1;
+			self.ended = Some(Instant::now());
+		}
+	}
+
+	/// 200 messages spread over the database, as the server would describe them after a change elsewhere (read and
+	/// starred flipped, a quarter moved between Inbox and Archive), applied in one batch; then the original state
+	/// applied back. Both count. Changes to the indexed text (subject, sender, preview) are rare in a delta and not
+	/// part of it.
+	fn mail(&self, writer: &Store, log: &TimingLog) {
+		let targets = writer.targets().expect("targets");
+		let pending = HashSet::new();
+		for batch_index in 0..Self::MAIL_BATCHES {
+			let picked = self.done * Self::MAIL_BATCHES + batch_index;
+			let mut statement = writer
+				.conn
+				.prepare(
+					"SELECT m.id, m.thread_id, f.id, m.read, m.starred, m.from_name, m.from_addr, m.to_addr, m.counterpart,
+					   m.subject, m.received_at, m.snippet, m.has_attachment, m.size
+					 FROM message m JOIN folder f ON f.mailbox_key = m.mailbox_key AND f.list = m.folder
+					 WHERE m.key % 499 = ?1 LIMIT 200",
+				)
+				.expect("select");
+			let original: Vec<EmailSummary> = statement
+				.query_map([picked as i64 % 499], |row| {
+					Ok(EmailSummary {
+						id: row.get(0)?,
+						thread_id: row.get(1)?,
+						mailbox_id: row.get(2)?,
+						seen: row.get(3)?,
+						flagged: row.get(4)?,
+						from_name: row.get(5)?,
+						from_addr: row.get(6)?,
+						to: row.get(7)?,
+						to_first: row.get(8)?,
+						subject: row.get(9)?,
+						received_at: row.get(10)?,
+						preview: row.get(11)?,
+						has_attachment: row.get(12)?,
+						size: row.get(13)?,
+					})
 				})
-			})
-			.expect("rows")
-			.collect::<Result<_, _>>()
-			.expect("rows");
-		let changed: Vec<EmailSummary> = original
-			.iter()
-			.cloned()
-			.enumerate()
-			.map(|(index, mut email)| {
-				email.seen = !email.seen;
-				email.flagged = !email.flagged;
-				// A quarter archived (or moved back to the Inbox), which moves their conversations between lists.
-				if index % 4 == 0
-					&& let Some(folder) = email.mailbox_id.take()
-				{
-					email.mailbox_id = Some(match folder.strip_suffix("~inbox") {
-						Some(mailbox) => format!("{mailbox}~archive"),
-						None => folder.replace("~archive", "~inbox"),
-					});
-				}
-				email
-			})
-			.collect();
-		for (batch, label) in [(&changed, "changed"), (&original, "restored")] {
-			let span = Span::begin();
-			let applied = writer.apply_summaries(batch, &targets, &pending).expect("apply");
-			let elapsed = span.elapsed_ms();
-			// The engine checkpoints once the change is announced (`Engine::sync`): its time is in the detail.
-			let checkpoint = Span::begin();
-			writer.checkpoint().expect("checkpoint");
-			log.record(
-				Metric::DeltaApply,
-				elapsed,
-				&format!(
-					"kind=headless;messages={};updated={};step={label};checkpoint_ms={:.1}",
-					batch.len(),
-					applied.updated,
-					checkpoint.elapsed_ms()
-				),
-			);
+				.expect("rows")
+				.collect::<Result<_, _>>()
+				.expect("rows");
+			let changed: Vec<EmailSummary> = original
+				.iter()
+				.cloned()
+				.enumerate()
+				.map(|(index, mut email)| {
+					email.seen = !email.seen;
+					email.flagged = !email.flagged;
+					// A quarter archived (or moved back to the Inbox), which moves their conversations between lists.
+					if index % 4 == 0
+						&& let Some(folder) = email.mailbox_id.take()
+					{
+						email.mailbox_id = Some(match folder.strip_suffix("~inbox") {
+							Some(mailbox) => format!("{mailbox}~archive"),
+							None => folder.replace("~archive", "~inbox"),
+						});
+					}
+					email
+				})
+				.collect();
+			for (batch, label) in [(&changed, "changed"), (&original, "restored")] {
+				let span = Span::begin();
+				let applied = writer.apply_summaries(batch, &targets, &pending).expect("apply");
+				let elapsed = span.elapsed_ms();
+				// The engine checkpoints once the change is announced (`Engine::sync`): its time is in the detail.
+				let checkpoint = Span::begin();
+				writer.checkpoint().expect("checkpoint");
+				log.record(
+					Metric::DeltaApply,
+					elapsed,
+					&format!(
+						"kind=headless;round={};messages={};updated={};step={label};checkpoint_ms={:.1}",
+						self.done,
+						batch.len(),
+						applied.updated,
+						checkpoint.elapsed_ms()
+					),
+				);
+			}
 		}
 	}
 }
 
-/// The Agenda's budgets: the grid's expansion and layout, and a page of the change log applied.
-fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
+/// The Agenda's grid: its expansion and layout. Whether the database has a calendar.
+fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) -> bool {
 	let store = Store::open(path, true).expect("open");
 	let events = calendar::store::count(&store.conn).unwrap_or(0);
 	if events == 0 {
 		eprintln!("The benchmark database has no calendar; seed it again (kite-seed) to measure the Agenda.");
-		return;
+		return false;
 	}
 	let zone = Zone::system();
 	let now = kite_core::dates::now() * 1000;
@@ -367,14 +441,21 @@ fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
 			}
 		}
 	}
-	drop(store);
-	let writer = Store::open(path, false).expect("open for writing");
-	let now_ms = now;
-	let rows = kite_bench::calendar::rows(now_ms);
-	// 40 samples a round (20 changes, each written back): with 30 a p95 rested on two of them, and one slow write
-	// on a busy runner's disk was enough to cross the budget.
-	for round in 0..20 * rounds {
-		let moved = kite_bench::calendar::changed(&rows, round);
+	true
+}
+
+/// One round of a page of the change log applied (`round` of [`Deltas`]): [`Deltas::CALENDAR_CHANGES`] pages of 200
+/// changed events, each written back.
+fn calendar_round(
+	writer: &Store,
+	rows: &[serde_json::Value],
+	zone: Zone,
+	today: chrono::NaiveDate,
+	round: usize,
+	log: &TimingLog,
+) {
+	for change in 0..Deltas::CALENDAR_CHANGES {
+		let moved = kite_bench::calendar::changed(rows, round * Deltas::CALENDAR_CHANGES + change);
 		let back: Vec<serde_json::Value> =
 			rows.iter().filter(|row| moved.iter().any(|m| m["id"] == row["id"])).cloned().collect();
 		for (batch, label) in [(&moved, "changed"), (&back, "restored")] {
@@ -384,21 +465,20 @@ fn measure_calendar(path: &Path, rounds: usize, log: &TimingLog) {
 			transaction.commit().expect("commit");
 			let write_ms = span.elapsed_ms();
 			// The UI's part: the view is told and lays its week out from the cache again.
-			let shown = show_week(&writer, zone, today);
+			let shown = show_week(writer, zone, today);
 			let elapsed = span.elapsed_ms();
 			writer.checkpoint().expect("checkpoint");
 			log.record(
 				Metric::CalendarDeltaApply,
 				elapsed,
 				&format!(
-					"kind=headless;events={};written={written};step={label};write_ms={write_ms:.1};occurrences={shown}",
+					"kind=headless;round={round};events={};written={written};step={label};write_ms={write_ms:.1};\
+					 occurrences={shown}",
 					batch.len()
 				),
 			);
 		}
 	}
-	drop(writer);
-	kite_bench::remote::measure(path, rounds, log);
 }
 
 /// The week the Agenda opens on, read from the cache and laid out, as the view does first once told of a change

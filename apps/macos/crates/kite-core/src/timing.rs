@@ -62,10 +62,16 @@ pub enum Metric {
 	/// Headless: a change saved on the server reaching the screen: the realtime word to the change log read, written
 	/// and the period read and laid out again (the network is in-process; its time on a real link is not in it).
 	CalendarRemoteChange,
+	/// A triage key (`e`, `#`, `!`, `s`, `⇧I`, `⇧U`), a menu item or Undo to the frame with the row changed or gone
+	/// (the view changes what it holds before the engine stores and sends it, PLAN.md 2.4).
+	MailAction,
+	/// Headless: a triage action made in the cache as the engine makes it (its thread, never the UI's): the outbox
+	/// rows and the store's one transaction, for a conversation in the 100,000-message cache; then undone.
+	MailActionApply,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 21] = [
+	pub const ALL: [Metric; 23] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -87,6 +93,8 @@ impl Metric {
 		Metric::CalendarWrite,
 		Metric::CalendarEditorOpen,
 		Metric::CalendarRemoteChange,
+		Metric::MailAction,
+		Metric::MailActionApply,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -112,6 +120,8 @@ impl Metric {
 			Metric::CalendarWrite => "calendar_write",
 			Metric::CalendarEditorOpen => "calendar_editor_open",
 			Metric::CalendarRemoteChange => "calendar_remote_change",
+			Metric::MailAction => "mail_action",
+			Metric::MailActionApply => "mail_action_apply",
 		}
 	}
 
@@ -142,6 +152,8 @@ impl Metric {
 			Metric::CalendarWrite => Some(8.3),
 			Metric::CalendarEditorOpen => Some(50.0),
 			Metric::CalendarRemoteChange => Some(2000.0),
+			Metric::MailAction => Some(8.3),
+			Metric::MailActionApply => Some(16.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -165,7 +177,8 @@ impl Metric {
 				| Metric::CalendarOpen
 				| Metric::CalendarPeriod
 				| Metric::CalendarWrite
-				| Metric::CalendarEditorOpen,
+				| Metric::CalendarEditorOpen
+				| Metric::MailAction,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

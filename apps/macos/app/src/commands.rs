@@ -14,6 +14,7 @@ use gpui::{
 	Window, actions,
 };
 use kite_core::models::{Folder, ListKind};
+use kite_core::sync::triage::Intent;
 
 use crate::calendar_view::{self, CalendarView};
 
@@ -23,19 +24,27 @@ pub enum MenuGroup {
 	App,
 	View,
 	Mailbox,
+	Message,
 	Calendar,
 	Window,
 }
 
 impl MenuGroup {
-	const ALL: [MenuGroup; 5] =
-		[MenuGroup::App, MenuGroup::View, MenuGroup::Mailbox, MenuGroup::Calendar, MenuGroup::Window];
+	const ALL: [MenuGroup; 6] = [
+		MenuGroup::App,
+		MenuGroup::View,
+		MenuGroup::Mailbox,
+		MenuGroup::Message,
+		MenuGroup::Calendar,
+		MenuGroup::Window,
+	];
 
 	fn title(self) -> &'static str {
 		match self {
 			MenuGroup::App => "Kite",
 			MenuGroup::View => "View",
 			MenuGroup::Mailbox => "Mailbox",
+			MenuGroup::Message => "Message",
 			MenuGroup::Calendar => "Calendar",
 			MenuGroup::Window => "Window",
 		}
@@ -156,6 +165,16 @@ fn with_shell(
 	cx.defer(move |cx| {
 		window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| f(shell, window, cx))).ok();
 	});
+}
+
+/// Which triage actions apply where mail is shown (`MailState::can`).
+fn mail_can(cx: &App, check: fn(&crate::mail::Can) -> bool) -> bool {
+	crate::mail::state(cx).is_some_and(|state| check(&state.can))
+}
+
+/// A triage action on the open conversation or the chosen row.
+fn triage(cx: &mut App, intent: fn() -> Intent) {
+	crate::mail::with_mail_intent(cx, intent());
 }
 
 /// Shows a mail list (the `g` keys).
@@ -333,6 +352,98 @@ commands! {
 		enabled: |cx| crate::mail::state(cx).is_some_and(|state| state.remote_images),
 		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.load_images(window, cx)),
 	},
+	Archive {
+		id: "mail.archive",
+		name: "Archive",
+		key: Some("e"),
+		also: &["y"],
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.archive),
+		perform: |cx| triage(cx, || Intent::Archive),
+	},
+	Delete {
+		id: "mail.delete",
+		name: "Delete",
+		key: Some("#"),
+		also: &["backspace", "delete"],
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.delete),
+		perform: |cx| triage(cx, || Intent::Delete),
+	},
+	Spam {
+		id: "mail.spam",
+		name: "Spam or Not Spam",
+		key: Some("!"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.spam),
+		perform: |cx| triage(cx, || Intent::Spam),
+	},
+	ToggleStar {
+		id: "mail.star",
+		name: "Star or Unstar",
+		key: Some("s"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.star),
+		perform: |cx| triage(cx, || Intent::ToggleStar),
+	},
+	MarkRead {
+		id: "mail.mark_read",
+		name: "Mark as Read",
+		key: Some("shift-i"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.read),
+		perform: |cx| triage(cx, || Intent::MarkRead),
+	},
+	MarkUnread {
+		id: "mail.mark_unread",
+		name: "Mark as Unread",
+		key: Some("shift-u"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.unread),
+		perform: |cx| triage(cx, || Intent::MarkUnread),
+	},
+	MoveToInbox {
+		id: "mail.to_inbox",
+		name: "Move to Inbox",
+		key: None,
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.inbox),
+		perform: |cx| triage(cx, || Intent::ToInbox),
+	},
+	MoveTo {
+		id: "mail.move",
+		name: "Move to…",
+		key: Some("v"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| mail_can(cx, |can| can.move_to),
+		perform: |cx| with_shell(cx, |shell, window, cx| shell.choose_folder(window, cx)),
+	},
+	UndoMail {
+		id: "mail.undo",
+		name: "Undo",
+		key: Some("cmd-z"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| crate::mail::state(cx).is_some_and(|state| state.can_undo),
+		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.undo(window, cx)),
+	},
 	GoInbox {
 		id: "mail.go_inbox",
 		name: "Go to Inbox",
@@ -382,6 +493,26 @@ commands! {
 		os_action: None,
 		enabled: has_mail,
 		perform: |cx| go(cx, ListKind::Folder(Folder::Archived)),
+	},
+	GoSpam {
+		id: "mail.go_spam",
+		name: "Go to Spam",
+		key: Some("g !"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Folder(Folder::Spam)),
+	},
+	GoTrash {
+		id: "mail.go_trash",
+		name: "Go to Trash",
+		key: Some("g x"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: has_mail,
+		perform: |cx| go(cx, ListKind::Folder(Folder::Trash)),
 	},
 	CalendarToday {
 		id: "calendar.today",
@@ -870,6 +1001,18 @@ mod tests {
 		let today = find("calendar.today").expect("today");
 		assert!(applies_in(today, &calendar) && !applies_in(today, &mail));
 		assert_eq!(find("calendar.previous").expect("previous").keys().collect::<Vec<_>>(), ["k", "left"]);
+		// Triage keys act in mail alone, and type in its search field; ⌘Z undoes mail there and calendar changes in
+		// the Agenda.
+		for key in ["e", "y", "#", "!", "s", "shift-i", "shift-u", "v", "backspace", "g !", "g x"] {
+			assert_eq!(keys(key, &mail).0, 1, "{key} in mail");
+			assert_eq!(keys(key, &field).0, 0, "{key} types in the field");
+		}
+		for key in ["e", "#", "!", "s", "shift-u", "v", "g x"] {
+			assert_eq!(keys(key, &calendar).0, 0, "{key} is not the Agenda's");
+		}
+		assert_eq!(keys("cmd-z", &mail).0, 1);
+		assert_eq!(keys("cmd-z", &calendar).0, 1);
+		assert!(!applies_in(find("mail.undo").expect("undo"), &calendar));
 	}
 
 	#[test]
@@ -890,5 +1033,7 @@ mod tests {
 		assert_eq!(key_label("ctrl-alt-cmd-enter"), "⌃⌥⌘↩");
 		assert_eq!(key_label("j"), "J");
 		assert_eq!(key_label("g i"), "G I");
+		assert_eq!(key_label("shift-u"), "⇧U");
+		assert_eq!(key_label("#"), "#");
 	}
 }

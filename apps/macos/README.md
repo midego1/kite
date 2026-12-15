@@ -94,6 +94,33 @@ locally first and sent from the outbox (`outbox.sqlite`, apart from the cache); 
 the server confirms it. A request that does not get through never counts against an action; a refusal of the action
 itself backs it off on its own.
 
+### Triage
+
+Archive (`e`, `y`), Delete (`#`, `⌫`), Spam or Not Spam (`!`), Star or Unstar (`s`), Mark as Read and Unread (`⇧I`,
+`⇧U`), Move to Inbox and Move to… (`v`, which lists the Inbox, Archive and the mailbox's own folders) act on the open
+conversation, or the chosen row, from their keys, the **Message** menu and the palette; `g !` and `g x` show Spam and
+Trash. What each does to which conversation is the core's (`crates/kite-core/src/sync/triage.rs`: `plan`, `leaves`,
+`shown`, `move_choices`), as on the web: Read and Star act on the whole conversation in its mailbox, a move on the
+row's folder; Delete moves to Trash, and deletes for good in Trash, Spam and Drafts; drafts are never moved; Spam in
+Spam is Not Spam. The view (`app/src/mail.rs`) takes the row out (or shows its new state) in the same frame, goes on
+to the next older conversation when it was open, and sends the action with a token; until the engine says it is in
+the store (`SyncEvent::Applied`) the row stays as shown, whatever the list reads meanwhile.
+
+The engine writes it in one transaction and queues it in the outbox: a read mark and a star as `mail.seen` and
+`mail.flagged`, a move as `mail.move` (one `mailboxIds` patch per message), a deletion for good as `mail.destroy`,
+which waits 10 seconds before it goes. All of them go in one `Email/set`. A change and its opposite cancel out while
+neither has gone; while a change waits, a sync keeps what it gave the message, and a message deleted on the server
+drops its waiting changes without a word. A request that did not get through (no connection, a TLS failure, a
+timeout, a 5xx) is tried again later and never counts; one that may have been done is marked so. A 429 waits 30
+seconds. A refusal (a 4xx, or `invalidPatch`, `forbidden` for one message) is not retried: the message is read again
+from the server and a toast says so. A sign-in without `mail:organize` only reads, and says so once. Offline, the
+changes wait in the outbox, survive a restart, and the list's status says how many wait.
+
+**Undo** (`⌘Z` in mail, and the toast's Undo) takes back the newest of the last 20 actions: the row shows as it was at
+once, a change that has not gone is dropped, one that went gets the opposite change for the messages that still have
+what it gave them (a message changed since stays, and the toast says so), and a deletion for good comes back whole
+within its 10 seconds. The undo list lives as long as the window.
+
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links
 open in the browser), and plain text natively. Images attached to the message show at once; remote images stay
 blocked until **Load images**, which fetches them through Kite's image proxy.
@@ -179,7 +206,8 @@ without ⌘, ⌥ or ⌃ is bound with `&& !TextField`, so it never acts inside a
 
 The command palette (`⌘K`, `app/src/palette.rs`) lists the commands that are available where the focus was, the
 open view's own first, each with its key; typing filters them (words in order, initials too), `↑` and `↓` choose,
-`↩` runs one and `⎋` or a click outside closes it, giving the focus back where it was.
+`↩` runs one and `⎋` or a click outside closes it, giving the focus back where it was. The same sheet asks for one of
+a few choices (Move to… lists the folders), filtered alike.
 
 ### Design tokens
 
@@ -231,7 +259,9 @@ PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, 
 that one command is the whole check; with `--enforce` it exits 1 over budget. The run then opens the Agenda five
 times on the seeded calendar, presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
 frames at 120 Hz; PLAN.md 7.6) and makes an event with `c`, a title and ↩ (`calendar_editor_open`, the editor's first
-frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that shows the change, 8.3 ms). On CI's VM the window is not visible,
+frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that shows the change, 8.3 ms). Last it
+stars, archives and takes back an Inbox conversation ten times (`mail_action`, from a triage key or `⌘Z` to the frame
+with the row changed or gone, 8.3 ms; PLAN.md 4.1). On CI's VM the window is not visible,
 so it has no display link and draws only when input arrives: its `search_keystroke` there is about the 150 ms
 between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
 
@@ -249,7 +279,7 @@ Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the 
 `KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
 `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
 into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
-palette; exits with the result).
+palette, triage keys with ⌘Z and Move to…; exits with the result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,
@@ -263,7 +293,9 @@ laid out from the events held around them, 2 ms at p95; reading them from the ca
 information row `calendar_read`) and `calendar_delta_apply` (200 changed events written as the sync task writes a
 page of the change log and the view reading and laying out its period again, 20 ms at p95) and
 `calendar_remote_change` (a change made on another device: from the realtime word to the change laid out, through the
-Agenda's own sync task over an in-process server, 2 s). The two writes, `delta_apply` and `calendar_delta_apply`,
+Agenda's own sync task over an in-process server, 2 s), and `mail_action_apply` (a triage action made in the cache
+as the engine makes it: an Inbox conversation archived, the outbox row and the store's one transaction, then moved
+back, 16 ms at p95; the view does not wait for it). The two writes, `delta_apply` and `calendar_delta_apply`,
 run in rounds spread over the run (20 and 40 samples a round), and their budgets look at the median of the rounds'
 p95s: a CI runner's disk stalls now and then for a stretch, long enough to cover several samples taken back to back,
 which used to fail the gate one run in five without anything being slower. A stall now decides one round at most,
@@ -292,8 +324,9 @@ only then do the two heavy jobs run, and otherwise the gate passes without them:
 
 A VM has no real GPU: an empty Kite took 270 to 690 ms (p50 to p95 across runs) to its first frame there, so its launch is recorded as
 `kind=vm` without a budget, together with the steps before the first frame (`launch_main`, `launch_app`,
-`launch_window`). The 150 ms budget applies on a Mac (`scripts/bench.sh --enforce`) and on the self-hosted Mac mini of
-layer 3, which comes with phase 3.
+`launch_window`). The 150 ms budget, and the frame budgets of the keys (`search_keystroke`, the palette, the Agenda,
+`mail_action`), apply on a Mac (`scripts/bench.sh --enforce`) and on layer 3, a self-hosted real Mac, which is not
+set up yet: until then they are checked by hand with `scripts/bench.sh --search --enforce`.
 
 Pull requests that only touch `apps/macos/**` skip the web jobs in `ci.yml` and need no `changelog.d` fragment; the
 app's release notes go in `CHANGELOG.md` here.

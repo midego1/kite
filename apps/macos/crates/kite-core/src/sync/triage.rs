@@ -40,6 +40,99 @@ impl MailAction {
 	}
 }
 
+/// What the person asked for (a key, a menu, the palette), before it is known which conversation it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+	/// `e`: to Archive.
+	Archive,
+	/// `#`: to Trash, or for good from Trash, Spam and Drafts.
+	Delete,
+	/// `!`: to Spam, or out of Spam back to the Inbox.
+	Spam,
+	/// `s`: star, or take the star off.
+	ToggleStar,
+	/// `⇧I` and `⇧U`.
+	MarkRead,
+	MarkUnread,
+	/// Back to the Inbox (from Archive, Trash, Spam or a folder).
+	ToInbox,
+	/// To an own folder: its list (JMAP id) and name.
+	ToFolder(String, String),
+}
+
+/// What an intent does to a conversation row, and what the toast says it did; None when it does nothing there
+/// (archiving what is archived, moving a draft, marking read what is read).
+pub fn plan(intent: &Intent, row: &crate::models::ConversationRow) -> Option<(MailAction, String)> {
+	let folder = row.folder.as_str();
+	let draft = folder == Folder::Drafts.raw();
+	let sent = folder == Folder::Sent.raw();
+	let moving =
+		|list: &str, done: String| (folder != list && !draft).then(|| (MailAction::Move(list.to_string()), done));
+	match intent {
+		Intent::Archive if sent => None,
+		Intent::Archive => moving(Folder::Archived.raw(), "Archived".into()),
+		Intent::Delete if deletes_for_good(folder) => Some((MailAction::DeleteForever, "Deleted forever".into())),
+		Intent::Delete => moving(Folder::Trash.raw(), "Moved to Trash".into()),
+		Intent::Spam if folder == Folder::Spam.raw() => moving(Folder::Inbox.raw(), "Not spam: moved to Inbox".into()),
+		Intent::Spam if sent => None,
+		Intent::Spam => moving(Folder::Spam.raw(), "Marked as spam".into()),
+		Intent::ToggleStar if row.starred => Some((MailAction::Star(false), "Star removed".into())),
+		Intent::ToggleStar => Some((MailAction::Star(true), "Starred".into())),
+		Intent::MarkRead => (row.unread_count > 0).then(|| (MailAction::Read(true), "Marked as read".into())),
+		Intent::MarkUnread if outgoing(folder) => None,
+		Intent::MarkUnread => (row.unread_count == 0).then(|| (MailAction::Read(false), "Marked as unread".into())),
+		Intent::ToInbox if sent => None,
+		Intent::ToInbox => moving(Folder::Inbox.raw(), "Moved to Inbox".into()),
+		Intent::ToFolder(list, name) => moving(list, format!("Moved to {name}")),
+	}
+}
+
+/// Whether an action takes its conversation out of the list on screen (a folder's, or Starred): the view takes the
+/// row out at once, before the store says so.
+pub fn leaves(list: &crate::models::ListKind, action: &MailAction) -> bool {
+	use crate::models::ListKind;
+	match (list, action) {
+		(_, MailAction::DeleteForever) => true,
+		(ListKind::Starred, MailAction::Move(to)) => to == Folder::Spam.raw() || to == Folder::Trash.raw(),
+		(_, MailAction::Move(_)) => true,
+		_ => false,
+	}
+}
+
+/// Where "Move to…" offers to move a conversation, with each place's name: the Inbox and Archive (not for sent mail,
+/// which only goes to a folder), then its mailbox's own folders; never where it is, and nothing for a draft.
+pub fn move_choices(row: &crate::models::ConversationRow, own: &[crate::models::OwnFolder]) -> Vec<(Intent, String)> {
+	let mut choices = Vec::new();
+	let mut offer = |intent: Intent, name: &str| {
+		if plan(&intent, row).is_some() {
+			choices.push((intent, name.to_string()));
+		}
+	};
+	offer(Intent::ToInbox, "Inbox");
+	offer(Intent::Archive, "Archive");
+	for folder in own.iter().filter(|folder| folder.mailbox_key == row.mailbox_key) {
+		offer(Intent::ToFolder(folder.list.clone(), folder.name.clone()), &folder.name);
+	}
+	choices
+}
+
+/// A conversation row as an action leaves it, before the engine has made it (what the list shows meanwhile):
+/// read, unread, starred or in its new list. Whether it changed.
+pub fn shown(action: &MailAction, row: &mut crate::models::ConversationRow) -> bool {
+	match action {
+		MailAction::Read(true) if row.unread_count > 0 => row.unread_count = 0,
+		MailAction::Read(false) if row.unread_count == 0 && !outgoing(&row.folder) => {
+			row.unread_count = row.message_count.max(1)
+		}
+		MailAction::Star(star) if row.starred != *star => row.starred = *star,
+		MailAction::Move(list) if row.folder != *list && row.folder != Folder::Drafts.raw() => {
+			row.folder = list.clone()
+		}
+		_ => return false,
+	}
+	true
+}
+
 /// The lists whose "Delete" deletes for good (the server's destroy does the same there).
 pub fn deletes_for_good(list: &str) -> bool {
 	list == Folder::Trash.raw() || list == Folder::Spam.raw() || list == Folder::Drafts.raw()
@@ -62,6 +155,19 @@ pub struct Touched {
 	pub folder: String,
 	pub read: bool,
 	pub starred: bool,
+}
+
+/// A move worked out for the messages it touches ([`Store::plan_moves`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moves {
+	/// Per message moved: its JMAP id, the folder (JMAP id) it was in and the one it goes to.
+	pub changes: Vec<(String, serde_json::Value, serde_json::Value)>,
+	/// Per message moved: its key and the list it goes to.
+	pub moves: Vec<(i64, String)>,
+	/// Drafts were left where they are (they are never moved).
+	pub drafts: bool,
+	/// Messages whose mailbox has no such list were left (an own folder of another mailbox).
+	pub elsewhere: bool,
 }
 
 /// One row as it was: its table, column names and values.
@@ -157,6 +263,30 @@ impl Store {
 			}
 		}
 		Ok(touched)
+	}
+
+	/// Which of `touched` a move to `list` moves, from which folder to which: not what is there already, not drafts,
+	/// not what has no such list in its mailbox.
+	pub fn plan_moves(&self, touched: &[Touched], list: &str) -> Result<Moves> {
+		let mut planned = Moves::default();
+		for message in touched {
+			if message.folder == list {
+				continue;
+			}
+			if message.folder == Folder::Drafts.raw() {
+				planned.drafts = true;
+				continue;
+			}
+			let (Some(to), Some(from)) =
+				(self.folder_id(message.mailbox_key, list)?, self.folder_id(message.mailbox_key, &message.folder)?)
+			else {
+				planned.elsewhere = true;
+				continue;
+			};
+			planned.changes.push((message.id.clone(), serde_json::json!(from), serde_json::json!(to)));
+			planned.moves.push((message.key, list.to_string()));
+		}
+		Ok(planned)
 	}
 
 	/// The JMAP id of a list of a Kite mailbox (`<mailbox>~archive`, `<mailbox>~f~<id>`), if it has that list.
@@ -477,6 +607,94 @@ mod tests {
 		assert!(snapshot.only(&HashSet::new()).is_empty());
 		assert!(!snapshot.only(&HashSet::from(["e4".to_string()])).is_empty());
 		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	fn row(folder: &str, unread: i64, starred: bool) -> crate::models::ConversationRow {
+		crate::models::ConversationRow {
+			key: 1,
+			mailbox_key: 1,
+			thread_id: "t".into(),
+			folder: folder.into(),
+			subject: String::new(),
+			sender: String::new(),
+			snippet: String::new(),
+			latest_at: 0,
+			message_count: 1,
+			unread_count: unread,
+			starred,
+			has_attachment: false,
+		}
+	}
+
+	#[test]
+	fn each_key_does_what_the_web_does_where_it_applies() {
+		let inbox = row("received", 1, false);
+		let action =
+			|intent: Intent, row: &crate::models::ConversationRow| plan(&intent, row).map(|(action, _)| action);
+		assert_eq!(action(Intent::Archive, &inbox), Some(MailAction::move_to(Folder::Archived)));
+		assert_eq!(action(Intent::Archive, &row("archived", 0, false)), None, "already archived");
+		assert_eq!(action(Intent::Archive, &row("sent", 0, false)), None);
+		assert_eq!(action(Intent::Delete, &inbox), Some(MailAction::move_to(Folder::Trash)));
+		for folder in ["trash", "spam", "draft"] {
+			assert_eq!(action(Intent::Delete, &row(folder, 0, false)), Some(MailAction::DeleteForever), "{folder}");
+		}
+		assert_eq!(action(Intent::Spam, &inbox), Some(MailAction::move_to(Folder::Spam)));
+		assert_eq!(action(Intent::Spam, &row("spam", 1, false)), Some(MailAction::move_to(Folder::Inbox)));
+		assert_eq!(action(Intent::Spam, &row("draft", 0, false)), None, "drafts are never moved");
+		assert_eq!(action(Intent::ToggleStar, &inbox), Some(MailAction::Star(true)));
+		assert_eq!(action(Intent::ToggleStar, &row("received", 0, true)), Some(MailAction::Star(false)));
+		assert_eq!(action(Intent::MarkRead, &inbox), Some(MailAction::Read(true)));
+		assert_eq!(action(Intent::MarkRead, &row("received", 0, false)), None);
+		assert_eq!(action(Intent::MarkUnread, &row("received", 0, false)), Some(MailAction::Read(false)));
+		assert_eq!(action(Intent::MarkUnread, &row("sent", 0, false)), None, "sent mail is always read");
+		assert_eq!(action(Intent::ToInbox, &row("trash", 0, false)), Some(MailAction::move_to(Folder::Inbox)));
+		assert_eq!(action(Intent::ToInbox, &inbox), None);
+		let filed = plan(&Intent::ToFolder("m~f~1".into(), "Receipts".into()), &inbox).unwrap();
+		assert_eq!(filed, (MailAction::Move("m~f~1".into()), "Moved to Receipts".to_string()));
+
+		use crate::models::ListKind;
+		let inbox_list = ListKind::Folder(Folder::Inbox);
+		assert!(leaves(&inbox_list, &MailAction::move_to(Folder::Archived)));
+		assert!(!leaves(&inbox_list, &MailAction::Read(true)) && !leaves(&inbox_list, &MailAction::Star(false)));
+		assert!(!leaves(&ListKind::Starred, &MailAction::move_to(Folder::Archived)), "still starred");
+		assert!(leaves(&ListKind::Starred, &MailAction::move_to(Folder::Trash)));
+		assert!(leaves(&ListKind::Starred, &MailAction::DeleteForever));
+	}
+
+	#[test]
+	fn a_row_shows_what_its_action_gives_it_until_the_engine_has_made_it() {
+		let mut unread = row("received", 2, false);
+		assert!(shown(&MailAction::Read(true), &mut unread) && unread.unread_count == 0);
+		assert!(!shown(&MailAction::Read(true), &mut unread), "already read");
+		unread.message_count = 3;
+		assert!(shown(&MailAction::Read(false), &mut unread) && unread.unread_count == 3);
+		let mut sent = row("sent", 0, false);
+		assert!(!shown(&MailAction::Read(false), &mut sent), "sent mail stays read");
+		assert!(shown(&MailAction::Star(true), &mut sent) && sent.starred);
+		assert!(shown(&MailAction::move_to(Folder::Archived), &mut unread) && unread.folder == "archived");
+		let mut draft = row("draft", 0, false);
+		assert!(!shown(&MailAction::move_to(Folder::Trash), &mut draft));
+		assert!(!shown(&MailAction::DeleteForever, &mut draft));
+	}
+
+	#[test]
+	fn move_to_offers_the_inbox_archive_and_the_mailboxs_own_folders() {
+		let own = |key: i64, mailbox_key: i64, list: &str, name: &str| crate::models::OwnFolder {
+			key,
+			mailbox_key,
+			list: list.into(),
+			name: name.into(),
+			unread: 0,
+		};
+		let folders = [own(1, 1, "1~f~a", "Receipts"), own(2, 2, "2~f~b", "Elsewhere"), own(3, 1, "1~f~c", "Travel")];
+		let names = |row: &crate::models::ConversationRow| -> Vec<String> {
+			move_choices(row, &folders).into_iter().map(|(_, name)| name).collect()
+		};
+		assert_eq!(names(&row("received", 0, false)), ["Archive", "Receipts", "Travel"]);
+		assert_eq!(names(&row("archived", 0, false)), ["Inbox", "Receipts", "Travel"]);
+		assert_eq!(names(&row("1~f~a", 0, false)), ["Inbox", "Archive", "Travel"]);
+		assert_eq!(names(&row("sent", 0, false)), ["Receipts", "Travel"]);
+		assert!(names(&row("draft", 0, false)).is_empty());
 	}
 
 	#[test]

@@ -862,6 +862,7 @@ impl Shell {
 		self._palette_events =
 			Some(cx.subscribe_in(&palette, window, |shell, _, event: &PaletteEvent, window, cx| match event {
 				PaletteEvent::Dismiss => shell.close_palette(window, cx),
+				PaletteEvent::Chose(_) => shell.close_palette(window, cx),
 				PaletteEvent::Run(command) => {
 					let command = *command;
 					shell.close_palette(window, cx);
@@ -872,6 +873,41 @@ impl Shell {
 						}
 					});
 				}
+			}));
+		self.palette = Some(palette);
+		cx.notify();
+	}
+
+	/// Move to… (`v`): asks where the open conversation or the chosen row goes, then moves it there.
+	pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(mail) = self.mail.clone() else { return };
+		if self.palette.is_some() {
+			self.close_palette(window, cx);
+		}
+		let choices = mail.read(cx).move_choices();
+		if choices.is_empty() {
+			return;
+		}
+		self.palette_return = window.focused(cx);
+		let names = choices.iter().map(|(_, name)| name.clone()).collect();
+		let words = crate::palette::Words {
+			sheet: "Move to",
+			field: "Folder",
+			placeholder: "Move to…",
+			list: "Folders",
+			nothing: "No folder matches",
+		};
+		let palette = cx.new(|cx| Palette::choose(names, words, window, cx));
+		self._palette_events =
+			Some(cx.subscribe_in(&palette, window, move |shell, _, event: &PaletteEvent, window, cx| match event {
+				PaletteEvent::Chose(index) => {
+					let intent = choices.get(*index).map(|(intent, _)| intent.clone());
+					shell.close_palette(window, cx);
+					if let Some(intent) = intent {
+						mail.update(cx, |mail, cx| mail.triage(intent, window, cx));
+					}
+				}
+				PaletteEvent::Dismiss | PaletteEvent::Run(_) => shell.close_palette(window, cx),
 			}));
 		self.palette = Some(palette);
 		cx.notify();

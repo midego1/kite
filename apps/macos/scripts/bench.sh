@@ -19,12 +19,14 @@
 #   scripts/bench.sh --search                the search instead of the launch: on an account of 100,000 messages,
 #                                            the app types the benchmark's queries a keystroke at a time and then
 #                                            opens the command palette, then the Agenda on the seeded calendar
-#                                            (5,000 events) and moves through its periods with its keys
+#                                            (5,000 events) and moves through its periods with its keys, then
+#                                            stars, archives and takes back an Inbox conversation
 #                                            (KITE_BENCH_SEARCH=1), --runs times (default 3); it prints the table,
 #                                            where the time of a keystroke goes, and the verdict: search_keystroke,
 #                                            the key to the frame with its results, at p95 against 30 ms (PLAN.md
 #                                            5.4, decision 1), the palette's frames against 8.3 ms, the Agenda's
-#                                            opening against 100 ms and a period's against 16 ms (PLAN.md 7.6). With
+#                                            opening against 100 ms and a period's against 16 ms (PLAN.md 7.6), a
+#                                            triage key's frame against 8.3 ms (PLAN.md 4.1). With
 #                                            --enforce it exits 1 when one is over.
 #
 # Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. Every launch
@@ -149,6 +151,7 @@ if [ "$SEARCH" = 1 ]; then
 	echo "messages. palette_open and palette_filter: the command palette's first frame, and each filtering key's."
 	echo "calendar_open and calendar_period: the Agenda's first frame with its week, and each period key's frame."
 	echo "calendar_editor_open and calendar_write: the event editor's first frame, and ↩ to the frame showing the event."
+	echo "mail_action: a triage key (s, e, ⌘Z) to the frame with the row changed or gone."
 	status=0
 	"$REPORT" --log "$LOG" ${ENFORCE[@]+"${ENFORCE[@]}"} | tee "$WORK/report.txt" || status=$?
 	echo
@@ -160,9 +163,10 @@ if [ "$SEARCH" = 1 ]; then
 	done
 	echo
 	echo "Verdict (PLAN.md 5.4, decision 1: the key to its results within 30 ms at p95 on a Mac; the palette within"
-	echo "a frame at 120 Hz; PLAN.md 7.6: the Agenda within 100 ms, a period within two frames; a VM's frames say"
+	echo "a frame at 120 Hz; PLAN.md 7.6: the Agenda within 100 ms, a period within two frames; PLAN.md 4.1: a triage"
+	echo "key within a frame at 120 Hz; a VM's frames say"
 	echo "nothing of a Mac's, so kind=vm is information):"
-	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|calendar_editor_open|calendar_write) ' "$WORK/report.txt" |
+	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|calendar_editor_open|calendar_write|mail_action) ' "$WORK/report.txt" |
 		awk -F'|' '{ for (i = 2; i <= NF; i++) gsub(/^ +| +$/, "", $i); printf "  %s: p95 %s ms, budget %s: %s\n", $2, $5, $7, $8 }'
 	exit "$status"
 fi

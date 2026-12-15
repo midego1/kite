@@ -115,6 +115,33 @@ impl ConversationSource {
 		}
 	}
 
+	/// Takes a row out at once (a triage action took it out of the list); the selection stays on its conversation,
+	/// or, when it was this one, on the row that takes its place (the caller chooses).
+	pub fn remove(&mut self, index: usize) {
+		if index >= self.keys.len() {
+			return;
+		}
+		self.keys.remove(index);
+		self.rows.remove(index);
+		self.selected = match self.selected {
+			Some(selected) if selected > index => Some(selected - 1),
+			Some(selected) if selected == index => None,
+			other => other,
+		};
+	}
+
+	/// Puts a row back where it was (an action undone before the engine said so), the selection following its
+	/// conversation.
+	pub fn insert(&mut self, index: usize, row: ConversationRow) {
+		if self.keys.contains(&row.key) {
+			return;
+		}
+		let index = index.min(self.keys.len());
+		self.selected = self.selected.map(|selected| if selected >= index { selected + 1 } else { selected });
+		self.keys.insert(index, row.key);
+		self.rows.insert(index, Some(ListRow::new(row, self.now)));
+	}
+
 	fn selected_key(&self) -> Option<i64> {
 		self.selected.and_then(|index| self.keys.get(index).copied())
 	}

@@ -1625,27 +1625,8 @@ impl Engine {
 			}
 			MailAction::Move(list) => {
 				undo.kind = MAIL_MOVE;
-				let mut moves = Vec::new();
-				let mut drafts = false;
-				let mut elsewhere = false;
-				for message in &touched {
-					if message.folder == *list {
-						continue;
-					}
-					if message.folder == crate::models::Folder::Drafts.raw() {
-						drafts = true;
-						continue;
-					}
-					let (Some(to), Some(from)) = (
-						self.store.folder_id(message.mailbox_key, list)?,
-						self.store.folder_id(message.mailbox_key, &message.folder)?,
-					) else {
-						elsewhere = true;
-						continue;
-					};
-					undo.changes.push((message.id.clone(), json!(from), json!(to)));
-					moves.push((message.key, list.clone()));
-				}
+				let triage::Moves { changes, moves, drafts, elsewhere } = self.store.plan_moves(&touched, list)?;
+				undo.changes = changes;
 				if moves.is_empty() && drafts {
 					self.tell(mail_notice("drafts", ""));
 				} else if moves.is_empty() && elsewhere {

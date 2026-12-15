@@ -10,7 +10,9 @@
 //! 7. `search`: `/` focuses the search field, a bare key typed there goes into it instead of moving the list, the
 //!    local search lists the demo's launch plan (from Sent: every folder is searched), and Escape clears it and
 //!    then returns to the list;
-//! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it.
+//! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it;
+//! 9. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
+//!    then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that).
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
@@ -166,6 +168,76 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 	push(shell, cx, "search", search);
 	let palette = check_palette(shell, cx).await;
 	push(shell, cx, "palette", palette);
+	let triage = check_triage(shell, cx).await;
+	push(shell, cx, "triage", triage);
+}
+
+/// Chooses the Inbox's first row with the focus in the mail view: what its triage keys act on.
+fn choose_first_row(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	shell
+		.update_in(cx, |shell, window, cx| {
+			let mail = shell.mail.clone().ok_or("no mail view")?;
+			mail.update(cx, |mail, cx| {
+				mail.close_reader(cx);
+				mail.list.selected = Some(0);
+			});
+			let focus = gpui::Focusable::focus_handle(mail.read(cx), cx);
+			window.focus(&focus, cx);
+			Ok(())
+		})
+		.map_err(|error| error.to_string())?
+}
+
+async fn check_triage(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	let (key, rows, inbox) = shell
+		.update_in(cx, |shell, _, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			Some((mail.list.key(0)?, mail.list.len(), mail.counts.total(None, Folder::Inbox)))
+		})
+		.map_err(|error| error.to_string())?
+		.ok_or("no row to act on")?;
+	press(cx, &["s"])?;
+	let starred = |shell: &mut Shell, cx: &mut Context<Shell>| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		mail.list.index_of(key).and_then(|index| mail.list.row(index)).map(|row| row.starred)
+	};
+	wait_for(shell, cx, "s starring the row", |shell, _, cx| starred(shell, cx).filter(|starred| *starred)).await?;
+	press(cx, &["e"])?;
+	let (_, gone_ms) = wait_for(shell, cx, "e taking the row out", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.list.index_of(key).is_none() && mail.list.len() == rows - 1).then_some(())
+	})
+	.await?;
+	wait_for(shell, cx, "the engine taking it out of the Inbox", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.counts.total(None, Folder::Inbox) == inbox - 1 && mail.list.len() == rows - 1).then_some(())
+	})
+	.await?;
+	press(cx, &["cmd-z"])?;
+	wait_for(shell, cx, "⌘Z bringing it back", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.list.len() == rows && mail.counts.total(None, Folder::Inbox) == inbox).then_some(())
+	})
+	.await?;
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	press(cx, &["v"])?;
+	let (choices, _) = wait_for(shell, cx, "v asking where to move it", |shell, _, cx| {
+		let palette = shell.palette.as_ref()?.read(cx);
+		Some(palette.listed().iter().map(|name| name.to_string()).collect::<Vec<_>>())
+	})
+	.await?;
+	if !choices.iter().any(|name| name == "Archive") {
+		return Err(format!("Move to… offered {choices:?}"));
+	}
+	press(cx, &["escape"])?;
+	wait_for(shell, cx, "Escape closing Move to…", |shell, _, _| shell.palette.is_none().then_some(())).await?;
+	Ok(format!(
+		"s starred it, e took it out ({gone_ms:.0} ms) and the engine archived it, ⌘Z brought it back, v offered {}",
+		choices.join(", ")
+	))
 }
 
 /// Presses keys one after the other, as the keyboard would.
@@ -284,10 +356,10 @@ async fn check_palette(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	type_keys(cx, &["i", "n", "b", "o", "x"]).await?;
 	let (first, _) = wait_for(shell, cx, "the palette filtering", |shell, _, cx| {
 		let palette = shell.palette.as_ref()?.read(cx);
-		(palette.query(cx) == "inbox").then(|| palette.listed().first().copied())
+		(palette.query(cx) == "inbox").then(|| palette.listed().first().map(|id| id.to_string()))
 	})
 	.await?;
-	if first != Some("mail.go_inbox") {
+	if first.as_deref() != Some("mail.go_inbox") {
 		return Err(format!("\"inbox\" listed {first:?} first"));
 	}
 	press(cx, &["enter"])?;
@@ -318,13 +390,18 @@ const PALETTE_OPENS: usize = 10;
 /// within two frames at 120 Hz).
 const CALENDAR_OPENS: usize = 5;
 const CALENDAR_KEYS: [&str; 12] = ["j", "j", "k", "right", "left", "m", "j", "k", "d", "j", "t", "w"];
+/// How often it then stars the chosen conversation and takes the star off, archives it and takes that back
+/// (`mail_action`, from the key to the frame with the row changed or gone).
+const TRIAGE_ROUNDS: usize = 10;
+const TRIAGE_KEYS: [&str; 4] = ["s", "s", "e", "cmd-z"];
 
 /// `KITE_BENCH_SEARCH=1` (`scripts/bench.sh --search`): once the first rows are listed, types each of
 /// [`BENCH_QUERIES`] into the search field as a person would, so every keystroke records `search_keystroke` (from
 /// the key to the frame that shows its results), clears the field between queries, then opens the command palette
 /// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), then opens the Agenda
 /// on the seeded calendar [`CALENDAR_OPENS`] times (`calendar_open`), moves through its periods with its keys
-/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), and quits.
+/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), then acts on the
+/// Inbox's first conversation [`TRIAGE_ROUNDS`] times with [`TRIAGE_KEYS`] (`mail_action`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
 	cx.spawn_in(window, async move |shell, cx| {
 		let outcome = run_search_bench(&shell, cx).await;
@@ -400,7 +477,25 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 		wait_for(shell, cx, "Escape closing the palette", |shell, _, _| shell.palette.is_none().then_some(())).await?;
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
-	run_calendar_bench(shell, cx).await
+	run_calendar_bench(shell, cx).await?;
+	run_triage_bench(shell, cx).await
+}
+
+/// The triage part: no engine runs, so each action stays in the view alone, which is what `mail_action` measures
+/// (the engine's half is `mail_action_apply`, in kite-bench-core).
+async fn run_triage_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	for _ in 0..TRIAGE_ROUNDS {
+		for key in TRIAGE_KEYS {
+			press(cx, &[key])?;
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+	}
+	// A window that is not visible (a CI VM's) draws only on input: one more key lets the last action's frame draw.
+	press(cx, &["j"])?;
+	settle(cx).await;
+	Ok(())
 }
 
 /// The Agenda's part: opened straight from the shell (the seeded account has no session naming it, so the rail does

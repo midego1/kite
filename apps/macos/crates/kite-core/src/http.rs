@@ -172,7 +172,12 @@ pub struct UreqTransport {
 }
 
 impl UreqTransport {
+	/// With the proxy the environment names, if any (ureq's own default).
 	pub fn new() -> UreqTransport {
+		UreqTransport::with_proxy(ureq::Proxy::try_from_env())
+	}
+
+	fn with_proxy(proxy: Option<ureq::Proxy>) -> UreqTransport {
 		let tls = ureq::tls::TlsConfig::builder()
 			.provider(ureq::tls::TlsProvider::NativeTls)
 			.root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -185,6 +190,7 @@ impl UreqTransport {
 			.max_redirects(0)
 			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
 			.tls_config(tls)
+			.proxy(proxy)
 			.build();
 		let connector = BeforeSending(ureq::unversioned::transport::DefaultConnector::new());
 		let resolver = BeforeSending(ureq::unversioned::resolver::DefaultResolver::default());
@@ -345,7 +351,8 @@ mod classify_tests {
 	/// before the connect, and is how the first request fails once the Mac is offline. Nothing was sent.
 	#[test]
 	fn the_transport_marks_a_failed_lookup() {
-		let transport = UreqTransport::new();
+		// Never through a proxy from the environment, which would look the name up itself.
+		let transport = UreqTransport::with_proxy(None);
 		let unknown = transport.send(Request::post_form("http://kite-host-check.invalid/x", &[("a", "1")]));
 		assert!(matches!(unknown, Err(HttpError::Network(_))), "{unknown:?}");
 	}
@@ -357,7 +364,7 @@ mod classify_tests {
 		let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 		let port = closed.local_addr().unwrap().port();
 		drop(closed);
-		let transport = UreqTransport::new();
+		let transport = UreqTransport::with_proxy(None);
 		let refused = transport.send(Request::post_form(format!("http://127.0.0.1:{port}/x"), &[("a", "1")]));
 		assert!(matches!(refused, Err(HttpError::Network(_))), "{refused:?}");
 
@@ -371,6 +378,8 @@ mod classify_tests {
 			// Closed without an answer.
 		});
 		let lost = transport.send(Request::post_form(format!("http://127.0.0.1:{port}/x"), &[("a", "1")]));
+		// Should the request not have reached the server, wake it, so the join cannot wait forever.
+		let _ = std::net::TcpStream::connect(("127.0.0.1", port));
 		hangs_up.join().unwrap();
 		assert!(matches!(lost, Err(HttpError::Dropped(_))), "{lost:?}");
 	}

@@ -27,7 +27,8 @@ pub struct Block {
 
 #[derive(Clone, Debug)]
 pub struct ReaderMessage {
-	pub id: i64,
+	/// The message's local key.
+	pub key: i64,
 	pub from_name: String,
 	pub from_addr: String,
 	pub to_addr: String,
@@ -40,7 +41,8 @@ pub struct ReaderMessage {
 /// The open conversation, ready to draw.
 #[derive(Clone, Debug)]
 pub struct ReaderDoc {
-	pub thread_id: i64,
+	/// The conversation's local key.
+	pub conversation_key: i64,
 	pub subject: String,
 	pub messages: Vec<ReaderMessage>,
 	pub remote_images_blocked: usize,
@@ -48,7 +50,7 @@ pub struct ReaderDoc {
 	pub body_bytes: usize,
 }
 
-pub fn build(thread_id: i64, messages: &[MessageDetail]) -> ReaderDoc {
+pub fn build(conversation_key: i64, messages: &[MessageDetail]) -> ReaderDoc {
 	let mut remote_images_blocked = 0;
 	let mut body_bytes = 0;
 	let mut out = Vec::with_capacity(messages.len());
@@ -65,7 +67,7 @@ pub fn build(thread_id: i64, messages: &[MessageDetail]) -> ReaderDoc {
 		};
 		remote_images_blocked += images;
 		out.push(ReaderMessage {
-			id: message.id,
+			key: message.key,
 			from_name: message.from_name.clone(),
 			from_addr: message.from_addr.clone(),
 			to_addr: message.to_addr.clone(),
@@ -76,7 +78,7 @@ pub fn build(thread_id: i64, messages: &[MessageDetail]) -> ReaderDoc {
 		});
 	}
 	ReaderDoc {
-		thread_id,
+		conversation_key,
 		subject: messages.last().map(|m| m.subject.clone()).unwrap_or_default(),
 		messages: out,
 		remote_images_blocked,

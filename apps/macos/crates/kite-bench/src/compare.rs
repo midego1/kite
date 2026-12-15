@@ -13,8 +13,6 @@ pub struct Comparison {
 	pub regressions: Vec<String>,
 }
 
-/// Compares `head` with `base`: `max_share` is the allowed change (0.25 for 25 %), `floor` the absolute change in
-/// the metric's unit below which nothing counts.
 /// A relative change as a signed percentage; a change from zero is unbounded.
 fn percent(change: f64) -> String {
 	if change.is_infinite() {
@@ -24,6 +22,8 @@ fn percent(change: f64) -> String {
 	}
 }
 
+/// Compares `head` with `base`: `max_share` is the allowed change (0.25 for 25 %), `floor` the absolute change in
+/// the metric's unit below which nothing counts.
 pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Comparison {
 	let mut table = String::from("| Metric | main | this PR | change | Verdict |\n|---|---:|---:|---:|---|\n");
 	let mut regressions = Vec::new();

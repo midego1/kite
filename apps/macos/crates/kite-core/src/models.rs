@@ -3,7 +3,10 @@
 /// A Kite mailbox: one address, the unit the rail filters by and the lanes split by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxInfo {
-	pub id: i64,
+	/// The local key (`mailbox.key`), what scopes and counts use.
+	pub key: i64,
+	/// Kite's id for the mailbox.
+	pub id: String,
 	pub address: String,
 	pub name: String,
 	/// Index into the swatch palette (0 sepia, 1 teal, 2 violet), the glass design's three mailbox colours.
@@ -48,11 +51,15 @@ impl Folder {
 	}
 }
 
-/// One row of the conversation list: a thread in one mailbox and folder, materialised so the list is one indexed read.
+/// One row of the conversation list: a thread in one mailbox as one folder lists it, materialised so the list is one
+/// indexed read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationRow {
-	pub id: i64,
-	pub mailbox_id: i64,
+	/// The local key (`conversation.key`): the list's row identity and what opens the thread.
+	pub key: i64,
+	pub mailbox_key: i64,
+	/// Kite's thread id.
+	pub thread_id: String,
 	pub folder: String,
 	pub subject: String,
 	pub sender: String,
@@ -68,9 +75,12 @@ pub struct ConversationRow {
 /// One message of an open thread, with its stored body (sanitized HTML as Kite stores it, or plain text).
 #[derive(Clone, Debug)]
 pub struct MessageDetail {
-	pub id: i64,
-	pub thread_id: i64,
-	pub mailbox_id: i64,
+	/// The local key (`message.key`).
+	pub key: i64,
+	/// Kite's id for the message.
+	pub id: String,
+	pub thread_id: String,
+	pub mailbox_key: i64,
 	pub from_name: String,
 	pub from_addr: String,
 	pub to_addr: String,
@@ -81,14 +91,14 @@ pub struct MessageDetail {
 	pub text: String,
 }
 
-/// Which conversations a list shows. `mailbox_id: None` means every mailbox ("All mailboxes").
+/// Which conversations a list shows. `mailbox_key: None` means every mailbox ("All mailboxes").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ListScope {
 	pub folder: Folder,
-	pub mailbox_id: Option<i64>,
+	pub mailbox_key: Option<i64>,
 }
 
-/// Unread and total conversation counts per (mailbox or all, folder), for the rail and the lane heads.
+/// Unread and total conversation counts per (mailbox key or all, folder), for the rail and the lane heads.
 #[derive(Clone, Debug, Default)]
 pub struct FolderCounts {
 	pub unread: std::collections::HashMap<(Option<i64>, Folder), i64>,
@@ -96,11 +106,11 @@ pub struct FolderCounts {
 }
 
 impl FolderCounts {
-	pub fn unread(&self, mailbox_id: Option<i64>, folder: Folder) -> i64 {
-		self.unread.get(&(mailbox_id, folder)).copied().unwrap_or(0)
+	pub fn unread(&self, mailbox_key: Option<i64>, folder: Folder) -> i64 {
+		self.unread.get(&(mailbox_key, folder)).copied().unwrap_or(0)
 	}
 
-	pub fn total(&self, mailbox_id: Option<i64>, folder: Folder) -> i64 {
-		self.total.get(&(mailbox_id, folder)).copied().unwrap_or(0)
+	pub fn total(&self, mailbox_key: Option<i64>, folder: Folder) -> i64 {
+		self.total.get(&(mailbox_key, folder)).copied().unwrap_or(0)
 	}
 }

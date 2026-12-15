@@ -1,13 +1,15 @@
 //! The HTML document the reader loads into its WKWebView: earlier messages folded in `<details>`, the newest open,
 //! bodies inserted as stored (Kite sanitizes HTML before it stores it), plain text escaped, and a
-//! Content-Security-Policy that refuses every remote load. Links are inert here until the reader gets its navigation
-//! policy (phase 2). Ported from the GPUI spike, which ported it from the Swift spike.
+//! Content-Security-Policy that refuses every remote load, every form submission and any `<base>` that would point
+//! relative URLs elsewhere. Links are inert here until the reader gets its navigation policy (phase 2: cancel every
+//! navigation but the document's own load). Ported from the GPUI spike, which ported it from the Swift spike.
 
 use crate::dates;
 use crate::html::escape;
 use crate::models::MessageDetail;
 
-pub const CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
+pub const CSP: &str =
+	"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
 
 pub fn head() -> String {
 	format!(
@@ -76,9 +78,10 @@ mod tests {
 
 	fn message(id: i64, html: Option<&str>, text: &str) -> MessageDetail {
 		MessageDetail {
-			id,
-			thread_id: 1,
-			mailbox_id: 1,
+			key: id,
+			id: format!("m{id}"),
+			thread_id: "<t1@example.com>".into(),
+			mailbox_key: 1,
 			from_name: "Ada <script>".into(),
 			from_addr: "ada@example.net".into(),
 			to_addr: "me@example.com".into(),
@@ -93,6 +96,9 @@ mod tests {
 	#[test]
 	fn every_document_refuses_remote_loads() {
 		assert!(blank().contains(CSP));
+		for directive in ["default-src 'none'", "form-action 'none'", "base-uri 'none'"] {
+			assert!(CSP.contains(directive), "{directive}");
+		}
 		let html = document(&[message(1, None, "first <b>"), message(2, Some("<p>stored</p>"), "stored")]);
 		assert!(html.contains(CSP));
 		assert!(html.contains("<details>") && html.contains("<article>"));

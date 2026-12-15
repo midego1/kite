@@ -1,13 +1,20 @@
-//! The local schema and its migrations. Migration 1 is the spike's schema (Kite's message shape cut down to what a
-//! list, a reader and search need); `message.folder` holds Kite's `messages.status` values and `conversation` is the
-//! materialised list row. Later phases add the sync tables (`account`, `sync_state`, `outbox`, ...) as new
-//! migrations, never by editing one that has shipped.
+//! The local schema and its migrations. Migration 1 holds what a list, a reader and search need of Kite's messages;
+//! later phases add the sync tables (`account`, `sync_state`, ...) as new migrations, never by editing one that has
+//! shipped. (Migration 1 has not shipped yet: until the first distributed build it is still rewritten in place.)
+//!
+//! Ids: every row the server knows carries the server's id as TEXT (`id`, `thread_id`: Kite's JMAP ids and thread
+//! ids are strings) and a local `key`, an INTEGER PRIMARY KEY the app uses for list pages, foreign keys and the
+//! full-text index's rowid. Keys never leave the device.
+//!
+//! Conversations are keyed as the web keys them, by thread and mailbox (`conversationKey`), and one row is the thread
+//! as one folder lists it: a thread with mail in Inbox and Sent has a row in each, as the web's `group=thread` lists
+//! do. `message.folder` holds Kite's `messages.status` values.
 //!
 //! A database records how far it is in SQLite's `user_version`: migration `n` (1-based) has run when
 //! `user_version >= n`. The store is a cache of the server, so a database the app cannot migrate (one from a newer
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
-/// Every migration, in order. Append only: a shipped migration never changes.
+/// Every migration, in order. Append only once shipped: a shipped migration never changes.
 pub const MIGRATIONS: &[&str] = &[V1];
 
 /// The `user_version` of a database with every migration applied.
@@ -17,15 +24,18 @@ pub fn latest_version() -> i64 {
 
 const V1: &str = "
 CREATE TABLE mailbox (
-  id INTEGER PRIMARY KEY,
+  key INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
   address TEXT NOT NULL,
   name TEXT NOT NULL,
-  color INTEGER NOT NULL
+  color INTEGER NOT NULL,
+  position INTEGER NOT NULL
 );
 CREATE TABLE message (
-  id INTEGER PRIMARY KEY,
-  mailbox_id INTEGER NOT NULL REFERENCES mailbox(id),
-  thread_id INTEGER NOT NULL,
+  key INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  mailbox_key INTEGER NOT NULL REFERENCES mailbox(key) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
   folder TEXT NOT NULL,
   direction TEXT NOT NULL,
   from_name TEXT NOT NULL,
@@ -38,15 +48,16 @@ CREATE TABLE message (
   starred INTEGER NOT NULL,
   has_attachment INTEGER NOT NULL
 );
-CREATE INDEX message_thread_idx ON message(thread_id, received_at);
+CREATE INDEX message_thread_idx ON message(mailbox_key, thread_id, received_at);
 CREATE TABLE body (
-  message_id INTEGER PRIMARY KEY REFERENCES message(id),
+  message_key INTEGER PRIMARY KEY REFERENCES message(key) ON DELETE CASCADE,
   html TEXT,
   text TEXT NOT NULL
 );
 CREATE TABLE conversation (
-  id INTEGER PRIMARY KEY,
-  mailbox_id INTEGER NOT NULL,
+  key INTEGER PRIMARY KEY,
+  mailbox_key INTEGER NOT NULL REFERENCES mailbox(key) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
   folder TEXT NOT NULL,
   subject TEXT NOT NULL,
   sender TEXT NOT NULL,
@@ -55,16 +66,23 @@ CREATE TABLE conversation (
   message_count INTEGER NOT NULL,
   unread_count INTEGER NOT NULL,
   starred INTEGER NOT NULL,
-  has_attachment INTEGER NOT NULL
+  has_attachment INTEGER NOT NULL,
+  UNIQUE (mailbox_key, thread_id, folder)
 );
 CREATE INDEX conversation_folder_idx ON conversation(folder, latest_at DESC);
-CREATE INDEX conversation_mailbox_folder_idx ON conversation(mailbox_id, folder, latest_at DESC);
+CREATE INDEX conversation_mailbox_folder_idx ON conversation(mailbox_key, folder, latest_at DESC);
+-- Contentless, so the text is stored once (in message and body); contentless_delete lets a row be deleted or
+-- replaced by its rowid alone, which a sync needs. The rowid is message.key.
 CREATE VIRTUAL TABLE message_fts USING fts5(
   subject, from_name, from_addr, snippet, body,
   content = '',
+  contentless_delete = 1,
   tokenize = 'unicode61 remove_diacritics 2',
   prefix = '2 3'
 );
+CREATE TRIGGER message_fts_delete AFTER DELETE ON message BEGIN
+  DELETE FROM message_fts WHERE rowid = old.key;
+END;
 ";
 
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix. Words are runs of

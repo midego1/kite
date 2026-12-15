@@ -61,7 +61,7 @@ fn main() {
 		let span = Span::begin();
 		let store = Store::open(&path, true).expect("open");
 		let mailboxes = store.mailboxes().expect("mailboxes");
-		let ids = store.conversation_ids(ListScope { folder: Folder::Inbox, mailbox_id: None }).expect("ids");
+		let ids = store.conversation_ids(ListScope { folder: Folder::Inbox, mailbox_key: None }).expect("ids");
 		let rows = store.conversations(&ids[..ids.len().min(60)]).expect("rows");
 		let ms = span.elapsed_ms();
 		log.record(
@@ -81,10 +81,10 @@ fn main() {
 	let mailboxes = store.mailboxes().expect("mailboxes");
 	for _ in 0..rounds {
 		for folder in Folder::ALL {
-			let scopes = std::iter::once(None).chain(mailboxes.iter().map(|m| Some(m.id)));
-			for mailbox_id in scopes {
+			let scopes = std::iter::once(None).chain(mailboxes.iter().map(|m| Some(m.key)));
+			for mailbox_key in scopes {
 				let span = Span::begin();
-				let ids = store.conversation_ids(ListScope { folder, mailbox_id }).expect("ids");
+				let ids = store.conversation_ids(ListScope { folder, mailbox_key }).expect("ids");
 				let rows = store.conversations(&ids[..ids.len().min(60)]).expect("rows");
 				log.record(
 					Metric::ViewSwitch,
@@ -97,7 +97,7 @@ fn main() {
 
 	// Opening conversations: 200 spread over the inbox, the thread read plus the native blocks (what a GPUI reader
 	// draws), and separately plus the HTML document (what the WKWebView reader loads).
-	let inbox = store.conversation_ids(ListScope { folder: Folder::Inbox, mailbox_id: None }).expect("ids");
+	let inbox = store.conversation_ids(ListScope { folder: Folder::Inbox, mailbox_key: None }).expect("ids");
 	let step = (inbox.len() / 200).max(1);
 	for _ in 0..rounds {
 		for id in inbox.iter().step_by(step).take(200) {

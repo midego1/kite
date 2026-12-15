@@ -140,9 +140,10 @@ mod web {
 
 	fn sample() -> Vec<MessageDetail> {
 		let message = |id: i64, text: &str, html: Option<&str>| MessageDetail {
-			id,
-			thread_id: 1,
-			mailbox_id: 1,
+			key: id,
+			id: format!("m{id}"),
+			thread_id: "<t1@example.com>".into(),
+			mailbox_key: 1,
 			from_name: "Ada Lovelace".into(),
 			from_addr: "ada@example.net".into(),
 			to_addr: "me@example.com".into(),

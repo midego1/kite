@@ -35,11 +35,27 @@ enum Kind {
 }
 
 pub fn mailboxes() -> Vec<MailboxInfo> {
-	vec![
-		MailboxInfo { id: 1, address: "me@example.com".into(), name: "Personal".into(), color: 0 },
-		MailboxInfo { id: 2, address: "support@example.com".into(), name: "Support".into(), color: 1 },
-		MailboxInfo { id: 3, address: "founders@example.org".into(), name: "Founders".into(), color: 2 },
-	]
+	[("me@example.com", "Personal"), ("support@example.com", "Support"), ("founders@example.org", "Founders")]
+		.into_iter()
+		.enumerate()
+		.map(|(index, (address, name))| MailboxInfo {
+			key: index as i64 + 1,
+			id: server_id(0xb0, index as i64 + 1),
+			address: address.into(),
+			name: name.into(),
+			color: index as i64,
+		})
+		.collect()
+}
+
+/// A server id shaped like Kite's (a UUID), from a kind byte and a number.
+fn server_id(kind: u8, number: i64) -> String {
+	format!("{kind:02x}{:06x}-0000-4000-8000-{number:012x}", number >> 24)
+}
+
+/// A thread id shaped like Kite's (the Message-ID of the thread's first message).
+fn thread_server_id(thread: i64) -> String {
+	format!("<{thread:010x}.kite-bench@example.com>")
 }
 
 struct Person {
@@ -70,6 +86,9 @@ impl Person {
 	}
 }
 
+/// One generated message. The ids are the spike's numbers, which the fingerprint hashes as the Swift spike does: `id`
+/// and `thread_id` become the local keys of the message and the conversation, `mailbox_id` the mailbox's key, and the
+/// server ids stored beside them are made from them (`server_id`, `thread_server_id`).
 struct Draft {
 	id: i64,
 	thread_id: i64,
@@ -115,8 +134,8 @@ pub fn seed(
 
 	for mailbox in &boxes {
 		store.conn.execute(
-			"INSERT INTO mailbox (id, address, name, color) VALUES (?, ?, ?, ?)",
-			params![mailbox.id, mailbox.address, mailbox.name, mailbox.color],
+			"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (?, ?, ?, ?, ?, ?)",
+			params![mailbox.key, mailbox.id, mailbox.address, mailbox.name, mailbox.color, mailbox.key],
 		)?;
 	}
 
@@ -168,7 +187,7 @@ fn make_thread(
 		&boxes[2]
 	};
 	let kind_roll = random.int(0, 99);
-	let kind = if mailbox.id == 2 {
+	let kind = if mailbox.key == 2 {
 		if kind_roll < 75 { Kind::Support } else { Kind::Notification }
 	} else if kind_roll < 40 {
 		Kind::Personal
@@ -259,7 +278,7 @@ fn make_thread(
 		drafts.push(Draft {
 			id: first_message_id + index as i64,
 			thread_id,
-			mailbox_id: mailbox.id,
+			mailbox_id: mailbox.key,
 			folder,
 			outbound,
 			from_name,
@@ -285,27 +304,29 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 	let transaction = store.conn.unchecked_transaction()?;
 	{
 		let mut message = transaction.prepare_cached(
-			"INSERT INTO message (id, mailbox_id, thread_id, folder, direction, from_name, from_addr, to_addr, subject,
-			   snippet, received_at, read, starred, has_attachment)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"INSERT INTO message (key, id, mailbox_key, thread_id, folder, direction, from_name, from_addr, to_addr,
+			   subject, snippet, received_at, read, starred, has_attachment)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		)?;
-		let mut body = transaction.prepare_cached("INSERT INTO body (message_id, html, text) VALUES (?, ?, ?)")?;
+		let mut body = transaction.prepare_cached("INSERT INTO body (message_key, html, text) VALUES (?, ?, ?)")?;
 		let mut fts = transaction.prepare_cached(
 			"INSERT INTO message_fts (rowid, subject, from_name, from_addr, snippet, body) VALUES (?, ?, ?, ?, ?, ?)",
 		)?;
 		let mut conversation = transaction.prepare_cached(
-			"INSERT INTO conversation (id, mailbox_id, folder, subject, sender, snippet, latest_at, message_count,
-			   unread_count, starred, has_attachment)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"INSERT INTO conversation (key, mailbox_key, thread_id, folder, subject, sender, snippet, latest_at,
+			   message_count, unread_count, starred, has_attachment)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		)?;
 		for thread in threads {
 			let (Some(first), Some(last)) = (thread.first(), thread.last()) else { continue };
+			let thread_id = thread_server_id(first.thread_id);
 			for draft in thread {
 				let snippet = snippet_of(&draft.text);
 				message.execute(params![
 					draft.id,
+					server_id(0xa0, draft.id),
 					draft.mailbox_id,
-					draft.thread_id,
+					thread_id,
 					draft.folder.raw(),
 					if draft.outbound { "outbound" } else { "inbound" },
 					draft.from_name,
@@ -327,9 +348,11 @@ fn insert(threads: &[Vec<Draft>], store: &Store) -> Result<()> {
 				Some(inbound) => inbound.from_name.clone(),
 				None => format!("To: {}", last.to_addr),
 			};
+			// Every message of a generated thread is in one folder, so a thread is one row.
 			conversation.execute(params![
 				first.thread_id,
 				first.mailbox_id,
+				thread_id,
 				first.folder.raw(),
 				first.subject,
 				sender,

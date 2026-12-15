@@ -112,7 +112,8 @@ pub fn notice(kind: &str, title: &str, detail: &str) -> Value {
 		"failed" => format!("{name} could not be saved: {detail}"),
 		"not_saved" => detail.to_string(),
 		"no_undo" => "This change was saved and can no longer be undone".to_string(),
-		"changed_since" => format!("{name} was changed again since: undo that change first"),
+		// The undo is used up either way (here and in the view), so the text offers nothing more to do.
+		"changed_since" => format!("{name} was changed again since, so this change can no longer be undone"),
 		"changed_elsewhere" => format!("{name} was changed elsewhere since, so this change can no longer be undone"),
 		"dropped" => format!("{detail} not sent: the Agenda is no longer available to this sign-in"),
 		"read_only" => "This sign-in can only read the Agenda. Sign in again to allow changes.".to_string(),

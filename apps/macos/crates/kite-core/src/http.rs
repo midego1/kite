@@ -172,7 +172,12 @@ pub struct UreqTransport {
 }
 
 impl UreqTransport {
+	/// With the proxy the environment names, if any (ureq's own default).
 	pub fn new() -> UreqTransport {
+		UreqTransport::with_proxy(ureq::Proxy::try_from_env())
+	}
+
+	fn with_proxy(proxy: Option<ureq::Proxy>) -> UreqTransport {
 		let tls = ureq::tls::TlsConfig::builder()
 			.provider(ureq::tls::TlsProvider::NativeTls)
 			.root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -185,8 +190,72 @@ impl UreqTransport {
 			.max_redirects(0)
 			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
 			.tls_config(tls)
+			.proxy(proxy)
 			.build();
-		UreqTransport { agent: ureq::Agent::new_with_config(config) }
+		let connector = BeforeSending(ureq::unversioned::transport::DefaultConnector::new());
+		let resolver = BeforeSending(ureq::unversioned::resolver::DefaultResolver::default());
+		UreqTransport { agent: ureq::Agent::with_parts(config, connector, resolver) }
+	}
+}
+
+/// ureq's own resolver (looking up the host name) and connector (a proxy's CONNECT, the TCP connect, then the TLS
+/// handshake), with every error they fail with marked [`NotSent`]: ureq does not say at which stage an I/O error
+/// came, and only one from these two means the request never left the Mac. An I/O error without the mark came on a
+/// connection already open, perhaps after the request went out.
+#[derive(Debug)]
+struct BeforeSending<T>(T);
+
+impl<R: ureq::unversioned::resolver::Resolver> ureq::unversioned::resolver::Resolver for BeforeSending<R> {
+	fn resolve(
+		&self,
+		uri: &ureq::http::Uri,
+		config: &ureq::config::Config,
+		timeout: ureq::unversioned::transport::NextTimeout,
+	) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+		self.0.resolve(uri, config, timeout).map_err(not_sent)
+	}
+
+	fn empty(&self) -> ureq::unversioned::resolver::ResolvedSocketAddrs {
+		self.0.empty()
+	}
+}
+
+impl<C: ureq::unversioned::transport::Connector> ureq::unversioned::transport::Connector for BeforeSending<C> {
+	type Out = C::Out;
+
+	fn connect(
+		&self,
+		details: &ureq::unversioned::transport::ConnectionDetails,
+		chained: Option<()>,
+	) -> Result<Option<Self::Out>, ureq::Error> {
+		self.0.connect(details, chained).map_err(not_sent)
+	}
+}
+
+/// The mark [`BeforeSending`] puts on an error of the lookup or the connect: the request was not sent.
+#[derive(Debug)]
+struct NotSent(Box<dyn std::error::Error + Send + Sync>);
+
+impl std::fmt::Display for NotSent {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		self.0.fmt(f)
+	}
+}
+
+impl std::error::Error for NotSent {}
+
+fn not_sent(error: ureq::Error) -> ureq::Error {
+	match error {
+		// `classify` already gives each of these a class of its own.
+		ureq::Error::Timeout(_)
+		| ureq::Error::Tls(_)
+		| ureq::Error::NativeTls(_)
+		| ureq::Error::BadUri(_)
+		| ureq::Error::HostNotFound
+		| ureq::Error::ConnectionFailed => error,
+		ureq::Error::Io(io) => ureq::Error::Io(std::io::Error::new(io.kind(), NotSent(Box::new(io)))),
+		// A proxy that refused the CONNECT or answered it with something that was not HTTP, and the like.
+		other => ureq::Error::Io(std::io::Error::other(NotSent(Box::new(other)))),
 	}
 }
 
@@ -197,7 +266,6 @@ impl Default for UreqTransport {
 }
 
 fn classify(error: ureq::Error) -> HttpError {
-	use std::io::ErrorKind;
 	match error {
 		ureq::Error::Tls(detail) => HttpError::Tls(detail.to_string()),
 		ureq::Error::NativeTls(detail) => HttpError::Tls(detail.to_string()),
@@ -209,23 +277,12 @@ fn classify(error: ureq::Error) -> HttpError {
 		}
 		ureq::Error::Timeout(detail) => HttpError::Timeout(detail.to_string()),
 		ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => HttpError::Network(error.to_string()),
-		// What a connect fails with (ureq tries each address of the host with these): nothing was sent.
-		ureq::Error::Io(ref io)
-			if matches!(
-				io.kind(),
-				ErrorKind::ConnectionRefused
-					| ErrorKind::HostUnreachable
-					| ErrorKind::NetworkUnreachable
-					| ErrorKind::NetworkDown
-					| ErrorKind::AddrNotAvailable
-					| ErrorKind::AddrInUse
-					| ErrorKind::NotConnected
-					| ErrorKind::PermissionDenied
-			) =>
-		{
+		// The lookup or the connect failed (marked by `BeforeSending`): nothing was sent.
+		ureq::Error::Io(ref io) if io.get_ref().is_some_and(|inner| inner.is::<NotSent>()) => {
 			HttpError::Network(error.to_string())
 		}
-		// Anything else came after the connection was made (a reset, a closed socket, an answer that was not HTTP).
+		// Anything else came after the connection was made, whatever its kind (a reset, a closed socket, a local
+		// address gone after a Wi-Fi switch, an answer that was not HTTP): the request may have reached the server.
 		other => HttpError::Dropped(other.to_string()),
 	}
 }
@@ -257,22 +314,74 @@ mod classify_tests {
 	use super::*;
 
 	/// Errors that never left the Mac are told apart from ones after the connection was made, which a request that
-	/// is not safe to repeat must treat as perhaps received.
+	/// is not safe to repeat must treat as perhaps received. What tells them apart is the stage, not the kind: an
+	/// I/O error is "not sent" only when the connector marked it.
 	#[test]
 	fn errors_say_whether_the_request_may_have_left() {
-		let io = |kind| classify(ureq::Error::Io(IoError::new(kind, "x")));
-		for kind in [ErrorKind::ConnectionRefused, ErrorKind::NetworkUnreachable, ErrorKind::HostUnreachable] {
-			assert!(matches!(io(kind), HttpError::Network(_)), "{kind:?}");
+		let kinds = [
+			ErrorKind::ConnectionRefused,
+			ErrorKind::NetworkUnreachable,
+			ErrorKind::HostUnreachable,
+			ErrorKind::AddrNotAvailable,
+			ErrorKind::ConnectionReset,
+			ErrorKind::BrokenPipe,
+			ErrorKind::UnexpectedEof,
+		];
+		for kind in kinds {
+			let during_connect = classify(not_sent(ureq::Error::Io(IoError::new(kind, "x"))));
+			assert!(matches!(during_connect, HttpError::Network(_)), "{kind:?} while connecting");
+			let once_open = classify(ureq::Error::Io(IoError::new(kind, "x")));
+			assert!(matches!(once_open, HttpError::Dropped(_)), "{kind:?} on an open connection");
 		}
-		for kind in [ErrorKind::ConnectionReset, ErrorKind::BrokenPipe, ErrorKind::UnexpectedEof] {
-			assert!(matches!(io(kind), HttpError::Dropped(_)), "{kind:?}");
-		}
+		// Not I/O errors, but from the connect too (a proxy that refused the CONNECT): not sent either.
+		let proxy = || ureq::Error::ConnectProxyFailed("403 Forbidden".into());
+		assert!(matches!(classify(not_sent(proxy())), HttpError::Network(_)));
+		assert!(matches!(classify(proxy()), HttpError::Dropped(_)));
+		assert!(matches!(classify(not_sent(ureq::Error::Tls("bad certificate"))), HttpError::Tls(_)));
+		assert!(matches!(classify(not_sent(ureq::Error::Timeout(ureq::Timeout::Connect))), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::HostNotFound), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::ConnectionFailed), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Connect)), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::Resolve)), HttpError::Network(_)));
 		assert!(matches!(classify(ureq::Error::Timeout(ureq::Timeout::RecvResponse)), HttpError::Timeout(_)));
 		assert!(matches!(classify(ureq::Error::Tls("bad certificate")), HttpError::Tls(_)));
+	}
+
+	/// The real transport, against a host name that can never be found (`.invalid`, RFC 2606): the lookup comes
+	/// before the connect, and is how the first request fails once the Mac is offline. Nothing was sent.
+	#[test]
+	fn the_transport_marks_a_failed_lookup() {
+		// Never through a proxy from the environment, which would look the name up itself.
+		let transport = UreqTransport::with_proxy(None);
+		let unknown = transport.send(Request::post_form("http://kite-host-check.invalid/x", &[("a", "1")]));
+		assert!(matches!(unknown, Err(HttpError::Network(_))), "{unknown:?}");
+	}
+
+	/// The real transport, against sockets on this machine: a port nothing listens on is never sent to; a server
+	/// that reads the request and closes without answering may have taken it.
+	#[test]
+	fn the_transport_marks_the_connect_stage() {
+		let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = closed.local_addr().unwrap().port();
+		drop(closed);
+		let transport = UreqTransport::with_proxy(None);
+		let refused = transport.send(Request::post_form(format!("http://127.0.0.1:{port}/x"), &[("a", "1")]));
+		assert!(matches!(refused, Err(HttpError::Network(_))), "{refused:?}");
+
+		let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = server.local_addr().unwrap().port();
+		let hangs_up = std::thread::spawn(move || {
+			use std::io::Read;
+			let (mut stream, _) = server.accept().unwrap();
+			let mut request = [0_u8; 1024];
+			let _ = stream.read(&mut request);
+			// Closed without an answer.
+		});
+		let lost = transport.send(Request::post_form(format!("http://127.0.0.1:{port}/x"), &[("a", "1")]));
+		// Should the request not have reached the server, wake it, so the join cannot wait forever.
+		let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+		hangs_up.join().unwrap();
+		assert!(matches!(lost, Err(HttpError::Dropped(_))), "{lost:?}");
 	}
 }
 

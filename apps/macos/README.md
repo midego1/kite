@@ -149,7 +149,7 @@ changes went), and the session is read again every 15 minutes, at a poll, to see
 - **Undo** (`⌘Z`, and the toast's Undo): a change the server cannot have received yet is dropped and its rows put
   back; one it may have received, even without an answer, stays and its opposite goes after it (an event made is
   deleted, an edit changed back, a deleted event made again with its id and without inviting its guests again).
-  Undoing an edit is refused once the event was changed since: elsewhere, or by a later change here (undo that first).
+  Undoing an edit is refused once the event was changed since, elsewhere or by a later change here.
   Undo finds its change by the action's client id, since an outbox key is used again once its row is gone.
 - **Reminders** (`app/src/calendar_reminders.rs`, `kite_core::calendar::reminders`): every 30 seconds the app hands
   the reminders that fell due to macOS as local notifications, once; on by default, 10 minutes before, changed per

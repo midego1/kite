@@ -350,10 +350,12 @@ impl DriveView {
 		if place_changed {
 			self.scroll.scroll_to_item(self.chosen_row.unwrap_or(0), ScrollStrategy::Nearest);
 		}
-		if self.listed.as_ref().is_some_and(|listed| listed.found || listed.search.is_some())
-			&& let Some(started) = self.folder_at.take()
+		// A folder drawn from the cache (7.6: 50 ms); one the cache did not hold yet waited on the server, which
+		// this does not measure.
+		if let Some(started) = self.folder_at.take()
+			&& self.listed.as_ref().is_some_and(|listed| listed.found && listed.search.is_none())
 		{
-			let detail = self.detail("from=read", cx);
+			let detail = self.detail("from=cache", cx);
 			self.frame_metrics.push((Metric::DriveFolder, started, detail));
 		}
 		self.publish_state(cx);

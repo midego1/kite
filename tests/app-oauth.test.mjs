@@ -912,14 +912,24 @@ async function eventStream(t, env, credential, ping = 10) {
 			t.mock.timers.tick(10_000);
 			return next();
 		},
-		/** Moves the clock and reads what came within a few turns of the event loop, else "nothing". */
-		after: async (ms) => {
+		/**
+		 * Moves the clock and reads what came within `wait` ms of real time, else "nothing". The re-check a tick starts
+		 * hashes the token and reads the database, which under coverage and a loaded runner takes more than a fixed
+		 * number of event loop turns, so the wait is measured on the real clock (only `Date` and the timers are mocked)
+		 * and ends as soon as the stream answers.
+		 */
+		after: async (ms, wait = 250) => {
 			t.mock.timers.tick(ms);
+			let answered = false;
+			const read = next().finally(() => {
+				answered = true;
+			});
 			const quiet = (async () => {
-				for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+				const until = performance.now() + wait;
+				while (!answered && performance.now() < until) await new Promise((resolve) => setImmediate(resolve));
 				return "nothing";
 			})();
-			return Promise.race([next(), quiet]);
+			return Promise.race([read, quiet]);
 		},
 	};
 }
@@ -950,7 +960,7 @@ test("the JMAP event stream ends within a minute once the app token behind it is
 	assert.match(await quiet.first(), /^event: state\n/);
 	await m.revokeToken(env, slow.tokens.refresh_token, client.id);
 	assert.equal(await quiet.after(50_000), "nothing", "no event and no check before a minute");
-	assert.equal(await quiet.after(10_000), null, "closed by the 60 s re-check, long before the next ping");
+	assert.equal(await quiet.after(10_000, 10_000), null, "closed by the 60 s re-check, long before the next ping");
 
 	// Expired: the access token's hour is over. Disabled account.
 	for (const end of [

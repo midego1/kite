@@ -1,13 +1,9 @@
 name: macOS GPUI spike
 
 # Compile feedback for the Rust + GPUI macOS spike (apps/macos-gpui-spike), which never merges and never deploys.
-# Runs only on the spike's own branches and on pull requests that touch the spike or this file.
+# Runs only on pull requests that touch the spike or this file, and by hand (workflow_dispatch) on a spike branch
+# without a pull request.
 on:
-  push:
-    branches: ["spike/macos-gpui*"]
-    paths:
-      - "apps/macos-gpui-spike/**"
-      - ".github/workflows/macos-gpui-spike.yml"
   pull_request:
     paths:
       - "apps/macos-gpui-spike/**"
@@ -64,7 +60,8 @@ jobs:
           target/release/kite-gpui-seed --count 3000
           KITE_SPIKE_LAUNCH_KIND=ci KITE_SPIKE_AUTOBENCH=1 target/release/kite-gpui-spike > "$RUNNER_TEMP/app.txt" 2>&1 &
           PID=$!
-          for _ in $(seq 1 180); do
+          # About 7 minutes: the VM is slow, and the scroll bench is the scripted run's last step.
+          for _ in $(seq 1 420); do
             if ! kill -0 "$PID" 2>/dev/null; then break; fi
             sleep 1
           done

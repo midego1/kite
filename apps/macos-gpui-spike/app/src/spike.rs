@@ -182,7 +182,12 @@ impl Spike {
 		LOG.record_name(
 			"machine",
 			0.0,
-			&format!("{};display_hz={}", kite_spike_core::machine::summary(), hz.round() as i64),
+			&format!(
+				"{};display_hz={};{}",
+				kite_spike_core::machine::summary(),
+				hz.round() as i64,
+				frame_conditions(window, cx)
+			),
 		);
 
 		let (sender, receiver) = mpsc::channel::<i64>();
@@ -518,7 +523,7 @@ impl Spike {
 		}
 		if finished {
 			let hz = self.inst.borrow().hud.display_hz;
-			if let Some(summary) = self.meter.stop(hz) {
+			if let Some(summary) = self.meter.stop(hz, &frame_conditions(window, cx)) {
 				let mut inst = self.inst.borrow_mut();
 				inst.hud.scroll_fps = Some(summary.fps);
 				inst.hud.scroll_worst_ms = Some(summary.worst_ms);
@@ -1359,6 +1364,18 @@ impl Render for Spike {
 				.size_0(),
 			)
 	}
+}
+
+/// What GPUI's frame pacing depends on, recorded with the machine facts and every scroll measurement so a slow
+/// result can be told apart from a throttled one: whether the window is key (GPUI would cap an inactive window at
+/// 30 fps by default), Low Power Mode and the thermal state. The spike turns those caps off (main.rs).
+fn frame_conditions(window: &Window, cx: &App) -> String {
+	format!(
+		"window_key={};low_power={};thermal={:?}",
+		u8::from(window.is_window_active()),
+		u8::from(cx.power_mode() == gpui::PowerMode::LowPower),
+		cx.thermal_state()
+	)
 }
 
 impl gpui::Focusable for Spike {

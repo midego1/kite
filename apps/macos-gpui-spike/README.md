@@ -35,6 +35,8 @@ This branch (`spike/macos-gpui`) is never merged. Nothing here talks to a server
 | `scroll_fps (bench)` / `(live)` | ≥ 97 % of the display's refresh rate (p50) | one GPUI next-frame callback per display refresh (paced by `CAMetalDisplayLink` on macOS 14 and later) while scrolling. `bench` scrolls 3,000 points a second for 5 s; `live` is your own trackpad scrolling, measured until 250 ms after the last scroll event | yes |
 | `scroll_worst_frame_ms` | ≤ 25 ms (p95) | the longest frame in a scroll | yes |
 | `scroll_hitch_pct` | ≤ 1 % (p50) | frames longer than 1.5 display intervals | yes |
+
+GPUI has its own frame limiter, on by default: a window that is not the key window, or any window while macOS is in Low Power Mode (often on by itself on battery), gets at most one frame per 33.3 ms, and serious thermal pressure caps it at 60 fps. On a 120 Hz display that is exactly every fourth refresh: 30.0 fps, a 33.4 ms worst frame and 100 % hitches. The Swift spike's display link has no such cap, so the spike turns all three off (`WindowOptions` in `app/src/main.rs`) and measures the display's own rate. The Machine line and every scroll row in `timings.csv` record `window_key`, `low_power` and `thermal`, so a throttled run can be told apart from a slow one. The headless bench has no display: its Machine line says `headless=1`, and the table shows the Machine line of a windowed run, with its `display_hz`.
 | `db_open_first_screen (headless)` | info | open the database, read the mailboxes, the Inbox ids and the first 60 rows (no window) | GPUI spike only |
 | `thread_open_data (headless-…)` / `view_switch (headless)` | as above | the data half of those metrics, without a window | GPUI spike only |
 | `search_query (headless)` / `(headless-fast)` | ≤ 30 ms (p95) | the FTS5 query alone, per keystroke, for five searches typed letter by letter | GPUI spike only |
@@ -210,7 +212,7 @@ The recommendation, if GPUI were picked: **WKWebView through NativeView for HTML
 - Search is the minimal field described above.
 - The list reads row pages on the UI thread; the Swift spike reads ahead in the background. Both are well under a millisecond per page.
 - One conversation lives in one folder, as in the Swift spike.
-- There is no CI job: the GitHub token used for the branch cannot add workflows, and the macOS build needs a Mac anyway.
+- CI (`.github/workflows/macos-gpui-spike.yml`, on `spike/macos-gpui*` pushes) only builds and checks the app on a GitHub-hosted macOS VM and runs a short informative scripted run. The VM has no real GPU or ProMotion, so the numbers to compare still come from a real Mac.
 
 ## Linux (for development only)
 

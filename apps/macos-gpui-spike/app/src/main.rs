@@ -64,6 +64,14 @@ fn main() {
 				window_min_size: Some(size(px(1100.), px(680.))),
 				focus: true,
 				show: true,
+				// GPUI caps a window at about 30 fps while it is not the key window and while macOS is in Low Power
+				// Mode (both default to 33.3 ms), and at 60 fps under thermal pressure. The Swift spike's display
+				// link has no such cap, and the scripted bench window launched from a terminal is often not key, so
+				// these caps measured GPUI's policy instead of its speed: a steady 30.0 fps. Turn them off so both
+				// spikes run at the display's own rate. A real app would choose its own policy here.
+				inactive_frame_interval: None,
+				low_power_frame_interval: None,
+				thermal_frame_interval: None,
 				..Default::default()
 			},
 			move |window, cx| cx.new(|cx| Spike::new(options, window, cx)),

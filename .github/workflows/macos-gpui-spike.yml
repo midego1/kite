@@ -1,0 +1,73 @@
+name: macOS GPUI spike
+
+# Compile feedback for the Rust + GPUI macOS spike (apps/macos-gpui-spike), which never merges and never deploys.
+# Runs only on the spike's own branches and on pull requests that touch the spike or this file.
+on:
+  push:
+    branches: ["spike/macos-gpui*"]
+    paths:
+      - "apps/macos-gpui-spike/**"
+      - ".github/workflows/macos-gpui-spike.yml"
+  pull_request:
+    paths:
+      - "apps/macos-gpui-spike/**"
+      - ".github/workflows/macos-gpui-spike.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-gpui-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS GPUI spike (build)
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/macos-gpui-spike
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
+          xcodebuild -version
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            apps/macos-gpui-spike/target
+          key: macos-gpui-spike-${{ runner.os }}-${{ hashFiles('apps/macos-gpui-spike/Cargo.lock', 'apps/macos-gpui-spike/rust-toolchain.toml') }}
+          restore-keys: macos-gpui-spike-${{ runner.os }}-
+      # The build Michiel's Mac uses: shaders compiled at launch, no Metal toolchain needed.
+      - name: Build (release, runtime shaders)
+        run: cargo build --release --features runtime-shaders
+      - name: Check the webview build
+        run: cargo check --release --features webview,runtime-shaders
+      - name: Tests (core)
+        run: cargo test --release -p kite-spike-core
+      - name: Scripted run on the runner (informative only, a VM has no real GPU or ProMotion)
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          KITE_GPUI_SPIKE_DIR: ${{ runner.temp }}/kite-gpui-spike
+        run: |
+          target/release/kite-gpui-seed --count 3000
+          KITE_SPIKE_LAUNCH_KIND=ci KITE_SPIKE_AUTOBENCH=1 target/release/kite-gpui-spike > "$RUNNER_TEMP/app.txt" 2>&1 &
+          PID=$!
+          for _ in $(seq 1 180); do
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          kill "$PID" 2>/dev/null || true
+          grep -E "machine|scroll_" "$RUNNER_TEMP/app.txt" || tail -n 40 "$RUNNER_TEMP/app.txt"
+          target/release/kite-gpui-report --last 1 | tee -a "$GITHUB_STEP_SUMMARY"

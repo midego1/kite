@@ -73,7 +73,7 @@ impl Meter {
 	}
 
 	/// Stops and records the three scroll metrics (at least ten frames).
-	pub fn stop(&mut self, display_hz: f64) -> Option<Summary> {
+	pub fn stop(&mut self, display_hz: f64, conditions: &str) -> Option<Summary> {
 		self.running = false;
 		if self.intervals.len() < 10 {
 			return None;
@@ -84,8 +84,12 @@ impl Meter {
 		let worst_ms = self.intervals.iter().cloned().fold(0.0, f64::max) * 1000.0;
 		let late = self.intervals.iter().filter(|interval| **interval > nominal * 1.5).count();
 		let hitch_percent = late as f64 / self.intervals.len() as f64 * 100.0;
-		let detail =
-			format!("kind={};display_hz={};frames={}", self.kind, display_hz.round() as i64, self.intervals.len());
+		let detail = format!(
+			"kind={};display_hz={};frames={};{conditions}",
+			self.kind,
+			display_hz.round() as i64,
+			self.intervals.len()
+		);
 		LOG.record(Metric::ScrollFps, fps, &detail);
 		LOG.record(Metric::ScrollWorstFrame, worst_ms, &detail);
 		LOG.record(Metric::ScrollHitchPercent, hitch_percent, &detail);

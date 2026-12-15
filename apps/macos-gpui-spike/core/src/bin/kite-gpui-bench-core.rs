@@ -34,7 +34,8 @@ fn main() {
 		std::process::exit(1);
 	}
 	let log = TimingLog::new();
-	log.record_name("machine", 0.0, &(machine::summary() + ";display_hz=0"));
+	// No window, so no display rate: the report takes the Machine line of a windowed run when there is one.
+	log.record_name("machine", 0.0, &(machine::summary() + ";headless=1"));
 
 	// Opening the database and reading the first screen, as the launch path does (a new connection each time).
 	for _ in 0..20 * rounds {

@@ -70,7 +70,17 @@ pub fn last_runs(samples: &[Sample], count: usize) -> HashSet<String> {
 pub fn render(samples: &[Sample], runs: Option<&HashSet<String>>) -> String {
 	let selected: Vec<&Sample> = samples.iter().filter(|s| runs.is_none_or(|r| r.contains(&s.run))).collect();
 	let mut out = String::new();
-	if let Some(machine) = selected.iter().rev().find(|s| s.metric == "machine") {
+	// The headless bench runs last and has no display, so prefer the last machine line of a windowed run: it is the
+	// one with the display's refresh rate.
+	let windowed =
+		|s: &&&Sample| s.detail.get("display_hz").and_then(|hz| hz.parse::<f64>().ok()).is_some_and(|hz| hz > 0.0);
+	let machine = selected
+		.iter()
+		.rev()
+		.filter(|s| s.metric == "machine")
+		.find(windowed)
+		.or_else(|| selected.iter().rev().find(|s| s.metric == "machine"));
+	if let Some(machine) = machine {
 		let mut facts: Vec<(&String, &String)> = machine.detail.iter().collect();
 		facts.sort();
 		let facts: Vec<String> = facts.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -165,5 +175,18 @@ mod tests {
 		assert!(table.contains("Machine: display_hz=120, model=X"));
 		assert!(table.contains("| launch_first_rows (warm) | 2 | 130 | 139 | 140 | ≤ 150 ms (p95) | pass |"));
 		assert!(table.contains("| scroll_fps (bench) | 1 | 119 | 119 | 119 | ≥ 116 fps (display 120 Hz) | pass |"));
+	}
+
+	#[test]
+	fn machine_line_prefers_a_windowed_run() {
+		// The headless bench writes its machine line last; the table still shows the display's rate.
+		let csv = "time,run,metric,value,detail\n\
+			t,a,machine,0,model=X;display_hz=120\n\
+			t,b,machine,0,model=X;headless=1\n\
+			t,c,machine,0,model=X;display_hz=0\n";
+		let table = render(&parse(csv), None);
+		assert!(table.contains("Machine: display_hz=120, model=X"), "{table}");
+		let headless_only = render(&parse("time,run,metric,value,detail\nt,b,machine,0,model=X;headless=1\n"), None);
+		assert!(headless_only.contains("Machine: headless=1, model=X"), "{headless_only}");
 	}
 }

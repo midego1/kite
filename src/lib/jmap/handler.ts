@@ -108,7 +108,8 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	}
 
 	if (path === "/jmap/eventsource" && request.method === "GET") {
-		return eventSource(ctx, url);
+		// The stream outlives its request: the credential is checked again before every later event.
+		return eventSource(ctx, url, async () => !((await authenticateJmap(request, env)) instanceof Response));
 	}
 
 	return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: JSON_HEADERS });
@@ -144,8 +145,12 @@ async function authenticateJmap(request: Request, env: CloudflareEnv): Promise<A
  * Server-sent events. Kite has no per-account change log, so the stream
  * sends the current states on connect and again whenever they move, polling
  * every `ping` seconds (default 30, minimum 10) until the client leaves.
+ * Before each later event `stillAuthorized` checks the credential again, and
+ * the stream ends once it was revoked or expired (an app token after its hour,
+ * a revoked sign-in or API key, a disabled account): the client reconnects with
+ * a fresh token or not at all.
  */
-function eventSource(ctx: JmapContext, url: URL): Response {
+function eventSource(ctx: JmapContext, url: URL, stillAuthorized: () => Promise<boolean>): Response {
 	const ping = Math.max(Number(url.searchParams.get("ping") || 30), 10);
 	const closeAfter = url.searchParams.get("closeafter") === "state";
 	const encoder = new TextEncoder();
@@ -155,7 +160,14 @@ function eventSource(ctx: JmapContext, url: URL): Response {
 
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
+			let first = true;
 			const emit = async () => {
+				if (!first && !(await stillAuthorized())) {
+					stopped = true;
+					controller.close();
+					return;
+				}
+				first = false;
 				const email = await getEmailState(ctx);
 				const mailbox = await getMailboxState(ctx, email);
 				if (stopped) return;
@@ -177,7 +189,10 @@ function eventSource(ctx: JmapContext, url: URL): Response {
 					timer = setTimeout(
 						() =>
 							void emit().catch(() => {
+								// A failed check or state read ends the stream rather than leaving it open and silent.
+								if (stopped) return;
 								stopped = true;
+								controller.close();
 							}),
 						ping * 1000,
 					);

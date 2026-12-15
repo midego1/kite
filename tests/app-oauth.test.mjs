@@ -26,6 +26,7 @@ await build({
 			export * from "./src/lib/mcp/oauth/utils.ts";
 			export * from "./src/lib/mcp/oauth/service.ts";
 			export { deleteGrant, listGrants } from "./src/lib/mcp/oauth/store.ts";
+			export { revokeGrant } from "./src/lib/mcp/oauth/audit.ts";
 			export { readAuthorization } from "./src/lib/mcp/oauth/consent.ts";
 			export { OAUTH_SERVER_SCOPES, OAUTH_SUPPORTED_SCOPES } from "./src/lib/mcp/oauth/http.ts";
 			export { authenticateMcpRequest } from "./src/lib/mcp/auth.ts";
@@ -250,6 +251,15 @@ test("the authorization request picks the app resource by its resource parameter
 		"mail:send",
 	]);
 	assert.equal(check({ ...base, scope: "mcp:read" }).error, "invalid_scope");
+	// Reading is part of every app sign-in: a request that leaves it out goes back to the app at once, instead of
+	// showing a consent screen that could never be allowed. MCP has no such rule.
+	for (const scope of ["mail:send", "mail:organize mail:send"]) {
+		const refused = check({ ...base, scope });
+		assert.equal(refused.kind, "redirect", scope);
+		assert.equal(refused.error, "invalid_scope", scope);
+		assert.equal(refused.redirectUri, REDIRECT);
+		assert.equal(refused.state, "xyz");
+	}
 	// PKCE stays required, S256 only.
 	assert.equal(check({ ...base, code_challenge: "" }).error, "invalid_request");
 	assert.equal(check({ ...base, code_challenge_method: "plain" }).error, "invalid_request");
@@ -481,6 +491,71 @@ test("revocation: the app's refresh token signs it out, an access token ends onl
 	);
 });
 
+test("audit: an app sign-in and each way it ends write one row, with the app's device and why; MCP grants write none", async (t) => {
+	const { env, database } = await fixture(t);
+	const rows = () =>
+		database.db
+			.prepare("SELECT action, actor_user_id, target_user_id, metadata FROM audit_logs ORDER BY rowid")
+			.all()
+			.map((row) => ({ ...row, metadata: JSON.parse(row.metadata) }));
+	const tokenRequest = new Request(`${ISSUER}/api/oauth/token`, {
+		method: "POST",
+		headers: { "user-agent": "Kite/1.0 (Macintosh; Mac OS X 15_0)", "cf-ipcountry": "NL" },
+	});
+	const { client, code } = await connect(env, { scopes: ["mail:read", "mail:send"] });
+	const tokens = await m.exchangeAuthorizationCode(
+		env,
+		{ clientId: client.id, code, redirectUri: REDIRECT, codeVerifier: VERIFIER, resource: APP },
+		new Date(),
+		tokenRequest,
+	);
+	const [signedInRow] = rows();
+	assert.equal(signedInRow.action, "auth.app_signed_in");
+	assert.equal(signedInRow.actor_user_id, "user-1");
+	assert.equal(signedInRow.target_user_id, "user-1");
+	assert.equal(signedInRow.metadata.appName, "Kite for Mac");
+	assert.deepEqual(signedInRow.metadata.scopes, ["mail:read", "mail:send"]);
+	assert.equal(signedInRow.metadata.country, "NL");
+	assert.ok(signedInRow.metadata.keyId);
+	assert.equal(JSON.stringify(signedInRow.metadata).includes(tokens.access_token), false, "never a token");
+
+	// The app signs itself out (RFC 7009); revoking it again, or a second revocation at once, writes nothing more.
+	await m.revokeToken(env, tokens.refresh_token, client.id, tokenRequest);
+	assert.equal(await m.revokeGrant(env, signedInRow.metadata.keyId, "settings"), false);
+	const signedOut = rows().slice(1);
+	assert.equal(signedOut.length, 1);
+	assert.equal(signedOut[0].action, "auth.app_signed_out");
+	assert.equal(signedOut[0].metadata.reason, "app");
+	assert.equal(signedOut[0].metadata.keyId, signedInRow.metadata.keyId);
+	assert.equal(signedOut[0].metadata.appName, "Kite for Mac");
+
+	// Settings → Apps and devices, a sign-in code used twice, and the same app signing in again.
+	const settings = await signedIn(env);
+	const [grant] = await m.listGrants(env, "user-1");
+	assert.equal(await m.revokeGrant(env, grant.id, "settings"), true);
+	const reused = await connect(env, { client: settings.client });
+	await exchange(env, settings.client, reused.code);
+	await rejects(exchange(env, settings.client, reused.code), "invalid_grant");
+	await signedIn(env, { client: settings.client });
+	await signedIn(env, { client: settings.client });
+	const reasons = rows()
+		.filter((row) => row.action === "auth.app_signed_out")
+		.map((row) => row.metadata.reason);
+	assert.deepEqual(reasons, ["app", "settings", "code_reused", "replaced"]);
+
+	// An MCP grant is not an app sign-in.
+	const before = rows().length;
+	const mcpClient = await m.registerClient(env, { name: "Agent", redirectUris: [LOOPBACK] }, new Date());
+	const mcp = await connect(env, { client: mcpClient, resource: MCP, redirectUri: LOOPBACK, scopes: ["mcp:read"] });
+	const mcpTokens = await m.exchangeAuthorizationCode(
+		env,
+		{ clientId: mcpClient.id, code: mcp.code, redirectUri: LOOPBACK, codeVerifier: VERIFIER, resource: MCP },
+		new Date(),
+	);
+	await m.revokeToken(env, mcpTokens.refresh_token, mcpClient.id);
+	assert.equal(rows().length, before);
+});
+
 test("signing in again replaces the app's earlier grant, but not the same client's MCP grant", async (t) => {
 	const { env } = await fixture(t);
 	const client = await m.registerClient(env, { name: "Both", redirectUris: [REDIRECT, LOOPBACK] }, new Date());
@@ -693,6 +768,50 @@ test("JMAP send-as (decision 8): an app with mail:send sends from its user's con
 	// A JMAP key or app password never sends as a connected account.
 	assert.ok(!(await identityIds(API_KEY)).includes(gmail));
 	assert.ok((await draftFrom(API_KEY, "me@gmail.com")).methodResponses[0][1].notCreated?.d);
+});
+
+test("the JMAP event stream ends once the app token behind it is revoked, expired or its user disabled", async (t) => {
+	const { env, database } = await fixture(t);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const decoder = new TextDecoder();
+	const open = async (token) => {
+		const response = await m.handleJmapRequest(request(`${ISSUER}/jmap/eventsource?ping=10`, token), env);
+		assert.equal(response.status, 200);
+		return response.body.getReader();
+	};
+	const next = async (reader) => {
+		const { done, value } = await reader.read();
+		return done ? null : decoder.decode(value);
+	};
+	const tick = () => t.mock.timers.tick(10_000);
+
+	// A live token keeps the stream going: the states, then pings.
+	const { client, tokens } = await signedIn(env, { scopes: ["mail:read"] });
+	const live = await open(tokens.access_token);
+	assert.match(await next(live), /^event: state\n/);
+	tick();
+	assert.match(await next(live), /^event: ping\n/);
+
+	// Revoked: the next check closes it instead of sending more state.
+	await m.revokeToken(env, tokens.refresh_token, client.id);
+	tick();
+	assert.equal(await next(live), null);
+
+	// Expired: the access token's hour is over.
+	const second = await signedIn(env, { client, scopes: ["mail:read"] });
+	const expiring = await open(second.tokens.access_token);
+	assert.match(await next(expiring), /^event: state\n/);
+	database.db.exec("UPDATE mcp_oauth_tokens SET expires_at = 1 WHERE kind = 'access'");
+	tick();
+	assert.equal(await next(expiring), null);
+
+	// Disabled account.
+	const third = await signedIn(env, { client, scopes: ["mail:read"] });
+	const disabled = await open(third.tokens.access_token);
+	assert.match(await next(disabled), /^event: state\n/);
+	database.db.exec("UPDATE users SET disabled = 1 WHERE id = 'user-1'");
+	tick();
+	assert.equal(await next(disabled), null);
 });
 
 test("requireSessionOrAppUser takes an app token with the scope, and answers 401 or 403 with the app challenge", async (t) => {

@@ -478,6 +478,10 @@ export function checkAuthorizationRequest(
 		return fail("invalid_target", "resource must be this server's MCP endpoint or its app resource");
 	const scopes = offeredScopes(parseScopeParam(params.get("scope")), supportedScopes);
 	if (!scopes.length) return fail("invalid_scope", "None of the requested scopes is supported");
+	// Reading is part of every app sign-in (the consent screen cannot leave it out), so a request without it could only
+	// show a screen that can never be allowed: the app hears it now instead (RFC 6749 §4.1.2.1).
+	if (kind === "app" && !scopes.includes(APP_OAUTH_READ_SCOPE))
+		return fail("invalid_scope", `An app sign-in always includes ${APP_OAUTH_READ_SCOPE}`);
 	return {
 		kind: "ok",
 		request: {

@@ -33,6 +33,7 @@ export async function POST(request: Request) {
 						resource: params.get("resource"),
 					},
 					now,
+					request,
 				),
 			);
 		if (grantType === "refresh_token")

@@ -7,7 +7,6 @@ import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { serverSecret } from "@/lib/security/server-secret";
 import {
 	countUnusedClients,
-	deleteGrant,
 	deleteUnusedClients,
 	deleteToken,
 	clearExpiredSuccessors,
@@ -25,6 +24,7 @@ import {
 	type TokenRow,
 	isMcpOAuthPending,
 } from "./store";
+import { auditAppSignIn, revokeGrant } from "./audit";
 import {
 	clientNetwork,
 	hashOAuthToken,
@@ -155,14 +155,14 @@ export type CodeExchange = {
  * same redirect URI when the authorization request named one (and none when it did not) and, when named, the same
  * resource. A code presented a second time revokes what the first use got.
  */
-export async function exchangeAuthorizationCode(env: CloudflareEnv, input: CodeExchange, now: Date) {
+export async function exchangeAuthorizationCode(env: CloudflareEnv, input: CodeExchange, now: Date, request?: Request) {
 	if (!input.code || !input.clientId) throw new OAuthError("invalid_request", "code and client_id are required");
 	const codeHash = await hashOAuthToken(input.code);
 	const code = await takeCode(env, codeHash, now);
 	if (!code) {
 		const replayed = await grantOfUsedCode(env, codeHash);
 		if (replayed) {
-			await deleteGrant(env, replayed);
+			await revokeGrant(env, replayed, "code_reused", { request });
 			log.warn("mcp.oauth.code_replayed", { keyId: replayed });
 		}
 		throw invalidGrant();
@@ -207,8 +207,14 @@ export async function exchangeAuthorizationCode(env: CloudflareEnv, input: CodeE
 		},
 		now,
 	);
-	for (const id of earlier) await deleteGrant(env, id);
-	for (const id of (await listGrantIds(env, code.userId)).slice(OAUTH_MAX_GRANTS_PER_USER)) await deleteGrant(env, id);
+	await auditAppSignIn(
+		env,
+		{ userId: code.userId, resource: code.resource, keyId, clientName: client.name, scopes: code.scopes },
+		{ request },
+	);
+	for (const id of earlier) await revokeGrant(env, id, "replaced", { request });
+	for (const id of (await listGrantIds(env, code.userId)).slice(OAUTH_MAX_GRANTS_PER_USER))
+		await revokeGrant(env, id, "limit", { request });
 	log.info("mcp.oauth.grant_created", { keyId, clientId: client.id, resource: resourceKindOf(code.resource) });
 	return tokenResponse(tokens.accessToken, tokens.refreshToken, code.scopes);
 }
@@ -236,7 +242,7 @@ async function replayedRefresh(env: CloudflareEnv, token: TokenRow, presented: s
 		if (!(await activeUser(env, token.userId))) throw invalidGrant();
 		return tokenResponse(pair.accessToken, pair.refreshToken, token.scopes, pair.accessExpiresAt - at);
 	}
-	await deleteGrant(env, token.keyId);
+	await revokeGrant(env, token.keyId, "refresh_reused");
 	log.warn("mcp.oauth.refresh_replayed", { keyId: token.keyId });
 	throw invalidGrant();
 }
@@ -292,11 +298,16 @@ export async function refreshTokens(env: CloudflareEnv, input: RefreshRequest, n
  * Token revocation (RFC 7009). A refresh token revokes its whole grant, an access token only itself. The client must
  * name itself and own the token; an unknown token is not an error (§2.2).
  */
-export async function revokeToken(env: CloudflareEnv, token: string, clientId: string): Promise<void> {
+export async function revokeToken(
+	env: CloudflareEnv,
+	token: string,
+	clientId: string,
+	request?: Request,
+): Promise<void> {
 	const tokenHash = await hashOAuthToken(token);
 	const row = await readToken(env, tokenHash);
 	if (!row || row.clientId !== clientId) return;
-	if (row.kind === "refresh") await deleteGrant(env, row.keyId);
+	if (row.kind === "refresh") await revokeGrant(env, row.keyId, "app", { request });
 	else await deleteToken(env, tokenHash);
 }
 

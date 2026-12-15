@@ -6,7 +6,9 @@ export type AuthActivityAction =
 	| "auth.passkey_verified"
 	| "auth.passkey_added"
 	| "auth.passkey_removed"
-	| "auth.mfa_reset";
+	| "auth.mfa_reset"
+	| "auth.app_signed_in"
+	| "auth.app_signed_out";
 
 export type AuthActivityMetadata = {
 	ipAddress: string;

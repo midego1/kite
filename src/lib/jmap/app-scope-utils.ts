@@ -4,11 +4,15 @@ import type { AppOAuthScope } from "@/lib/mcp/oauth/utils";
 type Caller = { app?: { scopes: readonly AppOAuthScope[] } };
 
 /**
- * The app scope a core JMAP method needs beyond `mail:read`, which every app token holds. Methods not listed only
- * read. `Email/set` is checked per object instead (`emailSetScope`), since one call can create drafts and move mail.
+ * The app scope a core JMAP method needs. Methods not listed only read, which `mail:read` (part of every app token)
+ * covers. `Email/set` is checked per object instead (`emailSetGate`), since one call can create drafts and move mail.
+ * `Email/copy` and `Email/parse` are not implemented yet; their scopes are set now so that implementing them cannot
+ * quietly widen what an app token may do: copying files mail into another mailbox, parsing only reads a blob.
  */
 const METHOD_SCOPES: Readonly<Record<string, AppOAuthScope>> = {
 	"Mailbox/set": "mail:organize",
+	"Email/copy": "mail:organize",
+	"Email/parse": "mail:read",
 	"Email/import": "mail:send",
 	"Identity/set": "mail:send",
 	"EmailSubmission/set": "mail:send",

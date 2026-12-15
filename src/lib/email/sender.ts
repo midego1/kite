@@ -23,8 +23,9 @@ export type AuthorizedSender = {
 
 /**
  * The From a user may send with from a mailbox, formatted with its display name. Addresses of the mailbox's domains
- * work for everyone allowed to send from it; with `connectedAccounts` (the signed-in composer only: never API keys,
- * MCP, JMAP or automations, spec §9.3) the user's own connected addresses that deliver into the mailbox work too.
+ * work for everyone allowed to send from it; with `connectedAccounts` (the signed-in composer, and JMAP for an app
+ * token holding `mail:send`, decision 8 of the macOS plan; never API keys, app passwords, MCP or automations, spec
+ * §9.3) the user's own connected addresses that deliver into the mailbox work too.
  */
 export async function getAuthorizedSenderAddress(
 	env: CloudflareEnv,

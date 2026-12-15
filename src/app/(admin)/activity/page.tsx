@@ -3,10 +3,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { BellOff, Blocks, LogIn, LogOut } from "lucide-react";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
+import { APP_SIGNED_OUT_ACTION } from "@/lib/mcp/oauth/audit-actions";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
 	describeAgentProviderActivity,
+	describeAppActivity,
 	describeModuleActivity,
 	fetchActivity,
 	formatActivityDate,
@@ -22,7 +24,7 @@ import { PageHeader } from "@/components/ui/page";
 function activityIcon(action: string) {
 	if (isModuleActivity(action)) return Blocks;
 	if (action === UNSUBSCRIBE_ONE_CLICK_ACTION) return BellOff;
-	return action === "auth.logout" ? LogOut : LogIn;
+	return action === "auth.logout" || action === APP_SIGNED_OUT_ACTION ? LogOut : LogIn;
 }
 
 export default function ActivityPage() {
@@ -89,6 +91,7 @@ export default function ActivityPage() {
 							const summary =
 								describeModuleActivity(log, metadata) ??
 								describeAgentProviderActivity(log, metadata) ??
+								describeAppActivity(log, metadata) ??
 								describeUnsubscribeActivity(log, metadata);
 							const Icon = activityIcon(log.action);
 							return (

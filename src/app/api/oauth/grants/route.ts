@@ -3,7 +3,8 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
 import { createLogger } from "@/lib/logger.mjs";
-import { deleteGrant, isMcpOAuthPending, listGrants, ownsGrant } from "@/lib/mcp/oauth/store";
+import { revokeGrant } from "@/lib/mcp/oauth/audit";
+import { isMcpOAuthPending, listGrants, ownsGrant } from "@/lib/mcp/oauth/store";
 import { redirectUriHost, resourceKindOf } from "@/lib/mcp/oauth/utils";
 
 const log = createLogger("mcp.oauth");
@@ -43,7 +44,7 @@ export async function DELETE(request: Request) {
 	if (!id) return NextResponse.json({ error: "App required" }, { status: 400 });
 	try {
 		if (!(await ownsGrant(env, user.id, id))) return NextResponse.json({ error: "App not found" }, { status: 404 });
-		await deleteGrant(env, id);
+		await revokeGrant(env, id, "settings", { request });
 		log.info("mcp.oauth.grant_revoked", { keyId: id });
 		return NextResponse.json({ ok: true });
 	} catch (cause) {

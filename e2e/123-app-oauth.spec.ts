@@ -6,7 +6,7 @@ import { apiContext } from "./support/helpers";
 // Sign-in for native apps (B1 of the macOS plan) end to end: the app resource's discovery from JMAP's 401, Dynamic
 // Client Registration with a private-use redirect URI, the app consent screen (every mailbox, reading required), the
 // code exchange with PKCE, JMAP with the access token limited to its scopes, the remote image proxy, a refresh, and
-// every token refused after Revoke in Settings → Apps and devices.
+// every token refused after Revoke in Settings → Apps and devices, which Admin → Activity records.
 
 const REDIRECT_URI = "net.midego.kite:/oauth";
 const CLIENT_NAME = "E2E Kite for Mac";
@@ -220,6 +220,14 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 		client_id: clientId,
 	});
 	expect(deadRefresh.status()).toBe(400);
+
+	// Admin → Activity records the sign-in and why it ended, like the other sign-in events (first: a retry adds rows).
+	await page.goto("/activity");
+	const activity = (text: string) => page.getByRole("row").filter({ hasText: text }).first();
+	await expect(activity(`${CLIENT_NAME} signed out in Settings`)).toContainText("App signed out");
+	await expect(activity(`${CLIENT_NAME} signed in`)).toContainText("App signed in");
+	// The code presented twice above ended that sign-in as theft.
+	await expect(activity(`${CLIENT_NAME} signed out: its sign-in code was used twice`)).toBeVisible();
 });
 
 test("an app's own revocation endpoint signs it out (removing the account in the app)", async () => {

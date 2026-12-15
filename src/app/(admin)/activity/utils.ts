@@ -2,6 +2,12 @@ import { authFetch } from "@/lib/auth/client";
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import { formatUserDate } from "@/lib/time/utils";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
+import {
+	APP_SIGN_OUT_REASONS,
+	APP_SIGNED_IN_ACTION,
+	APP_SIGNED_OUT_ACTION,
+	type AppSignOutReason,
+} from "@/lib/mcp/oauth/audit-actions";
 import type { ActivityLog, ActivityMetadata } from "./types";
 
 export async function fetchActivity(): Promise<ActivityLog[]> {
@@ -24,6 +30,8 @@ export function getActivityLabel(action: string): string {
 	if (action === "auth.passkey_added") return "Passkey added";
 	if (action === "auth.passkey_removed") return "Passkey removed";
 	if (action === "auth.mfa_reset") return "Two-factor reset";
+	if (action === APP_SIGNED_IN_ACTION) return "App signed in";
+	if (action === APP_SIGNED_OUT_ACTION) return "App signed out";
 	if (action === "module.enabled") return "Module on";
 	if (action === "module.disabled") return "Module off";
 	if (action === "module.user_access") return "Module access";
@@ -56,6 +64,15 @@ export function describeUnsubscribeActivity(log: ActivityLog, metadata: Activity
 	return typeof metadata.status === "number" && metadata.outcome !== "done"
 		? `${outcome} (HTTP ${metadata.status})`
 		: outcome;
+}
+
+/** One plain sentence for an app sign-in or sign-out (Settings → Apps and devices), or null for any other activity. */
+export function describeAppActivity(log: ActivityLog, metadata: ActivityMetadata): string | null {
+	const name = metadata.appName || "An app";
+	if (log.action === APP_SIGNED_IN_ACTION) return `${name} signed in`;
+	if (log.action !== APP_SIGNED_OUT_ACTION) return null;
+	const reason = APP_SIGN_OUT_REASONS[metadata.reason as AppSignOutReason];
+	return reason ? `${name} ${reason}` : `${name} signed out`;
 }
 
 /** Activities about something other than a sign-in, which have no device, place or IP address to show. */

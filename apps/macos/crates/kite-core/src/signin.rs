@@ -37,10 +37,26 @@ pub struct SignedIn {
 	pub session_url: String,
 }
 
-/// Discovers the server behind `address` and registers the app with it.
+/// Discovers the server behind `address` (a server address, or an email address: its domain, then `mail.<domain>`)
+/// and registers the app with it.
 pub fn begin(transport: &dyn Transport, address: &str) -> Result<PendingSignIn, SignInError> {
-	let origin = oauth::normalize_server(address)?;
-	let info = oauth::discover(transport, &origin)?;
+	let mut first_error = None;
+	let mut found = None;
+	for origin in oauth::server_candidates(address)? {
+		match oauth::discover(transport, &origin) {
+			Ok(info) => {
+				found = Some(info);
+				break;
+			}
+			// The first place's answer says most (the domain itself); a later place only helps when it is Kite.
+			Err(error) => {
+				first_error.get_or_insert(error);
+			}
+		}
+	}
+	let Some(info) = found else {
+		return Err(first_error.unwrap_or(SignInError::Address("nothing was typed".into())));
+	};
 	let client_id = oauth::register_client(transport, &info)?;
 	let request = AuthorizationRequest::new(&info, &client_id);
 	Ok(PendingSignIn { info, request })
@@ -63,8 +79,16 @@ impl Credentials for FreshToken {
 	}
 }
 
-/// Completes a sign-in from the sheet's callback URL. Adding an account that is already listed replaces its tokens.
-/// The account goes first in the list, which is the one the next launch opens.
+/// A finished sign-in, and the accounts it took off the list.
+pub struct Finished {
+	pub signed_in: SignedIn,
+	/// Other accounts that were listed. This version keeps one account: once the new list is saved, the caller
+	/// deletes what this Mac holds of these with [`forget`], so a person signing in never sees another's mail.
+	pub replaced: Vec<AccountRecord>,
+}
+
+/// Completes a sign-in from the sheet's callback URL: the list becomes this one account (signing in again as the
+/// same person replaces its tokens; anyone else's account comes back in [`Finished::replaced`]).
 pub fn finish(
 	transport: Arc<dyn Transport>,
 	secrets: Arc<dyn SecretStore>,
@@ -72,7 +96,7 @@ pub fn finish(
 	pending: &PendingSignIn,
 	callback: &str,
 	now: i64,
-) -> Result<SignedIn, SignInError> {
+) -> Result<Finished, SignInError> {
 	let code = pending.request.code_from_callback(callback, &pending.info)?;
 	let tokens = oauth::exchange_code(&*transport, &pending.info, &pending.request, &code, now)?;
 	if !tokens.has_scope(READ_SCOPE) {
@@ -92,10 +116,34 @@ pub fn finish(
 	};
 	OAuthCredentials::save(&*secrets, &record.secret_account(), &stored)
 		.map_err(|error| SignInError::Refused(error.to_string()))?;
-	accounts.retain(|account| account.id != record.id);
-	accounts.insert(0, record.clone());
+	let replaced: Vec<AccountRecord> = accounts.drain(..).filter(|account| account.id != record.id).collect();
+	accounts.push(record.clone());
 	let credentials = Arc::new(OAuthCredentials::new(transport, secrets, record.secret_account(), stored));
-	Ok(SignedIn { record, credentials, session_url })
+	Ok(Finished { signed_in: SignedIn { record, credentials, session_url }, replaced })
+}
+
+/// Deletes what this Mac holds of an account that is no longer listed: its sign-in (revoked on the server first,
+/// best effort, when the Keychain still holds it) and its folder. Both are tried whatever the other did; the first
+/// failure comes back.
+pub fn forget(
+	transport: Arc<dyn Transport>,
+	secrets: Arc<dyn SecretStore>,
+	record: &AccountRecord,
+) -> Result<(), SignOutError> {
+	if let Ok(Some(signed_in)) = resume(transport, secrets.clone(), record) {
+		signed_in.credentials.revoke();
+	}
+	wipe(&*secrets, record)
+}
+
+/// The tokens and the folder, each tried.
+fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOutError> {
+	let keychain = secrets.delete(&record.secret_account()).map(|_| ()).map_err(SignOutError::Keychain);
+	let files = match std::fs::remove_dir_all(record.directory()) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(SignOutError::Files(error.to_string())),
+		_ => Ok(()),
+	};
+	keychain.and(files)
 }
 
 /// The listed account's credentials from the Keychain; None when it holds none (signed out meanwhile).
@@ -135,8 +183,9 @@ impl std::fmt::Display for SignOutError {
 impl std::error::Error for SignOutError {}
 
 /// Signs an account out, in an order that never leaves a listed account without its tokens: revoke on the server
-/// (best effort), take it off the list and save the list with `save`, forget the tokens, delete its local data
-/// (cache and outbox). The first local step that fails stops it with the reason; run it again to finish.
+/// (best effort), take it off the list and save the list with `save`, then forget the tokens and delete its local
+/// data (cache and outbox), both tried even when the other fails. A list that cannot be saved stops it first; run it
+/// again to finish.
 pub fn sign_out(
 	signed_in: Option<&SignedIn>,
 	secrets: &dyn SecretStore,
@@ -149,11 +198,7 @@ pub fn sign_out(
 	}
 	accounts.retain(|account| account.id != record.id);
 	save(accounts).map_err(|error| SignOutError::List(error.to_string()))?;
-	secrets.delete(&record.secret_account()).map_err(SignOutError::Keychain)?;
-	match std::fs::remove_dir_all(record.directory()) {
-		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(SignOutError::Files(error.to_string())),
-		_ => Ok(()),
-	}
+	wipe(secrets, record)
 }
 
 #[cfg(test)]
@@ -210,7 +255,8 @@ mod tests {
 			url::form_urlencoded::byte_serialize(ORIGIN.as_bytes()).collect::<String>()
 		);
 		let mut accounts = Vec::new();
-		let signed_in = finish(server.clone(), secrets.clone(), &mut accounts, &pending, &callback, 1_000).unwrap();
+		let signed_in =
+			finish(server.clone(), secrets.clone(), &mut accounts, &pending, &callback, 1_000).unwrap().signed_in;
 		assert_eq!(signed_in.record.username, "ada@kite.example");
 		assert_eq!(signed_in.record.server, ORIGIN);
 		assert_eq!(signed_in.session_url, "https://kite.example/jmap/session");
@@ -236,7 +282,18 @@ mod tests {
 	}
 
 	#[test]
-	fn a_new_sign_in_goes_first_and_a_failed_sign_out_can_be_finished() {
+	fn an_email_address_signs_in_at_its_domain() {
+		let server = server();
+		let pending = begin(&*server, "ada@kite.example").unwrap();
+		assert!(pending.url().starts_with("https://kite.example/oauth/authorize?"));
+		// Neither nowhere.example nor mail.nowhere.example answers as Kite: the domain's own answer is said.
+		assert!(begin(&*server, "ada@nowhere.example").is_err());
+		let asked = server.requests_to("https://mail.nowhere.example").len();
+		assert!(asked > 0, "mail.<domain> was tried too");
+	}
+
+	#[test]
+	fn a_new_sign_in_replaces_the_list_and_a_failed_sign_out_can_be_finished() {
 		let server = server();
 		let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecrets::default());
 		let pending = begin(&*server, "kite.example").unwrap();
@@ -244,10 +301,16 @@ mod tests {
 			"net.midego.kite:/oauth?code=the-code&state={}&iss=https%3A%2F%2Fkite.example",
 			pending.request.state
 		);
-		let older = AccountRecord::new("https://old.example", "ada@old.example", 1);
+		let older = AccountRecord::new("https://old.example", "bo@old.example", 1);
+		secrets.set(&older.secret_account(), b"old tokens").unwrap();
 		let mut accounts = vec![older.clone()];
-		let signed_in = finish(server.clone(), secrets.clone(), &mut accounts, &pending, &callback, 1_000).unwrap();
-		assert_eq!(accounts, vec![signed_in.record.clone(), older.clone()], "the next launch opens the new one");
+		let Finished { signed_in, replaced } =
+			finish(server.clone(), secrets.clone(), &mut accounts, &pending, &callback, 1_000).unwrap();
+		assert_eq!(accounts, vec![signed_in.record.clone()], "one account");
+		assert_eq!(replaced, vec![older.clone()]);
+		forget(server.clone(), secrets.clone(), &older).unwrap();
+		assert!(secrets.get(&older.secret_account()).unwrap().is_none(), "the replaced account's sign-in is gone");
+		let mut accounts = vec![signed_in.record.clone(), older.clone()];
 
 		// The list cannot be written: nothing else happens, and the reason comes back.
 		let refused = sign_out(Some(&signed_in), &*secrets, &mut accounts.clone(), &signed_in.record, &|_| {

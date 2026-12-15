@@ -58,9 +58,10 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
 	}
 	let offset = match rest {
 		"Z" | "z" | "" => 0,
-		zone if zone.len() == 6 && (zone.starts_with('+') || zone.starts_with('-')) => {
-			let hours: i64 = zone[1..3].parse().ok()?;
-			let minutes: i64 = zone[4..6].parse().ok()?;
+		// `get`, not slicing: a zone with a multibyte character must not panic (it is the server's text).
+		zone if zone.len() == 6 && (zone.starts_with('+') || zone.starts_with('-')) && zone.get(3..4) == Some(":") => {
+			let hours: i64 = zone.get(1..3)?.parse().ok()?;
+			let minutes: i64 = zone.get(4..6)?.parse().ok()?;
 			let sign = if zone.starts_with('-') { -1 } else { 1 };
 			sign * (hours * 3600 + minutes * 60)
 		}
@@ -110,5 +111,9 @@ mod rfc3339_tests {
 		assert_eq!(super::parse_rfc3339("2000-02-29T00:00:00Z"), Some(951_782_400));
 		assert_eq!(super::parse_rfc3339("yesterday"), None);
 		assert_eq!(super::parse_rfc3339("2026-13-01T00:00:00Z"), None);
+		// Text from the server that would split a character must not panic.
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+0é00"), None);
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:00+é:00"), None);
+		assert_eq!(super::parse_rfc3339("2026-12-15T09:30:é0Z"), None);
 	}
 }

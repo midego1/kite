@@ -73,6 +73,29 @@ fn is_loopback(host: &str) -> bool {
 	matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
 }
 
+/// Where to look for the Kite behind what the person typed, in order. A server address gives its origin
+/// ([`normalize_server`]). An email address (`ada@example.com`) gives its domain and then `mail.<domain>`, the two
+/// places a Kite for that domain usually answers; the sign-in itself then says who the person is.
+pub fn server_candidates(input: &str) -> Result<Vec<String>, SignInError> {
+	let trimmed = input.trim();
+	if !trimmed.contains("://")
+		&& !trimmed.contains('/')
+		&& let Some((local, domain)) = trimmed.rsplit_once('@')
+	{
+		if local.is_empty() || domain.is_empty() || domain.contains(':') {
+			return Err(SignInError::Address("that is not an email address".into()));
+		}
+		let domain = normalize_server(domain)?;
+		let host = domain.trim_start_matches("https://");
+		let mut candidates = vec![domain.clone()];
+		if !host.starts_with("mail.") {
+			candidates.push(format!("https://mail.{host}"));
+		}
+		return Ok(candidates);
+	}
+	Ok(vec![normalize_server(trimmed)?])
+}
+
 /// The origin of the server the person typed: `kite.example.com`, `https://kite.example.com/inbox` and
 /// `KITE.example.com/` all become `https://kite.example.com`. Plain http is only for a server on this Mac (loopback),
 /// as the server itself allows only https or loopback redirects.
@@ -195,7 +218,9 @@ pub fn discover(transport: &dyn Transport, origin: &str) -> Result<ServerInfo, S
 		issuer,
 		scopes,
 	};
-	for endpoint in [&info.authorization_endpoint, &info.token_endpoint, &info.registration_endpoint] {
+	// The token goes to every one of these (revocation included): all must be the issuer's own.
+	let endpoints = [&info.authorization_endpoint, &info.token_endpoint, &info.registration_endpoint];
+	for endpoint in endpoints.into_iter().chain(info.revocation_endpoint.as_ref()) {
 		if !endpoint.starts_with(&format!("{}/", info.issuer)) {
 			return Err(SignInError::NotKite("an endpoint is on another origin".into()));
 		}
@@ -243,7 +268,7 @@ fn random_token(bytes: usize) -> String {
 }
 
 /// The PKCE pair (RFC 7636): a 43-character verifier and its S256 challenge.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Pkce {
 	pub verifier: String,
 	pub challenge: String,
@@ -260,19 +285,36 @@ impl Pkce {
 	}
 }
 
+impl std::fmt::Debug for Pkce {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Pkce").field("verifier", &"…").field("challenge", &self.challenge).finish()
+	}
+}
+
 impl Default for Pkce {
 	fn default() -> Self {
 		Pkce::new()
 	}
 }
 
-/// One sign-in attempt: the URL the browser sheet opens, and what its answer must carry.
-#[derive(Clone, Debug)]
+/// One sign-in attempt: the URL the browser sheet opens, and what its answer must carry. Its `Debug` leaves the
+/// state and the verifier out (logs must never hold what finishes a sign-in).
+#[derive(Clone)]
 pub struct AuthorizationRequest {
 	pub url: String,
 	pub state: String,
 	pub pkce: Pkce,
 	pub client_id: String,
+}
+
+impl std::fmt::Debug for AuthorizationRequest {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("AuthorizationRequest")
+			.field("client_id", &self.client_id)
+			.field("state", &"…")
+			.field("pkce", &self.pkce)
+			.finish_non_exhaustive()
+	}
 }
 
 impl AuthorizationRequest {
@@ -296,11 +338,17 @@ impl AuthorizationRequest {
 		AuthorizationRequest { url: url.into(), state, pkce, client_id: client_id.into() }
 	}
 
-	/// The code from the URL the browser came back with (`net.midego.kite:/oauth?code=…&state=…&iss=…`), once its
-	/// `state` is ours and its `iss` (RFC 9207) is the server we asked.
+	/// The code from the URL the browser came back with (`net.midego.kite:/oauth?code=…&state=…&iss=…`), once it is
+	/// exactly our redirect, its `state` is ours and its `iss` (RFC 9207, which Kite always sends) is the server we
+	/// asked.
 	pub fn code_from_callback(&self, callback: &str, info: &ServerInfo) -> Result<String, SignInError> {
 		let url = url::Url::parse(callback).map_err(|error| SignInError::Mismatch(error.to_string()))?;
-		if !callback.starts_with(REDIRECT_URI) {
+		let ours = url::Url::parse(REDIRECT_URI).expect("a valid redirect");
+		if url.scheme() != ours.scheme()
+			|| url.host().is_some()
+			|| url.path() != ours.path()
+			|| url.fragment().is_some()
+		{
 			return Err(SignInError::Mismatch("another redirect".into()));
 		}
 		let mut state = None;
@@ -321,9 +369,7 @@ impl AuthorizationRequest {
 		if state.as_deref() != Some(self.state.as_str()) {
 			return Err(SignInError::Mismatch("state".into()));
 		}
-		if let Some(issuer) = &issuer
-			&& issuer.trim_end_matches('/') != info.issuer
-		{
+		if issuer.as_deref().map(|issuer| issuer.trim_end_matches('/')) != Some(info.issuer.as_str()) {
 			return Err(SignInError::Mismatch("issuer".into()));
 		}
 		match (error.as_deref(), code) {
@@ -335,14 +381,25 @@ impl AuthorizationRequest {
 	}
 }
 
-/// An app sign-in's tokens (RFC 6749 §5.1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// An app sign-in's tokens (RFC 6749 §5.1). Its `Debug` leaves both tokens out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
 	pub access_token: String,
 	pub refresh_token: String,
 	/// Unix seconds when the access token stops working.
 	pub expires_at: i64,
 	pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for Tokens {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Tokens")
+			.field("access_token", &"…")
+			.field("refresh_token", &"…")
+			.field("expires_at", &self.expires_at)
+			.field("scopes", &self.scopes)
+			.finish()
+	}
 }
 
 impl Tokens {
@@ -586,12 +643,57 @@ pub mod tests {
 				.code_from_callback(&format!("{REDIRECT_URI}?code=x&state=s1&iss=https%3A%2F%2Fevil.example"), &info),
 			Err(SignInError::Mismatch("issuer".into()))
 		);
+		let iss = "iss=https%3A%2F%2Fkite.example";
 		assert_eq!(
-			request.code_from_callback(&format!("{REDIRECT_URI}?error=access_denied&state=s1"), &info),
+			request.code_from_callback(&format!("{REDIRECT_URI}?error=access_denied&state=s1&{iss}"), &info),
 			Err(SignInError::Denied)
 		);
-		assert_eq!(request.code_from_callback(&format!("{REDIRECT_URI}?code=x&state=s1"), &info), Ok("x".into()));
-		assert!(request.code_from_callback("other.app:/oauth?code=x&state=s1", &info).is_err());
+		assert_eq!(request.code_from_callback(&format!("{REDIRECT_URI}?code=x&state=s1&{iss}"), &info), Ok("x".into()));
+		assert_eq!(
+			request.code_from_callback(&format!("{REDIRECT_URI}?code=x&state=s1"), &info),
+			Err(SignInError::Mismatch("issuer".into())),
+			"no iss"
+		);
+		for other in [
+			format!("other.app:/oauth?code=x&state=s1&{iss}"),
+			format!("net.midego.kite:/oauthx?code=x&state=s1&{iss}"),
+			format!("net.midego.kite:/oauth/more?code=x&state=s1&{iss}"),
+			format!("net.midego.kite://evil/oauth?code=x&state=s1&{iss}"),
+		] {
+			assert_eq!(
+				request.code_from_callback(&other, &info),
+				Err(SignInError::Mismatch("another redirect".into())),
+				"{other}"
+			);
+		}
+	}
+
+	#[test]
+	fn email_addresses_point_at_their_domain() {
+		assert_eq!(server_candidates("ada@example.com").unwrap(), ["https://example.com", "https://mail.example.com"]);
+		assert_eq!(server_candidates(" ada@mail.example.com ").unwrap(), ["https://mail.example.com"]);
+		assert_eq!(server_candidates("kite.example.com/inbox").unwrap(), ["https://kite.example.com"]);
+		assert!(server_candidates("@example.com").is_err());
+		assert!(server_candidates("https://me@kite.example.com").is_err(), "a URL with a user name is not an address");
+	}
+
+	#[test]
+	fn debug_output_holds_no_secret() {
+		let tokens = Tokens {
+			access_token: "kite_at_secret".into(),
+			refresh_token: "kite_rt_secret".into(),
+			expires_at: 1,
+			scopes: vec!["mail:read".into()],
+		};
+		let pkce = Pkce::from_verifier("v".repeat(43));
+		let request = AuthorizationRequest {
+			url: "https://kite.example/oauth/authorize".into(),
+			state: "state-secret".into(),
+			pkce,
+			client_id: "c".into(),
+		};
+		let printed = format!("{tokens:?} {request:?}");
+		assert!(!printed.contains("secret") && !printed.contains(&"v".repeat(43)), "{printed}");
 	}
 
 	#[test]

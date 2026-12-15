@@ -203,6 +203,11 @@ const INTERNAL_TABLES = [
 	// fetches its calendar again instead of reading changes from before it.
 	"calendar_changes",
 	"calendar_change_state",
+	// Drive's revision counters and their epoch (migration 0119): raised after every Drive write for the users whose
+	// lists it changes, and only meaningful on this install; a restore gives the epoch a new value
+	// (`CHANGE_EPOCH_TABLES`), which every Drive listing's ETag names, so no app keeps a page from before it.
+	"drive_revisions",
+	"drive_revision_state",
 	// The time step of each user's last re-authentication code (migration 0112): replay protection for this install.
 	"totp_used_steps",
 	// MCP over OAuth (migration 0106): client registrations, single-use codes, grants and token hashes. They are tied

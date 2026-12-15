@@ -2,6 +2,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { fileMessageReceipts } from "@/lib/drive/receipts";
 import { resolveDriveRefs } from "@/lib/drive/refs";
 import { purgeDrive } from "@/lib/drive/retention";
+import { bumpDriveRevisions } from "@/lib/drive/revisions";
 import {
 	countDriveObjectsOnStore,
 	driveStorageUsage,
@@ -51,6 +52,10 @@ async function fileReceipt(input: JsonValue, ctx: CapabilityCallContext) {
 export const driveHandlers: Record<string, CapabilityHandler> = {
 	resolveRefs: resolveDriveRefs,
 	purgeDrive: async (input) => await purgeDrive(getEnv(), tickTime(input)),
+	identityChanged: async (input) => {
+		await bumpDriveRevisions(getEnv(), { ownerRenamed: (input as { userId: string }).userId });
+		return { handled: true };
+	},
 	storageListObjectKeys: async (input) =>
 		await listDriveObjectKeys(getEnv(), input as Parameters<typeof listDriveObjectKeys>[1]),
 	storageMarkMoved: async (input) =>

@@ -55,11 +55,12 @@ export function planRestoreDeletes(tables: string[]): RestoreStatement[] {
 }
 
 /**
- * The states of change logs that clients keep between reads (the calendar's, migration 0118): internal tables a
- * restore leaves alone, holding an epoch that each state names. A restore gives each a new epoch, so a state from
- * before it answers `cannotCalculateChanges` and the client fetches everything again.
+ * The states of change logs that clients keep between reads (the calendar's, migration 0118, and Drive's revision
+ * counters, migration 0119): internal tables a restore leaves alone, holding an epoch that each state or ETag names. A
+ * restore gives each a new epoch, so a calendar state from before it answers `cannotCalculateChanges`, a Drive ETag
+ * from before it no longer matches, and the client fetches everything again.
  */
-export const CHANGE_EPOCH_TABLES = ["calendar_change_state"] as const;
+export const CHANGE_EPOCH_TABLES = ["calendar_change_state", "drive_revision_state"] as const;
 
 /** A new random epoch for each of `present`, the change epoch tables the target database has. */
 export function planEpochBumps(present: readonly string[]): RestoreStatement[] {

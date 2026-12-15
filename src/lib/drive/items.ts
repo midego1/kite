@@ -7,6 +7,7 @@ import { deleteDriveItems, getDriveItem, getDriveRole, hiddenFolderIds, subtreeH
 import { toDriveItemDtos } from "./dto";
 import { DriveRefusal, fail, notFound, ok } from "./errors";
 import { canEditDrive, DRIVE_MAX_DEPTH, normalizeDriveName, toDriveCrumbs } from "./name-utils";
+import { bumpDriveRevisions, driveAudience } from "./revisions";
 import type { DriveAnswer, DriveRole, DriveRow, DriveUser } from "./types";
 
 type Db = ReturnType<typeof getDb>;
@@ -62,6 +63,7 @@ export async function createFolder(env: CloudflareEnv, user: DriveUser, body: un
 		updatedAt: now,
 	};
 	await db.insert(driveItems).values(row);
+	await bumpDriveRevisions(env, { items: [row.id] });
 	const [item] = await toDriveItemDtos(db, [row], () => (ownerId === user.id ? "owner" : "edit"));
 	return ok({ item }, 201);
 }
@@ -125,10 +127,13 @@ export async function updateItem(env: CloudflareEnv, user: DriveUser, id: string
 		await checkMove(env, user, [item], parentId);
 		patch.parentId = parentId;
 	}
+	// A move takes the item off its old chain, whose share holders see it leave.
+	const before = await driveAudience(env, [item.id]);
 	await db
 		.update(driveItems)
 		.set(patch)
 		.where(inArray(driveItems.id, [item.id]));
+	await bumpDriveRevisions(env, { items: [item.id], users: before });
 	const [dto] = await toDriveItemDtos(db, [{ ...item, ...patch }], () => role!);
 	return ok({ item: dto });
 }
@@ -201,14 +206,16 @@ export async function bulkItems(env: CloudflareEnv, user: DriveUser, body: unkno
 	for (const row of rows) if (!(await mayApply(db, user, row, parsed.action))) return notFound();
 	const now = new Date();
 	const update = async (targets: DriveRow[], set: Partial<DriveRow>) => {
-		await runInChunks(
-			targets.map((row) => row.id),
-			(chunk) =>
-				db
-					.update(driveItems)
-					.set({ ...set, updatedAt: now })
-					.where(inArray(driveItems.id, chunk)),
+		const ids = targets.map((row) => row.id);
+		// Read before the write: a move or a restore to the top level takes items off their old chain.
+		const before = await driveAudience(env, ids);
+		await runInChunks(ids, (chunk) =>
+			db
+				.update(driveItems)
+				.set({ ...set, updatedAt: now })
+				.where(inArray(driveItems.id, chunk)),
 		);
+		await bumpDriveRevisions(env, { items: ids, users: before });
 		return ok({ count: targets.length });
 	};
 	if (parsed.action === "trash")

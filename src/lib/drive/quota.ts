@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { driveItems, driveSettings, driveUserQuotas } from "@/db/schema/drive";
 import { effectiveQuota } from "./quota-utils";
+import { bumpDriveRevisions } from "./revisions";
 import { DEFAULT_DRIVE_SETTINGS } from "./settings-utils";
 import type { DriveSettingsValues, DriveUsage } from "./types";
 
@@ -84,6 +85,7 @@ const seconds = (date: Date | null) => (date ? Math.floor(date.getTime() / 1000)
  * Inserts an `uploading` file row only if its size still fits the owner's quota, in one statement, so
  * concurrent uploads cannot overshoot. `limit` is resolved by the caller; the explicit `IS NULL` branch
  * is what lets an unlimited owner through, since `sum + size <= NULL` is NULL. Returns false when it did not fit.
+ * A reservation is listed nowhere but counts toward the owner's usage, so it raises the owner's revision.
  */
 export async function reserveDriveFile(env: CloudflareEnv, file: ReservedFile, limit: number | null): Promise<boolean> {
 	const now = seconds(file.now);
@@ -114,5 +116,7 @@ export async function reserveDriveFile(env: CloudflareEnv, file: ReservedFile, l
 			limit,
 		)
 		.run();
-	return (result.meta.changes ?? 0) > 0;
+	const reserved = (result.meta.changes ?? 0) > 0;
+	if (reserved) await bumpDriveRevisions(env, { users: [file.ownerId] });
+	return reserved;
 }

@@ -18,6 +18,12 @@ export const driveCapabilities: ModuleCapabilities = {
 			effect: "read",
 			refs: { kinds: ["drive:file"] },
 		}),
+		describe("identityChanged", {
+			surfaces: ["lifecycle"],
+			description: "Raise the Drive revision of everyone who sees a renamed user as the owner of a shared item.",
+			effect: "update",
+			lifecycle: { event: "user.identity_changed", dataHook: true },
+		}),
 		describe("purgeDrive", {
 			surfaces: ["cron"],
 			description:

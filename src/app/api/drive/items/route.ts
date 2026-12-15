@@ -1,18 +1,26 @@
 import { NextResponse } from "next/server";
-import { driveJson, requireDriveUser } from "@/lib/drive/auth";
+import { requireDriveUser } from "@/lib/drive/auth";
 import { parseDriveCategories } from "@/lib/drive/category-names-utils";
-import { decodeDriveCursor, parseDriveView } from "@/lib/drive/list-utils";
-import { EMPTY_LISTING, listDriveItems } from "@/lib/drive/listing";
+import { decodeDriveCursor, DRIVE_PAGE_SIZE, parseDriveView } from "@/lib/drive/list-utils";
+import { driveListingResponse } from "@/lib/drive/listing-response";
+import { DRIVE_MAX_PAGE_SIZE, parseDriveLimit } from "@/lib/drive/revision-utils";
 import { withModule } from "@/lib/modules/route-guard";
 
 const MAX_QUERY_LENGTH = 200;
 
+/**
+ * One page of a Drive view. Every page carries a weak ETag, and an `If-None-Match` that still names it answers 304
+ * (`driveListingResponse`); `limit` asks for 1 to 500 rows instead of 100.
+ */
 export const GET = withModule("drive", async (request, { checkAuth }) => {
 	const { env, user, error } = await checkAuth(requireDriveUser(request, { scope: "drive:read" }));
 	if (error) return error;
 	const search = new URL(request.url).searchParams;
 	const view = parseDriveView(search.get("view"));
 	if (!view) return NextResponse.json({ error: "Unknown view" }, { status: 400 });
+	const limit = parseDriveLimit(search.get("limit"), DRIVE_PAGE_SIZE);
+	if (limit === null)
+		return NextResponse.json({ error: `limit must be from 1 to ${DRIVE_MAX_PAGE_SIZE}` }, { status: 400 });
 	const query = {
 		view,
 		parentId: search.get("parent") || null,
@@ -20,6 +28,7 @@ export const GET = withModule("drive", async (request, { checkAuth }) => {
 		types: parseDriveCategories(search.get("types")),
 		foldersOnly: search.get("kind") === "folder",
 		cursor: decodeDriveCursor(search.get("cursor")),
+		limit,
 	};
-	return driveJson(env, () => listDriveItems(env, user, query), EMPTY_LISTING);
+	return driveListingResponse(env, user, query, request);
 });

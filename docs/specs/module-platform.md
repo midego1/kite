@@ -158,7 +158,7 @@ export type CapabilityDescriptor = {
 	triage?: { order: number };
 	action?: { actionType: string; suggestionKind?: string; undoable: boolean; undoWindowMs?: number };
 	event?: { value: string }; // webhook_event: inputSchema is the payload schema
-	lifecycle?: { event: "user.created" | "user.time_zone_changed"; dataHook: boolean };
+	lifecycle?: { event: "user.created" | "user.time_zone_changed" | "user.identity_changed"; dataHook: boolean };
 	cron?: { task: string }; // names the manifest cronTasks entry
 	queue?: { kind: string }; // names the manifest queueMessageTypes entry
 	jmap?: { urn?: string; capability?: JsonValue; method?: string };
@@ -654,7 +654,7 @@ Scope lists stay registry-wide so that turning a module off and on never invalid
 
 ### 11.7 Lifecycle, cron and queue
 
-**Lifecycle.** Core emits lifecycle events as JSON: `{ "type": "user.created", "userId": "..." }` after account creation commits (`src/app/api/accounts/create.ts`, `src/app/api/auth/register/route.ts`), and `{ "type": "user.time_zone_changed", "userId": "...", "from": "...", "to": "..." }` from `src/app/api/settings/time-zone/route.ts`. Each matching `lifecycle` descriptor is invoked with `trigger: "system"`. Descriptors with `dataHook: true` run whatever the module state; the rest run only when the module is enabled for the install. A failing hook is logged and never rolls back the core write.
+**Lifecycle.** Core emits lifecycle events as JSON: `{ "type": "user.created", "userId": "..." }` after account creation commits (`src/app/api/accounts/create.ts`, `src/app/api/auth/register/route.ts`), `{ "type": "user.time_zone_changed", "userId": "...", "from": "...", "to": "..." }` from `src/app/api/settings/time-zone/route.ts`, and `{ "type": "user.identity_changed", "userId": "..." }` after a user's name or sign-in address changed (`syncPersonalIdentity` in `src/lib/profile/sync.ts`, `updateAccountCredentials` in `src/app/api/accounts/[id]/utils.ts`), which Drive's data hook turns into a revision raise for everyone who sees that user's name on a shared item. Each matching `lifecycle` descriptor is invoked with `trigger: "system"`. Descriptors with `dataHook: true` run whatever the module state; the rest run only when the module is enabled for the install. A failing hook is logged and never rolls back the core write.
 
 **Queue.** Module queue message types keep their existing shapes, so messages already queued when the release deploys still route. Today `import.imap` (`{ kind: "import.imap", jobId }`) is sent on `AGENT_QUEUE` by `enqueueImportJob` (`src/lib/import/jobs.ts`), and dispatched by hand in two places. Both move behind `dispatchModuleQueueMessage(env, queue, body)` in `src/lib/modules/background.ts`, which returns `{ handled: false }` for a kind no manifest declares on that queue, and otherwise `{ handled: true, result }`:
 

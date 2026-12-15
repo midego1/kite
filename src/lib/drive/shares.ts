@@ -7,6 +7,7 @@ import { isModuleEnabledFor } from "@/lib/modules/state";
 import { getDriveItem, getDriveRole } from "./access";
 import { fail, notFound, ok } from "./errors";
 import { canEditDrive } from "./name-utils";
+import { bumpDriveRevisions } from "./revisions";
 import type { DriveAnswer, DriveRole, DriveRow, DriveShareDto, DriveUser } from "./types";
 
 type Db = ReturnType<typeof getDb>;
@@ -118,6 +119,8 @@ export async function addShare(env: CloudflareEnv, user: DriveUser, id: string, 
 		.insert(driveShares)
 		.values({ id: newId("dsh"), itemId: id, userId: recipient.id, role, createdByUserId: user.id })
 		.onConflictDoUpdate({ target: [driveShares.itemId, driveShares.userId], set: { role } });
+	// The recipient is on the item's chain now, so the item's audience includes them.
+	await bumpDriveRevisions(env, { items: [id] });
 	return ok({ shares: await listShares(db, id) });
 }
 
@@ -133,12 +136,14 @@ export async function removeShare(
 	if (!shareId) return fail(400, "Missing share");
 	const db = getDb(env);
 	const [share] = await db
-		.select({ role: driveShares.role })
+		.select({ role: driveShares.role, userId: driveShares.userId })
 		.from(driveShares)
 		.where(and(eq(driveShares.id, shareId), eq(driveShares.itemId, id)))
 		.limit(1);
 	if (!share) return notFound();
 	if (share.role === "edit" && target.role !== "owner") return fail(403, "Only the owner can remove edit access");
 	await db.delete(driveShares).where(eq(driveShares.id, shareId));
+	// The user who lost the share is no longer on the chain, so they are raised by name.
+	await bumpDriveRevisions(env, { items: [id], users: [share.userId] });
 	return ok({ shares: await listShares(db, id) });
 }

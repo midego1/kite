@@ -16,6 +16,7 @@ import { sizedBody } from "./attachments";
 import { getQuotaLimit, reserveDriveFile } from "./quota";
 import { driveObjectKey, normalizeDriveName } from "./name-utils";
 import { newDriveStore } from "./objects";
+import { bumpDriveRevisions } from "./revisions";
 import type { DriveRow } from "./types";
 
 export type ReceiptSkipReason = "not_found" | "forbidden" | "nothing_available";
@@ -131,14 +132,27 @@ function folderRow(id: string, ownerId: string, parentId: string | null, name: s
 	};
 }
 
+/** Finds or creates one folder; `written` collects the ids of folders this call created or took out of the trash. */
 async function ensureFolder(
 	db: ReturnType<typeof getDb>,
 	ownerId: string,
 	parentId: string | null,
 	name: string,
+	written: string[],
 ): Promise<string> {
 	const existing = await findExistingItem(db, ownerId, parentId, "folder", name);
 	if (existing) return existing;
+	const id = await claimFolder(db, ownerId, parentId, name);
+	written.push(id);
+	return id;
+}
+
+async function claimFolder(
+	db: ReturnType<typeof getDb>,
+	ownerId: string,
+	parentId: string | null,
+	name: string,
+): Promise<string> {
 	const now = new Date();
 	for (let generation = 0; generation < MAX_FOLDER_CLAIM_GENERATIONS; generation += 1) {
 		const id = await folderClaimId(ownerId, parentId, name, generation);
@@ -167,10 +181,12 @@ async function ensureFolder(
 export async function ensureFolderPath(env: CloudflareEnv, ownerId: string, segments: string[]): Promise<string> {
 	const db = getDb(env);
 	let parentId: string | null = null;
+	const written: string[] = [];
 	for (const segment of segments) {
 		const name = normalizeDriveName(segment) ?? segment;
-		parentId = await ensureFolder(db, ownerId, parentId, name);
+		parentId = await ensureFolder(db, ownerId, parentId, name, written);
 	}
+	if (written.length) await bumpDriveRevisions(env, { items: written });
 	if (parentId === null) throw new Error("A receipts folder path needs at least one segment");
 	return parentId;
 }
@@ -219,8 +235,10 @@ async function writeGeneratedDriveFile(env: CloudflareEnv, file: GeneratedFile):
 		await db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id));
 	} catch (error) {
 		await db.delete(driveItems).where(eq(driveItems.id, id));
+		await bumpDriveRevisions(env, { users: [file.ownerId] });
 		throw error;
 	}
+	await bumpDriveRevisions(env, { items: [id] });
 	return id;
 }
 
@@ -292,8 +310,10 @@ async function copyAttachmentIntoFolder(
 		await db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id));
 	} catch (error) {
 		await db.delete(driveItems).where(eq(driveItems.id, id));
+		await bumpDriveRevisions(env, { users: [user.id] });
 		throw error;
 	}
+	await bumpDriveRevisions(env, { items: [id] });
 	return { id };
 }
 

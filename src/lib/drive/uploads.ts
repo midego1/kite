@@ -10,6 +10,7 @@ import { canEditDrive, driveObjectKey, normalizeDriveName } from "./name-utils";
 import { browserSigner, bucketOfItem, multipartOf, newDriveStore, storeOfItem } from "./objects";
 import { countUploadsInProgress, getQuotaLimit, reserveDriveFile } from "./quota";
 import { QUOTA_ERROR } from "./quota-utils";
+import { bumpDriveRevisions } from "./revisions";
 import {
 	DRIVE_DIRECT_PART_BYTES,
 	DRIVE_MAX_UPLOADS_IN_PROGRESS,
@@ -100,6 +101,7 @@ async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, siz
 		return fail(409, "The upload was cancelled");
 	}
 	await db.delete(driveUploadParts).where(eq(driveUploadParts.itemId, row.id));
+	await bumpDriveRevisions(env, { items: [row.id] });
 	const [item] = await toDriveItemDtos(db, [{ ...row, ...done }], () => (row.ownerId === user.id ? "owner" : "edit"));
 	return ok({ item, complete: true });
 }
@@ -161,6 +163,7 @@ export async function startUpload(env: CloudflareEnv, user: DriveUser, body: unk
 		return uploadAnswer({ ...row, uploadId: upload.uploadId }, [], false, mode);
 	} catch (error) {
 		await db.delete(driveItems).where(eq(driveItems.id, id));
+		await bumpDriveRevisions(env, { users: [ownerId] });
 		throw error;
 	}
 }
@@ -256,6 +259,8 @@ export async function presignUploadParts(
 async function discardUpload(env: CloudflareEnv, item: DriveRow): Promise<boolean> {
 	await (await multipartFor(env, item))?.abort().catch(() => undefined);
 	const removed = await getDb(env).delete(driveItems).where(stillUploading(item.id)).returning({ id: driveItems.id });
+	// The reservation no longer counts toward the owner's usage.
+	if (removed.length) await bumpDriveRevisions(env, { users: [item.ownerId] });
 	return removed.length > 0;
 }
 
@@ -282,6 +287,7 @@ export async function completeUpload(env: CloudflareEnv, user: DriveUser, id: st
 	if (size !== item.size) {
 		await (await bucketOfItem(env, item))?.delete(item.objectKey!);
 		await getDb(env).delete(driveItems).where(eq(driveItems.id, item.id));
+		await bumpDriveRevisions(env, { users: [item.ownerId] });
 		return fail(409, "The uploaded file does not match its declared size");
 	}
 	return finishRow(env, user, item, size);

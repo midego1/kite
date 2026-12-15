@@ -17,6 +17,10 @@ base64.workspace = true
 getrandom.workspace = true
 url.workspace = true
 ureq.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+iana-time-zone.workspace = true
+tungstenite.workspace = true
 
 [lints]
 workspace = true

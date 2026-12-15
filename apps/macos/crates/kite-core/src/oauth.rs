@@ -24,8 +24,9 @@ pub const CALLBACK_SCHEME: &str = "net.midego.kite";
 /// The name the consent screen shows (Kite marks it unverified: the app picks its own name).
 pub const CLIENT_NAME: &str = "Kite for Mac";
 /// The app scopes the app asks for: reading always, organizing for marking as read (and the triage of phase 3),
-/// sending for the composer of phase 4. The person can untick the last two on the consent screen.
-pub const APP_SCOPES: [&str; 3] = ["mail:read", "mail:organize", "mail:send"];
+/// sending for the composer of phase 4, and reading the Agenda (B8; writing it is A2's). The person can untick all but
+/// the first on the consent screen. A server that does not offer a scope is not asked for it.
+pub const APP_SCOPES: [&str; 4] = ["mail:read", "mail:organize", "mail:send", "calendar:read"];
 pub const READ_SCOPE: &str = "mail:read";
 pub const ORGANIZE_SCOPE: &str = "mail:organize";
 
@@ -518,7 +519,7 @@ pub mod tests {
 				json!({
 					"resource": format!("{ORIGIN}/app"),
 					"authorization_servers": [ORIGIN],
-					"scopes_supported": ["mail:read", "mail:organize", "mail:send"],
+					"scopes_supported": ["mail:read", "mail:organize", "mail:send", "calendar:read", "calendar:write", "drive:read"],
 					"bearer_methods_supported": ["header"],
 				}),
 			))
@@ -618,7 +619,7 @@ pub mod tests {
 		assert_eq!(query["code_challenge_method"], "S256");
 		assert_eq!(query["code_challenge"], request.pkce.challenge);
 		assert_eq!(query["resource"], "https://kite.example/app");
-		assert_eq!(query["scope"], "mail:read mail:organize mail:send");
+		assert_eq!(query["scope"], "mail:read mail:organize mail:send calendar:read");
 		assert_eq!(query["redirect_uri"], REDIRECT_URI);
 
 		let callback = format!("{REDIRECT_URI}?code=the-code&state={}&iss=https%3A%2F%2Fkite.example", request.state);

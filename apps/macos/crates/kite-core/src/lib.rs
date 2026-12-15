@@ -9,6 +9,7 @@
 //! shows the Agenda and Drive tracks the hooks a module syncs through.
 
 pub mod account;
+pub mod calendar;
 pub mod dates;
 pub mod demo;
 pub mod example;
@@ -22,6 +23,7 @@ pub mod oauth;
 pub mod outbox;
 pub mod paths;
 pub mod reader_text;
+pub mod realtime;
 pub mod schema;
 pub mod search;
 pub mod signin;

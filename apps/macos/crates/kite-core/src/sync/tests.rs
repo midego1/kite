@@ -1428,3 +1428,252 @@ fn a_server_search_covers_the_folders_the_local_one_does() {
 	assert!(setup.engine.search.is_none());
 	assert_eq!(setup.events.lock().unwrap().last(), Some(&SyncEvent::SearchHits { generation: 3, ids: Vec::new() }));
 }
+
+/// The fake server's side of the calendar (B9): its events and its change log.
+#[derive(Default)]
+struct Calendar {
+	events: Vec<Value>,
+	/// `(seq, event id)`, as `calendar_changes` holds them.
+	log: Vec<(u64, String)>,
+	epoch: String,
+	/// The log answers 410 while set (a restore, or a state older than the log).
+	gone: bool,
+	/// The server has no log yet (409 MIGRATION_PENDING).
+	no_log: bool,
+}
+
+const CALENDAR_PAGE: usize = 2;
+
+impl Calendar {
+	fn head(&self) -> u64 {
+		self.log.last().map_or(0, |(seq, _)| *seq)
+	}
+
+	fn write(&mut self, event: Value) {
+		let id = event["id"].as_str().unwrap().to_string();
+		self.events.retain(|held| held["id"] != event["id"]);
+		self.events.push(event);
+		let seq = self.head() + 1;
+		self.log.push((seq, id));
+	}
+
+	fn delete(&mut self, id: &str) {
+		self.events.retain(|held| held["id"] != id);
+		let seq = self.head() + 1;
+		self.log.push((seq, id.to_string()));
+	}
+}
+
+fn calendar_event(id: &str, title: &str, start: &str, end: &str, repeat: &str) -> Value {
+	json!({ "id": id, "userId": "u", "mailboxId": null, "title": title, "description": "", "location": "",
+		"attendees": "[]", "color": "#2563eb", "repeat": repeat, "repeatDays": "[]", "repeatAnchorDay": null,
+		"repeatUntil": null, "excludedOccurrences": "[]", "timeZone": "Europe/Amsterdam", "startsAt": start,
+		"endsAt": end, "status": "confirmed", "updatedAt": "2026-12-01T00:00:00.000Z" })
+}
+
+fn query(url: &str) -> std::collections::HashMap<String, String> {
+	url::Url::parse(url).unwrap().query_pairs().into_owned().collect()
+}
+
+fn serve_calendar(transport: &FakeTransport, offered: bool) -> Arc<Mutex<Calendar>> {
+	let calendar = Arc::new(Mutex::new(Calendar { epoch: "00000000000000a1".into(), ..Calendar::default() }));
+	transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
+		let mut document = session();
+		if offered {
+			document["capabilities"][crate::jmap::KITE_APP] = json!({ "modules": ["calendar"] });
+		}
+		Ok(answer(200, document))
+	});
+	let shared = calendar.clone();
+	transport.on(Method::Get, &format!("{ORIGIN}{}", crate::calendar::sync::EVENTS_PATH), move |request| {
+		let calendar = shared.lock().unwrap();
+		let query = query(&request.url);
+		let (start, end) = (
+			crate::calendar::parse_instant(&query["start"]).unwrap(),
+			crate::calendar::parse_instant(&query["end"]).unwrap(),
+		);
+		let events: Vec<&Value> = calendar
+			.events
+			.iter()
+			.filter(|event| {
+				let at = |name: &str| crate::calendar::parse_instant(event[name].as_str().unwrap()).unwrap();
+				at("startsAt") < end && (at("endsAt") >= start || event["repeat"] != "none")
+			})
+			.collect();
+		Ok(answer(200, json!({ "events": events })))
+	});
+	let shared = calendar.clone();
+	transport.on(Method::Get, &format!("{ORIGIN}{}", crate::calendar::sync::CHANGES_PATH), move |request| {
+		let calendar = shared.lock().unwrap();
+		if calendar.no_log {
+			return Ok(answer(409, json!({ "code": "MIGRATION_PENDING" })));
+		}
+		let state = |seq: u64| format!("{}-{seq}", calendar.epoch);
+		let Some(since) = query(&request.url).get("since").cloned() else {
+			return Ok(answer(
+				200,
+				json!({ "state": state(calendar.head()), "changed": [], "removed": [], "hasMore": false }),
+			));
+		};
+		let (epoch, seq) = since.split_once('-').unwrap();
+		if calendar.gone || epoch != calendar.epoch {
+			return Ok(answer(410, json!({ "code": "cannotCalculateChanges" })));
+		}
+		let seq: u64 = seq.parse().unwrap();
+		let after: Vec<&(u64, String)> = calendar.log.iter().filter(|(at, _)| *at > seq).collect();
+		let page: Vec<&(u64, String)> = after.iter().take(CALENDAR_PAGE).copied().collect();
+		let mut ids: Vec<&str> = page.iter().map(|(_, id)| id.as_str()).collect();
+		ids.dedup();
+		let changed: Vec<&Value> =
+			calendar.events.iter().filter(|event| ids.contains(&event["id"].as_str().unwrap())).collect();
+		let removed: Vec<&str> =
+			ids.iter().copied().filter(|id| !changed.iter().any(|event| event["id"] == *id)).collect();
+		let last = page.last().map_or(seq, |(at, _)| *at);
+		Ok(answer(
+			200,
+			json!({ "state": state(last), "changed": changed, "removed": removed, "hasMore": after.len() > page.len() }),
+		))
+	});
+	calendar
+}
+
+fn calendar_titles(engine: &Engine) -> Vec<String> {
+	let mut statement = engine.store().conn.prepare("SELECT title FROM calendar_event ORDER BY title").unwrap();
+	statement.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+}
+
+fn calendar_requests(setup: &Setup) -> Vec<String> {
+	setup
+		.transport
+		.requests_to(&format!("{ORIGIN}/api/calendar/"))
+		.into_iter()
+		.map(|request| request.url.trim_start_matches(ORIGIN).to_string())
+		.collect()
+}
+
+/// PLAN.md 7.3, headless: the state first, then the window; the change log page by page; the window again when the
+/// log cannot answer; a month beyond the window when asked; nothing at all when the server does not offer it.
+#[test]
+fn the_calendar_syncs_its_window_and_its_change_log() {
+	let mut setup =
+		setup_with("calendar", standard_mail(), vec![Box::new(crate::calendar::sync::CalendarSync::default())]);
+	let calendar = serve_calendar(&setup.transport, true);
+	{
+		let mut server = calendar.lock().unwrap();
+		let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+		let iso = |ms: i64| {
+			chrono::DateTime::from_timestamp_millis(ms).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+		};
+		server.write(calendar_event("e1", "Review", &iso(now), &iso(now + 3_600_000), "none"));
+		server.write(calendar_event("e2", "Standup", "2020-01-06T08:00:00.000Z", "2020-01-06T08:15:00.000Z", "weekly"));
+		server.write(calendar_event("e3", "Long ago", "2020-01-06T08:00:00.000Z", "2020-01-06T09:00:00.000Z", "none"));
+	}
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Review", "Standup"], "the window: the old single event is out");
+	let requests = calendar_requests(&setup);
+	assert_eq!(requests.len(), 2, "{requests:?}");
+	assert_eq!(requests[0], "/api/calendar/changes", "the state is read before the window");
+	assert!(requests[1].starts_with("/api/calendar/events?start="));
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::DomainChanged("calendar")));
+	let held = crate::calendar::store::held(&setup.engine.store().conn).unwrap().unwrap();
+	assert_eq!(held.state.as_deref(), Some("00000000000000a1-3"));
+
+	// A poll within the minute asks nothing; the socket's word does, and the log comes in pages.
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_requests(&setup).len(), 2, "checked a moment ago");
+	{
+		let mut server = calendar.lock().unwrap();
+		let mut moved = server.events[0].clone();
+		moved["title"] = json!("Review (moved)");
+		server.write(moved);
+		server.delete("e2");
+		server.write(calendar_event("e4", "Lunch", "2026-12-16T11:00:00.000Z", "2026-12-16T12:00:00.000Z", "none"));
+	}
+	setup.events.lock().unwrap().clear();
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Lunch", "Review (moved)"]);
+	let requests = calendar_requests(&setup);
+	assert_eq!(
+		&requests[2..],
+		["/api/calendar/changes?since=00000000000000a1-3", "/api/calendar/changes?since=00000000000000a1-5"]
+	);
+	assert_eq!(setup.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::DomainChanged("calendar")).count(), 1);
+	assert_eq!(
+		crate::calendar::store::held(&setup.engine.store().conn).unwrap().unwrap().state.as_deref(),
+		Some("00000000000000a1-6")
+	);
+
+	// The log is gone (a restore): the window is read again and what it lacks is deleted.
+	{
+		let mut server = calendar.lock().unwrap();
+		server.gone = true;
+		server.events.retain(|event| event["id"] != "e4");
+	}
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::refresh() });
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Review (moved)"]);
+	let requests = calendar_requests(&setup);
+	assert_eq!(&requests[4..6], ["/api/calendar/changes?since=00000000000000a1-6", "/api/calendar/changes"]);
+	assert!(requests[6].starts_with("/api/calendar/events?start="));
+
+	// A month beyond the window is fetched once and kept.
+	calendar.lock().unwrap().gone = false;
+	calendar.lock().unwrap().events.push(calendar_event(
+		"e5",
+		"Far",
+		"2031-03-10T09:00:00.000Z",
+		"2031-03-10T10:00:00.000Z",
+		"none",
+	));
+	let (from, to) = (
+		crate::calendar::parse_instant("2031-03-08T00:00:00.000Z").unwrap(),
+		crate::calendar::parse_instant("2031-03-15T00:00:00.000Z").unwrap(),
+	);
+	for _ in 0..2 {
+		setup
+			.engine
+			.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::fetch(from, to) });
+		run_until_idle(&mut setup.engine);
+	}
+	assert_eq!(calendar_titles(&setup.engine), ["Far", "Review (moved)"]);
+	let requests = calendar_requests(&setup);
+	assert_eq!(requests.len(), 8, "one fetch for the month: {requests:?}");
+	assert!(requests[7].contains("start=2031-03-01T00%3A00%3A00.000Z&end=2031-04-01T00%3A00%3A00.000Z"));
+	assert!(crate::calendar::store::held(&setup.engine.store().conn).unwrap().unwrap().covers(from, to));
+}
+
+#[test]
+fn the_calendar_waits_for_a_server_that_offers_it_and_reads_in_full_without_a_log() {
+	let mut setup =
+		setup_with("calendar-off", standard_mail(), vec![Box::new(crate::calendar::sync::CalendarSync::default())]);
+	let calendar = serve_calendar(&setup.transport, false);
+	run_until_idle(&mut setup.engine);
+	assert!(calendar_requests(&setup).is_empty(), "not offered: nothing asked");
+	assert_eq!(inbox(setup.engine.store(), None).len(), 3);
+
+	let mut setup =
+		setup_with("calendar-no-log", standard_mail(), vec![Box::new(crate::calendar::sync::CalendarSync::default())]);
+	let calendar_two = serve_calendar(&setup.transport, true);
+	drop(calendar);
+	calendar_two.lock().unwrap().no_log = true;
+	calendar_two.lock().unwrap().events.push(calendar_event(
+		"e1",
+		"Weekly",
+		"2026-01-05T08:00:00.000Z",
+		"2026-01-05T09:00:00.000Z",
+		"weekly",
+	));
+	run_until_idle(&mut setup.engine);
+	assert_eq!(calendar_titles(&setup.engine), ["Weekly"]);
+	assert_eq!(crate::calendar::store::held(&setup.engine.store().conn).unwrap().unwrap().state, None);
+	calendar_two.lock().unwrap().events.clear();
+	setup.engine.handle(SyncCommand::Domain { domain: "calendar", command: crate::calendar::sync::visible(true) });
+	run_until_idle(&mut setup.engine);
+	assert!(
+		calendar_titles(&setup.engine).is_empty(),
+		"opening the Agenda read it in full, and the hash compare removed it"
+	);
+	assert_eq!(calendar_requests(&setup).len(), 4);
+}

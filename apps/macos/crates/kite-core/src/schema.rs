@@ -17,7 +17,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -196,6 +196,52 @@ CREATE INDEX message_starred_idx ON message(key) WHERE starred = 1;
 /// the open conversation built again.
 const V4: &str = "
 ALTER TABLE body ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+";
+
+/// Migration 5: the Agenda's copy of the calendar (PLAN.md 7.3, `kite_core::calendar::store`).
+///
+/// - `calendar_event`: Kite's `calendar_events` rows the window holds, as the server sends them: times are Unix
+///   milliseconds, `attendees`, `repeat_days` and `excluded` its JSON text, `hash` a digest of the whole server row
+///   (what a full read of the window is compared by), `local_state` 0 for a row as the server has it (A2's edits
+///   mark theirs). Series are stored once: their occurrences are worked out for the range on screen.
+/// - Two partial indexes: single events by time (a range reads only the index), series by start.
+/// - `calendar_fts`: title, location and description, contentless like `message_fts`; the rowid is the event's key.
+/// - The sync's state is the `calendar` row of `sync_state` (the change log's state and the ranges held).
+const V5: &str = "
+CREATE TABLE calendar_event (
+  key INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  mailbox_id TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  location TEXT NOT NULL,
+  attendees TEXT NOT NULL,
+  color TEXT NOT NULL,
+  repeat TEXT NOT NULL,
+  repeat_days TEXT NOT NULL,
+  repeat_anchor_day INTEGER,
+  repeat_until INTEGER,
+  excluded TEXT NOT NULL,
+  time_zone TEXT,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  organizer TEXT,
+  hash TEXT NOT NULL,
+  local_state INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX calendar_event_single_idx ON calendar_event(starts_at, ends_at) WHERE repeat = 'none';
+CREATE INDEX calendar_event_series_idx ON calendar_event(starts_at) WHERE repeat <> 'none';
+CREATE VIRTUAL TABLE calendar_fts USING fts5(
+  title, location, description,
+  content = '',
+  contentless_delete = 1,
+  tokenize = 'unicode61 remove_diacritics 2',
+  prefix = '2 3'
+);
+CREATE TRIGGER calendar_fts_delete AFTER DELETE ON calendar_event BEGIN
+  DELETE FROM calendar_fts WHERE rowid = old.key;
+END;
 ";
 
 /// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).

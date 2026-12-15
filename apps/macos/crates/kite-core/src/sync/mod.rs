@@ -26,6 +26,8 @@
 //!   limit of four. A task's failure is its own: it backs off alone and mail goes on. A 401 that a fresh token does
 //!   not cure signs the whole account out (the outbox stays); a 403 `insufficient_scope` hides the module only when
 //!   the scope is its own; a 404 makes the engine read the JMAP session again before the task's next try.
+//! - **Realtime.** For a server, a WebSocket to the account's hub ([`crate::realtime`]) turns the hub's word that
+//!   something changed into commands: a mail sync now, or a module's change log now.
 //! - **Answers.** A method error inside an HTTP 200 (Kite's `serverFail`), or an answer without the fields it must
 //!   carry, fails the step before the cache changes; only the errors the engine expects (`cannotCalculateChanges`,
 //!   `anchorNotFound`) are handled in place.
@@ -53,6 +55,7 @@ use crate::jmap::{
 };
 use crate::oauth::ORGANIZE_SCOPE;
 use crate::outbox::{Action, MAIL_SEEN, Outbox};
+use crate::realtime::Realtime;
 use crate::store::{OpenError, Store};
 
 /// The newest messages of a list the first request reads.
@@ -306,6 +309,8 @@ pub type Outcome<T> = std::result::Result<T, SyncError>;
 pub struct SyncHandle {
 	commands: Sender<SyncCommand>,
 	thread: Option<JoinHandle<()>>,
+	/// The realtime socket, which sends the engine commands when the server says something changed.
+	realtime: Option<Realtime>,
 }
 
 impl SyncHandle {
@@ -320,6 +325,9 @@ impl SyncHandle {
 
 	/// Stops the engine and waits for it (at most one request's timeout).
 	pub fn stop(mut self) {
+		if let Some(realtime) = self.realtime.take() {
+			realtime.stop();
+		}
 		let _ = self.commands.send(SyncCommand::Shutdown);
 		if let Some(thread) = self.thread.take() {
 			let _ = thread.join();
@@ -334,9 +342,16 @@ impl Drop for SyncHandle {
 	}
 }
 
-/// Starts the engine on a thread of its own.
+/// Starts the engine on a thread of its own, and for a server its realtime socket ([`crate::realtime`]).
 pub fn spawn(config: EngineConfig, notify: Notify) -> std::io::Result<SyncHandle> {
 	let (commands, receiver) = mpsc::channel();
+	let realtime = if config.offline {
+		None
+	} else {
+		Realtime::spawn(&config.server, config.credentials.clone(), commands.clone())
+			.map_err(|error| eprintln!("kite-sync: no realtime socket: {error}"))
+			.ok()
+	};
 	let thread = std::thread::Builder::new().name("kite-sync".into()).spawn(move || {
 		// A panic here must not leave the account looking alive with nothing syncing it: it is reported like a
 		// failure to start, and the app starts the account again later.
@@ -354,7 +369,7 @@ pub fn spawn(config: EngineConfig, notify: Notify) -> std::io::Result<SyncHandle
 			notify(SyncEvent::Stopped(format!("the sync stopped unexpectedly {detail}").trim_end().to_string()));
 		}
 	})?;
-	Ok(SyncHandle { commands, thread: Some(thread) })
+	Ok(SyncHandle { commands, thread: Some(thread), realtime })
 }
 
 fn now() -> i64 {
@@ -927,12 +942,9 @@ impl Engine {
 		// While held messages of a changed mailbox are still to be checked, its change is not taken as handled: the
 		// next poll compares with the same state and goes on from the saved cursors, with or without a new change.
 		// Once it is, the cursors go: the next change checks every list from the top. A round of several polls counts
-		// as handling the state it started from, so whatever changed during it is checked by the next round.
-		if more_to_check {
-			if self.store.sync_value(RECONCILE_FROM)?.is_none() {
-				self.store.set_sync_value(RECONCILE_FROM, &read.mailbox_state)?;
-			}
-		} else {
+		// as handling the state it started from, so whatever changed during it is checked by the next round (the
+		// revision fallback saved that state with its first cursors).
+		if !more_to_check {
 			let handled = self.store.sync_value(RECONCILE_FROM)?.unwrap_or_else(|| read.mailbox_state.clone());
 			self.store.set_sync_value(MAILBOX_STATE, &handled)?;
 			self.store.clear_sync_values(RECONCILE_CURSOR)?;

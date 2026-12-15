@@ -62,6 +62,19 @@ impl JmapError {
 	}
 }
 
+/// Kite's own capability for its native app (B8), whose `modules` lists the modules the token can reach.
+pub const KITE_APP: &str = "urn:kite:app";
+
+/// The session's capability names, plus `urn:kite:app#<module>` for each module Kite's app capability names.
+fn capabilities(document: &Value) -> Vec<String> {
+	let Some(map) = document.get("capabilities").and_then(Value::as_object) else { return Vec::new() };
+	let mut names: Vec<String> = map.keys().cloned().collect();
+	if let Some(modules) = map.get(KITE_APP).and_then(|app| app.get("modules")).and_then(Value::as_array) {
+		names.extend(modules.iter().filter_map(Value::as_str).map(|module| format!("{KITE_APP}#{module}")));
+	}
+	names
+}
+
 /// The JMAP session (RFC 8620 §2), cut to what the app uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -75,8 +88,9 @@ pub struct Session {
 	pub max_objects_in_get: usize,
 	pub max_objects_in_set: usize,
 	pub state: String,
-	/// The capabilities the server offers (`urn:ietf:params:jmap:mail`, and later Kite's calendar and drive ones),
-	/// which tell the app which domains it can sync.
+	/// The capabilities the server offers (`urn:ietf:params:jmap:mail`, Kite's `urn:kite:app`), which tell the app
+	/// which domains it can sync. Each module Kite's app capability names (B8: on for the user, and a scope of the
+	/// grant reads it) is listed as `urn:kite:app#<module>`, so a module asks for that one entry.
 	pub capabilities: Vec<String>,
 }
 
@@ -103,11 +117,7 @@ impl Session {
 			max_objects_in_get: limit("maxObjectsInGet", 200).clamp(1, 1000),
 			max_objects_in_set: limit("maxObjectsInSet", 100).clamp(1, 1000),
 			state: text("state").unwrap_or_default(),
-			capabilities: document
-				.get("capabilities")
-				.and_then(Value::as_object)
-				.map(|map| map.keys().cloned().collect())
-				.unwrap_or_default(),
+			capabilities: capabilities(document),
 			account_id,
 		})
 	}
@@ -611,6 +621,16 @@ mod tests {
 			"uploadUrl": "https://kite.example/jmap/upload/{accountId}",
 			"state": "s1",
 		})
+	}
+
+	#[test]
+	fn the_app_capability_lists_its_modules() {
+		let mut document = session_document();
+		document["capabilities"][KITE_APP] = json!({ "modules": ["calendar", 7] });
+		let session = Session::parse(&document).unwrap();
+		assert!(session.capabilities.contains(&KITE_APP.to_string()));
+		assert!(session.capabilities.contains(&format!("{KITE_APP}#calendar")));
+		assert_eq!(session.capabilities.iter().filter(|name| name.contains('#')).count(), 1);
 	}
 
 	#[test]

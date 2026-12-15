@@ -57,8 +57,11 @@ never drift apart. After a change to either, run from the repository root:
 
 ```sh
 node apps/macos/scripts/gen-tokens.mjs           # rewrite tokens.rs
-node apps/macos/scripts/gen-tokens.mjs --check   # what CI runs: fails when tokens.rs is out of date
+node apps/macos/scripts/gen-tokens.mjs --check   # fails when tokens.rs is out of date
 ```
+
+The web's unit tests make the same comparison (`tests/mac-app-checks.test.mjs`), so a web pull request that changes a
+token fails until `tokens.rs` is regenerated in it.
 
 ## Measuring
 
@@ -97,11 +100,16 @@ keys, theme, the web view's first load; exits with the result).
 
 ## CI
 
-`.github/workflows/macos.yml` runs on pull requests that touch `apps/macos/**` (or the web tokens it is generated
-from):
+`.github/workflows/macos.yml` runs on every pull request and push to `main`; its one required check is **macOS gate**.
+A changes job decides whether the change touches `apps/macos/**` or the workflow itself (`scripts/changed-areas.mjs`);
+only then do the two heavy jobs run, and otherwise the gate passes without them:
 
-1. **Core, on Linux:** `tokens.rs` up to date, `cargo fmt`, `clippy -D warnings`, the tests of the core crates,
-   `cargo-deny`, and the headless benchmark on 100,000 messages with hard budgets.
+0. **Scripts and tokens, always:** the Mac app's files under the web's Prettier and ESLint rules and its task marker
+   policy (`scripts/quality/mac-app-check.mjs`), and `tokens.rs` against `glass.css`. The web checks leave
+   `apps/macos` out (the ESLint ignores, tsconfig's `exclude`, `scripts/quality/check.mjs`), because a Mac-only pull
+   request skips them; a TypeScript or JavaScript file added here is checked by this job, not by the web's.
+1. **Core, on Linux:** `cargo fmt`, `clippy -D warnings`, the tests of the core crates, `cargo-deny`, and the headless
+   benchmark on 100,000 messages with hard budgets.
 2. **Build and smoke, on a GitHub macOS VM:** a release build with precompiled shaders, every test (the Keychain
    ones included), `Kite.app` bundled and signed ad hoc, the smoke run, and this build's launch against `main`'s on
    the same VM (fails on a regression of more than 25 %), with the tables in the step summary.

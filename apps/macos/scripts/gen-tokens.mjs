@@ -4,7 +4,10 @@
 // (docs/macos-app/PLAN.md, section 3.2). Run it after changing either:
 //
 //   node apps/macos/scripts/gen-tokens.mjs           write tokens.rs
-//   node apps/macos/scripts/gen-tokens.mjs --check   exit 1 when tokens.rs is not what glass.css gives (CI)
+//   node apps/macos/scripts/gen-tokens.mjs --check   exit 1 when tokens.rs is not what glass.css gives
+//
+// tests/macos-tokens.test.mjs runs the same comparison with the web's unit tests, so a web pull request that changes
+// a token without regenerating tokens.rs fails there.
 //
 // Colours become sRGB `0xRRGGBBAA` (oklch converted with the same code as tests/glass-contrast.test.mjs), lengths
 // become pixels at 16px to the rem. Four palettes: light and night, each also with the fills the web uses under
@@ -18,7 +21,8 @@ import { parseColor } from "../../../tests/support/css-color.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const SOURCE = join(root, "src/app/glass.css");
 const LABELS = join(root, "src/components/messages/label-colors-utils.ts");
-const TARGET = join(root, "apps/macos/crates/kite-glass/src/tokens.rs");
+/** The generated file. */
+export const TARGET = join(root, "apps/macos/crates/kite-glass/src/tokens.rs");
 
 const LIGHT = ':root[data-design="glass"]';
 const NIGHT = `${LIGHT}.dark`;
@@ -197,9 +201,14 @@ ${numbers.map((token) => `\t${field(token)}: ${float(number(night.get(token)))},
 `;
 }
 
+/** What tokens.rs should hold for the web's current glass.css and LABEL_COLORS. */
+export function expectedTokens() {
+	return generate(readFileSync(SOURCE, "utf8"), labelColours(readFileSync(LABELS, "utf8")));
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 	const check = process.argv.includes("--check");
-	const output = generate(readFileSync(SOURCE, "utf8"), labelColours(readFileSync(LABELS, "utf8")));
+	const output = expectedTokens();
 	if (check) {
 		let current = "";
 		try {

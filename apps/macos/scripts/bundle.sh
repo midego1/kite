@@ -46,7 +46,17 @@ if grep -qa "kite:runtime-shaders-build" "$BINARY"; then
 fi
 
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
-BUILD_NUMBER="${KITE_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+# CFBundleVersion: the commit count, which only grows on main. A shallow clone cannot count (it would always say 1),
+# so it needs KITE_BUILD_NUMBER or the history (CI fetches it without the file contents, filter blob:none).
+if [ -n "${KITE_BUILD_NUMBER:-}" ]; then
+	BUILD_NUMBER="$KITE_BUILD_NUMBER"
+elif [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+	echo "This is a shallow clone, so the build number (the commit count) is unknown. Fetch the history"
+	echo "(git fetch --unshallow --filter=blob:none) or set KITE_BUILD_NUMBER."
+	exit 1
+else
+	BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+fi
 
 APP=dist/Kite.app
 rm -rf "$APP"

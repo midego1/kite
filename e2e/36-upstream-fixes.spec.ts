@@ -1,6 +1,7 @@
 import { errors, expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { openPalette } from "./support/module-flows";
 import type { StoredMessage } from "./support/helpers-types";
 
 let api: APIRequestContext;
@@ -173,6 +174,45 @@ test("g then i goes to the inbox, after a stray key and with Shift for g !", asy
 	await page.keyboard.press("g");
 	await page.keyboard.press("Shift+Digit1");
 	await expect(page).toHaveURL(/\/spam$/);
+});
+
+test("g then c opens Calendar and g then f opens Drive, listed in the overview and the palette", async ({ page }) => {
+	await page.goto("/inbox");
+	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+
+	await page.keyboard.press("Shift+Slash");
+	const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
+	for (const [label, keys] of [
+		["Open Calendar", "G C"],
+		["Open Drive", "G F"],
+	])
+		await expect(help.locator("div").filter({ hasText: label }).filter({ hasText: keys }).last()).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(help).toHaveCount(0);
+
+	const search = await openPalette(page);
+	await search.fill("open drive");
+	await expect(page.getByRole("option", { name: /Open Drive/ }).getByLabel("Shortcut g f")).toBeVisible();
+	await search.fill("open calendar");
+	await expect(page.getByRole("option", { name: /Open Calendar/ }).getByLabel("Shortcut g c")).toBeVisible();
+	await page.keyboard.press("Escape");
+	// The hotkey buffer keeps presses for 800 ms, which would join the next sequence.
+	await page.waitForTimeout(900);
+
+	// From an open message neither key is the reader's own: no composer opens and nothing is forwarded.
+	const { subject, message } = await deliver("Go to modules");
+	await page.goto(`/inbox/${message.id}`);
+	await expect(page.getByRole("heading", { name: subject })).toBeVisible();
+	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await page.keyboard.press("g");
+	await page.keyboard.press("f");
+	await expect(page).toHaveURL(/\/drive$/);
+	await expect(page.getByLabel("Subject", { exact: true })).toHaveCount(0);
+
+	await page.keyboard.press("g");
+	await page.keyboard.press("c");
+	await expect(page).toHaveURL(/\/calendar$/);
+	await expect(page.getByLabel("Subject", { exact: true })).toHaveCount(0);
 });
 
 test("unmodified c opens Compose but copy chords outside inputs do not", async ({ page }) => {

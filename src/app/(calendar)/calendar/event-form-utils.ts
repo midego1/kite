@@ -4,7 +4,13 @@ import { DEFAULT_FOLDER_COLOR } from "@/lib/folders/colors";
 import { getUserTimeZone, parseUserDateTimeLocal } from "@/lib/time/utils";
 import type { EventForm, EventSave, EventSender } from "./event-form-types";
 import type { CalendarEvent } from "./types";
-import { calendarAnchorDay, dateKey, formatLocalDateTime, rescheduleCalendarOccurrence } from "./utils";
+import {
+	calendarAnchorDay,
+	calendarTimeZone,
+	dateKey,
+	formatLocalDateTime,
+	rescheduleCalendarOccurrence,
+} from "./utils";
 
 const NO_OCCURRENCES_LEFT = "No future occurrences remain to update.";
 
@@ -98,7 +104,8 @@ export function editorSave(
 			effectiveFrom: effectiveFrom?.toISOString(),
 			moveOccurrenceToPast: movingToPast,
 			attendees: form.guests.split(","),
-			timeZone: getUserTimeZone(),
+			// An edit keeps the zone the event repeats in; a new event takes the viewer's.
+			timeZone: editing ? calendarTimeZone(editing) : getUserTimeZone(),
 			description: form.description,
 			location: form.location,
 			mailboxId: sender?.id,
@@ -132,7 +139,7 @@ export function timeChangeSave(
 			color: event.color,
 			repeat: event.repeat,
 			repeatDays: parseCalendarRepeatDays(event.repeatDays),
-			timeZone: getUserTimeZone(),
+			timeZone: calendarTimeZone(event),
 			repeatAnchorDay: anchorDay(event, dateKey(startsAt) === dateKey(new Date(event.startsAt)), startsAt),
 			effectiveFrom: effectiveFrom?.toISOString(),
 			moveOccurrenceToPast: movingToPast,

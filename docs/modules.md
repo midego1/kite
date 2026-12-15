@@ -17,7 +17,7 @@ Every module starts on. A new install and an upgraded one behave exactly as befo
 
 **Calendar** and **Drive** are always in the sidebar, one row each between **Drafts** and **More**: in both inbox designs, in the collapsed icon rail and in the drawer on a narrow screen, whether keyboard shortcuts are on or off. On a phone they are also tabs at the bottom. A row is there only while its module is on for you.
 
-Every module page, these two included, can also be opened from the command palette (Cmd+K or Ctrl+K, for example **Open Drive**); on a phone, choose **Command palette** in the list's **⋯** menu. **Booking** and **Money Watch** have no sidebar row of their own. While keyboard shortcuts are off, Cmd+K and Ctrl+K do nothing (the **⋯** menu still opens the palette), so the sidebar lists those two as well, with their counts, under **More**.
+With keyboard shortcuts on, `g` then `c` opens Calendar and `g` then `f` opens Drive, like `g` then `i` for the Inbox; both are listed in the shortcuts overview (`?`) and next to **Open Calendar** and **Open Drive** in the command palette, and only while the module is on. Every module page, these two included, can also be opened from the command palette (Cmd+K or Ctrl+K, for example **Open Drive**); on a phone, choose **Command palette** in the list's **⋯** menu. **Booking** and **Money Watch** have no sidebar row of their own. While keyboard shortcuts are off, Cmd+K and Ctrl+K do nothing (the **⋯** menu still opens the palette), so the sidebar lists those two as well, with their counts, under **More**.
 
 ## Turning a module off
 

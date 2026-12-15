@@ -12,7 +12,8 @@ import { makeBundleDirectory } from "./support/bundle-directory.mjs";
  * redirect URIs (RFC 8252 §7.1) and which resource accepts which redirect, the authorization request choosing its
  * resource, PKCE and single-use codes, token expiry, refresh and revocation, the audience binding in both directions
  * (app tokens never reach `/mcp`, MCP tokens never reach JMAP), app grants that cover every readable mailbox, a
- * password change signing apps out, the app scopes enforced per JMAP method and object, and the route guard.
+ * password change signing apps out, the app scopes enforced per JMAP method and object, the route guard, and (B8) the
+ * Calendar and Drive scopes, where writing needs reading, with the `urn:kite:app` capability naming the modules.
  */
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const migrationsDir = join(root, "drizzle/migrations");
@@ -36,6 +37,9 @@ await build({
 			export { handleJmapRequest } from "./src/lib/jmap/handler.ts";
 			export { jmapMethodRefusal, jmapSendsAsConnected } from "./src/lib/jmap/app-scope-utils.ts";
 			export { setPasswordAndEndAccess } from "./src/lib/auth/session.ts";
+			export { appModulesSurface, appScopesReachModules, KITE_APP_CAPABILITY } from "./src/lib/jmap/module-utils.ts";
+			export { clearModuleStateCache } from "./src/lib/modules/state.ts";
+			export { appScopeOption, toggledAppScope, APP_SCOPE_READ_FOR_WRITE } from "./src/components/oauth/app-scope-utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "app-oauth-entry.ts",
@@ -66,7 +70,7 @@ const LOOPBACK = "http://127.0.0.1:43123/callback";
 // RFC 7636 Appendix B.
 const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-const ALL = ["mail:read", "mail:organize", "mail:send"];
+const ALL = ["mail:read", "mail:organize", "mail:send", "calendar:read", "calendar:write", "drive:read", "drive:write"];
 
 async function fixture(t) {
 	const database = new m.SqliteDatabase(":memory:");
@@ -275,6 +279,57 @@ test("the authorization request picks the app resource by its resource parameter
 	assert.equal(m.isAppScopeSet(["mail:send"]), false);
 	assert.equal(m.isAppScopeSet(["mail:read", "mcp:read"]), false);
 	assert.equal(m.isAppScopeSet([]), false);
+});
+
+test("writing to Calendar or Drive needs reading it too, on the server and on the consent screen alike", () => {
+	const client = { id: "mcpc_1", name: "Kite for Mac", redirectUris: [REDIRECT] };
+	const base = {
+		client_id: "mcpc_1",
+		redirect_uri: REDIRECT,
+		response_type: "code",
+		code_challenge: CHALLENGE,
+		code_challenge_method: "S256",
+		state: "xyz",
+		resource: APP,
+	};
+	const check = (scope) =>
+		m.checkAuthorizationRequest(new URLSearchParams({ ...base, scope }), client, APP, m.APP_OAUTH_SCOPES, "app");
+	for (const scope of ["mail:read calendar:write", "mail:read drive:write", "mail:read calendar:read drive:write"]) {
+		const refused = check(scope);
+		assert.equal(refused.kind, "redirect", scope);
+		assert.equal(refused.error, "invalid_scope", scope);
+		assert.equal(refused.state, "xyz", scope);
+	}
+	for (const scope of [
+		"mail:read calendar:read",
+		"mail:read calendar:read calendar:write",
+		"mail:read drive:read drive:write",
+	])
+		assert.equal(check(scope).kind, "ok", scope);
+	assert.equal(m.isAppScopeSet(["mail:read", "calendar:write"]), false);
+	assert.equal(m.isAppScopeSet(["mail:read", "drive:write"]), false);
+	assert.equal(m.isAppScopeSet(["mail:read", "drive:read", "drive:write"]), true);
+	assert.equal(m.isAppScopeSet(ALL), true);
+	assert.deepEqual(m.missingAppReadScope(["mail:read", "drive:write"]), ["drive:write", "drive:read"]);
+	assert.equal(m.missingAppReadScope(ALL), null);
+	// The consent screen keeps its own copy of the pairs, so its chunk never loads the OAuth server's code.
+	assert.deepEqual(m.APP_SCOPE_READ_FOR_WRITE, m.APP_OAUTH_READ_FOR_WRITE);
+	// Ticking a write scope ticks its read scope; clearing a read scope clears its write scope.
+	assert.deepEqual(m.toggledAppScope(["mail:read"], "calendar:write", true).sort(), [
+		"calendar:read",
+		"calendar:write",
+		"mail:read",
+	]);
+	assert.deepEqual(m.toggledAppScope(["mail:read", "drive:read", "drive:write"], "drive:read", false), ["mail:read"]);
+	assert.deepEqual(m.toggledAppScope(["mail:read", "drive:read", "drive:write"], "drive:write", false).sort(), [
+		"drive:read",
+		"mail:read",
+	]);
+	assert.deepEqual(m.toggledAppScope(["mail:read"], "mail:send", true), ["mail:read", "mail:send"]);
+	// Every app scope has words of its own on the consent screen and in Settings; drive:write names public links.
+	for (const scope of m.APP_OAUTH_SCOPES) assert.notEqual(m.appScopeOption(scope).label, scope, scope);
+	assert.match(m.appScopeOption("drive:write").description, /public links/);
+	assert.match(m.appScopeOption("calendar:write").description, /send mail/);
 });
 
 test("readAuthorization chooses the resource from the request, and refuses a resource that is neither", async (t) => {
@@ -600,11 +655,62 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 	).json();
 	assert.equal(session.username, "owner@example.com");
 	assert.equal(session.accounts["user-1"].isReadOnly, true);
+	// Reading mail alone gives an app no modules, and changing the calendar is no reason to call the mail writable.
+	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY], { modules: [] });
+	const planner = await signedIn(env, {
+		client: reader.client,
+		scopes: ["mail:read", "calendar:read", "calendar:write"],
+	});
+	const planning = await (
+		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, planner.tokens.access_token), env)
+	).json();
+	assert.equal(planning.accounts["user-1"].isReadOnly, true);
+	assert.deepEqual(planning.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar"] });
 	const writer = await signedIn(env, { client: reader.client });
 	const full = await (
 		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, writer.tokens.access_token), env)
 	).json();
 	assert.equal(full.accounts["user-1"].isReadOnly, false);
+	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar", "drive"] });
+	assert.deepEqual(full.accounts["user-1"].accountCapabilities[m.KITE_APP_CAPABILITY], {
+		modules: ["calendar", "drive"],
+	});
+	// A request may name the capability in `using`.
+	const using = await m.handleJmapRequest(
+		request(`${ISSUER}/jmap/api`, writer.tokens.access_token, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", m.KITE_APP_CAPABILITY],
+				methodCalls: [["Mailbox/get", { accountId: "user-1" }, "0"]],
+			}),
+		}),
+		env,
+	);
+	assert.equal(using.status, 200);
+	assert.equal((await using.json()).methodResponses[0][0], "Mailbox/get");
+});
+
+test("urn:kite:app names the modules that are on for the user and that the grant may read", async (t) => {
+	assert.deepEqual(m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities, {
+		[m.KITE_APP_CAPABILITY]: { modules: ["calendar", "drive"] },
+	});
+	assert.deepEqual(m.appModulesSurface(["drive"], ALL).capabilities[m.KITE_APP_CAPABILITY], { modules: ["drive"] });
+	assert.deepEqual(
+		m.appModulesSurface(["calendar", "drive"], ["mail:read", "drive:read"]).capabilities[m.KITE_APP_CAPABILITY],
+		{ modules: ["drive"] },
+	);
+	assert.deepEqual(m.appModulesSurface(["calendar", "drive"], ["mail:read"]).methods, {});
+	assert.equal(m.appScopesReachModules(["mail:read", "mail:send"]), false);
+	assert.equal(m.appScopesReachModules(["mail:read", "calendar:read"]), true);
+	// Off for the install: gone from the next session.
+	const { database, env } = await fixture(t);
+	m.clearModuleStateCache();
+	t.after(() => m.clearModuleStateCache());
+	const { tokens } = await signedIn(env);
+	database.db.exec("UPDATE module_settings SET enabled = 0 WHERE module_id = 'calendar'");
+	const session = await (await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, tokens.access_token), env)).json();
+	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY], { modules: ["drive"] });
 });
 
 test("JMAP: a read-only app reads its user's mail, but cannot move, write, send or upload", async (t) => {
@@ -806,14 +912,24 @@ async function eventStream(t, env, credential, ping = 10) {
 			t.mock.timers.tick(10_000);
 			return next();
 		},
-		/** Moves the clock and reads what came within a few turns of the event loop, else "nothing". */
-		after: async (ms) => {
+		/**
+		 * Moves the clock and reads what came within `wait` ms of real time, else "nothing". The re-check a tick starts
+		 * hashes the token and reads the database, which under coverage and a loaded runner takes more than a fixed
+		 * number of event loop turns, so the wait is measured on the real clock (only `Date` and the timers are mocked)
+		 * and ends as soon as the stream answers.
+		 */
+		after: async (ms, wait = 250) => {
 			t.mock.timers.tick(ms);
+			let answered = false;
+			const read = next().finally(() => {
+				answered = true;
+			});
 			const quiet = (async () => {
-				for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+				const until = performance.now() + wait;
+				while (!answered && performance.now() < until) await new Promise((resolve) => setImmediate(resolve));
 				return "nothing";
 			})();
-			return Promise.race([next(), quiet]);
+			return Promise.race([read, quiet]);
 		},
 	};
 }
@@ -844,7 +960,7 @@ test("the JMAP event stream ends within a minute once the app token behind it is
 	assert.match(await quiet.first(), /^event: state\n/);
 	await m.revokeToken(env, slow.tokens.refresh_token, client.id);
 	assert.equal(await quiet.after(50_000), "nothing", "no event and no check before a minute");
-	assert.equal(await quiet.after(10_000), null, "closed by the 60 s re-check, long before the next ping");
+	assert.equal(await quiet.after(10_000, 10_000), null, "closed by the 60 s re-check, long before the next ping");
 
 	// Expired: the access token's hour is over. Disabled account.
 	for (const end of [

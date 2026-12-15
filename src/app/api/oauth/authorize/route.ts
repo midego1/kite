@@ -134,7 +134,14 @@ export async function POST(request: Request) {
 			if (parsed.data.mailboxIds.length)
 				return NextResponse.json({ error: "Apps are not limited to mailboxes" }, { status: 400 });
 			if (!isAppScopeSet(scopes))
-				return NextResponse.json({ error: "Reading mail is part of every app sign-in" }, { status: 400 });
+				return NextResponse.json(
+					{
+						error: scopes.includes(APP_OAUTH_READ_SCOPE)
+							? "Changing calendar events or files needs permission to see them too"
+							: "Reading mail is part of every app sign-in",
+					},
+					{ status: 400 },
+				);
 		} else {
 			const disabled = await refuseDisabledKeyScopes(env, user, "mcp", scopes);
 			if (disabled) return disabled;

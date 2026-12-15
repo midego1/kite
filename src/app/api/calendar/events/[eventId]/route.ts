@@ -24,7 +24,7 @@ import { withModule } from "@/lib/modules/route-guard";
 
 export const PATCH = withModule<RouteParams>("calendar", async function PATCH(request, { params, checkAuth }) {
 	const env = getEnv();
-	const { user, key, error } = await checkAuth(authorizeCalendarRequest(env, request, "calendar:write"));
+	const { user, key, app, error } = await checkAuth(authorizeCalendarRequest(env, request, "calendar:write"));
 	if (error) return error;
 	const { eventId } = await params;
 	const occurrence = parseCalendarOccurrenceId(eventId);
@@ -60,7 +60,7 @@ export const PATCH = withModule<RouteParams>("calendar", async function PATCH(re
 		.filter((email) => /^\S+@\S+\.\S+$/.test(email));
 	// Invitations go out only from the event's mailbox, and only when the editor chose a From address.
 	const invitationMailbox = attendees.length && input.from ? existing.mailboxId : null;
-	if (invitationMailbox && !calendarKeyCanSendInvitations(key, invitationMailbox))
+	if (invitationMailbox && !calendarKeyCanSendInvitations({ key, app }, invitationMailbox))
 		return NextResponse.json(
 			{ error: "Sending invitations requires mail send permission for this mailbox" },
 			{ status: 403 },

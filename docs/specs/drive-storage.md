@@ -19,6 +19,8 @@ Goals (from `ROADMAP.md` Milestone 7):
 
 Non-goals for this milestone: file versioning, office-document editing, full-text search of file contents, desktop sync clients, a public Drive API (`/api/v1/drive`), and moving message bodies out of D1 (a spike only, see section 10.4).
 
+That stays true with Kite for Mac (B8 of `docs/macos-app/PLAN.md`): its token reaches the `/api/drive` routes through the app resource with the app scopes `drive:read` and `drive:write` ([Signing in to Kite from an app](../app-sign-in.md)), but there is still no `/api/v1/drive`, no API key scope and no OpenAPI for Drive. The routes stay internal and may change, because the server and the app ship from the same repository and change in the same pull request.
+
 ---
 
 ## 2. Current state in Kite (facts the design relies on)

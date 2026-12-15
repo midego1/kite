@@ -50,11 +50,16 @@ export async function requireSessionAdmin(
 }
 
 /**
- * Session auth, or a native app's OAuth access token holding `scope` (`authenticateAppToken`), for the short list of
- * routes an app may call besides JMAP (`APP_TOKEN_ROUTES` in `tests/route-auth.test.mjs`). An app token that is
- * invalid answers 401, one without `scope` 403, both with the app resource's `WWW-Authenticate` challenge (RFC 6750
- * §3.1, RFC 9728 §5.1). Anything else, cookie or session Bearer, is `requireSessionUser`. Use it only on routes that
- * change nothing: an app token never passes a session mutation's origin check because it never needs one.
+ * Session auth, or a native app's OAuth access token holding `scope` (`authenticateAppToken`): the one place a route
+ * reads an app token, for the routes an app may call besides JMAP (`APP_TOKEN_ROUTES` in `tests/route-auth.test.mjs`,
+ * which names the scope of every method). Calendar and Drive reach it through `authorizeCalendarRequest` and
+ * `requireDriveUser`. An app token that is invalid answers 401, one without `scope` 403, both with the app resource's
+ * `WWW-Authenticate` challenge (RFC 6750 §3.1, RFC 9728 §5.1). Anything else, cookie or session Bearer, is
+ * `requireSessionUser`. This helper does not check the session mutation origin. An unsafe request under `/api` (but
+ * `CSRF_EXEMPT_API_PREFIXES`) already passes the front door's origin check (`checkCsrf` in `worker.ts`, the same rule
+ * in `server/index.ts`), which lets a bearer token through since a browser never sends one by itself; Drive checks it
+ * again in `requireDriveUser`. A route elsewhere that changes something on a cookie session must call
+ * `hasValidSessionMutationOrigin` itself.
  */
 export async function requireSessionOrAppUser(env: CloudflareEnv, request: Request, scope: AppOAuthScope) {
 	const token = bearerAppToken(request);

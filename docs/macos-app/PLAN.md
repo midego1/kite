@@ -1,6 +1,6 @@
 # Kite voor macOS: het plan (Rust + GPUI)
 
-Status: **goedgekeurd op 15 december 2026** (alle adviezen; de besluiten staan in sectie 6). Er is nog niets gebouwd behalve twee wegwerp-spikes. Hiermee bouwen we versie 1. **Sectie 7 (Agenda en Drive in v1)** is later op 15 december toegevoegd, op verzoek van Michiel, en wacht nog op goedkeuring: de open keuzes staan in 6.2.
+Status: **goedgekeurd op 15 december 2026** (alle adviezen; de besluiten staan in sectie 6). Er is nog niets gebouwd behalve twee wegwerp-spikes. Hiermee bouwen we versie 1. **Sectie 7 (Agenda en Drive in v1)** is later op 15 december toegevoegd, op verzoek van Michiel, en dezelfde dag goedgekeurd: de besluiten 16 tot en met 22 staan in 6.1.
 
 Achtergrond: [RESEARCH.md](RESEARCH.md) (onderzoek van 7 december: Mailflare's Mac-app, de Kite-API, wat er aan de serverkant ontbreekt). Dat onderzoek adviseerde Swift. Na de A/B-test van beide spikes koos Michiel Rust + GPUI, voorlopig tot het beslismoment aan het eind van fase 2 (besluit 1). Dit plan gaat daarvan uit. Wat in het onderzoek over de server staat, is op `e99e26da` opnieuw nagelopen en klopt nog. Sectie 2 noemt de details.
 
@@ -17,7 +17,7 @@ De regels waar alles hieronder op terug te voeren is:
 - **Stack:** Rust, met GPUI (de UI-laag van Zed) vastgezet op een Zed-releasetag. Wat GPUI niet kan, doen we met de systeemonderdelen via `objc2`: HTML-mail (WKWebView), Keychain, meldingen, Dock-badge, Sparkle, Delen en Quick Look.
 - **Data:** de UI leest alleen uit een lokale SQLite-database (WAL + FTS5), net als in de spike. Een sync-engine op de achtergrond praat met Kite over **JMAP**. Acties gaan eerst lokaal en dan via een outbox naar de server.
 - **Server:** Kite heeft JMAP, maar mist vier dingen voor een snelle native client: aanmelden voor apps, een wijzigingslog (`Email/changes`), realtime met een app-token en zoeken via FTS5 in JMAP. Dat zijn vier kleine tot middelgrote Kite-PR's (sectie 2.6). Voor Agenda en Drive komen er drie bij: app-scopes voor beide modules, een wijzigingslog voor de agenda en een revisie voor Drive (B8 tot en met B10, sectie 7.2).
-- **v1:** één Kite-account met al zijn mailboxen. Lezen, triëren, zoeken, schrijven en offline werken, met een commandopalet (⌘K), in licht en donker glas, getekend, genotariseerd en bijgewerkt via Sparkle. Voorgesteld (sectie 7, besluit 16 nog open): ook **Agenda** (dag, week, maand, afspraken maken en wijzigen, offline lezen) en **Drive** (bladeren, Quick Look, uploaden, ordenen, delen), als tweede spoor naast de mailfasen. Lanes, AI, Screener, notities en snooze komen in v1.x.
+- **v1:** één Kite-account met al zijn mailboxen. Lezen, triëren, zoeken, schrijven en offline werken, met een commandopalet (⌘K), in licht en donker glas, getekend, genotariseerd en bijgewerkt via Sparkle. Ook **Agenda** (dag, week, maand, afspraken maken en wijzigen, offline lezen) en **Drive** (bladeren, Quick Look, uploaden, ordenen, delen), als tweede spoor naast de mailfasen (sectie 7). `macos-v1.0.0` wacht op beide (besluit 16). Lanes, AI, Screener, notities en snooze komen in v1.x.
 - **Plaats:** `apps/macos/` in deze repo, met een gedeelde Rust-kern in `apps/macos/crates/kite-core` die ook op Linux bouwt en test.
 - **Tijd:** ruwweg **12 tot 17 weken** tot v1 voor mail alleen, met de serverwerk-PR's parallel (sectie 5.4). Met Agenda en Drive als tweede spoor ongeveer **14 tot 21 weken**, als drie sporen parallel lopen en de reviews bijblijven, en anders tot 21 tot 30 weken (sectie 7.7).
 
@@ -198,7 +198,7 @@ Menu's en sneltoetsen zijn native in GPUI zelf, dus daar is geen glue voor nodig
 | **B9. Wijzigingen in de agenda, plus "alleen deze"** | Een wijzigingslog `calendar_changes` via triggers, `GET /api/calendar/changes`, ids van de client bij maken en splitsen (idempotent), één keer van een reeks wijzigen of verwijderen, en het realtime-event `module_changed` (7.2) | Agenda offline schrijven, "Alleen deze" en live | M tot L |
 | **B10. Drive-revisie** | Een revisieteller per gebruiker (eigenaar, shares op oude en nieuwe keten en subboom), 304 op lijsten, `limit` tot 500 en `module_changed` (7.2) | Drive live en goedkoop revalideren | S tot M |
 
-Voorstel (besluit 22, nog open): B3 naar voren halen, direct na B8, voor Agenda en Drive.
+Besluit 22: B3 komt naar voren, direct na B8, voor Agenda en Drive.
 
 Het risico op bijlagen: JMAP-blobdownloads slaan de risicocontrole van het web over. De app past dezelfde regels **lokaal** toe. De lijsten in `src/lib/email/attachment-risk.ts` zijn puur en worden naar Rust overgezet, met een test die de twee lijsten naast elkaar legt.
 
@@ -234,7 +234,7 @@ Het risico op bijlagen: JMAP-blobdownloads slaan de risicocontrole van het web o
 - **Uiterlijk:** licht en donker glas (volgt het systeem), Fira Sans en een stilstaande lucht.
 - **Distributie:** getekend, genotariseerd, met Sparkle-updates en een DMG.
 
-Voorgesteld voor v1 (sectie 7; of v1.0 erop wacht is besluit 16, nog open):
+Ook in v1 (sectie 7; v1.0 wacht erop, besluit 16):
 
 - **Agenda** (sectie 7): dag, week en maand plus Komend, afspraken en reeksen maken, wijzigen en verwijderen (ook door te slepen, en "alleen deze" met B9), uitnodigingen naar deelnemers, lokale herinneringen en offline lezen.
 - **Drive** (sectie 7): Mijn Drive, Recent, Gedeeld met mij en Prullenbak, Quick Look, downloaden, uploaden (hervatbaar, ook door te slepen vanuit Finder), nieuwe map, hernoemen, verplaatsen, prullenbak, delen en publieke links, en Bewaren in Drive vanuit een bijlage.
@@ -400,24 +400,24 @@ Grootte: S ≈ 1 week, M ≈ 2 tot 3 weken, L ≈ 4 weken. Uitgaande van één o
 |---|---|---|---|
 | **0. Spikes** (klaar) | GPUI- en Swift-spike, A/B op Michiels Mac, plan goedgekeurd op 15-12-2026 | – | Stack gekozen (GPUI, voorlopig tot het beslismoment in fase 2) |
 | **1. Fundament** | `apps/macos`-workspace, `kite-core`-store en schema uit de spike, `kite-glass` met tokens-generator en de eerste kit-onderdelen, `kite-mac` met WKWebView en Keychain, CI-lagen 1 en 2, bundle plus ad-hoc tekenen, opstartmeting met vooraf gecompileerde shaders, het actieregister (elke actie met naam, toets en context, één bron voor toetsen, menu's en palet). **Server: B1 en B4** | M | De lege app start in ≤ 150 ms. CI is groen |
-| **2a. Schil** | Aanmelden (B1), de sync-schil (een taak per domein, de outbox met `kind`), de rail met de vaste groep Agenda en Drive, en een host voor module-weergaven (7.7). **Server: B8, daarna B3 (voorstel, besluit 22)** | (deel van fase 2) | De app meldt zich aan en toont de rail |
+| **2a. Schil** | Aanmelden (B1), de sync-schil (een taak per domein, de outbox met `kind`), de rail met de vaste groep Agenda en Drive, en een host voor module-weergaven (7.7). **Server: B8, daarna B3 (besluit 22)** | (deel van fase 2) | De app meldt zich aan en toont de rail |
 | **2b. Lezen** | JMAP-client, eerste sync en de revisie-terugval, lijst en lezer en mappen, lokaal zoeken met de fix uit 4.3, `KiteTextField`, gelezen markeren, het commandopalet (⌘K) op het actieregister. **Beslismoment** | L (2a en 2b samen) | Michiel leest zijn mail er dagelijks in. Zoeken ≤ 30 ms p95. Anders: heroverwegen (1.3) |
 | **Agenda en Drive** (tweede spoor, 7.7) | Na 2a, naast 2b tot en met 4: A1 Agenda lezen, D1 Drive bladeren, A2 Agenda schrijven, D2 Drive schrijven, S1 Bewaren in Drive (in het mailspoor, na fase 4). **Server: B9, B10 en de web-PR** | 4 × M + S | Michiel plant zijn week en beheert zijn bestanden in de app. De budgetten van 7.6 zijn groen |
 | **3. Triëren en live** | Outbox, alle acties, ongedaan maken, realtime (B3), `/changes` (B2; in de planning met drie sporen pas in fase 4, 7.7), meldingen, Dock-badge, offline. CI-laag 3 (de bench-Mac). **Server: B5 begint** (loopt door in fase 4) | M | Michiel triëert de hele dag zonder het web. Nieuwe mail ≤ 2 s |
 | **4. Schrijven** | De composer in een WKWebView, concepten, bijlagen, identiteiten, versturen met ongedaan maken, teruggekaatste adressen | M tot L | Een week lang al zijn mail vanuit de app versturen |
-| **5. v1** | Donker glas, Sparkle, tekenen en notariseren, release-workflow, VoiceOver-ronde (ook Agenda en Drive), alle budgetten groen op de bench-Mac, twee weken dogfooden | M (een week langer met Agenda en Drive) | `macos-v1.0.0`, met Agenda en Drive als besluit 16 zo uitvalt |
+| **5. v1** | Donker glas, Sparkle, tekenen en notariseren, release-workflow, VoiceOver-ronde (ook Agenda en Drive), alle budgetten groen op de bench-Mac, twee weken dogfooden | M (een week langer met Agenda en Drive) | `macos-v1.0.0`, met Agenda en Drive (besluit 16) |
 | **v1.x** | Lanes, bewegende lucht, Nederlands, snooze, Screener en notities (op B5; de waarschuwingen al in v1 als B5 op tijd is), samenvattingen via de server, meer accounts, Spotlight, Handoff. Voor Agenda en Drive: van de app naar Finder slepen, een gewijzigd bestand terugzetten, bestanden offline bewaren, uitnodigingen beantwoorden (met de assistent) | doorlopend | |
 | Later | iOS: eerst `gpui_ios` beoordelen, anders SwiftUI op dezelfde `kite-core` via UniFFI. Push via een relay (B7) | | |
 
 Totaal tot v1: ongeveer **12 tot 17 weken** (de som van fase 1 tot en met 5) voor mail alleen. Serverwerk: B1 (M), B2 (M), B3 (S) en B4 (S), samen 6 tot 8 weken, parallel aan fase 1 tot en met 3, plus B5 (M, 2 tot 3 weken) tijdens fase 3 en 4: in totaal 8 tot 11 weken. B5 houdt v1 niet op: is hij niet gemerged voor fase 5 begint, dan schuiven de waarschuwingen naar v1.1.
 
-Agenda en Drive lopen als tweede spoor mee. Met drie sporen tegelijk (mail-app, Agenda en Drive, server en web) en reviews die bijblijven komt v1 op **14 tot 21 weken**; na elkaar is het ergste geval 21 tot 30 weken, en 28 tot 40 als ook het extra serverwerk na elkaar moet. 7.7 rekent het uit. Hun server- en webwerk (B8, B9, B10 en de web-PR voor besluit 20) is 7 tot 10 weken. B3 telt al mee hierboven en komt alleen eerder (besluit 22, voorstel).
+Agenda en Drive lopen als tweede spoor mee. Met drie sporen tegelijk (mail-app, Agenda en Drive, server en web) en reviews die bijblijven komt v1 op **14 tot 21 weken**; na elkaar is het ergste geval 21 tot 30 weken, en 28 tot 40 als ook het extra serverwerk na elkaar moet. 7.7 rekent het uit. Hun server- en webwerk (B8, B9, B10 en de web-PR voor besluit 20) is 7 tot 10 weken. B3 telt al mee hierboven en komt alleen eerder (besluit 22).
 
 ---
 
 ## 6. Besluiten
 
-Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorgesteld ("Ja, alle adviezen"), en voegde het commandopalet aan v1 toe (besluit 15). Dit zijn de besluiten, allemaal van die datum.
+Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorgesteld ("Ja, alle adviezen"), en voegde het commandopalet aan v1 toe (besluit 15). Later die dag keurde hij ook de adviezen voor Agenda en Drive goed (besluiten 16 tot en met 22, weer "Ja, alle adviezen"). Dit zijn de besluiten, allemaal van die datum.
 
 ### 6.1 Goedgekeurd op 15 december 2026
 
@@ -438,15 +438,6 @@ Michiel keurde het plan goed op **15 december 2026**, met elk advies zoals voorg
 | 13 | Lanes in v1? | **Nee, in v1.1.** De lijstweergave eerst |
 | 14 | Eigen versienummers en releasenotes voor de app? | **Ja:** `macos-vX.Y.Z` en `apps/macos/CHANGELOG.md`, los van de webrelease, met een Beta-kanaal dat Michiel draait |
 | 15 | Het commandopalet in v1? (toegevoegd door Michiel) | **Ja, in v1**, niet in v1.x: ⌘K, elke actie bereikbaar en doorzoekbaar, met zijn toets erbij. Het actieregister in fase 1, het palet in fase 2 |
-
-Nog open: het beslismoment van besluit 1, aan het eind van fase 2, en de keuzes voor Agenda en Drive hieronder (6.2).
-
-### 6.2 Open: Agenda en Drive (voorgesteld op 15 december 2026)
-
-Michiel besloot op 15 december dat Agenda en Drive in de Mac-app komen (sectie 7). Wat nog gekozen moet worden, met het advies:
-
-| # | Vraag | Advies |
-|---|---|---|
 | 16 | Wacht `macos-v1.0.0` op Agenda en Drive? | **Ja.** Ze horen bij v1 (3.1), en Beta krijgt elke stap zodra hij klaar is (7.7). Er komt dus geen losse v1.0 met alleen mail; wie Beta draait, heeft elk onderdeel zodra het er is |
 | 17 | Drive: bladeren met een cache, of een volledige sync-map in Finder (File Provider)? | **Bladeren met een cache in v1** (7.3). Een File Provider-extensie (Kite in de zijbalk van Finder, bestanden die vanzelf synchroniseren) is een aparte appex met sandbox, een wijzigingslog op de server en conflictafhandeling, ongeveer L op de app en M op de server, en Drive's spec sluit synchronisatieclients nu uit. Zo nodig in v1.x, als eigen plan |
 | 18 | Agenda-delta's: een wijzigingslog op de server (B9), of altijd het hele venster opnieuw ophalen? | **B9.** Het venster opnieuw ophalen werkt vanaf dag één en blijft de terugval, maar het kost bij elke wijziging honderden kilobytes, en zonder ids van de client kan de outbox een afspraak niet veilig opnieuw versturen. Dan zou offline schrijven niet kunnen. "Alleen deze" zit ook in B9: zonder B9 biedt de app bij een reeks alleen "Deze en volgende" en "Alle" |
@@ -455,11 +446,13 @@ Michiel besloot op 15 december dat Agenda en Drive in de Mac-app komen (sectie 7
 | 21 | Herinneringen voor afspraken? | **Ja, lokaal in de app**, standaard 10 minuten van tevoren, in te stellen en uit te zetten. De server kent geen alarmen. Herinneringen op de server (ook voor het web en de telefoon) zijn een eigen, latere Kite-PR |
 | 22 | B3 (realtime met een app-token) naar voren halen? | **Ja, direct na B8** in plaats van in fase 3. Het is klein (S), en zonder B3 zien Agenda en Drive een wijziging van een ander apparaat pas bij de volgende 60-secondenronde. De mail profiteert er ook van |
 
+Nog open: het beslismoment van besluit 1, aan het eind van fase 2.
+
 ---
 
 ## 7. Agenda en Drive in de Mac-app
 
-Toegevoegd op 15 december 2026. Michiel wil de Mac-app af en compleet, "vooral calendar en drive". Daarom gaan Agenda en Drive van "Expliciet niet in v1" naar v1 (3.1). Andere modules (Money Watch, Booking, sjablonen, import) blijven buiten v1. Dit hoofdstuk zegt wat de server al heeft, wat erbij moet (B8 tot en met B10), hoe de app synchroniseert en eruitziet, en in welke volgorde het komt. De keuzes die nog open zijn, staan in 6.2.
+Toegevoegd op 15 december 2026. Michiel wil de Mac-app af en compleet, "vooral calendar en drive". Daarom gaan Agenda en Drive van "Expliciet niet in v1" naar v1 (3.1). Andere modules (Money Watch, Booking, sjablonen, import) blijven buiten v1. Dit hoofdstuk zegt wat de server al heeft, wat erbij moet (B8 tot en met B10), hoe de app synchroniseert en eruitziet, en in welke volgorde het komt. De keuzes die daarbij hoorden, zijn besluiten 16 tot en met 22 (6.1).
 
 ### 7.1 Wat de server nu heeft
 
@@ -526,7 +519,9 @@ Drie normale Kite-PR's, met tests, docs en een `changelog.d`-fragment, net als B
   - **Splitsen.** Een split (`effectiveFrom`) neemt een `newId` aan voor de nieuwe reeks, met dezelfde regels.
   - **Het client-id eerst.** Een `PATCH` met een `id` of `newId` kijkt eerst of dat id al bestaat voor deze gebruiker. Zo ja, dan antwoordt de server met het eerdere resultaat, vóór elke andere controle. Dat is nodig, want na een gelukte split heeft de oude reeks `repeatUntil = effectiveFrom`, en dan zou een replay op de bestaande controle 404 krijgen ("Occurrence not found" of "No future occurrences remain").
   - **Eén batch.** De twee schrijfacties van een split of een losse keer (de nieuwe rij en de oude reeks) gaan in één batch. Een replay ziet dus nooit een half gelukte split. Nu zijn het twee losse statements.
-  - **Verwijderen.** Een `DELETE` uit de outbox die 404 krijgt, telt als gelukt: de afspraak of het afgekapte deel is er al niet meer.
+  - **Verwijderen.** Een kale 404 zegt niets over de afspraak zelf: `withModule` antwoordt dezelfde 404 als Agenda uit staat, en de modulestand staat per isolate 30 seconden in een cache, dus een JMAP-sessie die Agenda nog noemt kan van een andere isolate komen dan de 404. Een `DELETE` uit de outbox verdwijnt daarom alleen op een antwoord over de afspraak zelf:
+    - B9 geeft de 404's van de route een code: `EVENT_NOT_FOUND` (de afspraak bestaat niet of niet meer voor deze gebruiker) en `OCCURRENCE_GONE` (de keer of het afgekapte deel is er al niet meer). De module-guard antwoordt eerder en zonder code, dus een 404 met zo'n code komt altijd van de route. Die telt als gelukt.
+    - Een 404 zonder code (Agenda uit, of een server van vóór B9) laat de wijziging in de outbox staan. De app leest dan de JMAP-sessie opnieuw: staat Agenda niet meer in `urn:kite:app`, dan verbergt hij de module; staat hij er nog in, dan probeert hij het later opnieuw.
   - **Antwoorden.** `PATCH` en `DELETE` antwoorden voortaan met de rijen die ze schreven of verwijderden, naast `ok: true`, zodat het web blijft werken.
   - **Uitnodigingen na een crash.** Uitnodigingen gaan weg ná het schrijven. Mislukt het versturen of valt de server daartussen weg, dan stuurt een replay ze niet alsnog, omdat de rij al bestaat. Dat accepteren we voor v1: per deelnemer bijhouden wat er verstuurd is, kost een tabel en eigen herhaallogica voor een zeldzaam geval. Bij een antwoord met `replayed: true` voor een afspraak met deelnemers toont de app "Uitnodigingen zijn misschien niet verstuurd", met de knop **Opnieuw sturen** (een `PATCH` die de uitnodiging opnieuw verstuurt).
 - **"Alleen deze" (een losse keer van een reeks).** Nu kan een `PATCH` of `DELETE` met een occurrence-id alleen "deze en volgende": de reeks wordt daar afgekapt. `excluded_occurrences` wordt alleen gezet door `moveOccurrenceToPast`, en dat neemt alleen tijden in het verleden aan. B9 maakt daar één algemene bewerking van:
@@ -559,7 +554,7 @@ Drie normale Kite-PR's, met tests, docs en een `changelog.d`-fragment, net als B
 - **Geen wijzigingslog voor Drive**, omdat de app Drive niet spiegelt (7.3). Hij revalideert alleen wat hij laat zien, en daar is een teller genoeg voor.
 - **Grootte:** S tot M in plaats van S, door de ketens en de subboom, de naamwijziging en de test op schrijvers.
 
-Live bijwerken van beide modules hangt ook af van **B3** (realtime met een app-token). Daarom stellen we voor om B3 direct na B8 te doen in plaats van in fase 3 (besluit 22, nog open). Tot B3 er is, revalideert de app:
+Live bijwerken van beide modules hangt ook af van **B3** (realtime met een app-token). Daarom komt B3 direct na B8 in plaats van in fase 3 (besluit 22). Tot B3 er is, revalideert de app:
 - als het venster focus krijgt;
 - als de module geopend wordt;
 - elke 60 s zolang de module zichtbaar is.
@@ -606,7 +601,7 @@ Drive's spec sluit synchronisatieclients voor de desktop uit (`docs/specs/drive-
   - De directe modus (presigned) wordt gebruikt als de server `direct` antwoordt.
   - Na een herstart hervat de app via `drive_transfer`, binnen het venster van 3 dagen van de server. De fingerprint is `mtime:size`, zoals op het web.
   - **Een verloren antwoord op "voltooien".** De server ruimt de upload op voordat hij antwoordt, dus een tweede `complete` of een deel voor dezelfde upload krijgt 404. Een nieuwe upload van hetzelfde bestand zou dan een tweede bestand maken. Krijgt de app een 404 voor een upload-id uit `drive_transfer`, dan leest hij daarom eerst `GET /api/drive/items/<id>` (het upload-id is het id van het Drive-item):
-    - Is dat een bestand met status klaar en dezelfde grootte, dan is de upload gelukt. De app markeert de overdracht één keer als klaar.
+    - Antwoordt dat 200 met een bestand (`kind` `file`) van dezelfde grootte, dan is de upload gelukt. De app markeert de overdracht één keer als klaar.
     - Is het item weg, dan begint de app pas daarna een nieuwe upload.
   - Bestanden van Finder worden niet aangeraakt: de app leest ze alleen.
 - **Downloaden:** met Range, zodat een download hervat. Bij een 302 naar een presigned URL volgt de app hem **zonder** `Authorization`-header, want de store is een andere host.
@@ -685,7 +680,7 @@ Fase 2 splitsen we in **2a** (aanmelden, de sync-schil en de rail) en **2b** (JM
 | Stap | Wat | Hangt af van | Grootte |
 |---|---|---|---|
 | **B8** | App-scopes voor Agenda en Drive (7.2) | B1 en #603 (beide gemerged) | M (2 tot 3 weken) |
-| **B3** | Realtime met een app-token, naar voren gehaald (besluit 22, voorstel) | B1 | S (1 week) |
+| **B3** | Realtime met een app-token, naar voren gehaald (besluit 22) | B1 | S (1 week) |
 | **B9** | Agenda-wijzigingen, idempotent schrijven, "alleen deze", `module_changed` | B8 | M tot L (3 tot 4 weken) |
 | **B10** | Drive-revisie, 304 en `limit` | B8 | S tot M (1 tot 2 weken) |
 | **Web-PR** | Het webraster tekent reeksen in de tijdzone van de afspraak (besluit 20), plus `g c` en `g f` op het web | – | S (1 week) |

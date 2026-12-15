@@ -52,7 +52,15 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 		scopes_supported: string[];
 	};
 	expect(resourceMetadata.resource).toMatch(/\/app$/);
-	expect(resourceMetadata.scopes_supported).toEqual(["mail:read", "mail:organize", "mail:send"]);
+	expect(resourceMetadata.scopes_supported).toEqual([
+		"mail:read",
+		"mail:organize",
+		"mail:send",
+		"calendar:read",
+		"calendar:write",
+		"drive:read",
+		"drive:write",
+	]);
 	const server = (await (await client.get("/.well-known/oauth-authorization-server")).json()) as {
 		issuer: string;
 		scopes_supported: string[];
@@ -90,6 +98,23 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	asMcp.delete("resource");
 	await page.goto(`/oauth/authorize?${asMcp}`);
 	await expect(page.getByRole("heading", { name: "This app cannot connect" })).toBeVisible();
+
+	// Calendar and Drive: changing needs seeing, so ticking one ticks the other and clearing seeing clears changing.
+	const everything = new URLSearchParams(authorize);
+	everything.set("scope", "mail:read calendar:read calendar:write drive:read drive:write");
+	await page.goto(`/oauth/authorize?${everything}`);
+	const seeCalendar = page.getByRole("checkbox", { name: /^See your calendar/ });
+	const changeCalendar = page.getByRole("checkbox", { name: /^Change your calendar/ });
+	const seeFiles = page.getByRole("checkbox", { name: /^See your files/ });
+	const changeFiles = page.getByRole("checkbox", { name: /^Add, change and share files/ });
+	for (const box of [seeCalendar, changeCalendar, seeFiles, changeFiles]) await expect(box).toBeChecked();
+	await expect(page.getByText(/make public links/)).toBeVisible();
+	await seeCalendar.click();
+	await expect(changeCalendar).not.toBeChecked();
+	await changeCalendar.click();
+	await expect(seeCalendar).toBeChecked();
+	await changeFiles.click();
+	await expect(seeFiles).toBeChecked();
 
 	// The app consent screen: no mailbox choice, reading always included, what the app asked for ticked.
 	await page.goto(`/oauth/authorize?${authorize}`);
@@ -163,11 +188,14 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	// JMAP with the app token: the session, a query, and a send refused because sending was not approved.
 	const session = await client.get("/jmap/session", { headers: bearer(tokens.access_token) });
 	expect(session.status(), await session.text()).toBe(200);
-	const { username, primaryAccounts } = (await session.json()) as {
+	const { username, primaryAccounts, capabilities } = (await session.json()) as {
+		capabilities: Record<string, unknown>;
 		username: string;
 		primaryAccounts: Record<string, string>;
 	};
 	expect(username).toBe(ADMIN.email);
+	// Without a Calendar or Drive scope the app is told it may reach neither.
+	expect(capabilities["urn:kite:app"]).toEqual({ modules: [] });
 	const accountId = primaryAccounts["urn:ietf:params:jmap:mail"];
 	const result = (await (
 		await jmap(tokens.access_token, [

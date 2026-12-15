@@ -69,7 +69,13 @@ function uploadAnswer(row: DriveRow, uploaded: number[], resumed: boolean, mode:
 	return ok({ id: row.id, mode, partSize, parts: partCount(row.size, partSize), uploaded, resumed });
 }
 
-/** Turns a reserved row into a stored file and answers with it. */
+/** The row of an upload still in progress, the only state complete and cancel may take it from. */
+const stillUploading = (id: string) => and(eq(driveItems.id, id), eq(driveItems.status, "uploading"));
+
+/**
+ * Turns a reserved row into a stored file and answers with it. Only a row still uploading turns into a file: a cancel
+ * that removed it while the parts were being joined wins, and the object just stored goes with it.
+ */
 async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, size: number): Promise<DriveAnswer> {
 	const db = getDb(env);
 	const done = {
@@ -81,7 +87,11 @@ async function finishRow(env: CloudflareEnv, user: DriveUser, row: DriveRow, siz
 		uploadExpiresAt: null,
 		updatedAt: new Date(),
 	};
-	await db.update(driveItems).set(done).where(eq(driveItems.id, row.id));
+	const finished = await db.update(driveItems).set(done).where(stillUploading(row.id)).returning({ id: driveItems.id });
+	if (!finished.length) {
+		await (await bucketOfItem(env, row))?.delete(row.objectKey!);
+		return fail(409, "The upload was cancelled");
+	}
 	await db.delete(driveUploadParts).where(eq(driveUploadParts.itemId, row.id));
 	const [item] = await toDriveItemDtos(db, [{ ...row, ...done }], () => (row.ownerId === user.id ? "owner" : "edit"));
 	return ok({ item, complete: true });
@@ -232,10 +242,14 @@ export async function presignUploadParts(
 	return ok({ urls, expiresIn: DRIVE_PART_URL_SECONDS });
 }
 
-/** Removes an upload's row (its parts cascade) and what was sent. */
-async function discardUpload(env: CloudflareEnv, item: DriveRow): Promise<void> {
+/**
+ * Removes an upload's row (its parts cascade) and what was sent, and says whether it did: an upload that a complete
+ * finished meanwhile is a file now and stays (aborting a finished multipart upload leaves its object alone).
+ */
+async function discardUpload(env: CloudflareEnv, item: DriveRow): Promise<boolean> {
 	await (await multipartFor(env, item))?.abort().catch(() => undefined);
-	await getDb(env).delete(driveItems).where(eq(driveItems.id, item.id));
+	const removed = await getDb(env).delete(driveItems).where(stillUploading(item.id)).returning({ id: driveItems.id });
+	return removed.length > 0;
 }
 
 /** `POST /api/drive/uploads/[id]/complete`: joins the recorded parts and checks the stored size. */
@@ -270,6 +284,6 @@ export async function completeUpload(env: CloudflareEnv, user: DriveUser, id: st
 export async function abortUpload(env: CloudflareEnv, user: DriveUser, id: string): Promise<DriveAnswer> {
 	const item = await loadUpload(env, user, id);
 	if (!item) return notFound();
-	await discardUpload(env, item);
+	if (!(await discardUpload(env, item))) return fail(409, "This upload has already finished");
 	return ok({ ok: true });
 }

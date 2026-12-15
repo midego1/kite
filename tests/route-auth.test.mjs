@@ -118,7 +118,10 @@ function startsRegex(source, index) {
 
 const blank = (text) => text.replace(/[^\n]/g, " ");
 
-/** `source` with its comments (and, with `strings`, its string and regex literals) blanked, every offset kept. */
+/**
+ * `source` with its comments (and, with `strings`, its string and regex literals, but a template literal with a
+ * placeholder, whose code may call anything) blanked, every offset kept.
+ */
 function codeOnly(source, { strings = false } = {}) {
 	let out = "";
 	let index = 0;
@@ -137,7 +140,8 @@ function codeOnly(source, { strings = false } = {}) {
 			comment = true;
 		} else if (char === "/" && startsRegex(source, index)) end = regexEnd(source, index);
 		const text = source.slice(index, end);
-		out += comment || (strings && end - index > 1) ? blank(text) : text;
+		const literal = strings && end - index > 1 && !(char === "`" && text.includes("${"));
+		out += comment || literal ? blank(text) : text;
 		index = end;
 	}
 	return out;
@@ -199,11 +203,13 @@ function literalScope(text) {
  * are skipped, but one that renames a guard is a problem, and so is a guard defined anywhere but its own module.
  */
 function guardCalls(source, names = APP_GUARDS) {
+	// Names are found with string contents blanked (a log line may name a guard), arguments read with them kept.
 	const code = codeOnly(source);
+	const bare = codeOnly(source, { strings: true });
 	const calls = [];
 	const imports = [...code.matchAll(/^import\b[^;]*?from\s*["'][^"']+["'];?/gm)];
 	const inImport = (index) => imports.some((match) => index >= match.index && index < match.index + match[0].length);
-	for (const match of code.matchAll(new RegExp(`(?<![.\\w$])(${names.join("|")})(?![\\w$])`, "g"))) {
+	for (const match of bare.matchAll(new RegExp(`(?<![.\\w$])(${names.join("|")})(?![\\w$])`, "g"))) {
 		const guard = match[1];
 		const after = code.slice(match.index + guard.length);
 		if (inImport(match.index)) {
@@ -375,6 +381,11 @@ test("guardCalls finds a guard by name, however the call is written", () => {
 	// Brackets and commas inside strings do not end an argument.
 	assert.deepEqual(shape('requireSessionOrAppUser(env, new Request("https://x/(a,b)"), "mail:read")'), [
 		{ guard: "requireSessionOrAppUser", app: true, scope: "mail:read", problem: null },
+	]);
+	// A guard named in a string is no use of it, but a call inside a template placeholder is.
+	assert.deepEqual(shape("console.debug(\"requireDriveUser returned\", 'authorizeCalendarRequest');"), []);
+	assert.deepEqual(shape('const note = `${await requireDriveUser(request, { scope: "drive:read" })}`;'), [
+		{ guard: "requireDriveUser", app: true, scope: "drive:read", problem: null },
 	]);
 	// Comments are not code, and a URL in a string or a regex is not a comment.
 	assert.deepEqual(

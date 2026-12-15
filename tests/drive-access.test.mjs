@@ -404,6 +404,73 @@ test("empty files are stored at once; quota and the in-progress cap refuse new u
 	assert.equal(await getDriveItem(getDb(env), started.body.id), null);
 });
 
+test("a cancel and a complete of the same upload have one winner", async (t) => {
+	const { env } = await setup(t);
+	const bytes = new TextEncoder().encode("abc");
+	const uploaded = async (name) => {
+		const started = await run(env, () => startUpload(env, OWNER, { name, size: 3, contentType: "text/plain" }));
+		const request = new Request("https://kite.test/", {
+			method: "PUT",
+			body: bytes,
+			headers: { "content-length": "3" },
+			duplex: "half",
+		});
+		assert.equal((await run(env, () => putUploadPart(env, OWNER, started.body.id, 1, request))).status, 200);
+		return started.body.id;
+	};
+	// Each call reads the row while it is still uploading; `during` runs the other call just before or just after the
+	// provider step (joining the parts, aborting the upload).
+	const resume = env.BUCKET.resumeMultipartUpload.bind(env.BUCKET);
+	let during = null;
+	env.BUCKET.resumeMultipartUpload = (key, uploadId) => {
+		const upload = resume(key, uploadId);
+		const step =
+			(name) =>
+			async (...args) => {
+				const other = during;
+				during = null;
+				if (other?.before) await other.before();
+				const result = await upload[name](...args);
+				if (other?.after) await other.after();
+				return result;
+			};
+		return { ...upload, uploadPart: upload.uploadPart.bind(upload), complete: step("complete"), abort: step("abort") };
+	};
+	const cancel = (id) => async () => assert.equal((await run(env, () => abortUpload(env, OWNER, id))).status, 200);
+
+	// The cancel lands before the parts are joined: the complete fails and nothing is left.
+	const early = await uploaded("early.txt");
+	during = { before: cancel(early) };
+	assert.equal((await run(env, () => completeUpload(env, OWNER, early))).status, 409);
+	assert.equal(await getDriveItem(getDb(env), early), null);
+
+	// The cancel lands once the parts are joined, before the row is a file: the complete answers 409 and leaves no file
+	// and no object.
+	const cancelled = await uploaded("cancelled.txt");
+	during = { after: cancel(cancelled) };
+	const late = await run(env, () => completeUpload(env, OWNER, cancelled));
+	assert.equal(late.status, 409);
+	assert.match(late.body.error, /cancelled/);
+	assert.equal(await getDriveItem(getDb(env), cancelled), null);
+	assert.equal(await env.BUCKET.get(`drive/${cancelled}`), null);
+
+	// The complete lands while the cancel aborts: the file stays, and the cancel says it came too late.
+	const finished = await uploaded("finished.txt");
+	let completed = null;
+	during = {
+		before: async () => {
+			completed = await run(env, () => completeUpload(env, OWNER, finished));
+		},
+	};
+	const tooLate = await run(env, () => abortUpload(env, OWNER, finished));
+	assert.equal(completed.status, 200);
+	assert.equal(tooLate.status, 409);
+	assert.match(tooLate.body.error, /already finished/);
+	const item = await getDriveItem(getDb(env), finished);
+	assert.equal(item.status, "ready");
+	assert.equal(await (await env.BUCKET.get(item.objectKey)).text(), "abc");
+});
+
 test("the daily job purges trash past retention with its files and aborts stale uploads", async (t) => {
 	const { db, env } = await setup(t);
 	const now = new Date("2026-06-01T00:00:00Z");

@@ -263,8 +263,12 @@ laid out from the events held around them, 2 ms at p95; reading them from the ca
 information row `calendar_read`) and `calendar_delta_apply` (200 changed events written as the sync task writes a
 page of the change log and the view reading and laying out its period again, 20 ms at p95) and
 `calendar_remote_change` (a change made on another device: from the realtime word to the change laid out, through the
-Agenda's own sync task over an in-process server, 2 s). `calendar_delta_apply` takes 40 samples a round, so its p95
-rests on more than one or two of them. `calendar_remote_change` runs in one process and cannot miss its budget: it
+Agenda's own sync task over an in-process server, 2 s). The two writes, `delta_apply` and `calendar_delta_apply`,
+run in rounds spread over the run (20 and 40 samples a round), and their budgets look at the median of the rounds'
+p95s: a CI runner's disk stalls now and then for a stretch, long enough to cover several samples taken back to back,
+which used to fail the gate one run in five without anything being slower. A stall now decides one round at most,
+while a real slowdown moves every round. When a round is over its budget, the run prints its slowest samples with
+their detail (`write_ms` tells a stalled disk from a slow layout). `calendar_remote_change` runs in one process and cannot miss its budget: it
 measures the app's part only, and the real path's network, server and realtime hub are not measured.
 
 ## CI

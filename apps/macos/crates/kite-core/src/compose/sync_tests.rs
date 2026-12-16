@@ -1,6 +1,8 @@
 //! The compose task against a fake Kite that keeps drafts in memory and answers `Email/query` by Message-ID,
 //! `Email/set` (with `#destroy` back-references), `Email/get`, `Identity/get`, `EmailSubmission/set` (which sends at
 //! once and removes the draft, refusing bounced recipients not confirmed) and `GET /api/suppressions`, as Kite does.
+//! Its `Email/set` runs a destroy whether or not the create beside it worked, as Kite does, which is why the task never
+//! sends the two together.
 
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +41,8 @@ struct Kite {
 	lose_answer: bool,
 	/// The next request is lost before it arrives.
 	drop_request: bool,
+	/// The next request that destroys something is lost before it arrives.
+	drop_destroy: bool,
 	/// Runs while the next request is out, before Kite answers it.
 	during: Option<Box<dyn FnOnce() + Send>>,
 	/// The next request finds no connection (nothing reaches Kite).
@@ -211,6 +215,10 @@ impl World {
 				return Err(HttpError::Network("offline".into()));
 			}
 			if std::mem::take(&mut kite.drop_request) {
+				return Err(HttpError::Timeout("no answer".into()));
+			}
+			let destroys = body["methodCalls"].as_array().unwrap().iter().any(|call| call[1].get("destroy").is_some());
+			if destroys && std::mem::take(&mut kite.drop_destroy) {
 				return Err(HttpError::Timeout("no answer".into()));
 			}
 			if let Some(during) = kite.during.take() {
@@ -392,9 +400,12 @@ fn a_draft_is_saved_after_a_pause_and_each_save_replaces_the_last() {
 		(copies[0].id.as_str(), copies[0].email["bodyValues"]["text"]["value"].as_str()),
 		("srv-2", Some("Second"))
 	);
-	let request = &world.kite.lock().unwrap().requests[1];
-	assert_eq!(request["methodCalls"][0][0], "Email/query", "one request: find the copies, then replace them");
-	assert_eq!(request["methodCalls"][1][1]["#destroy"]["resultOf"], "q");
+	let requests = world.kite.lock().unwrap().requests.clone();
+	assert_eq!(requests.len(), 3, "one request for the first save, two for the second");
+	let save = requests[1]["methodCalls"].as_array().unwrap();
+	assert_eq!((save[0][0].as_str(), save[1][0].as_str()), (Some("Email/query"), Some("Email/set")));
+	assert!(save[1][1].get("destroy").is_none() && save[1][1].get("#destroy").is_none(), "nothing destroyed yet");
+	assert_eq!(requests[2]["methodCalls"][0], json!(["Email/set", { "accountId": "u1", "destroy": ["srv-1"] }, "x"]));
 	assert_eq!(world.notices().last().unwrap(), &json!({ "draft": draft.id, "saved": 2 }));
 }
 
@@ -432,7 +443,94 @@ fn an_older_kite_replaces_the_last_copy_by_its_id() {
 	world.settle();
 	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["srv-2"]);
 	let requests = world.kite.lock().unwrap().requests.clone();
-	assert_eq!(requests[1]["methodCalls"][1], json!(["Email/set", { "accountId": "u1", "destroy": ["srv-1"] }, "x"]));
+	assert_eq!(requests[1]["methodCalls"].as_array().unwrap().len(), 1, "the create alone");
+	assert_eq!(requests[2]["methodCalls"][0], json!(["Email/set", { "accountId": "u1", "destroy": ["srv-1"] }, "x"]));
+}
+
+/// Kite refuses a new version of a draft it already holds: the version before stays on Kite (nothing is destroyed
+/// before the new one exists), and the text here.
+#[test]
+fn a_refused_version_keeps_the_one_before_on_kite() {
+	let mut world = World::new("refused-version", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.kite.lock().unwrap().refuse = Some(json!({ "type": "tooLarge" }));
+	world.type_text(&draft, "Second");
+	world.now += save_after();
+	world.settle();
+	let copies = world.copies();
+	assert_eq!(copies.len(), 1);
+	assert_eq!(copies[0].email["bodyValues"]["text"]["value"], "First", "the version before is kept");
+	let kept = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((kept.text.as_str(), kept.unsaved()), ("Second", true));
+	assert_eq!(kept.error.as_deref(), Some("The draft is too large."));
+}
+
+/// A taken-over message of Kite's Drafts is not destroyed when the first save is refused.
+#[test]
+fn a_refused_first_save_keeps_the_message_it_took_over() {
+	let mut world = World::new("refused-over", true);
+	world.kite.lock().unwrap().copies.push(Copy {
+		id: "msg-old".into(),
+		message_id: None,
+		mailbox: "m1~drafts".into(),
+		email: json!({}),
+	});
+	let draft = Draft::new("m1", "owner@example.com", world.now * 1000);
+	world.drafts.insert(&draft, Some("msg-old")).unwrap();
+	world.kite.lock().unwrap().refuse = Some(json!({ "type": "forbidden" }));
+	world.type_text(&draft, "Edited");
+	world.now += save_after();
+	world.settle();
+	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["msg-old"]);
+	assert_eq!(world.drafts.replaces(&draft.id).unwrap().as_deref(), Some("msg-old"));
+}
+
+/// The new version exists but the destroy of the one before is lost: what is left to destroy is kept with the
+/// action and destroyed by the next run, without saving the draft again.
+#[test]
+fn a_lost_destroy_is_made_by_the_next_run() {
+	let mut world = World::new("lost-destroy", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.type_text(&draft, "Second");
+	world.now += save_after();
+	world.kite.lock().unwrap().drop_destroy = true;
+	assert!(world.step().is_err(), "the engine backs the task off");
+	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["srv-1", "srv-2"]);
+	let pending = world.outbox.pending(NAME).unwrap();
+	assert_eq!(pending[0].payload, json!({ "tidy": ["srv-1"] }));
+	assert!(!world.drafts.get(&draft.id).unwrap().unwrap().unsaved(), "Second is on Kite");
+	let made = world.kite.lock().unwrap().requests.len();
+	world.settle();
+	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["srv-2"]);
+	let requests = world.kite.lock().unwrap().requests.clone();
+	assert_eq!(requests.len(), made + 1, "the destroy alone");
+	assert_eq!(requests[made]["methodCalls"][0][1]["destroy"], json!(["srv-1"]));
+	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+}
+
+/// A draft deleted while a destroy was still to be made destroys that copy too.
+#[test]
+fn deleting_also_destroys_what_a_save_left() {
+	let mut world = World::new("lost-then-deleted", false);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.type_text(&draft, "Second");
+	world.now += save_after();
+	world.kite.lock().unwrap().drop_destroy = true;
+	assert!(world.step().is_err());
+	assert!(world.drafts.discard(&draft.id, world.now * 1000).unwrap());
+	world.tell(now(&draft.id));
+	world.settle();
+	assert!(world.copies().is_empty(), "both copies destroyed");
+	assert!(world.outbox.pending(NAME).unwrap().is_empty());
 }
 
 /// Kite refuses the draft: the text stays here, the composer is told why, and the save is tried again later with
@@ -567,24 +665,37 @@ fn a_change_while_saving_is_saved_next() {
 fn answers_are_judged_by_their_own_call() {
 	let answer = |name: &str, args: Value, id: &str| Answer { name: name.into(), args, id: id.into() };
 	let created = answer("Email/set", json!({ "created": { "d": { "id": "srv-9" } } }), "s");
+	assert_eq!(judge_save(std::slice::from_ref(&created)), Saved::Created { server_id: "srv-9".into(), found: vec![] });
+	let found = answer("Email/query", json!({ "ids": ["srv-7", "srv-8"] }), "q");
 	assert_eq!(
-		judge_save(std::slice::from_ref(&created), None),
-		Saved::Created { server_id: "srv-9".into(), replaced: true }
+		judge_save(&[found, created]),
+		Saved::Created { server_id: "srv-9".into(), found: vec!["srv-7".into(), "srv-8".into()] }
 	);
-	assert_eq!(
-		judge_save(std::slice::from_ref(&created), Some("old")),
-		Saved::Created { server_id: "srv-9".into(), replaced: false }
-	);
-	let gone = answer("Email/set", json!({ "notDestroyed": { "old": { "type": "notFound" } } }), "x");
-	assert_eq!(judge_save(&[created, gone], Some("old")), Saved::Created { server_id: "srv-9".into(), replaced: true });
 	let method_error = answer("error", json!({ "type": "forbidden" }), "s");
-	assert_eq!(
-		judge_save(&[method_error], None),
-		Saved::Refused("Kite does not let this app save drafts here.".into())
-	);
+	assert_eq!(judge_save(&[method_error]), Saved::Refused("Kite does not let this app save drafts here.".into()));
 	let too_large = answer("Email/set", json!({ "notCreated": { "d": { "type": "tooLarge" } } }), "s");
-	assert_eq!(judge_save(&[too_large], None), Saved::Refused("The draft is too large.".into()));
-	assert_eq!(judge_save(&[], None), Saved::Refused("Kite did not answer the save".into()));
+	assert_eq!(judge_save(&[too_large]), Saved::Refused("The draft is too large.".into()));
+	assert_eq!(judge_save(&[]), Saved::Refused("Kite did not answer the save".into()));
+
+	assert!(judge_tidy(&[], None), "nothing taken over");
+	let destroyed = answer("Email/set", json!({ "destroyed": ["old"] }), "x");
+	assert!(judge_tidy(std::slice::from_ref(&destroyed), Some("old")));
+	let gone = answer("Email/set", json!({ "notDestroyed": { "old": { "type": "notFound" } } }), "x");
+	assert!(judge_tidy(&[gone], Some("old")));
+	let refused = answer("Email/set", json!({ "notDestroyed": { "old": { "type": "forbidden" } } }), "x");
+	assert!(!judge_tidy(&[refused], Some("old")), "still there");
+	assert!(!judge_tidy(&[], Some("old")));
+}
+
+#[test]
+fn a_save_destroys_what_came_before_it_and_never_the_new_copy() {
+	let mut draft = Draft::new("m1", "owner@example.com", 0);
+	draft.server_id = Some("srv-1".into());
+	let found = vec!["srv-2".into(), "srv-1".into()];
+	assert_eq!(earlier_copies(&draft, "srv-2", found.clone(), Some("msg-old"), true), ["msg-old", "srv-1"]);
+	assert_eq!(earlier_copies(&draft, "srv-3", vec![], None, false), ["srv-1"], "by its id on an older Kite");
+	assert_eq!(earlier_copies(&draft, "srv-3", vec![], None, true), Vec::<String>::new(), "the query finds them");
+	assert_eq!(earlier_copies(&draft, "srv-1", vec![], None, false), Vec::<String>::new());
 }
 
 /// What the composer does on Send: the draft waits for the undo delay Kite gave, and the task is told.
@@ -792,4 +903,29 @@ fn a_refused_send_gives_the_draft_back() {
 	let back = world.drafts.get(&draft.id).unwrap().unwrap();
 	assert_eq!(back.error.as_deref(), Some("Kite cannot send this draft from that address."));
 	assert!(back.open);
+}
+
+/// Kite refuses the version saved on Send: nothing is sent, the draft comes back with Kite's words, and the version
+/// Kite held before is still in its Drafts.
+#[test]
+fn a_refused_last_save_gives_the_draft_back_and_keeps_the_copy_before() {
+	let mut world = World::new("refused-last-save", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.type_text(&draft, "Final");
+	world.kite.lock().unwrap().refuse = Some(json!({ "type": "tooLarge" }));
+	press_send(&mut world, &draft, &[]);
+	world.now += 10;
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!(
+		(back.text.as_str(), back.error.as_deref(), back.open),
+		("Final", Some("The draft is too large."), true)
+	);
+	let copies = world.copies();
+	assert_eq!(copies.len(), 1);
+	assert_eq!(copies[0].email["bodyValues"]["text"]["value"], "First");
 }

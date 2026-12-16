@@ -182,10 +182,12 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
 - **Saved to Kite's Drafts** by the compose task of the sync engine (`kite_core::compose::sync`) 3 seconds after the
   last change and at once when the window closes, through one outbox action per draft (`compose.save`), which keeps
   the work across a restart and wakes the engine. JMAP mail cannot be changed, so each save creates the new version
-  and destroys the earlier copies in one request; the copies are found by the draft's own Message-ID (Kite keeps it
-  for apps, `urn:kite:app` → `compose.draftMessageId`), so a save whose answer was lost leaves no second copy once the
-  next one is through. Against a Kite before that, the copy saved last is destroyed by its id. A refused save keeps
-  the text here, says why in the composer and is tried again with the outbox's backoff.
+  first and destroys the earlier copies in a second request once it exists, so a refused save never loses the version
+  before; a destroy that does not get through is kept with the action and made first by the next run. The copies are
+  found by the draft's own Message-ID (Kite keeps it for apps, `urn:kite:app` → `compose.draftMessageId`), so a save
+  whose answer was lost leaves no second copy once the next one is through. Against a Kite before that, the copy
+  saved last is destroyed by its id. A refused save keeps the text here, says why in the composer and is tried again
+  with the outbox's backoff.
 - **Replies and forwards** follow the web's rules (`kite_core::compose::reply`, a port of
   `src/components/message-actions/utils.ts`): `Re:`/`Fwd:` once, the sender (or the recipients of your own message),
   everyone else on reply all without your own addresses, the quote and the forwarded header block in the web's

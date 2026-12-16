@@ -1,7 +1,7 @@
 //! Kite for macOS (docs/macos-app/PLAN.md). Phase 1 made the window's frame in the glass design, the command
 //! registry, the launch measurement and the smoke run; phase 2a adds sign-in, the sync engine, the rail, the list and
 //! the reader; phase 2b search, `KiteTextField` and the command palette. Beside mail, the Agenda (A1: reading,
-//! `calendar_view.rs`).
+//! `calendar_view.rs`) and Drive (D1: reading, `drive_view.rs`).
 //!
 //! Environment:
 //! - `KITE_LAUNCH_KIND`: the `kind` of the launch measurement (`warm`, `cold`, `ci`; default `manual`).
@@ -20,6 +20,7 @@ mod calendar_edit;
 mod calendar_reminders;
 mod calendar_view;
 mod commands;
+mod drive_view;
 #[cfg(debug_assertions)]
 mod example_view;
 mod launch_clock;

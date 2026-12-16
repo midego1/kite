@@ -27,6 +27,9 @@
 //! stretch, which covers several samples taken back to back, so it decides one round at most, while a real slowdown
 //! moves every round. When a round is over its budget, its slowest samples are printed with their detail
 //! (`write_ms` tells a stalled disk from a slow layout).
+//!
+//! Then Drive (PLAN.md 7.6), on the seeded folder of 10,000 items: read from the cache as the view reads it
+//! with what sorting needs (`drive_read`, information), and sorted by each column both ways (`drive_sort`).
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
@@ -237,6 +240,7 @@ fn main() {
 	if calendar {
 		kite_bench::remote::measure(&path, rounds, &log);
 	}
+	measure_drive(&path, rounds, &log);
 
 	println!();
 	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
@@ -489,4 +493,40 @@ fn show_week(store: &Store, zone: Zone, today: chrono::NaiveDate) -> usize {
 	let (start, end) = period.range(zone);
 	let held = Arc::new(calendar::store::events_in_range(&store.conn, start, end).expect("events"));
 	Screen::build(held, zone, period).occurrences.len()
+}
+
+/// Drive's budget: the folder of 10,000 items sorted by each column, both ways, from the rows the view holds (read
+/// with their ranks by name and owner, as the view reads them off the UI thread).
+fn measure_drive(path: &Path, rounds: usize, log: &TimingLog) {
+	use kite_core::drive::sort::{self, Column, Order};
+	use kite_core::drive::{Place, store as drive_store};
+	let store = Store::open(path, true).expect("open");
+	let place = Place::Folder(kite_bench::drive::FOLDER_ID.into());
+	let span = Span::begin();
+	let Some(listing) = drive_store::listing(&store.conn, &place).expect("the folder") else {
+		eprintln!("The benchmark database has no Drive; seed it again (kite-seed) to measure Drive.");
+		return;
+	};
+	// As the view reads a list: the rows, then what sorting them needs.
+	let ranks = sort::Ranks::new(&listing.items);
+	log.record_name("drive_read", span.elapsed_ms(), &format!("kind=headless;items={}", listing.items.len()));
+	for _ in 0..rounds {
+		for column in Column::ALL {
+			for descending in [false, true] {
+				let span = Span::begin();
+				let order = sort::sorted(&listing.items, &ranks, Order { column, descending });
+				let ms = span.elapsed_ms();
+				assert_eq!(order.len(), listing.items.len());
+				log.record(
+					Metric::DriveSort,
+					ms,
+					&format!(
+						"kind=headless;items={};column={};descending={descending}",
+						listing.items.len(),
+						column.title().to_lowercase()
+					),
+				);
+			}
+		}
+	}
 }

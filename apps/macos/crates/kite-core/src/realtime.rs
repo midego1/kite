@@ -1,7 +1,7 @@
 //! The realtime socket (B3, PLAN.md 7.2 and decision 22): a WebSocket to the account's hub at `/api/realtime`,
 //! signed in with the app token as a Bearer. It carries no data, only word that something changed, which it passes
 //! to the sync engine as commands:
-//! - `module_changed` for a module the app syncs (the calendar): that module's task reads its change log now;
+//! - `module_changed` for a module the app syncs (the calendar, Drive): that module's task checks it now;
 //! - `new_message`, and `revision` when the hub says the mail changed: a mail sync now (the 60-second poll stays,
 //!   until phase 3 lets the socket replace it);
 //! - while it is open, each module task is told it is live (`{"live": true}`), so it can poll less.
@@ -40,7 +40,7 @@ const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(300);
 
 /// The modules the socket tells about, by the hub's `moduleId`.
-const MODULES: [&str; 1] = [crate::calendar::NAME];
+const MODULES: [&str; 2] = [crate::calendar::NAME, crate::drive::NAME];
 
 /// The running socket; dropping it (or [`Realtime::stop`]) ends it.
 pub struct Realtime {
@@ -352,7 +352,9 @@ mod tests {
 		assert_eq!(socket_url("ftp://x"), None);
 		let calendar = SyncCommand::Domain { domain: crate::calendar::NAME, command: json!({ "refresh": true }) };
 		assert_eq!(commands_for(r#"{"type":"module_changed","moduleId":"calendar"}"#), vec![calendar]);
-		assert!(commands_for(r#"{"type":"module_changed","moduleId":"drive"}"#).is_empty());
+		let drive = SyncCommand::Domain { domain: crate::drive::NAME, command: json!({ "refresh": true }) };
+		assert_eq!(commands_for(r#"{"type":"module_changed","moduleId":"drive"}"#), vec![drive]);
+		assert!(commands_for(r#"{"type":"module_changed","moduleId":"finance"}"#).is_empty());
 		assert_eq!(commands_for(r#"{"type":"new_message","mailboxId":"m"}"#), vec![SyncCommand::SyncNow]);
 		assert_eq!(commands_for(r#"{"type":"revision","revision":"r","changed":true}"#), vec![SyncCommand::SyncNow]);
 		assert!(commands_for(r#"{"type":"revision","revision":"r","changed":false}"#).is_empty());
@@ -396,10 +398,16 @@ mod tests {
 		let (sender, receiver) = mpsc::channel();
 		let credentials = Arc::new(Tokens(Mutex::new(vec!["old".into(), "new".into()])));
 		let realtime = Realtime::spawn(&format!("http://127.0.0.1:{port}"), credentials, sender).unwrap();
+		// Each module hears that the socket opened and closed; the calendar's own change too.
 		let mut got = Vec::new();
-		while got.len() < 3 {
-			got.push(receiver.recv_timeout(Duration::from_secs(10)).expect("a command"));
+		let mut drive = Vec::new();
+		while got.len() < 3 || drive.len() < 2 {
+			match receiver.recv_timeout(Duration::from_secs(10)).expect("a command") {
+				SyncCommand::Domain { domain: "drive", command } => drive.push(command),
+				command => got.push(command),
+			}
 		}
+		assert_eq!(drive, vec![json!({ "live": true }), json!({ "live": false })]);
 		realtime.stop();
 		assert_eq!(got[0], SyncCommand::Domain { domain: "calendar", command: json!({ "live": true }) });
 		assert_eq!(got[1], SyncCommand::Domain { domain: "calendar", command: json!({ "refresh": true }) });

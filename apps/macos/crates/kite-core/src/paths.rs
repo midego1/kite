@@ -3,6 +3,9 @@
 //! - The app's own folder: `~/Library/Application Support/Kite` on macOS, `$XDG_DATA_HOME/kite` (or
 //!   `~/.local/share/kite`) elsewhere. `KITE_DATA_DIR` overrides it, which tests and CI use.
 //! - One database per account: `<app folder>/<account>/mail.sqlite`.
+//! - Caches the app can always fetch again (Drive's downloaded files): `~/Library/Caches/Kite` on macOS,
+//!   `$XDG_CACHE_HOME/kite` (or `~/.cache/kite`) elsewhere, one folder per account. `KITE_CACHE_DIR` overrides it;
+//!   with only `KITE_DATA_DIR` set it is `Caches` in there, so a test never writes to the person's caches.
 //! - The benchmark's database and timing log: `<app folder>/bench/` (`KITE_BENCH_DIR` overrides it), so a
 //!   benchmark never touches an account's mail.
 
@@ -48,6 +51,35 @@ pub fn is_account_id(account: &str) -> bool {
 /// An account's database, or None for an id that is not a safe folder name.
 pub fn account_database(account: &str) -> Option<PathBuf> {
 	is_account_id(account).then(|| app_directory().join(account).join("mail.sqlite"))
+}
+
+/// The app's caches folder.
+pub fn cache_directory() -> PathBuf {
+	if let Some(custom) = from_env("KITE_CACHE_DIR") {
+		return custom;
+	}
+	if let Some(data) = from_env("KITE_DATA_DIR") {
+		return data.join("Caches");
+	}
+	let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+	if cfg!(target_os = "macos") {
+		return home.join("Library/Caches/Kite");
+	}
+	match from_env("XDG_CACHE_HOME") {
+		Some(cache) => cache.join("kite"),
+		None => home.join(".cache/kite"),
+	}
+}
+
+/// An account's caches (its Drive downloads among them), removed when it signs out, or None for an id that is not a
+/// safe folder name.
+pub fn account_cache(account: &str) -> Option<PathBuf> {
+	is_account_id(account).then(|| cache_directory().join(account))
+}
+
+/// An account's Drive downloads (PLAN.md 7.3), or None for an id that is not a safe folder name.
+pub fn drive_cache(account: &str) -> Option<PathBuf> {
+	account_cache(account).map(|cache| cache.join("drive"))
 }
 
 /// The benchmark's folder.

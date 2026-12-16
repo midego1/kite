@@ -9,7 +9,11 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 - Write mail on the Mac: New Message (`c` or `⌘N`), Reply (`r`), Reply All (`a`) and Forward (`f`) open a composer in
   its own window, with the Mac's spelling, autocorrection and dictation in the message. Replies and forwards start with
-  the subject, recipients and quote the web gives them. Sending comes in the next update.
+  the subject, recipients and quote the web gives them.
+- Send mail from the Mac with `⌘↩`: it waits for your undo-send delay, with Undo, and then goes out once, also when the
+  connection drops at that moment. If Kite cannot confirm it went out, the message comes back to you with a note to
+  look in Sent first. Choose the From address among those you may send as, and addresses that bounced before are named
+  and asked about once, as on the web.
 - Drafts are kept on the Mac as you type, so nothing is lost when the app quits or crashes (an open composer comes back
   at the next start), and they are saved to your Drafts on Kite a few seconds after you stop typing. Delete Draft
   removes one from both.

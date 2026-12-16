@@ -564,6 +564,17 @@ impl Composer {
 		self.discard(cx);
 	}
 
+	/// Sets To as if typed (the smoke run).
+	pub fn set_to(&mut self, to: &str, cx: &mut Context<Self>) {
+		self.to.update(cx, |field, cx| field.set_text(to, cx));
+		self.changed(cx);
+	}
+
+	/// A send is on its way (the window shows Sending… and Undo).
+	pub fn is_sending(&self) -> bool {
+		self.sending.is_some()
+	}
+
 	/// The body as the editor last handed it over.
 	pub fn body_text(&self) -> &str {
 		&self.draft.text
@@ -854,7 +865,7 @@ impl Composer {
 	}
 
 	/// Undo: the send is taken back when it has not left yet, and the draft can be written again.
-	fn undo_send(&mut self, cx: &mut Context<Self>) {
+	pub fn undo_send(&mut self, cx: &mut Context<Self>) {
 		let Some(sending) = &mut self.sending else { return };
 		if sending.undoing {
 			return;

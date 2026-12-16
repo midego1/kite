@@ -193,8 +193,22 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   first save; a reply all's Cc is filled in then, unless you changed it, and the threading headers go with the draft.
 - **Delete Draft** removes it here at once and from Kite's Drafts when the engine gets to it.
 
-Sending (with Kite's undo-send delay), the From choice among the addresses you may send as, attachments and bounced
-addresses come next (phase 4b).
+- **From** is one of the addresses Kite lets you send as from the draft's mailbox, read with `Identity/get` (the
+  mailbox's own addresses and connected accounts) into `drafts.sqlite` when the engine starts and every half hour; with
+  more than one, the composer offers them as a choice. A draft from any other address is not sent.
+- **Send** (`⌘↩`) checks the draft as the web does (at least one recipient, every entry an address), then holds it for
+  your undo-send delay (Kite's `urn:kite:app` → `compose.undoSendSeconds`, 5 seconds before Kite says): the window
+  shows "Sending…" with **Undo** and closes. The compose task then saves it and hands that copy to
+  `EmailSubmission/set` (`kite_core::compose::send`). A send goes out at most once: the draft is marked as out before
+  the request leaves (Undo can no longer win), a request that never reached Kite (no connection) waits for the next
+  try, and one whose answer was lost is never asked for again but checked: a send removes the draft from Kite's Drafts,
+  so a draft gone was sent and a draft still there was not. When that cannot be told, or Kite refused, the draft opens
+  again with why, also after a restart.
+- **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
+  in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
+  the draft again with the address named.
+
+Attachments come next (phase 4c).
 
 ### Modules
 
@@ -452,8 +466,8 @@ Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the 
 `KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
 `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
 into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
-palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys and keeps its draft; exits with the
-result).
+palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys, holds a send and gives it back on
+Undo, and keeps its draft; exits with the result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,

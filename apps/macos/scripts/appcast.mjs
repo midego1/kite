@@ -8,7 +8,8 @@
 //   node scripts/appcast.mjs --feed appcast.xml --out appcast.xml --version 0.2.0 --build 1234 --channel stable \
 //     --url https://…/Kite-0.2.0-1234.zip --signed 'sparkle:edSignature="…" length="…"' --notes https://…
 //
-// --feed may name a file that does not exist yet: the feed then starts empty. Two checks run before anything is
+// --feed may name a file that does not exist yet: the feed then starts empty. --dropped, if given, names a file that
+// gets the archive addresses of the updates the feed no longer lists, one a line, for publish-update.sh to delete. Two checks run before anything is
 // published, so a key that does not match the app's can never ship an update every installation refuses:
 //
 //   node scripts/appcast.mjs public-key <<<"$SPARKLE_ED_PRIVATE_KEY"     the public key of the private key on stdin
@@ -109,8 +110,9 @@ export function feedItems(xml) {
 }
 
 /**
- * The feed with `item` added first. An item of the same build is replaced (the same build published again), and
- * each channel keeps its newest `keep` items; the feed's other parts stay as they were.
+ * The feed with `item` added first. An item of the same build and channel is replaced (the same build published
+ * again); one of the same build on the other channel stays (a Beta and the Stable release made of the same commit).
+ * Each channel keeps its newest `keep` items; the feed's other parts stay as they were.
  */
 export function addItem(xml, item, keep = KEEP_PER_CHANNEL) {
 	checkItem(item);
@@ -119,7 +121,7 @@ export function addItem(xml, item, keep = KEEP_PER_CHANNEL) {
 	const kept = new Map(CHANNELS.map((channel) => [channel, item.channel === channel ? 1 : 0]));
 	const items = [renderItem(item)];
 	for (const old of feedItems(feed)) {
-		if (old.build === String(item.build)) continue;
+		if (old.build === String(item.build) && old.channel === item.channel) continue;
 		const count = kept.get(old.channel) ?? 0;
 		if (count >= keep) continue;
 		kept.set(old.channel, count + 1);
@@ -127,6 +129,24 @@ export function addItem(xml, item, keep = KEEP_PER_CHANNEL) {
 	}
 	const withoutItems = feed.replace(/[ \t]*<item>[\s\S]*?<\/item>[ \t]*\r?\n?/g, "");
 	return withoutItems.replace(/([ \t]*)<\/channel>/, (_, indent) => `${items.join("\n")}\n${indent}</channel>`);
+}
+
+/** The archive addresses `before` lists and `after` does not: the updates a new feed dropped. */
+export function droppedUrls(before, after) {
+	const urls = (xml) =>
+		feedItems(xml)
+			.map(({ text }) => /<enclosure\b[^>]*\burl="([^"]*)"/.exec(text)?.[1])
+			.filter(Boolean)
+			.map((url) =>
+				url
+					.replaceAll("&quot;", '"')
+					.replaceAll("&apos;", "'")
+					.replaceAll("&lt;", "<")
+					.replaceAll("&gt;", ">")
+					.replaceAll("&amp;", "&"),
+			);
+	const kept = new Set(urls(after));
+	return [...new Set(urls(before))].filter((url) => !kept.has(url));
 }
 
 // DER prefixes of an Ed25519 key: PKCS #8 around a 32-byte seed, and SubjectPublicKeyInfo around a public key.
@@ -203,7 +223,12 @@ function main() {
 		length,
 		date: new Date(),
 	};
-	writeFileSync(named.out, addItem(feed, item));
+	const updated = addItem(feed, item);
+	writeFileSync(named.out, updated);
+	if (named.dropped) {
+		const dropped = droppedUrls(feed, updated);
+		writeFileSync(named.dropped, dropped.map((url) => `${url}\n`).join(""));
+	}
 	console.log(`The feed now offers Kite ${item.version} (build ${item.build}) on ${item.channel}.`);
 }
 

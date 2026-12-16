@@ -8,9 +8,11 @@
 #
 # R2_ENDPOINT is the bucket's S3 endpoint, https://<account id>.r2.cloudflarestorage.com. KITE_RELEASE_NOTES_URL, if
 # set, is the page "What's new" links to. KITE_APP names another bundle than dist/Kite.app. The archive and the feed
-# are read from the paths of SUFeedURL: a feed at https://host/macos/appcast.xml is the object macos/appcast.xml and its
-# archives macos/Kite-<version>-<build>.zip. Nothing is uploaded unless the app is notarised, the private key belongs
-# to the app's SUPublicEDKey and the archive's signature verifies with it. No secret is passed on a command line.
+# are read from the paths of SUFeedURL: a feed at https://host/macos/appcast.xml is the object macos/appcast.xml and
+# its archives macos/Kite-<version>-<build>.zip (-beta.zip for a Beta). Nothing is uploaded unless the app is
+# notarised, the private key belongs to the app's SUPublicEDKey and the archive's signature verifies with it. No
+# secret is passed on a command line. The archives of updates the feed drops (it keeps the newest ten of each
+# channel) are deleted afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -68,7 +70,12 @@ if [ "$PREFIX" = "$FEED_KEY" ]; then
 else
 	PREFIX="$PREFIX/"
 fi
-ARCHIVE_NAME="Kite-$VERSION-$BUILD.zip"
+# A Beta's archive has a name of its own: a Beta and the Stable release of the same commit share the build number.
+if [ "$CHANNEL" = beta ]; then
+	ARCHIVE_NAME="Kite-$VERSION-$BUILD-beta.zip"
+else
+	ARCHIVE_NAME="Kite-$VERSION-$BUILD.zip"
+fi
 OBJECTS="${R2_ENDPOINT%/}/$R2_BUCKET"
 
 if ! xcrun stapler validate "$APP" >/dev/null; then
@@ -138,7 +145,8 @@ if [ -n "${KITE_RELEASE_NOTES_URL:-}" ]; then
 	NOTES=(--notes "$KITE_RELEASE_NOTES_URL")
 fi
 node scripts/appcast.mjs --feed "$WORK/current.xml" --out "$WORK/appcast.xml" --version "$VERSION" --build "$BUILD" \
-	--channel "$CHANNEL" --url "$BASE_URL/$ARCHIVE_NAME" --signed "$SIGNED" ${NOTES[@]+"${NOTES[@]}"}
+	--channel "$CHANNEL" --url "$BASE_URL/$ARCHIVE_NAME" --signed "$SIGNED" --dropped "$WORK/dropped.txt" \
+	${NOTES[@]+"${NOTES[@]}"}
 printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$WORK/appcast.xml" >/dev/null
 if ! grep -q "sparkle-signatures" "$WORK/appcast.xml"; then
 	echo "sign_update left the feed unsigned; nothing was published."
@@ -166,6 +174,25 @@ case "$STATUS" in
 	exit 1
 	;;
 esac
+
+# The archives of updates the feed no longer lists: no app is offered them any more. Only names this script makes
+# are deleted, and a failure only leaves an archive behind.
+while IFS= read -r url; do
+	name="${url#"$BASE_URL"/}"
+	case "$name" in
+	Kite-[0-9]*.zip) ;;
+	*) continue ;;
+	esac
+	case "$name" in
+	*/*) continue ;;
+	esac
+	STATUS="$(r2 --request DELETE --output "$WORK/delete.out" --write-out '%{http_code}' "$OBJECTS/$PREFIX$name")"
+	if [ "$STATUS" = 204 ] || [ "$STATUS" = 200 ] || [ "$STATUS" = 404 ]; then
+		echo "Deleted $name, which the feed no longer lists."
+	else
+		echo "Could not delete $name (HTTP $STATUS); it stays in the bucket."
+	fi
+done <"$WORK/dropped.txt"
 
 echo "Published Kite $VERSION (build $BUILD) on $CHANNEL: $BASE_URL/$ARCHIVE_NAME"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

@@ -242,6 +242,8 @@ pub struct Draft {
 	pub send_at: Option<i64>,
 	/// Bounced recipients the person confirmed sending to anyway (`confirmedSuppressed`).
 	pub confirmed: Vec<String>,
+	/// `error` is why a send did not go out (or may not have), not a refused save.
+	pub not_sent: bool,
 }
 
 impl Draft {
@@ -465,8 +467,12 @@ pub fn normalize(entry: &str) -> String {
 	address_of(entry).to_lowercase()
 }
 
-/// One entry as JMAP takes it.
+/// One entry as JMAP takes it: a bare address, or a name and an address in angle brackets that end the entry. Text
+/// after the closing bracket makes the whole entry not an address, so nothing typed is dropped on the way to Kite.
 pub fn parse_address(entry: &str) -> Option<Address> {
+	if entry.contains('<') && !entry.trim_end().ends_with('>') {
+		return None;
+	}
 	let email = address_of(entry);
 	if !is_address(&email) {
 		return None;
@@ -546,6 +552,9 @@ mod tests {
 			]
 		);
 		assert_eq!(bad, ["not an address", "x@"]);
+		let (good, bad) = parse_list("Sam <sam@a.test> not an address, Jo <jo@b.test> , <y@z.test>>");
+		assert_eq!(good, [Address { name: "Jo".into(), email: "jo@b.test".into() }]);
+		assert_eq!(bad, ["Sam <sam@a.test> not an address", "<y@z.test>>"]);
 		assert_eq!(Address { name: "Doe, Jo".into(), email: "jo@b.test".into() }.display(), r#""Doe, Jo" <jo@b.test>"#);
 		assert_eq!(Address { name: "Sam".into(), email: "s@a.test".into() }.display(), "Sam <s@a.test>");
 	}
@@ -606,6 +615,12 @@ mod tests {
 		assert_eq!(send_problem(&draft, &identities), None, "Bcc alone is enough; the From matches without case");
 		draft.to = "sam@a.test, nobody".into();
 		assert_eq!(send_problem(&draft, &identities).as_deref(), Some("Check nobody: it is not an email address."));
+		draft.to = "Sam <sam@a.test> not an address".into();
+		assert_eq!(
+			send_problem(&draft, &identities).as_deref(),
+			Some("Check Sam <sam@a.test> not an address: it is not an email address."),
+			"text after the brackets is not dropped"
+		);
 		draft.to = "sam@a.test".into();
 		draft.from = "sales@example.com".into();
 		assert_eq!(

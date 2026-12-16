@@ -125,7 +125,10 @@ impl ComposeFacts {
 		let compose = document.pointer(&format!("/capabilities/{}/compose", KITE_APP.replace('/', "~1")))?;
 		let number = |name: &str| compose.get(name).and_then(Value::as_u64);
 		Some(ComposeFacts {
-			undo_send_seconds: number("undoSendSeconds").unwrap_or(0).min(30) as u32,
+			// Missing or not a whole number: the web's default, never no delay at all. An explicit 0 is the person's.
+			undo_send_seconds: number("undoSendSeconds")
+				.map_or(crate::compose::DEFAULT_UNDO_SEND_SECONDS as u64, |seconds| seconds.min(30))
+				as u32,
 			max_attachments: number("maxAttachments").unwrap_or(10).min(100) as u32,
 			max_attachment_bytes: number("maxAttachmentBytes").unwrap_or(25_000_000),
 			confirm_suppressed: compose.get("confirmSuppressed").and_then(Value::as_bool) == Some(true),
@@ -228,6 +231,8 @@ pub struct JmapClient {
 	/// The server's origin (`https://mail.example.com`): the session, the API and Kite's own routes are all here,
 	/// and the token goes nowhere else.
 	pub origin: String,
+	/// Where the session document was read, to read it again for what may change while connected.
+	session_url: String,
 	pub session: Session,
 }
 
@@ -295,7 +300,7 @@ impl JmapClient {
 				return Err(JmapError::Protocol(format!("the session's {name} is on another server")));
 			}
 		}
-		Ok(JmapClient { transport, credentials, origin, session })
+		Ok(JmapClient { transport, credentials, origin, session_url: session_url.to_string(), session })
 	}
 
 	/// A client for a session already known (tests, or a session read earlier).
@@ -305,7 +310,21 @@ impl JmapClient {
 		session: Session,
 	) -> JmapClient {
 		let origin = origin_of(&session.api_url).unwrap_or_default();
-		JmapClient { transport, credentials, origin, session }
+		let session_url = format!("{origin}/jmap/session");
+		JmapClient { transport, credentials, origin, session_url, session }
+	}
+
+	/// What the composer follows now: the session document read again, because the undo-send delay is the person's
+	/// own setting, which can change on the web while this client stays connected. None for a sign-in Kite gives none.
+	pub fn compose_facts(&self) -> Result<Option<ComposeFacts>, JmapError> {
+		let response = send_authorized(&*self.transport, &*self.credentials, &|| {
+			Request::get(self.session_url.clone()).header("Accept", "application/json")
+		})?;
+		if !response.is_success() {
+			return Err(JmapError::Status(response.status, response.text_excerpt(200)));
+		}
+		let document = response.json().map_err(|error| JmapError::Protocol(error.to_string()))?;
+		Ok(ComposeFacts::parse(&document))
 	}
 
 	/// Calls one of Kite's own routes beside JMAP (`/api/calendar/events`) with the account's token: what a module's
@@ -743,6 +762,21 @@ mod tests {
 			session.capabilities.contains(&DRAFT_MESSAGE_ID.to_string()),
 			"a server that keeps a draft's Message-ID"
 		);
+	}
+
+	#[test]
+	fn a_missing_undo_delay_is_the_default_and_an_explicit_zero_is_kept() {
+		let undo = |compose: Value| {
+			let mut document = session_document();
+			document["capabilities"][KITE_APP] = json!({ "modules": [], "compose": compose });
+			Session::parse(&document).unwrap().compose.unwrap().undo_send_seconds
+		};
+		let default = crate::compose::DEFAULT_UNDO_SEND_SECONDS as u32;
+		assert_eq!(undo(json!({})), default);
+		assert_eq!(undo(json!({ "undoSendSeconds": "ten" })), default);
+		assert_eq!(undo(json!({ "undoSendSeconds": -1 })), default);
+		assert_eq!(undo(json!({ "undoSendSeconds": 0 })), 0);
+		assert_eq!(undo(json!({ "undoSendSeconds": 300 })), 30);
 	}
 
 	#[test]

@@ -243,16 +243,20 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
 - **Delete Draft** removes it here at once and from Kite's Drafts when the engine gets to it.
 
 - **From** is one of the addresses Kite lets you send as from the draft's mailbox, read with `Identity/get` (the
-  mailbox's own addresses and connected accounts) into `drafts.sqlite` when the engine starts and every half hour; with
-  more than one, the composer offers them as a choice. A draft from any other address is not sent.
-- **Send** (`⌘↩`) checks the draft as the web does (at least one recipient, every entry an address), then holds it for
-  your undo-send delay (Kite's `urn:kite:app` → `compose.undoSendSeconds`, 5 seconds before Kite says): the window
-  shows "Sending…" with **Undo** and closes. The compose task then saves it and hands that copy to
-  `EmailSubmission/set` (`kite_core::compose::send`). A send goes out at most once: the draft is marked as out before
-  the request leaves (Undo can no longer win), a request that never reached Kite (no connection) waits for the next
-  try, and one whose answer was lost is never asked for again but checked: a send removes the draft from Kite's Drafts,
-  so a draft gone was sent and a draft still there was not. When that cannot be told, or Kite refused, the draft opens
-  again with why, also after a restart.
+  mailbox's own addresses and connected accounts) into `drafts.sqlite` when the engine starts and every half hour (a
+  minute later when a reading fails, which never holds up saving and sending); with more than one, the composer offers
+  them as a choice. A draft from any other address is not sent.
+- **Send** (`⌘↩`) checks the draft as the web does (at least one recipient, every entry an address, nothing typed
+  after an address's closing bracket), again as it is queued, then holds it for your undo-send delay (Kite's
+  `urn:kite:app` → `compose.undoSendSeconds`, read from the session again with the From addresses, so a change on the
+  web counts; 5 seconds when Kite does not say): the window shows "Sending…" with **Undo** and closes when the delay
+  is over. The compose task then saves it and hands that copy to `EmailSubmission/set` (`kite_core::compose::send`). A
+  send goes out at most once: the draft is marked as out before the request leaves (Undo can no longer win, and only
+  that send and version is), a request that never reached Kite (no connection) waits for the next try, and one whose
+  answer was lost, or that Kite answered with a server error, is never asked for again but checked by the id of the
+  copy sent. Kite keeps no record of a send and only takes the draft out of Drafts, which another client can do too,
+  so the draft opens again either way, saying it was most likely sent (gone from Drafts) or may not have been (still
+  there), to look in Sent first. A refusal opens the draft again with why, also after a restart.
 - **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.

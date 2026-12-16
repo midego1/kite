@@ -16,14 +16,17 @@ runner's temporary folder that the job removes at its end.
 - **A `macos-v*` tag** (`.github/workflows/macos-release.yml`) runs in the environment `macos-release`, after your
   approval. It builds the app from scratch (no cache), signs it with the Developer ID certificate
   (`scripts/sign.sh <identity>`), notarises and staples it (`scripts/notarize.sh dist/Kite.app`), then makes the disk
-  image, signs, notarises and staples that too, and keeps it as the run's artifact `kite-macos`. It then publishes
-  the build as the Stable update (`scripts/publish-update.sh`, below), and a second job, which holds no secret and
-  runs none of the build's code, makes the GitHub release "Kite for macOS `<version>`" with the disk image and the
-  version's section of `apps/macos/CHANGELOG.md` (`scripts/release-notes.mjs`). That release is never marked as the
-  repository's latest, which stays the web app's.
+  image, signs, notarises and staples that too, and keeps it as the run's artifact `kite-macos`. Before anything is
+  built the job checks that the commit is on `main` (`git merge-base --is-ancestor`), whatever the environment's rules
+  say, so a tag on a commit that never went through a pull request is refused. It then publishes the build as the
+  Stable update (`scripts/publish-update.sh`, below) and keeps the version's section of `apps/macos/CHANGELOG.md`
+  (`scripts/release-notes.mjs`) as the artifact `kite-macos-notes`. A second job, which holds no secret and checks
+  out no code (only its `GITHUB_TOKEN` may write releases), makes the GitHub release "Kite for macOS `<version>`" from
+  those two artifacts. That release is never marked as the repository's latest, which stays the web app's.
 - **A push to `main` that changes the Mac app** (`apps/macos/**` or the release workflow) runs the same build in the
   environment `macos-beta` as a Beta (`KITE_CHANNEL=beta`) and publishes it as the Beta update only: no disk image,
-  no GitHub release. While one runs, the newest push after it waits and the ones in between are skipped.
+  no GitHub release. While one runs, the newest push after it waits and the ones in between are skipped. The job
+  itself refuses a Beta from anything but `refs/heads/main`, whatever the environment's rules say.
 - **A run by hand** (Actions → macOS release → Run workflow) is a `trial` by default: signed, notarised, the disk
   image as the artifact, nothing published (`macos-release`, after your approval). Choose `beta` to publish a Beta
   from `main` at once (`macos-beta`; refused on any other branch).
@@ -45,6 +48,11 @@ time, and **Kite → Get Beta Updates** chooses the channel.
   so every installation is offered it; a Beta update says `<sparkle:channel>beta</sparkle:channel>`, which only an
   app with Get Beta Updates on is offered. A build made with `KITE_CHANNEL=beta` starts on Beta, any other on Stable,
   until the person chooses (the choice is kept in Kite's data folder, `updates.json`).
+- **What's new is in the feed.** Each update carries its notes as Markdown in its `<description>`: a Stable update
+  its version's section of `apps/macos/CHANGELOG.md`, a Beta the "Unreleased" one (`scripts/release-notes.mjs`). So
+  the feed's signature covers them; a signed feed cannot link to notes elsewhere unless those are signed too. The
+  feed also names the app it is for (`<sparkle:bundleIdentifier>net.midego.kite</sparkle:bundleIdentifier>`), which
+  the app requires (`SURequireFeedBundleIdentifier`), so a feed signed with the same key for anything else is refused.
 - **Everything is signed.** Each archive (the notarised and stapled app, `Kite-<version>-<build>.zip`, or `…-beta.zip`
   for a Beta) carries an EdDSA signature in the feed, and the feed carries one of its own (`SURequireSignedFeed`). The
   app checks both with the public key in its `Info.plist` (`SUPublicEDKey`) and refuses anything else, on top of the
@@ -99,9 +107,24 @@ In the repository's Settings → Environments → New environment, make `macos-r
 and `macos-beta`:
 
 - **Deployment branches and tags:** Selected branches and tags, with only the branch `main`.
-- **Required reviewers:** none, so every merge that changes the Mac app publishes a Beta by itself. `main` only
-  takes reviewed pull requests, so what a Beta run executes was reviewed. Add yourself here too if you would rather
-  approve each Beta; an unapproved one is simply never published.
+- **Required reviewers:** yourself. Each Beta then waits for your approval, as a release does. A Beta is not a
+  lesser target: it is signed with the same Developer ID, its archive is signed with the same EdDSA key and uploaded
+  with the same R2 token into the same bucket as Stable updates, and it goes into the same feed. A run that could
+  publish a Beta without you could therefore also replace what every Stable installation is offered. A merge to
+  `main` is not that approval either: its branch rule asks for no approving review (its required check is the
+  independent review). A Beta you do not approve is simply never published, and the newest one waiting replaces the
+  older ones.
+
+Then protect the tags themselves, so that only you can make a release: Settings → Rules → Rulesets → New ruleset →
+New tag ruleset, named "macOS release tags":
+
+- **Enforcement status:** Active.
+- **Target tags:** Include by pattern, `macos-v*`.
+- **Bypass list:** Repository admin (you), so you can still push a release tag.
+- **Rules:** Restrict creations, Restrict updates and Restrict deletions.
+
+Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. The
+workflow's own check that the tagged commit is on `main` stays as a second guard.
 
 Then, in the terminal you run the next steps in, define this helper. It asks for a value once, or reads it from a
 file, and stores it in both environments, without the value appearing on a command line or in the shell's history
@@ -171,15 +194,19 @@ Mount the image, drag Kite to Applications and open it: no warning should appear
 
 ### 5. The Sparkle signing key
 
-Sparkle's tools come with the release `bundle.sh` downloads. On your Mac, in a checkout of the repository:
+Sparkle's tools come with the release `bundle.sh` downloads. On your Mac, in a checkout of the repository, export
+the private key into a folder of its own outside the checkout, never into the repository's files, so it cannot be
+committed by accident (`apps/macos/.gitignore` ignores the name `sparkle-private-key` as well, as a second guard):
 
 ```sh
 cd apps/macos
 scripts/bundle.sh                                      # once, to download Sparkle (or any earlier bundle did)
-target/sparkle/2.11.0/bin/generate_keys                # makes the key in your login keychain, prints the public key
-target/sparkle/2.11.0/bin/generate_keys -x sparkle-private-key
-kite_secret SPARKLE_ED_PRIVATE_KEY < sparkle-private-key
-rm sparkle-private-key
+tools="$PWD/target/sparkle/2.11.0/bin"
+"$tools/generate_keys"                                 # makes the key in your login keychain, prints the public key
+keydir="$(mktemp -d)"                                  # a private folder outside the checkout
+"$tools/generate_keys" -x "$keydir/sparkle-private-key"
+kite_secret SPARKLE_ED_PRIVATE_KEY < "$keydir/sparkle-private-key"
+rm -rf "$keydir"
 ```
 
 The key in your login keychain is the copy to keep (back it up with the keychain, or export it again with `-x` into a
@@ -227,8 +254,8 @@ front of the custom domain honours by default; no cache rule is needed.
 
 ## Betas
 
-Every merge to `main` that changes the Mac app publishes a Beta once its run finishes (in `macos-beta`, so without
-your approval unless you asked for one in step 1). It carries the same version as the last release with a higher
+Every merge to `main` that changes the Mac app starts a Beta run in `macos-beta`, which waits for your approval (step
+1) and publishes the Beta once it finishes. It carries the same version as the last release with a higher
 build number, which Sparkle shows as "Kite 0.2.0 (1234)". Anyone who wants Betas installs the current release and
 turns on Kite → Get Beta Updates; turning it off again waits for the next Stable release with a higher build number,
 it never goes back to an older version. The feed keeps the newest ten updates of each channel, and

@@ -10,9 +10,9 @@ name: macOS release
 # - a push to main that changes the Mac app (beta): a Beta build, published as the Beta update only;
 # - a run by hand: a trial (the disk image as an artifact, nothing published), or a Beta from main.
 #
-# Releases and trials run in the GitHub environment macos-release, which asks for an approval before the job starts
-# and admits only main and `macos-v*` tags; Betas run in macos-beta, which admits only main. Both hold the same
-# secrets. Pull requests never get here: macos.yml signs ad hoc and makes the disk image as a dry run. Without the
+# Releases and trials run in the GitHub environment macos-release, which admits only main and `macos-v*` tags; Betas
+# run in macos-beta, which admits only main. Both hold the same secrets and ask for an approval before the job starts
+# (docs/macos-release.md). The job also checks for itself that its commit is on main, and that a Beta runs on main. Pull requests never get here: macos.yml signs ad hoc and makes the disk image as a dry run. Without the
 # secrets the first step names the ones missing and every other step is skipped, so the run stays green until they
 # are set; without the update secrets only publishing is skipped. Secrets reach only the steps that use them, as files
 # in the runner's temporary folder that the last step removes, and are never printed.
@@ -94,6 +94,20 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+      # Whatever the environment's branch rules say: a signed build is only ever made of a commit that is on main, so a
+      # tag pushed on a commit that never went through a pull request is refused before anything is signed, and a Beta
+      # is only ever made from main itself.
+      - name: The commit is on main
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          if [ "$KIND" = beta ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A Beta is only made from main; this run is for $GITHUB_REF."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main; a release is only made of a commit that main contains."
+            exit 1
+          fi
       - name: The tag names the app's version, and the changelog has its section
         if: steps.check.outputs.ready == 'true' && env.KIND == 'release'
         env:
@@ -140,6 +154,8 @@ jobs:
           certificate="$RUNNER_TEMP/developer-id.p12"
           printf '%s' "$MACOS_DEVELOPER_ID_P12" | base64 --decode >"$certificate"
           security create-keychain -p "$password" "$keychain"
+          # Named for the cleanup at once, so a failure below still has the keychain deleted.
+          echo "KITE_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
           security set-keychain-settings -lut 7200 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           security import "$certificate" -k "$keychain" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
@@ -154,7 +170,6 @@ jobs:
             echo "::error::The certificate holds no Developer ID Application identity of the team in APPLE_TEAM_ID."
             exit 1
           fi
-          echo "KITE_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
           echo "KITE_SIGNING_IDENTITY=$identity" >>"$GITHUB_ENV"
       - name: Sign Kite.app with the Developer ID
         if: steps.check.outputs.ready == 'true'
@@ -193,6 +208,20 @@ jobs:
           path: apps/macos/dist/Kite-*.dmg
           if-no-files-found: error
           retention-days: 30
+      # The GitHub release's notes, written here so the job that makes it runs no code of the repository.
+      - name: Write the release notes
+        if: steps.check.outputs.ready == 'true' && env.KIND == 'release'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release-notes.mjs "${TAG#macos-v}" >dist/release-notes.md
+      - name: Keep the release notes
+        if: steps.check.outputs.ready == 'true' && env.KIND == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kite-macos-notes
+          path: apps/macos/dist/release-notes.md
+          if-no-files-found: error
+          retention-days: 30
       # A tag's build becomes the Stable update every installation is offered, a Beta the update of those that chose
       # Beta (Sparkle, docs/macos-release.md). It needs the update secrets and the public key in resources/Info.plist;
       # without them the step says so and the disk image above is still the release. A trial never publishes.
@@ -204,7 +233,6 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          KITE_RELEASE_NOTES_URL: https://github.com/${{ github.repository }}/blob/${{ env.KIND == 'release' && github.ref_name || github.sha }}/apps/macos/CHANGELOG.md
         run: |
           missing=""
           for name in SPARKLE_ED_PRIVATE_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_ENDPOINT; do
@@ -225,15 +253,18 @@ jobs:
         if: always()
         working-directory: .
         run: |
-          if [ -n "${KITE_KEYCHAIN:-}" ]; then
-            security delete-keychain "$KITE_KEYCHAIN" || true
-          fi
+          # By the path the keychain step uses as well, in case that step failed before it could name it.
+          for keychain in "${KITE_KEYCHAIN:-}" "$RUNNER_TEMP/kite-signing.keychain-db"; do
+            if [ -n "$keychain" ] && [ -e "$keychain" ]; then
+              security delete-keychain "$keychain" || rm -f "$keychain"
+            fi
+          done
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"
 
-  # The GitHub release of a tag, with the disk image and the version's notes. Apart from the build so that only this
-  # job, which runs no code of the build and holds none of its secrets, may write to the repository. It is never
-  # marked as the latest release: that stays the web app's (release-publish.yml). A release that exists already is
-  # left as it is.
+  # The GitHub release of a tag, with the disk image and the version's notes, both artifacts of the build job. Apart
+  # from the build so that only this job, which checks out no code, runs nothing of the repository and holds none of
+  # the build's secrets, may write to the repository (its GITHUB_TOKEN may write releases). It is never marked as the
+  # latest release: that stays the web app's (release-publish.yml). A release that exists already is left as it is.
   github-release:
     name: GitHub release
     needs: release
@@ -242,15 +273,18 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    defaults:
+      run:
+        working-directory: .
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-          sparse-checkout: apps/macos
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: kite-macos
-          path: apps/macos/dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kite-macos-notes
+          path: notes
       - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -261,7 +295,6 @@ jobs:
             echo "::notice title=GitHub release kept::The release $TAG exists already; it is left as it is."
             exit 0
           fi
-          node scripts/release-notes.mjs "$version" >"$RUNNER_TEMP/notes.md"
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-            --title "Kite for macOS $version" --notes-file "$RUNNER_TEMP/notes.md" dist/Kite-*.dmg
+            --title "Kite for macOS $version" --notes-file notes/release-notes.md dist/Kite-*.dmg
           echo "Released Kite for macOS $version: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >>"$GITHUB_STEP_SUMMARY"

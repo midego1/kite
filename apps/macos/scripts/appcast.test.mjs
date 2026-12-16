@@ -19,7 +19,8 @@ const item = (build, channel = "stable", version = "0.2.0") => ({
 	build,
 	channel,
 	url: `https://kite-updates.midego.net/macos/Kite-${version}-${build}.zip`,
-	notes: `https://github.com/midego1/kite/releases/tag/macos-v${version}`,
+	notes: "### Fixed\n\n- Something fixed.\n",
+	bundleId: "net.midego.kite",
 	...parseSigned(signed),
 	date: new Date(Date.UTC(2026, 11, 16, 12)),
 });
@@ -35,6 +36,13 @@ test("an update goes into an empty feed with its signature, length and requireme
 	assert.match(feed, /length="1234567" type="application\/octet-stream" sparkle:edSignature="c2lnbmF0dXJl\+\/A="/);
 	assert.match(feed, /<pubDate>Wed, 16 Dec 2026 12:00:00 GMT<\/pubDate>/);
 	assert.doesNotMatch(feed, /sparkle:channel/, "a stable update names no channel, so every app sees it");
+	assert.match(
+		feed,
+		/<description sparkle:format="markdown">### Fixed\n\n- Something fixed.<\/description>/,
+		"What's new is inside the feed, so its signature covers it",
+	);
+	assert.doesNotMatch(feed, /releaseNotesLink/, "nothing the signature does not cover");
+	assert.match(feed, /<channel>\n\t\t<sparkle:bundleIdentifier>net.midego.kite<\/sparkle:bundleIdentifier>\n/);
 	assert.ok(feed.indexOf("<item>") < feed.indexOf("</channel>"));
 });
 
@@ -103,9 +111,15 @@ test("what cannot go into a feed is refused", () => {
 	assert.throws(() => addItem("<rss></rss>", item(1)), /no <channel>/);
 });
 
-test("text in an update is escaped", () => {
-	const feed = addItem("", { ...item(1), notes: "https://example.net/notes?a=1&b=<2>" });
-	assert.match(feed, /notes\?a=1&amp;b=&lt;2&gt;/);
+test("text in an update is escaped, and the feed names its app once", () => {
+	const feed = addItem("", { ...item(1), notes: "- a & b <script>alert(1)</script> ]]>" });
+	assert.match(feed, /- a &amp; b &lt;script&gt;alert\(1\)&lt;\/script&gt; \]\]&gt;<\/description>/);
+	const again = addItem(feed, item(2));
+	assert.equal(again.match(/<sparkle:bundleIdentifier>/g)?.length, 1);
+	assert.doesNotMatch(addItem("", { ...item(3), notes: "  \n" }), /<description/, "no notes, no description");
+	assert.throws(() => addItem("", { ...item(4), notes: "x".repeat(64 * 1024 + 1) }), /notes are over/);
+	assert.throws(() => addItem("", { ...item(5), bundleId: "kite" }), /bad bundle id/);
+	assert.throws(() => addItem("", { ...item(5), bundleId: undefined }), /bad bundle id/);
 });
 
 test("the public key of a private key, and a signature that verifies only with it", () => {

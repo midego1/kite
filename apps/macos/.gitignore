@@ -4,3 +4,5 @@
 *.sqlite-wal
 *.sqlite-shm
 timings.csv
+# Sparkle's private EdDSA key, should it ever be exported here (docs/macos-release.md, step 5).
+sparkle-private-key

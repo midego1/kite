@@ -6,13 +6,14 @@
 #   SPARKLE_ED_PRIVATE_KEY=… R2_ACCESS_KEY_ID=… R2_SECRET_ACCESS_KEY=… R2_BUCKET=… R2_ENDPOINT=… \
 #     scripts/publish-update.sh
 #
-# R2_ENDPOINT is the bucket's S3 endpoint, https://<account id>.r2.cloudflarestorage.com. KITE_RELEASE_NOTES_URL, if
-# set, is the page "What's new" links to. KITE_APP names another bundle than dist/Kite.app. The archive and the feed
-# are read from the paths of SUFeedURL: a feed at https://host/macos/appcast.xml is the object macos/appcast.xml and
-# its archives macos/Kite-<version>-<build>.zip (-beta.zip for a Beta). Nothing is uploaded unless the app is
-# notarised, the private key belongs to the app's SUPublicEDKey and the archive's signature verifies with it. No
-# secret is passed on a command line. The archives of updates the feed drops (it keeps the newest ten of each
-# channel) are deleted afterwards.
+# R2_ENDPOINT is the bucket's S3 endpoint, https://<account id>.r2.cloudflarestorage.com. What's new is the
+# version's section of CHANGELOG.md (a Beta's: "Unreleased"), put inside the signed feed (scripts/release-notes.mjs).
+# KITE_APP names another bundle than dist/Kite.app. The archive and the feed are read from the paths of SUFeedURL: a
+# feed at https://host/macos/appcast.xml is the object macos/appcast.xml and its archives
+# macos/Kite-<version>-<build>.zip (-beta.zip for a Beta). Nothing is uploaded unless the app is notarised, the
+# private key belongs to the app's SUPublicEDKey and the archive's signature verifies with it. No secret is passed on
+# a command line. The archives of updates the feed drops (it keeps the newest ten of each channel) are deleted
+# afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -43,6 +44,7 @@ VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"
 CHANNEL="$(plist KiteUpdateChannel)"
 FEED_URL="$(plist SUFeedURL)"
+BUNDLE_ID="$(plist CFBundleIdentifier)"
 PUBLIC_KEY="$(plist SUPublicEDKey)"
 if [ -z "$PUBLIC_KEY" ]; then
 	echo "The app has no SUPublicEDKey in its Info.plist, so no update could be checked; nothing was published."
@@ -140,13 +142,19 @@ case "$STATUS" in
 	;;
 esac
 
+# What's new: a Stable update must have its version's section; a Beta has "Unreleased", or nothing when that is empty.
 NOTES=()
-if [ -n "${KITE_RELEASE_NOTES_URL:-}" ]; then
-	NOTES=(--notes "$KITE_RELEASE_NOTES_URL")
+if [ "$CHANNEL" = beta ]; then
+	if node scripts/release-notes.mjs Unreleased >"$WORK/notes.md" 2>/dev/null; then
+		NOTES=(--notes-file "$WORK/notes.md")
+	fi
+else
+	node scripts/release-notes.mjs "$VERSION" >"$WORK/notes.md"
+	NOTES=(--notes-file "$WORK/notes.md")
 fi
 node scripts/appcast.mjs --feed "$WORK/current.xml" --out "$WORK/appcast.xml" --version "$VERSION" --build "$BUILD" \
 	--channel "$CHANNEL" --url "$BASE_URL/$ARCHIVE_NAME" --signed "$SIGNED" --dropped "$WORK/dropped.txt" \
-	${NOTES[@]+"${NOTES[@]}"}
+	--bundle-id "$BUNDLE_ID" ${NOTES[@]+"${NOTES[@]}"}
 printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$WORK/appcast.xml" >/dev/null
 if ! grep -q "sparkle-signatures" "$WORK/appcast.xml"; then
 	echo "sign_update left the feed unsigned; nothing was published."

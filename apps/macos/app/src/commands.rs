@@ -317,7 +317,7 @@ commands! {
 		key: None,
 		menu: Some(MenuGroup::App),
 		os_action: None,
-		enabled: |_| crate::updates::available(),
+		enabled: |_| crate::updates::can_check(),
 		perform: |_| crate::updates::check(),
 	},
 	BetaUpdates {

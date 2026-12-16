@@ -183,9 +183,9 @@ jobs:
           retention-days: 30
       # A tag's build becomes the Stable update every installation is offered (Sparkle, docs/macos-release.md). It
       # needs the update secrets and the public key in resources/Info.plist; without them the step says so and the
-      # disk image above is still the release. A run by hand never publishes.
+      # disk image above is still the release. A run by hand never publishes, not even one started on a tag.
       - name: Publish the update
-        if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
+        if: steps.check.outputs.ready == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

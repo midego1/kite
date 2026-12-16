@@ -8,10 +8,12 @@
 #
 # R2_ENDPOINT is the bucket's S3 endpoint, https://<account id>.r2.cloudflarestorage.com. What's new is the
 # version's section of CHANGELOG.md (a Beta's: "Unreleased"), put inside the signed feed (scripts/release-notes.mjs).
-# KITE_APP names another bundle than dist/Kite.app. The archive and the feed
-# are read from the paths of SUFeedURL: a feed at https://host/macos/appcast.xml is the object macos/appcast.xml and its
-# archives macos/Kite-<version>-<build>.zip. Nothing is uploaded unless the app is notarised, the private key belongs
-# to the app's SUPublicEDKey and the archive's signature verifies with it. No secret is passed on a command line.
+# KITE_APP names another bundle than dist/Kite.app. The archive and the feed are read from the paths of SUFeedURL: a
+# feed at https://host/macos/appcast.xml is the object macos/appcast.xml and its archives
+# macos/Kite-<version>-<build>-<digest>.zip, where the digest is the start of the archive's SHA-256: an archive is
+# never replaced, so a feed always names bytes its signature fits. Nothing is uploaded unless the app is notarised, the
+# private key belongs to the app's SUPublicEDKey and the archive's signature verifies with it. No secret is passed on
+# a command line.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -70,7 +72,6 @@ if [ "$PREFIX" = "$FEED_KEY" ]; then
 else
 	PREFIX="$PREFIX/"
 fi
-ARCHIVE_NAME="Kite-$VERSION-$BUILD.zip"
 OBJECTS="${R2_ENDPOINT%/}/$R2_BUCKET"
 
 if ! xcrun stapler validate "$APP" >/dev/null; then
@@ -106,7 +107,9 @@ put() {
 		--header "Content-Type: $type" --header "Cache-Control: $cache" "$@" "$OBJECTS/$key"
 }
 
-ditto -c -k --sequesterRsrc --keepParent "$APP" "$WORK/$ARCHIVE_NAME"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$WORK/Kite.zip"
+ARCHIVE_NAME="Kite-$VERSION-$BUILD-$(shasum -a 256 "$WORK/Kite.zip" | cut -c1-16).zip"
+mv "$WORK/Kite.zip" "$WORK/$ARCHIVE_NAME"
 SIGNED="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$WORK/$ARCHIVE_NAME")"
 node scripts/appcast.mjs verify --file "$WORK/$ARCHIVE_NAME" --signed "$SIGNED" --public-key "$PUBLIC_KEY"
 
@@ -154,9 +157,10 @@ if ! grep -q "sparkle-signatures" "$WORK/appcast.xml"; then
 	exit 1
 fi
 
-# The archive first, so the feed never names one that is not there. A build published again replaces its archive
-# and, a moment later, the signature the feed holds for it.
-STATUS="$(put "$WORK/$ARCHIVE_NAME" "$PREFIX$ARCHIVE_NAME" application/zip "public, max-age=3600")"
+# The archive first, so the feed never names one that is not there. Its name holds its digest, so it is a new object
+# even for a build published again: until the feed is replaced, the feed and the archive it names still fit, and
+# nothing that serves the archive can hold older bytes under its name. The archive the feed named before stays.
+STATUS="$(put "$WORK/$ARCHIVE_NAME" "$PREFIX$ARCHIVE_NAME" application/zip "public, max-age=31536000, immutable")"
 if [ "$STATUS" != 200 ]; then
 	echo "Uploading $ARCHIVE_NAME answered HTTP $STATUS; the feed is unchanged."
 	cat "$WORK/put.out"

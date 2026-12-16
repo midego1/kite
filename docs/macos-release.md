@@ -46,7 +46,8 @@ time, and **Kite → Get Beta Updates** chooses the channel.
   the feed's signature covers them; a signed feed cannot link to notes elsewhere unless those are signed too. The
   feed also names the app it is for (`<sparkle:bundleIdentifier>net.midego.kite</sparkle:bundleIdentifier>`), which
   the app requires (`SURequireFeedBundleIdentifier`), so a feed signed with the same key for anything else is refused.
-- **Everything is signed.** Each archive (`Kite-<version>-<build>.zip`, the notarised and stapled app) carries an
+- **Everything is signed.** Each archive (`Kite-<version>-<build>-<digest>.zip`, the notarised and stapled app; the
+  digest is the start of its SHA-256, so an archive is never replaced, even when a build is published again) carries an
   EdDSA signature in the feed, and the feed carries one of its own (`SURequireSignedFeed`). The app checks both with
   the public key in its `Info.plist` (`SUPublicEDKey`) and refuses anything else, on top of the Developer ID signature
   and notarisation it checks anyway. Without a public key in the `Info.plist` the updater does not start and both
@@ -220,10 +221,13 @@ front of the custom domain honours by default; no cache rule is needed.
   (developer.apple.com/contact), naming the certificate ("Developer ID Application: … (TEAMID)" and its serial number,
   shown in Keychain Access → Get Info) and when it leaked. Then make a new certificate (step 2) and set both secrets
   again. Once Apple revokes it, assume every release signed with it no longer installs or opens, notarised or not:
-  release the current version again with the new certificate (a new tag, step "Making a release"), replace the
-  downloads that pointed at the old one, and tell the people who use Kite to download it again. Where you can,
-  publish that release as an update before the revocation takes effect, so installed apps update while they still
-  open.
+  make a new release with the new certificate, replace the downloads that pointed at the old one, and tell the people
+  who use Kite to download it again. That release needs a version of its own: the tag `macos-v<version>` of the
+  current one exists already, and Sparkle offers only a build whose number is higher than the installed one's. So
+  merge a pull request that raises the version in `apps/macos/Cargo.toml` and adds its section to
+  `apps/macos/CHANGELOG.md` (its merge commit raises the build number, the commit count), then tag that version
+  ("Making a release"). Where you can, publish it as an update before the revocation takes effect, so installed apps
+  update while they still open.
 - **Only the `.p12` password:** without the file it opens nothing. Export the certificate again with a new password
   (step 2) and set both secrets.
 - **The API key:** revoke it in App Store Connect and make a new one (step 3).
@@ -231,11 +235,27 @@ front of the custom domain honours by default; no cache rule is needed.
   write the update bucket.
 - **The Sparkle private key:** whoever holds it can sign an update the apps accept, but must also serve it from the
   feed's address and sign it with your Developer ID, so first make sure the bucket and the domain are yours alone
-  (roll the R2 token). Moving the apps to a new key takes one update that carries the new public key and is signed
-  the way the installed apps still accept; Sparkle's documentation on changing keys, for the release in
-  `sparkle-version.sh`, says which signatures that update needs. `publish-update.sh` does not do it: it signs only
-  with the key the app it publishes carries, so that one update is signed and added to the feed by hand with
-  `sign_update` and `scripts/appcast.mjs`. Never publish the private key's file, even briefly.
+  (roll the R2 token). Never publish the private key's file, even briefly. An installed app checks the feed and every
+  archive with the one public key it carries, and a feed carries one signature, so one feed cannot serve apps on the
+  old key and apps on the new one. The move therefore uses a second feed:
+  1. Make the new key pair (step 5) without replacing the secret yet, and merge a pull request that puts the new
+     public key in `SUPublicEDKey` and a new feed address in `SUFeedURL` (`apps/macos/resources/Info.plist`), for
+     example `https://kite-updates.midego.net/macos/appcast-2.xml`, with a new version as for a certificate above.
+  2. Build and notarise that version (a run by hand, step 4) and publish it by hand into the **old** feed, signed with
+     the **old** key: the archive with `sign_update`, the item added with `scripts/appcast.mjs`, the feed signed with
+     `sign_update` and uploaded as `publish-update.sh` does. Installed apps accept it because the old key signed both,
+     and accept the new key inside it because the app is signed with the same Developer ID (Sparkle refuses a change
+     of key that is not). Once updated they read only the new feed.
+  3. Set `SPARKLE_ED_PRIVATE_KEY` to the new key, then tag that version as usual: its run makes the disk image and
+     starts the new feed with it. From then on every release is published as usual into the new feed, which
+     `publish-update.sh` takes from the app's `SUFeedURL` and signs with the new key (it refuses a key that does not
+     belong to the app it publishes, so the tag must come after the secret).
+  4. Leave the old feed as it is, signed with the old key and offering that one update, for as long as the bucket
+     exists: an installation that was not running, or had automatic checks off, still finds it at its next check
+     and moves over then. Do not publish to the old feed again. An installation that cannot update any more (one
+     too old to open, or with updates turned off) is moved by downloading the current disk image from the GitHub
+     release. If the old key leaked, its holder could still sign for the old feed, which is why the bucket and the
+     domain must be yours alone first.
 - A Developer ID certificate lasts five years. The release job fails at signing once it has expired, with codesign
   naming the certificate.
 

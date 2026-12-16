@@ -1028,24 +1028,25 @@ test("JMAP compose for the app: its session says what the composer follows, a dr
 		bodyValues: { 1: { value: subject } },
 		...extra,
 	});
-	// Each save replaces every draft that has its Message-ID, in one request: the query, then the new version with a
-	// destroy that reads the query's ids. A save whose answer was lost leaves nothing behind for the next one.
-	const save = (subject, extra) =>
-		jmap(env, tokens.access_token, [
+	// Each save is create first, as the guide says: the query and the new version in one request, then, only once the
+	// new version was created, the ids the query found destroyed. A save whose destroy answer was lost leaves its
+	// version and the one before for the next save, which finds both.
+	const save = async (subject, extra, { loseDestroy = false } = {}) => {
+		const created = await jmap(env, tokens.access_token, [
 			["Email/query", { filter: { inMailbox: "mailbox-1~drafts", header: ["Message-ID", "draft.1@kite.app"] } }, "q"],
-			[
-				"Email/set",
-				{
-					create: { d: draft(subject, extra) },
-					"#destroy": { resultOf: "q", name: "Email/query", path: "/ids" },
-				},
-				"s",
-			],
+			["Email/set", { create: { d: draft(subject, extra) } }, "s"],
 		]).then((response) => response.json());
+		const [found, set] = created.methodResponses.map((response) => response[1]);
+		if (!set.created?.d || loseDestroy) return { set, destroyed: [] };
+		const destroy = await jmap(env, tokens.access_token, [["Email/set", { destroy: found.ids }, "x"]]).then(
+			(response) => response.json(),
+		);
+		return { set, destroyed: destroy.methodResponses[0][1].destroyed };
+	};
 	const reply = { inReplyTo: ["parent.1@sender.test"], references: ["parent.1@sender.test"] };
-	const first = (await save("First", reply)).methodResponses[1][1];
-	const firstId = first.created?.d?.id;
-	assert.ok(firstId, JSON.stringify(first.notCreated));
+	const first = await save("First", reply);
+	const firstId = first.set.created?.d?.id;
+	assert.ok(firstId, JSON.stringify(first.set.notCreated));
 	assert.deepEqual(first.destroyed, []);
 	const row = database.db
 		.prepare("SELECT provider_message_id, thread_id, in_reply_to FROM messages WHERE id = ?")
@@ -1058,17 +1059,22 @@ test("JMAP compose for the app: its session says what the composer follows, a dr
 			in_reply_to: "parent.1@sender.test",
 		},
 	);
-	await save("Lost answer", reply);
-	const third = (await save("Third", reply)).methodResponses[1][1];
-	assert.equal(third.destroyed.length, 1, "the version before, whose answer the app never saw");
-	const drafts = database.db.prepare("SELECT subject FROM messages WHERE status = 'draft'").all();
-	assert.deepEqual(
-		drafts.map((draft) => draft.subject),
-		["Third"],
-		"one draft, the newest",
-	);
+	await save("Lost answer", reply, { loseDestroy: true });
+	const third = await save("Third", reply);
+	assert.equal(third.destroyed.length, 2, "the first version and the one whose destroy the app never saw answered");
+	const subjects = () =>
+		database.db
+			.prepare("SELECT subject FROM messages WHERE status = 'draft' ORDER BY subject")
+			.all()
+			.map((row) => row.subject);
+	assert.deepEqual(subjects(), ["Third"], "one draft, the newest");
+	// A version Kite refuses destroys nothing: the one before stays in Drafts.
+	const refusedSave = await save("Refused", { ...reply, from: [{ email: "someone@else.test" }] });
+	assert.ok(refusedSave.set.notCreated?.d, JSON.stringify(refusedSave.set));
+	assert.deepEqual(subjects(), ["Third"], "the version before is kept");
+	database.db.exec("DELETE FROM messages WHERE status = 'draft'");
 	// A new message stays unthreaded, as before.
-	const fresh = (await save("New")).methodResponses[1][1].created.d.id;
+	const fresh = (await save("New")).set.created.d.id;
 	assert.equal(database.db.prepare("SELECT thread_id FROM messages WHERE id = ?").get(fresh).thread_id, null);
 	const refused = await (
 		await jmap(env, tokens.access_token, [["Email/set", { create: { d: draft("Bad", { messageId: ["nope"] }) } }, "0"]])

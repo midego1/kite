@@ -1,3 +1,5 @@
+import { MAX_ATTACHMENT_COUNT } from "@/lib/email/attachment-limits-utils";
+import { UNDO_SEND_SECONDS_OPTIONS } from "@/lib/email/undo-send-utils";
 import { selectCapabilities } from "@/lib/modules/capability-utils";
 import type { CapabilityResult, JsonValue, ModuleCapabilities, ModuleId } from "@/lib/modules/module-types";
 import { kiteMailSurface } from "./kite-utils";
@@ -49,16 +51,18 @@ export type AppComposeFacts = {
 	confirmSuppressed: true;
 };
 
-/** The most attachments a message may carry, as `validateAttachments` allows. */
-const MAX_ATTACHMENTS = 10;
+/** The longest undo delay Settings → Sending offers. */
+const MAX_UNDO_SEND_SECONDS = Math.max(...UNDO_SEND_SECONDS_OPTIONS);
 
 /** The compose facts of an app session: the user's undo delay (one of the web's choices) and the outgoing limit. */
 export function appComposeFacts(undoSendSeconds: number, maxAttachmentMb: number): AppComposeFacts {
-	const undo = Number.isFinite(undoSendSeconds) ? Math.min(Math.max(Math.trunc(undoSendSeconds), 0), 30) : 0;
+	const undo = Number.isFinite(undoSendSeconds)
+		? Math.min(Math.max(Math.trunc(undoSendSeconds), 0), MAX_UNDO_SEND_SECONDS)
+		: 0;
 	const mb = Number.isFinite(maxAttachmentMb) && maxAttachmentMb > 0 ? maxAttachmentMb : 25;
 	return {
 		undoSendSeconds: undo,
-		maxAttachments: MAX_ATTACHMENTS,
+		maxAttachments: MAX_ATTACHMENT_COUNT,
 		maxAttachmentBytes: Math.trunc(mb * 1_000_000),
 		draftMessageId: true,
 		confirmSuppressed: true,

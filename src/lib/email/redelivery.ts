@@ -1,6 +1,8 @@
-import { and, desc, eq, gte, inArray, isNull, like, ne, notLike, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, like, ne, notInArray, notLike, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
+import { messageExternalAccounts } from "@/db/schema/external-accounts";
+import { PRIVATE_STATUSES } from "@/lib/messages/draft-privacy-utils";
 import { completeRawHeaderValueLists } from "@/lib/email/raw-headers";
 import { normalizeMessageId } from "@/lib/email/thread-lookup";
 import {
@@ -102,4 +104,38 @@ export async function redeliveryOf(
 		if (stored === fingerprint) return candidate.id;
 	}
 	return null;
+}
+
+/**
+ * The message of this mailbox a synced message duplicates, or null (spec §6.4): the same Message-ID (whichever
+ * spelling, with or without angle brackets, its row stored) on a row that came from the same account (a rebuilt
+ * INBOX, a message moved back into it), an import (`imports/…`, mail the users brought in themselves) or Kite's own
+ * sending. Mail that reached the mailbox any other way is not compared: anyone can send the Kite address a copy with
+ * a Message-ID they made up, and that copy must not hide the real message. A draft or template is not a send: an app
+ * gives its drafts a Message-ID of its own.
+ */
+export async function duplicateOf(
+	env: CloudflareEnv,
+	mailboxId: string,
+	accountId: string,
+	messageId: string | null,
+): Promise<string | null> {
+	const normalized = normalizeMessageId(messageId);
+	if (!normalized) return null;
+	const [found] = await getDb(env)
+		.select({ id: messages.id })
+		.from(messages)
+		.where(
+			and(
+				eq(messages.mailboxId, mailboxId),
+				inArray(messages.providerMessageId, [normalized, `<${normalized}>`]),
+				or(
+					sql`${messageExternalAccounts}.${sql.identifier("external_account_id")} = ${accountId}`,
+					like(messages.rawR2Key, "imports/%"),
+					and(eq(messages.direction, "outbound"), notInArray(messages.status, [...PRIVATE_STATUSES])),
+				),
+			),
+		)
+		.limit(1);
+	return found?.id ?? null;
 }

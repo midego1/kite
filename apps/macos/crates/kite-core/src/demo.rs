@@ -147,7 +147,7 @@ pub fn seed(store: &Store, now: i64) -> Result<()> {
 			size: mail.text.len() as i64,
 		})
 		.collect();
-	store.apply_summaries(&summaries, &store.targets()?, &HashSet::new())?;
+	store.apply_summaries(&summaries, &store.targets()?, &crate::outbox::PendingMail::default())?;
 	let bodies: Vec<EmailBody> = MAIL
 		.iter()
 		.map(|mail| EmailBody {

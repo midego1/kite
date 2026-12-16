@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::jmap::{EmailBody, EmailSummary, JmapMailbox, Session};
 use crate::models::{Folder, OwnFolder};
+use crate::outbox::PendingMail;
 use crate::store::{Result, Store};
 use crate::{reader_text, schema};
 
@@ -126,7 +127,7 @@ impl ConversationParts {
 /// the newest message's subject, counterpart and snippet. Rows keep their key (the list's row identity) across
 /// updates, and a folder the thread left loses its row. Only what changed is written: a column in an index costs a
 /// write in that index too, and a delta (read marks, mostly) changes little of a row.
-fn refresh_conversations(transaction: &Transaction<'_>, threads: &HashSet<(i64, String)>) -> Result<()> {
+pub(super) fn refresh_conversations(transaction: &Transaction<'_>, threads: &HashSet<(i64, String)>) -> Result<()> {
 	// The thread's messages oldest first, in the order of its index (no sort): each folder's row takes the newest
 	// message's subject, counterpart and snippet (the first of the newest, when several share a date).
 	let mut messages = transaction.prepare_cached(
@@ -246,7 +247,7 @@ fn refresh_conversations(transaction: &Transaction<'_>, threads: &HashSet<(i64, 
 }
 
 /// Puts a message's row in the full-text index again, with its body when there is one.
-fn index_message(transaction: &Transaction<'_>, key: i64) -> Result<()> {
+pub(super) fn index_message(transaction: &Transaction<'_>, key: i64) -> Result<()> {
 	transaction
 		.prepare_cached(
 			"INSERT OR REPLACE INTO message_fts (rowid, subject, from_name, from_addr, snippet, body)
@@ -457,14 +458,15 @@ impl Store {
 		rows.collect()
 	}
 
-	/// Inserts or updates messages from their summaries and rebuilds the conversations they touch. A message whose
-	/// read state waits in the outbox (`pending_reads`) keeps the local state: the local action wins until the
-	/// server has confirmed it (PLAN.md, section 2.4).
+	/// Inserts or updates messages from their summaries and rebuilds the conversations they touch. A field of a
+	/// message with a change of it waiting in the outbox (`pending`: its read mark, its star, its place) keeps the
+	/// local state: the local action wins until the server has confirmed it (PLAN.md, section 2.4). A message deleted
+	/// here whose deletion has not gone out is never brought back.
 	pub fn apply_summaries(
 		&self,
 		emails: &[EmailSummary],
 		targets: &HashMap<String, Target>,
-		pending_reads: &HashSet<String>,
+		pending: &PendingMail,
 	) -> Result<Applied> {
 		let transaction = self.conn.unchecked_transaction()?;
 		let mut applied = Applied::default();
@@ -504,6 +506,9 @@ impl Store {
 					applied.skipped += 1;
 					continue;
 				};
+				if pending.destroyed.contains(&email.id) {
+					continue;
+				}
 				let counterpart = if target.outgoing {
 					email.to_first.clone()
 				} else if email.from_name.is_empty() {
@@ -583,7 +588,8 @@ impl Store {
 				threads.insert((held.placement.0, held.placement.1.clone()));
 				threads.insert((target.mailbox_key, email.thread_id.clone()));
 				let key = held.key;
-				if held.placement_ref() != placement {
+				// A move waiting in the outbox keeps the message where it was put here.
+				if held.placement_ref() != placement && !pending.moved.contains(&email.id) {
 					place.execute(params![
 						key,
 						target.mailbox_key,
@@ -613,11 +619,11 @@ impl Store {
 						index_message(&transaction, key)?;
 					}
 				}
-				// The local read mark wins while it waits in the outbox.
-				if held.read != seen && !pending_reads.contains(&email.id) {
+				// The local read mark and star win while they wait in the outbox.
+				if held.read != seen && !pending.seen.contains(&email.id) {
 					read.execute(params![key, seen])?;
 				}
-				if held.starred != email.flagged {
+				if held.starred != email.flagged && !pending.flagged.contains(&email.id) {
 					starred.execute(params![key, email.flagged])?;
 				}
 			}
@@ -734,13 +740,14 @@ impl Store {
 	}
 
 	/// Applies where messages are and their flags (a check of messages already here). A message still in the same
-	/// list takes the server's read (unless a read waits in the outbox) and star; the ids of the ones that moved come
-	/// back, to be read in full, and those in no list this account sees come back as gone.
+	/// list takes the server's read mark and star (unless a change of that flag waits in the outbox); the ids of the
+	/// ones that moved come back, to be read in full, and those in no list this account sees come back as gone. A
+	/// message whose move or deletion waits in the outbox stays where it was put here.
 	pub fn apply_flags(
 		&self,
 		flags: &[crate::jmap::EmailFlags],
 		targets: &HashMap<String, Target>,
-		pending_reads: &HashSet<String>,
+		pending: &PendingMail,
 	) -> Result<(Vec<String>, Vec<String>)> {
 		let transaction = self.conn.unchecked_transaction()?;
 		let mut moved = Vec::new();
@@ -751,6 +758,9 @@ impl Store {
 				.prepare_cached("SELECT mailbox_key, folder, thread_id, read, starred FROM message WHERE id = ?1")?;
 			let mut update = transaction.prepare_cached("UPDATE message SET read = ?2, starred = ?3 WHERE id = ?1")?;
 			for item in flags {
+				if pending.placed(&item.id) {
+					continue;
+				}
 				let Some(target) = item.mailbox_id.as_ref().and_then(|id| targets.get(id)) else {
 					gone.push(item.id.clone());
 					continue;
@@ -773,9 +783,10 @@ impl Store {
 					moved.push(item.id.clone());
 					continue;
 				}
-				let new_read = if pending_reads.contains(&item.id) { read } else { item.seen || target.outgoing };
-				if (new_read, item.flagged) != (read, starred) {
-					update.execute(params![item.id, new_read, item.flagged])?;
+				let new_read = if pending.seen.contains(&item.id) { read } else { item.seen || target.outgoing };
+				let new_starred = if pending.flagged.contains(&item.id) { starred } else { item.flagged };
+				if (new_read, new_starred) != (read, starred) {
+					update.execute(params![item.id, new_read, new_starred])?;
 					threads.insert((mailbox_key, thread));
 				}
 			}
@@ -949,7 +960,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
 	use super::*;
 	use crate::models::{ListKind, ListScope};
 
@@ -1025,7 +1036,7 @@ mod tests {
 			.apply_summaries(
 				&[email("e1", "t1", "m1~f~f1", 10, false), email("e2", "t2", "m2~inbox", 11, false)],
 				&targets,
-				&HashSet::new(),
+				&PendingMail::default(),
 			)
 			.unwrap();
 		let mut fewer = mailboxes();
@@ -1053,7 +1064,7 @@ mod tests {
 					email("x", "t3", "nowhere", 5, false),
 				],
 				&targets,
-				&HashSet::new(),
+				&PendingMail::default(),
 			)
 			.unwrap();
 		assert_eq!(applied, Applied { inserted: 4, updated: 0, skipped: 1 });
@@ -1071,7 +1082,7 @@ mod tests {
 		let key_before = t1.key;
 		let mut moved = email("e2", "t1", "m1~archive", 20, true);
 		moved.flagged = true;
-		assert_eq!(store.apply_summaries(&[moved], &targets, &HashSet::new()).unwrap().updated, 1);
+		assert_eq!(store.apply_summaries(&[moved], &targets, &PendingMail::default()).unwrap().updated, 1);
 		let rows =
 			store.conversations(&store.conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap()).unwrap();
 		let t1 = rows.iter().find(|row| row.thread_id == "t1").unwrap();
@@ -1097,7 +1108,7 @@ mod tests {
 			.apply_summaries(
 				&[email("e1", "t1", "m1~inbox", 10, false), email("e2", "t1", "m1~inbox", 11, false)],
 				&targets,
-				&HashSet::new(),
+				&PendingMail::default(),
 			)
 			.unwrap();
 		let conversation = store.conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap()[0];
@@ -1106,11 +1117,11 @@ mod tests {
 		assert_eq!(changed, vec!["e1", "e2"]);
 		assert_eq!(store.server_unread().unwrap()[&(1, "received".to_string())], 0, "the rail's count follows at once");
 		// A sync from before the server saw it still says unread; the pending action wins.
-		let pending: HashSet<String> = changed.iter().cloned().collect();
+		let pending = PendingMail { seen: changed.iter().cloned().collect(), ..PendingMail::default() };
 		store.apply_summaries(&[email("e1", "t1", "m1~inbox", 10, false)], &targets, &pending).unwrap();
 		assert_eq!(store.conversations(&[conversation]).unwrap()[0].unread_count, 0);
 		// Once confirmed, the server wins again.
-		store.apply_summaries(&[email("e1", "t1", "m1~inbox", 10, false)], &targets, &HashSet::new()).unwrap();
+		store.apply_summaries(&[email("e1", "t1", "m1~inbox", 10, false)], &targets, &PendingMail::default()).unwrap();
 		assert_eq!(store.conversations(&[conversation]).unwrap()[0].unread_count, 1);
 
 		assert_eq!(store.messages_without_body(10).unwrap(), vec!["e2", "e1"]);

@@ -485,10 +485,13 @@ impl Shell {
 				return;
 			}
 		};
+		// The first engine of the account shown from the cache is handed what was done there meanwhile (below).
+		let adopts = self.early_commands.is_some()
+			&& self.cached.as_ref().is_some_and(|cached| cached.record.id == account.record.id);
 		match &self.mail {
 			Some(mail) => {
 				let sender = account.sender();
-				mail.update(cx, |mail, _| mail.set_commands(sender));
+				mail.update(cx, |mail, cx| mail.set_commands(sender, adopts, cx));
 			}
 			None => self.open_mail(account.database.clone(), account.sender(), window, cx),
 		}
@@ -889,6 +892,7 @@ impl Shell {
 		self._palette_events =
 			Some(cx.subscribe_in(&palette, window, |shell, _, event: &PaletteEvent, window, cx| match event {
 				PaletteEvent::Dismiss => shell.close_palette(window, cx),
+				PaletteEvent::Chose(_) => shell.close_palette(window, cx),
 				PaletteEvent::Run(command) => {
 					let command = *command;
 					shell.close_palette(window, cx);
@@ -899,6 +903,44 @@ impl Shell {
 						}
 					});
 				}
+			}));
+		self.palette = Some(palette);
+		cx.notify();
+	}
+
+	/// Move to… (`v`): asks where the open conversation or the chosen row goes, then moves it there.
+	pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(mail) = self.mail.clone() else { return };
+		if self.palette.is_some() {
+			self.close_palette(window, cx);
+		}
+		let (choices, chosen_for) = {
+			let mail = mail.read(cx);
+			(mail.move_choices(), mail.target().map(|(_, row)| row.clone()))
+		};
+		let Some(chosen_for) = chosen_for.filter(|_| !choices.is_empty()) else { return };
+		self.palette_return = window.focused(cx);
+		let names = choices.iter().map(|(_, name)| name.clone()).collect();
+		let words = crate::palette::Words {
+			sheet: "Move to",
+			field: "Folder",
+			placeholder: "Move to…",
+			list: "Folders",
+			nothing: "No folder matches",
+		};
+		let palette = cx.new(|cx| Palette::choose(names, words, window, cx));
+		self._palette_events =
+			Some(cx.subscribe_in(&palette, window, move |shell, _, event: &PaletteEvent, window, cx| match event {
+				PaletteEvent::Chose(index) => {
+					let intent = choices.get(*index).map(|(intent, _)| intent.clone());
+					shell.close_palette(window, cx);
+					// For the conversation the list was made for, even if another was chosen meanwhile (a menu
+					// item runs while the list is open).
+					if let Some(intent) = intent {
+						mail.update(cx, |mail, cx| mail.triage_for(&chosen_for, intent, window, cx));
+					}
+				}
+				PaletteEvent::Dismiss | PaletteEvent::Run(_) => shell.close_palette(window, cx),
 			}));
 		self.palette = Some(palette);
 		cx.notify();

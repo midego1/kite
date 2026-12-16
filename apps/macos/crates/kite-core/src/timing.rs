@@ -62,6 +62,12 @@ pub enum Metric {
 	/// Headless: a change saved on the server reaching the screen: the realtime word to the change log read, written
 	/// and the period read and laid out again (the network is in-process; its time on a real link is not in it).
 	CalendarRemoteChange,
+	/// A triage key (`e`, `#`, `!`, `s`, `⇧I`, `⇧U`), a menu item or Undo to the frame with the row changed or gone
+	/// (the view changes what it holds before the engine stores and sends it, PLAN.md 2.4).
+	MailAction,
+	/// Headless: a triage action made in the cache as the engine makes it (its thread, never the UI's): the outbox
+	/// rows and the store's one transaction, for a conversation in the 100,000-message cache; then undone.
+	MailActionApply,
 	/// ⌘3, `g f` or a click to the frame with Drive's place drawn (PLAN.md 7.6).
 	DriveOpen,
 	/// `⌘↓`, a double click or `⌘↑` to the frame with the folder's rows drawn from the cache.
@@ -83,7 +89,7 @@ pub enum Metric {
 }
 
 impl Metric {
-	pub const ALL: [Metric; 29] = [
+	pub const ALL: [Metric; 31] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -105,6 +111,8 @@ impl Metric {
 		Metric::CalendarWrite,
 		Metric::CalendarEditorOpen,
 		Metric::CalendarRemoteChange,
+		Metric::MailAction,
+		Metric::MailActionApply,
 		Metric::DriveOpen,
 		Metric::DriveFolder,
 		Metric::DriveSortFrame,
@@ -138,6 +146,8 @@ impl Metric {
 			Metric::CalendarWrite => "calendar_write",
 			Metric::CalendarEditorOpen => "calendar_editor_open",
 			Metric::CalendarRemoteChange => "calendar_remote_change",
+			Metric::MailAction => "mail_action",
+			Metric::MailActionApply => "mail_action_apply",
 			Metric::DriveOpen => "drive_open",
 			Metric::DriveFolder => "drive_folder",
 			Metric::DriveSortFrame => "drive_sort_frame",
@@ -176,6 +186,8 @@ impl Metric {
 			Metric::CalendarWrite => Some(8.3),
 			Metric::CalendarEditorOpen => Some(50.0),
 			Metric::CalendarRemoteChange => Some(2000.0),
+			Metric::MailAction => Some(8.3),
+			Metric::MailActionApply => Some(16.0),
 			Metric::DriveOpen | Metric::DriveQuickLook => Some(100.0),
 			Metric::DriveFolder => Some(50.0),
 			Metric::DriveSortFrame => Some(16.0),
@@ -210,6 +222,7 @@ impl Metric {
 				| Metric::CalendarPeriod
 				| Metric::CalendarWrite
 				| Metric::CalendarEditorOpen
+				| Metric::MailAction
 				| Metric::DriveOpen
 				| Metric::DriveFolder
 				| Metric::DriveSortFrame

@@ -7,6 +7,11 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- Sort your mail on the Mac: archive (`e`), move to Trash (`#`), move to Spam (`!`), star (`s`), mark read or unread
+  (`⇧I`, `⇧U`) and move to a folder (`v`), from the keys, the Message menu or the command palette. It shows at once,
+  works offline and is sent when Kite can be reached, and `⌘Z` or the note at the bottom takes it back. Delete Forever
+  (in Trash and Spam) and deleting a draft ask first, as on the web. Reporting spam, which teaches the spam filter,
+  stays on the web.
 - Your calendar on the Mac: week, day and month, and the next 90 days beside them, also offline. Repeating events keep
   their own time zone, as on the web. Open it with `⌘2` or `g c` and go back to mail with `⌘1`; inside it, `t` is
   today, `j` and `k` (or the arrows) move a period, `d`, `w` and `m` switch the view, and `/` searches your events.

@@ -47,6 +47,7 @@ use kite_core::calendar::screen::{self, Screen};
 use kite_core::calendar::{self, Zone};
 use kite_core::jmap::EmailSummary;
 use kite_core::models::{Folder, ListScope};
+use kite_core::outbox::{MAIL_MOVE, Outbox};
 use kite_core::store::{SearchMode, Store};
 use kite_core::timing::{Metric, Span, TimingLog};
 use kite_core::{machine, paths, reader_text, search, thread_html};
@@ -297,6 +298,8 @@ struct Deltas<'a> {
 impl<'a> Deltas<'a> {
 	/// Messages applied a round (each written back as well).
 	const MAIL_BATCHES: usize = 10;
+	/// Conversations archived a round (each moved back as well).
+	const TRIAGE_ACTIONS: usize = 20;
 	/// Calendar changes applied a round (each written back as well): 40 samples, so a round's p95 does not rest on
 	/// its slowest one.
 	const CALENDAR_CHANGES: usize = 20;
@@ -319,6 +322,7 @@ impl<'a> Deltas<'a> {
 			}
 			let writer = Store::open(self.path, false).expect("open for writing");
 			self.mail(&writer, log);
+			self.triage(&writer, log);
 			if let Some((rows, zone, today)) = &self.calendar {
 				calendar_round(&writer, rows, *zone, *today, self.done, log);
 			}
@@ -333,7 +337,7 @@ impl<'a> Deltas<'a> {
 	/// part of it.
 	fn mail(&self, writer: &Store, log: &TimingLog) {
 		let targets = writer.targets().expect("targets");
-		let pending = HashSet::new();
+		let pending = kite_core::outbox::PendingMail::default();
 		for batch_index in 0..Self::MAIL_BATCHES {
 			let picked = self.done * Self::MAIL_BATCHES + batch_index;
 			let mut statement = writer
@@ -405,6 +409,50 @@ impl<'a> Deltas<'a> {
 					),
 				);
 			}
+		}
+	}
+}
+
+impl Deltas<'_> {
+	/// A conversation of the inbox archived as the engine archives it (`Engine::mail_action`): its messages read, the
+	/// move worked out, queued in the outbox and made in the cache in one transaction; then moved back the same way
+	/// (which also takes the outbox row out again: a change and its opposite cancel). Both count (`mail_action_apply`).
+	fn triage(&self, writer: &Store, log: &TimingLog) {
+		let outbox_path = self.path.with_extension("bench-outbox.sqlite");
+		let outbox = Outbox::open(&outbox_path).expect("outbox");
+		let inbox = writer.conversation_ids(&ListScope::folder(Folder::Inbox, None)).expect("ids");
+		let step = (inbox.len() / (Self::TRIAGE_ACTIONS * self.rounds).max(1)).max(1);
+		let now = kite_core::dates::now();
+		for index in 0..Self::TRIAGE_ACTIONS {
+			let Some(&key) = inbox.get((self.done * Self::TRIAGE_ACTIONS + index) * step % inbox.len().max(1)) else {
+				return;
+			};
+			let mut moved = Vec::new();
+			for (label, list) in [("archive", Folder::Archived.raw()), ("back", Folder::Inbox.raw())] {
+				let span = Span::begin();
+				let touched = if moved.is_empty() {
+					writer.conversation_messages(&[key], false).expect("messages")
+				} else {
+					moved.iter().filter_map(|id: &String| writer.message_state(id).ok().flatten()).collect()
+				};
+				let planned = writer.plan_moves(&touched, list).expect("plan");
+				let changes: Vec<_> =
+					planned.changes.iter().map(|(id, from, to)| (id.clone(), to.clone(), from.clone())).collect();
+				outbox.queue_field(MAIL_MOVE, &changes, now).expect("queue");
+				writer.move_local(&planned.moves).expect("move");
+				let elapsed = span.elapsed_ms();
+				writer.checkpoint().expect("checkpoint");
+				log.record(
+					Metric::MailActionApply,
+					elapsed,
+					&format!("kind=headless;round={};messages={};step={label}", self.done, planned.moves.len()),
+				);
+				moved = planned.changes.into_iter().map(|(id, _, _)| id).collect();
+			}
+		}
+		drop(outbox);
+		for suffix in ["", "-wal", "-shm"] {
+			std::fs::remove_file(format!("{}{suffix}", outbox_path.display())).ok();
 		}
 	}
 }

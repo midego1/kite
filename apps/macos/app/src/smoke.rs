@@ -10,7 +10,9 @@
 //! 7. `search`: `/` focuses the search field, a bare key typed there goes into it instead of moving the list, the
 //!    local search lists the demo's launch plan (from Sent: every folder is searched), and Escape clears it and
 //!    then returns to the list;
-//! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it.
+//! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it;
+//! 9. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
+//!    then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that).
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
@@ -166,6 +168,234 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 	push(shell, cx, "search", search);
 	let palette = check_palette(shell, cx).await;
 	push(shell, cx, "palette", palette);
+	let triage = check_triage(shell, cx).await;
+	push(shell, cx, "triage", triage);
+}
+
+/// Chooses the Inbox's first row with the focus in the mail view: what its triage keys act on.
+fn choose_first_row(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	shell
+		.update_in(cx, |shell, window, cx| {
+			let mail = shell.mail.clone().ok_or("no mail view")?;
+			mail.update(cx, |mail, cx| {
+				mail.close_reader(cx);
+				mail.list.selected = Some(0);
+				cx.notify();
+			});
+			let focus = gpui::Focusable::focus_handle(mail.read(cx), cx);
+			window.focus(&focus, cx);
+			Ok(())
+		})
+		.map_err(|error| error.to_string())?
+}
+
+async fn check_triage(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	let (key, rows, inbox) = shell
+		.update_in(cx, |shell, _, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			Some((mail.list.key(0)?, mail.list.len(), mail.counts.total(None, Folder::Inbox)))
+		})
+		.map_err(|error| error.to_string())?
+		.ok_or("no row to act on")?;
+	press(cx, &["s"])?;
+	let starred = |shell: &mut Shell, cx: &mut Context<Shell>| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		mail.list.index_of(key).and_then(|index| mail.list.row(index)).map(|row| row.starred)
+	};
+	wait_for(shell, cx, "s starring the row", |shell, _, cx| starred(shell, cx).filter(|starred| *starred)).await?;
+	press(cx, &["e"])?;
+	let (_, gone_ms) = wait_for(shell, cx, "e taking the row out", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.list.index_of(key).is_none() && mail.list.len() == rows - 1).then_some(())
+	})
+	.await?;
+	wait_for(shell, cx, "the engine taking it out of the Inbox", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.counts.total(None, Folder::Inbox) == inbox - 1 && mail.list.len() == rows - 1).then_some(())
+	})
+	.await?;
+	press(cx, &["cmd-z"])?;
+	wait_for(shell, cx, "⌘Z bringing it back", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.list.len() == rows && mail.counts.total(None, Folder::Inbox) == inbox).then_some(())
+	})
+	.await?;
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	press(cx, &["v"])?;
+	let (choices, _) = wait_for(shell, cx, "v asking where to move it", |shell, _, cx| {
+		let palette = shell.palette.as_ref()?.read(cx);
+		Some(palette.listed().iter().map(|name| name.to_string()).collect::<Vec<_>>())
+	})
+	.await
+	.map_err(|error| with_mail_state(error, shell, cx))?;
+	if !choices.iter().any(|name| name == "Archive") {
+		return Err(format!("Move to… offered {choices:?}"));
+	}
+	press(cx, &["escape"])?;
+	wait_for(shell, cx, "Escape closing Move to…", |shell, _, _| shell.palette.is_none().then_some(())).await?;
+	let asked = check_confirmation(shell, cx).await?;
+	let moved = check_move_target(shell, cx).await?;
+	let restarted = check_restart(shell, cx).await?;
+	Ok(format!(
+		"s starred it, e took it out ({gone_ms:.0} ms) and the engine archived it, ⌘Z brought it back, v offered {}; \
+		 {asked}; {moved}; {restarted}",
+		choices.join(", ")
+	))
+}
+
+/// A failed step's error with what the mail view shows, to tell why a key did nothing.
+fn with_mail_state(error: String, shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> String {
+	let state = shell
+		.update_in(cx, |shell, window, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			let focus = gpui::Focusable::focus_handle(mail, cx);
+			Some(format!(
+				"list {:?}, {} rows, selected {:?}, target {:?}, {} move choices, asking {}, focus in mail {}, {:?}",
+				mail.scope.list,
+				mail.list.len(),
+				mail.list.selected,
+				mail.target().map(|(index, row)| (index, row.key, row.folder.clone())),
+				mail.move_choices().len(),
+				mail.is_asking(),
+				focus.contains_focused(window, cx),
+				crate::mail::state(cx),
+			))
+		})
+		.ok()
+		.flatten()
+		.unwrap_or_else(|| "no mail view".into());
+	format!("{error} ({state})")
+}
+
+/// The mail view's rows and whether it asks a question.
+fn listed(shell: &mut Shell, cx: &mut Context<Shell>) -> Option<(usize, bool)> {
+	let mail = shell.mail.as_ref()?.read(cx);
+	Some((mail.list.len(), mail.is_asking()))
+}
+
+/// `#` moves to Trash and does nothing there; Delete Forever asks first, and Escape keeps the conversation.
+async fn check_confirmation(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	let (rows, _) =
+		shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
+	press(cx, &["#"])?;
+	wait_for(shell, cx, "# moving the row to Trash", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, asking)| *now == rows - 1 && !asking)
+	})
+	.await?;
+	press(cx, &["g", "x"])?;
+	let (trash, _) = wait_for(shell, cx, "g x showing Trash", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.scope.list == ListKind::Folder(Folder::Trash) && !mail.list.is_empty()).then(|| mail.list.len())
+	})
+	.await?;
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	press(cx, &["#"])?;
+	settle(cx).await;
+	let after = shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?;
+	if after != Some((trash, false)) {
+		return Err(format!("# in Trash did something: {after:?} of {trash} rows"));
+	}
+	let forever = crate::commands::find("mail.delete_forever").ok_or("no Delete Forever")?;
+	if !cx.update(|_, cx| forever.is_enabled(cx)).map_err(|e| e.to_string())? {
+		return Err("Delete Forever is not offered in Trash".into());
+	}
+	cx.update(|_, cx| (forever.perform)(cx)).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "Delete Forever asking first", |shell, _, cx| listed(shell, cx).filter(|(_, asking)| *asking))
+		.await?;
+	press(cx, &["e"])?;
+	press(cx, &["escape"])?;
+	wait_for(shell, cx, "Escape answering no", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, asking)| *now == trash && !asking)
+	})
+	.await?;
+	press(cx, &["g", "i"])?;
+	press(cx, &["cmd-z"])?;
+	wait_for(shell, cx, "⌘Z bringing it back from Trash", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.scope.list == ListKind::Folder(Folder::Inbox) && mail.list.len() == rows).then_some(())
+	})
+	.await?;
+	Ok("# moved it to Trash and did nothing there, Delete Forever asked and Escape kept it".into())
+}
+
+/// An engine started again knows nothing of what was done before it: Undo goes away rather than answer wrongly.
+async fn check_restart(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	press(cx, &["s"])?;
+	let can_undo = |cx: &mut Context<Shell>| crate::mail::state(cx).is_some_and(|state| state.can_undo);
+	wait_for(shell, cx, "s leaving something to undo", |_, _, cx| can_undo(cx).then_some(())).await?;
+	let engine = shell
+		.update_in(cx, |shell, _, cx| {
+			let mail = shell.mail.clone()?;
+			let engine = mail.read(cx).commands();
+			mail.update(cx, |mail, cx| mail.set_commands(std::sync::mpsc::channel().0, false, cx));
+			Some(engine)
+		})
+		.map_err(|e| e.to_string())?
+		.ok_or("no mail view")?;
+	let undone = wait_for(shell, cx, "a new engine taking Undo away", |_, _, cx| (!can_undo(cx)).then_some(())).await;
+	// With no engine to take it, a key changes nothing here and says why.
+	let refused = match undone {
+		Ok(_) => {
+			let before = shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?;
+			press(cx, &["e"])?;
+			wait_for(shell, cx, "e saying the sync is starting again", |shell, _, cx| {
+				let mail = shell.mail.as_ref()?.read(cx);
+				(mail.toast_text()?.contains("starting again") && listed(shell, cx) == before).then_some(())
+			})
+			.await
+		}
+		Err(error) => Err(error),
+	};
+	shell
+		.update_in(cx, |shell, _, cx| {
+			if let Some(mail) = shell.mail.clone() {
+				mail.update(cx, |mail, cx| mail.set_commands(engine, false, cx));
+			}
+		})
+		.map_err(|e| e.to_string())?;
+	refused?;
+	press(cx, &["s"])?;
+	Ok("a new engine took Undo away, and with none e changed nothing".into())
+}
+
+/// Move to… acts on the conversation its list was made for: when a menu item archives that one while the list is
+/// open, choosing a folder moves nothing (never the next conversation, chosen meanwhile).
+async fn check_move_target(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	let (rows, _) =
+		shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
+	press(cx, &["v"])?;
+	wait_for(shell, cx, "v opening Move to… again", |shell, _, _| shell.palette.is_some().then_some(()))
+		.await
+		.map_err(|error| with_mail_state(error, shell, cx))?;
+	let archive = crate::commands::find("mail.archive").ok_or("no Archive")?;
+	cx.update(|_, cx| (archive.perform)(cx)).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "the menu's Archive taking the row out", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, _)| *now == rows - 1)
+	})
+	.await?;
+	press(cx, &["enter"])?;
+	wait_for(shell, cx, "the folder chosen for it moving nothing else", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(shell.palette.is_none() && mail.toast_text()?.starts_with("Nothing moved") && mail.list.len() == rows - 1)
+			.then_some(())
+	})
+	.await?;
+	press(cx, &["cmd-z"])?;
+	wait_for(shell, cx, "⌘Z bringing the archived one back", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, _)| *now == rows)
+	})
+	.await?;
+	Ok("Move to… moved nothing once its conversation was archived from the menu".into())
 }
 
 /// Presses keys one after the other, as the keyboard would.
@@ -284,10 +514,10 @@ async fn check_palette(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	type_keys(cx, &["i", "n", "b", "o", "x"]).await?;
 	let (first, _) = wait_for(shell, cx, "the palette filtering", |shell, _, cx| {
 		let palette = shell.palette.as_ref()?.read(cx);
-		(palette.query(cx) == "inbox").then(|| palette.listed().first().copied())
+		(palette.query(cx) == "inbox").then(|| palette.listed().first().map(|id| id.to_string()))
 	})
 	.await?;
-	if first != Some("mail.go_inbox") {
+	if first.as_deref() != Some("mail.go_inbox") {
 		return Err(format!("\"inbox\" listed {first:?} first"));
 	}
 	press(cx, &["enter"])?;
@@ -318,6 +548,10 @@ const PALETTE_OPENS: usize = 10;
 /// within two frames at 120 Hz).
 const CALENDAR_OPENS: usize = 5;
 const CALENDAR_KEYS: [&str; 12] = ["j", "j", "k", "right", "left", "m", "j", "k", "d", "j", "t", "w"];
+/// How often it then stars the chosen conversation and takes the star off, archives it and takes that back
+/// (`mail_action`, from the key to the frame with the row changed or gone).
+const TRIAGE_ROUNDS: usize = 10;
+const TRIAGE_KEYS: [&str; 4] = ["s", "s", "e", "cmd-z"];
 /// How often it then opens Drive, and the columns it sorts the seeded folder of 10,000 items by each time (PLAN.md
 /// 7.6: each sort drawn within two frames at 120 Hz).
 const DRIVE_OPENS: usize = 5;
@@ -335,7 +569,8 @@ const DRIVE_SORT_KEYS: [&str; 5] =
 /// the key to the frame that shows its results), clears the field between queries, then opens the command palette
 /// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), then opens the Agenda
 /// on the seeded calendar [`CALENDAR_OPENS`] times (`calendar_open`), moves through its periods with its keys
-/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), then opens Drive
+/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), acts on the Inbox's
+/// first conversation [`TRIAGE_ROUNDS`] times with [`TRIAGE_KEYS`] (`mail_action`), then opens Drive
 /// [`DRIVE_OPENS`] times (`drive_open`), its folder of 10,000 items (`drive_folder`), sorts it by each column
 /// (`drive_sort_frame`) and shows a downloaded file with Quick Look (`drive_quick_look`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
@@ -414,7 +649,41 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	run_calendar_bench(shell, cx).await?;
+	run_triage_bench(shell, cx).await?;
 	run_drive_bench(shell, cx).await
+}
+
+/// The triage part: no engine runs, so each action stays in the view alone, which is what `mail_action` measures
+/// (the engine's half is `mail_action_apply`, in kite-bench-core).
+async fn run_triage_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	for round in 1..=TRIAGE_ROUNDS {
+		// The same conversation each round: Archive chooses the next one, and Undo leaves the choice there.
+		choose_first_row(shell, cx)?;
+		settle(cx).await;
+		let (rows, _) =
+			shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
+		for key in TRIAGE_KEYS {
+			press(cx, &[key])?;
+			// Each action measured is one made: the row is gone after `e`, back after ⌘Z.
+			let expected = match key {
+				"e" => Some(rows - 1),
+				"cmd-z" => Some(rows),
+				_ => None,
+			};
+			if let Some(expected) = expected {
+				wait_for(shell, cx, "the triage benchmark's action", |shell, _, cx| {
+					listed(shell, cx).filter(|(now, _)| *now == expected)
+				})
+				.await
+				.map_err(|error| format!("round {round}, {key}: {error}"))?;
+			}
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+	}
+	// A window that is not visible (a CI VM's) draws only on input: one more key lets the last action's frame draw.
+	press(cx, &["j"])?;
+	settle(cx).await;
+	Ok(())
 }
 
 /// The Agenda's part: opened straight from the shell (the seeded account has no session naming it, so the rail does

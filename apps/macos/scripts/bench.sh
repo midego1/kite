@@ -19,16 +19,17 @@
 #   scripts/bench.sh --search                the search instead of the launch: on an account of 100,000 messages,
 #                                            the app types the benchmark's queries a keystroke at a time and then
 #                                            opens the command palette, then the Agenda on the seeded calendar
-#                                            (5,000 events) and moves through its periods with its keys, then Drive:
-#                                            its seeded folder of 10,000 items, sorted by each column, and Quick Look
-#                                            of a downloaded file (KITE_BENCH_SEARCH=1), --runs times (default 3); it
+#                                            (5,000 events) and moves through its periods with its keys, then
+#                                            stars, archives and takes back an Inbox conversation, then Drive: its
+#                                            seeded folder of 10,000 items, sorted by each column, and Quick Look of
+#                                            a downloaded file (KITE_BENCH_SEARCH=1), --runs times (default 3); it
 #                                            prints the table, where the time of a keystroke goes, and the verdict:
 #                                            search_keystroke, the key to the frame with its results, at p95 against
 #                                            30 ms (PLAN.md 5.4, decision 1), the palette's frames against 8.3 ms,
 #                                            the Agenda's and Drive's opening against 100 ms, a period's and a sort's
-#                                            frame against 16 ms, a folder's against 50 ms and Quick Look's panel
-#                                            against 100 ms (PLAN.md 7.6). With --enforce it exits 1 when one is
-#                                            over.
+#                                            frame against 16 ms, a folder's against 50 ms, Quick Look's panel
+#                                            against 100 ms (PLAN.md 7.6) and a triage key's frame against 8.3 ms
+#                                            (PLAN.md 4.1). With --enforce it exits 1 when one is over.
 #
 # Needs only what scripts/bundle.sh needs (Xcode with its Metal toolchain, rustup) and nothing of CI. Every launch
 # opens the same seeded account (kite-seed --account: 5,000 messages in its cache, no sign-in), so it records the
@@ -154,6 +155,7 @@ if [ "$SEARCH" = 1 ]; then
 	echo "messages. palette_open and palette_filter: the command palette's first frame, and each filtering key's."
 	echo "calendar_open and calendar_period: the Agenda's first frame with its week, and each period key's frame."
 	echo "calendar_editor_open and calendar_write: the event editor's first frame, and ↩ to the frame showing the event."
+	echo "mail_action: a triage key (s, e, ⌘Z) to the frame with the row changed or gone."
 	echo "drive_open, drive_folder, drive_sort_frame and drive_quick_look: Drive's first frame with My Drive, the frame"
 	echo "with its folder of 10,000 items, each sort's frame, and Quick Look's panel on screen."
 	status=0
@@ -168,9 +170,9 @@ if [ "$SEARCH" = 1 ]; then
 	echo
 	echo "Verdict (PLAN.md 5.4, decision 1: the key to its results within 30 ms at p95 on a Mac; the palette within"
 	echo "a frame at 120 Hz; PLAN.md 7.6: the Agenda and Drive within 100 ms, a period and a sort within two frames,"
-	echo "the editor and a folder within 50 ms, a write within a frame, Quick Look within 100 ms; a VM's frames say"
-	echo "nothing of a Mac's, so kind=vm is information):"
-	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|calendar_editor_open|calendar_write|drive_open|drive_folder|drive_sort_frame|drive_quick_look) ' "$WORK/report.txt" |
+	echo "the editor and a folder within 50 ms, a write within a frame, Quick Look within 100 ms; PLAN.md 4.1: a triage"
+	echo "key within a frame at 120 Hz; a VM's frames say nothing of a Mac's, so kind=vm is information):"
+	grep -E '^\| (search_keystroke|palette_open|palette_filter|calendar_open|calendar_period|calendar_editor_open|calendar_write|mail_action|drive_open|drive_folder|drive_sort_frame|drive_quick_look) ' "$WORK/report.txt" |
 		awk -F'|' '{ for (i = 2; i <= NF; i++) gsub(/^ +| +$/, "", $i); printf "  %s: p95 %s ms, budget %s: %s\n", $2, $5, $7, $8 }'
 	exit "$status"
 fi

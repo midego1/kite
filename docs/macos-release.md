@@ -51,7 +51,7 @@ time, and **Kite → Get Beta Updates** chooses the channel.
   EdDSA signature in the feed, and the feed carries one of its own (`SURequireSignedFeed`). The app checks both with
   the public key in its `Info.plist` (`SUPublicEDKey`) and refuses anything else, on top of the Developer ID signature
   and notarisation it checks anyway. Without a public key in the `Info.plist` the updater does not start and both
-  menu items stay dimmed, which is what every build before step 5 below gets.
+  menu items do nothing (the command palette leaves them out), which is what every build before step 5 below gets.
 - **Publishing** (`scripts/publish-update.sh`) refuses an app without a notarisation ticket and a private key that
   does not belong to the app's public key, zips the app, signs the archive and checks that signature with the public
   key, reads the current feed from R2, adds the update with `scripts/appcast.mjs`, signs the feed, and uploads the

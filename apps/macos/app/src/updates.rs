@@ -1,7 +1,7 @@
 //! Check for Updates… and the update channel (PLAN.md 5.2, docs/macos-release.md). Sparkle does the work
 //! (`kite_mac::updater`); this keeps the channel (`kite_core::update_channel`) and gives the commands what they read.
 //! Off a Mac, outside the bundle, or in a bundle without the release's feed and key, there is no updater: the
-//! commands are then greyed.
+//! commands are then disabled (the palette leaves them out and they do nothing).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

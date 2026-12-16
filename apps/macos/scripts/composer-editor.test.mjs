@@ -11,19 +11,11 @@ import { JSDOM } from "jsdom";
 
 const SCRIPT = readFileSync(new URL("../resources/composer/editor.js", import.meta.url), "utf8");
 
-// As kite_core::compose::editor::document writes it: JSON with <, > and & as \u escapes, so mail text cannot end the
-// script element.
-function initialJson(html) {
-	return JSON.stringify(html).replace(/[<>&]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
-
 function composerEditor(html) {
 	const posted = [];
-	const dom = new JSDOM(
-		`<div id="editor" contenteditable="true"></div><script type="application/json" id="initial">${initialJson(html)}</script>`,
-		{ runScripts: "outside-only" },
-	);
+	const dom = new JSDOM('<div id="editor" contenteditable="true"></div>', { runScripts: "outside-only" });
 	dom.window.webkit = { messageHandlers: { kite: { postMessage: (message) => posted.push(JSON.parse(message)) } } };
+	dom.window.eval(`var KITE_DRAFT = ${JSON.stringify(html)};`);
 	dom.window.eval(SCRIPT);
 	return { window: dom.window, posted };
 }

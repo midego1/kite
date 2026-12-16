@@ -784,7 +784,7 @@ mod web {
 	use futures::StreamExt as _;
 	use futures::channel::mpsc;
 	use gpui::{Context, NativeView, Task, Window};
-	use kite_core::compose::editor::{EditorMessage, EditorTheme, document, new_nonce};
+	use kite_core::compose::editor::{EditorMessage, EditorTheme, document};
 	use kite_mac::editor::Editor;
 
 	use super::{CloseComposer, Composer};
@@ -814,7 +814,7 @@ mod web {
 				link: css(p.indigo),
 				dark: theme.appearance == kite_glass::Appearance::Dark,
 			};
-			let page = document(html, &colors, &new_nonce());
+			let page = document(html, &colors);
 			let (sender, mut messages) = mpsc::unbounded::<String>();
 			// SAFETY: called on the main thread, from a window callback.
 			let editor = unsafe {

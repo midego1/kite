@@ -7,6 +7,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- New mail arrives on the Mac within moments while the app is open, with a notification you can archive or mark as
+  read from, for the same mail the web tells you about, and the Dock icon shows the same unread count as the web.
+  Several messages at once are told in one notification.
 - Write mail on the Mac: New Message (`c` or `⌘N`), Reply (`r`), Reply All (`a`) and Forward (`f`) open a composer in
   its own window, with the Mac's spelling, autocorrection and dictation in the message. Replies and forwards start with
   the subject, recipients and quote the web gives them. Sending comes in the next update.

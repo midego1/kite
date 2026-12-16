@@ -855,6 +855,13 @@
       "when": 1795910400000,
       "tag": "0121_kite_app_mail_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "6",
+      "when": 1795996800000,
+      "tag": "0122_contact_name_keys",
+      "breakpoints": true
     }
   ]
 }

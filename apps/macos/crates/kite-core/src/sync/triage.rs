@@ -345,6 +345,27 @@ impl Snapshot {
 	}
 }
 
+/// Adds `ids` to the note of messages whose local change the outbox may not hold yet ([`crate::sync::UNQUEUED`]).
+fn note_in(transaction: &Transaction<'_>, ids: &[String]) -> Result<()> {
+	if ids.is_empty() {
+		return Ok(());
+	}
+	let held: Option<String> = transaction
+		.query_row("SELECT value FROM sync_state WHERE name = ?1", params![crate::sync::UNQUEUED], |row| row.get(0))
+		.optional()?;
+	let mut noted: Vec<String> = held.and_then(|value| serde_json::from_str(&value).ok()).unwrap_or_default();
+	for id in ids {
+		if !noted.contains(id) {
+			noted.push(id.clone());
+		}
+	}
+	transaction.execute(
+		"INSERT INTO sync_state (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+		params![crate::sync::UNQUEUED, serde_json::to_string(&noted).unwrap_or_else(|_| "[]".into())],
+	)?;
+	Ok(())
+}
+
 /// Every row of `table` where `column` is `key`, with its column names.
 fn rows_of(transaction: &Transaction<'_>, table: &'static str, column: &str, key: i64) -> Result<Vec<HeldRow>> {
 	let mut statement = transaction.prepare_cached(&format!("SELECT * FROM {table} WHERE {column} = ?1"))?;
@@ -357,7 +378,8 @@ fn rows_of(transaction: &Transaction<'_>, table: &'static str, column: &str, key
 }
 
 /// Moves the rail's unread counts of own folders (`folder.unread`, the server's, until the next sync brings them
-/// again) by `deltas` per (Kite mailbox, list). System folders count from the conversation rows and need nothing.
+/// again) by `deltas` per (Kite mailbox, list); system folders count from the conversation rows. The Dock badge's
+/// number ([`crate::sync::BADGE_UNREAD`], the server's until it is read again) moves by the Inboxes' part.
 fn adjust_unread(transaction: &Transaction<'_>, deltas: &HashMap<(i64, String), i64>) -> Result<()> {
 	let mut update = transaction
 		.prepare_cached("UPDATE folder SET unread = max(unread + ?3, 0) WHERE mailbox_key = ?1 AND list = ?2")?;
@@ -366,10 +388,77 @@ fn adjust_unread(transaction: &Transaction<'_>, deltas: &HashMap<(i64, String), 
 			update.execute(params![mailbox_key, list, delta])?;
 		}
 	}
+	let inbox: i64 = deltas.iter().filter(|((_, list), _)| list == Folder::Inbox.raw()).map(|(_, delta)| delta).sum();
+	if inbox != 0 {
+		transaction.execute(
+			"UPDATE sync_state SET value = CAST(max(CAST(value AS INTEGER) + ?2, 0) AS TEXT) WHERE name = ?1",
+			params![crate::sync::BADGE_UNREAD, inbox],
+		)?;
+	}
 	Ok(())
 }
 
 impl Store {
+	/// The Dock badge's number: the unread mail of the Inboxes as the web counts it, read from the server after each
+	/// sync of mail ([`crate::sync::BADGE_UNREAD`]) and moved by what is done here meanwhile. Before the first read
+	/// (offline, the demo), the Inboxes' JMAP counts as the last sync left them.
+	pub fn badge_unread(&self) -> Result<i64> {
+		if let Some(unread) = self.sync_value(crate::sync::BADGE_UNREAD)?.and_then(|value| value.parse().ok()) {
+			return Ok(unread);
+		}
+		self.conn.query_row("SELECT coalesce(sum(unread), 0) FROM folder WHERE role = 'inbox'", [], |row| row.get(0))
+	}
+
+	/// Notes messages whose change goes to the outbox before the cache takes it ([`crate::sync::UNQUEUED`]).
+	pub fn note_unqueued(&self, ids: &[String]) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		note_in(&transaction, ids)?;
+		transaction.commit()
+	}
+
+	/// Takes `ids` out of the note of unqueued changes (their change is in the outbox now); others noted stay. The
+	/// note goes once it is empty.
+	pub fn clear_unqueued(&self, ids: &[String]) -> Result<()> {
+		if ids.is_empty() {
+			return Ok(());
+		}
+		let transaction = self.conn.unchecked_transaction()?;
+		let held: Option<String> = transaction
+			.query_row("SELECT value FROM sync_state WHERE name = ?1", params![crate::sync::UNQUEUED], |row| row.get(0))
+			.optional()?;
+		let Some(held) = held else { return Ok(()) };
+		let mut noted: Vec<String> = serde_json::from_str(&held).unwrap_or_default();
+		noted.retain(|id| !ids.contains(id));
+		if noted.is_empty() {
+			transaction.execute("DELETE FROM sync_state WHERE name = ?1", params![crate::sync::UNQUEUED])?;
+		} else {
+			transaction.execute(
+				"UPDATE sync_state SET value = ?2 WHERE name = ?1",
+				params![crate::sync::UNQUEUED, serde_json::to_string(&noted).unwrap_or_else(|_| "[]".into())],
+			)?;
+		}
+		transaction.commit()
+	}
+
+	/// The messages noted by [`Store::note_unqueued`] and the local writes, if any.
+	pub fn unqueued(&self) -> Result<Vec<String>> {
+		Ok(self
+			.sync_value(crate::sync::UNQUEUED)?
+			.and_then(|value| serde_json::from_str(&value).ok())
+			.unwrap_or_default())
+	}
+
+	/// The conversation row a message is in now, by its JMAP id.
+	pub fn conversation_of_message(&self, id: &str) -> Result<Option<i64>> {
+		self.conn
+			.prepare_cached(
+				"SELECT c.key FROM message m JOIN conversation c
+				 ON c.mailbox_key = m.mailbox_key AND c.thread_id = m.thread_id AND c.folder = m.folder WHERE m.id = ?1",
+			)?
+			.query_row(params![id], |row| row.get(0))
+			.optional()
+	}
+
 	/// The messages of conversations an action touches, oldest first per conversation: their whole thread in its
 	/// mailbox (`whole_thread`) or only the row's folder. A message is listed once, for the first conversation.
 	pub fn conversation_messages(&self, conversation_keys: &[i64], whole_thread: bool) -> Result<Vec<Touched>> {
@@ -465,9 +554,11 @@ impl Store {
 	}
 
 	/// Sets read marks and stars here, by message key: `(key, read, starred)`, None leaving that flag as it is. The
-	/// conversations and the rail's counts follow in the same transaction.
-	pub fn set_flags_local(&self, changes: &[(i64, Option<bool>, Option<bool>)]) -> Result<()> {
+	/// conversations and the rail's counts follow in the same transaction, and so does the note of the messages whose
+	/// change the outbox does not hold yet (`note`, [`crate::sync::UNQUEUED`]; none when empty).
+	pub fn set_flags_local(&self, changes: &[(i64, Option<bool>, Option<bool>)], note: &[String]) -> Result<()> {
 		let transaction = self.conn.unchecked_transaction()?;
+		note_in(&transaction, note)?;
 		let mut threads = HashSet::new();
 		let mut deltas: HashMap<(i64, String), i64> = HashMap::new();
 		{
@@ -506,9 +597,11 @@ impl Store {
 	}
 
 	/// Moves messages to other lists of their Kite mailbox here, by key: `(key, list)`. Their conversations (the one
-	/// they leave and the one they join) and the rail's counts follow in the same transaction.
-	pub fn move_local(&self, moves: &[(i64, String)]) -> Result<()> {
+	/// they leave and the one they join), the rail's counts and the `note` (as for [`Store::set_flags_local`]) follow
+	/// in the same transaction.
+	pub fn move_local(&self, moves: &[(i64, String)], note: &[String]) -> Result<()> {
 		let transaction = self.conn.unchecked_transaction()?;
+		note_in(&transaction, note)?;
 		let mut threads = HashSet::new();
 		let mut deltas: HashMap<(i64, String), i64> = HashMap::new();
 		{
@@ -546,9 +639,11 @@ impl Store {
 	}
 
 	/// Takes messages out of the store (a deletion for good) and returns what it took, to put back
-	/// ([`Store::restore_local`]) while the deletion has not gone out.
-	pub fn remove_local(&self, keys: &[i64]) -> Result<Snapshot> {
+	/// ([`Store::restore_local`]) while the deletion has not gone out. The `note` is written in the same transaction
+	/// (as for [`Store::set_flags_local`]).
+	pub fn remove_local(&self, keys: &[i64], note: &[String]) -> Result<Snapshot> {
 		let transaction = self.conn.unchecked_transaction()?;
+		note_in(&transaction, note)?;
 		let mut snapshot = Snapshot::default();
 		let mut threads = HashSet::new();
 		let mut deltas: HashMap<(i64, String), i64> = HashMap::new();
@@ -714,7 +809,7 @@ mod tests {
 		let touched = store.conversation_messages(&[conversation], false).unwrap();
 		assert_eq!(touched.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["e1", "e2"]);
 		let moves: Vec<(i64, String)> = touched.iter().map(|message| (message.key, "archived".into())).collect();
-		store.move_local(&moves).unwrap();
+		store.move_local(&moves, &[]).unwrap();
 		assert_eq!(inbox(&store).len(), 1, "only t2 is left in the Inbox");
 		assert_eq!(list(&store, ListKind::Folder(Folder::Archived)).len(), 1);
 		let counts = store.counts().unwrap();
@@ -723,7 +818,7 @@ mod tests {
 
 		// Into an own folder: its rail count (the server's) follows until the next sync.
 		let before = store.own_folders().unwrap()[0].unread;
-		store.move_local(&[(touched[0].key, "m1~f~f1".into())]).unwrap();
+		store.move_local(&[(touched[0].key, "m1~f~f1".into())], &[]).unwrap();
 		assert_eq!(store.own_folders().unwrap()[0].unread, before + 1);
 		assert_eq!(store.folder_id(touched[0].mailbox_key, "archived").unwrap().as_deref(), Some("m1~archive"));
 		assert_eq!(store.list_of_folder("m1~f~f1").unwrap().map(|(_, list)| list).as_deref(), Some("m1~f~f1"));
@@ -736,12 +831,12 @@ mod tests {
 		let folder_before = store.own_folders().unwrap()[0].unread;
 		let own = list(&store, ListKind::Own("m1~f~f1".into()))[0];
 		let touched = store.conversation_messages(&[own], true).unwrap();
-		store.set_flags_local(&[(touched[0].key, Some(true), Some(true))]).unwrap();
+		store.set_flags_local(&[(touched[0].key, Some(true), Some(true))], &[]).unwrap();
 		assert_eq!(store.own_folders().unwrap()[0].unread, folder_before - 1);
 		let row = &store.conversations(&[own]).unwrap()[0];
 		assert_eq!((row.unread_count, row.starred), (0, true));
 		assert_eq!(list(&store, ListKind::Starred), vec![own]);
-		store.set_flags_local(&[(touched[0].key, Some(false), None)]).unwrap();
+		store.set_flags_local(&[(touched[0].key, Some(false), None)], &[]).unwrap();
 		assert_eq!(store.own_folders().unwrap()[0].unread, folder_before);
 		let _ = std::fs::remove_dir_all(dir);
 	}
@@ -759,7 +854,7 @@ mod tests {
 			}])
 			.unwrap();
 		let unread_before = store.own_folders().unwrap()[0].unread;
-		let snapshot = store.remove_local(&[key]).unwrap();
+		let snapshot = store.remove_local(&[key], &[]).unwrap();
 		assert!(store.message_state("e4").unwrap().is_none());
 		assert!(list(&store, ListKind::Own("m1~f~f1".into())).is_empty());
 		assert_eq!(store.own_folders().unwrap()[0].unread, unread_before - 1);
@@ -783,7 +878,7 @@ mod tests {
 		let key: i64 = store.conn.query_row("SELECT key FROM message WHERE id = 'e3'", [], |row| row.get(0)).unwrap();
 		let mailbox: i64 =
 			store.conn.query_row("SELECT key FROM mailbox WHERE id = 'm1'", [], |row| row.get(0)).unwrap();
-		let snapshot = store.remove_local(&[key]).unwrap();
+		let snapshot = store.remove_local(&[key], &[]).unwrap();
 		// m1 goes (its mail with it), and a mailbox added later is given its key.
 		store.conn.execute("DELETE FROM mailbox WHERE key = ?1", params![mailbox]).unwrap();
 		store
@@ -822,7 +917,7 @@ mod tests {
 		};
 		store.apply_bodies(&[body("e4", "blob-a")]).unwrap();
 		let a_key = store.message_state("e4").unwrap().unwrap().key;
-		let snapshot = store.remove_local(&[a_key]).unwrap();
+		let snapshot = store.remove_local(&[a_key], &[]).unwrap();
 		// B arrives in the same second, and its attachment is stored, while A's deletion waits.
 		let targets = store.targets().unwrap();
 		store.apply_summaries(&[email("e5", "t5", "m1~f~f1", 400, false)], &targets, &PendingMail::default()).unwrap();

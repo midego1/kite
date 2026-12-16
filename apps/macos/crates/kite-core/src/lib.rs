@@ -21,6 +21,7 @@ pub mod images;
 pub mod jmap;
 pub mod machine;
 pub mod models;
+pub mod new_mail;
 pub mod oauth;
 pub mod outbox;
 pub mod paths;

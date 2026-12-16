@@ -27,6 +27,9 @@ function withoutPendingCode(row: DatabaseRecord): DatabaseRecord {
 /** A restored connected account has no password, so it waits for its owner to reconnect it. */
 export function restoredBackupRow(table: string, row: DatabaseRecord): DatabaseRecord {
 	if (table === "external_identities") return withoutPendingCode(row);
+	// A contact's stored name key (migration 0122) is worked out again by the release that reads it, never trusted from
+	// a document another release may have written.
+	if (table === "contacts" && "name_key" in row) return { ...row, name_key: null };
 	// A linked WebDAV folder (migration 0107) comes back without its app password, waiting for its owner.
 	if (table === "drive_mounts")
 		return {

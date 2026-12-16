@@ -13,7 +13,9 @@
 //! expanded and laid out from the events the app holds around them (`calendar_expand`, the read itself as the
 //! information row `calendar_read`). Last, a change saved on the server reaching the screen
 //! (`calendar_remote_change`): the realtime word handed to the Agenda's sync task, which reads the change log from
-//! an in-process server, writes it, and the week read and laid out again.
+//! an in-process server, writes it, and the week read and laid out again. Then new mail (`mail_new_message`): the
+//! hub's `new_message` word handed to the sync engine, which reads the change log with the message from an in-process
+//! server, writes it to a copy of the cache and tells it, and the Inbox read again (`kite_bench::mail_remote`).
 //!
 //! Between those, in rounds spread over the run (`round=` in the detail), the two writes ([`Deltas`]): applying a
 //! delta (`delta_apply`), 200 changed messages written as the sync engine writes them (on its own thread), then
@@ -248,6 +250,7 @@ fn main() {
 	if calendar {
 		kite_bench::remote::measure(&path, rounds, &log);
 	}
+	kite_bench::mail_remote::measure(&path, rounds, &log);
 	measure_drive(&path, rounds, &log);
 	kite_bench::upload_memory::measure(&paths::bench_directory(), rounds, &log);
 
@@ -438,8 +441,11 @@ impl Deltas<'_> {
 				let planned = writer.plan_moves(&touched, list).expect("plan");
 				let changes: Vec<_> =
 					planned.changes.iter().map(|(id, from, to)| (id.clone(), to.clone(), from.clone())).collect();
+				// As the engine: the cache's write notes what the outbox does not hold yet, cleared once it does.
+				let note: Vec<String> = planned.changes.iter().map(|(id, _, _)| id.clone()).collect();
+				writer.move_local(&planned.moves, &note).expect("move");
 				outbox.queue_field(MAIL_MOVE, &changes, now).expect("queue");
-				writer.move_local(&planned.moves).expect("move");
+				writer.clear_unqueued(&note).expect("note");
 				let elapsed = span.elapsed_ms();
 				writer.checkpoint().expect("checkpoint");
 				log.record(

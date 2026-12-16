@@ -271,8 +271,8 @@ fn reseed_demo(folder: &std::path::Path) -> Result<(), String> {
 	kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|error| error.to_string())
 }
 
-/// What the sign-in screen says once a folder was kept for the sends its drafts held: some may have gone out, so
-/// none is called unsent.
+/// What the sign-in screen says once a folder was kept for the sends its drafts held, or drafts Kite does not have
+/// yet: a send may have gone out, so none is called unsent.
 pub(crate) fn kept_text(count: usize) -> String {
 	let (messages, was, they) = if count == 1 {
 		("1 message".to_string(), "was", "It comes")
@@ -280,8 +280,8 @@ pub(crate) fn kept_text(count: usize) -> String {
 		(format!("{count} messages"), "were", "They come")
 	};
 	format!(
-		"{messages} still being sent or checked {was} kept on this Mac. {they} back when that account signs in again, \
-		 to send again or to check whether it went out."
+		"{messages} still being sent, checked or saved to Kite {was} kept on this Mac. {they} back when that account \
+		 signs in again."
 	)
 }
 
@@ -511,6 +511,21 @@ impl Shell {
 
 	// MARK: The account
 
+	/// Says something in the mail view once it shows (for work begun now that answers later).
+	fn teller(&self, cx: &mut Context<Self>) -> impl FnOnce(&str, &mut App) + 'static {
+		let shell = cx.entity().downgrade();
+		move |text: &str, cx: &mut App| {
+			let text = text.to_string();
+			shell
+				.update(cx, |shell, cx| {
+					if let Some(mail) = &shell.mail {
+						mail.update(cx, |mail, cx| mail.tell(&text, cx));
+					}
+				})
+				.ok();
+		}
+	}
+
 	/// Opens the first listed account that still has its sign-in (the one signed in last comes first): its cached
 	/// mail at once, its sync once the Keychain gave its credentials. An account the Keychain holds nothing for is
 	/// passed over; a Keychain that cannot be read is said as such, not taken for a sign-out.
@@ -530,7 +545,8 @@ impl Shell {
 				}),
 				cx,
 			);
-			crate::composer::reopen(cx);
+			let tell = self.teller(cx);
+			crate::composer::reopen(cx, tell);
 			self.cached = Some(Cached { record: first.clone(), commands: sender.clone(), module_events });
 			self.open_mail(first.database(), sender, window, cx);
 		}
@@ -743,7 +759,8 @@ impl Shell {
 			cx,
 		);
 		if !composers_open {
-			crate::composer::reopen(cx);
+			let tell = self.teller(cx);
+			crate::composer::reopen(cx, tell);
 		}
 		for (answered_for, command) in std::mem::take(&mut self.early_answers) {
 			if answered_for == account.record.id {
@@ -1232,9 +1249,9 @@ impl Shell {
 					let signed_in = signed_in.clone();
 					let directory = signed_in.record.directory();
 					shell.start(signed_in.record.clone(), Source::Server(signed_in), directory, window, cx);
-					// The account replaced kept its folder for the sends it held: said once the new mail shows.
-					if let (Some(kept), Some(mail)) = (kept, &shell.mail) {
-						let text = kept_text(*kept);
+					// What became of the account replaced (kept for what it held, or not removed): said once the new mail
+					// shows.
+					if let (Some(text), Some(mail)) = (kept.clone(), &shell.mail) {
 						mail.update(cx, |mail, cx| mail.tell(&text, cx));
 					}
 				}
@@ -2023,7 +2040,7 @@ mod tests {
 
 	/// Every file that deletes files or folders outside its tests, with why it never takes unsent mail with it. A new
 	/// one fails here until it is reviewed: an account's folder (or the demo's) goes only through
-	/// `signin::remove_folder`, which keeps it while its drafts hold sends.
+	/// `signin::remove_folder`, which keeps it while its drafts hold sends or writing Kite does not have yet.
 	const DELETES: &[(&str, &str)] = &[
 		("crates/kite-core/src/signin.rs", "the held-send check itself, and the deletion a person chose after it"),
 		("crates/kite-core/src/store.rs", "the mail cache's own database file, which holds no drafts"),
@@ -2037,6 +2054,107 @@ mod tests {
 		("crates/kite-bench/src/bin/kite-bench-core.rs", "a benchmark's outbox"),
 		("crates/kite-bench/src/bin/kite-report.rs", "a benchmark's log"),
 	];
+
+	/// Every file whose SQL deletes rows of a draft or its files (`draft` and `attachment`, the drafts' tables), with
+	/// why none is mail the person still needs.
+	const ROW_DELETES: &[(&str, &str)] = &[
+		(
+			"crates/kite-core/src/compose/store.rs",
+			"a draft forgotten once it was sent or its copies on Kite are gone, Delete Draft of one never on Kite, and \
+			 a file the person took off",
+		),
+		("crates/kite-core/src/sync/apply.rs", "a message's attachment list in the mail cache, not a draft's files"),
+	];
+
+	/// The calls that delete files, and the SQL that deletes the drafts' rows.
+	const FILE_CALLS: &[&str] = &["remove_dir_all(", "remove_file(", "remove_database("];
+	const ROW_SQL: &[&str] =
+		&["delete from draft", "delete from attachment", "drop table draft", "drop table attachment", "drop table if"];
+
+	/// The source without its `#[cfg(test)]` items (a test module or a test helper, wherever it is in the file), so
+	/// what follows one is still read.
+	fn without_tests(text: &str) -> String {
+		let mut code = String::with_capacity(text.len());
+		let mut rest = text;
+		while let Some(at) = rest.find("#[cfg(test)]") {
+			code.push_str(&rest[..at]);
+			rest = skip_item(&rest[at + "#[cfg(test)]".len()..]);
+		}
+		code.push_str(rest);
+		code
+	}
+
+	/// What follows the item at the start of `text`: up to its `;`, or its block's closing brace (strings, raw
+	/// strings and character literals skipped, so a brace in one does not count).
+	fn skip_item(text: &str) -> &str {
+		let mut depth = 0usize;
+		let mut chars = text.char_indices();
+		while let Some((index, character)) = chars.next() {
+			match character {
+				// A raw string (`r"…"`, `r#"…"#`): to the quote followed by as many hashes.
+				'r' if !text[..index].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+					&& text[index + 1..].trim_start_matches('#').starts_with('"') =>
+				{
+					let hashes = text[index + 1..].len() - text[index + 1..].trim_start_matches('#').len();
+					let body = index + 2 + hashes;
+					let end = format!("\"{}", "#".repeat(hashes));
+					let Some(close) = text[body..].find(&end) else { return "" };
+					let resume = body + close + end.len();
+					while chars.next().is_some_and(|(at, _)| at + 1 < resume) {}
+				}
+				'"' => {
+					while let Some((_, inner)) = chars.next() {
+						match inner {
+							'\\' => {
+								chars.next();
+							}
+							'"' => break,
+							_ => {}
+						}
+					}
+				}
+				'\'' => {
+					// A character literal ('{', '\\'', '\\u{2028}'), not a lifetime ('a): to its closing quote.
+					let after = &text[index + 1..];
+					// An escape's closing quote comes after the escaped character, which may be a quote itself.
+					let length = match after.strip_prefix('\\') {
+						Some(escape) => escape.get(1..).and_then(|rest| rest.find('\'')).map(|at| at + 3),
+						None => after
+							.chars()
+							.next()
+							.map(char::len_utf8)
+							.filter(|width| after[*width..].starts_with('\''))
+							.map(|width| width + 1),
+					};
+					if let Some(length) = length {
+						let resume = index + 1 + length;
+						while chars.next().is_some_and(|(at, _)| at + 1 < resume) {}
+					}
+				}
+				';' if depth == 0 => return &text[index + 1..],
+				'{' => depth += 1,
+				'}' => {
+					depth = depth.saturating_sub(1);
+					if depth == 0 {
+						return &text[index + 1..];
+					}
+				}
+				_ => {}
+			}
+		}
+		""
+	}
+
+	#[test]
+	fn test_items_are_left_out_wherever_they_are() {
+		let text = "fn a() {}\n#[cfg(test)]\nfn helper() { let x = \"}\"; let c = '{'; let q = '\\''; let u = '\\u{7d}'; let \
+		            r = r#\"}\"#; }\nfn b<'a>(x: &'a str) { remove_file(p); }\n\
+		            #[cfg(test)]\nmod tests { fn t() { remove_dir_all(q); } }\n#[cfg(test)]\nuse x::y;\nfn c() {}";
+		let code = without_tests(text);
+		assert!(code.contains("remove_file(p)"), "a delete after a test helper is read: {code}");
+		assert!(!code.contains("remove_dir_all") && !code.contains("helper") && !code.contains("x::y"), "{code}");
+		assert!(code.contains("fn c()"));
+	}
 
 	#[test]
 	fn every_deletion_of_files_is_reviewed_for_unsent_mail() {
@@ -2065,21 +2183,36 @@ mod tests {
 		let mut reviewed = Vec::new();
 		for path in found {
 			let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+			// Test modules of their own (`sync_tests.rs`), included under `#[cfg(test)]`.
 			if name.ends_with("tests.rs") {
 				continue;
 			}
-			let text = std::fs::read_to_string(&path).unwrap();
-			let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-			let deletes =
-				["remove_dir_all(", "remove_file(", "remove_database("].iter().any(|call| code.contains(call));
-			if deletes && DELETES.iter().any(|(file, _)| *file == name) {
-				reviewed.push(name);
-			} else if deletes {
-				unreviewed.push(name);
+			let code = without_tests(&std::fs::read_to_string(&path).unwrap());
+			// Every test left out, none of the code after one: a test module read to its end and no further.
+			assert!(
+				!code.contains("#[test]"),
+				"{name}: a test module was not read to its end: {}",
+				&code[code.find("#[test]").unwrap_or(0).saturating_sub(300)..]
+			);
+			let lower = code.to_lowercase();
+			for (calls, listed, kind) in [(FILE_CALLS, DELETES, "files"), (ROW_SQL, ROW_DELETES, "drafts' rows")] {
+				let haystack = if kind == "files" { &code } else { &lower };
+				if !calls.iter().any(|call| haystack.contains(call)) {
+					continue;
+				}
+				if listed.iter().any(|(file, _)| *file == name) {
+					reviewed.push((name.clone(), kind));
+				} else {
+					unreviewed.push(format!("{name} ({kind})"));
+				}
 			}
 		}
-		assert!(unreviewed.is_empty(), "files that delete without review for unsent mail: {unreviewed:?}");
-		let stale: Vec<_> = DELETES.iter().filter(|(file, _)| !reviewed.iter().any(|name| name == file)).collect();
+		assert!(unreviewed.is_empty(), "deletions not reviewed for unsent mail: {unreviewed:?}");
+		let stale: Vec<_> = [(DELETES, "files"), (ROW_DELETES, "drafts' rows")]
+			.iter()
+			.flat_map(|(listed, kind)| listed.iter().map(move |(file, _)| (*file, *kind)))
+			.filter(|(file, kind)| !reviewed.iter().any(|(name, seen)| name == file && seen == kind))
+			.collect();
 		assert!(stale.is_empty(), "listed but no longer deleting anything: {stale:?}");
 	}
 
@@ -2087,10 +2220,10 @@ mod tests {
 	fn a_kept_folder_is_said() {
 		assert_eq!(
 			kept_text(1),
-			"1 message still being sent or checked was kept on this Mac. It comes back when that account signs in \
-			 again, to send again or to check whether it went out."
+			"1 message still being sent, checked or saved to Kite was kept on this Mac. It comes back when that \
+			 account signs in again."
 		);
-		assert!(kept_text(2).starts_with("2 messages still being sent or checked were kept"));
+		assert!(kept_text(2).starts_with("2 messages still being sent, checked or saved to Kite were kept"));
 		assert!(!kept_text(1).contains("not sent"), "a send that may have gone out is never called unsent");
 	}
 

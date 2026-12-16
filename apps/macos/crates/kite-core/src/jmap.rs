@@ -481,8 +481,12 @@ impl JmapClient {
 			return Err(JmapError::Protocol("an upload to another server".into()));
 		}
 		let content_type = if content_type.is_empty() { "application/octet-stream" } else { content_type };
-		let response = send_authorized(&*self.transport, &*self.credentials, &|| {
-			Request::post(&url, content_type, bytes.clone())
+		// Through the transport's uploads (as Drive's parts go): a file takes as long as the link needs, and only a
+		// connection that stops taking bytes ends it, where an ordinary request's minute would cut off a large file on
+		// a slow link every time.
+		let length = bytes.len() as u64;
+		let response = self.authorized(&|| Request::post(&url, content_type, Vec::new()), &mut |request| {
+			self.transport.upload(request, &mut bytes.as_slice(), length)
 		})?;
 		if !response.is_success() {
 			return Err(JmapError::Status(response.status, response.text_excerpt(200)));
@@ -495,10 +499,53 @@ impl JmapClient {
 			.ok_or_else(|| JmapError::Protocol("the upload has no blobId".into()))
 	}
 
-	/// Downloads a blob.
-	pub fn download(&self, blob_id: &str, name: &str, content_type: &str) -> Result<Vec<u8>, JmapError> {
+	/// Sends a request built by `build` through `run` with the current token, renewing it once when the server
+	/// refuses it ([`send_authorized`] for the transport's other ways of sending).
+	fn authorized(
+		&self,
+		build: &dyn Fn() -> Request,
+		run: &mut dyn FnMut(Request) -> Result<Response, HttpError>,
+	) -> Result<Response, JmapError> {
+		let token = self.credentials.access_token().map_err(JmapError::Auth)?;
+		let response = run(build().bearer(&token)).map_err(JmapError::Http)?;
+		if response.status != 401 {
+			return Ok(response);
+		}
+		let token = self.credentials.refresh_after_rejection(&token).map_err(JmapError::Auth)?;
+		let response = run(build().bearer(&token)).map_err(JmapError::Http)?;
+		if response.status == 401 {
+			return Err(JmapError::Auth(AuthError::SignedOut("the server refused a fresh token".into())));
+		}
+		Ok(response)
+	}
+
+	/// Downloads a blob of at most `ceiling` bytes into memory, through the transport's downloads: as long as the
+	/// link needs, but never more than `ceiling` bytes read (whatever the answer says its length is, and after any
+	/// decompression), so a blob larger than asked for ends the download instead of filling the memory: None.
+	pub fn download(
+		&self,
+		blob_id: &str,
+		name: &str,
+		content_type: &str,
+		ceiling: u64,
+	) -> Result<Option<Vec<u8>>, JmapError> {
 		let url = self.session.blob_url(blob_id, name, content_type);
-		self.get_bytes(&url).map(|(bytes, _)| bytes)
+		if origin_of(&url).as_deref() != Some(self.origin.as_str()) {
+			return Err(JmapError::Protocol("a download from another server".into()));
+		}
+		let mut sink = CappedSink { bytes: Vec::new(), ceiling, over: false };
+		let answer = self.authorized(&|| Request::get(&url), &mut |request| {
+			sink.bytes.clear();
+			self.transport.download(request, &mut sink)
+		});
+		if sink.over {
+			return Ok(None);
+		}
+		let response = answer?;
+		if !response.is_success() {
+			return Err(JmapError::Status(response.status, response.text_excerpt(200)));
+		}
+		Ok(Some(sink.bytes))
 	}
 
 	/// GETs a URL of the same server with the account's token: bytes and content type.
@@ -512,6 +559,35 @@ impl JmapClient {
 		}
 		let content_type = response.header("content-type").unwrap_or("application/octet-stream").to_string();
 		Ok((response.body, content_type))
+	}
+}
+
+/// A download kept in memory, refused past its ceiling.
+struct CappedSink {
+	bytes: Vec<u8>,
+	ceiling: u64,
+	/// The ceiling was passed.
+	over: bool,
+}
+
+impl std::io::Write for CappedSink {
+	fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+		if (self.bytes.len() + buf.len()) as u64 > self.ceiling {
+			self.over = true;
+			return Err(std::io::Error::other(format!("larger than {} bytes", self.ceiling)));
+		}
+		self.bytes.extend_from_slice(buf);
+		Ok(buf.len())
+	}
+
+	fn flush(&mut self) -> std::io::Result<()> {
+		Ok(())
+	}
+}
+
+impl crate::http::DownloadSink for CappedSink {
+	fn begin(&mut self, _: &Response) -> std::io::Result<()> {
+		Ok(())
 	}
 }
 
@@ -884,6 +960,64 @@ mod tests {
 			"https://kite.example/jmap/session",
 		);
 		assert!(matches!(refused, Err(JmapError::Protocol(message)) if message.contains("uploadUrl")));
+	}
+
+	/// A file goes up through the transport's uploads and comes down through its downloads, never as one ordinary
+	/// request (whose minute would cut a large file off on a slow link), with the token renewed as for any request;
+	/// a download stops at its ceiling.
+	#[test]
+	fn files_go_through_the_transports_streams() {
+		struct Streams {
+			calls: std::sync::Mutex<Vec<&'static str>>,
+		}
+		impl Transport for Streams {
+			fn send(&self, _: Request) -> Result<Response, HttpError> {
+				panic!("a file never goes as an ordinary request");
+			}
+			fn upload(
+				&self,
+				request: Request,
+				body: &mut dyn std::io::Read,
+				length: u64,
+			) -> Result<Response, HttpError> {
+				self.calls.lock().unwrap().push("upload");
+				let mut bytes = Vec::new();
+				body.read_to_end(&mut bytes).unwrap();
+				assert_eq!((bytes.as_slice(), length), (&b"%PDF"[..], 4));
+				let fresh = request.headers.contains(&("Authorization".into(), "Bearer t1".into()));
+				let body = json!({ "blobId": "up~upl_1" }).to_string().into_bytes();
+				Ok(Response { status: if fresh { 201 } else { 401 }, headers: Vec::new(), body })
+			}
+			fn download(&self, _: Request, sink: &mut dyn crate::http::DownloadSink) -> Result<Response, HttpError> {
+				self.calls.lock().unwrap().push("download");
+				let head = Response { status: 200, headers: Vec::new(), body: Vec::new() };
+				sink.begin(&head).unwrap();
+				for _ in 0..3 {
+					sink.write_all(&[7; 100]).map_err(|error| HttpError::Body(error.to_string()))?;
+				}
+				Ok(head)
+			}
+		}
+		struct Renewing(std::sync::Mutex<u32>);
+		impl Credentials for Renewing {
+			fn access_token(&self) -> Result<String, AuthError> {
+				Ok(format!("t{}", self.0.lock().unwrap()))
+			}
+			fn refresh_after_rejection(&self, _: &str) -> Result<String, AuthError> {
+				*self.0.lock().unwrap() += 1;
+				self.access_token()
+			}
+			fn scopes(&self) -> Vec<String> {
+				Vec::new()
+			}
+		}
+		let streams = Arc::new(Streams { calls: std::sync::Mutex::new(Vec::new()) });
+		let session = Session::parse(&session_document()).unwrap();
+		let client = JmapClient::with_session(streams.clone(), Arc::new(Renewing(std::sync::Mutex::new(0))), session);
+		assert_eq!(client.upload("application/pdf", b"%PDF".to_vec()).unwrap(), "up~upl_1");
+		assert_eq!(client.download("b1", "a.bin", "application/octet-stream", 300).unwrap(), Some(vec![7; 300]));
+		assert_eq!(client.download("b1", "a.bin", "application/octet-stream", 299).unwrap(), None);
+		assert_eq!(*streams.calls.lock().unwrap(), ["upload", "upload", "download", "download"]);
 	}
 
 	#[test]

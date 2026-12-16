@@ -560,7 +560,9 @@ impl DraftStore {
 		Ok(())
 	}
 
-	/// Forgets every draft and what was read for the composer (the account was removed).
+	/// Forgets every draft and what was read for the composer: tests only (nothing in the app empties the drafts;
+	/// an account's folder goes only through `signin::remove_folder`).
+	#[cfg(test)]
 	pub fn clear(&self) -> Result<()> {
 		self.conn.execute_batch(
 			"DELETE FROM attachment; DELETE FROM draft; DELETE FROM identity; DELETE FROM bounced;
@@ -652,6 +654,18 @@ impl DraftStore {
 			if sending == Sending::Waiting { held.waiting.push(id) } else { held.unsettled.push(id) }
 		}
 		Ok(held)
+	}
+
+	/// How many drafts hold a version Kite does not have yet (text, recipients or files written here, not saved): a
+	/// folder holding one is kept ([`crate::signin::remove_folder`]), like one holding a send. A send is not counted
+	/// here ([`DraftStore::held_sends`] does), nor a draft being deleted: Kite's copy of that one is what goes.
+	pub fn unsaved_count(&self) -> Result<usize> {
+		let count: i64 = self.conn.query_row(
+			"SELECT count(*) FROM draft WHERE discarded = 0 AND sending = 0 AND revision > saved_revision",
+			[],
+			|row| row.get(0),
+		)?;
+		Ok(usize::try_from(count).unwrap_or(0))
 	}
 
 	/// Send Now (before signing out): every waiting send leaves now instead of at the end of its undo delay (a time

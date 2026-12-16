@@ -270,14 +270,19 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   comes back meanwhile stops the sign-out with its window open; drafts Discard took back then come back to their
   windows. While it asks and waits no composer can queue a send (Send says why), so nothing is deleted unasked; when
   the sign-in ends meanwhile, the question goes and the drafts stay for the account's return.
-- **Nothing else deletes held sends.** An account's folder (or the demo's) is only deleted through
-  `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled.
-  The waiting sends become drafts again, so they never leave by themselves, and one already out is checked when that
-  account signs in again. This covers signing in as someone else after a sign-in ended (the account replaced loses its
-  sign-in, but its folder stays and the new mailbox says so), signing out of the demo and making the demo again (around
-  its drafts), and Sign Out itself should a send appear after it asked. Only **Sign Out Anyway**, offered when the
-  drafts cannot be read, deletes the folder regardless. A test fails on any new code that deletes files without being
-  reviewed for this (`every_deletion_of_files_is_reviewed_for_unsent_mail`).
+- **Nothing else deletes held sends or unsaved drafts.** An account's folder (or the demo's) is only deleted through
+  `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled or
+  a draft whose latest version (its attachments included) Kite does not have yet. The waiting sends become drafts
+  again, so they never leave by themselves; one already out is checked, and an unsaved draft saved, when that account
+  signs in again. This covers signing in as someone else after a sign-in ended (the account replaced loses its
+  sign-in, but its folder stays and the new mailbox says so, as it says a removal that failed), signing out of the
+  demo and making the demo again (around its drafts), and Sign Out itself should a send appear after it asked. Only
+  **Sign Out Anyway**, offered when the drafts cannot be read, deletes the folder regardless. A test fails on any new
+  code that deletes files, or SQL that deletes the drafts' rows, without being reviewed for this
+  (`every_deletion_of_files_is_reviewed_for_unsent_mail`; it reads each file without its `#[cfg(test)]` items,
+  wherever they are).
+- **After a quit**, the sends this Mac still held go (or are checked) at the next start without a window of their own,
+  and the mailbox says so once (PLAN.md 2.4).
 - **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.
@@ -288,11 +293,15 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   (`urn:kite:app` → `compose.maxAttachments`, `maxAttachmentBytes`; 10 and 25 MB before Kite says) and one upload's
   size (`maxSizeUpload`, 10 MiB). A kind of file the web warns about before opening (a program, macros, a disk image, a
   web page, an archive; the rules of `drive::risk`, ported from `src/lib/email/attachment-risk.ts`) carries that
-  warning on its chip. The compose task uploads each file once (`/jmap/upload`) and every save names the blob it got;
+  warning on its chip. The compose task uploads each file once (`/jmap/upload`, through the transport's uploads as
+  Drive's parts go, so a large file on a slow link is not cut off by an ordinary request's minute) and every save
+  names the blob it got;
   a save also asks which files the new copy holds, and when Kite no longer has an upload the save does not count, the
   composer says so and the next save uploads the file again. An upload whose answer was lost is made again (Kite keeps
   the first one unused). A forward carries the original's files on, as the web does: they are read from Kite with
-  the forwarded message's headers, kept with the draft once, and any that would not fit are named in the composer.
+  the forwarded message's headers (each download stops at the size one file may be, whatever Kite listed), kept with
+  the draft once, and any that would not fit are named in the composer. JMAP's `maxSizeAttachmentsPerEmail` (20 MiB)
+  is not used: Kite does not enforce it, and its send limit is the administrator's (`maxAttachmentBytes`).
 
 ### Modules
 

@@ -782,7 +782,11 @@ fn carried_files(client: &JmapClient, email: &Value, limits: &Limits) -> Outcome
 			left_out.push(name);
 			continue;
 		}
-		let bytes = client.download(blob_id, &name, &content_type)?;
+		// Read no further than one file may be: the size Kite listed is not trusted with the memory.
+		let Some(bytes) = client.download(blob_id, &name, &content_type, limits.per_file())? else {
+			left_out.push(name);
+			continue;
+		};
 		if limits.refusal(&sizes, &[bytes.len() as u64]).is_some() {
 			left_out.push(name);
 			continue;

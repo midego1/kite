@@ -9,10 +9,11 @@
 //! and deletes its local data. Everything here blocks: the app runs it off the UI thread.
 //!
 //! An account's folder (or the demo's) is only ever deleted through [`remove_folder`], which keeps it when its drafts
-//! still hold a send that has not settled (waiting for its undo delay or a connection, or out with no answer yet):
-//! deleting `drafts.sqlite` would drop that send unasked. Sign Out asks about such sends first; every other way (a
-//! sign-in as someone else replacing the account, the demo made again) keeps the folder, with the waiting sends made
-//! drafts again, so they come back when that account signs in again and never leave by themselves.
+//! still hold a send that has not settled (waiting for its undo delay or a connection, or out with no answer yet) or
+//! a draft whose latest version, its attachments included, Kite does not have yet: deleting `drafts.sqlite` would
+//! drop that send or that writing unasked. Sign Out asks about such sends first; every other way (a sign-in as
+//! someone else replacing the account, the demo made again) keeps the folder, with the waiting sends made drafts
+//! again, so they come back when that account signs in again and never leave by themselves.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -159,8 +160,8 @@ fn forget_in(
 pub enum Folder {
 	/// Deleted (or there was none).
 	Removed,
-	/// Kept: its drafts held this many sends not settled. The waiting ones are drafts again; one out is checked when
-	/// the account signs in again.
+	/// Kept: its drafts held this many sends not settled or drafts not saved on Kite. The waiting sends are drafts
+	/// again; one out is checked, and a draft saved, when the account signs in again.
 	Kept(usize),
 }
 
@@ -175,13 +176,17 @@ pub fn remove_folder(directory: &Path) -> Result<Folder, SignOutError> {
 	if drafts.exists() {
 		let held = DraftStore::open(&drafts)
 			.and_then(|store| {
+				// Counted before the waiting sends become drafts again, so none is counted twice.
+				let unsaved = store.unsaved_count()?;
 				let held = store.held_sends()?;
 				if !held.is_empty() {
 					store.drop_waiting_sends()?;
 				}
-				Ok(held.count())
+				Ok(held.count() + unsaved)
 			})
-			.map_err(|error| SignOutError::Files(format!("the messages not sent yet could not be read: {error}")))?;
+			.map_err(|error| {
+				SignOutError::Files(format!("its drafts could not be read, so nothing was deleted: {error}"))
+			})?;
 		if held > 0 {
 			return Ok(Folder::Kept(held));
 		}
@@ -500,6 +505,30 @@ mod tests {
 		assert!(matches!(remove_folder(&unreadable), Err(SignOutError::Files(_))));
 		assert!(unreadable.exists(), "nothing deleted on a guess");
 		std::fs::remove_dir_all(&unreadable).unwrap();
+	}
+
+	/// A draft whose latest version Kite does not have yet (a file attached here, not uploaded) keeps the folder as a
+	/// send does, file and all; once saved, the folder goes.
+	#[test]
+	fn a_draft_not_saved_on_kite_keeps_its_folder_with_its_files() {
+		let directory = std::env::temp_dir().join(format!("kite-signin-unsaved-{}", crate::compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let store = DraftStore::open(&directory.join(DRAFTS_FILE)).unwrap();
+		let draft = crate::compose::Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		store.saved(&draft.id, draft.revision, "e1", &[]).unwrap();
+		assert_eq!(store.unsaved_count().unwrap(), 0);
+		let file = crate::compose::attachments::NewAttachment::file("plan.pdf", b"%PDF".to_vec());
+		store.add_attachments(&draft.id, &[file], 2).unwrap().unwrap();
+		assert_eq!(remove_folder(&directory).unwrap(), Folder::Kept(1));
+		let store = DraftStore::open(&directory.join(DRAFTS_FILE)).unwrap();
+		let files = store.attachments(&draft.id).unwrap();
+		assert_eq!(store.attachment_content(&files[0].id).unwrap().as_deref(), Some(&b"%PDF"[..]), "the file is kept");
+		let revision = store.get(&draft.id).unwrap().unwrap().revision;
+		store.saved(&draft.id, revision, "e2", &[]).unwrap();
+		drop(store);
+		assert_eq!(remove_folder(&directory).unwrap(), Folder::Removed, "Kite holds it all now");
+		assert!(!directory.exists());
 	}
 
 	/// Signing in as someone else after the sign-in ended forgets the account it replaces, but keeps its folder while

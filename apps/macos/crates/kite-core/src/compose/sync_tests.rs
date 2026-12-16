@@ -1722,9 +1722,15 @@ fn a_forward_carries_the_originals_files() {
 				{ "blobId": "att~a1", "name": "plan.pdf", "type": "application/pdf", "size": 4, "disposition": "attachment" },
 				{ "blobId": "att~a2", "name": "logo.png", "type": "image/png", "size": 3, "disposition": "inline", "cid": "logo@x" },
 				{ "blobId": "att~a3", "name": "film.mov", "type": "video/quicktime", "size": 12_000_000, "disposition": "attachment" },
+				{ "blobId": "att~a4", "name": "small.zip", "type": "application/zip", "size": 10, "disposition": "attachment" },
 			],
 		}));
-		kite.blobs = vec![("att~a1".into(), b"%PDF".to_vec()), ("att~a2".into(), b"PNG".to_vec())];
+		// The last one says it is small but is not: its download stops at the limit of one file, never read whole.
+		kite.blobs = vec![
+			("att~a1".into(), b"%PDF".to_vec()),
+			("att~a2".into(), b"PNG".to_vec()),
+			("att~a4".into(), vec![0; 1_600_000]),
+		];
 	}
 	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
 	let own = reply::own_addresses(&world.cache).unwrap();
@@ -1735,7 +1741,9 @@ fn a_forward_carries_the_originals_files() {
 	let files = world.drafts.attachments(&draft.id).unwrap();
 	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["plan.pdf", "logo.png"]);
 	assert!(files[1].inline && files[1].cid.as_deref() == Some("logo@x"));
-	assert!(world.notices().contains(&json!({ "draft": draft.id, "attachments": 2, "leftOut": ["film.mov"] })));
+	assert!(
+		world.notices().contains(&json!({ "draft": draft.id, "attachments": 2, "leftOut": ["film.mov", "small.zip"] }))
+	);
 	let parts = world.copies()[0].email["attachments"].clone();
 	assert_eq!(parts[0]["name"], "plan.pdf");
 	assert_eq!(

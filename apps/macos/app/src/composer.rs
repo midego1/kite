@@ -148,6 +148,8 @@ pub struct Composers {
 	host: Option<ComposeHost>,
 	line: Option<Line>,
 	open: Vec<WeakEntity<Composer>>,
+	/// The drafts whose sends held across a quit were said ([`reopen`]): once each while the app runs.
+	told_held: Vec<PathBuf>,
 }
 
 impl gpui::Global for Composers {}
@@ -334,8 +336,10 @@ pub fn open(start: Start, cx: &mut App) {
 	}
 }
 
-/// Opens every composer that was open when the app last stopped (and is not open now).
-pub fn reopen(cx: &mut App) {
+/// Opens every composer that was open when the app last stopped (and is not open now), and says the sends this Mac
+/// held when it stopped, which go (or are checked) now without a composer of their own (through `tell`, once for an
+/// account's drafts while the app runs: the account's engine starting after its cache reopens again).
+pub fn reopen(cx: &mut App, tell: impl FnOnce(&str, &mut App) + 'static) {
 	let Some(path) = host(cx).map(|host| host.drafts) else { return };
 	let shown = |cx: &App| -> Vec<String> {
 		open_composers(cx).iter().map(|composer| composer.read(cx).draft_id().to_string()).collect()
@@ -347,10 +351,12 @@ pub fn reopen(cx: &mut App) {
 		let read_from = path.clone();
 		let kept = cx
 			.background_executor()
-			.spawn(async move { DraftStore::open(&read_from).and_then(|store| store.open_drafts()) })
+			.spawn(async move {
+				DraftStore::open(&read_from).and_then(|store| Ok((store.open_drafts()?, store.held_sends()?)))
+			})
 			.await;
 		match kept {
-			Ok(drafts) => {
+			Ok((drafts, held)) => {
 				cx.update(|cx| {
 					// Another account started meanwhile: its composers write elsewhere, so these stay for when this
 					// one is back.
@@ -363,12 +369,38 @@ pub fn reopen(cx: &mut App) {
 					for draft in drafts.into_iter().filter(|draft| !shown.contains(&draft.id)) {
 						open(Start::Kept(Box::new(draft)), cx);
 					}
+					let composers = cx.default_global::<Composers>();
+					if !composers.told_held.contains(&path) {
+						composers.told_held.push(path);
+						if let Some(text) = held_at_start_text(&held) {
+							tell(&text, cx);
+						}
+					}
 				});
 			}
 			Err(error) => eprintln!("[kite] the drafts kept on this Mac could not be read: {error}"),
 		}
 	})
 	.detach();
+}
+
+/// What is said of the sends this Mac held when the app stopped (PLAN.md 2.4: a send closed during its undo delay
+/// goes at the next start, and the app says so). A send that was out may have gone, so none is called unsent.
+pub(crate) fn held_at_start_text(held: &kite_core::compose::store::HeldSends) -> Option<String> {
+	let count = |n: usize| if n == 1 { "1 message".to_string() } else { format!("{n} messages") };
+	let mut parts = Vec::new();
+	if !held.waiting.is_empty() {
+		let is = if held.waiting.len() == 1 { "is" } else { "are" };
+		parts.push(format!("{} waiting to be sent when Kite quit {is} sent now.", count(held.waiting.len())));
+	}
+	if !held.unsettled.is_empty() {
+		let is = if held.unsettled.len() == 1 { "is" } else { "are" };
+		parts.push(format!(
+			"{} sent as Kite quit {is} being checked; you hear if one did not go out.",
+			count(held.unsettled.len())
+		));
+	}
+	(!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Builds the draft a composer starts with. None: there is nothing to answer (the message left the cache).
@@ -524,13 +556,19 @@ fn read_files(paths: &[PathBuf], current: &[u64], limits: Limits) -> Result<Vec<
 	if let Some(refusal) = limits.refusal(current, &sizes) {
 		return Err(refusal);
 	}
-	paths
+	let read: Vec<NewAttachment> = paths
 		.iter()
 		.map(|path| {
 			let bytes = std::fs::read(path).map_err(|_| format!("{} could not be read.", shown_name(path)))?;
 			Ok(NewAttachment::file(&path.to_string_lossy(), bytes))
 		})
-		.collect()
+		.collect::<Result<_, String>>()?;
+	// Measured again as read: a file that grew meanwhile is held to the same limits.
+	let read_sizes: Vec<u64> = read.iter().map(|file| file.bytes.len() as u64).collect();
+	match limits.refusal(current, &read_sizes) {
+		Some(refusal) => Err(refusal),
+		None => Ok(read),
+	}
 }
 
 fn shown_name(path: &std::path::Path) -> String {
@@ -2129,6 +2167,20 @@ mod tests {
 
 	use super::*;
 
+	#[test]
+	fn sends_held_across_a_quit_are_said() {
+		use kite_core::compose::store::HeldSends;
+		assert_eq!(held_at_start_text(&HeldSends::default()), None);
+		let held = HeldSends { waiting: vec!["a".into()], unsettled: vec!["b".into(), "c".into()] };
+		assert_eq!(
+			held_at_start_text(&held).unwrap(),
+			"1 message waiting to be sent when Kite quit is sent now. 2 messages sent as Kite quit are being checked; \
+			 you hear if one did not go out."
+		);
+		let waiting = HeldSends { waiting: vec!["a".into(), "b".into()], unsettled: Vec::new() };
+		assert_eq!(held_at_start_text(&waiting).unwrap(), "2 messages waiting to be sent when Kite quit are sent now.");
+	}
+
 	fn row(path: &std::path::Path, id: &str) -> Row {
 		let (sender, _engine) = channel();
 		Row {
@@ -2163,6 +2215,50 @@ mod tests {
 			matches!(row.apply(Write::Send(Vec::new(), 4)), Some(Written::NotQueued { generation: 4, .. })),
 			"already on its way"
 		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// Files are measured against the limits before they are read, a folder is refused, and what is read is kept
+	/// with the draft through the writer, which raises the draft's revision so the next save carries it; a file is
+	/// taken off the same way, and none is put on a send already on its way.
+	#[test]
+	fn files_are_checked_read_and_kept_with_the_draft() {
+		let directory = std::env::temp_dir().join(format!("kite-composer-files-{}", compose::new_draft_id()));
+		std::fs::create_dir_all(directory.join("folder")).unwrap();
+		let small = directory.join("plan.pdf");
+		std::fs::write(&small, b"%PDF").unwrap();
+		let large = directory.join("film.mov");
+		std::fs::write(&large, vec![0; 2_000]).unwrap();
+		let limits = Limits { max_count: 2, max_bytes: 1_000, max_upload: 10_000 };
+		let read = read_files(std::slice::from_ref(&small), &[], limits).unwrap();
+		assert_eq!((read[0].name.as_str(), read[0].bytes.as_slice()), ("plan.pdf", &b"%PDF"[..]));
+		assert_eq!(read_files(&[large], &[], limits).unwrap_err(), "Each attachment must be 1 MB or smaller");
+		assert_eq!(
+			read_files(std::slice::from_ref(&small), &[1, 1], limits).unwrap_err(),
+			"A message can include at most 2 attachments"
+		);
+		assert!(read_files(&[directory.join("folder")], &[], limits).unwrap_err().contains("is a folder"));
+
+		let path = directory.join("drafts.sqlite");
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.to = "sam@x.test".into();
+		let mut row = row(&path, &draft.id);
+		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
+		let (answer, mut files) = oneshot::channel();
+		let Some(Written::Revised(revision)) = row.apply(Write::Attach(read, answer)) else { panic!("revised") };
+		let files = files.try_recv().unwrap().unwrap().unwrap();
+		assert_eq!(files.len(), 1);
+		let store = DraftStore::open(&path).unwrap();
+		let kept = store.get(&draft.id).unwrap().unwrap();
+		assert!(kept.revision == revision && kept.unsaved(), "a change to save");
+		let (answer, mut left) = oneshot::channel();
+		assert!(matches!(row.apply(Write::Detach(files[0].id.clone(), answer)), Some(Written::Revised(_))));
+		assert_eq!(left.try_recv().unwrap(), Some(Some(Vec::new())));
+		assert!(matches!(row.apply(Write::Send(Vec::new(), 1)), Some(Written::Queued { .. })));
+		let (answer, mut refused) = oneshot::channel();
+		let file = NewAttachment::file("late.txt", b"late".to_vec());
+		assert!(row.apply(Write::Attach(vec![file], answer)).is_none());
+		assert_eq!(refused.try_recv().unwrap(), Some(None), "not on a send on its way");
 		std::fs::remove_dir_all(&directory).ok();
 	}
 

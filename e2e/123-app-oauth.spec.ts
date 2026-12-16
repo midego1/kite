@@ -27,11 +27,19 @@ test.afterAll(async () => {
 const base64Url = (bytes: Buffer) => bytes.toString("base64url");
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}`, Origin: "" });
 
-async function jmap(token: string, methodCalls: unknown[]) {
-	return client.post("/jmap/api", {
-		headers: bearer(token),
-		data: { using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], methodCalls },
-	});
+const MAIL = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+
+async function jmap(token: string, methodCalls: unknown[], using = MAIL) {
+	return client.post("/jmap/api", { headers: bearer(token), data: { using, methodCalls } });
+}
+
+type MethodResponse = [string, Record<string, unknown>, string];
+
+/** One JMAP call's answer, with or without Kite's capability. */
+async function call(token: string, name: string, args: Record<string, unknown>, kite = true) {
+	const response = await jmap(token, [[name, args, "0"]], kite ? [...MAIL, "urn:kite:app"] : MAIL);
+	expect(response.status(), await response.text()).toBe(200);
+	return ((await response.json()) as { methodResponses: MethodResponse[] }).methodResponses[0];
 }
 
 test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, refreshes, and is signed out by Revoke", async ({
@@ -194,8 +202,15 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 		primaryAccounts: Record<string, string>;
 	};
 	expect(username).toBe(ADMIN.email);
-	// Without a Calendar or Drive scope the app is told it may reach neither.
-	expect(capabilities["urn:kite:app"]).toEqual({ modules: [] });
+	// Without a Calendar or Drive scope the app is told it may reach neither; Kite's mail extras are listed for any app.
+	expect(capabilities["urn:kite:app"]).toEqual({
+		modules: [],
+		mail: {
+			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+			mailboxProperties: ["kite:color"],
+			emailQueryFilters: ["kite:screening"],
+		},
+	});
 	const accountId = primaryAccounts["urn:ietf:params:jmap:mail"];
 	const result = (await (
 		await jmap(tokens.access_token, [
@@ -206,6 +221,64 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	expect(result.methodResponses[0][0]).toBe("Email/query");
 	expect((result.methodResponses[0][1].ids as string[]).length).toBe(1);
 	expect(result.methodResponses[1]).toEqual(["error", expect.objectContaining({ type: "forbidden" }), "1"]);
+
+	// Kite's extras over the authenticated path: an organizing app snoozes and wakes Inbox mail with kite:snoozedUntil,
+	// which a request without the capability neither reads nor sets, and kite:screening keeps Inbox mail out.
+	const [, mailboxes] = await call(tokens.access_token, "Mailbox/get", { accountId, ids: null });
+	const inbox = (mailboxes.list as { id: string; role: string | null }[]).find((mailbox) => mailbox.role === "inbox")!;
+	const [, inInbox] = await call(tokens.access_token, "Email/query", {
+		accountId,
+		filter: { inMailbox: inbox.id },
+		sort: [{ property: "receivedAt", isAscending: true }],
+		limit: 1,
+	});
+	const [emailId] = inInbox.ids as string[];
+	expect(emailId).toBeTruthy();
+	const until = new Date(Date.now() + 86_400_000);
+	until.setUTCMilliseconds(0);
+	const snoozedUntil = until.toISOString().replace(".000Z", "Z");
+	const snoozed = (await call(tokens.access_token, "Email/set", {
+		accountId,
+		update: { [emailId]: { "kite:snoozedUntil": snoozedUntil } },
+	})) as MethodResponse;
+	expect(snoozed[1].updated, JSON.stringify(snoozed[1].notUpdated)).toEqual({ [emailId]: null });
+	const readSnooze = async (kite: boolean) =>
+		(
+			(
+				await call(
+					tokens.access_token,
+					"Email/get",
+					{ accountId, ids: [emailId], properties: ["id", "kite:snoozedUntil"] },
+					kite,
+				)
+			)[1].list as Record<string, unknown>[]
+		)[0];
+	expect(new Date(String((await readSnooze(true))["kite:snoozedUntil"])).getTime()).toBe(until.getTime());
+	expect(await readSnooze(false)).toEqual({ id: emailId });
+	// Without the capability the property is ignored, so the snooze stays.
+	await call(
+		tokens.access_token,
+		"Email/set",
+		{ accountId, update: { [emailId]: { "kite:snoozedUntil": null } } },
+		false,
+	);
+	expect((await readSnooze(true))["kite:snoozedUntil"]).not.toBeNull();
+	const woken = await call(tokens.access_token, "Email/set", {
+		accountId,
+		update: { [emailId]: { "kite:snoozedUntil": null } },
+	});
+	expect(woken[1].updated).toEqual({ [emailId]: null });
+	expect((await readSnooze(true))["kite:snoozedUntil"]).toBeNull();
+	const [, held] = await call(tokens.access_token, "Email/query", { accountId, filter: { "kite:screening": true } });
+	expect(held.ids as string[]).not.toContain(emailId);
+	const [, open] = await call(tokens.access_token, "Email/query", {
+		accountId,
+		filter: { "kite:screening": false, inMailbox: inbox.id },
+	});
+	expect(open.ids as string[]).toContain(emailId);
+	expect(
+		await call(tokens.access_token, "Email/query", { accountId, filter: { "kite:screening": true } }, false),
+	).toEqual(["error", expect.objectContaining({ type: "unsupportedFilter" }), "0"]);
 	// The remote image proxy takes the token too (it then asks for the image's message), but /api/v1 does not.
 	expect((await client.get("/api/remote-images", { headers: bearer(tokens.access_token) })).status()).toBe(400);
 	expect((await client.get("/api/remote-images", { headers: { Origin: "" } })).status()).toBe(401);

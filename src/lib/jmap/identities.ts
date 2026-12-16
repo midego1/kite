@@ -12,6 +12,7 @@ import { listJmapMailboxes, listSendableAddresses } from "./access";
 import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
 import { JmapError, invalidArguments } from "./errors";
 import { identityDigest, maxChangesArgument } from "./changes-utils";
+import { trackWrite } from "./changes";
 import type { JmapContext, JmapMethodHandler } from "./types";
 
 const identityObject = (mailboxId: string, address: string, name: string) => ({
@@ -154,34 +155,31 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 		const { draft } = submittable;
 		try {
 			const attachments = await loadMessageAttachmentContents(ctx.env, draft.id);
-			const result = await sendEmail(ctx.env, {
-				userId: ctx.auth.userId,
-				from: identity.address,
-				to: draft.toAddr,
-				cc: draft.ccAddr ?? undefined,
-				bcc: draft.bccAddr ?? undefined,
-				subject: draft.subject ?? "(no subject)",
-				text: draft.textBody ?? undefined,
-				html: draft.htmlBody ?? undefined,
-				inReplyTo: draft.inReplyTo,
-				references: draft.references,
-				threadId: draft.threadId,
-				mailboxId: identity.mailboxId,
-				attachments,
-				publicOrigin: ctx.origin,
-				// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
-				connectedAccounts: jmapSendsAsConnected(ctx.auth),
-				// The listed recipients the person confirmed, as the web composer's send does.
-				confirmedSuppressed: submissionConfirmedSuppressed(value.confirmedSuppressed),
-			});
-			try {
-				await deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key);
-			} catch (error) {
-				// Sending is irreversible, so cleanup failure must not invite a retry
-				// that could deliver the same message twice.
-				console.error(`Failed to clean up submitted draft ${draft.id}`, error);
-			}
-			destroyedEmails.push(draft.id);
+			const result = await trackWrite(ctx, () =>
+				sendEmail(ctx.env, {
+					userId: ctx.auth.userId,
+					from: identity.address,
+					to: draft.toAddr,
+					cc: draft.ccAddr ?? undefined,
+					bcc: draft.bccAddr ?? undefined,
+					subject: draft.subject ?? "(no subject)",
+					text: draft.textBody ?? undefined,
+					html: draft.htmlBody ?? undefined,
+					inReplyTo: draft.inReplyTo,
+					references: draft.references,
+					threadId: draft.threadId,
+					mailboxId: identity.mailboxId,
+					attachments,
+					publicOrigin: ctx.origin,
+					// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
+					connectedAccounts: jmapSendsAsConnected(ctx.auth),
+					// The listed recipients the person confirmed, as the web composer's send does.
+					confirmedSuppressed: submissionConfirmedSuppressed(value.confirmedSuppressed),
+				}),
+			);
+			// Only a draft whose row is gone is reported destroyed (RFC 8621 §7.5's implicit Email/set); a cleanup that
+			// failed, or failed after the row (its objects), is only logged.
+			if (await removeSubmittedDraft(ctx, draft)) destroyedEmails.push(draft.id);
 			ctx.createdIds[creationId] = result.messageId;
 			created[creationId] = {
 				id: result.messageId,
@@ -240,3 +238,25 @@ export const emailSubmissionQuery: JmapMethodHandler = async (ctx) => ({
 export const emailSubmissionChanges: JmapMethodHandler = async () => ({ type: "cannotCalculateChanges" });
 
 export { JmapError };
+
+/**
+ * Deletes a sent draft with its objects; true once its row is gone. Sending is irreversible, so a failed cleanup must
+ * not invite a retry that could deliver the same message twice: it is logged, never thrown.
+ */
+async function removeSubmittedDraft(
+	ctx: JmapContext,
+	draft: { id: string; rawR2Key: string | null },
+): Promise<boolean> {
+	try {
+		await trackWrite(ctx, () => deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key));
+		return true;
+	} catch (error) {
+		console.error(`Failed to clean up submitted draft ${draft.id}`, error);
+		try {
+			const [left] = await ctx.db.select({ id: messages.id }).from(messages).where(eq(messages.id, draft.id)).limit(1);
+			return !left;
+		} catch {
+			return false;
+		}
+	}
+}

@@ -657,7 +657,7 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 	assert.equal(session.username, "owner@example.com");
 	assert.equal(session.accounts["user-1"].isReadOnly, true);
 	// Reading mail alone gives an app no modules, and changing the calendar is no reason to call the mail writable.
-	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY], { modules: [] });
+	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY].modules, []);
 	const planner = await signedIn(env, {
 		client: reader.client,
 		scopes: ["mail:read", "calendar:read", "calendar:write"],
@@ -666,7 +666,7 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, planner.tokens.access_token), env)
 	).json();
 	assert.equal(planning.accounts["user-1"].isReadOnly, true);
-	assert.deepEqual(planning.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar"] });
+	assert.deepEqual(planning.capabilities[m.KITE_APP_CAPABILITY].modules, ["calendar"]);
 	const writer = await signedIn(env, { client: reader.client });
 	const full = await (
 		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, writer.tokens.access_token), env)
@@ -674,9 +674,16 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 	assert.equal(full.accounts["user-1"].isReadOnly, false);
 	// An app that may send also learns what its composer follows.
 	const compose = m.appComposeFacts(0, 25);
-	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar", "drive"], compose });
+	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY].modules, ["calendar", "drive"]);
+	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY].compose, compose);
 	assert.deepEqual(full.accounts["user-1"].accountCapabilities[m.KITE_APP_CAPABILITY], {
 		modules: ["calendar", "drive"],
+		// B5: what a request naming it gets, so an app can tell this server from one before.
+		mail: {
+			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+			mailboxProperties: ["kite:color"],
+			emailQueryFilters: ["kite:screening"],
+		},
 		compose,
 	});
 	// A request may name the capability in `using`.
@@ -696,13 +703,17 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 });
 
 test("urn:kite:app names the modules that are on for the user and that the grant may read", async (t) => {
-	assert.deepEqual(m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities, {
-		[m.KITE_APP_CAPABILITY]: { modules: ["calendar", "drive"] },
-	});
-	assert.deepEqual(m.appModulesSurface(["drive"], ALL).capabilities[m.KITE_APP_CAPABILITY], { modules: ["drive"] });
+	assert.deepEqual(Object.keys(m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities), [
+		m.KITE_APP_CAPABILITY,
+	]);
 	assert.deepEqual(
-		m.appModulesSurface(["calendar", "drive"], ["mail:read", "drive:read"]).capabilities[m.KITE_APP_CAPABILITY],
-		{ modules: ["drive"] },
+		m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities[m.KITE_APP_CAPABILITY].modules,
+		["calendar", "drive"],
+	);
+	assert.deepEqual(m.appModulesSurface(["drive"], ALL).capabilities[m.KITE_APP_CAPABILITY].modules, ["drive"]);
+	assert.deepEqual(
+		m.appModulesSurface(["calendar", "drive"], ["mail:read", "drive:read"]).capabilities[m.KITE_APP_CAPABILITY].modules,
+		["drive"],
 	);
 	assert.deepEqual(m.appModulesSurface(["calendar", "drive"], ["mail:read"]).methods, {});
 	assert.equal(m.appScopesReachModules(["mail:read", "mail:send"]), false);
@@ -786,6 +797,56 @@ test("JMAP: mail:organize moves and flags mail, and an app that writes drafts ma
 	assert.deepEqual(result.destroyed, ["draft-1"]);
 	assert.equal(result.notDestroyed["message-1"].type, "forbidden");
 	assert.equal(database.db.prepare("SELECT status FROM messages WHERE id = 'message-1'").get().status, "received");
+});
+
+test("JMAP: a submitted draft is reported destroyed only once its row is gone", async (t) => {
+	const { env, database } = await fixture(t);
+	const { tokens } = await signedIn(env, { scopes: ["mail:read", "mail:send"] });
+	database.db.exec("UPDATE domains SET sending_provider = 'cloudflare', sending_enabled = 1 WHERE id = 'domain-1'");
+	env.EMAIL = { send: async () => ({ messageId: "<sent@example.com>" }) };
+	env.OUTBOUND_QUEUE = { send: async () => {} };
+	const draft = (id) =>
+		database.db.exec(
+			`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, created_at) VALUES ('${id}', 'user-1', 'mailbox-1', 'outbound', 'owner@example.com', 'sam@sender.test', 'Draft', 'draft', 1)`,
+		);
+	const submit = async (id) =>
+		(
+			await (
+				await jmap(env, tokens.access_token, [
+					["EmailSubmission/set", { create: { s: { emailId: id, identityId: "mailbox-1~owner@example.com" } } }, "0"],
+				])
+			).json()
+		).methodResponses;
+	const quiet = t.mock.method(console, "error", () => {});
+
+	// The row could not be deleted: the send stands, and nothing tells the client the draft is gone.
+	draft("draft-kept");
+	const prepare = database.prepare.bind(database);
+	database.prepare = (sql) => {
+		if (/^delete from "messages"/i.test(sql)) throw new Error("disk I/O error");
+		return prepare(sql);
+	};
+	const kept = await submit("draft-kept");
+	database.prepare = prepare;
+	assert.ok(kept[0][1].created?.s, JSON.stringify(kept));
+	assert.deepEqual(
+		kept.map(([name]) => name),
+		["EmailSubmission/set"],
+	);
+	assert.ok(database.db.prepare("SELECT id FROM messages WHERE id = 'draft-kept'").get());
+
+	// The row went and only its objects failed: the draft is gone, and the client is told.
+	draft("draft-gone");
+	const remove = env.BUCKET.delete;
+	env.BUCKET.delete = async () => {
+		throw new Error("bucket unavailable");
+	};
+	const gone = await submit("draft-gone");
+	env.BUCKET.delete = remove;
+	assert.ok(gone[0][1].created?.s, JSON.stringify(gone));
+	assert.deepEqual(gone[1]?.[1]?.destroyed, ["draft-gone"]);
+	assert.equal(database.db.prepare("SELECT id FROM messages WHERE id = 'draft-gone'").get(), undefined);
+	assert.ok(quiet.mock.callCount() >= 2, "both failed cleanups are logged");
 });
 
 test("the JMAP scope rules: keys are never refused, apps only within their scopes and never into module methods", () => {

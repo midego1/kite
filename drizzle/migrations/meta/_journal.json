@@ -848,6 +848,13 @@
       "when": 1795824000000,
       "tag": "0120_add_mail_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "6",
+      "when": 1795910400000,
+      "tag": "0121_kite_app_mail_changes",
+      "breakpoints": true
     }
   ]
 }

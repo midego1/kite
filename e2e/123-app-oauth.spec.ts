@@ -194,8 +194,15 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 		primaryAccounts: Record<string, string>;
 	};
 	expect(username).toBe(ADMIN.email);
-	// Without a Calendar or Drive scope the app is told it may reach neither.
-	expect(capabilities["urn:kite:app"]).toEqual({ modules: [] });
+	// Without a Calendar or Drive scope the app is told it may reach neither; Kite's mail extras are listed for any app.
+	expect(capabilities["urn:kite:app"]).toEqual({
+		modules: [],
+		mail: {
+			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+			mailboxProperties: ["kite:color"],
+			emailQueryFilters: ["kite:screening"],
+		},
+	});
 	const accountId = primaryAccounts["urn:ietf:params:jmap:mail"];
 	const result = (await (
 		await jmap(tokens.access_token, [

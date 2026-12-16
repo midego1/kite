@@ -229,9 +229,12 @@ jobs:
       # A tag's build becomes the Stable update every installation is offered, a Beta the update of those that chose
       # Beta (Sparkle, docs/macos-release.md). It needs the update secrets and the public key in resources/Info.plist;
       # without them the step says so and the disk image above is still the release. A trial never publishes, and a
-      # run by hand is a trial unless it is a Beta, which runs on main only (KIND, above).
+      # run by hand is a trial unless it is a Beta, which runs on main only (KIND, above). A Stable update also needs
+      # the tag push itself, so it never rests on KIND alone.
       - name: Publish the update
-        if: steps.check.outputs.ready == 'true' && (env.KIND == 'release' || env.KIND == 'beta')
+        if: >-
+          steps.check.outputs.ready == 'true' && (env.KIND == 'beta' || (env.KIND == 'release' &&
+          github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')))
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

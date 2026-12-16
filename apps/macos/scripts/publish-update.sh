@@ -166,13 +166,20 @@ fi
 
 # The archive first, so the feed never names one that is not there. Its name holds its digest, so it is a new object
 # even for a build published again: until the feed is replaced, the feed and the archive it names still fit, and
-# nothing that serves the archive can hold older bytes under its name. The archive the feed named before stays.
-STATUS="$(put "$WORK/$ARCHIVE_NAME" "$PREFIX$ARCHIVE_NAME" application/zip "public, max-age=31536000, immutable")"
-if [ "$STATUS" != 200 ]; then
+# nothing that serves the archive can hold older bytes under its name. The archive the feed named before stays. It is
+# written only where no object has its name yet (If-None-Match), so no object is ever replaced: one already there
+# (412) has the same digest, from an earlier run of this build that stopped before the feed was written.
+STATUS="$(put "$WORK/$ARCHIVE_NAME" "$PREFIX$ARCHIVE_NAME" application/zip "public, max-age=31536000, immutable" \
+	--header "If-None-Match: *")"
+case "$STATUS" in
+200) ;;
+412) echo "$ARCHIVE_NAME is in the bucket already (its name is its digest, so these are its bytes); it is kept." ;;
+*)
 	echo "Uploading $ARCHIVE_NAME answered HTTP $STATUS; the feed is unchanged."
 	cat "$WORK/put.out"
 	exit 1
-fi
+	;;
+esac
 STATUS="$(put "$WORK/appcast.xml" "$FEED_KEY" "application/xml; charset=utf-8" no-cache --header "$CONDITION")"
 case "$STATUS" in
 200) ;;

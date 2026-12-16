@@ -68,8 +68,10 @@ time, and **Kite → Get Beta Updates** chooses the channel.
 - **Publishing** (`scripts/publish-update.sh`) refuses an app without a notarisation ticket and a private key that
   does not belong to the app's public key, zips the app, signs the archive and checks that signature with the public
   key, reads the current feed from R2, adds the update with `scripts/appcast.mjs`, signs the feed, and uploads the
-  archive and then the feed. The feed is replaced only if nobody changed it in between (its ETag), so two releases at
-  once cannot drop each other's update; the second one fails and is simply run again.
+  archive and then the feed. The archive is uploaded only if no object has its name yet (`If-None-Match: *`); one
+  that is there already has the same digest, so it is kept and the log says so. The feed is replaced only if nobody
+  changed it in between (its ETag), so two releases at once cannot drop each other's update; the second one fails and
+  is simply run again.
 
 ## The secrets
 

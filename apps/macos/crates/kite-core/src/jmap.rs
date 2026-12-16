@@ -101,6 +101,34 @@ pub struct Session {
 	/// which domains it can sync. Each module Kite's app capability names (B8: on for the user, and a scope of the
 	/// grant reads it) is listed as `urn:kite:app#<module>`, so a module asks for that one entry.
 	pub capabilities: Vec<String>,
+	/// What the composer follows (`urn:kite:app` → `compose`, given to a sign-in that may send): None from a Kite
+	/// before it, or for a sign-in that may not send.
+	pub compose: Option<ComposeFacts>,
+}
+
+/// The composer's rules, as Kite gives them to an app that may send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposeFacts {
+	/// The person's undo-send delay (Settings on the web): a send waits this long, and can be taken back meanwhile.
+	pub undo_send_seconds: u32,
+	/// Attachments a message may carry, and their bytes together.
+	pub max_attachments: u32,
+	pub max_attachment_bytes: u64,
+	/// Kite sends to a bounced address once the send names it in `confirmedSuppressed`.
+	pub confirm_suppressed: bool,
+}
+
+impl ComposeFacts {
+	fn parse(document: &Value) -> Option<ComposeFacts> {
+		let compose = document.pointer(&format!("/capabilities/{}/compose", KITE_APP.replace('/', "~1")))?;
+		let number = |name: &str| compose.get(name).and_then(Value::as_u64);
+		Some(ComposeFacts {
+			undo_send_seconds: number("undoSendSeconds").unwrap_or(0).min(30) as u32,
+			max_attachments: number("maxAttachments").unwrap_or(10).min(100) as u32,
+			max_attachment_bytes: number("maxAttachmentBytes").unwrap_or(25_000_000),
+			confirm_suppressed: compose.get("confirmSuppressed").and_then(Value::as_bool) == Some(true),
+		})
+	}
 }
 
 impl Session {
@@ -127,6 +155,7 @@ impl Session {
 			max_objects_in_set: limit("maxObjectsInSet", 100).clamp(1, 1000),
 			state: text("state").unwrap_or_default(),
 			capabilities: capabilities(document),
+			compose: ComposeFacts::parse(document),
 			account_id,
 		})
 	}

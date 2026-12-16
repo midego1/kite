@@ -293,6 +293,7 @@ impl DriveView {
 		let subscriptions = vec![
 			cx.subscribe_in(&host.events, window, |view: &mut DriveView, _, event: &ModuleEvent, window, cx| {
 				match *event {
+					ModuleEvent::Tell(drive::NAME, ref text) => view.say(text, None, cx),
 					ModuleEvent::Changed(drive::NAME) => view.read(cx),
 					ModuleEvent::Shown(drive::NAME) => view.on_shown(window, cx),
 					ModuleEvent::Hidden(drive::NAME) => view.on_hidden(cx),

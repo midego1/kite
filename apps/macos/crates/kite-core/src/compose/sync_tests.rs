@@ -67,6 +67,10 @@ struct Kite {
 	lose_upload: bool,
 	/// The bytes of the original's attachments (`/jmap/download`), by blob id.
 	blobs: Vec<(String, Vec<u8>)>,
+	/// Every upload answers this status instead (nothing is kept).
+	upload_status: Option<u16>,
+	/// Downloads of these blobs answer this status instead.
+	blob_status: Vec<(String, u16)>,
 	/// `EmailSubmission/set` sends, then fails the method with `serverFail` (as Kite does when what follows the send
 	/// fails).
 	fail_after_send: bool,
@@ -339,6 +343,9 @@ impl World {
 		let server = kite.clone();
 		transport.on(Method::Post, "https://kite.example/jmap/upload/u1", move |request: &Request| {
 			let mut kite = server.lock().unwrap();
+			if let Some(status) = kite.upload_status {
+				return Ok(answer(status, json!({ "type": "about:blank", "status": status })));
+			}
 			kite.upload_count += 1;
 			let blob_id = format!("up~upl_{}", kite.upload_count);
 			kite.uploads.push((blob_id.clone(), request.body.clone().unwrap_or_default()));
@@ -352,6 +359,9 @@ impl World {
 			let path = request.url.split('?').next().unwrap();
 			let blob_id = path.split('/').nth(6).unwrap().replace("%7E", "~");
 			let kite = server.lock().unwrap();
+			if let Some((_, status)) = kite.blob_status.iter().find(|(blob, _)| *blob == blob_id) {
+				return Ok(answer(*status, json!({})));
+			}
 			match kite.blobs.iter().find(|(blob, _)| *blob == blob_id) {
 				Some((_, bytes)) => Ok(crate::http::Response { status: 200, headers: Vec::new(), body: bytes.clone() }),
 				None => Ok(answer(404, json!({}))),
@@ -1710,6 +1720,197 @@ fn a_file_too_large_to_upload_is_named() {
 	assert_eq!(world.drafts.attachments(&draft.id).unwrap().len(), 1);
 }
 
+/// An upload Kite refuses as too large (413) holds the draft with the file's name, and is not made again at once.
+#[test]
+fn an_upload_kite_refuses_as_too_large_is_named() {
+	let mut world = World::new("attach-413", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "scan.tiff", b"II*");
+	world.type_text(&draft, "Text");
+	world.now += save_after();
+	world.kite.lock().unwrap().upload_status = Some(413);
+	world.settle();
+	assert!(world.copies().is_empty());
+	let reason = "scan.tiff is larger than Kite takes.";
+	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().error.as_deref(), Some(reason));
+	assert!(world.notices().contains(&json!({ "draft": draft.id, "error": reason })));
+	assert!(world.notices().iter().all(|notice| notice.get("reopen").is_none()), "a draft, not a send");
+}
+
+/// A file Kite fails to take (a server error, busy) holds only its own draft: another draft is saved meanwhile, the
+/// person is told, and the draft is saved with the outbox's backoff once Kite takes the file.
+#[test]
+fn an_upload_kite_fails_holds_only_its_own_draft() {
+	let mut world = World::new("attach-busy", true);
+	let busy = new_draft(&world);
+	attach(&world, &busy, "plan.pdf", b"%PDF");
+	world.type_text(&busy, "With a file");
+	let plain = new_draft(&world);
+	world.type_text(&plain, "Just text");
+	world.now += save_after();
+	world.kite.lock().unwrap().upload_status = Some(503);
+	world.settle();
+	assert_eq!(world.copies().len(), 1);
+	assert!(world.drafts.get(&plain.id).unwrap().unwrap().server_id.is_some(), "the other draft is saved");
+	let reason = "Kite could not take the attachment plan.pdf (503). It is tried again.";
+	assert_eq!(world.drafts.get(&busy.id).unwrap().unwrap().error.as_deref(), Some(reason));
+	assert!(world.notices().contains(&json!({ "draft": busy.id, "error": reason })));
+	world.kite.lock().unwrap().upload_status = None;
+	world.now += crate::outbox::retry_delay(1);
+	world.settle();
+	assert_eq!(world.copies().len(), 2);
+	let saved = world.drafts.get(&busy.id).unwrap().unwrap();
+	assert_eq!((saved.error.as_deref(), saved.unsaved()), (None, false));
+}
+
+/// A send whose file Kite keeps failing is given back after its tries, saying so; nothing is sent.
+#[test]
+fn a_send_whose_upload_keeps_failing_comes_back() {
+	let mut world = World::new("attach-failing", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "plan.pdf", b"%PDF");
+	world.type_text(&draft, "With a file");
+	world.kite.lock().unwrap().upload_status = Some(500);
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	assert!(world.notices().iter().all(|notice| notice.get("reopen").is_none()), "not given back at the first try");
+	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize + 2);
+	assert_eq!(sent_count(&world), 0);
+	let reason = "Kite could not take the attachment plan.pdf (500). It was not sent. Try sending it again.";
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
+	assert_eq!(back.error.as_deref(), Some(reason));
+	assert!(world.notices().contains(&json!({ "draft": draft.id, "error": reason, "reopen": true })));
+}
+
+/// A forward whose original's file Kite will not hand over (a server error, not "gone") holds only its own draft,
+/// says why, and carries the file once Kite does; a file it never hands over is left out after the tries, named, so
+/// the draft is saved all the same.
+#[test]
+fn a_forwards_file_kite_fails_holds_only_its_draft() {
+	let mut world = World::new("forward-busy", true);
+	{
+		let mut kite = world.kite.lock().unwrap();
+		kite.parents.push(json!({
+			"id": "msg-1",
+			"messageId": ["p@sender.test"],
+			"to": [{ "email": "owner@example.com" }],
+			"attachments": [
+				{ "blobId": "att~a1", "name": "plan.pdf", "type": "application/pdf", "size": 4, "disposition": "attachment" },
+				{ "blobId": "att~a2", "name": "notes.txt", "type": "text/plain", "size": 5, "disposition": "attachment" },
+			],
+		}));
+		kite.blobs = vec![("att~a1".into(), b"%PDF".to_vec()), ("att~a2".into(), b"notes".to_vec())];
+		kite.blob_status = vec![("att~a1".into(), 500)];
+	}
+	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	let own = reply::own_addresses(&world.cache).unwrap();
+	let forward = reply::start(Kind::Forward, &parent, &own, &mailbox, &address, world.now * 1000);
+	world.drafts.insert(&forward, None).unwrap();
+	world.tell(now(&forward.id));
+	let plain = new_draft(&world);
+	world.type_text(&plain, "Just text");
+	world.now += save_after();
+	world.settle();
+	assert_eq!(world.copies().len(), 1, "the other draft is saved");
+	assert!(world.drafts.get(&plain.id).unwrap().unwrap().server_id.is_some());
+	let held = world.drafts.get(&forward.id).unwrap().unwrap();
+	let reason = "Kite would not hand over plan.pdf from the original (500). It is tried again.";
+	assert_eq!((held.resolved, held.error.as_deref()), (false, Some(reason)));
+	assert!(world.notices().contains(&json!({ "draft": forward.id, "error": reason })));
+	assert!(world.drafts.attachments(&forward.id).unwrap().is_empty(), "nothing carried twice later");
+	// Kite never hands it over: left out on the last try, and the forward is saved with the rest.
+	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize);
+	let saved = world.drafts.get(&forward.id).unwrap().unwrap();
+	assert!(saved.resolved && saved.server_id.is_some() && saved.error.is_none());
+	// Kept with the draft: a composer opened later (one closed meanwhile) still says so.
+	let kept: Value = serde_json::from_str(saved.left_out.as_deref().unwrap()).unwrap();
+	assert_eq!(kept, json!({ "tooLarge": [], "gone": [], "unreadable": ["plan.pdf"] }));
+	let files = world.drafts.attachments(&forward.id).unwrap();
+	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["notes.txt"]);
+	assert!(world.notices().contains(&json!({
+		"draft": forward.id,
+		"attachments": 1,
+		"tooLarge": [],
+		"gone": [],
+		"unreadable": ["plan.pdf"],
+	})));
+}
+
+/// A forward being sent whose original's file Kite never hands over is given back without that file, saying so,
+/// rather than sent without it unseen, also when another file was carried (which counts a new version); sent again, it
+/// goes with the rest.
+#[test]
+fn a_forward_being_sent_comes_back_without_a_file_kite_kept() {
+	let mut world = World::new("forward-send", true);
+	{
+		let mut kite = world.kite.lock().unwrap();
+		kite.parents.push(json!({
+			"id": "msg-1",
+			"messageId": ["p@sender.test"],
+			"to": [{ "email": "owner@example.com" }],
+			"attachments": [
+				{ "blobId": "att~a1", "name": "plan.pdf", "type": "application/pdf", "size": 4, "disposition": "attachment" },
+				{ "blobId": "att~a2", "name": "notes.txt", "type": "text/plain", "size": 5, "disposition": "attachment" },
+			],
+		}));
+		kite.blobs = vec![("att~a2".into(), b"notes".to_vec())];
+		kite.blob_status = vec![("att~a1".into(), 500)];
+	}
+	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	let own = reply::own_addresses(&world.cache).unwrap();
+	let mut forward = reply::start(Kind::Forward, &parent, &own, &mailbox, &address, world.now * 1000);
+	forward.to = "ann@other.test".into();
+	world.drafts.insert(&forward, None).unwrap();
+	press_send(&mut world, &forward, &[]);
+	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize + 2);
+	assert_eq!(sent_count(&world), 0);
+	let reason = "Not carried over, Kite would not hand it over: plan.pdf. It was not sent. Try sending it again.";
+	let back = world.drafts.get(&forward.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open, back.resolved), (crate::compose::Sending::No, true, true));
+	assert_eq!(back.error.as_deref(), Some(reason));
+	assert!(world.notices().contains(&json!({ "draft": forward.id, "error": reason, "reopen": true })));
+	press_send(&mut world, &forward, &[]);
+	world.wait_out(2);
+	assert_eq!(sent_count(&world), 1, "sent again, it goes without the file");
+	let sent = world.kite.lock().unwrap().sent[0].0.clone();
+	assert_eq!(sent["attachments"].as_array().unwrap().len(), 1);
+	assert_eq!(sent["attachments"][0]["name"], "notes.txt");
+}
+
+/// A forward whose original's file Kite failed to hand over carries it once Kite does.
+#[test]
+fn a_forwards_file_is_carried_once_kite_hands_it_over() {
+	let mut world = World::new("forward-later", true);
+	{
+		let mut kite = world.kite.lock().unwrap();
+		kite.parents.push(json!({
+			"id": "msg-1",
+			"messageId": ["p@sender.test"],
+			"to": [{ "email": "owner@example.com" }],
+			"attachments": [
+				{ "blobId": "att~a1", "name": "plan.pdf", "type": "application/pdf", "size": 4, "disposition": "attachment" },
+			],
+		}));
+		kite.blobs = vec![("att~a1".into(), b"%PDF".to_vec())];
+		kite.blob_status = vec![("att~a1".into(), 503)];
+	}
+	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	let own = reply::own_addresses(&world.cache).unwrap();
+	let forward = reply::start(Kind::Forward, &parent, &own, &mailbox, &address, world.now * 1000);
+	world.drafts.insert(&forward, None).unwrap();
+	world.tell(now(&forward.id));
+	world.settle();
+	assert!(world.copies().is_empty());
+	world.kite.lock().unwrap().blob_status.clear();
+	world.now += crate::outbox::retry_delay(1);
+	world.settle();
+	let files = world.drafts.attachments(&forward.id).unwrap();
+	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["plan.pdf"]);
+	assert_eq!(world.copies().len(), 1);
+	assert!(world.drafts.get(&forward.id).unwrap().unwrap().error.is_none());
+}
+
 /// A forward carries the original's files on, as the web does, while they fit; the composer hears which did not.
 #[test]
 fn a_forward_carries_the_originals_files() {
@@ -1745,11 +1946,13 @@ fn a_forward_carries_the_originals_files() {
 	let files = world.drafts.attachments(&draft.id).unwrap();
 	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["plan.pdf", "logo.png"]);
 	assert!(files[1].inline && files[1].cid.as_deref() == Some("logo@x"));
-	assert!(
-		world.notices().contains(
-			&json!({ "draft": draft.id, "attachments": 2, "leftOut": ["film.mov", "small.zip", "gone.txt"] })
-		)
-	);
+	assert!(world.notices().contains(&json!({
+		"draft": draft.id,
+		"attachments": 2,
+		"tooLarge": ["film.mov", "small.zip"],
+		"gone": ["gone.txt"],
+		"unreadable": [],
+	})));
 	let parts = world.copies()[0].email["attachments"].clone();
 	assert_eq!(parts[0]["name"], "plan.pdf");
 	assert_eq!(

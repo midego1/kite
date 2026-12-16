@@ -47,7 +47,7 @@ use serde_json::{Map, Value, json};
 use super::attachments::{Attachment, Limits, NewAttachment, megabytes};
 use super::reply::{self, ParentHeaders};
 use super::send::{self, Submitted, Verified};
-use super::store::{Discarded, DraftStore, HeldSends};
+use super::store::{Discarded, DraftStore, HeldSends, LeftOut};
 use super::{Draft, Kind, NAME, SAVE_AFTER_MS, Sending, address_of, parse_list};
 use crate::account::AuthError;
 use crate::http::Request;
@@ -334,15 +334,29 @@ fn run(
 	{
 		return tidy_failed(store, context, action, id, error);
 	}
+	let mut unreadable = Vec::new();
 	if store.get(id)?.is_some_and(|draft| !draft.resolved) {
 		let Some(mut draft) = store.get(id)? else { return Ok(()) };
-		resolve(store, client, context, &mut draft)?;
+		let last_try = action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS;
+		match resolve(store, client, context, &mut draft, last_try)? {
+			Resolving::Done => {}
+			Resolving::Failed(reason) => return file_failed(store, context, action, &draft, &reason),
+			Resolving::LeftOut(names) => unreadable = names,
+		}
 	}
-	// As written now: resolving may have counted a new Cc.
+	// As written now: resolving may have counted a new Cc, or files carried over.
 	let Some(draft) = store.get(id)? else {
 		context.outbox.drop_actions(&[action])?;
 		return Ok(());
 	};
+	// Left out after their tries: a send waiting for them goes only once the person has seen that (given back as the
+	// draft is now, so the check that it is still that send holds).
+	if !unreadable.is_empty() && draft.sending == Sending::Waiting {
+		let them = if unreadable.len() == 1 { "it" } else { "them" };
+		let reason =
+			format!("Not carried over, Kite would not hand {them} over: {}. {NOT_SENT}", unreadable.join(", "));
+		return wait_refused(store, context, action, &draft, &reason);
+	}
 	match draft.sending {
 		// The app stopped while the request was out: its answer is lost.
 		Sending::Out => {
@@ -368,6 +382,7 @@ fn run(
 			(judge_save(&answers, files.len()), answers)
 		}
 		Uploaded::Refused(reason) => (Saved::Refused(reason), Vec::new()),
+		Uploaded::Failed(reason) => return file_failed(store, context, action, &draft, &reason),
 	};
 	match saved {
 		Saved::Created { server_id, found, complete } => {
@@ -435,6 +450,41 @@ enum Uploaded {
 	Ready(Vec<Attachment>),
 	/// A file Kite will not take, in plain words.
 	Refused(String),
+	/// Kite answered a file's upload with an error of its own (busy, a server error), in plain words: this draft
+	/// waits, not every other one.
+	Failed(String),
+}
+
+/// A file of this draft that Kite answered with an error of its own (an upload it failed, a forward's original it
+/// would not hand over): only this draft waits, with the outbox's backoff, and the person is told why. A send is
+/// given back once it has used its tries. No connection, or a sign-in Kite refused, is not this: every draft would
+/// fail alike, and the engine backs the task off.
+fn file_failed(
+	store: &DraftStore,
+	context: &DomainContext<'_>,
+	action: &Action,
+	draft: &Draft,
+	reason: &str,
+) -> Outcome<()> {
+	if draft.sending == Sending::Waiting && action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS {
+		return wait_refused(store, context, action, draft, &format!("{reason} {NOT_SENT}"));
+	}
+	let reason = format!("{reason} It is tried again.");
+	store.set_error(&draft.id, Some(&reason))?;
+	context.outbox.refused(&[action], &reason, context.now)?;
+	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "error": reason })));
+	Ok(())
+}
+
+/// Added to why a send whose file kept failing was given back.
+const NOT_SENT: &str = "It was not sent. Try sending it again.";
+
+/// A file request Kite answered with an error of its own: a status other than a refused sign-in.
+fn kite_failed(error: &JmapError) -> Option<u16> {
+	match error {
+		JmapError::Status(status, _) if *status != 401 => Some(*status),
+		_ => None,
+	}
 }
 
 /// Uploads each file of the draft that Kite does not hold yet, once: the blob id is kept and named by every later
@@ -457,10 +507,16 @@ fn upload(store: &DraftStore, client: &JmapClient, draft: &Draft) -> Outcome<Upl
 			Err(JmapError::Status(413, _)) => {
 				return Ok(Uploaded::Refused(format!("{} is larger than Kite takes.", file.name)));
 			}
-			Err(JmapError::Status(status, _)) if !(status == 429 || status >= 500) => {
+			Err(JmapError::Status(status, _)) if !(status == 429 || status >= 500) && status != 401 => {
 				return Ok(Uploaded::Refused(format!("Kite refused the attachment {} ({status}).", file.name)));
 			}
-			Err(error) => return Err(error.into()),
+			Err(error) => match kite_failed(&error) {
+				Some(status) => {
+					let reason = format!("Kite could not take the attachment {} ({status}).", file.name);
+					return Ok(Uploaded::Failed(reason));
+				}
+				None => return Err(error.into()),
+			},
 		}
 	}
 	files.retain(|file| file.blob_id.is_some());
@@ -745,12 +801,29 @@ fn tidy_now(store: &DraftStore, client: &JmapClient, id: &str, ids: &[String]) -
 	Ok(())
 }
 
-/// Reads the headers of the message a reply or forward answers, and fills them in.
-fn resolve(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, draft: &mut Draft) -> Outcome<()> {
+/// How reading the message a reply or forward answers went.
+enum Resolving {
+	Done,
+	/// Kite would not hand over one of the original's files (a server error, a refusal other than "gone"), in plain
+	/// words: the draft is not filled in yet, and is tried again with the outbox's backoff.
+	Failed(String),
+	/// Filled in, after its last try, without the files Kite would not hand over (named).
+	LeftOut(Vec<String>),
+}
+
+/// Reads the headers of the message a reply or forward answers, and fills them in. On its `last_try`, a forward's
+/// file Kite will not hand over is left out (the person is told) rather than holding the draft any longer.
+fn resolve(
+	store: &DraftStore,
+	client: &JmapClient,
+	context: &DomainContext<'_>,
+	draft: &mut Draft,
+	last_try: bool,
+) -> Outcome<Resolving> {
 	let Some(parent_id) = draft.parent_id.clone() else {
 		store.resolve(&draft.id, None, &[], None, &[])?;
 		draft.resolved = true;
-		return Ok(());
+		return Ok(Resolving::Done);
 	};
 	let forward = draft.kind == Kind::Forward;
 	let mut properties = reply::HEADER_PROPERTIES.to_vec();
@@ -765,49 +838,64 @@ fn resolve(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>,
 	}
 	let email = answer.and_then(|answer| answer.list().first());
 	let headers = email.map(ParentHeaders::parse).unwrap_or_default();
-	let (files, mut left_out) = match email {
+	let carried = match email {
 		Some(email) if forward => {
 			let held: Vec<u64> = store.attachments(&draft.id)?.iter().map(|file| file.size).collect();
-			carried_files(client, email, &store.limits()?, held)?
+			match carried_files(client, email, &store.limits()?, held, last_try)? {
+				Ok(carried) => carried,
+				Err(reason) => return Ok(Resolving::Failed(reason)),
+			}
 		}
-		_ => (Vec::new(), Vec::new()),
+		_ => Carried::default(),
 	};
 	let own = reply::own_addresses(context.db)?;
 	let parent = reply::load_parent(context.db, &parent_id)?.map(|(parent, _, _)| parent).unwrap_or_default();
 	let cc = reply::resolve(draft, &parent, &headers, &own);
-	let resolved = store.resolve(
+	// Files the person added meanwhile may take the room (the store measures again, in its write); what is left out is
+	// kept with the draft, so a composer opened later says so too.
+	let resolved = store.resolve_leaving_out(
 		&draft.id,
 		draft.in_reply_to.as_deref(),
 		&draft.references,
 		cc.as_ref().map(|cc| (cc.cc.as_str(), cc.opened.as_str())),
-		&files,
+		&carried.files,
+		carried.left_out,
 	)?;
-	// Files the person added meanwhile took the room (the store measures again, in its write).
-	left_out.extend(resolved.left_out);
+	draft.resolved = true;
 	if let Some(cc) = cc.filter(|_| resolved.cc) {
 		// `opened`: the composer shows it only while it still has that Cc.
 		(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "cc": cc.cc, "opened": cc.opened })));
 	}
-	if !files.is_empty() || !left_out.is_empty() {
-		(context.notify)(SyncEvent::DomainNotice(
-			NAME,
-			json!({ "draft": draft.id, "attachments": resolved.carried, "leftOut": left_out }),
-		));
+	if resolved.carried > 0 || !resolved.left_out.is_empty() {
+		let mut notice = resolved.left_out.json();
+		notice["draft"] = json!(draft.id);
+		notice["attachments"] = json!(resolved.carried);
+		(context.notify)(SyncEvent::DomainNotice(NAME, notice));
 	}
-	Ok(())
+	let unreadable = resolved.left_out.unreadable;
+	Ok(if unreadable.is_empty() { Resolving::Done } else { Resolving::LeftOut(unreadable) })
+}
+
+/// What a forward carries on of the original's files, and the names of those it leaves out, by why.
+#[derive(Default)]
+struct Carried {
+	files: Vec<NewAttachment>,
+	left_out: LeftOut,
 }
 
 /// The files a forward carries on, as the web does: each of the original's attachments, read from Kite and kept
 /// with the draft, while they fit the limits beside the files the draft holds (`held`, their sizes); the names of
-/// those that do not, or that Kite no longer has.
+/// those that do not, or that Kite no longer has. A file Kite answers with an error of its own fails the whole read
+/// (in plain words), unless this is the `last_try`, when it is left out instead.
 fn carried_files(
 	client: &JmapClient,
 	email: &Value,
 	limits: &Limits,
 	held: Vec<u64>,
-) -> Outcome<(Vec<NewAttachment>, Vec<String>)> {
-	let mut files: Vec<NewAttachment> = Vec::new();
-	let mut left_out = Vec::new();
+	last_try: bool,
+) -> Outcome<Result<Carried, String>> {
+	let mut carried = Carried::default();
+	let files = &mut carried.files;
 	for part in email.get("attachments").and_then(Value::as_array).into_iter().flatten() {
 		let text = |name: &str| part.get(name).and_then(Value::as_str);
 		let Some(blob_id) = text("blobId") else { continue };
@@ -816,22 +904,37 @@ fn carried_files(
 		let size = part.get("size").and_then(Value::as_u64).unwrap_or(0);
 		let sizes: Vec<u64> = held.iter().copied().chain(files.iter().map(|file| file.bytes.len() as u64)).collect();
 		if limits.refusal(&sizes, &[size]).is_some() {
-			left_out.push(name);
+			carried.left_out.too_large.push(name);
 			continue;
 		}
 		// Read no further than one file may be: the size Kite listed is not trusted with the memory.
 		// An original Kite no longer has (deleted meanwhile) is left out, so the forward still gets the rest and says
-		// so; any other failure is tried again.
+		// so; one Kite answers with another error holds only this draft, tried again with the outbox's backoff, and
+		// no connection backs the engine off.
 		let bytes = match client.download(blob_id, &name, &content_type, limits.per_file()) {
 			Ok(Some(bytes)) => bytes,
-			Ok(None) | Err(JmapError::Status(404 | 410, _)) => {
-				left_out.push(name);
+			// Larger than one file may be, whatever Kite listed.
+			Ok(None) => {
+				carried.left_out.too_large.push(name);
 				continue;
 			}
-			Err(error) => return Err(error.into()),
+			Err(JmapError::Status(404 | 410, _)) => {
+				carried.left_out.gone.push(name);
+				continue;
+			}
+			Err(error) => match kite_failed(&error) {
+				Some(_) if last_try => {
+					carried.left_out.unreadable.push(name);
+					continue;
+				}
+				Some(status) => {
+					return Ok(Err(format!("Kite would not hand over {name} from the original ({status}).")));
+				}
+				None => return Err(error.into()),
+			},
 		};
 		if limits.refusal(&sizes, &[bytes.len() as u64]).is_some() {
-			left_out.push(name);
+			carried.left_out.too_large.push(name);
 			continue;
 		}
 		files.push(NewAttachment {
@@ -842,7 +945,7 @@ fn carried_files(
 			cid: text("cid").map(String::from),
 		});
 	}
-	Ok((files, left_out))
+	Ok(Ok(carried))
 }
 
 /// The addresses of a typed list as JMAP takes them; entries that are not addresses stay only in the composer.

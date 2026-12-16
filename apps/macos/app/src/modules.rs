@@ -94,6 +94,9 @@ pub enum ModuleEvent {
 	/// Something its sync task has to say (a change the server refused, an event deleted meanwhile): the view shows
 	/// it. Its shape is the module's own.
 	Notice(&'static str, serde_json::Value),
+	/// The host has something to say while this module's view is on screen (the sends held when the app last quit):
+	/// the view shows it as its toast.
+	Tell(&'static str, String),
 }
 
 impl EventEmitter<ModuleEvent> for ModuleEvents {}

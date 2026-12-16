@@ -1,0 +1,354 @@
+//! Writing mail (PLAN.md 2.4 "Versturen", 3.1 and 5.4 phase 4): the drafts the composer writes, how they are kept on
+//! this Mac and how they reach Kite.
+//!
+//! - **One draft, two copies.** The composer writes a [`Draft`] into its own database on this Mac ([`store`],
+//!   `drafts.sqlite` beside the outbox) a moment after each change, so a crash or a quit never loses what was typed: an
+//!   open composer is opened again at the next start. The sync task ([`sync`]) then saves it to Kite's Drafts a few
+//!   seconds after the last change ([`SAVE_AFTER_MS`]).
+//! - **Saving on Kite.** JMAP mail cannot be changed, so each save replaces the draft: one request asks for the drafts
+//!   with this draft's own Message-ID and creates the new version while destroying those ([`sync::replace_request`]).
+//!   A save whose answer was lost leaves its copy behind only until the next save, which replaces it too, so Kite never
+//!   keeps two copies of one draft. A draft opened from Drafts is a new local draft that replaces that message.
+//! - **Replies and forwards** start from the web's rules ([`reply`]): the subject, who it goes to, the threading
+//!   headers and the quote. The headers of the message answered (its Message-ID, References and Cc) are read from Kite
+//!   before the first save, since the cache does not keep them.
+//!
+//! Sending, the From choice, attachments and bounced addresses come with phase 4b.
+
+pub mod reply;
+pub mod store;
+pub mod sync;
+
+use serde::{Deserialize, Serialize};
+
+/// The sync task's name, its commands' domain and its notices' source.
+pub const NAME: &str = "compose";
+/// How long after the last change a draft is saved on Kite.
+pub const SAVE_AFTER_MS: i64 = 3_000;
+
+/// What a draft started as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+	#[default]
+	New,
+	Reply,
+	ReplyAll,
+	Forward,
+}
+
+impl Kind {
+	pub fn raw(self) -> &'static str {
+		match self {
+			Kind::New => "new",
+			Kind::Reply => "reply",
+			Kind::ReplyAll => "reply_all",
+			Kind::Forward => "forward",
+		}
+	}
+
+	pub fn from_raw(raw: &str) -> Kind {
+		match raw {
+			"reply" => Kind::Reply,
+			"reply_all" => Kind::ReplyAll,
+			"forward" => Kind::Forward,
+			_ => Kind::New,
+		}
+	}
+}
+
+/// A message being written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Draft {
+	/// Made here once ([`new_draft_id`]), never sent.
+	pub id: String,
+	/// The Kite mailbox it is written in (its Drafts is `<mailbox>~drafts`).
+	pub mailbox_id: String,
+	/// The address it is sent from.
+	pub from: String,
+	/// The recipients as typed: comma-separated, each `Name <address>` or a bare address.
+	pub to: String,
+	pub cc: String,
+	pub bcc: String,
+	pub subject: String,
+	/// The editor's HTML: what was written, then the folded quote of a reply or forward.
+	pub html: String,
+	/// The plain text the editor derives from it, sent as the text part.
+	pub text: String,
+	pub kind: Kind,
+	/// The message answered or forwarded (Kite's id), if any.
+	pub parent_id: Option<String>,
+	/// The threading headers, ids without angle brackets, once known ([`Draft::resolved`]).
+	pub in_reply_to: Option<String>,
+	pub references: Vec<String>,
+	/// The parent's headers were read (or nothing needs reading): the draft may be saved on Kite.
+	pub resolved: bool,
+	/// The draft's own Message-ID, without angle brackets, the same for every saved version.
+	pub message_id: String,
+	/// The id of the copy on Kite last saved (or the draft opened from Drafts), destroyed by the next save.
+	pub server_id: Option<String>,
+	/// Raised by every change here; `saved_revision` is the one Kite holds.
+	pub revision: i64,
+	pub saved_revision: i64,
+	/// A composer shows it: opened again at the next start.
+	pub open: bool,
+	/// Milliseconds.
+	pub created_at: i64,
+	pub updated_at: i64,
+	/// Why the last save on Kite failed, in plain words, while it does.
+	pub error: Option<String>,
+}
+
+impl Draft {
+	/// A new, empty draft in a mailbox, from one of its addresses.
+	pub fn new(mailbox_id: &str, from: &str, now_ms: i64) -> Draft {
+		Draft {
+			id: new_draft_id(),
+			mailbox_id: mailbox_id.to_string(),
+			from: from.to_string(),
+			message_id: new_message_id(from),
+			resolved: true,
+			open: true,
+			created_at: now_ms,
+			updated_at: now_ms,
+			..Draft::default()
+		}
+	}
+
+	/// Whether anything was written: a composer closed with nothing in it leaves no draft.
+	pub fn is_empty(&self) -> bool {
+		self.to.trim().is_empty()
+			&& self.cc.trim().is_empty()
+			&& self.bcc.trim().is_empty()
+			&& self.subject.trim().is_empty()
+			&& self.text.trim().is_empty()
+	}
+
+	/// Kite does not hold this version yet.
+	pub fn unsaved(&self) -> bool {
+		self.revision > self.saved_revision
+	}
+
+	/// The JMAP id of the mailbox's Drafts.
+	pub fn drafts_mailbox(&self) -> String {
+		format!("{}~drafts", self.mailbox_id)
+	}
+}
+
+/// The editable part of a draft the composer sends: every field but the bookkeeping.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fields {
+	pub from: String,
+	pub to: String,
+	pub cc: String,
+	pub bcc: String,
+	pub subject: String,
+	pub html: String,
+	pub text: String,
+}
+
+impl Draft {
+	pub fn fields(&self) -> Fields {
+		Fields {
+			from: self.from.clone(),
+			to: self.to.clone(),
+			cc: self.cc.clone(),
+			bcc: self.bcc.clone(),
+			subject: self.subject.clone(),
+			html: self.html.clone(),
+			text: self.text.clone(),
+		}
+	}
+
+	/// Takes the composer's fields; true when anything changed (the revision is then raised by the store).
+	pub fn apply(&mut self, fields: &Fields) -> bool {
+		if self.fields() == *fields {
+			return false;
+		}
+		self.from = fields.from.clone();
+		self.to = fields.to.clone();
+		self.cc = fields.cc.clone();
+		self.bcc = fields.bcc.clone();
+		self.subject = fields.subject.clone();
+		self.html = fields.html.clone();
+		self.text = fields.text.clone();
+		true
+	}
+}
+
+fn random_hex(bytes: usize) -> String {
+	let mut buffer = vec![0u8; bytes];
+	getrandom::fill(&mut buffer).expect("the system's random source");
+	buffer.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A fresh local draft id.
+pub fn new_draft_id() -> String {
+	format!("dft_{}", random_hex(16))
+}
+
+/// A fresh Message-ID for a draft from `from`, without angle brackets: `kite.<random>@<from's domain>`, as the web's
+/// sends name theirs.
+pub fn new_message_id(from: &str) -> String {
+	let domain = address_of(from).rsplit_once('@').map(|(_, domain)| domain.to_string());
+	let domain = domain.filter(|domain| !domain.is_empty()).unwrap_or_else(|| "kite.invalid".into());
+	format!("kite.{}@{}", random_hex(16), domain)
+}
+
+/// One recipient: a display name (maybe empty) and the address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+	pub name: String,
+	pub email: String,
+}
+
+impl Address {
+	/// As a header shows it: `Name <address>`, or the bare address.
+	pub fn display(&self) -> String {
+		if self.name.is_empty() { self.email.clone() } else { format!("{} <{}>", quote_name(&self.name), self.email) }
+	}
+}
+
+fn quote_name(name: &str) -> String {
+	if name.chars().any(|character| ",;<>@\"".contains(character)) {
+		format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+	} else {
+		name.to_string()
+	}
+}
+
+/// The entries of an address list (`splitEmailAddressList` on the web): split on `,` and `;` outside quotes and angle
+/// brackets.
+pub fn split_addresses(value: &str) -> Vec<String> {
+	let mut entries = Vec::new();
+	let mut current = String::new();
+	let (mut quoted, mut angled, mut escaped) = (false, false, false);
+	for character in value.chars() {
+		if escaped {
+			current.push(character);
+			escaped = false;
+			continue;
+		}
+		match character {
+			'\\' if quoted => {
+				current.push(character);
+				escaped = true;
+				continue;
+			}
+			'"' if !angled => quoted = !quoted,
+			'<' if !quoted => angled = true,
+			'>' if !quoted => angled = false,
+			',' | ';' if !quoted && !angled => {
+				if !current.trim().is_empty() {
+					entries.push(current.trim().to_string());
+				}
+				current.clear();
+				continue;
+			}
+			_ => {}
+		}
+		current.push(character);
+	}
+	if !current.trim().is_empty() {
+		entries.push(current.trim().to_string());
+	}
+	entries
+}
+
+/// The address of one entry (`Name <a@b>` → `a@b`), trimmed.
+pub fn address_of(entry: &str) -> String {
+	let entry = entry.trim();
+	match (entry.rfind('<'), entry.rfind('>')) {
+		(Some(open), Some(close)) if open < close => entry[open + 1..close].trim().to_string(),
+		_ => entry.trim_matches('"').trim().to_string(),
+	}
+}
+
+/// The address, lower case, for comparing.
+pub fn normalize(entry: &str) -> String {
+	address_of(entry).to_lowercase()
+}
+
+/// One entry as JMAP takes it.
+pub fn parse_address(entry: &str) -> Option<Address> {
+	let email = address_of(entry);
+	if !is_address(&email) {
+		return None;
+	}
+	let name = match entry.trim().rfind('<') {
+		Some(open) => entry.trim()[..open].trim().trim_matches('"').replace("\\\"", "\"").replace("\\\\", "\\"),
+		None => String::new(),
+	};
+	Some(Address { name, email })
+}
+
+/// Whether `value` looks like an address: one `@` with text on both sides and no spaces or brackets.
+pub fn is_address(value: &str) -> bool {
+	let Some((local, domain)) = value.split_once('@') else { return false };
+	!local.is_empty()
+		&& !domain.is_empty()
+		&& !domain.contains('@')
+		&& !value.chars().any(|character| character.is_whitespace() || "<>,;\"".contains(character))
+}
+
+/// The recipients of a typed list: each entry that is an address, and the entries that are not.
+pub fn parse_list(value: &str) -> (Vec<Address>, Vec<String>) {
+	let mut good = Vec::new();
+	let mut bad = Vec::new();
+	for entry in split_addresses(value) {
+		match parse_address(&entry) {
+			Some(address) => good.push(address),
+			None => bad.push(entry),
+		}
+	}
+	(good, bad)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn address_lists_split_outside_quotes_and_brackets() {
+		assert_eq!(
+			split_addresses(r#"Sam <sam@a.test>, "Doe, Jo" <jo@b.test>; plain@c.test,, "a\"b, c" <q@d.test>"#),
+			[r#"Sam <sam@a.test>"#, r#""Doe, Jo" <jo@b.test>"#, "plain@c.test", r#""a\"b, c" <q@d.test>"#]
+		);
+		assert!(split_addresses("  ").is_empty());
+		assert_eq!(address_of("Sam <Sam@A.test>"), "Sam@A.test");
+		assert_eq!(normalize(" Sam <Sam@A.test> "), "sam@a.test");
+		assert_eq!(address_of("plain@c.test"), "plain@c.test");
+	}
+
+	#[test]
+	fn entries_parse_into_names_and_addresses_and_the_rest_is_kept_apart() {
+		let (good, bad) = parse_list(r#""Doe, Jo" <jo@b.test>, sam@a.test, not an address, x@, <y@z.test>"#);
+		assert_eq!(
+			good,
+			[
+				Address { name: "Doe, Jo".into(), email: "jo@b.test".into() },
+				Address { name: String::new(), email: "sam@a.test".into() },
+				Address { name: String::new(), email: "y@z.test".into() },
+			]
+		);
+		assert_eq!(bad, ["not an address", "x@"]);
+		assert_eq!(Address { name: "Doe, Jo".into(), email: "jo@b.test".into() }.display(), r#""Doe, Jo" <jo@b.test>"#);
+		assert_eq!(Address { name: "Sam".into(), email: "s@a.test".into() }.display(), "Sam <s@a.test>");
+	}
+
+	#[test]
+	fn a_draft_is_new_until_something_is_written_and_names_its_own_message_id() {
+		let mut draft = Draft::new("m1", "Owner <owner@example.com>", 5);
+		assert!(draft.id.starts_with("dft_") && draft.id.len() == 36);
+		assert!(draft.message_id.starts_with("kite.") && draft.message_id.ends_with("@example.com"));
+		assert_ne!(draft.message_id, Draft::new("m1", "owner@example.com", 5).message_id);
+		assert_eq!(draft.drafts_mailbox(), "m1~drafts");
+		assert!(draft.is_empty() && draft.resolved && draft.open && !draft.unsaved());
+		let mut fields = draft.fields();
+		assert!(!draft.apply(&fields), "nothing changed");
+		fields.text = "Hi".into();
+		assert!(draft.apply(&fields));
+		assert!(!draft.is_empty());
+		assert_eq!(new_message_id("nobody").rsplit_once('@').unwrap().1, "kite.invalid");
+	}
+}

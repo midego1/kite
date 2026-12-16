@@ -206,6 +206,21 @@ pub fn full_date(timestamp: i64) -> String {
 	)
 }
 
+/// A quoted message's date, as the web's reply quote writes it (`Tue, Dec 15, 2026, 2:05 PM`, local time).
+pub fn quote_date(timestamp: i64) -> String {
+	let then = local(timestamp);
+	let (hour, half) = match then.hour {
+		0 => (12, "AM"),
+		hour @ 1..=11 => (hour, "AM"),
+		12 => (12, "PM"),
+		hour => (hour - 12, "PM"),
+	};
+	format!(
+		"{}, {} {}, {}, {}:{:02} {}",
+		WEEKDAYS[then.weekday], MONTHS[then.month], then.day, then.year, hour, then.minute, half
+	)
+}
+
 #[cfg(test)]
 mod rfc3339_tests {
 	#[test]

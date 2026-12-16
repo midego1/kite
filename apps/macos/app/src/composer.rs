@@ -146,6 +146,19 @@ pub fn set_host(host: Option<ComposeHost>, cx: &mut App) {
 	}
 }
 
+/// The account's sign-in ended: each composer hands its last change to the writer (the editor asked at once, at most
+/// [`FLUSH_WAIT`]) and its window goes, its draft still marked shown, so it comes back with the account. Signing out
+/// does not wait for this: the account's drafts go with it.
+pub fn put_away(cx: &mut App) {
+	let composers = open_composers(cx);
+	if cx.has_global::<Composers>() {
+		cx.global_mut::<Composers>().open.clear();
+	}
+	for composer in composers {
+		composer.update(cx, |composer, cx| composer.put_away(cx));
+	}
+}
+
 pub fn host(cx: &App) -> Option<ComposeHost> {
 	cx.try_global::<Composers>()?.host.clone()
 }
@@ -275,19 +288,30 @@ pub fn open(start: Start, cx: &mut App) {
 
 /// Opens every composer that was open when the app last stopped (and is not open now).
 pub fn reopen(cx: &mut App) {
-	let Some(host) = host(cx) else { return };
-	let path = host.drafts.clone();
+	let Some(path) = host(cx).map(|host| host.drafts) else { return };
+	let shown = |cx: &App| -> Vec<String> {
+		open_composers(cx).iter().map(|composer| composer.read(cx).draft_id().to_string()).collect()
+	};
+	// A draft on screen when the read starts is that window's, even if it is closed or deleted before the read is
+	// back: the read's copy of it is old by then.
+	let shown_before = shown(cx);
 	cx.spawn(async move |cx| {
+		let read_from = path.clone();
 		let kept = cx
 			.background_executor()
-			.spawn(async move { DraftStore::open(&path).and_then(|store| store.open_drafts()) })
+			.spawn(async move { DraftStore::open(&read_from).and_then(|store| store.open_drafts()) })
 			.await;
 		match kept {
 			Ok(drafts) => {
 				cx.update(|cx| {
+					// Another account started meanwhile: its composers write elsewhere, so these stay for when this
+					// one is back.
+					if host(cx).is_none_or(|host| host.drafts != path) {
+						return;
+					}
 					// A draft already on screen (the engine started again under it) keeps its window.
-					let shown: Vec<String> =
-						open_composers(cx).iter().map(|composer| composer.read(cx).draft_id().to_string()).collect();
+					let mut shown = shown(cx);
+					shown.extend(shown_before);
 					for draft in drafts.into_iter().filter(|draft| !shown.contains(&draft.id)) {
 						open(Start::Kept(Box::new(draft)), cx);
 					}
@@ -462,9 +486,7 @@ impl Row {
 		match write {
 			Write::Open(draft, kept) => {
 				self.since = draft.fields();
-				let opened = if kept { Ok(()) } else { self.store.insert(&draft, None) }
-					.and_then(|()| self.store.set_open(&self.id, true));
-				match opened {
+				match self.open_row(&draft, kept) {
 					Ok(()) => {
 						if draft.parent_id.is_some() && !draft.resolved {
 							// A reply reads its parent's headers at once, before its Cc is changed by hand.
@@ -483,11 +505,12 @@ impl Row {
 				Err(error) => Written::Failed(error),
 			}),
 			Write::Close => {
+				// What is still unwritten goes first, and a row never opened is opened before it is closed.
 				let closed = match self.unwritten.take() {
 					Some(fields) => self.write(fields, now_ms).map(|_| ()),
-					None => Ok(()),
+					None => self.reopen_row(),
 				}
-				.and_then(|()| self.close(now_ms).map_err(|error| error.to_string()));
+				.and_then(|()| self.store.close(&self.id, now_ms).map_err(|error| error.to_string()));
 				if closed.is_ok() {
 					self.tell(compose::sync::now(&self.id));
 				}
@@ -531,15 +554,26 @@ impl Row {
 		}
 	}
 
+	/// Opens the row: a new draft is inserted (shown, as it starts), a draft kept here is marked shown. Each is one
+	/// write, so a retry never inserts twice.
+	fn open_row(&self, draft: &Draft, kept: bool) -> kite_core::compose::store::Result<()> {
+		if kept { self.store.set_open(&self.id, true) } else { self.store.insert(draft, None) }
+	}
+
+	/// Opens the row now when its first try failed.
+	fn reopen_row(&mut self) -> Result<(), String> {
+		let Some((draft, kept)) = self.unopened.take() else { return Ok(()) };
+		self.open_row(&draft, kept).map_err(|error| {
+			self.unopened = Some((draft, kept));
+			error.to_string()
+		})
+	}
+
 	/// Writes what changed; answers the row's revision.
 	fn write(&mut self, fields: Fields, now_ms: i64) -> Result<i64, String> {
-		if let Some((draft, kept)) = self.unopened.take()
-			&& let Err(error) = if kept { Ok(()) } else { self.store.insert(&draft, None) }
-				.and_then(|()| self.store.set_open(&self.id, true))
-		{
-			self.unopened = Some((draft, kept));
+		if let Err(error) = self.reopen_row() {
 			self.unwritten = Some(fields);
-			return Err(error.to_string());
+			return Err(error);
 		}
 		match self.store.write_changes(&self.id, &self.since, &fields, now_ms) {
 			Ok(Some(written)) => {
@@ -557,17 +591,6 @@ impl Row {
 			}
 		}
 	}
-
-	/// The window closed: not shown any more, and a draft with nothing in it (never saved, taking nothing over) is
-	/// deleted.
-	fn close(&self, now_ms: i64) -> kite_core::compose::store::Result<()> {
-		self.store.set_open(&self.id, false)?;
-		let empty = self.store.get(&self.id)?.is_some_and(|draft| draft.is_empty() && draft.server_id.is_none());
-		if empty && self.store.replaces(&self.id)?.is_none() {
-			self.store.discard(&self.id, now_ms)?;
-		}
-		Ok(())
-	}
 }
 
 /// Where closing is.
@@ -576,6 +599,9 @@ enum Closing {
 	Open,
 	/// Waiting for the editor's last change (at most [`FLUSH_WAIT`]).
 	Flushing,
+	/// Waiting for the editor's last change before the window goes with the account ([`put_away`]); the draft stays
+	/// shown.
+	PuttingAway,
 	/// Waiting for the writer to answer the close or the delete.
 	Writing,
 	Done,
@@ -625,6 +651,10 @@ pub struct Composer {
 	/// The writer ended (the drafts could not be opened): nothing more is written.
 	writer_gone: bool,
 	closing: Closing,
+	/// The number the last flush asked with: closing finishes on the editor's answer carrying it, never on a change
+	/// it handed over before.
+	#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the editor exists only on macOS"))]
+	flush_token: u64,
 	/// When the window was asked for, until the editor can be typed in (`composer_open`).
 	opened_at: Option<Instant>,
 	/// The editor has the draft and can be typed in.
@@ -709,6 +739,7 @@ impl Composer {
 			not_sent,
 			writer_gone: false,
 			closing: Closing::Open,
+			flush_token: 0,
 			opened_at: Some(started),
 			ready: false,
 			log: cx.global::<AppState>().log.clone(),
@@ -888,7 +919,7 @@ impl Composer {
 	fn writer_ended(&mut self, cx: &mut Context<Self>) {
 		self.writer_gone = true;
 		match self.closing {
-			Closing::Writing => {
+			Closing::Writing | Closing::PuttingAway => {
 				self.closing = Closing::Done;
 				self.remove_window(cx);
 			}
@@ -919,11 +950,18 @@ impl Composer {
 			EditorMessage::Input { html, text } => {
 				// Compared with the draft as last written, so the new body is never taken for no change.
 				self.write_fields(Some((html, text)), cx);
-				if self.closing == Closing::Flushing {
-					self.finish_close(cx);
-				}
-				if self.pending_send.is_some() {
-					self.finish_send(cx);
+			}
+			EditorMessage::Flushed { token, html, text } => {
+				self.write_fields(Some((html, text)), cx);
+				if token == self.flush_token {
+					match self.closing {
+						Closing::Flushing => self.finish_close(cx),
+						Closing::PuttingAway => self.finish_put_away(cx),
+						_ => {}
+					}
+					if self.pending_send.is_some() {
+						self.finish_send(cx);
+					}
 				}
 			}
 			EditorMessage::Latency { handled, frame } => {
@@ -1007,11 +1045,12 @@ impl Composer {
 			cx.subscribe_in(&field, window, |composer: &mut Composer, field, event, window, cx| match event {
 				TextFieldEvent::Submit => {
 					let typed = field.read(cx).text().to_string();
-					composer.link = None;
 					if let Some(address) = kite_core::compose::editor::link_address(&typed) {
+						composer.link = None;
 						composer.format(Format::Link(address), window, cx);
 					} else {
-						composer.focus_body(window, cx);
+						// The field stays open to be corrected: the editor would refuse the link.
+						composer.problem = Some("Type a web address (example.com) or an email address.".into());
 					}
 					cx.notify();
 				}
@@ -1107,7 +1146,8 @@ impl Composer {
 		if let Some(editor) = &self.editor
 			&& self.ready
 		{
-			editor.evaluate(kite_core::compose::editor::FLUSH);
+			self.flush_token += 1;
+			editor.evaluate(&kite_core::compose::editor::flush_script(self.flush_token));
 			cx.spawn(async move |this, cx| {
 				cx.background_executor().timer(FLUSH_WAIT).await;
 				this.update(cx, |composer, cx| composer.finish_send(cx)).ok();
@@ -1192,14 +1232,15 @@ impl Composer {
 		}
 		match self.closing {
 			Closing::Done => true,
-			Closing::Flushing | Closing::Writing => false,
+			Closing::Flushing | Closing::PuttingAway | Closing::Writing => false,
 			Closing::Open => {
 				self.closing = Closing::Flushing;
 				#[cfg(target_os = "macos")]
 				if let Some(editor) = &self.editor
 					&& self.ready
 				{
-					editor.evaluate(kite_core::compose::editor::FLUSH);
+					self.flush_token += 1;
+					editor.evaluate(&kite_core::compose::editor::flush_script(self.flush_token));
 					cx.spawn(async move |this, cx| {
 						cx.background_executor().timer(FLUSH_WAIT).await;
 						this.update(cx, |composer, cx| composer.finish_close(cx)).ok();
@@ -1225,10 +1266,42 @@ impl Composer {
 	/// Deletes the draft (here, and on Kite once the sync task gets to it) and closes the window once the writer
 	/// answered.
 	fn discard(&mut self, cx: &mut Context<Self>) {
-		if matches!(self.closing, Closing::Writing | Closing::Done) {
+		if matches!(self.closing, Closing::Writing | Closing::PuttingAway | Closing::Done) {
 			return;
 		}
 		self.ask_writer(Write::Discard, cx);
+	}
+
+	/// The account's sign-in ended ([`put_away`]): the editor's last change goes to the writer, then the window
+	/// goes without closing the row.
+	fn put_away(&mut self, cx: &mut Context<Self>) {
+		if !matches!(self.closing, Closing::Open | Closing::Flushing) {
+			return;
+		}
+		self.closing = Closing::PuttingAway;
+		#[cfg(target_os = "macos")]
+		if let Some(editor) = &self.editor
+			&& self.ready
+		{
+			self.flush_token += 1;
+			editor.evaluate(&kite_core::compose::editor::flush_script(self.flush_token));
+			cx.spawn(async move |this, cx| {
+				cx.background_executor().timer(FLUSH_WAIT).await;
+				this.update(cx, |composer, cx| composer.finish_put_away(cx)).ok();
+			})
+			.detach();
+			return;
+		}
+		self.finish_put_away(cx);
+	}
+
+	/// The last change is with the writer (which writes what it was given even once the window is gone).
+	fn finish_put_away(&mut self, cx: &mut Context<Self>) {
+		if self.closing != Closing::PuttingAway {
+			return;
+		}
+		self.closing = Closing::Done;
+		self.remove_window(cx);
 	}
 
 	/// A close or delete: the window waits for the writer's answer; with no writer to answer it closes now.

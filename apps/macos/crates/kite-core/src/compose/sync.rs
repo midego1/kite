@@ -211,6 +211,14 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 	let id = &action.entity_id;
 	let supports = client.session.capabilities.iter().any(|name| name == DRAFT_MESSAGE_ID);
 	if let Some(discarded) = store.discarded(id)? {
+		// A deletion has tries of its own: refusals counted while it was a save do not use them up.
+		let deleting = json!({ "deleting": true });
+		let action = &if action.payload == deleting {
+			action.clone()
+		} else {
+			context.outbox.restart(action, &deleting)?;
+			Action { attempts: 0, payload: deleting, ..action.clone() }
+		};
 		let calls = destroy_request(&discarded, supports);
 		// Nothing to name (a Kite without the Message-ID lookup, whose only create answer was lost): no request can
 		// find that copy, so there is nothing to wait for.
@@ -258,13 +266,21 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 	let answers = client.call(replace_request(&draft, supports))?;
 	match judge_save(&answers) {
 		Saved::Created { server_id, found } => {
-			let earlier = earlier_copies(&draft, &server_id, found, replaces.as_deref(), supports);
+			// The lookup failed while the create went through: asked again on its own, so copies a lost answer left
+			// are still found (the one saved before is destroyed by its id either way).
+			let found = match found {
+				Some(found) => found,
+				None if supports => lookup_copies(client, &draft).unwrap_or_default(),
+				None => Vec::new(),
+			};
+			let earlier = earlier_copies(&draft, &server_id, found, replaces.as_deref());
 			// The new id and the copies it replaces in one write: a crash after it still destroys them.
 			store.saved(id, draft.revision, &server_id, &earlier)?;
+			// Said once it is written, before the copies are tidied: a tidy that fails still leaves it saved.
+			(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
 			if !earlier.is_empty() {
 				tidy_now(store, client, id, &earlier)?;
 			}
-			(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
 			settle(store, client, context, action, id)?;
 		}
 		Saved::Refused(reason) if draft.sending == Sending::Waiting => {
@@ -514,24 +530,22 @@ pub fn email_object(draft: &Draft) -> Value {
 	Value::Object(email)
 }
 
-/// The copies a save replaces: what its query found (or, on a Kite that does not keep the Message-ID, the copy saved
-/// before) and the message of Drafts the draft took over, never the new copy.
-pub fn earlier_copies(
-	draft: &Draft,
-	server_id: &str,
-	found: Vec<String>,
-	replaces: Option<&str>,
-	supports: bool,
-) -> Vec<String> {
+/// The copies a save replaces: what its query found, the copy saved before (by its id: the query may have failed,
+/// or Kite may not keep the Message-ID) and the message of Drafts the draft took over, never the new copy.
+pub fn earlier_copies(draft: &Draft, server_id: &str, found: Vec<String>, replaces: Option<&str>) -> Vec<String> {
 	let mut earlier = found;
-	if !supports {
-		earlier.extend(draft.server_id.clone());
-	}
+	earlier.extend(draft.server_id.clone());
 	earlier.extend(replaces.map(String::from));
 	earlier.retain(|id| id != server_id);
 	earlier.sort();
 	earlier.dedup();
 	earlier
+}
+
+/// A draft's copies on Kite, found by its Message-ID alone; None when Kite did not answer it.
+fn lookup_copies(client: &JmapClient, draft: &Draft) -> Option<Vec<String>> {
+	let answers = client.call(vec![copies_query(&draft.drafts_mailbox(), &draft.message_id)]).ok()?;
+	answers.iter().find(|answer| answer.id == "q" && answer.error_type().is_none()).map(|answer| answer.strings("ids"))
 }
 
 /// The query that finds a draft's copies on Kite by its Message-ID.
@@ -609,8 +623,9 @@ pub fn destroy_request(discarded: &Discarded, supports: bool) -> Vec<Call> {
 /// What a save's first request says.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Saved {
-	/// The new copy's id, and the copies the query found before it (to destroy now).
-	Created { server_id: String, found: Vec<String> },
+	/// The new copy's id, and the copies the query found before it (to destroy now); None when the query failed
+	/// (or was not asked).
+	Created { server_id: String, found: Option<Vec<String>> },
 	/// Kite refused the draft: why, in its words. Nothing was destroyed.
 	Refused(String),
 }
@@ -623,8 +638,10 @@ pub fn judge_save(answers: &[Answer]) -> Saved {
 		return Saved::Refused(describe(&set.args));
 	}
 	if let Some(id) = set.args.pointer("/created/d/id").and_then(Value::as_str) {
-		let found =
-			answers.iter().find(|answer| answer.id == "q").map(|answer| answer.strings("ids")).unwrap_or_default();
+		let found = answers
+			.iter()
+			.find(|answer| answer.id == "q" && answer.error_type().is_none())
+			.map(|answer| answer.strings("ids"));
 		return Saved::Created { server_id: id.to_string(), found };
 	}
 	match set.args.pointer("/notCreated/d") {

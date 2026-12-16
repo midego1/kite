@@ -569,6 +569,26 @@ fn a_refused_delete_is_kept_and_made_later() {
 	assert!(world.outbox.pending(NAME).unwrap().is_empty());
 }
 
+/// A save refused many times and then deleted: the deletion gets tries of its own, kept across its own refusals.
+#[test]
+fn a_delete_does_not_inherit_the_saves_refusals() {
+	let mut world = World::new("delete-budget", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.kite.lock().unwrap().refuse_destroy = Some(json!({ "type": "forbidden" }));
+	assert!(world.drafts.discard(&draft.id, world.now * 1000).unwrap());
+	world.tell(now(&draft.id));
+	world.outbox.execute_for_test("UPDATE action SET attempts = 7").unwrap();
+	world.settle();
+	assert_eq!(world.outbox.attempts(&draft.id).unwrap(), 1, "counted from the start");
+	world.now += crate::outbox::retry_delay(1);
+	world.settle();
+	assert_eq!(world.outbox.attempts(&draft.id).unwrap(), 2, "its own refusals still count");
+	assert!(world.drafts.discarded(&draft.id).unwrap().is_some());
+}
+
 /// Kite saves the new version but refuses to destroy the one before: the work stays queued with its reason, and
 /// the earlier copy is destroyed by a later try without saving again.
 #[test]
@@ -808,11 +828,17 @@ fn a_change_while_saving_is_saved_next() {
 fn answers_are_judged_by_their_own_call() {
 	let answer = |name: &str, args: Value, id: &str| Answer { name: name.into(), args, id: id.into() };
 	let created = answer("Email/set", json!({ "created": { "d": { "id": "srv-9" } } }), "s");
-	assert_eq!(judge_save(std::slice::from_ref(&created)), Saved::Created { server_id: "srv-9".into(), found: vec![] });
+	assert_eq!(judge_save(std::slice::from_ref(&created)), Saved::Created { server_id: "srv-9".into(), found: None });
 	let found = answer("Email/query", json!({ "ids": ["srv-7", "srv-8"] }), "q");
 	assert_eq!(
 		judge_save(&[found, created]),
-		Saved::Created { server_id: "srv-9".into(), found: vec!["srv-7".into(), "srv-8".into()] }
+		Saved::Created { server_id: "srv-9".into(), found: Some(vec!["srv-7".into(), "srv-8".into()]) }
+	);
+	let lookup_failed = answer("error", json!({ "type": "serverFail" }), "q");
+	assert_eq!(
+		judge_save(&[lookup_failed, answer("Email/set", json!({ "created": { "d": { "id": "srv-9" } } }), "s")]),
+		Saved::Created { server_id: "srv-9".into(), found: None },
+		"a failed lookup is not an empty one"
 	);
 	let method_error = answer("error", json!({ "type": "forbidden" }), "s");
 	assert_eq!(judge_save(&[method_error]), Saved::Refused("Kite does not let this app save drafts here.".into()));
@@ -851,10 +877,9 @@ fn a_save_destroys_what_came_before_it_and_never_the_new_copy() {
 	let mut draft = Draft::new("m1", "owner@example.com", 0);
 	draft.server_id = Some("srv-1".into());
 	let found = vec!["srv-2".into(), "srv-1".into()];
-	assert_eq!(earlier_copies(&draft, "srv-2", found.clone(), Some("msg-old"), true), ["msg-old", "srv-1"]);
-	assert_eq!(earlier_copies(&draft, "srv-3", vec![], None, false), ["srv-1"], "by its id on an older Kite");
-	assert_eq!(earlier_copies(&draft, "srv-3", vec![], None, true), Vec::<String>::new(), "the query finds them");
-	assert_eq!(earlier_copies(&draft, "srv-1", vec![], None, false), Vec::<String>::new());
+	assert_eq!(earlier_copies(&draft, "srv-2", found.clone(), Some("msg-old")), ["msg-old", "srv-1"]);
+	assert_eq!(earlier_copies(&draft, "srv-3", vec![], None), ["srv-1"], "by its id when the query missed it");
+	assert_eq!(earlier_copies(&draft, "srv-1", vec![], None), Vec::<String>::new());
 }
 
 /// What the composer does on Send: the draft waits for the undo delay Kite gave, and the task is told.

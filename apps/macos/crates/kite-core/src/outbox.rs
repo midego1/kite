@@ -461,6 +461,16 @@ impl Outbox {
 		Ok(())
 	}
 
+	/// The action became another errand (a draft's save became its deletion): its payload replaced and its count of
+	/// refusals started again, so refusals of the earlier errand never use up the new one's tries.
+	pub fn restart(&self, action: &Action, payload: &Value) -> Result<()> {
+		self.conn.execute(
+			"UPDATE action SET payload = ?2, attempts = 0 WHERE key = ?1",
+			params![action.key, payload.to_string()],
+		)?;
+		Ok(())
+	}
+
 	/// Replaces what an action sends (a new id after `ID_TAKEN`, an invitation left out after a refusal), keeping its
 	/// place, its client id and its attempts.
 	pub fn replace_payload(&self, action: &Action, payload: &Value) -> Result<()> {

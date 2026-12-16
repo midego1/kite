@@ -425,6 +425,32 @@ pub fn split_addresses(value: &str) -> Vec<String> {
 	entries
 }
 
+/// The entries of a list the mail cache wrote (`Name <address>` joined with `, `, names unquoted): a piece with no
+/// address is the start of the next one's name (`Doe, Ann <ann@b>`), which is then quoted.
+pub fn split_cached_addresses(value: &str) -> Vec<String> {
+	let mut entries = Vec::new();
+	let mut name_start: Vec<String> = Vec::new();
+	for entry in split_addresses(value) {
+		if !entry.contains('@') {
+			name_start.push(entry);
+			continue;
+		}
+		if name_start.is_empty() {
+			entries.push(entry);
+			continue;
+		}
+		let start = std::mem::take(&mut name_start).join(", ");
+		match parse_address(&entry).filter(|_| entry.contains('<')) {
+			Some(address) => {
+				let name = if address.name.is_empty() { start } else { format!("{start}, {}", address.name) };
+				entries.push(Address { name, ..address }.display());
+			}
+			None => entries.push(entry),
+		}
+	}
+	entries
+}
+
 /// The address of one entry (`Name <a@b>` → `a@b`), trimmed.
 pub fn address_of(entry: &str) -> String {
 	let entry = entry.trim();
@@ -446,10 +472,28 @@ pub fn parse_address(entry: &str) -> Option<Address> {
 		return None;
 	}
 	let name = match entry.trim().rfind('<') {
-		Some(open) => entry.trim()[..open].trim().trim_matches('"').replace("\\\"", "\"").replace("\\\\", "\\"),
+		Some(open) => unquote_name(entry.trim()[..open].trim()),
 		None => String::new(),
 	};
 	Some(Address { name, email })
+}
+
+/// A display name as written: one enclosing pair of quotes taken off and its escapes read, so a name ending in a
+/// quote keeps it.
+fn unquote_name(name: &str) -> String {
+	let Some(inner) = name.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).filter(|_| name.len() >= 2) else {
+		return name.to_string();
+	};
+	let mut unquoted = String::with_capacity(inner.len());
+	let mut characters = inner.chars();
+	while let Some(character) = characters.next() {
+		if character == '\\' {
+			unquoted.extend(characters.next());
+		} else {
+			unquoted.push(character);
+		}
+	}
+	unquoted
 }
 
 /// Whether `value` looks like an address: one `@` with text on both sides and no spaces or brackets.
@@ -504,6 +548,24 @@ mod tests {
 		assert_eq!(bad, ["not an address", "x@"]);
 		assert_eq!(Address { name: "Doe, Jo".into(), email: "jo@b.test".into() }.display(), r#""Doe, Jo" <jo@b.test>"#);
 		assert_eq!(Address { name: "Sam".into(), email: "s@a.test".into() }.display(), "Sam <s@a.test>");
+	}
+
+	#[test]
+	fn a_cached_list_keeps_names_with_commas_together() {
+		assert_eq!(
+			split_cached_addresses("Doe, Ann <ann@b.test>, sam@a.test, Lee <lee@c.test>"),
+			[r#""Doe, Ann" <ann@b.test>"#, "sam@a.test", "Lee <lee@c.test>"]
+		);
+		assert_eq!(split_cached_addresses("A, B, C <c@d.test>"), [r#""A, B, C" <c@d.test>"#]);
+		assert_eq!(split_cached_addresses("nobody"), Vec::<String>::new());
+	}
+
+	#[test]
+	fn a_shown_address_reads_back_as_it_was() {
+		for name in ["Doe, Jo", "Jo \"JJ\"", "Ends in a quote\"", "Back\\slash", "\"", "Plain"] {
+			let address = Address { name: name.into(), email: "jo@b.test".into() };
+			assert_eq!(parse_address(&address.display()), Some(address), "{name}");
+		}
 	}
 
 	#[test]

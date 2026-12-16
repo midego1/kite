@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Draft, Kind, normalize, split_addresses};
+use super::{Draft, Kind, normalize, split_addresses, split_cached_addresses};
 use crate::html::escape;
 
 /// The message answered or forwarded, as the cache holds it.
@@ -123,7 +123,7 @@ pub fn recipients(parent: &Parent, cc: &str, own: &[String], all: bool) -> (Vec<
 			.collect()
 	};
 	if parent.outbound {
-		let to = unique(split_addresses(&parent.to), true);
+		let to = unique(split_cached_addresses(&parent.to), true);
 		let cc = if all { unique(split_addresses(cc), true) } else { Vec::new() };
 		return (to, cc);
 	}
@@ -131,7 +131,7 @@ pub fn recipients(parent: &Parent, cc: &str, own: &[String], all: bool) -> (Vec<
 	if !all {
 		return (to, Vec::new());
 	}
-	let mut others = split_addresses(&parent.to);
+	let mut others = split_cached_addresses(&parent.to);
 	others.extend(split_addresses(cc));
 	let cc = unique(others, true);
 	(to, cc)
@@ -394,6 +394,12 @@ mod tests {
 		assert_eq!(
 			recipients(&sent, "b@x.test, a@x.test", &own(), true),
 			(vec!["a@x.test".into()], vec!["b@x.test".into()])
+		);
+		let named = Parent { to: "Doe, Ann <ann@x.test>".into(), ..sent };
+		assert_eq!(
+			recipients(&named, "", &own(), false).0,
+			[r#""Doe, Ann" <ann@x.test>"#],
+			"a name with a comma stays one recipient"
 		);
 	}
 

@@ -305,25 +305,28 @@ impl DraftStore {
 	/// kept, marked, until the sync task destroyed its copies. True when there is something to destroy on Kite.
 	pub fn discard(&self, id: &str, now_ms: i64) -> Result<bool> {
 		let transaction = self.immediate()?;
-		let on_kite: Option<bool> = transaction
-			.query_row(
-				"SELECT server_id IS NOT NULL OR replaces IS NOT NULL OR attempted = 1 OR tidy <> '[]' FROM draft
-				 WHERE id = ?1",
-				params![id],
-				|row| row.get(0),
-			)
-			.optional()?;
-		let on_kite = on_kite.unwrap_or(false);
-		if on_kite {
-			transaction.execute(
-				"UPDATE draft SET discarded = 1, open = 0, updated_at = ?2 WHERE id = ?1",
-				params![id, now_ms],
-			)?;
-		} else {
-			transaction.execute("DELETE FROM draft WHERE id = ?1", params![id])?;
-		}
+		let on_kite = discard_in(&transaction, id, now_ms)?;
 		transaction.commit()?;
 		Ok(on_kite)
+	}
+
+	/// A composer closed: the draft is not shown any more, and one with nothing in it (never saved, taking nothing
+	/// over) is deleted, in one write, so a crash between the two never leaves an empty draft to save.
+	pub fn close(&self, id: &str, now_ms: i64) -> Result<()> {
+		let transaction = self.immediate()?;
+		transaction.execute("UPDATE draft SET open = 0 WHERE id = ?1", params![id])?;
+		let empty = transaction
+			.query_row(&format!("SELECT {COLUMNS} FROM draft WHERE id = ?1"), params![id], draft)
+			.optional()?
+			.is_some_and(|draft| draft.is_empty() && draft.server_id.is_none());
+		let replaces: Option<String> = transaction
+			.query_row("SELECT replaces FROM draft WHERE id = ?1", params![id], |row| row.get(0))
+			.optional()?
+			.flatten();
+		if empty && replaces.is_none() {
+			discard_in(&transaction, id, now_ms)?;
+		}
+		transaction.commit()
 	}
 
 	/// A deleted draft whose copies on Kite are still to be destroyed.
@@ -390,18 +393,33 @@ impl DraftStore {
 
 	/// Kite holds `revision` now, as `server_id`; `earlier` (the copies it replaces) are to be destroyed, recorded in
 	/// the same write, so no crash between the two loses them. The message the draft took over stays to be replaced
-	/// until a destroy of it went through ([`Self::tidied`]).
+	/// until a destroy of it went through ([`Self::tidied`]). The id goes with its revision: an answer older than the
+	/// copy the row names makes that answer's copy one more to destroy, never the current one.
 	pub fn saved(&self, id: &str, revision: i64, server_id: &str, earlier: &[String]) -> Result<()> {
 		let transaction = self.immediate()?;
+		let held: Option<(i64, Option<String>)> = transaction
+			.query_row("SELECT saved_revision, server_id FROM draft WHERE id = ?1", params![id], |row| {
+				Ok((row.get(0)?, row.get(1)?))
+			})
+			.optional()?;
+		let Some((held_revision, held_id)) = held else { return Ok(()) };
+		let current = revision >= held_revision || held_id.is_none();
+		let kept = if current { server_id.to_string() } else { held_id.clone().unwrap_or_default() };
 		let mut tidy = self.tidy(id)?;
 		tidy.extend(earlier.iter().cloned());
-		tidy.retain(|copy| copy != server_id);
+		if current {
+			tidy.extend(held_id);
+		} else {
+			tidy.push(server_id.to_string());
+		}
+		tidy.retain(|copy| copy != &kept);
 		tidy.sort();
 		tidy.dedup();
 		transaction.execute(
-			"UPDATE draft SET saved_revision = max(saved_revision, ?2), server_id = ?3, error = NULL, tidy = ?4
+			"UPDATE draft SET saved_revision = max(saved_revision, ?2), server_id = ?3,
+			   error = CASE WHEN ?5 THEN NULL ELSE error END, tidy = ?4
 			 WHERE id = ?1",
-			params![id, revision, server_id, json_of(&tidy)],
+			params![id, revision, kept, json_of(&tidy), current],
 		)?;
 		transaction.commit()
 	}
@@ -567,6 +585,25 @@ impl DraftStore {
 	}
 }
 
+/// [`DraftStore::discard`] inside a write already begun.
+fn discard_in(conn: &Connection, id: &str, now_ms: i64) -> Result<bool> {
+	let on_kite: Option<bool> = conn
+		.query_row(
+			"SELECT server_id IS NOT NULL OR replaces IS NOT NULL OR attempted = 1 OR tidy <> '[]' FROM draft
+			 WHERE id = ?1",
+			params![id],
+			|row| row.get(0),
+		)
+		.optional()?;
+	let on_kite = on_kite.unwrap_or(false);
+	if on_kite {
+		conn.execute("UPDATE draft SET discarded = 1, open = 0, updated_at = ?2 WHERE id = ?1", params![id, now_ms])?;
+	} else {
+		conn.execute("DELETE FROM draft WHERE id = ?1", params![id])?;
+	}
+	Ok(on_kite)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -595,9 +632,34 @@ mod tests {
 		assert!(shown.unsaved(), "Kite holds the first version only");
 		assert_eq!(shown.server_id.as_deref(), Some("srv-1"));
 		store.saved(&draft.id, 2, "srv-2", &[]).unwrap();
-		store.saved(&draft.id, 1, "srv-1", &[]).unwrap();
-		assert_eq!(store.get(&draft.id).unwrap().unwrap().saved_revision, 2, "an older answer never goes back");
+		assert_eq!(store.tidy(&draft.id).unwrap(), ["srv-1"], "the copy before it is one to destroy");
+		store.tidied(&draft.id, &["srv-1".into()], &[]).unwrap();
+		store.saved(&draft.id, 1, "srv-0", &[]).unwrap();
+		let held = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!(
+			(held.saved_revision, held.server_id.as_deref()),
+			(2, Some("srv-2")),
+			"an older answer never goes back"
+		);
+		assert_eq!(store.tidy(&draft.id).unwrap(), ["srv-0"], "its copy is one more to destroy");
+		store.tidied(&draft.id, &["srv-0".into()], &[]).unwrap();
 		assert_eq!(store.waiting().unwrap(), Vec::<String>::new());
+	}
+
+	#[test]
+	fn closing_hides_a_draft_and_deletes_an_empty_one() {
+		let store = DraftStore::memory().unwrap();
+		let empty = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&empty, None).unwrap();
+		store.close(&empty.id, 2).unwrap();
+		assert_eq!(store.get(&empty.id).unwrap(), None, "nothing in it: gone");
+		let written_draft = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&written_draft, None).unwrap();
+		written(&store, &written_draft, "Hello", 2);
+		store.close(&written_draft.id, 3).unwrap();
+		let kept = store.get(&written_draft.id).unwrap().expect("kept");
+		assert!(!kept.open);
+		assert_eq!(store.open_drafts().unwrap(), Vec::<Draft>::new());
 	}
 
 	#[test]

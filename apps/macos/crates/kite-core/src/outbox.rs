@@ -257,13 +257,6 @@ impl Outbox {
 		Ok(waiting)
 	}
 
-	/// Appends an action that may not go before `due_at` (a deletion for good, held for its Undo), and returns it.
-	pub fn push_due(&self, kind: &str, entity_id: &str, payload: &Value, now: i64, due_at: i64) -> Result<Action> {
-		let action = self.push(kind, entity_id, payload, now)?;
-		self.conn.execute("UPDATE action SET next_attempt_at = ?2 WHERE key = ?1", params![action.key, due_at])?;
-		Ok(action)
-	}
-
 	/// The waiting action of a kind for a message, if any (a field change: there is at most one).
 	pub fn waiting(&self, kind: &str, entity_id: &str) -> Result<Option<Action>> {
 		let sql = format!("SELECT {COLUMNS} FROM action WHERE kind = ?1 AND entity_id = ?2 ORDER BY seq LIMIT 1");
@@ -296,14 +289,24 @@ impl Outbox {
 
 	/// Appends an action after everything already waiting for its entity, and returns it.
 	pub fn push(&self, kind: &str, entity_id: &str, payload: &Value, now: i64) -> Result<Action> {
+		self.insert(kind, entity_id, payload, now, 0)
+	}
+
+	/// Appends an action that may not go before `due_at` (a deletion for good, held for its Undo), and returns it.
+	/// The action and its deadline are one row written at once: it is never there without its deadline.
+	pub fn push_due(&self, kind: &str, entity_id: &str, payload: &Value, now: i64, due_at: i64) -> Result<Action> {
+		self.insert(kind, entity_id, payload, now, due_at)
+	}
+
+	fn insert(&self, kind: &str, entity_id: &str, payload: &Value, now: i64, due_at: i64) -> Result<Action> {
 		let domain = domain_of(kind);
 		let transaction = self.conn.unchecked_transaction()?;
 		let seq = Outbox::next_seq(&transaction, domain, entity_id)?;
 		let client_id = new_client_id();
 		transaction.execute(
-			"INSERT INTO action (domain, kind, entity_id, client_id, seq, payload, created_at)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-			params![domain, kind, entity_id, client_id, seq, payload.to_string(), now],
+			"INSERT INTO action (domain, kind, entity_id, client_id, seq, payload, created_at, next_attempt_at)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+			params![domain, kind, entity_id, client_id, seq, payload.to_string(), now, due_at],
 		)?;
 		let key = transaction.last_insert_rowid();
 		transaction.commit()?;
@@ -619,8 +622,17 @@ mod tests {
 		let old = outbox.waiting(MAIL_SEEN, "e3").unwrap().unwrap();
 		assert_eq!(old.payload, json!({ "value": false, "from": true }));
 
-		// A deletion for good waits its grace, and everything shows in the pending sets and the count.
+		// A deletion for good waits its grace, and everything shows in the pending sets and the count. It is written
+		// with its deadline in one row: no second write can fail and leave it due at once.
+		outbox
+			.conn
+			.execute_batch(
+				"CREATE TEMP TRIGGER no_later_deadline BEFORE UPDATE OF next_attempt_at ON action
+				 BEGIN SELECT RAISE(ABORT, 'no second write'); END;",
+			)
+			.unwrap();
 		outbox.push_due(MAIL_DESTROY, "e4", &json!({ "from": "m~trash" }), 9, 9 + DESTROY_GRACE).unwrap();
+		outbox.conn.execute_batch("DROP TRIGGER no_later_deadline").unwrap();
 		assert!(outbox.ready("mail", 10).unwrap().iter().all(|action| action.kind != MAIL_DESTROY));
 		assert!(outbox.ready("mail", 9 + DESTROY_GRACE).unwrap().iter().any(|action| action.kind == MAIL_DESTROY));
 		let pending = outbox.pending_mail().unwrap();

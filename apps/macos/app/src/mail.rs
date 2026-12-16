@@ -137,6 +137,8 @@ struct Done {
 /// An action asked about before it is made ([`Planned::confirm`]), for the conversation it was asked for.
 struct Asking {
 	key: i64,
+	/// How many messages the question was about: asked again when the conversation has another count by the answer.
+	count: i64,
 	intent: Intent,
 	planned: Planned,
 	confirm: Confirm,
@@ -345,8 +347,14 @@ impl MailView {
 		cx.notify();
 	}
 
-	fn send(&self, command: SyncCommand) {
-		self.commands.send(command).ok();
+	/// Hands a command to the engine; false when no engine takes it (it stopped, and the shell is starting it again).
+	fn send(&self, command: SyncCommand) -> bool {
+		self.commands.send(command).is_ok()
+	}
+
+	/// Says that a change was not made because no engine took it.
+	fn say_restarting(&mut self, cx: &mut Context<Self>) {
+		self.say("Nothing changed: the sync is starting again. Try again in a moment.", None, cx);
 	}
 
 	/// Opens the cache once the engine has created it (read only: the engine is its only writer).
@@ -935,7 +943,7 @@ impl MailView {
 		let Some(row) = self.target().map(|(_, row)| row.clone()) else { return };
 		let Some(planned) = triage::plan(&intent, &row) else { return };
 		if let Some(confirm) = planned.confirm.clone() {
-			self.asking = Some(Asking { key: row.key, intent, planned, confirm });
+			self.asking = Some(Asking { key: row.key, count: row.message_count, intent, planned, confirm });
 			window.focus(&self.confirm_focus, cx);
 			cx.notify();
 			return;
@@ -949,9 +957,30 @@ impl MailView {
 		let Some(asking) = self.asking.take() else { return };
 		window.focus(&self.focus, cx);
 		cx.notify();
-		if yes && self.target().is_some_and(|(_, row)| row.key == asking.key) {
-			self.act(&asking.intent, asking.planned, started, window, cx);
+		let Some(row) = self.target().map(|(_, row)| row.clone()).filter(|row| yes && row.key == asking.key) else {
+			return;
+		};
+		if row.message_count != asking.count {
+			// The conversation changed while the question was open: asked again, about what it holds now.
+			self.triage(asking.intent, window, cx);
+			return;
 		}
+		self.act(&asking.intent, asking.planned, started, window, cx);
+	}
+
+	/// A triage action chosen for one conversation (Move to…'s list was made for it): made only while that one is
+	/// still the conversation acted on, never on another chosen meanwhile.
+	pub fn triage_for(&mut self, key: i64, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
+		if self.target().is_some_and(|(_, row)| row.key == key) {
+			self.triage(intent, window, cx);
+		} else {
+			self.say("Nothing moved: another conversation is chosen now", None, cx);
+		}
+	}
+
+	/// What the toast says now.
+	pub fn toast_text(&self) -> Option<String> {
+		self.toast.as_ref().map(|toast| toast.text.to_string())
 	}
 
 	/// A question waits for its answer.
@@ -977,6 +1006,16 @@ impl MailView {
 			true => action == MailAction::DeleteForever,
 			false => triage::leaves(&self.scope.list, &action),
 		};
+		// Sent first: with no engine to take it, nothing changes here either.
+		let sent = self.send(SyncCommand::Mail {
+			conversations: vec![row.key],
+			action: action.clone(),
+			token: Some(token.clone()),
+		});
+		if !sent {
+			self.say_restarting(cx);
+			return;
+		}
 		let open = self.reader.as_ref().is_some_and(|reader| reader.key == row.key);
 		if leaves {
 			self.list.remove(index);
@@ -996,11 +1035,6 @@ impl MailView {
 			});
 		}
 		let what = intent.name();
-		self.send(SyncCommand::Mail {
-			conversations: vec![row.key],
-			action: action.clone(),
-			token: Some(token.clone()),
-		});
 		self.done.push(Done {
 			token: token.clone(),
 			text: text.clone(),
@@ -1036,6 +1070,11 @@ impl MailView {
 	fn take_back(&mut self, token: &str, cx: &mut Context<Self>) {
 		let started = Instant::now();
 		let Some(position) = self.done.iter().position(|done| done.token == token) else { return };
+		// Sent first: with no engine to take it, the action stays as it is, and can still be undone.
+		if !self.send(SyncCommand::Undo(token.to_string())) {
+			self.say_restarting(cx);
+			return;
+		}
 		let done = self.done.remove(position);
 		match self.list.index_of(done.before.key) {
 			Some(index) => self.list.update_row(index, |row| *row = done.before.clone()),
@@ -1044,7 +1083,6 @@ impl MailView {
 			}
 			None => {}
 		}
-		self.send(SyncCommand::Undo(done.token));
 		self.say(&format!("Undone: {}", done.text.to_lowercase()), None, cx);
 		let kind = cx.global::<AppState>().launch_kind.clone();
 		self.frame_metrics.push((Metric::MailAction, started, format!("kind={kind};action=undo")));

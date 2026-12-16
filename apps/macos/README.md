@@ -135,7 +135,8 @@ What a failure does to a waiting change:
 - A missing `mail:organize`, or a `forbidden` or `accountReadOnly` for the whole call: everything waiting is given
   up, and the sign-in is read-only from then on.
 
-A change given up is put back: the message is read again from the server and a toast says so. Offline, the changes
+A change given up is put back: the message is read again from the server (noted in the cache first, so a restart
+still does it) and a toast says so. Offline, the changes
 wait in the outbox, survive a restart, and the list's status says how many wait.
 
 **Undo** (`⌘Z` in mail, and the toast's Undo) takes back the newest of the last 20 actions: the row shows as it was at

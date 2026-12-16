@@ -236,6 +236,45 @@ fn changes_wait_in_the_outbox_across_a_restart_and_are_sent_then() {
 	assert!(in_inbox(&setup.engine, "t1").is_none());
 }
 
+/// A refused change is put back by reading its message from the server again: noted in the cache before the change
+/// is dropped, so a restart before that read still makes it.
+#[test]
+fn a_refused_change_is_read_back_even_after_a_restart() {
+	let mut setup = triage_setup("triage-refetch-restart");
+	setup.kite.lock().unwrap().refuse.push(("e3".into(), "forbidden"));
+	let t2 = in_inbox(&setup.engine, "t2").unwrap();
+	act(&mut setup, t2, MailAction::Star(true), "star");
+	// Up to the refusal, and not the read after it: the app quits there.
+	for _ in 0..20 {
+		if !setup.engine.refetch.is_empty() {
+			break;
+		}
+		setup.engine.step().unwrap();
+	}
+	assert!(setup.engine.outbox.is_empty().unwrap(), "given up");
+	assert_eq!(setup.engine.store().sync_value("refetch").unwrap().as_deref(), Some(r#"["e3"]"#));
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_some(), "still starred here");
+
+	let config = &setup.engine.config;
+	let reopened = EngineConfig {
+		server: config.server.clone(),
+		session_url: config.session_url.clone(),
+		database: config.database.clone(),
+		outbox: config.outbox.clone(),
+		transport: config.transport.clone(),
+		credentials: config.credentials.clone(),
+		poll_interval: config.poll_interval,
+		offline: false,
+		domains: Vec::new(),
+	};
+	let sink = setup.events.clone();
+	setup.engine = Engine::open(reopened, Arc::new(move |event| sink.lock().unwrap().push(event))).unwrap();
+	assert_eq!(setup.engine.refetch, ["e3"]);
+	run_until_idle(&mut setup.engine);
+	assert!(conversation(&setup.engine, ListKind::Starred, "t2").is_none(), "the server's state again");
+	assert_eq!(setup.engine.store().sync_value("refetch").unwrap().as_deref(), Some("[]"));
+}
+
 #[test]
 fn undo_drops_what_has_not_gone_out_and_sends_the_opposite_of_what_has() {
 	let mut setup = triage_setup("triage-undo");
@@ -381,7 +420,8 @@ fn a_deletion_for_good_in_spam_goes_through_trash_as_the_server_wants() {
 		&json!("m1~trash")
 	);
 	setup.engine.handle(SyncCommand::Undo("x".into()));
-	assert!(spam(&setup, "t8").is_some(), "back in Spam");
+	// Restored, it may be listed under a new key.
+	let t8 = spam(&setup, "t8").expect("back in Spam");
 	assert!(setup.engine.outbox.is_empty().unwrap(), "the move to Trash is cancelled with the deletion");
 
 	// Undone after the move went out but before the deletion: moved back to Spam on the server.

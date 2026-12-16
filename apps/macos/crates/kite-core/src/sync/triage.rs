@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension as _, Transaction, params};
 
 use super::apply::{index_message, refresh_conversations};
 use crate::models::Folder;
+use crate::schema;
 use crate::store::{Result, Store};
 
 /// What a triage action does to the conversations it is given.
@@ -548,39 +549,61 @@ impl Store {
 	}
 
 	/// Puts back what [`Store::remove_local`] took (rows whose Kite mailbox is gone meanwhile stay out). Returns how
-	/// many messages came back.
+	/// many messages came back. A message is known by its JMAP id: one the sync brought back meanwhile stays as the
+	/// sync has it. Keys freed by the removal may have been taken since (by a message of the same second, or an
+	/// attachment of another message): a message then gets the next free key of its second, and an attachment a new
+	/// key, so nothing put back replaces another message's rows.
 	pub fn restore_local(&self, snapshot: &Snapshot) -> Result<usize> {
 		let transaction = self.conn.unchecked_transaction()?;
 		let mut threads = HashSet::new();
 		let mut deltas: HashMap<(i64, String), i64> = HashMap::new();
 		let mut restored = 0;
+		let taken = |sql: &str, value: &SqlValue| -> Result<bool> {
+			Ok(transaction.query_row(sql, params![value], |_| Ok(())).optional()?.is_some())
+		};
 		for message in &snapshot.rows {
 			let Some((_, columns, values)) = message.first() else { continue };
 			let value =
 				|name: &str| columns.iter().position(|column| column == name).and_then(|index| values.get(index));
-			let (Some(SqlValue::Integer(key)), Some(SqlValue::Integer(mailbox_key))) =
-				(value("key"), value("mailbox_key"))
+			let (Some(SqlValue::Integer(old_key)), Some(SqlValue::Integer(mailbox_key)), Some(id)) =
+				(value("key"), value("mailbox_key"), value("id"))
 			else {
 				continue;
 			};
-			let mailbox_here = transaction
-				.query_row("SELECT 1 FROM mailbox WHERE key = ?1", params![mailbox_key], |_| Ok(()))
-				.optional()?
-				.is_some();
+			let mailbox_here = taken("SELECT 1 FROM mailbox WHERE key = ?1", &SqlValue::Integer(*mailbox_key))?;
 			// The sync brought it back meanwhile (its deletion was refused): nothing to put back.
-			let held = transaction
-				.query_row("SELECT 1 FROM message WHERE key = ?1", params![key], |_| Ok(()))
-				.optional()?
-				.is_some();
-			if !mailbox_here || held {
+			if !mailbox_here || taken("SELECT 1 FROM message WHERE id = ?1", id)? {
 				continue;
 			}
+			let key: i64 = if taken("SELECT 1 FROM message WHERE key = ?1", &SqlValue::Integer(*old_key))? {
+				transaction.query_row(
+					&format!("SELECT {}", schema::new_message_key_sql(1)),
+					params![old_key],
+					|row| row.get(0),
+				)?
+			} else {
+				*old_key
+			};
 			for (table, columns, values) in message {
+				let mut columns = columns.clone();
+				let mut values = values.clone();
+				for (column, value) in columns.iter().zip(values.iter_mut()) {
+					if (*table == "message" && column == "key") || (*table != "message" && column == "message_key") {
+						*value = SqlValue::Integer(key);
+					}
+				}
+				if *table == "attachment"
+					&& let Some(at) = columns.iter().position(|column| column == "key")
+					&& taken("SELECT 1 FROM attachment WHERE key = ?1", &values[at])?
+				{
+					columns.remove(at);
+					values.remove(at);
+				}
 				let marks = vec!["?"; columns.len()].join(", ");
-				let sql = format!("INSERT OR REPLACE INTO {table} ({}) VALUES ({marks})", columns.join(", "));
+				let sql = format!("INSERT INTO {table} ({}) VALUES ({marks})", columns.join(", "));
 				transaction.execute(&sql, rusqlite::params_from_iter(values.iter()))?;
 			}
-			index_message(&transaction, *key)?;
+			index_message(&transaction, key)?;
 			let (thread_id, folder, read): (String, String, bool) = transaction.query_row(
 				"SELECT thread_id, folder, read FROM message WHERE key = ?1",
 				params![key],
@@ -715,6 +738,52 @@ mod tests {
 		assert_eq!(store.restore_local(&snapshot).unwrap(), 0);
 		assert!(snapshot.only(&HashSet::new()).is_empty());
 		assert!(!snapshot.only(&HashSet::from(["e4".to_string()])).is_empty());
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	/// Keys freed by a deletion can be taken before its Undo: by a message of the same second (keys follow dates)
+	/// and by another message's attachment. Putting back gives the message and its attachment new keys and leaves
+	/// the other message's rows alone.
+	#[test]
+	fn putting_back_never_takes_the_keys_another_message_holds_now() {
+		let (store, dir) = seeded("triage-restore-keys");
+		let attachment = |blob: &str| crate::jmap::AttachmentInfo {
+			blob_id: blob.into(),
+			name: format!("{blob}.pdf"),
+			content_type: "application/pdf".into(),
+			size: 10,
+			cid: None,
+			inline: false,
+		};
+		let body = |id: &str, blob: &str| crate::jmap::EmailBody {
+			id: id.into(),
+			html: None,
+			text: Some(format!("body of {id}")),
+			attachments: vec![attachment(blob)],
+		};
+		store.apply_bodies(&[body("e4", "blob-a")]).unwrap();
+		let a_key = store.message_state("e4").unwrap().unwrap().key;
+		let snapshot = store.remove_local(&[a_key]).unwrap();
+		// B arrives in the same second, and its attachment is stored, while A's deletion waits.
+		let targets = store.targets().unwrap();
+		store.apply_summaries(&[email("e5", "t5", "m1~f~f1", 400, false)], &targets, &PendingMail::default()).unwrap();
+		store.apply_bodies(&[body("e5", "blob-b")]).unwrap();
+		let b_key = store.message_state("e5").unwrap().unwrap().key;
+		assert_eq!(b_key, a_key, "B took the key A freed");
+		let blobs = |key: i64| -> Vec<String> {
+			let mut statement = store.conn.prepare("SELECT blob_id FROM attachment WHERE message_key = ?1").unwrap();
+			statement.query_map(params![key], |row| row.get(0)).unwrap().map(|blob| blob.unwrap()).collect()
+		};
+		assert_eq!(blobs(b_key), ["blob-b"]);
+
+		assert_eq!(store.restore_local(&snapshot).unwrap(), 1);
+		let restored = store.message_state("e4").unwrap().expect("A is back");
+		assert_ne!(restored.key, b_key, "under a key of its own");
+		assert_eq!(store.message_state("e5").unwrap().unwrap().key, b_key, "B keeps its key");
+		assert_eq!(blobs(b_key), ["blob-b"], "and its attachment");
+		assert_eq!(blobs(restored.key), ["blob-a"]);
+		assert_eq!(list(&store, ListKind::Own("m1~f~f1".into())).len(), 2);
+		assert_eq!(store.search("body", None, 10).unwrap().len(), 2, "both searchable");
 		let _ = std::fs::remove_dir_all(dir);
 	}
 

@@ -884,10 +884,11 @@ impl Shell {
 		if self.palette.is_some() {
 			self.close_palette(window, cx);
 		}
-		let choices = mail.read(cx).move_choices();
-		if choices.is_empty() {
-			return;
-		}
+		let (choices, chosen_for) = {
+			let mail = mail.read(cx);
+			(mail.move_choices(), mail.target().map(|(_, row)| row.key))
+		};
+		let Some(chosen_for) = chosen_for.filter(|_| !choices.is_empty()) else { return };
 		self.palette_return = window.focused(cx);
 		let names = choices.iter().map(|(_, name)| name.clone()).collect();
 		let words = crate::palette::Words {
@@ -903,8 +904,10 @@ impl Shell {
 				PaletteEvent::Chose(index) => {
 					let intent = choices.get(*index).map(|(intent, _)| intent.clone());
 					shell.close_palette(window, cx);
+					// For the conversation the list was made for, even if another was chosen meanwhile (a menu
+					// item runs while the list is open).
 					if let Some(intent) = intent {
-						mail.update(cx, |mail, cx| mail.triage(intent, window, cx));
+						mail.update(cx, |mail, cx| mail.triage_for(chosen_for, intent, window, cx));
 					}
 				}
 				PaletteEvent::Dismiss | PaletteEvent::Run(_) => shell.close_palette(window, cx),

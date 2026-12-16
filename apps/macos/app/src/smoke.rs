@@ -236,10 +236,11 @@ async fn check_triage(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 	press(cx, &["escape"])?;
 	wait_for(shell, cx, "Escape closing Move to…", |shell, _, _| shell.palette.is_none().then_some(())).await?;
 	let asked = check_confirmation(shell, cx).await?;
+	let moved = check_move_target(shell, cx).await?;
 	let restarted = check_restart(shell, cx).await?;
 	Ok(format!(
 		"s starred it, e took it out ({gone_ms:.0} ms) and the engine archived it, ⌘Z brought it back, v offered {}; \
-		 {asked}; {restarted}",
+		 {asked}; {moved}; {restarted}",
 		choices.join(", ")
 	))
 }
@@ -315,6 +316,19 @@ async fn check_restart(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 		.map_err(|e| e.to_string())?
 		.ok_or("no mail view")?;
 	let undone = wait_for(shell, cx, "a new engine taking Undo away", |_, _, cx| (!can_undo(cx)).then_some(())).await;
+	// With no engine to take it, a key changes nothing here and says why.
+	let refused = match undone {
+		Ok(_) => {
+			let before = shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?;
+			press(cx, &["e"])?;
+			wait_for(shell, cx, "e saying the sync is starting again", |shell, _, cx| {
+				let mail = shell.mail.as_ref()?.read(cx);
+				(mail.toast_text()?.contains("starting again") && listed(shell, cx) == before).then_some(())
+			})
+			.await
+		}
+		Err(error) => Err(error),
+	};
 	shell
 		.update_in(cx, |shell, _, cx| {
 			if let Some(mail) = shell.mail.clone() {
@@ -322,9 +336,39 @@ async fn check_restart(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 			}
 		})
 		.map_err(|e| e.to_string())?;
-	undone?;
+	refused?;
 	press(cx, &["s"])?;
-	Ok("a new engine took Undo away".into())
+	Ok("a new engine took Undo away, and with none e changed nothing".into())
+}
+
+/// Move to… acts on the conversation its list was made for: when a menu item archives that one while the list is
+/// open, choosing a folder moves nothing (never the next conversation, chosen meanwhile).
+async fn check_move_target(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	let (rows, _) =
+		shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
+	press(cx, &["v"])?;
+	wait_for(shell, cx, "v asking where to move it", |shell, _, _| shell.palette.is_some().then_some(())).await?;
+	let archive = crate::commands::find("mail.archive").ok_or("no Archive")?;
+	cx.update(|_, cx| (archive.perform)(cx)).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "the menu's Archive taking the row out", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, _)| *now == rows - 1)
+	})
+	.await?;
+	press(cx, &["enter"])?;
+	wait_for(shell, cx, "the folder chosen for it moving nothing else", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(shell.palette.is_none() && mail.toast_text()?.starts_with("Nothing moved") && mail.list.len() == rows - 1)
+			.then_some(())
+	})
+	.await?;
+	press(cx, &["cmd-z"])?;
+	wait_for(shell, cx, "⌘Z bringing the archived one back", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, _)| *now == rows)
+	})
+	.await?;
+	Ok("Move to… moved nothing once its conversation was archived from the menu".into())
 }
 
 /// Presses keys one after the other, as the keyboard would.

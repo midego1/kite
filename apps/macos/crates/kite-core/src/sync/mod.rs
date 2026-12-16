@@ -96,6 +96,8 @@ pub const UNDO_DEPTH: usize = 20;
 /// How long mail changes wait when the server asked for less (429), uncounted.
 const WRITE_PAUSE: i64 = 30;
 /// The outbox kinds mail sends.
+/// The `sync_state` name of the messages to read again ([`Engine::note_refetch`]).
+const REFETCH: &str = "refetch";
 const MAIL_KINDS: [&str; 4] = [MAIL_SEEN, MAIL_FLAGGED, MAIL_MOVE, MAIL_DESTROY];
 
 /// What the person is told about mail ([`SyncEvent::MailNotice`]): `kind` and the `text` to show. Kinds:
@@ -551,6 +553,11 @@ impl Engine {
 			.collect();
 		let last_synced = store.sync_value("last_synced")?.and_then(|value| value.parse().ok());
 		let waiting = outbox.count("mail")?;
+		// Messages to read again that a run before this one did not get to.
+		let refetch = store
+			.sync_value(REFETCH)?
+			.and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+			.unwrap_or_default();
 		// Known from the token's scopes before the session is read (which may add that it is read-only).
 		let read_only = !config.offline && !config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
 		Ok(Engine {
@@ -569,7 +576,7 @@ impl Engine {
 			remote_images: VecDeque::new(),
 			search: None,
 			undo: VecDeque::new(),
-			refetch: Vec::new(),
+			refetch,
 			domains,
 			session_read_at: None,
 			status: SyncStatus { first_sync, last_synced, waiting, read_only, ..SyncStatus::default() },
@@ -756,13 +763,15 @@ impl Engine {
 			return Ok(true);
 		}
 		if !self.refetch.is_empty() {
-			// What the server has of changes it refused, so the list shows its state again.
+			// What the server has of changes it refused, so the list shows its state again. The note in the cache
+			// goes only once that state is stored.
 			let ids = std::mem::take(&mut self.refetch);
 			let fetched = self.get_and_apply(&ids);
 			if fetched.is_err() {
 				self.refetch = ids;
 			}
 			fetched?;
+			self.store_refetch()?;
 			(self.notify)(SyncEvent::Changed);
 			return Ok(true);
 		}
@@ -1731,7 +1740,11 @@ impl Engine {
 				}
 			}
 			self.outbox.queue_field(MAIL_MOVE, &moves_back, now())?;
-			self.store.restore_local(&undo.snapshot.only(&back))?;
+			if let Err(error) = self.store.restore_local(&undo.snapshot.only(&back)) {
+				// Its deletion is cancelled, so the server still has it: it is read back from there.
+				self.note_refetch(back)?;
+				return Err(error.into());
+			}
 			if gone_out > 0 {
 				self.tell(mail_notice("no_undo", ""));
 			}
@@ -1797,13 +1810,33 @@ impl Engine {
 
 	/// Drops changes the server will never take and reads their messages again, so the list shows its state.
 	fn give_up_mail(&mut self, actions: &[&Action]) -> Outcome<()> {
+		// Noted (in the cache too) before the changes go, so a restart in between still reads the messages again.
+		self.note_refetch(actions.iter().map(|action| action.entity_id.clone()))?;
 		self.outbox.drop_actions(actions)?;
-		for action in actions {
-			if !self.refetch.contains(&action.entity_id) {
-				self.refetch.push(action.entity_id.clone());
+		Ok(())
+	}
+
+	/// Messages to read again from the server (a change of theirs was refused, or could not be taken back here),
+	/// kept in the cache until their state is stored, so a restart still reads them.
+	fn note_refetch(&mut self, ids: impl IntoIterator<Item = String>) -> Outcome<()> {
+		for id in ids {
+			if !self.refetch.contains(&id) {
+				self.refetch.push(id);
 			}
 		}
+		self.store_refetch()
+	}
+
+	fn store_refetch(&mut self) -> Outcome<()> {
+		self.store.set_sync_value(REFETCH, &json!(self.refetch).to_string())?;
 		Ok(())
+	}
+
+	/// The changes of `actions` that this refusal would use up: noted to be read again before the outbox drops them.
+	fn note_exhausted(&mut self, actions: &[&Action]) -> Outcome<()> {
+		let last = actions.iter().filter(|action| action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS);
+		let ids: Vec<String> = last.map(|action| action.entity_id.clone()).collect();
+		if ids.is_empty() { Ok(()) } else { self.note_refetch(ids) }
 	}
 
 	/// Sends the mail changes that are due as one `Email/set` (at most `maxObjectsInSet`): read marks and stars as
@@ -1963,6 +1996,7 @@ impl Engine {
 		self.outbox.done(&done)?;
 		self.remove_gone(&gone)?;
 		for (action, kind) in &refused {
+			self.note_exhausted(&[*action])?;
 			let dropped = self.outbox.refused(&[*action], kind, now)?;
 			if !dropped.is_empty() {
 				given_up.push(*action);
@@ -1984,6 +2018,7 @@ impl Engine {
 	/// The server refused these changes (the request as a whole): each counts, and one refused
 	/// [`crate::outbox::MAX_ATTEMPTS`] times is given up (dropped, its message read again, the person told).
 	fn count_refusal(&mut self, batch: &[&Action], reason: &str, now: i64) -> Outcome<()> {
+		self.note_exhausted(batch)?;
 		let given_up = self.outbox.refused(batch, reason, now)?;
 		if !given_up.is_empty() {
 			self.give_up_mail(&given_up.iter().collect::<Vec<_>>())?;

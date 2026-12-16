@@ -38,12 +38,17 @@
 	<true/>
 	<!-- Updates (Sparkle, docs/macos-release.md). The feed is the R2 bucket's public address. The public EdDSA key is
 	     empty until the release is set up: Kite then starts no updater. The key is public; its private half is only
-	     the secret SPARKLE_ED_PRIVATE_KEY. The feed and every update must carry a signature by that key. -->
+	     the secret SPARKLE_ED_PRIVATE_KEY. The feed (with What's new inside it) and every update must carry a
+	     signature by that key. -->
 	<key>SUFeedURL</key>
 	<string>https://kite-updates.midego.net/macos/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string></string>
 	<key>SURequireSignedFeed</key>
+	<true/>
+	<!-- The feed must name this app (sparkle:bundleIdentifier), so a feed signed with the same key for anything else is
+	     refused. -->
+	<key>SURequireFeedBundleIdentifier</key>
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>

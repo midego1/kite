@@ -37,6 +37,11 @@ time, and **Kite → Get Beta Updates** chooses the channel.
   so every installation is offered it; a Beta update says `<sparkle:channel>beta</sparkle:channel>`, which only an
   app with Get Beta Updates on is offered. A build made with `KITE_CHANNEL=beta` starts on Beta, any other on Stable,
   until the person chooses (the choice is kept in Kite's data folder, `updates.json`).
+- **What's new is in the feed.** Each update carries its notes as Markdown in its `<description>`: a Stable update
+  its version's section of `apps/macos/CHANGELOG.md`, a Beta the "Unreleased" one (`scripts/release-notes.mjs`). So
+  the feed's signature covers them; a signed feed cannot link to notes elsewhere unless those are signed too. The
+  feed also names the app it is for (`<sparkle:bundleIdentifier>net.midego.kite</sparkle:bundleIdentifier>`), which
+  the app requires (`SURequireFeedBundleIdentifier`), so a feed signed with the same key for anything else is refused.
 - **Everything is signed.** Each archive (`Kite-<version>-<build>.zip`, the notarised and stapled app) carries an
   EdDSA signature in the feed, and the feed carries one of its own (`SURequireSignedFeed`). The app checks both with
   the public key in its `Info.plist` (`SUPublicEDKey`) and refuses anything else, on top of the Developer ID signature
@@ -146,15 +151,19 @@ Mount the image, drag Kite to Applications and open it: no warning should appear
 
 ### 5. The Sparkle signing key
 
-Sparkle's tools come with the release `bundle.sh` downloads. On your Mac, in a checkout of the repository:
+Sparkle's tools come with the release `bundle.sh` downloads. On your Mac, in a checkout of the repository, export
+the private key into a folder of its own outside the checkout, never into the repository's files, so it cannot be
+committed by accident (`apps/macos/.gitignore` ignores the name `sparkle-private-key` as well, as a second guard):
 
 ```sh
 cd apps/macos
 scripts/bundle.sh                                      # once, to download Sparkle (or any earlier bundle did)
-target/sparkle/2.11.0/bin/generate_keys                # makes the key in your login keychain, prints the public key
-target/sparkle/2.11.0/bin/generate_keys -x sparkle-private-key
-gh secret set SPARKLE_ED_PRIVATE_KEY --env macos-release -R midego1/kite < sparkle-private-key
-rm sparkle-private-key
+tools="$PWD/target/sparkle/2.11.0/bin"
+"$tools/generate_keys"                                 # makes the key in your login keychain, prints the public key
+keydir="$(mktemp -d)"                                  # a private folder outside the checkout
+"$tools/generate_keys" -x "$keydir/sparkle-private-key"
+gh secret set SPARKLE_ED_PRIVATE_KEY --env macos-release -R midego1/kite < "$keydir/sparkle-private-key"
+rm -rf "$keydir"
 ```
 
 The key in your login keychain is the copy to keep (back it up with the keychain, or export it again with `-x` into a
@@ -228,6 +237,6 @@ front of the custom domain honours by default; no cache rule is needed.
 
 The scripts have no secrets to try on a pull request, so they are checked as far as they can be without them: the
 ad hoc signature and the dry-run disk image on the macOS VM, `apps/macos/scripts/appcast.test.mjs` (the feed and the
-key checks, in the scripts job), and `shellcheck` and `actionlint` locally. A change to `notarize.sh` or the release
+key checks) and `release-notes.test.mjs` in the scripts job, and `shellcheck` and `actionlint` locally. A change to `notarize.sh` or the release
 job is tried for real with a run by hand on `main` after it merges (step 4); `publish-update.sh` only with the next
 tag.

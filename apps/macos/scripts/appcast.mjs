@@ -4,9 +4,13 @@
 //
 // The feed is ours alone, so it is read with simple patterns rather than a full XML parser. A signed feed carries
 // Sparkle's signature in comments; those are dropped here, and scripts/publish-update.sh signs the result again.
+// What's new goes inside the feed, as Markdown in each item's <description>, so the feed's signature covers it (a
+// signed feed cannot point at release notes elsewhere unless those are signed too), and the feed names the app it is
+// for (<sparkle:bundleIdentifier>, which the app requires: SURequireFeedBundleIdentifier).
 //
 //   node scripts/appcast.mjs --feed appcast.xml --out appcast.xml --version 0.2.0 --build 1234 --channel stable \
-//     --url https://…/Kite-0.2.0-1234.zip --signed 'sparkle:edSignature="…" length="…"' --notes https://…
+//     --url https://…/Kite-0.2.0-1234.zip --signed 'sparkle:edSignature="…" length="…"' --bundle-id net.midego.kite \
+//     [--notes-file notes.md]
 //
 // --feed may name a file that does not exist yet: the feed then starts empty. Two checks run before anything is
 // published, so a key that does not match the app's can never ship an update every installation refuses:
@@ -18,6 +22,10 @@ import { createPrivateKey, createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+import { VERSION_PATTERN } from "./release-notes.mjs";
+
+/** The most What's new text one update carries. */
+export const MAX_NOTES_BYTES = 64 * 1024;
 /** How many updates of each channel the feed keeps. */
 export const KEEP_PER_CHANNEL = 10;
 /** The oldest macOS the app runs on (LSMinimumSystemVersion). */
@@ -55,6 +63,16 @@ export function emptyFeed() {
 	].join("\n");
 }
 
+/** The feed naming `bundleId` as the one app it is for, once, first in its <channel>. */
+export function withBundleIdentifier(xml, bundleId) {
+	if (!/<channel>/.test(xml) || !xml.includes("</channel>")) throw new Error("the feed has no <channel>");
+	const without = xml.replace(/[ \t]*<sparkle:bundleIdentifier>[^<]*<\/sparkle:bundleIdentifier>[ \t]*\r?\n?/g, "");
+	return without.replace(
+		/<channel>\r?\n?/,
+		(open) => `${open.trimEnd()}\n\t\t<sparkle:bundleIdentifier>${escapeXml(bundleId)}</sparkle:bundleIdentifier>\n`,
+	);
+}
+
 /** What `sign_update` printed for an archive: its EdDSA signature and length. */
 export function parseSigned(text) {
 	const signature = /sparkle:edSignature="([A-Za-z0-9+/=]+)"/.exec(text)?.[1];
@@ -65,16 +83,16 @@ export function parseSigned(text) {
 
 /** Checks an update before it goes into the feed; throws with the first problem. */
 export function checkItem(item) {
-	if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(item.version)) throw new Error(`bad version ${item.version}`);
+	if (!VERSION_PATTERN.test(item.version)) throw new Error(`bad version ${item.version}`);
 	if (!/^\d+$/.test(String(item.build))) throw new Error(`bad build number ${item.build}`);
 	if (!CHANNELS.includes(item.channel)) throw new Error(`bad channel ${item.channel}`);
-	for (const [name, url] of [
-		["url", item.url],
-		["notes", item.notes],
-	]) {
-		if (url === undefined && name === "notes") continue;
-		if (!URL.canParse(url) || new URL(url).protocol !== "https:") throw new Error(`the ${name} must be https`);
+	if (!URL.canParse(item.url) || new URL(item.url).protocol !== "https:") throw new Error("the url must be https");
+	if (item.notes !== undefined && typeof item.notes !== "string") throw new Error("the notes must be text");
+	if (item.notes !== undefined && Buffer.byteLength(item.notes) > MAX_NOTES_BYTES) {
+		throw new Error(`the notes are over ${MAX_NOTES_BYTES} bytes`);
 	}
+	if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(item.bundleId ?? ""))
+		throw new Error(`bad bundle id ${item.bundleId}`);
 	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(item.signature)) throw new Error("bad EdDSA signature");
 	if (!Number.isSafeInteger(item.length) || item.length <= 0) throw new Error("bad length");
 }
@@ -91,7 +109,9 @@ export function renderItem(item) {
 		"\t\t\t<sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>",
 	];
 	if (item.channel !== "stable") lines.push(`\t\t\t<sparkle:channel>${escapeXml(item.channel)}</sparkle:channel>`);
-	if (item.notes) lines.push(`\t\t\t<sparkle:releaseNotesLink>${escapeXml(item.notes)}</sparkle:releaseNotesLink>`);
+	if (item.notes?.trim()) {
+		lines.push(`\t\t\t<description sparkle:format="markdown">${escapeXml(item.notes.trim())}</description>`);
+	}
 	lines.push(
 		`\t\t\t<enclosure url="${escapeXml(item.url)}" length="${item.length}" type="application/octet-stream" sparkle:edSignature="${escapeXml(item.signature)}"/>`,
 		"\t\t</item>",
@@ -114,8 +134,7 @@ export function feedItems(xml) {
  */
 export function addItem(xml, item, keep = KEEP_PER_CHANNEL) {
 	checkItem(item);
-	const feed = stripSignature(xml.trim() ? xml : emptyFeed());
-	if (!feed.includes("</channel>")) throw new Error("the feed has no <channel>");
+	const feed = withBundleIdentifier(stripSignature(xml.trim() ? xml : emptyFeed()), item.bundleId);
 	const kept = new Map(CHANNELS.map((channel) => [channel, item.channel === channel ? 1 : 0]));
 	const items = [renderItem(item)];
 	for (const old of feedItems(feed)) {
@@ -188,7 +207,7 @@ function main() {
 		return;
 	}
 	const named = argumentsOf(process.argv.slice(2));
-	for (const required of ["feed", "out", "version", "build", "channel", "url", "signed"]) {
+	for (const required of ["feed", "out", "version", "build", "channel", "url", "signed", "bundle-id"]) {
 		if (!named[required]) throw new Error(`--${required} is required`);
 	}
 	const feed = existsSync(named.feed) ? readFileSync(named.feed, "utf8") : "";
@@ -198,7 +217,8 @@ function main() {
 		build: named.build,
 		channel: named.channel,
 		url: named.url,
-		notes: named.notes || undefined,
+		notes: named["notes-file"] ? readFileSync(named["notes-file"], "utf8") : undefined,
+		bundleId: named["bundle-id"],
 		signature,
 		length,
 		date: new Date(),

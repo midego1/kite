@@ -84,7 +84,7 @@ jobs:
             echo "::error::$GITHUB_SHA is not on main; a release is only made of a commit that main contains."
             exit 1
           fi
-      - name: The tag names the app's version
+      - name: The tag names the app's version, and the changelog has its section
         if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
         env:
           TAG: ${{ github.ref_name }}
@@ -92,6 +92,10 @@ jobs:
           version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
           if [ "$TAG" != "macos-v$version" ]; then
             echo "::error::The tag $TAG does not name the app's version $version (apps/macos/Cargo.toml); tag macos-v$version."
+            exit 1
+          fi
+          if ! node scripts/release-notes.mjs "$version" >/dev/null; then
+            echo "::error::apps/macos/CHANGELOG.md has no section \"## $version\" with entries; move them there from \"Unreleased\"."
             exit 1
           fi
       - name: Xcode and the Metal toolchain (the shaders are compiled at build time)
@@ -186,7 +190,6 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          KITE_RELEASE_NOTES_URL: https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/apps/macos/CHANGELOG.md
         run: |
           missing=""
           for name in SPARKLE_ED_PRIVATE_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_ENDPOINT; do

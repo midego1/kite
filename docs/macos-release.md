@@ -112,8 +112,15 @@ Mount the image, drag Kite to Applications and open it: no warning should appear
 
 ## When something leaks or expires
 
-- **The certificate or its password:** revoke the certificate at developer.apple.com → Certificates, make a new one
-  (step 2) and set both secrets again. Apps already notarised stay valid.
+- **The certificate (the `.p12` file, or the secret holding it):** treat its private key as stolen. A Developer ID
+  certificate cannot be revoked from the Certificates page: ask Apple to revoke it through Apple Developer Support
+  (developer.apple.com/contact), naming the certificate ("Developer ID Application: … (TEAMID)" and its serial number,
+  shown in Keychain Access → Get Info) and when it leaked. Then make a new certificate (step 2) and set both secrets
+  again. Once Apple revokes it, assume every release signed with it no longer installs or opens, notarised or not:
+  release the current version again with the new certificate (a new tag, step "Making a release"), replace the
+  downloads that pointed at the old one, and tell the people who use Kite to download it again.
+- **Only the `.p12` password:** without the file it opens nothing. Export the certificate again with a new password
+  (step 2) and set both secrets.
 - **The API key:** revoke it in App Store Connect and make a new one (step 3).
 - A Developer ID certificate lasts five years. The release job fails at signing once it has expired, with codesign
   naming the certificate.

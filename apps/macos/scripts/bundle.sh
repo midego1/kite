@@ -67,5 +67,5 @@ sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD_NUMBER/" resources/Info.plis
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-scripts/sign.sh -
+KITE_APP="$APP" scripts/sign.sh -
 echo "Built $APP ($VERSION, build $BUILD_NUMBER, $(du -sh "$APP" | cut -f1))"

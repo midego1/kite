@@ -340,6 +340,7 @@ impl CalendarView {
 			cx.subscribe_in(&host.events, window, |view: &mut CalendarView, _, event: &ModuleEvent, window, cx| {
 				match event {
 					ModuleEvent::Notice(calendar::NAME, notice) => view.on_notice(notice, cx),
+					ModuleEvent::Tell(calendar::NAME, text) => view.say(text, None, cx),
 					ModuleEvent::Changed(calendar::NAME) => view.read(cx),
 					ModuleEvent::Shown(calendar::NAME) => view.on_shown(window, cx),
 					ModuleEvent::Hidden(calendar::NAME) => view.on_hidden(cx),

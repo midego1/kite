@@ -412,6 +412,30 @@ pub(crate) fn held_at_start_text(held: &kite_core::compose::store::HeldSends) ->
 	(!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// What is said of a forward's files that were not carried over, by why (the sync task's `tooLarge`, `gone` and
+/// `unreadable` lists of names). None when every file was.
+pub(crate) fn left_out_text(notice: &serde_json::Value) -> Option<String> {
+	let names = |key: &str| -> Vec<&str> {
+		notice
+			.get(key)
+			.and_then(serde_json::Value::as_array)
+			.map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+			.unwrap_or_default()
+	};
+	let parts: Vec<String> = [
+		("tooLarge", "over Kite's attachment limits"),
+		("gone", "no longer on Kite"),
+		("unreadable", "Kite would not hand them over"),
+	]
+	.into_iter()
+	.filter_map(|(key, why)| {
+		let names = names(key);
+		(!names.is_empty()).then(|| format!("{} ({why})", names.join(", ")))
+	})
+	.collect();
+	(!parts.is_empty()).then(|| format!("Not carried over: {}.", parts.join("; ")))
+}
+
 /// Builds the draft a composer starts with. None: there is nothing to answer (the message left the cache).
 fn prepare(host: &ComposeHost, start: Start) -> Result<Option<Draft>, String> {
 	let now_ms = kite_core::dates::now() * 1000;
@@ -1392,14 +1416,8 @@ impl Composer {
 			self.saved = Some(revision);
 		} else if notice.get("attachments").is_some() {
 			// A forward's files, read from the message forwarded.
-			let left_out: Vec<&str> = notice
-				.get("leftOut")
-				.and_then(serde_json::Value::as_array)
-				.map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
-				.unwrap_or_default();
-			if !left_out.is_empty() {
-				self.attach_problem =
-					Some(format!("Not carried over, too large for a message: {}.", left_out.join(", ")));
+			if let Some(text) = left_out_text(notice) {
+				self.attach_problem = Some(text);
 			}
 			self.read_offers(cx);
 		} else if let Some(cc) = notice.get("cc").and_then(serde_json::Value::as_str) {
@@ -2245,6 +2263,22 @@ mod tests {
 	use std::sync::mpsc::channel;
 
 	use super::*;
+
+	#[test]
+	fn files_not_carried_over_are_named_by_why() {
+		let notice = |value: serde_json::Value| left_out_text(&value);
+		assert_eq!(notice(serde_json::json!({ "attachments": 2, "tooLarge": [], "gone": [] })), None);
+		assert_eq!(
+			notice(serde_json::json!({ "tooLarge": ["film.mov", "big.zip"] })).unwrap(),
+			"Not carried over: film.mov, big.zip (over Kite's attachment limits)."
+		);
+		assert_eq!(
+			notice(serde_json::json!({ "tooLarge": ["film.mov"], "gone": ["old.txt"], "unreadable": ["x.pdf"] }))
+				.unwrap(),
+			"Not carried over: film.mov (over Kite's attachment limits); old.txt (no longer on Kite); x.pdf (Kite would \
+			 not hand them over)."
+		);
+	}
 
 	#[test]
 	fn sends_held_across_a_quit_are_said() {

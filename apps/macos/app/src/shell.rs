@@ -820,11 +820,13 @@ impl Shell {
 				}
 				SyncEvent::DomainNotice(module, notice) => {
 					if module == kite_core::compose::NAME {
-						// The sends held when the app last quit, said once as the sync task starts.
-						if let Some(text) = crate::composer::held_at_start(&notice, cx)
-							&& let Some(mail) = &self.mail
+						// The sends held when the app last quit, said once as the sync task starts, on the page shown.
+						// Counted as said only while the account's views are open to say it: an engine started again
+						// says it then.
+						if self.mail.is_some()
+							&& let Some(text) = crate::composer::held_at_start(&notice, cx)
 						{
-							mail.update(cx, |mail, cx| mail.tell(&text, cx));
+							self.tell(text, cx);
 						}
 						// For the composer of the draft it names, whichever engine it was opened under.
 						crate::composer::notice(&notice, cx);
@@ -1283,6 +1285,23 @@ impl Shell {
 			window.focus(&focus, cx);
 		}
 		cx.notify();
+	}
+
+	/// Says something on the page shown: a module's view shows it as its toast, the mail view otherwise.
+	fn tell(&mut self, text: String, cx: &mut Context<Self>) {
+		let events = self
+			.running
+			.as_ref()
+			.map(|running| running.module_events.clone())
+			.or_else(|| self.cached.as_ref().map(|cached| cached.module_events.clone()));
+		if let Section::Module(id) = self.section
+			&& self.module_views.contains_key(id)
+			&& let Some(events) = events
+		{
+			events.update(cx, |_, cx| cx.emit(ModuleEvent::Tell(id, text)));
+		} else if let Some(mail) = &self.mail {
+			mail.update(cx, |mail, cx| mail.tell(&text, cx));
+		}
 	}
 
 	/// Shows a mail list, from the rail or a key.

@@ -1057,6 +1057,34 @@ mod tests {
 		assert_eq!(store.replaces(&taking_over.id).unwrap().as_deref(), Some("msg-old"));
 	}
 
+	/// Deleting a draft takes its files with it: at once for one Kite never had, and for one it had once the sync task
+	/// destroyed its copies (and forgot it). Another draft's files stay.
+	#[test]
+	fn deleting_a_draft_deletes_its_files() {
+		let store = DraftStore::memory().unwrap();
+		let files = |store: &DraftStore| -> i64 {
+			store.conn.query_row("SELECT count(*) FROM attachment", [], |row| row.get(0)).unwrap()
+		};
+		let with_file = |name: &str| {
+			let draft = Draft::new("m1", "o@x.test", 1);
+			store.insert(&draft, None).unwrap();
+			store.add_attachments(&draft.id, &[NewAttachment::file(name, b"a".to_vec())], 2).unwrap();
+			draft
+		};
+		let local = with_file("local.txt");
+		let saved = with_file("saved.txt");
+		let other = with_file("other.txt");
+		assert!(store.attempted(&saved.id).unwrap());
+		assert_eq!(files(&store), 3);
+		assert!(!store.discard(&local.id, 3).unwrap(), "never on Kite: gone at once");
+		assert_eq!(files(&store), 2, "with its file");
+		assert!(store.discard(&saved.id, 3).unwrap(), "on Kite: kept until its copies are destroyed");
+		assert_eq!(store.attachments(&saved.id).unwrap().len(), 1);
+		store.forget(&saved.id).unwrap();
+		assert_eq!(files(&store), 1);
+		assert_eq!(store.attachments(&other.id).unwrap().len(), 1, "another draft's file stays");
+	}
+
 	#[test]
 	fn open_drafts_survive_a_restart_on_disk() {
 		let directory = std::env::temp_dir().join(format!("kite-drafts-{}", super::super::new_draft_id()));

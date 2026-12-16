@@ -430,6 +430,8 @@ pub struct Composer {
 	asking: Option<Vec<String>>,
 	/// Send was pressed: waiting for the editor's last change, with what was confirmed.
 	pending_send: Option<Vec<String>>,
+	/// The body the editor handed over while a send was on its way, written once Undo gives the draft back.
+	unwritten_body: Option<(String, String)>,
 	sending: Option<SendState>,
 	focus: FocusHandle,
 	window: Option<gpui::AnyWindowHandle>,
@@ -507,6 +509,7 @@ impl Composer {
 			confirmed: draft.confirmed.clone(),
 			asking: None,
 			pending_send: None,
+			unwritten_body: None,
 			sending: None,
 			focus: cx.focus_handle(),
 			window: Some(window.window_handle()),
@@ -627,14 +630,27 @@ impl Composer {
 		}
 	}
 
-	/// A field or the body changed: the writer writes it (in order) and tells the sync task. Not while a send is on
-	/// its way: what is typed meanwhile stays in the fields and is written once Undo gives the draft back.
+	/// A field changed: the writer writes it (in order) and tells the sync task.
 	fn changed(&mut self, cx: &mut Context<Self>) {
+		self.write_fields(None, cx);
+	}
+
+	/// Writes the fields as they are now, with the body the editor last handed over (`body`: HTML and text) when
+	/// there is one, if anything differs from the draft as last written. Not while a send is on its way: what is typed
+	/// meanwhile is kept here and written once Undo gives the draft back.
+	fn write_fields(&mut self, body: Option<(String, String)>, cx: &mut Context<Self>) {
+		if body.is_some() {
+			self.unwritten_body = body;
+		}
 		if self.sending.is_some() {
 			cx.notify();
 			return;
 		}
-		let fields = self.fields(cx);
+		let mut fields = self.fields(cx);
+		if let Some((html, text)) = self.unwritten_body.take() {
+			fields.html = html;
+			fields.text = text;
+		}
 		if self.draft.apply(&fields) {
 			// The store raises the revision with each change it writes, in the same order.
 			self.draft.revision += 1;
@@ -655,9 +671,8 @@ impl Composer {
 				cx.notify();
 			}
 			EditorMessage::Input { html, text } => {
-				self.draft.html = html;
-				self.draft.text = text;
-				self.changed(cx);
+				// Compared with the draft as last written, so the new body is never taken for no change.
+				self.write_fields(Some((html, text)), cx);
 				if self.closing == Closing::Flushing {
 					self.finish_close(cx);
 				}

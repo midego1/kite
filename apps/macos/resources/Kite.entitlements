@@ -2,8 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Phase 1 signs ad hoc with the hardened runtime and asks for nothing extra. The direct download build
-	     (Developer ID, notarised, Sparkle) adds what it needs then: network client access is not an entitlement
-	     outside the App Sandbox, and the Keychain works for the app's own items without one. -->
+	<!-- The app is signed with the hardened runtime (ad hoc for local and pull request builds, the Developer ID for
+	     downloads) and asks for nothing extra. Network client access is an entitlement only inside the App Sandbox,
+	     which a direct download does without; the Keychain keeps the app's own items without one; WKWebView runs its
+	     scripts in WebKit's own processes, so the app needs no JIT exception; and the Metal shaders are compiled at
+	     build time. Add an entitlement here only with the reason beside it: each one weakens the runtime. -->
 </dict>
 </plist>

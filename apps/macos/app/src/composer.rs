@@ -898,9 +898,11 @@ impl Composer {
 	/// the window may close now.
 	fn close(&mut self, cx: &mut Context<Self>) -> bool {
 		if self.sending.is_some() {
-			// The send goes on; there is nothing else to write.
+			// The send goes on; there is nothing else to write. The window goes now, so a send that comes back opens
+			// a new one.
 			self.closing = Closing::Done;
-			return true;
+			self.remove_window(cx);
+			return false;
 		}
 		match self.closing {
 			Closing::Done => true,

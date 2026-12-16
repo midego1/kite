@@ -229,21 +229,21 @@ struct Forget {
 	record: AccountRecord,
 	source: Source,
 	directory: std::path::PathBuf,
-	/// The person chose to delete the drafts whatever they hold (they could not be read): else a folder whose drafts
-	/// still hold sends is kept ([`signin::remove_folder`]).
-	anyway: bool,
+	/// What becomes of the drafts: kept while they hold sends ([`signin::remove_folder`]) but for those the person
+	/// discarded, or deleted whatever they hold when they could not be read and the person chose so.
+	drafts: signin::Drafts,
 }
 
 impl Forget {
 	/// Runs off the UI thread. Each step can run again after a failure.
 	fn run(&self, platform: Arc<dyn kite_mac::Platform>) -> Result<signin::Folder, String> {
 		match &self.source {
-			Source::Demo => forget_demo(&self.directory, self.anyway),
+			Source::Demo => forget_demo(&self.directory, &self.drafts),
 			Source::Server(signed_in) => {
 				let mut accounts = load_accounts();
 				let secrets = KeychainSecrets(platform);
 				let save = |list: &[AccountRecord]| save_accounts(list);
-				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &save, self.anyway)
+				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &save, &self.drafts)
 					.map_err(|error| error.to_string())
 			}
 		}
@@ -251,18 +251,17 @@ impl Forget {
 }
 
 /// Signing out of the demo: its folder goes as an account's does, kept while its drafts hold sends.
-fn forget_demo(directory: &std::path::Path, anyway: bool) -> Result<signin::Folder, String> {
-	let removed = if anyway {
-		signin::remove_folder_anyway(directory).map(|()| signin::Folder::Removed)
-	} else {
-		signin::remove_folder(directory)
+fn forget_demo(directory: &std::path::Path, drafts: &signin::Drafts) -> Result<signin::Folder, String> {
+	let removed = match drafts {
+		signin::Drafts::DeleteAll => signin::remove_folder_anyway(directory).map(|()| signin::Folder::Removed),
+		signin::Drafts::Keep(discarded) => signin::remove_folder(directory, discarded),
 	};
 	removed.map_err(|error| format!("the demo mailbox could not be deleted: {error}"))
 }
 
 /// Makes the demo mailbox at `folder` afresh, around the drafts of one kept for the sends they held.
 fn reseed_demo(folder: &std::path::Path) -> Result<(), String> {
-	match signin::remove_folder(folder).map_err(|error| error.to_string())? {
+	match signin::remove_folder(folder, &[]).map_err(|error| error.to_string())? {
 		signin::Folder::Removed => {}
 		signin::Folder::Kept(_) => signin::clear_but_drafts(folder).map_err(|error| error.to_string())?,
 	}
@@ -511,21 +510,6 @@ impl Shell {
 
 	// MARK: The account
 
-	/// Says something in the mail view once it shows (for work begun now that answers later).
-	fn teller(&self, cx: &mut Context<Self>) -> impl FnOnce(&str, &mut App) + 'static {
-		let shell = cx.entity().downgrade();
-		move |text: &str, cx: &mut App| {
-			let text = text.to_string();
-			shell
-				.update(cx, |shell, cx| {
-					if let Some(mail) = &shell.mail {
-						mail.update(cx, |mail, cx| mail.tell(&text, cx));
-					}
-				})
-				.ok();
-		}
-	}
-
 	/// Opens the first listed account that still has its sign-in (the one signed in last comes first): its cached
 	/// mail at once, its sync once the Keychain gave its credentials. An account the Keychain holds nothing for is
 	/// passed over; a Keychain that cannot be read is said as such, not taken for a sign-out.
@@ -545,8 +529,7 @@ impl Shell {
 				}),
 				cx,
 			);
-			let tell = self.teller(cx);
-			crate::composer::reopen(cx, tell);
+			crate::composer::reopen(cx);
 			self.cached = Some(Cached { record: first.clone(), commands: sender.clone(), module_events });
 			self.open_mail(first.database(), sender, window, cx);
 		}
@@ -759,8 +742,7 @@ impl Shell {
 			cx,
 		);
 		if !composers_open {
-			let tell = self.teller(cx);
-			crate::composer::reopen(cx, tell);
+			crate::composer::reopen(cx);
 		}
 		for (answered_for, command) in std::mem::take(&mut self.early_answers) {
 			if answered_for == account.record.id {
@@ -838,6 +820,12 @@ impl Shell {
 				}
 				SyncEvent::DomainNotice(module, notice) => {
 					if module == kite_core::compose::NAME {
+						// The sends held when the app last quit, said once as the sync task starts.
+						if let Some(text) = crate::composer::held_at_start(&notice, cx)
+							&& let Some(mail) = &self.mail
+						{
+							mail.update(cx, |mail, cx| mail.tell(&text, cx));
+						}
 						// For the composer of the draft it names, whichever engine it was opened under.
 						crate::composer::notice(&notice, cx);
 					}
@@ -939,7 +927,7 @@ impl Shell {
 				})
 				.await;
 			this.update_in(cx, |shell, window, cx| match held {
-				Ok(held) if held.is_empty() => shell.sign_out_now(false, window, cx),
+				Ok(held) if held.is_empty() => shell.sign_out_now(signin::Drafts::keep(), window, cx),
 				Ok(held) => {
 					let ids = held.waiting.iter().chain(&held.unsettled).cloned().collect();
 					shell.held = Some(HeldAtSignOut { held, ids, settling: false, discarding: false, note: None });
@@ -1016,8 +1004,9 @@ impl Shell {
 		let discarding = held.discarding;
 		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
 			loop {
-				let (path, ids) = (path.clone(), ids.clone());
-				let read = cx.background_executor().spawn(async move { look_at_held(&path, &ids, discarding) }).await;
+				let (path, looked) = (path.clone(), ids.clone());
+				let read =
+					cx.background_executor().spawn(async move { look_at_held(&path, &looked, discarding) }).await;
 				let done = this
 					.update_in(cx, |shell, window, cx| {
 						let Some(state) = &mut shell.held else { return true };
@@ -1029,8 +1018,10 @@ impl Shell {
 								shell.stop_signing_out(cx);
 							}
 							Ok((held, _)) if held.is_empty() => {
+								// Discard chose these sends' fate: they go with the drafts, never kept as unsaved.
+								let discarded = if discarding { ids.clone() } else { Vec::new() };
 								shell.held = None;
-								shell.sign_out_now(false, window, cx);
+								shell.sign_out_now(signin::Drafts::Keep(discarded), window, cx);
 								return true;
 							}
 							Ok((held, _)) => {
@@ -1116,13 +1107,13 @@ impl Shell {
 	fn sign_out_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		self.held = None;
 		self.held_check = None;
-		self.sign_out_now(true, window, cx);
+		self.sign_out_now(signin::Drafts::DeleteAll, window, cx);
 	}
 
 	/// Signs out: the engine stops, then the account leaves the list and its sign-in and local data are deleted (but
-	/// for a folder whose drafts still hold sends, unless `anyway`: [`Forget::anyway`]). The sign-in screen comes once
+	/// for a folder whose drafts still hold sends, as `drafts` says: [`Forget::drafts`]). The sign-in screen comes once
 	/// that is done; until then (and when a step fails) the window says so.
-	fn sign_out_now(&mut self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
+	fn sign_out_now(&mut self, drafts: signin::Drafts, window: &mut Window, cx: &mut Context<Self>) {
 		if self.signing_out.is_some() {
 			return;
 		}
@@ -1143,7 +1134,7 @@ impl Shell {
 					account.stop()
 				})
 				.await;
-			let forget = Arc::new(Forget { record, source, directory, anyway });
+			let forget = Arc::new(Forget { record, source, directory, drafts });
 			this.update_in(cx, |shell, window, cx| shell.forget(forget, window, cx)).ok();
 		}));
 		cx.notify();
@@ -2029,12 +2020,16 @@ mod tests {
 	#[test]
 	fn signing_out_of_the_demo_keeps_held_sends() {
 		let (directory, _) = demo_with_a_send("demo-sign-out");
-		assert_eq!(forget_demo(&directory, false).unwrap(), signin::Folder::Kept(1));
+		assert_eq!(forget_demo(&directory, &signin::Drafts::keep()).unwrap(), signin::Folder::Kept(1));
 		assert!(directory.exists());
 		let (other, _) = demo_with_a_send("demo-anyway");
-		assert_eq!(forget_demo(&other, true).unwrap(), signin::Folder::Removed);
+		assert_eq!(forget_demo(&other, &signin::Drafts::DeleteAll).unwrap(), signin::Folder::Removed);
 		assert!(!other.exists());
-		assert_eq!(forget_demo(&directory, false).unwrap(), signin::Folder::Removed, "drafts only: it goes");
+		assert_eq!(
+			forget_demo(&directory, &signin::Drafts::keep()).unwrap(),
+			signin::Folder::Removed,
+			"drafts only: it goes"
+		);
 		assert!(!directory.exists());
 	}
 

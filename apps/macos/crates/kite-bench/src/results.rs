@@ -118,6 +118,8 @@ pub struct Row {
 	pub rounds: Vec<f64>,
 	/// Each round's p95 of the whole value, waiting included (the same as `rounds` when the samples name no wait).
 	pub wall_rounds: Vec<f64>,
+	/// The samples named their wait (`wait_ms`): `rounds` are of the work alone.
+	pub waited: bool,
 }
 
 impl Row {
@@ -137,6 +139,12 @@ impl Row {
 			_ if !self.rounds.is_empty() => percentile(&self.rounds, 0.5),
 			_ => self.p95,
 		}
+	}
+
+	/// [`Row::judged`] on the whole value, waiting included: what a row whose samples named their wait compares with
+	/// one whose samples did not (a log from before `wait_ms`).
+	pub fn judged_in_all(&self) -> f64 {
+		if self.waited && !self.wall_rounds.is_empty() { percentile(&self.wall_rounds, 0.5) } else { self.judged() }
 	}
 }
 
@@ -295,7 +303,20 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 			} else {
 				values.last().copied().unwrap_or(f64::NAN)
 			};
-			Row { key, metric, n: values.len(), p50, p95, worst, budget, verdict, limit, rounds, wall_rounds }
+			Row {
+				key,
+				metric,
+				n: values.len(),
+				p50,
+				p95,
+				worst,
+				budget,
+				verdict,
+				limit,
+				rounds,
+				wall_rounds,
+				waited: waits,
+			}
 		})
 		.collect()
 }
@@ -315,8 +336,7 @@ pub fn slow_rounds(samples: &[Sample], runs: Option<&HashSet<String>>, count: us
 		let mut slowest: Vec<&&Sample> = selected.iter().filter(|s| key_of(s) == row.key).collect();
 		slowest.sort_by(|a, b| b.value.total_cmp(&a.value));
 		let p95s = |rounds: &[f64]| rounds.iter().map(|p95| format(*p95)).collect::<Vec<_>>().join(", ");
-		let waited = row.rounds != row.wall_rounds;
-		let within = if waited {
+		let within = if row.waited {
 			format!("within it on the work (its p95s {}); the rest was waiting", p95s(&row.rounds))
 		} else {
 			"within it on the median".to_string()

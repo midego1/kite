@@ -47,7 +47,7 @@ use serde_json::{Map, Value, json};
 use super::attachments::{Attachment, Limits, NewAttachment, megabytes};
 use super::reply::{self, ParentHeaders};
 use super::send::{self, Submitted, Verified};
-use super::store::{Discarded, DraftStore};
+use super::store::{Discarded, DraftStore, HeldSends};
 use super::{Draft, Kind, NAME, SAVE_AFTER_MS, Sending, address_of, parse_list};
 use crate::account::AuthError;
 use crate::http::Request;
@@ -105,6 +105,24 @@ pub fn discard_sends_command(discard: bool) -> Value {
 	json!({ "discard_sends": discard })
 }
 
+/// What the task tells once, before it first runs: the sends held in its drafts as it starts, before it can send any
+/// (one closed during its undo delay when the app quit goes now). The app says so once ([`held_at_start`]).
+fn held_notice(held: &HeldSends) -> Value {
+	json!({ "heldAtStart": { "waiting": held.waiting, "unsettled": held.unsettled } })
+}
+
+/// The sends held as the task started, from its notice; None for any other notice.
+pub fn held_at_start(notice: &Value) -> Option<HeldSends> {
+	let held = notice.get("heldAtStart")?;
+	let ids = |key: &str| -> Vec<String> {
+		held.get(key)
+			.and_then(Value::as_array)
+			.map(|ids| ids.iter().filter_map(Value::as_str).map(String::from).collect())
+			.unwrap_or_default()
+	};
+	Some(HeldSends { waiting: ids("waiting"), unsettled: ids("unsettled") })
+}
+
 /// Read what the composer offers again now.
 pub fn refresh() -> Value {
 	json!({ "refresh": true })
@@ -117,12 +135,14 @@ pub struct ComposeSync {
 	refreshed_at: Option<i64>,
 	/// Signing out discards the sends ([`discard_sends_command`]).
 	discarding: bool,
+	/// The sends held as it started were told ([`held_at_start`]).
+	told_held: bool,
 }
 
 impl ComposeSync {
 	/// The task for the drafts kept at `path` (`drafts.sqlite` in the account's folder).
 	pub fn new(path: PathBuf) -> ComposeSync {
-		ComposeSync { path, store: None, refreshed_at: None, discarding: false }
+		ComposeSync { path, store: None, refreshed_at: None, discarding: false, told_held: false }
 	}
 
 	fn store(&mut self) -> Outcome<&DraftStore> {
@@ -162,6 +182,12 @@ impl DomainSync for ComposeSync {
 	}
 
 	fn step(&mut self, context: &mut DomainContext<'_>) -> Outcome<bool> {
+		// Before anything can be sent: what was held here when the task started (with no connection too).
+		if !self.told_held {
+			let held = self.store()?.held_sends()?;
+			(context.notify)(SyncEvent::DomainNotice(NAME, held_notice(&held)));
+			self.told_held = true;
+		}
 		let Some(client) = context.client else { return Ok(false) };
 		if self.refreshed_at.is_none_or(|at| context.now - at >= REFRESH_EVERY) {
 			let store = self.store()?;
@@ -739,36 +765,47 @@ fn resolve(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>,
 	}
 	let email = answer.and_then(|answer| answer.list().first());
 	let headers = email.map(ParentHeaders::parse).unwrap_or_default();
-	let (files, left_out) = match email {
-		Some(email) if forward => carried_files(client, email, &store.limits()?)?,
+	let (files, mut left_out) = match email {
+		Some(email) if forward => {
+			let held: Vec<u64> = store.attachments(&draft.id)?.iter().map(|file| file.size).collect();
+			carried_files(client, email, &store.limits()?, held)?
+		}
 		_ => (Vec::new(), Vec::new()),
 	};
 	let own = reply::own_addresses(context.db)?;
 	let parent = reply::load_parent(context.db, &parent_id)?.map(|(parent, _, _)| parent).unwrap_or_default();
 	let cc = reply::resolve(draft, &parent, &headers, &own);
-	let applied = store.resolve(
+	let resolved = store.resolve(
 		&draft.id,
 		draft.in_reply_to.as_deref(),
 		&draft.references,
 		cc.as_ref().map(|cc| (cc.cc.as_str(), cc.opened.as_str())),
 		&files,
 	)?;
-	if let Some(cc) = cc.filter(|_| applied) {
+	// Files the person added meanwhile took the room (the store measures again, in its write).
+	left_out.extend(resolved.left_out);
+	if let Some(cc) = cc.filter(|_| resolved.cc) {
 		// `opened`: the composer shows it only while it still has that Cc.
 		(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "cc": cc.cc, "opened": cc.opened })));
 	}
 	if !files.is_empty() || !left_out.is_empty() {
 		(context.notify)(SyncEvent::DomainNotice(
 			NAME,
-			json!({ "draft": draft.id, "attachments": files.len(), "leftOut": left_out }),
+			json!({ "draft": draft.id, "attachments": resolved.carried, "leftOut": left_out }),
 		));
 	}
 	Ok(())
 }
 
 /// The files a forward carries on, as the web does: each of the original's attachments, read from Kite and kept
-/// with the draft, while they fit the limits; the names of those that do not.
-fn carried_files(client: &JmapClient, email: &Value, limits: &Limits) -> Outcome<(Vec<NewAttachment>, Vec<String>)> {
+/// with the draft, while they fit the limits beside the files the draft holds (`held`, their sizes); the names of
+/// those that do not, or that Kite no longer has.
+fn carried_files(
+	client: &JmapClient,
+	email: &Value,
+	limits: &Limits,
+	held: Vec<u64>,
+) -> Outcome<(Vec<NewAttachment>, Vec<String>)> {
 	let mut files: Vec<NewAttachment> = Vec::new();
 	let mut left_out = Vec::new();
 	for part in email.get("attachments").and_then(Value::as_array).into_iter().flatten() {
@@ -777,15 +814,21 @@ fn carried_files(client: &JmapClient, email: &Value, limits: &Limits) -> Outcome
 		let name = super::attachments::clean_name(text("name").unwrap_or_default());
 		let content_type = text("type").unwrap_or("application/octet-stream").to_string();
 		let size = part.get("size").and_then(Value::as_u64).unwrap_or(0);
-		let sizes: Vec<u64> = files.iter().map(|file| file.bytes.len() as u64).collect();
+		let sizes: Vec<u64> = held.iter().copied().chain(files.iter().map(|file| file.bytes.len() as u64)).collect();
 		if limits.refusal(&sizes, &[size]).is_some() {
 			left_out.push(name);
 			continue;
 		}
 		// Read no further than one file may be: the size Kite listed is not trusted with the memory.
-		let Some(bytes) = client.download(blob_id, &name, &content_type, limits.per_file())? else {
-			left_out.push(name);
-			continue;
+		// An original Kite no longer has (deleted meanwhile) is left out, so the forward still gets the rest and says
+		// so; any other failure is tried again.
+		let bytes = match client.download(blob_id, &name, &content_type, limits.per_file()) {
+			Ok(Some(bytes)) => bytes,
+			Ok(None) | Err(JmapError::Status(404 | 410, _)) => {
+				left_out.push(name);
+				continue;
+			}
+			Err(error) => return Err(error.into()),
 		};
 		if limits.refusal(&sizes, &[bytes.len() as u64]).is_some() {
 			left_out.push(name);

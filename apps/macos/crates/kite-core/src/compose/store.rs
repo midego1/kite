@@ -181,7 +181,7 @@ fn json_of(ids: &[String]) -> String {
 }
 
 /// Puts files on a draft after the ones it has: their ids.
-fn insert_files(transaction: &Connection, draft_id: &str, files: &[NewAttachment]) -> Result<Vec<String>> {
+fn insert_files(transaction: &Connection, draft_id: &str, files: &[&NewAttachment]) -> Result<Vec<String>> {
 	let next: i64 = transaction.query_row(
 		"SELECT coalesce(max(position) + 1, 0) FROM attachment WHERE draft_id = ?1",
 		params![draft_id],
@@ -208,6 +208,45 @@ fn insert_files(transaction: &Connection, draft_id: &str, files: &[NewAttachment
 		ids.push(id);
 	}
 	Ok(ids)
+}
+
+/// The sizes of a draft's files as stored: what new files are measured against, in the write that adds them.
+fn stored_sizes(transaction: &Connection, draft_id: &str) -> Result<Vec<u64>> {
+	let mut statement = transaction.prepare_cached("SELECT size FROM attachment WHERE draft_id = ?1")?;
+	let sizes = statement.query_map(params![draft_id], |row| row.get::<_, i64>(0))?;
+	sizes.map(|size| size.map(|size| size.max(0) as u64)).collect()
+}
+
+/// What adding files to a draft came to ([`DraftStore::add_attachments`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Added {
+	/// The new files' ids.
+	Files(Vec<String>),
+	/// With the files the draft holds they would pass a limit: why, in the web composer's words. Nothing was added.
+	Refused(String),
+	/// The draft is gone, deleted or being sent.
+	Gone,
+}
+
+impl Added {
+	/// The new files' ids, when they were added.
+	pub fn ids(self) -> Option<Vec<String>> {
+		match self {
+			Added::Files(ids) => Some(ids),
+			Added::Refused(_) | Added::Gone => None,
+		}
+	}
+}
+
+/// What reading the headers of the message answered wrote ([`DraftStore::resolve`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Resolved {
+	/// The reply all's Cc was written.
+	pub cc: bool,
+	/// The forward's files kept with the draft.
+	pub carried: usize,
+	/// The names of the forward's files that did not fit beside the ones the person added meanwhile.
+	pub left_out: Vec<String>,
 }
 
 pub struct DraftStore {
@@ -452,7 +491,8 @@ impl DraftStore {
 	/// The headers of the message answered were read: the threading, the Cc a reply all shows and the files a
 	/// forward carries on, in one transaction, so a forward never gets its files twice. The Cc (`new`, replacing
 	/// `opened`) is written only while the draft still has the Cc it opened with: one changed meanwhile is the
-	/// person's. Answers whether the Cc was written (its revision counted).
+	/// person's. The files are measured, in the same write, against the limits with the files the draft holds (the
+	/// person may have added some before the headers were read): those that do not fit are left out.
 	pub fn resolve(
 		&self,
 		id: &str,
@@ -460,9 +500,24 @@ impl DraftStore {
 		references: &[String],
 		cc: Option<(&str, &str)>,
 		files: &[NewAttachment],
-	) -> Result<bool> {
+	) -> Result<Resolved> {
 		let refs = serde_json::to_string(references).unwrap_or_else(|_| "[]".into());
 		let transaction = self.immediate()?;
+		let limits = self.limits()?;
+		let mut sizes = stored_sizes(&transaction, id)?;
+		let mut left_out = Vec::new();
+		let files: Vec<&NewAttachment> = files
+			.iter()
+			.filter(|file| {
+				let size = file.bytes.len() as u64;
+				if limits.refusal(&sizes, &[size]).is_some() {
+					left_out.push(file.name.clone());
+					return false;
+				}
+				sizes.push(size);
+				true
+			})
+			.collect();
 		let current: Option<String> = transaction
 			.query_row("SELECT cc_addr FROM draft WHERE id = ?1", params![id], |row| row.get(0))
 			.optional()?;
@@ -475,10 +530,14 @@ impl DraftStore {
 			params![id, in_reply_to, refs, cc, !files.is_empty()],
 		)?;
 		if changed == 1 {
-			insert_files(&transaction, id, files)?;
+			insert_files(&transaction, id, &files)?;
 		}
 		transaction.commit()?;
-		Ok(applies && changed == 1)
+		Ok(Resolved {
+			cc: applies && changed == 1,
+			carried: if changed == 1 { files.len() } else { 0 },
+			left_out: if changed == 1 { left_out } else { Vec::new() },
+		})
 	}
 
 	/// Kite holds `revision` now, as `server_id`; `earlier` (the copies it replaces) are to be destroyed, recorded in
@@ -853,20 +912,26 @@ impl DraftStore {
 		self.conn.query_row("SELECT content FROM attachment WHERE id = ?1", params![id], |row| row.get(0)).optional()
 	}
 
-	/// Adds files to a draft being written (the revision goes up, so the next save carries them): their ids, or None
-	/// when the draft is gone, deleted or being sent. The limits are checked by the caller ([`Limits::refusal`]).
-	pub fn add_attachments(&self, draft_id: &str, files: &[NewAttachment], now_ms: i64) -> Result<Option<Vec<String>>> {
+	/// Adds files to a draft being written (the revision goes up, so the next save carries them). They are measured
+	/// against the limits with the files the draft holds, in the same write, so two attaches started together cannot
+	/// pass them between them (the composer measures first too, before reading a file); all or none are added.
+	pub fn add_attachments(&self, draft_id: &str, files: &[NewAttachment], now_ms: i64) -> Result<Added> {
 		let transaction = self.immediate()?;
 		let changed = transaction.execute(
 			"UPDATE draft SET revision = revision + 1, updated_at = ?2 WHERE id = ?1 AND discarded = 0 AND sending = 0",
 			params![draft_id, now_ms],
 		)?;
 		if changed == 0 {
-			return Ok(None);
+			return Ok(Added::Gone);
 		}
-		let ids = insert_files(&transaction, draft_id, files)?;
+		let adding: Vec<u64> = files.iter().map(|file| file.bytes.len() as u64).collect();
+		if let Some(refusal) = self.limits()?.refusal(&stored_sizes(&transaction, draft_id)?, &adding) {
+			// Not committed: the revision stays as it was.
+			return Ok(Added::Refused(refusal));
+		}
+		let ids = insert_files(&transaction, draft_id, &files.iter().collect::<Vec<_>>())?;
 		transaction.commit()?;
-		Ok(Some(ids))
+		Ok(Added::Files(ids))
 	}
 
 	/// Takes a file off a draft being written. False when it is not there or the draft is being sent.
@@ -1097,7 +1162,7 @@ mod tests {
 		let mut reply = Draft::new("m1", "owner@example.com", 1);
 		reply.resolved = false;
 		store.insert(&reply, None).unwrap();
-		assert!(store.resolve(&reply.id, Some("p@x"), &[], Some(("bo@x.test", "")), &[]).unwrap());
+		assert!(store.resolve(&reply.id, Some("p@x"), &[], Some(("bo@x.test", "")), &[]).unwrap().cc);
 		let resolved = store.get(&reply.id).unwrap().unwrap();
 		assert_eq!((resolved.cc.as_str(), resolved.revision), ("bo@x.test", 1));
 		// A Cc changed since the composer opened is the person's: the read one is not written.
@@ -1109,7 +1174,7 @@ mod tests {
 		fields.cc = "pat@x.test".into();
 		store.write(&later.id, &fields, 2).unwrap();
 		assert!(
-			!store.resolve(&later.id, Some("p@x"), &[], Some(("bo@x.test, ann@x.test", "bo@x.test")), &[]).unwrap()
+			!store.resolve(&later.id, Some("p@x"), &[], Some(("bo@x.test, ann@x.test", "bo@x.test")), &[]).unwrap().cc
 		);
 		let kept = store.get(&later.id).unwrap().unwrap();
 		assert_eq!((kept.cc.as_str(), kept.revision, kept.resolved), ("pat@x.test", 1, true));
@@ -1129,7 +1194,7 @@ mod tests {
 		typed.text = "Yes".into();
 		typed.html = "<div>Yes</div>".into();
 		// The sync task fills the Cc in between the composer's snapshot and its write.
-		assert!(store.resolve(&draft.id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap());
+		assert!(store.resolve(&draft.id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap().cc);
 		let written = store.write_changes(&draft.id, &since, &typed, 2).unwrap().unwrap();
 		assert_eq!((written.cc.as_str(), written.text.as_str()), ("ann@x.test, bo@x.test", "Yes"));
 		assert_eq!(written.revision, 2);
@@ -1362,6 +1427,7 @@ mod tests {
 				2,
 			)
 			.unwrap()
+			.ids()
 			.unwrap();
 		let kept = store.attachments(&draft.id).unwrap();
 		assert_eq!(
@@ -1380,9 +1446,34 @@ mod tests {
 		assert!(!store.remove_attachment(&draft.id, &ids[0], 3).unwrap(), "already gone");
 		assert!(store.queue_send(&draft.id, 5, &[]).unwrap());
 		assert!(!store.remove_attachment(&draft.id, &ids[1], 4).unwrap(), "not while it is being sent");
-		assert_eq!(store.add_attachments(&draft.id, &[NewAttachment::file("x", vec![])], 4).unwrap(), None);
+		assert_eq!(store.add_attachments(&draft.id, &[NewAttachment::file("x", vec![])], 4).unwrap(), Added::Gone);
 		store.forget(&draft.id).unwrap();
 		assert_eq!(store.attachment_content(&ids[1]).unwrap(), None, "forgotten with the draft");
+	}
+
+	/// The limits hold against the files the draft holds, in the write that adds new ones: a second attach measured
+	/// against the same list as the first is refused whole, and a forward's files read after the person added theirs
+	/// are left out where they do not fit.
+	#[test]
+	fn files_are_measured_against_those_the_draft_holds() {
+		let store = DraftStore::memory().unwrap();
+		store.set_limits(&Limits { max_count: 3, max_bytes: 100, max_upload: 100 }).unwrap();
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.resolved = false;
+		store.insert(&draft, None).unwrap();
+		let two = [NewAttachment::file("a.txt", vec![1]), NewAttachment::file("b.txt", vec![2])];
+		assert!(matches!(store.add_attachments(&draft.id, &two, 2).unwrap(), Added::Files(_)));
+		assert_eq!(
+			store.add_attachments(&draft.id, &two, 3).unwrap(),
+			Added::Refused("A message can include at most 3 attachments".into())
+		);
+		let revision = store.get(&draft.id).unwrap().unwrap().revision;
+		let forwarded = [NewAttachment::file("c.txt", vec![0; 10]), NewAttachment::file("d.txt", vec![0; 10])];
+		let resolved = store.resolve(&draft.id, None, &[], None, &forwarded).unwrap();
+		assert_eq!((resolved.carried, resolved.left_out), (1, vec!["d.txt".to_string()]));
+		let names: Vec<String> = store.attachments(&draft.id).unwrap().into_iter().map(|file| file.name).collect();
+		assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
+		assert_eq!(store.get(&draft.id).unwrap().unwrap().revision, revision + 1, "the refused attach wrote nothing");
 	}
 
 	#[test]
@@ -1414,7 +1505,7 @@ mod tests {
 		let old = store.get("dft_old").unwrap().unwrap();
 		assert_eq!((old.text.as_str(), old.sending, old.confirmed.len()), ("kept", Sending::No, 0));
 		let file = NewAttachment::file("a.txt", b"kept too".to_vec());
-		assert!(store.add_attachments("dft_old", &[file], 2).unwrap().is_some(), "attachments after the move");
+		assert!(store.add_attachments("dft_old", &[file], 2).unwrap().ids().is_some(), "attachments after the move");
 		assert!(store.queue_send("dft_old", 5, &[]).unwrap());
 		drop(store);
 		let again = DraftStore::open(&path).unwrap();
@@ -1436,7 +1527,7 @@ mod tests {
 		draft.resolved = false;
 		store.insert(&draft, None).unwrap();
 		let opened = draft.fields();
-		assert!(store.resolve(&draft.id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap());
+		assert!(store.resolve(&draft.id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap().cc);
 		// The composer shows it and writes it through: the row has it already, and the baseline is now that Cc.
 		let mut shown = opened.clone();
 		shown.cc = "ann@x.test, bo@x.test".into();

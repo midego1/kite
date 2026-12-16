@@ -1624,7 +1624,7 @@ fn a_refused_last_save_gives_the_draft_back_and_keeps_the_copy_before() {
 
 fn attach(world: &World, draft: &Draft, name: &str, bytes: &[u8]) -> String {
 	let file = crate::compose::attachments::NewAttachment::file(name, bytes.to_vec());
-	world.drafts.add_attachments(&draft.id, &[file], world.now * 1000).unwrap().unwrap().remove(0)
+	world.drafts.add_attachments(&draft.id, &[file], world.now * 1000).unwrap().ids().unwrap().remove(0)
 }
 
 /// A file is uploaded once and every save of the draft names that upload; the copy on Kite carries it.
@@ -1692,11 +1692,13 @@ fn an_upload_whose_answer_was_lost_is_made_again() {
 	assert_eq!(world.copies()[0].email["attachments"][0]["blobId"], "up~upl_2");
 }
 
-/// A file larger than one upload takes is refused with its name; the draft keeps it and says why.
+/// A file larger than one upload takes (one attached while the limits were larger: the store measures against those
+/// it holds) is refused with its name; the draft keeps it and says why.
 #[test]
 fn a_file_too_large_to_upload_is_named() {
 	let mut world = World::new("attach-large", true);
 	let draft = new_draft(&world);
+	world.drafts.set_limits(&crate::compose::attachments::Limits::default()).unwrap();
 	attach(&world, &draft, "film.mov", &vec![0; 1_600_000]);
 	world.type_text(&draft, "Text");
 	world.now += save_after();
@@ -1723,9 +1725,11 @@ fn a_forward_carries_the_originals_files() {
 				{ "blobId": "att~a2", "name": "logo.png", "type": "image/png", "size": 3, "disposition": "inline", "cid": "logo@x" },
 				{ "blobId": "att~a3", "name": "film.mov", "type": "video/quicktime", "size": 12_000_000, "disposition": "attachment" },
 				{ "blobId": "att~a4", "name": "small.zip", "type": "application/zip", "size": 10, "disposition": "attachment" },
+				{ "blobId": "att~a5", "name": "gone.txt", "type": "text/plain", "size": 2, "disposition": "attachment" },
 			],
 		}));
-		// The last one says it is small but is not: its download stops at the limit of one file, never read whole.
+		// small.zip says it is small but is not: its download stops at the limit of one file, never read whole.
+		// gone.txt is no longer on Kite (404): left out, and the forward still gets the rest.
 		kite.blobs = vec![
 			("att~a1".into(), b"%PDF".to_vec()),
 			("att~a2".into(), b"PNG".to_vec()),
@@ -1742,7 +1746,9 @@ fn a_forward_carries_the_originals_files() {
 	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["plan.pdf", "logo.png"]);
 	assert!(files[1].inline && files[1].cid.as_deref() == Some("logo@x"));
 	assert!(
-		world.notices().contains(&json!({ "draft": draft.id, "attachments": 2, "leftOut": ["film.mov", "small.zip"] }))
+		world.notices().contains(
+			&json!({ "draft": draft.id, "attachments": 2, "leftOut": ["film.mov", "small.zip", "gone.txt"] })
+		)
 	);
 	let parts = world.copies()[0].email["attachments"].clone();
 	assert_eq!(parts[0]["name"], "plan.pdf");
@@ -1755,6 +1761,24 @@ fn a_forward_carries_the_originals_files() {
 	world.now += save_after();
 	world.settle();
 	assert_eq!(world.drafts.attachments(&draft.id).unwrap().len(), 2);
+}
+
+/// A task starting (the app started again) tells the sends held in its drafts before it can send any: one closed
+/// during its undo delay when the app quit goes at once, and the app can say so though it is gone by then.
+#[test]
+fn the_sends_held_as_it_starts_are_told_before_any_leaves() {
+	let mut world = World::new("held-start", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Closed during the undo delay");
+	press_send(&mut world, &draft, &[]);
+	world.now += 3_600;
+	world.task = ComposeSync::new(world.directory.join("drafts.sqlite"));
+	world.events.lock().unwrap().clear();
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
+	let held: Vec<HeldSends> = world.notices().iter().filter_map(held_at_start).collect();
+	assert_eq!(held, [HeldSends { waiting: vec![draft.id.clone()], unsettled: Vec::new() }], "once, before it left");
+	assert_eq!(held_at_start(&json!({ "draft": draft.id })), None);
 }
 
 /// A sent message carries its files.

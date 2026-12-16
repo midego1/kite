@@ -43,7 +43,7 @@ use gpui::{
 };
 use kite_core::compose::attachments::{self as files, Attachment, Limits, NewAttachment};
 use kite_core::compose::editor::{EditorMessage, Format};
-use kite_core::compose::store::DraftStore;
+use kite_core::compose::store::{Added, DraftStore};
 use kite_core::compose::{self, Bounced, Draft, Fields, Identity, Kind, reply};
 use kite_core::sync::SyncCommand;
 use kite_core::timing::{Metric, TimingLog};
@@ -148,8 +148,10 @@ pub struct Composers {
 	host: Option<ComposeHost>,
 	line: Option<Line>,
 	open: Vec<WeakEntity<Composer>>,
-	/// The drafts whose sends held across a quit were said ([`reopen`]): once each while the app runs.
+	/// The drafts whose sends held across a quit were said ([`held_at_start`]): once each while the app runs.
 	told_held: Vec<PathBuf>,
+	/// The drafts this app sent while it runs: held when a sync task starts, they are not from before a quit.
+	queued_here: Vec<String>,
 }
 
 impl gpui::Global for Composers {}
@@ -336,10 +338,10 @@ pub fn open(start: Start, cx: &mut App) {
 	}
 }
 
-/// Opens every composer that was open when the app last stopped (and is not open now), and says the sends this Mac
-/// held when it stopped, which go (or are checked) now without a composer of their own (through `tell`, once for an
-/// account's drafts while the app runs: the account's engine starting after its cache reopens again).
-pub fn reopen(cx: &mut App, tell: impl FnOnce(&str, &mut App) + 'static) {
+/// Opens every composer that was open when the app last stopped (and is not open now). The sends this Mac held when
+/// it stopped, which go (or are checked) without a composer of their own, are said as the sync task starts
+/// ([`held_at_start`]).
+pub fn reopen(cx: &mut App) {
 	let Some(path) = host(cx).map(|host| host.drafts) else { return };
 	let shown = |cx: &App| -> Vec<String> {
 		open_composers(cx).iter().map(|composer| composer.read(cx).draft_id().to_string()).collect()
@@ -351,12 +353,10 @@ pub fn reopen(cx: &mut App, tell: impl FnOnce(&str, &mut App) + 'static) {
 		let read_from = path.clone();
 		let kept = cx
 			.background_executor()
-			.spawn(async move {
-				DraftStore::open(&read_from).and_then(|store| Ok((store.open_drafts()?, store.held_sends()?)))
-			})
+			.spawn(async move { DraftStore::open(&read_from).and_then(|store| store.open_drafts()) })
 			.await;
 		match kept {
-			Ok((drafts, held)) => {
+			Ok(drafts) => {
 				cx.update(|cx| {
 					// Another account started meanwhile: its composers write elsewhere, so these stay for when this
 					// one is back.
@@ -369,19 +369,28 @@ pub fn reopen(cx: &mut App, tell: impl FnOnce(&str, &mut App) + 'static) {
 					for draft in drafts.into_iter().filter(|draft| !shown.contains(&draft.id)) {
 						open(Start::Kept(Box::new(draft)), cx);
 					}
-					let composers = cx.default_global::<Composers>();
-					if !composers.told_held.contains(&path) {
-						composers.told_held.push(path);
-						if let Some(text) = held_at_start_text(&held) {
-							tell(&text, cx);
-						}
-					}
 				});
 			}
 			Err(error) => eprintln!("[kite] the drafts kept on this Mac could not be read: {error}"),
 		}
 	})
 	.detach();
+}
+
+/// The sync task's word of the sends held in the account's drafts as it started, before it could send any
+/// ([`kite_core::compose::sync::held_at_start`]): what to say of those held when the app last quit, once per drafts
+/// while the app runs (an engine started again says nothing). Sends this app queued since it started are its own.
+pub fn held_at_start(notice: &serde_json::Value, cx: &mut App) -> Option<String> {
+	let mut held = kite_core::compose::sync::held_at_start(notice)?;
+	let path = host(cx)?.drafts;
+	let composers = cx.default_global::<Composers>();
+	if composers.told_held.contains(&path) {
+		return None;
+	}
+	composers.told_held.push(path);
+	held.waiting.retain(|id| !composers.queued_here.contains(id));
+	held.unsettled.retain(|id| !composers.queued_here.contains(id));
+	held_at_start_text(&held)
 }
 
 /// What is said of the sends this Mac held when the app stopped (PLAN.md 2.4: a send closed during its undo delay
@@ -458,10 +467,11 @@ enum Write {
 	/// Take a waiting send back; answers whether it was in time, or why Undo could not be written (the send still
 	/// waits, so Undo can be tried again).
 	Undo(oneshot::Sender<Result<bool, String>>),
-	/// Put files on the draft; answers with its files as they are now (None when it is being sent or is gone).
-	Attach(Vec<NewAttachment>, oneshot::Sender<Option<Vec<Attachment>>>),
-	/// Take a file off; answers with the draft's files as they are now.
-	Detach(String, oneshot::Sender<Option<Vec<Attachment>>>),
+	/// Put files on the draft; answers with its files as they are now, or why they were not added (over a limit with
+	/// the files the draft holds, or it is being sent or is gone).
+	Attach(Vec<NewAttachment>, oneshot::Sender<Result<Vec<Attachment>, String>>),
+	/// Take a file off; answers with the draft's files as they are now, or why it was not taken off.
+	Detach(String, oneshot::Sender<Result<Vec<Attachment>, String>>),
 }
 
 /// What the writer did, told back to its composer in order.
@@ -521,6 +531,12 @@ fn writer(
 	(sender, answered)
 }
 
+/// Why files were not put on the draft, or taken off, when the drafts' store says no more.
+const NOT_ATTACHED: &str = "The files could not be added to this draft.";
+const NOT_DETACHED: &str = "The file could not be taken off.";
+/// Why Send waits.
+const STILL_ATTACHING: &str = "Files are still being added to this message. Send it once they are in.";
+
 /// What the composer offers, read from the drafts' store (the sync task keeps it as Kite says), and the draft's
 /// files as they are there. The undo delay is not here: the writer reads it when it queues a send, and says when the
 /// send leaves.
@@ -559,7 +575,14 @@ fn read_files(paths: &[PathBuf], current: &[u64], limits: Limits) -> Result<Vec<
 	let read: Vec<NewAttachment> = paths
 		.iter()
 		.map(|path| {
-			let bytes = std::fs::read(path).map_err(|_| format!("{} could not be read.", shown_name(path)))?;
+			// Never more than one file may be, and a byte to tell: a file that grew since it was measured is not
+			// read whole.
+			let mut bytes = Vec::new();
+			std::fs::File::open(path)
+				.and_then(|file| {
+					std::io::Read::read_to_end(&mut std::io::Read::take(file, limits.per_file() + 1), &mut bytes)
+				})
+				.map_err(|_| format!("{} could not be read.", shown_name(path)))?;
 			Ok(NewAttachment::file(&path.to_string_lossy(), bytes))
 		})
 		.collect::<Result<_, String>>()?;
@@ -766,50 +789,47 @@ impl Row {
 			}
 			Write::Attach(files, answer) => {
 				let attached = self.reopen_row().and_then(|()| {
-					let added =
-						self.store.add_attachments(&self.id, &files, now_ms).map_err(|error| error.to_string())?;
-					if added.is_none() {
-						return Ok(None);
+					match self.store.add_attachments(&self.id, &files, now_ms).map_err(|error| error.to_string())? {
+						Added::Files(_) => {}
+						Added::Refused(refusal) => return Ok(Err(refusal)),
+						Added::Gone => return Ok(Err(NOT_ATTACHED.into())),
 					}
 					self.tell(compose::sync::changed(&self.id));
-					self.store.attachments(&self.id).map(Some).map_err(|error| error.to_string())
+					self.store.attachments(&self.id).map(Ok).map_err(|error| error.to_string())
 				});
-				self.answer_files(attached, answer)
+				self.answer_files(attached, NOT_ATTACHED, answer)
 			}
 			Write::Detach(file, answer) => {
 				let detached = self.reopen_row().and_then(|()| {
 					let removed =
 						self.store.remove_attachment(&self.id, &file, now_ms).map_err(|error| error.to_string())?;
 					if !removed {
-						return Ok(None);
+						return Ok(Err(NOT_DETACHED.into()));
 					}
 					self.tell(compose::sync::changed(&self.id));
-					self.store.attachments(&self.id).map(Some).map_err(|error| error.to_string())
+					self.store.attachments(&self.id).map(Ok).map_err(|error| error.to_string())
 				});
-				self.answer_files(detached, answer)
+				self.answer_files(detached, NOT_DETACHED, answer)
 			}
 		}
 	}
 
-	/// Answers an attach or a detach with the draft's files; a write that failed drops the answer, which the
-	/// composer takes for "not changed".
+	/// Answers an attach or a detach with the draft's files, or why nothing changed (`failed` when the store could
+	/// not be written, which is logged).
 	fn answer_files(
 		&self,
-		files: Result<Option<Vec<Attachment>>, String>,
-		answer: oneshot::Sender<Option<Vec<Attachment>>>,
+		files: Result<Result<Vec<Attachment>, String>, String>,
+		failed: &str,
+		answer: oneshot::Sender<Result<Vec<Attachment>, String>>,
 	) -> Option<Written> {
-		match files {
-			Ok(files) => {
-				let changed = files.is_some();
-				answer.send(files).ok();
-				let revision = self.store.get(&self.id).ok().flatten().map(|draft| draft.revision);
-				revision.filter(|_| changed).map(Written::Revised)
-			}
-			Err(error) => {
-				eprintln!("[kite] the draft's files could not be written: {error}");
-				None
-			}
-		}
+		let files = files.unwrap_or_else(|error| {
+			eprintln!("[kite] the draft's files could not be written: {error}");
+			Err(failed.into())
+		});
+		let changed = files.is_ok();
+		answer.send(files).ok();
+		let revision = self.store.get(&self.id).ok().flatten().map(|draft| draft.revision);
+		revision.filter(|_| changed).map(Written::Revised)
 	}
 
 	/// Opens the row: a new draft is inserted (shown, as it starts), a draft kept here is marked shown. Each is one
@@ -899,6 +919,18 @@ pub struct Composer {
 	unwritten_body: Option<(String, String)>,
 	/// Why files could not be attached (or were left out of a forward), until the next attempt.
 	attach_problem: Option<String>,
+	/// Attaches started (files being read, or with the writer) and not answered yet: Send waits for them, and a close
+	/// asked for meanwhile happens once they are in ([`Composer::close`]).
+	attaching: usize,
+	/// The window was closed while files were being attached.
+	close_when_attached: bool,
+	/// Raised by every attach or detach answered: a read of the files started before one is older than what the
+	/// composer shows, and is not shown ([`Composer::read_offers`]).
+	files_version: u64,
+	/// Reads of what the composer offers started, and the number of the newest one shown: an older read that ends
+	/// later is not shown over it.
+	offers_asked: u64,
+	offers_shown: u64,
 	sending: Option<SendState>,
 	/// The number of the composer's last send.
 	send_generation: u64,
@@ -999,6 +1031,11 @@ impl Composer {
 			close_when_sent: false,
 			unwritten_body: None,
 			attach_problem: None,
+			attaching: 0,
+			close_when_attached: false,
+			files_version: 0,
+			offers_asked: 0,
+			offers_shown: 0,
 			sending: None,
 			send_generation: 0,
 			focus: cx.focus_handle(),
@@ -1432,12 +1469,24 @@ impl Composer {
 	fn read_offers(&mut self, cx: &mut Context<Self>) {
 		let path = self.drafts.clone();
 		let id = self.draft.id.clone();
+		self.offers_asked += 1;
+		let (asked, version) = (self.offers_asked, self.files_version);
 		cx.spawn(async move |this, cx| {
 			let offers = cx.background_executor().spawn(async move { read_offers(&path, &id) }).await;
 			match offers {
 				Ok(offers) => {
 					this.update(cx, |composer, cx| {
-						composer.offers = offers;
+						if asked < composer.offers_shown {
+							return;
+						}
+						composer.offers_shown = asked;
+						// Files attached or taken off since this read began are newer than what it found.
+						let attachments = if composer.files_version == version {
+							offers.attachments
+						} else {
+							std::mem::take(&mut composer.offers.attachments)
+						};
+						composer.offers = Offers { attachments, ..offers };
 						// A From this user may not send as (a reply starts from the address the message answered
 						// was sent from): the mailbox's first identity instead.
 						if composer.sending.is_none()
@@ -1477,24 +1526,40 @@ impl Composer {
 	}
 
 	/// Puts files on the draft: measured against the limits, read off the UI thread and kept with the draft.
+	/// Send and a close wait for them ([`Composer::attaching`]); the store measures them again against the files the
+	/// draft holds when it adds them, so two attaches started together cannot pass the limits between them.
 	pub fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-		if self.sending.is_some() || paths.is_empty() {
+		if self.sending.is_some() || self.pending_send.is_some() || self.closing != Closing::Open || paths.is_empty() {
 			return;
 		}
 		let current: Vec<u64> = self.offers.attachments.iter().map(|file| file.size).collect();
 		let limits = self.offers.limits;
 		let writes = self.writes.clone();
+		self.attaching += 1;
 		cx.spawn(async move |this, cx| {
 			let read = cx.background_executor().spawn(async move { read_files(&paths, &current, limits) }).await;
 			let added = match read {
 				Ok(new) => {
 					let (answer, added) = oneshot::channel();
 					let _ = writes.unbounded_send(Write::Attach(new, answer));
-					added.await.ok().flatten().ok_or_else(|| "The files could not be added to this draft.".to_string())
+					added.await.unwrap_or_else(|_| Err(NOT_ATTACHED.into()))
 				}
 				Err(problem) => Err(problem),
 			};
-			this.update(cx, |composer, cx| composer.files_changed(added, cx)).ok();
+			this.update(cx, |composer, cx| {
+				composer.attaching -= 1;
+				let attached = added.is_ok();
+				composer.files_changed(added, cx);
+				// A close asked for meanwhile goes on once the files are in; when they are not, the window stays to
+				// say why.
+				let close = std::mem::take(&mut composer.close_when_attached);
+				if composer.attaching > 0 {
+					composer.close_when_attached = close;
+				} else if close && attached {
+					composer.close_window(cx);
+				}
+			})
+			.ok();
 		})
 		.detach();
 	}
@@ -1507,7 +1572,7 @@ impl Composer {
 		let (answer, removed) = oneshot::channel();
 		let _ = self.writes.unbounded_send(Write::Detach(file, answer));
 		cx.spawn(async move |this, cx| {
-			let removed = removed.await.ok().flatten().ok_or_else(|| "The file could not be taken off.".to_string());
+			let removed = removed.await.unwrap_or_else(|_| Err(NOT_DETACHED.into()));
 			this.update(cx, |composer, cx| composer.files_changed(removed, cx)).ok();
 		})
 		.detach();
@@ -1517,6 +1582,7 @@ impl Composer {
 		match outcome {
 			Ok(attachments) => {
 				self.offers.attachments = attachments;
+				self.files_version += 1;
 				self.attach_problem = None;
 				// The store raised the revision (the writer says to which); the next save carries the files.
 			}
@@ -1611,6 +1677,11 @@ impl Composer {
 		if self.sending.is_some() || self.pending_send.is_some() || self.closing != Closing::Open {
 			return;
 		}
+		if self.attaching > 0 {
+			// The files would be added after the send took the draft: refused there, and sent without them.
+			self.hold(Hold::Problem(STILL_ATTACHING.into()), cx);
+			return;
+		}
 		if let Some(hold) = send_hold(&self.current(cx), &self.offers) {
 			self.hold(hold, cx);
 			return;
@@ -1664,6 +1735,8 @@ impl Composer {
 		self.changed(cx);
 		self.send_generation += 1;
 		let generation = self.send_generation;
+		// Held when a sync task starts, this send is not one from before a quit ([`held_at_start`]).
+		cx.default_global::<Composers>().queued_here.push(self.draft.id.clone());
 		if self.writer_gone || self.writes.unbounded_send(Write::Send(confirmed, generation)).is_err() {
 			self.not_sent = Some(WRITER_GONE.into());
 			cx.notify();
@@ -1721,6 +1794,12 @@ impl Composer {
 			// Send waits for the editor's text: the window goes once the send is queued, and stays to say why when
 			// it is not.
 			self.close_when_sent = true;
+			return false;
+		}
+		if self.attaching > 0 {
+			// Files being read go to the writer first, so closing (which deletes a draft left empty) never comes
+			// before them: the window goes once they are in, or stays to say why they are not.
+			self.close_when_attached = true;
 			return false;
 		}
 		if let Some(sending) = &mut self.sending {
@@ -2253,12 +2332,22 @@ mod tests {
 		assert!(kept.revision == revision && kept.unsaved(), "a change to save");
 		let (answer, mut left) = oneshot::channel();
 		assert!(matches!(row.apply(Write::Detach(files[0].id.clone(), answer)), Some(Written::Revised(_))));
-		assert_eq!(left.try_recv().unwrap(), Some(Some(Vec::new())));
+		assert_eq!(left.try_recv().unwrap(), Some(Ok(Vec::new())));
+		// The store measures again, against the files the draft holds: two attaches started together cannot pass
+		// the limits between them.
+		DraftStore::open(&path).unwrap().set_limits(&Limits { max_count: 1, ..limits }).unwrap();
+		let (answer, mut first) = oneshot::channel();
+		let one = || vec![NewAttachment::file("one.txt", b"1".to_vec())];
+		assert!(matches!(row.apply(Write::Attach(one(), answer)), Some(Written::Revised(_))));
+		assert!(first.try_recv().unwrap().unwrap().is_ok());
+		let (answer, mut second) = oneshot::channel();
+		assert!(row.apply(Write::Attach(one(), answer)).is_none());
+		assert_eq!(second.try_recv().unwrap(), Some(Err("A message can include at most 1 attachments".into())));
 		assert!(matches!(row.apply(Write::Send(Vec::new(), 1)), Some(Written::Queued { .. })));
 		let (answer, mut refused) = oneshot::channel();
 		let file = NewAttachment::file("late.txt", b"late".to_vec());
 		assert!(row.apply(Write::Attach(vec![file], answer)).is_none());
-		assert_eq!(refused.try_recv().unwrap(), Some(None), "not on a send on its way");
+		assert_eq!(refused.try_recv().unwrap(), Some(Err(NOT_ATTACHED.into())), "not on a send on its way");
 		std::fs::remove_dir_all(&directory).ok();
 	}
 
@@ -2409,7 +2498,7 @@ mod tests {
 		let mut row = row(&path, &id);
 		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
 		let sync = DraftStore::open(&path).unwrap();
-		assert!(sync.resolve(&id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap());
+		assert!(sync.resolve(&id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap().cc);
 		let mut typed = draft.fields();
 		typed.text = "Yes".into();
 		assert!(matches!(row.apply(Write::Fields(typed.clone())), Some(Written::Fields(_))));

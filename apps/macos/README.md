@@ -269,7 +269,9 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   checked first, and one that comes back to wait because it never reached Kite is taken back too), and a send that
   comes back meanwhile stops the sign-out with its window open; drafts Discard took back then come back to their
   windows. While it asks and waits no composer can queue a send (Send says why), so nothing is deleted unasked; when
-  the sign-in ends meanwhile, the question goes and the drafts stay for the account's return.
+  the sign-in ends meanwhile, the question goes and the drafts stay for the account's return. The drafts Discard took
+  back are deleted with the folder even when Kite never had them (`signin::Drafts::Keep` names them), while another
+  draft not saved yet still keeps it.
 - **Nothing else deletes held sends or unsaved drafts.** An account's folder (or the demo's) is only deleted through
   `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled or
   a draft whose latest version (its attachments included) Kite does not have yet. The waiting sends become drafts
@@ -282,14 +284,17 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   (`every_deletion_of_files_is_reviewed_for_unsent_mail`; it reads each file without its `#[cfg(test)]` items,
   wherever they are).
 - **After a quit**, the sends this Mac still held go (or are checked) at the next start without a window of their own,
-  and the mailbox says so once (PLAN.md 2.4).
+  and the mailbox says so once (PLAN.md 2.4). The compose task says which it holds on its first step, before it can
+  send any, and the app leaves out those its own composers sent since it started.
 - **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.
 
 - **Attachments** (Attach…, `⇧⌘A`, or files dropped on the window outside the text; `kite_core::compose::attachments`)
   are kept with the draft in `drafts.sqlite`, bytes and all, so they survive a quit or a crash like the text. Kite's
-  limits are checked before a file is read, in the web composer's words: the count and the bytes a send accepts
+  limits are checked before a file is read (each read stops a byte past one file's limit, so a file that grew meanwhile
+  is never read whole), and again by the drafts' store against the files the draft holds, in the write that adds
+  them (so two attaches started together cannot pass them between them), in the web composer's words: the count and the bytes a send accepts
   (`urn:kite:app` → `compose.maxAttachments`, `maxAttachmentBytes`; 10 and 25 MB before Kite says) and one upload's
   size (`maxSizeUpload`, 10 MiB). A kind of file the web warns about before opening (a program, macros, a disk image, a
   web page, an archive; the rules of `drive::risk`, ported from `src/lib/email/attachment-risk.ts`) carries that
@@ -300,7 +305,8 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   composer says so and the next save uploads the file again. An upload whose answer was lost is made again (Kite keeps
   the first one unused). A forward carries the original's files on, as the web does: they are read from Kite with
   the forwarded message's headers (each download stops at the size one file may be, whatever Kite listed), kept with
-  the draft once, and any that would not fit are named in the composer. JMAP's `maxSizeAttachmentsPerEmail` (20 MiB)
+  the draft once, and any that would not fit (beside files the person added meanwhile too) or that Kite no longer has
+  are named in the composer. While a file is being read, Send waits (it says so) and a close waits for it. JMAP's `maxSizeAttachmentsPerEmail` (20 MiB)
   is not used: Kite does not enforce it, and its send limit is the administrator's (`maxAttachmentBytes`).
 
 ### Modules

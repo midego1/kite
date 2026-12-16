@@ -229,9 +229,19 @@ fn drive_available(cx: &App) -> bool {
 	crate::shell::module_available(cx, kite_core::drive::NAME)
 }
 
-/// Drive is on screen.
+/// Drive is on screen, with no name being typed and no sheet open (its keys and menu items wait for those).
 fn drive_shown(cx: &App) -> bool {
+	drive_on_screen(cx) && drive_view::state(cx).is_some_and(|state| !state.editing)
+}
+
+/// Drive is on screen, whatever it is doing.
+fn drive_on_screen(cx: &App) -> bool {
 	drive_view::state(cx).is_some() && crate::shell::shows(cx, crate::shell::Section::Module(kite_core::drive::NAME))
+}
+
+/// Drive is on screen and idle, and `check` holds for what it shows.
+fn drive_ready(cx: &App, check: fn(&drive_view::DriveState) -> bool) -> bool {
+	drive_shown(cx) && drive_view::state(cx).is_some_and(|state| check(&state))
 }
 
 /// Drive lists something to choose.
@@ -902,8 +912,10 @@ commands! {
 		menu: None,
 		os_action: None,
 		enabled: |cx| {
-			drive_shown(cx)
-				&& drive_view::state(cx).is_some_and(|state| state.quick_look || state.searching || state.chosen)
+			drive_on_screen(cx)
+				&& drive_view::state(cx).is_some_and(|state| {
+					state.quick_look || state.searching || state.chosen || state.editing || state.transfers_open
+				})
 		},
 		perform: |cx| drive(cx, DriveView::close),
 	},
@@ -987,6 +999,117 @@ commands! {
 		os_action: None,
 		enabled: drive_shown,
 		perform: |cx| drive(cx, DriveView::open_in_browser),
+	},
+	DriveNewFolder {
+		id: "drive.new_folder",
+		name: "New Folder",
+		key: Some("cmd-shift-n"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.takes_new),
+		perform: |cx| drive(cx, DriveView::new_folder),
+	},
+	DriveUpload {
+		id: "drive.upload",
+		name: "Upload Files…",
+		key: Some("cmd-shift-u"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_upload && state.takes_new),
+		perform: |cx| drive(cx, DriveView::upload),
+	},
+	DriveRename {
+		id: "drive.rename",
+		name: "Rename",
+		key: Some("enter"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.rename),
+		perform: |cx| drive(cx, DriveView::rename),
+	},
+	DriveMoveTo {
+		id: "drive.move_to",
+		name: "Move To…",
+		key: Some("cmd-shift-m"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.move_it),
+		perform: |cx| drive(cx, DriveView::move_to),
+	},
+	DriveMoveToTrash {
+		id: "drive.move_to_trash",
+		name: "Move to Trash",
+		key: Some("cmd-backspace"),
+		also: &["cmd-delete"],
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.trash),
+		perform: |cx| drive(cx, DriveView::move_to_trash),
+	},
+	DriveRestore {
+		id: "drive.restore",
+		name: "Restore from Trash",
+		key: None,
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.restore),
+		perform: |cx| drive(cx, DriveView::restore),
+	},
+	DriveDeleteForever {
+		id: "drive.delete_forever",
+		name: "Delete Immediately…",
+		key: Some("alt-cmd-backspace"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.delete_forever),
+		perform: |cx| drive(cx, DriveView::delete_forever),
+	},
+	DriveShare {
+		id: "drive.share",
+		name: "Share…",
+		key: None,
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.share),
+		perform: |cx| drive(cx, DriveView::share),
+	},
+	DriveCopyLink {
+		id: "drive.copy_link",
+		name: "Copy Link",
+		key: Some("alt-cmd-c"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.links),
+		perform: |cx| drive(cx, DriveView::copy_link),
+	},
+	DriveUndo {
+		id: "drive.undo",
+		name: "Undo Drive Change",
+		key: Some("cmd-z"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.can_undo),
+		perform: |cx| drive(cx, DriveView::undo),
+	},
+	DriveTransfers {
+		id: "drive.transfers",
+		name: "Show Uploads",
+		key: Some("alt-cmd-l"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_ready(cx, |state| state.transfers),
+		perform: |cx| drive(cx, DriveView::toggle_transfers),
 	},
 	DriveRefresh {
 		id: "drive.refresh",
@@ -1322,6 +1445,54 @@ mod tests {
 		assert_eq!(keys("j", &drive).0, 1);
 		let quick_look = find("drive.quick_look").expect("Quick Look");
 		assert!(applies_in(quick_look, &drive) && !applies_in(quick_look, &calendar));
+		// Writing: ↩ renames, as in Finder, but never from a field (the rename field's own ↩ ends the name); ⌘⌫ and
+		// ⌘Z are the field's while one has the focus (the deepest context wins).
+		assert_eq!(keys("enter", &drive).0, 1, "↩ renames");
+		// Which command a key runs where (one at most), and whether the field's own binding comes first in a field.
+		let command_for = |key: &str, contexts: &[KeyContext]| {
+			let matching: Vec<&str> = COMMANDS
+				.iter()
+				.filter(|command| command.keys().any(|bound| bound == key) && applies_in(command, contexts))
+				.map(|command| command.id)
+				.collect();
+			assert!(matching.len() <= 1, "{key}: {matching:?}");
+			matching.first().copied()
+		};
+		actions!(registry_test, [FieldProbe]);
+		let mut with_field: Vec<KeyBinding> = COMMANDS
+			.iter()
+			.flat_map(|command| {
+				command.keys().map(|key| KeyBinding::new(key, Probe, binding_context(command, key).as_deref()))
+			})
+			.collect();
+		// The field's own keys among these (text_field.rs binds them in its context).
+		for key in ["enter", "cmd-backspace", "cmd-z"] {
+			with_field.push(KeyBinding::new(key, FieldProbe, Some(crate::text_field::CONTEXT)));
+		}
+		let with_field = Keymap::new(with_field);
+		let field_first = |key: &'static str, contexts: &[KeyContext]| {
+			let strokes = [gpui::Keystroke::parse(key).expect("a keystroke")];
+			with_field
+				.bindings_for_input(&strokes, contexts)
+				.0
+				.first()
+				.is_some_and(|binding| binding.action().partial_eq(&FieldProbe))
+		};
+		assert_eq!(command_for("enter", &drive), Some("drive.rename"));
+		assert!(field_first("enter", &drive_field), "↩ in a field is the field's");
+		assert_eq!(command_for("cmd-backspace", &drive), Some("drive.move_to_trash"));
+		assert!(field_first("cmd-backspace", &drive_field), "⌘⌫ in a field deletes text");
+		assert!(!field_first("cmd-backspace", &drive));
+		assert_eq!(command_for("cmd-z", &drive), Some("drive.undo"));
+		assert!(field_first("cmd-z", &drive_field), "⌘Z in a field undoes typing");
+		assert_eq!(command_for("cmd-z", &calendar), Some("calendar.undo"), "each module undoes its own");
+		assert_eq!(command_for("alt-cmd-backspace", &drive), Some("drive.delete_forever"));
+		assert_eq!(keys("cmd-shift-n", &mail).0, 0, "New Folder is Drive's alone");
+		for id in ["drive.new_folder", "drive.upload", "drive.move_to", "drive.share", "drive.copy_link", "drive.undo"]
+		{
+			let command = find(id).expect(id);
+			assert!(applies_in(command, &drive) && !applies_in(command, &mail), "{id}");
+		}
 	}
 
 	#[test]

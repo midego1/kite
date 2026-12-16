@@ -78,10 +78,18 @@ pub enum Metric {
 	DriveSort,
 	/// Space to the Quick Look panel on screen, for a file already downloaded.
 	DriveQuickLook,
+	/// A rename, move, trash or restore (a key, a button or a drop) to the frame with the row changed: the view lays
+	/// the change over the rows it holds before the request goes out.
+	DriveAction,
+	/// Headless: the changes waiting for the server laid over a folder of 10,000 items and sorted again, as the view
+	/// does on every change and every read of the cache while one is out.
+	DriveOverlay,
+	/// Headless: the most memory in use while a large file uploads (the engine streams it from disk), in MB.
+	DriveUploadMemory,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 28] = [
+	pub const ALL: [Metric; 31] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -110,6 +118,9 @@ impl Metric {
 		Metric::DriveSortFrame,
 		Metric::DriveSort,
 		Metric::DriveQuickLook,
+		Metric::DriveAction,
+		Metric::DriveOverlay,
+		Metric::DriveUploadMemory,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -142,6 +153,9 @@ impl Metric {
 			Metric::DriveSortFrame => "drive_sort_frame",
 			Metric::DriveSort => "drive_sort",
 			Metric::DriveQuickLook => "drive_quick_look",
+			Metric::DriveAction => "drive_action",
+			Metric::DriveOverlay => "drive_overlay",
+			Metric::DriveUploadMemory => "drive_upload_memory_mb",
 		}
 	}
 
@@ -178,6 +192,12 @@ impl Metric {
 			Metric::DriveFolder => Some(50.0),
 			Metric::DriveSortFrame => Some(16.0),
 			Metric::DriveSort => Some(5.0),
+			// One frame at 120 Hz, like a mail action.
+			Metric::DriveAction => Some(8.3),
+			// Within that frame, with room for drawing.
+			Metric::DriveOverlay => Some(4.0),
+			// Megabytes, whatever the file's or a part's size.
+			Metric::DriveUploadMemory => Some(64.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -206,7 +226,8 @@ impl Metric {
 				| Metric::DriveOpen
 				| Metric::DriveFolder
 				| Metric::DriveSortFrame
-				| Metric::DriveQuickLook,
+				| Metric::DriveQuickLook
+				| Metric::DriveAction,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

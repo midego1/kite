@@ -229,9 +229,9 @@ changes went), and the session is read again every 15 minutes, at a poll, to see
 
 ### Drive
 
-Drive (PLAN.md 7, step D1: reading) is a browser with a cache, not a mirror (decision 17: no File Provider). The rail
-lists it while the account's JMAP session names it in `urn:kite:app` (the sign-in granted `drive:read` and the module
-is on for the person); `⌘3`, `g f` or the rail open it.
+Drive (PLAN.md 7, steps D1 reading and D2 writing) is a browser with a cache, not a mirror (decision 17: no File
+Provider). The rail lists it while the account's JMAP session names it in `urn:kite:app` (the sign-in granted
+`drive:read` and the module is on for the person); `⌘3`, `g f` or the rail open it.
 
 - **Store** (`kite_core::drive::store`, migration 6): `drive_item` holds the rows of the lists, `drive_listing` each
   place (My Drive, Recent, Shared with me, Trash, a folder, the server's half of a search) with its ETag, when it was
@@ -265,7 +265,36 @@ is on for the person); `⌘3`, `g f` or the rail open it.
   `⌘↓`, `⌘O` or a double click open, `⌘↑` the enclosing folder, Space or `⌘Y` Quick Look, `/` or `⌘F` search, `⎋`
   closes Quick Look or the search, `⌃⌥⌘1` to `4` sort by a column (again reverses it), `⇧⌘I` My Drive, `⇧⌘F` Recent,
   `⇧⌘S` Shared with Me, `⌥⌘S` Download To…, `⌥⌘R` Show in Finder, `⌘R` checks for changes, and Open in Browser.
-  Writing (upload, new folder, rename, move, trash, sharing) is D2.
+  Writing adds `⇧⌘N` New Folder, `⇧⌘U` Upload Files…, `↩` Rename, `⇧⌘M` Move To…, `⌘⌫` Move to Trash, `⌥⌘⌫`
+  Delete Immediately… (in the Trash), `⌥⌘C` Copy Link, `⌘Z` Undo and `⌥⌘L` the list of uploads; Share… and Restore
+  from Trash are in the palette and the menu. While a name is typed or a sheet is open, Drive's keys wait.
+- **Writing** (`app/src/drive_write.rs`, D2): needs `drive:write` (`DriveApi::may_write`; a sign-in with only
+  `drive:read` shows Drive as before, with the write actions off and a note saying why) and a connection (writes do
+  not queue offline: Drive has no ids a retry could reuse, so a repeated "new folder" would make two). A change shows
+  in the frame it was asked in: `kite_core::drive::edit` lays the changes under way over the list read from the
+  cache (keeping the list's sort ranks, so a folder of 10,000 items is laid out again in about 2 ms) and the request
+  goes on a thread of its own. A refusal takes the change off with the server's words in a toast (403 this sign-in
+  only reads, 404 gone, 409, 413 over the quota); an answer that never came takes it off too and Drive checks the
+  place again. A confirmed change stays on screen until the cache shows it, or 15 s at most, after which the server's
+  word wins, so a change made on another device meanwhile is what shows. Undo (`⌘Z` or the toast's button, the last
+  20 changes) is the opposite change, sent only while the item is still as the change left it (`GET` first): an item
+  changed elsewhere meanwhile is left alone and the toast says so. Rows drag onto a folder or a crumb to move; what
+  each item allows follows the web (`Allowed`): editors rename, move within the owner's folders, trash and share view
+  only; restore, delete forever, edit shares and public links are the owner's.
+- **Sharing** (`app/src/drive_share.rs`): the web's dialog: people by address with view or edit (an editor gives view
+  only; a typed name stands for an address only when exactly one account has it, and each share shows its address),
+  their roles changed or taken back, and public links with an expiry (at most what the server allows, none when it
+  turned links off) and an optional password, made only by Create Link; Copy Link copies the active link, and with
+  none it asks for Create Link and copies the new one.
+- **Uploads** (`kite_core::drive::upload`, `app/src/drive_uploads.rs`): files and folders dropped from Finder (onto
+  the list, a folder row or a crumb) or chosen with Upload Files… become rows of `drive_transfer` (migration 7) in
+  the account's cache, uploaded by an engine on its own thread, two parts at a time, each streamed from the file as
+  it is sent (the memory stays the same whatever the size). Names get the same safe-name rules as downloads. A
+  restart picks up every unfinished upload by its fingerprint (`mtime:size`); a part sent twice is the same part; a
+  lost answer to "complete" is checked against the item before anything is sent again, and a folder or empty file
+  whose answer was lost is looked for by name, so a retry never makes a second file. Offline, uploads wait and go on
+  once Kite answers; refusals that will not change fail the upload with the server's words. The toolbar's ring shows
+  what is left; its list pauses, resumes, cancels (which frees the space the server reserved) and tries again.
 
 ### Commands
 
@@ -378,7 +407,11 @@ measures the app's part only, and the real path's network, server and realtime h
 It also writes a Drive of a few hundred items and a folder of 10,000
 (`kite_bench::drive`; with `--account`, a downloaded file in the account's Drive cache too), and the headless
 benchmark adds `drive_sort` (the folder sorted by each column both ways, 5 ms at p95; reading it with its ranks is
-the information row `drive_read`).
+the information row `drive_read`), `drive_overlay` (one to three changes under way laid over that folder and sorted
+again, as the view does on every change, 4 ms at p95, within the 8.3 ms frame of `drive_action`, which the app
+records from a change to the frame that shows it) and `drive_upload_memory_mb` (a sparse 2 GB file uploaded by the
+upload engine to an in-process Drive that reads each part as it arrives; the most heap in use meanwhile, counted by
+the benchmark's allocator, at most 64 MB).
 
 ## CI
 

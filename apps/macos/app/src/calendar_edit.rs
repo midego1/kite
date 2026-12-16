@@ -563,6 +563,7 @@ impl Render for Editor {
 					div()
 						.id("calendar-editor-problem")
 						.role(Role::Alert)
+						.aria_label(SharedString::from(problem.clone()))
 						.text_size(px(12.))
 						.text_color(p.warn)
 						.child(SharedString::from(problem)),

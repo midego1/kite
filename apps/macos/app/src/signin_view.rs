@@ -23,6 +23,10 @@ use crate::account::KeychainSecrets;
 use crate::shell::{AppState, theme};
 use crate::text_field::{TextField, TextFieldEvent};
 
+/// What the sign-in sheet says under its title, also read by VoiceOver with the sheet.
+const INTRO: &str = "Kite for Mac reads your mail from your own Kite. Your password stays in Kite's sign-in page; the \
+	app keeps only a token, in your Keychain.";
+
 /// What the screen tells the shell.
 pub enum SignInEvent {
 	/// Signed in; with what to say about the account it replaced, when its folder was kept (for sends not settled or
@@ -207,6 +211,7 @@ impl Render for SignInView {
 				.id("sign-in")
 				.role(Role::Dialog)
 				.aria_label("Sign in to Kite")
+				.aria_description(INTRO)
 				.w(px(400.))
 				.p(px(28.))
 				.flex()
@@ -215,16 +220,14 @@ impl Render for SignInView {
 				.child(
 					div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(p.ink).child("Sign in to Kite"),
 				)
-				.child(div().text_size(px(13.)).text_color(p.ink_2).child(
-					"Kite for Mac reads your mail from your own Kite. Your password stays in Kite's sign-in page; the \
-					 app keeps only a token, in your Keychain.",
-				))
+				.child(div().text_size(px(13.)).text_color(p.ink_2).child(INTRO))
 				.child(self.field.clone())
 				.when_some(message, |sheet, (text, failed)| {
 					sheet.child(
 						div()
 							.id("sign-in-status")
 							.role(if failed { Role::Alert } else { Role::Status })
+							.aria_label(text.clone())
 							.text_size(px(13.))
 							.text_color(if failed { p.warn } else { p.ink_2 })
 							.child(text),

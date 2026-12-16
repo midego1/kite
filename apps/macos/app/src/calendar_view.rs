@@ -1639,6 +1639,7 @@ impl CalendarView {
 						div()
 							.id("calendar-title")
 							.role(Role::Status)
+							.aria_label(SharedString::from(text::period_title(&self.period)))
 							.flex_1()
 							.min_w_0()
 							.truncate()
@@ -1675,6 +1676,7 @@ impl CalendarView {
 								div()
 									.id("calendar-date-problem")
 									.role(Role::Alert)
+									.aria_label(problem)
 									.text_size(px(12.))
 									.text_color(p.warn)
 									.child(problem),
@@ -2075,6 +2077,7 @@ impl CalendarView {
 								div()
 									.id(("calendar-more", day))
 									.role(Role::Button)
+									.aria_label(SharedString::from(format!("{more} more on {}", text::long_date(date))))
 									.px(px(4.))
 									.text_size(px(11.))
 									.text_color(p.ink_2)

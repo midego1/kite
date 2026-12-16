@@ -269,6 +269,7 @@ impl MovePicker {
 				div()
 					.id("drive-move-root")
 					.role(Role::Button)
+					.aria_label(View::Mine.title())
 					.cursor_pointer()
 					.text_color(if self.at.is_none() { p.ink } else { p.ink_2 })
 					.child(View::Mine.title())
@@ -280,6 +281,7 @@ impl MovePicker {
 				div()
 					.id(("drive-move-crumb", index))
 					.role(Role::Button)
+					.aria_label(SharedString::from(crumb.name.clone()))
 					.cursor_pointer()
 					.child(SharedString::from(crumb.name))
 					.on_click(cx.listener(move |picker, _, _, cx| picker.go(Some(id.clone()), cx))),
@@ -309,8 +311,14 @@ impl Render for MovePicker {
 			Purpose::Save { warning: Some(warning), accepted, .. } => Some((warning.clone(), *accepted)),
 			_ => None,
 		};
-		let mut rows =
-			div().id("drive-move-folders").role(Role::List).flex().flex_col().h(px(240.)).overflow_y_scroll();
+		let mut rows = div()
+			.id("drive-move-folders")
+			.role(Role::List)
+			.aria_label("Folders")
+			.flex()
+			.flex_col()
+			.h(px(240.))
+			.overflow_y_scroll();
 		match (&self.listed, &self.problem) {
 			(_, Some(problem)) => {
 				rows = rows.child(div().p(px(8.)).text_color(p.ink_2).child(SharedString::from(problem.clone())));

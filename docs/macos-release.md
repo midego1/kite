@@ -16,8 +16,10 @@ temporary folder that the job removes at its end.
 - **A `macos-v*` tag, or a run by hand** (`.github/workflows/macos-release.yml`) runs in the environment
   `macos-release`. It builds the app from scratch (no cache), signs it with the Developer ID certificate
   (`scripts/sign.sh <identity>`), notarises and staples it (`scripts/notarize.sh dist/Kite.app`), then makes the disk
-  image, signs, notarises and staples that too. The disk image is kept as the run's artifact `kite-macos`. A tag's
-  build is then published as the Stable update (`scripts/publish-update.sh`, below); a run by hand never publishes.
+  image, signs, notarises and staples that too. The disk image is kept as the run's artifact `kite-macos`. Before
+  anything is built the job checks that the commit is on `main` (`git merge-base --is-ancestor`), whatever the
+  environment's rules say, so a tag on a commit that never went through a pull request is refused. A tag's build is
+  then published as the Stable update (`scripts/publish-update.sh`, below); a run by hand never publishes.
 - **Without the secrets** the release job's first step names the missing ones in a notice and the run's summary, and
   every other step is skipped. The run stays green, so `main` never shows a failure for secrets that are not set yet.
   Without the update secrets, or without the public key in the app's `Info.plist`, only the publishing step is
@@ -84,6 +86,17 @@ In the repository's Settings → Environments → New environment, name it `maco
 - **Required reviewers:** yourself. A release then waits for your approval before the job starts.
 - **Deployment branches and tags:** Selected branches and tags, with the tag rule `macos-v*` and the branch `main`.
   A run from any other branch is refused before it can read a secret.
+
+Then protect the tags themselves, so that only you can make a release: Settings → Rules → Rulesets → New ruleset →
+New tag ruleset, named "macOS release tags":
+
+- **Enforcement status:** Active.
+- **Target tags:** Include by pattern, `macos-v*`.
+- **Bypass list:** Repository admin (you), so you can still push a release tag.
+- **Rules:** Restrict creations, Restrict updates and Restrict deletions.
+
+Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. The
+workflow's own check that the tagged commit is on `main` stays as a second guard.
 
 ### 2. The Developer ID Application certificate
 

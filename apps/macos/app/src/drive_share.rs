@@ -492,6 +492,7 @@ impl Render for ShareSheet {
 						div()
 							.id(("drive-share-candidate", index))
 							.role(Role::Button)
+							.aria_label(SharedString::from(label.clone()))
 							.cursor_pointer()
 							.text_size(px(12.))
 							.text_color(p.ink_2)
@@ -564,6 +565,7 @@ impl Render for ShareSheet {
 							div()
 								.id("drive-share-made")
 								.role(Role::Status)
+								.aria_label(SharedString::from(format!("New link: {url}")))
 								.text_size(px(12.))
 								.child(SharedString::from(format!("New link: {url}"))),
 						);
@@ -604,6 +606,7 @@ impl Render for ShareSheet {
 					div()
 						.id("drive-share-problem")
 						.role(Role::Status)
+						.aria_label(SharedString::from(problem.clone()))
 						.text_size(px(12.))
 						.text_color(p.ink_2)
 						.child(SharedString::from(problem)),

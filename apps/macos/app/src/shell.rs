@@ -1734,6 +1734,7 @@ impl Shell {
 				div()
 					.id("held-sends-status")
 					.role(Role::Status)
+					.aria_label(SharedString::from(held_text(&state.held, state.settling)))
 					.text_size(px(13.))
 					.text_color(p.ink_2)
 					.child(SharedString::from(held_text(&state.held, state.settling))),
@@ -1744,6 +1745,7 @@ impl Shell {
 				div()
 					.id("held-sends-note")
 					.role(Role::Alert)
+					.aria_label(SharedString::from(note.clone()))
 					.text_size(px(13.))
 					.text_color(p.warn)
 					.child(SharedString::from(note.clone())),
@@ -1811,6 +1813,7 @@ impl Shell {
 				div()
 					.id("signing-out-status")
 					.role(Role::Status)
+					.aria_label("Stopping sync and removing this account from your Mac…")
 					.text_size(px(13.))
 					.text_color(p.ink_2)
 					.child("Stopping sync and removing this account from your Mac…"),
@@ -1820,6 +1823,7 @@ impl Shell {
 					div()
 						.id("signing-out-status")
 						.role(Role::Alert)
+						.aria_label(SharedString::from(format!("Signing out did not finish: {error}.")))
 						.text_size(px(13.))
 						.text_color(p.warn)
 						.child(SharedString::from(format!("Signing out did not finish: {error}."))),

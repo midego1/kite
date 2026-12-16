@@ -1303,6 +1303,8 @@ impl MailView {
 				element
 					.id(("row", index))
 					.role(Role::ListItem)
+					.aria_position_in_set(index + 1)
+					.aria_size_of_set(self.list.len())
 					.aria_selected(selected)
 					.aria_label(label)
 					.on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
@@ -1370,6 +1372,13 @@ impl MailView {
 					.gap(px(8.))
 					.child(
 						div()
+							.id("list-title")
+							.role(Role::Heading)
+							.aria_level(1)
+							.aria_label(SharedString::from(match unread {
+								0 => self.title(),
+								unread => format!("{}, {unread} unread", self.title()),
+							}))
 							.text_size(px(17.))
 							.font_weight(FontWeight::BOLD)
 							.text_color(p.ink)
@@ -1388,6 +1397,7 @@ impl MailView {
 							div()
 								.id("search-count")
 								.role(Role::Status)
+								.aria_label(SharedString::from(found.clone()))
 								.text_size(px(12.))
 								.text_color(p.ink_2)
 								.child(SharedString::from(found)),
@@ -1399,6 +1409,7 @@ impl MailView {
 					div()
 						.id("sync-status")
 						.role(Role::Status)
+						.aria_label(SharedString::from(text.clone()))
 						.text_size(px(12.))
 						.text_color(p.ink_2)
 						.truncate()
@@ -1467,6 +1478,10 @@ impl MailView {
 			.gap(px(10.))
 			.child(
 				div()
+					.id("reader-subject")
+					.role(Role::Heading)
+					.aria_level(2)
+					.aria_label(SharedString::from(reader.subject.clone()))
 					.flex_1()
 					.min_w_0()
 					.text_size(px(20.))
@@ -1515,8 +1530,16 @@ impl MailView {
 			.children(reader.doc.messages.iter().enumerate().map(|(index, message)| {
 				let open = index == last || reader.unfolded.contains(&message.key);
 				let key = message.key;
+				let folded = !open;
+				// Folded or not is said by the expanded state alone; the newest message's head is a heading under the
+				// subject (level 2).
+				let spoken = format!("{}, {}", message.from_name, message.date);
 				let head = div()
 					.id(("message-head", key as u64))
+					.role(if index == last { Role::Heading } else { Role::Button })
+					.aria_label(SharedString::from(spoken))
+					.when(index == last, |head| head.aria_level(3))
+					.when(index != last, |head| head.aria_expanded(!folded))
 					.flex()
 					.items_center()
 					.gap(px(8.))

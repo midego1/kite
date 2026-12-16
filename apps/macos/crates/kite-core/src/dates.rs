@@ -39,6 +39,11 @@ pub fn now() -> i64 {
 	SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Unix milliseconds, for a deadline that must not lose the part of a second already gone.
+pub fn now_millis() -> i64 {
+	SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
 /// Unix seconds of an RFC 3339 UTC date as JMAP sends them (`2026-12-15T09:30:00Z`, with or without fractions or
 /// an offset). None when it does not parse.
 pub fn parse_rfc3339(text: &str) -> Option<i64> {

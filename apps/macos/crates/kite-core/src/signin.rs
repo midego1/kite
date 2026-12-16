@@ -7,11 +7,18 @@
 //!
 //! [`sign_out`] revokes the sign-in on the server (best effort), takes the account off the list, forgets the tokens
 //! and deletes its local data. Everything here blocks: the app runs it off the UI thread.
+//!
+//! An account's folder (or the demo's) is only ever deleted through [`remove_folder`], which keeps it when its drafts
+//! still hold a send that has not settled (waiting for its undo delay or a connection, or out with no answer yet):
+//! deleting `drafts.sqlite` would drop that send unasked. Sign Out asks about such sends first; every other way (a
+//! sign-in as someone else replacing the account, the demo made again) keeps the folder, with the waiting sends made
+//! drafts again, so they come back when that account signs in again and never leave by themselves.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::account::{AccountRecord, AuthError, Credentials, OAuthCredentials, SecretStore, StoredCredentials};
+use crate::compose::store::DraftStore;
 use crate::http::Transport;
 use crate::jmap::JmapClient;
 use crate::oauth::{self, AuthorizationRequest, READ_SCOPE, ServerInfo, SignInError};
@@ -124,32 +131,104 @@ pub fn finish(
 }
 
 /// Deletes what this Mac holds of an account that is no longer listed: its sign-in (revoked on the server first,
-/// best effort, when the Keychain still holds it) and its folder. Both are tried whatever the other did; the first
-/// failure comes back.
+/// best effort, when the Keychain still holds it) and its folder, kept when its drafts hold sends ([`remove_folder`]).
+/// Both are tried whatever the other did; the first failure comes back.
 pub fn forget(
 	transport: Arc<dyn Transport>,
 	secrets: Arc<dyn SecretStore>,
 	record: &AccountRecord,
-) -> Result<(), SignOutError> {
+) -> Result<Folder, SignOutError> {
+	forget_in(transport, secrets, record, &record.directory())
+}
+
+/// [`forget`], for the folder at `directory`.
+fn forget_in(
+	transport: Arc<dyn Transport>,
+	secrets: Arc<dyn SecretStore>,
+	record: &AccountRecord,
+	directory: &Path,
+) -> Result<Folder, SignOutError> {
 	if let Ok(Some(signed_in)) = resume(transport, secrets.clone(), record) {
 		signed_in.credentials.revoke();
 	}
-	wipe(&*secrets, record)
+	wipe(&*secrets, record, directory, false)
+}
+
+/// What became of an account's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folder {
+	/// Deleted (or there was none).
+	Removed,
+	/// Kept: its drafts held this many sends not settled. The waiting ones are drafts again; one out is checked when
+	/// the account signs in again.
+	Kept(usize),
+}
+
+/// The drafts' file in an account's folder.
+const DRAFTS_FILE: &str = "drafts.sqlite";
+
+/// Deletes the account folder at `directory` unless its drafts hold a send that has not settled: then the folder is
+/// kept and its waiting sends are made drafts again (none leaves without the person sending it again). Drafts that
+/// cannot be read keep the folder too, saying why: nothing is deleted on a guess.
+pub fn remove_folder(directory: &Path) -> Result<Folder, SignOutError> {
+	let drafts = directory.join(DRAFTS_FILE);
+	if drafts.exists() {
+		let held = DraftStore::open(&drafts)
+			.and_then(|store| {
+				let held = store.held_sends()?;
+				if !held.is_empty() {
+					store.drop_waiting_sends()?;
+				}
+				Ok(held.count())
+			})
+			.map_err(|error| SignOutError::Files(format!("the messages not sent yet could not be read: {error}")))?;
+		if held > 0 {
+			return Ok(Folder::Kept(held));
+		}
+	}
+	remove_folder_anyway(directory).map(|()| Folder::Removed)
+}
+
+/// Deletes the folder at `directory` whatever its drafts hold: only for a person who was told so and chose it.
+pub fn remove_folder_anyway(directory: &Path) -> Result<(), SignOutError> {
+	match std::fs::remove_dir_all(directory) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(SignOutError::Files(error.to_string())),
+		_ => Ok(()),
+	}
+}
+
+/// Empties a folder [`remove_folder`] kept but for its drafts (the demo, made again around them).
+pub fn clear_but_drafts(directory: &Path) -> std::io::Result<()> {
+	let Ok(entries) = std::fs::read_dir(directory) else { return Ok(()) };
+	for entry in entries {
+		let entry = entry?;
+		let name = entry.file_name();
+		if name.to_string_lossy().starts_with(DRAFTS_FILE) {
+			continue;
+		}
+		let path = entry.path();
+		if entry.file_type()?.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
+	}
+	Ok(())
 }
 
 /// How long sign-out waits for the account's Drive downloads to stop (one read of a stalled connection ends within
 /// a minute; a running one stops at its next write).
 const DOWNLOADS_STOP: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The tokens and the folder, each tried.
-fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOutError> {
+/// The tokens and the folder at `directory` (kept when it holds sends, unless `anyway`), each tried.
+fn wipe(
+	secrets: &dyn SecretStore,
+	record: &AccountRecord,
+	directory: &Path,
+	anyway: bool,
+) -> Result<Folder, SignOutError> {
 	let keychain = secrets.delete(&record.secret_account()).map(|_| ()).map_err(SignOutError::Keychain);
-	// The account's folder, then its caches (Drive's downloads), which live in the caches folder instead.
-	let remove = |folder: PathBuf| match std::fs::remove_dir_all(folder) {
-		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(SignOutError::Files(error.to_string())),
-		_ => Ok(()),
-	};
-	let files = remove(record.directory());
+	// The account's folder, then its caches (Drive's downloads), which live in the caches folder instead: those are
+	// only copies, gone whatever the folder holds.
+	let remove = |folder: PathBuf| remove_folder_anyway(&folder);
+	let files =
+		if anyway { remove_folder_anyway(directory).map(|()| Folder::Removed) } else { remove_folder(directory) };
 	let caches = crate::paths::account_cache(&record.id).map_or(Ok(()), |cache| {
 		// Drive's downloads write there off the UI thread: stopped and waited for first, and kept out until the
 		// folder is gone.
@@ -162,7 +241,7 @@ fn wipe(secrets: &dyn SecretStore, record: &AccountRecord) -> Result<(), SignOut
 		crate::drive::download::reopen_downloads(&cache);
 		removed
 	});
-	keychain.and(files).and(caches)
+	keychain.and(caches).and(files)
 }
 
 /// The listed account's credentials from the Keychain; None when it holds none (signed out meanwhile).
@@ -204,20 +283,35 @@ impl std::error::Error for SignOutError {}
 /// Signs an account out, in an order that never leaves a listed account without its tokens: revoke on the server
 /// (best effort), take it off the list and save the list with `save`, then forget the tokens and delete its local
 /// data (cache and outbox), both tried even when the other fails. A list that cannot be saved stops it first; run it
-/// again to finish.
+/// again to finish. The folder is kept when its drafts hold sends ([`remove_folder`]) unless `anyway` (the person was
+/// told the drafts could not be read and chose to delete them).
 pub fn sign_out(
 	signed_in: Option<&SignedIn>,
 	secrets: &dyn SecretStore,
 	accounts: &mut Vec<AccountRecord>,
 	record: &AccountRecord,
 	save: &dyn Fn(&[AccountRecord]) -> std::io::Result<()>,
-) -> Result<(), SignOutError> {
+	anyway: bool,
+) -> Result<Folder, SignOutError> {
+	sign_out_in(signed_in, secrets, accounts, record, save, &record.directory(), anyway)
+}
+
+/// [`sign_out`], for the folder at `directory`.
+fn sign_out_in(
+	signed_in: Option<&SignedIn>,
+	secrets: &dyn SecretStore,
+	accounts: &mut Vec<AccountRecord>,
+	record: &AccountRecord,
+	save: &dyn Fn(&[AccountRecord]) -> std::io::Result<()>,
+	directory: &Path,
+	anyway: bool,
+) -> Result<Folder, SignOutError> {
 	if let Some(signed_in) = signed_in {
 		signed_in.credentials.revoke();
 	}
 	accounts.retain(|account| account.id != record.id);
 	save(accounts).map_err(|error| SignOutError::List(error.to_string()))?;
-	wipe(secrets, record)
+	wipe(secrets, record, directory, anyway)
 }
 
 #[cfg(test)]
@@ -294,7 +388,7 @@ mod tests {
 			Err(SignInError::Mismatch(_))
 		));
 
-		sign_out(Some(&signed_in), &*secrets, &mut accounts, &signed_in.record, &|_| Ok(())).unwrap();
+		sign_out(Some(&signed_in), &*secrets, &mut accounts, &signed_in.record, &|_| Ok(()), false).unwrap();
 		assert!(accounts.is_empty());
 		assert!(secrets.get("ada@kite.example@https://kite.example").unwrap().is_none());
 		assert_eq!(server.requests_to(&format!("{ORIGIN}/api/oauth/revoke")).len(), 1);
@@ -332,20 +426,123 @@ mod tests {
 		let mut accounts = vec![signed_in.record.clone(), older.clone()];
 
 		// The list cannot be written: nothing else happens, and the reason comes back.
-		let refused = sign_out(Some(&signed_in), &*secrets, &mut accounts.clone(), &signed_in.record, &|_| {
-			Err(std::io::Error::other("disk full"))
-		});
+		let refused = sign_out(
+			Some(&signed_in),
+			&*secrets,
+			&mut accounts.clone(),
+			&signed_in.record,
+			&|_| Err(std::io::Error::other("disk full")),
+			false,
+		);
 		assert!(matches!(refused, Err(SignOutError::List(_))));
 		assert!(secrets.get(&signed_in.record.secret_account()).unwrap().is_some(), "still signed in");
 
 		let saved = std::sync::Mutex::new(Vec::new());
-		sign_out(Some(&signed_in), &*secrets, &mut accounts, &signed_in.record, &|list| {
-			*saved.lock().unwrap() = list.to_vec();
-			Ok(())
-		})
+		sign_out(
+			Some(&signed_in),
+			&*secrets,
+			&mut accounts,
+			&signed_in.record,
+			&|list| {
+				*saved.lock().unwrap() = list.to_vec();
+				Ok(())
+			},
+			false,
+		)
 		.unwrap();
 		assert_eq!(*saved.lock().unwrap(), vec![older]);
 		assert!(secrets.get(&signed_in.record.secret_account()).unwrap().is_none());
+	}
+
+	/// A folder whose drafts hold sends: `waiting` waiting for their undo delay, and one out with no answer yet.
+	fn folder_with_sends(name: &str, waiting: usize) -> (PathBuf, Vec<String>) {
+		let directory = std::env::temp_dir().join(format!("kite-signin-{name}-{}", crate::compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		std::fs::write(directory.join("mail.sqlite"), b"cache").unwrap();
+		let store = DraftStore::open(&directory.join(DRAFTS_FILE)).unwrap();
+		let mut ids = Vec::new();
+		for _ in 0..=waiting {
+			let draft = crate::compose::Draft::new("m1", "owner@example.com", 1);
+			store.insert(&draft, None).unwrap();
+			assert!(store.queue_send(&draft.id, i64::MAX, &[]).unwrap());
+			ids.push(draft.id);
+		}
+		store.set_sending(ids.last().unwrap(), crate::compose::Sending::Unknown).unwrap();
+		(directory, ids)
+	}
+
+	/// The one check every deletion goes through: a folder without sends goes; one with sends stays, its waiting
+	/// sends drafts again (shown, never sent by themselves) and the one out still to be checked; drafts that cannot be
+	/// read keep it too.
+	#[test]
+	fn a_folder_holding_sends_is_kept() {
+		let empty = std::env::temp_dir().join(format!("kite-signin-empty-{}", crate::compose::new_draft_id()));
+		std::fs::create_dir_all(&empty).unwrap();
+		DraftStore::open(&empty.join(DRAFTS_FILE)).unwrap();
+		assert_eq!(remove_folder(&empty).unwrap(), Folder::Removed);
+		assert!(!empty.exists());
+		assert_eq!(remove_folder(&empty).unwrap(), Folder::Removed, "no folder at all");
+
+		let (directory, ids) = folder_with_sends("kept", 2);
+		assert_eq!(remove_folder(&directory).unwrap(), Folder::Kept(3));
+		assert!(directory.join("mail.sqlite").exists(), "the whole folder stays");
+		let store = DraftStore::open(&directory.join(DRAFTS_FILE)).unwrap();
+		let draft = store.get(&ids[0]).unwrap().unwrap();
+		assert_eq!((draft.sending, draft.open), (crate::compose::Sending::No, true), "a draft again");
+		let held = store.held_sends().unwrap();
+		assert_eq!((held.waiting.len(), held.unsettled.as_slice()), (0, &ids[2..]), "the one out is still checked");
+		assert_eq!(remove_folder(&directory).unwrap(), Folder::Kept(1), "kept while it is unsettled");
+		std::fs::remove_dir_all(&directory).unwrap();
+
+		let unreadable = std::env::temp_dir().join(format!("kite-signin-bad-{}", crate::compose::new_draft_id()));
+		std::fs::create_dir_all(&unreadable).unwrap();
+		std::fs::write(unreadable.join(DRAFTS_FILE), b"not a database, but long enough to be read as one...").unwrap();
+		assert!(matches!(remove_folder(&unreadable), Err(SignOutError::Files(_))));
+		assert!(unreadable.exists(), "nothing deleted on a guess");
+		std::fs::remove_dir_all(&unreadable).unwrap();
+	}
+
+	/// Signing in as someone else after the sign-in ended forgets the account it replaces, but keeps its folder while
+	/// its drafts hold sends: they come back when it signs in again.
+	#[test]
+	fn a_replaced_account_with_sends_keeps_its_folder() {
+		let server = server();
+		let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecrets::default());
+		let older = AccountRecord::new("https://old.example", "bo@old.example", 1);
+		secrets.set(&older.secret_account(), b"old tokens").unwrap();
+		let (directory, _) = folder_with_sends("replaced", 1);
+		assert_eq!(forget_in(server, secrets.clone(), &older, &directory).unwrap(), Folder::Kept(2));
+		assert!(secrets.get(&older.secret_account()).unwrap().is_none(), "its sign-in is gone all the same");
+		assert!(directory.join(DRAFTS_FILE).exists());
+		std::fs::remove_dir_all(&directory).unwrap();
+	}
+
+	/// Sign Out asks about held sends first; should one still be held when the folder goes, it is kept. Only the
+	/// person's own choice after being told deletes it anyway.
+	#[test]
+	fn signing_out_keeps_a_folder_with_sends_unless_told_otherwise() {
+		let secrets = MemorySecrets::default();
+		let record = AccountRecord::new("https://kite.example", "ada@kite.example", 1);
+		let (directory, _) = folder_with_sends("sign-out", 0);
+		let mut accounts = vec![record.clone()];
+		let kept = sign_out_in(None, &secrets, &mut accounts, &record, &|_| Ok(()), &directory, false);
+		assert_eq!(kept.unwrap(), Folder::Kept(1));
+		assert!(accounts.is_empty() && directory.exists());
+		let gone = sign_out_in(None, &secrets, &mut accounts, &record, &|_| Ok(()), &directory, true);
+		assert_eq!(gone.unwrap(), Folder::Removed);
+		assert!(!directory.exists());
+	}
+
+	/// The demo is made again around the drafts a kept folder holds.
+	#[test]
+	fn a_kept_folder_is_cleared_but_for_its_drafts() {
+		let (directory, ids) = folder_with_sends("demo", 0);
+		std::fs::create_dir_all(directory.join("sub")).unwrap();
+		assert_eq!(remove_folder(&directory).unwrap(), Folder::Kept(1));
+		clear_but_drafts(&directory).unwrap();
+		assert!(!directory.join("mail.sqlite").exists() && !directory.join("sub").exists());
+		assert!(DraftStore::open(&directory.join(DRAFTS_FILE)).unwrap().get(&ids[0]).unwrap().is_some());
+		std::fs::remove_dir_all(&directory).unwrap();
 	}
 
 	#[test]

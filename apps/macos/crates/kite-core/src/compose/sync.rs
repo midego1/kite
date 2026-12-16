@@ -28,12 +28,17 @@
 //!   deleted before that claim never reaches Kite, and one deleted after it is destroyed there.
 //! - **Sending** ([`super::send`]). A sent draft's action is due when its undo-send delay ends (it is saved at once,
 //!   so Kite holds the version sent). Then the draft is claimed ([`DraftStore::claim_send`], which Undo can no longer
-//!   win) before `EmailSubmission/set` leaves. A request that never reached Kite puts it back to wait; one whose answer
-//!   was lost is checked later by looking for the draft in Drafts, never sent again; a refusal or a lost answer that
-//!   cannot be settled opens the draft again with why (`{"draft", "error", "reopen": true}`), and a send refused for
-//!   bounced recipients says which (`"bounced"`). A sent draft is forgotten (`{"draft", "sent": true}`).
-//! - **What the composer offers** (`Identity/get`, the bounced list, the undo-send delay) is read when the task starts
-//!   and every [`REFRESH_EVERY`] seconds, or at once on `{"refresh": true}`; `DomainChanged("compose")` follows.
+//!   win, and only for the send and version checked) before `EmailSubmission/set` leaves. A request that never reached
+//!   Kite puts it back to wait. One whose answer was lost, or that Kite answered with `serverFail`, is never sent again:
+//!   the copy handed to it is looked up by its id later, and the draft comes back to the person with what the check
+//!   found (gone from Drafts: most likely sent; still there: maybe not), because Kite keeps no record of a send that
+//!   could prove either. A refusal opens the draft again with why (`{"draft", "error", "reopen": true}`), and a send
+//!   refused for bounced recipients says which (`"bounced"`). A sent draft is forgotten (`{"draft", "sent": true}`).
+//!   Each of these is said once the draft's row says it, before the outbox is tidied.
+//! - **What the composer offers** (`Identity/get`, the bounced list, the undo-send delay from the session read again)
+//!   is read when the task starts and every [`REFRESH_EVERY`] seconds, or at once on `{"refresh": true}`;
+//!   `DomainChanged("compose")` follows. A reading that fails is tried again after [`REFRESH_RETRY`] seconds, and the
+//!   drafts' work goes on meanwhile.
 
 use std::path::PathBuf;
 
@@ -44,6 +49,7 @@ use super::reply::{self, ParentHeaders};
 use super::send::{self, Submitted, Verified};
 use super::store::{Discarded, DraftStore};
 use super::{Draft, Kind, NAME, SAVE_AFTER_MS, Sending, address_of, parse_list};
+use crate::account::AuthError;
 use crate::http::Request;
 use crate::jmap::{Answer, Call, DRAFT_MESSAGE_ID, JmapClient, JmapError, origin_of, result_ids, send_authorized};
 use crate::outbox::{Action, Outbox};
@@ -54,11 +60,19 @@ pub const SAVE: &str = "compose.save";
 
 /// Seconds between readings of what the composer offers (identities, bounced list, undo delay).
 pub const REFRESH_EVERY: i64 = 30 * 60;
+/// Seconds before a reading of what the composer offers that failed is tried again.
+pub const REFRESH_RETRY: i64 = 60;
 /// Seconds before a send whose answer was lost is checked.
 const VERIFY_AFTER: i64 = 15;
 /// Checks of a lost send's outcome before the draft is given back to the person (fewer than the outbox's
 /// [`crate::outbox::MAX_ATTEMPTS`], so the action is never dropped with the send unsettled).
 const VERIFY_TRIES: i64 = 4;
+
+/// The sign-in is over (the engine shows sign-in), as opposed to one that cannot be renewed just now, which is tried
+/// again like any request that did not get through.
+fn signed_out(error: &JmapError) -> bool {
+	matches!(error, JmapError::Auth(AuthError::SignedOut(_)) | JmapError::Status(401, _))
+}
 
 /// Seconds a save waits after a change (the outbox counts in seconds).
 fn save_after() -> i64 {
@@ -80,6 +94,17 @@ pub fn send_command(id: &str) -> Value {
 	json!({ "send": id })
 }
 
+/// Signing out waits for the sends held here: every waiting send leaves now, not at the end of its undo delay.
+pub fn send_now_command() -> Value {
+	json!({ "send_now": true })
+}
+
+/// Signing out discards the sends held here (`true`; `false` once it stopped): a send that never reached Kite is
+/// taken back instead of waiting for the engine's next try. Kept only while the engine runs.
+pub fn discard_sends_command(discard: bool) -> Value {
+	json!({ "discard_sends": discard })
+}
+
 /// Read what the composer offers again now.
 pub fn refresh() -> Value {
 	json!({ "refresh": true })
@@ -90,12 +115,14 @@ pub struct ComposeSync {
 	store: Option<DraftStore>,
 	/// When identities and the bounced list were last read (Unix seconds); None: not since the task started.
 	refreshed_at: Option<i64>,
+	/// Signing out discards the sends ([`discard_sends_command`]).
+	discarding: bool,
 }
 
 impl ComposeSync {
 	/// The task for the drafts kept at `path` (`drafts.sqlite` in the account's folder).
 	pub fn new(path: PathBuf) -> ComposeSync {
-		ComposeSync { path, store: None, refreshed_at: None }
+		ComposeSync { path, store: None, refreshed_at: None, discarding: false }
 	}
 
 	fn store(&mut self) -> Outcome<&DraftStore> {
@@ -138,14 +165,25 @@ impl DomainSync for ComposeSync {
 		let Some(client) = context.client else { return Ok(false) };
 		if self.refreshed_at.is_none_or(|at| context.now - at >= REFRESH_EVERY) {
 			let store = self.store()?;
-			refresh_offers(store, client, context)?;
-			self.refreshed_at = Some(context.now);
-			return Ok(true);
+			match refresh_offers(store, client, context) {
+				Ok(()) => {
+					self.refreshed_at = Some(context.now);
+					return Ok(true);
+				}
+				// Signed out: the engine's to handle.
+				Err(SyncError::Jmap(error)) if signed_out(&error) => return Err(error.into()),
+				// Tried again on its own schedule; a due save or send does not wait for it.
+				Err(error) => {
+					eprintln!("kite-sync: compose: what the composer offers: {error}");
+					self.refreshed_at = Some(context.now - REFRESH_EVERY + REFRESH_RETRY);
+				}
+			}
 		}
 		let ready = context.outbox.ready(NAME, context.now)?;
 		let Some(action) = ready.into_iter().find(|action| action.kind == SAVE) else { return Ok(false) };
+		let discarding = self.discarding;
 		let store = self.store()?;
-		run(store, client, context, &action)?;
+		run(store, client, context, &action, discarding)?;
 		Ok(true)
 	}
 
@@ -160,19 +198,45 @@ impl DomainSync for ComposeSync {
 			schedule(context.outbox, id, now, now)?;
 		} else if command.get("refresh").is_some() {
 			self.refreshed_at = None;
+		} else if let Some(discard) = command.get("discard_sends").and_then(Value::as_bool) {
+			self.discarding = discard;
+		} else if command.get("send_now").is_some() {
+			for id in self.store()?.send_now(now * 1000)? {
+				schedule(context.outbox, &id, now, now)?;
+			}
 		}
 		Ok(())
 	}
 }
 
-/// Reads the undo-send delay, the identities and the bounced list into the store, then tells the composers. A
-/// connection problem backs the task off; anything else is logged and tried again at the next refresh, so it never
-/// holds up saving and sending.
+/// Reads the undo-send delay (from the session read again: it is the person's setting, which can change while this
+/// client stays connected), the identities and the bounced list into the store, then tells the composers. A
+/// connection problem is an error, which [`ComposeSync::step`] tries again after [`REFRESH_RETRY`]; anything else is
+/// logged and tried again at the next refresh. Neither holds up saving and sending. What was stored before a failure is
+/// said all the same, so an open composer checks Send against the identities stored.
 fn refresh_offers(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>) -> Outcome<()> {
-	let facts = client.session.compose.as_ref();
-	let undo = facts.map_or(super::DEFAULT_UNDO_SEND_SECONDS, |facts| i64::from(facts.undo_send_seconds));
+	let mut stored = false;
+	let read = read_offers(store, client, &mut stored);
+	if stored {
+		(context.notify)(SyncEvent::DomainChanged(NAME));
+	}
+	read
+}
+
+/// [`refresh_offers`]'s reading: `stored` is set once anything was written to the store.
+fn read_offers(store: &DraftStore, client: &JmapClient, stored: &mut bool) -> Outcome<()> {
+	let facts = match client.compose_facts() {
+		Ok(facts) => facts,
+		Err(error) if error.is_transient() || matches!(error, JmapError::Auth(_)) => return Err(error.into()),
+		Err(error) => {
+			eprintln!("kite-sync: compose: the session: {error}");
+			client.session.compose.clone()
+		}
+	};
+	let undo = facts.as_ref().map_or(super::DEFAULT_UNDO_SEND_SECONDS, |facts| i64::from(facts.undo_send_seconds));
 	store.set_undo_send_seconds(undo)?;
-	store.set_limits(&Limits::of(facts, client.session.max_size_upload))?;
+	store.set_limits(&Limits::of(facts.as_ref(), client.session.max_size_upload))?;
+	*stored = true;
 	match client.call(send::identities_request()) {
 		Ok(answers) => match send::parse_identities(&answers) {
 			Some(identities) => store.set_identities(&identities)?,
@@ -190,7 +254,6 @@ fn refresh_offers(store: &DraftStore, client: &JmapClient, context: &DomainConte
 			Err(error) => eprintln!("kite-sync: compose: bounced addresses: {error}"),
 		}
 	}
-	(context.notify)(SyncEvent::DomainChanged(NAME));
 	Ok(())
 }
 
@@ -209,7 +272,13 @@ fn bounced_list(client: &JmapClient) -> Result<Option<Vec<super::Bounced>>, Jmap
 }
 
 /// One draft's waiting work.
-fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, action: &Action) -> Outcome<()> {
+fn run(
+	store: &DraftStore,
+	client: &JmapClient,
+	context: &DomainContext<'_>,
+	action: &Action,
+	discarding: bool,
+) -> Outcome<()> {
 	let id = &action.entity_id;
 	let supports = client.session.capabilities.iter().any(|name| name == DRAFT_MESSAGE_ID);
 	if let Some(discarded) = store.discarded(id)? {
@@ -234,8 +303,10 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 		return Ok(());
 	}
 	let tidy = store.tidy(id)?;
-	if !tidy.is_empty() {
-		tidy_now(store, client, id, &tidy)?;
+	if !tidy.is_empty()
+		&& let Err(error) = tidy_now(store, client, id, &tidy)
+	{
+		return tidy_failed(store, context, action, id, error);
 	}
 	if store.get(id)?.is_some_and(|draft| !draft.resolved) {
 		let Some(mut draft) = store.get(id)? else { return Ok(()) };
@@ -250,15 +321,15 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 		// The app stopped while the request was out: its answer is lost.
 		Sending::Out => {
 			store.set_sending(id, Sending::Unknown)?;
-			return verify(store, client, context, action, &draft, supports);
+			return verify(store, client, context, action, &draft);
 		}
-		Sending::Unknown => return verify(store, client, context, action, &draft, supports),
+		Sending::Unknown => return verify(store, client, context, action, &draft),
 		Sending::No | Sending::Waiting => {}
 	}
 	let replaces = store.replaces(id)?;
 	let takes_over = replaces.is_some() && draft.server_id.is_none();
 	if !draft.unsaved() && !takes_over {
-		return settle(store, client, context, action, id);
+		return settle(store, client, context, action, id, discarding);
 	}
 	if !store.attempted(id)? {
 		// Deleted meanwhile: the next run destroys whatever Kite holds instead.
@@ -289,19 +360,19 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 			if complete {
 				(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
 			}
-			if !earlier.is_empty() {
-				tidy_now(store, client, id, &earlier)?;
+			if !earlier.is_empty()
+				&& let Err(error) = tidy_now(store, client, id, &earlier)
+			{
+				return tidy_failed(store, context, action, id, error);
 			}
 			if !complete {
 				store.forget_blobs(id)?;
 				return refuse(store, context, action, &draft, LOST_UPLOAD);
 			}
-			settle(store, client, context, action, id)?;
+			settle(store, client, context, action, id, discarding)?;
 		}
 		Saved::Refused(_)
-			if draft.sending != Sending::Waiting
-				&& refusal_type(&answers) == Some("forbidden")
-				&& own_from(store, context, &draft)? =>
+			if draft.sending != Sending::Waiting && from_refused(&answers) && own_from(store, context, &draft)? =>
 		{
 			// Saved again at once, from the mailbox's own address.
 			context.outbox.postpone(&[action], "", context.now, 0)?;
@@ -321,7 +392,7 @@ fn refuse(
 	reason: &str,
 ) -> Outcome<()> {
 	if draft.sending == Sending::Waiting {
-		return send_failed(store, context, action, &draft.id, reason);
+		return wait_refused(store, context, action, draft, reason);
 	}
 	store.set_error(&draft.id, Some(reason))?;
 	context.outbox.refused(&[action], reason, context.now)?;
@@ -377,6 +448,7 @@ fn submit(
 	context: &DomainContext<'_>,
 	action: &Action,
 	draft: &Draft,
+	discarding: bool,
 ) -> Outcome<()> {
 	let id = &draft.id;
 	let due = draft.send_at.map_or(context.now, |at| (at + 999).div_euclid(1000));
@@ -387,9 +459,10 @@ fn submit(
 	let Some(server_id) = draft.server_id.as_deref() else {
 		return send_failed(store, context, action, id, send::NOT_ON_KITE);
 	};
-	if !store.claim_send(id)? {
-		// Undone meanwhile: a draft being written again, which its next change saves.
-		context.outbox.done(&[action])?;
+	if !store.claim_send(id, draft.send_at, draft.revision)? {
+		// Undone meanwhile, maybe changed and sent again: the next run reads the draft as it is now, a draft being
+		// written (whose next change saves it) or a send with its own time and version.
+		context.outbox.postpone(&[action], "", context.now, 0)?;
 		return Ok(());
 	}
 	let outcome = client.call(send::submit_request(draft, server_id));
@@ -402,6 +475,11 @@ fn submit(
 			&& status != 429
 		{
 			return send_failed(store, context, action, id, &format!("Kite refused the send ({status})."));
+		}
+		// Nothing reached Kite, and signing out discards the sends: taken back, never tried again.
+		if discarding && store.drop_send(id)? {
+			context.outbox.done(&[action])?;
+			return Ok(());
 		}
 		// Nothing reached Kite: it waits again, and goes with the engine's next try.
 		store.set_sending(id, Sending::Waiting)?;
@@ -420,33 +498,71 @@ fn submit(
 		Submitted::Bounced(addresses, reason) => {
 			store.add_bounced(&addresses)?;
 			store.send_failed(id, &reason)?;
-			context.outbox.done(&[action])?;
 			(context.notify)(SyncEvent::DomainNotice(
 				NAME,
 				json!({ "draft": id, "error": reason, "bounced": addresses, "reopen": true }),
 			));
 			(context.notify)(SyncEvent::DomainChanged(NAME));
+			context.outbox.done(&[action])?;
 			Ok(())
 		}
 		Submitted::Refused(reason) => send_failed(store, context, action, id, &reason),
+		Submitted::Unknown => {
+			store.set_sending(id, Sending::Unknown)?;
+			context.outbox.postpone(&[action], "the send's answer did not say", context.now, VERIFY_AFTER)?;
+			Ok(())
+		}
 	}
 }
 
-/// After a lost answer: whether the draft is still in Kite's Drafts says whether the send happened. Never sends.
+/// After an answer that did not say: looks for the copy handed to the send, and gives the draft back with what that
+/// found. Never sends, and never forgets the draft: neither finding proves the outcome. The copy gone gives it back at
+/// once; the copy still there is looked for again (Kite takes it out of Drafts only once its send returned, which for
+/// a connected account can take minutes), as is an answer that cannot tell or a check that fails (but for a sign-in
+/// that ended), up to [`VERIFY_TRIES`] checks of its own: the tries the save used before do not count.
 fn verify(
 	store: &DraftStore,
 	client: &JmapClient,
 	context: &DomainContext<'_>,
 	action: &Action,
 	draft: &Draft,
-	supports: bool,
 ) -> Outcome<()> {
-	let answers = client.call(send::verify_request(draft, draft.server_id.as_deref(), supports))?;
-	match send::judge_verify(&answers) {
-		Verified::Sent => sent(store, context, action, &draft.id),
-		Verified::NotSent => send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT),
-		Verified::Unknown if action.attempts + 1 >= VERIFY_TRIES => {
+	let checking = json!({ "checking": true });
+	let action = &if action.payload == checking {
+		action.clone()
+	} else {
+		context.outbox.restart(action, &checking)?;
+		Action { attempts: 0, payload: checking, ..action.clone() }
+	};
+	let last = action.attempts + 1 >= VERIFY_TRIES;
+	let Some(server_id) = draft.server_id.as_deref() else {
+		return send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT);
+	};
+	let answers = match client.call(send::verify_request(server_id)) {
+		Ok(answers) => answers,
+		Err(error) if signed_out(&error) => return Err(error.into()),
+		// A sign-in that cannot be renewed now (no connection, the Keychain) counts as a check that could not tell.
+		Err(_) if last => return send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT),
+		Err(error) => {
+			context.outbox.refused(&[action], &error.to_string(), context.now)?;
+			return Err(error.into());
+		}
+	};
+	match send::judge_verify(&answers, server_id) {
+		Verified::Gone => {
+			store.send_gone(&draft.id, send::PROBABLY_SENT)?;
+			given_back(context, action, &draft.id, send::PROBABLY_SENT)
+		}
+		Verified::Still | Verified::Unknown if last => {
 			send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT)
+		}
+		Verified::Still => {
+			context.outbox.refused(
+				&[action],
+				"Kite still has the draft: its send may still be running",
+				context.now,
+			)?;
+			Ok(())
 		}
 		Verified::Unknown => {
 			context.outbox.refused(&[action], "the check after a lost send was not answered", context.now)?;
@@ -458,8 +574,8 @@ fn verify(
 /// The send went out: the draft is forgotten here.
 fn sent(store: &DraftStore, context: &DomainContext<'_>, action: &Action, id: &str) -> Outcome<()> {
 	store.forget(id)?;
-	context.outbox.done(&[action])?;
 	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "sent": true })));
+	context.outbox.done(&[action])?;
 	Ok(())
 }
 
@@ -472,16 +588,44 @@ fn send_failed(
 	reason: &str,
 ) -> Outcome<()> {
 	store.send_failed(id, reason)?;
-	context.outbox.done(&[action])?;
+	given_back(context, action, id, reason)
+}
+
+/// A waiting send that cannot go (its save refused, an earlier copy Kite keeps) is given back with why, only when it
+/// is still the send that was read (`draft`): one that Undo took back meanwhile, maybe sent again, is not, and the
+/// next run reads it as it is now.
+fn wait_refused(
+	store: &DraftStore,
+	context: &DomainContext<'_>,
+	action: &Action,
+	draft: &Draft,
+	reason: &str,
+) -> Outcome<()> {
+	if !store.send_failed_for(&draft.id, draft.send_at, draft.revision, reason)? {
+		context.outbox.postpone(&[action], "", context.now, 0)?;
+		return Ok(());
+	}
+	given_back(context, action, &draft.id, reason)
+}
+
+/// Says a draft given back (its row says so already), then tidies the outbox: a failing tidy never keeps the person
+/// from hearing it.
+fn given_back(context: &DomainContext<'_>, action: &Action, id: &str, reason: &str) -> Outcome<()> {
 	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "error": reason, "reopen": true })));
+	context.outbox.done(&[action])?;
 	Ok(())
 }
 
-/// The type of the SetError (or method error) a save was refused with.
-pub fn refusal_type(answers: &[Answer]) -> Option<&str> {
-	let set = answers.iter().find(|answer| answer.id == "s")?;
-	let error = if set.name == "error" { &set.args } else { set.args.pointer("/notCreated/d")? };
-	error.get("type").and_then(Value::as_str)
+/// Kite refused the draft's From itself: a `forbidden` SetError whose description is about the address (Kite's
+/// "Sender address does not match the selected mailbox", or a connected account's "choose another From"). A method
+/// error (a scope this app lacks) and a refusal of the mailbox itself (no permission to send from it) are not: another
+/// From would not help.
+pub fn from_refused(answers: &[Answer]) -> bool {
+	let Some(set) = answers.iter().find(|answer| answer.id == "s" && answer.name != "error") else { return false };
+	let Some(error) = set.args.pointer("/notCreated/d") else { return false };
+	let description = error.get("description").and_then(Value::as_str).unwrap_or_default();
+	error.get("type").and_then(Value::as_str) == Some("forbidden")
+		&& (description.contains("address") || description.contains("From"))
 }
 
 /// Kite refused the draft as `forbidden`: when its From is not the mailbox's own address (a reply goes from the
@@ -516,18 +660,56 @@ fn settle(
 	context: &DomainContext<'_>,
 	action: &Action,
 	id: &str,
+	discarding: bool,
 ) -> Outcome<()> {
 	match store.get(id)? {
 		Some(now) if now.unsaved() => context.outbox.postpone(&[action], "", context.now, save_after())?,
 		None if store.discarded(id)?.is_some() => context.outbox.postpone(&[action], "", context.now, 0)?,
+		// A send waits for these too, and is given back when Kite never lets them go.
+		Some(now)
+			if now.sending == Sending::Waiting
+				&& action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS
+				&& !store.tidy(id)?.is_empty() =>
+		{
+			return wait_refused(store, context, action, &now, EARLIER_COPY_KEPT);
+		}
 		_ if !store.tidy(id)?.is_empty() => {
 			context.outbox.refused(&[action], "Kite kept an earlier copy of this draft", context.now)?;
 		}
 		// Only now: the check after a lost send answer looks for the draft's copies in Drafts.
-		Some(now) if now.sending == Sending::Waiting => return submit(store, client, context, action, &now),
+		Some(now) if now.sending == Sending::Waiting => {
+			return submit(store, client, context, action, &now, discarding);
+		}
 		_ => context.outbox.done(&[action])?,
 	}
 	Ok(())
+}
+
+/// Why a send waiting for an earlier copy to go was given back.
+pub const EARLIER_COPY_KEPT: &str =
+	"Kite kept an earlier copy of this draft, so it was not sent. Try sending it again.";
+
+/// The request destroying earlier copies failed as a whole. For a send waiting on them, an answer Kite gave (a server
+/// error, one it could not read) counts as a refusal does, so a Kite that keeps failing gives the draft back after
+/// [`crate::outbox::MAX_ATTEMPTS`]; no connection (as for the send itself) and anything else backs the engine off
+/// without counting.
+fn tidy_failed(
+	store: &DraftStore,
+	context: &DomainContext<'_>,
+	action: &Action,
+	id: &str,
+	error: SyncError,
+) -> Outcome<()> {
+	let answered = matches!(&error, SyncError::Jmap(JmapError::Status(status, _)) if *status != 401)
+		|| matches!(&error, SyncError::Jmap(JmapError::Protocol(_)));
+	let Some(draft) = store.get(id)?.filter(|draft| answered && draft.sending == Sending::Waiting) else {
+		return Err(error);
+	};
+	if action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS {
+		return wait_refused(store, context, action, &draft, EARLIER_COPY_KEPT);
+	}
+	context.outbox.refused(&[action], &error.to_string(), context.now)?;
+	Err(error)
 }
 
 /// Destroys `ids` (earlier copies) on Kite; what it does not confirm gone stays in the draft's row.

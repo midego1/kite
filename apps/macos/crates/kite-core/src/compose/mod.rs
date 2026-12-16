@@ -40,7 +40,9 @@ pub const NAME: &str = "compose";
 /// How long after the last change a draft is saved on Kite.
 pub const SAVE_AFTER_MS: i64 = 3_000;
 
-/// The undo-send delay when Kite does not say it (an older Kite): the web's default.
+/// The undo-send delay when Kite does not say it (a Kite from before its app capability described the composer): the
+/// app's own choice, a moment to take a send back. The web's setting starts at no delay, but this is used only when
+/// the person's setting cannot be read.
 pub const DEFAULT_UNDO_SEND_SECONDS: i64 = 5;
 
 /// Where a draft's send stands.
@@ -243,6 +245,8 @@ pub struct Draft {
 	pub send_at: Option<i64>,
 	/// Bounced recipients the person confirmed sending to anyway (`confirmedSuppressed`).
 	pub confirmed: Vec<String>,
+	/// `error` is why a send did not go out (or may not have), not a refused save.
+	pub not_sent: bool,
 }
 
 impl Draft {
@@ -466,17 +470,46 @@ pub fn normalize(entry: &str) -> String {
 	address_of(entry).to_lowercase()
 }
 
-/// One entry as JMAP takes it.
+/// One entry as JMAP takes it: a bare address, or a name and an address in angle brackets that end the entry. Text
+/// after the closing bracket, or a bracket in the name outside its quotes (two addresses in one entry), makes the
+/// whole entry not an address, so nothing typed is dropped on the way to Kite.
 pub fn parse_address(entry: &str) -> Option<Address> {
+	if entry.contains('<') && !entry.trim_end().ends_with('>') {
+		return None;
+	}
 	let email = address_of(entry);
 	if !is_address(&email) {
 		return None;
 	}
 	let name = match entry.trim().rfind('<') {
-		Some(open) => unquote_name(entry.trim()[..open].trim()),
+		Some(open) => {
+			let name = entry.trim()[..open].trim();
+			if name_is_malformed(name) {
+				return None;
+			}
+			unquote_name(name)
+		}
 		None => String::new(),
 	};
 	Some(Address { name, email })
+}
+
+/// Whether a display name holds `<` or `>` outside a quoted part (where a backslash escapes the next character), or
+/// opens a quote it never closes (`"Sam <s@a.test>, Jo <j@b.test>` would otherwise read as Jo alone).
+fn name_is_malformed(name: &str) -> bool {
+	let mut quoted = false;
+	let mut characters = name.chars();
+	while let Some(character) = characters.next() {
+		match character {
+			'\\' if quoted => {
+				characters.next();
+			}
+			'"' => quoted = !quoted,
+			'<' | '>' if !quoted => return true,
+			_ => {}
+		}
+	}
+	quoted
 }
 
 /// A display name as written: one enclosing pair of quotes taken off and its escapes read, so a name ending in a
@@ -547,6 +580,9 @@ mod tests {
 			]
 		);
 		assert_eq!(bad, ["not an address", "x@"]);
+		let (good, bad) = parse_list("Sam <sam@a.test> not an address, Jo <jo@b.test> , <y@z.test>>");
+		assert_eq!(good, [Address { name: "Jo".into(), email: "jo@b.test".into() }]);
+		assert_eq!(bad, ["Sam <sam@a.test> not an address", "<y@z.test>>"]);
 		assert_eq!(Address { name: "Doe, Jo".into(), email: "jo@b.test".into() }.display(), r#""Doe, Jo" <jo@b.test>"#);
 		assert_eq!(Address { name: "Sam".into(), email: "s@a.test".into() }.display(), "Sam <s@a.test>");
 	}
@@ -559,6 +595,25 @@ mod tests {
 		);
 		assert_eq!(split_cached_addresses("A, B, C <c@d.test>"), [r#""A, B, C" <c@d.test>"#]);
 		assert_eq!(split_cached_addresses("nobody"), Vec::<String>::new());
+	}
+
+	/// Two addresses typed as one entry are not one address: the send check names the entry instead of sending to the
+	/// second only. A bracket inside a quoted name is part of the name.
+	#[test]
+	fn an_entry_with_two_addresses_is_not_an_address() {
+		assert_eq!(parse_address("Sam <sam@a.test> and Jo <jo@b.test>"), None);
+		assert_eq!(parse_address("Sam > Jo <jo@b.test>"), None);
+		assert_eq!(parse_address(r#""Sam <sam@a.test>, Jo <jo@b.test>"#), None, "a quote never closed");
+		assert_eq!(
+			parse_address(r#""Sam <boss>" <sam@a.test>"#),
+			Some(Address { name: "Sam <boss>".into(), email: "sam@a.test".into() })
+		);
+		assert_eq!(parse_address("sam@a.test").map(|address| address.email).as_deref(), Some("sam@a.test"));
+		let draft = Draft { to: "Sam <sam@a.test> and Jo <jo@b.test>".into(), ..Draft::new("m1", "o@x.test", 1) };
+		assert_eq!(
+			send_problem(&draft, &[]).as_deref(),
+			Some("Check Sam <sam@a.test> and Jo <jo@b.test>: it is not an email address.")
+		);
 	}
 
 	#[test]
@@ -607,6 +662,12 @@ mod tests {
 		assert_eq!(send_problem(&draft, &identities), None, "Bcc alone is enough; the From matches without case");
 		draft.to = "sam@a.test, nobody".into();
 		assert_eq!(send_problem(&draft, &identities).as_deref(), Some("Check nobody: it is not an email address."));
+		draft.to = "Sam <sam@a.test> not an address".into();
+		assert_eq!(
+			send_problem(&draft, &identities).as_deref(),
+			Some("Check Sam <sam@a.test> not an address: it is not an email address."),
+			"text after the brackets is not dropped"
+		);
 		draft.to = "sam@a.test".into();
 		draft.from = "sales@example.com".into();
 		assert_eq!(

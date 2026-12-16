@@ -25,7 +25,8 @@ use crate::text_field::{TextField, TextFieldEvent};
 
 /// What the screen tells the shell.
 pub enum SignInEvent {
-	SignedIn(SignedIn),
+	/// Signed in; with how many sends not settled the account it replaced held, when its folder was kept for them.
+	SignedIn(SignedIn, Option<usize>),
 	/// "Look around first": the invented demo mailbox.
 	Demo,
 }
@@ -149,19 +150,23 @@ impl SignInView {
 					)
 					.map_err(|error| error.to_string())?;
 					save_accounts(&accounts).map_err(|error| format!("The account could not be saved: {error}"))?;
-					// One account at a time: whoever was signed in before leaves nothing behind on this Mac.
+					// One account at a time: whoever was signed in before leaves nothing behind on this Mac, but for a
+					// folder whose drafts still hold sends, kept for when that account signs in again.
+					let mut kept = None;
 					for replaced in &finished.replaced {
-						if let Err(error) = signin::forget(transport.clone(), secrets.clone(), replaced) {
-							eprintln!("[kite] the previous account was not fully removed: {error}");
+						match signin::forget(transport.clone(), secrets.clone(), replaced) {
+							Ok(signin::Folder::Kept(count)) => *kept.get_or_insert(0) += count,
+							Ok(signin::Folder::Removed) => {}
+							Err(error) => eprintln!("[kite] the previous account was not fully removed: {error}"),
 						}
 					}
-					Ok::<SignedIn, String>(finished.signed_in)
+					Ok::<_, String>((finished.signed_in, kept))
 				})
 				.await;
 			this.update(cx, |this, cx| match finished {
-				Ok(signed_in) => {
+				Ok((signed_in, kept)) => {
 					this.set_state(State::Idle, cx);
-					cx.emit(SignInEvent::SignedIn(signed_in));
+					cx.emit(SignInEvent::SignedIn(signed_in, kept));
 				}
 				Err(error) => this.set_state(State::Failed(error), cx),
 			})

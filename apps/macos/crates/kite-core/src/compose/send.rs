@@ -2,9 +2,11 @@
 //!
 //! A send is the draft saved on Kite first (the usual replacing save, so Kite holds exactly this version), then
 //! `EmailSubmission/set` of that copy ([`submit_request`]). Kite sends at once and removes the draft from Drafts, which
-//! is what tells a send whose answer was lost: the draft still in Drafts was not sent, a draft gone from it was
-//! ([`verify_request`], [`judge_verify`]). The network classes are the engine's: a request that never left is asked
-//! for again, one that may have reached Kite never is ([`may_have_been_done`]).
+//! is all there is to look at after a send whose answer was lost ([`verify_request`], [`judge_verify`]): Kite keeps no
+//! record of a submission (`EmailSubmission/get` lists nothing), and a draft can leave Drafts without being sent (another
+//! client deleted it) or stay after it was (Kite failed to remove it). So the check never forgets the draft: either way
+//! it comes back to the person, saying what the check found. The network classes are the engine's: a request that
+//! never left is asked for again, one that may have reached Kite never is ([`may_have_been_done`]).
 
 use serde_json::{Value, json};
 
@@ -14,6 +16,13 @@ use crate::jmap::{Answer, Call, JmapError};
 
 /// What the person reads when a send's outcome is not known and the draft came back to them.
 pub const MAY_NOT_HAVE_BEEN_SENT: &str = "Kite may not have sent this message. Look in Sent before you send it again.";
+/// What the person reads when a send's answer was lost and Kite no longer has the draft in Drafts.
+pub const PROBABLY_SENT: &str =
+	"Kite took this message out of Drafts, so it was most likely sent. Look in Sent before you send it again.";
+/// What the person reads when a connected account's server took the message but its last answer was lost (Kite
+/// reports it as a refusal starting "Delivery unknown"): no refusal, so never "Not sent:".
+pub const DELIVERY_UNKNOWN: &str = "The connected account's server may have sent this message: its answer was lost. \
+	Look in that account's Sent folder before you send it again.";
 /// What the person reads when Kite holds no copy of the draft to send.
 pub const NOT_ON_KITE: &str = "Kite does not have this draft yet. Try sending it again.";
 
@@ -50,22 +59,25 @@ pub enum Submitted {
 	Bounced(Vec<String>, String),
 	/// Kite refused it: why, in plain words.
 	Refused(String),
+	/// The answer does not say (a `serverFail`, which Kite may give after it sent, or no answer to the send): checked
+	/// as a lost answer is, never sent again.
+	Unknown,
 }
 
 /// Reads the answer to [`submit_request`].
 pub fn judge_submit(answers: &[Answer]) -> Submitted {
-	let Some(answer) = answers.iter().find(|answer| answer.id == "u") else {
-		return Submitted::Refused("Kite did not answer the send.".into());
-	};
+	let Some(answer) = answers.iter().find(|answer| answer.id == "u") else { return Submitted::Unknown };
 	if answer.name == "error" {
+		// Kite fails a whole method for what went wrong while it worked, which may be after it sent.
+		if answer.error_type() == Some("serverFail") {
+			return Submitted::Unknown;
+		}
 		return Submitted::Refused(describe(&answer.args));
 	}
 	if answer.args.pointer("/created/m").is_some() {
 		return Submitted::Sent;
 	}
-	let Some(error) = answer.args.pointer("/notCreated/m") else {
-		return Submitted::Refused("Kite did not send the message.".into());
-	};
+	let Some(error) = answer.args.pointer("/notCreated/m") else { return Submitted::Unknown };
 	if error.get("type").and_then(Value::as_str) == Some("invalidRecipients") {
 		let addresses: Vec<String> = error
 			.get("invalidRecipients")
@@ -74,46 +86,45 @@ pub fn judge_submit(answers: &[Answer]) -> Submitted {
 			.unwrap_or_default();
 		return Submitted::Bounced(addresses, describe(error));
 	}
-	Submitted::Refused(describe(error))
-}
-
-/// Looks for the draft on Kite after a send whose answer was lost: by its Message-ID in the mailbox's Drafts, or, on a
-/// Kite that does not keep it, by the id of the copy handed to the send.
-pub fn verify_request(draft: &Draft, server_id: Option<&str>, supports: bool) -> Vec<Call> {
-	if supports {
-		let filter = json!({ "inMailbox": draft.drafts_mailbox(), "header": ["Message-ID", draft.message_id] });
-		return vec![Call::new("Email/query", json!({ "filter": filter }), "v")];
+	let reason = describe(error);
+	// Kite's words for an SMTP send whose final answer was lost: the outcome is unknown, so it is said as such.
+	if reason.starts_with("Delivery unknown") {
+		return Submitted::Refused(DELIVERY_UNKNOWN.into());
 	}
-	vec![Call::new("Email/get", json!({ "ids": [server_id.unwrap_or_default()], "properties": ["id"] }), "v")]
+	Submitted::Refused(reason)
 }
 
-/// What the check after a lost answer found.
+/// Looks for the copy handed to the send (`server_id`) after its answer was lost: by its id, which names exactly that
+/// copy whether or not Kite kept the draft's Message-ID when it was saved.
+pub fn verify_request(server_id: &str) -> Vec<Call> {
+	vec![Call::new("Email/get", json!({ "ids": [server_id], "properties": ["id"] }), "v")]
+}
+
+/// What the check after a lost answer found. Neither is proof: Kite takes a sent draft out of Drafts, but so does
+/// another client deleting it, and a send whose cleanup failed leaves it there.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verified {
-	/// The draft is gone from Drafts: the send took it.
-	Sent,
-	/// The draft is still in Drafts: the send did not happen, or did not finish.
-	NotSent,
+	/// The copy is gone: most likely sent.
+	Gone,
+	/// The copy is still there: most likely not sent.
+	Still,
 	/// The answer cannot tell.
 	Unknown,
 }
 
-/// Reads the answer to [`verify_request`].
-pub fn judge_verify(answers: &[Answer]) -> Verified {
+/// Reads the answer to [`verify_request`]: gone only when Kite says it does not have that id.
+pub fn judge_verify(answers: &[Answer], server_id: &str) -> Verified {
 	let Some(answer) = answers.iter().find(|answer| answer.id == "v") else { return Verified::Unknown };
-	if answer.name == "error" {
+	if answer.name != "Email/get" {
 		return Verified::Unknown;
 	}
-	let found = if answer.name == "Email/query" {
-		answer.args.get("ids").and_then(Value::as_array).map(Vec::len)
-	} else {
-		answer.args.get("list").and_then(Value::as_array).map(Vec::len)
-	};
-	match found {
-		Some(0) => Verified::Sent,
-		Some(_) => Verified::NotSent,
-		None => Verified::Unknown,
+	if answer.list().iter().any(|item| item.get("id").and_then(Value::as_str) == Some(server_id)) {
+		return Verified::Still;
 	}
+	if answer.strings("notFound").iter().any(|id| id == server_id) {
+		return Verified::Gone;
+	}
+	Verified::Unknown
 }
 
 /// Asks for the addresses this user may send as.
@@ -225,34 +236,36 @@ mod tests {
 		);
 		let older = answer("error", json!({ "type": "unknownMethod" }), "u");
 		assert_eq!(judge_submit(&[older]), Submitted::Refused("This Kite cannot send from the app yet.".into()));
-		assert!(matches!(judge_submit(&[]), Submitted::Refused(_)));
 	}
 
 	#[test]
-	fn after_a_lost_answer_a_draft_gone_from_drafts_was_sent() {
-		let draft = draft();
-		let query = verify_request(&draft, Some("e1"), true);
-		assert_eq!(
-			query[0].args["filter"],
-			json!({ "inMailbox": "m1~drafts", "header": ["Message-ID", "kite.1@x.test"] })
-		);
-		let by_id = verify_request(&draft, Some("e1"), false);
-		assert_eq!(by_id[0].args["ids"], json!(["e1"]));
-		assert_eq!(judge_verify(&[answer("Email/query", json!({ "ids": [] }), "v")]), Verified::Sent);
-		assert_eq!(judge_verify(&[answer("Email/query", json!({ "ids": ["e1"] }), "v")]), Verified::NotSent);
-		assert_eq!(
-			judge_verify(&[answer("Email/get", json!({ "list": [], "notFound": ["e1"] }), "v")]),
-			Verified::Sent
-		);
-		assert_eq!(judge_verify(&[answer("Email/get", json!({ "list": [{ "id": "e1" }] }), "v")]), Verified::NotSent);
-		assert_eq!(judge_verify(&[answer("error", json!({ "type": "serverFail" }), "v")]), Verified::Unknown);
-		assert_eq!(judge_verify(&[]), Verified::Unknown);
+	fn a_send_answer_that_does_not_say_is_unknown_not_refused() {
+		assert_eq!(judge_submit(&[answer("error", json!({ "type": "serverFail" }), "u")]), Submitted::Unknown);
+		assert_eq!(judge_submit(&[]), Submitted::Unknown, "no answer to the send");
+		assert_eq!(judge_submit(&[answer("EmailSubmission/set", json!({ "created": {} }), "u")]), Submitted::Unknown);
+		let other = answer("error", json!({ "type": "forbidden" }), "u");
+		assert!(matches!(judge_submit(&[other]), Submitted::Refused(_)), "a refusal of the method stays one");
+	}
+
+	#[test]
+	fn after_a_lost_answer_the_copy_sent_is_looked_up_by_its_id() {
+		let by_id = verify_request("e1");
+		assert_eq!((by_id[0].name.as_str(), &by_id[0].args["ids"]), ("Email/get", &json!(["e1"])));
+		let get = |args: Value| judge_verify(&[answer("Email/get", args, "v")], "e1");
+		assert_eq!(get(json!({ "list": [], "notFound": ["e1"] })), Verified::Gone);
+		assert_eq!(get(json!({ "list": [{ "id": "e1" }], "notFound": [] })), Verified::Still);
+		assert_eq!(get(json!({ "list": [], "notFound": [] })), Verified::Unknown, "an answer that names neither");
+		assert_eq!(get(json!({ "list": [], "notFound": ["e2"] })), Verified::Unknown);
+		assert_eq!(judge_verify(&[answer("error", json!({ "type": "serverFail" }), "v")], "e1"), Verified::Unknown);
+		assert_eq!(judge_verify(&[], "e1"), Verified::Unknown);
 	}
 
 	#[test]
 	fn only_a_request_that_may_have_reached_kite_counts_as_maybe_sent() {
 		assert!(may_have_been_done(&Ok(Vec::new())));
 		assert!(may_have_been_done(&Err(JmapError::Status(502, String::new()))));
+		assert!(may_have_been_done(&Err(JmapError::Status(500, String::new()))), "the first server error");
+		assert!(!may_have_been_done(&Err(JmapError::Status(499, String::new()))));
 		assert!(may_have_been_done(&Err(JmapError::Http(HttpError::Timeout("read".into())))));
 		assert!(may_have_been_done(&Err(JmapError::Protocol("half".into()))));
 		assert!(!may_have_been_done(&Err(JmapError::Http(HttpError::Network("refused".into())))));
@@ -284,5 +297,17 @@ mod tests {
 		assert_eq!(bounced[1].detail.as_deref(), Some("550 5.1.1"));
 		assert_eq!(parse_bounced(&json!({ "suppressions": [], "migrationPending": true })), None);
 		assert_eq!(parse_bounced(&json!({ "error": "x" })), None);
+	}
+
+	/// A connected account's send whose final answer was lost is no refusal: it is said as uncertain.
+	#[test]
+	fn a_lost_smtp_answer_is_said_as_uncertain() {
+		let unknown = answer(
+			"EmailSubmission/set",
+			json!({ "notCreated": { "m": { "type": "forbidden", "description":
+				"Delivery unknown: check the recipient or the provider's Sent folder before sending again" } } }),
+			"u",
+		);
+		assert_eq!(judge_submit(&[unknown]), Submitted::Refused(DELIVERY_UNKNOWN.into()));
 	}
 }

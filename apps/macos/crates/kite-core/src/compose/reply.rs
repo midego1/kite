@@ -452,6 +452,8 @@ mod tests {
 		assert_eq!(draft.subject, "Re: Plans");
 		assert!(draft.html.starts_with("<div><br></div><div class=\"kite-quote\""));
 		assert_eq!((draft.kind, draft.parent_id.as_deref(), draft.resolved), (Kind::Reply, Some("msg-1"), false));
+		// What it starts with is a change: closed untouched, it is still saved to Drafts.
+		assert_eq!((draft.revision, draft.unsaved()), (1, true));
 		let forward = start(Kind::Forward, &received(), &own(), "m1", "owner@example.com", 7);
 		assert_eq!((forward.to.as_str(), forward.subject.as_str()), ("", "Fwd: Plans"));
 		assert!(forward.html.contains("Forwarded message"));

@@ -35,6 +35,8 @@ struct Kite {
 	parents: Vec<Value>,
 	/// `Email/set` create answers this SetError instead.
 	refuse: Option<Value>,
+	/// `Email/set` create answers `forbidden` for a draft from this address.
+	refuse_from: Option<String>,
 	/// `Email/set` destroy answers this SetError instead.
 	refuse_destroy: Option<Value>,
 	/// The next request is done, and its answer lost.
@@ -88,6 +90,10 @@ impl Kite {
 			for (key, email) in create {
 				if let Some(error) = &self.refuse {
 					not_created[key] = error.clone();
+					continue;
+				}
+				if self.refuse_from.as_deref().is_some_and(|from| email["from"][0]["email"] == from) {
+					not_created[key] = json!({ "type": "forbidden", "description": "You cannot send as this address" });
 					continue;
 				}
 				self.next += 1;
@@ -528,6 +534,36 @@ fn resolving_never_overwrites_a_cc_the_person_changed() {
 	assert_eq!(world.copies()[0].email["cc"], json!([{ "name": "", "email": "pat@x.test" }]));
 	assert_eq!(world.copies()[0].email["inReplyTo"], json!(["p@sender.test"]));
 	assert!(world.notices().iter().all(|notice| notice.get("cc").is_none()), "the composer is not told");
+}
+
+/// A reply goes from the address the sent message answered went from; when Kite no longer lets this user send as it,
+/// the draft takes the mailbox's own address and is saved at once, and the composer is told.
+#[test]
+fn a_refused_from_falls_back_to_the_mailboxs_address() {
+	let mut world = World::new("refused-from", true);
+	world.kite.lock().unwrap().refuse_from = Some("sales@example.com".into());
+	let mut draft = Draft::new("m1", "Sales <sales@example.com>", world.now * 1000);
+	draft.to = "sam@sender.test".into();
+	world.drafts.insert(&draft, None).unwrap();
+	world.type_text(&draft, "Yes");
+	world.now += save_after();
+	world.settle();
+	let copies = world.copies();
+	assert_eq!(copies.len(), 1);
+	assert_eq!(copies[0].email["from"], json!([{ "name": "Owner", "email": "owner@example.com" }]));
+	let kept = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert!(!kept.unsaved() && kept.error.is_none());
+	assert!(world.notices().contains(
+		&json!({ "draft": draft.id, "from": "Owner <owner@example.com>", "was": "Sales <sales@example.com>" })
+	));
+	// The mailbox's own address refused too: said, not changed again.
+	world.kite.lock().unwrap().refuse_from = Some("owner@example.com".into());
+	world.type_text(&draft, "Yes, at ten");
+	world.now += save_after();
+	world.settle();
+	let kept = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!(kept.from, "Owner <owner@example.com>");
+	assert_eq!(kept.error.as_deref(), Some("You cannot send as this address"));
 }
 
 /// Kite refuses the draft: the text stays here, the composer is told why, and the save is tried again later with

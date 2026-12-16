@@ -20,6 +20,9 @@
 //! - **Refusals.** A draft Kite refuses keeps its text here; the composer says why (`{"draft", "error"}`), and the save
 //!   is tried again with the outbox's backoff, given up after [`crate::outbox::MAX_ATTEMPTS`] (the next change tries
 //!   again). A request that did not get through backs the task off without counting.
+//!   A reply goes from the address the message answered was sent from; refused as `forbidden` (this user may no
+//!   longer send as it), it takes the mailbox's own address and is saved again at once, and the composer is told
+//!   (`{"draft", "from", "was"}`).
 //! - **Deleting.** A deleted draft that Kite may hold is destroyed there the same way, then forgotten here once Kite
 //!   confirmed every destroy. A create is claimed on the draft's row first ([`DraftStore::attempted`]), so a draft
 //!   deleted before that claim never reaches Kite, and one deleted after it is destroyed there.
@@ -172,6 +175,10 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 			(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
 			settle(store, context, action, id)?;
 		}
+		Saved::Refused(_) if refusal_type(&answers) == Some("forbidden") && own_from(store, context, &draft)? => {
+			// Saved again at once, from the mailbox's own address.
+			context.outbox.postpone(&[action], "", context.now, 0)?;
+		}
 		Saved::Refused(reason) => {
 			store.set_error(id, Some(&reason))?;
 			context.outbox.refused(&[action], &reason, context.now)?;
@@ -179,6 +186,36 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 		}
 	}
 	Ok(())
+}
+
+/// The type of the SetError (or method error) a save was refused with.
+pub fn refusal_type(answers: &[Answer]) -> Option<&str> {
+	let set = answers.iter().find(|answer| answer.id == "s")?;
+	let error = if set.name == "error" { &set.args } else { set.args.pointer("/notCreated/d")? };
+	error.get("type").and_then(Value::as_str)
+}
+
+/// Kite refused the draft as `forbidden`: when its From is not the mailbox's own address (a reply goes from the
+/// address the message answered was sent from, which Kite may no longer let this user send as), it takes the
+/// mailbox's address instead, and the composer is told. Answers whether it did.
+fn own_from(store: &DraftStore, context: &DomainContext<'_>, draft: &Draft) -> Outcome<bool> {
+	use rusqlite::OptionalExtension as _;
+	let mailbox: Option<(String, String)> = context
+		.db
+		.query_row("SELECT name, address FROM mailbox WHERE id = ?1", [&draft.mailbox_id], |row| {
+			Ok((row.get(0)?, row.get(1)?))
+		})
+		.optional()?;
+	let Some((name, address)) = mailbox else { return Ok(false) };
+	if address.is_empty() || crate::compose::address_of(&draft.from).eq_ignore_ascii_case(&address) {
+		return Ok(false);
+	}
+	let own = crate::compose::Address { name: name.trim().to_string(), email: address }.display();
+	if !store.set_from(&draft.id, &draft.from, &own)? {
+		return Ok(false);
+	}
+	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "from": own, "was": draft.from })));
+	Ok(true)
 }
 
 /// What is left of a draft's work once Kite holds its newest version: a version written meanwhile (saved after the

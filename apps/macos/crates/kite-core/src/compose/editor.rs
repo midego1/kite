@@ -3,8 +3,9 @@
 //! reaching out: a Content-Security-Policy that loads nothing from anywhere (`default-src 'none'`), runs only the
 //! editor's own script (by its nonce, so a script or an `on…` attribute in a quoted message never runs) and shows
 //! only `data:` images. The app's WKWebView adds its rule list that blocks every network load and lets no navigation
-//! through. The draft goes in as JSON and is put in place by the script (`innerHTML` of the editor block), so a
-//! quoted message that closes a tag early stays inside the editor.
+//! through. The draft goes in as JSON; the script parses it in an inert document (`DOMParser`: nothing in it runs
+//! or loads) and builds the editor's content again element by element from the web's allowlist of tags, attributes
+//! and styles, so a quoted message can neither run anything nor close the editor block early.
 
 use serde_json::Value;
 

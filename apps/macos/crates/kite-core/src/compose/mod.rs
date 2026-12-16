@@ -7,8 +7,10 @@
 //!   seconds after the last change ([`SAVE_AFTER_MS`]).
 //! - **Saving on Kite.** JMAP mail cannot be changed, so each save replaces the draft: one request asks for the drafts
 //!   with this draft's own Message-ID and creates the new version ([`sync::replace_request`]); only once that version
-//!   exists does a second destroy the ones before ([`sync::tidy_request`]), so a refused save loses nothing. A save whose answer was lost leaves its copy behind only until the next save, which replaces it too, so Kite never
-//!   keeps two copies of one draft. A draft opened from Drafts is a new local draft that replaces that message.
+//!   exists does a second destroy the ones before ([`sync::tidy_request`]), so a refused save loses nothing. A save
+//!   whose answer was lost leaves its copy behind only until the next save, which replaces it too, so Kite never
+//!   keeps two copies of one draft. (A local draft can also take over a message of Kite's Drafts, which its first
+//!   save replaces: [`store::DraftStore::insert`] with `replaces`. Nothing in the app opens one that way yet.)
 //! - **Replies and forwards** start from the web's rules ([`reply`]): the subject, who it goes to, the threading
 //!   headers and the quote. The headers of the message answered (its Message-ID, References and Cc) are read from Kite
 //!   before the first save, since the cache does not keep them.

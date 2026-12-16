@@ -408,6 +408,14 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 	}
 });
 
+/** The only searches the display-name check may plan on contacts (migrations 0121 and 0122). */
+const PLANNED = [
+	"SEARCH contacts USING INDEX contacts_trusted_name_key_idx (user_id=? AND <expr>=?)",
+	"SEARCH contacts USING INDEX contacts_trusted_keyed_name_idx (user_id=? AND name_key=?)",
+	"SEARCH contacts USING INDEX contacts_trusted_unkeyed_name_idx (user_id=?)",
+	"SEARCH contacts USING INDEX contacts_trusted_email_idx (user_id=? AND <expr>=?)",
+];
+
 test("the display-name check keys irregular names once, then reads only the contacts that can match", async (t) => {
 	const { env, app, call, insert, database } = await fixture(t);
 	const contact = database.db.prepare(
@@ -462,13 +470,26 @@ test("the display-name check keys irregular names once, then reads only the cont
 		};
 		const result = await call(app("owner"), "Email/get", { ids, properties: ["from", "kite:authWarning"] });
 		database.prepare = prepare;
+		// Each contacts lookup searches exactly the index meant for it, keyed as shown. Every such index is partial on
+		// exactly the rest of its lookup's WHERE, so the rows a search examines are the rows it returns: counting the
+		// returned rows counts the examined ones.
 		for (const { sql, params } of reads) {
 			const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
-			assert.ok(!plan.some((step) => /SCAN contacts\b/.test(step.detail)), `${sql}\n${JSON.stringify(plan)}`);
+			const searches = plan.map((step) => step.detail).filter((detail) => /\bcontacts\b/.test(detail));
+			assert.ok(searches.length > 0, sql);
+			for (const search of searches) assert.ok(PLANNED.includes(search), `${search}\n${sql}`);
 		}
 		const answers = new Map(result.list.map((email) => [email.id, email["kite:authWarning"]?.spoofedContact ?? null]));
 		return { rows: reads.reduce((sum, entry) => sum + entry.rows, 0), statements: reads.length, answers };
 	};
+	/** What the unkeyed arm's index holds for the owner: the rows that arm examines. */
+	const unkeyedIndexed = () =>
+		database.db
+			.prepare(
+				`SELECT count(*) AS n FROM contacts INDEXED BY contacts_trusted_unkeyed_name_idx WHERE user_id = 'owner'
+					AND name_key IS NULL AND display_name IS NOT NULL AND source <> 'inbound' AND display_name GLOB '*[^ -~]*'`,
+			)
+			.get().n;
 	/** Every answer is the web reader's. */
 	const sameAsWeb = async (answers) => {
 		for (const [index, id] of ids.entries()) {
@@ -485,9 +506,11 @@ test("the display-name check keys irregular names once, then reads only the cont
 
 	// The first read after the update meets every irregular name unkeyed, reads them once and keys them.
 	assert.equal(unkeyed(), 2004);
+	assert.equal(unkeyedIndexed(), 2004);
 	const first = await read();
 	await sameAsWeb(first.answers);
 	assert.equal(unkeyed(), 0);
+	assert.equal(unkeyedIndexed(), 0, "the unkeyed arm now examines nothing");
 	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-arabic'").get().name_key, "محمد علي");
 
 	// From then on a page reads only the contacts its senders can match, however large the address book.
@@ -503,6 +526,17 @@ test("the display-name check keys irregular names once, then reads only the cont
 	assert.equal(byFrom.get("محمد 0044 <x5@bad.test>"), null, "an address-book name from an inbound-only contact");
 	assert.equal(byFrom.get("王大明 <x7@bad.test>"), null);
 
+	// The same plans whatever statistics the planner has: full ones, and ones from before 0122 (an install whose last
+	// ANALYZE or PRAGMA optimize ran before the update), with which SQLite would otherwise pick another index.
+	database.db.exec("ANALYZE");
+	const analyzed = await read();
+	assert.ok(analyzed.rows <= 8, `${analyzed.rows} contact rows with full statistics`);
+	database.db.exec(`DELETE FROM sqlite_stat1 WHERE idx IN ('contacts_trusted_keyed_name_idx',
+		'contacts_trusted_unkeyed_name_idx', 'contacts_trusted_email_idx'); ANALYZE sqlite_schema;`);
+	const stale = await read();
+	assert.ok(stale.rows <= 8, `${stale.rows} contact rows with statistics from before 0122`);
+	await sameAsWeb(stale.answers);
+
 	// A rename clears the key (trigger), so the renamed contact is read once more and matches its new name only.
 	database.db.prepare("UPDATE contacts SET display_name = '王大明' WHERE id = 'c-cjk'").run();
 	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-cjk'").get().name_key, null);
@@ -514,6 +548,8 @@ test("the display-name check keys irregular names once, then reads only the cont
 		if (!raced && /UPDATE contacts SET name_key/.test(sql)) {
 			raced = true;
 			database.db.prepare("UPDATE contacts SET display_name = '赛跑' WHERE id = 'c-race'").run();
+			// Another writer (a release with another normalisation, say) stored a key meanwhile: the first key stays.
+			database.db.prepare("UPDATE contacts SET name_key = 'stored meanwhile' WHERE id = 'c-cjk'").run();
 		}
 		return prepare(sql);
 	};
@@ -527,8 +563,10 @@ test("the display-name check keys irregular names once, then reads only the cont
 			.all()
 			.map((row) => [row.id, row.name_key]),
 	);
-	assert.deepEqual(keys, { "c-cjk": "王大明", "c-race": null });
+	assert.deepEqual(keys, { "c-cjk": "stored meanwhile", "c-race": null });
+	database.db.prepare("UPDATE contacts SET name_key = NULL WHERE id = 'c-cjk'").run();
 	await sameAsWeb((await read()).answers);
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-cjk'").get().name_key, "王大明");
 	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-race'").get().name_key, "赛跑");
 });
 

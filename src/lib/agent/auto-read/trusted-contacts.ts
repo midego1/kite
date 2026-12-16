@@ -92,19 +92,22 @@ const COLUMNS = "id, email, display_name AS displayName, source";
 /**
  * The owner's trusted named contacts whose name normalises like one of `names` (with `keys`, their ASCII name keys),
  * plus those whose irregular name has no stored key yet, which `keyContacts` then keys. Read through the partial
- * indexes of 0121 and 0122 only: once every irregular name is keyed, only contacts that can match are read.
+ * indexes of 0121 and 0122 only: once every irregular name is keyed, only contacts that can match are read. Each arm
+ * names its index (`INDEXED BY`, safe because the arms run only once 0122 is in): without planner statistics, or with
+ * statistics from before 0122, SQLite would otherwise take `contacts_trusted_email_idx` or 0121's irregular-name index
+ * for the unkeyed arm and walk every trusted (or every irregular) contact of the owner on every request.
  */
 async function namedCandidates(env: CloudflareEnv, ownerUserId: string, names: string[], keys: string[]) {
 	if (!nameKeyMissing(env)) {
 		try {
 			return await rows(
 				env,
-				`SELECT ${COLUMNS}, name_key AS nameKey FROM contacts WHERE ${TRUSTED_NAMED_SQL}
-					AND ${NAME_KEY_SQL} IN (SELECT value FROM json_each(?))
-				UNION ALL SELECT ${COLUMNS}, name_key AS nameKey FROM contacts WHERE ${TRUSTED_NAMED_SQL} AND name_key IS NOT NULL
-					AND name_key IN (SELECT value FROM json_each(?))
-				UNION ALL SELECT ${COLUMNS}, NULL AS nameKey FROM contacts WHERE ${TRUSTED_NAMED_SQL} AND name_key IS NULL
-					AND ${IRREGULAR_NAME_SQL}`,
+				`SELECT ${COLUMNS}, name_key AS nameKey FROM contacts INDEXED BY contacts_trusted_name_key_idx
+					WHERE ${TRUSTED_NAMED_SQL} AND ${NAME_KEY_SQL} IN (SELECT value FROM json_each(?))
+				UNION ALL SELECT ${COLUMNS}, name_key AS nameKey FROM contacts INDEXED BY contacts_trusted_keyed_name_idx
+					WHERE ${TRUSTED_NAMED_SQL} AND name_key IS NOT NULL AND name_key IN (SELECT value FROM json_each(?))
+				UNION ALL SELECT ${COLUMNS}, NULL AS nameKey FROM contacts INDEXED BY contacts_trusted_unkeyed_name_idx
+					WHERE ${TRUSTED_NAMED_SQL} AND name_key IS NULL AND ${IRREGULAR_NAME_SQL}`,
 				ownerUserId,
 				JSON.stringify(keys),
 				ownerUserId,

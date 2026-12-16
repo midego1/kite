@@ -773,22 +773,22 @@ fn a_failed_upload_is_ended_on_the_server_then_or_when_cleared() {
 	assert_eq!(world.drive.lock().unwrap().deletes, ["drv1"]);
 }
 
-/// Two folders side by side whose names become the same safe name ("Notes" and "Notes" with a hidden character) stay
-/// two Drive folders, each with its own files.
+/// Folders side by side whose names become the same safe name ("Notes" and "Notes" with a hidden character, "a:b"
+/// and "a_b") stay apart in Drive, each with its own files. (Names that differ only in case are one folder on a Mac.)
 #[test]
 fn folders_whose_names_clean_up_alike_stay_apart() {
 	let scratch = Scratch::new("plan-alike");
 	let top = scratch.0.join("Top");
-	for (folder, file) in [("Notes", "a.txt"), ("Notes\u{200B}", "b.txt"), ("notes", "c.txt")] {
+	for (folder, file) in [("Notes", "a.txt"), ("Notes\u{200B}", "b.txt"), ("a:b", "c.txt"), ("a_b", "d.txt")] {
 		std::fs::create_dir_all(top.join(folder)).unwrap();
 		std::fs::write(top.join(folder).join(file), b"x").unwrap();
 	}
 	let rows = plan(&[top], None, "b", 0).unwrap();
 	let paths: Vec<(Kind, String)> = rows.iter().map(|row| (row.kind, row.path())).collect();
 	let folders: Vec<&String> = paths.iter().filter(|(kind, _)| *kind == Kind::Folder).map(|(_, path)| path).collect();
-	assert_eq!(folders.len(), 4, "{paths:?}");
+	assert_eq!(folders.len(), 5, "{paths:?}");
 	let unique: std::collections::HashSet<String> = folders.iter().map(|path| path.to_lowercase()).collect();
-	assert_eq!(unique.len(), 4, "every folder has a path of its own: {paths:?}");
+	assert_eq!(unique.len(), 5, "every folder has a path of its own: {paths:?}");
 	// Each file stays in the folder it was in.
 	for file in rows.iter().filter(|row| row.kind == Kind::File) {
 		let parent = rows.iter().find(|row| row.kind == Kind::Folder && row.path() == file.folder).unwrap();

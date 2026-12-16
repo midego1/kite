@@ -164,10 +164,12 @@ fn reader_open(cx: &App) -> bool {
 	mail(cx).is_some_and(|state| state.reader_open)
 }
 
-/// The message a reply or forward answers: the open conversation's last one.
+/// The message a reply or forward answers: the open conversation's last one, once its body is here (its quote is
+/// never the preview).
 fn answered(cx: &App) -> Option<String> {
 	let mail = crate::mail::active(cx)?;
-	mail.read(cx).reader.as_ref()?.messages.last().map(|message| message.id.clone())
+	let last = mail.read(cx).reader.as_ref()?.messages.last()?;
+	last.body_fetched.then(|| last.id.clone())
 }
 
 /// A conversation is open and the account can write.

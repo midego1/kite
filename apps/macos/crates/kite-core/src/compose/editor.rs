@@ -3,8 +3,9 @@
 //! reaching out: a Content-Security-Policy that loads nothing from anywhere (`default-src 'none'`), runs only the
 //! editor's own script (by its nonce, so a script or an `on…` attribute in a quoted message never runs) and shows
 //! only `data:` images. The app's WKWebView adds its rule list that blocks every network load and lets no navigation
-//! through. The draft goes in as JSON and is put in place by the script (`innerHTML` of the editor block), so a
-//! quoted message that closes a tag early stays inside the editor.
+//! through. The draft goes in as JSON; the script parses it in an inert document (`DOMParser`: nothing in it runs
+//! or loads) and builds the editor's content again element by element from the web's allowlist of tags, attributes
+//! and styles, so a quoted message can neither run anything nor close the editor block early.
 
 use serde_json::Value;
 
@@ -98,6 +99,8 @@ pub enum EditorMessage {
 	Ready { html: String, text: String },
 	/// The body changed.
 	Input { html: String, text: String },
+	/// The body as it is, in answer to [`flush_script`] with `token`.
+	Flushed { token: u64, html: String, text: String },
 	/// A typed key: milliseconds to the change in the page, and to the next frame drawn (None: no frame came).
 	Latency { handled: f64, frame: Option<f64> },
 }
@@ -110,6 +113,11 @@ impl EditorMessage {
 		match value.get("type")?.as_str()? {
 			"ready" => Some(EditorMessage::Ready { html: text("html")?, text: text("text")? }),
 			"input" => Some(EditorMessage::Input { html: text("html")?, text: text("text")? }),
+			"flushed" => Some(EditorMessage::Flushed {
+				token: value.get("token")?.as_u64()?,
+				html: text("html")?,
+				text: text("text")?,
+			}),
 			"latency" => {
 				let handled = value.get("handled")?.as_f64().filter(|ms| ms.is_finite() && *ms >= 0.)?;
 				let frame = value.get("frame").and_then(Value::as_f64).filter(|ms| ms.is_finite() && *ms >= 0.);
@@ -161,8 +169,18 @@ pub fn link_address(typed: &str) -> Option<String> {
 		return None;
 	}
 	let lower = typed.to_ascii_lowercase();
-	if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:") {
-		return Some(typed.to_string());
+	if let Some(rest) = ["https://", "http://"].iter().find_map(|scheme| lower.strip_prefix(scheme)) {
+		// A web address needs a host: `https://` alone is refused by the editor, so the field stays open.
+		let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+		let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+		let name = host
+			.rsplit_once(':')
+			.map_or(host, |(name, port)| if port.chars().all(|c| c.is_ascii_digit()) { name } else { host });
+		return (!name.is_empty() && !name.contains(':')).then(|| typed.to_string());
+	}
+	if let Some(rest) = lower.strip_prefix("mailto:") {
+		let address = rest.split('?').next().unwrap_or_default();
+		return super::is_address(address).then(|| typed.to_string());
 	}
 	if lower.contains(':') && !lower.contains('.') {
 		return None;
@@ -178,6 +196,12 @@ pub fn link_address(typed: &str) -> Option<String> {
 
 /// The script that hands the editor's contents back at once (before a window closes).
 pub const FLUSH: &str = "window.kite && window.kite.flush();";
+
+/// The script that asks for the body at once, answered with [`EditorMessage::Flushed`] carrying `token`: a change
+/// handed over before it (an older [`EditorMessage::Input`]) is not that answer.
+pub fn flush_script(token: u64) -> String {
+	format!("window.kite && window.kite.flushed({token});")
+}
 /// The script that puts the caret in the editor.
 pub const FOCUS: &str = "window.kite && window.kite.focus();";
 
@@ -245,6 +269,12 @@ mod tests {
 		);
 		assert_eq!(EditorMessage::parse(r#"{"type":"latency","handled":-1}"#), None);
 		assert_eq!(EditorMessage::parse(r#"{"type":"input","html":3}"#), None);
+		assert_eq!(
+			EditorMessage::parse(r#"{"type":"flushed","token":3,"html":"<p>a</p>","text":"a"}"#),
+			Some(EditorMessage::Flushed { token: 3, html: "<p>a</p>".into(), text: "a".into() })
+		);
+		assert_eq!(EditorMessage::parse(r#"{"type":"flushed","html":"<p>a</p>","text":"a"}"#), None);
+		assert_eq!(flush_script(3), "window.kite && window.kite.flushed(3);");
 		assert_eq!(EditorMessage::parse(r#"{"type":"other"}"#), None);
 		assert_eq!(EditorMessage::parse("not json"), None);
 	}
@@ -269,6 +299,14 @@ mod tests {
 		assert_eq!(link_address("file:///etc/passwd"), None);
 		assert_eq!(link_address("two words.com"), None);
 		assert_eq!(link_address("localhost"), None);
+		assert_eq!(link_address("https://"), None);
+		assert_eq!(link_address("http:///path"), None);
+		assert_eq!(link_address("mailto:"), None);
+		assert_eq!(link_address("https://example.com:8443/x").as_deref(), Some("https://example.com:8443/x"));
+		assert_eq!(
+			link_address("mailto:sam@sender.test?subject=Hi").as_deref(),
+			Some("mailto:sam@sender.test?subject=Hi")
+		);
 		assert_eq!(link_address(""), None);
 	}
 }

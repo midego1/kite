@@ -2,9 +2,13 @@
 //! signed in with the app token as a Bearer. It carries no data, only word that something changed, which it passes
 //! to the sync engine as commands:
 //! - `module_changed` for a module the app syncs (the calendar, Drive): that module's task checks it now;
-//! - `new_message`, and `revision` when the hub says the mail changed: a mail sync now (the 60-second poll stays,
-//!   until phase 3 lets the socket replace it);
-//! - while it is open, each module task is told it is live (`{"live": true}`), so it can poll less.
+//! - `new_message`, with the id of the message delivered: mail's changes are read now and the message is told once it
+//!   is here ([`SyncCommand::NewMessage`]), as the web tells exactly the messages this word announces;
+//! - `agent_draft`, and `revision` when the hub says the mail changed (its 15-second watch while an app is
+//!   connected): mail's changes are read now ([`SyncCommand::MailChanged`]);
+//! - whether it is open ([`SyncCommand::Live`]): while it is, mail is not polled at all (PLAN.md 2.3, step 4), and
+//!   when it opens the engine reads mail's changes once, since nothing was announced while it was closed; each module
+//!   task is told the same (`{"live": true}`), so it can poll less.
 //!
 //! It runs on a thread of its own and keeps trying: a lost connection is made again after 2 s, doubling to 5
 //! minutes. Every 25 s it sends the hub's keep-alive `ping` (answered `pong`); 70 s without a word from the hub
@@ -99,14 +103,19 @@ pub fn commands_for(text: &str) -> Vec<SyncCommand> {
 			.find(|module| message["moduleId"].as_str() == Some(**module))
 			.map(|module| vec![SyncCommand::Domain { domain: module, command: json!({ "refresh": true }) }])
 			.unwrap_or_default(),
-		Some("new_message") => vec![SyncCommand::SyncNow],
-		Some("revision") if message["changed"].as_bool() == Some(true) => vec![SyncCommand::SyncNow],
+		Some("new_message") => match message["messageId"].as_str() {
+			Some(id) if !id.is_empty() => vec![SyncCommand::NewMessage(id.to_string())],
+			_ => vec![SyncCommand::MailChanged],
+		},
+		Some("agent_draft") => vec![SyncCommand::MailChanged],
+		Some("revision") if message["changed"].as_bool() == Some(true) => vec![SyncCommand::MailChanged],
 		_ => Vec::new(),
 	}
 }
 
-/// Tells every module task whether the socket is open.
+/// Tells mail and every module task whether the socket is open.
 fn tell_live(commands: &Sender<SyncCommand>, live: bool) {
+	let _ = commands.send(SyncCommand::Live(live));
 	for module in MODULES {
 		let _ = commands.send(SyncCommand::Domain { domain: module, command: json!({ "live": live }) });
 	}
@@ -355,8 +364,16 @@ mod tests {
 		let drive = SyncCommand::Domain { domain: crate::drive::NAME, command: json!({ "refresh": true }) };
 		assert_eq!(commands_for(r#"{"type":"module_changed","moduleId":"drive"}"#), vec![drive]);
 		assert!(commands_for(r#"{"type":"module_changed","moduleId":"finance"}"#).is_empty());
-		assert_eq!(commands_for(r#"{"type":"new_message","mailboxId":"m"}"#), vec![SyncCommand::SyncNow]);
-		assert_eq!(commands_for(r#"{"type":"revision","revision":"r","changed":true}"#), vec![SyncCommand::SyncNow]);
+		assert_eq!(
+			commands_for(r#"{"type":"new_message","messageId":"msg-1","mailboxId":"m","subject":"Hi"}"#),
+			vec![SyncCommand::NewMessage("msg-1".into())]
+		);
+		assert_eq!(commands_for(r#"{"type":"new_message","mailboxId":"m"}"#), vec![SyncCommand::MailChanged]);
+		assert_eq!(commands_for(r#"{"type":"agent_draft","mailboxId":"m"}"#), vec![SyncCommand::MailChanged]);
+		assert_eq!(
+			commands_for(r#"{"type":"revision","revision":"r","changed":true}"#),
+			vec![SyncCommand::MailChanged]
+		);
 		assert!(commands_for(r#"{"type":"revision","revision":"r","changed":false}"#).is_empty());
 		assert!(commands_for("pong").is_empty());
 	}
@@ -398,20 +415,109 @@ mod tests {
 		let (sender, receiver) = mpsc::channel();
 		let credentials = Arc::new(Tokens(Mutex::new(vec!["old".into(), "new".into()])));
 		let realtime = Realtime::spawn(&format!("http://127.0.0.1:{port}"), credentials, sender).unwrap();
-		// Each module hears that the socket opened and closed; the calendar's own change too.
-		let mut got = Vec::new();
-		let mut drive = Vec::new();
-		while got.len() < 3 || drive.len() < 2 {
+		// Mail and each module hear that the socket opened and closed; the calendar's own change, and the assistant's
+		// draft for mail, too.
+		let (mut mail, mut calendar, mut drive) = (Vec::new(), Vec::new(), Vec::new());
+		while mail.len() < 3 || calendar.len() < 3 || drive.len() < 2 {
 			match receiver.recv_timeout(Duration::from_secs(10)).expect("a command") {
 				SyncCommand::Domain { domain: "drive", command } => drive.push(command),
-				command => got.push(command),
+				SyncCommand::Domain { domain: "calendar", command } => calendar.push(command),
+				command => mail.push(command),
 			}
 		}
-		assert_eq!(drive, vec![json!({ "live": true }), json!({ "live": false })]);
 		realtime.stop();
-		assert_eq!(got[0], SyncCommand::Domain { domain: "calendar", command: json!({ "live": true }) });
-		assert_eq!(got[1], SyncCommand::Domain { domain: "calendar", command: json!({ "refresh": true }) });
-		assert_eq!(got[2], SyncCommand::Domain { domain: "calendar", command: json!({ "live": false }) });
+		assert_eq!(mail, [SyncCommand::Live(true), SyncCommand::MailChanged, SyncCommand::Live(false)]);
+		assert_eq!(drive, vec![json!({ "live": true }), json!({ "live": false })]);
+		assert_eq!(calendar, vec![json!({ "live": true }), json!({ "refresh": true }), json!({ "live": false })]);
 		assert_eq!(hub.join().unwrap(), vec!["Bearer old".to_string(), "Bearer new".to_string()]);
+	}
+
+	/// The hub drops the socket after new mail; it comes back by itself after [`FIRST_RETRY`], and mail hears it close
+	/// and open again (the engine reads mail's changes when it opens, so whatever came in between is not missed).
+	#[test]
+	fn a_dropped_socket_comes_back_and_says_so() {
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let hub = std::thread::spawn(move || {
+			for (round, stream) in listener.incoming().take(2).enumerate() {
+				let mut socket = tungstenite::accept(stream.unwrap()).unwrap();
+				let word = if round == 0 {
+					r#"{"type":"new_message","mailboxId":"m"}"#
+				} else {
+					r#"{"type":"revision","revision":"r2","changed":true}"#
+				};
+				socket.send(Message::text(word)).unwrap();
+				if round == 0 {
+					// Dropped without a close: the client finds the connection gone.
+					drop(socket);
+				} else {
+					socket.close(None).ok();
+					while socket.read().is_ok() {}
+				}
+			}
+		});
+		let (sender, receiver) = mpsc::channel();
+		let credentials = Arc::new(Tokens(Mutex::new(vec!["t".into()])));
+		let realtime = Realtime::spawn(&format!("http://127.0.0.1:{port}"), credentials, sender).unwrap();
+		let mut mail = Vec::new();
+		let mut refreshed = 0;
+		while mail.len() < 6 {
+			match receiver.recv_timeout(Duration::from_secs(10)).expect("a command") {
+				SyncCommand::Domain { command, .. } => refreshed += usize::from(command == json!({ "refresh": true })),
+				command => mail.push(command),
+			}
+		}
+		realtime.stop();
+		hub.join().unwrap();
+		assert_eq!(
+			mail,
+			[
+				SyncCommand::Live(true),
+				SyncCommand::MailChanged,
+				SyncCommand::Live(false),
+				SyncCommand::Live(true),
+				SyncCommand::MailChanged,
+				SyncCommand::Live(false),
+			]
+		);
+		assert_eq!(refreshed, MODULES.len(), "each module checks once on coming back, not on the first open");
+	}
+
+	/// A revoked sign-in: the hub refuses the token and so does the sign-in's refresh. The socket gives up for good
+	/// and never says it is open, so mail goes on polling and the engine's own request reports the sign-out.
+	#[test]
+	fn a_revoked_sign_in_stops_the_socket() {
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let hub = std::thread::spawn(move || {
+			let stream = listener.incoming().next().unwrap().unwrap();
+			let callback = |_: &tungstenite::handshake::server::Request,
+			                _: tungstenite::handshake::server::Response| {
+				Err(tungstenite::http::Response::builder().status(401).body(None).unwrap())
+			};
+			let _ = tungstenite::accept_hdr(stream, callback);
+		});
+		struct Revoked;
+		impl Credentials for Revoked {
+			fn access_token(&self) -> Result<String, AuthError> {
+				Ok("revoked".into())
+			}
+			fn refresh_after_rejection(&self, _: &str) -> Result<String, AuthError> {
+				Err(AuthError::SignedOut("the grant was revoked".into()))
+			}
+			fn scopes(&self) -> Vec<String> {
+				Vec::new()
+			}
+		}
+		let (sender, receiver) = mpsc::channel();
+		let realtime = Realtime::spawn(&format!("http://127.0.0.1:{port}"), Arc::new(Revoked), sender).unwrap();
+		hub.join().unwrap();
+		let started = Instant::now();
+		while !realtime.thread.as_ref().unwrap().is_finished() {
+			assert!(started.elapsed() < Duration::from_secs(10), "the socket kept trying a revoked sign-in");
+			std::thread::sleep(Duration::from_millis(20));
+		}
+		assert!(receiver.try_iter().next().is_none(), "nothing said: it never opened");
+		realtime.stop();
 	}
 }

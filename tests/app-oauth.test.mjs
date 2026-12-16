@@ -681,7 +681,7 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 		// B5: what a request naming it gets, so an app can tell this server from one before.
 		mail: {
 			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
-			mailboxProperties: ["kite:color"],
+			mailboxProperties: ["kite:color", "kite:unreadEmails", "kite:totalEmails"],
 			emailQueryFilters: ["kite:screening"],
 		},
 		compose,
@@ -979,20 +979,48 @@ test("the app's compose facts: the user's undo delay within the web's choices an
 });
 
 test("a draft's headers: one Message-ID kept with its angle brackets, the first In-Reply-To id, every References id", () => {
+	const app = { strict: true };
 	const none = { messageId: null, inReplyTo: null, references: [] };
-	assert.deepEqual(m.draftHeaders({}), none);
-	assert.deepEqual(m.draftHeaders({ messageId: null, inReplyTo: "a@b", references: "c@d" }), none);
-	assert.deepEqual(m.draftHeaders({ messageId: [] }), none);
-	assert.deepEqual(m.draftHeaders({ messageId: ["abc.1@kite.local"] }).messageId, "<abc.1@kite.local>");
-	assert.deepEqual(m.draftHeaders({ messageId: [" <abc.1@kite.local> "] }).messageId, "<abc.1@kite.local>");
-	assert.deepEqual(m.draftHeaders({ inReplyTo: ["", "a@b", "c@d"], references: ["r1@x", 2, "", "r2@x"] }), {
+	assert.deepEqual(m.draftHeaders({}, app), none);
+	assert.deepEqual(m.draftHeaders({ messageId: null, inReplyTo: "a@b", references: "c@d" }, app), none);
+	assert.deepEqual(m.draftHeaders({ messageId: [] }, app), none);
+	assert.deepEqual(m.draftHeaders({ messageId: ["abc.1@kite.local"] }, app).messageId, "<abc.1@kite.local>");
+	assert.deepEqual(m.draftHeaders({ messageId: [" <abc.1@kite.local> "] }, app).messageId, "<abc.1@kite.local>");
+	assert.deepEqual(
+		m.draftHeaders({ messageId: ["a!#$%&'*+/=?^_`{|}~-.1@x[1]"] }, app).messageId,
+		"<a!#$%&'*+/=?^_`{|}~-.1@x[1]>",
+	);
+	assert.deepEqual(m.draftHeaders({ inReplyTo: ["", "a@b", "c@d"], references: ["r1@x", 2, "", "r2@x"] }, app), {
 		messageId: null,
 		inReplyTo: "a@b",
 		references: ["r1@x", "r2@x"],
 	});
-	for (const bad of ["abc", ["a@b", "c@d"], [1], ["no-at"], ["a b@c"], ["<a@b"], [`${"x".repeat(250)}@b`]])
-		assert.deepEqual(m.draftHeaders({ messageId: bad }), {
-			error: { type: "invalidProperties", properties: ["messageId"] },
+	const bad = [
+		"abc",
+		["a@b", "c@d"],
+		[1],
+		["no-at"],
+		["a b@c"],
+		["<a@b"],
+		[`${"x".repeat(250)}@b`],
+		["a\u0001b@c"],
+		["a@b\u007f"],
+		["caf\u00e9@kite.local"],
+		["a@b\u200b"],
+		["a@b@c"],
+	];
+	for (const value of bad)
+		assert.deepEqual(
+			m.draftHeaders({ messageId: value }, app),
+			{ error: { type: "invalidProperties", properties: ["messageId"] } },
+			JSON.stringify(value),
+		);
+	// Any other client keeps what it had before Kite read the property: an id that fails is ignored.
+	for (const value of bad)
+		assert.deepEqual(m.draftHeaders({ messageId: value, inReplyTo: ["a@b"] }, { strict: false }), {
+			messageId: null,
+			inReplyTo: "a@b",
+			references: [],
 		});
 });
 
@@ -1083,6 +1111,22 @@ test("JMAP compose for the app: its session says what the composer follows, a dr
 		type: "invalidProperties",
 		properties: ["messageId"],
 	});
+	// A JMAP client that is not the app (an API key here) gets its draft saved as before, without the id.
+	const API_KEY = "ep_composeaskey";
+	database.db
+		.prepare(
+			"INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('key-1', 'user-1', 'Key', ?, ?, '[\"jmap\"]', 1)",
+		)
+		.run(API_KEY.slice(0, 12), bcrypt.hashSync(API_KEY, 4));
+	const kept = await (
+		await jmap(env, API_KEY, [["Email/set", { create: { d: draft("Other client", { messageId: ["nope"] }) } }, "0"]])
+	).json();
+	const keptId = kept.methodResponses[0][1].created?.d?.id;
+	assert.ok(keptId, JSON.stringify(kept.methodResponses[0][1]));
+	assert.equal(
+		database.db.prepare("SELECT provider_message_id FROM messages WHERE id = ?").get(keptId).provider_message_id,
+		null,
+	);
 });
 
 test("JMAP compose for the app: a listed recipient is refused until the app confirms it, and the app may read the list", async (t) => {

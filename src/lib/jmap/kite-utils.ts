@@ -16,7 +16,9 @@ export const KITE_EMAIL_PROPERTIES = [
 	"kite:snoozedUntil",
 	"kite:noteCount",
 ] as const;
-export const KITE_MAILBOX_PROPERTIES = ["kite:color"] as const;
+export const KITE_MAILBOX_PROPERTIES = ["kite:color", "kite:unreadEmails", "kite:totalEmails"] as const;
+/** The Kite Mailbox properties that are counts: a mail change may change them (Mailbox/changes' `updatedProperties`). */
+export const KITE_MAILBOX_COUNT_PROPERTIES = ["kite:unreadEmails", "kite:totalEmails"] as const;
 const KITE_EMAIL_FILTERS = ["kite:screening"] as const;
 
 export type KiteEmailProperty = (typeof KITE_EMAIL_PROPERTIES)[number];

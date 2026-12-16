@@ -204,10 +204,15 @@ async fn opened_composer(
 	.await
 }
 
-/// The draft kept on this Mac, read from `drafts.sqlite` as the writer left it.
-fn kept_draft(cx: &mut AsyncWindowContext, id: &str) -> Option<kite_core::compose::Draft> {
-	let path = cx.update(|_, cx| crate::composer::host(cx).map(|host| host.drafts)).ok()??;
-	kite_core::compose::store::DraftStore::open(&path).ok()?.get(id).ok()?
+/// The draft kept on this Mac, read from `drafts.sqlite` as the writer left it (None: there is no such row; an
+/// error: the drafts could not be read, which proves nothing).
+fn kept_draft(cx: &mut AsyncWindowContext, id: &str) -> Result<Option<kite_core::compose::Draft>, String> {
+	let path = cx
+		.update(|_, cx| crate::composer::host(cx).map(|host| host.drafts))
+		.map_err(|e| e.to_string())?
+		.ok_or("no account to read the drafts of")?;
+	let store = kite_core::compose::store::DraftStore::open(&path).map_err(|error| error.to_string())?;
+	store.get(id).map_err(|error| error.to_string())
 }
 
 /// Writing: New Message opens a composer whose editor takes typed keys (macOS), the text reaches the draft kept on
@@ -281,7 +286,7 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	wait_for(shell, cx, "Send holding the message", |_, _, cx| composer.read(cx).is_sending().then_some(())).await?;
 	let mut waiting = None;
 	for _ in 0..200 {
-		waiting = kept_draft(cx, &id);
+		waiting = kept_draft(cx, &id)?;
 		if waiting.as_ref().is_some_and(|draft| draft.sending == kite_core::compose::Sending::Waiting) {
 			break;
 		}
@@ -293,7 +298,7 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	cx.update(|_, cx| composer.update(cx, |composer, cx| composer.undo_send(cx))).map_err(|e| e.to_string())?;
 	wait_for(shell, cx, "Undo giving the draft back", |_, _, cx| (!composer.read(cx).is_sending()).then_some(()))
 		.await?;
-	let undone = kept_draft(cx, &id);
+	let undone = kept_draft(cx, &id)?;
 	if !undone.as_ref().is_some_and(|draft| draft.sending == kite_core::compose::Sending::No && draft.open) {
 		return Err(format!("the draft after Undo is {undone:?}"));
 	}
@@ -304,7 +309,7 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	.await?;
 	let mut kept = None;
 	for _ in 0..200 {
-		kept = kept_draft(cx, &id);
+		kept = kept_draft(cx, &id)?;
 		if typed.is_empty() || kept.as_ref().is_some_and(|draft| !draft.open && draft.text.contains(typed)) {
 			break;
 		}
@@ -332,6 +337,18 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	if !subject.starts_with("Re: ") || !quoted {
 		return Err(format!("the reply's subject is \"{subject}\", quoted {quoted}"));
 	}
+	// Kept first, so its deletion below is a deletion and not a row that was never written.
+	let mut written = false;
+	for _ in 0..200 {
+		written = kept_draft(cx, &reply_id)?.is_some();
+		if written {
+			break;
+		}
+		cx.background_executor().timer(Duration::from_millis(25)).await;
+	}
+	if !written {
+		return Err("the reply was never kept on this Mac".into());
+	}
 	cx.update(|_, cx| reply.update(cx, |composer, cx| composer.delete_draft(cx))).map_err(|e| e.to_string())?;
 	wait_for(shell, cx, "Delete Draft closing the reply", |_, _, cx| {
 		crate::composer::open_composers(cx).is_empty().then_some(())
@@ -339,7 +356,7 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	.await?;
 	let mut gone = false;
 	for _ in 0..200 {
-		gone = kept_draft(cx, &reply_id).is_none();
+		gone = kept_draft(cx, &reply_id)?.is_none();
 		if gone {
 			break;
 		}
@@ -868,9 +885,20 @@ async fn run_compose_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContex
 			.ok();
 			settle(cx).await;
 			for character in COMPOSER_TEXT.chars() {
-				cx.update(|_, cx| composer.read(cx).type_into_body(&character.to_string())).ok();
+				let sent = cx
+					.update(|_, cx| composer.read(cx).type_into_body(&character.to_string()))
+					.map_err(|e| e.to_string())?;
+				if !sent {
+					return Err(format!("round {round}: the editor is in no window"));
+				}
 				cx.background_executor().timer(KEYSTROKE_GAP).await;
 			}
+			// What was typed reached the draft: else the keys measured nothing.
+			wait_for(shell, cx, "the typed text reaching the draft", |_, _, cx| {
+				composer.read(cx).body_text().contains(COMPOSER_TEXT).then_some(())
+			})
+			.await
+			.map_err(|error| format!("round {round}: {error}"))?;
 		}
 		cx.update(|_, cx| composer.update(cx, |composer, cx| composer.delete_draft(cx))).map_err(|e| e.to_string())?;
 		wait_for(shell, cx, "the composer closing", |_, _, cx| {

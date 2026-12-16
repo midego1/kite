@@ -8,17 +8,24 @@
 //! - **Saving** ([`replace_request`]) is create first: one request finds the drafts on Kite with this draft's
 //!   Message-ID and creates the new version; only once that version exists does a second ([`tidy_request`]) destroy
 //!   what the query found, plus the message of Kite's Drafts the draft took over. (One `Email/set` that created and
-//!   destroyed would run the destroy even when the create is refused, losing the version before.) A destroy that did
-//!   not get through is kept in the action's payload (`tidy`) and made before anything else; a request whose answer
-//!   was lost is simply made again, and whatever it left is found by the next save's query. On a Kite without
-//!   [`crate::jmap::DRAFT_MESSAGE_ID`] the copy last saved is destroyed by its id instead.
+//!   destroyed would run the destroy even when the create is refused, losing the version before.) The copies to
+//!   destroy are written into the draft's row with the new version's id, in one write, and stay there until Kite
+//!   confirms each gone (destroyed, or not found); what it refuses is tried again with the outbox's backoff and at the
+//!   next start. A request whose answer was lost is simply made again, and whatever it left is found by the next
+//!   save's query. On a Kite without [`crate::jmap::DRAFT_MESSAGE_ID`] the copy last saved is destroyed by its id
+//!   instead.
 //! - **Replies.** Before the first save of a reply or forward the headers of the message it answers are read
-//!   ([`reply::HEADER_PROPERTIES`]); a reply all's Cc is filled in then and the composer told
-//!   (`DomainNotice("compose", {"draft", "cc"})`).
+//!   ([`reply::HEADER_PROPERTIES`]); a reply all's Cc is filled in then, only while the draft still has the Cc it
+//!   opened with, and the composer told (`DomainNotice("compose", {"draft", "cc", "opened"})`).
 //! - **Refusals.** A draft Kite refuses keeps its text here; the composer says why (`{"draft", "error"}`), and the save
 //!   is tried again with the outbox's backoff, given up after [`crate::outbox::MAX_ATTEMPTS`] (the next change tries
 //!   again). A request that did not get through backs the task off without counting.
-//! - **Deleting.** A deleted draft that Kite may hold is destroyed there the same way, then forgotten here.
+//!   A reply goes from the address the message answered was sent from; refused as `forbidden` (this user may no
+//!   longer send as it), it takes the mailbox's own address and is saved again at once, and the composer is told
+//!   (`{"draft", "from", "was"}`).
+//! - **Deleting.** A deleted draft that Kite may hold is destroyed there the same way, then forgotten here once Kite
+//!   confirmed every destroy. A create is claimed on the draft's row first ([`DraftStore::attempted`]), so a draft
+//!   deleted before that claim never reaches Kite, and one deleted after it is destroyed there.
 //! - **Sending** ([`super::send`]). A sent draft's action is due when its undo-send delay ends (it is saved at once,
 //!   so Kite holds the version sent). Then the draft is claimed ([`DraftStore::claim_send`], which Undo can no longer
 //!   win) before `EmailSubmission/set` leaves. A request that never reached Kite puts it back to wait; one whose answer
@@ -205,22 +212,37 @@ fn bounced_list(client: &JmapClient) -> Result<Option<Vec<super::Bounced>>, Jmap
 fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, action: &Action) -> Outcome<()> {
 	let id = &action.entity_id;
 	let supports = client.session.capabilities.iter().any(|name| name == DRAFT_MESSAGE_ID);
-	let tidy = pending_tidy(action);
 	if let Some(discarded) = store.discarded(id)? {
-		client.call(destroy_request(&discarded, supports, &tidy))?;
-		store.forget(id)?;
-		context.outbox.done(&[action])?;
+		// A deletion has tries of its own: refusals counted while it was a save do not use them up.
+		let deleting = json!({ "deleting": true });
+		let action = &if action.payload == deleting {
+			action.clone()
+		} else {
+			context.outbox.restart(action, &deleting)?;
+			Action { attempts: 0, payload: deleting, ..action.clone() }
+		};
+		let calls = destroy_request(&discarded, supports);
+		// Nothing to name (a Kite without the Message-ID lookup, whose only create answer was lost): no request can
+		// find that copy, so there is nothing to wait for.
+		if calls.is_empty() || all_gone(&client.call(calls.clone())?, &calls) {
+			store.forget(id)?;
+			context.outbox.done(&[action])?;
+		} else {
+			// Kept: tried again with the outbox's backoff, and at the next start after that.
+			context.outbox.refused(&[action], "Kite did not delete every copy of this draft", context.now)?;
+		}
 		return Ok(());
 	}
+	let tidy = store.tidy(id)?;
 	if !tidy.is_empty() {
-		let replaces = store.replaces(id)?;
-		let answers = client.call(tidy_request(&tidy))?;
-		if judge_tidy(&answers, replaces.as_deref()) {
-			store.replaced(id)?;
-		}
-		context.outbox.replace_payload(action, &json!({}))?;
+		tidy_now(store, client, id, &tidy)?;
 	}
-	let Some(mut draft) = store.get(id)? else {
+	if store.get(id)?.is_some_and(|draft| !draft.resolved) {
+		let Some(mut draft) = store.get(id)? else { return Ok(()) };
+		resolve(store, client, context, &mut draft)?;
+	}
+	// As written now: resolving may have counted a new Cc.
+	let Some(draft) = store.get(id)? else {
 		context.outbox.drop_actions(&[action])?;
 		return Ok(());
 	};
@@ -233,64 +255,56 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 		Sending::Unknown => return verify(store, client, context, action, &draft, supports),
 		Sending::No | Sending::Waiting => {}
 	}
-	if !draft.resolved {
-		resolve(store, client, context, &mut draft)?;
-		// As it is now: resolving may have added a Cc or a forward's files.
-		match store.get(id)? {
-			Some(now) => draft = now,
-			None => {
-				context.outbox.drop_actions(&[action])?;
-				return Ok(());
-			}
-		}
-	}
 	let replaces = store.replaces(id)?;
-	if !draft.unsaved() && replaces.is_none() {
-		if draft.sending == Sending::Waiting {
-			return submit(store, client, context, action, &draft);
-		}
-		context.outbox.done(&[action])?;
+	let takes_over = replaces.is_some() && draft.server_id.is_none();
+	if !draft.unsaved() && !takes_over {
+		return settle(store, client, context, action, id);
+	}
+	if !store.attempted(id)? {
+		// Deleted meanwhile: the next run destroys whatever Kite holds instead.
+		context.outbox.postpone(&[action], "", context.now, 0)?;
 		return Ok(());
 	}
-	let saved = match upload(store, client, &draft)? {
+	let (saved, answers) = match upload(store, client, &draft)? {
 		Uploaded::Ready(files) => {
-			store.attempted(id)?;
 			let answers = client.call(replace_request(&draft, &files, supports))?;
-			judge_save(&answers, files.len())
+			(judge_save(&answers, files.len()), answers)
 		}
-		Uploaded::Refused(reason) => Saved::Refused(reason),
+		Uploaded::Refused(reason) => (Saved::Refused(reason), Vec::new()),
 	};
 	match saved {
 		Saved::Created { server_id, found, complete } => {
-			// A copy without all its files stays on Kite until the next save replaces it, but does not count.
-			store.saved(id, if complete { draft.revision } else { draft.saved_revision }, &server_id)?;
-			let earlier = earlier_copies(&draft, &server_id, found, replaces.as_deref(), supports);
+			// The lookup failed while the create went through: asked again on its own, so copies a lost answer left
+			// are still found (the one saved before is destroyed by its id either way).
+			let found = match found {
+				Some(found) => found,
+				None if supports => lookup_copies(client, &draft).unwrap_or_default(),
+				None => Vec::new(),
+			};
+			let earlier = earlier_copies(&draft, &server_id, found, replaces.as_deref());
+			// The new id and the copies it replaces in one write: a crash after it still destroys them. A copy
+			// without all its files stays on Kite until the next save replaces it, but does not count.
+			store.saved(id, if complete { draft.revision } else { draft.saved_revision }, &server_id, &earlier)?;
+			// Said once it is written, before the copies are tidied: a tidy that fails still leaves it saved.
+			if complete {
+				(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
+			}
 			if !earlier.is_empty() {
-				// Kept until it went through: the next run makes it first.
-				context.outbox.replace_payload(action, &json!({ "tidy": earlier }))?;
-				let answers = client.call(tidy_request(&earlier))?;
-				if judge_tidy(&answers, replaces.as_deref()) {
-					store.replaced(id)?;
-				}
-				context.outbox.replace_payload(action, &json!({}))?;
+				tidy_now(store, client, id, &earlier)?;
 			}
 			if !complete {
 				store.forget_blobs(id)?;
 				return refuse(store, context, action, &draft, LOST_UPLOAD);
 			}
-			if draft.sending == Sending::Waiting {
-				draft.server_id = Some(server_id);
-				draft.saved_revision = draft.revision;
-				return submit(store, client, context, action, &draft);
-			}
-			// Changed while the request was out: the newer version goes after the usual pause.
-			match store.get(id)? {
-				Some(now) if now.unsaved() => {
-					context.outbox.postpone(&[action], "", context.now, save_after())?;
-				}
-				_ => context.outbox.done(&[action])?,
-			}
-			(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
+			settle(store, client, context, action, id)?;
+		}
+		Saved::Refused(_)
+			if draft.sending != Sending::Waiting
+				&& refusal_type(&answers) == Some("forbidden")
+				&& own_from(store, context, &draft)? =>
+		{
+			// Saved again at once, from the mailbox's own address.
+			context.outbox.postpone(&[action], "", context.now, 0)?;
 		}
 		Saved::Refused(reason) => refuse(store, context, action, &draft, &reason)?,
 	}
@@ -463,6 +477,66 @@ fn send_failed(
 	Ok(())
 }
 
+/// The type of the SetError (or method error) a save was refused with.
+pub fn refusal_type(answers: &[Answer]) -> Option<&str> {
+	let set = answers.iter().find(|answer| answer.id == "s")?;
+	let error = if set.name == "error" { &set.args } else { set.args.pointer("/notCreated/d")? };
+	error.get("type").and_then(Value::as_str)
+}
+
+/// Kite refused the draft as `forbidden`: when its From is not the mailbox's own address (a reply goes from the
+/// address the message answered was sent from, which Kite may no longer let this user send as), it takes the
+/// mailbox's address instead, and the composer is told. Answers whether it did.
+fn own_from(store: &DraftStore, context: &DomainContext<'_>, draft: &Draft) -> Outcome<bool> {
+	use rusqlite::OptionalExtension as _;
+	let mailbox: Option<(String, String)> = context
+		.db
+		.query_row("SELECT name, address FROM mailbox WHERE id = ?1", [&draft.mailbox_id], |row| {
+			Ok((row.get(0)?, row.get(1)?))
+		})
+		.optional()?;
+	let Some((name, address)) = mailbox else { return Ok(false) };
+	if address.is_empty() || crate::compose::address_of(&draft.from).eq_ignore_ascii_case(&address) {
+		return Ok(false);
+	}
+	let own = crate::compose::Address { name: name.trim().to_string(), email: address }.display();
+	if !store.set_from(&draft.id, &draft.from, &own)? {
+		return Ok(false);
+	}
+	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "from": own, "was": draft.from })));
+	Ok(true)
+}
+
+/// What is left of a draft's work once Kite holds its newest version: a version written meanwhile (saved after the
+/// usual pause), a delete meanwhile (made now), earlier copies Kite did not confirm gone (tried again with the
+/// outbox's backoff), or nothing.
+fn settle(
+	store: &DraftStore,
+	client: &JmapClient,
+	context: &DomainContext<'_>,
+	action: &Action,
+	id: &str,
+) -> Outcome<()> {
+	match store.get(id)? {
+		Some(now) if now.unsaved() => context.outbox.postpone(&[action], "", context.now, save_after())?,
+		None if store.discarded(id)?.is_some() => context.outbox.postpone(&[action], "", context.now, 0)?,
+		_ if !store.tidy(id)?.is_empty() => {
+			context.outbox.refused(&[action], "Kite kept an earlier copy of this draft", context.now)?;
+		}
+		// Only now: the check after a lost send answer looks for the draft's copies in Drafts.
+		Some(now) if now.sending == Sending::Waiting => return submit(store, client, context, action, &now),
+		_ => context.outbox.done(&[action])?,
+	}
+	Ok(())
+}
+
+/// Destroys `ids` (earlier copies) on Kite; what it does not confirm gone stays in the draft's row.
+fn tidy_now(store: &DraftStore, client: &JmapClient, id: &str, ids: &[String]) -> Outcome<()> {
+	let answers = client.call(tidy_request(ids))?;
+	store.tidied(id, ids, &still_there(&answers, ids))?;
+	Ok(())
+}
+
 /// Reads the headers of the message a reply or forward answers, and fills them in.
 fn resolve(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, draft: &mut Draft) -> Outcome<()> {
 	let Some(parent_id) = draft.parent_id.clone() else {
@@ -490,9 +564,16 @@ fn resolve(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>,
 	let own = reply::own_addresses(context.db)?;
 	let parent = reply::load_parent(context.db, &parent_id)?.map(|(parent, _, _)| parent).unwrap_or_default();
 	let cc = reply::resolve(draft, &parent, &headers, &own);
-	store.resolve(&draft.id, draft.in_reply_to.as_deref(), &draft.references, cc.as_deref(), &files)?;
-	if let Some(cc) = cc {
-		(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "cc": cc })));
+	let applied = store.resolve(
+		&draft.id,
+		draft.in_reply_to.as_deref(),
+		&draft.references,
+		cc.as_ref().map(|cc| (cc.cc.as_str(), cc.opened.as_str())),
+		&files,
+	)?;
+	if let Some(cc) = cc.filter(|_| applied) {
+		// `opened`: the composer shows it only while it still has that Cc.
+		(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "cc": cc.cc, "opened": cc.opened })));
 	}
 	if !files.is_empty() || !left_out.is_empty() {
 		(context.notify)(SyncEvent::DomainNotice(
@@ -570,34 +651,22 @@ pub fn email_object(draft: &Draft, files: &[Attachment]) -> Value {
 	Value::Object(email)
 }
 
-/// The destroy a save left to make (the action's `tidy`).
-fn pending_tidy(action: &Action) -> Vec<String> {
-	action
-		.payload
-		.get("tidy")
-		.and_then(Value::as_array)
-		.map(|ids| ids.iter().filter_map(Value::as_str).map(String::from).collect())
-		.unwrap_or_default()
-}
-
-/// The copies a save replaces: what its query found (or, on a Kite that does not keep the Message-ID, the copy saved
-/// before) and the message of Drafts the draft took over, never the new copy.
-pub fn earlier_copies(
-	draft: &Draft,
-	server_id: &str,
-	found: Vec<String>,
-	replaces: Option<&str>,
-	supports: bool,
-) -> Vec<String> {
+/// The copies a save replaces: what its query found, the copy saved before (by its id: the query may have failed,
+/// or Kite may not keep the Message-ID) and the message of Drafts the draft took over, never the new copy.
+pub fn earlier_copies(draft: &Draft, server_id: &str, found: Vec<String>, replaces: Option<&str>) -> Vec<String> {
 	let mut earlier = found;
-	if !supports {
-		earlier.extend(draft.server_id.clone());
-	}
+	earlier.extend(draft.server_id.clone());
 	earlier.extend(replaces.map(String::from));
 	earlier.retain(|id| id != server_id);
 	earlier.sort();
 	earlier.dedup();
 	earlier
+}
+
+/// A draft's copies on Kite, found by its Message-ID alone; None when Kite did not answer it.
+fn lookup_copies(client: &JmapClient, draft: &Draft) -> Option<Vec<String>> {
+	let answers = client.call(vec![copies_query(&draft.drafts_mailbox(), &draft.message_id)]).ok()?;
+	answers.iter().find(|answer| answer.id == "q" && answer.error_type().is_none()).map(|answer| answer.strings("ids"))
 }
 
 /// The query that finds a draft's copies on Kite by its Message-ID.
@@ -625,24 +694,49 @@ pub fn tidy_request(ids: &[String]) -> Vec<Call> {
 	vec![Call::new("Email/set", json!({ "destroy": ids }), "x")]
 }
 
-/// Whether the message the draft took over (`replaces`) is gone after [`tidy_request`] (destroyed, or not found).
-pub fn judge_tidy(answers: &[Answer], replaces: Option<&str>) -> bool {
-	let Some(old) = replaces else { return true };
-	answers.iter().find(|answer| answer.id == "x").is_some_and(|answer| {
-		answer.strings("destroyed").iter().any(|id| id == old)
-			|| answer.args.pointer(&format!("/notDestroyed/{old}/type")).and_then(Value::as_str) == Some("notFound")
+/// The ids of a [`tidy_request`] Kite did not confirm gone (destroyed, or not found): all of them when it answered
+/// with an error.
+pub fn still_there(answers: &[Answer], ids: &[String]) -> Vec<String> {
+	let Some(answer) = answers.iter().find(|answer| answer.id == "x" && answer.name != "error") else {
+		return ids.to_vec();
+	};
+	let destroyed = answer.strings("destroyed");
+	ids.iter().filter(|id| !destroyed.contains(id) && !not_found(answer, id)).cloned().collect()
+}
+
+fn not_found(answer: &Answer, id: &str) -> bool {
+	answer.args.get("notDestroyed").and_then(|failed| failed.get(id)).and_then(|error| error.get("type"))
+		== Some(&json!("notFound"))
+}
+
+/// Whether every call of a deleted draft's [`destroy_request`] was answered and nothing it named is left on Kite.
+pub fn all_gone(answers: &[Answer], calls: &[Call]) -> bool {
+	calls.iter().all(|call| {
+		let Some(answer) = answers.iter().find(|answer| answer.id == call.id) else { return false };
+		if answer.name == "error" {
+			return false;
+		}
+		match answer.args.get("notDestroyed").and_then(Value::as_object) {
+			Some(failed) => failed.keys().all(|id| not_found(answer, id)),
+			None => true,
+		}
 	})
 }
 
 /// Destroys every copy of a deleted draft on Kite, and what a save left to destroy (`tidy`).
-pub fn destroy_request(discarded: &Discarded, supports: bool, tidy: &[String]) -> Vec<Call> {
+pub fn destroy_request(discarded: &Discarded, supports: bool) -> Vec<Call> {
 	let mut calls = Vec::new();
 	if supports {
 		calls.push(copies_query(&format!("{}~drafts", discarded.mailbox_id), &discarded.message_id));
 		calls.push(Call::new("Email/set", json!({ "#destroy": result_ids("q", "Email/query") }), "s"));
 	}
-	let mut others: Vec<&str> =
-		discarded.server_id.iter().chain(discarded.replaces.iter()).chain(tidy.iter()).map(String::as_str).collect();
+	let mut others: Vec<&str> = discarded
+		.server_id
+		.iter()
+		.chain(discarded.replaces.iter())
+		.chain(discarded.tidy.iter())
+		.map(String::as_str)
+		.collect();
 	others.sort_unstable();
 	others.dedup();
 	if !others.is_empty() {
@@ -654,8 +748,9 @@ pub fn destroy_request(discarded: &Discarded, supports: bool, tidy: &[String]) -
 /// What a save's first request says.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Saved {
-	/// The new copy's id, the copies the query found before it (to destroy now), and whether it holds every file.
-	Created { server_id: String, found: Vec<String>, complete: bool },
+	/// The new copy's id, the copies the query found before it (to destroy now; None when the query failed or was
+	/// not asked), and whether it holds every file.
+	Created { server_id: String, found: Option<Vec<String>>, complete: bool },
 	/// Kite refused the draft: why, in its words. Nothing was destroyed.
 	Refused(String),
 }
@@ -668,8 +763,10 @@ pub fn judge_save(answers: &[Answer], files: usize) -> Saved {
 		return Saved::Refused(describe(&set.args));
 	}
 	if let Some(id) = set.args.pointer("/created/d/id").and_then(Value::as_str) {
-		let found =
-			answers.iter().find(|answer| answer.id == "q").map(|answer| answer.strings("ids")).unwrap_or_default();
+		let found = answers
+			.iter()
+			.find(|answer| answer.id == "q" && answer.error_type().is_none())
+			.map(|answer| answer.strings("ids"));
 		let held = answers
 			.iter()
 			.find(|answer| answer.id == "g")

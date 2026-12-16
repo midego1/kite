@@ -26,6 +26,13 @@ test("the editor reads the draft in and says what it holds", () => {
 	assert.deepEqual(posted, [{ type: "ready", html: "<div>Hi</div><p>after</p>", text: "Hi\n\nafter" }]);
 	window.kite.flush();
 	assert.equal(posted.at(-1).type, "input");
+	window.kite.flushed(7);
+	assert.deepEqual(posted.at(-1), {
+		type: "flushed",
+		html: "<div>Hi</div><p>after</p>",
+		text: "Hi\n\nafter",
+		token: 7,
+	});
 	assert.equal(window.kite.exec("insertHTML", "<img src=x onerror=alert(1)>"), false, "only the toolbar's commands");
 });
 

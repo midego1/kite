@@ -7,8 +7,10 @@
 //!   seconds after the last change ([`SAVE_AFTER_MS`]).
 //! - **Saving on Kite.** JMAP mail cannot be changed, so each save replaces the draft: one request asks for the drafts
 //!   with this draft's own Message-ID and creates the new version ([`sync::replace_request`]); only once that version
-//!   exists does a second destroy the ones before ([`sync::tidy_request`]), so a refused save loses nothing. A save whose answer was lost leaves its copy behind only until the next save, which replaces it too, so Kite never
-//!   keeps two copies of one draft. A draft opened from Drafts is a new local draft that replaces that message.
+//!   exists does a second destroy the ones before ([`sync::tidy_request`]), so a refused save loses nothing. A save
+//!   whose answer was lost leaves its copy behind only until the next save, which replaces it too, so Kite never
+//!   keeps two copies of one draft. (A local draft can also take over a message of Kite's Drafts, which its first
+//!   save replaces: [`store::DraftStore::insert`] with `replaces`. Nothing in the app opens one that way yet.)
 //! - **Replies and forwards** start from the web's rules ([`reply`]): the subject, who it goes to, the threading
 //!   headers and the quote. The headers of the message answered (its Message-ID, References and Cc) are read from Kite
 //!   before the first save, since the cache does not keep them.
@@ -154,6 +156,16 @@ pub fn send_problem(draft: &Draft, identities: &[Identity]) -> Option<String> {
 	None
 }
 
+/// The From to use instead of `from` once Kite's identities are known: None while `from` is one of the mailbox's
+/// identities (or none is known), else the mailbox's first identity. A reply starts from the address the message it
+/// answers was sent from, which this user may no longer send as.
+pub fn allowed_from(from: &str, mailbox_id: &str, identities: &[Identity]) -> Option<String> {
+	let address = address_of(from);
+	let mut own = identities.iter().filter(|identity| identity.mailbox_id == mailbox_id).peekable();
+	let first = own.peek().map(|identity| identity.display())?;
+	(!own.any(|identity| identity.email.eq_ignore_ascii_case(&address))).then_some(first)
+}
+
 /// What a draft started as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -286,6 +298,26 @@ pub struct Fields {
 	pub text: String,
 }
 
+impl Fields {
+	/// These fields (a draft's row as it is now) with what `new` changed from `since`: a field `new` left as it was
+	/// keeps the row's value, which may have been filled in meanwhile. The body's HTML and text go together.
+	pub fn with_changes(&self, since: &Fields, new: &Fields) -> Fields {
+		let pick = |now: &String, was: &String, new: &String| if new == was { now.clone() } else { new.clone() };
+		let body_changed = new.html != since.html || new.text != since.text;
+		let (html, text) =
+			if body_changed { (new.html.clone(), new.text.clone()) } else { (self.html.clone(), self.text.clone()) };
+		Fields {
+			from: pick(&self.from, &since.from, &new.from),
+			to: pick(&self.to, &since.to, &new.to),
+			cc: pick(&self.cc, &since.cc, &new.cc),
+			bcc: pick(&self.bcc, &since.bcc, &new.bcc),
+			subject: pick(&self.subject, &since.subject, &new.subject),
+			html,
+			text,
+		}
+	}
+}
+
 impl Draft {
 	pub fn fields(&self) -> Fields {
 		Fields {
@@ -394,6 +426,32 @@ pub fn split_addresses(value: &str) -> Vec<String> {
 	entries
 }
 
+/// The entries of a list the mail cache wrote (`Name <address>` joined with `, `, names unquoted): a piece with no
+/// address is the start of the next one's name (`Doe, Ann <ann@b>`), which is then quoted.
+pub fn split_cached_addresses(value: &str) -> Vec<String> {
+	let mut entries = Vec::new();
+	let mut name_start: Vec<String> = Vec::new();
+	for entry in split_addresses(value) {
+		if !entry.contains('@') {
+			name_start.push(entry);
+			continue;
+		}
+		if name_start.is_empty() {
+			entries.push(entry);
+			continue;
+		}
+		let start = std::mem::take(&mut name_start).join(", ");
+		match parse_address(&entry).filter(|_| entry.contains('<')) {
+			Some(address) => {
+				let name = if address.name.is_empty() { start } else { format!("{start}, {}", address.name) };
+				entries.push(Address { name, ..address }.display());
+			}
+			None => entries.push(entry),
+		}
+	}
+	entries
+}
+
 /// The address of one entry (`Name <a@b>` → `a@b`), trimmed.
 pub fn address_of(entry: &str) -> String {
 	let entry = entry.trim();
@@ -415,10 +473,28 @@ pub fn parse_address(entry: &str) -> Option<Address> {
 		return None;
 	}
 	let name = match entry.trim().rfind('<') {
-		Some(open) => entry.trim()[..open].trim().trim_matches('"').replace("\\\"", "\"").replace("\\\\", "\\"),
+		Some(open) => unquote_name(entry.trim()[..open].trim()),
 		None => String::new(),
 	};
 	Some(Address { name, email })
+}
+
+/// A display name as written: one enclosing pair of quotes taken off and its escapes read, so a name ending in a
+/// quote keeps it.
+fn unquote_name(name: &str) -> String {
+	let Some(inner) = name.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).filter(|_| name.len() >= 2) else {
+		return name.to_string();
+	};
+	let mut unquoted = String::with_capacity(inner.len());
+	let mut characters = inner.chars();
+	while let Some(character) = characters.next() {
+		if character == '\\' {
+			unquoted.extend(characters.next());
+		} else {
+			unquoted.push(character);
+		}
+	}
+	unquoted
 }
 
 /// Whether `value` looks like an address: one `@` with text on both sides and no spaces or brackets.
@@ -476,6 +552,24 @@ mod tests {
 	}
 
 	#[test]
+	fn a_cached_list_keeps_names_with_commas_together() {
+		assert_eq!(
+			split_cached_addresses("Doe, Ann <ann@b.test>, sam@a.test, Lee <lee@c.test>"),
+			[r#""Doe, Ann" <ann@b.test>"#, "sam@a.test", "Lee <lee@c.test>"]
+		);
+		assert_eq!(split_cached_addresses("A, B, C <c@d.test>"), [r#""A, B, C" <c@d.test>"#]);
+		assert_eq!(split_cached_addresses("nobody"), Vec::<String>::new());
+	}
+
+	#[test]
+	fn a_shown_address_reads_back_as_it_was() {
+		for name in ["Doe, Jo", "Jo \"JJ\"", "Ends in a quote\"", "Back\\slash", "\"", "Plain"] {
+			let address = Address { name: name.into(), email: "jo@b.test".into() };
+			assert_eq!(parse_address(&address.display()), Some(address), "{name}");
+		}
+	}
+
+	#[test]
 	fn a_draft_is_new_until_something_is_written_and_names_its_own_message_id() {
 		let mut draft = Draft::new("m1", "Owner <owner@example.com>", 5);
 		assert!(draft.id.starts_with("dft_") && draft.id.len() == 36);
@@ -521,6 +615,12 @@ mod tests {
 			"another mailbox's address is not this mailbox's to send as"
 		);
 		assert_eq!(send_problem(&draft, &[]), None, "not read yet: Kite checks");
+		assert_eq!(
+			allowed_from("sales@example.com", "m1", &identities).as_deref(),
+			Some(identities[0].display().as_str())
+		);
+		assert_eq!(allowed_from("Owner <OWNER@example.com>", "m1", &identities), None);
+		assert_eq!(allowed_from("sales@example.com", "m9", &identities), None, "no identity known for the mailbox");
 	}
 
 	#[test]

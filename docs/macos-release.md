@@ -17,8 +17,12 @@ temporary folder that the job removes at its end.
   `macos-release`. It builds the app from scratch (no cache), signs it with the Developer ID certificate
   (`scripts/sign.sh <identity>`), notarises and staples it (`scripts/notarize.sh dist/Kite.app`), then makes the disk
   image, signs, notarises and staples that too. The disk image is kept as the run's artifact `kite-macos`. Before
-  anything is built the job checks that the commit is on `main` (`git merge-base --is-ancestor`), whatever the
-  environment's rules say, so a tag on a commit that never went through a pull request is refused.
+  anything is built the job checks that the commit is on `main` (`apps/macos/scripts/on-main.sh`, which fetches `main`
+  itself and compares full ref names, so a tag or branch named `origin/main` cannot stand in for it), whatever the
+  environment's rules say, so a tag put by mistake on a commit that never went through a pull request is refused.
+  That check only catches mistakes: the workflow and the script come from the tagged or dispatched commit, so a
+  malicious commit can change or delete them. What keeps a release in the right hands is the tag ruleset and the
+  environment's required reviewers (step 1).
 - **Without the secrets** the release job's first step names the missing ones in a notice and the run's summary, and
   every other step is skipped. The run stays green, so `main` never shows a failure for secrets that are not set yet.
 
@@ -60,8 +64,10 @@ New tag ruleset, named "macOS release tags":
 - **Bypass list:** Repository admin (you), so you can still push a release tag.
 - **Rules:** Restrict creations, Restrict updates and Restrict deletions.
 
-Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. The
-workflow's own check that the tagged commit is on `main` stays as a second guard.
+Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. This
+ruleset and the environment's required reviewers are the security boundary. The workflow's own check that the commit
+is on `main` only catches mistakes, such as a tag on the wrong commit: it runs from the tagged commit, which could
+change it.
 
 ### 2. The Developer ID Application certificate
 
@@ -141,5 +147,6 @@ Mount the image, drag Kite to Applications and open it: no warning should appear
 ## Checks on a pull request that changes this
 
 The scripts have no secrets to try on a pull request, so they are checked as far as they can be without them: the
-ad hoc signature and the dry-run disk image on the macOS VM, and `shellcheck` and `actionlint` locally. A change to
+ad hoc signature and the dry-run disk image on the macOS VM, the check that a commit is on `main` against a throwaway
+repository (`scripts/on-main.test.mjs`, in the scripts job), and `shellcheck` and `actionlint` locally. A change to
 `notarize.sh` or the release job is tried for real with a run by hand on `main` after it merges (step 4).

@@ -33,7 +33,8 @@ apps/macos/
 │                          Drive, the composer, the text field, command registry and palette, module registry,
 │                          smoke run
 ├─ resources/            Info.plist, entitlements and the composer's editor script
-└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
+└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, on-main.sh, bench.sh, gen-tokens.mjs,
+                           gen-calendar-fixtures.mjs
 ```
 
 GPUI is pinned to Zed's `v1.31.0` tag (`d62d34e7670e83f6972ce583a54530bab66e8d9e`). Moving it is a pull request of its

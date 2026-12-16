@@ -32,8 +32,12 @@ const stubServiceImports = {
 	},
 };
 
-/** Bundles the module platform sources the way the other app tests bundle theirs. */
-export async function bundleModules(prefix, exports) {
+/**
+ * Bundles the module platform sources the way the other app tests bundle theirs. `sourcemap: false` keeps a test that
+ * bundles a wide slice of the app out of the coverage of gated utility files it reaches but never calls (the per-file
+ * merge would count their functions as uncovered); such a test's own gated files need a unit test of their own.
+ */
+export async function bundleModules(prefix, exports, { sourcemap = "inline" } = {}) {
 	const directory = makeBundleDirectory(prefix);
 	after(() => rmSync(directory, { recursive: true, force: true }));
 	await build({
@@ -44,7 +48,7 @@ export async function bundleModules(prefix, exports) {
 		},
 		outfile: join(directory, "entry.mjs"),
 		bundle: true,
-		sourcemap: "inline",
+		sourcemap,
 		absWorkingDir: root,
 		platform: "node",
 		format: "esm",

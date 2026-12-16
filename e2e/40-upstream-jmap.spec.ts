@@ -142,6 +142,60 @@ test("Email/set accepts RFC 6901-escaped patch keys for a move and a flag (upstr
 	}
 });
 
+async function responses(methodCalls: unknown[]) {
+	const response = await call(CORE, methodCalls);
+	expect(response.status(), await response.text()).toBe(200);
+	return ((await response.json()) as { methodResponses: Invocation[] }).methodResponses;
+}
+
+test("a client continues from its state with Email, Thread, Mailbox and Identity changes", async () => {
+	const [[, start], [, identities]] = await responses([
+		["Email/get", { accountId, ids: [] }, "s"],
+		["Identity/get", { accountId }, "i"],
+	]);
+	const since = start.state as string;
+	const { id } = await deliverInbound(admin, {
+		from: `"Delta" <delta@outside.test>`,
+		to: SUPPORT_ADDRESS,
+		subject: uniqueToken("delta"),
+	});
+	try {
+		const [[, emails], [, threads], [, mailboxes], [, got], [, identityChanges]] = await responses([
+			["Email/changes", { accountId, sinceState: since }, "e"],
+			["Thread/changes", { accountId, sinceState: since }, "t"],
+			["Mailbox/changes", { accountId, sinceState: since }, "m"],
+			[
+				"Email/get",
+				{ accountId, "#ids": { resultOf: "e", name: "Email/changes", path: "/created" }, properties: ["threadId"] },
+				"g",
+			],
+			["Identity/changes", { accountId, sinceState: identities.state }, "c"],
+		]);
+		expect(emails.created).toContain(id);
+		expect(emails.oldState).toBe(since);
+		const threadId = (got.list as { id: string; threadId: string }[]).find((email) => email.id === id)!.threadId;
+		expect(threads.created).toContain(threadId);
+		expect((mailboxes.updated as string[]).some((box) => box.endsWith("~inbox"))).toBe(true);
+		expect(mailboxes.updatedProperties).toEqual(["totalEmails", "unreadEmails", "totalThreads", "unreadThreads"]);
+		expect(identityChanges).toMatchObject({ created: [], updated: [], destroyed: [], hasMoreChanges: false });
+
+		// A flag is an update, read from the state the last answer gave.
+		await responses([["Email/set", { accountId, update: { [id]: { "keywords/$flagged": true } } }, "u"]]);
+		const [[, flagged]] = await responses([["Email/changes", { accountId, sinceState: emails.newState }, "f"]]);
+		expect(flagged).toMatchObject({ created: [], updated: [id], destroyed: [] });
+
+		// A state that was never issued, or a malformed maxChanges, is refused.
+		const [[, refused], [, invalid]] = await responses([
+			["Email/changes", { accountId, sinceState: "0000000000000000-1-000000000000" }, "r"],
+			["Email/changes", { accountId, sinceState: since, maxChanges: 0 }, "x"],
+		]);
+		expect(refused).toMatchObject({ type: "cannotCalculateChanges" });
+		expect(invalid).toMatchObject({ type: "invalidArguments" });
+	} finally {
+		await call(CORE, [["Email/set", { accountId, destroy: [id] }, "x"]]);
+	}
+});
+
 test("a capability outside the IETF JMAP namespace is still refused (upstream #155)", async () => {
 	const response = await call([...CORE, "https://example.com/apis/foobar"], [["Core/echo", {}, "e"]]);
 	expect(response.status()).toBe(400);

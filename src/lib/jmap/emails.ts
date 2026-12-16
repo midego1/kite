@@ -21,7 +21,8 @@ import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } f
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
-import { getEmailState } from "./state";
+import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
+import { mailEmailChanges, mailThreadChanges } from "./changes";
 import { unescapePointerToken } from "./pointer-utils";
 import { listAccessibleMailboxIdSet, listJmapMailboxes } from "./access";
 import { emailWriteAccess, refuseDraftMove } from "./email-access";
@@ -123,6 +124,8 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	const fetchBodies = !!(args.fetchTextBodyValues || args.fetchHTMLBodyValues || args.fetchAllBodyValues);
 	const maxBodyValueBytes = Number(args.maxBodyValueBytes ?? 0);
 
+	// The state before the data: a change while reading is then reported again rather than skipped.
+	const state = await getEmailState(ctx);
 	const stored = await loadMessages(ctx, ids);
 	const rows =
 		fetchBodies || !properties || properties.some((key) => BODY_PROPERTIES.has(key))
@@ -146,13 +149,15 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	});
 	return {
 		accountId: ctx.accountId,
-		state: await getEmailState(ctx),
+		state,
 		list,
 		notFound: notFoundIds(ids, found),
 	};
 };
 
 export const emailQuery: JmapMethodHandler = async (ctx, args) => {
+	// The state before the data, as Email/get reads it: a change while reading is then reported, never skipped.
+	const queryState = await getEmailState(ctx);
 	const { ids: accessibleIds, condition } = await scope(ctx);
 	const sizing = { bodySizeColumn: await canOffloadHtmlBodies(ctx.env) };
 	const filter = filterToSql(args.filter as Filter | null | undefined, new Set(accessibleIds), sizing);
@@ -172,7 +177,7 @@ export const emailQuery: JmapMethodHandler = async (ctx, args) => {
 
 	return {
 		accountId: ctx.accountId,
-		queryState: await getEmailState(ctx),
+		queryState,
 		canCalculateChanges: false,
 		position: page.position,
 		ids: page.ids,
@@ -180,9 +185,7 @@ export const emailQuery: JmapMethodHandler = async (ctx, args) => {
 	};
 };
 
-export const emailChanges: JmapMethodHandler = async () => {
-	return { type: "cannotCalculateChanges", description: "Email change history is not kept; run Email/query again." };
-};
+export const emailChanges: JmapMethodHandler = mailEmailChanges;
 
 export const emailQueryChanges: JmapMethodHandler = async () => {
 	return { type: "cannotCalculateChanges" };
@@ -348,7 +351,7 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 }
 
 export const emailSet: JmapMethodHandler = async (ctx, args) => {
-	const oldState = await getEmailState(ctx);
+	const oldState = await currentEmailState(ctx);
 	if (args.ifInState && args.ifInState !== oldState) return { type: "stateMismatch" };
 	const accessible = await listAccessibleMailboxIdSet(ctx);
 	const { writable, canChange } = emailWriteAccess(await listJmapMailboxes(ctx), ctx.auth.userId);
@@ -416,10 +419,15 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		(row, mailboxId) => canChange(row, mailboxId) && gate.mayDestroy(row),
 	);
 
+	const written = [...Object.values(created).map((item) => (item as { id: string }).id), ...Object.keys(updated)];
 	return {
 		accountId: ctx.accountId,
 		oldState,
-		newState: await getEmailState(ctx),
+		newState: await stateAfterWrites(
+			ctx,
+			oldState,
+			[...written, ...destroyed].map((id) => `email:${id}`),
+		),
 		created,
 		updated,
 		destroyed,
@@ -533,7 +541,7 @@ async function importEmail(
 }
 
 export const emailImport: JmapMethodHandler = async (ctx, args) => {
-	const oldState = await getEmailState(ctx);
+	const oldState = await currentEmailState(ctx);
 	if (args.ifInState && args.ifInState !== oldState) return { type: "stateMismatch" };
 	const emails = (args.emails ?? {}) as Record<string, Record<string, unknown>>;
 	if (Object.keys(emails).length > LIMITS.maxObjectsInSet) throw new JmapError("requestTooLarge");
@@ -561,7 +569,14 @@ export const emailImport: JmapMethodHandler = async (ctx, args) => {
 		created[creationId] = { id: object.id, blobId: object.blobId, threadId: object.threadId, size: object.size };
 	}
 
-	return { accountId: ctx.accountId, oldState, newState: await getEmailState(ctx), created, notCreated };
+	const written = Object.values(created).map((item) => `email:${(item as { id: string }).id}`);
+	return {
+		accountId: ctx.accountId,
+		oldState,
+		newState: await stateAfterWrites(ctx, oldState, written),
+		created,
+		notCreated,
+	};
 };
 
 export const emailUnsupported =
@@ -574,6 +589,7 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	if (!ids) throw new JmapError("requestTooLarge", "Thread/get needs an explicit list of ids");
 	if (ids.length > LIMITS.maxObjectsInGet) throw new JmapError("requestTooLarge");
 	const { condition } = await scope(ctx);
+	const state = await getEmailState(ctx);
 	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
 	const rows = await queryInChunks(ids, (chunk) =>
 		ctx.db
@@ -583,16 +599,20 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 			.orderBy(asc(messages.createdAt)),
 	);
 	const grouped = new Map<string, string[]>();
-	for (const row of rows) grouped.set(row.thread, [...(grouped.get(row.thread) ?? []), row.id]);
+	for (const row of rows) {
+		const list = grouped.get(row.thread);
+		if (list) list.push(row.id);
+		else grouped.set(row.thread, [row.id]);
+	}
 	return {
 		accountId: ctx.accountId,
-		state: await getEmailState(ctx),
+		state,
 		list: Array.from(grouped, ([id, emailIds]) => ({ id, emailIds })),
 		notFound: notFoundIds(ids, grouped),
 	};
 };
 
-export const threadChanges: JmapMethodHandler = async () => ({ type: "cannotCalculateChanges" });
+export const threadChanges: JmapMethodHandler = mailThreadChanges;
 
 /** SearchSnippet/get: the subject and a body excerpt around the first match, with <mark> tags. */
 export const searchSnippetGet: JmapMethodHandler = async (ctx, args) => {

@@ -149,6 +149,60 @@ export async function pruneCalendarChanges(
 }
 
 /**
+ * How long one pass over the mail change log may run: every message write logs a row (about four per message over
+ * its life), so the log is pruned within a time budget rather than a row cap, from the daily run (any backlog) and the
+ * five-minute cron (what expired since), and an import or a busy install cannot outgrow it.
+ */
+export const MAIL_CHANGES_DAILY_BUDGET_MS = 60_000;
+export const MAIL_CHANGES_FREQUENT_BUDGET_MS = 15_000;
+
+/**
+ * The mail change log (migration 0120) past its retention, oldest first, in batches until none is left or `budgetMs`
+ * has passed. Each batch first records, per mailbox, the newest row it deletes in `mail_change_floors`, in the same
+ * transaction, so a JMAP state that needs a deleted row is always refused while the states of mailboxes with nothing
+ * deleted after them stay good. A batch reads only the oldest rows by `seq` (no index on the time), since the log is
+ * written in time order. Nothing to do before migration 0120.
+ */
+export async function pruneMailChanges(
+	env: CloudflareEnv,
+	now = new Date(),
+	policy: PruningPolicy = PRUNING_POLICY,
+	budgetMs = MAIL_CHANGES_DAILY_BUDGET_MS,
+): Promise<number> {
+	const started = Date.now();
+	const cutoff = getRetentionCutoff(now, policy.mailChangesDays);
+	if (!cutoff) return 0;
+	const cutoffSeconds = Math.floor(cutoff.getTime() / 1000);
+	const due = `SELECT seq FROM (SELECT seq, created_at FROM mail_changes ORDER BY seq LIMIT ${PRUNING_BATCH_SIZE}) WHERE created_at < ?`;
+	let total = 0;
+	while (Date.now() - started < budgetMs) {
+		const counted = await env.DB.prepare(`SELECT count(*) AS rows FROM (${due})`)
+			.bind(cutoffSeconds)
+			.first<{ rows: number }>()
+			.catch((error: unknown) => {
+				if (/no such table/i.test(String(error))) return null;
+				throw error;
+			});
+		const rows = counted?.rows ?? 0;
+		if (rows === 0) break;
+		await env.DB.batch([
+			env.DB.prepare(
+				`INSERT INTO mail_change_floors (mailbox_id, seq)
+				SELECT mailbox_id, max(seq) FROM mail_changes WHERE seq IN (${due}) GROUP BY mailbox_id
+				ON CONFLICT(mailbox_id) DO UPDATE SET seq = max(seq, excluded.seq)`,
+			).bind(cutoffSeconds),
+			env.DB.prepare(`DELETE FROM mail_changes WHERE seq IN (${due})`).bind(cutoffSeconds),
+		]);
+		total += rows;
+		if (rows < PRUNING_BATCH_SIZE) break;
+	}
+	// A deleted mailbox has no readers left to refuse.
+	if (total > 0)
+		await env.DB.prepare("DELETE FROM mail_change_floors WHERE mailbox_id NOT IN (SELECT id FROM mailboxes)").run();
+	return total;
+}
+
+/**
  * Delete operational rows past their retention so D1 stays small and indexes stay hot.
  * Every table is pruned independently, and a failure in one does not stop the others.
  */
@@ -168,6 +222,11 @@ export async function runDatabasePruning(
 		result.calendar_changes = await pruneCalendarChanges(env, now, policy);
 	} catch (error) {
 		console.error("Pruning calendar_changes failed", error);
+	}
+	try {
+		result.mail_changes = await pruneMailChanges(env, now, policy);
+	} catch (error) {
+		console.error("Pruning mail_changes failed", error);
 	}
 	try {
 		// MCP over OAuth: expired codes and tokens, grants without a live refresh token and unused registrations.

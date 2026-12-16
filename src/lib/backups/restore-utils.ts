@@ -55,21 +55,29 @@ export function planRestoreDeletes(tables: string[]): RestoreStatement[] {
 }
 
 /**
- * The states of change logs that clients keep between reads (the calendar's, migration 0118, and Drive's revision
- * counters, migration 0119): internal tables a restore leaves alone, holding an epoch that each state or ETag names. A
- * restore gives each a new epoch with its deletes and again once every row is in (a restore that runs call after
- * call commits its segments one by one), so a calendar state from before or during it answers
- * `cannotCalculateChanges`, a Drive ETag from before or during it no longer matches, and the client fetches
- * everything again.
+ * The states of change logs that clients keep between reads (the calendar's, migration 0118, Drive's revision
+ * counters, migration 0119, and the mail change log behind JMAP's states, migration 0120): internal tables a restore
+ * leaves alone, holding an epoch that each state or ETag names. A restore gives each a new epoch with its deletes and
+ * again once every row is in (a restore that runs call after call commits its segments one by one), so a calendar or
+ * JMAP state from before or during it answers `cannotCalculateChanges`, a Drive ETag from before or during it no
+ * longer matches, and the client fetches everything again.
  */
-export const CHANGE_EPOCH_TABLES = ["calendar_change_state", "drive_revision_state"] as const;
+export const CHANGE_EPOCH_TABLES = ["calendar_change_state", "drive_revision_state", "mail_change_state"] as const;
 
-/** A new random epoch for each of `present`, the change epoch tables the target database has. */
+/**
+ * Logs emptied with their epoch: no state of the old epoch can read them again, and a restore writes a row for every
+ * message it deletes and inserts, so keeping them would only leave the next restores and pruning more to wade through.
+ */
+const EPOCH_LOGS: Partial<Record<(typeof CHANGE_EPOCH_TABLES)[number], readonly string[]>> = {
+	mail_change_state: ["mail_changes", "mail_change_floors"],
+};
+
+/** A new random epoch for each of `present`, the change epoch tables the target database has, and its log emptied. */
 export function planEpochBumps(present: readonly string[]): RestoreStatement[] {
-	return CHANGE_EPOCH_TABLES.filter((table) => present.includes(table)).map((table) => ({
-		sql: `UPDATE ${quoteIdentifier(table)} SET epoch = lower(hex(randomblob(8)))`,
-		params: [],
-	}));
+	return CHANGE_EPOCH_TABLES.filter((table) => present.includes(table)).flatMap((table) => [
+		...(EPOCH_LOGS[table] ?? []).map((log) => ({ sql: `DELETE FROM ${quoteIdentifier(log)}`, params: [] })),
+		{ sql: `UPDATE ${quoteIdentifier(table)} SET epoch = lower(hex(randomblob(8)))`, params: [] },
+	]);
 }
 
 type TableInsertOptions = {

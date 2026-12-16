@@ -130,6 +130,8 @@ function moduleHandler(ctx: JmapContext, name: string): JmapMethodHandler | null
 export async function processRequest(ctx: JmapContext, request: JmapRequest): Promise<JmapResponse> {
 	const responses: JmapInvocation[] = [];
 	Object.assign(ctx.createdIds, request.createdIds ?? {});
+	// The getters of this request answer one state, read the first time one asks (`getEmailState`).
+	ctx.requestState = undefined;
 
 	for (const [name, rawArgs, callId] of request.methodCalls) {
 		const handler = Object.hasOwn(METHODS, name) ? METHODS[name] : moduleHandler(ctx, name);

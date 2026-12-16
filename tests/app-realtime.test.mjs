@@ -451,7 +451,8 @@ test("a stream whose first read fails ends and leaves the hub, and a close that 
 	const prepare = database.prepare.bind(database);
 	let failStates = true;
 	database.prepare = (sql) => {
-		if (failStates && /jmap_mailbox_revisions/i.test(sql)) throw new Error("D1_ERROR: state read failed");
+		if (failStates && /mail_change_state|jmap_mailbox_revisions/i.test(sql))
+			throw new Error("D1_ERROR: state read failed");
 		return prepare(sql);
 	};
 	const stream = await eventStream(t, env, `Bearer ${signed.tokens.access_token}`);

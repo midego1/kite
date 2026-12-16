@@ -19,6 +19,10 @@ pub const MAY_NOT_HAVE_BEEN_SENT: &str = "Kite may not have sent this message. L
 /// What the person reads when a send's answer was lost and Kite no longer has the draft in Drafts.
 pub const PROBABLY_SENT: &str =
 	"Kite took this message out of Drafts, so it was most likely sent. Look in Sent before you send it again.";
+/// What the person reads when a connected account's server took the message but its last answer was lost (Kite
+/// reports it as a refusal starting "Delivery unknown"): no refusal, so never "Not sent:".
+pub const DELIVERY_UNKNOWN: &str = "The connected account's server may have sent this message: its answer was lost. \
+	Look in that account's Sent folder before you send it again.";
 /// What the person reads when Kite holds no copy of the draft to send.
 pub const NOT_ON_KITE: &str = "Kite does not have this draft yet. Try sending it again.";
 
@@ -82,7 +86,12 @@ pub fn judge_submit(answers: &[Answer]) -> Submitted {
 			.unwrap_or_default();
 		return Submitted::Bounced(addresses, describe(error));
 	}
-	Submitted::Refused(describe(error))
+	let reason = describe(error);
+	// Kite's words for an SMTP send whose final answer was lost: the outcome is unknown, so it is said as such.
+	if reason.starts_with("Delivery unknown") {
+		return Submitted::Refused(DELIVERY_UNKNOWN.into());
+	}
+	Submitted::Refused(reason)
 }
 
 /// Looks for the copy handed to the send (`server_id`) after its answer was lost: by its id, which names exactly that
@@ -288,5 +297,17 @@ mod tests {
 		assert_eq!(bounced[1].detail.as_deref(), Some("550 5.1.1"));
 		assert_eq!(parse_bounced(&json!({ "suppressions": [], "migrationPending": true })), None);
 		assert_eq!(parse_bounced(&json!({ "error": "x" })), None);
+	}
+
+	/// A connected account's send whose final answer was lost is no refusal: it is said as uncertain.
+	#[test]
+	fn a_lost_smtp_answer_is_said_as_uncertain() {
+		let unknown = answer(
+			"EmailSubmission/set",
+			json!({ "notCreated": { "m": { "type": "forbidden", "description":
+				"Delivery unknown: check the recipient or the provider's Sent folder before sending again" } } }),
+			"u",
+		);
+		assert_eq!(judge_submit(&[unknown]), Submitted::Refused(DELIVERY_UNKNOWN.into()));
 	}
 }

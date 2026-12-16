@@ -470,7 +470,8 @@ pub fn normalize(entry: &str) -> String {
 }
 
 /// One entry as JMAP takes it: a bare address, or a name and an address in angle brackets that end the entry. Text
-/// after the closing bracket makes the whole entry not an address, so nothing typed is dropped on the way to Kite.
+/// after the closing bracket, or a bracket in the name outside its quotes (two addresses in one entry), makes the
+/// whole entry not an address, so nothing typed is dropped on the way to Kite.
 pub fn parse_address(entry: &str) -> Option<Address> {
 	if entry.contains('<') && !entry.trim_end().ends_with('>') {
 		return None;
@@ -480,10 +481,33 @@ pub fn parse_address(entry: &str) -> Option<Address> {
 		return None;
 	}
 	let name = match entry.trim().rfind('<') {
-		Some(open) => unquote_name(entry.trim()[..open].trim()),
+		Some(open) => {
+			let name = entry.trim()[..open].trim();
+			if has_unquoted_bracket(name) {
+				return None;
+			}
+			unquote_name(name)
+		}
 		None => String::new(),
 	};
 	Some(Address { name, email })
+}
+
+/// Whether a display name holds `<` or `>` outside a quoted part (where a backslash escapes the next character).
+fn has_unquoted_bracket(name: &str) -> bool {
+	let mut quoted = false;
+	let mut characters = name.chars();
+	while let Some(character) = characters.next() {
+		match character {
+			'\\' if quoted => {
+				characters.next();
+			}
+			'"' => quoted = !quoted,
+			'<' | '>' if !quoted => return true,
+			_ => {}
+		}
+	}
+	false
 }
 
 /// A display name as written: one enclosing pair of quotes taken off and its escapes read, so a name ending in a
@@ -569,6 +593,24 @@ mod tests {
 		);
 		assert_eq!(split_cached_addresses("A, B, C <c@d.test>"), [r#""A, B, C" <c@d.test>"#]);
 		assert_eq!(split_cached_addresses("nobody"), Vec::<String>::new());
+	}
+
+	/// Two addresses typed as one entry are not one address: the send check names the entry instead of sending to the
+	/// second only. A bracket inside a quoted name is part of the name.
+	#[test]
+	fn an_entry_with_two_addresses_is_not_an_address() {
+		assert_eq!(parse_address("Sam <sam@a.test> and Jo <jo@b.test>"), None);
+		assert_eq!(parse_address("Sam > Jo <jo@b.test>"), None);
+		assert_eq!(
+			parse_address(r#""Sam <boss>" <sam@a.test>"#),
+			Some(Address { name: "Sam <boss>".into(), email: "sam@a.test".into() })
+		);
+		assert_eq!(parse_address("sam@a.test").map(|address| address.email).as_deref(), Some("sam@a.test"));
+		let draft = Draft { to: "Sam <sam@a.test> and Jo <jo@b.test>".into(), ..Draft::new("m1", "o@x.test", 1) };
+		assert_eq!(
+			send_problem(&draft, &[]).as_deref(),
+			Some("Check Sam <sam@a.test> and Jo <jo@b.test>: it is not an email address.")
+		);
 	}
 
 	#[test]

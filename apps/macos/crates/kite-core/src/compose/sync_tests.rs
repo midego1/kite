@@ -64,6 +64,8 @@ struct Kite {
 	fail_after_send: bool,
 	/// Every request answers 503.
 	unavailable: bool,
+	/// Every request that destroys answers 503.
+	destroy_unavailable: bool,
 	/// `GET /api/suppressions` answers 503.
 	suppressions_unavailable: bool,
 	/// The undo-send delay the session gives (`undoSendSeconds`).
@@ -276,6 +278,9 @@ impl World {
 			let destroys = body["methodCalls"].as_array().unwrap().iter().any(|call| call[1].get("destroy").is_some());
 			if destroys && std::mem::take(&mut kite.drop_destroy) {
 				return Err(HttpError::Timeout("no answer".into()));
+			}
+			if destroys && kite.destroy_unavailable {
+				return Ok(answer(503, json!({})));
 			}
 			if let Some(during) = kite.during.take() {
 				during();
@@ -1193,6 +1198,29 @@ fn send_now_sends_a_waiting_send_before_its_time() {
 	assert!(world.drafts.held_sends().unwrap().is_empty());
 }
 
+/// Signing out discards the sends: one that was out but never reached Kite is taken back, not tried again, and a
+/// waiting one that Send Now moved to now goes even while its earlier copies' cleanup was backed off.
+#[test]
+fn a_discarded_send_that_never_reached_kite_is_not_tried_again() {
+	let mut world = World::new("discard-offline", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Discard me");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.tell(discard_sends_command(true));
+	world.now += 10;
+	world.kite.lock().unwrap().no_connection = true;
+	world.settle();
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true), "taken back, shown again");
+	assert!(world.outbox.pending(NAME).unwrap().is_empty(), "nothing left to try");
+	world.kite.lock().unwrap().no_connection = false;
+	world.tell(discard_sends_command(false));
+	world.now += 3_000;
+	world.settle();
+	assert_eq!(sent_count(&world), 0, "never sent");
+}
+
 /// The app stopped while a send was out: at the next start the send is checked, not made again.
 #[test]
 fn a_send_out_when_the_app_stopped_is_checked_at_the_next_start() {
@@ -1259,6 +1287,39 @@ fn checks_that_fail_give_the_draft_back_in_the_end() {
 	assert_eq!(sent_count(&world), 1, "sent the once its answer was lost, never again");
 }
 
+/// A sign-in that cannot be renewed for now (no connection to the sign-in server, the Keychain) is no sign-out: the
+/// checks of a lost send count it, and the draft comes back in the end instead of staying closed.
+#[test]
+fn checks_count_a_sign_in_that_cannot_be_renewed() {
+	struct Unavailable;
+	impl crate::account::Credentials for Unavailable {
+		fn access_token(&self) -> Result<String, crate::account::AuthError> {
+			Err(crate::account::AuthError::Unavailable("no connection".into()))
+		}
+		fn refresh_after_rejection(&self, _: &str) -> Result<String, crate::account::AuthError> {
+			self.access_token()
+		}
+		fn scopes(&self) -> Vec<String> {
+			crate::oauth::APP_SCOPES.iter().map(|scope| scope.to_string()).collect()
+		}
+	}
+	let mut world = World::new("verify-auth", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Lost");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 10;
+	world.kite.lock().unwrap().lose_answer = true;
+	assert!(world.step().is_err());
+	let (transport, session) = (world.client.transport().clone(), world.client.session.clone());
+	world.client = JmapClient::with_session(transport, Arc::new(Unavailable), session);
+	world.wait_out(VERIFY_TRIES as usize + 1);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
+	assert_eq!(back.error.as_deref(), Some(send::MAY_NOT_HAVE_BEEN_SENT));
+	assert_eq!(sent_count(&world), 1, "never sent again");
+}
+
 /// The notice that a draft was sent goes out once the store says so, even when tidying the outbox after it fails.
 #[test]
 fn the_person_hears_of_a_send_even_when_the_outbox_fails_after_it() {
@@ -1296,7 +1357,7 @@ fn a_send_undone_and_sent_again_goes_at_its_own_time() {
 		let World { client, cache, outbox, notify, now, drafts, .. } = &mut world;
 		let context =
 			DomainContext { client: Some(client), db: cache, outbox, notify, paused: false, due: false, now: *now };
-		submit(drafts, client, &context, &action, &checked).unwrap();
+		submit(drafts, client, &context, &action, &checked, false).unwrap();
 	}
 	assert_eq!(sent_count(&world), 0, "not the first send's time");
 	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().sending, crate::compose::Sending::Waiting);
@@ -1305,6 +1366,56 @@ fn a_send_undone_and_sent_again_goes_at_its_own_time() {
 	world.now += 20;
 	world.settle();
 	assert_eq!(sent_count(&world), 1, "at the second's");
+}
+
+/// A Kite whose every request to destroy the earlier copies fails (503) is bounded too: the waiting send comes back
+/// saying so instead of staying closed, and nothing is sent.
+#[test]
+fn a_send_whose_earlier_copy_cannot_be_destroyed_at_all_comes_back() {
+	let mut world = World::new("tidy-503", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.kite.lock().unwrap().destroy_unavailable = true;
+	world.type_text(&draft, "Final");
+	press_send(&mut world, &draft, &[]);
+	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize + 2);
+	assert_eq!(sent_count(&world), 0);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
+	assert_eq!(back.error.as_deref(), Some(EARLIER_COPY_KEPT));
+}
+
+/// A refused save gives back only the send that asked for it: Undo and Send again while the save was out leave the
+/// new send waiting, unrefused, and it goes at its own time.
+#[test]
+fn a_refused_save_never_cancels_the_send_that_replaced_it() {
+	let mut world = World::new("replaced-send", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Hello");
+	press_send(&mut world, &draft, &[]);
+	let later = (world.now + 60) * 1000;
+	let (path, id) = (world.directory.join("drafts.sqlite"), draft.id.clone());
+	{
+		let mut kite = world.kite.lock().unwrap();
+		kite.refuse = Some(json!({ "type": "tooLarge" }));
+		kite.during = Some(Box::new(move || {
+			let drafts = DraftStore::open(&path).unwrap();
+			assert!(drafts.undo_send(&id).unwrap());
+			assert!(drafts.queue_send(&id, later, &[]).unwrap());
+		}));
+	}
+	assert!(world.step().unwrap());
+	let waiting = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((waiting.sending, waiting.send_at), (crate::compose::Sending::Waiting, Some(later)));
+	assert!(world.notices().iter().all(|notice| notice.get("reopen").is_none()), "the new send was not given back");
+	world.kite.lock().unwrap().refuse = None;
+	world.settle();
+	assert_eq!(sent_count(&world), 0, "not before its own time");
+	world.now += 61;
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
 }
 
 /// A send waits for the earlier copies of its draft to go; when Kite never lets them, the draft comes back saying so,
@@ -1332,12 +1443,17 @@ fn a_send_whose_earlier_copy_kite_keeps_comes_back() {
 fn a_failing_reading_of_the_offers_does_not_hold_up_saving() {
 	let mut world = World::new("offers-fail", true);
 	world.kite.lock().unwrap().suppressions_unavailable = true;
+	world.events.lock().unwrap().clear();
 	world.tell(refresh());
 	let draft = new_draft(&world);
 	world.type_text(&draft, "Still saved");
 	world.now += save_after();
 	world.settle();
 	assert_eq!(world.copies().len(), 1, "saved while the bounced list failed");
+	assert!(
+		world.events.lock().unwrap().iter().any(|event| matches!(event, SyncEvent::DomainChanged(NAME))),
+		"the identities stored are said, so open composers read them"
+	);
 	{
 		let mut kite = world.kite.lock().unwrap();
 		kite.suppressions_unavailable = false;

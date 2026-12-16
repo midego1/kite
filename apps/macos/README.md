@@ -257,11 +257,19 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   copy sent. Kite keeps no record of a send and only takes the draft out of Drafts, which another client can do too,
   so the draft opens again either way, saying it was most likely sent (gone from Drafts) or may not have been (still
   there), to look in Sent first; a copy still there is looked for again a few times first, since Kite takes a draft
-  out of Drafts only once its send returned. A refusal opens the draft again with why, also after a restart.
+  out of Drafts only once its send returned. A refusal opens the draft again with why, also after a restart. A connected
+  account's send whose final answer was lost (Kite's "Delivery unknown") is said as uncertain, never as "Not sent",
+  and that warning stays with the draft through later saves until it is sent again. The undo delay counts from the
+  moment Send was pressed, the send uses the body as the editor handed it over (it waits for the editor's answer, and
+  says so instead of sending when that does not come), and a window closed before the send was queued stays open
+  should it not be.
 - **Signing out** deletes the drafts on this Mac, so with a send still held (waiting for its undo delay or a
   connection, or out with no answer yet) it asks first: **Send Now** sends the waiting ones at once and signs out once
   every send has gone or been checked, **Discard and Sign Out** takes the waiting ones back (one already out is still
-  checked first), and a send that comes back unsent meanwhile stops the sign-out with its window open.
+  checked first, and one that comes back to wait because it never reached Kite is taken back too), and a send that
+  comes back meanwhile stops the sign-out with its window open; drafts Discard took back then come back to their
+  windows. While it asks and waits no composer can queue a send (Send says why), so nothing is deleted unasked; when
+  the sign-in ends meanwhile, the question goes and the drafts stay for the account's return.
 - **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.

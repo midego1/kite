@@ -268,8 +268,36 @@ struct HeldAtSignOut {
 	ids: Vec<String>,
 	/// Waiting for them to settle (Send Now, or what is out being checked); false: asking.
 	settling: bool,
+	/// Discard was chosen: what waits (or comes back to wait) is taken back, and comes back to its window should
+	/// signing out stop.
+	discarding: bool,
 	/// What stopped it, or why the held sends could not be read.
 	note: Option<String>,
+}
+
+/// What a draft taken back by Discard says when signing out stopped after all.
+const DISCARD_STOPPED: &str = "signing out stopped, so it was not discarded. It is a draft again.";
+
+/// Why signing out stopped: a send came back. What it found (refused, sent or not) is the composer's to say.
+fn came_back_text(back: usize) -> String {
+	format!(
+		"{} came back, so you are still signed in. {} what happened.",
+		messages(back),
+		if back == 1 { "Its window says" } else { "Their windows say" }
+	)
+}
+
+/// Looks at the sends held in the drafts at `path`: what is held now, and how many of `ids` (those held when Sign Out
+/// asked) a send gave back. With Discard chosen, what waits again is taken back first.
+fn look_at_held(path: &std::path::Path, ids: &[String], discarding: bool) -> Result<(HeldSends, usize), String> {
+	let look = || -> kite_core::compose::store::Result<(HeldSends, usize)> {
+		let store = DraftStore::open(path)?;
+		if discarding {
+			store.drop_waiting_sends()?;
+		}
+		Ok((store.held_sends()?, store.given_back(ids)?))
+	};
+	look().map_err(|error| error.to_string())
 }
 
 /// How often Sign Out looks whether the held sends have settled.
@@ -331,6 +359,8 @@ pub struct Shell {
 	held: Option<HeldAtSignOut>,
 	/// Reads the held sends for Sign Out.
 	held_check: Option<Task<()>>,
+	/// Closed by Sign Out while it reads and deletes what this Mac holds; opened again when it stops.
+	send_gate: Option<crate::composer::SendGate>,
 	cleanup: Option<Task<()>>,
 	pub(crate) sign_in: Option<Entity<SignInView>>,
 	_sign_in_events: Option<gpui::Subscription>,
@@ -410,6 +440,7 @@ impl Shell {
 			signing_out: None,
 			held: None,
 			held_check: None,
+			send_gate: None,
 			cleanup: None,
 			sign_in: None,
 			_sign_in_events: None,
@@ -859,19 +890,34 @@ impl Shell {
 		}
 		let Some(running) = self.running.as_ref() else { return };
 		let path = running.account.directory.join("drafts.sqlite");
+		// No send is queued once this reading starts (one being queued is written first), so none is deleted unasked.
+		let gate = crate::composer::send_gate(cx).unwrap_or_default();
+		self.send_gate = Some(gate.clone());
 		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
-			let held = cx.background_executor().spawn(async move { read_held(&path) }).await;
+			let held = cx
+				.background_executor()
+				.spawn(async move {
+					gate.close();
+					read_held(&path)
+				})
+				.await;
 			this.update_in(cx, |shell, window, cx| match held {
 				Ok(held) if held.is_empty() => shell.sign_out_now(window, cx),
 				Ok(held) => {
 					let ids = held.waiting.iter().chain(&held.unsettled).cloned().collect();
-					shell.held = Some(HeldAtSignOut { held, ids, settling: false, note: None });
+					shell.held = Some(HeldAtSignOut { held, ids, settling: false, discarding: false, note: None });
 					cx.notify();
 				}
 				Err(error) => {
 					let note = format!("The messages waiting to be sent could not be read: {error}.");
 					let held = HeldSends::default();
-					shell.held = Some(HeldAtSignOut { held, ids: Vec::new(), settling: false, note: Some(note) });
+					shell.held = Some(HeldAtSignOut {
+						held,
+						ids: Vec::new(),
+						settling: false,
+						discarding: false,
+						note: Some(note),
+					});
 					cx.notify();
 				}
 			})
@@ -888,10 +934,16 @@ impl Shell {
 		self.settle_held(window, cx);
 	}
 
-	/// Discard: the waiting sends are taken back (deleted with the drafts); one already out is still checked first.
+	/// Discard: the waiting sends are taken back (deleted with the drafts); one already out is still checked first,
+	/// and one that comes back to wait (it never reached Kite) is taken back too, by the engine and by each look.
 	fn discard_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(running) = self.running.as_ref() else { return };
 		let path = running.account.directory.join("drafts.sqlite");
+		let command = kite_core::compose::sync::discard_sends_command(true);
+		running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		if let Some(held) = &mut self.held {
+			held.discarding = true;
+		}
 		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
 			let dropped = cx
 				.background_executor()
@@ -922,18 +974,11 @@ impl Shell {
 		let Some(running) = self.running.as_ref() else { return };
 		let path = running.account.directory.join("drafts.sqlite");
 		let ids = held.ids.clone();
+		let discarding = held.discarding;
 		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
 			loop {
 				let (path, ids) = (path.clone(), ids.clone());
-				let read = cx
-					.background_executor()
-					.spawn(async move {
-						let store = DraftStore::open(&path).map_err(|error| error.to_string())?;
-						let held = store.held_sends().map_err(|error| error.to_string())?;
-						let back = store.given_back(&ids).map_err(|error| error.to_string())?;
-						Ok::<_, String>((held, back))
-					})
-					.await;
+				let read = cx.background_executor().spawn(async move { look_at_held(&path, &ids, discarding) }).await;
 				let done = this
 					.update_in(cx, |shell, window, cx| {
 						let Some(state) = &mut shell.held else { return true };
@@ -941,10 +986,8 @@ impl Shell {
 							Ok((_, back)) if back > 0 => {
 								state.settling = false;
 								state.held = HeldSends::default();
-								state.note = Some(format!(
-									"{} came back without being sent, so you are still signed in. Its window says why.",
-									messages(back)
-								));
+								state.note = Some(came_back_text(back));
+								shell.stop_signing_out(cx);
 							}
 							Ok((held, _)) if held.is_empty() => {
 								shell.held = None;
@@ -960,6 +1003,7 @@ impl Shell {
 								state.settling = false;
 								state.note =
 									Some(format!("The messages waiting to be sent could not be read: {error}."));
+								shell.stop_signing_out(cx);
 							}
 						}
 						cx.notify();
@@ -977,9 +1021,41 @@ impl Shell {
 
 	/// Leaves the held sends as they are, signed in.
 	fn cancel_sign_out(&mut self, cx: &mut Context<Self>) {
+		self.stop_signing_out(cx);
 		self.held = None;
 		self.held_check = None;
 		cx.notify();
+	}
+
+	/// Signing out stopped with the account still here: its composers may queue sends again, the engine no longer
+	/// discards them, and each draft Discard took back that is a draft again comes back to its window with why. Each
+	/// only once.
+	fn stop_signing_out(&mut self, cx: &mut Context<Self>) {
+		if let Some(gate) = self.send_gate.take() {
+			gate.open();
+		}
+		let Some(held) = self.held.as_mut().filter(|held| held.discarding) else { return };
+		held.discarding = false;
+		let Some(running) = &self.running else { return };
+		let command = kite_core::compose::sync::discard_sends_command(false);
+		running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		let (path, ids) = (running.account.directory.join("drafts.sqlite"), held.ids.clone());
+		cx.spawn(async move |_, cx| {
+			let taken_back = cx
+				.background_executor()
+				.spawn(async move { DraftStore::open(&path).and_then(|store| store.taken_back(&ids)) })
+				.await;
+			match taken_back {
+				Ok(taken_back) => cx.update(|cx| {
+					for id in taken_back {
+						let notice = serde_json::json!({ "draft": id, "reopen": true, "error": DISCARD_STOPPED });
+						crate::composer::notice(&notice, cx);
+					}
+				}),
+				Err(error) => eprintln!("[kite] the drafts Discard took back could not be read: {error}"),
+			}
+		})
+		.detach();
 	}
 
 	/// Signs out after reading the drafts could not be done: what this Mac holds is deleted.
@@ -1056,6 +1132,12 @@ impl Shell {
 	/// Stops the open account without forgetting it (its sign-in ended): the engine stops off the UI thread.
 	fn close_account(&mut self, cx: &mut Context<Self>) {
 		self.restart = None;
+		// A Sign Out still asking or waiting ends with the account: its drafts are kept for when it is back.
+		self.held = None;
+		self.held_check = None;
+		if let Some(gate) = self.send_gate.take() {
+			gate.open();
+		}
 		// The composers keep what was typed last before their windows go (their drafts come back with the account).
 		crate::composer::put_away(cx);
 		self.close_views(cx);
@@ -1816,6 +1898,39 @@ mod tests {
 			held_text(&held, false),
 			"1 message may have gone out, and Kite is checking. Signing out waits for the answer."
 		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// With Discard chosen, each look takes back what waits, also a send that came back to wait (it never reached
+	/// Kite); a send given back with why stops signing out, and says only that it came back.
+	#[test]
+	fn discard_takes_back_what_comes_back_to_wait() {
+		let directory = std::env::temp_dir().join(format!("kite-discard-{}", kite_core::compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		let store = DraftStore::open(&path).unwrap();
+		let mut ids = Vec::new();
+		for _ in 0..3 {
+			let draft = kite_core::compose::Draft::new("m1", "owner@example.com", 1);
+			store.insert(&draft, None).unwrap();
+			assert!(store.queue_send(&draft.id, i64::MAX, &[]).unwrap());
+			ids.push(draft.id);
+		}
+		store.set_sending(&ids[1], kite_core::compose::Sending::Out).unwrap();
+		store.set_sending(&ids[2], kite_core::compose::Sending::Unknown).unwrap();
+		let (held, back) = look_at_held(&path, &ids, true).unwrap();
+		assert_eq!((held.waiting.len(), held.unsettled.len(), back), (0, 2, 0));
+		store.set_sending(&ids[1], kite_core::compose::Sending::Waiting).unwrap();
+		let (held, back) = look_at_held(&path, &ids, true).unwrap();
+		assert_eq!((held.waiting.len(), held.unsettled.len(), back), (0, 1, 0), "never sent after Discard");
+		store.send_failed(&ids[2], kite_core::compose::send::PROBABLY_SENT).unwrap();
+		let (held, back) = look_at_held(&path, &ids, true).unwrap();
+		assert_eq!((held.count(), back), (0, 1), "came back: signing out stops");
+		assert_eq!(
+			came_back_text(back),
+			"1 message came back, so you are still signed in. Its window says what happened."
+		);
+		assert_eq!(store.taken_back(&ids).unwrap(), &ids[..2], "these come back to their windows");
 		std::fs::remove_dir_all(&directory).ok();
 	}
 

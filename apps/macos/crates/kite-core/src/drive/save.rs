@@ -35,6 +35,9 @@ pub const ACKNOWLEDGED: &str = "acknowledged";
 pub const RISK_REFUSED: &str = "Kite flags this file as risky. Choose Save Anyway once you are sure of it.";
 /// What a save says when the attachment (or the folder) went meanwhile.
 pub const GONE: &str = "The attachment or the folder it was going to is no longer there.";
+/// What a save shows when the server says another file already has the id the app chose for it (409 `ID_TAKEN`):
+/// the row gets a fresh id at once, so Try Again saves it as a new file.
+pub const ID_TAKEN: &str = "Kite could not save this file under the name the app gave it. Choose Try Again to save it.";
 
 /// A new id for the file a save asks for: `drv_` and 32 hex digits, which the route accepts from a client (`drv_` and
 /// 21 to 36 letters, digits, `_` or `-`).
@@ -172,6 +175,8 @@ pub enum Refusal {
 	Risky(Risk),
 	/// The server is still copying it (a request sent before, whose answer was lost): ask again later.
 	Busy,
+	/// Another file already has the id the row names (409 `ID_TAKEN`): no copy was made, and the row needs a fresh id.
+	Taken,
 	/// As any other request of Drive's (it may wait, fail or be tried again).
 	Api(ApiError),
 }
@@ -196,6 +201,7 @@ pub fn send(api: &DriveApi, row: &Transfer, parent: Option<&str>) -> Result<Item
 		Err(ApiError::Refused { status: 409, code: Some(code), .. }) if code == "SAVE_IN_PROGRESS" => {
 			Err(Refusal::Busy)
 		}
+		Err(ApiError::Refused { status: 409, code: Some(code), .. }) if code == "ID_TAKEN" => Err(Refusal::Taken),
 		Err(ApiError::Gone(_)) => Err(Refusal::Failed(GONE.into())),
 		Err(error) => Err(Refusal::Api(error)),
 	}

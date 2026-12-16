@@ -33,7 +33,7 @@ apps/macos/
 │                          Drive, the composer, the text field, command registry and palette, module registry,
 │                          smoke run
 ├─ resources/            Info.plist, entitlements and the composer's editor script
-└─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
+└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
 ```
 
 GPUI is pinned to Zed's `v1.31.0` tag (`d62d34e7670e83f6972ce583a54530bab66e8d9e`). Moving it is a pull request of its
@@ -51,6 +51,10 @@ cargo run -p kite-app                          # a debug build of the app
 scripts/bundle.sh                              # dist/Kite.app, release, signed ad hoc
 open dist/Kite.app
 ```
+
+A download build is signed with the Developer ID, notarised and put in a disk image by
+`.github/workflows/macos-release.yml` on a `macos-v*` tag; `docs/macos-release.md` has the secrets it needs and the
+steps to make them.
 
 Type the address of your Kite, or your email address on it (the app then looks for Kite at that domain and at
 `mail.<domain>`), and sign in in the sheet that opens; the app asks for reading, organizing and sending (`mail:read`,
@@ -628,7 +632,8 @@ only then do the two heavy jobs run, and otherwise the gate passes without them:
 1. **Core, on Linux:** `cargo fmt`, `clippy -D warnings`, the tests of the core crates, `cargo-deny`, and the headless
    benchmark on 100,000 messages with hard budgets.
 2. **Build and smoke, on a GitHub macOS VM:** a release build with precompiled shaders, every test (the Keychain
-   ones included), `Kite.app` bundled and signed ad hoc, the smoke run, this build's launch against `main`'s on
+   ones included), `Kite.app` bundled and signed ad hoc, the disk image as a dry run of the release's
+   (`scripts/dmg.sh`, unsigned), the smoke run, this build's launch against `main`'s on
    the same VM (fails on a regression of more than 25 %), the search benchmark on 100,000 messages (information
    there: `kind=vm` has no budget), and the headless benchmark on the VM as well, without budgets, so its
    `search_query` can be read beside Linux's: the same query on the same seed, the difference is the VM's disk and

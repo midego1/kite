@@ -3,10 +3,16 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
- * The Mac app's own files (apps/macos, docs/macos-app/PLAN.md section 5.1): a pull request that touches nothing else
- * skips the web jobs in ci.yml and needs no changelog.d fragment, since none of it reaches the web build or the Worker.
+ * The Mac app's own files (apps/macos, docs/macos-app/PLAN.md section 5.1, its release workflow and the release
+ * guide): a pull request that touches nothing else skips the web jobs in ci.yml and needs no changelog.d fragment,
+ * since none of it reaches the web build or the Worker.
  */
-export const MAC_APP_PATHS = ["apps/macos/", ".github/workflows/macos.yml"];
+export const MAC_APP_PATHS = [
+	"apps/macos/",
+	".github/workflows/macos.yml",
+	".github/workflows/macos-release.yml",
+	"docs/macos-release.md",
+];
 
 /**
  * Whether `file` (a path from the repository root) is the Mac app's. The web checks leave these files alone (the

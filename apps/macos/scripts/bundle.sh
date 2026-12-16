@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Kite.app (Apple silicon, macOS 14+) into dist/ and signs it ad hoc with the hardened runtime.
+# Builds Kite.app (Apple silicon, macOS 14+) into dist/ and signs it ad hoc with the hardened runtime (scripts/sign.sh).
 #
 #   scripts/bundle.sh             release build, dist/Kite.app
 #   scripts/bundle.sh --no-build  bundle the binary that is already in the target directory
@@ -7,7 +7,8 @@
 # The Metal shaders are compiled at build time (GPUI's build script runs `xcrun metal`), so a bundle never pays for
 # compiling them at launch. Xcode 26 ships the Metal toolchain as a separate component; this script refuses to go on
 # without it rather than produce a slower app (install it with `xcodebuild -downloadComponent MetalToolchain`).
-# Respects CARGO_TARGET_DIR. Developer ID signing, notarisation and Sparkle come with the first download build.
+# Respects CARGO_TARGET_DIR. A download build signs it again with the Developer ID, notarises it and puts it in a
+# disk image (scripts/sign.sh, notarize.sh and dmg.sh; docs/macos-release.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,6 +67,5 @@ sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD_NUMBER/" resources/Info.plis
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - --options runtime --entitlements resources/Kite.entitlements --timestamp=none "$APP"
-codesign --verify --strict --verbose=2 "$APP"
+scripts/sign.sh -
 echo "Built $APP ($VERSION, build $BUILD_NUMBER, $(du -sh "$APP" | cut -f1))"

@@ -210,6 +210,10 @@ jobs:
         run: cargo test --release --locked --workspace
       - name: Bundle Kite.app and sign it ad hoc
         run: scripts/bundle.sh
+      # A dry run of the release's disk image (macos-release.yml, docs/macos-release.md): made from the ad hoc build
+      # and left unsigned, then mounted read-only, with the app inside checked by codesign. No secrets, no upload.
+      - name: Disk image (a dry run of the release's)
+        run: scripts/dmg.sh
       - name: Save the cargo cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

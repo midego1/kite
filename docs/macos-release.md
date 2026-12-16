@@ -1,0 +1,125 @@
+# Releasing the Mac app
+
+How Kite for macOS is signed, notarised and shipped, which secrets that takes, where each comes from, and the steps
+the owner of the Apple Developer account runs. The plan behind it is `docs/macos-app/PLAN.md`, section 5.2; the app
+itself is `apps/macos/README.md`.
+
+No key, certificate or password is ever in this repository, in a log or in an artifact. They live as secrets of the
+GitHub environment `macos-release` and reach only the workflow steps that use them, as files in the runner's
+temporary folder that the job removes at its end.
+
+## What runs where
+
+- **Every pull request** (`.github/workflows/macos.yml`) builds `Kite.app`, signs it ad hoc with the hardened runtime
+  (`apps/macos/scripts/bundle.sh`, which calls `scripts/sign.sh`), and makes the disk image as a dry run
+  (`scripts/dmg.sh`): unsigned, mounted read-only, the app inside checked with `codesign`. No secret is used.
+- **A `macos-v*` tag, or a run by hand** (`.github/workflows/macos-release.yml`) runs in the environment
+  `macos-release`. It builds the app from scratch (no cache), signs it with the Developer ID certificate
+  (`scripts/sign.sh <identity>`), notarises and staples it (`scripts/notarize.sh dist/Kite.app`), then makes the disk
+  image, signs, notarises and staples that too. The disk image is kept as the run's artifact `kite-macos`.
+- **Without the secrets** the release job's first step names the missing ones in a notice and the run's summary, and
+  every other step is skipped. The run stays green, so `main` never shows a failure for secrets that are not set yet.
+
+## The secrets
+
+All of them are secrets of the environment `macos-release` (Settings → Environments → macos-release → Environment
+secrets), not of the repository, so only a job in that environment can read them.
+
+| Secret | What it is | Where it comes from |
+| --- | --- | --- |
+| `MACOS_DEVELOPER_ID_P12` | The Developer ID Application certificate with its private key, as a `.p12` file in base64 | Exported from Keychain Access (step 2) |
+| `MACOS_DEVELOPER_ID_P12_PASSWORD` | The password the `.p12` was exported with | Chosen at the export (step 2) |
+| `APPLE_TEAM_ID` | The team's ten-character ID, which picks the right identity from the certificate file | developer.apple.com → Account → Membership details |
+| `APPLE_API_KEY_P8` | An App Store Connect API key for the notary service: the whole `.p8` file, as text | App Store Connect → Users and Access → Integrations (step 3) |
+| `APPLE_API_KEY_ID` | That key's ID | The same page, beside the key |
+| `APPLE_API_ISSUER_ID` | The issuer ID of the team's API keys | The same page, above the list of keys |
+
+Sparkle's signing key and the Cloudflare R2 bucket for the update feed get their own secrets with the update work;
+they are added here then.
+
+## Steps for the account owner
+
+These are run once, on a Mac signed in to the Apple Developer account as its Account Holder (only that role may make
+Developer ID certificates), with the GitHub CLI signed in to this repository (`gh auth status`).
+
+### 1. Make the environment
+
+In the repository's Settings → Environments → New environment, name it `macos-release`, then:
+
+- **Required reviewers:** yourself. A release then waits for your approval before the job starts.
+- **Deployment branches and tags:** Selected branches and tags, with the tag rule `macos-v*` and the branch `main`.
+  A run from any other branch is refused before it can read a secret.
+
+### 2. The Developer ID Application certificate
+
+1. In Xcode → Settings → Accounts, choose the team, then Manage Certificates → + → **Developer ID Application**.
+   (Or make a certificate signing request with Keychain Access → Certificate Assistant → Request a Certificate From a
+   Certificate Authority, saved to disk, and upload it at developer.apple.com → Certificates → + → Developer ID
+   Application; then open the downloaded certificate so it lands in the login keychain.)
+2. In Keychain Access → login → My Certificates, select "Developer ID Application: … (TEAMID)" with its private key
+   under it, then File → Export Items as `DeveloperID.p12`, with a long random password.
+3. Store both, and the team ID, without them passing through the clipboard or the shell history:
+
+   ```sh
+   base64 -i DeveloperID.p12 | gh secret set MACOS_DEVELOPER_ID_P12 --env macos-release -R midego1/kite
+   gh secret set MACOS_DEVELOPER_ID_P12_PASSWORD --env macos-release -R midego1/kite   # asks for the value
+   gh secret set APPLE_TEAM_ID --env macos-release -R midego1/kite                     # asks for the value
+   rm DeveloperID.p12
+   ```
+
+   The certificate and its key stay in your login keychain; that is the copy to keep.
+
+### 3. The notarisation key
+
+1. In App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys, choose +, name it
+   "Kite notarisation" and give it the **Developer** role. Download the `AuthKey_<ID>.p8` file: Apple offers it only
+   once.
+2. Store it with its key ID and the issuer ID shown on that page:
+
+   ```sh
+   gh secret set APPLE_API_KEY_P8 --env macos-release -R midego1/kite < AuthKey_XXXXXXXXXX.p8
+   gh secret set APPLE_API_KEY_ID --env macos-release -R midego1/kite      # asks for the value
+   gh secret set APPLE_API_ISSUER_ID --env macos-release -R midego1/kite   # asks for the value
+   ```
+
+3. Keep the `.p8` file in a password manager, or delete it: a lost key is revoked and replaced on the same page.
+
+### 4. Try it before the first release
+
+Run the workflow by hand on `main` (Actions → macOS release → Run workflow), approve it, and wait for the artifact.
+Without a tag it builds whatever version `main` has. Then, on any Mac:
+
+```sh
+spctl --assess --type open --context context:primary-signature --verbose=4 Kite-*.dmg   # "accepted, source=Notarized Developer ID"
+xcrun stapler validate Kite-*.dmg
+```
+
+Mount the image, drag Kite to Applications and open it: no warning should appear.
+
+## Making a release
+
+1. In a pull request, set the new version in `apps/macos/Cargo.toml` (`[workspace.package]`) and move the entries
+   under "Unreleased" in `apps/macos/CHANGELOG.md` under that version.
+2. Once it is merged, tag the merge commit and push the tag:
+
+   ```sh
+   git tag macos-v0.2.0 <merge commit>
+   git push origin macos-v0.2.0
+   ```
+
+3. Approve the waiting job in the run (Review deployments). The job refuses a tag that does not name the version in
+   `Cargo.toml`.
+
+## When something leaks or expires
+
+- **The certificate or its password:** revoke the certificate at developer.apple.com → Certificates, make a new one
+  (step 2) and set both secrets again. Apps already notarised stay valid.
+- **The API key:** revoke it in App Store Connect and make a new one (step 3).
+- A Developer ID certificate lasts five years. The release job fails at signing once it has expired, with codesign
+  naming the certificate.
+
+## Checks on a pull request that changes this
+
+The scripts have no secrets to try on a pull request, so they are checked as far as they can be without them: the
+ad hoc signature and the dry-run disk image on the macOS VM, and `shellcheck` and `actionlint` locally. A change to
+`notarize.sh` or the release job is tried for real with a run by hand on `main` after it merges (step 4).

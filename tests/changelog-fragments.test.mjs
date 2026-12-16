@@ -204,8 +204,10 @@ test("a pull request that only changes the Mac app needs no fragment, but still 
 	assert.match(checkPullRequest({ ...macApp, headVersion: "2026.10.28.0" }).join("\n"), /VERSION changed/);
 });
 
-test("only files under apps/macos and its workflow count as the Mac app's", () => {
+test("only files under apps/macos, its two workflows and its release guide count as the Mac app's", () => {
 	assert.equal(onlyMacApp(["apps/macos/app/src/main.rs", ".github/workflows/macos.yml"]), true);
+	assert.equal(onlyMacApp([".github/workflows/macos-release.yml", "docs/macos-release.md"]), true);
+	assert.equal(onlyMacApp(["docs/macos-release.md", "docs/releasing.md"]), false);
 	assert.equal(onlyMacApp(["apps/macos/README.md", "src/app/glass.css"]), false);
 	assert.equal(onlyMacApp(["apps/macos-gpui-spike/README.md"]), false);
 	assert.equal(onlyMacApp([".github/workflows/ci.yml"]), false);

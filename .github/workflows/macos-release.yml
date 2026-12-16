@@ -1,0 +1,174 @@
+name: macOS release
+
+# The Mac app for download (docs/macos-release.md, docs/macos-app/PLAN.md section 5.2). A `macos-v*` tag, or a run by
+# hand, builds Kite.app, signs it with the Developer ID certificate and the hardened runtime, notarises and staples
+# it, and puts it in a signed, notarised and stapled disk image, kept as this run's artifact.
+#
+# It runs in the GitHub environment macos-release, which holds the secrets and, protected, asks for an approval before
+# the job starts and admits only main and `macos-v*` tags. Pull requests never get here: macos.yml signs ad hoc and
+# makes the disk image as a dry run. Without the secrets the first step names the ones missing and every other step is
+# skipped, so the run stays green until they are set. Secrets reach only the steps that use them, as files in the
+# runner's temporary folder that the last step removes, and are never printed.
+on:
+  push:
+    tags: ["macos-v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/macos
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  release:
+    name: Build, sign and notarise (macOS VM)
+    runs-on: macos-26
+    environment: macos-release
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/macos/target
+    steps:
+      - name: Are the signing and notarisation secrets set?
+        id: check
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        working-directory: .
+        run: |
+          missing=""
+          for name in MACOS_DEVELOPER_ID_P12 MACOS_DEVELOPER_ID_P12_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID \
+            APPLE_API_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice title=macOS release skipped::These secrets are not set:$missing. docs/macos-release.md says where each comes from."
+            {
+              echo "### macOS release skipped"
+              echo
+              echo "These secrets are not set:$missing. docs/macos-release.md says where each comes from."
+            } >>"$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          fi
+      # The whole history without file contents: bundle.sh numbers the build by the commit count.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.check.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: The tag names the app's version
+        if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if [ "$TAG" != "macos-v$version" ]; then
+            echo "::error::The tag $TAG does not name the app's version $version (apps/macos/Cargo.toml); tag macos-v$version."
+            exit 1
+          fi
+      - name: Xcode and the Metal toolchain (the shaders are compiled at build time)
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx metal -v
+      - name: Install the pinned Rust (rust-toolchain.toml)
+        if: steps.check.outputs.ready == 'true'
+        run: rustup toolchain install
+      # A release is built from scratch: no cache another run could have written goes into a signed download.
+      - name: Build and bundle Kite.app
+        if: steps.check.outputs.ready == 'true'
+        run: scripts/bundle.sh
+      - name: Put the Developer ID certificate in a keychain of this run
+        if: steps.check.outputs.ready == 'true'
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          keychain="$RUNNER_TEMP/kite-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$MACOS_DEVELOPER_ID_P12" | base64 --decode >"$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$certificate"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # shellcheck disable=SC2046 # the keychains already in the search list, one word each
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # The identity by its SHA-1 hash (not a secret), so a second certificate in the file cannot be picked.
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | awk -v team="($APPLE_TEAM_ID)" '/"Developer ID Application: / && index($0, team) { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate holds no Developer ID Application identity of the team in APPLE_TEAM_ID."
+            exit 1
+          fi
+          echo "KITE_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+          echo "KITE_SIGNING_IDENTITY=$identity" >>"$GITHUB_ENV"
+      - name: Sign Kite.app with the Developer ID
+        if: steps.check.outputs.ready == 'true'
+        run: scripts/sign.sh "$KITE_SIGNING_IDENTITY"
+      - name: Put the notarisation key in a file of this run
+        if: steps.check.outputs.ready == 'true'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          key="$RUNNER_TEMP/notary-key.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" >"$key"
+          chmod 600 "$key"
+          echo "APPLE_API_KEY_PATH=$key" >>"$GITHUB_ENV"
+      - name: Notarise and staple Kite.app
+        if: steps.check.outputs.ready == 'true'
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: scripts/notarize.sh dist/Kite.app
+      - name: Make the disk image, sign, notarise and staple it
+        if: steps.check.outputs.ready == 'true'
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          scripts/dmg.sh "$KITE_SIGNING_IDENTITY"
+          for dmg in dist/Kite-*.dmg; do
+            scripts/notarize.sh "$dmg"
+          done
+      - name: Keep the disk image
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kite-macos
+          path: apps/macos/dist/Kite-*.dmg
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove the keychain and the key
+        if: always()
+        working-directory: .
+        run: |
+          if [ -n "${KITE_KEYCHAIN:-}" ]; then
+            security delete-keychain "$KITE_KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"

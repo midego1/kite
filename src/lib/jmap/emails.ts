@@ -210,7 +210,7 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	if ("error" in target) return target;
 	const from = (value.from as EmailAddressObject[] | undefined)?.[0]?.email;
 	if (!from) return { error: { type: "invalidProperties", properties: ["from"] } };
-	const headers = draftHeaders(value);
+	const headers = draftHeaders(value, { strict: !!ctx.auth.app });
 	if ("error" in headers) return headers;
 	let sender: { fromAddr: string; mailboxId: string };
 	try {

@@ -359,6 +359,7 @@
 		"src/lib/storage/object-key-utils.ts": "one-function guard; the test runs that bundle it name its inner arrow differently (anonymous_0 in one run, assertPlainObjectKey in another), and the merge keys functions by name and takes branches from one record because branch indices are positional, so the merged file reads lower than what the runs cover together (CI: functions 75%, branches 60%); tests/jmap-upload-ids.test.mjs and tests/file-bucket-multipart.test.mjs cover both outcomes",
 		"src/lib/auth/passkey-client-utils.ts": "Browser WebAuthn glue around navigator.credentials and ArrayBuffers; covered by e2e/107-passkeys.spec.ts with the virtual authenticator.",
 		"src/lib/finance/payment-keywords-utils.ts": "Only phrase lists and regular expressions; tests/finance-payments-detect.test.mjs runs them through detectPayment.",
+		"src/lib/email/attachment-limits-utils.ts": "Only three numeric constants, no code to cover; tests/app-oauth.test.mjs pins the count through appComposeFacts.",
 		"src/lib/agent/fixed-rules-utils.ts": "Only the two prompt rule strings; the prompt fixture tests pin their text byte for byte.",
 		"src/lib/auth/password-reset-utils.ts": "no unit test bundles it; covered only through the e2e suite",
 		"src/lib/auth/setup-utils.ts": "no unit test bundles it; covered only through the e2e suite",

@@ -1080,6 +1080,12 @@ impl Engine {
 				Outcome::Failed(saving::RISK_REFUSED.into())
 			}
 			Err(saving::Refusal::Busy) => Outcome::Later { offline: false, why: "Kite is still saving it".into() },
+			Err(saving::Refusal::Taken) => {
+				// The id is another file's, so nothing was copied under it: a fresh one, kept for Try Again.
+				row.item_id = Some(saving::new_item_id());
+				let _ = save(&self.db, row);
+				Outcome::Failed(saving::ID_TAKEN.into())
+			}
 			Err(saving::Refusal::Failed(why)) => Outcome::Failed(why),
 			Err(saving::Refusal::Api(error)) => Outcome::of(error),
 		}

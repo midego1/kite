@@ -10,6 +10,12 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - New mail arrives on the Mac within moments while the app is open, with a notification you can archive or mark as
   read from, for the same mail the web tells you about, and the Dock icon shows the same unread count as the web.
   Several messages at once are told in one notification.
+- Write mail on the Mac: New Message (`c` or `⌘N`), Reply (`r`), Reply All (`a`) and Forward (`f`) open a composer in
+  its own window, with the Mac's spelling, autocorrection and dictation in the message. Replies and forwards start with
+  the subject, recipients and quote the web gives them. Sending comes in the next update.
+- Drafts are kept on the Mac as you type, so nothing is lost when the app quits or crashes (an open composer comes back
+  at the next start), and they are saved to your Drafts on Kite a few seconds after you stop typing. Delete Draft
+  removes one from both.
 - Sort your mail on the Mac: archive (`e`), move to Trash (`#`), move to Spam (`!`), star (`s`), mark read or unread
   (`⇧I`, `⇧U`) and move to a folder (`v`), from the keys, the Message menu or the command palette. It shows at once,
   works offline and is sent when Kite can be reached, and `⌘Z` or the note at the bottom takes it back. Delete Forever

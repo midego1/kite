@@ -13,6 +13,8 @@
 mod auth_session;
 #[cfg(target_os = "macos")]
 pub mod dock;
+#[cfg(target_os = "macos")]
+pub mod editor;
 mod keychain;
 #[cfg(target_os = "macos")]
 pub mod notifications;

@@ -1039,6 +1039,38 @@ fn a_save_that_never_reached_the_server_is_asked_for_again() {
 	assert_eq!(drive.items.len(), 1);
 }
 
+/// The server says another file already has the id the app chose (409 `ID_TAKEN`): the row says so in plain words
+/// and gets a fresh id, so Try Again saves it as a new file instead of being refused the same way again.
+#[test]
+fn a_save_whose_id_is_taken_gets_a_fresh_id_for_try_again() {
+	let world = World::new("save-taken", 4);
+	let mut taken = false;
+	world.hook(move |request, _| {
+		(request.url.ends_with("/save") && !taken).then(|| {
+			taken = true;
+			Ok(answer(409, json!({ "error": "This file id is already in use", "code": "ID_TAKEN" })))
+		})
+	});
+	let uploader = world.start();
+	let ids = save_to_drive(&world, &uploader, &[attachment("a1", "Invoice.pdf", 10)], Some("f1"), false);
+	let snapshot = wait(&uploader, "the refusal", |snapshot| status_of(snapshot, ids[0]) == Some(Status::Failed));
+	assert_eq!(error_of(&snapshot, ids[0]).as_deref(), Some(crate::drive::save::ID_TAKEN));
+	assert!(world.drive.lock().unwrap().items.is_empty(), "nothing copied");
+	uploader.retry(ids[0]);
+	let snapshot = wait(&uploader, "the save tried again", all_done);
+	let sent = sent_saves(&world);
+	assert_eq!(sent.len(), 2);
+	let (first, second) = (sent[0]["id"].as_str().unwrap(), sent[1]["id"].as_str().unwrap());
+	assert_ne!(first, second, "Try Again names a fresh id");
+	assert!(second.starts_with("drv_") && second.len() == 36, "{second}");
+	let drive = world.drive.lock().unwrap();
+	assert_eq!(drive.items.len(), 1);
+	assert_eq!(drive.items[0]["id"], second);
+	let shown = snapshot.transfers.iter().find(|shown| shown.id == ids[0]).unwrap();
+	assert_eq!(shown.item_id.as_deref(), Some(second));
+	assert!(shown.error.is_none());
+}
+
 /// A save the server refused is tried again much later, after a file of the same name (of another size) landed in
 /// the folder: the save is asked for again and becomes its own file, never taken to be that other one.
 #[test]

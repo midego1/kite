@@ -20,17 +20,19 @@ apps/macos/
 │  ├─ kite-core/         no UI: OAuth sign-in, the JMAP client, the sync engine and its outbox, the realtime
 │  │                       socket, the store (rusqlite with bundled SQLite and FTS5, schema migrations), search
 │  │                       and its thread, the reader's HTML and images, the calendar (its store, sync, repeats
-│  │                       and layout), Drive (its cache, sync, sorting and downloads), the demo mailbox, paths,
-│  │                       timing log
+│  │                       and layout), Drive (its cache, sync, sorting and downloads), drafts (their store,
+│  │                       sync, replies and the editor's document), the demo mailbox, paths, timing log
 │  ├─ kite-glass/        the design: colours, tokens.rs (generated from the web's glass.css), theme and the first
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
-│  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView, the Keychain, the web sign-in
-│  │                       sheet (ASWebAuthenticationSession), Quick Look (QLPreviewPanel), the power state
-│  │                       (objc2, IOKit), notifications with their actions and the Dock badge
+│  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView (the reader's and the composer's
+│  │                       editor), the Keychain, the web sign-in sheet (ASWebAuthenticationSession), Quick Look
+│  │                       (QLPreviewPanel), the power state (objc2, IOKit), notifications with their actions and the
+│  │                       Dock badge
 │  └─ kite-bench/        seed, headless benchmark and report
 ├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the Agenda,
-│                          Drive, the text field, command registry and palette, module registry, smoke run
-├─ resources/            Info.plist and entitlements
+│                          Drive, the composer, the text field, command registry and palette, module registry,
+│                          smoke run
+├─ resources/            Info.plist, entitlements and the composer's editor script
 └─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
 ```
 
@@ -203,6 +205,45 @@ Notifications need the app's bundle: a binary run outside `Kite.app` shows none.
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links
 open in the browser), and plain text natively. Images attached to the message show at once; remote images stay
 blocked until **Load images**, which fetches them through Kite's image proxy.
+
+### Writing
+
+New Message (`c`, `⌘N`), Reply (`r`), Reply All (`a`, `⇧R`) and Forward (`f`) open a composer in a window of its own:
+GPUI fields for To, Cc, Bcc and the subject, and the body in a WKWebView (`kite_mac::editor`) running the small
+contentEditable editor in `resources/composer/editor.js`, so typing gets the Mac's input methods, spelling,
+autocorrection and dictation. Its document (`kite_core::compose::editor`) runs only its own scripts, by a nonce made
+fresh for each document (128 random bits), loads nothing from the network (the reader's rule list and a
+Content-Security-Policy with `default-src 'none'`) and hands the draft to the script as an escaped string, so a quoted
+message can neither run a script nor end the editor early. The draft's HTML is never put
+in as HTML: the script parses it in an inert document and rebuilds only what the web composer's outgoing allowlist
+keeps (tags, attributes, styles, link and image schemes), and pasted or dropped content goes in as plain text, as on
+the web. Its one bridge, the `kite` message handler, hears only the main frame and carries the editor's text and
+timings, which the app reads as data. The toolbar has bold, italic, underline, lists, quote and link (the script
+refuses other commands and unsafe link addresses); the text/plain alternative is made in the page by the web
+composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks all of it in jsdom.
+
+- **Nothing typed is lost.** The editor hands the body over 200 ms after the last key (and at once before the window
+  closes), and every change is written to the draft's row in `drafts.sqlite` (`kite_core::compose::store`, beside
+  the outbox, `synchronous = FULL`) on a writer task off the UI thread. A composer still open when the app quit or
+  crashed opens again at the next start.
+- **Saved to Kite's Drafts** by the compose task of the sync engine (`kite_core::compose::sync`) 3 seconds after the
+  last change and at once when the window closes, through one outbox action per draft (`compose.save`), which keeps
+  the work across a restart and wakes the engine. JMAP mail cannot be changed, so each save creates the new version
+  first and destroys the earlier copies in a second request once it exists, so a refused save never loses the version
+  before; a destroy that does not get through is kept with the action and made first by the next run. The copies are
+  found by the draft's own Message-ID (Kite keeps it for apps, `urn:kite:app` → `compose.draftMessageId`), so a save
+  whose answer was lost leaves no second copy once the next one is through. Against a Kite before that, the copy
+  saved last is destroyed by its id. A refused save keeps the text here, says why in the composer and is tried again
+  with the outbox's backoff.
+- **Replies and forwards** follow the web's rules (`kite_core::compose::reply`, a port of
+  `src/components/message-actions/utils.ts`): `Re:`/`Fwd:` once, the sender (or the recipients of your own message),
+  everyone else on reply all without your own addresses, the quote and the forwarded header block in the web's
+  `kite-quote` wrapper. The headers the cache does not keep (Message-ID, References, Cc) are read from Kite before the
+  first save; a reply all's Cc is filled in then, unless you changed it, and the threading headers go with the draft.
+- **Delete Draft** removes it here at once and from Kite's Drafts when the engine gets to it.
+
+Sending (with Kite's undo-send delay), the From choice among the addresses you may send as, attachments and bounced
+addresses come next (phase 4b).
 
 ### Modules
 
@@ -431,9 +472,21 @@ frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that s
 stars, archives and takes back an Inbox conversation ten times (`mail_action`, from a triage key or `⌘Z` to the frame
 with the row changed or gone, 8.3 ms; PLAN.md 4.1), and opens Drive five times: My Drive (`drive_open`, 100 ms), the
 seeded folder of 10,000 items with `⌘↓` (`drive_folder`, 50 ms), sorted by each column (`drive_sort_frame`, 16 ms),
-back with `⌘↑`, and the seeded downloaded file with Quick Look (`drive_quick_look`, 100 ms). On CI's VM the window is
-not visible, so it has no display link and draws only when input arrives: its `search_keystroke` there is about the
-150 ms between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
+back with `⌘↑`, and the seeded downloaded file with Quick Look (`drive_quick_look`, 100 ms). Last it opens a composer
+five times (`composer_open`, New Message to the window with its editor ready to type in, 100 ms; PLAN.md 4.1) and
+types "Kite types well" into each, one key every 150 ms, as key events sent to the window, so they take the
+keyboard's path into the WKWebView (`composer_keystroke`, 16 ms: measured in the page from the key event's own time to
+the next frame WebKit draws, `to=frame`, with the key to the change in the page as `handled_ms`). On CI's VM the window
+is not visible, so it has no display link and draws only when input arrives: its `search_keystroke` there is about the
+150 ms between keys, `ready_ms` and `query_ms` are the parts that say something, the palette has no budget there, and
+the editor draws no frame, so `composer_keystroke` records the key to the change in the page (`to=change`) and has no
+budget either. The two ends are rows of their own in the results, and only `to=frame` is held to the budget, on any
+machine.
+
+What only a real Mac can tell about the composer, and decision 1 (PLAN.md 5.4) weighs: the time from a key to the
+letter on the display (`to=frame` measures up to WebKit's next frame, not the compositor's), typing with an input
+method (marked text, Japanese and Chinese), autocorrection and spelling as you type, dictation, and how the editor
+feels next to GPUI's own fields, at 60 and 120 Hz.
 
 The UI-free half runs on any OS:
 
@@ -449,7 +502,8 @@ Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the 
 `KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
 `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
 into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
-palette, triage keys with ⌘Z and Move to…; exits with the result).
+palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys and keeps its draft; exits with the
+result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,

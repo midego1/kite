@@ -12,7 +12,10 @@
 //!    then returns to the list;
 //! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it;
 //! 9. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
-//!    then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that).
+//!    then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that);
+//! 10. `compose`: New Message opens a composer whose editor (macOS: the WKWebView) takes keys typed as a keyboard
+//!     types them, the text reaches the draft kept on this Mac, closing keeps it there, and a reply starts with
+//!     "Re:" and the quote and is gone again after Delete Draft.
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
@@ -170,6 +173,149 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 	push(shell, cx, "palette", palette);
 	let triage = check_triage(shell, cx).await;
 	push(shell, cx, "triage", triage);
+	let compose = check_compose(shell, cx).await;
+	push(shell, cx, "compose", compose);
+}
+
+/// Runs a command of the registry as its key would, when it is enabled.
+fn perform(cx: &mut AsyncWindowContext, id: &str) -> Result<(), String> {
+	cx.update(|_, cx| {
+		let command = crate::commands::find(id).ok_or_else(|| format!("no command {id}"))?;
+		if !command.is_enabled(cx) {
+			return Err(format!("{id} is not enabled"));
+		}
+		(command.perform)(cx);
+		Ok(())
+	})
+	.map_err(|error| error.to_string())?
+}
+
+/// Waits for the composer opened last, once its editor can be typed in (macOS: the WKWebView has the draft).
+async fn opened_composer(
+	shell: &WeakEntity<Shell>,
+	cx: &mut AsyncWindowContext,
+	before: usize,
+) -> Result<(gpui::Entity<crate::composer::Composer>, f64), String> {
+	wait_for(shell, cx, "the composer opening with its editor ready", |_, _, cx| {
+		let open = crate::composer::open_composers(cx);
+		let composer = open.last().filter(|_| open.len() > before)?.clone();
+		(cfg!(not(target_os = "macos")) || composer.read(cx).ready).then_some(composer)
+	})
+	.await
+}
+
+/// The draft kept on this Mac, read from `drafts.sqlite` as the writer left it (None: there is no such row; an
+/// error: the drafts could not be read, which proves nothing).
+fn kept_draft(cx: &mut AsyncWindowContext, id: &str) -> Result<Option<kite_core::compose::Draft>, String> {
+	let path = cx
+		.update(|_, cx| crate::composer::host(cx).map(|host| host.drafts))
+		.map_err(|e| e.to_string())?
+		.ok_or("no account to read the drafts of")?;
+	let store = kite_core::compose::store::DraftStore::open(&path).map_err(|error| error.to_string())?;
+	store.get(id).map_err(|error| error.to_string())
+}
+
+/// Writing: New Message opens a composer whose editor takes typed keys (macOS), the text reaches the draft kept on
+/// this Mac, and closing the window keeps it there (closed, waiting for the offline engine to save it to Kite); Reply
+/// starts with "Re:" and the quote, and Delete Draft takes it away again.
+async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	perform(cx, "mail.new_message")?;
+	let (composer, open_ms) = opened_composer(shell, cx, 0).await?;
+	let id = cx.update(|_, cx| composer.read(cx).draft_id().to_string()).map_err(|e| e.to_string())?;
+	let typed = if cfg!(target_os = "macos") { "Hello from the smoke run" } else { "" };
+	if !typed.is_empty() {
+		let window = cx.update(|_, cx| composer.read(cx).window_handle()).ok().flatten().ok_or("no composer window")?;
+		cx.update(|_, cx| {
+			window
+				.update(cx, |_, window, cx| {
+					composer.update(cx, |composer, cx| composer.focus_body(window, cx));
+				})
+				.ok();
+		})
+		.ok();
+		settle(cx).await;
+		// A key at a time, as a person types: keys sent all at once would queue in the web view and measure the queue.
+		for character in typed.chars() {
+			let sent = cx
+				.update(|_, cx| composer.read(cx).type_into_body(&character.to_string()))
+				.map_err(|e| e.to_string())?;
+			if !sent {
+				return Err("the editor is in no window".into());
+			}
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+		wait_for(shell, cx, "the typed text reaching the draft", |_, _, cx| {
+			composer.read(cx).body_text().contains(typed).then_some(())
+		})
+		.await?;
+	}
+	cx.update(|_, cx| composer.update(cx, |composer, cx| composer.close_window(cx))).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "the composer closing", |_, _, cx| {
+		crate::composer::open_composers(cx).is_empty().then_some(())
+	})
+	.await?;
+	let mut kept = None;
+	for _ in 0..200 {
+		kept = kept_draft(cx, &id)?;
+		if typed.is_empty() || kept.as_ref().is_some_and(|draft| !draft.open && draft.text.contains(typed)) {
+			break;
+		}
+		cx.background_executor().timer(Duration::from_millis(25)).await;
+	}
+	if !typed.is_empty() && !kept.as_ref().is_some_and(|draft| !draft.open && draft.text.contains(typed)) {
+		return Err(format!("the draft kept on this Mac is {kept:?}"));
+	}
+
+	shell
+		.update_in(cx, |shell, window, cx| {
+			if let Some(mail) = shell.mail.clone() {
+				mail.update(cx, |mail, cx| mail.open(0, window, cx));
+			}
+		})
+		.map_err(|e| e.to_string())?;
+	perform(cx, "mail.reply")?;
+	let (reply, _) = opened_composer(shell, cx, 0).await?;
+	let (subject, quoted, reply_id) = cx
+		.update(|_, cx| {
+			let draft = reply.read(cx).draft();
+			(draft.subject.clone(), draft.html.contains("kite-quote"), draft.id.clone())
+		})
+		.map_err(|e| e.to_string())?;
+	if !subject.starts_with("Re: ") || !quoted {
+		return Err(format!("the reply's subject is \"{subject}\", quoted {quoted}"));
+	}
+	// Kept first, so its deletion below is a deletion and not a row that was never written.
+	let mut written = false;
+	for _ in 0..200 {
+		written = kept_draft(cx, &reply_id)?.is_some();
+		if written {
+			break;
+		}
+		cx.background_executor().timer(Duration::from_millis(25)).await;
+	}
+	if !written {
+		return Err("the reply was never kept on this Mac".into());
+	}
+	cx.update(|_, cx| reply.update(cx, |composer, cx| composer.delete_draft(cx))).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "Delete Draft closing the reply", |_, _, cx| {
+		crate::composer::open_composers(cx).is_empty().then_some(())
+	})
+	.await?;
+	let mut gone = false;
+	for _ in 0..200 {
+		gone = kept_draft(cx, &reply_id)?.is_none();
+		if gone {
+			break;
+		}
+		cx.background_executor().timer(Duration::from_millis(25)).await;
+	}
+	if !gone {
+		return Err("Delete Draft left the reply on this Mac".into());
+	}
+	Ok(format!(
+		"a composer opened in {open_ms:.0} ms{}, kept its draft on this Mac when closed; a reply quoted \"{subject}\" and was deleted",
+		if typed.is_empty() { "" } else { ", took typed keys" }
+	))
 }
 
 /// Chooses the Inbox's first row with the focus in the mail view: what its triage keys act on.
@@ -555,6 +701,9 @@ const TRIAGE_KEYS: [&str; 4] = ["s", "s", "e", "cmd-z"];
 /// How often it then opens Drive, and the columns it sorts the seeded folder of 10,000 items by each time (PLAN.md
 /// 7.6: each sort drawn within two frames at 120 Hz).
 const DRIVE_OPENS: usize = 5;
+/// How often the composer benchmark opens a composer, and what it types into each.
+const COMPOSER_OPENS: usize = 5;
+const COMPOSER_TEXT: &str = "Kite types well";
 /// What `kite-seed` puts in Drive (`kite_bench::drive`): the folder of 10,000 items and the downloaded file.
 const FOLDER_ID: &str = "drv_bench_archive";
 const FOLDER_ITEMS: usize = 10_000;
@@ -572,7 +721,8 @@ const DRIVE_SORT_KEYS: [&str; 5] =
 /// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), acts on the Inbox's
 /// first conversation [`TRIAGE_ROUNDS`] times with [`TRIAGE_KEYS`] (`mail_action`), then opens Drive
 /// [`DRIVE_OPENS`] times (`drive_open`), its folder of 10,000 items (`drive_folder`), sorts it by each column
-/// (`drive_sort_frame`) and shows a downloaded file with Quick Look (`drive_quick_look`), and quits.
+/// (`drive_sort_frame`) and shows a downloaded file with Quick Look (`drive_quick_look`), then opens a composer
+/// [`COMPOSER_OPENS`] times and types into it (`composer_open`, `composer_keystroke`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
 	cx.spawn_in(window, async move |shell, cx| {
 		let outcome = run_search_bench(&shell, cx).await;
@@ -650,7 +800,60 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 	}
 	run_calendar_bench(shell, cx).await?;
 	run_triage_bench(shell, cx).await?;
-	run_drive_bench(shell, cx).await
+	run_drive_bench(shell, cx).await?;
+	run_compose_bench(shell, cx).await
+}
+
+/// The composer's part: New Message [`COMPOSER_OPENS`] times (`composer_open`), each time typing
+/// [`COMPOSER_TEXT`] into its editor one key at a time as the keyboard does (`composer_keystroke`, measured in the
+/// page), then Delete Draft. Without the editor (not macOS) only the opening is measured.
+async fn run_compose_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	// New Message is a mail command: the Drive part before this one leaves Drive on screen.
+	shell
+		.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
+		.map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "the mail view", |_, _, cx| {
+		crate::mail::state(cx).filter(|state| !state.confirming).map(|_| ())
+	})
+	.await?;
+	settle(cx).await;
+	for round in 1..=COMPOSER_OPENS {
+		perform(cx, "mail.new_message").map_err(|error| format!("round {round}: {error}"))?;
+		let (composer, _) = opened_composer(shell, cx, 0).await.map_err(|error| format!("round {round}: {error}"))?;
+		if cfg!(target_os = "macos") {
+			let window =
+				cx.update(|_, cx| composer.read(cx).window_handle()).ok().flatten().ok_or("no composer window")?;
+			cx.update(|_, cx| {
+				window
+					.update(cx, |_, window, cx| composer.update(cx, |composer, cx| composer.focus_body(window, cx)))
+					.ok();
+			})
+			.ok();
+			settle(cx).await;
+			for character in COMPOSER_TEXT.chars() {
+				let sent = cx
+					.update(|_, cx| composer.read(cx).type_into_body(&character.to_string()))
+					.map_err(|e| e.to_string())?;
+				if !sent {
+					return Err(format!("round {round}: the editor is in no window"));
+				}
+				cx.background_executor().timer(KEYSTROKE_GAP).await;
+			}
+			// What was typed reached the draft: else the keys measured nothing.
+			wait_for(shell, cx, "the typed text reaching the draft", |_, _, cx| {
+				composer.read(cx).body_text().contains(COMPOSER_TEXT).then_some(())
+			})
+			.await
+			.map_err(|error| format!("round {round}: {error}"))?;
+		}
+		cx.update(|_, cx| composer.update(cx, |composer, cx| composer.delete_draft(cx))).map_err(|e| e.to_string())?;
+		wait_for(shell, cx, "the composer closing", |_, _, cx| {
+			crate::composer::open_composers(cx).is_empty().then_some(())
+		})
+		.await?;
+		cx.background_executor().timer(KEYSTROKE_GAP).await;
+	}
+	Ok(())
 }
 
 /// The triage part: no engine runs, so each action stays in the view alone, which is what `mail_action` measures

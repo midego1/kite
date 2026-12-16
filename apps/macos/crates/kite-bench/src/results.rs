@@ -133,11 +133,14 @@ fn select<'a>(samples: &'a [Sample], runs: Option<&HashSet<String>>) -> Vec<&'a 
 	samples.iter().filter(|s| runs.is_none_or(|r| r.contains(&s.run))).collect()
 }
 
-/// The row a sample belongs to: `metric (kind)`, or the metric alone.
+/// The row a sample belongs to: `metric (kind)`, or the metric alone; a sample measured to an end of its own (a
+/// keystroke to the frame, or only to the change when no frame came: `to`) gets a row of its own.
 fn key_of(sample: &Sample) -> String {
-	match sample.detail.get("kind") {
-		Some(kind) => format!("{} ({kind})", sample.metric),
-		None => sample.metric.clone(),
+	match (sample.detail.get("kind"), sample.detail.get("to")) {
+		(Some(kind), Some(to)) => format!("{} ({kind}, to {to})", sample.metric),
+		(Some(kind), None) => format!("{} ({kind})", sample.metric),
+		(None, Some(to)) => format!("{} (to {to})", sample.metric),
+		(None, None) => sample.metric.clone(),
 	}
 }
 
@@ -193,6 +196,9 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 			let p95 = percentile(&values, 0.95);
 			let metric = Metric::from_name(key.split(' ').next().unwrap_or(""));
 			let kind = group.first().and_then(|s| s.detail.get("kind")).map(String::as_str);
+			// A keystroke measured only to the change in the page (no frame came) says nothing of the frame the
+			// budget is for: information.
+			let to_change = group.first().and_then(|s| s.detail.get("to")).is_some_and(|to| to == "change");
 			let rounds = round_p95s(group);
 			let mut limit = None;
 			let (budget, verdict) = match metric {
@@ -221,7 +227,7 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 						if most <= budget { Verdict::Pass } else { Verdict::Fail },
 					)
 				}
-				Some(m) => match m.budget_for(kind) {
+				Some(m) => match m.budget_for(kind).filter(|_| !to_change) {
 					Some(budget) if rounds.is_empty() => {
 						limit = Some(budget);
 						(
@@ -369,6 +375,23 @@ mod tests {
 		assert!(table.contains("| scroll_fps (bench) | 1 | 119 | 119 | 119 | ≥ 116 fps (display 120 Hz) | pass |"));
 		let first = table.find("launch_first_frame").unwrap_or(usize::MAX);
 		assert!(first < table.find("launch_first_rows").unwrap_or(0), "rows follow Metric::ALL");
+	}
+
+	#[test]
+	fn keystrokes_to_the_frame_and_to_the_change_are_rows_of_their_own() {
+		let csv = "time,run,metric,value,detail\n\
+			t,a,composer_keystroke,10,kind=local;to=frame;handled_ms=1\n\
+			t,a,composer_keystroke,2,kind=local;to=change;handled_ms=2\n";
+		let table = render(&parse(csv), None);
+		assert!(
+			table
+				.contains("| composer_keystroke (local, to frame) | 1 | 10.0 | 10.0 | 10.0 | ≤ 16.0 ms (p95) | pass |"),
+			"{table}"
+		);
+		assert!(
+			table.contains("| composer_keystroke (local, to change) | 1 | 2.0 | 2.0 | 2.0 | – | info |"),
+			"{table}"
+		);
 	}
 
 	#[test]

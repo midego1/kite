@@ -65,12 +65,21 @@ impl JmapError {
 /// Kite's own capability for its native app (B8), whose `modules` lists the modules the token can reach.
 pub const KITE_APP: &str = "urn:kite:app";
 
-/// The session's capability names, plus `urn:kite:app#<module>` for each module Kite's app capability names.
+/// Listed in [`Session::capabilities`] when the server keeps a draft's `messageId`, so a save can replace its earlier
+/// copies by it (`compose.draftMessageId` in `urn:kite:app`).
+pub const DRAFT_MESSAGE_ID: &str = "urn:kite:app#compose.draftMessageId";
+
+/// The session's capability names, plus `urn:kite:app#<module>` for each module Kite's app capability names and
+/// [`DRAFT_MESSAGE_ID`] when its `compose` says so.
 fn capabilities(document: &Value) -> Vec<String> {
 	let Some(map) = document.get("capabilities").and_then(Value::as_object) else { return Vec::new() };
 	let mut names: Vec<String> = map.keys().cloned().collect();
-	if let Some(modules) = map.get(KITE_APP).and_then(|app| app.get("modules")).and_then(Value::as_array) {
+	let app = map.get(KITE_APP);
+	if let Some(modules) = app.and_then(|app| app.get("modules")).and_then(Value::as_array) {
 		names.extend(modules.iter().filter_map(Value::as_str).map(|module| format!("{KITE_APP}#{module}")));
+	}
+	if app.and_then(|app| app.pointer("/compose/draftMessageId")).and_then(Value::as_bool) == Some(true) {
+		names.push(DRAFT_MESSAGE_ID.into());
 	}
 	names
 }
@@ -689,6 +698,13 @@ mod tests {
 		assert!(session.capabilities.contains(&KITE_APP.to_string()));
 		assert!(session.capabilities.contains(&format!("{KITE_APP}#calendar")));
 		assert_eq!(session.capabilities.iter().filter(|name| name.contains('#')).count(), 1);
+		assert!(!session.capabilities.contains(&DRAFT_MESSAGE_ID.to_string()));
+		document["capabilities"][KITE_APP]["compose"] = json!({ "draftMessageId": true, "undoSendSeconds": 10 });
+		let session = Session::parse(&document).unwrap();
+		assert!(
+			session.capabilities.contains(&DRAFT_MESSAGE_ID.to_string()),
+			"a server that keeps a draft's Message-ID"
+		);
 	}
 
 	#[test]

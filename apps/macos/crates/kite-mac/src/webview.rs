@@ -146,7 +146,7 @@ fn delegate(callbacks: Callbacks) -> Retained<AnyObject> {
 	}
 }
 
-fn ns_string(text: &str) -> Retained<AnyObject> {
+pub(crate) fn ns_string(text: &str) -> Retained<AnyObject> {
 	let text = CString::new(text.replace('\0', "")).unwrap_or_default();
 	// SAFETY: a valid, nul-terminated UTF-8 string.
 	unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
@@ -156,7 +156,7 @@ fn ns_string(text: &str) -> Retained<AnyObject> {
 ///
 /// # Safety
 /// Main thread only; `controller` is a WKUserContentController.
-unsafe fn add_block_rules(controller: Retained<AnyObject>) {
+pub(crate) unsafe fn add_block_rules(controller: Retained<AnyObject>) {
 	let completion = RcBlock::new(move |list: *mut AnyObject, _error: *mut AnyObject| {
 		if !list.is_null() {
 			// SAFETY: WebKit calls this on the main thread with a WKContentRuleList.

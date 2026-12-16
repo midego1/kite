@@ -89,10 +89,17 @@ pub enum Metric {
 	DriveOverlay,
 	/// Headless: the most memory in use while a large file uploads (the engine streams it from disk), in MB.
 	DriveUploadMemory,
+	/// `c`, `r`, `a` or `f` to the composer's window with its editor ready to type in (PLAN.md 4.1: 100 ms). The
+	/// editor's own load (`editor_ms`) is in the detail.
+	ComposerOpen,
+	/// A key typed in the composer's editor to the next frame the WKWebView draws (`to=frame`), measured in the page
+	/// from the key's own event time; `handled_ms` in the detail is the key to the change made in the page. A window
+	/// that draws no frame (a VM's, not on screen) records the key to the change instead (`to=change`).
+	ComposerKeystroke,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 32] = [
+	pub const ALL: [Metric; 34] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -125,6 +132,8 @@ impl Metric {
 		Metric::DriveAction,
 		Metric::DriveOverlay,
 		Metric::DriveUploadMemory,
+		Metric::ComposerOpen,
+		Metric::ComposerKeystroke,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -161,6 +170,8 @@ impl Metric {
 			Metric::DriveAction => "drive_action",
 			Metric::DriveOverlay => "drive_overlay",
 			Metric::DriveUploadMemory => "drive_upload_memory_mb",
+			Metric::ComposerOpen => "composer_open",
+			Metric::ComposerKeystroke => "composer_keystroke",
 		}
 	}
 
@@ -203,6 +214,9 @@ impl Metric {
 			Metric::DriveOverlay => Some(4.0),
 			// Megabytes, whatever the file's or a part's size.
 			Metric::DriveUploadMemory => Some(64.0),
+			Metric::ComposerOpen => Some(100.0),
+			// Two frames at 120 Hz, like the Agenda's period keys: the time a typed letter may take to show.
+			Metric::ComposerKeystroke => Some(16.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -232,7 +246,9 @@ impl Metric {
 				| Metric::DriveFolder
 				| Metric::DriveSortFrame
 				| Metric::DriveQuickLook
-				| Metric::DriveAction,
+				| Metric::DriveAction
+				| Metric::ComposerOpen
+				| Metric::ComposerKeystroke,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

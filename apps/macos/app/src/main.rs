@@ -15,6 +15,8 @@
 //! - `KITE_TIMINGS=1`: append measurements to `timings.csv` (`kite_core::paths::timings`); otherwise they are only
 //!   printed (`KITE_QUIET=1` keeps them off standard output too).
 
+#[cfg(test)]
+mod a11y_tests;
 mod account;
 mod calendar_edit;
 mod calendar_reminders;

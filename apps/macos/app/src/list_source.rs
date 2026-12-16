@@ -32,8 +32,14 @@ pub struct ListRow {
 impl ListRow {
 	pub fn new(row: ConversationRow, now: i64) -> ListRow {
 		let date = dates::list_date(row.latest_at, now);
-		let label =
-			format!("{}, {}, {date}{}", row.sender, row.subject, if row.unread_count > 0 { ", unread" } else { "" });
+		// The read mark in the web's words when something is unread ("2 of 5 unread"), as the row draws it.
+		let mark = match row.unread_count {
+			0 => String::new(),
+			unread => {
+				format!(", {}", kite_glass::read_mark::read_mark_label(unread, row.message_count).trim_end_matches('.'))
+			}
+		};
+		let label = format!("{}, {}, {date}{mark}", row.sender, row.subject);
 		ListRow {
 			sender: row.sender.clone().into(),
 			subject: row.subject.clone().into(),

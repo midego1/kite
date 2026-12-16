@@ -1,0 +1,76 @@
+# VoiceOver round
+
+The Mac app's accessibility check (PLAN.md 1.3 and phase 5). GPUI reports an element to VoiceOver only when it has an
+id and a role, and VoiceOver reads only that element's label: the text drawn inside it is not read. So the rule is the
+same everywhere: an element that matters gets an id, a role and an `aria_label` that says what it shows.
+
+## What the tests check
+
+`app/src/a11y_tests.rs` reads the source of the app and of `kite-glass` on every `cargo test`. It fails when:
+
+- an element is given a role but no `aria_label`, or
+- a `div()` answers a click but lacks an id, a role or a label.
+
+A role or label set by a helper (`kit::glass_button`, `segment`, a rail item) is the helper's job. The kit's parts all
+set both.
+
+## What a person checks on a Mac
+
+Turn VoiceOver on (⌘F5), use the demo mailbox (Look around first, or `KITE_DEMO=1`), and go through each screen with
+VO-arrow keys and Tab. A mismatch is a bug against this list.
+
+**Sign-in**
+- The sheet is read as "Sign in to Kite", with a line on what it is for.
+- The server field is read with its name, and both buttons are read.
+- A failed sign-in is announced at once.
+
+**Rail**
+- Each folder is read with its unread count ("Inbox, 2 unread").
+- The current folder is read as selected.
+- The Calendar and Drive entries are read only while those modules are on.
+
+**List**
+- The list's heading is read with its unread count.
+- Each row says sender, subject and date, then the read mark in words when something is unread ("2 of 5 unread"),
+  then its position ("3 of 20").
+- The density (View > Density) changes nothing that is said.
+- A sync or offline line is announced when it appears.
+
+**Reader**
+- The subject is read as a heading.
+- A sender warning is read in full, once.
+- Attachments are read with name, size and any flag.
+- The message itself is in the web view, which VoiceOver reads as a web area: links and images with their alt text.
+- Earlier messages say "Unverified sender" when Kite could not verify them.
+
+**Triage**
+- After `e`, `#`, `!`, `s` or `v`, the toast is announced with its Undo, and ⌘Z is announced the same way.
+
+**Palette (⌘K) and Move to… (`v`)**
+- The field is named.
+- The rows are read with their keys and their position.
+- "No command matches" is announced.
+
+**Keyboard shortcuts (`?`)**
+- The sheet is read as a dialog.
+- Each group is a named list, and each row is read as one sentence ("Go to Inbox: G then I").
+
+**Composer**
+- Every field is named.
+- The From choices are read as radio buttons with the address alone.
+- Bounced-address notes and the status line are announced.
+- An attachment problem is announced as an alert.
+
+**Calendar**
+- Each event is read as "title, day, from, to".
+- The period title is announced when you move to another day, week or month.
+- "N more on <date>" says the day it opens.
+- An event cannot be made by dragging in the grid without a mouse. ⌘N makes one instead.
+
+**Drive**
+- Rows are read as "name, folder or size, modified, owner", with their position.
+- The breadcrumbs are buttons with the folder's name.
+- The status line, problems and notices are announced.
+- Sheets (Move to, Share, Save to Drive, the risk warning) are dialogs whose texts are read in full.
+
+Write down the macOS version and what was checked in the pull request that changes a screen.

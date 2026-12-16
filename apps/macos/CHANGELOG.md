@@ -7,6 +7,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- VoiceOver reads more of the app: status lines, problems and notices are now announced, list rows say how much of a
+  conversation is unread and where they are in the list, headings are marked as headings, and Drive's paths and
+  Calendar's "more" links say where they lead.
 - New mail arrives on the Mac within moments while the app is open, with a notification you can archive or mark as
   read from, for the same mail the web tells you about, and the Dock icon shows the same unread count as the web.
   Several messages at once are told in one notification.

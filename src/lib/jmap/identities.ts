@@ -8,7 +8,7 @@ import { listSendIdentities } from "@/lib/external-accounts/identities";
 import { jmapSendsAsConnected } from "./app-scope-utils";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
-import { getEmailState } from "./state";
+import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
 import { JmapError, invalidArguments } from "./errors";
 import { identityDigest, maxChangesArgument } from "./changes-utils";
 import type { JmapContext, JmapMethodHandler } from "./types";
@@ -129,7 +129,7 @@ async function loadSubmittableDraft(ctx: JmapContext, emailId: string, mailboxId
  * by reporting the draft as destroyed.
  */
 export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
-	const oldState = await getEmailState(ctx);
+	const oldState = await currentEmailState(ctx);
 	const created: Record<string, unknown> = {};
 	const notCreated: Record<string, unknown> = {};
 	const destroyedEmails: string[] = [];
@@ -204,7 +204,11 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 	return {
 		accountId: ctx.accountId,
 		oldState,
-		newState: await getEmailState(ctx),
+		// The sent messages and the drafts they came from; the implicit Email/set the processor adds answers these states.
+		newState: await stateAfterWrites(ctx, oldState, [
+			...Object.values(created).map((item) => `email:${(item as { id: string }).id}`),
+			...destroyedEmails.map((id) => `email:${id}`),
+		]),
 		created,
 		updated: {},
 		destroyed: [],

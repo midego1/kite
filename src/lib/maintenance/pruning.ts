@@ -149,26 +149,33 @@ export async function pruneCalendarChanges(
 }
 
 /**
- * The mail change log (migration 0120) past its retention, oldest first, in batches. Each batch first records, per
- * mailbox, the newest row it deletes in `mail_change_floors`, in the same transaction, so a JMAP state that needs a
- * deleted row is always refused while the states of mailboxes with nothing deleted after them stay good. A batch
- * reads only the oldest rows by `seq` (no index on the time), since the log is written in time order. Nothing to do
- * before migration 0120.
+ * How long one pass over the mail change log may run: every message write logs a row (about four per message over
+ * its life), so the log is pruned within a time budget rather than a row cap, from the daily run (any backlog) and the
+ * five-minute cron (what expired since), and an import or a busy install cannot outgrow it.
  */
-/** Every message write logs a row, so the mail log gets more batches a day than other tables: 25,000 rows. */
-const MAIL_CHANGES_PRUNING_BATCHES = 50;
+export const MAIL_CHANGES_DAILY_BUDGET_MS = 60_000;
+export const MAIL_CHANGES_FREQUENT_BUDGET_MS = 15_000;
 
+/**
+ * The mail change log (migration 0120) past its retention, oldest first, in batches until none is left or `budgetMs`
+ * has passed. Each batch first records, per mailbox, the newest row it deletes in `mail_change_floors`, in the same
+ * transaction, so a JMAP state that needs a deleted row is always refused while the states of mailboxes with nothing
+ * deleted after them stay good. A batch reads only the oldest rows by `seq` (no index on the time), since the log is
+ * written in time order. Nothing to do before migration 0120.
+ */
 export async function pruneMailChanges(
 	env: CloudflareEnv,
 	now = new Date(),
 	policy: PruningPolicy = PRUNING_POLICY,
+	budgetMs = MAIL_CHANGES_DAILY_BUDGET_MS,
 ): Promise<number> {
+	const started = Date.now();
 	const cutoff = getRetentionCutoff(now, policy.mailChangesDays);
 	if (!cutoff) return 0;
 	const cutoffSeconds = Math.floor(cutoff.getTime() / 1000);
 	const due = `SELECT seq FROM (SELECT seq, created_at FROM mail_changes ORDER BY seq LIMIT ${PRUNING_BATCH_SIZE}) WHERE created_at < ?`;
 	let total = 0;
-	for (let batch = 0; batch < MAIL_CHANGES_PRUNING_BATCHES; batch++) {
+	while (Date.now() - started < budgetMs) {
 		const counted = await env.DB.prepare(`SELECT count(*) AS rows FROM (${due})`)
 			.bind(cutoffSeconds)
 			.first<{ rows: number }>()

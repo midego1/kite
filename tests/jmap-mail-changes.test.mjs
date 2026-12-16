@@ -17,7 +17,7 @@ const lib = await bundleModules(
 		["processRequest", "src/lib/jmap/processor.ts"],
 		["pruneMailChanges", "src/lib/maintenance/pruning.ts"],
 		["exportDatabaseRecords, restoreDatabaseRecords", "src/lib/backups/export.ts"],
-		["parseMailState, formatMailState, MAILBOX_COUNT_PROPERTIES", "src/lib/jmap/changes-utils.ts"],
+		["signMailState, MAILBOX_COUNT_PROPERTIES", "src/lib/jmap/changes-utils.ts"],
 	],
 	// The JMAP processor reaches many gated utility files this test never calls; tests/jmap-changes-utils.test.mjs
 	// covers the gated changes-utils.ts.
@@ -111,15 +111,22 @@ async function fixture(t) {
 		const union = (key) => pages.flatMap((page) => page[key]);
 		return { pages, created: union("created"), updated: union("updated"), destroyed: union("destroyed") };
 	};
-	return { database, env, context, call, insert, run, owner, member, state, walk };
+	/** A state's parts, and a state signed as this install signs. */
+	const parse = (value) => {
+		const match = /^([0-9a-f]{16})-([0-9]+)-([0-9a-f]{12})-[0-9a-f]{24}$/.exec(value);
+		return match && { epoch: match[1], seq: Number(match[2]), fingerprint: match[3] };
+	};
+	const sign = (parts) =>
+		lib.signMailState(database.db.prepare("SELECT secret FROM mail_change_state").get().secret, parts);
+	return { database, env, context, call, insert, run, owner, member, state, walk, parse, sign };
 }
 
 const sorted = (list) => [...list].sort();
 
 test("one state for emails, threads and mailboxes, moved by the account's own mailboxes only", async (t) => {
-	const { call, insert, run, owner, member, state } = await fixture(t);
+	const { call, insert, run, owner, member, state, parse } = await fixture(t);
 	const start = await state(owner);
-	assert.ok(lib.parseMailState(start), start);
+	assert.ok(parse(start), start);
 	assert.equal((await call(owner, "Mailbox/get", { ids: [] })).state, start);
 	assert.equal((await call(owner, "Thread/get", { ids: [] })).state, start);
 	assert.equal(await state(owner), start, "reading never moves the state");
@@ -129,7 +136,7 @@ test("one state for emails, threads and mailboxes, moved by the account's own ma
 	const id = insert();
 	const after = await state(owner);
 	assert.notEqual(after, start);
-	assert.equal(lib.parseMailState(after).seq > lib.parseMailState(start).seq, true);
+	assert.equal(parse(after).seq > parse(start).seq, true);
 
 	// Spam analysis, snoozing and the connected account are not part of an Email object: no new state.
 	run("UPDATE messages SET spam_signals = '[]', spam_score = 3, snoozed_until = 99 WHERE id = ?", id);
@@ -497,18 +504,16 @@ test("pruning that commits while a page is read ends the state instead of skippi
 });
 
 test("a state from another epoch or ahead of the log cannot be continued, and a restore gives a new epoch", async (t) => {
-	const { database, call, insert, owner, state } = await fixture(t);
+	const { database, call, insert, owner, state, parse, sign } = await fixture(t);
 	insert();
 	const now = await state(owner);
-	const parsed = lib.parseMailState(now);
+	const parsed = parse(now);
 	assert.equal(
-		(await call(owner, "Email/changes", { sinceState: lib.formatMailState({ ...parsed, epoch: "0".repeat(16) }) }))
-			.error.type,
+		(await call(owner, "Email/changes", { sinceState: await sign({ ...parsed, epoch: "0".repeat(16) }) })).error.type,
 		"cannotCalculateChanges",
 	);
 	assert.equal(
-		(await call(owner, "Email/changes", { sinceState: lib.formatMailState({ ...parsed, seq: parsed.seq + 1000 }) }))
-			.error.type,
+		(await call(owner, "Email/changes", { sinceState: await sign({ ...parsed, seq: parsed.seq + 1000 }) })).error.type,
 		"cannotCalculateChanges",
 	);
 
@@ -518,14 +523,20 @@ test("a state from another epoch or ahead of the log cannot be continued, and a 
 		assert.ok(!tables.includes(table), table);
 	await lib.restoreDatabaseRecords(database, document);
 	assert.equal((await call(owner, "Email/changes", { sinceState: now })).error.type, "cannotCalculateChanges");
-	assert.notEqual(lib.parseMailState(await state(owner)).epoch, parsed.epoch);
+	assert.notEqual(parse(await state(owner)).epoch, parsed.epoch);
+	// The rows the restore wrote, and every older one, belong to states no client can use any more.
+	for (const table of ["mail_changes", "mail_change_floors"])
+		assert.equal(database.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
+	const fresh = await state(owner);
+	const id = insert();
+	assert.deepEqual((await call(owner, "Email/changes", { sinceState: fresh })).created, [id]);
 });
 
 test("before migration 0120 the states are revision digests and every /changes call answers cannotCalculateChanges", async (t) => {
-	const { database, call, owner, state } = await fixture(t);
+	const { database, call, owner, state, parse } = await fixture(t);
 	database.db.exec("DROP TABLE mail_change_state");
 	const legacy = await state(owner);
-	assert.equal(lib.parseMailState(legacy), null);
+	assert.equal(parse(legacy), null);
 	assert.ok(legacy.startsWith("["));
 	for (const method of ["Email/changes", "Thread/changes", "Mailbox/changes"])
 		assert.equal((await call(owner, method, { sinceState: legacy })).error.type, "cannotCalculateChanges", method);
@@ -630,7 +641,15 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 		.prepare("SELECT sql FROM sqlite_master WHERE name = 'mail_changes_messages_au'")
 		.get().sql;
 	const logged = new Set(
-		[...trigger.slice(0, trigger.indexOf(" ON `messages`")).matchAll(/`([a-z_0-9]+)`/g)].map((match) => match[1]),
+		[
+			...trigger.slice(trigger.indexOf(" UPDATE OF "), trigger.indexOf(" ON `messages`")).matchAll(/`([a-z_0-9]+)`/g),
+		].map((match) => match[1]),
+	);
+	// The WHEN guard compares exactly the columns the trigger fires on.
+	const guarded = trigger.slice(trigger.indexOf(" ON `messages`"), trigger.indexOf(" BEGIN"));
+	assert.deepEqual(
+		new Set([...guarded.matchAll(/OLD\.`([a-z_0-9]+)` IS NOT NEW\.`\1`/g)].map((match) => match[1])),
+		logged,
 	);
 	const columns = database.db
 		.prepare("SELECT name FROM pragma_table_info('messages')")
@@ -644,8 +663,19 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 
 	const id = insert({ id: "m-1", thread_id: "thr-1" });
 	assert.deepEqual(take(), ["mbx-own email m-1 thr-1 created"]);
+	// Writing a value that is already there changes nothing a client sees (opening mail that is already read).
 	for (const column of columns.filter((name) => logged.has(name))) {
 		run(`UPDATE messages SET ${column} = ${column} WHERE id = ?`, id);
+		assert.deepEqual(take(), [], column);
+	}
+	for (const [column, value] of [
+		["read", 1],
+		["starred", 1],
+		["subject", "Changed"],
+		["html_body", "<p>Changed</p>"],
+		["body_size", 12],
+	]) {
+		run(`UPDATE messages SET ${column} = ? WHERE id = ?`, value, id);
 		assert.deepEqual(take(), ["mbx-own email m-1 thr-1 updated"], column);
 	}
 	for (const column of NOT_IN_EMAIL_OBJECTS) {
@@ -714,6 +744,7 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 		"INSERT INTO mailbox_access (id, mailbox_id, user_id, permission, created_at) VALUES ('acc-9', 'mbx-9', 'member', 'read_only', 1)",
 	);
 	run("UPDATE mailbox_access SET permission = 'full_access' WHERE id = 'acc-9'");
+	run("UPDATE mailbox_access SET user_id = 'owner' WHERE id = 'acc-9'");
 	run("DELETE FROM mailbox_access WHERE id = 'acc-9'");
 	run("DELETE FROM mailboxes WHERE id = 'mbx-9'");
 	assert.deepEqual(take(), [
@@ -722,6 +753,200 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 		"mbx-9 access member - created",
 		"mbx-9 access member - updated",
 		"mbx-9 access member - destroyed",
+		"mbx-9 access owner - created",
+		"mbx-9 access owner - destroyed",
 		"mbx-9 mailbox mbx-9 - destroyed",
 	]);
+});
+
+/** Runs `effect` once, right before the first statement whose SQL matches `pattern` is run. */
+function before(database, pattern, effect) {
+	const prepare = database.prepare.bind(database);
+	let done = false;
+	database.prepare = (sql) => {
+		if (!done && pattern.test(sql)) {
+			done = true;
+			effect();
+		}
+		return prepare(sql);
+	};
+	return () => {
+		database.prepare = prepare;
+		return done;
+	};
+}
+
+/** Runs `effect` once, right after the first statement whose SQL matches `pattern` has read its rows. */
+function after(database, pattern, effect) {
+	const prepare = database.prepare.bind(database);
+	let done = false;
+	const wrap = (statement) =>
+		new Proxy(statement, {
+			get(target, key) {
+				const value = target[key];
+				if (typeof value !== "function") return value;
+				if (key === "bind") return (...args) => wrap(value.apply(target, args));
+				if (!["all", "raw", "first", "run"].includes(key)) return value.bind(target);
+				return async (...args) => {
+					const result = await value.apply(target, args);
+					if (!done) {
+						done = true;
+						effect();
+					}
+					return result;
+				};
+			},
+		});
+	database.prepare = (sql) => (pattern.test(sql) ? wrap(prepare(sql)) : prepare(sql));
+	return () => {
+		database.prepare = prepare;
+		return done;
+	};
+}
+
+/** One JMAP request of several method calls, answered as `{ [callId]: result }`. */
+async function request(ctx, calls) {
+	const response = await lib.processRequest(ctx, {
+		using: USING,
+		methodCalls: calls.map(([name, args], index) => [name, { accountId: ctx.accountId, ...args }, `c${index}`]),
+	});
+	return Object.fromEntries(response.methodResponses.map(([, result, callId]) => [callId, result]));
+}
+
+test("getters answer the state read before their data, one per request: mail landing between two is reported", async (t) => {
+	const { database, call, insert, owner } = await fixture(t);
+	insert({ id: "m-old" });
+	// Mail arrives right after Email/query has read its ids.
+	const restore = after(database, /^select .*from "messages".* order by .*limit/is, () => insert({ id: "m-new" }));
+	const answer = await request(owner, [
+		["Email/query", { filter: { inMailbox: "mbx-own~inbox" } }],
+		["Email/get", { "#ids": { resultOf: "c0", name: "Email/query", path: "/ids" }, properties: ["id"] }],
+	]);
+	assert.equal(restore(), true, "the query read its ids");
+	assert.deepEqual(answer.c0.ids, ["m-old"]);
+	assert.equal(answer.c1.state, answer.c0.queryState, "Email/get answers the state Email/query read first");
+	assert.deepEqual(
+		(await call(owner, "Email/changes", { sinceState: answer.c1.state })).created,
+		["m-new"],
+		"the mail the ids missed comes from /changes",
+	);
+	// Without a change in between, the state is simply the current one.
+	const again = await request(owner, [
+		["Email/query", {}],
+		["Email/get", { ids: [] }],
+		["Mailbox/get", { ids: [] }],
+	]);
+	assert.equal(again.c1.state, again.c0.queryState);
+	assert.equal(again.c2.state, again.c0.queryState);
+	assert.deepEqual((await call(owner, "Email/changes", { sinceState: again.c1.state })).created, []);
+});
+
+test("a set method's newState covers its own writes only, never a delivery landing among them", async (t) => {
+	const { database, call, insert, owner, state } = await fixture(t);
+	const mine = insert({ id: "m-mine" });
+	const start = await state(owner);
+
+	// Nothing else happens: newState is past the write, and it chains as the next ifInState.
+	const set = await call(owner, "Email/set", { ifInState: start, update: { [mine]: { "keywords/$seen": true } } });
+	assert.deepEqual(Object.keys(set.updated), [mine]);
+	assert.equal(set.oldState, start);
+	assert.equal(set.newState, await state(owner));
+	const chained = await call(owner, "Email/set", {
+		ifInState: set.newState,
+		update: { [mine]: { "keywords/$flagged": true } },
+	});
+	assert.deepEqual(Object.keys(chained.updated), [mine]);
+
+	// Mail is delivered between the method's state and its write: newState stops before it.
+	const restore = before(database, /^update "messages"/i, () => insert({ id: "m-delivered" }));
+	const raced = await call(owner, "Email/set", { update: { [mine]: { "keywords/$seen": false } } });
+	assert.equal(restore(), true);
+	assert.equal(raced.newState, raced.oldState, "the delivery came before the write, so newState stays put");
+	const changes = await call(owner, "Email/changes", { sinceState: raced.newState });
+	assert.deepEqual(sorted([...changes.created, ...changes.updated]), ["m-delivered", mine]);
+
+	// Mailbox/set: a folder removed with its mail counts its moved mail as its own.
+	const created = await call(owner, "Mailbox/set", { create: { f: { parentId: "mbx-own", name: "Receipts" } } });
+	const folder = created.created.f.id;
+	assert.equal(created.newState, await state(owner));
+	const filed = await call(owner, "Email/set", { update: { [mine]: { mailboxIds: { [folder]: true } } } });
+	assert.deepEqual(Object.keys(filed.updated), [mine]);
+	const removed = await call(owner, "Mailbox/set", { destroy: [folder], onDestroyRemoveEmails: true });
+	assert.deepEqual(removed.destroyed, [folder]);
+	assert.equal(removed.newState, await state(owner));
+	const unfiled = before(database, /^delete from "folders"/i, () => insert({ id: "m-during-folder" }));
+	const folder2 = (await call(owner, "Mailbox/set", { create: { f: { parentId: "mbx-own", name: "Later" } } })).created
+		.f.id;
+	const raced2 = await call(owner, "Mailbox/set", { destroy: [folder2] });
+	assert.equal(unfiled(), true);
+	assert.deepEqual(
+		(await call(owner, "Email/changes", { sinceState: raced2.newState })).created,
+		["m-during-folder"],
+		"Mailbox/set stops before the delivery too",
+	);
+});
+
+test("a state the server did not give out is refused, as is one from before access was given again", async (t) => {
+	const { call, insert, run, owner, member, state, parse, sign } = await fixture(t);
+	insert({ id: "m-early", mailbox_id: "mbx-team" });
+	const issued = await state(member);
+	const parts = parse(issued);
+	const forged = `${parts.epoch}-0-${parts.fingerprint}`;
+	for (const value of [forged, `${forged}-${"0".repeat(24)}`, issued.slice(0, -1) + (issued.endsWith("0") ? "1" : "0")])
+		assert.equal(
+			(await call(member, "Email/changes", { sinceState: value })).error?.type,
+			"cannotCalculateChanges",
+			value,
+		);
+	assert.equal((await call(member, "Email/changes", { sinceState: issued })).error, undefined);
+	assert.deepEqual((await call(member, "Email/changes", { sinceState: await sign(parts) })).created, []);
+
+	// The member loses the team mailbox, mail comes and goes while they cannot read it, then they get it back.
+	run("DELETE FROM mailbox_access WHERE id = 'acc-1'");
+	const secret = insert({ id: "m-secret", mailbox_id: "mbx-team" });
+	run("DELETE FROM messages WHERE id = ?", secret);
+	run(
+		"INSERT INTO mailbox_access (id, mailbox_id, user_id, permission, created_at) VALUES ('acc-2', 'mbx-team', 'member', 'full_access', 2)",
+	);
+	for (const method of ["Email/changes", "Thread/changes", "Mailbox/changes"])
+		assert.equal((await call(member, method, { sinceState: issued })).error?.type, "cannotCalculateChanges", method);
+	const now = await state(member);
+	insert({ id: "m-after", mailbox_id: "mbx-team" });
+	assert.deepEqual((await call(member, "Email/changes", { sinceState: now })).created, ["m-after"]);
+
+	// A server secret signs instead of the log's own, so states signed either way are not interchangeable.
+	const keyed = { ...member, env: { ...member.env, APP_ENCRYPTION_KEY: "a-test-key-only" } };
+	const keyedState = await state(keyed);
+	assert.notEqual(keyedState, await state(member));
+	assert.equal(parse(keyedState).seq, parse(await state(member)).seq);
+	assert.equal((await call(keyed, "Email/changes", { sinceState: now })).error?.type, "cannotCalculateChanges");
+	assert.equal((await call(keyed, "Email/changes", { sinceState: keyedState })).error, undefined);
+	assert.equal(owner.accountId, "owner");
+});
+
+test("pruning runs within a time budget, not a row cap, so a backlog of any size goes", async (t) => {
+	const { database, env } = await fixture(t);
+	database.db.exec("DELETE FROM mail_changes");
+	const insertRow = database.db.prepare(
+		"INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, created_at) VALUES ('mbx-own', 'email', ?, ?, 'updated', 1)",
+	);
+	database.db.transaction(() => {
+		for (let index = 0; index < 30_000; index++) insertRow.run(`m-${index}`, `m-${index}`);
+	})();
+	const later = new Date(Date.now() + 31 * DAY);
+	assert.equal(await lib.pruneMailChanges(env, later, undefined, 0), 0, "no time, no batch");
+	assert.equal(await lib.pruneMailChanges(env, later), 30_000);
+	assert.equal(database.db.prepare("SELECT count(*) AS n FROM mail_changes").get().n, 0);
+	assert.ok(database.db.prepare("SELECT seq FROM mail_change_floors WHERE mailbox_id = 'mbx-own'").get().seq > 0);
+});
+
+test("Mailbox sortOrder follows the mailboxes' age, not the order a query happens to return them in", async (t) => {
+	const { call, run, owner } = await fixture(t);
+	run(
+		"INSERT INTO mailboxes (id, user_id, domain_id, local_part, type, use_all_domains, created_at) VALUES ('mbx-zz', 'owner', 'domain-1', 'zz', 'personal', 0, 0)",
+	);
+	const list = (await call(owner, "Mailbox/get", { ids: null, properties: ["sortOrder", "role", "parentId"] })).list;
+	const order = (id) => list.find((item) => item.id === id).sortOrder;
+	assert.ok(order("mbx-zz") < order("mbx-own"), "the oldest mailbox comes first, whatever its name, id or row");
+	assert.ok(order("mbx-own") < order("mbx-team"));
 });

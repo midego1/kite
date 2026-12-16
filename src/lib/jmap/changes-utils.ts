@@ -35,17 +35,79 @@ export type ChangeLists = { created: string[]; updated: string[]; destroyed: str
 
 const STATE_PATTERN = /^([0-9a-f]{16})-(0|[1-9][0-9]{0,15})-([0-9a-f]{12})$/;
 
-export function formatMailState(state: MailState): string {
+function formatMailState(state: MailState): string {
 	return `${state.epoch}-${state.seq}-${state.fingerprint}`;
 }
 
-/** A state this log wrote, or null for anything else (the revision states before migration 0120 included). */
-export function parseMailState(value: unknown): MailState | null {
+/** The parts of a state's body, or null for anything else (the revision states before migration 0120 included). */
+function parseMailState(value: unknown): MailState | null {
 	if (typeof value !== "string") return null;
 	const match = STATE_PATTERN.exec(value);
 	if (!match) return null;
 	const seq = Number(match[2]);
 	return Number.isSafeInteger(seq) ? { epoch: match[1], seq, fingerprint: match[3] } : null;
+}
+
+/** Hex characters of the MAC a state carries (96 bits). */
+const STATE_MAC_HEX = 24;
+
+async function stateMac(key: string, body: string): Promise<string> {
+	const encoder = new TextEncoder();
+	const hmac = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, [
+		"sign",
+	]);
+	const mac = await crypto.subtle.sign("HMAC", hmac, encoder.encode(`kite-mail-state:${body}`));
+	return Array.from(new Uint8Array(mac).slice(0, STATE_MAC_HEX / 2), (byte) => byte.toString(16).padStart(2, "0")).join(
+		"",
+	);
+}
+
+/**
+ * The state a client is given: `formatMailState` and a MAC over it keyed with a secret the client never sees, so a
+ * state it was not given (a lower position with its own fingerprint, to read what changed before it could read a
+ * mailbox) is refused.
+ */
+export async function signMailState(key: string, state: MailState): Promise<string> {
+	const body = formatMailState(state);
+	return `${body}-${await stateMac(key, body)}`;
+}
+
+/** The state `value` names when this install signed it with `key`, else null (`parseMailState` for the rest). */
+export async function verifyMailState(key: string, value: unknown): Promise<MailState | null> {
+	if (typeof value !== "string") return null;
+	const cut = value.lastIndexOf("-");
+	const body = value.slice(0, cut);
+	const mac = value.slice(cut + 1);
+	const state = cut > 0 && mac.length === STATE_MAC_HEX ? parseMailState(body) : null;
+	if (!state) return null;
+	const expected = await stateMac(key, body);
+	let difference = 0;
+	for (let index = 0; index < STATE_MAC_HEX; index++) difference |= expected.charCodeAt(index) ^ mac.charCodeAt(index);
+	return difference === 0 ? state : null;
+}
+
+/** A log row as a set method reads the rows after its old state. */
+export type WrittenRow = { seq: number; type: string; objectId: string; privateTo: string | null };
+
+/**
+ * The newState of a set method: the position up to which every row after `start` is one of its own writes (`own`,
+ * `<type>:<object id>`) or another user's draft, which this account never reads. It stops before the first other
+ * change (a delivery landing between the writes), so a client that moves from oldState to newState misses nothing;
+ * a write of its own after that change is reported again by /changes, which is harmless.
+ */
+export function ownWritesEnd(
+	rows: readonly WrittenRow[],
+	own: ReadonlySet<string>,
+	viewerId: string,
+	start: number,
+): number {
+	let end = start;
+	for (const row of rows) {
+		const othersDraft = row.privateTo !== null && row.privateTo !== viewerId;
+		if (!othersDraft && !own.has(`${row.type}:${row.objectId}`)) break;
+		end = row.seq;
+	}
+	return end;
 }
 
 /** RFC 8620 §5.2: absent means the server chooses; anything but a positive integer is `invalidArguments` (null). */

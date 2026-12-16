@@ -7,7 +7,7 @@ import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { JmapError } from "./errors";
 import { decodeMailboxRef, encodeMailboxRef, roleToStatus, SYSTEM_ROLES } from "./ids";
-import { getMailboxState } from "./state";
+import { currentEmailState, getMailboxState, stateAfterWrites } from "./state";
 import { mailMailboxChanges } from "./changes";
 import type { AccessibleMailbox, JmapContext, JmapMethodHandler, SystemRole } from "./types";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
@@ -167,6 +167,7 @@ export const mailboxGet: JmapMethodHandler = async (ctx, args) => {
 };
 
 export const mailboxQuery: JmapMethodHandler = async (ctx, args) => {
+	const queryState = await getMailboxState(ctx);
 	const all = await buildAllMailboxes(ctx);
 	const filter = (args.filter ?? {}) as {
 		parentId?: string | null;
@@ -184,7 +185,7 @@ export const mailboxQuery: JmapMethodHandler = async (ctx, args) => {
 	const limit = args.limit == null ? rows.length : Math.max(Number(args.limit), 0);
 	return {
 		accountId: ctx.accountId,
-		queryState: await getMailboxState(ctx),
+		queryState,
 		canCalculateChanges: false,
 		position,
 		ids: rows.slice(position, position + limit).map((item) => item.id),
@@ -196,7 +197,7 @@ export const mailboxChanges: JmapMethodHandler = mailMailboxChanges;
 
 /** Folders can be created, renamed and removed; system mailboxes cannot. */
 export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
-	const oldState = await getMailboxState(ctx);
+	const oldState = await currentEmailState(ctx);
 	if (args.ifInState && args.ifInState !== oldState) return { type: "stateMismatch" };
 	const accessible = await listJmapMailboxes(ctx);
 	const created: Record<string, unknown> = {};
@@ -205,6 +206,8 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 	const notUpdated: Record<string, unknown> = {};
 	const destroyed: string[] = [];
 	const notDestroyed: Record<string, unknown> = {};
+	/** The log rows this call writes (`stateAfterWrites`): its folders and the mail a destroy moved. */
+	const written: string[] = [];
 
 	for (const [creationId, value] of Object.entries((args.create ?? {}) as Record<string, Record<string, unknown>>)) {
 		const parent = typeof value.parentId === "string" ? decodeMailboxRef(value.parentId) : null;
@@ -234,6 +237,7 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 			continue;
 		}
 		const jmapId = encodeMailboxRef({ kind: "folder", mailboxId: mailbox.id, folderId: id });
+		written.push(`folder:${id}`);
 		ctx.createdIds[creationId] = jmapId;
 		created[creationId] = {
 			id: jmapId,
@@ -250,19 +254,25 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 	for (const [id, patch] of Object.entries((args.update ?? {}) as Record<string, Record<string, unknown>>)) {
 		const failure = await updateFolder(ctx, accessible, id, patch);
 		if (failure) notUpdated[id] = failure;
-		else updated[id] = null;
+		else {
+			updated[id] = null;
+			written.push(...folderRows(id));
+		}
 	}
 
 	for (const id of (args.destroy ?? []) as string[]) {
-		const failure = await destroyFolder(ctx, accessible, id, !!args.onDestroyRemoveEmails);
+		const failure = await destroyFolder(ctx, accessible, id, !!args.onDestroyRemoveEmails, written);
 		if (failure) notDestroyed[id] = failure;
-		else destroyed.push(id);
+		else {
+			destroyed.push(id);
+			written.push(...folderRows(id));
+		}
 	}
 
 	return {
 		accountId: ctx.accountId,
 		oldState,
-		newState: await getMailboxState(ctx),
+		newState: await stateAfterWrites(ctx, oldState, written),
 		created,
 		updated,
 		destroyed,
@@ -290,6 +300,12 @@ type SetError = { type: string; description?: string; properties?: string[] };
  * Resolves a folder Mailbox id to a folder that really belongs to that mailbox, so a folder
  * id from one mailbox paired with another mailbox's id never reaches a query.
  */
+/** The log row of a JMAP folder id, if it names one. */
+function folderRows(id: string): string[] {
+	const ref = decodeMailboxRef(id);
+	return ref?.kind === "folder" ? [`folder:${ref.folderId}`] : [];
+}
+
 async function resolveFolder(ctx: JmapContext, accessible: AccessibleMailbox[], id: string) {
 	const ref = decodeMailboxRef(id);
 	const mailbox = ref && accessible.find((row) => row.id === ref.mailboxId);
@@ -336,19 +352,28 @@ async function destroyFolder(
 	accessible: AccessibleMailbox[],
 	id: string,
 	removeEmails: boolean,
+	written: string[],
 ): Promise<SetError | null> {
 	const target = await resolveFolder(ctx, accessible, id);
 	if (!target) return { type: "notFound" };
 	if (!target.folderId || target.mailbox.permission !== "full_access") return { type: "forbidden" };
 	const inFolder = and(eq(messages.folderId, target.folderId), eq(messages.mailboxId, target.mailbox.id));
 	if (removeEmails) {
-		await ctx.db.update(messages).set({ status: "trash", folderId: null }).where(inFolder);
+		const moved = await ctx.db
+			.update(messages)
+			.set({ status: "trash", folderId: null })
+			.where(inFolder)
+			.returning({ id: messages.id });
+		written.push(...moved.map((row) => `email:${row.id}`));
 	} else {
 		const [inUse] = await ctx.db
 			.select({ n: count() })
 			.from(messages)
 			.where(and(inFolder, isNull(messages.snoozedUntil)));
 		if ((inUse?.n ?? 0) > 0) return { type: "mailboxHasEmail" };
+		// Snoozed mail stays and leaves the folder with it (`ON DELETE SET NULL`).
+		const snoozed = await ctx.db.select({ id: messages.id }).from(messages).where(inFolder);
+		written.push(...snoozed.map((row) => `email:${row.id}`));
 	}
 	await ctx.db.delete(folders).where(and(eq(folders.id, target.folderId), eq(folders.mailboxId, target.mailbox.id)));
 	return null;

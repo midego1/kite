@@ -26,14 +26,24 @@ const utils = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).hre
 
 const EPOCH = "0123456789abcdef";
 
-test("states round-trip, and anything this log did not write is not a state", () => {
+/** The MAC `signMailState` appends, worked out here, so a body the log would never write can carry a valid one. */
+async function macOf(key, body) {
+	const encoder = new TextEncoder();
+	const hmac = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, [
+		"sign",
+	]);
+	const mac = new Uint8Array(await crypto.subtle.sign("HMAC", hmac, encoder.encode(`kite-mail-state:${body}`)));
+	return Array.from(mac.slice(0, 12), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+test("states round-trip, and anything this log did not write is not a state, even with a valid MAC", async () => {
 	const state = { epoch: EPOCH, seq: 42, fingerprint: "a1b2c3d4e5f6" };
-	assert.equal(utils.formatMailState(state), `${EPOCH}-42-a1b2c3d4e5f6`);
-	assert.deepEqual(utils.parseMailState(utils.formatMailState(state)), state);
-	assert.deepEqual(utils.parseMailState(`${EPOCH}-0-a1b2c3d4e5f6`).seq, 0);
-	for (const value of [
-		null,
-		42,
+	const signed = await utils.signMailState("key", state);
+	assert.equal(signed, `${EPOCH}-42-a1b2c3d4e5f6-${await macOf("key", `${EPOCH}-42-a1b2c3d4e5f6`)}`);
+	assert.deepEqual(await utils.verifyMailState("key", signed), state);
+	const zero = `${EPOCH}-0-a1b2c3d4e5f6`;
+	assert.equal((await utils.verifyMailState("key", `${zero}-${await macOf("key", zero)}`)).seq, 0);
+	for (const body of [
 		"[]",
 		`${EPOCH}-042-a1b2c3d4e5f6`,
 		`${EPOCH}--1-a1b2c3d4e5f6`,
@@ -42,7 +52,51 @@ test("states round-trip, and anything this log did not write is not a state", ()
 		`${EPOCH.slice(1)}-1-a1b2c3d4e5f6`,
 		`${EPOCH}-99999999999999999-a1b2c3d4e5f6`,
 	])
-		assert.equal(utils.parseMailState(value), null, String(value));
+		assert.equal(await utils.verifyMailState("key", `${body}-${await macOf("key", body)}`), null, body);
+});
+
+test("a signed state verifies with its key only, and any change to it is refused", async () => {
+	const state = { epoch: EPOCH, seq: 42, fingerprint: "a1b2c3d4e5f6" };
+	const signed = await utils.signMailState("key-one", state);
+	assert.match(signed, new RegExp(`^${EPOCH}-42-a1b2c3d4e5f6-[0-9a-f]{24}$`));
+	assert.equal(await utils.signMailState("key-one", state), signed, "the same state signs the same");
+	assert.deepEqual(await utils.verifyMailState("key-one", signed), state);
+	assert.equal(await utils.verifyMailState("key-two", signed), null);
+	const mac = signed.slice(signed.lastIndexOf("-") + 1);
+	const flipped = signed.slice(0, -1) + (signed.endsWith("0") ? "1" : "0");
+	for (const value of [
+		null,
+		42,
+		`${EPOCH}-42-a1b2c3d4e5f6`,
+		flipped,
+		`${EPOCH}-41-a1b2c3d4e5f6-${mac}`,
+		`${signed}0`,
+		`-${mac}`,
+		`[]-${mac}`,
+	])
+		assert.equal(await utils.verifyMailState("key-one", value), null, String(value));
+});
+
+test("a set method's newState moves past its own rows and other users' drafts, and stops at anything else", () => {
+	const row = (seq, type, objectId, privateTo = null) => ({ seq, type, objectId, privateTo });
+	const own = new Set(["email:m-1", "folder:f-1"]);
+	assert.equal(utils.ownWritesEnd([], own, "u-1", 7), 7, "nothing written: the old state");
+	assert.equal(
+		utils.ownWritesEnd(
+			[row(8, "email", "m-1"), row(9, "email", "d-2", "u-2"), row(10, "folder", "f-1"), row(11, "email", "m-1")],
+			own,
+			"u-1",
+			7,
+		),
+		11,
+	);
+	assert.equal(
+		utils.ownWritesEnd([row(8, "email", "m-1"), row(9, "email", "m-9"), row(10, "email", "m-1")], own, "u-1", 7),
+		8,
+		"a delivery among the writes",
+	);
+	assert.equal(utils.ownWritesEnd([row(8, "email", "d-3", "u-1")], own, "u-1", 7), 7, "the viewer's own draft counts");
+	assert.equal(utils.ownWritesEnd([row(8, "mailbox", "m-1")], own, "u-1", 7), 7, "the type is part of the name");
 });
 
 test("maxChanges: absent is the default, capped above, anything but a positive integer refused", () => {

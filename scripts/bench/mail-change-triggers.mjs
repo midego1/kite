@@ -101,6 +101,7 @@ function run(db) {
 			if (index % 4 === 0) insertAttachment.run(`att-${index}`, id(index), `attachments/${index}`);
 		}),
 		"mark read": timed(db, MESSAGES, (index) => markRead.run(id(index))),
+		"open read mail (not logged)": timed(db, MESSAGES, (index) => markRead.run(id(index))),
 		"spam analysis (not logged)": timed(db, MESSAGES, (index) => spam.run(id(index))),
 		archive: timed(db, MESSAGES, (index) => move.run(id(index))),
 		delete: timed(db, MESSAGES, (index) => remove.run(id(index))),

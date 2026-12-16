@@ -26,12 +26,15 @@ CREATE INDEX `mail_changes_structure_idx` ON `mail_changes` (`mailbox_id`, `seq`
 -- A thread's rows in order, which Thread/changes reads to tell which messages a thread held at the end of a page.
 CREATE INDEX `mail_changes_thread_seq_idx` ON `mail_changes` (`thread_id`, `seq`) WHERE `type` = 'email';
 
+-- `secret` keys the MAC on every state (src/lib/jmap/changes-utils.ts) when the install has no server secret of its
+-- own, so a client cannot make up a state; it never leaves the database.
 CREATE TABLE `mail_change_state` (
 	`id` integer PRIMARY KEY NOT NULL CHECK (`id` = 1),
-	`epoch` text NOT NULL
+	`epoch` text NOT NULL,
+	`secret` text NOT NULL
 );
 
-INSERT INTO `mail_change_state` (`id`, `epoch`) VALUES (1, lower(hex(randomblob(8))));
+INSERT INTO `mail_change_state` (`id`, `epoch`, `secret`) VALUES (1, lower(hex(randomblob(8))), lower(hex(randomblob(32))));
 
 CREATE TABLE `mail_change_floors` (
 	`mailbox_id` text PRIMARY KEY NOT NULL,
@@ -44,7 +47,8 @@ CREATE TABLE `mail_change_floors` (
 -- when an update changes it, the old place logs `destroyed` and the new one `created`, so every row says on its own
 -- whether the email entered or left that mailbox and thread, and a reader of both places sees an update. An update is
 -- logged only for the columns an Email object is built from; spam analysis, snoozing, `trashed_at` and the connected
--- account are not part of it.
+-- account are not part of it. Only a write that changes one of those columns logs: UPDATE OF fires for every column
+-- a statement sets, changed or not, and opening mail that is already read must not move every client's state.
 CREATE TRIGGER `mail_changes_messages_ai` AFTER INSERT ON `messages`
 WHEN NEW.mailbox_id IS NOT NULL AND NEW.status IS NOT 'screening' BEGIN
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
@@ -55,7 +59,19 @@ END;
 CREATE TRIGGER `mail_changes_messages_au` AFTER UPDATE OF `id`, `user_id`, `mailbox_id`, `direction`,
 	`provider_message_id`, `folder_id`, `from_addr`, `to_addr`, `cc_addr`, `bcc_addr`, `subject`, `snippet`, `text_body`,
 	`html_body`, `raw_r2_key`, `status`, `read`, `starred`, `thread_id`, `in_reply_to`, `references_header`, `created_at`,
-	`html_body_key`, `body_size` ON `messages` BEGIN
+	`html_body_key`, `body_size` ON `messages`
+WHEN OLD.`id` IS NOT NEW.`id` OR OLD.`user_id` IS NOT NEW.`user_id` OR
+	OLD.`mailbox_id` IS NOT NEW.`mailbox_id` OR OLD.`direction` IS NOT NEW.`direction` OR
+	OLD.`provider_message_id` IS NOT NEW.`provider_message_id` OR OLD.`folder_id` IS NOT NEW.`folder_id` OR
+	OLD.`from_addr` IS NOT NEW.`from_addr` OR OLD.`to_addr` IS NOT NEW.`to_addr` OR
+	OLD.`cc_addr` IS NOT NEW.`cc_addr` OR OLD.`bcc_addr` IS NOT NEW.`bcc_addr` OR
+	OLD.`subject` IS NOT NEW.`subject` OR OLD.`snippet` IS NOT NEW.`snippet` OR
+	OLD.`text_body` IS NOT NEW.`text_body` OR OLD.`html_body` IS NOT NEW.`html_body` OR
+	OLD.`raw_r2_key` IS NOT NEW.`raw_r2_key` OR OLD.`status` IS NOT NEW.`status` OR
+	OLD.`read` IS NOT NEW.`read` OR OLD.`starred` IS NOT NEW.`starred` OR
+	OLD.`thread_id` IS NOT NEW.`thread_id` OR OLD.`in_reply_to` IS NOT NEW.`in_reply_to` OR
+	OLD.`references_header` IS NOT NEW.`references_header` OR OLD.`created_at` IS NOT NEW.`created_at` OR
+	OLD.`html_body_key` IS NOT NEW.`html_body_key` OR OLD.`body_size` IS NOT NEW.`body_size` BEGIN
 	-- It left its old place: readers of that place learn it is gone from there.
 	INSERT INTO mail_changes (mailbox_id, type, object_id, thread_id, change, private_to, created_at)
 	SELECT OLD.mailbox_id, 'email', OLD.id, coalesce(OLD.thread_id, OLD.id), 'destroyed',
@@ -135,7 +151,8 @@ CREATE TRIGGER `mail_changes_mailboxes_ad` AFTER DELETE ON `mailboxes` BEGIN
 	VALUES (OLD.id, 'mailbox', OLD.id, 'destroyed', CAST(strftime('%s', 'now') AS integer));
 END;
 
--- Sharing: the object is the user given, changed or refused access. A change of who can read a mailbox also changes
+-- Sharing: the object is the user given, changed or refused access; `created` is a grant, which a state from before it
+-- cannot continue across (src/lib/jmap/changes.ts). A change of who can read a mailbox also changes
 -- the readers' states (their mailbox list is part of it, src/lib/jmap/changes.ts); a change of permission is reported
 -- by Mailbox/changes as the mailbox's rights.
 CREATE TRIGGER `mail_changes_mailbox_access_ai` AFTER INSERT ON `mailbox_access` BEGIN
@@ -148,7 +165,9 @@ CREATE TRIGGER `mail_changes_mailbox_access_au` AFTER UPDATE ON `mailbox_access`
 	SELECT OLD.mailbox_id, 'access', OLD.user_id, 'destroyed', CAST(strftime('%s', 'now') AS integer)
 	WHERE OLD.mailbox_id IS NOT NEW.mailbox_id OR OLD.user_id IS NOT NEW.user_id;
 	INSERT INTO mail_changes (mailbox_id, type, object_id, change, created_at)
-	VALUES (NEW.mailbox_id, 'access', NEW.user_id, 'updated', CAST(strftime('%s', 'now') AS integer));
+	VALUES (NEW.mailbox_id, 'access', NEW.user_id,
+		CASE WHEN OLD.mailbox_id IS NEW.mailbox_id AND OLD.user_id IS NEW.user_id THEN 'updated' ELSE 'created' END,
+		CAST(strftime('%s', 'now') AS integer));
 END;
 
 CREATE TRIGGER `mail_changes_mailbox_access_ad` AFTER DELETE ON `mailbox_access` BEGIN

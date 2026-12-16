@@ -5,11 +5,21 @@ import { listAccessibleMailboxes } from "@/lib/mailboxes/access";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import type { AccessibleMailbox, JmapContext } from "./types";
 
-/** Every Kite mailbox the key's user can read, in a JMAP-shaped record. */
+/**
+ * Every Kite mailbox the key's user can read, in a JMAP-shaped record: its own first, then shared ones, each oldest
+ * first, an order of their own because Mailbox `sortOrder` follows it and the queries behind it have none.
+ */
 export async function listJmapMailboxes(ctx: JmapContext): Promise<AccessibleMailbox[]> {
 	const rows = await listAccessibleMailboxes(ctx.db, ctx.auth.user);
+	const group = (row: (typeof rows)[number]) => (row.userId === ctx.auth.userId ? 0 : 1);
 	return rows
 		.filter((row) => !ctx.auth.mailboxIds || ctx.auth.mailboxIds.includes(row.id))
+		.sort(
+			(a, b) =>
+				group(a) - group(b) ||
+				a.createdAt.getTime() - b.createdAt.getTime() ||
+				(a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+		)
 		.map((row) => ({
 			id: row.id,
 			userId: row.userId,

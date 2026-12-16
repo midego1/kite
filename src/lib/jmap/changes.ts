@@ -1,19 +1,21 @@
 import { and, sql } from "drizzle-orm";
 import { inJsonArray } from "@/db/chunk-utils";
 import { messages } from "@/db/schema";
+import { serverSecret } from "@/lib/security/server-secret";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
 import {
 	canContinue,
 	coalesceChanges,
-	formatMailState,
 	headSeq,
 	mailboxFingerprint,
 	maxChangesArgument,
-	parseMailState,
+	ownWritesEnd,
 	planMailboxChanges,
 	planPage,
 	settleEmails,
 	settleThreads,
+	signMailState,
+	verifyMailState,
 	windowEnd,
 	MAILBOX_COUNT_PROPERTIES,
 	type ChangeKind,
@@ -22,6 +24,7 @@ import {
 	type MailState,
 	type ShiftedMailbox,
 	type TouchedMailbox,
+	type WrittenRow,
 } from "./changes-utils";
 import { invalidArguments } from "./errors";
 import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
@@ -42,6 +45,8 @@ type MailChangeHead = {
 	heads: MailboxHead[];
 	fingerprint: string;
 	state: MailState;
+	/** What states are signed with: the server secret, else the log's own (`mail_change_state.secret`). */
+	key: string;
 };
 
 function missingTable(error: unknown): boolean {
@@ -62,11 +67,17 @@ async function all<Row>(ctx: JmapContext, query: string, ...params: unknown[]): 
 async function readMailChangeHead(ctx: JmapContext): Promise<MailChangeHead | null> {
 	const mailboxes = await listJmapMailboxes(ctx);
 	const ids = mailboxes.map((mailbox) => mailbox.id);
-	let rows: Array<{ epoch: string; mailboxId: string | null; head: number | null; floor: number | null }>;
+	let rows: Array<{
+		epoch: string;
+		secret: string;
+		mailboxId: string | null;
+		head: number | null;
+		floor: number | null;
+	}>;
 	try {
 		rows = await all(
 			ctx,
-			`SELECT s.epoch AS epoch, j.value AS mailboxId,
+			`SELECT s.epoch AS epoch, s.secret AS secret, j.value AS mailboxId,
 				(SELECT max(c.seq) FROM mail_changes c WHERE c.mailbox_id = j.value) AS head,
 				(SELECT f.seq FROM mail_change_floors f WHERE f.mailbox_id = j.value) AS floor
 			FROM mail_change_state s LEFT JOIN json_each(?) j ON 1 WHERE s.id = 1`,
@@ -82,13 +93,42 @@ async function readMailChangeHead(ctx: JmapContext): Promise<MailChangeHead | nu
 		.map((row) => ({ mailboxId: row.mailboxId, head: row.head, floor: row.floor }));
 	const fingerprint = await mailboxFingerprint(ctx.auth.userId, ids);
 	const epoch = rows[0].epoch;
-	return { epoch, mailboxes, heads, fingerprint, state: { epoch, seq: headSeq(heads), fingerprint } };
+	const key = serverSecret(ctx.env) ?? rows[0].secret;
+	return { epoch, mailboxes, heads, fingerprint, state: { epoch, seq: headSeq(heads), fingerprint }, key };
 }
 
 /** The account's mail state, or null before migration 0120 (the caller answers its revision state then). */
 export async function readMailState(ctx: JmapContext): Promise<string | null> {
 	const head = await readMailChangeHead(ctx);
-	return head ? formatMailState(head.state) : null;
+	return head ? signMailState(head.key, head.state) : null;
+}
+
+/** Log rows a set method reads after its old state, at most; its own writes past them are reported again. */
+const WRITTEN_ROWS_READ = 1000;
+
+/**
+ * A set method's newState (RFC 8620 §5.3): its old state moved past its own writes (`own`, `<type>:<object id>`) and
+ * nothing else, so a delivery that lands between the writes and this read is never folded into it (`ownWritesEnd`).
+ * The old state itself when the epoch or the account's mailboxes changed meanwhile, which /changes then refuses or
+ * answers in full. Null before migration 0120.
+ */
+export async function readStateAfterWrites(
+	ctx: JmapContext,
+	oldState: string,
+	own: ReadonlySet<string>,
+): Promise<string | null> {
+	const head = await readMailChangeHead(ctx);
+	if (!head) return null;
+	const old = await verifyMailState(head.key, oldState);
+	if (!old || old.epoch !== head.epoch || old.fingerprint !== head.fingerprint) return oldState;
+	const rows = await all<WrittenRow>(
+		ctx,
+		`SELECT seq, type, object_id AS objectId, private_to AS privateTo FROM mail_changes
+		WHERE mailbox_id IN (SELECT value FROM json_each(?)) AND seq > ? ORDER BY seq LIMIT ${WRITTEN_ROWS_READ}`,
+		JSON.stringify(head.heads.map((row) => row.mailboxId)),
+		old.seq,
+	);
+	return signMailState(head.key, { ...old, seq: ownWritesEnd(rows, own, ctx.auth.userId, old.seq) });
 }
 
 type FirstRows = Map<string, { firstSeq: number | null; createdAfter: boolean }>;
@@ -128,24 +168,49 @@ function cannotCalculate(description: string): JmapMethodError {
 
 /**
  * The state a /changes call continues from, or why it cannot: another epoch (a restore), pruned rows after it, a state
- * this log never wrote (one from before migration 0120 included), or a change in which mailboxes the account reads
- * other than mailboxes created since.
+ * this install never signed (one from before migration 0120 included), a change in which mailboxes the account reads
+ * other than mailboxes created since, or access given to the user after it (`grantedSince`).
  */
 async function resolveSince(ctx: JmapContext, sinceState: unknown): Promise<Resolved | JmapMethodError> {
 	if (typeof sinceState !== "string") throw invalidArguments("sinceState is required");
 	const head = await readMailChangeHead(ctx);
 	if (!head) return cannotCalculate("Mail change history is not available yet; fetch again.");
-	const since = parseMailState(sinceState);
+	const since = await verifyMailState(head.key, sinceState);
 	if (!since || !canContinue(since, head.epoch, head.heads))
 		return cannotCalculate("The state is too old for the change history; fetch again.");
-	if (since.fingerprint === head.fingerprint) return { head, since, newMailboxes: new Set() };
 	const ids = head.mailboxes.map((mailbox) => mailbox.id);
-	const first = await readFirstRows(ctx, since.seq, ids);
-	const newMailboxes = new Set(ids.filter((id) => first.get(id)?.createdAfter));
-	const kept = ids.filter((id) => !newMailboxes.has(id));
-	if ((await mailboxFingerprint(ctx.auth.userId, kept)) !== since.fingerprint)
-		return cannotCalculate("The mailboxes this account reads changed; fetch again.");
+	let newMailboxes = new Set<string>();
+	if (since.fingerprint !== head.fingerprint) {
+		const first = await readFirstRows(ctx, since.seq, ids);
+		newMailboxes = new Set(ids.filter((id) => first.get(id)?.createdAfter));
+		const kept = ids.filter((id) => !newMailboxes.has(id));
+		if ((await mailboxFingerprint(ctx.auth.userId, kept)) !== since.fingerprint)
+			return cannotCalculate(MAILBOXES_CHANGED);
+	}
+	const granted = ids.filter((id) => !newMailboxes.has(id));
+	if (await grantedSince(ctx, since.seq, granted)) return cannotCalculate(MAILBOXES_CHANGED);
 	return { head, since, newMailboxes };
+}
+
+const MAILBOXES_CHANGED = "The mailboxes this account reads changed; fetch again.";
+
+/**
+ * Whether the user was given access to one of `mailboxIds` after `since`: a mailbox shared again after it was taken
+ * away reads as the same mailboxes, but what changed while the user could not read it is not theirs to learn.
+ */
+async function grantedSince(ctx: JmapContext, since: number, mailboxIds: string[]): Promise<boolean> {
+	if (mailboxIds.length === 0) return false;
+	const rows = await all<{ found: number }>(
+		ctx,
+		`SELECT 1 AS found FROM mail_changes
+		WHERE mailbox_id IN (SELECT value FROM json_each(?)) AND seq > ? AND type <> 'email' AND type = 'access'
+			AND object_id = ? AND change = 'created'
+		LIMIT 1`,
+		JSON.stringify(mailboxIds),
+		since,
+		ctx.auth.userId,
+	);
+	return rows.length > 0;
 }
 
 /**
@@ -222,11 +287,17 @@ async function visibleEmails(ctx: JmapContext, head: MailChangeHead, ids: string
 	return new Set(rows.filter((row) => inJmapEmailScope(row, scope)).map((row) => row.id));
 }
 
-function answer(ctx: JmapContext, args: Record<string, unknown>, resolved: Resolved, seq: number, hasMore: boolean) {
+async function answer(
+	ctx: JmapContext,
+	args: Record<string, unknown>,
+	resolved: Resolved,
+	seq: number,
+	hasMore: boolean,
+) {
 	return {
 		accountId: ctx.accountId,
 		oldState: args.sinceState,
-		newState: formatMailState({ ...resolved.head.state, seq }),
+		newState: await signMailState(resolved.head.key, { ...resolved.head.state, seq }),
 		hasMoreChanges: hasMore,
 	};
 }
@@ -240,7 +311,7 @@ export async function mailEmailChanges(ctx: JmapContext, args: Record<string, un
 	const lists = coalesceChanges(page.rows.map((row) => ({ id: row.objectId, change: row.change })));
 	const visible = await visibleEmails(ctx, resolved.head, [...lists.created, ...lists.updated]);
 	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
-	return { ...answer(ctx, args, resolved, page.seq, page.hasMore), ...settleEmails(lists, visible) };
+	return { ...(await answer(ctx, args, resolved, page.seq, page.hasMore)), ...settleEmails(lists, visible) };
 }
 
 /** Thread/changes (RFC 8621 §3.2): the threads of the emails that changed, from the same rows as Email/changes. */
@@ -254,7 +325,7 @@ export async function mailThreadChanges(ctx: JmapContext, args: Record<string, u
 	const after = await threadRowsAfter(ctx, resolved, page.seq, threads);
 	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
 	const lists = settleThreads(page.rows, members, after);
-	return { ...answer(ctx, args, resolved, page.seq, page.hasMore), ...lists };
+	return { ...(await answer(ctx, args, resolved, page.seq, page.hasMore)), ...lists };
 }
 
 /**
@@ -409,7 +480,7 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 	if (!plan.ok) return cannotCalculate("maxChanges is too small for the changes of one mailbox; fetch again.");
 	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
 	return {
-		...answer(ctx, args, resolved, plan.seq, plan.hasMore || plan.seq < head.state.seq),
+		...(await answer(ctx, args, resolved, plan.seq, plan.hasMore || plan.seq < head.state.seq)),
 		updatedProperties: plan.countsOnly && plan.lists.updated.length ? MAILBOX_COUNT_PROPERTIES : null,
 		...plan.lists,
 	};

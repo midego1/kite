@@ -6,7 +6,12 @@ import { failStaleBackups } from "@/lib/backups/service";
 import { runAgentMaintenance } from "@/lib/agent/maintenance";
 import { runTrashRetention } from "@/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "@/lib/email/raw-sweeper";
-import { pruneMcpToolCallAudit, runDatabasePruning } from "@/lib/maintenance/pruning";
+import {
+	MAIL_CHANGES_FREQUENT_BUDGET_MS,
+	pruneMailChanges,
+	pruneMcpToolCallAudit,
+	runDatabasePruning,
+} from "@/lib/maintenance/pruning";
 import { refreshPlannerStatistics } from "@/lib/maintenance/planner-statistics";
 import { clearMcpOAuthSuccessors } from "@/lib/mcp/oauth/service";
 import { runOperationalAlerts } from "@/lib/alerts/run";
@@ -57,6 +62,9 @@ export function startScheduler(env: CloudflareEnv) {
 			);
 			// MCP tool call audit rows, matching worker.ts.
 			pruneMcpToolCallAudit(env, now).catch((error) => logger.error("mcp.audit_pruning_failed", { error }));
+			pruneMailChanges(env, now, undefined, MAIL_CHANGES_FREQUENT_BUDGET_MS).catch((error) =>
+				logger.error("mail.changes_pruning_failed", { error }),
+			);
 			clearMcpOAuthSuccessors(env, now).catch((error) => logger.error("mcp.oauth_successor_clear_failed", { error }));
 			// Connected accounts, matching worker.ts.
 			planExternalSync(env, now).catch((error) => logger.error("external.sync_plan_failed", { error }));

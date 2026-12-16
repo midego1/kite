@@ -1,5 +1,6 @@
 //! The compose task against a fake Kite that keeps drafts in memory and answers `Email/query` by Message-ID,
-//! `Email/set` (with `#destroy` back-references) and `Email/get`, as Kite does.
+//! `Email/set` (with `#destroy` back-references), `Email/get`, `Identity/get`, `EmailSubmission/set` (which sends at
+//! once and removes the draft, refusing bounced recipients not confirmed) and `GET /api/suppressions`, as Kite does.
 
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +41,14 @@ struct Kite {
 	drop_request: bool,
 	/// Runs while the next request is out, before Kite answers it.
 	during: Option<Box<dyn FnOnce() + Send>>,
+	/// The next request finds no connection (nothing reaches Kite).
+	no_connection: bool,
+	/// What `Identity/get` lists.
+	identities: Vec<Value>,
+	/// The bounced list (`GET /api/suppressions`).
+	suppressions: Vec<String>,
+	/// The messages sent: the draft's email as it was, and the submission.
+	sent: Vec<(Value, Value)>,
 	requests: Vec<Value>,
 }
 
@@ -65,15 +74,60 @@ impl Kite {
 				"Email/set" => self.set(&args),
 				"Email/get" => {
 					let ids: Vec<&str> = args["ids"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-					let list: Vec<&Value> =
-						self.parents.iter().filter(|parent| ids.contains(&parent["id"].as_str().unwrap())).collect();
+					let mut list: Vec<Value> = self
+						.parents
+						.iter()
+						.filter(|parent| ids.contains(&parent["id"].as_str().unwrap()))
+						.cloned()
+						.collect();
+					list.extend(
+						self.copies
+							.iter()
+							.filter(|copy| ids.contains(&copy.id.as_str()))
+							.map(|copy| json!({ "id": copy.id })),
+					);
 					json!({ "list": list, "notFound": [] })
 				}
+				"Identity/get" => json!({ "list": self.identities, "state": "i1" }),
+				"EmailSubmission/set" => self.submit(&args),
 				other => panic!("unexpected {other}"),
 			};
 			responses.push(json!([name, answer, id]));
 		}
 		json!({ "methodResponses": responses, "sessionState": "s1" })
+	}
+
+	fn submit(&mut self, args: &Value) -> Value {
+		let submission = &args["create"]["m"];
+		let email_id = submission["emailId"].as_str().unwrap();
+		let identity = submission["identityId"].as_str().unwrap();
+		let Some(index) = self.copies.iter().position(|copy| copy.id == email_id) else {
+			return json!({ "notCreated": { "m": { "type": "invalidProperties", "description": "Not a draft of this account" } } });
+		};
+		let copy = &self.copies[index];
+		let allowed = self.identities.iter().any(|known| known["id"] == identity)
+			&& identity.split('~').next() == copy.mailbox.split('~').next();
+		if !allowed {
+			return json!({ "notCreated": { "m": { "type": "invalidProperties", "properties": ["identityId"] } } });
+		}
+		let confirmed: Vec<&str> = submission["confirmedSuppressed"]
+			.as_array()
+			.map(|list| list.iter().filter_map(Value::as_str).collect())
+			.unwrap_or_default();
+		let recipients = ["to", "cc", "bcc"]
+			.iter()
+			.flat_map(|field| copy.email[field].as_array().cloned().unwrap_or_default())
+			.filter_map(|address| address["email"].as_str().map(str::to_lowercase));
+		let refused: Vec<String> = recipients
+			.filter(|address| self.suppressions.contains(address) && !confirmed.contains(&address.as_str()))
+			.collect();
+		if !refused.is_empty() {
+			return json!({ "notCreated": { "m": {
+				"type": "invalidRecipients", "invalidRecipients": refused, "description": "Mail to these bounced before" } } });
+		}
+		let copy = self.copies.remove(index);
+		self.sent.push((copy.email, submission.clone()));
+		json!({ "created": { "m": { "id": format!("sent-{}", self.sent.len()), "undoStatus": "final" } } })
 	}
 
 	fn set(&mut self, args: &Value) -> Value {
@@ -143,12 +197,19 @@ impl World {
 	fn new(name: &str, keeps_message_id: bool) -> World {
 		let directory = std::env::temp_dir().join(format!("kite-compose-{name}-{}", crate::compose::new_draft_id()));
 		std::fs::create_dir_all(&directory).unwrap();
-		let kite = Arc::new(Mutex::new(Kite { keeps_message_id, ..Kite::default() }));
+		let identities = vec![
+			json!({ "id": "m1~owner@example.com", "name": "Owner", "email": "owner@example.com" }),
+			json!({ "id": "m2~sales@example.com", "name": "Sales", "email": "sales@example.com" }),
+		];
+		let kite = Arc::new(Mutex::new(Kite { keeps_message_id, identities, ..Kite::default() }));
 		let transport = Arc::new(FakeTransport::default());
 		let server = kite.clone();
 		transport.on(Method::Post, API, move |request: &Request| {
 			let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
 			let mut kite = server.lock().unwrap();
+			if std::mem::take(&mut kite.no_connection) {
+				return Err(HttpError::Network("offline".into()));
+			}
 			if std::mem::take(&mut kite.drop_request) {
 				return Err(HttpError::Timeout("no answer".into()));
 			}
@@ -161,9 +222,20 @@ impl World {
 			}
 			Ok(answer(200, response))
 		});
+		let server = kite.clone();
+		transport.on(Method::Get, "https://kite.example/api/suppressions", move |_: &Request| {
+			let kite = server.lock().unwrap();
+			let list: Vec<Value> = kite
+				.suppressions
+				.iter()
+				.enumerate()
+				.map(|(index, address)| json!({ "id": format!("s{index}"), "address": address, "reason": "bounce" }))
+				.collect();
+			Ok(answer(200, json!({ "suppressions": list })))
+		});
 		let mut capabilities = json!({ CORE: { "maxCallsInRequest": 32 }, MAIL: {} });
 		if keeps_message_id {
-			capabilities[KITE_APP] = json!({ "modules": [], "compose": { "draftMessageId": true } });
+			capabilities[KITE_APP] = json!({ "modules": [], "compose": { "draftMessageId": true, "undoSendSeconds": 10, "confirmSuppressed": true } });
 		}
 		let session = Session::parse(&json!({
 			"capabilities": capabilities,
@@ -203,6 +275,15 @@ impl World {
 			now: 1_000,
 			directory,
 		}
+		.refreshed()
+	}
+
+	/// The task's first step reads what the composer offers; the tests start after it.
+	fn refreshed(mut self) -> World {
+		assert!(self.step().unwrap());
+		self.kite.lock().unwrap().requests.clear();
+		self.events.lock().unwrap().clear();
+		self
 	}
 
 	/// A command from the composer.
@@ -504,4 +585,211 @@ fn answers_are_judged_by_their_own_call() {
 	let too_large = answer("Email/set", json!({ "notCreated": { "d": { "type": "tooLarge" } } }), "s");
 	assert_eq!(judge_save(&[too_large], None), Saved::Refused("The draft is too large.".into()));
 	assert_eq!(judge_save(&[], None), Saved::Refused("Kite did not answer the save".into()));
+}
+
+/// What the composer does on Send: the draft waits for the undo delay Kite gave, and the task is told.
+fn press_send(world: &mut World, draft: &Draft, confirmed: &[String]) {
+	let undo = world.drafts.undo_send_seconds().unwrap();
+	assert!(world.drafts.queue_send(&draft.id, (world.now + undo) * 1000, confirmed).unwrap());
+	world.tell(send_command(&draft.id));
+}
+
+fn sent_count(world: &World) -> usize {
+	world.kite.lock().unwrap().sent.len()
+}
+
+/// What the composer offers is read when the task starts: Kite's identities, its bounced list and the undo delay.
+#[test]
+fn identities_the_bounced_list_and_the_undo_delay_are_read_at_start() {
+	let mut world = World::new("offers", true);
+	assert_eq!(world.drafts.undo_send_seconds().unwrap(), 10);
+	let identities = world.drafts.identities().unwrap();
+	assert_eq!(
+		identities.iter().map(|identity| identity.id.as_str()).collect::<Vec<_>>(),
+		["m1~owner@example.com", "m2~sales@example.com"]
+	);
+	world.kite.lock().unwrap().suppressions = vec!["sam@sender.test".into()];
+	world.tell(refresh());
+	assert!(world.step().unwrap());
+	assert_eq!(world.drafts.bounced().unwrap()[0].address, "sam@sender.test");
+	assert!(world.events.lock().unwrap().iter().any(|event| matches!(event, SyncEvent::DomainChanged(NAME))));
+	let request = &world.kite.lock().unwrap().requests[0];
+	assert_eq!(request["using"], json!([CORE, MAIL, crate::jmap::SUBMISSION]), "Identity/get names submission");
+}
+
+/// Send holds the message for the undo delay (saved at once, so Kite has this version), then sends it once, and Kite's
+/// Drafts and this Mac forget it.
+#[test]
+fn a_send_waits_for_the_undo_delay_and_goes_once() {
+	let mut world = World::new("send", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "See you");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	assert_eq!((world.copies().len(), sent_count(&world)), (1, 0), "saved, not sent before the delay");
+	world.now += 9;
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	world.now += 1;
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
+	let (email, submission) = world.kite.lock().unwrap().sent[0].clone();
+	assert_eq!(email["bodyValues"]["text"]["value"], "See you");
+	assert_eq!(submission["identityId"], "m1~owner@example.com");
+	assert!(world.copies().is_empty(), "the send removed the draft from Kite's Drafts");
+	assert_eq!(world.drafts.get(&draft.id).unwrap(), None);
+	assert_eq!(world.notices().last().unwrap(), &json!({ "draft": draft.id, "sent": true }));
+	world.now += 60;
+	world.settle();
+	assert_eq!(sent_count(&world), 1, "never twice");
+	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+}
+
+/// Undo within the delay gives the draft back to be written; nothing is sent.
+#[test]
+fn undo_within_the_delay_sends_nothing() {
+	let mut world = World::new("undo", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Oops");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	assert!(world.drafts.undo_send(&draft.id).unwrap());
+	world.now += 30;
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
+	assert_eq!(world.copies().len(), 1, "still a draft on Kite");
+	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+}
+
+/// A send that found no connection never reached Kite: it waits and goes with the next try, once.
+#[test]
+fn a_send_that_never_reached_kite_goes_with_the_next_try() {
+	let mut world = World::new("offline", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Hi");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 10;
+	world.kite.lock().unwrap().no_connection = true;
+	assert!(world.step().is_err(), "the engine backs off");
+	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().sending, crate::compose::Sending::Waiting);
+	assert!(world.drafts.undo_send(&draft.id).unwrap(), "and Undo still works meanwhile");
+	press_send(&mut world, &draft, &[]);
+	world.now += 10;
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
+}
+
+/// A send whose answer was lost after Kite sent it is never sent again: the draft is gone from Drafts, so it was sent.
+#[test]
+fn a_lost_answer_after_the_send_is_settled_by_looking_not_by_sending_again() {
+	let mut world = World::new("lost-send", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Once");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 10;
+	world.kite.lock().unwrap().lose_answer = true;
+	assert!(world.step().is_err());
+	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().sending, crate::compose::Sending::Unknown);
+	assert!(!world.drafts.undo_send(&draft.id).unwrap(), "too late for Undo");
+	world.now += VERIFY_AFTER;
+	world.settle();
+	assert_eq!(sent_count(&world), 1, "sent once, never again");
+	assert_eq!(world.drafts.get(&draft.id).unwrap(), None);
+	assert_eq!(world.notices().last().unwrap(), &json!({ "draft": draft.id, "sent": true }));
+	let requests = world.kite.lock().unwrap().requests.clone();
+	let submissions = requests.iter().filter(|request| request["methodCalls"][0][0] == "EmailSubmission/set").count();
+	assert_eq!(submissions, 1);
+}
+
+/// A send lost on its way (it may have arrived, but did not): the draft is still in Drafts, so it was not sent. It is
+/// not sent again by itself: the person gets it back with why, and decides.
+#[test]
+fn a_send_lost_on_its_way_comes_back_to_the_person() {
+	let mut world = World::new("lost-way", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Maybe");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 10;
+	world.kite.lock().unwrap().drop_request = true;
+	assert!(world.step().is_err());
+	world.now += VERIFY_AFTER;
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
+	assert_eq!(back.error.as_deref(), Some(send::MAY_NOT_HAVE_BEEN_SENT));
+	assert_eq!(
+		world.notices().last().unwrap(),
+		&json!({ "draft": draft.id, "error": send::MAY_NOT_HAVE_BEEN_SENT, "reopen": true })
+	);
+	world.now += 60;
+	world.settle();
+	assert_eq!(sent_count(&world), 0, "nothing goes out by itself");
+}
+
+/// The app stopped while a send was out: at the next start the send is checked, not made again.
+#[test]
+fn a_send_out_when_the_app_stopped_is_checked_at_the_next_start() {
+	let mut world = World::new("restart-send", false);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Before the crash");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 5;
+	world.kite.lock().unwrap().lose_answer = true;
+	assert!(world.step().is_err());
+	world.drafts.set_sending(&draft.id, crate::compose::Sending::Out).unwrap();
+	world.task = ComposeSync::new(world.directory.join("drafts.sqlite"));
+	world.start();
+	world.now += VERIFY_AFTER;
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
+	assert_eq!(world.drafts.get(&draft.id).unwrap(), None, "the draft's copy is gone (looked up by its id): sent");
+}
+
+/// A send refused for a bounced recipient comes back saying who; confirmed, it goes.
+#[test]
+fn a_bounced_recipient_is_named_and_goes_once_confirmed() {
+	let mut world = World::new("bounced", true);
+	world.kite.lock().unwrap().suppressions = vec!["sam@sender.test".into()];
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Hello again");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 10;
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	assert_eq!(
+		world.notices().last().unwrap(),
+		&json!({ "draft": draft.id, "error": "Mail to these bounced before", "bounced": ["sam@sender.test"], "reopen": true })
+	);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!(crate::compose::unconfirmed_bounced(&back, &world.drafts.bounced().unwrap()), ["sam@sender.test"]);
+	press_send(&mut world, &back, &["sam@sender.test".into()]);
+	world.now += 10;
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
+	assert_eq!(world.kite.lock().unwrap().sent[0].1["confirmedSuppressed"], json!(["sam@sender.test"]));
+}
+
+/// Kite refusing the send (an address it does not let this user send as) gives the draft back with why.
+#[test]
+fn a_refused_send_gives_the_draft_back() {
+	let mut world = World::new("refused-send", true);
+	let mut draft = Draft::new("m1", "Someone <someone@else.test>", world.now * 1000);
+	draft.to = "sam@sender.test".into();
+	world.drafts.insert(&draft, None).unwrap();
+	world.type_text(&draft, "From elsewhere");
+	press_send(&mut world, &draft, &[]);
+	world.now += 10;
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	let back = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!(back.error.as_deref(), Some("Kite cannot send this draft from that address."));
+	assert!(back.open);
 }

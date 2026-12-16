@@ -26,6 +26,7 @@
 
 pub mod editor;
 pub mod reply;
+pub mod send;
 pub mod store;
 pub mod sync;
 
@@ -112,8 +113,7 @@ impl Bounced {
 
 /// The listed recipients of a draft that the person has not confirmed yet (lowercase addresses).
 pub fn unconfirmed_bounced(draft: &Draft, bounced: &[Bounced]) -> Vec<String> {
-	let listed: std::collections::HashSet<String> =
-		bounced.iter().map(|entry| entry.address.to_lowercase()).collect();
+	let listed: std::collections::HashSet<String> = bounced.iter().map(|entry| entry.address.to_lowercase()).collect();
 	let mut found = Vec::new();
 	for list in [&draft.to, &draft.cc, &draft.bcc] {
 		for address in parse_list(list).0 {

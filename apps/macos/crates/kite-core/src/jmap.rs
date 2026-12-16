@@ -20,6 +20,8 @@ use crate::http::{HttpError, Method, Request, Response, Transport};
 
 pub const CORE: &str = "urn:ietf:params:jmap:core";
 pub const MAIL: &str = "urn:ietf:params:jmap:mail";
+/// `Identity/*` and `EmailSubmission/*` (RFC 8621 §6, §7): named in `using` by a request that calls them.
+pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 
 /// What a request failed with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,7 +403,11 @@ impl JmapClient {
 				json!([call.name, Value::Object(args), call.id])
 			})
 			.collect();
-		let body = json!({ "using": [CORE, MAIL], "methodCalls": method_calls });
+		let submits = method_calls.iter().any(|call| {
+			call[0].as_str().is_some_and(|name| name.starts_with("Identity/") || name.starts_with("EmailSubmission/"))
+		});
+		let using: &[&str] = if submits { &[CORE, MAIL, SUBMISSION] } else { &[CORE, MAIL] };
+		let body = json!({ "using": using, "methodCalls": method_calls });
 		let response = send_authorized(&*self.transport, &*self.credentials, &|| {
 			Request::post_json(&self.session.api_url, &body)
 		})?;

@@ -967,6 +967,68 @@ fn the_sender_warning_comes_with_the_bodies_and_is_read_again_on_open() {
 	assert!(error.signed_out().is_some(), "{error}");
 }
 
+/// A body that turns out unavailable during the open that asked for it (too large alone, timed out alone a second
+/// time, or left unanswered) still has its warning read in that same open: the preview stands in for the body, and the
+/// warning must not wait for the next open.
+#[test]
+fn a_body_unavailable_in_the_open_still_shows_its_warning() {
+	#[derive(Clone, Copy, Debug)]
+	enum Lost {
+		TooLarge,
+		Timeout,
+		Unanswered,
+	}
+	for lost in [Lost::TooLarge, Lost::Timeout, Lost::Unanswered] {
+		let mut kite = standard_mail();
+		kite.warnings.insert("e1".into(), json!({ "concerns": ["dmarc_failed"], "spoofedContact": null }));
+		let mut setup = setup(&format!("authwarning-lost-{lost:?}"), kite);
+		setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+			let mut document = session();
+			document["capabilities"][crate::jmap::KITE_APP] =
+				json!({ "modules": [], "mail": { "emailProperties": ["kite:authWarning"] } });
+			Ok(answer(200, document))
+		});
+		let shared = setup.kite.clone();
+		setup.transport.on(Method::Post, API, move |request: &Request| {
+			let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+			let call = &body["methodCalls"][0];
+			let asks_e1 = call[1]["ids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == "e1"));
+			if call[1]["fetchHTMLBodyValues"] == true && asks_e1 {
+				match lost {
+					Lost::TooLarge => return Err(HttpError::TooLarge(64)),
+					Lost::Timeout => return Err(HttpError::Timeout("slow".into())),
+					Lost::Unanswered => {
+						let mut answered = shared.lock().unwrap().handle(&body);
+						answered["methodResponses"][0][1]["list"]
+							.as_array_mut()
+							.unwrap()
+							.retain(|email| email["id"] != "e1");
+						return Ok(answer(200, answered));
+					}
+				}
+			}
+			Ok(answer(200, shared.lock().unwrap().handle(&body)))
+		});
+		setup.engine.step().unwrap();
+		let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+		assert!(setup.engine.store().conversation_messages_without_body(&[t1.key]).unwrap().contains(&"e1".into()));
+		setup.engine.handle(SyncCommand::Open(t1.key));
+		if matches!(lost, Lost::Timeout) {
+			// The first time e1 times out alone, the open fails (it may be the connection); the second time it is
+			// given up, in that open.
+			assert!(setup.engine.step().is_err());
+			setup.engine.handle(SyncCommand::Open(t1.key));
+		}
+		setup.engine.step().unwrap();
+		let thread = setup.engine.store().thread(t1.key).unwrap();
+		let e1 = thread.iter().find(|message| message.id == "e1").unwrap();
+		assert!(e1.html.is_none(), "{lost:?}: e1's body is unavailable");
+		let warning = e1.sender_warning.as_ref().unwrap_or_else(|| panic!("{lost:?}: e1 shows its warning at once"));
+		assert_eq!(warning.concerns, vec![Concern::DmarcFailed]);
+		assert!(warning.danger());
+	}
+}
+
 /// A server without the property is never asked for it.
 #[test]
 fn a_server_without_the_warning_is_not_asked_for_it() {

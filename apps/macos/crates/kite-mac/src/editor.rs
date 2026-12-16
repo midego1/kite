@@ -47,11 +47,17 @@ fn callbacks(this: &AnyObject) -> Option<&Callbacks> {
 	}
 }
 
-/// `-userContentController:didReceiveScriptMessage:`: the message's body, a string, to the callback.
+/// `-userContentController:didReceiveScriptMessage:`: the message's body, a string, to the callback. This is the
+/// editor's only bridge: it carries the editor's text and timings, which the app parses as data
+/// (`kite_core::compose::editor::EditorMessage`) and acts on only as the draft's own text; nothing it says can send,
+/// open or load anything. Only the editor's own document (the main frame; its CSP allows no frames) is heard.
 extern "C" fn did_receive(this: &AnyObject, _: Sel, _controller: *mut AnyObject, message: *mut AnyObject) {
-	// SAFETY: WebKit passes a WKScriptMessage; its body is read and copied only when it is a string.
+	// SAFETY: WebKit passes a WKScriptMessage; its frame is asked whether it is the main frame, and its body is read
+	// and copied only when it is a string.
 	let body = unsafe {
-		let body: *mut AnyObject = if message.is_null() { ptr::null_mut() } else { msg_send![message, body] };
+		let frame: *mut AnyObject = if message.is_null() { ptr::null_mut() } else { msg_send![message, frameInfo] };
+		let main_frame: bool = !frame.is_null() && msg_send![frame, isMainFrame];
+		let body: *mut AnyObject = if main_frame { msg_send![message, body] } else { ptr::null_mut() };
 		let is_string: bool = !body.is_null() && msg_send![body, isKindOfClass: class!(NSString)];
 		if is_string { Some(crate::auth_session::rust_string(body)) } else { None }
 	};

@@ -293,14 +293,19 @@ impl DraftStore {
 		Ok(())
 	}
 
-	/// Kite holds `revision` now, as `server_id`; the message it replaced is gone (`replaced`).
-	pub fn saved(&self, id: &str, revision: i64, server_id: &str, replaced: bool) -> Result<()> {
+	/// Kite holds `revision` now, as `server_id`. The message the draft took over stays to be replaced until
+	/// [`Self::replaced`].
+	pub fn saved(&self, id: &str, revision: i64, server_id: &str) -> Result<()> {
 		self.conn.execute(
-			"UPDATE draft SET saved_revision = max(saved_revision, ?2), server_id = ?3, error = NULL,
-			   replaces = CASE WHEN ?4 THEN NULL ELSE replaces END
-			 WHERE id = ?1",
-			params![id, revision, server_id, replaced],
+			"UPDATE draft SET saved_revision = max(saved_revision, ?2), server_id = ?3, error = NULL WHERE id = ?1",
+			params![id, revision, server_id],
 		)?;
+		Ok(())
+	}
+
+	/// The message of Kite's Drafts the draft took over is gone.
+	pub fn replaced(&self, id: &str) -> Result<()> {
+		self.conn.execute("UPDATE draft SET replaces = NULL WHERE id = ?1", params![id])?;
 		Ok(())
 	}
 
@@ -346,12 +351,12 @@ mod tests {
 		assert_eq!((same.revision, same.updated_at), (1, 2), "nothing changed, nothing counted");
 		let second = written(&store, &first, "Hello again", 4);
 		assert_eq!(second.revision, 2);
-		store.saved(&draft.id, 1, "srv-1", false).unwrap();
+		store.saved(&draft.id, 1, "srv-1").unwrap();
 		let shown = store.get(&draft.id).unwrap().unwrap();
 		assert!(shown.unsaved(), "Kite holds the first version only");
 		assert_eq!(shown.server_id.as_deref(), Some("srv-1"));
-		store.saved(&draft.id, 2, "srv-2", false).unwrap();
-		store.saved(&draft.id, 1, "srv-1", false).unwrap();
+		store.saved(&draft.id, 2, "srv-2").unwrap();
+		store.saved(&draft.id, 1, "srv-1").unwrap();
 		assert_eq!(store.get(&draft.id).unwrap().unwrap().saved_revision, 2, "an older answer never goes back");
 		assert_eq!(store.waiting().unwrap(), Vec::<String>::new());
 	}
@@ -397,7 +402,7 @@ mod tests {
 
 		let saved = Draft::new("m1", "owner@example.com", 1);
 		store.insert(&saved, None).unwrap();
-		store.saved(&saved.id, 0, "srv-1", false).unwrap();
+		store.saved(&saved.id, 0, "srv-1").unwrap();
 		assert!(store.discard(&saved.id, 2).unwrap());
 		assert!(store.get(&saved.id).unwrap().is_none(), "gone from the composer's view");
 		let discarded = store.discarded(&saved.id).unwrap().unwrap();
@@ -419,7 +424,9 @@ mod tests {
 			std::slice::from_ref(&draft.id),
 			"the old message is still to be replaced"
 		);
-		store.saved(&draft.id, 0, "srv-1", true).unwrap();
+		store.saved(&draft.id, 0, "srv-1").unwrap();
+		assert_eq!(store.replaces(&draft.id).unwrap().as_deref(), Some("msg-old"), "until it is destroyed");
+		store.replaced(&draft.id).unwrap();
 		assert_eq!(store.replaces(&draft.id).unwrap(), None);
 		assert_eq!(store.replacing("srv-1").unwrap().map(|found| found.id), Some(draft.id));
 	}

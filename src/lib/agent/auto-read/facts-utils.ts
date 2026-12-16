@@ -121,6 +121,11 @@ export function isCalendarAttachment(attachment: Pick<FactsAttachment, "filename
 	);
 }
 
+/**
+ * Migration 0122 stores this value for irregular contact names (`contacts.name_key`, keyed lazily by
+ * `trusted-contacts.ts`). Changing it leaves those keys stale: ship a migration that sets
+ * `contacts.name_key` back to NULL with it (`tests/jmap-kite-app.test.mjs` pins the body).
+ */
 export function normalizeDisplayName(name: string | null | undefined): string {
 	return (name ?? "").normalize("NFKC").replace(/["'`]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 }

@@ -5,7 +5,7 @@ import { newId } from "@/lib/ids";
 import { buildSnippet, parseRawMime } from "@/lib/email/parse";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { formatEmailAddress, joinEmailAddressList } from "@/lib/email/address";
-import { resolveThreadId } from "@/lib/email/threading";
+import { replyThreadId, resolveThreadId } from "@/lib/email/threading";
 import { storeMessageAttachments } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { canOffloadHtmlBodies, loadMessageBodies } from "@/lib/email/bodies";
@@ -18,6 +18,7 @@ import { JmapError, invalidArguments, unsupportedFilter } from "./errors";
 import { decodeBlobId } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
+import { draftHeaders } from "./compose-utils";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
@@ -209,6 +210,8 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	if ("error" in target) return target;
 	const from = (value.from as EmailAddressObject[] | undefined)?.[0]?.email;
 	if (!from) return { error: { type: "invalidProperties", properties: ["from"] } };
+	const headers = draftHeaders(value);
+	if ("error" in headers) return headers;
 	let sender: { fromAddr: string; mailboxId: string };
 	try {
 		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, from, target.mailboxId));
@@ -229,8 +232,6 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 		Array.isArray(parts) && parts[0]?.partId ? (bodyValues[parts[0].partId]?.value ?? "") : "";
 	const text = partText(value.textBody);
 	const html = partText(value.htmlBody);
-	const references = Array.isArray(value.references) ? (value.references as string[]).join(" ") : null;
-
 	const id = await insertDraft(ctx, {
 		mailboxId: sender.mailboxId,
 		fromAddr: sender.fromAddr,
@@ -240,8 +241,10 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 		subject: typeof value.subject === "string" ? value.subject : null,
 		textBody: text || null,
 		htmlBody: html || null,
-		inReplyTo: Array.isArray(value.inReplyTo) ? ((value.inReplyTo as string[])[0] ?? null) : null,
-		references,
+		inReplyTo: headers.inReplyTo,
+		references: headers.references.join(" ") || null,
+		providerMessageId: headers.messageId,
+		threadId: await replyThreadId(ctx.db, { mailboxId: sender.mailboxId, ...headers }),
 	});
 
 	const uploads: AttachmentContent[] = [];

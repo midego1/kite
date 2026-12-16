@@ -11,6 +11,7 @@ pub mod api;
 pub mod download;
 pub mod edit;
 pub mod risk;
+pub mod save;
 pub mod sort;
 pub mod store;
 pub mod sync;

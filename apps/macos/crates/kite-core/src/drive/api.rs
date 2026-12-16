@@ -279,7 +279,7 @@ fn path_id(id: &str) -> String {
 	url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
 }
 
-fn item_of(answer: &Value) -> Result<Item, ApiError> {
+pub(crate) fn item_of(answer: &Value) -> Result<Item, ApiError> {
 	Item::from_server(&answer["item"])
 		.ok_or_else(|| ApiError::MaybeSent(HttpError::Body("no item in the answer".into())))
 }
@@ -365,6 +365,19 @@ impl DriveApi {
 		size: Option<i64>,
 		since_ms: i64,
 	) -> Result<Option<Item>, ApiError> {
+		let found = self.recent(parent, name, kind, since_ms)?;
+		Ok(found.into_iter().find(|item| size.is_none_or(|size| item.size == size)))
+	}
+
+	/// The items named `name` of this kind in `parent` (of the person's own) that changed at `since_ms` or later, as
+	/// the list gives them.
+	pub(crate) fn recent(
+		&self,
+		parent: Option<&str>,
+		name: &str,
+		kind: Kind,
+		since_ms: i64,
+	) -> Result<Vec<Item>, ApiError> {
 		let mut query = url::form_urlencoded::Serializer::new(String::new());
 		query.append_pair("view", "my");
 		match parent {
@@ -374,15 +387,19 @@ impl DriveApi {
 		query.append_pair("limit", "100");
 		let answer = self.call(Method::Get, &format!("{}?{}", super::ITEMS_PATH, query.finish()), None)?;
 		let rows = answer["items"].as_array().cloned().unwrap_or_default();
-		// Times are kept to the millisecond on the server, but its clock and this one differ: a minute of slack.
-		Ok(rows.iter().filter_map(Item::from_server).find(|item| {
-			item.kind == kind
-				&& item.name == name
-				&& item.parent_id.as_deref() == parent
-				&& item.trashed_at.is_none()
-				&& size.is_none_or(|size| item.size == size)
-				&& item.updated_at >= since_ms - 60_000
-		}))
+		Ok(rows
+			.iter()
+			.filter_map(Item::from_server)
+			.filter(|item| {
+				item.kind == kind
+					&& item.name == name
+					&& item.parent_id.as_deref() == parent
+					&& item.trashed_at.is_none()
+					// Times are kept to the millisecond on the server, but its clock and this one differ: a minute of
+					// slack.
+					&& item.updated_at >= since_ms - 60_000
+			})
+			.collect())
 	}
 
 	/// Renames an item, moves it (`parent`: Some(None) is the top of My Drive), or both.

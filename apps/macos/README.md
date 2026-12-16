@@ -240,6 +240,21 @@ Provider). The rail lists it while the account's JMAP session names it in `urn:k
   whose answer was lost is looked for by name, so a retry never makes a second file. Offline, uploads wait and go on
   once Kite answers; refusals that will not change fail the upload with the server's words. The toolbar's ring shows
   what is left; its list pauses, resumes, cancels (which frees the space the server reserved) and tries again.
+- **Save to Drive** (S1; `kite_core::drive::save`, `app/src/mail_attachments.rs`, `app/src/drive_save.rs`): the
+  reader lists the open conversation's attachments under its subject (not the images shown inside a message, and
+  only files Kite keeps as attachments, blob id `att~<id>`), each with Save to Drive…, plus Save All to Drive… and
+  the command Save Attachments to Drive… (`⌃⌘S`, Mailbox menu, palette). A sheet over the window walks the folders
+  of the person's own from the top of My Drive (Drive's Move to… picker), never a linked folder (those stay in the
+  browser; the server refuses an app that names one, 403). A file the web's rules flag (`kite_core::drive::risk`)
+  is saved only once "I understand the risk" is ticked, which the request says (`acknowledge`). Each attachment is
+  then a row of Drive's uploads (kind `attachment`): the server copies it (`POST /api/drive/attachments/<id>/save`)
+  and nothing is downloaded first. The sheet shows those rows as Drive's list of uploads does, and closing it leaves
+  them going. That request makes a file each time, so it is sent once: after a lost answer the folder is looked at
+  for the copy (its name, made since the request, not already another row's of the batch) before it is asked for
+  again. Offline, saves wait; a full Drive (413), a folder or attachment that is gone (404) or a refused folder
+  (403) fail with the server's words and Try Again; a file the server flags that the app did not fails with Save
+  Anyway. Without `drive:write` (or with Drive off) none of it is shown. As on the web, a save is not undone with
+  `⌘Z`: the copy is an ordinary file, moved to the Trash in Drive.
 
 ### Commands
 

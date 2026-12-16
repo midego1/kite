@@ -27,6 +27,12 @@
 //! - **A restart.** The rows are in the account's cache: the next start picks up every transfer not finished, paused
 //!   ones stay paused.
 //!
+//! - **Mail attachments** (S1, Save to Drive): a row of [`TransferKind::Attachment`] ([`super::save::plan`]) is copied
+//!   by the server (`POST /api/drive/attachments/<id>/save`), nothing goes from the Mac. That request makes a file
+//!   each time, so it is never sent twice blindly: when its answer was lost, the folder is looked at first for the
+//!   copy (its name, made since the request, not already another row's of the batch), and only when it is not there
+//!   is it asked for again. It waits, fails and is tried again like an upload, in the same list.
+//!
 //! The view adds and steers transfers with [`Uploader`] and reads [`Uploader::snapshot`] when told it changed.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -42,6 +48,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::api::{ApiError, DriveApi, judge, upload_name};
+use super::save as saving;
 use super::{Item, Kind};
 use crate::http::{HttpError, Method, Request};
 use crate::store::Store;
@@ -95,12 +102,42 @@ impl Status {
 	}
 }
 
+/// What a transfer brings into Drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferKind {
+	/// A file of the Mac, uploaded in parts.
+	File,
+	/// A folder of the Mac, made in Drive before what is in it.
+	Folder,
+	/// A mail attachment the server copies into Drive: `source` holds the attachment's id and `fingerprint` whether
+	/// its risk warning was accepted ([`super::save`]).
+	Attachment,
+}
+
+impl TransferKind {
+	fn key(self) -> &'static str {
+		match self {
+			TransferKind::File => "file",
+			TransferKind::Folder => "folder",
+			TransferKind::Attachment => "attachment",
+		}
+	}
+
+	fn parse(key: &str) -> TransferKind {
+		match key {
+			"folder" => TransferKind::Folder,
+			"attachment" => TransferKind::Attachment,
+			_ => TransferKind::File,
+		}
+	}
+}
+
 /// One row of `drive_transfer`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
 	pub id: i64,
 	pub batch: String,
-	pub kind: Kind,
+	pub kind: TransferKind,
 	pub source: PathBuf,
 	/// Its folder within the batch (`a/b`), empty at the top.
 	pub folder: String,
@@ -151,7 +188,7 @@ fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transfer> {
 	Ok(Transfer {
 		id: row.get(0)?,
 		batch: row.get(1)?,
-		kind: if kind == "folder" { Kind::Folder } else { Kind::File },
+		kind: TransferKind::parse(&kind),
 		source: PathBuf::from(row.get::<_, String>(3)?),
 		folder: row.get(4)?,
 		parent_id: row.get(5)?,
@@ -194,7 +231,7 @@ pub fn add(db: &Connection, rows: &[Transfer]) -> rusqlite::Result<Vec<i64>> {
 			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
 			params![
 				row.batch,
-				if row.kind == Kind::Folder { "folder" } else { "file" },
+				row.kind.key(),
 				row.source.to_string_lossy(),
 				row.folder,
 				row.parent_id,
@@ -231,6 +268,13 @@ fn save(db: &Connection, row: &Transfer) -> rusqlite::Result<()> {
 		],
 	)?;
 	Ok(())
+}
+
+/// The items the other rows of a batch became: a copy looked for after a lost answer is never one of them.
+fn claimed_items(db: &Connection, batch: &str, id: i64) -> rusqlite::Result<Vec<String>> {
+	let mut statement =
+		db.prepare_cached("SELECT item_id FROM drive_transfer WHERE batch = ?1 AND id <> ?2 AND item_id IS NOT NULL")?;
+	statement.query_map(params![batch, id], |row| row.get(0))?.collect()
 }
 
 fn folder_made(db: &Connection, batch: &str, path: &str) -> rusqlite::Result<Option<String>> {
@@ -374,7 +418,7 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 		source: source.to_path_buf(),
 		folder: folder.to_string(),
 		parent_id: parent.map(str::to_string),
-		content_type: if kind == Kind::File { content_type(&name).to_string() } else { String::new() },
+		content_type: if kind == TransferKind::File { content_type(&name).to_string() } else { String::new() },
 		name,
 		size,
 		fingerprint,
@@ -403,7 +447,7 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 		}
 		let name = upload_name(&raw);
 		if meta.is_file() {
-			rows.push(blank(Kind::File, &path, &folder, name, meta.len() as i64, fingerprint(&meta)));
+			rows.push(blank(TransferKind::File, &path, &folder, name, meta.len() as i64, fingerprint(&meta)));
 		} else if meta.is_dir() {
 			let mut unique = name.clone();
 			let mut number = 2;
@@ -411,7 +455,7 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 				unique = format!("{name} {number}");
 				number += 1;
 			}
-			let row = blank(Kind::Folder, &path, &folder, unique, 0, String::new());
+			let row = blank(TransferKind::Folder, &path, &folder, unique, 0, String::new());
 			let inside = row.path();
 			rows.push(row);
 			let mut entries: Vec<PathBuf> = std::fs::read_dir(&path)
@@ -441,7 +485,7 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 pub struct Shown {
 	pub id: i64,
 	pub batch: String,
-	pub kind: Kind,
+	pub kind: TransferKind,
 	pub name: String,
 	pub size: i64,
 	/// Bytes on the server so far.
@@ -463,9 +507,9 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-	/// The files still to go (waiting or paused) and their bytes, and the bytes sent of those.
+	/// The files still to go (waiting or paused, attachments too) and their bytes, and the bytes sent of those.
 	pub fn remaining(&self) -> (usize, u64, u64) {
-		let open = self.transfers.iter().filter(|shown| shown.kind == Kind::File && !shown.status.finished());
+		let open = self.transfers.iter().filter(|shown| shown.kind != TransferKind::Folder && !shown.status.finished());
 		open.fold((0, 0, 0), |(count, total, sent), shown| {
 			(count + 1, total + shown.size.max(0) as u64, sent + shown.sent)
 		})
@@ -635,6 +679,23 @@ impl Uploader {
 		}
 	}
 
+	/// Tries a failed attachment again with its risk warning accepted (Save Anyway, after the server flagged it).
+	pub fn save_anyway(&self, id: i64) {
+		let accepted = {
+			let db = self.db.lock().unwrap();
+			let Some(db) = db.as_ref() else { return };
+			db.execute(
+				"UPDATE drive_transfer SET fingerprint = ?2 WHERE id = ?1 AND kind = 'attachment' AND status = 'failed'",
+				params![id, saving::ACKNOWLEDGED],
+			)
+			.unwrap_or(0)
+				== 1
+		};
+		if accepted {
+			self.retry(id);
+		}
+	}
+
 	/// Tries a failed transfer again.
 	pub fn retry(&self, id: i64) {
 		if self.set(id, &[Status::Failed], Status::Waiting).is_some() {
@@ -791,7 +852,7 @@ fn waits_for_its_folder(rows: &[Transfer], row: &Transfer) -> bool {
 	!row.folder.is_empty()
 		&& rows.iter().any(|folder| {
 			folder.batch == row.batch
-				&& folder.kind == Kind::Folder
+				&& folder.kind == TransferKind::Folder
 				&& folder.path() == row.folder
 				&& matches!(folder.status, Status::Waiting | Status::Paused)
 		})
@@ -994,8 +1055,31 @@ impl Engine {
 			}
 		};
 		match row.kind {
-			Kind::Folder => self.make_folder(&mut row, parent),
-			Kind::File => self.send_file(&mut row, parent, flag),
+			TransferKind::Folder => self.make_folder(&mut row, parent),
+			TransferKind::File => self.send_file(&mut row, parent, flag),
+			TransferKind::Attachment => self.save_attachment(&mut row, parent),
+		}
+	}
+
+	/// A mail attachment copied into Drive by the server: asked for once; when its answer was lost (this run, or one
+	/// that stopped), the folder is looked at first, so the copy is never made twice.
+	fn save_attachment(&mut self, row: &mut Transfer, parent: Option<String>) -> Outcome {
+		if let Some(started) = row.started_at {
+			let claimed = claimed_items(&self.db, &row.batch, row.id).unwrap_or_default();
+			match saving::find_copy(&self.api, parent.as_deref(), row, started, &claimed) {
+				Ok(Some(item)) => return Outcome::Done(Box::new(item)),
+				Ok(None) => {}
+				Err(error) => return Outcome::of(error),
+			}
+		}
+		let now = now_ms();
+		row.started_at = Some(now);
+		row.updated_at = now;
+		let _ = save(&self.db, row);
+		match saving::send(&self.api, row, parent.as_deref()) {
+			Ok(item) => Outcome::Done(Box::new(item)),
+			Err(saving::Refusal::Failed(why)) => Outcome::Failed(why),
+			Err(saving::Refusal::Api(error)) => Outcome::of(error),
 		}
 	}
 

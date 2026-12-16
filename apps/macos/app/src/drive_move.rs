@@ -3,6 +3,10 @@
 //! item is. "Move Here" is off where the item cannot go: into itself or a folder inside it, where it already is, or a
 //! folder the person may only look at. The server checks the rest (an editor moves only within the owner's folders)
 //! and its refusal comes back as a toast.
+//!
+//! Save to Drive (S1, `drive_save.rs`) walks the same folders with [`MovePicker::for_saving`]: from the top of My
+//! Drive, through folders of the person's own only (as the web's picker), with "Save Here" and, for a flagged file,
+//! the risk warning to accept before it.
 
 use gpui::{
 	App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
@@ -22,7 +26,7 @@ pub const CONTEXT: &str = "DriveMove";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MoveEvent {
-	/// Move it into `parent` (None: the top of My Drive), named `name`.
+	/// Move (or save) it into `parent` (None: the top of My Drive), named `name`.
 	Chosen {
 		parent: Option<String>,
 		name: String,
@@ -30,9 +34,17 @@ pub enum MoveEvent {
 	Cancel,
 }
 
+/// What the folder is picked for.
+enum Purpose {
+	/// "Move to…" of this item.
+	Move(Item),
+	/// Save to Drive: the heading, and the risk warning to accept first (None when nothing is flagged).
+	Save { heading: String, warning: Option<String>, accepted: bool },
+}
+
 pub struct MovePicker {
 	api: DriveApi,
-	item: Item,
+	purpose: Purpose,
 	focus: FocusHandle,
 	/// The folder shown (None: the top of My Drive).
 	at: Option<String>,
@@ -50,9 +62,40 @@ impl MovePicker {
 		// An item of the person's own starts at the top of My Drive; one shared with them in its folder, the only
 		// place it can move about in.
 		let at = if item.role == "owner" { None } else { item.parent_id.clone() };
-		let mut picker = MovePicker { api, item, focus, at: None, listed: None, problem: None, _reading: None };
+		let purpose = Purpose::Move(item);
+		let mut picker = MovePicker { api, purpose, focus, at: None, listed: None, problem: None, _reading: None };
 		picker.go(at, cx);
 		picker
+	}
+
+	/// Save to Drive: picks a folder of the person's own, from the top of My Drive. `warning`: why what is saved is
+	/// flagged, to be accepted before "Save Here" (the web's rule).
+	pub fn for_saving(
+		api: DriveApi,
+		heading: String,
+		warning: Option<String>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> MovePicker {
+		let focus = cx.focus_handle();
+		window.focus(&focus, cx);
+		let purpose = Purpose::Save { heading, warning, accepted: false };
+		let mut picker = MovePicker { api, purpose, focus, at: None, listed: None, problem: None, _reading: None };
+		picker.go(None, cx);
+		picker
+	}
+
+	/// The risk warning was accepted (Save to Drive): what is flagged goes with it.
+	pub fn accepted(&self) -> bool {
+		matches!(self.purpose, Purpose::Save { accepted: true, .. })
+	}
+
+	/// The item being moved; None when saving.
+	fn item(&self) -> Option<&Item> {
+		match &self.purpose {
+			Purpose::Move(item) => Some(item),
+			Purpose::Save { .. } => None,
+		}
 	}
 
 	fn go(&mut self, at: Option<String>, cx: &mut Context<Self>) {
@@ -81,15 +124,23 @@ impl MovePicker {
 		cx.notify();
 	}
 
-	/// Where the item cannot go from here, as the web forbids it, with why; None when "Move Here" may be pressed.
+	/// Where the item cannot go from here, as the web forbids it, with why; None when "Move Here" (or "Save Here")
+	/// may be pressed.
 	fn refusal(&self) -> Option<&'static str> {
 		let listed = self.listed.as_ref()?;
-		if self.at.as_deref() == Some(self.item.id.as_str()) || listed.path.iter().any(|crumb| crumb.id == self.item.id)
-		{
-			return Some("A folder cannot go into itself.");
-		}
-		if self.at == self.item.parent_id && self.item.trashed_at.is_none() {
-			return Some("It is already here.");
+		match &self.purpose {
+			Purpose::Move(item) => {
+				if self.at.as_deref() == Some(item.id.as_str()) || listed.path.iter().any(|crumb| crumb.id == item.id) {
+					return Some("A folder cannot go into itself.");
+				}
+				if self.at == item.parent_id && item.trashed_at.is_none() {
+					return Some("It is already here.");
+				}
+			}
+			Purpose::Save { warning: Some(_), accepted: false, .. } => {
+				return Some("Read the warning above and accept it to save.");
+			}
+			Purpose::Save { .. } => {}
 		}
 		if self.at.is_some() && listed.role != "owner" && listed.role != "edit" {
 			return Some("You can only look in this folder.");
@@ -161,7 +212,16 @@ impl Render for MovePicker {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = theme(window, cx);
 		let p = &theme.palette;
-		let heading = SharedString::from(format!("Move {}", self.item.name));
+		let heading = SharedString::from(match &self.purpose {
+			Purpose::Move(item) => format!("Move {}", item.name),
+			Purpose::Save { heading, .. } => heading.clone(),
+		});
+		let moving_id = self.item().map(|item| item.id.clone());
+		let verb = if self.item().is_some() { "Move Here" } else { "Save Here" };
+		let warning = match &self.purpose {
+			Purpose::Save { warning: Some(warning), accepted, .. } => Some((warning.clone(), *accepted)),
+			_ => None,
+		};
 		let mut rows =
 			div().id("drive-move-folders").role(Role::List).flex().flex_col().h(px(240.)).overflow_y_scroll();
 		match (&self.listed, &self.problem) {
@@ -175,7 +235,7 @@ impl Render for MovePicker {
 			(Some(listed), None) => {
 				for (index, folder) in listed.folders.iter().enumerate() {
 					let id = folder.id.clone();
-					let moving = folder.id == self.item.id;
+					let moving = moving_id.as_deref() == Some(folder.id.as_str());
 					rows = rows.child(
 						div()
 							.id(("drive-move-folder", index))
@@ -214,6 +274,51 @@ impl Render for MovePicker {
 				.child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).truncate().child(heading))
 				.child(self.crumbs(&theme, cx))
 				.child(rows)
+				.when_some(warning, |sheet, (warning, accepted)| {
+					sheet.child(
+						div()
+							.id("drive-save-warning")
+							.role(Role::Group)
+							.aria_label("Warning")
+							.flex()
+							.flex_col()
+							.gap(px(6.))
+							.p(px(10.))
+							.rounded(px(theme.metrics.r_ctl))
+							.bg(p.chip)
+							.text_size(px(12.))
+							.child(div().text_color(p.warn).child(SharedString::from(warning)))
+							.child(
+								div()
+									.id("drive-save-accept")
+									.role(Role::CheckBox)
+									.aria_label("I understand the risk")
+									.aria_toggled(if accepted { gpui::Toggled::True } else { gpui::Toggled::False })
+									.flex()
+									.items_center()
+									.gap(px(6.))
+									.cursor_pointer()
+									.child(
+										div()
+											.size(px(14.))
+											.flex()
+											.items_center()
+											.justify_center()
+											.rounded(px(3.))
+											.border_1()
+											.border_color(if accepted { p.kite_a } else { p.edge })
+											.when(accepted, |tick| tick.bg(p.kite_a)),
+									)
+									.child("I understand the risk")
+									.on_click(cx.listener(|picker, _, _, cx| {
+										if let Purpose::Save { accepted, .. } = &mut picker.purpose {
+											*accepted = !*accepted;
+										}
+										cx.notify();
+									})),
+							),
+					)
+				})
 				.when_some(refusal, |sheet, refusal| {
 					sheet.child(div().text_size(px(12.)).text_color(p.ink_2).child(refusal))
 				})
@@ -227,7 +332,7 @@ impl Render for MovePicker {
 								.on_click(cx.listener(|_, _, _, cx| cx.emit(MoveEvent::Cancel))),
 						)
 						.child(
-							kit::glass_button(&theme, "drive-move-here", "Move Here", ButtonKind::Primary)
+							kit::glass_button(&theme, "drive-move-here", verb, ButtonKind::Primary)
 								.when(refusal.is_some() || self.listed.is_none(), |button| button.opacity(0.5))
 								.on_click(cx.listener(|picker, _, _, cx| picker.choose(cx))),
 						),

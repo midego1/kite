@@ -4,7 +4,7 @@ import { hashOAuthToken } from "@/lib/mcp/oauth/utils";
 import { wakesStream, type RealtimeCredential } from "@/lib/realtime/hub-utils";
 import { subscribeToHub } from "@/lib/realtime/subscribe";
 import { corsHeaders } from "./errors";
-import { getEmailState, getMailboxState } from "./state";
+import { currentEmailState, getMailboxState } from "./state";
 import { STREAM_RECHECK_MS, streamCredentialCheck } from "./stream-auth";
 import type { JmapContext } from "./types";
 
@@ -78,7 +78,8 @@ export function eventSource(
 			let last = "";
 			/** Writes the states when they moved; true when it did. */
 			const emitState = async (): Promise<boolean> => {
-				const email = await getEmailState(ctx);
+				// Read again on every check: the stream's context outlives any one state.
+				const email = await currentEmailState(ctx);
 				const mailbox = await getMailboxState(ctx, email);
 				const state = `${mailbox}|${email}`;
 				if (stopped || state === last) return false;

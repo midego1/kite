@@ -464,7 +464,8 @@ test("before migration 0074 a mail migration moves raw mail and attachments with
 	const { env, queue } = await fixture(t);
 	await addStore(env, "sto_target", "kite-target");
 	await addMessage(env, "m1", { attachments: ["a"] });
-	env.DB.db.exec("ALTER TABLE messages DROP COLUMN html_body_key");
+	// A database before 0074 has none of migration 0120's triggers either, whose change guard reads the column.
+	env.DB.db.exec("DROP TRIGGER mail_changes_messages_au; ALTER TABLE messages DROP COLUMN html_body_key");
 	setRoute(env, "mail", "sto_target", "default");
 	const id = await migration.queueStorageMigration(env, {
 		objectClass: "mail",

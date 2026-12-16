@@ -40,15 +40,20 @@ impl MailAction {
 	}
 }
 
-/// What the person asked for (a key, a menu, the palette), before it is known which conversation it is for.
+/// What the person asked for (a key, a menu, the palette), before it is known which conversation it is for. The keys
+/// do what the web's do (`src/components/message-actions/message-shortcuts.ts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
-	/// `e`: to Archive.
+	/// `e`, `y`: to Archive.
 	Archive,
-	/// `#`: to Trash, or for good from Trash, Spam and Drafts.
+	/// `#`, `⌫`: to Trash, as on the web: nothing in Trash, never a deletion for good, except a draft, which is
+	/// deleted after asking (a draft is never moved, and the server deletes it).
 	Delete,
-	/// `!`: to Spam, or out of Spam back to the Inbox.
-	Spam,
+	/// Delete Forever (no key, as on the web): in Trash and Spam, after asking.
+	DeleteForever,
+	/// `!`: to Spam, for mail that came in. A plain move: reporting spam (which asks, and trains the filter) is the
+	/// web's, which JMAP does not offer.
+	MoveToSpam,
 	/// `s`: star, or take the star off.
 	ToggleStar,
 	/// `⇧I` and `⇧U`.
@@ -60,30 +65,133 @@ pub enum Intent {
 	ToFolder(String, String),
 }
 
-/// What an intent does to a conversation row, and what the toast says it did; None when it does nothing there
-/// (archiving what is archived, moving a draft, marking read what is read).
-pub fn plan(intent: &Intent, row: &crate::models::ConversationRow) -> Option<(MailAction, String)> {
+impl Intent {
+	/// A short name, for measurements and logs.
+	pub fn name(&self) -> &'static str {
+		match self {
+			Intent::Archive => "archive",
+			Intent::Delete => "delete",
+			Intent::DeleteForever => "delete_forever",
+			Intent::MoveToSpam => "spam",
+			Intent::ToggleStar => "star",
+			Intent::MarkRead => "read",
+			Intent::MarkUnread => "unread",
+			Intent::ToInbox => "inbox",
+			Intent::ToFolder(..) => "move",
+		}
+	}
+}
+
+/// What to ask before an action that cannot be taken back on the web (the web's `ConfirmDialog` words).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirm {
+	pub title: String,
+	pub text: String,
+	/// The button that does it.
+	pub label: String,
+}
+
+/// What an intent does to a conversation: the action, what the toast says once it is done, and what to ask first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+	pub action: MailAction,
+	pub done: String,
+	pub confirm: Option<Confirm>,
+}
+
+impl Planned {
+	fn new(action: MailAction, done: impl Into<String>) -> Planned {
+		Planned { action, done: done.into(), confirm: None }
+	}
+}
+
+/// What an intent does to a conversation row, or None when it does nothing there (archiving what is archived,
+/// moving a draft, deleting from Trash with `#`, marking read what is read).
+pub fn plan(intent: &Intent, row: &crate::models::ConversationRow) -> Option<Planned> {
 	let folder = row.folder.as_str();
 	let draft = folder == Folder::Drafts.raw();
 	let sent = folder == Folder::Sent.raw();
-	let moving =
-		|list: &str, done: String| (folder != list && !draft).then(|| (MailAction::Move(list.to_string()), done));
+	let moving = |list: &str, done: String| {
+		(folder != list && !draft).then(|| Planned::new(MailAction::Move(list.to_string()), done))
+	};
+	let count = row.message_count.max(1);
 	match intent {
 		Intent::Archive if sent => None,
 		Intent::Archive => moving(Folder::Archived.raw(), "Archived".into()),
-		Intent::Delete if deletes_for_good(folder) => Some((MailAction::DeleteForever, "Deleted forever".into())),
+		// The web's draft deletion (`runDraftListAction`): asked, then gone with its attachments.
+		Intent::Delete if draft => Some(Planned {
+			action: MailAction::DeleteForever,
+			done: if count == 1 { "Draft deleted".into() } else { format!("{count} drafts deleted") },
+			confirm: Some(Confirm {
+				title: if count == 1 { "Delete this draft?".into() } else { format!("Delete {count} drafts?") },
+				text: "Deleted drafts and their attachments are removed at once. This can't be undone.".into(),
+				label: "Delete".into(),
+			}),
+		}),
 		Intent::Delete => moving(Folder::Trash.raw(), "Moved to Trash".into()),
-		Intent::Spam if folder == Folder::Spam.raw() => moving(Folder::Inbox.raw(), "Not spam: moved to Inbox".into()),
-		Intent::Spam if sent => None,
-		Intent::Spam => moving(Folder::Spam.raw(), "Marked as spam".into()),
-		Intent::ToggleStar if row.starred => Some((MailAction::Star(false), "Star removed".into())),
-		Intent::ToggleStar => Some((MailAction::Star(true), "Starred".into())),
-		Intent::MarkRead => (row.unread_count > 0).then(|| (MailAction::Read(true), "Marked as read".into())),
+		// The web's Delete forever (`getPermanentDeleteConfirmText`), in Trash and Spam only.
+		Intent::DeleteForever if folder == Folder::Trash.raw() || folder == Folder::Spam.raw() => Some(Planned {
+			action: MailAction::DeleteForever,
+			done: "Deleted forever".into(),
+			confirm: Some(Confirm {
+				title: "Delete forever?".into(),
+				text: if count == 1 {
+					"Permanently delete this message? This cannot be undone.".into()
+				} else {
+					format!("Permanently delete these {count} messages? This cannot be undone.")
+				},
+				label: "Delete forever".into(),
+			}),
+		}),
+		Intent::DeleteForever => None,
+		// Only mail that came in (`direction === "inbound"` on the web): Sent and Drafts hold what went out. JMAP does
+		// not say which way a message went, so sent mail filed in a folder of its own cannot be told apart.
+		Intent::MoveToSpam if outgoing(folder) => None,
+		Intent::MoveToSpam => moving(Folder::Spam.raw(), "Moved to Spam".into()),
+		Intent::ToggleStar if row.starred => Some(Planned::new(MailAction::Star(false), "Star removed")),
+		Intent::ToggleStar => Some(Planned::new(MailAction::Star(true), "Starred")),
+		Intent::MarkRead => (row.unread_count > 0).then(|| Planned::new(MailAction::Read(true), "Marked as read")),
 		Intent::MarkUnread if outgoing(folder) => None,
-		Intent::MarkUnread => (row.unread_count == 0).then(|| (MailAction::Read(false), "Marked as unread".into())),
+		Intent::MarkUnread => {
+			(row.unread_count == 0).then(|| Planned::new(MailAction::Read(false), "Marked as unread"))
+		}
 		Intent::ToInbox if sent => None,
 		Intent::ToInbox => moving(Folder::Inbox.raw(), "Moved to Inbox".into()),
 		Intent::ToFolder(list, name) => moving(list, format!("Moved to {name}")),
+	}
+}
+
+/// Which triage actions apply to a conversation, for the keys, the Message menu and the palette: none for a sign-in
+/// that may only read mail (`may_change` false: no `mail:organize`, or a read-only session), where the server would
+/// refuse every one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Allowed {
+	pub archive: bool,
+	pub delete: bool,
+	pub delete_forever: bool,
+	pub spam: bool,
+	pub star: bool,
+	pub read: bool,
+	pub unread: bool,
+	pub inbox: bool,
+	pub move_to: bool,
+}
+
+pub fn allowed(row: &crate::models::ConversationRow, own: &[crate::models::OwnFolder], may_change: bool) -> Allowed {
+	if !may_change {
+		return Allowed::default();
+	}
+	let does = |intent: Intent| plan(&intent, row).is_some();
+	Allowed {
+		archive: does(Intent::Archive),
+		delete: does(Intent::Delete),
+		delete_forever: does(Intent::DeleteForever),
+		spam: does(Intent::MoveToSpam),
+		star: does(Intent::ToggleStar),
+		read: does(Intent::MarkRead),
+		unread: does(Intent::MarkUnread),
+		inbox: does(Intent::ToInbox),
+		move_to: !move_choices(row, own).is_empty(),
 	}
 }
 
@@ -133,7 +241,8 @@ pub fn shown(action: &MailAction, row: &mut crate::models::ConversationRow) -> b
 	true
 }
 
-/// The lists whose "Delete" deletes for good (the server's destroy does the same there).
+/// The lists a deletion for good acts in: Trash and Drafts, which the server's destroy deletes, and Spam, which it
+/// only moves to Trash (`src/lib/jmap/email-destroy.ts`), so from Spam the engine moves to Trash first.
 pub fn deletes_for_good(list: &str) -> bool {
 	list == Folder::Trash.raw() || list == Folder::Spam.raw() || list == Folder::Drafts.raw()
 }
@@ -630,17 +739,29 @@ mod tests {
 	fn each_key_does_what_the_web_does_where_it_applies() {
 		let inbox = row("received", 1, false);
 		let action =
-			|intent: Intent, row: &crate::models::ConversationRow| plan(&intent, row).map(|(action, _)| action);
+			|intent: Intent, row: &crate::models::ConversationRow| plan(&intent, row).map(|planned| planned.action);
 		assert_eq!(action(Intent::Archive, &inbox), Some(MailAction::move_to(Folder::Archived)));
 		assert_eq!(action(Intent::Archive, &row("archived", 0, false)), None, "already archived");
 		assert_eq!(action(Intent::Archive, &row("sent", 0, false)), None);
+		// `#` moves to Trash, from Spam too, does nothing in Trash, and never deletes anything but a draft for good.
 		assert_eq!(action(Intent::Delete, &inbox), Some(MailAction::move_to(Folder::Trash)));
-		for folder in ["trash", "spam", "draft"] {
-			assert_eq!(action(Intent::Delete, &row(folder, 0, false)), Some(MailAction::DeleteForever), "{folder}");
+		assert_eq!(action(Intent::Delete, &row("spam", 0, false)), Some(MailAction::move_to(Folder::Trash)));
+		assert_eq!(action(Intent::Delete, &row("trash", 0, false)), None);
+		assert_eq!(action(Intent::Delete, &row("draft", 0, false)), Some(MailAction::DeleteForever));
+		// Delete Forever only in Trash and Spam.
+		for folder in ["trash", "spam"] {
+			assert_eq!(action(Intent::DeleteForever, &row(folder, 0, false)), Some(MailAction::DeleteForever));
 		}
-		assert_eq!(action(Intent::Spam, &inbox), Some(MailAction::move_to(Folder::Spam)));
-		assert_eq!(action(Intent::Spam, &row("spam", 1, false)), Some(MailAction::move_to(Folder::Inbox)));
-		assert_eq!(action(Intent::Spam, &row("draft", 0, false)), None, "drafts are never moved");
+		for folder in ["received", "archived", "sent", "draft", "m1~f~f1"] {
+			assert_eq!(action(Intent::DeleteForever, &row(folder, 0, false)), None, "{folder}");
+		}
+		// `!` moves mail that came in to Spam; nothing in Spam, nothing for what went out.
+		assert_eq!(action(Intent::MoveToSpam, &inbox), Some(MailAction::move_to(Folder::Spam)));
+		assert_eq!(action(Intent::MoveToSpam, &row("m1~f~f1", 0, false)), Some(MailAction::move_to(Folder::Spam)));
+		for folder in ["spam", "sent", "draft"] {
+			assert_eq!(action(Intent::MoveToSpam, &row(folder, 0, false)), None, "{folder}");
+		}
+		assert_eq!(plan(&Intent::MoveToSpam, &inbox).unwrap().done, "Moved to Spam");
 		assert_eq!(action(Intent::ToggleStar, &inbox), Some(MailAction::Star(true)));
 		assert_eq!(action(Intent::ToggleStar, &row("received", 0, true)), Some(MailAction::Star(false)));
 		assert_eq!(action(Intent::MarkRead, &inbox), Some(MailAction::Read(true)));
@@ -648,9 +769,10 @@ mod tests {
 		assert_eq!(action(Intent::MarkUnread, &row("received", 0, false)), Some(MailAction::Read(false)));
 		assert_eq!(action(Intent::MarkUnread, &row("sent", 0, false)), None, "sent mail is always read");
 		assert_eq!(action(Intent::ToInbox, &row("trash", 0, false)), Some(MailAction::move_to(Folder::Inbox)));
+		assert_eq!(action(Intent::ToInbox, &row("spam", 0, false)), Some(MailAction::move_to(Folder::Inbox)));
 		assert_eq!(action(Intent::ToInbox, &inbox), None);
 		let filed = plan(&Intent::ToFolder("m~f~1".into(), "Receipts".into()), &inbox).unwrap();
-		assert_eq!(filed, (MailAction::Move("m~f~1".into()), "Moved to Receipts".to_string()));
+		assert_eq!((filed.action, filed.done.as_str()), (MailAction::Move("m~f~1".into()), "Moved to Receipts"));
 
 		use crate::models::ListKind;
 		let inbox_list = ListKind::Folder(Folder::Inbox);
@@ -659,6 +781,41 @@ mod tests {
 		assert!(!leaves(&ListKind::Starred, &MailAction::move_to(Folder::Archived)), "still starred");
 		assert!(leaves(&ListKind::Starred, &MailAction::move_to(Folder::Trash)));
 		assert!(leaves(&ListKind::Starred, &MailAction::DeleteForever));
+	}
+
+	#[test]
+	fn what_cannot_be_taken_back_on_the_web_is_asked_first_in_its_words() {
+		let ask = |intent: Intent, row: &crate::models::ConversationRow| plan(&intent, row).and_then(|p| p.confirm);
+		let forever = ask(Intent::DeleteForever, &row("trash", 0, false)).expect("asked");
+		assert_eq!(forever.title, "Delete forever?");
+		assert_eq!(forever.text, "Permanently delete this message? This cannot be undone.");
+		assert_eq!(forever.label, "Delete forever");
+		let mut three = row("spam", 0, false);
+		three.message_count = 3;
+		assert_eq!(
+			ask(Intent::DeleteForever, &three).unwrap().text,
+			"Permanently delete these 3 messages? This cannot be undone."
+		);
+		let draft = ask(Intent::Delete, &row("draft", 0, false)).expect("a draft is asked about");
+		assert_eq!(draft.title, "Delete this draft?");
+		assert_eq!(draft.text, "Deleted drafts and their attachments are removed at once. This can't be undone.");
+		assert_eq!(draft.label, "Delete");
+		// Moves and flags are taken back with Undo, so nothing is asked.
+		for intent in [Intent::Delete, Intent::Archive, Intent::MoveToSpam, Intent::ToggleStar, Intent::MarkRead] {
+			assert_eq!(ask(intent.clone(), &row("received", 1, false)), None, "{intent:?}");
+		}
+	}
+
+	#[test]
+	fn a_sign_in_that_may_only_read_is_allowed_no_action() {
+		let inbox = row("received", 1, false);
+		let can = allowed(&inbox, &[], true);
+		assert!(can.archive && can.delete && can.spam && can.star && can.read && can.move_to);
+		assert!(!can.delete_forever && !can.unread && !can.inbox);
+		assert_eq!(allowed(&inbox, &[], false), Allowed::default());
+		assert_eq!(allowed(&row("trash", 0, true), &[], false), Allowed::default());
+		let trash = allowed(&row("trash", 0, false), &[], true);
+		assert!(trash.delete_forever && !trash.delete && trash.inbox);
 	}
 
 	#[test]

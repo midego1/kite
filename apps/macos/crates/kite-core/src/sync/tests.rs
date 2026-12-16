@@ -307,9 +307,10 @@ impl Kite {
 							not_destroyed.insert(id.clone(), json!({ "type": "notFound" }));
 							continue;
 						};
-						// Like Kite: from Trash or Spam it is gone; elsewhere it goes to Trash.
+						// As Kite's `email-destroy.ts`: from Trash or Drafts it is gone; anything else, Spam too, goes
+						// to Trash.
 						let mailbox = self.mail[index].mailbox.clone();
-						if mailbox.ends_with("~trash") || mailbox.ends_with("~junk") {
+						if mailbox.ends_with("~trash") || mailbox.ends_with("~drafts") {
 							self.mail.remove(index);
 						} else {
 							let top = mailbox.split('~').next().unwrap().to_string();

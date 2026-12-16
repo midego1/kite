@@ -300,9 +300,10 @@ fn undo_drops_what_has_not_gone_out_and_sends_the_opposite_of_what_has() {
 	assert_eq!(server_mailbox(&setup, "e3").as_deref(), Some("m1~f~f1"));
 	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("changed_since"));
 
-	// An unknown token (the engine restarted, or used up).
+	// An unknown token (the engine restarted, or used up): whether it went out is not known, so it is not said.
 	setup.engine.handle(SyncCommand::Undo("d".into()));
-	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("no_undo"));
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("no_longer"));
+	assert_eq!(mail_notice("no_longer", "")["text"], "This can no longer be undone");
 }
 
 #[test]
@@ -350,7 +351,62 @@ fn a_deletion_for_good_waits_for_its_undo_and_comes_back_whole() {
 	act(&mut setup, t7, MailAction::DeleteForever, "draft-delete");
 	setup.engine.outbox.make_due().unwrap();
 	run_until_idle(&mut setup.engine);
-	assert_eq!(server_mailbox(&setup, "e7").as_deref(), Some("m1~trash"), "the fake server's own rule for drafts");
+	assert_eq!(sets(&setup).last().unwrap()["destroy"], json!(["e7"]));
+	assert!(server_mailbox(&setup, "e7").is_none(), "a destroyed draft is gone, as the server deletes drafts");
+	assert!(setup.engine.store().message_state("e7").unwrap().is_none());
+}
+
+/// Kite's server deletes only from Trash and Drafts and moves anything else, Spam too, to Trash
+/// (`email-destroy.ts`): a deletion for good in Spam moves to Trash first, then deletes from there.
+#[test]
+fn a_deletion_for_good_in_spam_goes_through_trash_as_the_server_wants() {
+	let mut setup = triage_setup("triage-forever-spam");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.add("e8", "t8", "m1~junk", 1_400, true);
+		kite.add("e9", "t9", "m1~junk", 1_500, true);
+		kite.bump("m1");
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().requests.clear();
+	let spam = |setup: &Setup, thread| conversation(&setup.engine, ListKind::Folder(Folder::Spam), thread);
+
+	// Undone before anything went out: back in Spam, nothing left to send.
+	let t8 = spam(&setup, "t8").unwrap();
+	act(&mut setup, t8, MailAction::DeleteForever, "x");
+	assert!(spam(&setup, "t8").is_none());
+	assert_eq!(
+		field_value(&setup.engine.outbox.waiting(MAIL_MOVE, "e8").unwrap().unwrap().payload),
+		&json!("m1~trash")
+	);
+	setup.engine.handle(SyncCommand::Undo("x".into()));
+	assert!(spam(&setup, "t8").is_some(), "back in Spam");
+	assert!(setup.engine.outbox.is_empty().unwrap(), "the move to Trash is cancelled with the deletion");
+
+	// Undone after the move went out but before the deletion: moved back to Spam on the server.
+	act(&mut setup, t8, MailAction::DeleteForever, "y");
+	run_until_idle(&mut setup.engine);
+	assert_eq!(sets(&setup)[0]["update"]["e8"]["mailboxIds"], json!({ "m1~trash": true }));
+	assert!(sets(&setup)[0].get("destroy").is_none(), "the deletion waits its undo time");
+	setup.engine.handle(SyncCommand::Undo("y".into()));
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e8").as_deref(), Some("m1~junk"));
+	assert!(spam(&setup, "t8").is_some());
+	assert!(setup.engine.outbox.is_empty().unwrap());
+
+	// Left alone: moved to Trash, then deleted from there, so it is gone on the server.
+	setup.kite.lock().unwrap().requests.clear();
+	let t9 = spam(&setup, "t9").unwrap();
+	act(&mut setup, t9, MailAction::DeleteForever, "z");
+	run_until_idle(&mut setup.engine);
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	let sent = sets(&setup);
+	assert_eq!(sent[0]["update"]["e9"]["mailboxIds"], json!({ "m1~trash": true }));
+	assert_eq!(sent.last().unwrap()["destroy"], json!(["e9"]));
+	assert!(server_mailbox(&setup, "e9").is_none(), "gone, not left in Trash");
+	assert!(setup.engine.outbox.is_empty().unwrap());
 }
 
 #[test]
@@ -403,19 +459,20 @@ fn each_kind_of_failure_does_what_it_should_to_a_waiting_change() {
 	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
 	let first = |setup: &Setup| setup.engine.outbox.waiting(MAIL_MOVE, "e1").unwrap().unwrap();
 
-	// Refused as a whole (409, 412): counted, since the same request would be refused again; never maybe done.
-	for status in [409, 412] {
+	// Refused as a whole (403, 404, 409, 412): counted, since the same request would be refused again; never
+	// maybe done.
+	for status in [403, 404, 409, 412] {
 		fail_sets(&setup, move || Ok(Response { status, headers: Vec::new(), body: b"{}".to_vec() }));
 		setup.engine.outbox.make_due().unwrap();
 		assert!(setup.engine.step().unwrap());
 		assert_eq!(first(&setup).step, None, "{status}");
 	}
-	assert_eq!(first(&setup).attempts, 2);
+	assert_eq!(first(&setup).attempts, 4);
 	// Too many requests: waits, uncounted.
 	fail_sets(&setup, || Ok(Response { status: 429, headers: Vec::new(), body: Vec::new() }));
 	setup.engine.outbox.make_due().unwrap();
 	setup.engine.step().unwrap();
-	assert_eq!(first(&setup).attempts, 2);
+	assert_eq!(first(&setup).attempts, 4);
 	assert!(setup.engine.outbox.ready("mail", super::now()).unwrap().is_empty(), "it waits");
 
 	// No connection, a failed lookup, a refused certificate: never left, uncounted, not maybe done.
@@ -424,29 +481,29 @@ fn each_kind_of_failure_does_what_it_should_to_a_waiting_change() {
 		fail_sets(&setup, move || Err(error.clone()));
 		setup.engine.outbox.make_due().unwrap();
 		assert!(setup.engine.step().is_err(), "{shown}");
-		assert_eq!((first(&setup).step.as_deref(), first(&setup).attempts), (None, 2), "{shown}");
+		assert_eq!((first(&setup).step.as_deref(), first(&setup).attempts), (None, 4), "{shown}");
 	}
 	// A server error (5xx) waits uncounted too: an outage must not use the changes up. It may have been done.
 	fail_sets(&setup, || Ok(Response { status: 503, headers: Vec::new(), body: Vec::new() }));
 	setup.engine.outbox.make_due().unwrap();
 	assert!(setup.engine.step().is_err());
-	assert_eq!((first(&setup).step.as_deref(), first(&setup).attempts), (Some(crate::outbox::SENT), 2));
+	assert_eq!((first(&setup).step.as_deref(), first(&setup).attempts), (Some(crate::outbox::SENT), 4));
 	// Sent and no answer in time: the same.
 	fail_sets(&setup, || Err(HttpError::Timeout("slow".into())));
 	setup.engine.outbox.make_due().unwrap();
 	assert!(setup.engine.step().is_err());
-	assert_eq!(first(&setup).attempts, 2);
+	assert_eq!(first(&setup).attempts, 4);
 
 	// A method error for the whole call: a server failure waits; a refusal counts.
 	serve_sets(&setup);
 	setup.kite.lock().unwrap().fail = Some(("Email/set", "serverFail"));
 	setup.engine.outbox.make_due().unwrap();
 	setup.engine.step().unwrap();
-	assert_eq!(first(&setup).attempts, 2);
+	assert_eq!(first(&setup).attempts, 4);
 	setup.kite.lock().unwrap().fail = Some(("Email/set", "invalidArguments"));
 	setup.engine.outbox.make_due().unwrap();
 	setup.engine.step().unwrap();
-	assert_eq!(first(&setup).attempts, 3);
+	assert_eq!(first(&setup).attempts, 5);
 
 	// Then it goes.
 	setup.kite.lock().unwrap().fail = None;
@@ -495,6 +552,33 @@ fn a_sign_in_that_may_only_read_changes_nothing() {
 	assert!(setup.engine.outbox.is_empty().unwrap());
 	assert_eq!(mail_notices(&setup), ["read_only"]);
 	assert!(setup.events.lock().unwrap().contains(&SyncEvent::Applied("archive".into())), "the view hears back");
+	assert!(setup.engine.status.read_only, "the view is told, so it offers no action");
+}
+
+#[test]
+fn the_status_says_whether_this_sign_in_may_change_mail() {
+	let mut setup = triage_setup("triage-may-change");
+	assert!(!setup.engine.status.read_only);
+
+	// A read-only session (the account's own setting), with the scope.
+	let mut read_only = super::setup("triage-session-read-only", triage_mail());
+	read_only.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		document["accounts"]["u1"]["isReadOnly"] = json!(true);
+		Ok(answer(200, document))
+	});
+	run_until_idle(&mut read_only.engine);
+	assert!(read_only.engine.status.read_only);
+
+	// The server takes the scope away: the status follows.
+	setup.kite.lock().unwrap().fail = Some(("Email/set", "forbidden"));
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::Star(true), "star");
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.status.read_only);
+	assert!(
+		setup.events.lock().unwrap().iter().any(|event| matches!(event, SyncEvent::Status(status) if status.read_only))
+	);
 }
 
 #[test]

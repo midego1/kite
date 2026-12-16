@@ -235,10 +235,96 @@ async fn check_triage(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 	}
 	press(cx, &["escape"])?;
 	wait_for(shell, cx, "Escape closing Move to…", |shell, _, _| shell.palette.is_none().then_some(())).await?;
+	let asked = check_confirmation(shell, cx).await?;
+	let restarted = check_restart(shell, cx).await?;
 	Ok(format!(
-		"s starred it, e took it out ({gone_ms:.0} ms) and the engine archived it, ⌘Z brought it back, v offered {}",
+		"s starred it, e took it out ({gone_ms:.0} ms) and the engine archived it, ⌘Z brought it back, v offered {}; \
+		 {asked}; {restarted}",
 		choices.join(", ")
 	))
+}
+
+/// The mail view's rows and whether it asks a question.
+fn listed(shell: &mut Shell, cx: &mut Context<Shell>) -> Option<(usize, bool)> {
+	let mail = shell.mail.as_ref()?.read(cx);
+	Some((mail.list.len(), mail.is_asking()))
+}
+
+/// `#` moves to Trash and does nothing there; Delete Forever asks first, and Escape keeps the conversation.
+async fn check_confirmation(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	let (rows, _) =
+		shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
+	press(cx, &["#"])?;
+	wait_for(shell, cx, "# moving the row to Trash", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, asking)| *now == rows - 1 && !asking)
+	})
+	.await?;
+	press(cx, &["g", "x"])?;
+	let (trash, _) = wait_for(shell, cx, "g x showing Trash", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.scope.list == ListKind::Folder(Folder::Trash) && !mail.list.is_empty()).then(|| mail.list.len())
+	})
+	.await?;
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	press(cx, &["#"])?;
+	settle(cx).await;
+	let after = shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?;
+	if after != Some((trash, false)) {
+		return Err(format!("# in Trash did something: {after:?} of {trash} rows"));
+	}
+	let forever = crate::commands::find("mail.delete_forever").ok_or("no Delete Forever")?;
+	if !cx.update(|_, cx| forever.is_enabled(cx)).map_err(|e| e.to_string())? {
+		return Err("Delete Forever is not offered in Trash".into());
+	}
+	cx.update(|_, cx| (forever.perform)(cx)).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "Delete Forever asking first", |shell, _, cx| listed(shell, cx).filter(|(_, asking)| *asking))
+		.await?;
+	press(cx, &["e"])?;
+	press(cx, &["escape"])?;
+	wait_for(shell, cx, "Escape answering no", |shell, _, cx| {
+		listed(shell, cx).filter(|(now, asking)| *now == trash && !asking)
+	})
+	.await?;
+	press(cx, &["g", "i"])?;
+	press(cx, &["cmd-z"])?;
+	wait_for(shell, cx, "⌘Z bringing it back from Trash", |shell, _, cx| {
+		let mail = shell.mail.as_ref()?.read(cx);
+		(mail.scope.list == ListKind::Folder(Folder::Inbox) && mail.list.len() == rows).then_some(())
+	})
+	.await?;
+	Ok("# moved it to Trash and did nothing there, Delete Forever asked and Escape kept it".into())
+}
+
+/// An engine started again knows nothing of what was done before it: Undo goes away rather than answer wrongly.
+async fn check_restart(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	choose_first_row(shell, cx)?;
+	settle(cx).await;
+	press(cx, &["s"])?;
+	let can_undo = |cx: &mut Context<Shell>| crate::mail::state(cx).is_some_and(|state| state.can_undo);
+	wait_for(shell, cx, "s leaving something to undo", |_, _, cx| can_undo(cx).then_some(())).await?;
+	let engine = shell
+		.update_in(cx, |shell, _, cx| {
+			let mail = shell.mail.clone()?;
+			let engine = mail.read(cx).commands();
+			mail.update(cx, |mail, cx| mail.set_commands(std::sync::mpsc::channel().0, cx));
+			Some(engine)
+		})
+		.map_err(|e| e.to_string())?
+		.ok_or("no mail view")?;
+	let undone = wait_for(shell, cx, "a new engine taking Undo away", |_, _, cx| (!can_undo(cx)).then_some(())).await;
+	shell
+		.update_in(cx, |shell, _, cx| {
+			if let Some(mail) = shell.mail.clone() {
+				mail.update(cx, |mail, cx| mail.set_commands(engine, cx));
+			}
+		})
+		.map_err(|e| e.to_string())?;
+	undone?;
+	press(cx, &["s"])?;
+	Ok("a new engine took Undo away".into())
 }
 
 /// Presses keys one after the other, as the keyboard would.

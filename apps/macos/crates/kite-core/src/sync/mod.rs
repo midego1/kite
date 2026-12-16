@@ -63,6 +63,7 @@ use crate::jmap::{
 	Answer, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError, JmapMailbox,
 	MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
 };
+use crate::models::Folder;
 use crate::oauth::ORGANIZE_SCOPE;
 use crate::outbox::{
 	Action, DESTROY_GRACE, MAIL_DESTROY, MAIL_FLAGGED, MAIL_MOVE, MAIL_SEEN, Outbox, SENT, field_value,
@@ -99,7 +100,9 @@ const MAIL_KINDS: [&str; 4] = [MAIL_SEEN, MAIL_FLAGGED, MAIL_MOVE, MAIL_DESTROY]
 
 /// What the person is told about mail ([`SyncEvent::MailNotice`]): `kind` and the `text` to show. Kinds:
 /// `read_only` (this sign-in may not change mail), `refused` (the server did not take a change, which is put back),
-/// `no_undo` (already done on the server, with no way back), `changed_since` (changed again since, so not undone),
+/// `no_undo` (already done on the server, with no way back), `no_longer` (the engine no longer knows the action: it
+/// started again since, or the action is older than the last [`UNDO_DEPTH`]), `changed_since` (changed again since,
+/// so not undone),
 /// `no_folder` (the folder is in another mailbox) and `drafts` (drafts are not moved).
 pub fn mail_notice(kind: &str, detail: &str) -> Value {
 	let text = match kind {
@@ -107,6 +110,7 @@ pub fn mail_notice(kind: &str, detail: &str) -> Value {
 		"refused" if detail.is_empty() => "Kite did not take a change, so it was put back".to_string(),
 		"refused" => format!("Kite did not take a change, so it was put back: {detail}"),
 		"no_undo" => "This was already done on the server and cannot be undone".to_string(),
+		"no_longer" => "This can no longer be undone".to_string(),
 		"changed_since" => "This changed again since, so it was not undone".to_string(),
 		"no_folder" => "That folder is in another mailbox".to_string(),
 		"drafts" => "Drafts stay in Drafts: delete them instead".to_string(),
@@ -263,6 +267,9 @@ pub struct SyncStatus {
 	pub paused: bool,
 	/// Mail changes waiting in the outbox for the server.
 	pub waiting: i64,
+	/// This sign-in may only read mail (no `mail:organize`, or a read-only session): the view offers no action that
+	/// changes it, since the server would refuse every one.
+	pub read_only: bool,
 }
 
 /// What the engine needs to run.
@@ -544,6 +551,8 @@ impl Engine {
 			.collect();
 		let last_synced = store.sync_value("last_synced")?.and_then(|value| value.parse().ok());
 		let waiting = outbox.count("mail")?;
+		// Known from the token's scopes before the session is read (which may add that it is read-only).
+		let read_only = !config.offline && !config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
 		Ok(Engine {
 			config,
 			notify,
@@ -563,13 +572,19 @@ impl Engine {
 			refetch: Vec::new(),
 			domains,
 			session_read_at: None,
-			status: SyncStatus { first_sync, last_synced, waiting, ..SyncStatus::default() },
+			status: SyncStatus { first_sync, last_synced, waiting, read_only, ..SyncStatus::default() },
 			stop: false,
 		})
 	}
 
 	pub fn store(&self) -> &Store {
 		&self.store
+	}
+
+	/// Whether this sign-in may change mail, also in the status the view reads.
+	fn set_can_organize(&mut self, can_organize: bool) {
+		self.can_organize = can_organize;
+		self.set_status(|status| status.read_only = !can_organize);
 	}
 
 	fn set_status(&mut self, change: impl FnOnce(&mut SyncStatus)) {
@@ -957,8 +972,9 @@ impl Engine {
 			&self.config.session_url,
 		)?;
 		self.store.save_account(&self.config.server, &client.session)?;
-		self.can_organize =
-			!client.session.read_only && self.config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
+		self.set_can_organize(
+			!client.session.read_only && self.config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE),
+		);
 		self.client = Some(client);
 		self.session_read_at = Some(Instant::now());
 		Ok(())
@@ -1642,11 +1658,26 @@ impl Engine {
 				let mut keys = Vec::new();
 				for message in touched.iter().filter(|message| triage::deletes_for_good(&message.folder)) {
 					let from = self.store.folder_id(message.mailbox_key, &message.folder)?;
+					// The server deletes only from Trash and Drafts and moves anything else to Trash
+					// (`email-destroy.ts`): mail in Spam goes to Trash first, then is deleted from there.
+					let trash = if message.folder == Folder::Spam.raw() {
+						match self.store.folder_id(message.mailbox_key, Folder::Trash.raw())? {
+							Some(trash) => Some(trash),
+							None => continue,
+						}
+					} else {
+						from.clone()
+					};
 					if queue {
-						let payload = json!({ "from": from });
+						if trash != from {
+							let change = [(message.id.clone(), json!(trash), json!(from))];
+							self.outbox.queue_field(MAIL_MOVE, &change, now)?;
+						}
+						let payload = json!({ "from": trash });
 						self.outbox.push_due(MAIL_DESTROY, &message.id, &payload, now, now + DESTROY_GRACE)?;
 					}
-					undo.changes.push((message.id.clone(), json!(from), Value::Null));
+					// Where it was and where it is deleted from: an Undo moves it back when they differ.
+					undo.changes.push((message.id.clone(), json!(from), json!(trash)));
 					keys.push(message.key);
 				}
 				undo.snapshot = self.store.remove_local(&keys)?;
@@ -1673,7 +1704,8 @@ impl Engine {
 
 	fn undo_action(&mut self, token: &str) -> Outcome<()> {
 		let Some(position) = self.undo.iter().position(|undo| undo.token == token) else {
-			self.tell(mail_notice("no_undo", ""));
+			// Nothing is known of it here: whether it went out is not known either.
+			self.tell(mail_notice("no_longer", ""));
 			return Ok(());
 		};
 		let undo = self.undo.remove(position).expect("position");
@@ -1681,11 +1713,16 @@ impl Engine {
 		if undo.kind == MAIL_DESTROY {
 			let mut back = HashSet::new();
 			let mut gone_out = 0;
-			for (id, _, _) in &undo.changes {
+			let mut moves_back = Vec::new();
+			for (id, before, after) in &undo.changes {
 				match self.outbox.waiting(MAIL_DESTROY, id)? {
 					Some(action) if action.step.is_none() => {
 						self.outbox.drop_actions(&[&action])?;
 						back.insert(id.clone());
+						if before != after {
+							// Cancels the move to Trash still waiting, or sends it back from Trash.
+							moves_back.push((id.clone(), before.clone(), after.clone()));
+						}
 					}
 					None if !queue => {
 						back.insert(id.clone());
@@ -1693,6 +1730,7 @@ impl Engine {
 					_ => gone_out += 1,
 				}
 			}
+			self.outbox.queue_field(MAIL_MOVE, &moves_back, now())?;
 			self.store.restore_local(&undo.snapshot.only(&back))?;
 			if gone_out > 0 {
 				self.tell(mail_notice("no_undo", ""));
@@ -1846,15 +1884,14 @@ impl Engine {
 				return Ok(false);
 			}
 			Err(JmapError::InsufficientScope(scopes)) if scopes.iter().any(|scope| scope == ORGANIZE_SCOPE) => {
-				self.can_organize = false;
+				self.set_can_organize(false);
 				self.give_up_mail(&batch)?;
 				self.tell(mail_notice("read_only", ""));
 				self.count_waiting()?;
 				return Ok(true);
 			}
-			Err(JmapError::Status(status, detail))
-				if (400..500).contains(&status) && !matches!(status, 401 | 403 | 404 | 408) =>
-			{
+			// 401 is the sign-in's (refreshed in the client, or the account signed out), 408 a timeout and 429 above.
+			Err(JmapError::Status(status, detail)) if (400..500).contains(&status) && !matches!(status, 401 | 408) => {
 				// Refused as a whole: the same request would be refused again, so it counts.
 				let reason = format!("the server answered {status}");
 				self.count_refusal(&batch, &reason, now)?;
@@ -1869,6 +1906,7 @@ impl Engine {
 		let answer = match method_answer(&answers, "s", "Email/set")? {
 			Ok(answer) => answer.clone(),
 			Err(kind) if matches!(kind.as_str(), "forbidden" | "accountReadOnly") => {
+				self.set_can_organize(false);
 				self.give_up_mail(&batch)?;
 				self.tell(mail_notice("read_only", ""));
 				self.count_waiting()?;

@@ -14,12 +14,14 @@
 //! 250 ms without typing the engine asks the server too, and what it finds is listed with the local matches.
 //! Escape clears the search, and once empty returns to the list.
 //!
-//! Triage (PLAN.md 2.4 and 3.1: `e`, `#`, `!`, `s`, `⇧I`, `⇧U`, Move to…) acts on the open conversation, or the
-//! chosen row. The rules are the core's (`kite_core::sync::triage`): the view changes what it holds at once (the
-//! row leaves, or shows its new state; the reader goes on to the next older conversation), hands the action to the
-//! engine with a token, and keeps the row so until the engine says the action is in the store
-//! ([`SyncEvent::Applied`]). A toast says what was done, with Undo (⌘Z too); what the engine has to say (a refusal,
-//! an undo that came too late) shows in the same toast.
+//! Triage (PLAN.md 2.4 and 3.1: `e`, `#`, `!`, `s`, `⇧I`, `⇧U`, Move to…, Delete Forever) acts on the open
+//! conversation, or the chosen row. The rules are the core's (`kite_core::sync::triage`), and the web's: what cannot
+//! be taken back there (Delete Forever, deleting a draft) is asked first, in a sheet over the view (Return does it,
+//! Escape does not). The view changes what it holds at once (the row leaves, or shows its new state; the reader goes
+//! on to the next older conversation), hands the action to the engine with a token, and keeps the row so until the
+//! engine says the action is in the store ([`SyncEvent::Applied`]). A toast says what was done, with Undo (⌘Z too);
+//! what the engine has to say (a refusal, an undo that came too late) shows in the same toast. A sign-in that may
+//! only read mail offers no action at all ([`SyncStatus::read_only`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -42,7 +44,7 @@ use kite_core::models::{
 use kite_core::reader_text::{self, Block, BlockKind, ReaderDoc};
 use kite_core::search::{SearchQuery, SearchRequest, SearchResults, SearchScope, SearchWorker};
 use kite_core::store::Store;
-use kite_core::sync::triage::{self, Intent};
+use kite_core::sync::triage::{self, Allowed, Confirm, Intent, Planned};
 use kite_core::sync::{MailAction, SyncCommand, SyncEvent, SyncStatus, UNDO_DEPTH};
 use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
@@ -55,6 +57,8 @@ use crate::text_field::{TextField, TextFieldEvent};
 
 /// The key context of the mail view: its commands' keys apply only inside it.
 pub const CONTEXT: &str = "Mail";
+/// The key context of the question asked before an action that cannot be taken back (Return and Escape answer it).
+pub const CONFIRM_CONTEXT: &str = "MailConfirm";
 const ROW_HEIGHT: f32 = 68.;
 /// How long typing must pause before the server is asked too (PLAN.md 3.1).
 pub const SERVER_SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -84,23 +88,13 @@ pub struct MailState {
 	/// The open conversation has remote images not loaded yet.
 	pub remote_images: bool,
 	pub searching: bool,
-	/// The triage actions the conversation acted on ([`MailView::target`]) allows.
-	pub can: Can,
+	/// The triage actions the conversation acted on ([`MailView::target`]) allows (none for a sign-in that may only
+	/// read mail).
+	pub can: Allowed,
 	/// An action can be undone.
 	pub can_undo: bool,
-}
-
-/// Which triage actions apply to the conversation they would act on (`triage::plan` says something).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Can {
-	pub archive: bool,
-	pub delete: bool,
-	pub spam: bool,
-	pub star: bool,
-	pub read: bool,
-	pub unread: bool,
-	pub inbox: bool,
-	pub move_to: bool,
+	/// An action waits for its question to be answered: nothing else acts meanwhile.
+	pub confirming: bool,
 }
 
 impl Global for ActiveMail {}
@@ -138,6 +132,14 @@ struct Done {
 	leaves: bool,
 	/// The engine said it is in the store: the list read from the store shows it.
 	applied: bool,
+}
+
+/// An action asked about before it is made ([`Planned::confirm`]), for the conversation it was asked for.
+struct Asking {
+	key: i64,
+	intent: Intent,
+	planned: Planned,
+	confirm: Confirm,
 }
 
 /// What was just done, or what the engine had to say, with Undo when it can be taken back.
@@ -236,6 +238,9 @@ pub struct MailView {
 	/// Numbers the triage actions' tokens.
 	actions: u64,
 	toast: Option<Toast>,
+	/// The question before an action that cannot be taken back, and the focus of its sheet.
+	asking: Option<Asking>,
+	confirm_focus: FocusHandle,
 	_search_results: Task<()>,
 	_search_field: Subscription,
 	/// Publishes what the view shows whenever it changes, not only when a frame is drawn: a key pressed before the
@@ -305,6 +310,8 @@ impl MailView {
 			done: Vec::new(),
 			actions: 0,
 			toast: None,
+			asking: None,
+			confirm_focus: cx.focus_handle(),
 			_search_results: search_results,
 			_search_field: search_field,
 			_published: cx.observe_self(|mail: &mut MailView, cx| {
@@ -316,9 +323,26 @@ impl MailView {
 		view
 	}
 
-	/// The engine to send commands to (a view shown from the cache gets its engine once the sign-in is resumed).
-	pub fn set_commands(&mut self, commands: Sender<SyncCommand>) {
+	/// The engine to send commands to (a view shown from the cache gets its engine once the sign-in is resumed, and
+	/// a restarted engine replaces the one before). A new engine knows nothing of what was done before it, so nothing
+	/// done before can be undone from here: Undo is taken away rather than answered with a wrong reason.
+	pub fn set_commands(&mut self, commands: Sender<SyncCommand>, cx: &mut Context<Self>) {
 		self.commands = commands;
+		self.forget_undo(cx);
+	}
+
+	/// The engine this view sends to (the smoke run swaps it to check what a restart does).
+	pub fn commands(&self) -> Sender<SyncCommand> {
+		self.commands.clone()
+	}
+
+	/// Drops every action that could be undone, and the toast's Undo.
+	fn forget_undo(&mut self, cx: &mut Context<Self>) {
+		self.done.clear();
+		if let Some(toast) = self.toast.as_mut() {
+			toast.undo = None;
+		}
+		cx.notify();
 	}
 
 	fn send(&self, command: SyncCommand) {
@@ -904,9 +928,48 @@ impl MailView {
 	/// it (`mail_action`).
 	pub fn triage(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
 		let started = Instant::now();
+		if self.asking.is_some() || self.status.read_only {
+			return;
+		}
 		self.read_target();
+		let Some(row) = self.target().map(|(_, row)| row.clone()) else { return };
+		let Some(planned) = triage::plan(&intent, &row) else { return };
+		if let Some(confirm) = planned.confirm.clone() {
+			self.asking = Some(Asking { key: row.key, intent, planned, confirm });
+			window.focus(&self.confirm_focus, cx);
+			cx.notify();
+			return;
+		}
+		self.act(&intent, planned, started, window, cx);
+	}
+
+	/// The answer to the question asked before an action: `yes` makes it, on the conversation it was asked for.
+	pub fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+		let started = Instant::now();
+		let Some(asking) = self.asking.take() else { return };
+		window.focus(&self.focus, cx);
+		cx.notify();
+		if yes && self.target().is_some_and(|(_, row)| row.key == asking.key) {
+			self.act(&asking.intent, asking.planned, started, window, cx);
+		}
+	}
+
+	/// A question waits for its answer.
+	pub fn is_asking(&self) -> bool {
+		self.asking.is_some()
+	}
+
+	/// Makes a planned action on [`Self::target`].
+	fn act(
+		&mut self,
+		intent: &Intent,
+		planned: Planned,
+		started: Instant,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
 		let Some((index, row)) = self.target().map(|(index, row)| (index, row.clone())) else { return };
-		let Some((action, text)) = triage::plan(&intent, &row) else { return };
+		let Planned { action, done: text, .. } = planned;
 		self.actions += 1;
 		let token = format!("mail-{}", self.actions);
 		// A search lists every folder: only what is gone for good leaves it.
@@ -932,16 +995,7 @@ impl MailView {
 				triage::shown(&action, row);
 			});
 		}
-		let what = match &intent {
-			Intent::ToFolder(..) => "move",
-			Intent::Archive => "archive",
-			Intent::Delete => "delete",
-			Intent::Spam => "spam",
-			Intent::ToggleStar => "star",
-			Intent::MarkRead => "read",
-			Intent::MarkUnread => "unread",
-			Intent::ToInbox => "inbox",
-		};
+		let what = intent.name();
 		self.send(SyncCommand::Mail {
 			conversations: vec![row.key],
 			action: action.clone(),
@@ -1046,6 +1100,60 @@ impl MailView {
 		Some(kit::toast(theme, "mail-toast", toast.text.clone(), action).into_any_element())
 	}
 
+	/// The question before an action that cannot be taken back, over a scrim (the web's confirmation, in its words).
+	fn question(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+		let confirm = &self.asking.as_ref()?.confirm;
+		let p = &theme.palette;
+		let sheet = kit::sheet(theme, Depth::Float)
+			.id("mail-confirm")
+			.key_context(CONFIRM_CONTEXT)
+			.track_focus(&self.confirm_focus)
+			.role(Role::AlertDialog)
+			.aria_label(SharedString::from(confirm.title.clone()))
+			.w(px(360.))
+			.p(px(18.))
+			.flex()
+			.flex_col()
+			.gap(px(10.))
+			.text_color(p.ink)
+			.child(
+				div().text_size(px(15.)).font_weight(FontWeight::BOLD).child(SharedString::from(confirm.title.clone())),
+			)
+			.child(div().text_size(px(13.)).text_color(p.ink_2).child(SharedString::from(confirm.text.clone())))
+			.child(
+				div()
+					.flex()
+					.justify_end()
+					.gap(px(8.))
+					.child(
+						kit::glass_button(theme, "mail-confirm-cancel", "Cancel", ButtonKind::Plain)
+							.on_click(cx.listener(|mail, _, window, cx| mail.answer(false, window, cx))),
+					)
+					.child(
+						kit::glass_button(
+							theme,
+							"mail-confirm-yes",
+							SharedString::from(confirm.label.clone()),
+							ButtonKind::Primary,
+						)
+						.on_click(cx.listener(|mail, _, window, cx| mail.answer(true, window, cx))),
+					),
+			);
+		Some(
+			div()
+				.id("mail-scrim")
+				.absolute()
+				.inset_0()
+				.flex()
+				.justify_center()
+				.items_center()
+				.bg(p.scrim)
+				.occlude()
+				.child(sheet)
+				.into_any_element(),
+		)
+	}
+
 	// MARK: Drawing
 
 	fn rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1102,6 +1210,9 @@ impl MailView {
 		}
 		if status.paused {
 			return Some("Saving energy: older mail waits".into());
+		}
+		if status.read_only {
+			return Some("This sign-in can only read mail".into());
 		}
 		None
 	}
@@ -1457,21 +1568,6 @@ fn block_element(theme: &Theme, block: &Block) -> gpui::Div {
 	}
 }
 
-/// Which triage actions apply to a row.
-fn can(row: &ConversationRow, own: &[OwnFolder]) -> Can {
-	let does = |intent: Intent| triage::plan(&intent, row).is_some();
-	Can {
-		archive: does(Intent::Archive),
-		delete: does(Intent::Delete),
-		spam: does(Intent::Spam),
-		star: does(Intent::ToggleStar),
-		read: does(Intent::MarkRead),
-		unread: does(Intent::MarkUnread),
-		inbox: does(Intent::ToInbox),
-		move_to: !triage::move_choices(row, own).is_empty(),
-	}
-}
-
 impl Focusable for MailView {
 	fn focus_handle(&self, _: &App) -> FocusHandle {
 		self.focus.clone()
@@ -1486,8 +1582,12 @@ impl MailView {
 			reader_open: self.reader.is_some(),
 			remote_images: self.reader.as_ref().is_some_and(|reader| reader.remote_images && !reader.loading_images),
 			searching: self.search.active,
-			can: self.target().map(|(_, row)| can(row, &self.own_folders)).unwrap_or_default(),
+			can: self
+				.target()
+				.map(|(_, row)| triage::allowed(row, &self.own_folders, !self.status.read_only))
+				.unwrap_or_default(),
 			can_undo: !self.done.is_empty(),
+			confirming: self.asking.is_some(),
 		};
 		let id = cx.entity_id();
 		if let Some(active) = cx.try_global::<ActiveMail>()
@@ -1512,6 +1612,7 @@ impl Render for MailView {
 		let measured = std::mem::take(&mut self.frame_metrics);
 		let log = self.log.clone();
 		let toast = self.toast(&theme, cx);
+		let question = self.question(&theme, cx);
 		div()
 			.id("mail")
 			.key_context(CONTEXT)
@@ -1522,6 +1623,7 @@ impl Render for MailView {
 			.child(self.list_sheet(&theme, cx))
 			.child(self.reader_sheet(&theme, cx))
 			.children(toast)
+			.children(question)
 			// Painted last: the measurements waiting for this frame end as it is drawn.
 			.when(!measured.is_empty(), |mail| {
 				mail.child(

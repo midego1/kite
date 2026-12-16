@@ -488,7 +488,7 @@ impl Shell {
 		match &self.mail {
 			Some(mail) => {
 				let sender = account.sender();
-				mail.update(cx, |mail, _| mail.set_commands(sender));
+				mail.update(cx, |mail, cx| mail.set_commands(sender, cx));
 			}
 			None => self.open_mail(account.database.clone(), account.sender(), window, cx),
 		}

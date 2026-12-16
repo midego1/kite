@@ -485,9 +485,19 @@ impl Composer {
 		}
 	}
 
-	/// A field or the body changed: the writer writes it (in order) and tells the sync task.
+	/// A field changed: the writer writes it (in order) and tells the sync task.
 	fn changed(&mut self, cx: &mut Context<Self>) {
-		let fields = self.fields(cx);
+		self.write_fields(None, cx);
+	}
+
+	/// Writes the fields as they are now, with the body the editor just handed over (`body`: HTML and text) when
+	/// there is one, if anything differs from the draft as last written.
+	fn write_fields(&mut self, body: Option<(String, String)>, cx: &mut Context<Self>) {
+		let mut fields = self.fields(cx);
+		if let Some((html, text)) = body {
+			fields.html = html;
+			fields.text = text;
+		}
 		if self.draft.apply(&fields) {
 			// The store raises the revision with each change it writes, in the same order.
 			self.draft.revision += 1;
@@ -508,9 +518,8 @@ impl Composer {
 				cx.notify();
 			}
 			EditorMessage::Input { html, text } => {
-				self.draft.html = html;
-				self.draft.text = text;
-				self.changed(cx);
+				// Compared with the draft as last written, so the new body is never taken for no change.
+				self.write_fields(Some((html, text)), cx);
 				if self.closing == Closing::Flushing {
 					self.finish_close(cx);
 				}

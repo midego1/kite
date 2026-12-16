@@ -270,6 +270,14 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   comes back meanwhile stops the sign-out with its window open; drafts Discard took back then come back to their
   windows. While it asks and waits no composer can queue a send (Send says why), so nothing is deleted unasked; when
   the sign-in ends meanwhile, the question goes and the drafts stay for the account's return.
+- **Nothing else deletes held sends.** An account's folder (or the demo's) is only deleted through
+  `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled.
+  The waiting sends become drafts again, so they never leave by themselves, and one already out is checked when that
+  account signs in again. This covers signing in as someone else after a sign-in ended (the account replaced loses its
+  sign-in, but its folder stays and the new mailbox says so), signing out of the demo and making the demo again (around
+  its drafts), and Sign Out itself should a send appear after it asked. Only **Sign Out Anyway**, offered when the
+  drafts cannot be read, deletes the folder regardless. A test fails on any new code that deletes files without being
+  reviewed for this (`every_deletion_of_files_is_reviewed_for_unsent_mail`).
 - **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.

@@ -18,7 +18,10 @@
 //!   sync task sends after it ([`kite_core::compose::send`]), at most once. A send that did not go out, or may not have,
 //!   opens the draft again with why, also when its window had already closed ([`watch`]).
 //!
-//! Attachments come with phase 4c.
+//! - **Attachments** (Attach…, ⇧⌘A, or files dropped on the window outside the text): kept with the draft on this
+//!   Mac, within Kite's limits (refused with the web's words before anything is read), each with the web's warning
+//!   when it is a kind of file that can hide a program. The sync task uploads each once and names it in every save
+//!   (`kite_core::compose::attachments`); a forward carries the original's files on.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -28,11 +31,12 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use gpui::{
-	App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-	IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-	Styled as _, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, canvas, div,
-	point, prelude::FluentBuilder as _, px, size,
+	App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+	InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, Role,
+	SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, WeakEntity, Window,
+	WindowBounds, WindowOptions, actions, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
+use kite_core::compose::attachments::{self as files, Attachment, Limits, NewAttachment};
 use kite_core::compose::editor::{EditorMessage, Format};
 use kite_core::compose::store::DraftStore;
 use kite_core::compose::{self, Bounced, Draft, Fields, Identity, Kind, reply};
@@ -47,13 +51,14 @@ use crate::text_field::{TextField, TextFieldEvent};
 /// The key context of a composer window.
 pub const CONTEXT: &str = "Composer";
 
-actions!(composer, [CloseComposer, SendMessage]);
+actions!(composer, [CloseComposer, SendMessage, AttachFiles]);
 
 /// Binds the composer's own keys: ⌘W closes it once the editor has handed its last change over, ⌘↩ sends.
 pub fn bind_keys(cx: &mut App) {
 	cx.bind_keys([
 		KeyBinding::new("cmd-w", CloseComposer, Some(CONTEXT)),
 		KeyBinding::new("cmd-enter", SendMessage, Some(CONTEXT)),
+		KeyBinding::new("cmd-shift-a", AttachFiles, Some(CONTEXT)),
 	]);
 }
 
@@ -287,6 +292,10 @@ enum Write {
 	Send(Vec<String>),
 	/// Take a waiting send back; answers whether it was in time.
 	Undo(oneshot::Sender<bool>),
+	/// Put files on the draft; answers with its files as they are now (None when it is being sent or is gone).
+	Attach(Vec<NewAttachment>, oneshot::Sender<Option<Vec<Attachment>>>),
+	/// Take a file off; answers with the draft's files as they are now.
+	Detach(String, oneshot::Sender<Option<Vec<Attachment>>>),
 }
 
 /// The draft's writer: one row, written in order off the UI thread. Each change written tells the sync task; a close
@@ -328,7 +337,8 @@ fn writer(host: &ComposeHost, id: String, cx: &mut App) -> mpsc::UnboundedSender
 					}),
 					Write::Close => (|| {
 						store.set_open(&id, false)?;
-						let empty = store.get(&id)?.is_some_and(|draft| draft.is_empty() && draft.server_id.is_none());
+						let empty = store.get(&id)?.is_some_and(|draft| draft.is_empty() && draft.server_id.is_none())
+							&& store.attachments(&id)?.is_empty();
 						if empty && store.replaces(&id)?.is_none() {
 							store.discard(&id, now_ms)?;
 						}
@@ -350,6 +360,22 @@ fn writer(host: &ComposeHost, id: String, cx: &mut App) -> mpsc::UnboundedSender
 					Write::Undo(answer) => store.undo_send(&id).map(|undone| {
 						answer.send(undone).ok();
 					}),
+					Write::Attach(files, answer) => (|| {
+						let added = store.add_attachments(&id, &files, now_ms)?;
+						if added.is_some() {
+							tell(compose::sync::changed(&id));
+						}
+						answer.send(added.map(|_| store.attachments(&id)).transpose()?).ok();
+						Ok(())
+					})(),
+					Write::Detach(file, answer) => (|| {
+						let removed = store.remove_attachment(&id, &file, now_ms)?;
+						if removed {
+							tell(compose::sync::changed(&id));
+						}
+						answer.send(removed.then(|| store.attachments(&id)).transpose()?).ok();
+						Ok(())
+					})(),
 				};
 				if let Err(error) = outcome {
 					eprintln!("[kite] the draft could not be written: {error}");
@@ -375,17 +401,53 @@ enum Status {
 	NotSent(String),
 }
 
-/// What the composer offers, read from the drafts' store (the sync task keeps it as Kite says).
+/// What the composer offers, read from the drafts' store (the sync task keeps it as Kite says), and the draft's
+/// files as they are there.
 #[derive(Clone, Debug, Default)]
 struct Offers {
 	identities: Vec<Identity>,
 	bounced: Vec<Bounced>,
 	undo_seconds: i64,
+	limits: Limits,
+	attachments: Vec<Attachment>,
 }
 
-fn read_offers(path: &std::path::Path) -> kite_core::compose::store::Result<Offers> {
+fn read_offers(path: &std::path::Path, draft_id: &str) -> kite_core::compose::store::Result<Offers> {
 	let store = DraftStore::open(path)?;
-	Ok(Offers { identities: store.identities()?, bounced: store.bounced()?, undo_seconds: store.undo_send_seconds()? })
+	Ok(Offers {
+		identities: store.identities()?,
+		bounced: store.bounced()?,
+		undo_seconds: store.undo_send_seconds()?,
+		limits: store.limits()?,
+		attachments: store.attachments(draft_id)?,
+	})
+}
+
+/// Reads files the person attached (off the UI thread): each one's name and bytes, or why they cannot go. A file is
+/// measured before it is read, so one far over the limits is never read at all.
+fn read_files(paths: &[PathBuf], current: &[u64], limits: Limits) -> Result<Vec<NewAttachment>, String> {
+	let mut sizes = Vec::with_capacity(paths.len());
+	for path in paths {
+		let meta = std::fs::metadata(path).map_err(|_| format!("{} could not be read.", shown_name(path)))?;
+		if !meta.is_file() {
+			return Err(format!("{} is a folder: attach the files inside it.", shown_name(path)));
+		}
+		sizes.push(meta.len());
+	}
+	if let Some(refusal) = limits.refusal(current, &sizes) {
+		return Err(refusal);
+	}
+	paths
+		.iter()
+		.map(|path| {
+			let bytes = std::fs::read(path).map_err(|_| format!("{} could not be read.", shown_name(path)))?;
+			Ok(NewAttachment::file(&path.to_string_lossy(), bytes))
+		})
+		.collect()
+}
+
+fn shown_name(path: &std::path::Path) -> String {
+	path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
 }
 
 /// A send on its way: the window says so, with Undo, until the undo delay is over (then it closes; the send is the
@@ -432,6 +494,8 @@ pub struct Composer {
 	pending_send: Option<Vec<String>>,
 	/// The body the editor handed over while a send was on its way, written once Undo gives the draft back.
 	unwritten_body: Option<(String, String)>,
+	/// Why files could not be attached (or were left out of a forward), until the next attempt.
+	attach_problem: Option<String>,
 	sending: Option<SendState>,
 	focus: FocusHandle,
 	window: Option<gpui::AnyWindowHandle>,
@@ -510,6 +574,7 @@ impl Composer {
 			asking: None,
 			pending_send: None,
 			unwritten_body: None,
+			attach_problem: None,
 			sending: None,
 			focus: cx.focus_handle(),
 			window: Some(window.window_handle()),
@@ -576,6 +641,11 @@ impl Composer {
 	/// A send is on its way (the window shows Sending… and Undo).
 	pub fn is_sending(&self) -> bool {
 		self.sending.is_some()
+	}
+
+	/// The names of the draft's files, as its chips show them (the smoke run).
+	pub fn attachment_names(&self) -> Vec<&str> {
+		self.offers.attachments.iter().map(|file| file.name.as_str()).collect()
 	}
 
 	/// The body as the editor last handed it over.
@@ -720,6 +790,18 @@ impl Composer {
 			if revision >= self.draft.revision {
 				self.status = Status::Saved;
 			}
+		} else if notice.get("attachments").is_some() {
+			// A forward's files, read from the message forwarded.
+			let left_out: Vec<&str> = notice
+				.get("leftOut")
+				.and_then(serde_json::Value::as_array)
+				.map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+				.unwrap_or_default();
+			if !left_out.is_empty() {
+				self.attach_problem =
+					Some(format!("Not carried over, too large for a message: {}.", left_out.join(", ")));
+			}
+			self.read_offers(cx);
 		} else if let Some(cc) = notice.get("cc").and_then(serde_json::Value::as_str) {
 			// A reply all's Cc, read from the message answered: shown, and kept by the next write.
 			self.draft.cc = cc.to_string();
@@ -770,8 +852,9 @@ impl Composer {
 	/// Reads what the composer offers (identities, bounced list, undo delay) off the UI thread.
 	fn read_offers(&mut self, cx: &mut Context<Self>) {
 		let path = self.drafts.clone();
+		let id = self.draft.id.clone();
 		cx.spawn(async move |this, cx| {
-			let offers = cx.background_executor().spawn(async move { read_offers(&path) }).await;
+			let offers = cx.background_executor().spawn(async move { read_offers(&path, &id) }).await;
 			match offers {
 				Ok(offers) => {
 					this.update(cx, |composer, cx| {
@@ -784,6 +867,128 @@ impl Composer {
 			}
 		})
 		.detach();
+	}
+
+	/// Attach…: the Mac's file panel, then [`Self::attach_paths`].
+	pub fn choose_files(&mut self, cx: &mut Context<Self>) {
+		if self.sending.is_some() {
+			return;
+		}
+		let chosen = cx.prompt_for_paths(PathPromptOptions {
+			files: true,
+			directories: false,
+			multiple: true,
+			prompt: Some("Attach".into()),
+		});
+		cx.spawn(async move |this, cx| {
+			let Ok(Ok(Some(paths))) = chosen.await else { return };
+			this.update(cx, |composer, cx| composer.attach_paths(paths, cx)).ok();
+		})
+		.detach();
+	}
+
+	/// Puts files on the draft: measured against the limits, read off the UI thread and kept with the draft.
+	pub fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+		if self.sending.is_some() || paths.is_empty() {
+			return;
+		}
+		let current: Vec<u64> = self.offers.attachments.iter().map(|file| file.size).collect();
+		let limits = self.offers.limits;
+		let writes = self.writes.clone();
+		cx.spawn(async move |this, cx| {
+			let read = cx.background_executor().spawn(async move { read_files(&paths, &current, limits) }).await;
+			let added = match read {
+				Ok(new) => {
+					let (answer, added) = oneshot::channel();
+					let _ = writes.unbounded_send(Write::Attach(new, answer));
+					added.await.ok().flatten().ok_or_else(|| "The files could not be added to this draft.".to_string())
+				}
+				Err(problem) => Err(problem),
+			};
+			this.update(cx, |composer, cx| composer.files_changed(added, cx)).ok();
+		})
+		.detach();
+	}
+
+	/// Takes a file off the draft.
+	fn detach(&mut self, file: String, cx: &mut Context<Self>) {
+		if self.sending.is_some() {
+			return;
+		}
+		let (answer, removed) = oneshot::channel();
+		let _ = self.writes.unbounded_send(Write::Detach(file, answer));
+		cx.spawn(async move |this, cx| {
+			let removed = removed.await.ok().flatten().ok_or_else(|| "The file could not be taken off.".to_string());
+			this.update(cx, |composer, cx| composer.files_changed(removed, cx)).ok();
+		})
+		.detach();
+	}
+
+	fn files_changed(&mut self, outcome: Result<Vec<Attachment>, String>, cx: &mut Context<Self>) {
+		match outcome {
+			Ok(attachments) => {
+				self.offers.attachments = attachments;
+				self.attach_problem = None;
+				// The store raised the revision; the next save carries the files.
+				self.draft.revision += 1;
+				self.status = Status::Local;
+			}
+			Err(problem) => self.attach_problem = Some(problem),
+		}
+		cx.notify();
+	}
+
+	/// The draft's files as chips: name, size, the web's warning for a risky kind, and a way to take each off.
+	fn attachment_chips(&self, theme: &kite_glass::Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+		let p = &theme.palette;
+		if self.offers.attachments.is_empty() && self.attach_problem.is_none() {
+			return None;
+		}
+		let mut chips =
+			div().id("composer-attachments").role(Role::List).aria_label("Attachments").flex().flex_wrap().gap(px(6.));
+		for (index, file) in self.offers.attachments.iter().enumerate() {
+			let risk = file.risk();
+			let label = format!("{} ({})", file.name, files::size_text(file.size));
+			let spoken = match risk {
+				Some(risk) => format!("{label}: be careful, {risk}"),
+				None => label.clone(),
+			};
+			let id = file.id.clone();
+			chips = chips.child(
+				div()
+					.id(("composer-attachment", index))
+					.role(Role::ListItem)
+					.aria_label(SharedString::from(spoken))
+					.flex()
+					.items_center()
+					.gap(px(6.))
+					.px(px(8.))
+					.py(px(3.))
+					.rounded(px(theme.metrics.r_ctl))
+					.bg(p.glass_float)
+					.text_size(px(12.))
+					.child(SharedString::from(label))
+					.when_some(risk, |chip, risk| {
+						chip.child(div().text_color(p.warn).child(SharedString::from(format!("Be careful: {risk}"))))
+					})
+					.when(self.sending.is_none(), |chip| {
+						chip.child(
+							kit::glass_button(theme, ("composer-detach", index), "Remove", ButtonKind::Plain)
+								.px(px(6.))
+								.aria_label(SharedString::from(format!("Remove {}", file.name)))
+								.on_click(cx.listener(move |composer, _, _, cx| composer.detach(id.clone(), cx))),
+						)
+					}),
+			);
+		}
+		Some(div().flex().flex_col().gap(px(4.)).child(chips).children(self.attach_problem.clone().map(|problem| {
+			div()
+				.id("composer-attach-problem")
+				.role(Role::Alert)
+				.text_size(px(12.))
+				.text_color(p.warn)
+				.child(SharedString::from(problem))
+		})))
 	}
 
 	/// The identities of the draft's mailbox: the From choices.
@@ -1154,6 +1359,10 @@ impl Render for Composer {
 			.when(self.sending.is_none(), |footer| {
 				footer
 					.child(
+						kit::glass_button(&theme, "composer-attach", "Attach…", ButtonKind::Plain)
+							.on_click(cx.listener(|composer, _, _, cx| composer.choose_files(cx))),
+					)
+					.child(
 						kit::glass_button(&theme, "composer-delete", "Delete Draft", ButtonKind::Plain)
 							.on_click(cx.listener(|composer, _, _, cx| composer.discard(cx))),
 					)
@@ -1174,6 +1383,10 @@ impl Render for Composer {
 			.track_focus(&self.focus)
 			.on_action(cx.listener(|composer, _: &CloseComposer, _, cx| composer.close_window(cx)))
 			.on_action(cx.listener(|composer, _: &SendMessage, _, cx| composer.send(cx)))
+			.on_action(cx.listener(|composer, _: &AttachFiles, _, cx| composer.choose_files(cx)))
+			.on_drop(
+				cx.listener(|composer, paths: &ExternalPaths, _, cx| composer.attach_paths(paths.paths().to_vec(), cx)),
+			)
 			.size_full()
 			.relative()
 			.child(kit::sky(&theme))
@@ -1187,6 +1400,7 @@ impl Render for Composer {
 						.gap(px(10.))
 						.text_color(p.ink)
 						.child(headers)
+						.children(self.attachment_chips(&theme, cx))
 						.child(toolbar)
 						.child(body)
 						.children(self.question(&theme, cx))
@@ -1216,7 +1430,7 @@ mod web {
 	use kite_core::compose::editor::{EditorMessage, EditorTheme, document};
 	use kite_mac::editor::Editor;
 
-	use super::{CloseComposer, Composer, SendMessage};
+	use super::{AttachFiles, CloseComposer, Composer, SendMessage};
 
 	/// The composer's editor, shown in its window through `gpui::NativeView`.
 	pub struct Web {
@@ -1262,6 +1476,7 @@ mod web {
 			// ⌘W and ⌘↩ must reach the composer before the editor; every other key is the editor's first (typing).
 			view.reserve_action::<CloseComposer>();
 			view.reserve_action::<SendMessage>();
+			view.reserve_action::<AttachFiles>();
 			let task = cx.spawn(async move |this, cx| {
 				while let Some(message) = messages.next().await {
 					let Some(message) = EditorMessage::parse(&message) else { continue };

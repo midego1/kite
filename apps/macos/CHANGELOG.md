@@ -14,6 +14,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   connection drops at that moment. If Kite cannot confirm it went out, the message comes back to you with a note to
   look in Sent first. Choose the From address among those you may send as, and addresses that bounced before are named
   and asked about once, as on the web.
+- Attach files to a message with Attach…, `⇧⌘A` or by dropping them on the composer, within the limits your Kite sets.
+  Files that can hide a program carry the same warning as on the web, and a forward brings the original's attachments
+  along.
 - Drafts are kept on the Mac as you type, so nothing is lost when the app quits or crashes (an open composer comes back
   at the next start), and they are saved to your Drafts on Kite a few seconds after you stop typing. Delete Draft
   removes one from both.

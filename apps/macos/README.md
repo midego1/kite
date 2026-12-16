@@ -210,7 +210,17 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.
 
-Attachments come next (phase 4c).
+- **Attachments** (Attach…, `⇧⌘A`, or files dropped on the window outside the text; `kite_core::compose::attachments`)
+  are kept with the draft in `drafts.sqlite`, bytes and all, so they survive a quit or a crash like the text. Kite's
+  limits are checked before a file is read, in the web composer's words: the count and the bytes a send accepts
+  (`urn:kite:app` → `compose.maxAttachments`, `maxAttachmentBytes`; 10 and 25 MB before Kite says) and one upload's
+  size (`maxSizeUpload`, 10 MiB). A kind of file the web warns about before opening (a program, macros, a disk image, a
+  web page, an archive; the rules of `drive::risk`, ported from `src/lib/email/attachment-risk.ts`) carries that
+  warning on its chip. The compose task uploads each file once (`/jmap/upload`) and every save names the blob it got;
+  a save also asks which files the new copy holds, and when Kite no longer has an upload the save does not count, the
+  composer says so and the next save uploads the file again. An upload whose answer was lost is made again (Kite keeps
+  the first one unused). A forward carries the original's files on, as the web does: they are read from Kite with
+  the forwarded message's headers, kept with the draft once, and any that would not fit are named in the composer.
 
 ### Modules
 
@@ -468,8 +478,8 @@ Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the 
 `KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
 `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
 into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
-palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys, holds a send and gives it back on
-Undo, and keeps its draft; exits with the result).
+palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys, keeps an attached file, holds a send
+and gives it back on Undo, and keeps its draft; exits with the result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,

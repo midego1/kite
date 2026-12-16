@@ -438,3 +438,137 @@ fn an_older_cache_tells_nothing_it_already_holds() {
 	restart(&mut setup);
 	assert_eq!(setup.engine.store().sync_value(NEW_MAIL_AFTER).unwrap().as_deref(), Some("2000"));
 }
+
+/// Pages of the change log after a sleep, 450 new messages (ids in the order they came, as the log's are).
+fn new_in_pages(setup: &Setup) {
+	let mut kite = setup.kite.lock().unwrap();
+	for index in 0..450 {
+		kite.add(&format!("n{index:03}"), &format!("tn{index:03}"), "m1~inbox", 10_000 + index, false);
+	}
+	kite.requests.clear();
+}
+
+/// A later page that fails: what the pages before stored is told now, since the next sync goes on from their
+/// state and would never see it as new; the rest is told once it comes.
+#[test]
+fn mail_of_a_page_before_one_that_failed_is_told() {
+	let mut setup = synced("live-page-failed", standard_mail());
+	new_in_pages(&setup);
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.fail_from = 1;
+		kite.fail_id = Some(("c", "serverFail"));
+	}
+	setup.engine.handle(SyncCommand::MailChanged);
+	assert!(setup.engine.step().is_err());
+	let first = told(&setup);
+	assert_eq!(first.len(), 1);
+	assert_eq!(first[0].len(), 200, "the first page");
+	assert_eq!(setup.engine.store().message_count().unwrap(), 5 + 200);
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.fail_id = None;
+	}
+	setup.events.lock().unwrap().clear();
+	setup.engine.sync_at = Instant::now();
+	run_until_idle(&mut setup.engine);
+	let rest = told(&setup);
+	assert_eq!(rest.len(), 1);
+	assert_eq!(rest[0].len(), 250, "the other pages");
+	let mut all: Vec<String> = first[0].iter().chain(&rest[0]).cloned().collect();
+	all.sort();
+	all.dedup();
+	assert_eq!(all.len(), 450, "each told once");
+}
+
+/// A later page the log cannot continue: the lists are read again, and the mail the pages before stored is told with
+/// what that read brings, in one notice.
+#[test]
+fn mail_of_a_page_before_a_fallback_is_told_with_it() {
+	let mut setup = synced("live-page-fallback", standard_mail());
+	new_in_pages(&setup);
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.fail_from = 1;
+		kite.fail_id = Some(("c", "cannotCalculateChanges"));
+	}
+	setup.engine.handle(SyncCommand::MailChanged);
+	setup.engine.step().unwrap();
+	let told = told(&setup);
+	assert_eq!(told.len(), 1, "one notice");
+	assert!(told[0].contains(&"n000".to_string()), "the first page's oldest");
+	assert!(told[0].contains(&"n449".to_string()), "the newest, from the lists read again");
+	let mut ids = told[0].clone();
+	ids.sort();
+	ids.dedup();
+	assert_eq!(ids.len(), told[0].len(), "none twice");
+}
+
+/// After a fallback (a restore's new epoch here), its round of checks of the mail held beyond the window goes on
+/// while the change log answers again, polled also while the socket is open: a change made in the gap before the
+/// restore, which the log never mentions, is found.
+#[test]
+fn a_fallback_round_goes_on_while_the_log_answers() {
+	let mut kite = Kite::new();
+	let held = CHANGE_WINDOW + RECONCILE_BATCH + 50;
+	for index in 0..held {
+		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index as i64, true);
+	}
+	let mut setup = setup("live-reconcile", kite);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().message_count().unwrap(), held as i64);
+	setup.engine.handle(SyncCommand::Live(true));
+	run_until_idle(&mut setup.engine);
+	let unread = |setup: &Setup| {
+		inbox(setup.engine.store(), None).iter().find(|row| row.thread_id == "t5").unwrap().unread_count
+	};
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		// Past the first batch, and in no state the app will ask from.
+		kite.find("e5").seen = false;
+		kite.epoch += 1;
+		kite.requests.clear();
+	}
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(unread(&setup), 0, "not reached by the first batch");
+	assert!(setup.engine.reconciling);
+
+	setup.engine.next_poll = Instant::now();
+	setup.engine.tick();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(unread(&setup), 1, "found by the next batch");
+	assert!(!setup.engine.reconciling, "every list checked");
+
+	setup.kite.lock().unwrap().requests.clear();
+	setup.engine.next_poll = Instant::now();
+	setup.engine.tick();
+	run_until_idle(&mut setup.engine);
+	let asked = setup.kite.lock().unwrap().requests.iter().filter(|request| !methods(request).is_empty()).count();
+	assert_eq!(asked, 0, "live and done: the poll leaves mail alone");
+}
+
+/// The note of one action that never reached the outbox stays when another action's change is queued.
+#[test]
+fn a_queued_change_clears_only_its_own_note() {
+	let mut setup = synced("live-own-note", standard_mail());
+	let t1 = thread_in(&setup.engine, ListKind::Folder(Folder::Inbox), "t1").unwrap();
+	let t5 = thread_in(&setup.engine, ListKind::Folder(Folder::Inbox), "t5").unwrap();
+	setup.engine.stop_after_cache = true;
+	setup.engine.handle(SyncCommand::Mail {
+		conversations: vec![t1],
+		action: MailAction::Read(true),
+		token: None,
+		confirmed: None,
+	});
+	setup.engine.stop_after_cache = false;
+	setup.engine.handle(SyncCommand::Mail {
+		conversations: vec![t5],
+		action: MailAction::Read(true),
+		token: None,
+		confirmed: None,
+	});
+	let mut noted = setup.engine.store().unqueued().unwrap();
+	noted.sort();
+	assert_eq!(noted, ["e1", "e2"], "t1's, not t5's");
+}

@@ -554,6 +554,9 @@ pub struct Engine {
 	backoff: Duration,
 	/// The realtime socket is open ([`SyncCommand::Live`]): mail is not polled.
 	live: bool,
+	/// A round of checks of held mail is under way ([`RECONCILE_FROM`]): mail is polled to go on with it, also while
+	/// the socket is open, since no word comes for it.
+	reconciling: bool,
 	/// Single messages whose body request timed out once: a second time marks the body unavailable.
 	body_timeouts: HashSet<String>,
 	opened: VecDeque<i64>,
@@ -622,6 +625,7 @@ impl Engine {
 		// Known from the token's scopes before the session is read (which may add that it is read-only).
 		let read_only = !config.offline && !config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
 		let poll_interval = config.poll_interval;
+		let reconciling = store.sync_value(RECONCILE_FROM)?.is_some();
 		Ok(Engine {
 			config,
 			notify,
@@ -636,6 +640,7 @@ impl Engine {
 			sync_at: Instant::now(),
 			backoff: Duration::from_secs(5),
 			live: false,
+			reconciling,
 			body_timeouts: HashSet::new(),
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
@@ -1175,7 +1180,7 @@ impl Engine {
 	fn tick(&mut self) {
 		if Instant::now() >= self.next_poll {
 			self.poll_due = true;
-			self.mail_due |= !self.live;
+			self.mail_due |= !self.live || self.reconciling;
 			self.next_poll = Instant::now() + self.config.poll_interval;
 		}
 	}
@@ -1258,12 +1263,12 @@ impl Engine {
 		let answers = self.client().call(calls)?;
 		let read = Mailboxes::from_answers(&answers)?;
 		let more_to_check = match method_answer(&answers, "c", "Email/changes")? {
-			Ok(_) => self.apply_change_log(answers, &read)?,
+			Ok(_) => self.apply_change_log(answers, &read)? || self.continue_reconcile()?,
 			Err(kind) if kind == "cannotCalculateChanges" => {
 				// Only a revision list (a server before B2) says which mailboxes moved; any other state cannot.
 				let from =
 					if revision::Revisions::parse(&mailbox_state).is_some() { mailbox_state.as_str() } else { "" };
-				self.revision_fallback(from, &read)?
+				self.revision_fallback(from, &read, Vec::new())?
 			}
 			Err(kind) => return Err(method_failed("Email/changes", &kind)),
 		};
@@ -1272,6 +1277,7 @@ impl Engine {
 		// Once it is, the cursors go: the next change checks every list from the top. A round of several polls counts
 		// as handling the state it started from, so whatever changed during it is checked by the next round (the
 		// revision fallback saved that state with its first cursors).
+		self.reconciling = more_to_check;
 		if !more_to_check {
 			let handled = self.store.sync_value(RECONCILE_FROM)?.unwrap_or_else(|| read.mailbox_state.clone());
 			self.store.set_sync_value(MAILBOX_STATE, &handled)?;
@@ -1303,9 +1309,36 @@ impl Engine {
 	/// what was destroyed (or is no longer in a mailbox this account reads) goes. Mail new here is told
 	/// ([`SyncEvent::NewMail`]). True when the revision fallback took over and has more to check (see
 	/// [`Engine::revision_fallback`]).
-	fn apply_change_log(&mut self, mut answers: Vec<Answer>, read: &Mailboxes) -> Outcome<bool> {
-		self.store.apply_mailboxes(&read.mailboxes)?;
+	fn apply_change_log(&mut self, answers: Vec<Answer>, read: &Mailboxes) -> Outcome<bool> {
 		let mut unknown = Vec::new();
+		let result = match self.change_log_pages(answers, read, &mut unknown) {
+			// The log no longer reaches back far enough: the changed lists are read again, and what the pages before
+			// stored is told with what that brings.
+			Ok(true) => {
+				(self.notify)(SyncEvent::Changed);
+				return self.revision_fallback("", read, unknown);
+			}
+			other => other.map(|_| false),
+		};
+		// Told also when a later page failed: what the pages before stored is here now, so it would never be new
+		// again.
+		(self.notify)(SyncEvent::Changed);
+		let told = self.tell_new_mail(&unknown);
+		let more = result?;
+		told?;
+		Ok(more)
+	}
+
+	/// Applies the change log's pages, collecting the messages new here in `unknown`. True when the log cannot go
+	/// on (`cannotCalculateChanges` on a later page).
+	fn change_log_pages(
+		&mut self,
+		mut answers: Vec<Answer>,
+		read: &Mailboxes,
+		unknown: &mut Vec<String>,
+	) -> Outcome<bool> {
+		self.store.apply_mailboxes(&read.mailboxes)?;
+		let mut state = self.store.sync_value(EMAIL_STATE)?.unwrap_or_default();
 		loop {
 			let changes = expect_method(&answers, "c", "Email/changes", CHANGES_FIELDS)?;
 			let created = expect_method(&answers, "gc", "Email/get", &["list"])?;
@@ -1331,26 +1364,24 @@ impl Engine {
 			self.remove_gone(&gone)?;
 			self.store.set_sync_value(EMAIL_STATE, &new_state)?;
 			if !more {
-				break;
+				return Ok(false);
 			}
-			answers = self.client().call(self.change_calls(&new_state))?;
+			if new_state == state {
+				// More to come from the same state would ask the same page forever.
+				return Err(protocol(format!("Email/changes has more changes but stays at state {new_state}")));
+			}
+			state = new_state;
+			answers = self.client().call(self.change_calls(&state))?;
 			match method_answer(&answers, "c", "Email/changes")? {
 				Ok(_) => {}
-				// The log no longer reaches back far enough: read the changed lists again.
-				Err(kind) if kind == "cannotCalculateChanges" => {
-					(self.notify)(SyncEvent::Changed);
-					return self.revision_fallback("", read);
-				}
+				Err(kind) if kind == "cannotCalculateChanges" => return Ok(true),
 				Err(kind) => return Err(method_failed("Email/changes", &kind)),
 			}
 		}
-		(self.notify)(SyncEvent::Changed);
-		self.tell_new_mail(&unknown)?;
-		Ok(false)
 	}
 
 	/// Tells the person about the messages of `ids` (not here before this sync) that are new mail: unread in an Inbox,
-	/// and newer than the newest told before ([`NEW_MAIL_AFTER`], which moves on to them).
+	/// and no older than the newest told before ([`NEW_MAIL_AFTER`], which moves on to them).
 	fn tell_new_mail(&mut self, ids: &[String]) -> Outcome<()> {
 		if ids.is_empty() {
 			return Ok(());
@@ -1368,7 +1399,22 @@ impl Engine {
 	/// stale (M5): [`RECONCILE_BATCH`] of them per list and pass, newest first. A list's cursor is saved only once its
 	/// batch was checked, so a failed request checks the same batch again; a list that reached its end is marked
 	/// done and left alone while the others go on. True when some list has more to check, so the next poll goes on.
-	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<bool> {
+	///
+	/// `carried`: messages new here that the change log's pages stored before it gave way, told with what this
+	/// brings (also when it fails part way: whatever was stored is told, as it would never be new again).
+	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes, carried: Vec<String>) -> Outcome<bool> {
+		let mut fresh = carried;
+		let result = self.fallback_pass(old_state, read, &mut fresh);
+		if result.is_err() {
+			(self.notify)(SyncEvent::Changed);
+		}
+		let told = self.tell_new_mail(&fresh);
+		let more = result?;
+		told?;
+		Ok(more)
+	}
+
+	fn fallback_pass(&mut self, old_state: &str, read: &Mailboxes, fresh: &mut Vec<String>) -> Outcome<bool> {
 		let mailboxes = &read.mailboxes;
 		let all = mailboxes.iter().filter(|mailbox| mailbox.parent_id.is_none()).map(|mailbox| mailbox.id.clone());
 		let change = revision::compare(old_state, &read.mailbox_state, all.collect::<Vec<_>>().into_iter());
@@ -1389,7 +1435,6 @@ impl Engine {
 			.collect();
 		let mut beyond: Vec<String> = Vec::new();
 		let mut cursors: Vec<(String, String)> = Vec::new();
-		let mut fresh: Vec<String> = Vec::new();
 		self.read_pages(requests, |engine, results| {
 			let pages = PageResult::pages(results);
 			let ids: Vec<String> = pages.iter().flat_map(|page| page.ids.iter().cloned()).collect();
@@ -1458,7 +1503,48 @@ impl Engine {
 		saving.commit()?;
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		(self.notify)(SyncEvent::Changed);
-		self.tell_new_mail(&fresh)?;
+		Ok(more)
+	}
+
+	/// Goes on with a round of checks a fallback started ([`Engine::revision_fallback`]) while the change log
+	/// answers again: the next [`RECONCILE_BATCH`] held messages past each list's cursor are checked, as the
+	/// fallback's next pass would, so mail held beyond the window is checked whole after a restore or a pruned
+	/// state too. True while some list has more to check.
+	fn continue_reconcile(&mut self) -> Outcome<bool> {
+		if self.store.sync_value(RECONCILE_FROM)?.is_none() {
+			return Ok(false);
+		}
+		let mut beyond: Vec<String> = Vec::new();
+		let mut cursors: Vec<(String, String)> = Vec::new();
+		for list in self.store.sync_lists()? {
+			let name = format!("{RECONCILE_CURSOR}{}", list.id);
+			let Some(saved) = self.store.sync_value(&name)? else { continue };
+			if saved == RECONCILE_DONE {
+				continue;
+			}
+			let cursor: Option<(i64, i64)> = saved
+				.split_once(':')
+				.map(|(at, key)| (at.parse(), key.parse()))
+				.and_then(|(at, key)| Some((at.ok()?, key.ok()?)));
+			let held = self.store.list_messages_newest_first(list.mailbox_key, &list.list, cursor, RECONCILE_BATCH)?;
+			let next = match held.last() {
+				Some((_, at, key)) if held.len() == RECONCILE_BATCH => format!("{at}:{key}"),
+				_ => RECONCILE_DONE.to_string(),
+			};
+			beyond.extend(held.into_iter().map(|(id, _, _)| id));
+			cursors.push((name, next));
+		}
+		self.reconcile(&beyond)?;
+		let saving = self.store.conn.unchecked_transaction()?;
+		let mut more = false;
+		for (name, next) in &cursors {
+			self.store.set_sync_value(name, next)?;
+			more |= next != RECONCILE_DONE;
+		}
+		saving.commit()?;
+		if !beyond.is_empty() {
+			(self.notify)(SyncEvent::Changed);
+		}
 		Ok(more)
 	}
 
@@ -1789,10 +1875,9 @@ impl Engine {
 			// Asked about what the conversation held then: without that, nothing is deleted for good.
 			return Ok(());
 		}
-		// What the cache is about to show and the outbox does not hold yet, noted in the cache's own transaction: a
-		// stop between the two writes leaves the note, and the next start reads those messages from the server.
-		let note: Vec<String> =
-			if queue { touched.iter().map(|message| message.id.clone()).collect() } else { Vec::new() };
+		// What the cache is about to show and the outbox does not hold yet is noted in the cache's own transaction
+		// (`noted`): a stop between the two writes leaves the note, and the next start reads those messages from the
+		// server. Each action clears only its own messages once the outbox holds them.
 		let mut undo = MailUndo {
 			token: token.unwrap_or_default().to_string(),
 			kind: MAIL_SEEN,
@@ -1820,7 +1905,7 @@ impl Engine {
 				undo.changes =
 					chosen.iter().map(|message| (message.id.clone(), json!(message.read), json!(read))).collect();
 				let flags: Vec<_> = chosen.iter().map(|message| (message.key, Some(*read), None)).collect();
-				self.store.set_flags_local(&flags, &note)?;
+				self.store.set_flags_local(&flags, &noted(queue, &undo.changes))?;
 				if queue {
 					self.queue_or_put_back(MAIL_SEEN, &undo.changes, now)?;
 				}
@@ -1847,7 +1932,7 @@ impl Engine {
 				undo.changes =
 					chosen.iter().map(|message| (message.id.clone(), json!(message.starred), json!(star))).collect();
 				let flags: Vec<_> = chosen.iter().map(|message| (message.key, None, Some(*star))).collect();
-				self.store.set_flags_local(&flags, &note)?;
+				self.store.set_flags_local(&flags, &noted(queue, &undo.changes))?;
 				if queue {
 					self.queue_or_put_back(MAIL_FLAGGED, &undo.changes, now)?;
 				}
@@ -1861,7 +1946,7 @@ impl Engine {
 				} else if moves.is_empty() && elsewhere {
 					self.tell(mail_notice("no_folder", ""));
 				}
-				self.store.move_local(&moves, &note)?;
+				self.store.move_local(&moves, &noted(queue, &undo.changes))?;
 				if queue {
 					self.queue_or_put_back(MAIL_MOVE, &undo.changes, now)?;
 				}
@@ -1887,6 +1972,7 @@ impl Engine {
 				}
 				// Taken out here first, then every deletion queued at once: none can go out without what Undo
 				// needs, and when queueing fails nothing is deleted and the messages come back.
+				let note = noted(queue, &destroys);
 				let snapshot = self.store.remove_local(&keys, &note)?;
 				#[cfg(test)]
 				if self.stop_after_cache {
@@ -1899,11 +1985,11 @@ impl Engine {
 					if self.store.restore_local(&snapshot).is_err() {
 						self.note_refetch(destroys.into_iter().map(|(id, _, _)| id))?;
 					} else {
-						self.queued();
+						self.queued(&note);
 					}
 					return Err(error.into());
 				}
-				self.queued();
+				self.queued(&note);
 				// Where it was and where it is deleted from: an Undo moves it back when they differ.
 				undo.changes = destroys.into_iter().map(|(id, trash, from)| (id, from, trash)).collect();
 				undo.snapshot = snapshot;
@@ -1926,8 +2012,9 @@ impl Engine {
 		if self.stop_after_cache {
 			return Ok(());
 		}
+		let ids = noted(true, changes);
 		let Err(error) = self.outbox.queue_field(kind, &field_changes(changes), now) else {
-			self.queued();
+			self.queued(&ids);
 			return Ok(());
 		};
 		let mut flags = Vec::new();
@@ -1944,17 +2031,18 @@ impl Engine {
 				}
 			}
 		}
+		// Set back as the server has it: nothing is left to read again. A put-back that fails leaves the note, so the
+		// next start reads them from the server.
 		self.store.set_flags_local(&flags, &[])?;
 		self.store.move_local(&moves, &[])?;
-		// Set back as the server has it: nothing is left to read again.
-		self.queued();
+		self.queued(&ids);
 		Err(error.into())
 	}
 
-	/// The outbox holds what the cache shows (or the cache was set back): the cache's note of unqueued changes goes.
-	/// When it cannot, the next start only reads those messages again.
-	fn queued(&mut self) {
-		if let Err(error) = self.store.clear_sync_values(UNQUEUED) {
+	/// The outbox holds what the cache shows of `ids` (or the cache was set back): they leave the cache's note of
+	/// unqueued changes; another action's stay. When it cannot, the next start only reads them again.
+	fn queued(&mut self, ids: &[String]) {
+		if let Err(error) = self.store.clear_unqueued(ids) {
 			eprintln!("kite-sync: the note of unqueued changes stayed: {error}");
 		}
 	}
@@ -2019,7 +2107,7 @@ impl Engine {
 				self.note_refetch(back)?;
 				return Err(error.into());
 			}
-			self.queued();
+			self.queued(&back.iter().cloned().collect::<Vec<_>>());
 			if done > 0 {
 				self.tell(mail_notice("no_undo", ""));
 			} else if maybe > 0 {
@@ -2058,8 +2146,7 @@ impl Engine {
 			return Ok(());
 		}
 		// The cache first, then the outbox only with what the cache took (set back when queueing fails).
-		let note: Vec<String> =
-			if queue { taken_back.iter().map(|(id, _, _)| id.clone()).collect() } else { Vec::new() };
+		let note = noted(queue, &taken_back);
 		self.store.set_flags_local(&flags, &note)?;
 		self.store.move_local(&moves, &note)?;
 		if queue {
@@ -2382,6 +2469,11 @@ impl Mailboxes {
 			email_state: email.text("state").unwrap_or_default().to_string(),
 		})
 	}
+}
+
+/// The messages of `changes` the cache notes as not yet in the outbox (none when nothing is queued: the demo).
+fn noted(queue: bool, changes: &[(String, Value, Value)]) -> Vec<String> {
+	if queue { changes.iter().map(|(id, _, _)| id.clone()).collect() } else { Vec::new() }
 }
 
 /// What an `Email/changes` answer must carry before anything is applied.

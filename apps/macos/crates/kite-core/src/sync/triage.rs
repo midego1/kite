@@ -398,6 +398,30 @@ impl Store {
 		transaction.commit()
 	}
 
+	/// Takes `ids` out of the note of unqueued changes (their change is in the outbox now); others noted stay. The
+	/// note goes once it is empty.
+	pub fn clear_unqueued(&self, ids: &[String]) -> Result<()> {
+		if ids.is_empty() {
+			return Ok(());
+		}
+		let transaction = self.conn.unchecked_transaction()?;
+		let held: Option<String> = transaction
+			.query_row("SELECT value FROM sync_state WHERE name = ?1", params![crate::sync::UNQUEUED], |row| row.get(0))
+			.optional()?;
+		let Some(held) = held else { return Ok(()) };
+		let mut noted: Vec<String> = serde_json::from_str(&held).unwrap_or_default();
+		noted.retain(|id| !ids.contains(id));
+		if noted.is_empty() {
+			transaction.execute("DELETE FROM sync_state WHERE name = ?1", params![crate::sync::UNQUEUED])?;
+		} else {
+			transaction.execute(
+				"UPDATE sync_state SET value = ?2 WHERE name = ?1",
+				params![crate::sync::UNQUEUED, serde_json::to_string(&noted).unwrap_or_else(|_| "[]".into())],
+			)?;
+		}
+		transaction.commit()
+	}
+
 	/// The messages noted by [`Store::note_unqueued`] and the local writes, if any.
 	pub fn unqueued(&self) -> Result<Vec<String>> {
 		Ok(self

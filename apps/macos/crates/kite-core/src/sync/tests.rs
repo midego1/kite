@@ -42,6 +42,8 @@ struct Kite {
 	fail: Option<(&'static str, &'static str)>,
 	/// The same for one call id (`g0`: the first list's page; `b`: bodies).
 	fail_id: Option<(&'static str, &'static str)>,
+	/// Both apply only to the requests after this many (counted in `requests`): a later page fails.
+	fail_from: usize,
 	/// Folders this account may only read (`myRights.maySetSeen` false).
 	read_only: Vec<String>,
 	/// `Email/set` refuses a change of these messages with this error type.
@@ -242,7 +244,9 @@ impl Kite {
 		let mut responses = Vec::new();
 		for call in body["methodCalls"].as_array().unwrap() {
 			let (name, args, id) = (call[0].as_str().unwrap(), &call[1], call[2].as_str().unwrap().to_string());
+			let failing = self.requests.len() > self.fail_from;
 			let failure = match (self.fail, self.fail_id) {
+				_ if !failing => None,
 				(_, Some((call, kind))) if call == id => Some(kind),
 				(Some((method, kind)), _) if method == name => Some(kind),
 				_ => None,

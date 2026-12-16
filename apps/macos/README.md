@@ -95,8 +95,10 @@ an `Email/get` of what it says was created and of what was updated (back-referen
 round trip), and the Mailbox list beside them; a page of at most `maxObjectsInGet` changes, the next page asked at
 once while `hasMoreChanges`. A state is opaque to the app (signed by the server). `Thread/changes` is not asked:
 conversations are built here from their messages. When Kite cannot go on from the state (`cannotCalculateChanges`:
-a state from another epoch after a restore, one pruned away, or a mailbox gained or lost), the app reads every list
-again as after a first sync, without dropping what it holds; against a server before B2 it compares per-mailbox
+a state from another epoch after a restore, one pruned away, or a mailbox gained or lost), the app reads every list's
+newest 200 again without dropping what it holds, and checks the mail it holds beyond them by id, 500 a list at each
+following sync (polled also while the socket is open) until every list is checked, since the log never names what
+changed in the gap; new mail stored by pages before the log gave way, or before a page failed, is still told; against a server before B2 it compares per-mailbox
 revisions instead, reads the newest 200 of the mailboxes that moved and checks the other messages held of them by id,
 at most 500 a list per change, newest first, the next change going on where that one stopped.
 

@@ -480,7 +480,8 @@ the next frame WebKit draws, `to=frame`, with the key to the change in the page 
 is not visible, so it has no display link and draws only when input arrives: its `search_keystroke` there is about the
 150 ms between keys, `ready_ms` and `query_ms` are the parts that say something, the palette has no budget there, and
 the editor draws no frame, so `composer_keystroke` records the key to the change in the page (`to=change`) and has no
-budget either.
+budget either. The two ends are rows of their own in the results, and only `to=frame` is held to the budget, on any
+machine.
 
 What only a real Mac can tell about the composer, and decision 1 (PLAN.md 5.4) weighs: the time from a key to the
 letter on the display (`to=frame` measures up to WebKit's next frame, not the compositor's), typing with an input

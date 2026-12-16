@@ -259,6 +259,14 @@
 		post(contents("input"));
 	}
 
+	// The body as it is now, at once, answered with the number the app asked with: closing waits for this answer,
+	// not for a change handed over before it.
+	function flushed(token) {
+		if (waiting !== null) clearTimeout(waiting);
+		waiting = null;
+		post({ ...contents("flushed"), token });
+	}
+
 	function schedule() {
 		if (waiting !== null) clearTimeout(waiting);
 		waiting = setTimeout(flush, INPUT_DELAY_MS);
@@ -322,6 +330,7 @@
 	window.kite = {
 		exec,
 		flush,
+		flushed,
 		focus: () => editor.focus(),
 		text: () => plainText(editor),
 		html: () => editor.innerHTML,

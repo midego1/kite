@@ -855,6 +855,8 @@ impl Shell {
 	/// Stops the open account without forgetting it (its sign-in ended): the engine stops off the UI thread.
 	fn close_account(&mut self, cx: &mut Context<Self>) {
 		self.restart = None;
+		// The composers keep what was typed last before their windows go (their drafts come back with the account).
+		crate::composer::put_away(cx);
 		self.close_views(cx);
 		let Some(Running { account, .. }) = self.running.take() else { return };
 		set_has_account(false, cx);

@@ -535,14 +535,19 @@ fn not_sent_on_open(draft: &Draft, returned: bool) -> Option<String> {
 /// The footer's words for a send given back: Kite's reason after "Not sent:", or the words of a check that could not
 /// tell, which say themselves what is known.
 fn not_sent_text(reason: &str) -> String {
-	if [compose::send::MAY_NOT_HAVE_BEEN_SENT, compose::send::PROBABLY_SENT, compose::send::DELIVERY_UNKNOWN]
-		.contains(&reason)
-	{
-		reason.to_string()
-	} else {
-		format!("Not sent: {reason}")
-	}
+	if uncertain(reason) { reason.to_string() } else { format!("Not sent: {reason}") }
 }
+
+/// Whether a send given back may have gone out: said until the next send, whatever is edited meanwhile (a refusal is
+/// answered by the edit, so it goes then).
+fn uncertain(reason: &str) -> bool {
+	[compose::send::MAY_NOT_HAVE_BEEN_SENT, compose::send::PROBABLY_SENT, compose::send::DELIVERY_UNKNOWN]
+		.contains(&reason)
+}
+
+/// Why a send is refused on macOS when the editor cannot hand its text over (it did not open, or is not ready).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the editor exists only on macOS"))]
+const EDITOR_NOT_READY: &str = "the editor is not ready, so its text could not be read. Press Send again in a moment.";
 
 /// Whether the editor's answer to a flush (or the end of its wait) is the one the composer waits for: each flush has
 /// its own number, so the wait of an earlier one never finishes a later.
@@ -759,6 +764,8 @@ pub struct Composer {
 	asking: Option<Vec<String>>,
 	/// Send was pressed: waiting for the editor's last change, with what was confirmed.
 	pending_send: Option<Vec<String>>,
+	/// The window was closed while Send waited for the editor's text ([`Composer::close`]).
+	close_when_sent: bool,
 	/// The body the editor handed over while a send was on its way, written once Undo gives the draft back.
 	unwritten_body: Option<(String, String)>,
 	sending: Option<SendState>,
@@ -858,6 +865,7 @@ impl Composer {
 			confirmed: draft.confirmed.clone(),
 			asking: None,
 			pending_send: None,
+			close_when_sent: false,
 			unwritten_body: None,
 			sending: None,
 			send_generation: 0,
@@ -1027,7 +1035,7 @@ impl Composer {
 				self.written = Some(revision);
 				self.refused = None;
 				self.problem = None;
-				self.not_sent = None;
+				self.not_sent = self.not_sent.take().filter(|reason| uncertain(reason));
 			}
 			Written::Failed(error) => {
 				self.writing = self.writing.saturating_sub(1);
@@ -1172,6 +1180,7 @@ impl Composer {
 				Ok(()) => self.finish_send(cx),
 				Err(problem) => {
 					self.pending_send = None;
+					self.close_when_sent = false;
 					self.not_sent = Some(problem.into());
 					cx.notify();
 				}
@@ -1334,10 +1343,15 @@ impl Composer {
 			return;
 		}
 		self.pending_send = Some(self.confirmed.clone());
+		// On macOS the text is the editor's: sent only once it handed it over ([`Composer::flushed`]).
 		#[cfg(target_os = "macos")]
-		if self.flush(cx) {
-			return;
+		if !self.flush(cx) {
+			self.pending_send = None;
+			self.close_when_sent = false;
+			self.not_sent = Some(EDITOR_NOT_READY.into());
+			cx.notify();
 		}
+		#[cfg(not(target_os = "macos"))]
 		self.finish_send(cx);
 	}
 
@@ -1366,6 +1380,8 @@ impl Composer {
 	/// not queue leaves it open.
 	fn finish_send(&mut self, cx: &mut Context<Self>) {
 		let Some(confirmed) = self.pending_send.take() else { return };
+		// A close asked for while the editor handed its text over goes with the send: once it is queued.
+		let close_asked = std::mem::take(&mut self.close_when_sent);
 		let mut draft = self.current(cx);
 		draft.confirmed = confirmed.clone();
 		if let Some(hold) = send_hold(&draft, &self.offers) {
@@ -1380,7 +1396,7 @@ impl Composer {
 			cx.notify();
 			return;
 		}
-		self.sending = Some(SendState { generation, undoing: false, _close: None, close_asked: false });
+		self.sending = Some(SendState { generation, undoing: false, _close: None, close_asked });
 		self.problem = None;
 		self.not_sent = None;
 		cx.notify();
@@ -1428,6 +1444,12 @@ impl Composer {
 	/// Closes the window once the editor has handed its last change over (or after [`FLUSH_WAIT`]). Answers whether
 	/// the window may close now.
 	fn close(&mut self, cx: &mut Context<Self>) -> bool {
+		if self.pending_send.is_some() {
+			// Send waits for the editor's text: the window goes once the send is queued, and stays to say why when
+			// it is not.
+			self.close_when_sent = true;
+			return false;
+		}
 		if let Some(sending) = &mut self.sending {
 			if sending._close.is_none() {
 				// Not queued yet: the window goes once it is, and stays to say why when it cannot be.
@@ -1990,6 +2012,9 @@ mod tests {
 		assert_eq!(not_sent_on_open(&draft, false).as_deref(), Some("Refused"), "kept on this Mac across a restart");
 		assert_eq!(not_sent_text("Kite refused it."), "Not sent: Kite refused it.");
 		assert_eq!(not_sent_text(compose::send::DELIVERY_UNKNOWN), compose::send::DELIVERY_UNKNOWN, "no refusal");
+		// An edit answers a refusal, never the question whether a send went out.
+		assert!(uncertain(compose::send::PROBABLY_SENT) && uncertain(compose::send::MAY_NOT_HAVE_BEEN_SENT));
+		assert!(!uncertain("Kite refused it."));
 		assert_eq!(not_sent_text(compose::send::PROBABLY_SENT), compose::send::PROBABLY_SENT, "not \"Not sent\"");
 	}
 

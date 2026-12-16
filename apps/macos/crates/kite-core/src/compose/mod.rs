@@ -483,7 +483,7 @@ pub fn parse_address(entry: &str) -> Option<Address> {
 	let name = match entry.trim().rfind('<') {
 		Some(open) => {
 			let name = entry.trim()[..open].trim();
-			if has_unquoted_bracket(name) {
+			if name_is_malformed(name) {
 				return None;
 			}
 			unquote_name(name)
@@ -493,8 +493,9 @@ pub fn parse_address(entry: &str) -> Option<Address> {
 	Some(Address { name, email })
 }
 
-/// Whether a display name holds `<` or `>` outside a quoted part (where a backslash escapes the next character).
-fn has_unquoted_bracket(name: &str) -> bool {
+/// Whether a display name holds `<` or `>` outside a quoted part (where a backslash escapes the next character), or
+/// opens a quote it never closes (`"Sam <s@a.test>, Jo <j@b.test>` would otherwise read as Jo alone).
+fn name_is_malformed(name: &str) -> bool {
 	let mut quoted = false;
 	let mut characters = name.chars();
 	while let Some(character) = characters.next() {
@@ -507,7 +508,7 @@ fn has_unquoted_bracket(name: &str) -> bool {
 			_ => {}
 		}
 	}
-	false
+	quoted
 }
 
 /// A display name as written: one enclosing pair of quotes taken off and its escapes read, so a name ending in a
@@ -601,6 +602,7 @@ mod tests {
 	fn an_entry_with_two_addresses_is_not_an_address() {
 		assert_eq!(parse_address("Sam <sam@a.test> and Jo <jo@b.test>"), None);
 		assert_eq!(parse_address("Sam > Jo <jo@b.test>"), None);
+		assert_eq!(parse_address(r#""Sam <sam@a.test>, Jo <jo@b.test>"#), None, "a quote never closed");
 		assert_eq!(
 			parse_address(r#""Sam <boss>" <sam@a.test>"#),
 			Some(Address { name: "Sam <boss>".into(), email: "sam@a.test".into() })

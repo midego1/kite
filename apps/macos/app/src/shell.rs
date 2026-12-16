@@ -271,13 +271,17 @@ fn reseed_demo(folder: &std::path::Path) -> Result<(), String> {
 	kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|error| error.to_string())
 }
 
-/// What the sign-in screen says once a folder was kept for the sends its drafts held.
+/// What the sign-in screen says once a folder was kept for the sends its drafts held: some may have gone out, so
+/// none is called unsent.
 pub(crate) fn kept_text(count: usize) -> String {
-	let (messages, they) =
-		if count == 1 { ("1 message".to_string(), "it comes") } else { (format!("{count} messages"), "they come") };
+	let (messages, was, they) = if count == 1 {
+		("1 message".to_string(), "was", "It comes")
+	} else {
+		(format!("{count} messages"), "were", "They come")
+	};
 	format!(
-		"{messages} not sent yet {} kept on this Mac as drafts: {they} back when that account signs in again.",
-		if count == 1 { "was" } else { "were" }
+		"{messages} still being sent or checked {was} kept on this Mac. {they} back when that account signs in again, \
+		 to send again or to check whether it went out."
 	)
 }
 
@@ -972,6 +976,8 @@ impl Shell {
 			this.update_in(cx, |shell, window, cx| match dropped {
 				Ok(_) => shell.settle_held(window, cx),
 				Err(error) => {
+					// Nothing was taken back (one write): the choice is open again, so the engine no longer discards.
+					shell.end_discarding();
 					if let Some(held) = &mut shell.held {
 						held.note = Some(format!("The messages could not be discarded: {error}."));
 					}
@@ -1016,9 +1022,14 @@ impl Shell {
 								return false;
 							}
 							Err(error) => {
+								// Sends may be queued again from here on: this question is over (only OK is left),
+								// and Sign Out asks again with what is held then.
 								state.settling = false;
-								state.note =
-									Some(format!("The messages waiting to be sent could not be read: {error}."));
+								state.held = HeldSends::default();
+								state.note = Some(format!(
+									"The messages waiting to be sent could not be read: {error}. You are still signed \
+									 in; Sign Out again to try again."
+								));
 								shell.stop_signing_out(cx);
 							}
 						}
@@ -1041,6 +1052,16 @@ impl Shell {
 		self.held = None;
 		self.held_check = None;
 		cx.notify();
+	}
+
+	/// Discard is no longer chosen: the engine tries a send that never reached Kite again, as it does normally.
+	fn end_discarding(&mut self) {
+		let Some(held) = self.held.as_mut().filter(|held| held.discarding) else { return };
+		held.discarding = false;
+		if let Some(running) = &self.running {
+			let command = kite_core::compose::sync::discard_sends_command(false);
+			running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		}
 	}
 
 	/// Signing out stopped with the account still here: its composers may queue sends again, the engine no longer
@@ -2066,9 +2087,11 @@ mod tests {
 	fn a_kept_folder_is_said() {
 		assert_eq!(
 			kept_text(1),
-			"1 message not sent yet was kept on this Mac as drafts: it comes back when that account signs in again."
+			"1 message still being sent or checked was kept on this Mac. It comes back when that account signs in \
+			 again, to send again or to check whether it went out."
 		);
-		assert!(kept_text(2).starts_with("2 messages not sent yet were kept"));
+		assert!(kept_text(2).starts_with("2 messages still being sent or checked were kept"));
+		assert!(!kept_text(1).contains("not sent"), "a send that may have gone out is never called unsent");
 	}
 
 	#[test]

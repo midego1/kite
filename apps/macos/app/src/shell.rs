@@ -403,7 +403,6 @@ impl Shell {
 					database: first.database(),
 					drafts: first.directory().join("drafts.sqlite"),
 					commands: sender.clone(),
-					events: module_events.clone(),
 				}),
 				cx,
 			);
@@ -630,7 +629,6 @@ impl Shell {
 				database: account.database.clone(),
 				drafts: account.directory.join("drafts.sqlite"),
 				commands: account.sender(),
-				events: module_events.clone(),
 			}),
 			cx,
 		);
@@ -708,6 +706,10 @@ impl Shell {
 					self.count_modules(cx);
 				}
 				SyncEvent::DomainNotice(module, notice) => {
+					if module == kite_core::compose::NAME {
+						// For the composer of the draft it names, whichever engine it was opened under.
+						crate::composer::notice(&notice, cx);
+					}
 					if let Some(running) = &self.running {
 						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Notice(module, notice)));
 					}

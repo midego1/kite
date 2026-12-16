@@ -8,7 +8,11 @@
 //!   is opened again at the next start ([`reopen`]).
 //! - **Saving on Kite** is the sync task's (`kite_core::compose::sync`): each local write tells it, and it saves the
 //!   draft to the mailbox's Drafts a few seconds after the last change, and at once when the window closes. What it
-//!   reports (saved, refused, a reply all's Cc filled in) comes back as module notices.
+//!   reports (saved, refused, a reply all's Cc filled in) comes back as notices the shell hands to the composer of
+//!   that draft ([`notice`]). The writers tell the task through one line per account, which the next engine takes
+//!   over when the sync starts again, so a composer open across a restart keeps being saved.
+//! - **What the footer says** follows the writer's answers: "Saved on this Mac" once the row holds the change, and
+//!   a write, close or delete that failed keeps the window open and says why.
 //! - **Replies and forwards** start from the open conversation's last message, with the web's subject, recipients
 //!   and quote (`kite_core::compose::reply`).
 //!
@@ -17,6 +21,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -34,7 +39,6 @@ use kite_core::sync::SyncCommand;
 use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
 
-use crate::modules::{ModuleEvent, ModuleEvents};
 use crate::shell::{AppState, theme};
 use crate::text_field::{TextField, TextFieldEvent};
 
@@ -55,24 +59,73 @@ pub struct ComposeHost {
 	pub database: PathBuf,
 	/// The account's drafts (`drafts.sqlite`).
 	pub drafts: PathBuf,
+	/// The engine's commands (before it runs, the cache's channel to it).
 	pub commands: Sender<SyncCommand>,
-	pub events: Entity<ModuleEvents>,
+}
+
+/// Where the writers of an account's composers tell the sync task. One line for as long as the account is open: the
+/// engine started again (or after the cache) gives it its sender, and what could not be sent meanwhile (the engine
+/// had stopped) is held and sent on that one.
+#[derive(Clone)]
+struct Line(Arc<Mutex<LineState>>);
+
+struct LineState {
+	sender: Sender<SyncCommand>,
+	held: Vec<SyncCommand>,
+}
+
+impl Line {
+	fn new(sender: Sender<SyncCommand>) -> Line {
+		Line(Arc::new(Mutex::new(LineState { sender, held: Vec::new() })))
+	}
+
+	fn send(&self, command: SyncCommand) {
+		let mut line = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		if let Err(unsent) = line.sender.send(command) {
+			line.held.push(unsent.0);
+		}
+	}
+
+	fn rebind(&self, sender: Sender<SyncCommand>) {
+		let mut line = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		line.sender = sender;
+		for command in std::mem::take(&mut line.held) {
+			if let Err(unsent) = line.sender.send(command) {
+				line.held.push(unsent.0);
+			}
+		}
+	}
 }
 
 /// The running account's host and its open composers.
 #[derive(Default)]
 pub struct Composers {
 	host: Option<ComposeHost>,
+	line: Option<Line>,
 	open: Vec<WeakEntity<Composer>>,
 }
 
 impl gpui::Global for Composers {}
 
-/// Sets (or, with None, clears) the account composers write for. Clearing closes the open composers: their drafts
-/// stay in the account's folder (or go with it when the account is signed out).
+/// Sets (or, with None, clears) the account composers write for. The same account again (its engine started after
+/// the cache, or again after it stopped) keeps its composers and gives their line the new engine. Clearing, or
+/// another account, closes the open composers: their drafts stay in the account's folder (or go with it when the
+/// account is signed out).
 pub fn set_host(host: Option<ComposeHost>, cx: &mut App) {
-	let closing = if host.is_none() { open_composers(cx) } else { Vec::new() };
-	cx.default_global::<Composers>().host = host;
+	let current =
+		cx.try_global::<Composers>().and_then(|composers| composers.host.as_ref().map(|host| host.drafts.clone()));
+	let same = matches!((&host, &current), (Some(host), Some(drafts)) if host.drafts == *drafts);
+	let closing = if same { Vec::new() } else { open_composers(cx) };
+	let composers = cx.default_global::<Composers>();
+	composers.line = match (&host, composers.line.take()) {
+		(Some(host), Some(line)) if same => {
+			line.rebind(host.commands.clone());
+			Some(line)
+		}
+		(Some(host), _) => Some(Line::new(host.commands.clone())),
+		(None, _) => None,
+	};
+	composers.host = host;
 	for composer in closing {
 		let window = composer.update(cx, |composer, _| {
 			composer.closing = Closing::Done;
@@ -86,6 +139,20 @@ pub fn set_host(host: Option<ComposeHost>, cx: &mut App) {
 
 pub fn host(cx: &App) -> Option<ComposeHost> {
 	cx.try_global::<Composers>()?.host.clone()
+}
+
+fn line(cx: &App) -> Option<Line> {
+	cx.try_global::<Composers>()?.line.clone()
+}
+
+/// A notice of the sync task's compose work: for the composer of the draft it names, if one is open.
+pub fn notice(notice: &serde_json::Value, cx: &mut App) {
+	let Some(id) = notice.get("draft").and_then(serde_json::Value::as_str) else { return };
+	for composer in open_composers(cx) {
+		if composer.read(cx).draft_id() == id {
+			composer.update(cx, |composer, cx| composer.on_notice(notice, cx));
+		}
+	}
 }
 
 /// The composers on screen, oldest first: a composer whose window was removed is not, even while something still
@@ -117,7 +184,7 @@ pub enum Start {
 /// (PLAN.md 4.1: 100 ms to a window ready to type in); writing the draft is the writer task's.
 pub fn open(start: Start, cx: &mut App) {
 	let started = Instant::now();
-	let Some(host) = host(cx) else { return };
+	let (Some(host), Some(line)) = (host(cx), line(cx)) else { return };
 	let kept = matches!(start, Start::Kept(_));
 	let draft = match prepare(&host, start) {
 		Ok(Some(draft)) => draft,
@@ -139,7 +206,7 @@ pub fn open(start: Start, cx: &mut App) {
 			}),
 			..Default::default()
 		},
-		|window, cx| cx.new(|cx| Composer::new(host, draft, kept, started, window, cx)),
+		|window, cx| cx.new(|cx| Composer::new(&host, line, draft, kept, started, window, cx)),
 	);
 	match opened {
 		Ok(handle) => {
@@ -203,6 +270,10 @@ fn prepare(host: &ComposeHost, start: Start) -> Result<Option<Draft>, String> {
 			else {
 				return Ok(None);
 			};
+			if parent.pending {
+				// Its quote would be empty: the command waits for the body (`commands::answered`).
+				return Err("the message's body is not downloaded yet".into());
+			}
 			let own = reply::own_addresses(&cache.conn).map_err(|error| error.to_string())?;
 			Ok(Some(reply::start(kind, &parent, &own, &mailbox, &address, now_ms)))
 		}
@@ -220,21 +291,36 @@ enum Write {
 	Open(Box<Draft>, bool),
 	/// The fields as they are now.
 	Fields(Fields),
-	/// The window closed.
+	/// The window closes.
 	Close,
 	/// Delete the draft, here and on Kite.
 	Discard,
 }
 
-/// The draft's writer: one row, written in order off the UI thread. Each change written tells the sync task; a close
-/// or a delete asks it to act at once. Ends when the composer is gone and everything it asked for is written.
-fn writer(host: &ComposeHost, id: String, cx: &mut App) -> mpsc::UnboundedSender<Write> {
+/// What the writer did, told back to its composer in order.
+#[derive(Debug)]
+enum Written {
+	/// The change is in the draft's row, which has this revision now.
+	Fields(i64),
+	/// The change could not be written: it goes with the next one, and is tried again before the window closes.
+	Failed(String),
+	/// The last change is in the row and the window may close (else why not: it stays open).
+	Closed(Result<(), String>),
+	/// Deleted here (else why not: the window stays open).
+	Discarded(Result<(), String>),
+}
+
+/// The draft's writer: one row, written in order off the UI thread, each write answered. Each change written tells
+/// the sync task; a close or a delete asks it to act at once. Ends when the composer is gone and everything it asked
+/// for is written; a writer that could not open the drafts ends at once, which closes its answers.
+fn writer(
+	path: PathBuf,
+	line: Line,
+	id: String,
+	cx: &mut App,
+) -> (mpsc::UnboundedSender<Write>, mpsc::UnboundedReceiver<Written>) {
 	let (sender, mut writes) = mpsc::unbounded::<Write>();
-	let path = host.drafts.clone();
-	let commands = host.commands.clone();
-	let tell = move |command: serde_json::Value| {
-		let _ = commands.send(SyncCommand::Domain { domain: compose::NAME, command });
-	};
+	let (answers, answered) = mpsc::unbounded::<Written>();
 	cx.background_executor()
 		.spawn(async move {
 			let store = match DraftStore::open(&path) {
@@ -244,58 +330,127 @@ fn writer(host: &ComposeHost, id: String, cx: &mut App) -> mpsc::UnboundedSender
 					return;
 				}
 			};
+			let mut row = Row { store, line, id, unopened: None, since: Fields::default(), unwritten: None };
 			while let Some(write) = writes.next().await {
-				let now_ms = kite_core::dates::now() * 1000;
-				let outcome = match write {
-					Write::Open(draft, kept) => (|| {
-						if !kept {
-							store.insert(&draft, None)?;
-						}
-						store.set_open(&id, true)?;
-						if draft.parent_id.is_some() && !draft.resolved {
-							// A reply reads its parent's headers at once, before its Cc is changed by hand.
-							tell(compose::sync::now(&id));
-						}
-						Ok(())
-					})(),
-					Write::Fields(fields) => store.write(&id, &fields, now_ms).map(|written| {
-						if written.is_some_and(|draft| draft.unsaved()) {
-							tell(compose::sync::changed(&id));
-						}
-					}),
-					Write::Close => (|| {
-						store.set_open(&id, false)?;
-						let empty = store.get(&id)?.is_some_and(|draft| draft.is_empty() && draft.server_id.is_none());
-						if empty && store.replaces(&id)?.is_none() {
-							store.discard(&id, now_ms)?;
-						}
-						tell(compose::sync::now(&id));
-						Ok(())
-					})(),
-					Write::Discard => store.discard(&id, now_ms).map(|waits| {
-						if waits {
-							tell(compose::sync::now(&id));
-						}
-					}),
-				};
-				if let Err(error) = outcome {
-					eprintln!("[kite] the draft could not be written: {error}");
+				if let Some(answer) = row.apply(write) {
+					if let Written::Failed(error) | Written::Closed(Err(error)) | Written::Discarded(Err(error)) =
+						&answer
+					{
+						eprintln!("[kite] the draft could not be written: {error}");
+					}
+					let _ = answers.unbounded_send(answer);
 				}
 			}
 		})
 		.detach();
-	sender
+	(sender, answered)
 }
 
-/// How the draft stands, as the composer's footer says it.
-#[derive(Clone, Debug, PartialEq)]
-enum Status {
-	/// Nothing written yet.
-	New,
-	/// Written on this Mac, not yet saved to Kite.
-	Local,
-	Saved,
-	Refused(String),
+/// One composer's draft row, as its writer keeps it.
+struct Row {
+	store: DraftStore,
+	line: Line,
+	id: String,
+	/// The row is not opened yet (its first write failed): it is, before the next change. With whether it was kept
+	/// here (then it is only marked open).
+	unopened: Option<(Box<Draft>, bool)>,
+	/// The fields as the row last took them from this composer: only what changed since is written, so what the
+	/// sync task filled in meanwhile (a reply all's Cc) is never written back over.
+	since: Fields,
+	/// A change that could not be written yet.
+	unwritten: Option<Fields>,
+}
+
+impl Row {
+	fn tell(&self, command: serde_json::Value) {
+		self.line.send(SyncCommand::Domain { domain: compose::NAME, command });
+	}
+
+	fn apply(&mut self, write: Write) -> Option<Written> {
+		let now_ms = kite_core::dates::now() * 1000;
+		match write {
+			Write::Open(draft, kept) => {
+				self.since = draft.fields();
+				let opened = if kept { Ok(()) } else { self.store.insert(&draft, None) }
+					.and_then(|()| self.store.set_open(&self.id, true));
+				match opened {
+					Ok(()) => {
+						if draft.parent_id.is_some() && !draft.resolved {
+							// A reply reads its parent's headers at once, before its Cc is changed by hand.
+							self.tell(compose::sync::now(&self.id));
+						}
+						None
+					}
+					Err(error) => {
+						self.unopened = Some((draft, kept));
+						Some(Written::Failed(error.to_string()))
+					}
+				}
+			}
+			Write::Fields(fields) => Some(match self.write(fields, now_ms) {
+				Ok(revision) => Written::Fields(revision),
+				Err(error) => Written::Failed(error),
+			}),
+			Write::Close => {
+				let closed = match self.unwritten.take() {
+					Some(fields) => self.write(fields, now_ms).map(|_| ()),
+					None => Ok(()),
+				}
+				.and_then(|()| self.close(now_ms).map_err(|error| error.to_string()));
+				if closed.is_ok() {
+					self.tell(compose::sync::now(&self.id));
+				}
+				Some(Written::Closed(closed))
+			}
+			Write::Discard => Some(Written::Discarded(match self.store.discard(&self.id, now_ms) {
+				Ok(waits) => {
+					if waits {
+						self.tell(compose::sync::now(&self.id));
+					}
+					Ok(())
+				}
+				Err(error) => Err(error.to_string()),
+			})),
+		}
+	}
+
+	/// Writes what changed; answers the row's revision.
+	fn write(&mut self, fields: Fields, now_ms: i64) -> Result<i64, String> {
+		if let Some((draft, kept)) = self.unopened.take()
+			&& let Err(error) = if kept { Ok(()) } else { self.store.insert(&draft, None) }
+				.and_then(|()| self.store.set_open(&self.id, true))
+		{
+			self.unopened = Some((draft, kept));
+			self.unwritten = Some(fields);
+			return Err(error.to_string());
+		}
+		match self.store.write_changes(&self.id, &self.since, &fields, now_ms) {
+			Ok(Some(written)) => {
+				if written.unsaved() {
+					self.tell(compose::sync::changed(&self.id));
+				}
+				self.since = fields;
+				self.unwritten = None;
+				Ok(written.revision)
+			}
+			Ok(None) => Err("the draft is no longer on this Mac".into()),
+			Err(error) => {
+				self.unwritten = Some(fields);
+				Err(error.to_string())
+			}
+		}
+	}
+
+	/// The window closed: not shown any more, and a draft with nothing in it (never saved, taking nothing over) is
+	/// deleted.
+	fn close(&self, now_ms: i64) -> kite_core::compose::store::Result<()> {
+		self.store.set_open(&self.id, false)?;
+		let empty = self.store.get(&self.id)?.is_some_and(|draft| draft.is_empty() && draft.server_id.is_none());
+		if empty && self.store.replaces(&self.id)?.is_none() {
+			self.store.discard(&self.id, now_ms)?;
+		}
+		Ok(())
+	}
 }
 
 /// Where closing is.
@@ -304,6 +459,8 @@ enum Closing {
 	Open,
 	/// Waiting for the editor's last change (at most [`FLUSH_WAIT`]).
 	Flushing,
+	/// Waiting for the writer to answer the close or the delete.
+	Writing,
 	Done,
 }
 
@@ -323,7 +480,18 @@ pub struct Composer {
 	link: Option<Entity<TextField>>,
 	show_copies: bool,
 	writes: mpsc::UnboundedSender<Write>,
-	status: Status,
+	/// Changes sent to the writer and not yet answered.
+	writing: usize,
+	/// The row's revision after the composer's last change written (None: none this session).
+	written: Option<i64>,
+	/// The newest revision Kite holds, as the sync task last said.
+	saved: Option<i64>,
+	/// Why Kite refused the draft (its last answer).
+	refused: Option<String>,
+	/// What went wrong on this Mac (a write, close or delete), said as it is.
+	problem: Option<String>,
+	/// The writer ended (the drafts could not be opened): nothing more is written.
+	writer_gone: bool,
 	closing: Closing,
 	/// When the window was asked for, until the editor can be typed in (`composer_open`).
 	opened_at: Option<Instant>,
@@ -337,15 +505,25 @@ pub struct Composer {
 
 impl Composer {
 	fn new(
-		host: ComposeHost,
+		host: &ComposeHost,
+		line: Line,
 		draft: Draft,
 		kept: bool,
 		started: Instant,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> Composer {
-		let writes = writer(&host, draft.id.clone(), cx);
+		let (writes, mut answers) = writer(host.drafts.clone(), line, draft.id.clone(), cx);
 		let _ = writes.unbounded_send(Write::Open(Box::new(draft.clone()), kept));
+		cx.spawn(async move |this, cx| {
+			while let Some(answer) = answers.next().await {
+				if this.update(cx, |composer, cx| composer.on_written(answer, cx)).is_err() {
+					return;
+				}
+			}
+			this.update(cx, |composer, cx| composer.writer_ended(cx)).ok();
+		})
+		.detach();
 		let field = |label: &str, placeholder: &str, value: &str, cx: &mut Context<Self>| {
 			let (label, placeholder, value) = (label.to_string(), placeholder.to_string(), value.to_string());
 			cx.new(move |cx| {
@@ -366,20 +544,12 @@ impl Composer {
 				}
 			}));
 		}
-		let id = draft.id.clone();
-		subscriptions.push(cx.subscribe(&host.events, move |composer: &mut Composer, _, event: &ModuleEvent, cx| {
-			if let ModuleEvent::Notice(compose::NAME, notice) = event
-				&& notice.get("draft").and_then(serde_json::Value::as_str) == Some(id.as_str())
-			{
-				composer.on_notice(notice, cx);
-			}
-		}));
 		let this = cx.entity().downgrade();
 		window.on_window_should_close(cx, move |_, cx| {
 			this.update(cx, |composer, cx| composer.close(cx)).unwrap_or(true)
 		});
 		let show_copies = !draft.cc.is_empty() || !draft.bcc.is_empty();
-		let status = if draft.server_id.is_some() && !draft.unsaved() { Status::Saved } else { Status::New };
+		let saved = (draft.server_id.is_some() && !draft.unsaved()).then_some(draft.revision);
 		let mut composer = Composer {
 			focus: cx.focus_handle(),
 			window: Some(window.window_handle()),
@@ -390,7 +560,12 @@ impl Composer {
 			link: None,
 			show_copies,
 			writes,
-			status,
+			writing: 0,
+			written: None,
+			saved,
+			refused: None,
+			problem: None,
+			writer_gone: false,
 			closing: Closing::Open,
 			opened_at: Some(started),
 			ready: false,
@@ -447,7 +622,7 @@ impl Composer {
 			Ok(editor) => self.editor = Some(editor),
 			Err(error) => {
 				eprintln!("[kite] the composer's editor could not be made: {error}");
-				self.status = Status::Refused("The message editor could not be made.".into());
+				self.problem = Some("The message editor could not be made.".into());
 			}
 		}
 	}
@@ -501,13 +676,56 @@ impl Composer {
 			fields.html = html;
 			fields.text = text;
 		}
-		if self.draft.apply(&fields) {
-			// The store raises the revision with each change it writes, in the same order.
-			self.draft.revision += 1;
-			let _ = self.writes.unbounded_send(Write::Fields(fields));
-			self.status = Status::Local;
-			cx.notify();
+		if self.draft.apply(&fields) && !self.writer_gone && self.writes.unbounded_send(Write::Fields(fields)).is_ok() {
+			// What the footer says waits for the writer's answer.
+			self.writing += 1;
 		}
+	}
+
+	/// The writer answered.
+	fn on_written(&mut self, answer: Written, cx: &mut Context<Self>) {
+		match answer {
+			Written::Fields(revision) => {
+				self.writing = self.writing.saturating_sub(1);
+				self.written = Some(revision);
+				self.refused = None;
+				self.problem = None;
+			}
+			Written::Failed(error) => {
+				self.writing = self.writing.saturating_sub(1);
+				self.problem = Some(format!("Not saved on this Mac: {error}"));
+			}
+			Written::Closed(Ok(())) | Written::Discarded(Ok(())) => {
+				self.closing = Closing::Done;
+				self.remove_window(cx);
+			}
+			Written::Closed(Err(error)) => {
+				// The window stays, with the text, and closing tries again.
+				self.closing = Closing::Open;
+				self.problem = Some(format!("Not saved on this Mac: {error}"));
+			}
+			Written::Discarded(Err(error)) => {
+				self.closing = Closing::Open;
+				self.problem = Some(format!("Not deleted: {error}"));
+			}
+		}
+		cx.notify();
+	}
+
+	/// The writer is gone (the drafts could not be opened): said, and a close waiting for it closes.
+	fn writer_ended(&mut self, cx: &mut Context<Self>) {
+		self.writer_gone = true;
+		match self.closing {
+			Closing::Writing => {
+				self.closing = Closing::Done;
+				self.remove_window(cx);
+			}
+			Closing::Done => {}
+			Closing::Open | Closing::Flushing => {
+				self.problem = Some("Not saved on this Mac: the drafts could not be opened.".into());
+			}
+		}
+		cx.notify();
 	}
 
 	#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the editor exists only on macOS"))]
@@ -544,18 +762,22 @@ impl Composer {
 
 	fn on_notice(&mut self, notice: &serde_json::Value, cx: &mut Context<Self>) {
 		if let Some(error) = notice.get("error").and_then(serde_json::Value::as_str) {
-			self.status = Status::Refused(error.to_string());
+			self.refused = Some(error.to_string());
 		} else if let Some(revision) = notice.get("saved").and_then(serde_json::Value::as_i64) {
-			// Saved, unless something was written since (its save is on its way).
-			if revision >= self.draft.revision {
-				self.status = Status::Saved;
-			}
+			// The row as it was when the save started is on Kite; a change written since stays "Saved on this Mac"
+			// until its own save (the sync task saves it next).
+			self.refused = None;
+			self.saved = Some(revision);
 		} else if let Some(cc) = notice.get("cc").and_then(serde_json::Value::as_str) {
-			// A reply all's Cc, read from the message answered: shown, and kept by the next write.
-			self.draft.cc = cc.to_string();
-			let cc = cc.to_string();
-			self.cc.update(cx, |field, cx| field.set_text(&cc, cx));
-			self.show_copies = true;
+			// A reply all's Cc, read from the message answered: shown only while the field still has the Cc the
+			// composer opened with (the row took it on the same condition). The row has it already.
+			let opened = notice.get("opened").and_then(serde_json::Value::as_str).unwrap_or_default();
+			if self.cc.read(cx).text() == opened && self.draft.cc == opened {
+				self.draft.cc = cc.to_string();
+				let cc = cc.to_string();
+				self.cc.update(cx, |field, cx| field.set_text(&cc, cx));
+				self.show_copies = true;
+			}
 		}
 		cx.notify();
 	}
@@ -602,7 +824,7 @@ impl Composer {
 	fn close(&mut self, cx: &mut Context<Self>) -> bool {
 		match self.closing {
 			Closing::Done => true,
-			Closing::Flushing => false,
+			Closing::Flushing | Closing::Writing => false,
 			Closing::Open => {
 				self.closing = Closing::Flushing;
 				#[cfg(target_os = "macos")]
@@ -623,20 +845,33 @@ impl Composer {
 		}
 	}
 
+	/// The editor's last change is in (or the wait is over): the writer closes the row, and the window closes once
+	/// it answered.
 	fn finish_close(&mut self, cx: &mut Context<Self>) {
-		if self.closing == Closing::Done {
+		if self.closing != Closing::Flushing {
 			return;
 		}
-		self.closing = Closing::Done;
-		let _ = self.writes.unbounded_send(Write::Close);
-		self.remove_window(cx);
+		self.ask_writer(Write::Close, cx);
 	}
 
-	/// Deletes the draft (here, and on Kite once the sync task gets to it) and closes the window.
+	/// Deletes the draft (here, and on Kite once the sync task gets to it) and closes the window once the writer
+	/// answered.
 	fn discard(&mut self, cx: &mut Context<Self>) {
-		self.closing = Closing::Done;
-		let _ = self.writes.unbounded_send(Write::Discard);
-		self.remove_window(cx);
+		if matches!(self.closing, Closing::Writing | Closing::Done) {
+			return;
+		}
+		self.ask_writer(Write::Discard, cx);
+	}
+
+	/// A close or delete: the window waits for the writer's answer; with no writer to answer it closes now.
+	fn ask_writer(&mut self, write: Write, cx: &mut Context<Self>) {
+		if self.writer_gone || self.writes.unbounded_send(write).is_err() {
+			self.closing = Closing::Done;
+			self.remove_window(cx);
+		} else {
+			self.closing = Closing::Writing;
+			cx.notify();
+		}
 	}
 
 	fn remove_window(&mut self, cx: &mut Context<Self>) {
@@ -647,13 +882,23 @@ impl Composer {
 		}
 	}
 
-	fn status_text(&self) -> String {
-		match &self.status {
-			Status::New => String::new(),
-			Status::Local => "Saved on this Mac".into(),
-			Status::Saved => "Saved to Drafts".into(),
-			Status::Refused(reason) => format!("Not saved to Drafts: {reason}"),
+	/// What the footer says, and whether it is a warning.
+	fn status(&self) -> (String, bool) {
+		if let Some(problem) = &self.problem {
+			return (problem.clone(), true);
 		}
+		if let Some(reason) = &self.refused {
+			return (format!("Not saved to Drafts: {reason}"), true);
+		}
+		let on_kite = self.saved.is_some_and(|saved| self.writing == 0 && self.written.is_none_or(|row| saved >= row));
+		let text = if on_kite {
+			"Saved to Drafts"
+		} else if self.written.is_some() {
+			"Saved on this Mac"
+		} else {
+			""
+		};
+		(text.into(), false)
 	}
 }
 
@@ -747,6 +992,7 @@ impl Render for Composer {
 		};
 		#[cfg(not(target_os = "macos"))]
 		let body = div().flex_1().text_color(p.ink_2).child("The message body is written in the Mac app's editor.");
+		let (status, warning) = self.status();
 		let footer = div()
 			.flex()
 			.items_center()
@@ -757,8 +1003,8 @@ impl Render for Composer {
 					.role(Role::Status)
 					.flex_1()
 					.text_size(px(12.))
-					.text_color(if matches!(self.status, Status::Refused(_)) { p.warn } else { p.ink_2 })
-					.child(SharedString::from(self.status_text())),
+					.text_color(if warning { p.warn } else { p.ink_2 })
+					.child(SharedString::from(status)),
 			)
 			.child(
 				kit::glass_button(&theme, "composer-delete", "Delete Draft", ButtonKind::Plain)
@@ -875,5 +1121,32 @@ mod web {
 			// SAFETY: main thread (the composer is only updated there).
 			unsafe { self.editor.type_keys(text) }
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::mpsc::channel;
+
+	use super::*;
+
+	fn changed(id: &str) -> SyncCommand {
+		SyncCommand::Domain { domain: compose::NAME, command: compose::sync::changed(id) }
+	}
+
+	/// The engine stops under an open composer: what its writer tells meanwhile is held, and the next engine gets it
+	/// with what follows, on the same line.
+	#[test]
+	fn a_line_hands_what_it_holds_to_the_next_engine() {
+		let (first, stopped) = channel();
+		let line = Line::new(first);
+		line.send(changed("a"));
+		assert_eq!(stopped.try_iter().collect::<Vec<_>>(), [changed("a")]);
+		drop(stopped);
+		line.send(changed("b"));
+		let (next, engine) = channel();
+		line.clone().rebind(next);
+		line.send(changed("c"));
+		assert_eq!(engine.try_iter().collect::<Vec<_>>(), [changed("b"), changed("c")]);
 	}
 }

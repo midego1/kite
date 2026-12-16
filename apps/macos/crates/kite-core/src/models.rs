@@ -133,7 +133,8 @@ pub struct ConversationRow {
 }
 
 /// One message of an open thread, with its stored body (sanitized HTML as Kite stores it, or plain text).
-/// `body_fetched` is false while the sync engine has not fetched the body yet (`text` is then the preview).
+/// `body_fetched` is false while the sync engine has not fetched the body yet (`text` is then the preview); a body
+/// Kite could not give (too large) counts as fetched, and keeps the preview.
 #[derive(Clone, Debug)]
 pub struct MessageDetail {
 	/// The local key (`message.key`).

@@ -148,6 +148,26 @@ pub struct Fields {
 	pub text: String,
 }
 
+impl Fields {
+	/// These fields (a draft's row as it is now) with what `new` changed from `since`: a field `new` left as it was
+	/// keeps the row's value, which may have been filled in meanwhile. The body's HTML and text go together.
+	pub fn with_changes(&self, since: &Fields, new: &Fields) -> Fields {
+		let pick = |now: &String, was: &String, new: &String| if new == was { now.clone() } else { new.clone() };
+		let body_changed = new.html != since.html || new.text != since.text;
+		let (html, text) =
+			if body_changed { (new.html.clone(), new.text.clone()) } else { (self.html.clone(), self.text.clone()) };
+		Fields {
+			from: pick(&self.from, &since.from, &new.from),
+			to: pick(&self.to, &since.to, &new.to),
+			cc: pick(&self.cc, &since.cc, &new.cc),
+			bcc: pick(&self.bcc, &since.bcc, &new.bcc),
+			subject: pick(&self.subject, &since.subject, &new.subject),
+			html,
+			text,
+		}
+	}
+}
+
 impl Draft {
 	pub fn fields(&self) -> Fields {
 		Fields {

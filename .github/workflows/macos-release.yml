@@ -97,7 +97,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       # Whatever the environment's branch rules say: a signed build is only ever made of a commit that is on main, so a
-      # tag pushed by mistake on a commit that never went through a pull request is refused before anything is signed,
+      # tag pushed by mistake on a commit that main does not contain is refused before anything is signed,
       # and a Beta is only ever made from main itself. The script fetches main itself and compares full ref names only
       # (a tag named origin/main fools a short name). These catch mistakes; the tag ruleset and the environments'
       # reviewers are the security boundary.

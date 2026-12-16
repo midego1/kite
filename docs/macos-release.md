@@ -19,7 +19,7 @@ runner's temporary folder that the job removes at its end.
   image, signs, notarises and staples that too, and keeps it as the run's artifact `kite-macos`. Before anything is
   built the job checks that the commit is on `main` (`apps/macos/scripts/on-main.sh`, which fetches `main` itself and
   compares full ref names, so a tag or branch named `origin/main` cannot stand in for it), whatever the environment's
-  rules say, so a tag put by mistake on a commit that never went through a pull request is refused. It then publishes
+  rules say, so a tag put by mistake on a commit that `main` does not contain is refused. It then publishes
   the build as the Stable update (`scripts/publish-update.sh`, below) and keeps the version's section of
   `apps/macos/CHANGELOG.md` (`scripts/release-notes.mjs`) as the artifact `kite-macos-notes`. A second job, which
   holds no secret and checks out no code (only its `GITHUB_TOKEN` may write releases), makes the GitHub release "Kite

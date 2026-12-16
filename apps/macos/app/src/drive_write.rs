@@ -800,8 +800,8 @@ impl DriveView {
 		self.open_share(item, false, window, cx);
 	}
 
-	/// "Copy Link": the item's public link on the clipboard, made first (for a week, or the most the install allows)
-	/// when it has none that can be said again.
+	/// "Copy Link": the item's live public link on the clipboard; with none that can be said again, the share sheet
+	/// asks for Create Link and copies the link it makes (a public link is never made without being asked).
 	pub fn copy_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(item) = self.chosen_item(cx) else { return };
 		self.open_share(item, true, window, cx);

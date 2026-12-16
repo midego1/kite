@@ -1,11 +1,13 @@
 //! Drive's "Share…" and "Copy Link" (PLAN.md 7.4, D2), exactly as the web allows them (`drive-share-dialog.tsx`):
 //!
 //! - **People.** Who has the item, and the accounts it can be shared with (`GET …/shares`). The owner gives view or
-//!   edit and takes any share back; an editor gives and takes back view only.
+//!   edit and takes any share back; an editor gives and takes back view only. A share goes to an address: a name
+//!   typed stands for one only when exactly one account has it, and every share shows its address.
 //! - **Public links.** The owner's only: the live links with when they end, a new one for 1 day up to the most the
 //!   install allows (a week unless it allows less; none when an admin turned links off), with a password if wanted.
 //!   A link's address is shown when it is made and whenever the server can say it again; Copy puts it on the
-//!   clipboard. Revoke ends it.
+//!   clipboard. Revoke ends it. A link is made only by Create Link: "Copy Link" copies a live one, and with none it
+//!   asks for Create Link (the new link is then copied).
 //!
 //! Nothing here is shown before the server said it: sharing is not undone with ⌘Z but here, by taking it back.
 
@@ -16,7 +18,7 @@ use gpui::{
 };
 use kite_core::calendar::{Zone, layout};
 use kite_core::drive::Item;
-use kite_core::drive::api::{Allowed, ApiError, DriveApi, Link, Links, Share, Sharing};
+use kite_core::drive::api::{Allowed, ApiError, Candidate, DriveApi, Link, Links, Share, Sharing};
 use kite_glass::kit::{self, ButtonKind};
 
 use crate::drive_view::write::{WriteError, refusal_text, request};
@@ -42,7 +44,7 @@ pub struct ShareSheet {
 	item: Item,
 	allowed: Allowed,
 	focus: FocusHandle,
-	/// Opened by "Copy Link": copies a link once the links are read (making one when none can be said again).
+	/// Opened by "Copy Link": copies a live link once the links are read, else the one Create Link makes.
 	copy: bool,
 	sharing: Option<Sharing>,
 	links: Option<Links>,
@@ -104,12 +106,12 @@ impl ShareSheet {
 			_tasks: Vec::new(),
 			_subscriptions: subscriptions,
 		};
-		sheet.read(cx);
+		sheet.read(window, cx);
 		sheet
 	}
 
 	/// Reads who has the item and its links.
-	fn read(&mut self, cx: &mut Context<Self>) {
+	fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let (id, links) = (self.item.id.clone(), self.allowed.links);
 		let answer = request(
 			self.api.clone(),
@@ -118,9 +120,9 @@ impl ShareSheet {
 			},
 			cx,
 		);
-		self._tasks.push(cx.spawn(async move |this, cx| {
+		self._tasks.push(cx.spawn_in(window, async move |this, cx| {
 			let result = answer.await.unwrap_or(Err(ApiError::Server(0)));
-			this.update(cx, |sheet, cx| {
+			this.update_in(cx, |sheet, window, cx| {
 				match result {
 					Ok((sharing, links)) => {
 						if let Some(links) = &links {
@@ -130,7 +132,7 @@ impl ShareSheet {
 						sheet.sharing = Some(sharing);
 						sheet.links = links;
 						if sheet.copy {
-							sheet.copy_any(cx);
+							sheet.copy_any(window, cx);
 						}
 					}
 					Err(error) => sheet.fail(error, cx),
@@ -184,12 +186,15 @@ impl ShareSheet {
 		if email.is_empty() {
 			return;
 		}
-		// A name typed: the candidate it names.
-		let email = self
-			.sharing
-			.as_ref()
-			.and_then(|sharing| sharing.candidates.iter().find(|candidate| candidate.name.eq_ignore_ascii_case(&email)))
-			.map_or(email, |candidate| candidate.email.clone());
+		let candidates = self.sharing.as_ref().map_or(&[][..], |sharing| &sharing.candidates[..]);
+		let email = match recipient(&email, candidates) {
+			Ok(email) => email,
+			Err(problem) => {
+				self.problem = Some(problem);
+				cx.notify();
+				return;
+			}
+		};
 		let (id, role) = (self.item.id.clone(), self.role);
 		self.email.update(cx, |field, cx| field.set_text("", cx));
 		self.shares(move |api| api.share(&id, &email, role), cx);
@@ -261,20 +266,25 @@ impl ShareSheet {
 		cx.notify();
 	}
 
-	/// "Copy Link": a live link whose address the server says, else a new one for a week.
-	fn copy_any(&mut self, cx: &mut Context<Self>) {
+	/// "Copy Link": a live link whose address the server says; with none, the sheet asks for Create Link (as the
+	/// web, which makes a public link only when asked), and the link it makes is copied.
+	fn copy_any(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(links) = &self.links else { return };
-		if let Some(link) = links.links.iter().find(|link| link.active && link.url.is_some()).cloned() {
-			self.copy_link(&link, cx);
-			return;
+		match copy_plan(links) {
+			CopyPlan::Copy(link) => self.copy_link(&link, cx),
+			CopyPlan::Off => {
+				self.copy = false;
+				self.problem = Some("Public links are turned off on this Kite.".into());
+			}
+			CopyPlan::Ask => {
+				self.problem = Some(format!(
+					"{} has no link to copy. Choose how long a new one works, then Create Link to make and copy it.",
+					self.item.name
+				));
+				let field = self.days.read(cx).focus_handle(cx);
+				window.focus(&field, cx);
+			}
 		}
-		if links.max_days <= 0 {
-			self.copy = false;
-			self.problem = Some("Public links are turned off on this Kite.".into());
-			return;
-		}
-		let days = links.max_days.min(LINK_DAYS);
-		self.create(days, String::new(), cx);
 	}
 
 	fn copy_link(&mut self, link: &Link, cx: &mut Context<Self>) {
@@ -324,6 +334,45 @@ impl ShareSheet {
 	}
 }
 
+/// What "Copy Link" does with an item's links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CopyPlan {
+	/// Copy this live link.
+	Copy(Link),
+	/// None can be said again: ask for Create Link.
+	Ask,
+	/// An admin turned links off.
+	Off,
+}
+
+fn copy_plan(links: &Links) -> CopyPlan {
+	if let Some(link) = links.links.iter().find(|link| link.active && link.url.is_some()) {
+		CopyPlan::Copy(link.clone())
+	} else if links.max_days <= 0 {
+		CopyPlan::Off
+	} else {
+		CopyPlan::Ask
+	}
+}
+
+/// The address a share goes to: an address as typed, a name only when exactly one account has it.
+fn recipient(typed: &str, candidates: &[Candidate]) -> Result<String, String> {
+	if typed.contains('@') {
+		return Ok(typed.to_string());
+	}
+	let mut named = candidates.iter().filter(|candidate| candidate.name.eq_ignore_ascii_case(typed));
+	match (named.next(), named.next()) {
+		(Some(one), None) => Ok(one.email.clone()),
+		(Some(_), Some(_)) => Err(format!("More than one person is called {typed}. Type the address.")),
+		(None, _) => Err(format!("No one called {typed} has Drive here. Type the address.")),
+	}
+}
+
+/// A share's row: the name with the address, or the address alone.
+fn share_label(share: &Share) -> String {
+	if share.name.is_empty() { share.email.clone() } else { format!("{} ({})", share.name, share.email) }
+}
+
 fn date_text(ms: i64) -> String {
 	layout::date_of(Zone::system(), ms).format("%-d %b %Y").to_string()
 }
@@ -359,7 +408,7 @@ impl Render for ShareSheet {
 					body = body.child(small("Only you have it.".into()));
 				}
 				for (index, share) in sharing.shares.iter().enumerate() {
-					let who = if share.name.is_empty() { share.email.clone() } else { share.name.clone() };
+					let who = share_label(share);
 					let other = if share.role == "edit" { "view" } else { "edit" };
 					let (changed, removed) = (share.clone(), share.clone());
 					body = body.child(
@@ -566,5 +615,66 @@ impl Render for ShareSheet {
 						.on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Close))),
 				),
 			)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn person(name: &str, email: &str) -> Candidate {
+		Candidate { id: email.into(), name: name.into(), email: email.into() }
+	}
+
+	fn link(id: &str, url: Option<&str>, active: bool) -> Link {
+		Link {
+			id: id.into(),
+			url: url.map(String::from),
+			has_password: false,
+			expires_at: None,
+			revoked: !active,
+			downloads: 0,
+			active,
+		}
+	}
+
+	#[test]
+	fn a_name_shares_only_when_one_person_has_it() {
+		let people =
+			[person("Sam Lee", "sam@one.test"), person("Sam Lee", "sam@two.test"), person("Ada", "ada@x.test")];
+		assert_eq!(recipient("ada", &people), Ok("ada@x.test".into()));
+		assert_eq!(recipient("sam@two.test", &people), Ok("sam@two.test".into()));
+		assert_eq!(
+			recipient("Sam Lee", &people),
+			Err("More than one person is called Sam Lee. Type the address.".into())
+		);
+		assert_eq!(recipient("Bo", &people), Err("No one called Bo has Drive here. Type the address.".into()));
+	}
+
+	#[test]
+	fn every_share_shows_its_address() {
+		let share = |name: &str| Share {
+			id: "s".into(),
+			user_id: "u".into(),
+			name: name.into(),
+			email: "sam@one.test".into(),
+			role: "view".into(),
+		};
+		assert_eq!(share_label(&share("Sam Lee")), "Sam Lee (sam@one.test)");
+		assert_eq!(share_label(&share("")), "sam@one.test");
+	}
+
+	#[test]
+	fn copy_link_never_makes_a_link_itself() {
+		let live = link("l2", Some("https://kite.test/d/abc"), true);
+		let links = Links { links: vec![link("l1", None, true), live.clone()], max_days: 7 };
+		assert_eq!(copy_plan(&links), CopyPlan::Copy(live));
+		// A live link the server cannot say again, or a revoked one, is not copied, and none is made: Create Link asks.
+		let unsaid = Links {
+			links: vec![link("l1", None, true), link("l3", Some("https://kite.test/d/x"), false)],
+			max_days: 7,
+		};
+		assert_eq!(copy_plan(&unsaid), CopyPlan::Ask);
+		assert_eq!(copy_plan(&Links { links: Vec::new(), max_days: 0 }), CopyPlan::Off);
 	}
 }

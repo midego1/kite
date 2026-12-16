@@ -227,8 +227,10 @@ Provider). The rail lists it while the account's JMAP session names it in `urn:k
   each item allows follows the web (`Allowed`): editors rename, move within the owner's folders, trash and share view
   only; restore, delete forever, edit shares and public links are the owner's.
 - **Sharing** (`app/src/drive_share.rs`): the web's dialog: people by address with view or edit (an editor gives view
-  only), their roles changed or taken back, and public links with an expiry (at most what the server allows, none
-  when it turned links off) and an optional password; Copy Link copies the active link or makes a 7-day one.
+  only; a typed name stands for an address only when exactly one account has it, and each share shows its address),
+  their roles changed or taken back, and public links with an expiry (at most what the server allows, none when it
+  turned links off) and an optional password, made only by Create Link; Copy Link copies the active link, and with
+  none it asks for Create Link and copies the new one.
 - **Uploads** (`kite_core::drive::upload`, `app/src/drive_uploads.rs`): files and folders dropped from Finder (onto
   the list, a folder row or a crumb) or chosen with Upload Files… become rows of `drive_transfer` (migration 7) in
   the account's cache, uploaded by an engine on its own thread, two parts at a time, each streamed from the file as

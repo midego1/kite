@@ -21,6 +21,9 @@ use crate::shell::AppState;
 #[derive(Default)]
 pub struct DriveUploads {
 	uploader: Option<Arc<Uploader>>,
+	/// Drive's requests for this account, while its uploader runs (a sign-in with `drive:write`): what Save to Drive
+	/// picks its folder with.
+	api: Option<DriveApi>,
 	/// As of the engine's last word.
 	pub snapshot: Snapshot,
 	/// Why Kite cannot be reached now (the sync engine's status), or None.
@@ -32,6 +35,11 @@ impl Global for DriveUploads {}
 /// The account's uploader, while it runs.
 pub fn uploader(cx: &App) -> Option<Arc<Uploader>> {
 	cx.try_global::<DriveUploads>()?.uploader.clone()
+}
+
+/// Drive's requests, while the account may write to Drive (its uploader runs).
+pub fn api(cx: &App) -> Option<DriveApi> {
+	cx.try_global::<DriveUploads>()?.api.clone()
 }
 
 /// Why Drive's writes wait for a connection, or None.
@@ -47,6 +55,7 @@ pub fn take(cx: &mut App) -> Option<Arc<Uploader>> {
 	uploads.uploader.as_ref()?;
 	let uploads = cx.global_mut::<DriveUploads>();
 	uploads.snapshot = Snapshot::default();
+	uploads.api = None;
 	uploads.uploader.take()
 }
 
@@ -83,7 +92,7 @@ pub fn run(host: &ModuleHost, cx: &mut App) -> Task<()> {
 		transport: cx.global::<AppState>().transport.clone(),
 	};
 	let previous = take(cx);
-	let (database, host) = (host.database.clone(), host.clone());
+	let (database, host, requests) = (host.database.clone(), host.clone(), api.clone());
 	cx.spawn(async move |cx: &mut AsyncApp| {
 		let (sender, mut events) = futures::channel::mpsc::unbounded();
 		let started = cx
@@ -108,6 +117,7 @@ pub fn run(host: &ModuleHost, cx: &mut App) -> Task<()> {
 			let uploads = cx.default_global::<DriveUploads>();
 			uploads.snapshot = uploader.snapshot();
 			uploads.uploader = Some(uploader.clone());
+			uploads.api = Some(requests);
 		});
 		// The global holds the uploader; this task only listens. Several words at once are one redraw.
 		drop(uploader);

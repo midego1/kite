@@ -279,7 +279,7 @@ fn path_id(id: &str) -> String {
 	url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
 }
 
-fn item_of(answer: &Value) -> Result<Item, ApiError> {
+pub(crate) fn item_of(answer: &Value) -> Result<Item, ApiError> {
 	Item::from_server(&answer["item"])
 		.ok_or_else(|| ApiError::MaybeSent(HttpError::Body("no item in the answer".into())))
 }
@@ -304,11 +304,14 @@ impl DriveApi {
 
 	/// One request to a Drive route, with the token (renewed once when refused).
 	pub fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+		judge(&self.answer(method, path, body)?)
+	}
+
+	/// The server's answer itself, for a caller that reads more of a refusal than [`judge`] keeps.
+	pub(crate) fn answer(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response, ApiError> {
 		let url = self.url(path);
-		let response =
-			send_authorized(&*self.transport, &*self.credentials, &|| Request::json(method, url.clone(), body))
-				.map_err(ApiError::of_jmap)?;
-		judge(&response)
+		send_authorized(&*self.transport, &*self.credentials, &|| Request::json(method, url.clone(), body))
+			.map_err(ApiError::of_jmap)
 	}
 
 	/// A request that is the same when done twice: sent once more when its answer was lost.

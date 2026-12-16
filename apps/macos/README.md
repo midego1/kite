@@ -269,20 +269,45 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   checked first, and one that comes back to wait because it never reached Kite is taken back too), and a send that
   comes back meanwhile stops the sign-out with its window open; drafts Discard took back then come back to their
   windows. While it asks and waits no composer can queue a send (Send says why), so nothing is deleted unasked; when
-  the sign-in ends meanwhile, the question goes and the drafts stay for the account's return.
-- **Nothing else deletes held sends.** An account's folder (or the demo's) is only deleted through
-  `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled.
-  The waiting sends become drafts again, so they never leave by themselves, and one already out is checked when that
-  account signs in again. This covers signing in as someone else after a sign-in ended (the account replaced loses its
-  sign-in, but its folder stays and the new mailbox says so), signing out of the demo and making the demo again (around
-  its drafts), and Sign Out itself should a send appear after it asked. Only **Sign Out Anyway**, offered when the
-  drafts cannot be read, deletes the folder regardless. A test fails on any new code that deletes files without being
-  reviewed for this (`every_deletion_of_files_is_reviewed_for_unsent_mail`).
+  the sign-in ends meanwhile, the question goes and the drafts stay for the account's return. The drafts Discard took
+  back are deleted with the folder even when Kite never had them (`signin::Drafts::Keep` names them), while another
+  draft not saved yet still keeps it.
+- **Nothing else deletes held sends or unsaved drafts.** An account's folder (or the demo's) is only deleted through
+  `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled or
+  a draft whose latest version (its attachments included) Kite does not have yet. The waiting sends become drafts
+  again, so they never leave by themselves; one already out is checked, and an unsaved draft saved, when that account
+  signs in again. This covers signing in as someone else after a sign-in ended (the account replaced loses its
+  sign-in, but its folder stays and the new mailbox says so, as it says a removal that failed), signing out of the
+  demo and making the demo again (around its drafts), and Sign Out itself should a send appear after it asked. Only
+  **Sign Out Anyway**, offered when the drafts cannot be read, deletes the folder regardless. A test fails on any new
+  code that deletes files, or SQL that deletes the drafts' rows, without being reviewed for this
+  (`every_deletion_of_files_is_reviewed_for_unsent_mail`; it reads each file without its `#[cfg(test)]` items,
+  wherever they are).
+- **After a quit**, the sends this Mac still held go (or are checked) at the next start without a window of their own,
+  and the mailbox says so once (PLAN.md 2.4). The compose task says which it holds on its first step, before it can
+  send any, and the app leaves out those its own composers sent since it started.
 - **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
   in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
   the draft again with the address named.
 
-Attachments come next (phase 4c).
+- **Attachments** (Attach…, `⇧⌘A`, or files dropped on the window outside the text; `kite_core::compose::attachments`)
+  are kept with the draft in `drafts.sqlite`, bytes and all, so they survive a quit or a crash like the text. Kite's
+  limits are checked before a file is read (each read stops a byte past one file's limit, so a file that grew meanwhile
+  is never read whole), and again by the drafts' store against the files the draft holds, in the write that adds
+  them (so two attaches started together cannot pass them between them), in the web composer's words: the count and the bytes a send accepts
+  (`urn:kite:app` → `compose.maxAttachments`, `maxAttachmentBytes`; 10 and 25 MB before Kite says) and one upload's
+  size (`maxSizeUpload`, 10 MiB). A kind of file the web warns about before opening (a program, macros, a disk image, a
+  web page, an archive; the rules of `drive::risk`, ported from `src/lib/email/attachment-risk.ts`) carries that
+  warning on its chip. The compose task uploads each file once (`/jmap/upload`, through the transport's uploads as
+  Drive's parts go, so a large file on a slow link is not cut off by an ordinary request's minute) and every save
+  names the blob it got;
+  a save also asks which files the new copy holds, and when Kite no longer has an upload the save does not count, the
+  composer says so and the next save uploads the file again. An upload whose answer was lost is made again (Kite keeps
+  the first one unused). A forward carries the original's files on, as the web does: they are read from Kite with
+  the forwarded message's headers (each download stops at the size one file may be, whatever Kite listed), kept with
+  the draft once, and any that would not fit (beside files the person added meanwhile too) or that Kite no longer has
+  are named in the composer. While a file is being read, Send waits (it says so) and a close waits for it. JMAP's `maxSizeAttachmentsPerEmail` (20 MiB)
+  is not used: Kite does not enforce it, and its send limit is the administrator's (`maxAttachmentBytes`).
 
 ### Modules
 
@@ -541,8 +566,8 @@ Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the 
 `KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
 `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
 into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
-palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys, holds a send and gives it back on
-Undo, and keeps its draft; exits with the result).
+palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys, keeps an attached file, holds a send
+and gives it back on Undo, and keeps its draft; exits with the result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,
@@ -562,8 +587,14 @@ back, 16 ms at p95; the view does not wait for it). The two writes, `delta_apply
 run in rounds spread over the run (20 and 40 samples a round), and their budgets look at the median of the rounds'
 p95s: a CI runner's disk stalls now and then for a stretch, long enough to cover several samples taken back to back,
 which used to fail the gate one run in five without anything being slower. A stall now decides one round at most,
-while a real slowdown moves every round. When a round is over its budget, the run prints its slowest samples with
-their detail (`write_ms` tells a stalled disk from a slow layout). `calendar_remote_change` runs in one process and cannot miss its budget: it
+while a real slowdown moves every round. `calendar_delta_apply` also records how long each sample waited (`wait_ms`:
+the time its thread did not run, on the disk or for a CPU; all of its work is on that thread), and its budget holds
+the work, the time less that wait, to 20 ms, and the whole time to 40 ms: GitHub's Linux runners stalled a few of its
+commits for 30 to 250 ms in about one run in four (round p95s of 20 to 32 ms, while the median sample took 9 ms, the
+same 200 events), and a change that makes many of its writes wait still fails. Its
+work is held to the same 20 ms as before, and no other budget changed. When a round is over its budget, the run prints
+its slowest samples with their detail (`write_ms` and `wait_ms` tell a stalled disk from a slow layout).
+`calendar_remote_change` runs in one process and cannot miss its budget: it
 measures the app's part only, and the real path's network, server and realtime hub are not measured. Nor can
 `mail_new_message` (new mail reaching the screen, 2 s, PLAN.md 4.1): the hub's `new_message` word handed to the sync
 engine, which reads the change log with the message from an in-process server, writes it to a copy of the seeded cache

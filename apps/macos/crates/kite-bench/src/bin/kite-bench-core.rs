@@ -27,8 +27,10 @@
 //! every other connection's page cache, which would make the next read a cold one), at least [`ROUND_GAP`] apart.
 //! Their budgets look at the median of the rounds' p95s (`results::summarize`): a busy runner's disk stalls for a
 //! stretch, which covers several samples taken back to back, so it decides one round at most, while a real slowdown
-//! moves every round. When a round is over its budget, its slowest samples are printed with their detail
-//! (`write_ms` tells a stalled disk from a slow layout).
+//! moves every round. The calendar writes also record how long each sample waited (`wait_ms`, from the thread's CPU
+//! time), and their budget holds the work apart from the whole time (`results::WAIT_ALLOWANCE`). When a round is over
+//! its budget, its slowest samples are printed with their detail (`write_ms` and `wait_ms` tell a stalled disk from a
+//! slow layout).
 //!
 //! Then Drive (PLAN.md 7.6), on the seeded folder of 10,000 items: read from the cache as the view reads it
 //! with what sorting needs (`drive_read`, information), and sorted by each column both ways (`drive_sort`); then
@@ -526,6 +528,7 @@ fn calendar_round(
 			rows.iter().filter(|row| moved.iter().any(|m| m["id"] == row["id"])).cloned().collect();
 		for (batch, label) in [(&moved, "changed"), (&back, "restored")] {
 			let span = Span::begin();
+			let cpu = kite_core::timing::thread_cpu_ms();
 			let transaction = writer.conn.unchecked_transaction().expect("transaction");
 			let written = calendar::sync::apply_changes(&transaction, batch, &[]).expect("apply");
 			transaction.commit().expect("commit");
@@ -533,13 +536,16 @@ fn calendar_round(
 			// The UI's part: the view is told and lays its week out from the cache again.
 			let shown = show_week(writer, zone, today);
 			let elapsed = span.elapsed_ms();
+			// What of it this thread did not run (all of the work is on it): waiting on the disk or for a CPU. The
+			// budget holds the rest, the work (`results::summarize`).
+			let wait_ms = (elapsed - (kite_core::timing::thread_cpu_ms() - cpu)).max(0.0);
 			writer.checkpoint().expect("checkpoint");
 			log.record(
 				Metric::CalendarDeltaApply,
 				elapsed,
 				&format!(
 					"kind=headless;round={round};events={};written={written};step={label};write_ms={write_ms:.1};\
-					 occurrences={shown}",
+					 wait_ms={wait_ms:.1};occurrences={shown}",
 					batch.len()
 				),
 			);

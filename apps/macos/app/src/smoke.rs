@@ -14,8 +14,8 @@
 //! 9. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
 //!    then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that);
 //! 10. `compose`: New Message opens a composer whose editor (macOS: the WKWebView) takes keys typed as a keyboard
-//!     types them, the text reaches the draft kept on this Mac, closing keeps it there, and a reply starts with
-//!     "Re:" and the quote and is gone again after Delete Draft.
+//!     types them, the text reaches the draft kept on this Mac, a file attached is kept with it, closing keeps it
+//!     there, and a reply starts with "Re:" and the quote and is gone again after Delete Draft.
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
@@ -249,6 +249,32 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 		})
 		.await?;
 	}
+	// A file attached is kept with the draft on this Mac, bytes and all.
+	let path = cx
+		.update(|_, cx| crate::composer::host(cx).map(|host| host.drafts.with_file_name("smoke-attachment.txt")))
+		.ok()
+		.flatten()
+		.ok_or("no composer host")?;
+	std::fs::write(&path, b"Attached by the smoke run").map_err(|e| e.to_string())?;
+	cx.update(|_, cx| composer.update(cx, |composer, cx| composer.attach_paths(vec![path.clone()], cx)))
+		.map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "the file showing on the draft", |_, _, cx| {
+		(composer.read(cx).attachment_names() == ["smoke-attachment.txt"]).then_some(())
+	})
+	.await?;
+	let kept_file = cx
+		.update(|_, cx| crate::composer::host(cx).map(|host| host.drafts))
+		.ok()
+		.flatten()
+		.and_then(|drafts| kite_core::compose::store::DraftStore::open(&drafts).ok())
+		.and_then(|store| {
+			let file = store.attachments(&id).ok()?.into_iter().next()?;
+			store.attachment_content(&file.id).ok()?
+		});
+	std::fs::remove_file(&path).ok();
+	if kept_file.as_deref() != Some(&b"Attached by the smoke run"[..]) {
+		return Err("the attached file is not kept with the draft".into());
+	}
 	// Send holds the message for the undo delay, and Undo gives it back to be written (no server here: it would wait).
 	cx.update(|_, cx| {
 		composer.update(cx, |composer, cx| {
@@ -340,7 +366,7 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 		return Err("Delete Draft left the reply on this Mac".into());
 	}
 	Ok(format!(
-		"a composer opened in {open_ms:.0} ms{}, held a send and gave it back on Undo, kept its draft on this Mac when \
+		"a composer opened in {open_ms:.0} ms{}, kept an attached file, held a send and gave it back on Undo, kept its draft on this Mac when \
 		 closed; a reply quoted \"{subject}\" and was deleted",
 		if typed.is_empty() { "" } else { ", took typed keys" }
 	))

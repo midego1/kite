@@ -26,6 +26,7 @@
 //!
 //! Attachments come with phase 4c.
 
+pub mod attachments;
 pub mod editor;
 pub mod reply;
 pub mod send;

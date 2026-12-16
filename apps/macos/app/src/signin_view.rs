@@ -25,8 +25,9 @@ use crate::text_field::{TextField, TextFieldEvent};
 
 /// What the screen tells the shell.
 pub enum SignInEvent {
-	/// Signed in; with how many sends not settled the account it replaced held, when its folder was kept for them.
-	SignedIn(SignedIn, Option<usize>),
+	/// Signed in; with what to say about the account it replaced, when its folder was kept (for sends not settled or
+	/// drafts not saved on Kite) or could not be removed.
+	SignedIn(SignedIn, Option<String>),
 	/// "Look around first": the invented demo mailbox.
 	Demo,
 }
@@ -152,15 +153,19 @@ impl SignInView {
 					save_accounts(&accounts).map_err(|error| format!("The account could not be saved: {error}"))?;
 					// One account at a time: whoever was signed in before leaves nothing behind on this Mac, but for a
 					// folder whose drafts still hold sends, kept for when that account signs in again.
-					let mut kept = None;
+					let mut kept = 0;
+					let mut failed = Vec::new();
 					for replaced in &finished.replaced {
 						match signin::forget(transport.clone(), secrets.clone(), replaced) {
-							Ok(signin::Folder::Kept(count)) => *kept.get_or_insert(0) += count,
+							Ok(signin::Folder::Kept(count)) => kept += count,
 							Ok(signin::Folder::Removed) => {}
-							Err(error) => eprintln!("[kite] the previous account was not fully removed: {error}"),
+							Err(error) => {
+								eprintln!("[kite] the previous account was not fully removed: {error}");
+								failed.push(error.to_string());
+							}
 						}
 					}
-					Ok::<_, String>((finished.signed_in, kept))
+					Ok::<_, String>((finished.signed_in, replaced_notice(kept, &failed)))
 				})
 				.await;
 			this.update(cx, |this, cx| match finished {
@@ -253,5 +258,39 @@ impl Render for SignInView {
 						),
 				),
 		)
+	}
+}
+
+/// What the new account's mail says about the accounts its sign-in replaced: the messages kept for them, and a
+/// removal that failed, with what failed (drafts that could not be read keep the whole folder: nothing is deleted on
+/// a guess). None when each went without a trace.
+fn replaced_notice(kept: usize, failed: &[String]) -> Option<String> {
+	let mut parts = Vec::new();
+	if kept > 0 {
+		parts.push(crate::shell::kept_text(kept));
+	}
+	if let Some(error) = failed.first() {
+		parts.push(format!("The account signed in before was not fully removed from this Mac: {error}."));
+	}
+	(!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::replaced_notice;
+
+	/// A replacing sign-in says what it kept and what it could not remove, never only in a log.
+	#[test]
+	fn a_replaced_account_is_said() {
+		assert_eq!(replaced_notice(0, &[]), None);
+		assert!(replaced_notice(2, &[]).unwrap().starts_with("2 messages still being sent"));
+		let failed =
+			replaced_notice(0, &["the account's mail on this Mac could not be deleted: unreadable".into()]).unwrap();
+		assert_eq!(
+			failed,
+			"The account signed in before was not fully removed from this Mac: the account's mail on this Mac could \
+			 not be deleted: unreadable."
+		);
+		assert!(replaced_notice(1, &["x".into()]).unwrap().contains("1 message still being sent"));
 	}
 }

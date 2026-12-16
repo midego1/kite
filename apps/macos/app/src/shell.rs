@@ -229,21 +229,21 @@ struct Forget {
 	record: AccountRecord,
 	source: Source,
 	directory: std::path::PathBuf,
-	/// The person chose to delete the drafts whatever they hold (they could not be read): else a folder whose drafts
-	/// still hold sends is kept ([`signin::remove_folder`]).
-	anyway: bool,
+	/// What becomes of the drafts: kept while they hold sends ([`signin::remove_folder`]) but for those the person
+	/// discarded, or deleted whatever they hold when they could not be read and the person chose so.
+	drafts: signin::Drafts,
 }
 
 impl Forget {
 	/// Runs off the UI thread. Each step can run again after a failure.
 	fn run(&self, platform: Arc<dyn kite_mac::Platform>) -> Result<signin::Folder, String> {
 		match &self.source {
-			Source::Demo => forget_demo(&self.directory, self.anyway),
+			Source::Demo => forget_demo(&self.directory, &self.drafts),
 			Source::Server(signed_in) => {
 				let mut accounts = load_accounts();
 				let secrets = KeychainSecrets(platform);
 				let save = |list: &[AccountRecord]| save_accounts(list);
-				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &save, self.anyway)
+				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &save, &self.drafts)
 					.map_err(|error| error.to_string())
 			}
 		}
@@ -251,18 +251,17 @@ impl Forget {
 }
 
 /// Signing out of the demo: its folder goes as an account's does, kept while its drafts hold sends.
-fn forget_demo(directory: &std::path::Path, anyway: bool) -> Result<signin::Folder, String> {
-	let removed = if anyway {
-		signin::remove_folder_anyway(directory).map(|()| signin::Folder::Removed)
-	} else {
-		signin::remove_folder(directory)
+fn forget_demo(directory: &std::path::Path, drafts: &signin::Drafts) -> Result<signin::Folder, String> {
+	let removed = match drafts {
+		signin::Drafts::DeleteAll => signin::remove_folder_anyway(directory).map(|()| signin::Folder::Removed),
+		signin::Drafts::Keep(discarded) => signin::remove_folder(directory, discarded),
 	};
 	removed.map_err(|error| format!("the demo mailbox could not be deleted: {error}"))
 }
 
 /// Makes the demo mailbox at `folder` afresh, around the drafts of one kept for the sends they held.
 fn reseed_demo(folder: &std::path::Path) -> Result<(), String> {
-	match signin::remove_folder(folder).map_err(|error| error.to_string())? {
+	match signin::remove_folder(folder, &[]).map_err(|error| error.to_string())? {
 		signin::Folder::Removed => {}
 		signin::Folder::Kept(_) => signin::clear_but_drafts(folder).map_err(|error| error.to_string())?,
 	}
@@ -271,8 +270,8 @@ fn reseed_demo(folder: &std::path::Path) -> Result<(), String> {
 	kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|error| error.to_string())
 }
 
-/// What the sign-in screen says once a folder was kept for the sends its drafts held: some may have gone out, so
-/// none is called unsent.
+/// What the sign-in screen says once a folder was kept for the sends its drafts held, or drafts Kite does not have
+/// yet: a send may have gone out, so none is called unsent.
 pub(crate) fn kept_text(count: usize) -> String {
 	let (messages, was, they) = if count == 1 {
 		("1 message".to_string(), "was", "It comes")
@@ -280,8 +279,8 @@ pub(crate) fn kept_text(count: usize) -> String {
 		(format!("{count} messages"), "were", "They come")
 	};
 	format!(
-		"{messages} still being sent or checked {was} kept on this Mac. {they} back when that account signs in again, \
-		 to send again or to check whether it went out."
+		"{messages} still being sent, checked or saved to Kite {was} kept on this Mac. {they} back when that account \
+		 signs in again."
 	)
 }
 
@@ -821,6 +820,12 @@ impl Shell {
 				}
 				SyncEvent::DomainNotice(module, notice) => {
 					if module == kite_core::compose::NAME {
+						// The sends held when the app last quit, said once as the sync task starts.
+						if let Some(text) = crate::composer::held_at_start(&notice, cx)
+							&& let Some(mail) = &self.mail
+						{
+							mail.update(cx, |mail, cx| mail.tell(&text, cx));
+						}
 						// For the composer of the draft it names, whichever engine it was opened under.
 						crate::composer::notice(&notice, cx);
 					}
@@ -922,7 +927,7 @@ impl Shell {
 				})
 				.await;
 			this.update_in(cx, |shell, window, cx| match held {
-				Ok(held) if held.is_empty() => shell.sign_out_now(false, window, cx),
+				Ok(held) if held.is_empty() => shell.sign_out_now(signin::Drafts::keep(), window, cx),
 				Ok(held) => {
 					let ids = held.waiting.iter().chain(&held.unsettled).cloned().collect();
 					shell.held = Some(HeldAtSignOut { held, ids, settling: false, discarding: false, note: None });
@@ -999,8 +1004,9 @@ impl Shell {
 		let discarding = held.discarding;
 		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
 			loop {
-				let (path, ids) = (path.clone(), ids.clone());
-				let read = cx.background_executor().spawn(async move { look_at_held(&path, &ids, discarding) }).await;
+				let (path, looked) = (path.clone(), ids.clone());
+				let read =
+					cx.background_executor().spawn(async move { look_at_held(&path, &looked, discarding) }).await;
 				let done = this
 					.update_in(cx, |shell, window, cx| {
 						let Some(state) = &mut shell.held else { return true };
@@ -1012,8 +1018,10 @@ impl Shell {
 								shell.stop_signing_out(cx);
 							}
 							Ok((held, _)) if held.is_empty() => {
+								// Discard chose these sends' fate: they go with the drafts, never kept as unsaved.
+								let discarded = if discarding { ids.clone() } else { Vec::new() };
 								shell.held = None;
-								shell.sign_out_now(false, window, cx);
+								shell.sign_out_now(signin::Drafts::Keep(discarded), window, cx);
 								return true;
 							}
 							Ok((held, _)) => {
@@ -1099,13 +1107,13 @@ impl Shell {
 	fn sign_out_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		self.held = None;
 		self.held_check = None;
-		self.sign_out_now(true, window, cx);
+		self.sign_out_now(signin::Drafts::DeleteAll, window, cx);
 	}
 
 	/// Signs out: the engine stops, then the account leaves the list and its sign-in and local data are deleted (but
-	/// for a folder whose drafts still hold sends, unless `anyway`: [`Forget::anyway`]). The sign-in screen comes once
+	/// for a folder whose drafts still hold sends, as `drafts` says: [`Forget::drafts`]). The sign-in screen comes once
 	/// that is done; until then (and when a step fails) the window says so.
-	fn sign_out_now(&mut self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
+	fn sign_out_now(&mut self, drafts: signin::Drafts, window: &mut Window, cx: &mut Context<Self>) {
 		if self.signing_out.is_some() {
 			return;
 		}
@@ -1126,7 +1134,7 @@ impl Shell {
 					account.stop()
 				})
 				.await;
-			let forget = Arc::new(Forget { record, source, directory, anyway });
+			let forget = Arc::new(Forget { record, source, directory, drafts });
 			this.update_in(cx, |shell, window, cx| shell.forget(forget, window, cx)).ok();
 		}));
 		cx.notify();
@@ -1232,9 +1240,9 @@ impl Shell {
 					let signed_in = signed_in.clone();
 					let directory = signed_in.record.directory();
 					shell.start(signed_in.record.clone(), Source::Server(signed_in), directory, window, cx);
-					// The account replaced kept its folder for the sends it held: said once the new mail shows.
-					if let (Some(kept), Some(mail)) = (kept, &shell.mail) {
-						let text = kept_text(*kept);
+					// What became of the account replaced (kept for what it held, or not removed): said once the new mail
+					// shows.
+					if let (Some(text), Some(mail)) = (kept.clone(), &shell.mail) {
 						mail.update(cx, |mail, cx| mail.tell(&text, cx));
 					}
 				}
@@ -2012,18 +2020,22 @@ mod tests {
 	#[test]
 	fn signing_out_of_the_demo_keeps_held_sends() {
 		let (directory, _) = demo_with_a_send("demo-sign-out");
-		assert_eq!(forget_demo(&directory, false).unwrap(), signin::Folder::Kept(1));
+		assert_eq!(forget_demo(&directory, &signin::Drafts::keep()).unwrap(), signin::Folder::Kept(1));
 		assert!(directory.exists());
 		let (other, _) = demo_with_a_send("demo-anyway");
-		assert_eq!(forget_demo(&other, true).unwrap(), signin::Folder::Removed);
+		assert_eq!(forget_demo(&other, &signin::Drafts::DeleteAll).unwrap(), signin::Folder::Removed);
 		assert!(!other.exists());
-		assert_eq!(forget_demo(&directory, false).unwrap(), signin::Folder::Removed, "drafts only: it goes");
+		assert_eq!(
+			forget_demo(&directory, &signin::Drafts::keep()).unwrap(),
+			signin::Folder::Removed,
+			"drafts only: it goes"
+		);
 		assert!(!directory.exists());
 	}
 
 	/// Every file that deletes files or folders outside its tests, with why it never takes unsent mail with it. A new
 	/// one fails here until it is reviewed: an account's folder (or the demo's) goes only through
-	/// `signin::remove_folder`, which keeps it while its drafts hold sends.
+	/// `signin::remove_folder`, which keeps it while its drafts hold sends or writing Kite does not have yet.
 	const DELETES: &[(&str, &str)] = &[
 		("crates/kite-core/src/signin.rs", "the held-send check itself, and the deletion a person chose after it"),
 		("crates/kite-core/src/store.rs", "the mail cache's own database file, which holds no drafts"),
@@ -2037,6 +2049,107 @@ mod tests {
 		("crates/kite-bench/src/bin/kite-bench-core.rs", "a benchmark's outbox"),
 		("crates/kite-bench/src/bin/kite-report.rs", "a benchmark's log"),
 	];
+
+	/// Every file whose SQL deletes rows of a draft or its files (`draft` and `attachment`, the drafts' tables), with
+	/// why none is mail the person still needs.
+	const ROW_DELETES: &[(&str, &str)] = &[
+		(
+			"crates/kite-core/src/compose/store.rs",
+			"a draft forgotten once it was sent or its copies on Kite are gone, Delete Draft of one never on Kite, and \
+			 a file the person took off",
+		),
+		("crates/kite-core/src/sync/apply.rs", "a message's attachment list in the mail cache, not a draft's files"),
+	];
+
+	/// The calls that delete files, and the SQL that deletes the drafts' rows.
+	const FILE_CALLS: &[&str] = &["remove_dir_all(", "remove_file(", "remove_database("];
+	const ROW_SQL: &[&str] =
+		&["delete from draft", "delete from attachment", "drop table draft", "drop table attachment", "drop table if"];
+
+	/// The source without its `#[cfg(test)]` items (a test module or a test helper, wherever it is in the file), so
+	/// what follows one is still read.
+	fn without_tests(text: &str) -> String {
+		let mut code = String::with_capacity(text.len());
+		let mut rest = text;
+		while let Some(at) = rest.find("#[cfg(test)]") {
+			code.push_str(&rest[..at]);
+			rest = skip_item(&rest[at + "#[cfg(test)]".len()..]);
+		}
+		code.push_str(rest);
+		code
+	}
+
+	/// What follows the item at the start of `text`: up to its `;`, or its block's closing brace (strings, raw
+	/// strings and character literals skipped, so a brace in one does not count).
+	fn skip_item(text: &str) -> &str {
+		let mut depth = 0usize;
+		let mut chars = text.char_indices();
+		while let Some((index, character)) = chars.next() {
+			match character {
+				// A raw string (`r"…"`, `r#"…"#`): to the quote followed by as many hashes.
+				'r' if !text[..index].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+					&& text[index + 1..].trim_start_matches('#').starts_with('"') =>
+				{
+					let hashes = text[index + 1..].len() - text[index + 1..].trim_start_matches('#').len();
+					let body = index + 2 + hashes;
+					let end = format!("\"{}", "#".repeat(hashes));
+					let Some(close) = text[body..].find(&end) else { return "" };
+					let resume = body + close + end.len();
+					while chars.next().is_some_and(|(at, _)| at + 1 < resume) {}
+				}
+				'"' => {
+					while let Some((_, inner)) = chars.next() {
+						match inner {
+							'\\' => {
+								chars.next();
+							}
+							'"' => break,
+							_ => {}
+						}
+					}
+				}
+				'\'' => {
+					// A character literal ('{', '\\'', '\\u{2028}'), not a lifetime ('a): to its closing quote.
+					let after = &text[index + 1..];
+					// An escape's closing quote comes after the escaped character, which may be a quote itself.
+					let length = match after.strip_prefix('\\') {
+						Some(escape) => escape.get(1..).and_then(|rest| rest.find('\'')).map(|at| at + 3),
+						None => after
+							.chars()
+							.next()
+							.map(char::len_utf8)
+							.filter(|width| after[*width..].starts_with('\''))
+							.map(|width| width + 1),
+					};
+					if let Some(length) = length {
+						let resume = index + 1 + length;
+						while chars.next().is_some_and(|(at, _)| at + 1 < resume) {}
+					}
+				}
+				';' if depth == 0 => return &text[index + 1..],
+				'{' => depth += 1,
+				'}' => {
+					depth = depth.saturating_sub(1);
+					if depth == 0 {
+						return &text[index + 1..];
+					}
+				}
+				_ => {}
+			}
+		}
+		""
+	}
+
+	#[test]
+	fn test_items_are_left_out_wherever_they_are() {
+		let text = "fn a() {}\n#[cfg(test)]\nfn helper() { let x = \"}\"; let c = '{'; let q = '\\''; let u = '\\u{7d}'; let \
+		            r = r#\"}\"#; }\nfn b<'a>(x: &'a str) { remove_file(p); }\n\
+		            #[cfg(test)]\nmod tests { fn t() { remove_dir_all(q); } }\n#[cfg(test)]\nuse x::y;\nfn c() {}";
+		let code = without_tests(text);
+		assert!(code.contains("remove_file(p)"), "a delete after a test helper is read: {code}");
+		assert!(!code.contains("remove_dir_all") && !code.contains("helper") && !code.contains("x::y"), "{code}");
+		assert!(code.contains("fn c()"));
+	}
 
 	#[test]
 	fn every_deletion_of_files_is_reviewed_for_unsent_mail() {
@@ -2065,21 +2178,36 @@ mod tests {
 		let mut reviewed = Vec::new();
 		for path in found {
 			let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+			// Test modules of their own (`sync_tests.rs`), included under `#[cfg(test)]`.
 			if name.ends_with("tests.rs") {
 				continue;
 			}
-			let text = std::fs::read_to_string(&path).unwrap();
-			let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-			let deletes =
-				["remove_dir_all(", "remove_file(", "remove_database("].iter().any(|call| code.contains(call));
-			if deletes && DELETES.iter().any(|(file, _)| *file == name) {
-				reviewed.push(name);
-			} else if deletes {
-				unreviewed.push(name);
+			let code = without_tests(&std::fs::read_to_string(&path).unwrap());
+			// Every test left out, none of the code after one: a test module read to its end and no further.
+			assert!(
+				!code.contains("#[test]"),
+				"{name}: a test module was not read to its end: {}",
+				&code[code.find("#[test]").unwrap_or(0).saturating_sub(300)..]
+			);
+			let lower = code.to_lowercase();
+			for (calls, listed, kind) in [(FILE_CALLS, DELETES, "files"), (ROW_SQL, ROW_DELETES, "drafts' rows")] {
+				let haystack = if kind == "files" { &code } else { &lower };
+				if !calls.iter().any(|call| haystack.contains(call)) {
+					continue;
+				}
+				if listed.iter().any(|(file, _)| *file == name) {
+					reviewed.push((name.clone(), kind));
+				} else {
+					unreviewed.push(format!("{name} ({kind})"));
+				}
 			}
 		}
-		assert!(unreviewed.is_empty(), "files that delete without review for unsent mail: {unreviewed:?}");
-		let stale: Vec<_> = DELETES.iter().filter(|(file, _)| !reviewed.iter().any(|name| name == file)).collect();
+		assert!(unreviewed.is_empty(), "deletions not reviewed for unsent mail: {unreviewed:?}");
+		let stale: Vec<_> = [(DELETES, "files"), (ROW_DELETES, "drafts' rows")]
+			.iter()
+			.flat_map(|(listed, kind)| listed.iter().map(move |(file, _)| (*file, *kind)))
+			.filter(|(file, kind)| !reviewed.iter().any(|(name, seen)| name == file && seen == kind))
+			.collect();
 		assert!(stale.is_empty(), "listed but no longer deleting anything: {stale:?}");
 	}
 
@@ -2087,10 +2215,10 @@ mod tests {
 	fn a_kept_folder_is_said() {
 		assert_eq!(
 			kept_text(1),
-			"1 message still being sent or checked was kept on this Mac. It comes back when that account signs in \
-			 again, to send again or to check whether it went out."
+			"1 message still being sent, checked or saved to Kite was kept on this Mac. It comes back when that \
+			 account signs in again."
 		);
-		assert!(kept_text(2).starts_with("2 messages still being sent or checked were kept"));
+		assert!(kept_text(2).starts_with("2 messages still being sent, checked or saved to Kite were kept"));
 		assert!(!kept_text(1).contains("not sent"), "a send that may have gone out is never called unsent");
 	}
 

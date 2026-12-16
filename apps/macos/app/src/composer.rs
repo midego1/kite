@@ -22,7 +22,10 @@
 //!   sync task sends after it ([`kite_core::compose::send`]), at most once. A send that did not go out, or may not have,
 //!   opens the draft again with why, also when its window had already closed ([`notice`]).
 //!
-//! Attachments come with phase 4c.
+//! - **Attachments** (Attach…, ⇧⌘A, or files dropped on the window outside the text): kept with the draft on this
+//!   Mac, within Kite's limits (refused with the web's words before anything is read), each with the web's warning
+//!   when it is a kind of file that can hide a program. The sync task uploads each once and names it in every save
+//!   (`kite_core::compose::attachments`); a forward carries the original's files on.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -33,13 +36,14 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use gpui::{
-	App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-	IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-	Styled as _, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, canvas, div,
-	point, prelude::FluentBuilder as _, px, size,
+	App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+	InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, Role,
+	SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, WeakEntity, Window,
+	WindowBounds, WindowOptions, actions, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
+use kite_core::compose::attachments::{self as files, Attachment, Limits, NewAttachment};
 use kite_core::compose::editor::{EditorMessage, Format};
-use kite_core::compose::store::DraftStore;
+use kite_core::compose::store::{Added, DraftStore};
 use kite_core::compose::{self, Bounced, Draft, Fields, Identity, Kind, reply};
 use kite_core::sync::SyncCommand;
 use kite_core::timing::{Metric, TimingLog};
@@ -51,13 +55,14 @@ use crate::text_field::{TextField, TextFieldEvent};
 /// The key context of a composer window.
 pub const CONTEXT: &str = "Composer";
 
-actions!(composer, [CloseComposer, SendMessage]);
+actions!(composer, [CloseComposer, SendMessage, AttachFiles]);
 
 /// Binds the composer's own keys: ⌘W closes it once the editor has handed its last change over, ⌘↩ sends.
 pub fn bind_keys(cx: &mut App) {
 	cx.bind_keys([
 		KeyBinding::new("cmd-w", CloseComposer, Some(CONTEXT)),
 		KeyBinding::new("cmd-enter", SendMessage, Some(CONTEXT)),
+		KeyBinding::new("cmd-shift-a", AttachFiles, Some(CONTEXT)),
 	]);
 }
 
@@ -143,6 +148,10 @@ pub struct Composers {
 	host: Option<ComposeHost>,
 	line: Option<Line>,
 	open: Vec<WeakEntity<Composer>>,
+	/// The drafts whose sends held across a quit were said ([`held_at_start`]): once each while the app runs.
+	told_held: Vec<PathBuf>,
+	/// The drafts this app sent while it runs: held when a sync task starts, they are not from before a quit.
+	queued_here: Vec<String>,
 }
 
 impl gpui::Global for Composers {}
@@ -329,7 +338,9 @@ pub fn open(start: Start, cx: &mut App) {
 	}
 }
 
-/// Opens every composer that was open when the app last stopped (and is not open now).
+/// Opens every composer that was open when the app last stopped (and is not open now). The sends this Mac held when
+/// it stopped, which go (or are checked) without a composer of their own, are said as the sync task starts
+/// ([`held_at_start`]).
 pub fn reopen(cx: &mut App) {
 	let Some(path) = host(cx).map(|host| host.drafts) else { return };
 	let shown = |cx: &App| -> Vec<String> {
@@ -364,6 +375,41 @@ pub fn reopen(cx: &mut App) {
 		}
 	})
 	.detach();
+}
+
+/// The sync task's word of the sends held in the account's drafts as it started, before it could send any
+/// ([`kite_core::compose::sync::held_at_start`]): what to say of those held when the app last quit, once per drafts
+/// while the app runs (an engine started again says nothing). Sends this app queued since it started are its own.
+pub fn held_at_start(notice: &serde_json::Value, cx: &mut App) -> Option<String> {
+	let mut held = kite_core::compose::sync::held_at_start(notice)?;
+	let path = host(cx)?.drafts;
+	let composers = cx.default_global::<Composers>();
+	if composers.told_held.contains(&path) {
+		return None;
+	}
+	composers.told_held.push(path);
+	held.waiting.retain(|id| !composers.queued_here.contains(id));
+	held.unsettled.retain(|id| !composers.queued_here.contains(id));
+	held_at_start_text(&held)
+}
+
+/// What is said of the sends this Mac held when the app stopped (PLAN.md 2.4: a send closed during its undo delay
+/// goes at the next start, and the app says so). A send that was out may have gone, so none is called unsent.
+pub(crate) fn held_at_start_text(held: &kite_core::compose::store::HeldSends) -> Option<String> {
+	let count = |n: usize| if n == 1 { "1 message".to_string() } else { format!("{n} messages") };
+	let mut parts = Vec::new();
+	if !held.waiting.is_empty() {
+		let is = if held.waiting.len() == 1 { "is" } else { "are" };
+		parts.push(format!("{} waiting to be sent when Kite quit {is} sent now.", count(held.waiting.len())));
+	}
+	if !held.unsettled.is_empty() {
+		let is = if held.unsettled.len() == 1 { "is" } else { "are" };
+		parts.push(format!(
+			"{} sent as Kite quit {is} being checked; you hear if one did not go out.",
+			count(held.unsettled.len())
+		));
+	}
+	(!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Builds the draft a composer starts with. None: there is nothing to answer (the message left the cache).
@@ -421,6 +467,11 @@ enum Write {
 	/// Take a waiting send back; answers whether it was in time, or why Undo could not be written (the send still
 	/// waits, so Undo can be tried again).
 	Undo(oneshot::Sender<Result<bool, String>>),
+	/// Put files on the draft; answers with its files as they are now, or why they were not added (over a limit with
+	/// the files the draft holds, or it is being sent or is gone).
+	Attach(Vec<NewAttachment>, oneshot::Sender<Result<Vec<Attachment>, String>>),
+	/// Take a file off; answers with the draft's files as they are now, or why it was not taken off.
+	Detach(String, oneshot::Sender<Result<Vec<Attachment>, String>>),
 }
 
 /// What the writer did, told back to its composer in order.
@@ -438,6 +489,8 @@ enum Written {
 	Queued { generation: u64, send_at: i64 },
 	/// The send could not be queued (why): the window stays, with the draft.
 	NotQueued { generation: u64, error: String },
+	/// The files changed: the row has this revision now (no write of the fields was waiting on it).
+	Revised(i64),
 }
 
 /// The draft's writer: one row, written in order off the UI thread, each write answered. Each change written tells
@@ -478,17 +531,71 @@ fn writer(
 	(sender, answered)
 }
 
-/// What the composer offers, read from the drafts' store (the sync task keeps it as Kite says). The undo delay is not
-/// here: the writer reads it when it queues a send, and says when the send leaves.
+/// Why files were not put on the draft, or taken off, when the drafts' store says no more.
+const NOT_ATTACHED: &str = "The files could not be added to this draft.";
+const NOT_DETACHED: &str = "The file could not be taken off.";
+/// Why Send waits.
+const STILL_ATTACHING: &str = "Files are still being added to this message. Send it once they are in.";
+
+/// What the composer offers, read from the drafts' store (the sync task keeps it as Kite says), and the draft's
+/// files as they are there. The undo delay is not here: the writer reads it when it queues a send, and says when the
+/// send leaves.
 #[derive(Clone, Debug, Default)]
 struct Offers {
 	identities: Vec<Identity>,
 	bounced: Vec<Bounced>,
+	limits: Limits,
+	attachments: Vec<Attachment>,
 }
 
-fn read_offers(path: &std::path::Path) -> kite_core::compose::store::Result<Offers> {
+fn read_offers(path: &std::path::Path, draft_id: &str) -> kite_core::compose::store::Result<Offers> {
 	let store = DraftStore::open(path)?;
-	Ok(Offers { identities: store.identities()?, bounced: store.bounced()? })
+	Ok(Offers {
+		identities: store.identities()?,
+		bounced: store.bounced()?,
+		limits: store.limits()?,
+		attachments: store.attachments(draft_id)?,
+	})
+}
+
+/// Reads files the person attached (off the UI thread): each one's name and bytes, or why they cannot go. A file is
+/// measured before it is read, so one far over the limits is never read at all.
+fn read_files(paths: &[PathBuf], current: &[u64], limits: Limits) -> Result<Vec<NewAttachment>, String> {
+	let mut sizes = Vec::with_capacity(paths.len());
+	for path in paths {
+		let meta = std::fs::metadata(path).map_err(|_| format!("{} could not be read.", shown_name(path)))?;
+		if !meta.is_file() {
+			return Err(format!("{} is a folder: attach the files inside it.", shown_name(path)));
+		}
+		sizes.push(meta.len());
+	}
+	if let Some(refusal) = limits.refusal(current, &sizes) {
+		return Err(refusal);
+	}
+	let read: Vec<NewAttachment> = paths
+		.iter()
+		.map(|path| {
+			// Never more than one file may be, and a byte to tell: a file that grew since it was measured is not
+			// read whole.
+			let mut bytes = Vec::new();
+			std::fs::File::open(path)
+				.and_then(|file| {
+					std::io::Read::read_to_end(&mut std::io::Read::take(file, limits.per_file() + 1), &mut bytes)
+				})
+				.map_err(|_| format!("{} could not be read.", shown_name(path)))?;
+			Ok(NewAttachment::file(&path.to_string_lossy(), bytes))
+		})
+		.collect::<Result<_, String>>()?;
+	// Measured again as read: a file that grew meanwhile is held to the same limits.
+	let read_sizes: Vec<u64> = read.iter().map(|file| file.bytes.len() as u64).collect();
+	match limits.refusal(current, &read_sizes) {
+		Some(refusal) => Err(refusal),
+		None => Ok(read),
+	}
+}
+
+fn shown_name(path: &std::path::Path) -> String {
+	path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
 }
 
 /// A send on its way: the window says so, with Undo, until the undo delay is over (then it closes; the send is the
@@ -680,7 +787,49 @@ impl Row {
 				answer.send(undone).ok();
 				None
 			}
+			Write::Attach(files, answer) => {
+				let attached = self.reopen_row().and_then(|()| {
+					match self.store.add_attachments(&self.id, &files, now_ms).map_err(|error| error.to_string())? {
+						Added::Files(_) => {}
+						Added::Refused(refusal) => return Ok(Err(refusal)),
+						Added::Gone => return Ok(Err(NOT_ATTACHED.into())),
+					}
+					self.tell(compose::sync::changed(&self.id));
+					self.store.attachments(&self.id).map(Ok).map_err(|error| error.to_string())
+				});
+				self.answer_files(attached, NOT_ATTACHED, answer)
+			}
+			Write::Detach(file, answer) => {
+				let detached = self.reopen_row().and_then(|()| {
+					let removed =
+						self.store.remove_attachment(&self.id, &file, now_ms).map_err(|error| error.to_string())?;
+					if !removed {
+						return Ok(Err(NOT_DETACHED.into()));
+					}
+					self.tell(compose::sync::changed(&self.id));
+					self.store.attachments(&self.id).map(Ok).map_err(|error| error.to_string())
+				});
+				self.answer_files(detached, NOT_DETACHED, answer)
+			}
 		}
+	}
+
+	/// Answers an attach or a detach with the draft's files, or why nothing changed (`failed` when the store could
+	/// not be written, which is logged).
+	fn answer_files(
+		&self,
+		files: Result<Result<Vec<Attachment>, String>, String>,
+		failed: &str,
+		answer: oneshot::Sender<Result<Vec<Attachment>, String>>,
+	) -> Option<Written> {
+		let files = files.unwrap_or_else(|error| {
+			eprintln!("[kite] the draft's files could not be written: {error}");
+			Err(failed.into())
+		});
+		let changed = files.is_ok();
+		answer.send(files).ok();
+		let revision = self.store.get(&self.id).ok().flatten().map(|draft| draft.revision);
+		revision.filter(|_| changed).map(Written::Revised)
 	}
 
 	/// Opens the row: a new draft is inserted (shown, as it starts), a draft kept here is marked shown. Each is one
@@ -768,6 +917,20 @@ pub struct Composer {
 	close_when_sent: bool,
 	/// The body the editor handed over while a send was on its way, written once Undo gives the draft back.
 	unwritten_body: Option<(String, String)>,
+	/// Why files could not be attached (or were left out of a forward), until the next attempt.
+	attach_problem: Option<String>,
+	/// Attaches started (files being read, or with the writer) and not answered yet: Send waits for them, and a close
+	/// asked for meanwhile happens once they are in ([`Composer::close`]).
+	attaching: usize,
+	/// The window was closed while files were being attached.
+	close_when_attached: bool,
+	/// Raised by every attach or detach answered: a read of the files started before one is older than what the
+	/// composer shows, and is not shown ([`Composer::read_offers`]).
+	files_version: u64,
+	/// Reads of what the composer offers started, and the number of the newest one shown: an older read that ends
+	/// later is not shown over it.
+	offers_asked: u64,
+	offers_shown: u64,
 	sending: Option<SendState>,
 	/// The number of the composer's last send.
 	send_generation: u64,
@@ -867,6 +1030,12 @@ impl Composer {
 			pending_send: None,
 			close_when_sent: false,
 			unwritten_body: None,
+			attach_problem: None,
+			attaching: 0,
+			close_when_attached: false,
+			files_version: 0,
+			offers_asked: 0,
+			offers_shown: 0,
 			sending: None,
 			send_generation: 0,
 			focus: cx.focus_handle(),
@@ -941,6 +1110,11 @@ impl Composer {
 	/// A send is on its way (the window shows Sending… and Undo).
 	pub fn is_sending(&self) -> bool {
 		self.sending.is_some()
+	}
+
+	/// The names of the draft's files, as its chips show them (the smoke run).
+	pub fn attachment_names(&self) -> Vec<&str> {
+		self.offers.attachments.iter().map(|file| file.name.as_str()).collect()
 	}
 
 	/// The body as the editor last handed it over.
@@ -1030,6 +1204,9 @@ impl Composer {
 	/// The writer answered.
 	fn on_written(&mut self, answer: Written, cx: &mut Context<Self>) {
 		match answer {
+			Written::Revised(revision) => {
+				self.written = Some(self.written.map_or(revision, |written| written.max(revision)));
+			}
 			Written::Fields(revision) => {
 				self.writing = self.writing.saturating_sub(1);
 				self.written = Some(revision);
@@ -1213,6 +1390,18 @@ impl Composer {
 			// until its own save (the sync task saves it next).
 			self.refused = None;
 			self.saved = Some(revision);
+		} else if notice.get("attachments").is_some() {
+			// A forward's files, read from the message forwarded.
+			let left_out: Vec<&str> = notice
+				.get("leftOut")
+				.and_then(serde_json::Value::as_array)
+				.map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+				.unwrap_or_default();
+			if !left_out.is_empty() {
+				self.attach_problem =
+					Some(format!("Not carried over, too large for a message: {}.", left_out.join(", ")));
+			}
+			self.read_offers(cx);
 		} else if let Some(cc) = notice.get("cc").and_then(serde_json::Value::as_str) {
 			// A reply all's Cc, read from the message answered: shown only while the field still has the Cc the
 			// composer opened with (the row took it on the same condition). The row has it already.
@@ -1279,12 +1468,25 @@ impl Composer {
 	/// Reads what the composer offers (identities, bounced list) off the UI thread.
 	fn read_offers(&mut self, cx: &mut Context<Self>) {
 		let path = self.drafts.clone();
+		let id = self.draft.id.clone();
+		self.offers_asked += 1;
+		let (asked, version) = (self.offers_asked, self.files_version);
 		cx.spawn(async move |this, cx| {
-			let offers = cx.background_executor().spawn(async move { read_offers(&path) }).await;
+			let offers = cx.background_executor().spawn(async move { read_offers(&path, &id) }).await;
 			match offers {
 				Ok(offers) => {
 					this.update(cx, |composer, cx| {
-						composer.offers = offers;
+						if asked < composer.offers_shown {
+							return;
+						}
+						composer.offers_shown = asked;
+						// Files attached or taken off since this read began are newer than what it found.
+						let attachments = if composer.files_version == version {
+							offers.attachments
+						} else {
+							std::mem::take(&mut composer.offers.attachments)
+						};
+						composer.offers = Offers { attachments, ..offers };
 						// A From this user may not send as (a reply starts from the address the message answered
 						// was sent from): the mailbox's first identity instead.
 						if composer.sending.is_none()
@@ -1303,6 +1505,143 @@ impl Composer {
 			}
 		})
 		.detach();
+	}
+
+	/// Attach…: the Mac's file panel, then [`Self::attach_paths`].
+	pub fn choose_files(&mut self, cx: &mut Context<Self>) {
+		if self.sending.is_some() {
+			return;
+		}
+		let chosen = cx.prompt_for_paths(PathPromptOptions {
+			files: true,
+			directories: false,
+			multiple: true,
+			prompt: Some("Attach".into()),
+		});
+		cx.spawn(async move |this, cx| {
+			let Ok(Ok(Some(paths))) = chosen.await else { return };
+			this.update(cx, |composer, cx| composer.attach_paths(paths, cx)).ok();
+		})
+		.detach();
+	}
+
+	/// Puts files on the draft: measured against the limits, read off the UI thread and kept with the draft.
+	/// Send and a close wait for them ([`Composer::attaching`]); the store measures them again against the files the
+	/// draft holds when it adds them, so two attaches started together cannot pass the limits between them.
+	pub fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+		if self.sending.is_some() || self.pending_send.is_some() || self.closing != Closing::Open || paths.is_empty() {
+			return;
+		}
+		let current: Vec<u64> = self.offers.attachments.iter().map(|file| file.size).collect();
+		let limits = self.offers.limits;
+		let writes = self.writes.clone();
+		self.attaching += 1;
+		cx.spawn(async move |this, cx| {
+			let read = cx.background_executor().spawn(async move { read_files(&paths, &current, limits) }).await;
+			let added = match read {
+				Ok(new) => {
+					let (answer, added) = oneshot::channel();
+					let _ = writes.unbounded_send(Write::Attach(new, answer));
+					added.await.unwrap_or_else(|_| Err(NOT_ATTACHED.into()))
+				}
+				Err(problem) => Err(problem),
+			};
+			this.update(cx, |composer, cx| {
+				composer.attaching -= 1;
+				let attached = added.is_ok();
+				composer.files_changed(added, cx);
+				// A close asked for meanwhile goes on once the files are in; when they are not, the window stays to
+				// say why.
+				let close = std::mem::take(&mut composer.close_when_attached);
+				if composer.attaching > 0 {
+					composer.close_when_attached = close;
+				} else if close && attached {
+					composer.close_window(cx);
+				}
+			})
+			.ok();
+		})
+		.detach();
+	}
+
+	/// Takes a file off the draft.
+	fn detach(&mut self, file: String, cx: &mut Context<Self>) {
+		if self.sending.is_some() {
+			return;
+		}
+		let (answer, removed) = oneshot::channel();
+		let _ = self.writes.unbounded_send(Write::Detach(file, answer));
+		cx.spawn(async move |this, cx| {
+			let removed = removed.await.unwrap_or_else(|_| Err(NOT_DETACHED.into()));
+			this.update(cx, |composer, cx| composer.files_changed(removed, cx)).ok();
+		})
+		.detach();
+	}
+
+	fn files_changed(&mut self, outcome: Result<Vec<Attachment>, String>, cx: &mut Context<Self>) {
+		match outcome {
+			Ok(attachments) => {
+				self.offers.attachments = attachments;
+				self.files_version += 1;
+				self.attach_problem = None;
+				// The store raised the revision (the writer says to which); the next save carries the files.
+			}
+			Err(problem) => self.attach_problem = Some(problem),
+		}
+		cx.notify();
+	}
+
+	/// The draft's files as chips: name, size, the web's warning for a risky kind, and a way to take each off.
+	fn attachment_chips(&self, theme: &kite_glass::Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+		let p = &theme.palette;
+		if self.offers.attachments.is_empty() && self.attach_problem.is_none() {
+			return None;
+		}
+		let mut chips =
+			div().id("composer-attachments").role(Role::List).aria_label("Attachments").flex().flex_wrap().gap(px(6.));
+		for (index, file) in self.offers.attachments.iter().enumerate() {
+			let risk = file.risk();
+			let label = format!("{} ({})", file.name, files::size_text(file.size));
+			let spoken = match risk {
+				Some(risk) => format!("{label}: be careful, {risk}"),
+				None => label.clone(),
+			};
+			let id = file.id.clone();
+			chips = chips.child(
+				div()
+					.id(("composer-attachment", index))
+					.role(Role::ListItem)
+					.aria_label(SharedString::from(spoken))
+					.flex()
+					.items_center()
+					.gap(px(6.))
+					.px(px(8.))
+					.py(px(3.))
+					.rounded(px(theme.metrics.r_ctl))
+					.bg(p.glass_float)
+					.text_size(px(12.))
+					.child(SharedString::from(label))
+					.when_some(risk, |chip, risk| {
+						chip.child(div().text_color(p.warn).child(SharedString::from(format!("Be careful: {risk}"))))
+					})
+					.when(self.sending.is_none(), |chip| {
+						chip.child(
+							kit::glass_button(theme, ("composer-detach", index), "Remove", ButtonKind::Plain)
+								.px(px(6.))
+								.aria_label(SharedString::from(format!("Remove {}", file.name)))
+								.on_click(cx.listener(move |composer, _, _, cx| composer.detach(id.clone(), cx))),
+						)
+					}),
+			);
+		}
+		Some(div().flex().flex_col().gap(px(4.)).child(chips).children(self.attach_problem.clone().map(|problem| {
+			div()
+				.id("composer-attach-problem")
+				.role(Role::Alert)
+				.text_size(px(12.))
+				.text_color(p.warn)
+				.child(SharedString::from(problem))
+		})))
 	}
 
 	/// The identities of the draft's mailbox: the From choices.
@@ -1336,6 +1675,11 @@ impl Composer {
 	/// handed its last change over.
 	pub fn send(&mut self, cx: &mut Context<Self>) {
 		if self.sending.is_some() || self.pending_send.is_some() || self.closing != Closing::Open {
+			return;
+		}
+		if self.attaching > 0 {
+			// The files would be added after the send took the draft: refused there, and sent without them.
+			self.hold(Hold::Problem(STILL_ATTACHING.into()), cx);
 			return;
 		}
 		if let Some(hold) = send_hold(&self.current(cx), &self.offers) {
@@ -1391,6 +1735,8 @@ impl Composer {
 		self.changed(cx);
 		self.send_generation += 1;
 		let generation = self.send_generation;
+		// Held when a sync task starts, this send is not one from before a quit ([`held_at_start`]).
+		cx.default_global::<Composers>().queued_here.push(self.draft.id.clone());
 		if self.writer_gone || self.writes.unbounded_send(Write::Send(confirmed, generation)).is_err() {
 			self.not_sent = Some(WRITER_GONE.into());
 			cx.notify();
@@ -1448,6 +1794,12 @@ impl Composer {
 			// Send waits for the editor's text: the window goes once the send is queued, and stays to say why when
 			// it is not.
 			self.close_when_sent = true;
+			return false;
+		}
+		if self.attaching > 0 {
+			// Files being read go to the writer first, so closing (which deletes a draft left empty) never comes
+			// before them: the window goes once they are in, or stays to say why they are not.
+			self.close_when_attached = true;
 			return false;
 		}
 		if let Some(sending) = &mut self.sending {
@@ -1736,6 +2088,10 @@ impl Render for Composer {
 			.when(self.sending.is_none(), |footer| {
 				footer
 					.child(
+						kit::glass_button(&theme, "composer-attach", "Attach…", ButtonKind::Plain)
+							.on_click(cx.listener(|composer, _, _, cx| composer.choose_files(cx))),
+					)
+					.child(
 						kit::glass_button(&theme, "composer-delete", "Delete Draft", ButtonKind::Plain)
 							.on_click(cx.listener(|composer, _, _, cx| composer.discard(cx))),
 					)
@@ -1756,6 +2112,10 @@ impl Render for Composer {
 			.track_focus(&self.focus)
 			.on_action(cx.listener(|composer, _: &CloseComposer, _, cx| composer.close_window(cx)))
 			.on_action(cx.listener(|composer, _: &SendMessage, _, cx| composer.send(cx)))
+			.on_action(cx.listener(|composer, _: &AttachFiles, _, cx| composer.choose_files(cx)))
+			.on_drop(
+				cx.listener(|composer, paths: &ExternalPaths, _, cx| composer.attach_paths(paths.paths().to_vec(), cx)),
+			)
 			.size_full()
 			.relative()
 			.child(kit::sky(&theme))
@@ -1769,6 +2129,7 @@ impl Render for Composer {
 						.gap(px(10.))
 						.text_color(p.ink)
 						.child(headers)
+						.children(self.attachment_chips(&theme, cx))
 						.child(toolbar)
 						.child(body)
 						.children(self.question(&theme, cx))
@@ -1798,7 +2159,7 @@ mod web {
 	use kite_core::compose::editor::{EditorMessage, EditorTheme, document};
 	use kite_mac::editor::Editor;
 
-	use super::{CloseComposer, Composer, SendMessage};
+	use super::{AttachFiles, CloseComposer, Composer, SendMessage};
 
 	/// The composer's editor, shown in its window through `gpui::NativeView`.
 	pub struct Web {
@@ -1844,6 +2205,7 @@ mod web {
 			// ⌘W and ⌘↩ must reach the composer before the editor; every other key is the editor's first (typing).
 			view.reserve_action::<CloseComposer>();
 			view.reserve_action::<SendMessage>();
+			view.reserve_action::<AttachFiles>();
 			let task = cx.spawn(async move |this, cx| {
 				while let Some(message) = messages.next().await {
 					let Some(message) = EditorMessage::parse(&message) else { continue };
@@ -1884,6 +2246,20 @@ mod tests {
 
 	use super::*;
 
+	#[test]
+	fn sends_held_across_a_quit_are_said() {
+		use kite_core::compose::store::HeldSends;
+		assert_eq!(held_at_start_text(&HeldSends::default()), None);
+		let held = HeldSends { waiting: vec!["a".into()], unsettled: vec!["b".into(), "c".into()] };
+		assert_eq!(
+			held_at_start_text(&held).unwrap(),
+			"1 message waiting to be sent when Kite quit is sent now. 2 messages sent as Kite quit are being checked; \
+			 you hear if one did not go out."
+		);
+		let waiting = HeldSends { waiting: vec!["a".into(), "b".into()], unsettled: Vec::new() };
+		assert_eq!(held_at_start_text(&waiting).unwrap(), "2 messages waiting to be sent when Kite quit are sent now.");
+	}
+
 	fn row(path: &std::path::Path, id: &str) -> Row {
 		let (sender, _engine) = channel();
 		Row {
@@ -1918,6 +2294,60 @@ mod tests {
 			matches!(row.apply(Write::Send(Vec::new(), 4)), Some(Written::NotQueued { generation: 4, .. })),
 			"already on its way"
 		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// Files are measured against the limits before they are read, a folder is refused, and what is read is kept
+	/// with the draft through the writer, which raises the draft's revision so the next save carries it; a file is
+	/// taken off the same way, and none is put on a send already on its way.
+	#[test]
+	fn files_are_checked_read_and_kept_with_the_draft() {
+		let directory = std::env::temp_dir().join(format!("kite-composer-files-{}", compose::new_draft_id()));
+		std::fs::create_dir_all(directory.join("folder")).unwrap();
+		let small = directory.join("plan.pdf");
+		std::fs::write(&small, b"%PDF").unwrap();
+		let large = directory.join("film.mov");
+		std::fs::write(&large, vec![0; 2_000]).unwrap();
+		let limits = Limits { max_count: 2, max_bytes: 1_000, max_upload: 10_000 };
+		let read = read_files(std::slice::from_ref(&small), &[], limits).unwrap();
+		assert_eq!((read[0].name.as_str(), read[0].bytes.as_slice()), ("plan.pdf", &b"%PDF"[..]));
+		assert_eq!(read_files(&[large], &[], limits).unwrap_err(), "Each attachment must be 1 MB or smaller");
+		assert_eq!(
+			read_files(std::slice::from_ref(&small), &[1, 1], limits).unwrap_err(),
+			"A message can include at most 2 attachments"
+		);
+		assert!(read_files(&[directory.join("folder")], &[], limits).unwrap_err().contains("is a folder"));
+
+		let path = directory.join("drafts.sqlite");
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.to = "sam@x.test".into();
+		let mut row = row(&path, &draft.id);
+		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
+		let (answer, mut files) = oneshot::channel();
+		let Some(Written::Revised(revision)) = row.apply(Write::Attach(read, answer)) else { panic!("revised") };
+		let files = files.try_recv().unwrap().unwrap().unwrap();
+		assert_eq!(files.len(), 1);
+		let store = DraftStore::open(&path).unwrap();
+		let kept = store.get(&draft.id).unwrap().unwrap();
+		assert!(kept.revision == revision && kept.unsaved(), "a change to save");
+		let (answer, mut left) = oneshot::channel();
+		assert!(matches!(row.apply(Write::Detach(files[0].id.clone(), answer)), Some(Written::Revised(_))));
+		assert_eq!(left.try_recv().unwrap(), Some(Ok(Vec::new())));
+		// The store measures again, against the files the draft holds: two attaches started together cannot pass
+		// the limits between them.
+		DraftStore::open(&path).unwrap().set_limits(&Limits { max_count: 1, ..limits }).unwrap();
+		let (answer, mut first) = oneshot::channel();
+		let one = || vec![NewAttachment::file("one.txt", b"1".to_vec())];
+		assert!(matches!(row.apply(Write::Attach(one(), answer)), Some(Written::Revised(_))));
+		assert!(first.try_recv().unwrap().unwrap().is_ok());
+		let (answer, mut second) = oneshot::channel();
+		assert!(row.apply(Write::Attach(one(), answer)).is_none());
+		assert_eq!(second.try_recv().unwrap(), Some(Err("A message can include at most 1 attachments".into())));
+		assert!(matches!(row.apply(Write::Send(Vec::new(), 1)), Some(Written::Queued { .. })));
+		let (answer, mut refused) = oneshot::channel();
+		let file = NewAttachment::file("late.txt", b"late".to_vec());
+		assert!(row.apply(Write::Attach(vec![file], answer)).is_none());
+		assert_eq!(refused.try_recv().unwrap(), Some(Err(NOT_ATTACHED.into())), "not on a send on its way");
 		std::fs::remove_dir_all(&directory).ok();
 	}
 
@@ -1989,7 +2419,12 @@ mod tests {
 			email: "owner@example.com".into(),
 		};
 		let bounced = Bounced { address: "bo@x.test".into(), reason: "bounce".into(), detail: None };
-		let offers = Offers { identities: vec![identity], bounced: vec![bounced] };
+		let offers = Offers {
+			identities: vec![identity],
+			bounced: vec![bounced],
+			limits: Limits::default(),
+			attachments: Vec::new(),
+		};
 		let mut draft = Draft::new("m1", "owner@example.com", 1);
 		draft.to = "sam@x.test".into();
 		assert_eq!(send_hold(&draft, &offers), None);
@@ -2063,7 +2498,7 @@ mod tests {
 		let mut row = row(&path, &id);
 		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
 		let sync = DraftStore::open(&path).unwrap();
-		assert!(sync.resolve(&id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test"))).unwrap());
+		assert!(sync.resolve(&id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test")), &[]).unwrap().cc);
 		let mut typed = draft.fields();
 		typed.text = "Yes".into();
 		assert!(matches!(row.apply(Write::Fields(typed.clone())), Some(Written::Fields(_))));

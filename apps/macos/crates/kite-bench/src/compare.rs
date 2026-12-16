@@ -29,7 +29,12 @@ pub fn compare(base: &[Row], head: &[Row], max_share: f64, floor: f64) -> Compar
 	let mut regressions = Vec::new();
 	for row in head {
 		let Some(before) = base.iter().find(|candidate| candidate.key == row.key) else { continue };
-		let (was, now) = (before.judged(), row.judged());
+		// The work alone only when both name their wait; a log from before `wait_ms` is compared in all.
+		let (was, now) = if before.waited == row.waited {
+			(before.judged(), row.judged())
+		} else {
+			(before.judged_in_all(), row.judged_in_all())
+		};
 		if was.is_nan() || now.is_nan() {
 			continue;
 		}
@@ -102,6 +107,29 @@ mod tests {
 		let base = rows("t,a,launch_first_frame,100,kind=ci\nt,a,search_query,0.2,kind=headless-fast\n");
 		let head = rows("t,b,launch_first_frame,120,kind=ci\nt,b,search_query,0.4,kind=headless-fast\n");
 		assert!(compare(&base, &head, 0.25, 1.0).regressions.is_empty());
+	}
+
+	/// A head that names its wait against a base that did not is compared on the whole time, as the base was: 22 ms
+	/// against 16 ms is a regression, though its work alone (14 ms) is below the base.
+	#[test]
+	fn a_log_without_waits_is_compared_in_all() {
+		let lines = |run: &str, ms: f64, wait: Option<f64>| {
+			(0..3)
+				.flat_map(|round| {
+					let wait = wait.map(|wait| format!(";wait_ms={wait}")).unwrap_or_default();
+					(0..4)
+						.map(move |_| format!("t,{run},calendar_delta_apply,{ms},kind=headless;round={round}{wait}\n"))
+				})
+				.collect::<String>()
+		};
+		let base = rows(&lines("a", 16.0, None));
+		let head = rows(&lines("b", 22.0, Some(8.0)));
+		let found = compare(&base, &head, 0.25, 1.0);
+		assert_eq!(found.regressions.len(), 1, "{}", found.table);
+		assert!(found.table.contains("| 16.0 | 22.0 |"), "{}", found.table);
+		// Both with their waits: the work is compared.
+		let base = rows(&lines("a", 16.0, Some(2.0)));
+		assert!(compare(&base, &head, 0.25, 1.0).table.contains("| 14.0 | 14.0 |"));
 	}
 
 	#[test]

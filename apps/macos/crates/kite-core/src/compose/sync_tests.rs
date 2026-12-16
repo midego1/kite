@@ -59,6 +59,14 @@ struct Kite {
 	suppressions: Vec<String>,
 	/// The messages sent: the draft's email as it was, and the submission.
 	sent: Vec<(Value, Value)>,
+	/// The files uploaded (`/jmap/upload`), by blob id: what a draft's `attachments` may name.
+	uploads: Vec<(String, Vec<u8>)>,
+	/// Every upload that arrived, even one whose answer was lost.
+	upload_count: usize,
+	/// The next upload is done and its answer lost.
+	lose_upload: bool,
+	/// The bytes of the original's attachments (`/jmap/download`), by blob id.
+	blobs: Vec<(String, Vec<u8>)>,
 	/// `EmailSubmission/set` sends, then fails the method with `serverFail` (as Kite does when what follows the send
 	/// fails).
 	fail_after_send: bool,
@@ -99,7 +107,23 @@ impl Kite {
 				}
 				"Email/set" => self.set(&args),
 				"Email/get" => {
-					let ids: Vec<&str> = args["ids"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+					// `#d` names what this request created (RFC 8620 §5.3).
+					let created = |key: &str| {
+						responses
+							.iter()
+							.find_map(|response| response[1]["created"][key]["id"].as_str().map(String::from))
+					};
+					let ids: Vec<String> = args["ids"]
+						.as_array()
+						.unwrap()
+						.iter()
+						.filter_map(Value::as_str)
+						.filter_map(|id| match id.strip_prefix('#') {
+							Some(key) => created(key),
+							None => Some(id.to_string()),
+						})
+						.collect();
+					let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
 					let mut list: Vec<Value> = self
 						.parents
 						.iter()
@@ -110,7 +134,7 @@ impl Kite {
 						self.copies
 							.iter()
 							.filter(|copy| ids.contains(&copy.id.as_str()))
-							.map(|copy| json!({ "id": copy.id })),
+							.map(|copy| json!({ "id": copy.id, "attachments": copy.email["attachments"] })),
 					);
 					let not_found: Vec<&str> =
 						ids.iter().copied().filter(|id| !list.iter().any(|item| item["id"] == *id)).collect();
@@ -178,6 +202,12 @@ impl Kite {
 				}
 				self.next += 1;
 				let id = format!("srv-{}", self.next);
+				// Kite leaves out an upload it does not have.
+				let mut email = email.clone();
+				if let Some(parts) = email.get_mut("attachments").and_then(Value::as_array_mut) {
+					parts.retain(|part| self.uploads.iter().any(|(blob, _)| part["blobId"] == blob.as_str()));
+				}
+				let email = &email;
 				let message_id = self.keeps_message_id.then(|| email["messageId"][0].as_str().unwrap().to_string());
 				let mailbox = email["mailboxIds"].as_object().unwrap().keys().next().unwrap().clone();
 				self.copies.push(Copy { id: id.clone(), message_id, mailbox, email: email.clone() });
@@ -224,7 +254,7 @@ fn resolve_references(args: &Value, responses: &[Value]) -> Value {
 /// The session Kite gives: its app capability (with what the composer follows) only on a Kite that keeps a draft's
 /// Message-ID.
 fn session_document(keeps_message_id: bool, undo: u64) -> Value {
-	let mut capabilities = json!({ CORE: { "maxCallsInRequest": 32 }, MAIL: {} });
+	let mut capabilities = json!({ CORE: { "maxCallsInRequest": 32, "maxSizeUpload": 1_500_000 }, MAIL: {} });
 	if keeps_message_id {
 		capabilities[KITE_APP] = json!({ "modules": [], "compose": { "draftMessageId": true, "undoSendSeconds": undo, "confirmSuppressed": true } });
 	}
@@ -235,6 +265,7 @@ fn session_document(keeps_message_id: bool, undo: u64) -> Value {
 		"username": "ada@kite.example",
 		"apiUrl": API,
 		"downloadUrl": "https://kite.example/jmap/download/{accountId}/{blobId}/{name}?type={type}",
+		"uploadUrl": "https://kite.example/jmap/upload/{accountId}",
 		"state": "s1",
 	})
 }
@@ -304,6 +335,27 @@ impl World {
 				.map(|(index, address)| json!({ "id": format!("s{index}"), "address": address, "reason": "bounce" }))
 				.collect();
 			Ok(answer(200, json!({ "suppressions": list })))
+		});
+		let server = kite.clone();
+		transport.on(Method::Post, "https://kite.example/jmap/upload/u1", move |request: &Request| {
+			let mut kite = server.lock().unwrap();
+			kite.upload_count += 1;
+			let blob_id = format!("up~upl_{}", kite.upload_count);
+			kite.uploads.push((blob_id.clone(), request.body.clone().unwrap_or_default()));
+			if std::mem::take(&mut kite.lose_upload) {
+				return Err(HttpError::Dropped("connection reset".into()));
+			}
+			Ok(answer(201, json!({ "accountId": "u1", "blobId": blob_id, "type": "x", "size": 0 })))
+		});
+		let server = kite.clone();
+		transport.on(Method::Get, "https://kite.example/jmap/download/u1/*", move |request: &Request| {
+			let path = request.url.split('?').next().unwrap();
+			let blob_id = path.split('/').nth(6).unwrap().replace("%7E", "~");
+			let kite = server.lock().unwrap();
+			match kite.blobs.iter().find(|(blob, _)| *blob == blob_id) {
+				Some((_, bytes)) => Ok(crate::http::Response { status: 200, headers: Vec::new(), body: bytes.clone() }),
+				None => Ok(answer(404, json!({}))),
+			}
 		});
 		let server = kite.clone();
 		transport.on(Method::Get, "https://kite.example/jmap/session", move |_: &Request| {
@@ -937,23 +989,44 @@ fn answer_of(name: &str, args: Value) -> Answer {
 fn answers_are_judged_by_their_own_call() {
 	let answer = |name: &str, args: Value, id: &str| Answer { name: name.into(), args, id: id.into() };
 	let created = answer("Email/set", json!({ "created": { "d": { "id": "srv-9" } } }), "s");
-	assert_eq!(judge_save(std::slice::from_ref(&created)), Saved::Created { server_id: "srv-9".into(), found: None });
+	assert_eq!(
+		judge_save(std::slice::from_ref(&created), 0),
+		Saved::Created { server_id: "srv-9".into(), found: None, complete: true }
+	);
 	let found = answer("Email/query", json!({ "ids": ["srv-7", "srv-8"] }), "q");
 	assert_eq!(
-		judge_save(&[found, created]),
-		Saved::Created { server_id: "srv-9".into(), found: Some(vec!["srv-7".into(), "srv-8".into()]) }
+		judge_save(&[found, created.clone()], 0),
+		Saved::Created { server_id: "srv-9".into(), found: Some(vec!["srv-7".into(), "srv-8".into()]), complete: true }
 	);
 	let lookup_failed = answer("error", json!({ "type": "serverFail" }), "q");
 	assert_eq!(
-		judge_save(&[lookup_failed, answer("Email/set", json!({ "created": { "d": { "id": "srv-9" } } }), "s")]),
-		Saved::Created { server_id: "srv-9".into(), found: None },
+		judge_save(&[lookup_failed, created.clone()], 0),
+		Saved::Created { server_id: "srv-9".into(), found: None, complete: true },
 		"a failed lookup is not an empty one"
 	);
 	let method_error = answer("error", json!({ "type": "forbidden" }), "s");
-	assert_eq!(judge_save(&[method_error]), Saved::Refused("Kite does not let this app save drafts here.".into()));
+	assert_eq!(judge_save(&[method_error], 0), Saved::Refused("Kite does not let this app save drafts here.".into()));
 	let too_large = answer("Email/set", json!({ "notCreated": { "d": { "type": "tooLarge" } } }), "s");
-	assert_eq!(judge_save(&[too_large]), Saved::Refused("The draft is too large.".into()));
-	assert_eq!(judge_save(&[]), Saved::Refused("Kite did not answer the save".into()));
+	assert_eq!(judge_save(&[too_large], 0), Saved::Refused("The draft is too large.".into()));
+	assert_eq!(judge_save(&[], 0), Saved::Refused("Kite did not answer the save".into()));
+
+	let holds = |count: usize| {
+		answer("Email/get", json!({ "list": [{ "id": "srv-9", "attachments": vec![json!({}); count] }] }), "g")
+	};
+	assert_eq!(
+		judge_save(&[created.clone(), holds(1)], 2),
+		Saved::Created { server_id: "srv-9".into(), found: None, complete: false },
+		"Kite left a file out"
+	);
+	assert_eq!(
+		judge_save(&[created.clone(), holds(2)], 2),
+		Saved::Created { server_id: "srv-9".into(), found: None, complete: true }
+	);
+	assert_eq!(
+		judge_save(std::slice::from_ref(&created), 2),
+		Saved::Created { server_id: "srv-9".into(), found: None, complete: true },
+		"no answer cannot tell"
+	);
 
 	let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
 	let tidy = answer(
@@ -1547,4 +1620,178 @@ fn a_refused_last_save_gives_the_draft_back_and_keeps_the_copy_before() {
 	let copies = world.copies();
 	assert_eq!(copies.len(), 1);
 	assert_eq!(copies[0].email["bodyValues"]["text"]["value"], "First");
+}
+
+fn attach(world: &World, draft: &Draft, name: &str, bytes: &[u8]) -> String {
+	let file = crate::compose::attachments::NewAttachment::file(name, bytes.to_vec());
+	world.drafts.add_attachments(&draft.id, &[file], world.now * 1000).unwrap().ids().unwrap().remove(0)
+}
+
+/// A file is uploaded once and every save of the draft names that upload; the copy on Kite carries it.
+#[test]
+fn a_file_is_uploaded_once_and_named_by_every_save() {
+	let mut world = World::new("attach", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "plan.pdf", b"%PDF-1");
+	world.type_text(&draft, "With a file");
+	world.now += save_after();
+	world.settle();
+	let copies = world.copies();
+	assert_eq!(
+		copies[0].email["attachments"],
+		json!([{ "blobId": "up~upl_1", "name": "plan.pdf", "type": "application/pdf", "disposition": "attachment" }])
+	);
+	assert_eq!(world.kite.lock().unwrap().uploads[0].1, b"%PDF-1");
+	world.type_text(&draft, "Changed");
+	world.now += save_after();
+	world.settle();
+	let copies = world.copies();
+	assert_eq!((copies.len(), copies[0].email["attachments"][0]["blobId"].as_str()), (1, Some("up~upl_1")));
+	assert_eq!(world.kite.lock().unwrap().upload_count, 1, "uploaded once");
+}
+
+/// Kite no longer has an upload: the save is not counted, the composer is told, and the next save uploads the file
+/// again, so Kite ends with one complete copy.
+#[test]
+fn a_file_kite_lost_is_uploaded_again() {
+	let mut world = World::new("attach-lost", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "plan.pdf", b"%PDF-1");
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.kite.lock().unwrap().uploads.clear();
+	world.type_text(&draft, "Second");
+	world.now += save_after();
+	world.settle();
+	let kept = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert!(kept.unsaved(), "a copy without its file does not count");
+	assert_eq!(kept.error.as_deref(), Some(LOST_UPLOAD));
+	assert!(world.drafts.attachments(&draft.id).unwrap()[0].blob_id.is_none());
+	world.now += crate::outbox::retry_delay(1);
+	world.settle();
+	let copies = world.copies();
+	assert_eq!(copies.len(), 1, "the copy without its file was replaced");
+	assert_eq!(copies[0].email["attachments"][0]["blobId"], "up~upl_2");
+	assert_eq!(copies[0].email["bodyValues"]["text"]["value"], "Second");
+	assert!(!world.drafts.get(&draft.id).unwrap().unwrap().unsaved());
+}
+
+/// An upload whose answer was lost is made again; Kite keeps the first, unused.
+#[test]
+fn an_upload_whose_answer_was_lost_is_made_again() {
+	let mut world = World::new("attach-dropped", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "notes.txt", b"notes");
+	world.type_text(&draft, "Text");
+	world.now += save_after();
+	world.kite.lock().unwrap().lose_upload = true;
+	assert!(world.step().is_err(), "the engine backs the task off");
+	assert!(world.copies().is_empty(), "no draft without its file");
+	world.settle();
+	assert_eq!(world.copies()[0].email["attachments"][0]["blobId"], "up~upl_2");
+}
+
+/// A file larger than one upload takes (one attached while the limits were larger: the store measures against those
+/// it holds) is refused with its name; the draft keeps it and says why.
+#[test]
+fn a_file_too_large_to_upload_is_named() {
+	let mut world = World::new("attach-large", true);
+	let draft = new_draft(&world);
+	world.drafts.set_limits(&crate::compose::attachments::Limits::default()).unwrap();
+	attach(&world, &draft, "film.mov", &vec![0; 1_600_000]);
+	world.type_text(&draft, "Text");
+	world.now += save_after();
+	world.settle();
+	assert!(world.copies().is_empty());
+	assert_eq!(world.kite.lock().unwrap().upload_count, 0);
+	let kept = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!(kept.error.as_deref(), Some("film.mov is larger than Kite takes (1 MB)."));
+	assert_eq!(world.drafts.attachments(&draft.id).unwrap().len(), 1);
+}
+
+/// A forward carries the original's files on, as the web does, while they fit; the composer hears which did not.
+#[test]
+fn a_forward_carries_the_originals_files() {
+	let mut world = World::new("forward", true);
+	{
+		let mut kite = world.kite.lock().unwrap();
+		kite.parents.push(json!({
+			"id": "msg-1",
+			"messageId": ["p@sender.test"],
+			"to": [{ "email": "owner@example.com" }],
+			"attachments": [
+				{ "blobId": "att~a1", "name": "plan.pdf", "type": "application/pdf", "size": 4, "disposition": "attachment" },
+				{ "blobId": "att~a2", "name": "logo.png", "type": "image/png", "size": 3, "disposition": "inline", "cid": "logo@x" },
+				{ "blobId": "att~a3", "name": "film.mov", "type": "video/quicktime", "size": 12_000_000, "disposition": "attachment" },
+				{ "blobId": "att~a4", "name": "small.zip", "type": "application/zip", "size": 10, "disposition": "attachment" },
+				{ "blobId": "att~a5", "name": "gone.txt", "type": "text/plain", "size": 2, "disposition": "attachment" },
+			],
+		}));
+		// small.zip says it is small but is not: its download stops at the limit of one file, never read whole.
+		// gone.txt is no longer on Kite (404): left out, and the forward still gets the rest.
+		kite.blobs = vec![
+			("att~a1".into(), b"%PDF".to_vec()),
+			("att~a2".into(), b"PNG".to_vec()),
+			("att~a4".into(), vec![0; 1_600_000]),
+		];
+	}
+	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	let own = reply::own_addresses(&world.cache).unwrap();
+	let draft = reply::start(Kind::Forward, &parent, &own, &mailbox, &address, world.now * 1000);
+	world.drafts.insert(&draft, None).unwrap();
+	world.tell(now(&draft.id));
+	world.settle();
+	let files = world.drafts.attachments(&draft.id).unwrap();
+	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["plan.pdf", "logo.png"]);
+	assert!(files[1].inline && files[1].cid.as_deref() == Some("logo@x"));
+	assert!(
+		world.notices().contains(
+			&json!({ "draft": draft.id, "attachments": 2, "leftOut": ["film.mov", "small.zip", "gone.txt"] })
+		)
+	);
+	let parts = world.copies()[0].email["attachments"].clone();
+	assert_eq!(parts[0]["name"], "plan.pdf");
+	assert_eq!(
+		parts[1],
+		json!({ "blobId": "up~upl_2", "name": "logo.png", "type": "image/png", "disposition": "inline", "cid": "logo@x" })
+	);
+	// The headers are read once, so the files are never carried twice.
+	world.type_text(&draft, "More");
+	world.now += save_after();
+	world.settle();
+	assert_eq!(world.drafts.attachments(&draft.id).unwrap().len(), 2);
+}
+
+/// A task starting (the app started again) tells the sends held in its drafts before it can send any: one closed
+/// during its undo delay when the app quit goes at once, and the app can say so though it is gone by then.
+#[test]
+fn the_sends_held_as_it_starts_are_told_before_any_leaves() {
+	let mut world = World::new("held-start", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Closed during the undo delay");
+	press_send(&mut world, &draft, &[]);
+	world.now += 3_600;
+	world.task = ComposeSync::new(world.directory.join("drafts.sqlite"));
+	world.events.lock().unwrap().clear();
+	world.settle();
+	assert_eq!(sent_count(&world), 1);
+	let held: Vec<HeldSends> = world.notices().iter().filter_map(held_at_start).collect();
+	assert_eq!(held, [HeldSends { waiting: vec![draft.id.clone()], unsettled: Vec::new() }], "once, before it left");
+	assert_eq!(held_at_start(&json!({ "draft": draft.id })), None);
+}
+
+/// A sent message carries its files.
+#[test]
+fn a_send_carries_its_files() {
+	let mut world = World::new("send-attach", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "plan.pdf", b"%PDF");
+	world.type_text(&draft, "Attached");
+	press_send(&mut world, &draft, &[]);
+	world.now += 10;
+	world.settle();
+	let sent = world.kite.lock().unwrap().sent.clone();
+	assert_eq!(sent.len(), 1);
+	assert_eq!(sent[0].0["attachments"][0]["name"], "plan.pdf");
 }

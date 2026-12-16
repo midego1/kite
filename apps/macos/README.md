@@ -166,9 +166,13 @@ GPUI fields for To, Cc, Bcc and the subject, and the body in a WKWebView (`kite_
 contentEditable editor in `resources/composer/editor.js`, so typing gets the Mac's input methods, spelling,
 autocorrection and dictation. Its document (`kite_core::compose::editor`) runs only that script, by a nonce, loads
 nothing from the network (the reader's rule list and a Content-Security-Policy with `default-src 'none'`) and takes the
-draft as JSON, so a quoted message can neither run a script nor end the editor early. The toolbar has bold, italic,
-underline, lists, quote and link; the text/plain alternative is made in the page by the web composer's rules
-(`htmlToPlainText`), which `scripts/composer-editor.test.mjs` checks in jsdom.
+draft as JSON, so a quoted message can neither run a script nor end the editor early. The draft's HTML is never put
+in as HTML: the script parses it in an inert document and rebuilds only what the web composer's outgoing allowlist
+keeps (tags, attributes, styles, link and image schemes), and pasted or dropped content goes in as plain text, as on
+the web. Its one bridge, the `kite` message handler, hears only the main frame and carries the editor's text and
+timings, which the app reads as data. The toolbar has bold, italic, underline, lists, quote and link (the script
+refuses other commands and unsafe link addresses); the text/plain alternative is made in the page by the web
+composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks all of it in jsdom.
 
 - **Nothing typed is lost.** The editor hands the body over 200 ms after the last key (and at once before the window
   closes), and every change is written to the draft's row in `drafts.sqlite` (`kite_core::compose::store`, beside

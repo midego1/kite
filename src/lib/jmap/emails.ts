@@ -13,19 +13,21 @@ import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { messageColumnsWithoutBodies, withStoredBodies } from "@/lib/messages/body-batches";
 import { emailSetGate, jmapSender } from "./app-scope-utils";
-import { LIMITS, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
-import { JmapError, invalidArguments } from "./errors";
-import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
+import { LIMITS } from "./constants";
+import { JmapError, invalidArguments, unsupportedFilter } from "./errors";
+import { decodeBlobId } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
 import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
-import { mailEmailChanges, mailThreadChanges } from "./changes";
-import { unescapePointerToken } from "./pointer-utils";
+import { mailEmailChanges, mailThreadChanges, trackStatement, trackWrite } from "./changes";
+import { kiteEmailValues } from "./kite";
+import { KITE_EMAIL_PROPERTIES, kiteFilterKey, mentionsScreening, requestedKiteProperties } from "./kite-utils";
 import { listAccessibleMailboxIdSet, listJmapMailboxes } from "./access";
-import { emailWriteAccess, refuseDraftMove } from "./email-access";
+import { emailWriteAccess } from "./email-access";
+import { planEmailUpdate } from "./email-update";
 import { destroyEmails, recordEmailUpdate } from "./email-destroy";
 import { deleteUpload, readUpload, storeRawDraftMime } from "./blobs";
 import type {
@@ -36,7 +38,6 @@ import type {
 	JmapContext,
 	JmapMethodHandler,
 	JmapSetError,
-	MailboxRef,
 } from "./types";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 
@@ -74,15 +75,16 @@ async function insertDraft(ctx: JmapContext, row: DraftRow): Promise<string> {
 	return id;
 }
 
-async function scope(ctx: JmapContext) {
+async function scope(ctx: JmapContext, options: { held?: boolean } = {}) {
 	const ids = Array.from(await listAccessibleMailboxIdSet(ctx));
 	return {
 		ids,
 		// One JSON parameter however many mailboxes the user reads, so the id batches keep the rest of D1's cap.
-		// Mail held in the Screener is invisible to JMAP until its sender is approved, and another
-		// user's draft always: drafts are private to their author, so each sees only their own in Drafts.
+		// Mail held in the Screener is invisible to JMAP until its sender is approved (unless `held`: a request naming
+		// urn:kite:app), and another user's draft always: drafts are private to their author, so each sees only their
+		// own in Drafts.
 		condition: and(
-			ne(messages.status, SCREENING_STATUS),
+			options.held ? undefined : ne(messages.status, SCREENING_STATUS),
 			visibleDraftsCondition(ctx.auth.userId),
 			ids.length
 				? inJsonArray(messages.mailboxId, ids)
@@ -105,6 +107,7 @@ export async function loadMessages(ctx: JmapContext, ids: string[]): Promise<Mes
 		viewerId: ctx.auth.userId,
 		mailboxIds: new Set(mailboxIds),
 		ownMailOnly: !ctx.auth.mailboxIds,
+		held: !!ctx.kite,
 	};
 	// By primary key alone, then the same scope in code (`inJmapEmailScope`), so the lookup never walks a mailbox.
 	const read = await queryInChunks(ids, (chunk) =>
@@ -135,15 +138,20 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 		ctx,
 		rows.map((row) => row.id),
 	);
+	// urn:kite:app properties, each only when asked for by name.
+	const wanted = requestedKiteProperties(KITE_EMAIL_PROPERTIES, properties, !!ctx.kite);
+	const kite = await kiteEmailValues(ctx, rows, attachments, wanted, wanted.size ? await listJmapMailboxes(ctx) : []);
 	const found = new Set<string>();
 	const list = rows.map((row) => {
 		found.add(row.id);
 		const full = buildEmailObject(row, attachments.get(row.id) ?? [], { fetchBodies, maxBodyValueBytes });
 		if (!properties) return full;
 		const picked: Record<string, unknown> = { id: row.id };
+		const extra = kite.get(row.id) ?? {};
 		for (const key of properties) {
 			if (key.startsWith("header:")) picked[key] = resolveHeaderProperty(row, key);
 			else if (key in full) picked[key] = (full as Record<string, unknown>)[key];
+			else if (Object.hasOwn(extra, key)) picked[key] = extra[key];
 		}
 		return picked;
 	});
@@ -158,9 +166,13 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 export const emailQuery: JmapMethodHandler = async (ctx, args) => {
 	// The state before the data, as Email/get reads it: a change while reading is then reported, never skipped.
 	const queryState = await getEmailState(ctx);
-	const { ids: accessibleIds, condition } = await scope(ctx);
+	const requested = args.filter as Filter | null | undefined;
+	const kiteKey = ctx.kite ? null : kiteFilterKey(requested);
+	if (kiteKey) throw unsupportedFilter(`${kiteKey} needs urn:kite:app`);
+	// Held mail is read only by a query that asks about it (`kite:screening`), which then decides.
+	const { ids: accessibleIds, condition } = await scope(ctx, { held: mentionsScreening(requested) });
 	const sizing = { bodySizeColumn: await canOffloadHtmlBodies(ctx.env) };
-	const filter = filterToSql(args.filter as Filter | null | undefined, new Set(accessibleIds), sizing);
+	const filter = filterToSql(requested, new Set(accessibleIds), sizing);
 	const where = filter ? and(condition, filter)! : condition;
 	const order = sortToSql(args.sort as Comparator[] | null | undefined, sizing);
 	const page = await queryEmailPage(ctx, {
@@ -190,96 +202,6 @@ export const emailChanges: JmapMethodHandler = mailEmailChanges;
 export const emailQueryChanges: JmapMethodHandler = async () => {
 	return { type: "cannotCalculateChanges" };
 };
-
-/** Where a patched `mailboxIds` puts the message: exactly one JMAP mailbox is supported. */
-type MoveTarget = { status?: string; folderId?: string | null } | { error: Record<string, unknown> } | null;
-
-/** The move a patch asks for; never into or out of Drafts (`refuseDraftMove`). */
-function targetFromMailboxIds(row: MessageRow, patch: Record<string, unknown>, accessible: Set<string>): MoveTarget {
-	return refuseDraftMove(row.status, requestedMove(row, patch, accessible));
-}
-
-function requestedMove(row: MessageRow, patch: Record<string, unknown>, accessible: Set<string>): MoveTarget {
-	let ids: string[] | null = null;
-	if (patch.mailboxIds && typeof patch.mailboxIds === "object") {
-		ids = Object.entries(patch.mailboxIds as Record<string, boolean>)
-			.filter(([, on]) => on)
-			.map(([id]) => id);
-	} else {
-		const current = new Set(
-			Object.keys(buildEmailObject(row, [], { fetchBodies: false, maxBodyValueBytes: 0 }).mailboxIds),
-		);
-		let touched = false;
-		for (const [key, value] of Object.entries(patch)) {
-			if (!key.startsWith("mailboxIds/")) continue;
-			touched = true;
-			// RFC 8620 §5.3: patch keys are JSON Pointers, so the `~` in a role ref arrives as `~0`.
-			const id = unescapePointerToken(key.slice("mailboxIds/".length));
-			if (value) current.add(id);
-			else current.delete(id);
-		}
-		if (touched) ids = Array.from(current);
-	}
-	if (!ids) return null;
-	if (ids.length !== 1)
-		return {
-			error: {
-				type: "invalidProperties",
-				properties: ["mailboxIds"],
-				description: "A message belongs to exactly one mailbox",
-			},
-		};
-	const ref: MailboxRef | null = decodeMailboxRef(ids[0]);
-	if (!ref || !accessible.has(ref.mailboxId))
-		return { error: { type: "invalidProperties", properties: ["mailboxIds"], description: "Unknown mailbox" } };
-	if (ref.mailboxId !== row.mailboxId)
-		return {
-			error: {
-				type: "invalidProperties",
-				properties: ["mailboxIds"],
-				description: "Messages cannot move between accounts' mailboxes",
-			},
-		};
-	if (ref.kind === "account")
-		return {
-			error: {
-				type: "invalidProperties",
-				properties: ["mailboxIds"],
-				description: "Choose a folder or system mailbox",
-			},
-		};
-	if (ref.kind === "folder")
-		return {
-			status: row.direction === "outbound" && row.status !== "draft" ? "sent" : "received",
-			folderId: ref.folderId,
-		};
-	if (ref.role === "sent" && row.direction === "inbound")
-		return {
-			error: {
-				type: "invalidProperties",
-				properties: ["mailboxIds"],
-				description: "Received mail cannot be moved to Sent",
-			},
-		};
-	return { status: roleToStatus(ref.role), folderId: null };
-}
-
-function keywordsFromPatch(patch: Record<string, unknown>): { read?: boolean; starred?: boolean } {
-	const result: { read?: boolean; starred?: boolean } = {};
-	const apply = (keyword: string, value: unknown) => {
-		if (keyword === KEYWORD_SEEN) result.read = !!value;
-		if (keyword === KEYWORD_FLAGGED) result.starred = !!value;
-	};
-	if (patch.keywords && typeof patch.keywords === "object") {
-		const map = patch.keywords as Record<string, boolean>;
-		result.read = !!map[KEYWORD_SEEN];
-		result.starred = !!map[KEYWORD_FLAGGED];
-	}
-	for (const [key, value] of Object.entries(patch)) {
-		if (key.startsWith("keywords/")) apply(unescapePointerToken(key.slice("keywords/".length)), value);
-	}
-	return result;
-}
 
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
 async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
@@ -363,7 +285,9 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 	const gate = emailSetGate(ctx.auth);
 
 	for (const [creationId, value] of Object.entries((args.create ?? {}) as Record<string, Record<string, unknown>>)) {
-		const result = gate.create ? { error: gate.create } : await createDraft(ctx, value, writable);
+		const result = gate.create
+			? { error: gate.create }
+			: await trackWrite(ctx, () => createDraft(ctx, value, writable));
 		if ("error" in result) {
 			notCreated[creationId] = result.error;
 			continue;
@@ -391,20 +315,13 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 			notUpdated[id] = gate.update ?? { type: "forbidden" };
 			continue;
 		}
-		const move = targetFromMailboxIds(row, patch, accessible);
-		if (move && "error" in move) {
-			notUpdated[id] = move.error;
+		const plan = planEmailUpdate(row, patch, accessible, !!ctx.kite);
+		if ("error" in plan) {
+			notUpdated[id] = plan.error;
 			continue;
 		}
-		const flags = keywordsFromPatch(patch);
-		const set: Partial<MessageRow> = {};
-		if (flags.read !== undefined) set.read = flags.read;
-		if (flags.starred !== undefined) set.starred = flags.starred;
-		if (move) {
-			if (move.status !== undefined) set.status = move.status;
-			if (move.folderId !== undefined) set.folderId = move.folderId;
-		}
-		if (Object.keys(set).length) await ctx.db.update(messages).set(set).where(eq(messages.id, id));
+		const set = plan.set;
+		if (Object.keys(set).length) await trackStatement(ctx, ctx.db.update(messages).set(set).where(eq(messages.id, id)));
 		await recordEmailUpdate(ctx.env, ctx.auth.user, row, set);
 		updated[id] = null;
 	}
@@ -416,7 +333,8 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		ctx,
 		await loadMessages(ctx, destroyIds),
 		destroyIds,
-		(row, mailboxId) => canChange(row, mailboxId) && gate.mayDestroy(row),
+		// Held mail leaves the Screener by a decision about its sender.
+		(row, mailboxId) => canChange(row, mailboxId) && gate.mayDestroy(row) && row.status !== SCREENING_STATUS,
 	);
 
 	const written = [...Object.values(created).map((item) => (item as { id: string }).id), ...Object.keys(updated)];
@@ -550,7 +468,7 @@ export const emailImport: JmapMethodHandler = async (ctx, args) => {
 	const notCreated: Record<string, unknown> = {};
 
 	for (const [creationId, value] of Object.entries(emails)) {
-		const result = await importEmail(ctx, value ?? {}, writable);
+		const result = await trackWrite(ctx, () => importEmail(ctx, value ?? {}, writable));
 		if ("error" in result) {
 			notCreated[creationId] = result.error;
 			continue;
@@ -588,7 +506,7 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	const ids = args.ids as string[] | null | undefined;
 	if (!ids) throw new JmapError("requestTooLarge", "Thread/get needs an explicit list of ids");
 	if (ids.length > LIMITS.maxObjectsInGet) throw new JmapError("requestTooLarge");
-	const { condition } = await scope(ctx);
+	const { condition } = await scope(ctx, { held: !!ctx.kite });
 	const state = await getEmailState(ctx);
 	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
 	const rows = await queryInChunks(ids, (chunk) =>

@@ -1,0 +1,124 @@
+import { findSpoofedSenderContacts } from "@/lib/contacts/spoofed-sender";
+import { SPOOFED_SENDER_LOOKUP_TIMEOUT_MS, settleWithin } from "@/lib/contacts/spoofed-sender-utils";
+import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
+import { automaticMailboxColors, mailboxLabelColor } from "@/components/messages/label-colors-utils";
+import { readLayoutPreferences } from "@/lib/preferences/layout";
+import { attachmentRiskFor, authWarningFor, type KiteEmailProperty } from "./kite-utils";
+import type { AccessibleMailbox, JmapContext } from "./types";
+
+type KiteRow = {
+	id: string;
+	userId: string;
+	mailboxId: string | null;
+	threadId: string | null;
+	direction: string;
+	fromAddr: string;
+	spamSignals: string | null;
+	snoozedUntil: Date | null;
+};
+
+function missingTable(error: unknown): boolean {
+	return /no such table/i.test(String(error));
+}
+
+/**
+ * Each email's note count (`kite:noteCount`): the notes of its conversation as the reader lists them
+ * (`conversationCondition` in src/lib/notes/service.ts), in one statement. Zero before migration 0115.
+ */
+async function noteCounts(ctx: JmapContext, rows: readonly KiteRow[]): Promise<Map<string, number>> {
+	const keyed = rows
+		.filter((row): row is KiteRow & { mailboxId: string } => !!row.mailboxId)
+		.map((row) => [row.id, row.mailboxId, row.threadId ?? row.id]);
+	if (keyed.length === 0) return new Map();
+	try {
+		const { results } = await ctx.env.DB.prepare(
+			`SELECT json_extract(j.value, '$[0]') AS id, (SELECT count(*) FROM conversation_notes n
+				WHERE n.mailbox_id = json_extract(j.value, '$[1]') AND (n.thread_key = json_extract(j.value, '$[2]')
+					OR n.thread_key = json_extract(j.value, '$[0]')
+					OR n.thread_key IN (SELECT m.id FROM messages m WHERE m.mailbox_id = json_extract(j.value, '$[1]')
+						AND m.thread_id = json_extract(j.value, '$[2]')))) AS notes
+			FROM json_each(?) j`,
+		)
+			.bind(JSON.stringify(keyed))
+			.all<{ id: string; notes: number }>();
+		return new Map(results.map((row) => [row.id, Number(row.notes)]));
+	} catch (error) {
+		if (missingTable(error)) return new Map();
+		throw error;
+	}
+}
+
+/**
+ * The display-name check of every received email, read once per mailbox owner; an owner whose contacts take longer
+ * than the reader waits (`SPOOFED_SENDER_LOOKUP_TIMEOUT_MS`) is answered without it, as the reader opens mail.
+ */
+async function spoofedMatches(ctx: JmapContext, rows: readonly KiteRow[]): Promise<Map<string, string | null>> {
+	const byOwner = new Map<string, string[]>();
+	for (const row of rows) {
+		if (row.direction !== "inbound") continue;
+		const list = byOwner.get(row.userId);
+		if (list) list.push(row.fromAddr);
+		else byOwner.set(row.userId, [row.fromAddr]);
+	}
+	const matches = new Map<string, string | null>();
+	await Promise.all(
+		[...byOwner].map(async ([owner, fromAddrs]) => {
+			const found = await settleWithin(
+				findSpoofedSenderContacts(ctx.env, owner, fromAddrs),
+				SPOOFED_SENDER_LOOKUP_TIMEOUT_MS,
+				new Map<string, string | null>(),
+				() => console.warn("Display-name contact check timed out; answering kite:authWarning without it"),
+			);
+			for (const [fromAddr, match] of found) matches.set(`${owner}\n${fromAddr}`, match);
+		}),
+	);
+	return matches;
+}
+
+/** The Kite properties asked for (`wanted`) of each row, keyed by email id. */
+export async function kiteEmailValues(
+	ctx: JmapContext,
+	rows: readonly KiteRow[],
+	attachments: ReadonlyMap<string, readonly AttachmentRow[]>,
+	wanted: ReadonlySet<KiteEmailProperty>,
+	mailboxes: readonly AccessibleMailbox[],
+): Promise<Map<string, Record<string, unknown>>> {
+	const values = new Map<string, Record<string, unknown>>(rows.map((row) => [row.id, {}]));
+	if (wanted.size === 0) return values;
+	const [notes, spoofed] = await Promise.all([
+		wanted.has("kite:noteCount") ? noteCounts(ctx, rows) : new Map<string, number>(),
+		wanted.has("kite:authWarning") ? spoofedMatches(ctx, rows) : new Map<string, string | null>(),
+	]);
+	const fullAccess = new Set(
+		mailboxes.filter((mailbox) => mailbox.permission === "full_access").map((mailbox) => mailbox.id),
+	);
+	for (const row of rows) {
+		const value = values.get(row.id)!;
+		if (wanted.has("kite:authWarning"))
+			value["kite:authWarning"] = authWarningFor(
+				row,
+				spoofed.get(`${row.userId}\n${row.fromAddr}`) ?? null,
+				!!row.mailboxId && fullAccess.has(row.mailboxId),
+			);
+		if (wanted.has("kite:attachmentRisk"))
+			value["kite:attachmentRisk"] = attachmentRiskFor(attachments.get(row.id) ?? []);
+		if (wanted.has("kite:snoozedUntil")) value["kite:snoozedUntil"] = row.snoozedUntil?.toISOString() ?? null;
+		if (wanted.has("kite:noteCount")) value["kite:noteCount"] = notes.get(row.id) ?? 0;
+	}
+	return values;
+}
+
+/**
+ * `kite:color` of each Kite mailbox: the mark the web shows for it, the colour this user chose (Settings, the account's
+ * layout) else its automatic one among every mailbox the user can open. A `#rrggbb` value.
+ */
+export async function mailboxColors(
+	ctx: JmapContext,
+	mailboxes: readonly AccessibleMailbox[],
+): Promise<Map<string, string>> {
+	const { layout } = await readLayoutPreferences(ctx.db, ctx.auth.userId);
+	const automatic = automaticMailboxColors(mailboxes.map((mailbox) => mailbox.id));
+	return new Map(
+		mailboxes.map((mailbox) => [mailbox.id, mailboxLabelColor(layout?.labelColors, mailbox, automatic).value]),
+	);
+}

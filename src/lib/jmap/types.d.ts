@@ -45,6 +45,14 @@ export type JmapContext = {
 	modules?: JmapModuleSurface;
 	/** The mail state this request's getters answer, read once (`getEmailState`). */
 	requestState?: Promise<string>;
+	/**
+	 * Whether the request names `urn:kite:app` (an app token's session offers it): the Kite properties and filters
+	 * answer, held Screener mail can be read, and the change log is read with its held keys. The session and the event
+	 * stream of an app token read the log that way too, so their states match the app's requests.
+	 */
+	kite?: boolean;
+	/** The log rows this request's set methods wrote, as `[after, upTo]` seq ranges (`trackWrite`). */
+	writes?: Array<[number, number]>;
 };
 
 export type JmapMethodHandler = (
@@ -130,6 +138,8 @@ export type FilterCondition = {
 	hasAttachment?: boolean;
 	/** `[name]` matches messages carrying the header; `[name, value]` those whose value equals it. */
 	header?: string[];
+	/** `urn:kite:app`: true matches mail held in the Screener, false the rest. */
+	"kite:screening"?: boolean;
 };
 
 export type FilterOperator = { operator: "AND" | "OR" | "NOT"; conditions: Filter[] };

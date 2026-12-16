@@ -77,26 +77,66 @@ test("a signed state verifies with its key only, and any change to it is refused
 		assert.equal(await utils.verifyMailState("key-one", value), null, String(value));
 });
 
-test("a set method's newState moves past its own rows and other users' drafts, and stops at anything else", () => {
+test("a set method's newState moves past its own rows and other users' private rows, and stops at anything else", () => {
 	const row = (seq, type, objectId, privateTo = null) => ({ seq, type, objectId, privateTo });
 	const own = new Set(["email:m-1", "folder:f-1"]);
-	assert.equal(utils.ownWritesEnd([], own, "u-1", 7), 7, "nothing written: the old state");
+	const writes = [
+		[7, 8],
+		[9, 11],
+	];
+	assert.equal(utils.ownWritesEnd([], own, writes, "u-1", 7), 7, "nothing written: the old state");
 	assert.equal(
 		utils.ownWritesEnd(
 			[row(8, "email", "m-1"), row(9, "email", "d-2", "u-2"), row(10, "folder", "f-1"), row(11, "email", "m-1")],
 			own,
+			writes,
 			"u-1",
 			7,
 		),
 		11,
 	);
 	assert.equal(
-		utils.ownWritesEnd([row(8, "email", "m-1"), row(9, "email", "m-9"), row(10, "email", "m-1")], own, "u-1", 7),
+		utils.ownWritesEnd(
+			[row(8, "email", "m-1"), row(9, "email", "m-9"), row(10, "email", "m-1")],
+			own,
+			writes,
+			"u-1",
+			7,
+		),
 		8,
 		"a delivery among the writes",
 	);
-	assert.equal(utils.ownWritesEnd([row(8, "email", "d-3", "u-1")], own, "u-1", 7), 7, "the viewer's own draft counts");
-	assert.equal(utils.ownWritesEnd([row(8, "mailbox", "m-1")], own, "u-1", 7), 7, "the type is part of the name");
+	assert.equal(
+		utils.ownWritesEnd(
+			[row(8, "email", "m-1"), row(9, "email", "m-1"), row(10, "email", "m-1")],
+			own,
+			[[7, 8]],
+			"u-1",
+			7,
+		),
+		8,
+		"another actor's change to the same email, outside the ranges the writes produced",
+	);
+	assert.equal(
+		utils.ownWritesEnd([row(8, "email", "m-1")], own, [], "u-1", 7),
+		7,
+		"a row of its own object that no tracked write produced",
+	);
+	assert.equal(
+		utils.ownWritesEnd([row(8, "email", "d-3", "u-1")], own, writes, "u-1", 7),
+		7,
+		"the viewer's own draft counts",
+	);
+	assert.equal(
+		utils.ownWritesEnd([row(8, "mailbox", "m-1")], own, writes, "u-1", 7),
+		7,
+		"the type is part of the name",
+	);
+	assert.equal(
+		utils.ownWritesEnd([row(9, "mailbox", "mbx-1", "u-2"), row(10, "email", "m-1")], own, writes, "u-1", 8),
+		10,
+		"another user's mailbox colour is never read by this account",
+	);
 });
 
 test("maxChanges: absent is the default, capped above, anything but a positive integer refused", () => {

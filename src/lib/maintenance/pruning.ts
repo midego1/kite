@@ -174,15 +174,19 @@ export async function pruneMailChanges(
 	if (!cutoff) return 0;
 	const cutoffSeconds = Math.floor(cutoff.getTime() / 1000);
 	const due = `SELECT seq FROM (SELECT seq, created_at FROM mail_changes ORDER BY seq LIMIT ${PRUNING_BATCH_SIZE}) WHERE created_at < ?`;
+	// The idle case, every five minutes: the oldest row alone says whether anything is due.
+	const oldest = await env.DB.prepare("SELECT created_at AS createdAt FROM mail_changes ORDER BY seq LIMIT 1")
+		.first<{ createdAt: number }>()
+		.catch((error: unknown) => {
+			if (/no such table/i.test(String(error))) return null;
+			throw error;
+		});
+	if (!oldest || oldest.createdAt >= cutoffSeconds) return 0;
 	let total = 0;
 	while (Date.now() - started < budgetMs) {
 		const counted = await env.DB.prepare(`SELECT count(*) AS rows FROM (${due})`)
 			.bind(cutoffSeconds)
-			.first<{ rows: number }>()
-			.catch((error: unknown) => {
-				if (/no such table/i.test(String(error))) return null;
-				throw error;
-			});
+			.first<{ rows: number }>();
 		const rows = counted?.rows ?? 0;
 		if (rows === 0) break;
 		await env.DB.batch([
@@ -196,9 +200,12 @@ export async function pruneMailChanges(
 		total += rows;
 		if (rows < PRUNING_BATCH_SIZE) break;
 	}
-	// A deleted mailbox has no readers left to refuse.
+	// A deleted mailbox has no readers left to refuse; a held key (`<mailbox id>~held`, 0121) goes with its mailbox.
 	if (total > 0)
-		await env.DB.prepare("DELETE FROM mail_change_floors WHERE mailbox_id NOT IN (SELECT id FROM mailboxes)").run();
+		await env.DB.prepare(
+			`DELETE FROM mail_change_floors WHERE (CASE WHEN mailbox_id LIKE '%~held' THEN substr(mailbox_id, 1, length(mailbox_id) - 5)
+				ELSE mailbox_id END) NOT IN (SELECT id FROM mailboxes)`,
+		).run();
 	return total;
 }
 

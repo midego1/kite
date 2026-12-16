@@ -9,10 +9,23 @@ import { LIMITS } from "./constants";
 import { corsHeaders, JmapError, problemResponse } from "./errors";
 import { readBlob, storeUpload } from "./blobs";
 import { loadJmapModules } from "./modules";
+import { appComposeFacts, withAppCompose } from "./module-utils";
+import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { processRequest, sessionState, validateRequest } from "./processor";
 import { buildSession } from "./session";
 import { eventSource } from "./event-source";
-import type { JmapContext } from "./types";
+import type { JmapContext, JmapModuleSurface } from "./types";
+
+/** An app that may send learns what its composer follows; only the session reads it, never each request. */
+async function withComposeFacts(
+	env: CloudflareEnv,
+	auth: ApiAuthResult,
+	modules: JmapModuleSurface | undefined,
+): Promise<JmapModuleSurface | undefined> {
+	if (!modules || !auth.app?.scopes.includes("mail:send")) return modules;
+	const compose = appComposeFacts(auth.user.undoSendSeconds, await getOutboundAttachmentMaxMb(env));
+	return { ...modules, capabilities: withAppCompose(modules.capabilities, compose) };
+}
 
 const JSON_HEADERS = {
 	"Content-Type": "application/json; charset=utf-8",
@@ -47,6 +60,7 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	};
 
 	if (path === "/jmap/session" && request.method === "GET") {
+		ctx.modules = await withComposeFacts(env, auth, ctx.modules);
 		return new Response(JSON.stringify(buildSession(ctx, await sessionState(ctx))), { headers: JSON_HEADERS });
 	}
 

@@ -37,7 +37,8 @@ await build({
 			export { handleJmapRequest } from "./src/lib/jmap/handler.ts";
 			export { jmapMethodRefusal, jmapSendsAsConnected } from "./src/lib/jmap/app-scope-utils.ts";
 			export { setPasswordAndEndAccess } from "./src/lib/auth/session.ts";
-			export { appModulesSurface, appScopesReachModules, KITE_APP_CAPABILITY } from "./src/lib/jmap/module-utils.ts";
+			export { appComposeFacts, appModulesSurface, appScopesReachModules, KITE_APP_CAPABILITY, withAppCompose } from "./src/lib/jmap/module-utils.ts";
+			export { draftHeaders, submissionConfirmedSuppressed } from "./src/lib/jmap/compose-utils.ts";
 			export { clearModuleStateCache } from "./src/lib/modules/state.ts";
 			export { appScopeOption, toggledAppScope, APP_SCOPE_READ_FOR_WRITE } from "./src/components/oauth/app-scope-utils.ts";
 		`,
@@ -671,9 +672,12 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, writer.tokens.access_token), env)
 	).json();
 	assert.equal(full.accounts["user-1"].isReadOnly, false);
-	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar", "drive"] });
+	// An app that may send also learns what its composer follows.
+	const compose = m.appComposeFacts(0, 25);
+	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar", "drive"], compose });
 	assert.deepEqual(full.accounts["user-1"].accountCapabilities[m.KITE_APP_CAPABILITY], {
 		modules: ["calendar", "drive"],
+		compose,
 	});
 	// A request may name the capability in `using`.
 	const using = await m.handleJmapRequest(
@@ -710,7 +714,7 @@ test("urn:kite:app names the modules that are on for the user and that the grant
 	const { tokens } = await signedIn(env);
 	database.db.exec("UPDATE module_settings SET enabled = 0 WHERE module_id = 'calendar'");
 	const session = await (await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, tokens.access_token), env)).json();
-	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY], { modules: ["drive"] });
+	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY].modules, ["drive"]);
 });
 
 test("JMAP: a read-only app reads its user's mail, but cannot move, write, send or upload", async (t) => {
@@ -885,6 +889,175 @@ test("JMAP send-as (decision 8): an app with mail:send sends from its user's con
 	// A JMAP key or app password never sends as a connected account.
 	assert.ok(!(await identityIds(API_KEY)).includes(gmail));
 	assert.ok((await draftFrom(API_KEY, "me@gmail.com")).methodResponses[0][1].notCreated?.d);
+});
+
+test("the app's compose facts: the user's undo delay within the web's choices and the admin's outgoing limit", () => {
+	assert.deepEqual(m.appComposeFacts(10, 25), {
+		undoSendSeconds: 10,
+		maxAttachments: 10,
+		maxAttachmentBytes: 25_000_000,
+		draftMessageId: true,
+		confirmSuppressed: true,
+	});
+	assert.equal(m.appComposeFacts(-5, 5).undoSendSeconds, 0);
+	assert.equal(m.appComposeFacts(90, 5).undoSendSeconds, 30);
+	assert.equal(m.appComposeFacts(Number.NaN, 5).undoSendSeconds, 0);
+	assert.equal(m.appComposeFacts(0, 0).maxAttachmentBytes, 25_000_000, "an unusable limit falls back to the default");
+	assert.equal(m.appComposeFacts(0, 2.5).maxAttachmentBytes, 2_500_000);
+	const compose = m.appComposeFacts(5, 10);
+	const capabilities = { [m.KITE_APP_CAPABILITY]: { modules: ["drive"] }, other: true };
+	assert.deepEqual(m.withAppCompose(capabilities, compose), {
+		[m.KITE_APP_CAPABILITY]: { modules: ["drive"], compose },
+		other: true,
+	});
+	assert.deepEqual(
+		m.withAppCompose({ other: true }, compose),
+		{ other: true },
+		"only an app session has the capability",
+	);
+});
+
+test("a draft's headers: one Message-ID kept with its angle brackets, the first In-Reply-To id, every References id", () => {
+	const none = { messageId: null, inReplyTo: null, references: [] };
+	assert.deepEqual(m.draftHeaders({}), none);
+	assert.deepEqual(m.draftHeaders({ messageId: null, inReplyTo: "a@b", references: "c@d" }), none);
+	assert.deepEqual(m.draftHeaders({ messageId: [] }), none);
+	assert.deepEqual(m.draftHeaders({ messageId: ["abc.1@kite.local"] }).messageId, "<abc.1@kite.local>");
+	assert.deepEqual(m.draftHeaders({ messageId: [" <abc.1@kite.local> "] }).messageId, "<abc.1@kite.local>");
+	assert.deepEqual(m.draftHeaders({ inReplyTo: ["", "a@b", "c@d"], references: ["r1@x", 2, "", "r2@x"] }), {
+		messageId: null,
+		inReplyTo: "a@b",
+		references: ["r1@x", "r2@x"],
+	});
+	for (const bad of ["abc", ["a@b", "c@d"], [1], ["no-at"], ["a b@c"], ["<a@b"], [`${"x".repeat(250)}@b`]])
+		assert.deepEqual(m.draftHeaders({ messageId: bad }), {
+			error: { type: "invalidProperties", properties: ["messageId"] },
+		});
+});
+
+test("a submission confirms only a list of addresses, at most fifty", () => {
+	assert.deepEqual(m.submissionConfirmedSuppressed(undefined), []);
+	assert.deepEqual(m.submissionConfirmedSuppressed("sam@sender.test"), []);
+	assert.deepEqual(m.submissionConfirmedSuppressed(["sam@sender.test", 3, "", "x".repeat(321)]), ["sam@sender.test"]);
+	assert.equal(m.submissionConfirmedSuppressed(Array.from({ length: 60 }, (_, i) => `a${i}@b.test`)).length, 50);
+});
+
+test("JMAP compose for the app: its session says what the composer follows, a draft is found again by its Message-ID and a reply's draft joins the thread", async (t) => {
+	const { env, database } = await fixture(t);
+	database.db.exec(`
+		UPDATE users SET undo_send_seconds = 10 WHERE id = 'user-1';
+		UPDATE messages SET provider_message_id = '<parent.1@sender.test>', thread_id = 'thread-1' WHERE id = 'message-1';
+	`);
+	const session = async (token) =>
+		(await (await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, token), env)).json()).capabilities[
+			m.KITE_APP_CAPABILITY
+		];
+	const reader = await signedIn(env, { scopes: ["mail:read"] });
+	assert.equal((await session(reader.tokens.access_token)).compose, undefined, "only an app that may send");
+	const { tokens } = await signedIn(env, { client: reader.client, scopes: ["mail:read", "mail:send"] });
+	assert.deepEqual((await session(tokens.access_token)).compose, m.appComposeFacts(10, 25));
+
+	const draft = (subject, extra = {}) => ({
+		mailboxIds: { "mailbox-1~drafts": true },
+		from: [{ email: "owner@example.com" }],
+		to: [{ email: "sam@sender.test" }],
+		subject,
+		messageId: ["draft.1@kite.app"],
+		textBody: [{ partId: "1", type: "text/plain" }],
+		bodyValues: { 1: { value: subject } },
+		...extra,
+	});
+	// Each save replaces every draft that has its Message-ID, in one request: the query, then the new version with a
+	// destroy that reads the query's ids. A save whose answer was lost leaves nothing behind for the next one.
+	const save = (subject, extra) =>
+		jmap(env, tokens.access_token, [
+			["Email/query", { filter: { inMailbox: "mailbox-1~drafts", header: ["Message-ID", "draft.1@kite.app"] } }, "q"],
+			[
+				"Email/set",
+				{
+					create: { d: draft(subject, extra) },
+					"#destroy": { resultOf: "q", name: "Email/query", path: "/ids" },
+				},
+				"s",
+			],
+		]).then((response) => response.json());
+	const reply = { inReplyTo: ["parent.1@sender.test"], references: ["parent.1@sender.test"] };
+	const first = (await save("First", reply)).methodResponses[1][1];
+	const firstId = first.created?.d?.id;
+	assert.ok(firstId, JSON.stringify(first.notCreated));
+	assert.deepEqual(first.destroyed, []);
+	const row = database.db
+		.prepare("SELECT provider_message_id, thread_id, in_reply_to FROM messages WHERE id = ?")
+		.get(firstId);
+	assert.deepEqual(
+		{ ...row },
+		{
+			provider_message_id: "<draft.1@kite.app>",
+			thread_id: "thread-1",
+			in_reply_to: "parent.1@sender.test",
+		},
+	);
+	await save("Lost answer", reply);
+	const third = (await save("Third", reply)).methodResponses[1][1];
+	assert.equal(third.destroyed.length, 1, "the version before, whose answer the app never saw");
+	const drafts = database.db.prepare("SELECT subject FROM messages WHERE status = 'draft'").all();
+	assert.deepEqual(
+		drafts.map((draft) => draft.subject),
+		["Third"],
+		"one draft, the newest",
+	);
+	// A new message stays unthreaded, as before.
+	const fresh = (await save("New")).methodResponses[1][1].created.d.id;
+	assert.equal(database.db.prepare("SELECT thread_id FROM messages WHERE id = ?").get(fresh).thread_id, null);
+	const refused = await (
+		await jmap(env, tokens.access_token, [["Email/set", { create: { d: draft("Bad", { messageId: ["nope"] }) } }, "0"]])
+	).json();
+	assert.deepEqual(refused.methodResponses[0][1].notCreated.d, {
+		type: "invalidProperties",
+		properties: ["messageId"],
+	});
+});
+
+test("JMAP compose for the app: a listed recipient is refused until the app confirms it, and the app may read the list", async (t) => {
+	const { env, database } = await fixture(t);
+	Object.assign(env, { OUTBOUND_QUEUE: { send: async () => undefined }, AGENT_QUEUE: { send: async () => undefined } });
+	database.db.exec(`
+		INSERT INTO email_suppressions (id, user_id, address, reason, created_at, updated_at) VALUES
+			('sup-1', 'user-1', 'sam@sender.test', 'bounce', 1, 1);
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, created_at) VALUES
+			('draft-1', 'user-1', 'mailbox-1', 'outbound', 'owner@example.com', 'sam@sender.test', 'Hi', 'Hi', 'draft', 1);
+	`);
+	const reader = await signedIn(env, { scopes: ["mail:read"] });
+	const { tokens } = await signedIn(env, { scopes: ["mail:read", "mail:send"] });
+	const submit = (confirmed) =>
+		jmap(env, tokens.access_token, [
+			[
+				"EmailSubmission/set",
+				{
+					create: {
+						s: {
+							emailId: "draft-1",
+							identityId: "mailbox-1~owner@example.com",
+							...(confirmed ? { confirmedSuppressed: confirmed } : {}),
+						},
+					},
+				},
+				"0",
+			],
+		]).then((response) => response.json());
+	const refused = (await submit()).methodResponses[0][1].notCreated.s;
+	assert.equal(refused.type, "invalidRecipients");
+	assert.deepEqual(refused.invalidRecipients, ["sam@sender.test"]);
+	assert.equal((await submit(["other@sender.test"])).methodResponses[0][1].notCreated.s.type, "invalidRecipients");
+	// Confirmed, the send passes the list and goes on to the next check (no sending set up here).
+	const confirmed = (await submit(["SAM@sender.test"])).methodResponses[0][1].notCreated.s;
+	assert.equal(confirmed.type, "forbidden");
+	assert.doesNotMatch(confirmed.description, /bounced/);
+
+	// The bounce list the composer marks recipients with (`GET /api/suppressions` asks for mail:send).
+	const guard = (token) => m.requireSessionOrAppUser(env, request(`${ISSUER}/api/suppressions`, token), "mail:send");
+	assert.equal((await guard(tokens.access_token)).user?.id, "user-1");
+	assert.equal((await guard(reader.tokens.access_token)).error?.status, 403);
 });
 
 /**

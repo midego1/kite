@@ -34,6 +34,45 @@ export function appModulesSurface(enabled: Iterable<ModuleId>, scopes: readonly 
 	return { ...NO_JMAP_MODULES, capabilities: { [KITE_APP_CAPABILITY]: { modules } } };
 }
 
+/** What the app's composer follows (`compose` in `urn:kite:app`), given to an app token that may send. */
+export type AppComposeFacts = {
+	/** The seconds the person's sends wait before they go (Settings → Sending), which the app keeps locally. */
+	undoSendSeconds: number;
+	/** The most files, and bytes per file and in all, a message may carry (the admin's outgoing limit). */
+	maxAttachments: number;
+	maxAttachmentBytes: number;
+	/** `Email/set` create keeps `messageId`, so a draft can be found again by it; a reply's draft joins its thread. */
+	draftMessageId: true;
+	/** `EmailSubmission/set` create takes `confirmedSuppressed`, the listed recipients the person confirmed. */
+	confirmSuppressed: true;
+};
+
+/** The most attachments a message may carry, as `validateAttachments` allows. */
+const MAX_ATTACHMENTS = 10;
+
+/** The compose facts of an app session: the user's undo delay (one of the web's choices) and the outgoing limit. */
+export function appComposeFacts(undoSendSeconds: number, maxAttachmentMb: number): AppComposeFacts {
+	const undo = Number.isFinite(undoSendSeconds) ? Math.min(Math.max(Math.trunc(undoSendSeconds), 0), 30) : 0;
+	const mb = Number.isFinite(maxAttachmentMb) && maxAttachmentMb > 0 ? maxAttachmentMb : 25;
+	return {
+		undoSendSeconds: undo,
+		maxAttachments: MAX_ATTACHMENTS,
+		maxAttachmentBytes: Math.trunc(mb * 1_000_000),
+		draftMessageId: true,
+		confirmSuppressed: true,
+	};
+}
+
+/** Adds the compose facts to an app session's `urn:kite:app` (only an app token's session has that capability). */
+export function withAppCompose(
+	capabilities: Record<string, JsonValue>,
+	compose: AppComposeFacts,
+): Record<string, JsonValue> {
+	const app = capabilities[KITE_APP_CAPABILITY];
+	if (!app || typeof app !== "object" || Array.isArray(app)) return capabilities;
+	return { ...capabilities, [KITE_APP_CAPABILITY]: { ...app, compose } };
+}
+
 /** Whether an app grant holds any scope `appModulesSurface` looks at, so module state is read only when it matters. */
 export function appScopesReachModules(scopes: readonly string[]): boolean {
 	return APP_MODULE_READ_SCOPES.some(([, scope]) => scopes.includes(scope));

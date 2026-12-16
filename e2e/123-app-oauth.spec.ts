@@ -207,7 +207,7 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 		modules: [],
 		mail: {
 			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
-			mailboxProperties: ["kite:color"],
+			mailboxProperties: ["kite:color", "kite:unreadEmails", "kite:totalEmails"],
 			emailQueryFilters: ["kite:screening"],
 		},
 	});

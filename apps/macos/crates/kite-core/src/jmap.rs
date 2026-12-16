@@ -86,11 +86,18 @@ fn capabilities(document: &Value) -> Vec<String> {
 	names
 }
 
+/// `maxSizeUpload` when the session leaves it out: Kite's own (10 MiB).
+pub const DEFAULT_MAX_SIZE_UPLOAD: u64 = 10 * 1024 * 1024;
+
 /// The JMAP session (RFC 8620 §2), cut to what the app uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
 	pub api_url: String,
 	pub download_url: String,
+	/// Where files go before a draft names them (`uploadUrl`); empty from a server without one.
+	pub upload_url: String,
+	/// The largest file one upload takes (`maxSizeUpload`).
+	pub max_size_upload: u64,
 	pub account_id: String,
 	pub username: String,
 	/// A token that may only read (`isReadOnly`).
@@ -150,6 +157,8 @@ impl Session {
 		Ok(Session {
 			api_url: text("apiUrl").ok_or_else(|| missing("apiUrl"))?,
 			download_url: text("downloadUrl").ok_or_else(|| missing("downloadUrl"))?,
+			upload_url: text("uploadUrl").unwrap_or_default(),
+			max_size_upload: core.get("maxSizeUpload").and_then(Value::as_u64).unwrap_or(DEFAULT_MAX_SIZE_UPLOAD),
 			username: text("username").ok_or_else(|| missing("username"))?,
 			read_only: account.get("isReadOnly").and_then(Value::as_bool).unwrap_or(false),
 			max_calls: limit("maxCallsInRequest", 16).clamp(1, 64),
@@ -290,8 +299,10 @@ impl JmapClient {
 		let origin =
 			origin_of(session_url).ok_or_else(|| JmapError::Protocol("the session URL has no origin".into()))?;
 		// The token goes only to the server it was issued by.
-		for (name, url) in [("apiUrl", &session.api_url), ("downloadUrl", &session.download_url)] {
-			if origin_of(url).as_deref() != Some(origin.as_str()) {
+		for (name, url) in
+			[("apiUrl", &session.api_url), ("downloadUrl", &session.download_url), ("uploadUrl", &session.upload_url)]
+		{
+			if !url.is_empty() && origin_of(url).as_deref() != Some(origin.as_str()) {
 				return Err(JmapError::Protocol(format!("the session's {name} is on another server")));
 			}
 		}
@@ -428,6 +439,31 @@ impl JmapClient {
 				_ => Err(JmapError::Protocol("a malformed method response".into())),
 			})
 			.collect()
+	}
+
+	/// Uploads a file (RFC 8620 §6.1): its blob id, which a draft's `attachments` then names.
+	pub fn upload(&self, content_type: &str, bytes: Vec<u8>) -> Result<String, JmapError> {
+		if self.session.upload_url.is_empty() {
+			return Err(JmapError::Protocol("the server takes no uploads".into()));
+		}
+		let encode = |value: &str| url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>();
+		let url = self.session.upload_url.replace("{accountId}", &encode(&self.session.account_id));
+		if origin_of(&url).as_deref() != Some(self.origin.as_str()) {
+			return Err(JmapError::Protocol("an upload to another server".into()));
+		}
+		let content_type = if content_type.is_empty() { "application/octet-stream" } else { content_type };
+		let response = send_authorized(&*self.transport, &*self.credentials, &|| {
+			Request::post(&url, content_type, bytes.clone())
+		})?;
+		if !response.is_success() {
+			return Err(JmapError::Status(response.status, response.text_excerpt(200)));
+		}
+		let document = response.json().map_err(|error| JmapError::Protocol(error.to_string()))?;
+		document
+			.get("blobId")
+			.and_then(Value::as_str)
+			.map(String::from)
+			.ok_or_else(|| JmapError::Protocol("the upload has no blobId".into()))
 	}
 
 	/// Downloads a blob.
@@ -775,6 +811,35 @@ mod tests {
 			.unwrap();
 		assert_eq!(answers[0].strings("ids"), vec!["e1"]);
 		assert_eq!(answers[1].error_type(), Some("cannotCalculateChanges"));
+	}
+
+	/// A file goes to the session's upload URL with its own type, and the blob id comes back; the session's limit is
+	/// read, and an upload URL on another server is refused like the other URLs.
+	#[test]
+	fn a_file_is_uploaded_to_the_sessions_server() {
+		let server = Arc::new(FakeTransport::default());
+		let mut document = session_document();
+		document["capabilities"][CORE]["maxSizeUpload"] = json!(5_000);
+		let session = Session::parse(&document).unwrap();
+		assert_eq!(session.max_size_upload, 5_000);
+		assert_eq!(Session::parse(&session_document()).unwrap().max_size_upload, DEFAULT_MAX_SIZE_UPLOAD);
+		server.on(Method::Post, "https://kite.example/jmap/upload/u1", |request| {
+			assert!(request.headers.contains(&("Content-Type".into(), "application/pdf".into())));
+			assert_eq!(request.body.as_deref(), Some(&b"%PDF"[..]));
+			Ok(answer(200, json!({ "accountId": "u1", "blobId": "up~upl_1", "type": "application/pdf", "size": 4 })))
+		});
+		let client = JmapClient::with_session(server.clone(), Arc::new(StaticCredentials("at".into())), session);
+		assert_eq!(client.upload("application/pdf", b"%PDF".to_vec()).unwrap(), "up~upl_1");
+
+		let mut elsewhere = session_document();
+		elsewhere["uploadUrl"] = json!("https://files.example/upload/{accountId}");
+		server.on(Method::Get, "https://kite.example/jmap/session", move |_| Ok(answer(200, elsewhere.clone())));
+		let refused = JmapClient::connect(
+			server.clone(),
+			Arc::new(StaticCredentials("at".into())),
+			"https://kite.example/jmap/session",
+		);
+		assert!(matches!(refused, Err(JmapError::Protocol(message)) if message.contains("uploadUrl")));
 	}
 
 	#[test]

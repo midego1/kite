@@ -32,10 +32,11 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
+use super::attachments::{Attachment, Limits, NewAttachment, megabytes};
 use super::reply::{self, ParentHeaders};
 use super::send::{self, Submitted, Verified};
 use super::store::{Discarded, DraftStore};
-use super::{Draft, NAME, SAVE_AFTER_MS, Sending, address_of, parse_list};
+use super::{Draft, Kind, NAME, SAVE_AFTER_MS, Sending, address_of, parse_list};
 use crate::http::Request;
 use crate::jmap::{Answer, Call, DRAFT_MESSAGE_ID, JmapClient, JmapError, origin_of, result_ids, send_authorized};
 use crate::outbox::{Action, Outbox};
@@ -164,6 +165,7 @@ fn refresh_offers(store: &DraftStore, client: &JmapClient, context: &DomainConte
 	let facts = client.session.compose.as_ref();
 	let undo = facts.map_or(super::DEFAULT_UNDO_SEND_SECONDS, |facts| i64::from(facts.undo_send_seconds));
 	store.set_undo_send_seconds(undo)?;
+	store.set_limits(&Limits::of(facts, client.session.max_size_upload))?;
 	match client.call(send::identities_request()) {
 		Ok(answers) => match send::parse_identities(&answers) {
 			Some(identities) => store.set_identities(&identities)?,
@@ -233,6 +235,14 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 	}
 	if !draft.resolved {
 		resolve(store, client, context, &mut draft)?;
+		// As it is now: resolving may have added a Cc or a forward's files.
+		match store.get(id)? {
+			Some(now) => draft = now,
+			None => {
+				context.outbox.drop_actions(&[action])?;
+				return Ok(());
+			}
+		}
 	}
 	let replaces = store.replaces(id)?;
 	if !draft.unsaved() && replaces.is_none() {
@@ -242,11 +252,18 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 		context.outbox.done(&[action])?;
 		return Ok(());
 	}
-	store.attempted(id)?;
-	let answers = client.call(replace_request(&draft, supports))?;
-	match judge_save(&answers) {
-		Saved::Created { server_id, found } => {
-			store.saved(id, draft.revision, &server_id)?;
+	let saved = match upload(store, client, &draft)? {
+		Uploaded::Ready(files) => {
+			store.attempted(id)?;
+			let answers = client.call(replace_request(&draft, &files, supports))?;
+			judge_save(&answers, files.len())
+		}
+		Uploaded::Refused(reason) => Saved::Refused(reason),
+	};
+	match saved {
+		Saved::Created { server_id, found, complete } => {
+			// A copy without all its files stays on Kite until the next save replaces it, but does not count.
+			store.saved(id, if complete { draft.revision } else { draft.saved_revision }, &server_id)?;
 			let earlier = earlier_copies(&draft, &server_id, found, replaces.as_deref(), supports);
 			if !earlier.is_empty() {
 				// Kept until it went through: the next run makes it first.
@@ -256,6 +273,10 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 					store.replaced(id)?;
 				}
 				context.outbox.replace_payload(action, &json!({}))?;
+			}
+			if !complete {
+				store.forget_blobs(id)?;
+				return refuse(store, context, action, &draft, LOST_UPLOAD);
 			}
 			if draft.sending == Sending::Waiting {
 				draft.server_id = Some(server_id);
@@ -271,16 +292,68 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 			}
 			(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "saved": draft.revision })));
 		}
-		Saved::Refused(reason) if draft.sending == Sending::Waiting => {
-			send_failed(store, context, action, id, &reason)?;
-		}
-		Saved::Refused(reason) => {
-			store.set_error(id, Some(&reason))?;
-			context.outbox.refused(&[action], &reason, context.now)?;
-			(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": id, "error": reason })));
-		}
+		Saved::Refused(reason) => refuse(store, context, action, &draft, &reason)?,
 	}
 	Ok(())
+}
+
+/// What a save that failed leaves: a send is given back with why; a draft keeps its text, says why, and is saved
+/// again with the outbox's backoff.
+fn refuse(
+	store: &DraftStore,
+	context: &DomainContext<'_>,
+	action: &Action,
+	draft: &Draft,
+	reason: &str,
+) -> Outcome<()> {
+	if draft.sending == Sending::Waiting {
+		return send_failed(store, context, action, &draft.id, reason);
+	}
+	store.set_error(&draft.id, Some(reason))?;
+	context.outbox.refused(&[action], reason, context.now)?;
+	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "error": reason })));
+	Ok(())
+}
+
+/// Kite saved a draft without a file it was uploaded before (the upload is gone): each file goes up again.
+pub const LOST_UPLOAD: &str =
+	"Kite no longer had an attachment of this draft. It is uploaded again with the next save.";
+
+/// A draft's files, ready to be named by a save.
+enum Uploaded {
+	Ready(Vec<Attachment>),
+	/// A file Kite will not take, in plain words.
+	Refused(String),
+}
+
+/// Uploads each file of the draft that Kite does not hold yet, once: the blob id is kept and named by every later
+/// save. A request that did not get through backs the task off; its upload, if it arrived, is simply not used.
+fn upload(store: &DraftStore, client: &JmapClient, draft: &Draft) -> Outcome<Uploaded> {
+	let mut files = store.attachments(&draft.id)?;
+	let largest = client.session.max_size_upload;
+	for file in files.iter_mut().filter(|file| file.blob_id.is_none()) {
+		if file.size > largest {
+			let reason = format!("{} is larger than Kite takes ({}).", file.name, megabytes(largest));
+			return Ok(Uploaded::Refused(reason));
+		}
+		// Taken off meanwhile: that change is saved next.
+		let Some(bytes) = store.attachment_content(&file.id)? else { continue };
+		match client.upload(&file.content_type, bytes) {
+			Ok(blob_id) => {
+				store.set_blob(&file.id, &blob_id)?;
+				file.blob_id = Some(blob_id);
+			}
+			Err(JmapError::Status(413, _)) => {
+				return Ok(Uploaded::Refused(format!("{} is larger than Kite takes.", file.name)));
+			}
+			Err(JmapError::Status(status, _)) if !(status == 429 || status >= 500) => {
+				return Ok(Uploaded::Refused(format!("Kite refused the attachment {} ({status}).", file.name)));
+			}
+			Err(error) => return Err(error.into()),
+		}
+	}
+	files.retain(|file| file.blob_id.is_some());
+	Ok(Uploaded::Ready(files))
 }
 
 /// A waiting send whose time has come: claimed, then handed to Kite once.
@@ -393,28 +466,73 @@ fn send_failed(
 /// Reads the headers of the message a reply or forward answers, and fills them in.
 fn resolve(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, draft: &mut Draft) -> Outcome<()> {
 	let Some(parent_id) = draft.parent_id.clone() else {
-		store.resolve(&draft.id, None, &[], None)?;
+		store.resolve(&draft.id, None, &[], None, &[])?;
 		draft.resolved = true;
 		return Ok(());
 	};
-	let answers = client.call(vec![Call::new(
-		"Email/get",
-		json!({ "ids": [parent_id], "properties": reply::HEADER_PROPERTIES }),
-		"h",
-	)])?;
+	let forward = draft.kind == Kind::Forward;
+	let mut properties = reply::HEADER_PROPERTIES.to_vec();
+	if forward {
+		properties.push("attachments");
+	}
+	let answers =
+		client.call(vec![Call::new("Email/get", json!({ "ids": [parent_id], "properties": properties }), "h")])?;
 	let answer = answers.iter().find(|answer| answer.id == "h");
 	if let Some(error) = answer.and_then(Answer::error_type) {
 		return Err(SyncError::Jmap(JmapError::Protocol(format!("Email/get answered {error}"))));
 	}
-	let headers = answer.and_then(|answer| answer.list().first()).map(ParentHeaders::parse).unwrap_or_default();
+	let email = answer.and_then(|answer| answer.list().first());
+	let headers = email.map(ParentHeaders::parse).unwrap_or_default();
+	let (files, left_out) = match email {
+		Some(email) if forward => carried_files(client, email, &store.limits()?)?,
+		_ => (Vec::new(), Vec::new()),
+	};
 	let own = reply::own_addresses(context.db)?;
 	let parent = reply::load_parent(context.db, &parent_id)?.map(|(parent, _, _)| parent).unwrap_or_default();
 	let cc = reply::resolve(draft, &parent, &headers, &own);
-	store.resolve(&draft.id, draft.in_reply_to.as_deref(), &draft.references, cc.as_deref())?;
+	store.resolve(&draft.id, draft.in_reply_to.as_deref(), &draft.references, cc.as_deref(), &files)?;
 	if let Some(cc) = cc {
 		(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "cc": cc })));
 	}
+	if !files.is_empty() || !left_out.is_empty() {
+		(context.notify)(SyncEvent::DomainNotice(
+			NAME,
+			json!({ "draft": draft.id, "attachments": files.len(), "leftOut": left_out }),
+		));
+	}
 	Ok(())
+}
+
+/// The files a forward carries on, as the web does: each of the original's attachments, read from Kite and kept
+/// with the draft, while they fit the limits; the names of those that do not.
+fn carried_files(client: &JmapClient, email: &Value, limits: &Limits) -> Outcome<(Vec<NewAttachment>, Vec<String>)> {
+	let mut files: Vec<NewAttachment> = Vec::new();
+	let mut left_out = Vec::new();
+	for part in email.get("attachments").and_then(Value::as_array).into_iter().flatten() {
+		let text = |name: &str| part.get(name).and_then(Value::as_str);
+		let Some(blob_id) = text("blobId") else { continue };
+		let name = super::attachments::clean_name(text("name").unwrap_or_default());
+		let content_type = text("type").unwrap_or("application/octet-stream").to_string();
+		let size = part.get("size").and_then(Value::as_u64).unwrap_or(0);
+		let sizes: Vec<u64> = files.iter().map(|file| file.bytes.len() as u64).collect();
+		if limits.refusal(&sizes, &[size]).is_some() {
+			left_out.push(name);
+			continue;
+		}
+		let bytes = client.download(blob_id, &name, &content_type)?;
+		if limits.refusal(&sizes, &[bytes.len() as u64]).is_some() {
+			left_out.push(name);
+			continue;
+		}
+		files.push(NewAttachment {
+			name,
+			content_type,
+			bytes,
+			inline: text("disposition") == Some("inline"),
+			cid: text("cid").map(String::from),
+		});
+	}
+	Ok((files, left_out))
 }
 
 /// The addresses of a typed list as JMAP takes them; entries that are not addresses stay only in the composer.
@@ -424,7 +542,7 @@ fn jmap_addresses(list: &str) -> Value {
 }
 
 /// The Email a draft is saved as.
-pub fn email_object(draft: &Draft) -> Value {
+pub fn email_object(draft: &Draft, files: &[Attachment]) -> Value {
 	let from = super::parse_address(&draft.from)
 		.unwrap_or(super::Address { name: String::new(), email: address_of(&draft.from) });
 	let mut email = Map::new();
@@ -445,6 +563,10 @@ pub fn email_object(draft: &Draft) -> Value {
 	email.insert("textBody".into(), json!([{ "partId": "text", "type": "text/plain" }]));
 	email.insert("htmlBody".into(), json!([{ "partId": "html", "type": "text/html" }]));
 	email.insert("bodyValues".into(), json!({ "text": { "value": draft.text }, "html": { "value": draft.html } }));
+	let parts: Vec<Value> = files.iter().filter_map(Attachment::email_part).collect();
+	if !parts.is_empty() {
+		email.insert("attachments".into(), Value::Array(parts));
+	}
 	Value::Object(email)
 }
 
@@ -484,13 +606,17 @@ fn copies_query(mailbox: &str, message_id: &str) -> Call {
 }
 
 /// One save's first request: the copies on Kite found by the Message-ID (when Kite keeps it), then the new version
-/// created. Nothing is destroyed here: that waits for the create ([`tidy_request`]).
-pub fn replace_request(draft: &Draft, supports: bool) -> Vec<Call> {
+/// created, and with files, the files the new copy holds (Kite leaves out an upload it no longer has). Nothing is
+/// destroyed here: that waits for the create ([`tidy_request`]).
+pub fn replace_request(draft: &Draft, files: &[Attachment], supports: bool) -> Vec<Call> {
 	let mut calls = Vec::new();
 	if supports {
 		calls.push(copies_query(&draft.drafts_mailbox(), &draft.message_id));
 	}
-	calls.push(Call::new("Email/set", json!({ "create": { "d": email_object(draft) } }), "s"));
+	calls.push(Call::new("Email/set", json!({ "create": { "d": email_object(draft, files) } }), "s"));
+	if !files.is_empty() {
+		calls.push(Call::new("Email/get", json!({ "ids": ["#d"], "properties": ["attachments"] }), "g"));
+	}
 	calls
 }
 
@@ -528,14 +654,14 @@ pub fn destroy_request(discarded: &Discarded, supports: bool, tidy: &[String]) -
 /// What a save's first request says.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Saved {
-	/// The new copy's id, and the copies the query found before it (to destroy now).
-	Created { server_id: String, found: Vec<String> },
+	/// The new copy's id, the copies the query found before it (to destroy now), and whether it holds every file.
+	Created { server_id: String, found: Vec<String>, complete: bool },
 	/// Kite refused the draft: why, in its words. Nothing was destroyed.
 	Refused(String),
 }
 
-/// Reads a save's first request.
-pub fn judge_save(answers: &[Answer]) -> Saved {
+/// Reads a save's first request, for a draft with `files` attachments.
+pub fn judge_save(answers: &[Answer], files: usize) -> Saved {
 	let set = answers.iter().find(|answer| answer.id == "s");
 	let Some(set) = set else { return Saved::Refused("Kite did not answer the save".into()) };
 	if set.name == "error" {
@@ -544,7 +670,14 @@ pub fn judge_save(answers: &[Answer]) -> Saved {
 	if let Some(id) = set.args.pointer("/created/d/id").and_then(Value::as_str) {
 		let found =
 			answers.iter().find(|answer| answer.id == "q").map(|answer| answer.strings("ids")).unwrap_or_default();
-		return Saved::Created { server_id: id.to_string(), found };
+		let held = answers
+			.iter()
+			.find(|answer| answer.id == "g")
+			.and_then(|answer| answer.list().first().cloned())
+			.and_then(|email| email.get("attachments").and_then(Value::as_array).map(Vec::len));
+		// Only a list that holds fewer says a file is missing; no answer cannot tell.
+		let complete = !matches!(held, Some(held) if held < files);
+		return Saved::Created { server_id: id.to_string(), found, complete };
 	}
 	match set.args.pointer("/notCreated/d") {
 		Some(error) => Saved::Refused(describe(error)),

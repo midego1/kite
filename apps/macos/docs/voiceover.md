@@ -4,6 +4,13 @@ The Mac app's accessibility check (PLAN.md 1.3 and phase 5). GPUI reports an ele
 id and a role, and VoiceOver reads only that element's label: the text drawn inside it is not read. So the rule is the
 same everywhere: an element that matters gets an id, a role and an `aria_label` that says what it shows.
 
+## Known gap: nothing is announced by itself
+
+A status line, problem, notice or toast is read when VoiceOver reaches it, not spoken the moment it appears. GPUI (at
+the revision the app pins) never marks a node as a live region, and AccessKit on macOS posts an announcement only for a
+live node that carries a value; these nodes carry a label. Spoken announcements need a live setter in GPUI, or a value
+and live setting on these nodes, and then a check on a Mac. Until then, the checks below say "read when reached".
+
 ## What the tests check
 
 `app/src/a11y_tests.rs` reads the source of the app and of `kite-glass` on every `cargo test`. It fails when:
@@ -22,7 +29,7 @@ VO-arrow keys and Tab. A mismatch is a bug against this list.
 **Sign-in**
 - The sheet is read as "Sign in to Kite", with a line on what it is for.
 - The server field is read with its name, and both buttons are read.
-- A failed sign-in is announced at once.
+- A failed sign-in is read when VoiceOver reaches it.
 
 **Rail**
 - Each folder is read with its unread count ("Inbox, 2 unread").
@@ -34,22 +41,24 @@ VO-arrow keys and Tab. A mismatch is a bug against this list.
 - Each row says sender, subject and date, then the read mark in words when something is unread ("2 of 5 unread"),
   then its position ("3 of 20").
 - The density (View > Density) changes nothing that is said.
-- A sync or offline line is announced when it appears.
+- A sync or offline line is read when VoiceOver reaches it.
 
 **Reader**
-- The subject is read as a heading.
+- The subject is read as a heading (level 2), and the newest message's sender and date as a heading under it.
+- An earlier message's head is a button that says whether it is expanded.
 - A sender warning is read in full, once.
 - Attachments are read with name, size and any flag.
 - The message itself is in the web view, which VoiceOver reads as a web area: links and images with their alt text.
 - Earlier messages say "Unverified sender" when Kite could not verify them.
 
 **Triage**
-- After `e`, `#`, `!`, `s` or `v`, the toast is announced with its Undo, and ⌘Z is announced the same way.
+- After `e`, `#`, `!`, `s` or `v`, the toast is read with its Undo when VoiceOver reaches it, and so is the toast
+  of ⌘Z.
 
 **Palette (⌘K) and Move to… (`v`)**
 - The field is named.
 - The rows are read with their keys and their position.
-- "No command matches" is announced.
+- "No command matches" is read when VoiceOver reaches it.
 
 **Keyboard shortcuts (`?`)**
 - The sheet is read as a dialog.
@@ -58,19 +67,19 @@ VO-arrow keys and Tab. A mismatch is a bug against this list.
 **Composer**
 - Every field is named.
 - The From choices are read as radio buttons with the address alone.
-- Bounced-address notes and the status line are announced.
-- An attachment problem is announced as an alert.
+- Bounced-address notes and the status line are read when VoiceOver reaches them.
+- An attachment problem is read as an alert when VoiceOver reaches it.
 
 **Calendar**
 - Each event is read as "title, day, from, to".
-- The period title is announced when you move to another day, week or month.
+- The period title is read as the new day, week or month when VoiceOver reaches it.
 - "N more on <date>" says the day it opens.
 - An event cannot be made by dragging in the grid without a mouse. ⌘N makes one instead.
 
 **Drive**
 - Rows are read as "name, folder or size, modified, owner", with their position.
 - The breadcrumbs are buttons with the folder's name.
-- The status line, problems and notices are announced.
+- The status line, problems and notices are read when VoiceOver reaches them.
 - Sheets (Move to, Share, Save to Drive, the risk warning) are dialogs whose texts are read in full.
 
 Write down the macOS version and what was checked in the pull request that changes a screen.

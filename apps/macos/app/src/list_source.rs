@@ -32,11 +32,13 @@ pub struct ListRow {
 impl ListRow {
 	pub fn new(row: ConversationRow, now: i64) -> ListRow {
 		let date = dates::list_date(row.latest_at, now);
-		// The read mark in the web's words when something is unread ("2 of 5 unread"), as the row draws it.
+		// The read mark in the web's words when something is unread ("2 of 5 unread", "unread"), as the row draws it,
+		// lower case after the comma.
 		let mark = match row.unread_count {
 			0 => String::new(),
 			unread => {
-				format!(", {}", kite_glass::read_mark::read_mark_label(unread, row.message_count).trim_end_matches('.'))
+				let words = kite_glass::read_mark::read_mark_label(unread, row.message_count);
+				format!(", {}", words.trim_end_matches('.').to_lowercase())
 			}
 		};
 		let label = format!("{}, {}, {date}{mark}", row.sender, row.subject);
@@ -255,5 +257,15 @@ mod tests {
 		list.selected = Some(0);
 		list.refresh(vec![1, 2], |_| None);
 		assert_eq!(list.selected, None);
+	}
+
+	#[test]
+	fn a_row_says_its_read_mark_in_lower_case() {
+		let label = |unread: i64, total: i64| {
+			ListRow::new(ConversationRow { unread_count: unread, message_count: total, ..row(1, "t1") }, 0).label
+		};
+		assert!(!label(0, 1).contains("unread"));
+		assert!(label(1, 1).ends_with(", unread"), "{}", label(1, 1));
+		assert!(label(2, 5).ends_with(", 2 of 5 unread"), "{}", label(2, 5));
 	}
 }

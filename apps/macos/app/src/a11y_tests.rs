@@ -19,13 +19,26 @@ fn sources(dir: &Path, into: &mut Vec<PathBuf>) {
 	}
 }
 
+/// Where the file's test module starts: `#[cfg(test)]` over a `mod` with a body. A `mod name;` under it (the way
+/// `main.rs` declares this file) is only a declaration, and the code after it is still checked.
+fn test_module(text: &str) -> Option<usize> {
+	let mut from = 0;
+	while let Some(found) = text[from..].find("#[cfg(test)]\nmod ") {
+		let at = from + found;
+		let rest = &text[at + "#[cfg(test)]\nmod ".len()..];
+		let name = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+		if rest[name..].trim_start().starts_with('{') {
+			return Some(at);
+		}
+		from = at + 1;
+	}
+	None
+}
+
 /// The code with comments and the insides of string and character literals blanked (kept as spaces, so offsets and
 /// lines stay), and the test module left out: brackets in text never count.
 fn code_only(text: &str) -> Vec<u8> {
-	let text = match text.find("#[cfg(test)]\nmod ") {
-		Some(cut) => &text[..cut],
-		None => text,
-	};
+	let text = &text[..test_module(text).unwrap_or(text.len())];
 	let bytes = text.as_bytes();
 	let mut out = bytes.to_vec();
 	let mut index = 0;
@@ -195,4 +208,7 @@ fn the_audit_finds_what_it_is_for() {
 	assert!(problems(&code_only(helper)).is_empty());
 	let inner = "div().id(\"a\").role(Role::Group).child(div().aria_label(\"x\"))";
 	assert_eq!(problems(&code_only(inner)), ["1: a role without aria_label"]);
+	// Only a test module with a body ends the checked code; a declared one does not.
+	let declared = "#[cfg(test)]\nmod a11y_tests;\nfn f() { div().on_click(go) }\n#[cfg(test)]\nmod tests {\n div().on_click(go) }";
+	assert_eq!(problems(&code_only(declared)), ["3: a click without id, role, aria_label"]);
 }

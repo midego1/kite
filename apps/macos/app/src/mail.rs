@@ -1492,11 +1492,14 @@ impl MailView {
 				let open = index == last || reader.unfolded.contains(&message.key);
 				let key = message.key;
 				let folded = !open;
-				let spoken = format!("{}, {}{}", message.from_name, message.date, if folded { ", folded" } else { "" });
+				// Folded or not is said by the expanded state alone; the newest message's head is a heading under the
+				// subject (level 2).
+				let spoken = format!("{}, {}", message.from_name, message.date);
 				let head = div()
 					.id(("message-head", key as u64))
 					.role(if index == last { Role::Heading } else { Role::Button })
 					.aria_label(SharedString::from(spoken))
+					.when(index == last, |head| head.aria_level(3))
 					.when(index != last, |head| head.aria_expanded(!folded))
 					.flex()
 					.items_center()

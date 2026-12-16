@@ -571,6 +571,83 @@ test("pruning keeps the floor of a held key, so an app's state that needs a prun
 	assert.deepEqual(statements, ["SELECT created_at AS createdAt FROM mail_changes ORDER BY seq LIMIT 1"]);
 });
 
+test("kite:unreadEmails and kite:totalEmails count as the web does, and their changes reach Mailbox/changes", async (t) => {
+	const { app, key, call, run, insert, state, changes } = await fixture(t);
+	run(
+		"INSERT INTO folders (id, user_id, mailbox_id, name, color, color_is_custom, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'Bills', '#e65454', 1, 1)",
+	);
+	const later = Math.floor(Date.now() / 1000) + 3_600;
+	const fresh = insert({});
+	insert({ read: 1 });
+	const snoozed = insert({ snoozed_until: later });
+	insert({ snoozed_until: 1_000 });
+	insert({ status: "screening" });
+	insert({ folder_id: "fld-1" });
+	insert({ folder_id: "fld-1", read: 1, snoozed_until: later });
+	insert({ status: "archived" });
+	insert({ direction: "outbound", status: "sent", read: 0 });
+	const owner = app("owner");
+	const asked = ["id", "totalEmails", "unreadEmails", "kite:totalEmails", "kite:unreadEmails"];
+	const counts = async (ctx, using) =>
+		Object.fromEntries(
+			(await call(ctx, "Mailbox/get", { ids: null, properties: asked }, using)).list.map((mailbox) => [
+				mailbox.id,
+				mailbox,
+			]),
+		);
+	const first = await counts(owner);
+	// RFC 8621 keeps snoozed mail in the Inbox; the web, and so kite:unreadEmails, leaves it out until it comes back.
+	assert.deepEqual(
+		[first["mbx-own~inbox"].unreadEmails, first["mbx-own~inbox"]["kite:unreadEmails"]],
+		[3, 2],
+		JSON.stringify(first["mbx-own~inbox"]),
+	);
+	assert.deepEqual([first["mbx-own~inbox"].totalEmails, first["mbx-own~inbox"]["kite:totalEmails"]], [4, 3]);
+	assert.deepEqual(
+		[first["mbx-own~f~fld-1"]["kite:totalEmails"], first["mbx-own~f~fld-1"]["kite:unreadEmails"]],
+		[2, 1],
+		"a folder counts all its mail, snoozed too",
+	);
+	assert.equal(first["mbx-own~archive"]["kite:totalEmails"], 1);
+	assert.equal(first["mbx-own~sent"]["kite:unreadEmails"], 0, "sent mail is never unread");
+	assert.deepEqual(
+		[first["mbx-own"]["kite:totalEmails"], first["mbx-own"]["kite:unreadEmails"]],
+		[8, 5],
+		"the whole mailbox counts everything but the Screener",
+	);
+	assert.deepEqual([first["mbx-team~inbox"]["kite:totalEmails"], first["mbx-team~inbox"]["kite:unreadEmails"]], [0, 0]);
+	// Only for a request that names urn:kite:app, and never in the default list.
+	assert.ok(Object.values(await counts(owner, CORE)).every((mailbox) => !("kite:unreadEmails" in mailbox)));
+	assert.ok(Object.values(await counts(key("owner"))).every((mailbox) => !("kite:unreadEmails" in mailbox)));
+	const plain = (await call(owner, "Mailbox/get", { ids: ["mbx-own~inbox"] })).list[0];
+	assert.ok(!("kite:unreadEmails" in plain) && "unreadEmails" in plain);
+
+	// Waking the snoozed message and reading another are counts-only changes that name the Kite counts.
+	const since = await state(owner);
+	const plainSince = await state(owner, CORE);
+	const set = await call(owner, "Email/set", {
+		update: { [snoozed]: { "kite:snoozedUntil": null }, [fresh]: { "keywords/$seen": true } },
+	});
+	assert.deepEqual(Object.keys(set.updated ?? {}).sort(), [fresh, snoozed].sort(), JSON.stringify(set));
+	const moved = await changes(owner, since, "Mailbox/changes");
+	assert.ok(moved.updated.includes("mbx-own~inbox"), JSON.stringify(moved));
+	assert.deepEqual(moved.updatedProperties, [
+		"totalEmails",
+		"unreadEmails",
+		"totalThreads",
+		"unreadThreads",
+		"kite:unreadEmails",
+		"kite:totalEmails",
+	]);
+	assert.deepEqual(
+		(await changes(owner, plainSince, "Mailbox/changes", CORE)).updatedProperties,
+		["totalEmails", "unreadEmails", "totalThreads", "unreadThreads"],
+		"a request without the capability is told of the four RFC 8621 counts only",
+	);
+	const after = (await counts(owner))["mbx-own~inbox"];
+	assert.deepEqual([after.unreadEmails, after["kite:unreadEmails"]], [2, 2], JSON.stringify(after));
+});
+
 test("kite:color: each Kite mailbox's mark, a folder's chosen colour, and a choice logged for its user alone", async (t) => {
 	const { app, call, run, state, changes, insert } = await fixture(t);
 	run(

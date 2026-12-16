@@ -9,7 +9,7 @@ import { JmapError } from "./errors";
 import { decodeMailboxRef, encodeMailboxRef, roleToStatus, SYSTEM_ROLES } from "./ids";
 import { currentEmailState, getMailboxState, stateAfterWrites } from "./state";
 import { mailMailboxChanges, trackStatement, trackWrite } from "./changes";
-import { mailboxColors } from "./kite";
+import { mailboxColors, webMailboxCounts } from "./kite";
 import { KITE_MAILBOX_PROPERTIES, requestedKiteProperties } from "./kite-utils";
 import type { AccessibleMailbox, JmapContext, JmapMethodHandler, SystemRole } from "./types";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
@@ -90,17 +90,21 @@ function rights(mailbox: AccessibleMailbox, system: boolean) {
 
 /**
  * Every Mailbox object visible to the account; with `colors` (urn:kite:app's `kite:color`, asked for by name) each
- * carries its colour: the Kite mailbox its mark's, a folder the one picked for it, a system mailbox none.
+ * carries its colour: the Kite mailbox its mark's, a folder the one picked for it, a system mailbox none. With
+ * `webCounts` (`kite:unreadEmails`, `kite:totalEmails`) each carries the numbers the web shows for it.
  */
-export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: boolean } = {}) {
+export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: boolean; webCounts?: boolean } = {}) {
 	const accessible = await listJmapMailboxes(ctx);
 	const ids = accessible.map((row) => row.id);
-	const [foldersByMailbox, counts, colors] = await Promise.all([
+	const [foldersByMailbox, counts, colors, web] = await Promise.all([
 		listFoldersByMailbox(ctx, ids),
 		loadCounts(ctx, ids),
 		options.colors ? mailboxColors(ctx, accessible) : null,
+		options.webCounts ? webMailboxCounts(ctx, accessible) : null,
 	]);
 	const color = (value: string | null | undefined) => (colors ? { "kite:color": value ?? null } : {});
+	const webCount = (count: { total: number; unread: number } | undefined) =>
+		web ? { "kite:totalEmails": count?.total ?? 0, "kite:unreadEmails": count?.unread ?? 0 } : {};
 	const list: Array<Record<string, unknown>> = [];
 	let sortBase = 0;
 
@@ -121,6 +125,7 @@ export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: bo
 			myRights: rights(mailbox, true),
 			isSubscribed: true,
 			...color(colors?.get(mailbox.id)),
+			...webCount(web?.fixed.get(accountId)),
 		});
 		for (const role of SYSTEM_ROLES) {
 			const id = encodeMailboxRef({ kind: "role", mailboxId: mailbox.id, role });
@@ -138,6 +143,7 @@ export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: bo
 				myRights: rights(mailbox, true),
 				isSubscribed: true,
 				...color(null),
+				...webCount(web?.fixed.get(id)),
 			});
 		}
 		for (const folder of foldersByMailbox.get(mailbox.id) ?? []) {
@@ -156,6 +162,7 @@ export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: bo
 				myRights: rights(mailbox, false),
 				isSubscribed: true,
 				...color(folder.color),
+				...webCount(web?.folders[folder.id]),
 			});
 		}
 		sortBase += 100;
@@ -168,7 +175,10 @@ export const mailboxGet: JmapMethodHandler = async (ctx, args) => {
 	const state = await getMailboxState(ctx);
 	const properties = args.properties as string[] | null | undefined;
 	const kite = requestedKiteProperties(KITE_MAILBOX_PROPERTIES, properties, !!ctx.kite);
-	const all = await buildAllMailboxes(ctx, { colors: kite.has("kite:color") });
+	const all = await buildAllMailboxes(ctx, {
+		colors: kite.has("kite:color"),
+		webCounts: kite.has("kite:unreadEmails") || kite.has("kite:totalEmails"),
+	});
 	const ids = args.ids as string[] | null | undefined;
 	const wanted = ids ? all.filter((item) => ids.includes(item.id as string)) : all;
 	const found = new Set(wanted.map((item) => item.id as string));

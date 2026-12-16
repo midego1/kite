@@ -229,7 +229,8 @@ async fn check_triage(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 		let palette = shell.palette.as_ref()?.read(cx);
 		Some(palette.listed().iter().map(|name| name.to_string()).collect::<Vec<_>>())
 	})
-	.await?;
+	.await
+	.map_err(|error| with_mail_state(error, shell, cx))?;
 	if !choices.iter().any(|name| name == "Archive") {
 		return Err(format!("Move to… offered {choices:?}"));
 	}
@@ -243,6 +244,30 @@ async fn check_triage(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) ->
 		 {asked}; {moved}; {restarted}",
 		choices.join(", ")
 	))
+}
+
+/// A failed step's error with what the mail view shows, to tell why a key did nothing.
+fn with_mail_state(error: String, shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> String {
+	let state = shell
+		.update_in(cx, |shell, window, cx| {
+			let mail = shell.mail.as_ref()?.read(cx);
+			let focus = gpui::Focusable::focus_handle(mail, cx);
+			Some(format!(
+				"list {:?}, {} rows, selected {:?}, target {:?}, {} move choices, asking {}, focus in mail {}, {:?}",
+				mail.scope.list,
+				mail.list.len(),
+				mail.list.selected,
+				mail.target().map(|(index, row)| (index, row.key, row.folder.clone())),
+				mail.move_choices().len(),
+				mail.is_asking(),
+				focus.contains_focused(window, cx),
+				crate::mail::state(cx),
+			))
+		})
+		.ok()
+		.flatten()
+		.unwrap_or_else(|| "no mail view".into());
+	format!("{error} ({state})")
 }
 
 /// The mail view's rows and whether it asks a question.
@@ -349,7 +374,9 @@ async fn check_move_target(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContex
 	let (rows, _) =
 		shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
 	press(cx, &["v"])?;
-	wait_for(shell, cx, "v asking where to move it", |shell, _, _| shell.palette.is_some().then_some(())).await?;
+	wait_for(shell, cx, "v opening Move to… again", |shell, _, _| shell.palette.is_some().then_some(()))
+		.await
+		.map_err(|error| with_mail_state(error, shell, cx))?;
 	let archive = crate::commands::find("mail.archive").ok_or("no Archive")?;
 	cx.update(|_, cx| (archive.perform)(cx)).map_err(|e| e.to_string())?;
 	wait_for(shell, cx, "the menu's Archive taking the row out", |shell, _, cx| {

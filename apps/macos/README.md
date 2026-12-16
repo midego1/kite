@@ -72,9 +72,9 @@ works (`app/src/shortcuts.rs`), and View > Density chooses Compact, Default or C
 this Mac in `view.json` in the app's folder (`kite_core::list_density`).
 
 Nothing is reported off the Mac. What the app writes to standard error goes to its log when it was started from the
-Finder or the Dock (`~/Library/Logs/Kite/kite.log`, moved aside to `kite.old.log` past 2 MB at a start;
-`kite_core::log_file`), and Help > Open Log File opens it in Console. Started from a terminal, the app keeps writing
-there; `KITE_LOG_FILE=1` sends it to the log anyway.
+Finder or the Dock (`~/Library/Logs/Kite/kite.log`, moved aside to `kite.old.log` past 2 MB at a start and, during a
+run, at the next minute's check; `kite_core::log_file`), and Help > Open Log File opens it in Console. Started from a
+terminal, the app keeps writing there; `KITE_LOG_FILE=1` sends it to the log anyway.
 
 ### Search
 

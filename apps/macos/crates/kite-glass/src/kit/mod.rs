@@ -3,13 +3,14 @@
 //! so a GPUI API change is absorbed here. Parts take their words as arguments and know nothing about mail.
 //!
 //! Phase 1 has the frame's parts: the sky, a sheet at a depth, buttons, a tag with its swatch, a key cap and an
-//! empty state; the Agenda added the date picker and mail triage the toast. The list row, search field, segmented control, toolbar, notice, card and placeholder bar follow with
-//! the screens that need them.
+//! empty state; the Agenda added the date picker, mail triage the toast and the reader the notice. The list row,
+//! search field, segmented control, toolbar, card and placeholder bar follow with the screens that need them.
 
 mod button;
 mod date_picker;
 mod empty_state;
 mod key;
+mod notice;
 mod sheet;
 mod sky;
 mod tag;
@@ -19,6 +20,7 @@ pub use button::{ButtonKind, glass_button};
 pub use date_picker::{OnDate, date_picker};
 pub use empty_state::empty_state;
 pub use key::key_cap;
+pub use notice::{NoticeTone, notice};
 pub use sheet::sheet;
 pub use sky::sky;
 pub use tag::{swatch, tag};

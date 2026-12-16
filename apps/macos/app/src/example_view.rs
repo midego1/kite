@@ -90,30 +90,31 @@ impl Render for ExampleView {
 					view.host.send(example::NAME, example::create_command(&format!("Note {}", count + 1)));
 				},
 			)))
-			.child(div().id("example-notes").role(Role::List).flex().flex_col().gap(px(6.)).children(
-				self.notes.iter().enumerate().map(|(index, note)| {
-					let (id, title) = (note.id.clone(), note.title.clone());
-					div()
-						.id(("example-note", index))
-						.role(Role::ListItem)
-						.aria_label(SharedString::from(note.title.clone()))
-						.flex()
-						.items_center()
-						.justify_between()
-						.gap(px(8.))
-						.child(div().truncate().child(SharedString::from(note.title.clone())))
-						.when(note.server_id.is_none(), |row| {
-							row.child(div().text_size(px(12.)).text_color(p.ink_2).child("Not sent yet"))
-						})
-						.child(
-							kit::glass_button(&theme, ("example-rename", index), "Rename", ButtonKind::Plain).on_click(
-								cx.listener(move |view, _, _, _| {
-									let renamed = format!("{title} (renamed)");
-									view.host.send(example::NAME, example::rename_command(&id, &renamed));
-								}),
-							),
-						)
-				}),
-			))
+			.child(
+				div().id("example-notes").role(Role::List).aria_label("Notes").flex().flex_col().gap(px(6.)).children(
+					self.notes.iter().enumerate().map(|(index, note)| {
+						let (id, title) = (note.id.clone(), note.title.clone());
+						div()
+							.id(("example-note", index))
+							.role(Role::ListItem)
+							.aria_label(SharedString::from(note.title.clone()))
+							.flex()
+							.items_center()
+							.justify_between()
+							.gap(px(8.))
+							.child(div().truncate().child(SharedString::from(note.title.clone())))
+							.when(note.server_id.is_none(), |row| {
+								row.child(div().text_size(px(12.)).text_color(p.ink_2).child("Not sent yet"))
+							})
+							.child(
+								kit::glass_button(&theme, ("example-rename", index), "Rename", ButtonKind::Plain)
+									.on_click(cx.listener(move |view, _, _, _| {
+										let renamed = format!("{title} (renamed)");
+										view.host.send(example::NAME, example::rename_command(&id, &renamed));
+									})),
+							)
+					}),
+				),
+			)
 	}
 }

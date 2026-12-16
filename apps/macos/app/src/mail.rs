@@ -44,6 +44,7 @@ use kite_core::models::{
 };
 use kite_core::reader_text::{self, Block, BlockKind, ReaderDoc};
 use kite_core::search::{SearchQuery, SearchRequest, SearchResults, SearchScope, SearchWorker};
+use kite_core::sender_warning;
 use kite_core::store::Store;
 use kite_core::sync::triage::{self, Allowed, Confirm, Intent, Planned};
 use kite_core::sync::{MailAction, SyncCommand, SyncEvent, SyncStatus, UNDO_DEPTH};
@@ -1303,6 +1304,8 @@ impl MailView {
 				element
 					.id(("row", index))
 					.role(Role::ListItem)
+					.aria_position_in_set(index + 1)
+					.aria_size_of_set(self.list.len())
 					.aria_selected(selected)
 					.aria_label(label)
 					.on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
@@ -1370,6 +1373,13 @@ impl MailView {
 					.gap(px(8.))
 					.child(
 						div()
+							.id("list-title")
+							.role(Role::Heading)
+							.aria_level(1)
+							.aria_label(SharedString::from(match unread {
+								0 => self.title(),
+								unread => format!("{}, {unread} unread", self.title()),
+							}))
 							.text_size(px(17.))
 							.font_weight(FontWeight::BOLD)
 							.text_color(p.ink)
@@ -1388,6 +1398,7 @@ impl MailView {
 							div()
 								.id("search-count")
 								.role(Role::Status)
+								.aria_label(SharedString::from(found.clone()))
 								.text_size(px(12.))
 								.text_color(p.ink_2)
 								.child(SharedString::from(found)),
@@ -1399,6 +1410,7 @@ impl MailView {
 					div()
 						.id("sync-status")
 						.role(Role::Status)
+						.aria_label(SharedString::from(text.clone()))
 						.text_size(px(12.))
 						.text_color(p.ink_2)
 						.truncate()
@@ -1467,6 +1479,10 @@ impl MailView {
 			.gap(px(10.))
 			.child(
 				div()
+					.id("reader-subject")
+					.role(Role::Heading)
+					.aria_level(2)
+					.aria_label(SharedString::from(reader.subject.clone()))
 					.flex_1()
 					.min_w_0()
 					.text_size(px(20.))
@@ -1489,7 +1505,10 @@ impl MailView {
 				kit::glass_button(theme, "close-reader", "Close", ButtonKind::Plain)
 					.on_click(cx.listener(|this, _, _, cx| this.close_reader(cx))),
 			);
-		let sheet = sheet.child(toolbar).children(crate::mail_attachments::strip(theme, &reader.attachments, cx));
+		let sheet = sheet
+			.child(toolbar)
+			.children(sender_notice(theme, reader))
+			.children(crate::mail_attachments::strip(theme, &reader.attachments, cx));
 		#[cfg(target_os = "macos")]
 		if reader.html
 			&& let Some(web) = self.web.as_ref()
@@ -1515,8 +1534,16 @@ impl MailView {
 			.children(reader.doc.messages.iter().enumerate().map(|(index, message)| {
 				let open = index == last || reader.unfolded.contains(&message.key);
 				let key = message.key;
+				let folded = !open;
+				// Folded or not is said by the expanded state alone; the newest message's head is a heading under the
+				// subject (level 2).
+				let spoken = format!("{}, {}", message.from_name, message.date);
 				let head = div()
 					.id(("message-head", key as u64))
+					.role(if index == last { Role::Heading } else { Role::Button })
+					.aria_label(SharedString::from(spoken))
+					.when(index == last, |head| head.aria_level(3))
+					.when(index != last, |head| head.aria_expanded(!folded))
 					.flex()
 					.items_center()
 					.gap(px(8.))
@@ -1537,6 +1564,11 @@ impl MailView {
 							.font_weight(FontWeight::SEMIBOLD)
 							.text_color(p.ink)
 							.child(SharedString::from(message.from_name.clone())),
+					)
+					// The open message says it in the notice above; an earlier one carries the web's badge.
+					.when(
+						index != last && reader.messages.get(index).is_some_and(|m| m.sender_warning.is_some()),
+						|head| head.child(unverified_badge(theme, key)),
 					)
 					.child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(p.ink_2).child(
 						SharedString::from(if open {
@@ -1566,6 +1598,32 @@ impl MailView {
 				}
 			}))
 	}
+}
+
+/// What Kite could not verify about the open (last) message's sender (`kite:authWarning`): the web's notice, red for a
+/// failed domain check or a copied contact name, amber otherwise, with the reasons in the web's words.
+fn sender_notice(theme: &Theme, reader: &Reader) -> Option<impl IntoElement> {
+	let warning = reader.messages.last()?.sender_warning.as_ref()?;
+	let tone = if warning.danger() { kit::NoticeTone::Danger } else { kit::NoticeTone::Caution };
+	let notice = kit::notice(theme, "sender-warning", tone, sender_warning::TERM, warning.reasons(), warning.spoken());
+	Some(div().px(px(20.)).pb(px(10.)).child(notice))
+}
+
+/// The web's "Unverified sender" badge on an earlier message of the conversation, its longer words spoken.
+fn unverified_badge(theme: &Theme, key: i64) -> impl IntoElement {
+	let p = &theme.palette;
+	div()
+		.id(("unverified-sender", key as u64))
+		.role(Role::Image)
+		.aria_label(sender_warning::BADGE_LABEL)
+		.flex_none()
+		.px(px(6.))
+		.rounded(px(theme.metrics.r_swatch))
+		.bg(p.caution_wash)
+		.text_color(p.caution)
+		.text_size(px(11.))
+		.font_weight(FontWeight::SEMIBOLD)
+		.child(sender_warning::BADGE)
 }
 
 fn build_reader(key: i64, messages: Vec<MessageDetail>, signature: u64) -> Reader {

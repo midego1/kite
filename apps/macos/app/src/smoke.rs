@@ -11,8 +11,8 @@
 //!    local search lists the demo's launch plan (from Sent: every folder is searched), and Escape clears it and
 //!    then returns to the list;
 //! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it;
-//! 9. `view`: `?` opens the keyboard shortcuts sheet and Escape closes it; View > Density goes to Compact and back
-//!    to Default;
+//! 9. `view`: `?` opens the keyboard shortcuts sheet and Escape closes it, `?` over another sheet leaves that sheet
+//!    as it is; View > Density goes to Compact and back to Default;
 //! 10. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
 //!     then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that);
 //! 11. `compose`: New Message opens a composer whose editor (macOS: the WKWebView) takes keys typed as a keyboard
@@ -747,13 +747,44 @@ async fn check_view(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> S
 		(!shell.sheet_is::<ShortcutsSheet>()).then_some(())
 	})
 	.await?;
+	// Another sheet (as Save to Drive's folder picker is) keeps what was half done in it: `?` does not replace it.
+	wait_for(shell, cx, "another sheet opening", |shell, window, cx| {
+		let sheet = gpui::AppContext::new(cx, |_| OtherSheet);
+		shell.show_sheet(sheet, window, cx);
+		Some(())
+	})
+	.await?;
+	press(cx, &["?"])?;
+	let kept = cx
+		.update(|_, cx| shell.upgrade().map(|shell| shell.read(cx).sheet_is::<OtherSheet>()))
+		.map_err(|error| error.to_string())?;
+	wait_for(shell, cx, "the other sheet closing", |shell, window, cx| {
+		shell.close_sheet(window, cx);
+		Some(())
+	})
+	.await?;
+	if kept != Some(true) {
+		return Err("? replaced another sheet with the shortcuts sheet".into());
+	}
 	perform(cx, "view.density_compact")?;
 	wait_for(shell, cx, "Density: Compact", |_, _, cx| (crate::mail::density(cx) == Density::Compact).then_some(()))
 		.await?;
 	perform(cx, "view.density_default")?;
 	wait_for(shell, cx, "Density: Default", |_, _, cx| (crate::mail::density(cx) == Density::Default).then_some(()))
 		.await?;
-	Ok("? opened the shortcuts sheet and Escape closed it; the density went to Compact and back".into())
+	Ok("? opened the shortcuts sheet and Escape closed it, ? kept another sheet; the density went to Compact and back"
+		.into())
+}
+
+/// A sheet of the smoke run's own, standing for any sheet that is not the shortcuts sheet.
+struct OtherSheet;
+
+impl gpui::EventEmitter<crate::shell::SheetClosed> for OtherSheet {}
+
+impl gpui::Render for OtherSheet {
+	fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+		gpui::div()
+	}
 }
 
 /// The queries the search benchmark types, a keystroke at a time: kite-bench-core's, then some with operators.

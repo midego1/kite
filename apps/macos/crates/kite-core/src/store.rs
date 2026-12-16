@@ -280,7 +280,7 @@ impl Store {
 	pub fn thread(&self, conversation_key: i64) -> Result<Vec<MessageDetail>> {
 		let mut statement = self.conn.prepare_cached(
 			"SELECT m.key, m.id, m.thread_id, m.mailbox_key, m.from_name, m.from_addr, m.to_addr, m.subject,
-			        m.received_at, m.read, b.html, b.text, m.snippet, m.body_state
+			        m.received_at, m.read, b.html, b.text, m.snippet, m.body_state, b.auth_warning
 			 FROM conversation c
 			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
 			 LEFT JOIN body b ON b.message_key = m.key
@@ -305,6 +305,9 @@ impl Store {
 					None => row.get(12)?,
 				},
 				body_fetched: row.get::<_, i64>(13)? != 0,
+				sender_warning: crate::sender_warning::SenderWarning::from_stored(
+					row.get::<_, Option<String>>(14)?.as_deref(),
+				),
 			})
 		})?;
 		rows.collect()

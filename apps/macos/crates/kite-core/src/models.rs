@@ -152,6 +152,8 @@ pub struct MessageDetail {
 	pub html: Option<String>,
 	pub text: String,
 	pub body_fetched: bool,
+	/// What Kite says of the sender (`kite:authWarning`), kept with the body; None for a clean message.
+	pub sender_warning: Option<crate::sender_warning::SenderWarning>,
 }
 
 /// Which conversations a list shows. `mailbox_key: None` means every mailbox ("All mailboxes"); an own folder

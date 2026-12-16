@@ -1492,6 +1492,7 @@ impl DriveView {
 			div()
 				.id("drive-crumb-root")
 				.role(Role::Button)
+				.aria_label(root.title())
 				.flex_none()
 				.cursor_pointer()
 				.rounded(px(4.))
@@ -1515,6 +1516,7 @@ impl DriveView {
 				div()
 					.id(("drive-crumb", index))
 					.role(Role::Button)
+					.aria_label(SharedString::from(crumb.name.clone()))
 					.min_w_0()
 					.truncate()
 					.cursor_pointer()
@@ -1631,6 +1633,8 @@ impl DriveView {
 						.id(("drive-row", row))
 						.role(Role::ListItem)
 						.aria_label(spoken(item, zone, now))
+						.aria_position_in_set(row + 1)
+						.aria_size_of_set(listed.rows.len())
 						.aria_selected(chosen)
 						.h(px(ROW_HEIGHT))
 						.px(px(8.))
@@ -1821,14 +1825,24 @@ impl DriveView {
 			.text_size(px(12.))
 			.text_color(p.ink_2)
 			.when_some(self.problem.clone(), |status, problem| {
+				let problem = SharedString::from(problem);
 				status.child(
-					div().id("drive-problem").role(Role::Alert).text_color(p.warn).child(SharedString::from(problem)),
+					div()
+						.id("drive-problem")
+						.role(Role::Alert)
+						.aria_label(problem.clone())
+						.text_color(p.warn)
+						.child(problem),
 				)
 			})
 			.when_some(self.notice.clone(), |status, notice| {
-				status.child(div().id("drive-notice").role(Role::Status).child(SharedString::from(notice)))
+				let notice = SharedString::from(notice);
+				status.child(div().id("drive-notice").role(Role::Status).aria_label(notice.clone()).child(notice))
 			})
-			.child(div().id("drive-status").role(Role::Status).truncate().child(SharedString::from(words.join(" · "))))
+			.child({
+				let words = SharedString::from(words.join(" · "));
+				div().id("drive-status").role(Role::Status).aria_label(words.clone()).truncate().child(words)
+			})
 	}
 
 	/// The right sheet: the chosen item's details, else the place's.
@@ -2035,6 +2049,7 @@ impl DriveView {
 		let mut list = div()
 			.id("drive-transfers-list")
 			.role(Role::List)
+			.aria_label("Transfers")
 			.flex()
 			.flex_col()
 			.gap(px(2.))

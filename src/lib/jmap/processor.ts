@@ -24,9 +24,9 @@ import {
 	identitySet,
 } from "./identities";
 import { jmapMethodRefusal } from "./app-scope-utils";
-import { moduleMethodResult } from "./module-utils";
+import { kiteAppRequested, moduleMethodResult } from "./module-utils";
 import { unescapePointerToken } from "./pointer-utils";
-import { getEmailState } from "./state";
+import { currentEmailState, getEmailState } from "./state";
 import type {
 	JmapContext,
 	JmapInvocation,
@@ -132,6 +132,9 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 	Object.assign(ctx.createdIds, request.createdIds ?? {});
 	// The getters of this request answer one state, read the first time one asks (`getEmailState`).
 	ctx.requestState = undefined;
+	ctx.writes = undefined;
+	// `validateRequest` let `urn:kite:app` through only when the session offers it (an app token).
+	ctx.kite = kiteAppRequested(ctx.modules, request.using);
 
 	for (const [name, rawArgs, callId] of request.methodCalls) {
 		const handler = Object.hasOwn(METHODS, name) ? METHODS[name] : moduleHandler(ctx, name);
@@ -190,8 +193,14 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 	};
 }
 
+/**
+ * The Session's `state`, which every response's `sessionState` must equal (RFC 8620 §3.4): always the state without
+ * urn:kite:app, whose held Screener keys would make it differ between the session (and the event stream) and a
+ * request that names the capability. A request without it answers the state its getters answered.
+ */
 export async function sessionState(ctx: JmapContext): Promise<string> {
-	return getEmailState(ctx);
+	if (!ctx.kite) return getEmailState(ctx);
+	return currentEmailState({ ...ctx, kite: false, requestState: undefined });
 }
 
 export function validateRequest(body: unknown, modules?: Pick<JmapModuleSurface, "capabilities">): JmapRequest {

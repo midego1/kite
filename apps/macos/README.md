@@ -581,8 +581,14 @@ back, 16 ms at p95; the view does not wait for it). The two writes, `delta_apply
 run in rounds spread over the run (20 and 40 samples a round), and their budgets look at the median of the rounds'
 p95s: a CI runner's disk stalls now and then for a stretch, long enough to cover several samples taken back to back,
 which used to fail the gate one run in five without anything being slower. A stall now decides one round at most,
-while a real slowdown moves every round. When a round is over its budget, the run prints its slowest samples with
-their detail (`write_ms` tells a stalled disk from a slow layout). `calendar_remote_change` runs in one process and cannot miss its budget: it
+while a real slowdown moves every round. `calendar_delta_apply` also records how long each sample waited (`wait_ms`:
+the time its thread did not run, on the disk or for a CPU; all of its work is on that thread), and its budget holds
+the work, the time less that wait, to 20 ms, and the whole time to 40 ms: GitHub's Linux runners stalled a few of its
+commits for 30 to 250 ms in about one run in four (round p95s of 20 to 32 ms, while the median sample took 9 ms, the
+same 200 events), and a change that makes many of its writes wait still fails. Its
+work is held to the same 20 ms as before, and no other budget changed. When a round is over its budget, the run prints
+its slowest samples with their detail (`write_ms` and `wait_ms` tell a stalled disk from a slow layout).
+`calendar_remote_change` runs in one process and cannot miss its budget: it
 measures the app's part only, and the real path's network, server and realtime hub are not measured. Nor can
 `mail_new_message` (new mail reaching the screen, 2 s, PLAN.md 4.1): the hub's `new_message` word handed to the sync
 engine, which reads the change log with the message from an in-process server, writes it to a copy of the seeded cache

@@ -13,6 +13,7 @@ use crate::account::StaticCredentials;
 use crate::http::fake::{FakeTransport, json as answer};
 use crate::http::{Method, Request, Response};
 use crate::models::{Folder, ListScope};
+use crate::sender_warning::{Concern, Spoofed};
 
 const ORIGIN: &str = "https://kite.example";
 const API: &str = "https://kite.example/jmap/api";
@@ -66,6 +67,8 @@ struct Kite {
 	badge_requests: Vec<Value>,
 	/// The badge's reads fail (`serverFail`).
 	badge_fails: bool,
+	/// `kite:authWarning` by message id, answered only to a request that names `urn:kite:app` and asks for it.
+	warnings: HashMap<String, Value>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -363,6 +366,10 @@ impl Kite {
 									let snoozed = self.snoozed.contains(&mail.id);
 									email["kite:snoozedUntil"] =
 										if snoozed { json!(rfc3339(now() + 3_600)) } else { Value::Null };
+								}
+								if kite && asks("kite:authWarning") {
+									email["kite:authWarning"] =
+										self.warnings.get(&mail.id).cloned().unwrap_or(Value::Null);
 								}
 								list.push(email);
 							}
@@ -889,6 +896,150 @@ fn a_read_only_sign_in_never_marks_read() {
 	setup.engine.mark_read(t1.key).unwrap();
 	assert!(setup.engine.outbox.is_empty().unwrap());
 	assert_eq!(inbox(setup.engine.store(), None).into_iter().find(|row| row.key == t1.key).unwrap().unread_count, 2);
+}
+
+/// A server that offers `kite:authWarning` (B5) sends it with the bodies, and each later open reads it again:
+/// the display-name check follows the contacts, so the warning can change without the message changing.
+#[test]
+fn the_sender_warning_comes_with_the_bodies_and_is_read_again_on_open() {
+	let mut kite = standard_mail();
+	kite.warnings.insert("e1".into(), json!({ "concerns": ["spf_failed"], "spoofedContact": null }));
+	let mut setup = setup("authwarning", kite);
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		document["capabilities"][crate::jmap::KITE_APP] =
+			json!({ "modules": [], "mail": { "emailProperties": ["kite:authWarning"] } });
+		Ok(answer(200, document))
+	});
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	setup.engine.step().unwrap();
+	let warning = |setup: &Setup, id: &str| {
+		let thread = setup.engine.store().thread(t1.key).unwrap();
+		thread.into_iter().find(|message| message.id == id).unwrap().sender_warning
+	};
+	let first = warning(&setup, "e1").expect("e1 carries the warning");
+	assert_eq!(first.concerns, vec![Concern::SpfFailed]);
+	assert!(!first.danger());
+	assert_eq!(warning(&setup, "e2"), None);
+	{
+		let kite = setup.kite.lock().unwrap();
+		let asked = kite.requests.iter().any(|request| {
+			let using = request["using"].as_array().unwrap();
+			using.iter().any(|name| name == crate::jmap::KITE_APP)
+				&& request["methodCalls"].as_array().unwrap().iter().any(|call| {
+					call[0] == "Email/get"
+						&& call[1]["properties"].as_array().is_some_and(|properties| {
+							properties.iter().any(|property| property == "kite:authWarning")
+								&& properties.iter().any(|property| property == "bodyValues")
+						})
+				})
+		});
+		assert!(asked, "the bodies are asked with the warning, under urn:kite:app");
+	}
+
+	// The contacts changed on the server: a copied contact name now. Opening again reads only the warning.
+	setup.kite.lock().unwrap().warnings.insert(
+		"e2".into(),
+		json!({ "concerns": ["display_name_spoof", "reply_to_mismatch"], "spoofedContact": "ada@friends.example" }),
+	);
+	setup.kite.lock().unwrap().warnings.remove("e1");
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	setup.engine.step().unwrap();
+	assert_eq!(warning(&setup, "e1"), None, "a warning the server dropped is dropped");
+	let second = warning(&setup, "e2").expect("e2 carries the new warning");
+	assert!(second.danger());
+	assert_eq!(second.spoofed, Spoofed::Contact("ada@friends.example".into()));
+	let kite = setup.kite.lock().unwrap();
+	let reread = kite.requests.iter().any(|request| {
+		request["methodCalls"].as_array().unwrap().iter().any(|call| {
+			call[0] == "Email/get" && call[2] == "w" && call[1]["properties"] == json!(["id", "kite:authWarning"])
+		})
+	});
+	assert!(reread, "the open read the warnings again");
+	drop(kite);
+
+	// A sign-in that ended while the warnings are read again stops the engine, as any other request would.
+	setup.transport.on(Method::Post, API, |_| Ok(Response { status: 401, headers: Vec::new(), body: Vec::new() }));
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	let error = setup.engine.step().unwrap_err();
+	assert!(error.signed_out().is_some(), "{error}");
+}
+
+/// A body that turns out unavailable during the open that asked for it (too large alone, timed out alone a second
+/// time, or left unanswered) still has its warning read in that same open: the preview stands in for the body, and the
+/// warning must not wait for the next open.
+#[test]
+fn a_body_unavailable_in_the_open_still_shows_its_warning() {
+	#[derive(Clone, Copy, Debug)]
+	enum Lost {
+		TooLarge,
+		Timeout,
+		Unanswered,
+	}
+	for lost in [Lost::TooLarge, Lost::Timeout, Lost::Unanswered] {
+		let mut kite = standard_mail();
+		kite.warnings.insert("e1".into(), json!({ "concerns": ["dmarc_failed"], "spoofedContact": null }));
+		let mut setup = setup(&format!("authwarning-lost-{lost:?}"), kite);
+		setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+			let mut document = session();
+			document["capabilities"][crate::jmap::KITE_APP] =
+				json!({ "modules": [], "mail": { "emailProperties": ["kite:authWarning"] } });
+			Ok(answer(200, document))
+		});
+		let shared = setup.kite.clone();
+		setup.transport.on(Method::Post, API, move |request: &Request| {
+			let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+			let call = &body["methodCalls"][0];
+			let asks_e1 = call[1]["ids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == "e1"));
+			if call[1]["fetchHTMLBodyValues"] == true && asks_e1 {
+				match lost {
+					Lost::TooLarge => return Err(HttpError::TooLarge(64)),
+					Lost::Timeout => return Err(HttpError::Timeout("slow".into())),
+					Lost::Unanswered => {
+						let mut answered = shared.lock().unwrap().handle(&body);
+						answered["methodResponses"][0][1]["list"]
+							.as_array_mut()
+							.unwrap()
+							.retain(|email| email["id"] != "e1");
+						return Ok(answer(200, answered));
+					}
+				}
+			}
+			Ok(answer(200, shared.lock().unwrap().handle(&body)))
+		});
+		setup.engine.step().unwrap();
+		let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+		assert!(setup.engine.store().conversation_messages_without_body(&[t1.key]).unwrap().contains(&"e1".into()));
+		setup.engine.handle(SyncCommand::Open(t1.key));
+		if matches!(lost, Lost::Timeout) {
+			// The first time e1 times out alone, the open fails (it may be the connection); the second time it is
+			// given up, in that open.
+			assert!(setup.engine.step().is_err());
+			setup.engine.handle(SyncCommand::Open(t1.key));
+		}
+		setup.engine.step().unwrap();
+		let thread = setup.engine.store().thread(t1.key).unwrap();
+		let e1 = thread.iter().find(|message| message.id == "e1").unwrap();
+		assert!(e1.html.is_none(), "{lost:?}: e1's body is unavailable");
+		let warning = e1.sender_warning.as_ref().unwrap_or_else(|| panic!("{lost:?}: e1 shows its warning at once"));
+		assert_eq!(warning.concerns, vec![Concern::DmarcFailed]);
+		assert!(warning.danger());
+	}
+}
+
+/// A server without the property is never asked for it.
+#[test]
+fn a_server_without_the_warning_is_not_asked_for_it() {
+	let mut setup = setup("noauthwarning", standard_mail());
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	setup.engine.step().unwrap();
+	let kite = setup.kite.lock().unwrap();
+	assert!(!kite.requests.iter().any(|request| request.to_string().contains("kite:authWarning")));
+	assert!(setup.engine.store().thread(t1.key).unwrap().iter().all(|message| message.sender_warning.is_none()));
 }
 
 #[test]

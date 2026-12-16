@@ -30,6 +30,7 @@ pub fn head() -> String {
 		.plain{{white-space:pre-wrap}}\n\
 		img{{max-width:100%;height:auto}}\n\
 		a{{color:#3651c9}}\n\
+		.unverified{{flex:none;align-self:center;font-size:11.5px;font-weight:600;line-height:18px;padding:0 6px;border-radius:5px;background:#feedc9;color:#804d0c}}\n\
 		</style></head><body>\n"
 	)
 }
@@ -40,6 +41,18 @@ pub fn blank() -> String {
 
 fn time_of_day(timestamp: i64) -> String {
 	dates::list_date(timestamp, timestamp)
+}
+
+/// The pill beside the sender of an earlier message Kite could not fully verify (the web's `SenderAuthBadge`); the
+/// open message says it in the reader's notice instead. An image to assistive technology, named in full.
+fn unverified_pill(message: &MessageDetail) -> String {
+	use crate::sender_warning::{BADGE, BADGE_LABEL};
+	if message.sender_warning.is_none() {
+		return String::new();
+	}
+	format!(
+		"<span class=\"unverified\" role=\"img\" aria-label=\"{BADGE_LABEL}\" title=\"{BADGE_LABEL}\">{BADGE}</span>"
+	)
 }
 
 pub fn document(messages: &[MessageDetail]) -> String {
@@ -56,8 +69,9 @@ pub fn document_with_images(messages: &[MessageDetail], images: &std::collection
 			Some(stored) => crate::images::inline_images(stored, images),
 			None => format!("<div class=\"plain\">{}</div>", escape(&message.text)),
 		};
+		let pill = if is_last { String::new() } else { unverified_pill(message) };
 		let section = format!(
-			"<dl><dt>From</dt><dd>{} &lt;{}&gt;</dd><dt>To</dt><dd>{}</dd><dt>Date</dt><dd>{}</dd></dl><div class=\"body\">{body}</div>",
+			"<dl><dt>From</dt><dd>{} &lt;{}&gt; {pill}</dd><dt>To</dt><dd>{}</dd><dt>Date</dt><dd>{}</dd></dl><div class=\"body\">{body}</div>",
 			escape(&message.from_name),
 			escape(&message.from_addr),
 			escape(&message.to_addr),
@@ -68,7 +82,7 @@ pub fn document_with_images(messages: &[MessageDetail], images: &std::collection
 		} else {
 			let preview: String = message.text.replace('\n', " ").chars().take(140).collect();
 			html += &format!(
-				"<details><summary><b>{}</b><span>{}</span><time>{}</time></summary>{section}</details>",
+				"<details><summary><b>{}</b>{pill}<span>{}</span><time>{}</time></summary>{section}</details>",
 				escape(&message.from_name),
 				escape(&preview),
 				escape(&time_of_day(message.received_at))
@@ -97,7 +111,21 @@ mod tests {
 			html: html.map(String::from),
 			text: text.into(),
 			body_fetched: true,
+			sender_warning: None,
 		}
+	}
+
+	#[test]
+	fn earlier_messages_kite_could_not_verify_carry_the_pill() {
+		let warning = crate::sender_warning::SenderWarning::parse(&serde_json::json!({ "concerns": ["spf_failed"] }));
+		let flagged = |id| MessageDetail { sender_warning: warning.clone(), ..message(id, None, "text") };
+		let html = document(&[flagged(1), message(2, None, "clean"), flagged(3)]);
+		let summary = &html[html.find("<summary>").unwrap()..html.find("</summary>").unwrap()];
+		assert!(summary.contains("Unverified sender"), "beside the folded message's sender");
+		assert!(summary.contains("aria-label=\"This message didn't fully pass sender authentication checks.\""));
+		assert_eq!(html.matches("class=\"unverified\"").count(), 2, "the first message, folded and opened");
+		let open = &html[html.find("<article>").unwrap()..];
+		assert!(!open.contains("Unverified sender"), "the open message says it in the reader's notice");
 	}
 
 	#[test]

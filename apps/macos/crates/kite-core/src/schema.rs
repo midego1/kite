@@ -17,7 +17,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -347,6 +347,12 @@ CREATE TABLE drive_upload_folder (
 /// warning the web does before the save is sent again.
 const V8: &str = "
 ALTER TABLE drive_transfer ADD COLUMN risk TEXT;
+";
+
+/// Migration 9: the reader's sender warning (B5's `kite:authWarning`, [`crate::sender_warning`]), kept with the body
+/// it came with, as Kite's JSON, or NULL for nothing to say (and for a body read from a Kite before it).
+const V9: &str = "
+ALTER TABLE body ADD COLUMN auth_warning TEXT;
 ";
 
 /// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).

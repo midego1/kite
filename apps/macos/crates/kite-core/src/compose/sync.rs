@@ -466,18 +466,30 @@ fn file_failed(
 	draft: &Draft,
 	reason: &str,
 ) -> Outcome<()> {
-	if draft.sending == Sending::Waiting && action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS {
-		return wait_refused(store, context, action, draft, &format!("{reason} {NOT_SENT}"));
+	let last = action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS;
+	if draft.sending == Sending::Waiting && last {
+		return wait_refused(store, context, action, draft, &format!("{reason} {FILES_KEPT_FAILING}"));
 	}
-	let reason = format!("{reason} It is tried again.");
+	// The outbox gives the save up with this try: the next change, or the next start, tries again.
+	let reason = format!("{reason} {}", if last { TRIED_AT_NEXT_CHANGE } else { "It is tried again." });
 	store.set_error(&draft.id, Some(&reason))?;
 	context.outbox.refused(&[action], &reason, context.now)?;
 	(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "error": reason })));
 	Ok(())
 }
 
-/// Added to why a send whose file kept failing was given back.
+/// Added to why a send was given back.
 const NOT_SENT: &str = "It was not sent. Try sending it again.";
+
+/// Added to why a send whose file kept failing was given back. A send without files waits for Kite as long as it
+/// takes, because a request that did not get through is never counted; a file Kite answers with an error of its own
+/// may be this draft's alone (a forward's original Kite will not hand over), so after about twenty minutes of
+/// tries ([`crate::outbox::MAX_ATTEMPTS`]) the send is handed back rather than held without end, and says so.
+const FILES_KEPT_FAILING: &str =
+	"Kite kept failing to take its files for about twenty minutes, so it was not sent. Try sending it again.";
+
+/// Added to why a draft's file kept failing once the outbox stopped trying.
+const TRIED_AT_NEXT_CHANGE: &str = "It is tried again when you change the draft, or when the app starts again.";
 
 /// A file request Kite answered with an error of its own: a status other than a refused sign-in.
 fn kite_failed(error: &JmapError) -> Option<u16> {

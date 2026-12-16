@@ -661,9 +661,9 @@ impl Store {
 			// A body written again counts a revision (`Store::thread_signature`), with its attachments in the same
 			// transaction.
 			let mut body = transaction.prepare_cached(
-				"INSERT INTO body (message_key, html, text) VALUES (?1, ?2, ?3)
+				"INSERT INTO body (message_key, html, text, auth_warning) VALUES (?1, ?2, ?3, ?4)
 				 ON CONFLICT (message_key) DO UPDATE SET html = excluded.html, text = excluded.text,
-				   revision = revision + 1",
+				   auth_warning = excluded.auth_warning, revision = revision + 1",
 			)?;
 			let mut fetched = transaction.prepare_cached("UPDATE message SET body_state = 1 WHERE key = ?1")?;
 			let mut clear = transaction.prepare_cached("DELETE FROM attachment WHERE message_key = ?1")?;
@@ -674,7 +674,7 @@ impl Store {
 				let Some(key) = key_of.query_row(params![item.id], |row| row.get::<_, i64>(0)).optional()? else {
 					continue;
 				};
-				body.execute(params![key, item.html, searchable_text(item)])?;
+				body.execute(params![key, item.html, searchable_text(item), item.auth_warning])?;
 				fetched.execute(params![key])?;
 				clear.execute(params![key])?;
 				for file in &item.attachments {
@@ -810,6 +810,46 @@ impl Store {
 			}
 		}
 		Ok(ids)
+	}
+
+	/// The received messages of a conversation whose bodies are here: those whose sender warning is asked for again
+	/// when it opens (one fetched with its body has it already).
+	pub fn conversation_received_settled(&self, conversation_key: i64) -> Result<Vec<String>> {
+		let mut statement = self.conn.prepare_cached(
+			"SELECT m.id FROM conversation c
+			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
+			 WHERE c.key = ?1 AND m.direction = 'inbound' AND m.body_state <> 0",
+		)?;
+		let rows = statement.query_map(params![conversation_key], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// Kite's sender warnings, read again (`id`, as the cache keeps it). Only a body whose warning changed is written
+	/// (its revision moves, so the reader is built again). A message whose body Kite could not hand over
+	/// (`body_state` 2) has no body row: one is made for its warning, holding the preview as its text, which is what
+	/// the reader shows for it anyway. A message whose body is still to come is left alone (the warning comes with
+	/// it). Answers how many changed.
+	pub fn set_auth_warnings(&self, warnings: &[(String, Option<String>)]) -> Result<usize> {
+		let transaction = self.conn.unchecked_transaction()?;
+		let mut changed = 0;
+		{
+			let mut update = transaction.prepare_cached(
+				"UPDATE body SET auth_warning = ?2, revision = revision + 1
+				 WHERE message_key = (SELECT key FROM message WHERE id = ?1) AND auth_warning IS NOT ?2",
+			)?;
+			let mut unavailable = transaction.prepare_cached(
+				"INSERT INTO body (message_key, text, auth_warning)
+				 SELECT m.key, m.snippet, ?2 FROM message m
+				 WHERE m.id = ?1 AND m.body_state = 2 AND ?2 IS NOT NULL
+				   AND NOT EXISTS (SELECT 1 FROM body WHERE message_key = m.key)",
+			)?;
+			for (id, warning) in warnings {
+				changed += update.execute(params![id, warning])?;
+				changed += unavailable.execute(params![id, warning])?;
+			}
+		}
+		transaction.commit()?;
+		Ok(changed)
 	}
 
 	/// The `Email/query` conditions that hold a server search to what the local search covers: one mailbox (its
@@ -1168,6 +1208,7 @@ pub(super) mod tests {
 					cid: None,
 					inline: false,
 				}],
+				auth_warning: None,
 			}])
 			.unwrap();
 		assert_eq!(store.messages_without_body(10).unwrap(), vec!["e2"]);
@@ -1180,12 +1221,58 @@ pub(super) mod tests {
 		assert_eq!(store.list_message_ids(1, "received", Some(11)).unwrap(), vec!["e2"]);
 		// A body fetched again with other text of the same length still changes what the reader shows.
 		let before = store.thread_signature(conversation).unwrap();
-		let again =
-			|html: &str| EmailBody { id: "e1".into(), text: None, html: Some(html.into()), attachments: vec![] };
+		let again = |html: &str| EmailBody {
+			id: "e1".into(),
+			text: None,
+			html: Some(html.into()),
+			attachments: vec![],
+			auth_warning: None,
+		};
 		store.apply_bodies(&[again("<p>The <b>quarterly</b> NUMBERS</p>")]).unwrap();
 		let after = store.thread_signature(conversation).unwrap();
 		assert_ne!(before, after);
 		assert_eq!(store.thread_signature(conversation).unwrap(), after, "unchanged until it is written again");
+		drop(store);
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	#[test]
+	fn a_message_without_its_body_still_keeps_its_sender_warning() {
+		use crate::sender_warning::{Concern, SenderWarning, Spoofed};
+		let (store, dir) = temp_store("warning-unavailable");
+		store.apply_mailboxes(&mailboxes()).unwrap();
+		let targets = store.targets().unwrap();
+		store
+			.apply_summaries(
+				&[email("e1", "t1", "m1~inbox", 10, false), email("e2", "t1", "m1~inbox", 11, false)],
+				&targets,
+				&PendingMail::default(),
+			)
+			.unwrap();
+		let conversation = store.conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap()[0];
+		assert!(store.conversation_received_settled(conversation).unwrap().is_empty(), "nothing fetched yet");
+		store.mark_bodies_unavailable(&["e1".to_string()]).unwrap();
+		assert_eq!(store.conversation_received_settled(conversation).unwrap(), vec!["e1"]);
+
+		let warning = SenderWarning { concerns: vec![Concern::DmarcFailed], spoofed: Spoofed::None };
+		// A body still to come is left alone: the warning comes with it.
+		let changed = store
+			.set_auth_warnings(&[("e1".into(), Some(warning.stored())), ("e2".into(), Some(warning.stored()))])
+			.unwrap();
+		assert_eq!(changed, 1);
+		let thread = store.thread(conversation).unwrap();
+		assert_eq!(thread[0].sender_warning, Some(warning.clone()));
+		assert_eq!(thread[0].text, "preview e1", "the preview still stands in for the body");
+		assert!(thread[0].body_fetched);
+		assert_eq!(thread[1].sender_warning, None);
+		assert_eq!(store.messages_without_body(10).unwrap(), vec!["e2"], "not asked for again");
+		// Read again unchanged, nothing is written; cleared, it goes.
+		assert_eq!(store.set_auth_warnings(&[("e1".into(), Some(warning.stored()))]).unwrap(), 0);
+		assert_eq!(store.set_auth_warnings(&[("e1".into(), None)]).unwrap(), 1);
+		assert_eq!(store.thread(conversation).unwrap()[0].sender_warning, None);
+		// A reply quotes nothing of a body Kite never had.
+		let (parent, _, _) = crate::compose::reply::load_parent(&store.conn, "e1").unwrap().unwrap();
+		assert_eq!(parent.text, "");
 		drop(store);
 		let _ = std::fs::remove_dir_all(dir);
 	}

@@ -86,6 +86,7 @@ const LATER_MIGRATIONS = [
 	"0118_add_calendar_changes.sql",
 	"0119_add_drive_revisions.sql",
 	"0120_add_mail_changes.sql",
+	"0121_kite_app_mail_changes.sql",
 ];
 /** Columns a later migration adds to a table this test pins; everything else must stay as it was. */
 const LATER_COLUMNS = {

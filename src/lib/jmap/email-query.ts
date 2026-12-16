@@ -24,6 +24,7 @@ import { normalizeMessageId } from "@/lib/email/threading";
 import { ftsRowidCondition } from "@/lib/search/fts-condition";
 import { buildJmapTextMatch } from "@/lib/search/query-utils";
 import { decodeMailboxRef, roleToStatus } from "./ids";
+import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import type { Comparator, Filter, FilterCondition, MailboxRef } from "./types";
 
 /** The SQL predicate for "is in this JMAP Mailbox". */
@@ -124,6 +125,14 @@ function bodyCondition(value: string): SQL {
 	return textMatchCondition(value, BODY_COLUMNS, [messages.textBody, messages.htmlBody]);
 }
 
+/** The urn:kite:app conditions (`kite:screening`: held in the Screener or not). */
+function kiteConditions(condition: FilterCondition): SQL[] {
+	const screening = condition["kite:screening"];
+	if (screening === undefined) return [];
+	if (typeof screening !== "boolean") throw invalidArguments("kite:screening must be true or false");
+	return [screening ? eq(messages.status, SCREENING_STATUS) : ne(messages.status, SCREENING_STATUS)];
+}
+
 /**
  * `text`: the From, To, Cc and Subject fields and the body, through the full-text index. Each word of the value
  * may sit in a different field, the words must all occur, and a word matches the start of a word, so "inv" finds
@@ -174,6 +183,7 @@ function conditionToSql(condition: FilterCondition, accessible: Set<string>, siz
 		);
 		parts.push(condition.hasAttachment ? hasOne : not(hasOne));
 	}
+	parts.push(...kiteConditions(condition));
 	if (condition.minSize !== undefined) parts.push(gte(messageSizeSql(sizing), condition.minSize));
 	if (condition.maxSize !== undefined) parts.push(lt(messageSizeSql(sizing), condition.maxSize));
 	return parts;

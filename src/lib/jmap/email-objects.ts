@@ -5,6 +5,7 @@ import { parseEmailAddressParts, splitEmailAddressList } from "@/lib/email/addre
 import { ATTACHMENT_ROW_COLUMNS } from "@/lib/email/attachment-storage";
 import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
+import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { KEYWORD_DRAFT, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { attachmentBlobId, encodeMailboxRef, messageBlobId, statusToRole } from "./ids";
 import type { EmailAddressObject, EmailBodyPart, JmapContext } from "./types";
@@ -22,6 +23,9 @@ export function toAddressObjects(value: string | null | undefined): EmailAddress
 
 export function mailboxIdsFor(row: MessageRow): Record<string, boolean> {
 	if (!row.mailboxId) return {};
+	// Held in the Screener (only a request naming urn:kite:app reads it): in the Kite mailbox, in none of its folders.
+	if (row.status === SCREENING_STATUS)
+		return { [encodeMailboxRef({ kind: "account", mailboxId: row.mailboxId })]: true };
 	if (row.folderId)
 		return { [encodeMailboxRef({ kind: "folder", mailboxId: row.mailboxId, folderId: row.folderId })]: true };
 	const role = statusToRole(row.status);

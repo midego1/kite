@@ -141,7 +141,7 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check
-      - name: Headless benchmark on 100,000 messages and 5,000 events (hard budgets)
+      - name: Headless benchmark on 100,000 messages, 5,000 events and 10,000 Drive items (hard budgets)
         env:
           KITE_QUIET: "1"
         run: |
@@ -155,7 +155,7 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/headless.txt" ]; then
             {
-              echo "### Headless benchmark (Linux, 100,000 messages, 5,000 events)"
+              echo "### Headless benchmark (Linux, 100,000 messages, 5,000 events, 10,000 Drive items)"
               echo '```'
               cat "$RUNNER_TEMP/headless.txt"
               echo '```'
@@ -262,13 +262,15 @@ jobs:
           scripts/bench.sh --no-build --runs 20 --kind vm --log "$RUNNER_TEMP/launch.csv" ${compare[@]+"${compare[@]}"} \
             | tee "$RUNNER_TEMP/launch.txt"
       # Typing the benchmark's queries into the app on 100,000 messages, then the palette, then the Agenda on 5,000
-      # events, then triage keys on an Inbox conversation: search_keystroke, the key to the frame that lists its
-      # results, the palette's frames, the Agenda's first frame and each period key's, and mail_action. Information on a VM (kind=vm has no budget: its window draws
-      # only on input, so bench.sh also prints where a keystroke's time goes, the query on the search thread and the
-      # key to the results on the UI thread). The query, the Agenda's expansion and its delta are held to their
-      # budgets by the headless benchmark (Linux, above; mail_action_apply is the engine's half of a triage action),
-      # the frames by bench.sh --search on a Mac.
-      - name: Search and Agenda benchmark (100,000 messages, 5,000 events)
+      # events, then Drive, then triage keys on an Inbox conversation: search_keystroke, the key to the frame that
+      # lists its results, the palette's frames, the Agenda's first frame and each period key's, Drive's first frame,
+      # its folder of 10,000 items, each sort's frame and Quick Look of a downloaded file, and mail_action.
+      # Information on a VM (kind=vm has no budget: its window draws only on input, so bench.sh also prints where a
+      # keystroke's time goes, the query on the search thread and the key to the results on the UI thread). The
+      # query, the Agenda's expansion and its delta and Drive's sort are held to their budgets by the headless
+      # benchmark (Linux, above; mail_action_apply is the engine's half of a triage action), the frames by bench.sh
+      # --search on a Mac.
+      - name: Search, Agenda and Drive benchmark (100,000 messages, 5,000 events, 10,000 Drive items)
         run: |
           set -o pipefail
           scripts/bench.sh --no-build --search --kind vm --log "$RUNNER_TEMP/search.csv" | tee "$RUNNER_TEMP/search.txt"

@@ -481,14 +481,27 @@ const CALENDAR_KEYS: [&str; 12] = ["j", "j", "k", "right", "left", "m", "j", "k"
 /// (`mail_action`, from the key to the frame with the row changed or gone).
 const TRIAGE_ROUNDS: usize = 10;
 const TRIAGE_KEYS: [&str; 4] = ["s", "s", "e", "cmd-z"];
+/// How often it then opens Drive, and the columns it sorts the seeded folder of 10,000 items by each time (PLAN.md
+/// 7.6: each sort drawn within two frames at 120 Hz).
+const DRIVE_OPENS: usize = 5;
+/// What `kite-seed` puts in Drive (`kite_bench::drive`): the folder of 10,000 items and the downloaded file.
+const FOLDER_ID: &str = "drv_bench_archive";
+const FOLDER_ITEMS: usize = 10_000;
+const QUICK_LOOK_ID: &str = "drv_bench_notes";
+/// How long the benchmark waits for the Quick Look panel.
+const QUICK_LOOK_WAIT: Duration = Duration::from_secs(3);
+const DRIVE_SORT_KEYS: [&str; 5] =
+	["ctrl-alt-cmd-2", "ctrl-alt-cmd-3", "ctrl-alt-cmd-4", "ctrl-alt-cmd-1", "ctrl-alt-cmd-1"];
 
 /// `KITE_BENCH_SEARCH=1` (`scripts/bench.sh --search`): once the first rows are listed, types each of
 /// [`BENCH_QUERIES`] into the search field as a person would, so every keystroke records `search_keystroke` (from
 /// the key to the frame that shows its results), clears the field between queries, then opens the command palette
 /// [`PALETTE_OPENS`] times and types two letters into it (`palette_open`, `palette_filter`), then opens the Agenda
 /// on the seeded calendar [`CALENDAR_OPENS`] times (`calendar_open`), moves through its periods with its keys
-/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), then acts on the
-/// Inbox's first conversation [`TRIAGE_ROUNDS`] times with [`TRIAGE_KEYS`] (`mail_action`), and quits.
+/// (`calendar_period`), makes an event with `c` (`calendar_editor_open`, `calendar_write`), acts on the Inbox's
+/// first conversation [`TRIAGE_ROUNDS`] times with [`TRIAGE_KEYS`] (`mail_action`), then opens Drive
+/// [`DRIVE_OPENS`] times (`drive_open`), its folder of 10,000 items (`drive_folder`), sorts it by each column
+/// (`drive_sort_frame`) and shows a downloaded file with Quick Look (`drive_quick_look`), and quits.
 pub fn bench_search(window: &mut Window, cx: &mut Context<Shell>) {
 	cx.spawn_in(window, async move |shell, cx| {
 		let outcome = run_search_bench(&shell, cx).await;
@@ -565,7 +578,8 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	run_calendar_bench(shell, cx).await?;
-	run_triage_bench(shell, cx).await
+	run_triage_bench(shell, cx).await?;
+	run_drive_bench(shell, cx).await
 }
 
 /// The triage part: no engine runs, so each action stays in the view alone, which is what `mail_action` measures
@@ -632,6 +646,119 @@ async fn run_calendar_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowConte
 		cx.background_executor().timer(KEYSTROKE_GAP).await;
 	}
 	Ok(())
+}
+
+/// Drive's part, from the cache as the Agenda's: My Drive, then the seeded folder of 10,000 items with `⌘↓`, sorted
+/// by every column, back up with `⌘↑`, and the seeded downloaded file with Quick Look (Space, then Escape), then mail
+/// again, [`DRIVE_OPENS`] times.
+async fn run_drive_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	let name = kite_core::drive::NAME;
+	let drive_state = |cx: &App| crate::drive_view::state(cx);
+	let mut quick_look = true;
+	let mut looked = 0;
+	for _ in 0..DRIVE_OPENS {
+		shell.update_in(cx, |shell, window, cx| shell.show_module(name, window, cx)).map_err(|e| e.to_string())?;
+		wait_for(shell, cx, "Drive listing My Drive", |_, _, cx| {
+			drive_state(cx).filter(|state| state.ready && !state.in_folder && state.rows > 0).map(|_| ())
+		})
+		.await
+		.map_err(|error| drive_failure(error, shell, cx))?;
+		settle(cx).await;
+		choose(shell, cx, FOLDER_ID).await?;
+		press(cx, &["cmd-down"])?;
+		wait_for(shell, cx, "Drive listing the folder", |_, _, cx| {
+			drive_state(cx).filter(|state| state.ready && state.in_folder && state.rows == FOLDER_ITEMS).map(|_| ())
+		})
+		.await
+		.map_err(|error| drive_failure(error, shell, cx))?;
+		settle(cx).await;
+		for key in DRIVE_SORT_KEYS {
+			press(cx, &[key])?;
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+		}
+		press(cx, &["cmd-up"])?;
+		wait_for(shell, cx, "Drive back in My Drive", |_, _, cx| {
+			drive_state(cx).filter(|state| state.ready && !state.in_folder).map(|_| ())
+		})
+		.await
+		.map_err(|error| drive_failure(error, shell, cx))?;
+		choose(shell, cx, QUICK_LOOK_ID).await?;
+		wait_for(shell, cx, "the downloaded file being chosen", |_, _, cx| {
+			drive_state(cx).filter(|state| state.cached).map(|_| ())
+		})
+		.await
+		.map_err(|error| drive_failure(error, shell, cx))?;
+		if quick_look {
+			quick_look = look(shell, cx, looked).await?;
+			looked += usize::from(quick_look);
+		}
+		press(cx, &["escape"])?;
+		shell
+			.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
+			.map_err(|e| e.to_string())?;
+		cx.background_executor().timer(KEYSTROKE_GAP).await;
+	}
+	Ok(())
+}
+
+/// Space on the chosen downloaded file, then waits for the Quick Look panel. A panel hides while its app is not the
+/// active one, so where the window is not active (CI's VM: `window_key=0`) a panel that does not show is said and the
+/// remaining runs skip it (false). On an active window it fails the run, unless it showed in `looked` runs before:
+/// CI's VM has opened it there and then lost its controller on a later run, which only a Mac can tell apart from a
+/// fault, so that is said with what the panel was like (and `drive_quick_look` keeps the runs that showed it).
+async fn look(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, looked: usize) -> Result<bool, String> {
+	cx.update(|_, cx| cx.activate(true)).map_err(|e| e.to_string())?;
+	press(cx, &["space"])?;
+	let started = Instant::now();
+	while started.elapsed() < QUICK_LOOK_WAIT {
+		// Drive having asked for the panel is not enough: it has to be on screen.
+		let shown = cx.update(|_, cx| {
+			crate::drive_view::state(cx).is_some_and(|state| state.quick_look)
+				&& cx.global::<AppState>().platform.quick_look_visible()
+		});
+		if shown.unwrap_or(false) {
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
+			return Ok(true);
+		}
+		cx.background_executor().timer(Duration::from_millis(20)).await;
+	}
+	let active = cx.update(|window, _| window.is_window_active()).unwrap_or(false);
+	if active && looked == 0 {
+		return Err(drive_failure("Quick Look showing the file did not happen".into(), shell, cx));
+	}
+	let why = if active {
+		format!("after it showed {looked} time(s), so drive_quick_look keeps those")
+	} else {
+		"with the window not active, so drive_quick_look is not measured here".into()
+	};
+	eprintln!(
+		"[kite] search benchmark: Quick Look did not show {why} ({})",
+		cx.update(|_, cx| crate::drive_view::diagnostics(cx)).unwrap_or_default()
+	);
+	Ok(false)
+}
+
+/// Chooses a seeded item in Drive's list, once it is listed.
+async fn choose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, id: &'static str) -> Result<(), String> {
+	wait_for(shell, cx, &format!("Drive choosing {id}"), |_, _, cx| crate::drive_view::choose(cx, id).then_some(()))
+		.await
+		.map(|_| ())
+		.map_err(|error| drive_failure(error, shell, cx))
+}
+
+/// A failed Drive step, with what Drive showed.
+fn drive_failure(error: String, shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> String {
+	let seen = shell
+		.update_in(cx, |shell, _, cx| {
+			format!(
+				"section {:?}, Drive {:?}, {}",
+				shell.section,
+				crate::drive_view::state(cx),
+				crate::drive_view::diagnostics(cx)
+			)
+		})
+		.unwrap_or_default();
+	format!("{error} ({seen})")
 }
 
 /// A failed Agenda step, with what the Agenda showed and which section was on screen.

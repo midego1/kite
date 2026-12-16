@@ -26,6 +26,14 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - Reminders for your events, 10 minutes before by default: change the time or turn them off from the command palette.
 - A calendar that was turned off for you, or that this sign-in may no longer read, is removed from the Mac, and comes
   back without restarting the app once it is turned on again.
+- Your Drive on the Mac: My Drive, Recent, Shared with me and Trash, with folders, a path to go back up and columns
+  to sort by name, owner, date or size, also offline for what you looked at before. Open it with `⌘3` or `g f`.
+  Space shows a file with Quick Look, `⌘O` opens it in its own app, and Download To… saves a copy where you like.
+- Files from Drive are marked as downloaded from the internet, so your Mac checks them before they run. Kite does not
+  open or preview a file that can run a program or hide other files (an installer, a script, an archive): it shows it
+  in Finder instead, for you to open only if you expected it.
+- When Drive is turned off for you, or this sign-in may no longer read it, Kite removes your Drive and its downloaded
+  files from the Mac, and shows it again once it is back.
 
 - Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
   has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac

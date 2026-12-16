@@ -68,10 +68,20 @@ pub enum Metric {
 	/// Headless: a triage action made in the cache as the engine makes it (its thread, never the UI's): the outbox
 	/// rows and the store's one transaction, for a conversation in the 100,000-message cache; then undone.
 	MailActionApply,
+	/// ⌘3, `g f` or a click to the frame with Drive's place drawn (PLAN.md 7.6).
+	DriveOpen,
+	/// `⌘↓`, a double click or `⌘↑` to the frame with the folder's rows drawn from the cache.
+	DriveFolder,
+	/// A click on a column (or its command) to the frame with the folder sorted again.
+	DriveSortFrame,
+	/// Headless: a folder of 10,000 items sorted by a column (the sort alone).
+	DriveSort,
+	/// Space to the Quick Look panel on screen, for a file already downloaded.
+	DriveQuickLook,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 23] = [
+	pub const ALL: [Metric; 28] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -95,6 +105,11 @@ impl Metric {
 		Metric::CalendarRemoteChange,
 		Metric::MailAction,
 		Metric::MailActionApply,
+		Metric::DriveOpen,
+		Metric::DriveFolder,
+		Metric::DriveSortFrame,
+		Metric::DriveSort,
+		Metric::DriveQuickLook,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -122,6 +137,11 @@ impl Metric {
 			Metric::CalendarRemoteChange => "calendar_remote_change",
 			Metric::MailAction => "mail_action",
 			Metric::MailActionApply => "mail_action_apply",
+			Metric::DriveOpen => "drive_open",
+			Metric::DriveFolder => "drive_folder",
+			Metric::DriveSortFrame => "drive_sort_frame",
+			Metric::DriveSort => "drive_sort",
+			Metric::DriveQuickLook => "drive_quick_look",
 		}
 	}
 
@@ -154,6 +174,10 @@ impl Metric {
 			Metric::CalendarRemoteChange => Some(2000.0),
 			Metric::MailAction => Some(8.3),
 			Metric::MailActionApply => Some(16.0),
+			Metric::DriveOpen | Metric::DriveQuickLook => Some(100.0),
+			Metric::DriveFolder => Some(50.0),
+			Metric::DriveSortFrame => Some(16.0),
+			Metric::DriveSort => Some(5.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -178,7 +202,11 @@ impl Metric {
 				| Metric::CalendarPeriod
 				| Metric::CalendarWrite
 				| Metric::CalendarEditorOpen
-				| Metric::MailAction,
+				| Metric::MailAction
+				| Metric::DriveOpen
+				| Metric::DriveFolder
+				| Metric::DriveSortFrame
+				| Metric::DriveQuickLook,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

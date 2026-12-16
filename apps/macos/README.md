@@ -20,14 +20,16 @@ apps/macos/
 │  ├─ kite-core/         no UI: OAuth sign-in, the JMAP client, the sync engine and its outbox, the realtime
 │  │                       socket, the store (rusqlite with bundled SQLite and FTS5, schema migrations), search
 │  │                       and its thread, the reader's HTML and images, the calendar (its store, sync, repeats
-│  │                       and layout), the demo mailbox, paths, timing log
+│  │                       and layout), Drive (its cache, sync, sorting and downloads), the demo mailbox, paths,
+│  │                       timing log
 │  ├─ kite-glass/        the design: colours, tokens.rs (generated from the web's glass.css), theme and the first
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
 │  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView, the Keychain, the web sign-in
-│  │                       sheet (ASWebAuthenticationSession) and the power state (objc2, IOKit)
+│  │                       sheet (ASWebAuthenticationSession), Quick Look (QLPreviewPanel) and the power state
+│  │                       (objc2, IOKit)
 │  └─ kite-bench/        seed, headless benchmark and report
 ├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the Agenda,
-│                          the text field, command registry and palette, module registry, smoke run
+│                          Drive, the text field, command registry and palette, module registry, smoke run
 ├─ resources/            Info.plist and entitlements
 └─ scripts/              bundle.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
 ```
@@ -218,6 +220,46 @@ changes went), and the session is read again every 15 minutes, at a poll, to see
   them, `/` searches events, `⇧⌘D` Go to Date…, `⌘R` checks for changes, `c`/`⌘N` New Event, `⌘E` Edit Event, `⌫`
   Delete Event, `⌘Z` Undo Calendar Change, the reminder time and switch, and Open in Browser.
 
+### Drive
+
+Drive (PLAN.md 7, step D1: reading) is a browser with a cache, not a mirror (decision 17: no File Provider). The rail
+lists it while the account's JMAP session names it in `urn:kite:app` (the sign-in granted `drive:read` and the module
+is on for the person); `⌘3`, `g f` or the rail open it.
+
+- **Store** (`kite_core::drive::store`, migration 6): `drive_item` holds the rows of the lists, `drive_listing` each
+  place (My Drive, Recent, Shared with me, Trash, a folder, the server's half of a search) with its ETag, when it was
+  fetched and whether it is whole, `drive_entry` which items a place lists in the server's order, and `drive_file` the
+  downloaded files. Folders are kept the same way as files: the 100 checked last, the rest fetched again when opened.
+- **Sync** (`kite_core::drive::sync`, its own `DomainSync` task): it checks only the place on screen, with
+  `If-None-Match` and the ETag of its first page (B10), so a 304 costs the server no listing and stands for the whole
+  place. A changed place is fetched again 500 rows a page, one page a step; the first time it is written page by page,
+  later only once whole. Checks run when a place is opened, when the realtime socket says Drive changed
+  (`module_changed`), on ⌘R, and every minute while Drive is on screen without the socket. A folder that answers 404
+  is forgotten. A search is answered from the cache at once and, once typing pauses, by the server (`q=`, the
+  person's own files, as on the web).
+- **Gone from the sign-in**: when the session stops naming Drive (`drive:read` taken back, the module turned off) or
+  the server refuses `drive:read`, the engine hides the module and the task forgets it: its downloads are stopped,
+  `~/Library/Caches/Kite/<account>/drive/` is deleted and Drive's tables are emptied (a download that ends after that
+  is deleted too). It comes back, fetched afresh, once a later session offers it again.
+- **Sorting** (`kite_core::drive::sort`): the server sorts by date alone, so the app sorts by Name (as Finder does,
+  numbers by value), Owner, Modified and Size, folders first. The ranks of a list are worked out when it is read, off
+  the UI thread, so a click on a column sorts 10,000 items in about a millisecond.
+- **Files** (`kite_core::drive::download`): opened files are downloaded to `~/Library/Caches/Kite/<account>/drive/`
+  with Range, so a download resumes; a redirect to the store is followed without the token. The server's ETag says
+  whether a copy is current, and the most recently opened files are kept within 2 GB. Space shows a file with Quick
+  Look (`kite-mac`, `QLPreviewPanel`), `⌘O` or `⌘↓` opens it in its own app (a copy: changes are not sent back),
+  and Download To… and Show in Finder work on the downloaded copy. Downloads (and copies saved with Download To…)
+  carry `com.apple.quarantine`, as a browser's do, since the app is not sandboxed; a file that can run code or hide
+  other files (`kite_core::drive::risk`: the web's `needsRiskReview` rules plus `.terminal`, `.fileloc`, `.workflow`
+  and other Mac types; judged by its name and by the name it gets on disk) is never opened or shown with Quick Look
+  by the app (the panel offers to open it in its own app): it is shown in Finder with a note saying why, and
+  Gatekeeper checks it when the person opens it there. File names lose bidi and other invisible characters.
+- **Keys** (context `Drive`, also in the palette and the Drive menu, as in Finder): `↓`/`↑` (or `j`/`k`) choose,
+  `⌘↓`, `⌘O` or a double click open, `⌘↑` the enclosing folder, Space or `⌘Y` Quick Look, `/` or `⌘F` search, `⎋`
+  closes Quick Look or the search, `⌃⌥⌘1` to `4` sort by a column (again reverses it), `⇧⌘I` My Drive, `⇧⌘F` Recent,
+  `⇧⌘S` Shared with Me, `⌥⌘S` Download To…, `⌥⌘R` Show in Finder, `⌘R` checks for changes, and Open in Browser.
+  Writing (upload, new folder, rename, move, trash, sharing) is D2.
+
 ### Commands
 
 Every command lives in one registry (`app/src/commands.rs`): an id (`view.toggle_appearance`), a name, an optional key,
@@ -267,7 +309,8 @@ scripts/bench.sh --compare other/Kite.app --base-seed other/kite-seed
                                                 # the same, its account seeded by its own kite-seed (needed when
                                                 # this build migrated the cache: an older build cannot open it)
 scripts/bench.sh --search --enforce             # search instead: types queries on 100,000 messages (30 ms at p95),
-                                                # then opens the Agenda on 5,000 events and moves its periods
+                                                # then opens the Agenda on 5,000 events and moves its periods,
+                                                # then Drive with a folder of 10,000 items
 ```
 
 `--search` seeds an account of 100,000 messages and has the app type the benchmark's queries into its search field,
@@ -280,17 +323,19 @@ PLAN.md 5.4 (decision 1) asks for: `search_keystroke` against its 30 ms budget, 
 that one command is the whole check; with `--enforce` it exits 1 over budget. The run then opens the Agenda five
 times on the seeded calendar, presses its period keys (`calendar_open`, 100 ms; `calendar_period`, 16 ms: two
 frames at 120 Hz; PLAN.md 7.6) and makes an event with `c`, a title and ↩ (`calendar_editor_open`, the editor's first
-frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that shows the change, 8.3 ms). Last it
+frame, 50 ms; `calendar_write`, from ↩ or a drag's release to the frame that shows the change, 8.3 ms). Then it
 stars, archives and takes back an Inbox conversation ten times (`mail_action`, from a triage key or `⌘Z` to the frame
-with the row changed or gone, 8.3 ms; PLAN.md 4.1). On CI's VM the window is not visible,
-so it has no display link and draws only when input arrives: its `search_keystroke` there is about the 150 ms
-between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
+with the row changed or gone, 8.3 ms; PLAN.md 4.1), and opens Drive five times: My Drive (`drive_open`, 100 ms), the
+seeded folder of 10,000 items with `⌘↓` (`drive_folder`, 50 ms), sorted by each column (`drive_sort_frame`, 16 ms),
+back with `⌘↑`, and the seeded downloaded file with Quick Look (`drive_quick_look`, 100 ms). On CI's VM the window is
+not visible, so it has no display link and draws only when input arrives: its `search_keystroke` there is about the
+150 ms between keys, `ready_ms` and `query_ms` are the parts that say something, and the palette has no budget there.
 
 The UI-free half runs on any OS:
 
 ```sh
 cargo run --release -p kite-bench --bin kite-seed -- --count 100000   # seed the benchmark database
-cargo run --release -p kite-bench --bin kite-bench-core -- --enforce  # open, read, search, the Agenda; exit 1 over budget
+cargo run --release -p kite-bench --bin kite-bench-core -- --enforce  # open, read, search, the Agenda, Drive; exit 1 over budget
 cargo run --release -p kite-bench --bin kite-report                   # the table of everything recorded
 ```
 
@@ -323,6 +368,10 @@ which used to fail the gate one run in five without anything being slower. A sta
 while a real slowdown moves every round. When a round is over its budget, the run prints its slowest samples with
 their detail (`write_ms` tells a stalled disk from a slow layout). `calendar_remote_change` runs in one process and cannot miss its budget: it
 measures the app's part only, and the real path's network, server and realtime hub are not measured.
+It also writes a Drive of a few hundred items and a folder of 10,000
+(`kite_bench::drive`; with `--account`, a downloaded file in the account's Drive cache too), and the headless
+benchmark adds `drive_sort` (the folder sorted by each column both ways, 5 ms at p95; reading it with its ranks is
+the information row `drive_read`).
 
 ## CI
 

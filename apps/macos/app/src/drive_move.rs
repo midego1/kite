@@ -7,6 +7,10 @@
 //! Save to Drive (S1, `drive_save.rs`) walks the same folders with [`MovePicker::for_saving`]: from the top of My
 //! Drive, through folders of the person's own only (as the web's picker), with "Save Here" and, for a flagged file,
 //! the risk warning to accept before it.
+//!
+//! Everything in it works from the keyboard too ([`sheet_key`]), since Save to Drive starts from one (`⌃⌘S`): ↑ and ↓
+//! pick a folder, → (or ⌘↓) opens it, ← (or ⌘↑) goes back up, Space ticks the risk box, Return is "Move Here" or "Save
+//! Here", Escape cancels.
 
 use gpui::{
 	App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
@@ -34,6 +38,49 @@ pub enum MoveEvent {
 	Cancel,
 }
 
+/// What a key does in a sheet that picks a folder or asks to accept a risk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetKey {
+	Up,
+	Down,
+	/// Into the folder picked.
+	Open,
+	/// Back up to the folder above.
+	Back,
+	/// Ticks or clears "I understand the risk".
+	Toggle,
+	/// The sheet's default button ("Move Here", "Save Here", "Save Anyway").
+	Choose,
+	Cancel,
+}
+
+/// The key a keystroke is (its key and whether ⌘ is held), or None for one the sheet leaves alone.
+pub fn sheet_key(key: &str, command: bool) -> Option<SheetKey> {
+	Some(match (key, command) {
+		("up", false) => SheetKey::Up,
+		("down", false) => SheetKey::Down,
+		("right", false) | ("down", true) => SheetKey::Open,
+		("left", false) | ("up", true) => SheetKey::Back,
+		("space", false) => SheetKey::Toggle,
+		("enter", _) => SheetKey::Choose,
+		("escape", _) => SheetKey::Cancel,
+		_ => return None,
+	})
+}
+
+/// The folder picked after ↑ or ↓ (`down`) among `count`, from `current`: the first or the last when none was.
+pub fn moved_pick(current: Option<usize>, count: usize, down: bool) -> Option<usize> {
+	if count == 0 {
+		return None;
+	}
+	Some(match (current, down) {
+		(None, true) => 0,
+		(None, false) => count - 1,
+		(Some(at), true) => (at + 1).min(count - 1),
+		(Some(at), false) => at.saturating_sub(1),
+	})
+}
+
 /// What the folder is picked for.
 enum Purpose {
 	/// "Move to…" of this item.
@@ -49,6 +96,8 @@ pub struct MovePicker {
 	/// The folder shown (None: the top of My Drive).
 	at: Option<String>,
 	listed: Option<Folders>,
+	/// The folder picked with ↑ and ↓, by its place in the list.
+	picked: Option<usize>,
 	problem: Option<String>,
 	_reading: Option<Task<()>>,
 }
@@ -63,7 +112,8 @@ impl MovePicker {
 		// place it can move about in.
 		let at = if item.role == "owner" { None } else { item.parent_id.clone() };
 		let purpose = Purpose::Move(item);
-		let mut picker = MovePicker { api, purpose, focus, at: None, listed: None, problem: None, _reading: None };
+		let mut picker =
+			MovePicker { api, purpose, focus, at: None, listed: None, picked: None, problem: None, _reading: None };
 		picker.go(at, cx);
 		picker
 	}
@@ -80,7 +130,8 @@ impl MovePicker {
 		let focus = cx.focus_handle();
 		window.focus(&focus, cx);
 		let purpose = Purpose::Save { heading, warning, accepted: false };
-		let mut picker = MovePicker { api, purpose, focus, at: None, listed: None, problem: None, _reading: None };
+		let mut picker =
+			MovePicker { api, purpose, focus, at: None, listed: None, picked: None, problem: None, _reading: None };
 		picker.go(None, cx);
 		picker
 	}
@@ -101,6 +152,7 @@ impl MovePicker {
 	fn go(&mut self, at: Option<String>, cx: &mut Context<Self>) {
 		self.at = at.clone();
 		self.listed = None;
+		self.picked = None;
 		self.problem = None;
 		let place = match &at {
 			Some(id) => Place::Folder(id.clone()),
@@ -165,6 +217,41 @@ impl MovePicker {
 			return;
 		}
 		cx.emit(MoveEvent::Chosen { parent: self.at.clone(), name: self.here_name() });
+	}
+
+	fn toggle_accepted(&mut self, cx: &mut Context<Self>) {
+		if let Purpose::Save { warning: Some(_), accepted, .. } = &mut self.purpose {
+			*accepted = !*accepted;
+			cx.notify();
+		}
+	}
+
+	fn key(&mut self, key: SheetKey, cx: &mut Context<Self>) {
+		let folders = self.listed.as_ref().map(|listed| listed.folders.clone()).unwrap_or_default();
+		match key {
+			SheetKey::Up | SheetKey::Down => {
+				self.picked = moved_pick(self.picked, folders.len(), key == SheetKey::Down);
+				cx.notify();
+			}
+			SheetKey::Open => {
+				let moving = self.item().map(|item| item.id.clone());
+				if let Some(folder) = self.picked.and_then(|at| folders.get(at))
+					&& moving.as_deref() != Some(folder.id.as_str())
+				{
+					self.go(Some(folder.id.clone()), cx);
+				}
+			}
+			SheetKey::Back => {
+				if self.at.is_some() {
+					let path = self.listed.as_ref().map(|listed| listed.path.clone()).unwrap_or_default();
+					let up = path.len().checked_sub(2).map(|at| path[at].id.clone());
+					self.go(up, cx);
+				}
+			}
+			SheetKey::Toggle => self.toggle_accepted(cx),
+			SheetKey::Choose => self.choose(cx),
+			SheetKey::Cancel => cx.emit(MoveEvent::Cancel),
+		}
 	}
 
 	fn crumbs(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -236,6 +323,7 @@ impl Render for MovePicker {
 				for (index, folder) in listed.folders.iter().enumerate() {
 					let id = folder.id.clone();
 					let moving = moving_id.as_deref() == Some(folder.id.as_str());
+					let picked = self.picked == Some(index);
 					rows = rows.child(
 						div()
 							.id(("drive-move-folder", index))
@@ -250,6 +338,8 @@ impl Render for MovePicker {
 							.text_size(px(13.))
 							.when(!moving, |row| row.cursor_pointer().hover(|row| row.bg(p.row_hover)))
 							.when(moving, |row| row.text_color(p.ink_2))
+							.when(picked, |row| row.bg(p.row_open))
+							.aria_selected(picked)
 							.child(div().size(px(12.)).flex_none().rounded(px(3.)).bg(p.kite_a))
 							.child(div().min_w_0().truncate().child(SharedString::from(folder.name.clone())))
 							.when(!moving, |row| {
@@ -260,83 +350,127 @@ impl Render for MovePicker {
 			}
 		}
 		let refusal = self.refusal();
-		div().id("drive-move").key_context(CONTEXT).track_focus(&self.focus).child(
-			kit::sheet(&theme, Depth::Float)
-				.id("drive-move-sheet")
-				.role(Role::Dialog)
-				.aria_label(heading.clone())
-				.w(px(380.))
-				.p(px(18.))
-				.flex()
-				.flex_col()
-				.gap(px(10.))
-				.text_color(p.ink)
-				.child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).truncate().child(heading))
-				.child(self.crumbs(&theme, cx))
-				.child(rows)
-				.when_some(warning, |sheet, (warning, accepted)| {
-					sheet.child(
-						div()
-							.id("drive-save-warning")
-							.role(Role::Group)
-							.aria_label("Warning")
-							.flex()
-							.flex_col()
-							.gap(px(6.))
-							.p(px(10.))
-							.rounded(px(theme.metrics.r_ctl))
-							.bg(p.chip)
-							.text_size(px(12.))
-							.child(div().text_color(p.warn).child(SharedString::from(warning)))
-							.child(
-								div()
-									.id("drive-save-accept")
-									.role(Role::CheckBox)
-									.aria_label("I understand the risk")
-									.aria_toggled(if accepted { gpui::Toggled::True } else { gpui::Toggled::False })
-									.flex()
-									.items_center()
-									.gap(px(6.))
-									.cursor_pointer()
-									.child(
-										div()
-											.size(px(14.))
-											.flex()
-											.items_center()
-											.justify_center()
-											.rounded(px(3.))
-											.border_1()
-											.border_color(if accepted { p.kite_a } else { p.edge })
-											.when(accepted, |tick| tick.bg(p.kite_a)),
-									)
-									.child("I understand the risk")
-									.on_click(cx.listener(|picker, _, _, cx| {
-										if let Purpose::Save { accepted, .. } = &mut picker.purpose {
-											*accepted = !*accepted;
-										}
-										cx.notify();
-									})),
-							),
-					)
-				})
-				.when_some(refusal, |sheet, refusal| {
-					sheet.child(div().text_size(px(12.)).text_color(p.ink_2).child(refusal))
-				})
-				.child(
-					div()
-						.flex()
-						.justify_end()
-						.gap(px(8.))
-						.child(
-							kit::glass_button(&theme, "drive-move-cancel", "Cancel", ButtonKind::Plain)
-								.on_click(cx.listener(|_, _, _, cx| cx.emit(MoveEvent::Cancel))),
+		let hint = match &self.purpose {
+			Purpose::Save { warning: Some(_), .. } => {
+				"↑ ↓ pick a folder, → opens it, ← goes back, Space ticks the box, Return saves here."
+			}
+			Purpose::Save { .. } => "↑ ↓ pick a folder, → opens it, ← goes back, Return saves here.",
+			Purpose::Move(_) => "↑ ↓ pick a folder, → opens it, ← goes back, Return moves it here.",
+		};
+		div()
+			.id("drive-move")
+			.key_context(CONTEXT)
+			.track_focus(&self.focus)
+			.on_key_down(cx.listener(|picker, event: &gpui::KeyDownEvent, _, cx| {
+				let modifiers = &event.keystroke.modifiers;
+				if modifiers.control || modifiers.alt || modifiers.shift {
+					return;
+				}
+				if let Some(key) = sheet_key(&event.keystroke.key, modifiers.platform) {
+					cx.stop_propagation();
+					picker.key(key, cx);
+				}
+			}))
+			.child(
+				kit::sheet(&theme, Depth::Float)
+					.id("drive-move-sheet")
+					.role(Role::Dialog)
+					.aria_label(heading.clone())
+					.w(px(380.))
+					.p(px(18.))
+					.flex()
+					.flex_col()
+					.gap(px(10.))
+					.text_color(p.ink)
+					.child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).truncate().child(heading))
+					.child(self.crumbs(&theme, cx))
+					.child(rows)
+					.when_some(warning, |sheet, (warning, accepted)| {
+						sheet.child(
+							div()
+								.id("drive-save-warning")
+								.role(Role::Group)
+								.aria_label("Warning")
+								.flex()
+								.flex_col()
+								.gap(px(6.))
+								.p(px(10.))
+								.rounded(px(theme.metrics.r_ctl))
+								.bg(p.chip)
+								.text_size(px(12.))
+								.child(div().text_color(p.warn).child(SharedString::from(warning)))
+								.child(
+									div()
+										.id("drive-save-accept")
+										.role(Role::CheckBox)
+										.aria_label("I understand the risk")
+										.aria_toggled(if accepted { gpui::Toggled::True } else { gpui::Toggled::False })
+										.flex()
+										.items_center()
+										.gap(px(6.))
+										.cursor_pointer()
+										.child(
+											div()
+												.size(px(14.))
+												.flex()
+												.items_center()
+												.justify_center()
+												.rounded(px(3.))
+												.border_1()
+												.border_color(if accepted { p.kite_a } else { p.edge })
+												.when(accepted, |tick| tick.bg(p.kite_a)),
+										)
+										.child("I understand the risk")
+										.on_click(cx.listener(|picker, _, _, cx| picker.toggle_accepted(cx))),
+								),
 						)
-						.child(
-							kit::glass_button(&theme, "drive-move-here", verb, ButtonKind::Primary)
-								.when(refusal.is_some() || self.listed.is_none(), |button| button.opacity(0.5))
-								.on_click(cx.listener(|picker, _, _, cx| picker.choose(cx))),
-						),
-				),
-		)
+					})
+					.when_some(refusal, |sheet, refusal| {
+						sheet.child(div().text_size(px(12.)).text_color(p.ink_2).child(refusal))
+					})
+					.child(div().id("drive-move-keys").text_size(px(11.)).text_color(p.ink_2).child(hint))
+					.child(
+						div()
+							.flex()
+							.justify_end()
+							.gap(px(8.))
+							.child(
+								kit::glass_button(&theme, "drive-move-cancel", "Cancel", ButtonKind::Plain)
+									.on_click(cx.listener(|_, _, _, cx| cx.emit(MoveEvent::Cancel))),
+							)
+							.child(
+								kit::glass_button(&theme, "drive-move-here", verb, ButtonKind::Primary)
+									.when(refusal.is_some() || self.listed.is_none(), |button| button.opacity(0.5))
+									.on_click(cx.listener(|picker, _, _, cx| picker.choose(cx))),
+							),
+					),
+			)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn the_picker_works_from_the_keyboard() {
+		assert_eq!(sheet_key("down", false), Some(SheetKey::Down));
+		assert_eq!(sheet_key("up", false), Some(SheetKey::Up));
+		assert_eq!(sheet_key("right", false), Some(SheetKey::Open));
+		assert_eq!(sheet_key("down", true), Some(SheetKey::Open), "⌘↓, as in Finder");
+		assert_eq!(sheet_key("left", false), Some(SheetKey::Back));
+		assert_eq!(sheet_key("up", true), Some(SheetKey::Back), "⌘↑");
+		assert_eq!(sheet_key("space", false), Some(SheetKey::Toggle), "ticks the risk box");
+		assert_eq!(sheet_key("enter", false), Some(SheetKey::Choose), "Save Here");
+		assert_eq!(sheet_key("escape", false), Some(SheetKey::Cancel));
+		assert_eq!(sheet_key("s", false), None);
+		assert_eq!(sheet_key("space", true), None);
+
+		assert_eq!(moved_pick(None, 3, true), Some(0), "↓ picks the first");
+		assert_eq!(moved_pick(None, 3, false), Some(2), "↑ the last");
+		assert_eq!(moved_pick(Some(0), 3, true), Some(1));
+		assert_eq!(moved_pick(Some(2), 3, true), Some(2), "stays at the end");
+		assert_eq!(moved_pick(Some(0), 3, false), Some(0), "and at the top");
+		assert_eq!(moved_pick(None, 0, true), None, "nothing to pick");
 	}
 }

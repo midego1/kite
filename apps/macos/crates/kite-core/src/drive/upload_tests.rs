@@ -62,6 +62,9 @@ struct Drive {
 	/// Mail attachments the server holds (`id` → size, flagged as risky), and the bodies of the saves asked for.
 	attachments: HashMap<String, (i64, bool)>,
 	saves: Vec<Value>,
+	/// Saved files still being copied, by id, and how many more requests see them so: listings leave them out (as
+	/// the server lists only finished files) and a save naming one answers 409 `SAVE_IN_PROGRESS`.
+	copying: HashMap<String, usize>,
 	hook: Option<Hook>,
 }
 
@@ -174,6 +177,7 @@ impl Drive {
 					.items
 					.iter()
 					.rev()
+					.filter(|row| !self.copying.contains_key(row["id"].as_str().unwrap_or_default()))
 					.filter(|row| match (&parent, pairs.get("q")) {
 						(Some(parent), _) => row["parentId"] == *parent,
 						(None, Some(q)) => row["name"].as_str().unwrap().contains(q.as_str()),
@@ -185,16 +189,37 @@ impl Drive {
 			}
 			(Method::Post, ["api", "drive", "attachments", id, "save"]) => {
 				self.saves.push(body.clone());
+				// The id the app chose: what it names answers first (the server's `claimSaveId`).
+				let claim = body["id"].as_str().map(str::to_string);
+				if let Some(claim) = &claim {
+					if let Some(left) = self.copying.get_mut(claim) {
+						*left = left.saturating_sub(1);
+						if *left == 0 {
+							self.copying.remove(claim);
+						}
+						return Ok(answer(
+							409,
+							json!({ "error": "This attachment is still being saved. Try again in a moment.", "code": "SAVE_IN_PROGRESS" }),
+						));
+					}
+					if let Some(row) = self.items.iter().find(|row| row["id"] == claim.as_str()) {
+						return Ok(answer(200, json!({ "item": row, "replayed": true })));
+					}
+				}
 				let Some(&(size, risky)) = self.attachments.get(*id) else {
 					return Ok(answer(404, json!({ "error": "Attachment not found" })));
 				};
 				if risky && body["acknowledge"] != true {
 					return Ok(answer(
 						409,
-						json!({ "error": "This file is flagged as risky. Review the warning before saving it.", "code": "ATTACHMENT_RISK" }),
+						json!({
+							"error": "This file is flagged as risky. Review the warning before saving it.",
+							"code": "ATTACHMENT_RISK",
+							"risk": { "level": "danger", "reasons": ["The archive holds setup.exe, which can run a program."] },
+						}),
 					));
 				}
-				let id = self.new_id();
+				let id = claim.unwrap_or_else(|| self.new_id());
 				let row = item_row(&id, "file", body["name"].as_str().unwrap(), body["parentId"].as_str(), size);
 				self.items.push(row.clone());
 				Ok(answer(201, json!({ "item": row })))
@@ -866,6 +891,13 @@ fn save_to_drive(
 	uploader.add(rows).expect("added")
 }
 
+/// The bodies of every save the app sent, whether or not it reached the server.
+fn sent_saves(world: &World) -> Vec<Value> {
+	let requests = world.transport.requests_to(KITE);
+	let saves = requests.iter().filter(|request| request.url.ends_with("/save"));
+	saves.map(|request| serde_json::from_slice(request.body.as_deref().unwrap_or_default()).unwrap()).collect()
+}
+
 fn error_of(snapshot: &Snapshot, id: i64) -> Option<String> {
 	snapshot.transfers.iter().find(|shown| shown.id == id).and_then(|shown| shown.error.clone())
 }
@@ -889,7 +921,15 @@ fn attachments_are_saved_into_a_folder_by_the_server() {
 	let drive = world.drive.lock().unwrap();
 	assert_eq!(drive.starts, 0, "nothing uploaded from the Mac");
 	assert_eq!(drive.saves.len(), 2);
-	assert_eq!(drive.saves[0], json!({ "parentId": "f1", "name": "Invoice.pdf", "acknowledge": false }));
+	let named = drive.saves[0]["id"].as_str().expect("the save names its file").to_string();
+	assert!(named.starts_with("drv_") && named.len() == 36, "{named}");
+	assert_eq!(
+		drive.saves[0],
+		json!({ "parentId": "f1", "name": "Invoice.pdf", "acknowledge": false, "id": named }),
+		"the id the app chose, which the file gets"
+	);
+	assert_eq!(drive.items[0]["id"], named.as_str());
+	assert_ne!(drive.saves[1]["id"], drive.saves[0]["id"], "an id per attachment");
 	assert_eq!(drive.saves[1]["name"], "Plan.pdf", "hidden characters dropped, as a download's name");
 	let names: Vec<&str> = drive.items.iter().map(|row| row["name"].as_str().unwrap()).collect();
 	assert_eq!(names, ["Invoice.pdf", "Plan.pdf"]);
@@ -907,9 +947,9 @@ fn attachments_are_saved_into_a_folder_by_the_server() {
 	assert_eq!(landed, [(Some("f1".into()), "Invoice.pdf".into()), (Some("f1".into()), "Plan.pdf".into())]);
 }
 
-/// The save went through but its answer was lost: the copy is found in the folder and the save is never asked for
-/// again. Three attachments of the same name and size: the second is made and its answer lost, the third's request
-/// is lost before it reaches the server. Neither is ever taken for another row's copy.
+/// The save went through but its answer was lost: it is sent again as it was, naming the same file, and the server
+/// answers that file instead of making a second. Three attachments of the same name and size: the second request is
+/// made and its answer lost, the fourth is lost before it reaches the server. Each row ends as its own copy.
 #[test]
 fn a_lost_answer_to_a_save_never_makes_a_second_copy() {
 	let world = World::new("save-lost", 4);
@@ -926,7 +966,7 @@ fn a_lost_answer_to_a_save_never_makes_a_second_copy() {
 				Some(Err(HttpError::Dropped("connection reset".into())))
 			}
 			// Lost before the server made anything.
-			3 => Some(Err(HttpError::Timeout("no answer".into()))),
+			4 => Some(Err(HttpError::Timeout("no answer".into()))),
 			_ => None,
 		}
 	});
@@ -934,19 +974,52 @@ fn a_lost_answer_to_a_save_never_makes_a_second_copy() {
 	let same = |id: &str| attachment(id, "scan.pdf", 5);
 	let ids = save_to_drive(&world, &uploader, &[same("a1"), same("a2"), same("a3")], None, false);
 	let snapshot = wait(&uploader, "the three saves", all_done);
-	let asked = world.transport.requests_to(KITE).iter().filter(|request| request.url.ends_with("/save")).count();
-	assert_eq!(asked, 4, "the second not asked for again, the third once more");
+	let sent = sent_saves(&world);
+	assert_eq!(sent.len(), 5, "the two lost ones each sent once more");
+	let mut named: Vec<&str> = sent.iter().map(|save| save["id"].as_str().unwrap()).collect();
+	named.sort_unstable();
+	named.dedup();
+	assert_eq!(named.len(), 3, "each sent again as it was, naming the same file");
 	let drive = world.drive.lock().unwrap();
 	assert_eq!(drive.items.len(), 3, "one copy each");
-	let mut items: Vec<_> = ids
+	let items: Vec<_> = ids
 		.iter()
 		.map(|id| snapshot.transfers.iter().find(|shown| shown.id == *id).unwrap().item_id.clone().unwrap())
 		.collect();
-	items.dedup();
-	assert_eq!(items.len(), 3, "each row is its own copy: {items:?}");
+	let made: Vec<_> = drive.items.iter().map(|row| row["id"].as_str().unwrap().to_string()).collect();
+	assert_eq!(items, made, "each row is its own copy");
 }
 
-/// The answer was lost before the server made anything: nothing is found, so the save is asked for again, once.
+/// A slow copy: the request timed out while the server was still copying (its file is not listed until it is done,
+/// so looking for it would find nothing). Sent again, the server says it is still copying; the save waits, asks
+/// again, and ends as that one file.
+#[test]
+fn a_save_still_copying_when_its_answer_was_lost_waits_for_that_copy() {
+	let world = World::new("save-slow", 4);
+	let mut first = true;
+	world.hook(move |request, drive| {
+		if !request.url.ends_with("/save") || !first {
+			return None;
+		}
+		first = false;
+		drive.handle(request).unwrap();
+		let made = drive.items.last().unwrap()["id"].as_str().unwrap().to_string();
+		drive.copying.insert(made, 2);
+		Some(Err(HttpError::Timeout("no answer in 60 s".into())))
+	});
+	let uploader = world.start();
+	let ids = save_to_drive(&world, &uploader, &[attachment("a1", "video.mov", 9)], Some("f1"), false);
+	let snapshot = wait(&uploader, "the slow save", all_done);
+	let drive = world.drive.lock().unwrap();
+	assert_eq!(drive.items.len(), 1, "never a second copy");
+	assert_eq!(drive.saves.len(), 4, "the save, two answers that it is still copying, then the file");
+	assert!(drive.saves.iter().all(|save| save["id"] == drive.saves[0]["id"]));
+	let shown = snapshot.transfers.iter().find(|shown| shown.id == ids[0]).unwrap();
+	assert_eq!(shown.item_id.as_deref(), drive.items[0]["id"].as_str());
+	assert!(shown.error.is_none());
+}
+
+/// The answer was lost before the server made anything: the save is asked for again, once.
 #[test]
 fn a_save_that_never_reached_the_server_is_asked_for_again() {
 	let world = World::new("save-again", 4);
@@ -961,9 +1034,35 @@ fn a_save_that_never_reached_the_server_is_asked_for_again() {
 	save_to_drive(&world, &uploader, &[attachment("a1", "Invoice.pdf", 10)], Some("f1"), false);
 	wait(&uploader, "the save", all_done);
 	let asked = world.transport.requests_to(KITE).iter().filter(|request| request.url.ends_with("/save")).count();
-	assert_eq!(asked, 2, "asked again once nothing was found");
+	assert_eq!(asked, 2, "asked again once");
 	let drive = world.drive.lock().unwrap();
 	assert_eq!(drive.items.len(), 1);
+}
+
+/// A save the server refused is tried again much later, after a file of the same name (of another size) landed in
+/// the folder: the save is asked for again and becomes its own file, never taken to be that other one.
+#[test]
+fn a_refused_save_tried_again_later_is_never_another_file() {
+	let world = World::new("save-later", 4);
+	let mut refused = false;
+	world.hook(move |request, _| {
+		(request.url.ends_with("/save") && !refused).then(|| {
+			refused = true;
+			Ok(answer(413, json!({ "error": "Drive storage quota exceeded" })))
+		})
+	});
+	let uploader = world.start();
+	let ids = save_to_drive(&world, &uploader, &[attachment("a1", "Invoice.pdf", 10)], Some("f1"), false);
+	wait(&uploader, "the refusal", |snapshot| status_of(snapshot, ids[0]) == Some(Status::Failed));
+	world.drive.lock().unwrap().items.push(item_row("other", "file", "Invoice.pdf", Some("f1"), 99));
+	uploader.retry(ids[0]);
+	let snapshot = wait(&uploader, "the save tried again", all_done);
+	let shown = snapshot.transfers.iter().find(|shown| shown.id == ids[0]).unwrap();
+	assert_ne!(shown.item_id.as_deref(), Some("other"), "not the file that was there");
+	assert_eq!(sent_saves(&world).len(), 2, "asked for again");
+	let drive = world.drive.lock().unwrap();
+	assert_eq!(drive.items.len(), 2);
+	assert_eq!(shown.item_id.as_deref(), drive.items[1]["id"].as_str());
 }
 
 /// Refusals that trying again will not change fail the save with the server's words: a linked folder (the server
@@ -1020,6 +1119,17 @@ fn a_flagged_attachment_is_saved_only_with_its_warning_accepted() {
 		status_of(snapshot, accepted[0]) == Some(Status::Done) && status_of(snapshot, missed[0]) == Some(Status::Failed)
 	});
 	assert_eq!(error_of(&snapshot, missed[0]).as_deref(), Some(crate::drive::save::RISK_REFUSED));
+	// The server's own reasons are kept, to be shown before Save Anyway (the web shows them with the box to tick).
+	let shown = snapshot.transfers.iter().find(|shown| shown.id == missed[0]).unwrap();
+	assert_eq!(
+		shown.risk,
+		Some(crate::drive::save::Risk {
+			danger: true,
+			reasons: vec!["The archive holds setup.exe, which can run a program.".into()],
+		})
+	);
+	assert_eq!(shown.risk.as_ref().unwrap().heading(), "This file can harm your computer.");
+	assert!(snapshot.transfers.iter().find(|shown| shown.id == accepted[0]).unwrap().risk.is_none());
 	uploader.save_anyway(missed[0]);
 	wait(&uploader, "the save anyway", all_done);
 	let drive = world.drive.lock().unwrap();

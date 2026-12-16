@@ -304,11 +304,14 @@ impl DriveApi {
 
 	/// One request to a Drive route, with the token (renewed once when refused).
 	pub fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+		judge(&self.answer(method, path, body)?)
+	}
+
+	/// The server's answer itself, for a caller that reads more of a refusal than [`judge`] keeps.
+	pub(crate) fn answer(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response, ApiError> {
 		let url = self.url(path);
-		let response =
-			send_authorized(&*self.transport, &*self.credentials, &|| Request::json(method, url.clone(), body))
-				.map_err(ApiError::of_jmap)?;
-		judge(&response)
+		send_authorized(&*self.transport, &*self.credentials, &|| Request::json(method, url.clone(), body))
+			.map_err(ApiError::of_jmap)
 	}
 
 	/// A request that is the same when done twice: sent once more when its answer was lost.
@@ -365,19 +368,6 @@ impl DriveApi {
 		size: Option<i64>,
 		since_ms: i64,
 	) -> Result<Option<Item>, ApiError> {
-		let found = self.recent(parent, name, kind, since_ms)?;
-		Ok(found.into_iter().find(|item| size.is_none_or(|size| item.size == size)))
-	}
-
-	/// The items named `name` of this kind in `parent` (of the person's own) that changed at `since_ms` or later, as
-	/// the list gives them.
-	pub(crate) fn recent(
-		&self,
-		parent: Option<&str>,
-		name: &str,
-		kind: Kind,
-		since_ms: i64,
-	) -> Result<Vec<Item>, ApiError> {
 		let mut query = url::form_urlencoded::Serializer::new(String::new());
 		query.append_pair("view", "my");
 		match parent {
@@ -387,19 +377,15 @@ impl DriveApi {
 		query.append_pair("limit", "100");
 		let answer = self.call(Method::Get, &format!("{}?{}", super::ITEMS_PATH, query.finish()), None)?;
 		let rows = answer["items"].as_array().cloned().unwrap_or_default();
-		Ok(rows
-			.iter()
-			.filter_map(Item::from_server)
-			.filter(|item| {
-				item.kind == kind
-					&& item.name == name
-					&& item.parent_id.as_deref() == parent
-					&& item.trashed_at.is_none()
-					// Times are kept to the millisecond on the server, but its clock and this one differ: a minute of
-					// slack.
-					&& item.updated_at >= since_ms - 60_000
-			})
-			.collect())
+		// Times are kept to the millisecond on the server, but its clock and this one differ: a minute of slack.
+		Ok(rows.iter().filter_map(Item::from_server).find(|item| {
+			item.kind == kind
+				&& item.name == name
+				&& item.parent_id.as_deref() == parent
+				&& item.trashed_at.is_none()
+				&& size.is_none_or(|size| item.size == size)
+				&& item.updated_at >= since_ms - 60_000
+		}))
 	}
 
 	/// Renames an item, moves it (`parent`: Some(None) is the top of My Drive), or both.

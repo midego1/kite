@@ -28,10 +28,10 @@
 //!   ones stay paused.
 //!
 //! - **Mail attachments** (S1, Save to Drive): a row of [`TransferKind::Attachment`] ([`super::save::plan`]) is copied
-//!   by the server (`POST /api/drive/attachments/<id>/save`), nothing goes from the Mac. That request makes a file
-//!   each time, so it is never sent twice blindly: when its answer was lost, the folder is looked at first for the
-//!   copy (its name, made since the request, not already another row's of the batch), and only when it is not there
-//!   is it asked for again. It waits, fails and is tried again like an upload, in the same list.
+//!   by the server (`POST /api/drive/attachments/<id>/save`), nothing goes from the Mac. The row names the file it
+//!   asks for (`item_id`, chosen when it is added), so the request is sent again as it is after a lost answer or a
+//!   timeout: the server answers the file it made, or that it is still copying it, and never makes a second one. It
+//!   waits, fails and is tried again like an upload, in the same list.
 //!
 //! The view adds and steers transfers with [`Uploader`] and reads [`Uploader::snapshot`] when told it changed.
 
@@ -109,8 +109,8 @@ pub enum TransferKind {
 	File,
 	/// A folder of the Mac, made in Drive before what is in it.
 	Folder,
-	/// A mail attachment the server copies into Drive: `source` holds the attachment's id and `fingerprint` whether
-	/// its risk warning was accepted ([`super::save`]).
+	/// A mail attachment the server copies into Drive: `source` holds the attachment's id, `fingerprint` whether its
+	/// risk warning was accepted, `item_id` the id its file gets and `risk` the server's warning ([`super::save`]).
 	Attachment,
 }
 
@@ -156,7 +156,10 @@ pub struct Transfer {
 	pub started_at: Option<i64>,
 	pub status: Status,
 	pub error: Option<String>,
+	/// The item it became; for an attachment, the id its save asks for, chosen when it is added.
 	pub item_id: Option<String>,
+	/// An attachment the server refused as risky: its assessment ([`saving::Risk::to_text`]).
+	pub risk: Option<String>,
 	pub created_at: i64,
 	pub updated_at: i64,
 }
@@ -180,7 +183,7 @@ impl Transfer {
 // MARK: The table
 
 const COLUMNS: &str = "id, batch, kind, source, folder, parent_id, name, size, fingerprint, content_type, upload_id, mode, \
-	part_size, parts, done_parts, started_at, status, error, item_id, created_at, updated_at";
+	part_size, parts, done_parts, started_at, status, error, item_id, created_at, updated_at, risk";
 
 fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transfer> {
 	let kind: String = row.get(2)?;
@@ -207,6 +210,7 @@ fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transfer> {
 		item_id: row.get(18)?,
 		created_at: row.get(19)?,
 		updated_at: row.get(20)?,
+		risk: row.get(21)?,
 	})
 }
 
@@ -227,8 +231,8 @@ pub fn add(db: &Connection, rows: &[Transfer]) -> rusqlite::Result<Vec<i64>> {
 	for row in rows {
 		transaction.execute(
 			"INSERT INTO drive_transfer (batch, kind, source, folder, parent_id, name, size, fingerprint, content_type,
-			   status, created_at, updated_at)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+			   status, item_id, created_at, updated_at)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?12, ?11, ?11)",
 			params![
 				row.batch,
 				row.kind.key(),
@@ -241,6 +245,7 @@ pub fn add(db: &Connection, rows: &[Transfer]) -> rusqlite::Result<Vec<i64>> {
 				row.content_type,
 				row.status.key(),
 				row.created_at,
+				row.item_id,
 			],
 		)?;
 		ids.push(transaction.last_insert_rowid());
@@ -252,7 +257,7 @@ pub fn add(db: &Connection, rows: &[Transfer]) -> rusqlite::Result<Vec<i64>> {
 fn save(db: &Connection, row: &Transfer) -> rusqlite::Result<()> {
 	db.execute(
 		"UPDATE drive_transfer SET upload_id = ?2, mode = ?3, part_size = ?4, parts = ?5, done_parts = ?6, started_at = ?7,
-		   status = ?8, error = ?9, item_id = ?10, updated_at = ?11 WHERE id = ?1",
+		   status = ?8, error = ?9, item_id = ?10, updated_at = ?11, risk = ?12 WHERE id = ?1",
 		params![
 			row.id,
 			row.upload_id,
@@ -265,16 +270,10 @@ fn save(db: &Connection, row: &Transfer) -> rusqlite::Result<()> {
 			row.error,
 			row.item_id,
 			row.updated_at,
+			row.risk,
 		],
 	)?;
 	Ok(())
-}
-
-/// The items the other rows of a batch became: a copy looked for after a lost answer is never one of them.
-fn claimed_items(db: &Connection, batch: &str, id: i64) -> rusqlite::Result<Vec<String>> {
-	let mut statement =
-		db.prepare_cached("SELECT item_id FROM drive_transfer WHERE batch = ?1 AND id <> ?2 AND item_id IS NOT NULL")?;
-	statement.query_map(params![batch, id], |row| row.get(0))?.collect()
 }
 
 fn folder_made(db: &Connection, batch: &str, path: &str) -> rusqlite::Result<Option<String>> {
@@ -431,6 +430,7 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 		status: Status::Waiting,
 		error: None,
 		item_id: None,
+		risk: None,
 		created_at: now,
 		updated_at: now,
 	};
@@ -496,6 +496,8 @@ pub struct Shown {
 	pub error: Option<String>,
 	pub item_id: Option<String>,
 	pub parent_id: Option<String>,
+	/// A failed attachment the server flags: why (shown before Save Anyway).
+	pub risk: Option<saving::Risk>,
 }
 
 /// What the uploads are doing.
@@ -590,6 +592,7 @@ fn publish(shared: &Shared, db: &Connection, offline: Option<bool>) {
 				error: row.error.clone(),
 				item_id: row.item_id.clone(),
 				parent_id: row.parent_id.clone(),
+				risk: saving::Risk::parse(row.risk.as_deref()),
 			})
 			.collect();
 		if let Some(offline) = offline {
@@ -1061,23 +1064,22 @@ impl Engine {
 		}
 	}
 
-	/// A mail attachment copied into Drive by the server: asked for once; when its answer was lost (this run, or one
-	/// that stopped), the folder is looked at first, so the copy is never made twice.
+	/// A mail attachment copied into Drive by the server, as the item the row names: sent again as it is after a lost
+	/// answer, since the server never makes that item twice ([`saving::send`]).
 	fn save_attachment(&mut self, row: &mut Transfer, parent: Option<String>) -> Outcome {
-		if let Some(started) = row.started_at {
-			let claimed = claimed_items(&self.db, &row.batch, row.id).unwrap_or_default();
-			match saving::find_copy(&self.api, parent.as_deref(), row, started, &claimed) {
-				Ok(Some(item)) => return Outcome::Done(Box::new(item)),
-				Ok(None) => {}
-				Err(error) => return Outcome::of(error),
-			}
-		}
 		let now = now_ms();
 		row.started_at = Some(now);
 		row.updated_at = now;
 		let _ = save(&self.db, row);
 		match saving::send(&self.api, row, parent.as_deref()) {
 			Ok(item) => Outcome::Done(Box::new(item)),
+			Err(saving::Refusal::Risky(risk)) => {
+				// Kept for Save Anyway, which shows it before the save is sent again.
+				row.risk = Some(risk.to_text());
+				let _ = save(&self.db, row);
+				Outcome::Failed(saving::RISK_REFUSED.into())
+			}
+			Err(saving::Refusal::Busy) => Outcome::Later { offline: false, why: "Kite is still saving it".into() },
 			Err(saving::Refusal::Failed(why)) => Outcome::Failed(why),
 			Err(saving::Refusal::Api(error)) => Outcome::of(error),
 		}

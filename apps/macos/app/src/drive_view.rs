@@ -1290,7 +1290,14 @@ pub fn transfer_row(theme: &Theme, shown: &Shown, sent: u64, offline: bool) -> g
 			row.child(button("drive-transfer-resume", "Resume", |uploader, id| uploader.resume(id)))
 		})
 		.when(flagged, |row| {
-			row.child(button("drive-transfer-anyway", "Save Anyway", |uploader, id| uploader.save_anyway(id)))
+			// Shows the server's reasons and the box to tick first, as the web does.
+			let (name, risk) = (shown.name.clone(), shown.risk.clone());
+			row.child(
+				kit::glass_button(theme, ("drive-transfer-anyway", id as u64), "Save Anyway…", ButtonKind::Plain)
+					.on_click(move |_, window, cx| {
+						crate::drive_save::confirm_risk(id, name.clone(), risk.clone(), window, cx)
+					}),
+			)
 		})
 		.when(shown.status == Status::Failed && !flagged, |row| {
 			row.child(button("drive-transfer-retry", "Try Again", |uploader, id| uploader.retry(id)))

@@ -9,19 +9,22 @@
 //! - **The risk warning.** The web's rules, unchanged: a file they flag ([`super::risk::risk`], the web's
 //!   `needsRiskReview`) is saved only once the person has read why and accepted it, which the request says
 //!   (`acknowledge`). Should the server flag one the app did not (it also reads inside archives), the save fails with
-//!   [`RISK_REFUSED`] and the uploads list offers Save Anyway.
+//!   [`RISK_REFUSED`], the row keeps the server's own assessment ([`Risk`]), and Save Anyway shows it with the same
+//!   "I understand the risk" box before the save is sent again.
 //! - **How.** Each attachment is a row of Drive's uploads ([`super::upload::TransferKind::Attachment`]), in the same
-//!   list as the files from Finder, with the same waiting, failures and Try Again. The request makes a file each time
-//!   it is sent, so it is never repeated blindly ([`find_copy`] first).
+//!   list as the files from Finder, with the same waiting, failures and Try Again. The row names the file it asks for
+//!   ([`new_item_id`], the route's `id`): the server makes it under that id, answers it again to a request sent once
+//!   more, and answers 409 `SAVE_IN_PROGRESS` while its first copy is still running, so a lost answer or a timeout
+//!   never makes a second copy, however slow the copy is.
 //! - **Undo.** Like the web, a save is not undone with ⌘Z: the copy is an ordinary file, moved to the Trash in Drive.
 
 use rusqlite::{Connection, params};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::api::{ApiError, DriveApi, item_of, upload_name};
+use super::Item;
+use super::api::{ApiError, DriveApi, item_of, judge, upload_name};
 use super::risk;
 use super::upload::{Status, Transfer, TransferKind};
-use super::{Item, Kind};
 use crate::http::Method;
 
 /// The prefix of an attachment's JMAP blob id (`att~<id>`, `src/lib/jmap/ids.ts`).
@@ -32,6 +35,50 @@ pub const ACKNOWLEDGED: &str = "acknowledged";
 pub const RISK_REFUSED: &str = "Kite flags this file as risky. Choose Save Anyway once you are sure of it.";
 /// What a save says when the attachment (or the folder) went meanwhile.
 pub const GONE: &str = "The attachment or the folder it was going to is no longer there.";
+
+/// A new id for the file a save asks for: `drv_` and 32 hex digits, which the route accepts from a client (`drv_` and
+/// 21 to 36 letters, digits, `_` or `-`).
+pub fn new_item_id() -> String {
+	format!("drv_{}", crate::outbox::new_client_id())
+}
+
+/// Why the server would not save an attachment without the warning accepted: its own assessment (the web's
+/// `AttachmentRisk`), which also reads inside archives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Risk {
+	/// `danger` (it can harm the computer) rather than `warning` (be careful with it).
+	pub danger: bool,
+	pub reasons: Vec<String>,
+}
+
+impl Risk {
+	/// The `risk` of a 409 `ATTACHMENT_RISK` (an answer without one is a warning with no reasons).
+	pub fn of(value: &Value) -> Risk {
+		let reasons = value["reasons"].as_array().map(Vec::as_slice).unwrap_or_default();
+		Risk {
+			danger: value["level"].as_str() == Some("danger"),
+			reasons: reasons.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+		}
+	}
+
+	/// As the row keeps it.
+	pub fn to_text(&self) -> String {
+		json!({ "level": if self.danger { "danger" } else { "warning" }, "reasons": self.reasons }).to_string()
+	}
+
+	/// What a row kept; None for nothing kept.
+	pub fn parse(text: Option<&str>) -> Option<Risk> {
+		text.and_then(|text| serde_json::from_str::<Value>(text).ok()).map(|value| Risk::of(&value))
+	}
+
+	/// The heading of the warning, the web's words (`AttachmentRiskNotice`).
+	pub fn heading(&self) -> &'static str {
+		if self.danger { "This file can harm your computer." } else { "Be careful with this file." }
+	}
+}
+
+/// What the web says under a risk's reasons.
+pub const RISK_ADVICE: &str = "Open it only if you expected it from someone you trust.";
 
 /// An attachment that can be saved to Drive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +155,8 @@ pub fn plan(
 			started_at: None,
 			status: Status::Waiting,
 			error: None,
-			item_id: None,
+			item_id: Some(new_item_id()),
+			risk: None,
 			created_at: now,
 			updated_at: now,
 		})
@@ -120,41 +168,37 @@ pub fn plan(
 pub enum Refusal {
 	/// It will not go through by trying again (the words to show).
 	Failed(String),
+	/// The server flags it: it goes through only with the warning accepted (Save Anyway).
+	Risky(Risk),
+	/// The server is still copying it (a request sent before, whose answer was lost): ask again later.
+	Busy,
 	/// As any other request of Drive's (it may wait, fail or be tried again).
 	Api(ApiError),
 }
 
-/// Asks the server for the copy, once.
+/// Asks the server for the copy, as the file the row names (`item_id`): safe to send again.
 pub fn send(api: &DriveApi, row: &Transfer, parent: Option<&str>) -> Result<Item, Refusal> {
 	let id = row.source.to_string_lossy();
 	let path = format!("/api/drive/attachments/{}/save", encode(&id));
-	let body = json!({ "parentId": parent, "name": row.name, "acknowledge": row.fingerprint == ACKNOWLEDGED });
-	match api.call(Method::Post, &path, Some(&body)).and_then(|answer| item_of(&answer)) {
+	let body = json!({
+		"parentId": parent,
+		"name": row.name,
+		"acknowledge": row.fingerprint == ACKNOWLEDGED,
+		"id": row.item_id,
+	});
+	let response = api.answer(Method::Post, &path, Some(&body)).map_err(Refusal::Api)?;
+	match judge(&response).and_then(|answer| item_of(&answer)) {
 		Ok(item) => Ok(item),
 		Err(ApiError::Refused { status: 409, code: Some(code), .. }) if code == "ATTACHMENT_RISK" => {
-			Err(Refusal::Failed(RISK_REFUSED.into()))
+			let answer: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+			Err(Refusal::Risky(Risk::of(&answer["risk"])))
+		}
+		Err(ApiError::Refused { status: 409, code: Some(code), .. }) if code == "SAVE_IN_PROGRESS" => {
+			Err(Refusal::Busy)
 		}
 		Err(ApiError::Gone(_)) => Err(Refusal::Failed(GONE.into())),
 		Err(error) => Err(Refusal::Api(error)),
 	}
-}
-
-/// The copy a save whose answer was lost made, if it made one: a file of the row's name in `parent`, made since the
-/// request (`since_ms`) and not one the batch's other rows became (`claimed`); one of the row's size first.
-pub fn find_copy(
-	api: &DriveApi,
-	parent: Option<&str>,
-	row: &Transfer,
-	since_ms: i64,
-	claimed: &[String],
-) -> Result<Option<Item>, ApiError> {
-	let found: Vec<Item> = api
-		.recent(parent, &row.name, Kind::File, since_ms)?
-		.into_iter()
-		.filter(|item| !claimed.contains(&item.id))
-		.collect();
-	let sized = found.iter().position(|item| item.size == row.size);
-	Ok(sized.or(if found.is_empty() { None } else { Some(0) }).map(|at| found[at].clone()))
 }
 
 fn encode(id: &str) -> String {

@@ -17,7 +17,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -340,6 +340,13 @@ CREATE TABLE drive_upload_folder (
   folder_id TEXT NOT NULL,
   PRIMARY KEY (batch, path)
 ) WITHOUT ROWID;
+";
+
+/// Migration 8: Save to Drive (S1, PLAN.md 7.7). `drive_transfer.risk` holds what the server said of an attachment it
+/// refused to save as risky (`{ level, reasons }`, the 409 `ATTACHMENT_RISK`'s `risk`), so Save Anyway shows the same
+/// warning the web does before the save is sent again.
+const V8: &str = "
+ALTER TABLE drive_transfer ADD COLUMN risk TEXT;
 ";
 
 /// The latest second a key can tell apart (later dates count as this one; earlier than 1970 counts as 1970).

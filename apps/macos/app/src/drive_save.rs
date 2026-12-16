@@ -7,6 +7,10 @@
 //! same rows as Drive's list of uploads (waiting, saved, failed with the server's words, Try Again, Save Anyway), and
 //! closing it leaves them going; the list in Drive (`⌥⌘L`) shows them too. Saving needs `drive:write` (the uploader
 //! runs only then), so without it the reader offers none of this.
+//!
+//! A save the server refused as risky (it also reads inside archives) offers "Save Anyway…", which shows the server's
+//! own reasons with the "I understand the risk" box, as the web's dialog does, before it is sent again
+//! ([`confirm_risk`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,12 +19,12 @@ use gpui::{
 	IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
 	Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use kite_core::drive::save::{self, Saveable};
+use kite_core::drive::save::{self, Risk, Saveable};
 use kite_core::drive::upload::Status;
 use kite_glass::Depth;
 use kite_glass::kit::{self, ButtonKind};
 
-use crate::drive_move::{MoveEvent, MovePicker};
+use crate::drive_move::{MoveEvent, MovePicker, SheetKey, sheet_key};
 use crate::drive_uploads::{self, DriveUploads};
 use crate::shell::{SheetClosed, theme};
 
@@ -214,6 +218,149 @@ impl Render for SaveSheet {
 					),
 				),
 		)
+	}
+}
+
+/// Save Anyway for a save the server refused as risky: a sheet with its reasons and the box to tick before it is sent
+/// again with the warning accepted.
+pub fn confirm_risk(id: i64, name: String, risk: Option<Risk>, window: &mut Window, cx: &mut App) {
+	let Some(shell) = crate::shell::active_shell(cx) else { return };
+	let sheet = cx.new(|cx| RiskSheet::new(id, name, risk.unwrap_or_default(), window, cx));
+	shell.update(cx, |shell, cx| shell.show_sheet(sheet, window, cx));
+}
+
+/// What [`confirm_risk`] shows.
+pub struct RiskSheet {
+	id: i64,
+	name: String,
+	risk: Risk,
+	accepted: bool,
+	focus: FocusHandle,
+}
+
+impl EventEmitter<SheetClosed> for RiskSheet {}
+
+impl RiskSheet {
+	fn new(id: i64, name: String, risk: Risk, window: &mut Window, cx: &mut Context<Self>) -> RiskSheet {
+		let focus = cx.focus_handle();
+		window.focus(&focus, cx);
+		RiskSheet { id, name, risk, accepted: false, focus }
+	}
+
+	fn toggle(&mut self, cx: &mut Context<Self>) {
+		self.accepted = !self.accepted;
+		cx.notify();
+	}
+
+	/// Sends it again with the warning accepted; only once the box is ticked.
+	fn save(&mut self, cx: &mut Context<Self>) {
+		if !self.accepted {
+			return;
+		}
+		if let Some(uploader) = drive_uploads::uploader(cx) {
+			uploader.save_anyway(self.id);
+		}
+		cx.emit(SheetClosed);
+	}
+}
+
+impl Focusable for RiskSheet {
+	fn focus_handle(&self, _: &App) -> FocusHandle {
+		self.focus.clone()
+	}
+}
+
+impl Render for RiskSheet {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		let theme = theme(window, cx);
+		let p = &theme.palette;
+		let heading = SharedString::from(format!("Save {} anyway?", self.name));
+		let accepted = self.accepted;
+		let mut warning = div()
+			.id("drive-risk-warning")
+			.role(Role::Alert)
+			.flex()
+			.flex_col()
+			.gap(px(6.))
+			.p(px(10.))
+			.rounded(px(theme.metrics.r_ctl))
+			.bg(p.chip)
+			.text_size(px(12.))
+			.child(div().text_color(p.warn).font_weight(FontWeight::BOLD).child(self.risk.heading()));
+		for reason in &self.risk.reasons {
+			warning = warning.child(div().text_color(p.ink).child(SharedString::from(format!("• {reason}"))));
+		}
+		warning = warning.child(div().text_color(p.ink_2).child(save::RISK_ADVICE)).child(
+			div()
+				.id("drive-risk-accept")
+				.role(Role::CheckBox)
+				.aria_label("I understand the risk")
+				.aria_toggled(if accepted { gpui::Toggled::True } else { gpui::Toggled::False })
+				.flex()
+				.items_center()
+				.gap(px(6.))
+				.cursor_pointer()
+				.child(
+					div()
+						.size(px(14.))
+						.rounded(px(3.))
+						.border_1()
+						.border_color(if accepted { p.kite_a } else { p.edge })
+						.when(accepted, |tick| tick.bg(p.kite_a)),
+				)
+				.child("I understand the risk")
+				.on_click(cx.listener(|sheet, _, _, cx| sheet.toggle(cx))),
+		);
+		div()
+			.track_focus(&self.focus)
+			.on_key_down(cx.listener(|sheet, event: &gpui::KeyDownEvent, _, cx| {
+				let modifiers = &event.keystroke.modifiers;
+				if modifiers.control || modifiers.alt || modifiers.shift {
+					return;
+				}
+				match sheet_key(&event.keystroke.key, modifiers.platform) {
+					Some(SheetKey::Toggle) => sheet.toggle(cx),
+					Some(SheetKey::Choose) => sheet.save(cx),
+					Some(SheetKey::Cancel) => cx.emit(SheetClosed),
+					_ => return,
+				}
+				cx.stop_propagation();
+			}))
+			.child(
+				kit::sheet(&theme, Depth::Float)
+					.id("drive-risk")
+					.role(Role::Dialog)
+					.aria_label(heading.clone())
+					.w(px(380.))
+					.p(px(18.))
+					.flex()
+					.flex_col()
+					.gap(px(10.))
+					.text_color(p.ink)
+					.child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).truncate().child(heading))
+					.child(warning)
+					.child(
+						div()
+							.text_size(px(11.))
+							.text_color(p.ink_2)
+							.child("Space ticks the box, Return saves, Escape cancels."),
+					)
+					.child(
+						div()
+							.flex()
+							.justify_end()
+							.gap(px(8.))
+							.child(
+								kit::glass_button(&theme, "drive-risk-cancel", "Cancel", ButtonKind::Plain)
+									.on_click(cx.listener(|_, _, _, cx| cx.emit(SheetClosed))),
+							)
+							.child(
+								kit::glass_button(&theme, "drive-risk-save", "Save Anyway", ButtonKind::Primary)
+									.when(!accepted, |button| button.opacity(0.5))
+									.on_click(cx.listener(|sheet, _, _, cx| sheet.save(cx))),
+							),
+					),
+			)
 	}
 }
 

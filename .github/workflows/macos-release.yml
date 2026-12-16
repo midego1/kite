@@ -2,7 +2,8 @@ name: macOS release
 
 # The Mac app for download (docs/macos-release.md, docs/macos-app/PLAN.md section 5.2). A `macos-v*` tag, or a run by
 # hand, builds Kite.app, signs it with the Developer ID certificate and the hardened runtime, notarises and staples
-# it, and puts it in a signed, notarised and stapled disk image, kept as this run's artifact.
+# it, and puts it in a signed, notarised and stapled disk image, kept as this run's artifact. A tag's build is then
+# published as the Stable update (scripts/publish-update.sh) when the update secrets are set.
 #
 # It runs in the GitHub environment macos-release, which holds the secrets and, protected, asks for an approval before
 # the job starts and admits only main and `macos-v*` tags. Pull requests never get here: macos.yml signs ad hoc and
@@ -85,7 +86,7 @@ jobs:
             echo "::error::$GITHUB_SHA is not on main; a release is only made of a commit that main contains."
             exit 1
           fi
-      - name: The tag names the app's version
+      - name: The tag names the app's version, and the changelog has its section
         if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
         env:
           TAG: ${{ github.ref_name }}
@@ -93,6 +94,10 @@ jobs:
           version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
           if [ "$TAG" != "macos-v$version" ]; then
             echo "::error::The tag $TAG does not name the app's version $version (apps/macos/Cargo.toml); tag macos-v$version."
+            exit 1
+          fi
+          if ! node scripts/release-notes.mjs "$version" >/dev/null; then
+            echo "::error::apps/macos/CHANGELOG.md has no section \"## $version\" with entries; move them there from \"Unreleased\"."
             exit 1
           fi
       - name: Xcode and the Metal toolchain (the shaders are compiled at build time)
@@ -176,6 +181,33 @@ jobs:
           path: apps/macos/dist/Kite-*.dmg
           if-no-files-found: error
           retention-days: 30
+      # A tag's build becomes the Stable update every installation is offered (Sparkle, docs/macos-release.md). It
+      # needs the update secrets and the public key in resources/Info.plist; without them the step says so and the
+      # disk image above is still the release. A run by hand never publishes, not even one started on a tag.
+      - name: Publish the update
+        if: steps.check.outputs.ready == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          missing=""
+          for name in SPARKLE_ED_PRIVATE_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_ENDPOINT; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -z "$(plutil -extract SUPublicEDKey raw -o - dist/Kite.app/Contents/Info.plist 2>/dev/null || true)" ]; then
+            missing="$missing SUPublicEDKey(apps/macos/resources/Info.plist)"
+          fi
+          if [ -n "$missing" ]; then
+            echo "::notice title=Update not published::Not set:$missing. The disk image is the release; docs/macos-release.md says how to publish updates."
+            echo "The update was not published; not set:$missing." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          scripts/publish-update.sh
       - name: Remove the keychain and the key
         if: always()
         working-directory: .

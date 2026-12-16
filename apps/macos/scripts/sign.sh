@@ -5,8 +5,9 @@
 #   scripts/sign.sh <identity>    a Developer ID Application identity in the keychain, with a secure timestamp
 #
 # The identity is the certificate's name ("Developer ID Application: Name (TEAMID)") or its SHA-1 hash, as
-# `security find-identity -v -p codesigning` lists them. Code nested in the bundle is signed first, from the inside
-# out; `codesign --deep` is not used, because it would give everything the app's entitlements.
+# `security find-identity -v -p codesigning` lists them. Code nested in the bundle (Sparkle's framework and its
+# helpers) is signed first, from the inside out; `codesign --deep` is not used, because it would give everything the
+# app's entitlements.
 # KITE_APP names another bundle than dist/Kite.app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,6 +25,15 @@ else
 	TIMESTAMP=--timestamp
 fi
 
+# Sparkle's helpers, then the framework, each with the hardened runtime and no entitlements of their own (as
+# Sparkle's documentation signs them for an app outside the sandbox), then the app around them.
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+if [ -d "$FRAMEWORK" ]; then
+	for nested in "$FRAMEWORK/Versions/B/Autoupdate" "$FRAMEWORK/Versions/B/Updater.app"; do
+		codesign --force --sign "$IDENTITY" --options runtime "$TIMESTAMP" "$nested"
+	done
+	codesign --force --sign "$IDENTITY" --options runtime "$TIMESTAMP" "$FRAMEWORK"
+fi
 codesign --force --sign "$IDENTITY" --options runtime --entitlements resources/Kite.entitlements "$TIMESTAMP" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
 

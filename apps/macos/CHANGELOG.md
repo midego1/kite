@@ -7,6 +7,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- Kite > Check for Updates… looks for a newer version, and the app also looks once a day by itself after asking you
+  the first time. Updates are checked against the app's own signature before they are installed. Turn on Kite > Get
+  Beta Updates to get test versions early.
 - VoiceOver reads more of the app: status lines, problems and notices are read when you reach them, list rows say how
   much of a conversation is unread and where they are in the list, headings are marked as headings, and Drive's paths
   and Calendar's "more" links say where they lead. VoiceOver does not yet speak a new notice by itself.

@@ -4,6 +4,10 @@
 #   scripts/bundle.sh             release build, dist/Kite.app
 #   scripts/bundle.sh --no-build  bundle the binary that is already in the target directory
 #
+# KITE_CHANNEL=beta marks the build as a Beta (KiteUpdateChannel in its Info.plist), so it follows Beta updates
+# until the person picks a channel; any other value, or none, is Stable. Sparkle (the release in sparkle-version.sh) is
+# downloaded once into the target directory, checked against its SHA-256 and put in Contents/Frameworks.
+#
 # The Metal shaders are compiled at build time (GPUI's build script runs `xcrun metal`), so a bundle never pays for
 # compiling them at launch. Xcode 26 ships the Metal toolchain as a separate component; this script refuses to go on
 # without it rather than produce a slower app (install it with `xcodebuild -downloadComponent MetalToolchain`).
@@ -46,6 +50,34 @@ if grep -qa "kite:runtime-shaders-build" "$BINARY"; then
 	exit 1
 fi
 
+# Sparkle, the updater (docs/macos-release.md), pinned in sparkle-version.sh.
+# shellcheck source=scripts/sparkle-version.sh
+. scripts/sparkle-version.sh
+if [ ! -d "$SPARKLE_DIR/Sparkle.framework" ]; then
+	DOWNLOAD="$(mktemp -d)"
+	ARCHIVE="$DOWNLOAD/Sparkle-$SPARKLE_VERSION.tar.xz"
+	curl --fail --silent --show-error --location --retry 3 --output "$ARCHIVE" \
+		"https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+	if [ "$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)" != "$SPARKLE_SHA256" ]; then
+		rm -rf "$DOWNLOAD"
+		echo "Sparkle $SPARKLE_VERSION's download does not match its SHA-256; nothing was bundled."
+		exit 1
+	fi
+	# Unpacked beside the cache and renamed into place only once complete, so an interrupted run never leaves a cache
+	# that the check above would take for whole.
+	STAGING="$SPARKLE_DIR.partial"
+	rm -rf "$STAGING" "$SPARKLE_DIR"
+	mkdir -p "$STAGING"
+	tar -xJf "$ARCHIVE" -C "$STAGING"
+	mv "$STAGING" "$SPARKLE_DIR"
+	rm -rf "$DOWNLOAD"
+fi
+
+case "${KITE_CHANNEL:-stable}" in
+beta) CHANNEL=beta ;;
+*) CHANNEL=stable ;;
+esac
+
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
 # CFBundleVersion: the commit count, which only grows on main. A shallow clone cannot count (it would always say 1),
 # so it needs KITE_BUILD_NUMBER or the history (CI fetches it without the file contents, filter blob:none).
@@ -63,9 +95,18 @@ APP=dist/Kite.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/Kite"
-sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD_NUMBER/" resources/Info.plist >"$APP/Contents/Info.plist"
+sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD_NUMBER/" -e "s/@CHANNEL@/$CHANNEL/" resources/Info.plist \
+	>"$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
+# The framework without its XPC services, which only a sandboxed app needs (Kite is not sandboxed), nor its headers.
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$SPARKLE_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$FRAMEWORK/XPCServices" "$FRAMEWORK/Versions/B/XPCServices" "$FRAMEWORK/Headers" "$FRAMEWORK/PrivateHeaders" \
+	"$FRAMEWORK/Modules" "$FRAMEWORK/Versions/B/Headers" "$FRAMEWORK/Versions/B/PrivateHeaders" \
+	"$FRAMEWORK/Versions/B/Modules"
+cp "$SPARKLE_DIR/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 
 KITE_APP="$APP" scripts/sign.sh -
-echo "Built $APP ($VERSION, build $BUILD_NUMBER, $(du -sh "$APP" | cut -f1))"
+echo "Built $APP ($VERSION, build $BUILD_NUMBER, $CHANNEL, $(du -sh "$APP" | cut -f1))"

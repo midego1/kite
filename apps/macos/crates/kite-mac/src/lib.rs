@@ -6,8 +6,8 @@
 //! composited into the GPUI window by the app through `gpui::NativeView`). Phase 2 adds the web sign-in sheet
 //! (`ASWebAuthenticationSession`) and the power state that pauses background sync. The Agenda adds local
 //! notifications for its reminders ([`notifications`], macOS only), and Drive (D1) Quick Look. Phase 3 gives new mail
-//! its notifications, with the actions Archive and Mark as read, and the Dock badge ([`dock`], macOS only). Sparkle
-//! and sharing follow in later phases.
+//! its notifications, with the actions Archive and Mark as read, and the Dock badge ([`dock`], macOS only). Phase 5
+//! adds updates through Sparkle ([`updater`], macOS only); sharing follows later.
 
 #[cfg(target_os = "macos")]
 mod auth_session;
@@ -21,6 +21,8 @@ pub mod notifications;
 pub mod power;
 #[cfg(target_os = "macos")]
 mod quick_look;
+#[cfg(target_os = "macos")]
+pub mod updater;
 #[cfg(target_os = "macos")]
 pub mod webview;
 

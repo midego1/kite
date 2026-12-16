@@ -105,6 +105,8 @@ jobs:
         run: node --test tests/mac-app-checks.test.mjs
       - name: The composer's editor script
         run: node --test apps/macos/scripts/composer-editor.test.mjs
+      - name: The update feed, its signature checks and the release notes
+        run: node --test apps/macos/scripts/appcast.test.mjs apps/macos/scripts/release-notes.test.mjs
       - name: The release's check that a commit is on main
         run: node --test apps/macos/scripts/on-main.test.mjs
 

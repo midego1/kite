@@ -75,7 +75,12 @@ impl Account {
 			credentials,
 			poll_interval: sync::POLL_INTERVAL,
 			offline,
-			domains: crate::modules::domain_syncs(&record.id),
+			domains: {
+				let mut domains = crate::modules::domain_syncs(&record.id);
+				// Drafts are saved to Kite by a task of their own: they are mail's, not a module's.
+				domains.push(Box::new(kite_core::compose::sync::ComposeSync::new(directory.join("drafts.sqlite"))));
+				domains
+			},
 		};
 		let sync = sync::spawn(
 			config,

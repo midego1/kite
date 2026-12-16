@@ -20,6 +20,7 @@ mod calendar_edit;
 mod calendar_reminders;
 mod calendar_view;
 mod commands;
+mod composer;
 mod drive_move;
 mod drive_save;
 mod drive_share;
@@ -83,6 +84,7 @@ fn main() {
 		});
 		commands::install(cx);
 		text_field::bind_keys(cx);
+		composer::bind_keys(cx);
 		let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
 		let window = cx.open_window(
 			WindowOptions {

@@ -103,6 +103,8 @@ jobs:
         run: node scripts/quality/mac-app-check.mjs
       - name: The design tokens match the web's, and the web checks leave the Mac app alone
         run: node --test tests/mac-app-checks.test.mjs
+      - name: The composer's editor script
+        run: node --test apps/macos/scripts/composer-editor.test.mjs
 
   core:
     name: macOS app core (Linux)

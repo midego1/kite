@@ -605,6 +605,16 @@ impl Shell {
 			events: module_events.clone(),
 		};
 		let background = modules::background(&host, cx);
+		crate::composer::set_host(
+			Some(crate::composer::ComposeHost {
+				database: account.database.clone(),
+				drafts: account.directory.join("drafts.sqlite"),
+				commands: account.sender(),
+				events: module_events.clone(),
+			}),
+			cx,
+		);
+		crate::composer::reopen(cx);
 		self.running =
 			Some(Running { account, module_events, _events: event_task, _power: power_task, _background: background });
 		if let Some(id) = reopen {
@@ -735,6 +745,7 @@ impl Shell {
 		self.close_views(cx);
 		let Some(Running { account, .. }) = self.running.take() else { return };
 		set_has_account(false, cx);
+		crate::composer::set_host(None, cx);
 		let uploads = crate::drive_uploads::take(cx);
 		self.signing_out = Some(SigningOut { error: None, forget: None });
 		self.cleanup = Some(cx.spawn_in(window, async move |this, cx| {

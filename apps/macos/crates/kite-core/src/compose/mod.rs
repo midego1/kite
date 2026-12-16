@@ -15,6 +15,7 @@
 //!
 //! Sending, the From choice, attachments and bounced addresses come with phase 4b.
 
+pub mod editor;
 pub mod reply;
 pub mod store;
 pub mod sync;

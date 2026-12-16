@@ -164,6 +164,23 @@ fn reader_open(cx: &App) -> bool {
 	mail(cx).is_some_and(|state| state.reader_open)
 }
 
+/// The message a reply or forward answers: the open conversation's last one.
+fn answered(cx: &App) -> Option<String> {
+	let mail = crate::mail::active(cx)?;
+	mail.read(cx).reader.as_ref()?.messages.last().map(|message| message.id.clone())
+}
+
+/// A conversation is open and the account can write.
+fn can_answer(cx: &App) -> bool {
+	reader_open(cx) && crate::composer::host(cx).is_some() && answered(cx).is_some()
+}
+
+fn answer(cx: &mut App, kind: kite_core::compose::Kind) {
+	if let Some(message_id) = answered(cx) {
+		crate::composer::open(crate::composer::Start::Answer { kind, message_id }, cx);
+	}
+}
+
 /// A question waits for its answer in the mail view.
 fn mail_confirming(cx: &App) -> bool {
 	crate::mail::state(cx).is_some_and(|state| state.confirming)
@@ -413,6 +430,51 @@ commands! {
 		os_action: None,
 		enabled: |cx| mail(cx).is_some_and(|state| state.remote_images),
 		perform: |cx| crate::mail::with_mail(cx, |mail, window, cx| mail.load_images(window, cx)),
+	},
+	NewMessage {
+		id: "mail.new_message",
+		name: "New Message",
+		key: Some("c"),
+		also: &["cmd-n"],
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: |cx| has_mail(cx) && crate::composer::host(cx).is_some(),
+		perform: |cx| {
+			let mailbox_key = crate::mail::active(cx).and_then(|mail| mail.read(cx).scope.mailbox_key);
+			crate::composer::open(crate::composer::Start::New { mailbox_key }, cx);
+		},
+	},
+	Reply {
+		id: "mail.reply",
+		name: "Reply",
+		key: Some("r"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: can_answer,
+		perform: |cx| answer(cx, kite_core::compose::Kind::Reply),
+	},
+	ReplyAll {
+		id: "mail.reply_all",
+		name: "Reply All",
+		key: Some("a"),
+		also: &["shift-r"],
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: can_answer,
+		perform: |cx| answer(cx, kite_core::compose::Kind::ReplyAll),
+	},
+	Forward {
+		id: "mail.forward",
+		name: "Forward",
+		key: Some("f"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Message),
+		os_action: None,
+		enabled: can_answer,
+		perform: |cx| answer(cx, kite_core::compose::Kind::Forward),
 	},
 	Archive {
 		id: "mail.archive",

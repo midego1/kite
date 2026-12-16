@@ -674,6 +674,11 @@ impl Shell {
 					}
 					self.module_views.remove(module);
 				}
+				SyncEvent::NewMail(mail) => {
+					if let Some(running) = &self.running {
+						crate::new_mail::tell(running.account.record.id.clone(), mail, cx);
+					}
+				}
 				SyncEvent::Stopped(reason) => {
 					// Its cache or outbox would not open: say so, and start it again in a while.
 					let status = SyncStatus {
@@ -699,6 +704,24 @@ impl Shell {
 			mail.update(cx, |mail, cx| mail.on_event(SyncEvent::Changed, cx));
 		}
 		cx.notify();
+	}
+
+	/// What the person did with a notification (`kite_core::new_mail`): a click brings the app forward; Archive and
+	/// Mark as read go to the engine of the account the notification is about, and to nothing once it is not the one
+	/// running (signed out meanwhile).
+	pub fn on_notification(&mut self, id: &str, action: &str, cx: &mut Context<Self>) {
+		let answer = kite_core::new_mail::answer(action);
+		if answer == kite_core::new_mail::Answer::Open {
+			cx.activate(true);
+			return;
+		}
+		let Some((account, message)) = kite_core::new_mail::parse_alert_id(id) else { return };
+		let Some(running) = self.running.as_ref().filter(|running| running.account.record.id == account) else {
+			return;
+		};
+		if let Some(command) = kite_core::new_mail::command(message, answer) {
+			running.account.send(command);
+		}
 	}
 
 	/// After [`SyncEvent::Stopped`]: starts the account's engine again in a while (the mail view stays and gets the
@@ -805,6 +828,7 @@ impl Shell {
 	/// Takes the account's views away (mail shown from the cache included).
 	fn close_views(&mut self, cx: &mut Context<Self>) {
 		self.mail = None;
+		crate::new_mail::set_badge(0);
 		self.early_commands = None;
 		self.cached = None;
 		self.module_views.clear();

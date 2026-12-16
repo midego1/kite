@@ -1,7 +1,9 @@
-//! The engine against a fake Kite JMAP server that keeps its mail in memory and answers like Kite does: per-mailbox
-//! revisions in the state string and `cannotCalculateChanges` for every `/changes` method.
+//! The engine against a fake Kite JMAP server that keeps its mail in memory and answers like Kite does: with its
+//! change log (B2), states `<epoch>-<seq>` and `Email/changes` from them (`cannotCalculateChanges` for a state from
+//! another epoch or one pruned away), or, as Kite before B2, per-mailbox revisions in the state string and
+//! `cannotCalculateChanges` for every `/changes` method ([`Kite::without_log`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
@@ -27,6 +29,9 @@ struct Mail {
 	attachments: Vec<Value>,
 }
 
+/// The mail at one state, by id: its mailbox, thread, read and starred.
+type Snapshot = BTreeMap<String, (String, String, bool, bool)>;
+
 #[derive(Default)]
 struct Kite {
 	folders: Vec<(String, Option<String>, Option<String>)>,
@@ -41,6 +46,18 @@ struct Kite {
 	read_only: Vec<String>,
 	/// `Email/set` refuses a change of these messages with this error type.
 	refuse: Vec<(String, &'static str)>,
+	/// The change log (B2). Off, the server is Kite before it: revision lists and `cannotCalculateChanges`.
+	log: bool,
+	/// The install's epoch: a restore gives it a new value, and a state of another epoch cannot be continued.
+	epoch: u32,
+	/// The log's position, moved by every write ([`Kite::bump`]).
+	seq: u64,
+	/// States before this position were pruned away.
+	floor: u64,
+	/// What the mail was at each state handed out, by the state: `Email/changes` answers the difference.
+	snapshots: HashMap<String, Snapshot>,
+	/// How many pages of changes were handed out past one (each a state of its own).
+	pages: u64,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -61,7 +78,7 @@ fn rfc3339(timestamp: i64) -> String {
 
 impl Kite {
 	fn new() -> Kite {
-		let mut kite = Kite::default();
+		let mut kite = Kite { log: true, epoch: 1, ..Kite::default() };
 		for (id, name, parent, role) in [
 			("m1", "Ada <ada@kite.example>", None, None),
 			("m1~inbox", "Inbox", Some("m1"), Some("inbox")),
@@ -96,13 +113,88 @@ impl Kite {
 	fn bump(&mut self, mailbox: &str) {
 		let top = mailbox.split('~').next().unwrap().to_string();
 		*self.revisions.entry(top).or_insert(0) += 1;
+		self.seq += 1;
+	}
+
+	/// Kite before its change log: revision lists, and `cannotCalculateChanges` for `Email/changes`.
+	fn without_log(mut self) -> Kite {
+		self.log = false;
+		self
+	}
+
+	/// The mail as `Email/changes` compares it: where each message is, its thread and flags.
+	fn summary(&self) -> Snapshot {
+		self.mail
+			.iter()
+			.map(|mail| (mail.id.clone(), (mail.mailbox.clone(), mail.thread.clone(), mail.seen, mail.flagged)))
+			.collect()
+	}
+
+	/// `Email/changes` from `since`, at most `most` ids; the error type when the log cannot answer.
+	fn email_changes(&mut self, since: &str, most: usize) -> Result<Value, &'static str> {
+		if !self.log {
+			return Err("cannotCalculateChanges");
+		}
+		let (epoch, rest) = since.split_once('-').ok_or("cannotCalculateChanges")?;
+		let seq: u64 = rest.split('.').next().and_then(|seq| seq.parse().ok()).ok_or("cannotCalculateChanges")?;
+		if epoch != self.epoch.to_string() || seq < self.floor {
+			return Err("cannotCalculateChanges");
+		}
+		let old = self.snapshots.get(since).cloned().ok_or("cannotCalculateChanges")?;
+		let now = self.summary();
+		let mut changes: Vec<(String, &'static str)> = Vec::new();
+		for id in now.keys() {
+			match old.get(id) {
+				None => changes.push((id.clone(), "created")),
+				Some(was) if was != &now[id] => changes.push((id.clone(), "updated")),
+				Some(_) => {}
+			}
+		}
+		changes.extend(old.keys().filter(|id| !now.contains_key(*id)).map(|id| (id.clone(), "destroyed")));
+		let more = changes.len() > most;
+		changes.truncate(most);
+		let new_state = if more {
+			// A page: the old mail with this page's changes made, under a state of its own.
+			let mut paged = old.clone();
+			for (id, kind) in &changes {
+				match *kind {
+					"destroyed" => {
+						paged.remove(id);
+					}
+					_ => {
+						paged.insert(id.clone(), now[id].clone());
+					}
+				}
+			}
+			self.pages += 1;
+			let state = format!("{}-{seq}.{}", self.epoch, self.pages);
+			self.snapshots.insert(state.clone(), paged);
+			state
+		} else {
+			self.state()
+		};
+		let of = |kind: &str| -> Vec<String> {
+			changes.iter().filter(|(_, which)| *which == kind).map(|(id, _)| id.clone()).collect()
+		};
+		Ok(json!({
+			"oldState": since, "newState": new_state, "hasMoreChanges": more,
+			"created": of("created"), "updated": of("updated"), "destroyed": of("destroyed"),
+		}))
 	}
 
 	fn find(&mut self, id: &str) -> &mut Mail {
 		self.mail.iter_mut().find(|mail| mail.id == id).unwrap()
 	}
 
-	fn state(&self) -> String {
+	fn state(&mut self) -> String {
+		if self.log {
+			let state = format!("{}-{}", self.epoch, self.seq);
+			if !self.snapshots.contains_key(&state) {
+				let summary = self.summary();
+				self.snapshots.insert(state.clone(), summary);
+			}
+			return state;
+		}
 		let list: Vec<Value> = self
 			.revisions
 			.iter()
@@ -161,6 +253,7 @@ impl Kite {
 			}
 			let (name, result) = match name {
 				"Mailbox/get" => {
+					let state = self.state();
 					let list: Vec<Value> = self
 						.folders
 						.iter()
@@ -171,7 +264,7 @@ impl Kite {
 								"myRights": { "maySetSeen": !self.read_only.contains(id) } })
 						})
 						.collect();
-					("Mailbox/get", json!({ "list": list, "state": self.state(), "notFound": [] }))
+					("Mailbox/get", json!({ "list": list, "state": state, "notFound": [] }))
 				}
 				// A search (the fill-in): `text` matches the subject, `inMailbox` a whole Kite mailbox.
 				"Email/query" if !args["filter"]["inMailbox"].is_string() || args["filter"].get("text").is_some() => {
@@ -197,7 +290,7 @@ impl Kite {
 						.collect();
 					mail.sort_by_key(|mail| -mail.received_at);
 					let limit = args["limit"].as_u64().unwrap_or(100) as usize;
-					let ids: Vec<&str> = mail.iter().take(limit).map(|mail| mail.id.as_str()).collect();
+					let ids: Vec<String> = mail.iter().take(limit).map(|mail| mail.id.clone()).collect();
 					("Email/query", json!({ "ids": ids, "queryState": self.state(), "position": 0 }))
 				}
 				"Email/query" => {
@@ -215,7 +308,7 @@ impl Kite {
 						None => args["position"].as_u64().unwrap_or(0) as usize,
 					};
 					let limit = args["limit"].as_u64().unwrap_or(100) as usize;
-					let ids: Vec<&str> = mail.iter().skip(position).take(limit).map(|mail| mail.id.as_str()).collect();
+					let ids: Vec<String> = mail.iter().skip(position).take(limit).map(|mail| mail.id.clone()).collect();
 					("Email/query", json!({ "ids": ids, "queryState": self.state(), "position": position }))
 				}
 				"Email/get" => {
@@ -226,12 +319,8 @@ impl Kite {
 								responses.push(json!(["error", { "type": "invalidResultReference" }, id]));
 								continue;
 							};
-							result["ids"]
-								.as_array()
-								.unwrap()
-								.iter()
-								.map(|id| id.as_str().unwrap().to_string())
-								.collect()
+							let path = reference["path"].as_str().unwrap_or("/ids").trim_start_matches('/');
+							result[path].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect()
 						}
 						None => {
 							args["ids"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect()
@@ -246,7 +335,8 @@ impl Kite {
 							None => not_found.push(id),
 						}
 					}
-					("Email/get", json!({ "list": list, "notFound": not_found, "state": self.state() }))
+					let state = self.state();
+					("Email/get", json!({ "list": list, "notFound": not_found, "state": state }))
 				}
 				"Email/set" => {
 					let mut updated = Map::new();
@@ -325,7 +415,16 @@ impl Kite {
 							"notDestroyed": not_destroyed }),
 					)
 				}
-				"Email/changes" => ("error", json!({ "type": "cannotCalculateChanges" })),
+				"Email/changes" => {
+					let most = args["maxChanges"].as_u64().unwrap_or(500) as usize;
+					match self.email_changes(args["sinceState"].as_str().unwrap_or_default(), most) {
+						Ok(answer) => ("Email/changes", answer),
+						Err(kind) => {
+							responses.push(json!(["error", { "type": kind }, id]));
+							continue;
+						}
+					}
+				}
 				other => panic!("unexpected {other}"),
 			};
 			results.insert(id.clone(), result.clone());
@@ -431,6 +530,25 @@ fn standard_mail() -> Kite {
 	kite
 }
 
+/// The app quits and starts again: a new engine on the same cache, outbox and server.
+fn restart(setup: &mut Setup) {
+	let config = &setup.engine.config;
+	let reopened = EngineConfig {
+		server: config.server.clone(),
+		session_url: config.session_url.clone(),
+		database: config.database.clone(),
+		outbox: config.outbox.clone(),
+		transport: config.transport.clone(),
+		credentials: config.credentials.clone(),
+		poll_interval: config.poll_interval,
+		offline: false,
+		domains: Vec::new(),
+	};
+	let sink = setup.events.clone();
+	setup.engine = Engine::open(reopened, Arc::new(move |event| sink.lock().unwrap().push(event))).unwrap();
+}
+
+mod live;
 mod triage;
 
 #[test]
@@ -467,7 +585,7 @@ fn the_first_sync_paints_from_two_requests_then_reads_bodies() {
 
 #[test]
 fn the_revision_fallback_reads_only_changed_mailboxes() {
-	let mut setup = setup("revisions", standard_mail());
+	let mut setup = setup("revisions", standard_mail().without_log());
 	run_until_idle(&mut setup.engine);
 	{
 		let mut kite = setup.kite.lock().unwrap();
@@ -486,8 +604,8 @@ fn the_revision_fallback_reads_only_changed_mailboxes() {
 			kite.requests[0]["methodCalls"].as_array().unwrap().iter().map(|call| call[0].as_str().unwrap()).collect();
 		assert_eq!(
 			methods,
-			["Email/changes", "Mailbox/get", "Email/get"],
-			"the change log is asked first, in the same request as the mailboxes and the Email state"
+			["Email/changes", "Email/get", "Email/get", "Mailbox/get", "Email/get"],
+			"the change log is asked first, with what it brings, in the same request as the mailboxes and the Email state"
 		);
 		let folders = queried_folders(&kite.requests[1]);
 		assert!(folders.iter().all(|folder| folder.starts_with("m1~")), "m2 did not change: {folders:?}");
@@ -509,7 +627,7 @@ fn the_revision_fallback_reads_only_changed_mailboxes() {
 
 #[test]
 fn every_message_beyond_the_window_is_checked_by_id() {
-	let mut kite = Kite::new();
+	let mut kite = Kite::new().without_log();
 	for index in 0..(CHANGE_WINDOW + 20) {
 		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index as i64, true);
 	}
@@ -558,7 +676,7 @@ fn flag_checks(setup: &Setup) -> usize {
 
 #[test]
 fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
-	let mut kite = Kite::new();
+	let mut kite = Kite::new().without_log();
 	let held = CHANGE_WINDOW + RECONCILE_BATCH + 50;
 	for index in 0..held {
 		kite.add(&format!("e{index}"), &format!("t{index}"), "m1~inbox", 10_000 + index as i64, true);
@@ -611,7 +729,7 @@ fn one_change_checks_a_bounded_batch_beyond_the_window_and_the_next_goes_on() {
 
 #[test]
 fn lists_of_different_lengths_finish_one_change_together_after_the_longest() {
-	let mut kite = Kite::new();
+	let mut kite = Kite::new().without_log();
 	// The Inbox needs two batches beyond its window, the Archive three.
 	let inbox = CHANGE_WINDOW + RECONCILE_BATCH + 50;
 	let archive = CHANGE_WINDOW + 2 * RECONCILE_BATCH + 50;
@@ -799,8 +917,11 @@ fn a_revoked_sign_in_stops_the_engine() {
 }
 
 /// A stand-in for calendar or drive: counts its steps and queues one action of its own kind.
+/// What a [`Counting`] domain saw of its steps: the name, whether it was due, whether it was queued.
+type Seen = Arc<Mutex<Vec<(String, bool, bool)>>>;
+
 struct Counting {
-	seen: Arc<Mutex<Vec<(String, bool, bool)>>>,
+	seen: Seen,
 	queued: bool,
 }
 
@@ -890,7 +1011,7 @@ fn an_offline_engine_works_on_local_mail_only() {
 
 #[test]
 fn a_method_error_inside_a_200_changes_nothing_and_fails_the_step() {
-	let mut setup = setup("method-error", standard_mail());
+	let mut setup = setup("method-error", standard_mail().without_log());
 	run_until_idle(&mut setup.engine);
 	let before = inbox(setup.engine.store(), None).len();
 	let mailboxes = setup.engine.store().mailboxes().unwrap().len();

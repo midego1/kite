@@ -64,6 +64,7 @@ use crate::jmap::{
 	MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
 };
 use crate::models::Folder;
+use crate::new_mail::NewMail;
 use crate::oauth::ORGANIZE_SCOPE;
 use crate::outbox::{
 	Action, DESTROY_GRACE, MAIL_DESTROY, MAIL_FLAGGED, MAIL_MOVE, MAIL_SEEN, Outbox, SENT, field_value,
@@ -98,6 +99,13 @@ const WRITE_PAUSE: i64 = 30;
 /// The outbox kinds mail sends.
 /// The `sync_state` name of the messages to read again ([`Engine::note_refetch`]).
 const REFETCH: &str = "refetch";
+/// The `sync_state` name of the newest `receivedAt` told as new mail ([`crate::new_mail`]); the first sync sets it
+/// to the newest mail it read, so none of that is told.
+pub const NEW_MAIL_AFTER: &str = "new_mail_after";
+/// The `sync_state` name of the messages a local change was written to the cache for and the outbox may not hold
+/// yet: written in the cache's transaction, cleared once the outbox has them, read again at the next start when it is
+/// still there (the app stopped between the two writes). Without it, the change log would never bring them back.
+pub const UNQUEUED: &str = "unqueued";
 const MAIL_KINDS: [&str; 4] = [MAIL_SEEN, MAIL_FLAGGED, MAIL_MOVE, MAIL_DESTROY];
 
 /// What the person is told about mail ([`SyncEvent::MailNotice`]): `kind` and the `text` to show. Kinds:
@@ -156,9 +164,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 
 /// The Email state `Email/changes` starts from.
-const EMAIL_STATE: &str = "email_state";
+pub const EMAIL_STATE: &str = "email_state";
 /// The Mailbox/get state: Kite's per-mailbox revisions, compared by the revision fallback.
-const MAILBOX_STATE: &str = "mailbox_state";
+pub const MAILBOX_STATE: &str = "mailbox_state";
 /// The most mail (by the server's sizes) one body request asks for.
 pub const BODY_BYTES: i64 = 8 * 1024 * 1024;
 /// How many messages the server's search fill-in asks for.
@@ -175,6 +183,13 @@ pub enum SyncCommand {
 	/// Ask the server for changes now (the person asked, the window came forward, the Mac woke): mail and every
 	/// domain task run as at a poll.
 	SyncNow,
+	/// The server said the mail changed (the realtime socket's `new_message`, `revision` or `agent_draft`): mail's
+	/// changes are read now, and nothing else.
+	MailChanged,
+	/// Whether the realtime socket is open. While it is, its word replaces mail's poll (PLAN.md 2.3, step 4: no
+	/// polling while the socket is open); the domains keep their own timers. When it opens, mail's changes are read
+	/// once, since nothing was announced while it was closed.
+	Live(bool),
 	/// A conversation was opened: fetch its bodies first, then inline its `cid:` images.
 	Open(i64),
 	/// Mark a conversation's messages read (the UI already shows them read).
@@ -185,6 +200,16 @@ pub enum SyncCommand {
 		conversations: Vec<i64>,
 		action: MailAction,
 		token: Option<String>,
+		/// The messages the person confirmed (a deletion for good is asked first, about what the conversation held
+		/// then): the action touches none other, so mail that came in after the question is never deleted with it.
+		/// A deletion for good without it does nothing.
+		confirmed: Option<Vec<String>>,
+	},
+	/// A triage action on the conversation one message is in now (a notification's Archive or Mark as read,
+	/// [`crate::new_mail`]), without Undo. Nothing happens when the message is no longer here.
+	MessageAction {
+		message_id: String,
+		action: MailAction,
 	},
 	/// Undo the triage action made with this token.
 	Undo(String),
@@ -218,6 +243,9 @@ pub enum SyncEvent {
 	Changed,
 	/// The bodies of an opened conversation are in the store.
 	BodiesReady(i64),
+	/// Mail that came in since the last sync, to tell the person about ([`crate::new_mail`]); sent after the
+	/// `Changed` that put it in the store.
+	NewMail(Vec<NewMail>),
 	/// The triage action made with this token is in the store (or changed nothing): read the list and counts again.
 	Applied(String),
 	/// Something about mail the person is told ([`mail_notice`]: a change the server refused, a sign-in that may
@@ -514,9 +542,18 @@ pub struct Engine {
 	client: Option<JmapClient>,
 	can_organize: bool,
 	paused: bool,
-	sync_due: bool,
+	/// Mail's changes are to be read: at the start, at a poll while the realtime socket is closed, at its word, and
+	/// after a failure.
+	mail_due: bool,
+	/// The poll is due: the domains' tasks get their turn ([`DomainContext::due`]).
+	poll_due: bool,
+	/// When the next poll comes.
 	next_poll: Instant,
+	/// No sync before this: the backoff after a failure (now, once the person or the socket asks).
+	sync_at: Instant,
 	backoff: Duration,
+	/// The realtime socket is open ([`SyncCommand::Live`]): mail is not polled.
+	live: bool,
 	/// Single messages whose body request timed out once: a second time marks the body unavailable.
 	body_timeouts: HashSet<String>,
 	opened: VecDeque<i64>,
@@ -535,6 +572,9 @@ pub struct Engine {
 	session_read_at: Option<Instant>,
 	status: SyncStatus,
 	stop: bool,
+	/// Tests: stop right after the cache's write of an action, as if the app ended before the outbox's.
+	#[cfg(test)]
+	stop_after_cache: bool,
 }
 
 impl Engine {
@@ -557,13 +597,31 @@ impl Engine {
 			.collect();
 		let last_synced = store.sync_value("last_synced")?.and_then(|value| value.parse().ok());
 		let waiting = outbox.count("mail")?;
-		// Messages to read again that a run before this one did not get to.
-		let refetch = store
+		// Messages to read again that a run before this one did not get to, and those whose change the cache showed
+		// before the run ended without the outbox holding it.
+		let mut refetch = store
 			.sync_value(REFETCH)?
 			.and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
 			.unwrap_or_default();
+		let unqueued = store.unqueued()?;
+		if !unqueued.is_empty() {
+			for id in unqueued {
+				if !refetch.contains(&id) {
+					refetch.push(id);
+				}
+			}
+			let transaction = store.conn.unchecked_transaction()?;
+			store.set_sync_value(REFETCH, &json!(refetch).to_string())?;
+			store.clear_sync_values(UNQUEUED)?;
+			transaction.commit()?;
+		}
+		// Mail already here counts as told: an update from a build without notifications tells nothing old.
+		if store.sync_value(NEW_MAIL_AFTER)?.is_none() && !first_sync {
+			store.set_sync_value(NEW_MAIL_AFTER, &store.newest_received_at()?.to_string())?;
+		}
 		// Known from the token's scopes before the session is read (which may add that it is read-only).
 		let read_only = !config.offline && !config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
+		let poll_interval = config.poll_interval;
 		Ok(Engine {
 			config,
 			notify,
@@ -572,9 +630,12 @@ impl Engine {
 			client: None,
 			can_organize: false,
 			paused: false,
-			sync_due: true,
-			next_poll: Instant::now(),
+			mail_due: true,
+			poll_due: true,
+			next_poll: Instant::now() + poll_interval,
+			sync_at: Instant::now(),
 			backoff: Duration::from_secs(5),
+			live: false,
 			body_timeouts: HashSet::new(),
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
@@ -586,6 +647,8 @@ impl Engine {
 			session_read_at: None,
 			status: SyncStatus { first_sync, last_synced, waiting, read_only, ..SyncStatus::default() },
 			stop: false,
+			#[cfg(test)]
+			stop_after_cache: false,
 		})
 	}
 
@@ -632,8 +695,9 @@ impl Engine {
 						status.syncing = false;
 						status.offline = Some(message);
 					});
-					self.next_poll = Instant::now() + self.backoff;
-					self.sync_due = true;
+					self.sync_at = Instant::now() + self.backoff;
+					self.mail_due = true;
+					self.poll_due = true;
 					self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
 				}
 			}
@@ -649,8 +713,7 @@ impl Engine {
 			let wait = wake.saturating_duration_since(Instant::now());
 			match commands.recv_timeout(wait) {
 				Ok(command) => self.handle(command),
-				Err(RecvTimeoutError::Timeout) if Instant::now() >= self.next_poll => self.sync_due = true,
-				Err(RecvTimeoutError::Timeout) => {}
+				Err(RecvTimeoutError::Timeout) => self.tick(),
 				Err(RecvTimeoutError::Disconnected) => self.stop = true,
 			}
 		}
@@ -659,10 +722,29 @@ impl Engine {
 	pub fn handle(&mut self, command: SyncCommand) {
 		match command {
 			SyncCommand::SyncNow => {
-				self.sync_due = true;
-				self.next_poll = Instant::now();
+				self.mail_due = true;
+				self.poll_due = true;
+				self.sync_at = Instant::now();
+				self.next_poll = Instant::now() + self.config.poll_interval;
 				for domain in &mut self.domains {
 					domain.retry_at = None;
+				}
+			}
+			SyncCommand::MailChanged => {
+				self.mail_due = true;
+				self.sync_at = Instant::now();
+			}
+			SyncCommand::Live(live) => {
+				if live && !self.live {
+					// Nothing was announced while it was closed.
+					self.mail_due = true;
+					self.sync_at = Instant::now();
+				}
+				self.live = live;
+			}
+			SyncCommand::MessageAction { message_id, action } => {
+				if let Err(error) = self.message_action(&message_id, &action) {
+					eprintln!("kite-sync: an action from a notification failed: {error}");
 				}
 			}
 			SyncCommand::Open(key) => {
@@ -674,8 +756,8 @@ impl Engine {
 					eprintln!("kite-sync: marking read failed: {error}");
 				}
 			}
-			SyncCommand::Mail { conversations, action, token } => {
-				if let Err(error) = self.mail_action(&conversations, &action, token) {
+			SyncCommand::Mail { conversations, action, token, confirmed } => {
+				if let Err(error) = self.mail_action(&conversations, &action, token, confirmed.as_deref()) {
 					eprintln!("kite-sync: a mail action failed: {error}");
 				}
 			}
@@ -762,8 +844,8 @@ impl Engine {
 			}
 			return Ok(true);
 		}
-		if self.sync_due && Instant::now() >= self.next_poll {
-			self.sync()?;
+		if (self.mail_due || self.poll_due) && Instant::now() >= self.sync_at {
+			self.sync_due()?;
 			return Ok(true);
 		}
 		if self.flush_outbox()? {
@@ -823,6 +905,9 @@ impl Engine {
 	/// coming due (a postponed or refused one).
 	fn next_wake(&self) -> Instant {
 		let mut wake = self.next_poll;
+		if self.mail_due || self.poll_due {
+			wake = wake.min(self.sync_at);
+		}
 		let instant = Instant::now();
 		let seconds = now();
 		let mut domains = vec!["mail"];
@@ -1078,25 +1163,50 @@ impl Engine {
 		Ok(())
 	}
 
-	/// The first sync, or the changes since the last one.
+	/// A whole sync now, as at a poll: mail's first sync or its changes, then a step of every domain.
 	pub fn sync(&mut self) -> Outcome<()> {
-		self.set_status(|status| status.syncing = true);
-		if self.store.sync_value(MAILBOX_STATE)?.is_none() || self.store.sync_value(EMAIL_STATE)?.is_none() {
-			self.first_sync()?;
-		} else {
-			self.changes()?;
+		self.mail_due = true;
+		self.poll_due = true;
+		self.sync_due()
+	}
+
+	/// At the poll's time: it is due, and mail with it unless the realtime socket is open (its word replaces mail's
+	/// poll, PLAN.md 2.3).
+	fn tick(&mut self) {
+		if Instant::now() >= self.next_poll {
+			self.poll_due = true;
+			self.mail_due |= !self.live;
+			self.next_poll = Instant::now() + self.config.poll_interval;
 		}
-		self.step_domains(true)?;
-		self.sync_due = false;
+	}
+
+	/// What is due of a sync: mail's first sync or its changes, and the domains' poll.
+	fn sync_due(&mut self) -> Outcome<()> {
+		let mut synced = None;
+		if self.mail_due {
+			self.set_status(|status| status.syncing = true);
+			if self.store.sync_value(MAILBOX_STATE)?.is_none() || self.store.sync_value(EMAIL_STATE)?.is_none() {
+				self.first_sync()?;
+			} else {
+				self.changes()?;
+			}
+			self.mail_due = false;
+			let at = now();
+			self.store.set_sync_value("last_synced", &at.to_string())?;
+			synced = Some(at);
+		}
+		if self.poll_due {
+			self.step_domains(true)?;
+			self.poll_due = false;
+		}
 		self.backoff = Duration::from_secs(5);
-		self.next_poll = Instant::now() + self.config.poll_interval;
-		let synced = now();
-		self.store.set_sync_value("last_synced", &synced.to_string())?;
 		self.set_status(|status| {
 			status.syncing = false;
-			status.first_sync = false;
 			status.offline = None;
-			status.last_synced = Some(synced);
+			if let Some(at) = synced {
+				status.first_sync = false;
+				status.last_synced = Some(at);
+			}
 		});
 		// The changes are announced; their write-back to the database file comes after, off that path.
 		self.checkpoint();
@@ -1132,23 +1242,29 @@ impl Engine {
 		})?;
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		self.store.set_sync_value(MAILBOX_STATE, &read.mailbox_state)?;
+		// What the first sync read is not new: only mail after it is told.
+		self.store.set_sync_value(NEW_MAIL_AFTER, &self.store.newest_received_at()?.to_string())?;
 		Ok(())
 	}
 
-	/// `Email/changes` when the server keeps a change log; the revision fallback otherwise.
+	/// `Email/changes` with what changed (B2), the mailboxes beside it, in one request; the revision fallback when the
+	/// server cannot answer from its log (`cannotCalculateChanges`: no log, a state from another epoch or one pruned
+	/// away), which with Kite's opaque states reads every list again (a full sync that keeps the cache).
 	fn changes(&mut self) -> Outcome<()> {
 		let email_state = self.store.sync_value(EMAIL_STATE)?.unwrap_or_default();
 		let mailbox_state = self.store.sync_value(MAILBOX_STATE)?.unwrap_or_default();
-		let mut calls = vec![Call::new("Email/changes", json!({ "sinceState": email_state, "maxChanges": 500 }), "c")];
+		let mut calls = self.change_calls(&email_state);
 		calls.extend(mailbox_calls());
 		let answers = self.client().call(calls)?;
 		let read = Mailboxes::from_answers(&answers)?;
 		let more_to_check = match method_answer(&answers, "c", "Email/changes")? {
-			Ok(changes) => {
-				check_fields(changes, "Email/changes", CHANGES_FIELDS)?;
-				self.apply_change_log(changes, &read)?
+			Ok(_) => self.apply_change_log(answers, &read)?,
+			Err(kind) if kind == "cannotCalculateChanges" => {
+				// Only a revision list (a server before B2) says which mailboxes moved; any other state cannot.
+				let from =
+					if revision::Revisions::parse(&mailbox_state).is_some() { mailbox_state.as_str() } else { "" };
+				self.revision_fallback(from, &read)?
 			}
-			Err(kind) if kind == "cannotCalculateChanges" => self.revision_fallback(&mailbox_state, &read)?,
 			Err(kind) => return Err(method_failed("Email/changes", &kind)),
 		};
 		// While held messages of a changed mailbox are still to be checked, its change is not taken as handled: the
@@ -1165,41 +1281,86 @@ impl Engine {
 		Ok(())
 	}
 
-	/// The change log's answer (B2): get what was created or updated, delete what was destroyed. True when the
-	/// revision fallback took over and has more to check (see [`Engine::revision_fallback`]).
-	fn apply_change_log(&mut self, first: &Answer, read: &Mailboxes) -> Outcome<bool> {
+	/// `Email/changes` from `state` (`c`) with an `Email/get` of what it says was created (`gc`) and updated (`gu`),
+	/// back-referenced so one round trip brings the messages; at most as many as one get may hold.
+	fn change_calls(&self, state: &str) -> Vec<Call> {
+		let most = self.client().session.max_objects_in_get.clamp(1, 500);
+		let get = |path: &str, id: &str| {
+			Call::new(
+				"Email/get",
+				json!({ "#ids": { "resultOf": "c", "name": "Email/changes", "path": path }, "properties": SUMMARY_PROPERTIES }),
+				id,
+			)
+		};
+		vec![
+			Call::new("Email/changes", json!({ "sinceState": state, "maxChanges": most }), "c"),
+			get("/created", "gc"),
+			get("/updated", "gu"),
+		]
+	}
+
+	/// The change log's answers (B2), page by page: what was created or updated is stored as the gets brought it,
+	/// what was destroyed (or is no longer in a mailbox this account reads) goes. Mail new here is told
+	/// ([`SyncEvent::NewMail`]). True when the revision fallback took over and has more to check (see
+	/// [`Engine::revision_fallback`]).
+	fn apply_change_log(&mut self, mut answers: Vec<Answer>, read: &Mailboxes) -> Outcome<bool> {
 		self.store.apply_mailboxes(&read.mailboxes)?;
-		let mut answer = first.clone();
+		let mut unknown = Vec::new();
 		loop {
-			let mut ids = answer.strings("created");
-			ids.extend(answer.strings("updated"));
-			let destroyed = answer.strings("destroyed");
-			self.get_and_apply(&ids)?;
-			self.remove_gone(&destroyed)?;
-			let new_state = answer.text("newState").unwrap_or_default().to_string();
+			let changes = expect_method(&answers, "c", "Email/changes", CHANGES_FIELDS)?;
+			let created = expect_method(&answers, "gc", "Email/get", &["list"])?;
+			let updated = expect_method(&answers, "gu", "Email/get", &["list"])?;
+			let destroyed = changes.strings("destroyed");
+			let new_state = changes.text("newState").unwrap_or_default().to_string();
+			let more = changes.args.get("hasMoreChanges").and_then(Value::as_bool) == Some(true);
+			unknown.extend(self.store.unknown_message_ids(&changes.strings("created"))?);
+			let emails: Vec<EmailSummary> =
+				created.list().iter().chain(updated.list()).filter_map(EmailSummary::parse).collect();
+			let mut gone = created.strings("notFound");
+			gone.extend(updated.strings("notFound"));
+			let targets = self.store.targets()?;
+			let pending = self.outbox.pending_mail()?;
+			self.store.apply_summaries(&emails, &targets, &pending)?;
+			gone.extend(
+				emails
+					.iter()
+					.filter(|email| email.mailbox_id.as_ref().is_none_or(|id| !targets.contains_key(id)))
+					.map(|email| email.id.clone()),
+			);
+			gone.extend(destroyed);
+			self.remove_gone(&gone)?;
 			self.store.set_sync_value(EMAIL_STATE, &new_state)?;
-			if answer.args.get("hasMoreChanges").and_then(Value::as_bool) != Some(true) {
+			if !more {
 				break;
 			}
-			let answers = self.client().call(vec![Call::new(
-				"Email/changes",
-				json!({ "sinceState": new_state, "maxChanges": 500 }),
-				"c",
-			)])?;
-			answer = match method_answer(&answers, "c", "Email/changes")? {
-				Ok(answer) => {
-					check_fields(answer, "Email/changes", CHANGES_FIELDS)?;
-					answer.clone()
-				}
+			answers = self.client().call(self.change_calls(&new_state))?;
+			match method_answer(&answers, "c", "Email/changes")? {
+				Ok(_) => {}
 				// The log no longer reaches back far enough: read the changed lists again.
 				Err(kind) if kind == "cannotCalculateChanges" => {
+					(self.notify)(SyncEvent::Changed);
 					return self.revision_fallback("", read);
 				}
 				Err(kind) => return Err(method_failed("Email/changes", &kind)),
-			};
+			}
 		}
 		(self.notify)(SyncEvent::Changed);
+		self.tell_new_mail(&unknown)?;
 		Ok(false)
+	}
+
+	/// Tells the person about the messages of `ids` (not here before this sync) that are new mail: unread in an Inbox,
+	/// and newer than the newest told before ([`NEW_MAIL_AFTER`], which moves on to them).
+	fn tell_new_mail(&mut self, ids: &[String]) -> Outcome<()> {
+		if ids.is_empty() {
+			return Ok(());
+		}
+		let after: i64 = self.store.sync_value(NEW_MAIL_AFTER)?.and_then(|value| value.parse().ok()).unwrap_or(0);
+		let new = self.store.new_mail(ids, after)?;
+		let Some(newest) = new.iter().map(|mail| mail.received_at).max() else { return Ok(()) };
+		self.store.set_sync_value(NEW_MAIL_AFTER, &newest.to_string())?;
+		(self.notify)(SyncEvent::NewMail(new));
+		Ok(())
 	}
 
 	/// PLAN.md 2.3: compare the per-mailbox revisions, read the newest window of each changed mailbox's lists again,
@@ -1228,8 +1389,11 @@ impl Engine {
 			.collect();
 		let mut beyond: Vec<String> = Vec::new();
 		let mut cursors: Vec<(String, String)> = Vec::new();
+		let mut fresh: Vec<String> = Vec::new();
 		self.read_pages(requests, |engine, results| {
 			let pages = PageResult::pages(results);
+			let ids: Vec<String> = pages.iter().flat_map(|page| page.ids.iter().cloned()).collect();
+			fresh.extend(engine.store.unknown_message_ids(&ids)?);
 			engine.apply_pages(&pages)?;
 			for page in &pages {
 				let window: HashSet<&str> = page.ids.iter().map(String::as_str).collect();
@@ -1294,6 +1458,7 @@ impl Engine {
 		saving.commit()?;
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		(self.notify)(SyncEvent::Changed);
+		self.tell_new_mail(&fresh)?;
 		Ok(more)
 	}
 
@@ -1580,8 +1745,14 @@ impl Engine {
 	/// A triage action on conversations ([`MailAction`]): queued in the outbox, then made here in one transaction.
 	/// The UI is told [`SyncEvent::Applied`] with the token (or `Changed` without one) whatever came of it, so a row
 	/// it took out at once is read again.
-	pub fn mail_action(&mut self, conversations: &[i64], action: &MailAction, token: Option<String>) -> Outcome<()> {
-		let result = self.make_mail_action(conversations, action, token.as_deref());
+	pub fn mail_action(
+		&mut self,
+		conversations: &[i64],
+		action: &MailAction,
+		token: Option<String>,
+		confirmed: Option<&[String]>,
+	) -> Outcome<()> {
+		let result = self.make_mail_action(conversations, action, token.as_deref(), confirmed);
 		let counted = self.count_waiting();
 		(self.notify)(match token {
 			Some(token) => SyncEvent::Applied(token),
@@ -1590,7 +1761,19 @@ impl Engine {
 		result.and(counted)
 	}
 
-	fn make_mail_action(&mut self, conversations: &[i64], action: &MailAction, token: Option<&str>) -> Outcome<()> {
+	/// A triage action on the conversation `message_id` is in now ([`SyncCommand::MessageAction`]).
+	fn message_action(&mut self, message_id: &str, action: &MailAction) -> Outcome<()> {
+		let Some(conversation) = self.store.conversation_of_message(message_id)? else { return Ok(()) };
+		self.mail_action(&[conversation], action, None, None)
+	}
+
+	fn make_mail_action(
+		&mut self,
+		conversations: &[i64],
+		action: &MailAction,
+		token: Option<&str>,
+		confirmed: Option<&[String]>,
+	) -> Outcome<()> {
 		// Also before connecting: the token's scopes already say so (a command from the cached view).
 		if self.status.read_only || (self.client.is_some() && !self.can_organize) {
 			self.tell(mail_notice("read_only", ""));
@@ -1599,7 +1782,17 @@ impl Engine {
 		let now = now();
 		// The demo and the smoke run have no server: the change is only made here.
 		let queue = !self.config.offline;
-		let touched = self.store.conversation_messages(conversations, action.whole_thread())?;
+		let mut touched = self.store.conversation_messages(conversations, action.whole_thread())?;
+		if let Some(confirmed) = confirmed {
+			touched.retain(|message| confirmed.contains(&message.id));
+		} else if *action == MailAction::DeleteForever {
+			// Asked about what the conversation held then: without that, nothing is deleted for good.
+			return Ok(());
+		}
+		// What the cache is about to show and the outbox does not hold yet, noted in the cache's own transaction: a
+		// stop between the two writes leaves the note, and the next start reads those messages from the server.
+		let note: Vec<String> =
+			if queue { touched.iter().map(|message| message.id.clone()).collect() } else { Vec::new() };
 		let mut undo = MailUndo {
 			token: token.unwrap_or_default().to_string(),
 			kind: MAIL_SEEN,
@@ -1627,7 +1820,7 @@ impl Engine {
 				undo.changes =
 					chosen.iter().map(|message| (message.id.clone(), json!(message.read), json!(read))).collect();
 				let flags: Vec<_> = chosen.iter().map(|message| (message.key, Some(*read), None)).collect();
-				self.store.set_flags_local(&flags)?;
+				self.store.set_flags_local(&flags, &note)?;
 				if queue {
 					self.queue_or_put_back(MAIL_SEEN, &undo.changes, now)?;
 				}
@@ -1654,7 +1847,7 @@ impl Engine {
 				undo.changes =
 					chosen.iter().map(|message| (message.id.clone(), json!(message.starred), json!(star))).collect();
 				let flags: Vec<_> = chosen.iter().map(|message| (message.key, None, Some(*star))).collect();
-				self.store.set_flags_local(&flags)?;
+				self.store.set_flags_local(&flags, &note)?;
 				if queue {
 					self.queue_or_put_back(MAIL_FLAGGED, &undo.changes, now)?;
 				}
@@ -1668,7 +1861,7 @@ impl Engine {
 				} else if moves.is_empty() && elsewhere {
 					self.tell(mail_notice("no_folder", ""));
 				}
-				self.store.move_local(&moves)?;
+				self.store.move_local(&moves, &note)?;
 				if queue {
 					self.queue_or_put_back(MAIL_MOVE, &undo.changes, now)?;
 				}
@@ -1694,16 +1887,23 @@ impl Engine {
 				}
 				// Taken out here first, then every deletion queued at once: none can go out without what Undo
 				// needs, and when queueing fails nothing is deleted and the messages come back.
-				let snapshot = self.store.remove_local(&keys)?;
+				let snapshot = self.store.remove_local(&keys, &note)?;
+				#[cfg(test)]
+				if self.stop_after_cache {
+					return Ok(());
+				}
 				// Its grace counts from the moment it is queued, not from when the action began.
 				let queued_at = self::now();
 				if queue && let Err(error) = self.outbox.queue_destroys(&destroys, queued_at, queued_at + DESTROY_GRACE)
 				{
 					if self.store.restore_local(&snapshot).is_err() {
 						self.note_refetch(destroys.into_iter().map(|(id, _, _)| id))?;
+					} else {
+						self.queued();
 					}
 					return Err(error.into());
 				}
+				self.queued();
 				// Where it was and where it is deleted from: an Undo moves it back when they differ.
 				undo.changes = destroys.into_iter().map(|(id, trash, from)| (id, from, trash)).collect();
 				undo.snapshot = snapshot;
@@ -1722,7 +1922,14 @@ impl Engine {
 	/// holds a change the cache could not take (a sync keeps a waiting change's field as the cache has it); when
 	/// queueing fails, the cache is set back.
 	fn queue_or_put_back(&mut self, kind: &str, changes: &[(String, Value, Value)], now: i64) -> Outcome<()> {
-		let Err(error) = self.outbox.queue_field(kind, &field_changes(changes), now) else { return Ok(()) };
+		#[cfg(test)]
+		if self.stop_after_cache {
+			return Ok(());
+		}
+		let Err(error) = self.outbox.queue_field(kind, &field_changes(changes), now) else {
+			self.queued();
+			return Ok(());
+		};
 		let mut flags = Vec::new();
 		let mut moves = Vec::new();
 		for (id, before, _) in changes {
@@ -1737,9 +1944,19 @@ impl Engine {
 				}
 			}
 		}
-		self.store.set_flags_local(&flags)?;
-		self.store.move_local(&moves)?;
+		self.store.set_flags_local(&flags, &[])?;
+		self.store.move_local(&moves, &[])?;
+		// Set back as the server has it: nothing is left to read again.
+		self.queued();
 		Err(error.into())
+	}
+
+	/// The outbox holds what the cache shows (or the cache was set back): the cache's note of unqueued changes goes.
+	/// When it cannot, the next start only reads those messages again.
+	fn queued(&mut self) {
+		if let Err(error) = self.store.clear_sync_values(UNQUEUED) {
+			eprintln!("kite-sync: the note of unqueued changes stayed: {error}");
+		}
 	}
 
 	/// Undoes the triage action made with `token`. A deletion for good that has not gone out comes back whole; one
@@ -1785,14 +2002,24 @@ impl Engine {
 					None => done += 1,
 				}
 			}
+			// The outbox goes first here: noted before, so a stop before the messages are back here still reads them
+			// from the server, which keeps them now; the note goes in the transaction that puts them back.
+			if queue {
+				self.store.note_unqueued(&back.iter().cloned().collect::<Vec<_>>())?;
+			}
 			// The deletions and their moves to Trash are taken back together, or not at all.
 			self.outbox.take_back_destroys(&cancelled.iter().collect::<Vec<_>>(), &moves_back, now())?;
 			let undo = self.undo.remove(position).expect("position");
+			#[cfg(test)]
+			if self.stop_after_cache {
+				return Ok(());
+			}
 			if let Err(error) = self.store.restore_local(&undo.snapshot.only(&back)) {
 				// Its deletion is cancelled, so the server still has it: it is read back from there.
 				self.note_refetch(back)?;
 				return Err(error.into());
 			}
+			self.queued();
 			if done > 0 {
 				self.tell(mail_notice("no_undo", ""));
 			} else if maybe > 0 {
@@ -1831,8 +2058,10 @@ impl Engine {
 			return Ok(());
 		}
 		// The cache first, then the outbox only with what the cache took (set back when queueing fails).
-		self.store.set_flags_local(&flags)?;
-		self.store.move_local(&moves)?;
+		let note: Vec<String> =
+			if queue { taken_back.iter().map(|(id, _, _)| id.clone()).collect() } else { Vec::new() };
+		self.store.set_flags_local(&flags, &note)?;
+		self.store.move_local(&moves, &note)?;
 		if queue {
 			self.queue_or_put_back(kind, &taken_back, now())?;
 		}

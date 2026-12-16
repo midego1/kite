@@ -37,12 +37,26 @@ fn in_inbox(engine: &Engine, thread: &str) -> Option<i64> {
 	conversation(engine, ListKind::Folder(Folder::Inbox), thread)
 }
 
+/// Makes an action as the view does: a deletion for good confirmed for what the conversation holds now.
 fn act(setup: &mut Setup, conversation: i64, action: MailAction, token: &str) {
+	let confirmed = (action == MailAction::DeleteForever).then(|| row_messages(&setup.engine, conversation));
 	setup.engine.handle(SyncCommand::Mail {
 		conversations: vec![conversation],
 		action,
 		token: Some(token.to_string()),
+		confirmed,
 	});
+}
+
+/// The ids of the messages a conversation row holds (its folder's), as the view reads them to ask.
+fn row_messages(engine: &Engine, conversation: i64) -> Vec<String> {
+	engine
+		.store()
+		.conversation_messages(&[conversation], false)
+		.unwrap()
+		.into_iter()
+		.map(|message| message.id)
+		.collect()
 }
 
 fn server_mailbox(setup: &Setup, id: &str) -> Option<String> {
@@ -662,6 +676,7 @@ fn the_demo_triages_here_only_and_undo_works_there_too() {
 		conversations: vec![first],
 		action: MailAction::move_to(Folder::Trash),
 		token: Some("t".into()),
+		confirmed: None,
 	});
 	assert!(!engine.store().conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap().contains(&first));
 	assert!(engine.outbox.is_empty().unwrap(), "nothing to send without a server");
@@ -678,6 +693,7 @@ fn the_demo_triages_here_only_and_undo_works_there_too() {
 		conversations: vec![back],
 		action: MailAction::move_to(Folder::Trash),
 		token: Some("t2".into()),
+		confirmed: None,
 	});
 	let trash = engine.store().conversation_ids(&ListScope::folder(Folder::Trash, None)).unwrap();
 	let trashed = *trash.first().expect("in Trash");
@@ -694,6 +710,7 @@ fn the_demo_triages_here_only_and_undo_works_there_too() {
 		conversations: vec![trashed],
 		action: MailAction::DeleteForever,
 		token: Some("f".into()),
+		confirmed: Some(ids.clone()),
 	});
 	assert_eq!(held(&engine), 0, "deleted here at once");
 	engine.handle(SyncCommand::Undo("f".into()));
@@ -863,6 +880,7 @@ fn a_star_on_two_rows_of_one_thread_stars_each_row() {
 		conversations: vec![inbox_t1, sent_t1],
 		action: MailAction::Star(true),
 		token: Some("s".into()),
+		confirmed: None,
 	});
 	let rows = setup.engine.store().conversations(&[inbox_t1, sent_t1]).unwrap();
 	assert!(rows.iter().all(|row| row.starred), "{rows:?}");

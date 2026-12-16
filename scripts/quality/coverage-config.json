@@ -292,6 +292,7 @@
 		"src/lib/jmap/app-scope-utils.ts",
 		"src/lib/jmap/module-utils.ts",
 		"src/lib/jmap/pointer-utils.ts",
+		"src/lib/jmap/changes-utils.ts",
 		"src/lib/realtime/hub-utils.ts",
 		"src/lib/mailboxes/delete-utils.ts",
 		"src/lib/mailboxes/scope-utils.ts",

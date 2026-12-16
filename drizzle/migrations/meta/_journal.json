@@ -841,6 +841,13 @@
       "when": 1795737600000,
       "tag": "0119_add_drive_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "6",
+      "when": 1795824000000,
+      "tag": "0120_add_mail_changes",
+      "breakpoints": true
     }
   ]
 }

@@ -43,6 +43,8 @@ export type JmapContext = {
 	createdIds: Record<string, JmapId>;
 	/** Absent when no module declares anything for this request. */
 	modules?: JmapModuleSurface;
+	/** The mail state this request's getters answer, read once (`getEmailState`). */
+	requestState?: Promise<string>;
 };
 
 export type JmapMethodHandler = (

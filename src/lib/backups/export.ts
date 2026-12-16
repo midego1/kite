@@ -203,6 +203,12 @@ const INTERNAL_TABLES = [
 	// fetches its calendar again instead of reading changes from before it.
 	"calendar_changes",
 	"calendar_change_state",
+	// The mail change log, its epoch and its pruning floors (migration 0120): derived from messages, attachments,
+	// folders, mailboxes and sharing by triggers, which log the restored rows themselves, and a restore gives the epoch a
+	// new value (`CHANGE_EPOCH_TABLES`), so every JMAP client reads its mail again instead of changes from before it.
+	"mail_changes",
+	"mail_change_state",
+	"mail_change_floors",
 	// Drive's revision counters and their epoch (migration 0119): raised after every Drive write for the users whose
 	// lists it changes, and only meaningful on this install; a restore gives the epoch a new value
 	// (`CHANGE_EPOCH_TABLES`), which every Drive listing's ETag names, so no app keeps a page from before it.

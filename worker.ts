@@ -57,7 +57,12 @@ import { drainDeleteTombstones, runEmbeddingDrainBatches } from "./src/lib/seman
 import { runSemanticBackfillTick } from "./src/lib/semantic/backfill";
 import { runTrashRetention } from "./src/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
-import { pruneMcpToolCallAudit, runDatabasePruning } from "./src/lib/maintenance/pruning";
+import {
+	MAIL_CHANGES_FREQUENT_BUDGET_MS,
+	pruneMailChanges,
+	pruneMcpToolCallAudit,
+	runDatabasePruning,
+} from "./src/lib/maintenance/pruning";
 import { refreshPlannerStatistics } from "./src/lib/maintenance/planner-statistics";
 import { clearMcpOAuthSuccessors } from "./src/lib/mcp/oauth/service";
 import { runOperationalAlerts } from "./src/lib/alerts/run";
@@ -357,6 +362,12 @@ export default {
 			// One audit row per MCP tool call: pruned in bounded batches every five minutes so heavy use cannot outgrow it.
 			ctx.waitUntil(
 				pruneMcpToolCallAudit(env, now).catch((error) => logger.error("mcp.audit_pruning_failed", { error })),
+			);
+			// The mail change log grows with every message write: what expired since is pruned within minutes too.
+			ctx.waitUntil(
+				pruneMailChanges(env, now, undefined, MAIL_CHANGES_FREQUENT_BUDGET_MS).catch((error) =>
+					logger.error("mail.changes_pruning_failed", { error }),
+				),
 			);
 			// MCP over OAuth: a refresh's sealed grace pair is dropped within minutes of its one-minute window.
 			ctx.waitUntil(

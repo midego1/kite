@@ -289,8 +289,29 @@ mod tests {
 			assert!(!reading.contains(&writes), "{writes} needs its write scope");
 		}
 		assert!(!reading.contains(&"mail.save_attachments_to_drive"));
+		// Without mail:organize the mail is read-only (sync sets read_only), so no key that files or flags it is listed.
+		let organizing = [
+			"mail.archive",
+			"mail.delete",
+			"mail.spam",
+			"mail.star",
+			"mail.mark_read",
+			"mail.mark_unread",
+			"mail.move",
+		];
+		for organizes in organizing {
+			assert!(!reading.contains(&organizes), "{organizes} needs mail:organize");
+		}
 		assert!(reading.contains(&"calendar.today") && reading.contains(&"drive.my_drive"), "reading stays");
-		let writing = ids(&[kite_core::oauth::CALENDAR_WRITE_SCOPE, kite_core::drive::api::WRITE_SCOPE]);
+		assert!(reading.contains(&"mail.reply") && reading.contains(&"mail.next"), "reading mail stays");
+		let writing = ids(&[
+			kite_core::oauth::CALENDAR_WRITE_SCOPE,
+			kite_core::drive::api::WRITE_SCOPE,
+			kite_core::oauth::ORGANIZE_SCOPE,
+		]);
 		assert!(writing.contains(&"calendar.new") && writing.contains(&"mail.save_attachments_to_drive"));
+		for organizes in organizing {
+			assert!(writing.contains(&organizes), "{organizes} is listed with mail:organize");
+		}
 	}
 }

@@ -171,22 +171,26 @@ fn log_to_file(forced: bool) {
 			}
 		}
 		// A long run fills the log too: it is looked at once a minute and moved aside past its limit. The thread only
-		// sleeps between looks, and ends with the process.
+		// sleeps between looks, and ends with the process. A log that cannot be moved aside is tried again at the next
+		// look; the failure is said once until a move succeeds, so the log does not fill with the same line.
 		let spawned = std::thread::Builder::new().name("kite-log".into()).spawn(move || {
+			let mut failing = false;
 			loop {
 				std::thread::sleep(kite_core::log_file::CHECK_EVERY);
 				match kite_core::log_file::rotate_if_full(&path, version) {
 					Ok(Some(file)) => {
 						point_stderr_at(&file);
+						failing = false;
 					}
 					Ok(None) => {}
-					// Said once: a log that cannot be moved aside now would only fill with the same line.
 					Err(error) => {
-						eprintln!(
-							"[kite] the log {} could not be moved aside, so it grows this run: {error}",
-							path.display()
-						);
-						return;
+						if !failing {
+							eprintln!(
+								"[kite] the log {} could not be moved aside; trying again in a minute: {error}",
+								path.display()
+							);
+						}
+						failing = true;
 					}
 				}
 			}

@@ -1411,7 +1411,6 @@ impl Shell {
 		cx.notify();
 	}
 
-	/// Whether the sheet over the window is a `V` (a second `?` closes the shortcuts sheet).
 	/// Whether a sheet is over the window.
 	pub fn has_sheet(&self) -> bool {
 		self.sheet.is_some()
@@ -1426,6 +1425,7 @@ impl Shell {
 			.is_none_or(|credentials| credentials.scopes().iter().any(|granted| granted == scope))
 	}
 
+	/// Whether the sheet over the window is a `V` (a second `?` closes the shortcuts sheet).
 	pub fn sheet_is<V: 'static>(&self) -> bool {
 		self.sheet.as_ref().is_some_and(|(sheet, _)| sheet.clone().downcast::<V>().is_ok())
 	}

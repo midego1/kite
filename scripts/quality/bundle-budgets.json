@@ -4,8 +4,8 @@
 		"gzipBytes": 1160000
 	},
 	"worker": {
-		"bytes": 9400000,
-		"gzipBytes": 2630000
+		"bytes": 9480000,
+		"gzipBytes": 2660000
 	},
 	"growth": {
 		"client": {

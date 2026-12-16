@@ -247,6 +247,8 @@ pub struct Draft {
 	pub confirmed: Vec<String>,
 	/// `error` is why a send did not go out (or may not have), not a refused save.
 	pub not_sent: bool,
+	/// A forward's files that were not carried over, by why ([`store::LeftOut::json`]), for the composer to say.
+	pub left_out: Option<String>,
 }
 
 impl Draft {

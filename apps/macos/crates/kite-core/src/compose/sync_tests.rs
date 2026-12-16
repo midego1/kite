@@ -1823,6 +1823,9 @@ fn a_forwards_file_kite_fails_holds_only_its_draft() {
 	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize);
 	let saved = world.drafts.get(&forward.id).unwrap().unwrap();
 	assert!(saved.resolved && saved.server_id.is_some() && saved.error.is_none());
+	// Kept with the draft: a composer opened later (one closed meanwhile) still says so.
+	let kept: Value = serde_json::from_str(saved.left_out.as_deref().unwrap()).unwrap();
+	assert_eq!(kept, json!({ "tooLarge": [], "gone": [], "unreadable": ["plan.pdf"] }));
 	let files = world.drafts.attachments(&forward.id).unwrap();
 	assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["notes.txt"]);
 	assert!(world.notices().contains(&json!({
@@ -1835,7 +1838,8 @@ fn a_forwards_file_kite_fails_holds_only_its_draft() {
 }
 
 /// A forward being sent whose original's file Kite never hands over is given back without that file, saying so,
-/// rather than sent without it unseen; sent again, it goes with the rest.
+/// rather than sent without it unseen, also when another file was carried (which counts a new version); sent again, it
+/// goes with the rest.
 #[test]
 fn a_forward_being_sent_comes_back_without_a_file_kite_kept() {
 	let mut world = World::new("forward-send", true);
@@ -1847,8 +1851,10 @@ fn a_forward_being_sent_comes_back_without_a_file_kite_kept() {
 			"to": [{ "email": "owner@example.com" }],
 			"attachments": [
 				{ "blobId": "att~a1", "name": "plan.pdf", "type": "application/pdf", "size": 4, "disposition": "attachment" },
+				{ "blobId": "att~a2", "name": "notes.txt", "type": "text/plain", "size": 5, "disposition": "attachment" },
 			],
 		}));
+		kite.blobs = vec![("att~a2".into(), b"notes".to_vec())];
 		kite.blob_status = vec![("att~a1".into(), 500)];
 	}
 	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
@@ -1867,6 +1873,9 @@ fn a_forward_being_sent_comes_back_without_a_file_kite_kept() {
 	press_send(&mut world, &forward, &[]);
 	world.wait_out(2);
 	assert_eq!(sent_count(&world), 1, "sent again, it goes without the file");
+	let sent = world.kite.lock().unwrap().sent[0].0.clone();
+	assert_eq!(sent["attachments"].as_array().unwrap().len(), 1);
+	assert_eq!(sent["attachments"][0]["name"], "notes.txt");
 }
 
 /// A forward whose original's file Kite failed to hand over carries it once Kite does.

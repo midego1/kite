@@ -47,7 +47,7 @@ use serde_json::{Map, Value, json};
 use super::attachments::{Attachment, Limits, NewAttachment, megabytes};
 use super::reply::{self, ParentHeaders};
 use super::send::{self, Submitted, Verified};
-use super::store::{Discarded, DraftStore, HeldSends};
+use super::store::{Discarded, DraftStore, HeldSends, LeftOut};
 use super::{Draft, Kind, NAME, SAVE_AFTER_MS, Sending, address_of, parse_list};
 use crate::account::AuthError;
 use crate::http::Request;
@@ -334,27 +334,29 @@ fn run(
 	{
 		return tidy_failed(store, context, action, id, error);
 	}
+	let mut unreadable = Vec::new();
 	if store.get(id)?.is_some_and(|draft| !draft.resolved) {
 		let Some(mut draft) = store.get(id)? else { return Ok(()) };
 		let last_try = action.attempts + 1 >= crate::outbox::MAX_ATTEMPTS;
 		match resolve(store, client, context, &mut draft, last_try)? {
 			Resolving::Done => {}
 			Resolving::Failed(reason) => return file_failed(store, context, action, &draft, &reason),
-			// Left out after its tries: a send waiting for it goes only once the person has seen that.
-			Resolving::LeftOut(names) if draft.sending == Sending::Waiting => {
-				let them = if names.len() == 1 { "it" } else { "them" };
-				let reason =
-					format!("Not carried over, Kite would not hand {them} over: {}. {NOT_SENT}", names.join(", "));
-				return wait_refused(store, context, action, &draft, &reason);
-			}
-			Resolving::LeftOut(_) => {}
+			Resolving::LeftOut(names) => unreadable = names,
 		}
 	}
-	// As written now: resolving may have counted a new Cc.
+	// As written now: resolving may have counted a new Cc, or files carried over.
 	let Some(draft) = store.get(id)? else {
 		context.outbox.drop_actions(&[action])?;
 		return Ok(());
 	};
+	// Left out after their tries: a send waiting for them goes only once the person has seen that (given back as the
+	// draft is now, so the check that it is still that send holds).
+	if !unreadable.is_empty() && draft.sending == Sending::Waiting {
+		let them = if unreadable.len() == 1 { "it" } else { "them" };
+		let reason =
+			format!("Not carried over, Kite would not hand {them} over: {}. {NOT_SENT}", unreadable.join(", "));
+		return wait_refused(store, context, action, &draft, &reason);
+	}
 	match draft.sending {
 		// The app stopped while the request was out: its answer is lost.
 		Sending::Out => {
@@ -836,7 +838,7 @@ fn resolve(
 	}
 	let email = answer.and_then(|answer| answer.list().first());
 	let headers = email.map(ParentHeaders::parse).unwrap_or_default();
-	let mut carried = match email {
+	let carried = match email {
 		Some(email) if forward => {
 			let held: Vec<u64> = store.attachments(&draft.id)?.iter().map(|file| file.size).collect();
 			match carried_files(client, email, &store.limits()?, held, last_try)? {
@@ -849,33 +851,28 @@ fn resolve(
 	let own = reply::own_addresses(context.db)?;
 	let parent = reply::load_parent(context.db, &parent_id)?.map(|(parent, _, _)| parent).unwrap_or_default();
 	let cc = reply::resolve(draft, &parent, &headers, &own);
-	let resolved = store.resolve(
+	// Files the person added meanwhile may take the room (the store measures again, in its write); what is left out is
+	// kept with the draft, so a composer opened later says so too.
+	let resolved = store.resolve_leaving_out(
 		&draft.id,
 		draft.in_reply_to.as_deref(),
 		&draft.references,
 		cc.as_ref().map(|cc| (cc.cc.as_str(), cc.opened.as_str())),
 		&carried.files,
+		carried.left_out,
 	)?;
 	draft.resolved = true;
-	// Files the person added meanwhile took the room (the store measures again, in its write).
-	carried.too_large.extend(resolved.left_out);
 	if let Some(cc) = cc.filter(|_| resolved.cc) {
 		// `opened`: the composer shows it only while it still has that Cc.
 		(context.notify)(SyncEvent::DomainNotice(NAME, json!({ "draft": draft.id, "cc": cc.cc, "opened": cc.opened })));
 	}
-	let Carried { files, too_large, gone, unreadable } = carried;
-	if !files.is_empty() || !too_large.is_empty() || !gone.is_empty() || !unreadable.is_empty() {
-		(context.notify)(SyncEvent::DomainNotice(
-			NAME,
-			json!({
-				"draft": draft.id,
-				"attachments": resolved.carried,
-				"tooLarge": too_large,
-				"gone": gone,
-				"unreadable": unreadable,
-			}),
-		));
+	if resolved.carried > 0 || !resolved.left_out.is_empty() {
+		let mut notice = resolved.left_out.json();
+		notice["draft"] = json!(draft.id);
+		notice["attachments"] = json!(resolved.carried);
+		(context.notify)(SyncEvent::DomainNotice(NAME, notice));
 	}
+	let unreadable = resolved.left_out.unreadable;
 	Ok(if unreadable.is_empty() { Resolving::Done } else { Resolving::LeftOut(unreadable) })
 }
 
@@ -883,12 +880,7 @@ fn resolve(
 #[derive(Default)]
 struct Carried {
 	files: Vec<NewAttachment>,
-	/// Over the attachment limits beside the files the draft holds.
-	too_large: Vec<String>,
-	/// No longer on Kite.
-	gone: Vec<String>,
-	/// Kite would not hand them over, try after try.
-	unreadable: Vec<String>,
+	left_out: LeftOut,
 }
 
 /// The files a forward carries on, as the web does: each of the original's attachments, read from Kite and kept
@@ -912,7 +904,7 @@ fn carried_files(
 		let size = part.get("size").and_then(Value::as_u64).unwrap_or(0);
 		let sizes: Vec<u64> = held.iter().copied().chain(files.iter().map(|file| file.bytes.len() as u64)).collect();
 		if limits.refusal(&sizes, &[size]).is_some() {
-			carried.too_large.push(name);
+			carried.left_out.too_large.push(name);
 			continue;
 		}
 		// Read no further than one file may be: the size Kite listed is not trusted with the memory.
@@ -923,16 +915,16 @@ fn carried_files(
 			Ok(Some(bytes)) => bytes,
 			// Larger than one file may be, whatever Kite listed.
 			Ok(None) => {
-				carried.too_large.push(name);
+				carried.left_out.too_large.push(name);
 				continue;
 			}
 			Err(JmapError::Status(404 | 410, _)) => {
-				carried.gone.push(name);
+				carried.left_out.gone.push(name);
 				continue;
 			}
 			Err(error) => match kite_failed(&error) {
 				Some(_) if last_try => {
-					carried.unreadable.push(name);
+					carried.left_out.unreadable.push(name);
 					continue;
 				}
 				Some(status) => {
@@ -942,7 +934,7 @@ fn carried_files(
 			},
 		};
 		if limits.refusal(&sizes, &[bytes.len() as u64]).is_some() {
-			carried.too_large.push(name);
+			carried.left_out.too_large.push(name);
 			continue;
 		}
 		files.push(NewAttachment {

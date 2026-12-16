@@ -1054,7 +1054,13 @@ impl Composer {
 			pending_send: None,
 			close_when_sent: false,
 			unwritten_body: None,
-			attach_problem: None,
+			// A forward's files not carried over, said again whenever it opens (also when that was settled while no
+			// composer showed it).
+			attach_problem: draft
+				.left_out
+				.as_deref()
+				.and_then(|kept| serde_json::from_str::<serde_json::Value>(kept).ok())
+				.and_then(|kept| left_out_text(&kept)),
 			attaching: 0,
 			close_when_attached: false,
 			files_version: 0,

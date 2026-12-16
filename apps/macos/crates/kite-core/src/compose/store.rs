@@ -13,7 +13,7 @@ use super::{Bounced, Draft, Fields, Identity, Kind, Sending};
 pub type Result<T> = rusqlite::Result<T>;
 
 /// `user_version`. Bump it with a migration once a build has shipped.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS draft (
   id TEXT PRIMARY KEY,
@@ -84,6 +84,10 @@ const ATTACHMENTS: &str = "CREATE TABLE IF NOT EXISTS attachment (
 );
 CREATE INDEX IF NOT EXISTS attachment_draft_idx ON attachment(draft_id, position);";
 
+/// Version 4: the names of a forward's files that were not carried over, by why ([`LeftOut`] as JSON), so a composer
+/// opened later still says so.
+const LEFT_OUT: &str = "ALTER TABLE draft ADD COLUMN left_out TEXT;";
+
 /// Runs the migrations the database still needs, in one transaction that holds the write lock before it reads the
 /// version: the composer and the sync task each open the drafts, and the second must see what the first migrated.
 fn migrate(conn: &Connection) -> Result<()> {
@@ -101,13 +105,16 @@ fn migrate(conn: &Connection) -> Result<()> {
 	if version < 3 {
 		transaction.execute_batch(ATTACHMENTS)?;
 	}
+	if version < 4 {
+		transaction.execute_batch(LEFT_OUT)?;
+	}
 	transaction.pragma_update(None, "user_version", VERSION)?;
 	transaction.commit()
 }
 
 const COLUMNS: &str = "id, mailbox_id, from_addr, to_addr, cc_addr, bcc_addr, subject, html, text, kind, parent_id,
   in_reply_to, refs, resolved, message_id, server_id, revision, saved_revision, open, created_at, updated_at, error,
-  sending, send_at, confirmed, not_sent";
+  sending, send_at, confirmed, not_sent, left_out";
 
 fn draft(row: &rusqlite::Row<'_>) -> Result<Draft> {
 	let refs: String = row.get(12)?;
@@ -139,6 +146,7 @@ fn draft(row: &rusqlite::Row<'_>) -> Result<Draft> {
 		send_at: row.get(23)?,
 		confirmed: serde_json::from_str(&row.get::<_, String>(24)?).unwrap_or_default(),
 		not_sent: row.get(25)?,
+		left_out: row.get(26)?,
 	})
 }
 
@@ -245,8 +253,32 @@ pub struct Resolved {
 	pub cc: bool,
 	/// The forward's files kept with the draft.
 	pub carried: usize,
-	/// The names of the forward's files that did not fit beside the ones the person added meanwhile.
-	pub left_out: Vec<String>,
+	/// The names of the forward's files that were not carried over, by why: those given, and those that did not fit
+	/// beside the ones the person added meanwhile.
+	pub left_out: LeftOut,
+}
+
+/// The names of a forward's files that were not carried over, by why. Kept with the draft (`left_out`, as
+/// [`LeftOut::json`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+	/// Over the attachment limits.
+	pub too_large: Vec<String>,
+	/// No longer on Kite.
+	pub gone: Vec<String>,
+	/// Kite would not hand them over, try after try.
+	pub unreadable: Vec<String>,
+}
+
+impl LeftOut {
+	pub fn is_empty(&self) -> bool {
+		self.too_large.is_empty() && self.gone.is_empty() && self.unreadable.is_empty()
+	}
+
+	/// As the composer reads it, in the notice and from the draft.
+	pub fn json(&self) -> serde_json::Value {
+		serde_json::json!({ "tooLarge": self.too_large, "gone": self.gone, "unreadable": self.unreadable })
+	}
 }
 
 pub struct DraftStore {
@@ -501,17 +533,30 @@ impl DraftStore {
 		cc: Option<(&str, &str)>,
 		files: &[NewAttachment],
 	) -> Result<Resolved> {
+		self.resolve_leaving_out(id, in_reply_to, references, cc, files, LeftOut::default())
+	}
+
+	/// [`DraftStore::resolve`] for a forward that left files out already (`left_out`): kept with the draft in the same
+	/// write, with those that do not fit, so a composer opened later says so.
+	pub fn resolve_leaving_out(
+		&self,
+		id: &str,
+		in_reply_to: Option<&str>,
+		references: &[String],
+		cc: Option<(&str, &str)>,
+		files: &[NewAttachment],
+		mut left_out: LeftOut,
+	) -> Result<Resolved> {
 		let refs = serde_json::to_string(references).unwrap_or_else(|_| "[]".into());
 		let transaction = self.immediate()?;
 		let limits = self.limits()?;
 		let mut sizes = stored_sizes(&transaction, id)?;
-		let mut left_out = Vec::new();
 		let files: Vec<&NewAttachment> = files
 			.iter()
 			.filter(|file| {
 				let size = file.bytes.len() as u64;
 				if limits.refusal(&sizes, &[size]).is_some() {
-					left_out.push(file.name.clone());
+					left_out.too_large.push(file.name.clone());
 					return false;
 				}
 				sizes.push(size);
@@ -523,11 +568,12 @@ impl DraftStore {
 			.optional()?;
 		let applies = matches!((&current, cc), (Some(current), Some((_, opened))) if current == opened);
 		let cc = cc.filter(|_| applies).map(|(new, _)| new);
+		let noted = (!left_out.is_empty()).then(|| left_out.json().to_string());
 		let changed = transaction.execute(
 			"UPDATE draft SET in_reply_to = ?2, refs = ?3, resolved = 1, cc_addr = coalesce(?4, cc_addr),
-			   revision = revision + (?4 IS NOT NULL OR ?5)
+			   revision = revision + (?4 IS NOT NULL OR ?5), left_out = ?6
 			 WHERE id = ?1 AND resolved = 0",
-			params![id, in_reply_to, refs, cc, !files.is_empty()],
+			params![id, in_reply_to, refs, cc, !files.is_empty(), noted],
 		)?;
 		if changed == 1 {
 			insert_files(&transaction, id, &files)?;
@@ -536,7 +582,7 @@ impl DraftStore {
 		Ok(Resolved {
 			cc: applies && changed == 1,
 			carried: if changed == 1 { files.len() } else { 0 },
-			left_out: if changed == 1 { left_out } else { Vec::new() },
+			left_out: if changed == 1 { left_out } else { LeftOut::default() },
 		})
 	}
 
@@ -1497,8 +1543,12 @@ mod tests {
 		);
 		let revision = store.get(&draft.id).unwrap().unwrap().revision;
 		let forwarded = [NewAttachment::file("c.txt", vec![0; 10]), NewAttachment::file("d.txt", vec![0; 10])];
-		let resolved = store.resolve(&draft.id, None, &[], None, &forwarded).unwrap();
-		assert_eq!((resolved.carried, resolved.left_out), (1, vec!["d.txt".to_string()]));
+		let gone = LeftOut { gone: vec!["e.txt".into()], ..LeftOut::default() };
+		let resolved = store.resolve_leaving_out(&draft.id, None, &[], None, &forwarded, gone).unwrap();
+		let left_out = LeftOut { too_large: vec!["d.txt".into()], gone: vec!["e.txt".into()], ..LeftOut::default() };
+		assert_eq!((resolved.carried, &resolved.left_out), (1, &left_out));
+		let kept = store.get(&draft.id).unwrap().unwrap().left_out.expect("kept with the draft");
+		assert_eq!(serde_json::from_str::<serde_json::Value>(&kept).unwrap(), left_out.json());
 		let names: Vec<String> = store.attachments(&draft.id).unwrap().into_iter().map(|file| file.name).collect();
 		assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
 		assert_eq!(store.get(&draft.id).unwrap().unwrap().revision, revision + 1, "the refused attach wrote nothing");

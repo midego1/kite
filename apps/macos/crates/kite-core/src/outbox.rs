@@ -519,6 +519,20 @@ impl Outbox {
 		Ok(())
 	}
 
+	/// Takes back deletions for good not sent yet: drops them and queues their messages' moves back, each
+	/// `(message id, value to go back to, value now)`, all at once or none.
+	pub fn take_back_destroys(&self, destroys: &[&Action], moves: &[(String, Value, Value)], now: i64) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		{
+			let mut delete = transaction.prepare_cached("DELETE FROM action WHERE key = ?1")?;
+			for action in destroys {
+				delete.execute(params![action.key])?;
+			}
+		}
+		Outbox::queue_field_in(&transaction, MAIL_MOVE, moves, now)?;
+		transaction.commit()
+	}
+
 	/// Sets (or, with `None`, clears) the step of these actions, all in one statement.
 	pub fn set_steps(&self, actions: &[&Action], step: Option<&str>) -> Result<()> {
 		let keys = json!(actions.iter().map(|action| action.key).collect::<Vec<_>>()).to_string();

@@ -1087,7 +1087,16 @@ impl MailView {
 		}
 		let done = self.done.remove(position);
 		match self.list.index_of(done.before.key) {
-			Some(index) => self.list.update_row(index, |row| *row = done.before.clone()),
+			// Only the same conversation (its key may have been given to another since): anything else is left to
+			// the engine's change.
+			Some(index) => {
+				let same = self.list.row(index).is_some_and(|row| {
+					row.mailbox_key == done.before.mailbox_key && row.thread_id == done.before.thread_id
+				});
+				if same {
+					self.list.update_row(index, |row| *row = done.before.clone());
+				}
+			}
 			// Put back at once where it was listed; anywhere else the engine's change lists it, if it belongs.
 			None if done.leaves && !self.search.active && triage::lists(&self.scope, &done.before) => {
 				self.list.insert(done.index.unwrap_or(0), done.before.clone());

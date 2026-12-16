@@ -35,9 +35,10 @@ impl MailAction {
 		MailAction::Move(folder.raw().to_string())
 	}
 
-	/// Whether it acts on a conversation's whole thread in its mailbox (read, star) or only the row's folder.
+	/// Whether it acts on a conversation's whole thread in its mailbox (a read mark, taking stars off) or only the
+	/// row's folder (a move, a star, which goes on the newest message there: a row's star is its folder's).
 	pub fn whole_thread(&self) -> bool {
-		matches!(self, MailAction::Read(_) | MailAction::Star(_))
+		matches!(self, MailAction::Read(_) | MailAction::Star(false))
 	}
 }
 
@@ -203,6 +204,7 @@ pub fn leaves(list: &crate::models::ListKind, action: &MailAction) -> bool {
 	match (list, action) {
 		(_, MailAction::DeleteForever) => true,
 		(ListKind::Starred, MailAction::Move(to)) => to == Folder::Spam.raw() || to == Folder::Trash.raw(),
+		(ListKind::Starred, MailAction::Star(false)) => true,
 		(_, MailAction::Move(_)) => true,
 		_ => false,
 	}
@@ -907,6 +909,8 @@ mod tests {
 		assert!(!leaves(&ListKind::Starred, &MailAction::move_to(Folder::Archived)), "still starred");
 		assert!(leaves(&ListKind::Starred, &MailAction::move_to(Folder::Trash)));
 		assert!(leaves(&ListKind::Starred, &MailAction::DeleteForever));
+		assert!(leaves(&ListKind::Starred, &MailAction::Star(false)), "no longer starred");
+		assert!(!leaves(&inbox_list, &MailAction::Star(false)));
 	}
 
 	#[test]

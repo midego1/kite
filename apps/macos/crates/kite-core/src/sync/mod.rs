@@ -112,6 +112,7 @@ pub fn mail_notice(kind: &str, detail: &str) -> Value {
 		"refused" if detail.is_empty() => "Kite did not take a change, so it was put back".to_string(),
 		"refused" => format!("Kite did not take a change, so it was put back: {detail}"),
 		"no_undo" => "This was already done on the server and cannot be undone".to_string(),
+		"maybe_done" => "This may already be done on the server, so it was not undone".to_string(),
 		"no_longer" => "This can no longer be undone".to_string(),
 		"changed_since" => "This changed again since, so it was not undone".to_string(),
 		"no_folder" => "That folder is in another mailbox".to_string(),
@@ -526,6 +527,9 @@ pub struct Engine {
 	undo: VecDeque<MailUndo>,
 	/// Messages whose waiting changes the server refused for good: read again from the server, to show its state.
 	refetch: Vec<String>,
+	/// Unix seconds until which no mail change is sent: the server answered 429 (counted from its answer, and kept
+	/// whatever happens to the waiting changes meanwhile).
+	mail_pause_until: i64,
 	domains: Vec<Domain>,
 	/// When the JMAP session was last read (connect), for [`MODULE_RECHECK`].
 	session_read_at: Option<Instant>,
@@ -577,6 +581,7 @@ impl Engine {
 			search: None,
 			undo: VecDeque::new(),
 			refetch,
+			mail_pause_until: 0,
 			domains,
 			session_read_at: None,
 			status: SyncStatus { first_sync, last_synced, waiting, read_only, ..SyncStatus::default() },
@@ -603,6 +608,8 @@ impl Engine {
 	}
 
 	pub fn run(&mut self, commands: &Receiver<SyncCommand>) {
+		// What is known before connecting (a token without `mail:organize` is read-only), before any command.
+		(self.notify)(SyncEvent::Status(self.status.clone()));
 		while !self.stop {
 			while let Ok(command) = commands.try_recv() {
 				self.handle(command);
@@ -1584,7 +1591,8 @@ impl Engine {
 	}
 
 	fn make_mail_action(&mut self, conversations: &[i64], action: &MailAction, token: Option<&str>) -> Outcome<()> {
-		if self.client.is_some() && !self.can_organize {
+		// Also before connecting: the token's scopes already say so (a command from the cached view).
+		if self.status.read_only || (self.client.is_some() && !self.can_organize) {
 			self.tell(mail_notice("read_only", ""));
 			return Ok(());
 		}
@@ -1627,23 +1635,16 @@ impl Engine {
 			MailAction::Star(star) => {
 				undo.kind = MAIL_FLAGGED;
 				let chosen: Vec<&triage::Touched> = if *star {
-					// The newest message in the row's folder of each conversation that shows no star there (as the
-					// list's star is that folder's: a starred reply in Sent leaves the Inbox row without one).
-					let folders: HashMap<i64, String> =
-						self.store.conversations(conversations)?.into_iter().map(|row| (row.key, row.folder)).collect();
-					let in_row = |message: &&triage::Touched| {
-						folders.get(&message.conversation_key).is_some_and(|folder| *folder == message.folder)
-					};
+					// The newest message in each row's folder (`touched` holds only those for a star) of each row
+					// that shows no star there: a row's star is its folder's, so a starred reply in Sent leaves
+					// the Inbox row without one.
 					let starred: HashSet<i64> = touched
 						.iter()
-						.filter(in_row)
 						.filter(|message| message.starred)
 						.map(|message| message.conversation_key)
 						.collect();
 					let mut newest: HashMap<i64, &triage::Touched> = HashMap::new();
-					for message in
-						touched.iter().filter(in_row).filter(|message| !starred.contains(&message.conversation_key))
-					{
+					for message in touched.iter().filter(|message| !starred.contains(&message.conversation_key)) {
 						newest.insert(message.conversation_key, message);
 					}
 					newest.into_values().collect()
@@ -1694,7 +1695,10 @@ impl Engine {
 				// Taken out here first, then every deletion queued at once: none can go out without what Undo
 				// needs, and when queueing fails nothing is deleted and the messages come back.
 				let snapshot = self.store.remove_local(&keys)?;
-				if queue && let Err(error) = self.outbox.queue_destroys(&destroys, now, now + DESTROY_GRACE) {
+				// Its grace counts from the moment it is queued, not from when the action began.
+				let queued_at = self::now();
+				if queue && let Err(error) = self.outbox.queue_destroys(&destroys, queued_at, queued_at + DESTROY_GRACE)
+				{
 					if self.store.restore_local(&snapshot).is_err() {
 						self.note_refetch(destroys.into_iter().map(|(id, _, _)| id))?;
 					}
@@ -1754,45 +1758,54 @@ impl Engine {
 			self.tell(mail_notice("no_longer", ""));
 			return Ok(());
 		};
-		let undo = self.undo.remove(position).expect("position");
+		// The record stays until what takes the action back is written: when that fails, it can be tried again.
+		let undo = &self.undo[position];
+		let (kind, changes) = (undo.kind, undo.changes.clone());
 		let queue = !self.config.offline;
-		if undo.kind == MAIL_DESTROY {
+		if kind == MAIL_DESTROY {
 			let mut back = HashSet::new();
-			let mut gone_out = 0;
+			let mut cancelled = Vec::new();
 			let mut moves_back = Vec::new();
-			for (id, before, after) in &undo.changes {
+			let (mut done, mut maybe) = (0, 0);
+			for (id, before, after) in &changes {
 				match self.outbox.waiting(MAIL_DESTROY, id)? {
 					Some(action) if action.step.is_none() => {
-						self.outbox.drop_actions(&[&action])?;
 						back.insert(id.clone());
+						cancelled.push(action);
 						if before != after {
 							// Cancels the move to Trash still waiting, or sends it back from Trash.
 							moves_back.push((id.clone(), before.clone(), after.clone()));
 						}
 					}
+					// Sent with no answer yet: it may have gone through.
+					Some(_) => maybe += 1,
 					None if !queue => {
 						back.insert(id.clone());
 					}
-					_ => gone_out += 1,
+					None => done += 1,
 				}
 			}
-			self.outbox.queue_field(MAIL_MOVE, &moves_back, now())?;
+			// The deletions and their moves to Trash are taken back together, or not at all.
+			self.outbox.take_back_destroys(&cancelled.iter().collect::<Vec<_>>(), &moves_back, now())?;
+			let undo = self.undo.remove(position).expect("position");
 			if let Err(error) = self.store.restore_local(&undo.snapshot.only(&back)) {
 				// Its deletion is cancelled, so the server still has it: it is read back from there.
 				self.note_refetch(back)?;
 				return Err(error.into());
 			}
-			if gone_out > 0 {
+			if done > 0 {
 				self.tell(mail_notice("no_undo", ""));
+			} else if maybe > 0 {
+				self.tell(mail_notice("maybe_done", ""));
 			}
 			return Ok(());
 		}
-		let mut changes = Vec::new();
+		let mut taken_back = Vec::new();
 		let mut flags = Vec::new();
 		let mut moves = Vec::new();
-		for (id, before, after) in &undo.changes {
+		for (id, before, after) in &changes {
 			let Some(state) = self.store.message_state(id)? else { continue };
-			let current = match undo.kind {
+			let current = match kind {
 				MAIL_SEEN => json!(state.read),
 				MAIL_FLAGGED => json!(state.starred),
 				_ => json!(self.store.folder_id(state.mailbox_key, &state.folder)?),
@@ -1801,7 +1814,7 @@ impl Engine {
 			if current != *after {
 				continue;
 			}
-			match undo.kind {
+			match kind {
 				MAIL_SEEN => flags.push((state.key, before.as_bool(), None)),
 				MAIL_FLAGGED => flags.push((state.key, None, before.as_bool())),
 				_ => match self.store.list_of_folder(before.as_str().unwrap_or_default())? {
@@ -1809,18 +1822,21 @@ impl Engine {
 					None => continue,
 				},
 			}
-			changes.push((id.clone(), before.clone(), after.clone()));
+			// As an action of its own: from what it is now (`after`) back to `before`.
+			taken_back.push((id.clone(), after.clone(), before.clone()));
 		}
-		if changes.is_empty() {
+		if taken_back.is_empty() {
+			self.undo.remove(position);
 			self.tell(mail_notice("changed_since", ""));
 			return Ok(());
 		}
-		if queue {
-			// Back to `before` from what it is now (`after`).
-			self.outbox.queue_field(undo.kind, &changes, now())?;
-		}
+		// The cache first, then the outbox only with what the cache took (set back when queueing fails).
 		self.store.set_flags_local(&flags)?;
 		self.store.move_local(&moves)?;
+		if queue {
+			self.queue_or_put_back(kind, &taken_back, now())?;
+		}
+		self.undo.remove(position);
 		Ok(())
 	}
 
@@ -1906,6 +1922,9 @@ impl Engine {
 	/// [`crate::outbox::MAX_ATTEMPTS`] the same way.
 	fn flush_outbox(&mut self) -> Outcome<bool> {
 		let now = now();
+		if now < self.mail_pause_until {
+			return Ok(false);
+		}
 		let actions: Vec<Action> = self
 			.outbox
 			.ready("mail", now)?
@@ -1972,6 +1991,7 @@ impl Engine {
 		let answers = match outcome {
 			Ok(answers) => answers,
 			Err(JmapError::Status(429, _)) => {
+				self.mail_pause_until = self::now() + WRITE_PAUSE;
 				self.outbox.postpone(&batch, "the server asked to wait", now, WRITE_PAUSE)?;
 				return Ok(false);
 			}

@@ -517,6 +517,12 @@ fn each_kind_of_failure_does_what_it_should_to_a_waiting_change() {
 	setup.engine.step().unwrap();
 	assert_eq!(first(&setup).attempts, 4);
 	assert!(setup.engine.outbox.ready("mail", super::now()).unwrap().is_empty(), "it waits");
+	// The pause is the engine's: a change replaced meanwhile (due again at once) still waits it out.
+	setup.engine.outbox.make_due().unwrap();
+	let asked = sets(&setup).len();
+	setup.engine.step().unwrap();
+	assert_eq!(sets(&setup).len(), asked, "nothing sent during the pause");
+	setup.engine.mail_pause_until = 0;
 
 	// No connection, a failed lookup, a refused certificate: never left, uncounted, not maybe done.
 	for error in [HttpError::Network("refused".into()), HttpError::Tls("expired".into())] {
@@ -820,4 +826,117 @@ fn a_change_the_cache_cannot_take_is_never_queued() {
 	setup.engine.outbox.execute_for_test("DROP TRIGGER no_queue").unwrap();
 	assert!(setup.engine.outbox.is_empty().unwrap());
 	assert!(in_inbox(&setup.engine, "t1").is_some(), "back in the Inbox");
+}
+
+#[test]
+fn a_token_known_to_be_read_only_changes_nothing_even_before_it_connects() {
+	let mut setup = triage_setup("triage-read-only-early");
+	let config = &setup.engine.config;
+	let reopened = EngineConfig {
+		server: config.server.clone(),
+		session_url: config.session_url.clone(),
+		database: config.database.clone(),
+		outbox: config.outbox.clone(),
+		transport: config.transport.clone(),
+		credentials: Arc::new(Without(&[crate::oauth::ORGANIZE_SCOPE])),
+		poll_interval: config.poll_interval,
+		offline: false,
+		domains: Vec::new(),
+	};
+	let sink = setup.events.clone();
+	setup.engine = Engine::open(reopened, Arc::new(move |event| sink.lock().unwrap().push(event))).unwrap();
+	assert!(setup.engine.status.read_only);
+	// A command the cached view sent before the engine connected.
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
+	assert!(in_inbox(&setup.engine, "t1").is_some(), "the cache is untouched");
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("read_only"));
+}
+
+#[test]
+fn a_star_on_two_rows_of_one_thread_stars_each_row() {
+	let mut setup = triage_setup("triage-star-two-rows");
+	let inbox_t1 = in_inbox(&setup.engine, "t1").unwrap();
+	let sent_t1 = conversation(&setup.engine, ListKind::Folder(Folder::Sent), "t1").unwrap();
+	setup.engine.handle(SyncCommand::Mail {
+		conversations: vec![inbox_t1, sent_t1],
+		action: MailAction::Star(true),
+		token: Some("s".into()),
+	});
+	let rows = setup.engine.store().conversations(&[inbox_t1, sent_t1]).unwrap();
+	assert!(rows.iter().all(|row| row.starred), "{rows:?}");
+	for id in ["e2", "e4"] {
+		assert!(setup.engine.outbox.waiting(crate::outbox::MAIL_FLAGGED, id).unwrap().is_some(), "{id}");
+	}
+}
+
+#[test]
+fn taking_back_a_deletion_from_spam_is_all_or_nothing_and_can_be_tried_again() {
+	let mut setup = triage_setup("triage-forever-undo-atomic");
+	setup.kite.lock().unwrap().add("e8", "t8", "m1~junk", 1_400, true);
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	let t8 = conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t8").unwrap();
+	// The engine does not run in between: the move to Trash and the deletion both still wait.
+	act(&mut setup, t8, MailAction::DeleteForever, "x");
+	setup
+		.engine
+		.outbox
+		.execute_for_test(
+			"CREATE TEMP TRIGGER no_move BEFORE UPDATE ON action WHEN NEW.kind = 'mail.move'
+			 BEGIN SELECT RAISE(ABORT, 'disk'); END;
+			 CREATE TEMP TRIGGER no_move_delete BEFORE DELETE ON action WHEN OLD.kind = 'mail.move'
+			 BEGIN SELECT RAISE(ABORT, 'disk'); END;",
+		)
+		.unwrap();
+	setup.engine.handle(SyncCommand::Undo("x".into()));
+	// The move could not be taken back: the deletion still waits with it, and the Undo is kept.
+	assert!(setup.engine.outbox.waiting(MAIL_DESTROY, "e8").unwrap().is_some(), "not cancelled alone");
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t8").is_none());
+	setup.engine.outbox.execute_for_test("DROP TRIGGER no_move; DROP TRIGGER no_move_delete").unwrap();
+	setup.engine.handle(SyncCommand::Undo("x".into()));
+	assert!(setup.engine.outbox.is_empty().unwrap(), "both taken back");
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t8").is_some(), "back in Spam");
+}
+
+#[test]
+fn undo_of_a_deletion_that_may_have_gone_says_so() {
+	let mut setup = triage_setup("triage-forever-maybe");
+	let t6 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").unwrap();
+	act(&mut setup, t6, MailAction::DeleteForever, "x");
+	// Sent, and the answer lost: it may have gone through.
+	fail_sets(&setup, || Err(HttpError::Timeout("slow".into())));
+	setup.engine.outbox.make_due().unwrap();
+	let _ = setup.engine.step();
+	assert_eq!(
+		setup.engine.outbox.waiting(MAIL_DESTROY, "e6").unwrap().unwrap().step.as_deref(),
+		Some(crate::outbox::SENT)
+	);
+	setup.engine.handle(SyncCommand::Undo("x".into()));
+	assert_eq!(mail_notices(&setup).last().map(String::as_str), Some("maybe_done"));
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").is_none(), "not put back");
+}
+
+#[test]
+fn an_undo_that_cannot_be_queued_is_set_back_and_kept() {
+	let mut setup = triage_setup("triage-undo-kept");
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
+	setup
+		.engine
+		.outbox
+		.execute_for_test(
+			"CREATE TEMP TRIGGER no_queue BEFORE DELETE ON action BEGIN SELECT RAISE(ABORT, 'disk'); END;
+			 CREATE TEMP TRIGGER no_queue_update BEFORE UPDATE ON action BEGIN SELECT RAISE(ABORT, 'disk'); END;",
+		)
+		.unwrap();
+	setup.engine.handle(SyncCommand::Undo("a".into()));
+	// Nothing written to the outbox: the cache is set back, the move still waits, and the Undo is kept.
+	assert!(in_inbox(&setup.engine, "t1").is_none(), "still archived here, as it is queued");
+	assert_eq!(waiting(&setup).len(), 2);
+	setup.engine.outbox.execute_for_test("DROP TRIGGER no_queue; DROP TRIGGER no_queue_update").unwrap();
+	setup.engine.handle(SyncCommand::Undo("a".into()));
+	assert!(setup.engine.outbox.is_empty().unwrap(), "the move and its undo cancel out");
+	assert!(in_inbox(&setup.engine, "t1").is_some());
 }

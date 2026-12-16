@@ -130,7 +130,7 @@ What a failure does to a waiting change:
 - Not through, or maybe done (no connection, a TLS failure, a timeout, a 5xx, a 401 or 408, a `serverFail` or
   `serverUnavailable`): tried again later, never counted. Each change is marked as maybe done before its request
   leaves, and unmarked only when the request certainly did nothing.
-- A 429: waits 30 seconds, not counted.
+- A 429: no mail change is sent for 30 seconds from the answer (also one changed meanwhile), not counted.
 - The whole request refused (any other 4xx, 403 and 404 included, or a method error such as `invalidArguments`):
   each change in it counts, backs off on its own, and is given up after 8 tries.
 - One message refused with `forbidden`, `invalidPatch`, `invalidProperties` or `tooLarge`: given up at once. A
@@ -147,7 +147,9 @@ wait in the outbox, survive a restart, and the list's status says how many wait.
 **Undo** (`⌘Z` in mail, and the toast's Undo) takes back the newest of the last 20 actions: the row shows as it was at
 once, a change that has not gone is dropped, one that went gets the opposite change for the messages that still have
 what it gave them (a message changed since stays, and the toast says so), and a deletion for good comes back whole
-within its 10 seconds (from Spam, moved back there), in the mailbox it was deleted from. The undo list lives as long
+within its 10 seconds (from Spam, moved back there, the deletion and its move taken back together), in the mailbox
+it was deleted from; one sent with its answer lost may have gone through, so it stays, and the toast says so. An
+Undo that cannot be written stays, so it can be tried again. The undo list lives as long
 as the window's engine: what was done from the cache before the first engine started is handed to it in order and
 stays undoable, but when the engine starts again, nothing done before can be undone, and Undo is taken away.
 

@@ -67,14 +67,20 @@ pub fn toggle_beta(cx: &mut App) {
 		eprintln!("[kite] the update channel could not be kept: {error}");
 		if let Some(window) = cx.active_window() {
 			let detail = format!("Kite keeps the updates it had: {}. ({error})", channel_name(channel()));
-			let _ = window.update(cx, |_, window, cx| {
-				drop(window.prompt(
-					gpui::PromptLevel::Warning,
-					"The update channel could not be changed",
-					Some(&detail),
-					&["OK"],
-					cx,
-				));
+			// Once the current update is done: the palette or a key runs a command while its window is being updated.
+			cx.defer(move |cx| {
+				let shown = window.update(cx, |_, window, cx| {
+					drop(window.prompt(
+						gpui::PromptLevel::Warning,
+						"The update channel could not be changed",
+						Some(&detail),
+						&["OK"],
+						cx,
+					));
+				});
+				if shown.is_err() {
+					eprintln!("[kite] the window was gone before the update channel's alert could be shown");
+				}
 			});
 		}
 	}

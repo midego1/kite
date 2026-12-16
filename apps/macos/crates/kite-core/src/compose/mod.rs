@@ -39,7 +39,9 @@ pub const NAME: &str = "compose";
 /// How long after the last change a draft is saved on Kite.
 pub const SAVE_AFTER_MS: i64 = 3_000;
 
-/// The undo-send delay when Kite does not say it (an older Kite): the web's default.
+/// The undo-send delay when Kite does not say it (a Kite from before its app capability described the composer): the
+/// app's own choice, a moment to take a send back. The web's setting starts at no delay, but this is used only when
+/// the person's setting cannot be read.
 pub const DEFAULT_UNDO_SEND_SECONDS: i64 = 5;
 
 /// Where a draft's send stands.

@@ -86,6 +86,11 @@ pub fn send_command(id: &str) -> Value {
 	json!({ "send": id })
 }
 
+/// Signing out waits for the sends held here: every waiting send leaves now, not at the end of its undo delay.
+pub fn send_now_command() -> Value {
+	json!({ "send_now": true })
+}
+
 /// Read what the composer offers again now.
 pub fn refresh() -> Value {
 	json!({ "refresh": true })
@@ -176,6 +181,10 @@ impl DomainSync for ComposeSync {
 			schedule(context.outbox, id, now, now)?;
 		} else if command.get("refresh").is_some() {
 			self.refreshed_at = None;
+		} else if command.get("send_now").is_some() {
+			for id in self.store()?.send_now(now * 1000)? {
+				schedule(context.outbox, &id, now, now)?;
+			}
 		}
 		Ok(())
 	}
@@ -393,8 +402,10 @@ fn submit(
 }
 
 /// After an answer that did not say: looks for the copy handed to the send, and gives the draft back with what that
-/// found. Never sends, and never forgets the draft: neither finding proves the outcome. A check that fails (but for a
-/// sign-in that ended) counts toward [`VERIFY_TRIES`] as one that cannot tell does.
+/// found. Never sends, and never forgets the draft: neither finding proves the outcome. The copy gone gives it back at
+/// once; the copy still there is looked for again (Kite takes it out of Drafts only once its send returned, which for
+/// a connected account can take minutes), as is an answer that cannot tell or a check that fails (but for a sign-in
+/// that ended), up to [`VERIFY_TRIES`] checks of its own: the tries the save used before do not count.
 fn verify(
 	store: &DraftStore,
 	client: &JmapClient,
@@ -402,6 +413,13 @@ fn verify(
 	action: &Action,
 	draft: &Draft,
 ) -> Outcome<()> {
+	let checking = json!({ "checking": true });
+	let action = &if action.payload == checking {
+		action.clone()
+	} else {
+		context.outbox.restart(action, &checking)?;
+		Action { attempts: 0, payload: checking, ..action.clone() }
+	};
 	let last = action.attempts + 1 >= VERIFY_TRIES;
 	let Some(server_id) = draft.server_id.as_deref() else {
 		return send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT);
@@ -420,8 +438,17 @@ fn verify(
 			store.send_gone(&draft.id, send::PROBABLY_SENT)?;
 			given_back(context, action, &draft.id, send::PROBABLY_SENT)
 		}
-		Verified::Still => send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT),
-		Verified::Unknown if last => send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT),
+		Verified::Still | Verified::Unknown if last => {
+			send_failed(store, context, action, &draft.id, send::MAY_NOT_HAVE_BEEN_SENT)
+		}
+		Verified::Still => {
+			context.outbox.refused(
+				&[action],
+				"Kite still has the draft: its send may still be running",
+				context.now,
+			)?;
+			Ok(())
+		}
 		Verified::Unknown => {
 			context.outbox.refused(&[action], "the check after a lost send was not answered", context.now)?;
 			Ok(())

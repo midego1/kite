@@ -125,7 +125,7 @@ impl ComposeFacts {
 		let compose = document.pointer(&format!("/capabilities/{}/compose", KITE_APP.replace('/', "~1")))?;
 		let number = |name: &str| compose.get(name).and_then(Value::as_u64);
 		Some(ComposeFacts {
-			// Missing or not a whole number: the web's default, never no delay at all. An explicit 0 is the person's.
+			// Missing or not a whole number: the app's fallback, never no delay at all. An explicit 0 is the person's.
 			undo_send_seconds: number("undoSendSeconds")
 				.map_or(crate::compose::DEFAULT_UNDO_SEND_SECONDS as u64, |seconds| seconds.min(30))
 				as u32,

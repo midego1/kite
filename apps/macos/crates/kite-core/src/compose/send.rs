@@ -255,6 +255,8 @@ mod tests {
 	fn only_a_request_that_may_have_reached_kite_counts_as_maybe_sent() {
 		assert!(may_have_been_done(&Ok(Vec::new())));
 		assert!(may_have_been_done(&Err(JmapError::Status(502, String::new()))));
+		assert!(may_have_been_done(&Err(JmapError::Status(500, String::new()))), "the first server error");
+		assert!(!may_have_been_done(&Err(JmapError::Status(499, String::new()))));
 		assert!(may_have_been_done(&Err(JmapError::Http(HttpError::Timeout("read".into())))));
 		assert!(may_have_been_done(&Err(JmapError::Protocol("half".into()))));
 		assert!(!may_have_been_done(&Err(JmapError::Http(HttpError::Network("refused".into())))));

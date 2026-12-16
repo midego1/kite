@@ -21,6 +21,7 @@ use gpui::{
 	WindowBounds, WindowOptions, canvas, div, point, prelude::FluentBuilder, px, size,
 };
 use kite_core::account::{AccountRecord, SecretStore, load_accounts, save_accounts};
+use kite_core::compose::store::{DraftStore, HeldSends};
 use kite_core::http::Transport;
 use kite_core::models::{Folder, ListKind};
 use kite_core::signin;
@@ -258,6 +259,58 @@ struct SigningOut {
 	forget: Option<Arc<Forget>>,
 }
 
+/// Sign Out found sends this Mac still holds (waiting for their undo delay or a connection, or out with no answer
+/// yet): signing out deletes `drafts.sqlite`, so it asks first, and waits while they go out or are checked.
+struct HeldAtSignOut {
+	held: HeldSends,
+	/// The drafts held when Sign Out was pressed: one a send gives back meanwhile stops the sign-out, so the person
+	/// sees it.
+	ids: Vec<String>,
+	/// Waiting for them to settle (Send Now, or what is out being checked); false: asking.
+	settling: bool,
+	/// What stopped it, or why the held sends could not be read.
+	note: Option<String>,
+}
+
+/// How often Sign Out looks whether the held sends have settled.
+const HELD_POLL: Duration = Duration::from_secs(1);
+
+/// The sends held in the drafts at `path`.
+fn read_held(path: &std::path::Path) -> Result<HeldSends, String> {
+	DraftStore::open(path).and_then(|store| store.held_sends()).map_err(|error| error.to_string())
+}
+
+/// "1 message", "2 messages".
+fn messages(count: usize) -> String {
+	if count == 1 { "1 message".into() } else { format!("{count} messages") }
+}
+
+/// What Sign Out says about the sends it holds.
+fn held_text(held: &HeldSends, settling: bool) -> String {
+	if settling {
+		return format!(
+			"Waiting for {} to be sent or checked. You are signed out once {}.",
+			messages(held.count()),
+			if held.count() == 1 { "it is" } else { "they are" }
+		);
+	}
+	let mut text = Vec::new();
+	if !held.waiting.is_empty() {
+		let it = if held.waiting.len() == 1 { "it" } else { "them" };
+		text.push(format!(
+			"{} not sent yet. Signing out deletes what this Mac holds: send {it} now, or discard {it}.",
+			messages(held.waiting.len())
+		));
+	}
+	if !held.unsettled.is_empty() {
+		text.push(format!(
+			"{} may have gone out, and Kite is checking. Signing out waits for the answer.",
+			messages(held.unsettled.len())
+		));
+	}
+	text.join(" ")
+}
+
 /// The most notification answers kept for an engine that does not run yet.
 const EARLY_ANSWERS: usize = 32;
 
@@ -274,6 +327,10 @@ pub struct Shell {
 	restart: Option<Task<()>>,
 	/// Signing out: no sign-in is offered until it is done, so it never deletes what a new sign-in wrote.
 	signing_out: Option<SigningOut>,
+	/// Sign Out waiting on sends this Mac still holds.
+	held: Option<HeldAtSignOut>,
+	/// Reads the held sends for Sign Out.
+	held_check: Option<Task<()>>,
 	cleanup: Option<Task<()>>,
 	pub(crate) sign_in: Option<Entity<SignInView>>,
 	_sign_in_events: Option<gpui::Subscription>,
@@ -351,6 +408,8 @@ impl Shell {
 			resuming: None,
 			restart: None,
 			signing_out: None,
+			held: None,
+			held_check: None,
 			cleanup: None,
 			sign_in: None,
 			_sign_in_events: None,
@@ -792,9 +851,147 @@ impl Shell {
 		}));
 	}
 
+	/// Signs out, once no send is held on this Mac: one waiting (for its undo delay or a connection) would be deleted
+	/// with the drafts, and one out would never be checked. With any, the window asks first ([`HeldAtSignOut`]).
+	pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.signing_out.is_some() || self.held.is_some() {
+			return;
+		}
+		let Some(running) = self.running.as_ref() else { return };
+		let path = running.account.directory.join("drafts.sqlite");
+		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
+			let held = cx.background_executor().spawn(async move { read_held(&path) }).await;
+			this.update_in(cx, |shell, window, cx| match held {
+				Ok(held) if held.is_empty() => shell.sign_out_now(window, cx),
+				Ok(held) => {
+					let ids = held.waiting.iter().chain(&held.unsettled).cloned().collect();
+					shell.held = Some(HeldAtSignOut { held, ids, settling: false, note: None });
+					cx.notify();
+				}
+				Err(error) => {
+					let note = format!("The messages waiting to be sent could not be read: {error}.");
+					let held = HeldSends::default();
+					shell.held = Some(HeldAtSignOut { held, ids: Vec::new(), settling: false, note: Some(note) });
+					cx.notify();
+				}
+			})
+			.ok();
+		}));
+	}
+
+	/// Send Now: the held sends leave at once; signing out follows once they settled.
+	fn send_held_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if let Some(running) = &self.running {
+			let command = kite_core::compose::sync::send_now_command();
+			running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		}
+		self.settle_held(window, cx);
+	}
+
+	/// Discard: the waiting sends are taken back (deleted with the drafts); one already out is still checked first.
+	fn discard_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(running) = self.running.as_ref() else { return };
+		let path = running.account.directory.join("drafts.sqlite");
+		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
+			let dropped = cx
+				.background_executor()
+				.spawn(async move {
+					DraftStore::open(&path)
+						.and_then(|store| store.drop_waiting_sends())
+						.map_err(|error| error.to_string())
+				})
+				.await;
+			this.update_in(cx, |shell, window, cx| match dropped {
+				Ok(_) => shell.settle_held(window, cx),
+				Err(error) => {
+					if let Some(held) = &mut shell.held {
+						held.note = Some(format!("The messages could not be discarded: {error}."));
+					}
+					cx.notify();
+				}
+			})
+			.ok();
+		}));
+	}
+
+	/// Waits until no send is held, then signs out; a send given back meanwhile stops it, and its window says why.
+	fn settle_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(held) = &mut self.held else { return };
+		held.settling = true;
+		held.note = None;
+		let Some(running) = self.running.as_ref() else { return };
+		let path = running.account.directory.join("drafts.sqlite");
+		let ids = held.ids.clone();
+		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
+			loop {
+				let (path, ids) = (path.clone(), ids.clone());
+				let read = cx
+					.background_executor()
+					.spawn(async move {
+						let store = DraftStore::open(&path).map_err(|error| error.to_string())?;
+						let held = store.held_sends().map_err(|error| error.to_string())?;
+						let back = store.given_back(&ids).map_err(|error| error.to_string())?;
+						Ok::<_, String>((held, back))
+					})
+					.await;
+				let done = this
+					.update_in(cx, |shell, window, cx| {
+						let Some(state) = &mut shell.held else { return true };
+						match read {
+							Ok((_, back)) if back > 0 => {
+								state.settling = false;
+								state.held = HeldSends::default();
+								state.note = Some(format!(
+									"{} came back without being sent, so you are still signed in. Its window says why.",
+									messages(back)
+								));
+							}
+							Ok((held, _)) if held.is_empty() => {
+								shell.held = None;
+								shell.sign_out_now(window, cx);
+								return true;
+							}
+							Ok((held, _)) => {
+								state.held = held;
+								cx.notify();
+								return false;
+							}
+							Err(error) => {
+								state.settling = false;
+								state.note =
+									Some(format!("The messages waiting to be sent could not be read: {error}."));
+							}
+						}
+						cx.notify();
+						true
+					})
+					.unwrap_or(true);
+				if done {
+					return;
+				}
+				cx.background_executor().timer(HELD_POLL).await;
+			}
+		}));
+		cx.notify();
+	}
+
+	/// Leaves the held sends as they are, signed in.
+	fn cancel_sign_out(&mut self, cx: &mut Context<Self>) {
+		self.held = None;
+		self.held_check = None;
+		cx.notify();
+	}
+
+	/// Signs out after reading the drafts could not be done: what this Mac holds is deleted.
+	fn sign_out_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.held = None;
+		self.held_check = None;
+		self.sign_out_now(window, cx);
+	}
+
 	/// Signs out: the engine stops, then the account leaves the list and its sign-in and local data are deleted. The
 	/// sign-in screen comes once that is done; until then (and when a step fails) the window says so.
-	pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+	fn sign_out_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		if self.signing_out.is_some() {
 			return;
 		}
@@ -1342,6 +1539,85 @@ impl Shell {
 		cx.notify();
 	}
 
+	/// Sign Out's question about the sends this Mac holds, or its wait for them.
+	fn held_sheet(&self, state: &HeldAtSignOut, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+		let p = &theme.palette;
+		let mut sheet = kit::sheet(theme, Depth::Float)
+			.id("held-sends")
+			.role(Role::AlertDialog)
+			.aria_label("Messages not sent yet")
+			.w(px(420.))
+			.p(px(28.))
+			.flex()
+			.flex_col()
+			.gap(px(14.))
+			.child(
+				div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(p.ink).child("Messages not sent yet"),
+			);
+		if !state.held.is_empty() {
+			sheet = sheet.child(
+				div()
+					.id("held-sends-status")
+					.role(Role::Status)
+					.text_size(px(13.))
+					.text_color(p.ink_2)
+					.child(SharedString::from(held_text(&state.held, state.settling))),
+			);
+		}
+		if let Some(note) = &state.note {
+			sheet = sheet.child(
+				div()
+					.id("held-sends-note")
+					.role(Role::Alert)
+					.text_size(px(13.))
+					.text_color(p.warn)
+					.child(SharedString::from(note.clone())),
+			);
+		}
+		let unreadable = state.held.is_empty() && state.ids.is_empty() && state.note.is_some();
+		let mut buttons = div().flex().justify_end().gap(px(8.)).child(
+			kit::glass_button(
+				theme,
+				"held-cancel",
+				if state.held.is_empty() { "OK" } else { "Cancel" },
+				ButtonKind::Plain,
+			)
+			.on_click(cx.listener(|shell, _, _, cx| shell.cancel_sign_out(cx))),
+		);
+		if unreadable {
+			buttons = buttons.child(
+				kit::glass_button(theme, "held-sign-out", "Sign Out Anyway", ButtonKind::Primary)
+					.on_click(cx.listener(|shell, _, window, cx| shell.sign_out_anyway(window, cx))),
+			);
+		} else if !state.settling && !state.held.waiting.is_empty() {
+			buttons = buttons
+				.child(
+					kit::glass_button(theme, "held-discard", "Discard and Sign Out", ButtonKind::Plain)
+						.on_click(cx.listener(|shell, _, window, cx| shell.discard_held(window, cx))),
+				)
+				.child(
+					kit::glass_button(theme, "held-send", "Send Now", ButtonKind::Primary)
+						.on_click(cx.listener(|shell, _, window, cx| shell.send_held_now(window, cx))),
+				);
+		} else if !state.settling && !state.held.is_empty() {
+			buttons = buttons.child(
+				kit::glass_button(theme, "held-wait", "Sign Out When Checked", ButtonKind::Primary)
+					.on_click(cx.listener(|shell, _, window, cx| shell.settle_held(window, cx))),
+			);
+		}
+		div()
+			.id("held-sends-scrim")
+			.absolute()
+			.inset_0()
+			.flex()
+			.justify_center()
+			.items_center()
+			.bg(p.scrim)
+			.occlude()
+			.child(sheet.child(buttons))
+			.into_any_element()
+	}
+
 	/// "Signing out…", or why it did not finish with Try again.
 	fn signing_out_sheet(&self, state: &SigningOut, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
 		let p = &theme.palette;
@@ -1465,6 +1741,9 @@ impl Render for Shell {
 						.child(palette),
 				)
 			})
+			.when_some(self.held.as_ref().map(|state| self.held_sheet(state, &theme, cx)), |root, sheet| {
+				root.child(sheet)
+			})
 			.when_some(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()), |root, sheet| {
 				root.child(
 					div()
@@ -1505,5 +1784,52 @@ impl Render for Shell {
 				.absolute()
 				.size_0(),
 			)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A send queued in the drafts (its window already closed as if sent) is found before Sign Out deletes them, so
+	/// it is never dropped unasked; so is one out with no answer yet.
+	#[test]
+	fn sign_out_finds_a_queued_send_before_deleting_the_drafts() {
+		let directory = std::env::temp_dir().join(format!("kite-sign-out-{}", kite_core::compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		assert!(read_held(&path).unwrap().is_empty(), "nothing held: Sign Out goes ahead");
+		let store = DraftStore::open(&path).unwrap();
+		let draft = kite_core::compose::Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		assert!(store.queue_send(&draft.id, i64::MAX, &[]).unwrap());
+		let held = read_held(&path).unwrap();
+		assert_eq!(held.waiting, std::slice::from_ref(&draft.id));
+		assert_eq!(
+			held_text(&held, false),
+			"1 message not sent yet. Signing out deletes what this Mac holds: send it now, or discard it."
+		);
+		store.set_sending(&draft.id, kite_core::compose::Sending::Unknown).unwrap();
+		let held = read_held(&path).unwrap();
+		assert_eq!(held.unsettled.len(), 1, "out: still to be checked");
+		assert_eq!(
+			held_text(&held, false),
+			"1 message may have gone out, and Kite is checking. Signing out waits for the answer."
+		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	#[test]
+	fn sign_out_counts_what_it_waits_for() {
+		let held = HeldSends { waiting: vec!["a".into(), "b".into()], unsettled: vec!["c".into()] };
+		assert_eq!(
+			held_text(&held, false),
+			"2 messages not sent yet. Signing out deletes what this Mac holds: send them now, or discard them. \
+			 1 message may have gone out, and Kite is checking. Signing out waits for the answer."
+		);
+		assert_eq!(
+			held_text(&held, true),
+			"Waiting for 3 messages to be sent or checked. You are signed out once they are."
+		);
 	}
 }

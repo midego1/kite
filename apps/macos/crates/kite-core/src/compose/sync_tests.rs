@@ -1119,8 +1119,9 @@ fn a_lost_answer_after_the_send_is_settled_by_looking_not_by_sending_again() {
 	assert_eq!(sent_count(&world), 2, "sent again only because the person sent it again");
 }
 
-/// A send lost on its way (it may have arrived, but did not): the draft is still in Drafts, so it was not sent. It is
-/// not sent again by itself: the person gets it back with why, and decides.
+/// A send lost on its way (it may have arrived, but did not): the draft stays in Drafts, so it was most likely not
+/// sent. It is looked for a few times (Kite may still be sending it), then the person gets it back with why, and
+/// decides; it is not sent again by itself.
 #[test]
 fn a_send_lost_on_its_way_comes_back_to_the_person() {
 	let mut world = World::new("lost-way", true);
@@ -1128,12 +1129,23 @@ fn a_send_lost_on_its_way_comes_back_to_the_person() {
 	world.type_text(&draft, "Maybe");
 	press_send(&mut world, &draft, &[]);
 	world.settle();
-	world.now += 10;
+	// The action used tries before (refusals of earlier saves): the checks do not inherit them.
+	for _ in 0..VERIFY_TRIES - 1 {
+		let action = world.outbox.waiting(SAVE, &draft.id).unwrap().unwrap();
+		world.outbox.refused(&[&action], "an earlier refusal", world.now).unwrap();
+	}
+	// Past their backoff, not yet at the next reading of the offers.
+	world.now += 100;
 	world.kite.lock().unwrap().drop_request = true;
 	assert!(world.step().is_err());
 	world.now += VERIFY_AFTER;
 	world.settle();
+	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().sending, crate::compose::Sending::Unknown, "looked again");
+	world.wait_out(VERIFY_TRIES as usize);
 	assert_eq!(sent_count(&world), 0);
+	let requests = world.kite.lock().unwrap().requests.clone();
+	let checks = requests.iter().filter(|request| request["methodCalls"][0][0] == "Email/get").count();
+	assert_eq!(checks, VERIFY_TRIES as usize, "checks of its own, whatever the save used before");
 	let back = world.drafts.get(&draft.id).unwrap().unwrap();
 	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
 	assert_eq!(back.error.as_deref(), Some(send::MAY_NOT_HAVE_BEEN_SENT));
@@ -1144,6 +1156,41 @@ fn a_send_lost_on_its_way_comes_back_to_the_person() {
 	world.now += 60;
 	world.settle();
 	assert_eq!(sent_count(&world), 0, "nothing goes out by itself");
+}
+
+/// Kite takes a sent draft out of Drafts only once its send returned (minutes for a connected account): a copy still
+/// there at the first check and gone at the next is most likely sent, not given back as unsent.
+#[test]
+fn a_copy_that_leaves_drafts_after_the_first_check_was_most_likely_sent() {
+	let mut world = World::new("slow-send", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Slow");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	world.now += 10;
+	world.kite.lock().unwrap().drop_request = true;
+	assert!(world.step().is_err());
+	world.now += VERIFY_AFTER;
+	world.settle();
+	assert!(world.notices().iter().all(|notice| notice.get("reopen").is_none()), "not given back at the first check");
+	world.kite.lock().unwrap().copies.clear();
+	world.wait_out(2);
+	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().error.as_deref(), Some(send::PROBABLY_SENT));
+}
+
+/// Signing out asks for the held sends to go now: a waiting send leaves at once, not at the end of its delay.
+#[test]
+fn send_now_sends_a_waiting_send_before_its_time() {
+	let mut world = World::new("send-now", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "Before signing out");
+	press_send(&mut world, &draft, &[]);
+	world.settle();
+	assert_eq!(sent_count(&world), 0);
+	world.tell(send_now_command());
+	world.settle();
+	assert_eq!(sent_count(&world), 1, "sent before the undo delay was over");
+	assert!(world.drafts.held_sends().unwrap().is_empty());
 }
 
 /// The app stopped while a send was out: at the next start the send is checked, not made again.

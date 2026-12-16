@@ -123,6 +123,24 @@ fn draft(row: &rusqlite::Row<'_>) -> Result<Draft> {
 	})
 }
 
+/// The sends this Mac still holds: drafts waiting for their time (or a connection), and sends whose outcome is not
+/// known yet (out, or being checked). Signing out deletes the drafts, so it asks about these first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldSends {
+	pub waiting: Vec<String>,
+	pub unsettled: Vec<String>,
+}
+
+impl HeldSends {
+	pub fn is_empty(&self) -> bool {
+		self.waiting.is_empty() && self.unsettled.is_empty()
+	}
+
+	pub fn count(&self) -> usize {
+		self.waiting.len() + self.unsettled.len()
+	}
+}
+
 /// A draft the person deleted, whose copies on Kite are still to be destroyed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discarded {
@@ -537,6 +555,50 @@ impl DraftStore {
 		Ok(())
 	}
 
+	/// The sends not settled yet ([`HeldSends`]).
+	pub fn held_sends(&self) -> Result<HeldSends> {
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT id, sending FROM draft WHERE sending <> 0 AND discarded = 0 ORDER BY updated_at")?;
+		let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, Sending::from_raw(row.get(1)?))))?;
+		let mut held = HeldSends::default();
+		for row in rows {
+			let (id, sending) = row?;
+			if sending == Sending::Waiting { held.waiting.push(id) } else { held.unsettled.push(id) }
+		}
+		Ok(held)
+	}
+
+	/// Send Now (before signing out): every waiting send leaves now instead of at the end of its undo delay. Answers
+	/// the drafts moved. A send whose time the task already read finds its claim refused and reads it again.
+	pub fn send_now(&self, now_ms: i64) -> Result<Vec<String>> {
+		let mut statement = self.conn.prepare_cached(
+			"UPDATE draft SET send_at = ?1 WHERE sending = 1 AND (send_at IS NULL OR send_at > ?1) RETURNING id",
+		)?;
+		let rows = statement.query_map(params![now_ms], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// Signing out without sending: every waiting send is taken back, as Undo does, so nothing leaves once the
+	/// account is gone. A send already out is not: its outcome is still to be checked. Answers how many were taken.
+	pub fn drop_waiting_sends(&self) -> Result<usize> {
+		self.conn.execute("UPDATE draft SET sending = 0, send_at = NULL WHERE sending = 1", [])
+	}
+
+	/// How many of `ids` a send gave back (kept here, opened again with why).
+	pub fn given_back(&self, ids: &[String]) -> Result<usize> {
+		let mut count = 0;
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT 1 FROM draft WHERE id = ?1 AND discarded = 0 AND sending = 0 AND not_sent = 1")?;
+		for id in ids {
+			if statement.exists(params![id])? {
+				count += 1;
+			}
+		}
+		Ok(count)
+	}
+
 	/// The addresses the user may send as, as Kite last listed them.
 	pub fn identities(&self) -> Result<Vec<Identity>> {
 		let mut statement =
@@ -862,6 +924,37 @@ mod tests {
 		assert_eq!(back.error.as_deref(), Some("Kite may not have sent this message."));
 		assert!(store.queue_send(&draft.id, 11_000, &[]).unwrap());
 		assert!(!store.get(&draft.id).unwrap().unwrap().not_sent, "sent again: no longer given back");
+	}
+
+	/// Signing out reads the sends this Mac still holds: a queued send is never among the drafts deleted unasked. Send
+	/// Now moves a waiting send's time to now; dropping them takes back only those waiting, and a send that came back
+	/// is told apart.
+	#[test]
+	fn held_sends_are_known_before_signing_out() {
+		let store = DraftStore::memory().unwrap();
+		assert!(store.held_sends().unwrap().is_empty());
+		let mut ids = Vec::new();
+		for text in ["One", "Two", "Three"] {
+			let draft = Draft::new("m1", "owner@example.com", 1);
+			store.insert(&draft, None).unwrap();
+			let draft = written(&store, &draft, text, 2);
+			store.saved(&draft.id, draft.revision, &format!("srv-{text}"), &[]).unwrap();
+			assert!(store.queue_send(&draft.id, 9_000, &[]).unwrap());
+			ids.push(draft.id);
+		}
+		store.set_sending(&ids[1], Sending::Out).unwrap();
+		store.set_sending(&ids[2], Sending::Unknown).unwrap();
+		let held = store.held_sends().unwrap();
+		assert_eq!((held.waiting.as_slice(), held.unsettled.len(), held.count()), (&ids[..1], 2, 3));
+		assert_eq!(store.send_now(5_000).unwrap(), &ids[..1]);
+		assert_eq!(store.get(&ids[0]).unwrap().unwrap().send_at, Some(5_000));
+		assert!(store.send_now(8_000).unwrap().is_empty(), "never later than it was");
+		assert_eq!(store.drop_waiting_sends().unwrap(), 1);
+		let held = store.held_sends().unwrap();
+		assert!(held.waiting.is_empty() && held.unsettled.len() == 2, "a send out is still to be checked");
+		assert_eq!(store.given_back(&ids).unwrap(), 0, "taken back by the person is not given back");
+		store.send_failed(&ids[2], "Kite may not have sent this message.").unwrap();
+		assert_eq!(store.given_back(&ids).unwrap(), 1);
 	}
 
 	/// A send held with a later version than the one Kite holds (Undo, a change, Send again before it was saved) is not

@@ -33,6 +33,7 @@ mod list_source;
 mod mail;
 mod mail_attachments;
 mod modules;
+mod new_mail;
 mod palette;
 mod shell;
 mod signin_view;
@@ -83,6 +84,7 @@ fn main() {
 			launch_kind: options.launch_kind.clone(),
 		});
 		commands::install(cx);
+		new_mail::install(cx);
 		text_field::bind_keys(cx);
 		composer::bind_keys(cx);
 		let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);

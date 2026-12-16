@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { bundleModules, root } from "./support/modules-bundle.mjs";
@@ -407,6 +408,178 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 	}
 });
 
+/** The only searches the display-name check may plan on contacts (migrations 0121 and 0122). */
+const PLANNED = [
+	"SEARCH contacts USING INDEX contacts_trusted_name_key_idx (user_id=? AND <expr>=?)",
+	"SEARCH contacts USING INDEX contacts_trusted_keyed_name_idx (user_id=? AND name_key=?)",
+	"SEARCH contacts USING INDEX contacts_trusted_unkeyed_name_idx (user_id=?)",
+	"SEARCH contacts USING INDEX contacts_trusted_email_idx (user_id=? AND <expr>=?)",
+];
+
+test("the display-name check keys irregular names once, then reads only the contacts that can match", async (t) => {
+	const { env, app, call, insert, database } = await fixture(t);
+	const contact = database.db.prepare(
+		"INSERT INTO contacts (id, user_id, email, display_name, source, created_at) VALUES (?, 'owner', ?, ?, ?, 1)",
+	);
+	database.db.transaction(() => {
+		// A large Arabic and Chinese address book: every name is beyond printable ASCII, so only code can normalise it.
+		for (let i = 0; i < 3000; i++) {
+			const n = String(i).padStart(4, "0");
+			const name = i % 2 ? `李明${n}` : `محمد ${n}`;
+			contact.run(`c-${n}`, `person${n}@contacts.test`, name, ["manual", "outbound", "inbound"][i % 3]);
+		}
+		contact.run("c-arabic", "ali@contacts.test", "محمد علي", "manual");
+		contact.run("c-cjk", "wang@contacts.test", "王小明", "outbound");
+		contact.run("c-race", "race@contacts.test", "竞赛", "manual");
+		// An address stored as an older release or an import left it: the web compares lower(trim(email)).
+		contact.run("c-addr", " Boss@Corp.Test ", "老板", "manual");
+	})();
+	const senders = [
+		// Arabic presentation forms and full-width digits normalise (NFKC) to the stored names.
+		"ﻣﺤﻤﺪ ﻋﻠﻲ <x1@bad.test>",
+		"王小明 <x2@bad.test>",
+		"李明００４３ <x3@bad.test>",
+		"boss@corp.test <x4@bad.test>",
+		"محمد 0044 <x5@bad.test>",
+		"Stranger <x6@bad.test>",
+		"王大明 <x7@bad.test>",
+		"竞赛 <x8@bad.test>",
+		"赛跑 <x9@bad.test>",
+	];
+	const ids = Array.from({ length: 200 }, (_, i) => insert({ from_addr: senders[i % senders.length] }));
+
+	/** One Email/get of the page, with every contacts statement it ran and the rows those read. */
+	const read = async () => {
+		const reads = [];
+		const prepare = database.prepare.bind(database);
+		database.prepare = (sql) => {
+			const statement = prepare(sql);
+			if (!/from\s+"?contacts"?\b/i.test(sql)) return statement;
+			const bind = statement.bind.bind(statement);
+			statement.bind = (...params) => {
+				const bound = bind(...params);
+				const all = bound.all.bind(bound);
+				bound.all = async (...args) => {
+					const result = await all(...args);
+					reads.push({ sql, params, rows: result.results.length });
+					return result;
+				};
+				return bound;
+			};
+			return statement;
+		};
+		const result = await call(app("owner"), "Email/get", { ids, properties: ["from", "kite:authWarning"] });
+		database.prepare = prepare;
+		// Each contacts lookup searches exactly the index meant for it, keyed as shown. Every such index is partial on
+		// exactly the rest of its lookup's WHERE, so the rows a search examines are the rows it returns: counting the
+		// returned rows counts the examined ones.
+		for (const { sql, params } of reads) {
+			const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
+			const searches = plan.map((step) => step.detail).filter((detail) => /\bcontacts\b/.test(detail));
+			assert.ok(searches.length > 0, sql);
+			for (const search of searches) assert.ok(PLANNED.includes(search), `${search}\n${sql}`);
+		}
+		const answers = new Map(result.list.map((email) => [email.id, email["kite:authWarning"]?.spoofedContact ?? null]));
+		return { rows: reads.reduce((sum, entry) => sum + entry.rows, 0), statements: reads.length, answers };
+	};
+	/** What the unkeyed arm's index holds for the owner: the rows that arm examines. */
+	const unkeyedIndexed = () =>
+		database.db
+			.prepare(
+				`SELECT count(*) AS n FROM contacts INDEXED BY contacts_trusted_unkeyed_name_idx WHERE user_id = 'owner'
+					AND name_key IS NULL AND display_name IS NOT NULL AND source <> 'inbound' AND display_name GLOB '*[^ -~]*'`,
+			)
+			.get().n;
+	/** Every answer is the web reader's. */
+	const sameAsWeb = async (answers) => {
+		for (const [index, id] of ids.entries()) {
+			const from = senders[index % senders.length];
+			assert.equal(answers.get(id), await lib.findSpoofedSenderContact(env, "owner", from), from);
+		}
+	};
+	const unkeyed = () =>
+		database.db
+			.prepare(
+				"SELECT count(*) AS n FROM contacts WHERE name_key IS NULL AND display_name GLOB '*[^ -~]*' AND source <> 'inbound'",
+			)
+			.get().n;
+
+	// The first read after the update meets every irregular name unkeyed, reads them once and keys them.
+	assert.equal(unkeyed(), 2004);
+	assert.equal(unkeyedIndexed(), 2004);
+	const first = await read();
+	await sameAsWeb(first.answers);
+	assert.equal(unkeyed(), 0);
+	assert.equal(unkeyedIndexed(), 0, "the unkeyed arm now examines nothing");
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-arabic'").get().name_key, "محمد علي");
+
+	// From then on a page reads only the contacts its senders can match, however large the address book.
+	const second = await read();
+	await sameAsWeb(second.answers);
+	assert.ok(second.statements <= 2, `${second.statements} contact statements`);
+	assert.ok(second.rows <= 8, `${second.rows} contact rows read for 200 messages over 3,004 contacts`);
+	const byFrom = new Map(ids.map((id, index) => [senders[index % senders.length], second.answers.get(id)]));
+	assert.equal(byFrom.get("ﻣﺤﻤﺪ ﻋﻠﻲ <x1@bad.test>"), "ali@contacts.test");
+	assert.equal(byFrom.get("王小明 <x2@bad.test>"), "wang@contacts.test");
+	assert.equal(byFrom.get("李明００４３ <x3@bad.test>"), "person0043@contacts.test");
+	assert.equal(byFrom.get("boss@corp.test <x4@bad.test>"), "boss@corp.test", "the address as the web compares it");
+	assert.equal(byFrom.get("محمد 0044 <x5@bad.test>"), null, "an address-book name from an inbound-only contact");
+	assert.equal(byFrom.get("王大明 <x7@bad.test>"), null);
+
+	// The same plans whatever statistics the planner has: full ones, and ones from before 0122 (an install whose last
+	// ANALYZE or PRAGMA optimize ran before the update), with which SQLite would otherwise pick another index.
+	database.db.exec("ANALYZE");
+	const analyzed = await read();
+	assert.ok(analyzed.rows <= 8, `${analyzed.rows} contact rows with full statistics`);
+	database.db.exec(`DELETE FROM sqlite_stat1 WHERE idx IN ('contacts_trusted_keyed_name_idx',
+		'contacts_trusted_unkeyed_name_idx', 'contacts_trusted_email_idx'); ANALYZE sqlite_schema;`);
+	const stale = await read();
+	assert.ok(stale.rows <= 8, `${stale.rows} contact rows with statistics from before 0122`);
+	await sameAsWeb(stale.answers);
+
+	// A rename clears the key (trigger), so the renamed contact is read once more and matches its new name only.
+	database.db.prepare("UPDATE contacts SET display_name = '王大明' WHERE id = 'c-cjk'").run();
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-cjk'").get().name_key, null);
+	// A rename while the check works out a key: the key of the old name is never stored for the new one.
+	database.db.prepare("UPDATE contacts SET display_name = '竞赛 ' WHERE id = 'c-race'").run();
+	const prepare = database.prepare.bind(database);
+	let raced = false;
+	database.prepare = (sql) => {
+		if (!raced && /UPDATE contacts SET name_key/.test(sql)) {
+			raced = true;
+			database.db.prepare("UPDATE contacts SET display_name = '赛跑' WHERE id = 'c-race'").run();
+			// Another writer (a release with another normalisation, say) stored a key meanwhile: the first key stays.
+			database.db.prepare("UPDATE contacts SET name_key = 'stored meanwhile' WHERE id = 'c-cjk'").run();
+		}
+		return prepare(sql);
+	};
+	const third = await read();
+	database.prepare = prepare;
+	assert.equal(raced, true);
+	assert.ok(third.rows <= 10, `${third.rows} contact rows read after two renames`);
+	const keys = Object.fromEntries(
+		database.db
+			.prepare("SELECT id, name_key FROM contacts WHERE id IN ('c-cjk', 'c-race')")
+			.all()
+			.map((row) => [row.id, row.name_key]),
+	);
+	assert.deepEqual(keys, { "c-cjk": "stored meanwhile", "c-race": null });
+	database.db.prepare("UPDATE contacts SET name_key = NULL WHERE id = 'c-cjk'").run();
+	await sameAsWeb((await read()).answers);
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-cjk'").get().name_key, "王大明");
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-race'").get().name_key, "赛跑");
+});
+
+test("the stored name keys follow normalizeDisplayName; changing it needs a migration that clears them", async () => {
+	const source = await readFile(join(root, "src/lib/agent/auto-read/facts-utils.ts"), "utf8");
+	assert.ok(
+		source.includes(
+			'return (name ?? "").normalize("NFKC").replace(/["\'`]/g, "").replace(/\\s+/g, " ").trim().toLowerCase();',
+		),
+		"normalizeDisplayName changed: add a migration that sets contacts.name_key to NULL, then update this test",
+	);
+});
+
 test("kite:attachmentRisk names the attachments to warn about, and an attachment arriving is logged", async (t) => {
 	const { app, insert, get, run, changes, state } = await fixture(t);
 	const id = insert();
@@ -569,6 +742,122 @@ test("pruning keeps the floor of a held key, so an app's state that needs a prun
 	assert.equal(await lib.pruneMailChanges(env, new Date()), 0);
 	database.prepare = prepare;
 	assert.deepEqual(statements, ["SELECT created_at AS createdAt FROM mail_changes ORDER BY seq LIMIT 1"]);
+});
+
+test("kite:unreadEmails and kite:totalEmails count as the web does, and their changes reach Mailbox/changes", async (t) => {
+	const { app, key, call, run, insert, state, changes } = await fixture(t);
+	run(
+		"INSERT INTO folders (id, user_id, mailbox_id, name, color, color_is_custom, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'Bills', '#e65454', 1, 1)",
+	);
+	const later = Math.floor(Date.now() / 1000) + 3_600;
+	const fresh = insert({});
+	insert({ read: 1 });
+	const snoozed = insert({ snoozed_until: later });
+	insert({ snoozed_until: 1_000 });
+	insert({ status: "screening" });
+	insert({ folder_id: "fld-1" });
+	insert({ folder_id: "fld-1", read: 1, snoozed_until: later });
+	insert({ status: "archived" });
+	insert({ direction: "outbound", status: "sent", read: 0 });
+	const owner = app("owner");
+	const asked = ["id", "totalEmails", "unreadEmails", "kite:totalEmails", "kite:unreadEmails"];
+	const counts = async (ctx, using) =>
+		Object.fromEntries(
+			(await call(ctx, "Mailbox/get", { ids: null, properties: asked }, using)).list.map((mailbox) => [
+				mailbox.id,
+				mailbox,
+			]),
+		);
+	const first = await counts(owner);
+	// RFC 8621 keeps snoozed mail in the Inbox; the web, and so kite:unreadEmails, leaves it out until it comes back.
+	assert.deepEqual(
+		[first["mbx-own~inbox"].unreadEmails, first["mbx-own~inbox"]["kite:unreadEmails"]],
+		[3, 2],
+		JSON.stringify(first["mbx-own~inbox"]),
+	);
+	assert.deepEqual([first["mbx-own~inbox"].totalEmails, first["mbx-own~inbox"]["kite:totalEmails"]], [4, 3]);
+	assert.deepEqual(
+		[first["mbx-own~f~fld-1"]["kite:totalEmails"], first["mbx-own~f~fld-1"]["kite:unreadEmails"]],
+		[2, 1],
+		"a folder counts all its mail, snoozed too",
+	);
+	assert.equal(first["mbx-own~archive"]["kite:totalEmails"], 1);
+	assert.equal(first["mbx-own~sent"]["kite:unreadEmails"], 0, "sent mail is never unread");
+	assert.deepEqual(
+		[first["mbx-own"]["kite:totalEmails"], first["mbx-own"]["kite:unreadEmails"]],
+		[8, 5],
+		"the whole mailbox counts everything but the Screener",
+	);
+	assert.deepEqual([first["mbx-team~inbox"]["kite:totalEmails"], first["mbx-team~inbox"]["kite:unreadEmails"]], [0, 0]);
+	// Only for a request that names urn:kite:app, and never in the default list.
+	assert.ok(Object.values(await counts(owner, CORE)).every((mailbox) => !("kite:unreadEmails" in mailbox)));
+	assert.ok(Object.values(await counts(key("owner"))).every((mailbox) => !("kite:unreadEmails" in mailbox)));
+	const plain = (await call(owner, "Mailbox/get", { ids: ["mbx-own~inbox"] })).list[0];
+	assert.ok(!("kite:unreadEmails" in plain) && "unreadEmails" in plain);
+
+	// Waking the snoozed message and reading another are counts-only changes that name the Kite counts.
+	const since = await state(owner);
+	const plainSince = await state(owner, CORE);
+	const set = await call(owner, "Email/set", {
+		update: { [snoozed]: { "kite:snoozedUntil": null }, [fresh]: { "keywords/$seen": true } },
+	});
+	assert.deepEqual(Object.keys(set.updated ?? {}).sort(), [fresh, snoozed].sort(), JSON.stringify(set));
+	const moved = await changes(owner, since, "Mailbox/changes");
+	assert.ok(moved.updated.includes("mbx-own~inbox"), JSON.stringify(moved));
+	assert.deepEqual(moved.updatedProperties, [
+		"totalEmails",
+		"unreadEmails",
+		"totalThreads",
+		"unreadThreads",
+		"kite:unreadEmails",
+		"kite:totalEmails",
+	]);
+	assert.deepEqual(
+		(await changes(owner, plainSince, "Mailbox/changes", CORE)).updatedProperties,
+		["totalEmails", "unreadEmails", "totalThreads", "unreadThreads"],
+		"a request without the capability is told of the four RFC 8621 counts only",
+	);
+	const after = (await counts(owner))["mbx-own~inbox"];
+	assert.deepEqual([after.unreadEmails, after["kite:unreadEmails"]], [2, 2], JSON.stringify(after));
+});
+
+test("asked for the Kite counts, Mailbox/get reads the messages once, and the RFC 8621 counts stay the same", async (t) => {
+	const { app, call, insert, database } = await fixture(t);
+	insert({});
+	insert({ snoozed_until: Math.floor(Date.now() / 1000) + 3_600 });
+	insert({ mailbox_id: "mbx-team" });
+	insert({ mailbox_id: "mbx-team", read: 1 });
+	// Drafts and templates are their author's alone: neither user's JMAP counts see the other's.
+	for (const user_id of ["owner", "member"])
+		for (const status of ["draft", "template"])
+			insert({ mailbox_id: "mbx-team", user_id, status, direction: "outbound" });
+	const statements = [];
+	const prepare = database.db.prepare.bind(database.db);
+	database.db.prepare = (sql) => {
+		statements.push(sql);
+		return prepare(sql);
+	};
+	const rfc = ["id", "totalEmails", "unreadEmails", "totalThreads", "unreadThreads"];
+	const read = async (ctx, properties) => {
+		statements.length = 0;
+		const list = (await call(ctx, "Mailbox/get", { ids: null, properties })).list;
+		const scans = statements.filter((sql) => /from "messages"/i.test(sql) && /group by/i.test(sql)).length;
+		return { list, scans };
+	};
+	for (const user of ["owner", "member"]) {
+		const plain = await read(app(user), rfc);
+		const kite = await read(app(user), [...rfc, "kite:unreadEmails", "kite:totalEmails"]);
+		const strip = (list) => list.map((mailbox) => Object.fromEntries(rfc.map((name) => [name, mailbox[name]])));
+		assert.deepEqual(strip(kite.list), strip(plain.list), `${user}: the same RFC 8621 counts`);
+		// The database keeps prepared statements, so only the first of each is seen.
+		if (user === "owner") {
+			assert.equal(plain.scans, 1, "one grouped read without the Kite counts");
+			assert.equal(kite.scans, 2, "the web's two grouped reads (mail, then drafts and templates), nothing more");
+		}
+	}
+	const team = Object.fromEntries((await read(app("member"), [...rfc, "kite:totalEmails"])).list.map((m) => [m.id, m]));
+	assert.equal(team["mbx-team"].totalEmails, 4, "the two received, the member's own draft and template");
+	assert.equal(team["mbx-team"]["kite:totalEmails"], 5, "the web also counts the owner's template, as it always has");
 });
 
 test("kite:color: each Kite mailbox's mark, a folder's chosen colour, and a choice logged for its user alone", async (t) => {

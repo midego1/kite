@@ -159,3 +159,13 @@ again. Mail apps that do not ask for Kite's own properties are not affected.
 
 See [deployment and backup behavior](../deployment.md). A successful build or
 backup row is not proof of restore integrity; record the verification performed.
+
+## Rolling back the contact name keys
+
+Migration 0122 adds a column to contacts (`name_key`), three indexes and a trigger
+that clears the column when a contact's name changes. The release before it runs on
+the migrated schema: it never reads the column, its contact writes leave it empty,
+and a rename it makes still clears a stored key through the trigger. A backup taken
+after 0122 restores into an older release without the column (the restore keeps
+only the columns the database has), and every restore empties the column, so the
+release that reads it works the keys out again.

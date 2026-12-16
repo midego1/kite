@@ -258,6 +258,9 @@ struct SigningOut {
 	forget: Option<Arc<Forget>>,
 }
 
+/// The most notification answers kept for an engine that does not run yet.
+const EARLY_ANSWERS: usize = 32;
+
 pub struct Shell {
 	options: Options,
 	focus: FocusHandle,
@@ -277,6 +280,9 @@ pub struct Shell {
 	pub(crate) mail: Option<Entity<MailView>>,
 	/// Commands the mail view sent before its engine ran (shown from the cache while the sign-in is resumed).
 	early_commands: Option<std::sync::mpsc::Receiver<SyncCommand>>,
+	/// Notification answers given before any engine ran (a notification answered as the app starts), by account:
+	/// sent to the engine of that account once it runs, dropped for any other.
+	early_answers: Vec<(String, SyncCommand)>,
 	/// The account shown from its cache before its engine runs.
 	cached: Option<Cached>,
 	pub section: Section,
@@ -341,6 +347,7 @@ impl Shell {
 			launched: Rc::new(Cell::new(None)),
 			smoke: None,
 			running: None,
+			early_answers: Vec::new(),
 			resuming: None,
 			restart: None,
 			signing_out: None,
@@ -396,7 +403,6 @@ impl Shell {
 					database: first.database(),
 					drafts: first.directory().join("drafts.sqlite"),
 					commands: sender.clone(),
-					events: module_events.clone(),
 				}),
 				cx,
 			);
@@ -623,12 +629,16 @@ impl Shell {
 				database: account.database.clone(),
 				drafts: account.directory.join("drafts.sqlite"),
 				commands: account.sender(),
-				events: module_events.clone(),
 			}),
 			cx,
 		);
 		if !composers_open {
 			crate::composer::reopen(cx);
+		}
+		for (answered_for, command) in std::mem::take(&mut self.early_answers) {
+			if answered_for == account.record.id {
+				account.send(command);
+			}
 		}
 		self.running =
 			Some(Running { account, module_events, _events: event_task, _power: power_task, _background: background });
@@ -681,6 +691,10 @@ impl Shell {
 					return;
 				}
 				SyncEvent::DomainChanged(module) => {
+					if module == kite_core::compose::NAME {
+						// What the composers offer (identities, the bounced list, the undo delay).
+						crate::composer::offers_changed(cx);
+					}
 					if let Some(running) = &self.running {
 						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Changed(module)));
 					}
@@ -696,6 +710,10 @@ impl Shell {
 					self.count_modules(cx);
 				}
 				SyncEvent::DomainNotice(module, notice) => {
+					if module == kite_core::compose::NAME {
+						// For the composer of the draft it names, whichever engine it was opened under.
+						crate::composer::notice(&notice, cx);
+					}
 					if let Some(running) = &self.running {
 						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Notice(module, notice)));
 					}
@@ -706,6 +724,11 @@ impl Shell {
 						self.set_section(Section::Mail, window, cx);
 					}
 					self.module_views.remove(module);
+				}
+				SyncEvent::NewMail(mail) => {
+					if let Some(running) = &self.running {
+						crate::new_mail::tell(running.account.record.id.clone(), mail, cx);
+					}
 				}
 				SyncEvent::Stopped(reason) => {
 					// Its cache or outbox would not open: say so, and start it again in a while.
@@ -732,6 +755,25 @@ impl Shell {
 			mail.update(cx, |mail, cx| mail.on_event(SyncEvent::Changed, cx));
 		}
 		cx.notify();
+	}
+
+	/// What the person did with a notification (`kite_core::new_mail`): a click brings the app forward; Archive and
+	/// Mark as read go to the engine of the account the notification is about, and to nothing once another one runs
+	/// (signed out meanwhile). Answered before any engine runs (the app was started by the answer), they wait for it.
+	pub fn on_notification(&mut self, id: &str, action: &str, cx: &mut Context<Self>) {
+		let answer = kite_core::new_mail::answer(action);
+		if answer == kite_core::new_mail::Answer::Open {
+			cx.activate(true);
+			return;
+		}
+		let Some((account, message)) = kite_core::new_mail::parse_alert_id(id) else { return };
+		let Some(command) = kite_core::new_mail::command(message, answer) else { return };
+		match self.running.as_ref() {
+			Some(running) if running.account.record.id == account => running.account.send(command),
+			Some(_) => {}
+			None if self.early_answers.len() < EARLY_ANSWERS => self.early_answers.push((account.to_string(), command)),
+			None => {}
+		}
 	}
 
 	/// After [`SyncEvent::Stopped`]: starts the account's engine again in a while (the mail view stays and gets the
@@ -843,7 +885,9 @@ impl Shell {
 		crate::composer::set_host(None, cx);
 		self.sheet = None;
 		self.mail = None;
+		crate::new_mail::set_badge(0);
 		self.early_commands = None;
+		self.early_answers.clear();
 		self.cached = None;
 		self.module_views.clear();
 		self.section = Section::Mail;

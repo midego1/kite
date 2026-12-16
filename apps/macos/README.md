@@ -25,9 +25,9 @@ apps/macos/
 │  ├─ kite-glass/        the design: colours, tokens.rs (generated from the web's glass.css), theme and the first
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
 │  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView (the reader's and the composer's
-│  │                       editor), the Keychain, the web sign-in
-│  │                       sheet (ASWebAuthenticationSession), Quick Look (QLPreviewPanel) and the power state
-│  │                       (objc2, IOKit)
+│  │                       editor), the Keychain, the web sign-in sheet (ASWebAuthenticationSession), Quick Look
+│  │                       (QLPreviewPanel), the power state (objc2, IOKit), notifications with their actions and the
+│  │                       Dock badge
 │  └─ kite-bench/        seed, headless benchmark and report
 ├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the Agenda,
 │                          Drive, the composer, the text field, command registry and palette, module registry,
@@ -90,10 +90,27 @@ sync engine (`crates/kite-core/src/sync/`) runs on a thread of its own with its 
 (`<data dir>/<account>/mail.sqlite`); the window only reads it. The first sync asks for the mailboxes, then the newest
 100 conversations of every list, Inbox lists first, so the list paints after the second request; older mail, up to
 5,000 messages or 90 days per list, and the bodies follow in the background (at most 50 messages or 8 MB a request),
-which waits in Low Power Mode and on a battery under 20 %. Every minute, when the window comes forward and when the
-Mac wakes it asks for changes; until Kite can answer `Email/changes` it compares per-mailbox revisions, reads the
-newest 200 of the mailboxes that moved and checks the other messages held of them by id, at most 500 a list per
-change, newest first, the next change going on where that one stopped. Marking read is written
+which waits in Low Power Mode and on a battery under 20 %.
+
+Changes come from Kite's mail change log (B2): one request asks `Email/changes` from the state the cache holds, with
+an `Email/get` of what it says was created and of what was updated (back-references, so the messages come in the same
+round trip), and the Mailbox list beside them; a page of at most `maxObjectsInGet` changes, the next page asked at
+once while `hasMoreChanges`. A state is opaque to the app (signed by the server). `Thread/changes` is not asked:
+conversations are built here from their messages. When Kite cannot go on from the state (`cannotCalculateChanges`:
+a state from another epoch after a restore, one pruned away, or a mailbox gained or lost), the app reads every list's
+newest 200 again without dropping what it holds, and checks the mail it holds beyond them by id, 500 a list at each
+following sync (polled also while the socket is open) until every list is checked, since the log never names what
+changed in the gap; against a server before B2 it compares per-mailbox
+revisions instead, reads the newest 200 of the mailboxes that moved and checks the other messages held of them by id,
+at most 500 a list per change, newest first, the next change going on where that one stopped.
+
+While the realtime socket (B3, `kite_core::realtime`) is open, its word replaces mail's poll: `new_message` at
+delivery, `agent_draft`, and `revision` with `changed: true` (the hub's check every 15 seconds while an app is
+connected) each ask for changes at once, and the minute's poll only gives the calendar and Drive their turn. The socket opening (also after a drop) asks once, for what was not announced while it
+was closed; while it is closed, mail is asked every minute again. A failed request waits its backoff (from 5 seconds,
+doubling up to 5 minutes) and is then asked again whatever the socket says: its words in the meantime wait for the
+backoff too, and only asking (the window coming forward, the Mac waking) cuts it short. A sign-in the socket is refused with stops it (the engine's own request
+then says the sign-in ended). The window coming forward and the Mac waking ask for changes too. Marking read is written
 locally first and sent from the outbox (`outbox.sqlite`, apart from the cache); a sync keeps the local state until
 the server confirms it. A request that does not get through never counts against an action; a refusal of the action
 itself backs it off on its own.
@@ -143,7 +160,12 @@ What a failure does to a waiting change:
   up, and the sign-in is read-only from then on.
 
 A change given up is put back: the message is read again from the server (noted in the cache first, so a restart
-still does it) and a toast says so. Offline, the changes
+still does it) and a toast says so. The same note closes the gap between the two writes of an action: the cache's
+transaction also notes the messages it changed, and the note is cleared once the outbox holds the change, so an app
+stopped between the two reads those messages again from the server at its next start instead of showing a change
+that never goes out. An Undo of a deletion for good notes its messages before taking the deletion back. Delete
+Forever acts only on the messages the question was about: the view sends their ids with the action, asks again when
+the conversation holds others by the answer, and the engine deletes nothing for good without them. Offline, the changes
 wait in the outbox, survive a restart, and the list's status says how many wait.
 
 **Undo** (`⌘Z` in mail, and the toast's Undo) takes back the newest of the last 20 actions: the row shows as it was at
@@ -154,6 +176,31 @@ it was deleted from; one sent with its answer lost may have gone through, so it 
 Undo that cannot be written stays, so it can be tried again. The undo list lives as long
 as the window's engine: what was done from the cache before the first engine started is handed to it in order and
 stays undoable, but when the engine starts again, nothing done before can be undone, and Undo is taken away.
+
+### New mail
+
+The app tells exactly the mail the web tells: each message the hub announces with `new_message` while the socket is
+open, once a sync has brought it here, unread and in neither Spam nor Trash, is told as a macOS notification
+(`kite_core::new_mail`, handed to `UNUserNotificationCenter` by `kite_mac::notifications`): one per message with its
+sender, subject and preview, up to three at once; more are told as one ("12 new messages", with who they are from).
+The server announces no mail the Screener holds or shows as a new sender (its Inbox mode), no spam or trash and nothing
+read where it came from, so none of that is told, and neither is mail that arrives otherwise: approved in the
+Screener, moved back to the Inbox, imported, the first sync's, or delivered while the socket was closed. What is told
+follows the words, not the times the messages carry, so mail committed out of order is still told; an announcement is
+waited for 15 minutes and told once. Each notification about one message offers **Archive** and **Mark as Read**,
+which act on its conversation as `e` and `⇧I` do, through the outbox (so they wait offline, and a read-only sign-in
+changes nothing), without an Undo, since no window says what was done; an answer given as the app starts waits for its
+account's engine. A click brings the app forward. Leave to notify is asked the first
+time there is new mail; refused, nothing is shown or asked again. While the app is in front, mail goes to
+Notification Center without a banner (the window lists it); the Agenda's reminders still show. The Dock icon's badge
+counts what the web counts: the unread Inbox messages on the server (`kite:unreadEmails`, which leaves snoozed mail out
+until it comes back; JMAP's `unreadEmails` from a server before it), over every mailbox. The server counts every
+message for it, so it is read only after a sync of mail that brought a change, and otherwise every 15 minutes (a snooze
+that runs out is in no change); a read that fails keeps the number it had and is tried again at the next poll, without
+holding mail up. What is done here moves it at once, and changes the outbox has not sent yet are counted as done, except
+for snoozed messages, which the server's count leaves out whatever is done to them. It goes when there are none or on
+sign-out.
+Notifications need the app's bundle: a binary run outside `Kite.app` shows none.
 
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links
 open in the browser), and plain text natively. Images attached to the message show at once; remote images stay
@@ -491,7 +538,10 @@ p95s: a CI runner's disk stalls now and then for a stretch, long enough to cover
 which used to fail the gate one run in five without anything being slower. A stall now decides one round at most,
 while a real slowdown moves every round. When a round is over its budget, the run prints its slowest samples with
 their detail (`write_ms` tells a stalled disk from a slow layout). `calendar_remote_change` runs in one process and cannot miss its budget: it
-measures the app's part only, and the real path's network, server and realtime hub are not measured.
+measures the app's part only, and the real path's network, server and realtime hub are not measured. Nor can
+`mail_new_message` (new mail reaching the screen, 2 s, PLAN.md 4.1): the hub's `new_message` word handed to the sync
+engine, which reads the change log with the message from an in-process server, writes it to a copy of the seeded cache
+(deleted afterwards) and tells it as new mail, and the Inbox read again as the list reads it.
 It also writes a Drive of a few hundred items and a folder of 10,000
 (`kite_bench::drive`; with `--account`, a downloaded file in the account's Drive cache too), and the headless
 benchmark adds `drive_sort` (the folder sorted by each column both ways, 5 ms at p95; reading it with its ranks is

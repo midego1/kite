@@ -304,7 +304,7 @@ impl Store {
 					Some(text) => text,
 					None => row.get(12)?,
 				},
-				body_fetched: row.get::<_, i64>(13)? == 1,
+				body_fetched: row.get::<_, i64>(13)? != 0,
 			})
 		})?;
 		rows.collect()

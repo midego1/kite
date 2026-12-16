@@ -3,8 +3,12 @@ import { SPOOFED_SENDER_LOOKUP_TIMEOUT_MS, settleWithin } from "@/lib/contacts/s
 import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
 import { automaticMailboxColors, mailboxLabelColor } from "@/components/messages/label-colors-utils";
 import { readLayoutPreferences } from "@/lib/preferences/layout";
+import { buildMessageCounts } from "@/app/api/messages/counts/utils";
+import type { FolderCount, MessageFolder } from "@/hooks/types";
+import type { CountRow } from "@/lib/messages/count-rows";
 import { attachmentRiskFor, authWarningFor, type KiteEmailProperty } from "./kite-utils";
-import type { AccessibleMailbox, JmapContext } from "./types";
+import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
+import type { AccessibleMailbox, JmapContext, SystemRole } from "./types";
 
 type KiteRow = {
 	id: string;
@@ -121,4 +125,46 @@ export async function mailboxColors(
 	return new Map(
 		mailboxes.map((mailbox) => [mailbox.id, mailboxLabelColor(layout?.labelColors, mailbox, automatic).value]),
 	);
+}
+
+/** The web folder each system mailbox is (`getMessageFolder` in src/app/api/messages/counts/utils.ts). */
+const ROLE_FOLDERS: Record<SystemRole, MessageFolder> = {
+	inbox: "inbox",
+	sent: "sent",
+	drafts: "drafts",
+	archive: "archived",
+	junk: "spam",
+	trash: "trash",
+};
+
+/**
+ * `kite:unreadEmails` and `kite:totalEmails` of every JMAP mailbox: the numbers the web shows for it, added up by the
+ * web's own `buildMessageCounts` from the web's own rows (`loadMessageCountRows`). They differ from RFC 8621's counts where the web's folders
+ * differ from JMAP's mailboxes: snoozed mail is in no system mailbox until it comes back (JMAP keeps it in the Inbox),
+ * and mail in a folder that is also archived counts as Archive. A Kite mailbox counts all its mail but the Screener's,
+ * a folder all its mail. `fixed` holds the Kite mailboxes and their system mailboxes by JMAP id, `folders` the folders
+ * by folder id; a folder with no mail is not in it.
+ */
+export function webMailboxCounts(
+	rows: CountRow[],
+	mailboxes: readonly AccessibleMailbox[],
+): { fixed: Map<string, FolderCount>; folders: Record<string, FolderCount> } {
+	const result = new Map<string, FolderCount>();
+	if (mailboxes.length === 0) return { fixed: result, folders: {} };
+	const counts = buildMessageCounts(rows, new Set(Object.values(ROLE_FOLDERS)));
+	const none = (): FolderCount => ({ total: 0, unread: 0 });
+	const byMailbox = new Map(counts.mailboxes.map((entry) => [entry.mailboxId, entry]));
+	for (const mailbox of mailboxes) {
+		const entry = byMailbox.get(mailbox.id);
+		result.set(encodeMailboxRef({ kind: "account", mailboxId: mailbox.id }), {
+			total: entry?.total ?? 0,
+			unread: entry?.unread ?? 0,
+		});
+		for (const role of SYSTEM_ROLES)
+			result.set(
+				encodeMailboxRef({ kind: "role", mailboxId: mailbox.id, role }),
+				entry?.folders?.[ROLE_FOLDERS[role]] ?? none(),
+			);
+	}
+	return { fixed: result, folders: counts.customFolders };
 }

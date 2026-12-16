@@ -37,6 +37,8 @@ struct Kite {
 	parents: Vec<Value>,
 	/// `Email/set` create answers this SetError instead.
 	refuse: Option<Value>,
+	/// `Email/set` destroy answers this SetError instead.
+	refuse_destroy: Option<Value>,
 	/// The next request is done, and its answer lost.
 	lose_answer: bool,
 	/// The next request is lost before it arrives.
@@ -155,6 +157,10 @@ impl Kite {
 		let mut not_destroyed = json!({});
 		for id in args.get("destroy").and_then(Value::as_array).cloned().unwrap_or_default() {
 			let id = id.as_str().unwrap().to_string();
+			if let Some(error) = &self.refuse_destroy {
+				not_destroyed[&id] = error.clone();
+				continue;
+			}
 			match self.copies.iter().position(|copy| copy.id == id) {
 				Some(index) => {
 					self.copies.remove(index);
@@ -488,8 +494,8 @@ fn a_refused_first_save_keeps_the_message_it_took_over() {
 	assert_eq!(world.drafts.replaces(&draft.id).unwrap().as_deref(), Some("msg-old"));
 }
 
-/// The new version exists but the destroy of the one before is lost: what is left to destroy is kept with the
-/// action and destroyed by the next run, without saving the draft again.
+/// The new version exists but the destroy of the one before is lost: what is left to destroy is kept in the draft's
+/// row (written with the new version's id) and destroyed by the next run, without saving the draft again.
 #[test]
 fn a_lost_destroy_is_made_by_the_next_run() {
 	let mut world = World::new("lost-destroy", true);
@@ -502,8 +508,8 @@ fn a_lost_destroy_is_made_by_the_next_run() {
 	world.kite.lock().unwrap().drop_destroy = true;
 	assert!(world.step().is_err(), "the engine backs the task off");
 	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["srv-1", "srv-2"]);
-	let pending = world.outbox.pending(NAME).unwrap();
-	assert_eq!(pending[0].payload, json!({ "tidy": ["srv-1"] }));
+	assert_eq!(world.drafts.tidy(&draft.id).unwrap(), ["srv-1"]);
+	assert_eq!(world.drafts.waiting().unwrap(), std::slice::from_ref(&draft.id), "kept across a restart");
 	assert!(!world.drafts.get(&draft.id).unwrap().unwrap().unsaved(), "Second is on Kite");
 	let made = world.kite.lock().unwrap().requests.len();
 	world.settle();
@@ -512,6 +518,7 @@ fn a_lost_destroy_is_made_by_the_next_run() {
 	assert_eq!(requests.len(), made + 1, "the destroy alone");
 	assert_eq!(requests[made]["methodCalls"][0][1]["destroy"], json!(["srv-1"]));
 	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+	assert!(world.drafts.tidy(&draft.id).unwrap().is_empty());
 }
 
 /// A draft deleted while a destroy was still to be made destroys that copy too.
@@ -531,6 +538,78 @@ fn deleting_also_destroys_what_a_save_left() {
 	world.settle();
 	assert!(world.copies().is_empty(), "both copies destroyed");
 	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+}
+
+/// Kite refuses to destroy a deleted draft's copy: the delete is kept and tried again, never forgotten.
+#[test]
+fn a_refused_delete_is_kept_and_made_later() {
+	let mut world = World::new("refused-delete", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.kite.lock().unwrap().refuse_destroy = Some(json!({ "type": "forbidden" }));
+	assert!(world.drafts.discard(&draft.id, world.now * 1000).unwrap());
+	world.tell(now(&draft.id));
+	world.settle();
+	assert_eq!(world.copies().len(), 1, "Kite kept it");
+	assert!(world.drafts.discarded(&draft.id).unwrap().is_some(), "still to be deleted");
+	assert_eq!(world.outbox.attempts(&draft.id).unwrap(), 1);
+	world.kite.lock().unwrap().refuse_destroy = None;
+	world.now += crate::outbox::retry_delay(1);
+	world.settle();
+	assert!(world.copies().is_empty());
+	assert!(world.drafts.discarded(&draft.id).unwrap().is_none(), "forgotten once Kite confirmed it");
+	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+}
+
+/// Kite saves the new version but refuses to destroy the one before: the work stays queued with its reason, and
+/// the earlier copy is destroyed by a later try without saving again.
+#[test]
+fn a_refused_tidy_is_tried_again() {
+	let mut world = World::new("refused-tidy", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.settle();
+	world.kite.lock().unwrap().refuse_destroy = Some(json!({ "type": "forbidden" }));
+	world.type_text(&draft, "Second");
+	world.now += save_after();
+	world.settle();
+	assert_eq!(world.copies().len(), 2);
+	assert_eq!(world.drafts.tidy(&draft.id).unwrap(), ["srv-1"]);
+	assert_eq!(world.outbox.attempts(&draft.id).unwrap(), 1);
+	world.kite.lock().unwrap().refuse_destroy = None;
+	world.now += crate::outbox::retry_delay(1);
+	world.settle();
+	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["srv-2"]);
+	assert!(world.drafts.tidy(&draft.id).unwrap().is_empty());
+	assert!(world.outbox.pending(NAME).unwrap().is_empty());
+}
+
+/// A Cc the person changed while the parent's headers were on their way is theirs: resolving keeps it.
+#[test]
+fn resolving_never_overwrites_a_cc_the_person_changed() {
+	let mut world = World::new("reply-edited", true);
+	world.kite.lock().unwrap().parents.push(json!({
+		"id": "msg-1",
+		"messageId": ["p@sender.test"],
+		"to": [{ "email": "owner@example.com" }, { "email": "ann@other.test" }],
+		"cc": [{ "name": "Bo", "email": "bo@x.test" }],
+	}));
+	let (parent, mailbox, address) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	let own = reply::own_addresses(&world.cache).unwrap();
+	let draft = reply::start(Kind::ReplyAll, &parent, &own, &mailbox, &address, world.now * 1000);
+	world.drafts.insert(&draft, None).unwrap();
+	let mut fields = draft.fields();
+	fields.cc = "pat@x.test".into();
+	world.drafts.write(&draft.id, &fields, world.now * 1000).unwrap();
+	world.tell(now(&draft.id));
+	world.now += save_after();
+	world.settle();
+	assert_eq!(world.copies()[0].email["cc"], json!([{ "name": "", "email": "pat@x.test" }]));
+	assert_eq!(world.copies()[0].email["inReplyTo"], json!(["p@sender.test"]));
+	assert!(world.notices().iter().all(|notice| notice.get("cc").is_none()), "the composer is not told");
 }
 
 /// Kite refuses the draft: the text stays here, the composer is told why, and the save is tried again later with
@@ -587,7 +666,35 @@ fn a_reply_reads_its_parents_headers_before_the_first_save() {
 	assert_eq!(email["inReplyTo"], json!(["p@sender.test"]));
 	assert_eq!(email["references"], json!(["root@sender.test", "p@sender.test"]));
 	assert_eq!(email["cc"], json!([{ "name": "", "email": "ann@other.test" }, { "name": "Bo", "email": "bo@x.test" }]));
-	assert!(world.notices().contains(&json!({ "draft": draft.id, "cc": "ann@other.test, Bo <bo@x.test>" })));
+	assert!(
+		world.notices().contains(
+			&json!({ "draft": draft.id, "cc": "ann@other.test, Bo <bo@x.test>", "opened": "ann@other.test" })
+		)
+	);
+}
+
+/// An answer quotes the original's body, never its preview: until the body is fetched the parent says so, and the
+/// composer waits for it.
+#[test]
+fn the_preview_never_stands_in_for_the_original() {
+	let world = World::new("pending-body", true);
+	let (parent, _, _) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	assert!(parent.pending);
+	assert_eq!((parent.text.as_str(), parent.html.as_deref()), ("", None), "not the preview");
+	world
+		.cache
+		.execute_batch(
+			"INSERT INTO body (message_key, html, text) VALUES (10, '<p>Shall we meet at ten?</p>', 'Shall we meet at ten?');
+			 UPDATE message SET body_state = 1 WHERE key = 10;",
+		)
+		.unwrap();
+	let (parent, _, _) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	assert!(!parent.pending);
+	assert_eq!(parent.text, "Shall we meet at ten?");
+	// Kite could not give the body: the answer goes without a quote rather than wait for ever.
+	world.cache.execute_batch("DELETE FROM body; UPDATE message SET body_state = 2 WHERE key = 10;").unwrap();
+	let (parent, _, _) = reply::load_parent(&world.cache, "msg-1").unwrap().unwrap();
+	assert!(!parent.pending && parent.text.is_empty());
 }
 
 /// Deleting a draft that Kite holds destroys every copy there, then forgets it here; the message of Kite's Drafts a
@@ -677,14 +784,30 @@ fn answers_are_judged_by_their_own_call() {
 	assert_eq!(judge_save(&[too_large]), Saved::Refused("The draft is too large.".into()));
 	assert_eq!(judge_save(&[]), Saved::Refused("Kite did not answer the save".into()));
 
-	assert!(judge_tidy(&[], None), "nothing taken over");
-	let destroyed = answer("Email/set", json!({ "destroyed": ["old"] }), "x");
-	assert!(judge_tidy(std::slice::from_ref(&destroyed), Some("old")));
-	let gone = answer("Email/set", json!({ "notDestroyed": { "old": { "type": "notFound" } } }), "x");
-	assert!(judge_tidy(&[gone], Some("old")));
-	let refused = answer("Email/set", json!({ "notDestroyed": { "old": { "type": "forbidden" } } }), "x");
-	assert!(!judge_tidy(&[refused], Some("old")), "still there");
-	assert!(!judge_tidy(&[], Some("old")));
+	let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+	let tidy = answer(
+		"Email/set",
+		json!({ "destroyed": ["a"], "notDestroyed": { "b": { "type": "notFound" }, "c": { "type": "forbidden" } } }),
+		"x",
+	);
+	assert_eq!(still_there(std::slice::from_ref(&tidy), &ids), ["c"], "only what Kite did not confirm gone");
+	assert_eq!(still_there(&[answer("error", json!({ "type": "serverFail" }), "x")], &ids), ids);
+	assert_eq!(still_there(&[], &ids), ids, "no answer confirms nothing");
+
+	let calls = vec![
+		Call::new("Email/query", json!({}), "q"),
+		Call::new("Email/set", json!({}), "s"),
+		Call::new("Email/set", json!({}), "x"),
+	];
+	let query = answer("Email/query", json!({ "ids": ["a"] }), "q");
+	let by_query = answer("Email/set", json!({ "destroyed": ["a"] }), "s");
+	let gone = answer("Email/set", json!({ "notDestroyed": { "b": { "type": "notFound" } } }), "x");
+	assert!(all_gone(&[query.clone(), by_query.clone(), gone.clone()], &calls));
+	let failed = answer("Email/set", json!({ "notDestroyed": { "b": { "type": "serverFail" } } }), "x");
+	assert!(!all_gone(&[query.clone(), by_query.clone(), failed], &calls), "a copy Kite kept");
+	let broken = answer("error", json!({ "type": "serverFail" }), "s");
+	assert!(!all_gone(&[query.clone(), broken, gone.clone()], &calls), "a method error inside a 200");
+	assert!(!all_gone(&[query, gone], &calls), "a call with no answer");
 }
 
 #[test]

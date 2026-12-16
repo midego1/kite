@@ -1888,14 +1888,14 @@ impl Engine {
 		}
 		if self.reads_auth_warnings() {
 			let fetched: HashSet<&String> = ids.iter().collect();
-			let again: Vec<String> = self
-				.store
-				.conversation_received_with_body(key)?
-				.into_iter()
-				.filter(|id| !fetched.contains(id))
-				.collect();
-			// The reader shows what was kept meanwhile; a failure is tried again at the next open.
+			let again: Vec<String> =
+				self.store.conversation_received_settled(key)?.into_iter().filter(|id| !fetched.contains(id)).collect();
+			// The reader shows what was kept meanwhile; a failure is tried again at the next open. A sign-in that has
+			// ended is the run loop's to say, as for any other request.
 			if let Err(error) = self.read_auth_warnings(&again) {
+				if error.signed_out().is_some() {
+					return Err(error);
+				}
 				eprintln!("kite-sync: the sender warnings of an opened conversation: {error}");
 			}
 		}

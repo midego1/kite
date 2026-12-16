@@ -958,6 +958,13 @@ fn the_sender_warning_comes_with_the_bodies_and_is_read_again_on_open() {
 		})
 	});
 	assert!(reread, "the open read the warnings again");
+	drop(kite);
+
+	// A sign-in that ended while the warnings are read again stops the engine, as any other request would.
+	setup.transport.on(Method::Post, API, |_| Ok(Response { status: 401, headers: Vec::new(), body: Vec::new() }));
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	let error = setup.engine.step().unwrap_err();
+	assert!(error.signed_out().is_some(), "{error}");
 }
 
 /// A server without the property is never asked for it.

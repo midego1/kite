@@ -557,13 +557,17 @@ impl Shell {
 				let changed = paused != Some(saving);
 				paused = Some(saving);
 				if changed || woke {
-					let sent = this.update(cx, |shell, _| {
+					let sent = this.update(cx, |shell, cx| {
 						if let Some(running) = shell.running.as_ref() {
 							if changed {
 								running.account.send(SyncCommand::SetPaused(saving));
 							}
 							if woke {
 								running.account.send(SyncCommand::SyncNow);
+								// Uploads that wait for the network try again too.
+								if let Some(uploads) = crate::drive_uploads::uploader(cx) {
+									uploads.wake();
+								}
 							}
 						}
 					});
@@ -582,7 +586,14 @@ impl Shell {
 		};
 		self.hidden_modules.clear();
 		self.module_counts.clear();
-		let background = modules::background(&account.database, cx);
+		let host = ModuleHost {
+			record: account.record.clone(),
+			database: account.database.clone(),
+			credentials: account.credentials(),
+			commands: account.sender(),
+			events: module_events.clone(),
+		};
+		let background = modules::background(&host, cx);
 		self.running =
 			Some(Running { account, module_events, _events: event_task, _power: power_task, _background: background });
 		if let Some(id) = reopen {
@@ -672,6 +683,9 @@ impl Shell {
 					self.restart_later(window, cx);
 				}
 				other => {
+					if let SyncEvent::Status(status) = &other {
+						crate::drive_uploads::set_offline(status.offline.clone(), cx);
+					}
 					if let Some(mail) = &self.mail {
 						mail.update(cx, |mail, cx| mail.on_event(other, cx));
 					}
@@ -710,9 +724,18 @@ impl Shell {
 		self.close_views(cx);
 		let Some(Running { account, .. }) = self.running.take() else { return };
 		set_has_account(false, cx);
+		let uploads = crate::drive_uploads::take(cx);
 		self.signing_out = Some(SigningOut { error: None, forget: None });
 		self.cleanup = Some(cx.spawn_in(window, async move |this, cx| {
-			let (record, source, directory) = cx.background_executor().spawn(async move { account.stop() }).await;
+			let (record, source, directory) = cx
+				.background_executor()
+				.spawn(async move {
+					if let Some(uploads) = uploads {
+						uploads.stop();
+					}
+					account.stop()
+				})
+				.await;
 			let forget = Arc::new(Forget { record, source, directory });
 			this.update_in(cx, |shell, window, cx| shell.forget(forget, window, cx)).ok();
 		}));
@@ -760,11 +783,15 @@ impl Shell {
 		self.close_views(cx);
 		let Some(Running { account, .. }) = self.running.take() else { return };
 		set_has_account(false, cx);
+		let uploads = crate::drive_uploads::take(cx);
 		// Kept (not detached), so the sign-in that follows can wait for it: a new sign-in deletes the folders of the
-		// accounts it replaces, maybe this one's, which its engine must no longer be writing to.
+		// accounts it replaces, maybe this one's, which its engine and uploads must no longer be writing to.
 		self.stopping = Some(
 			cx.background_executor()
 				.spawn(async move {
+					if let Some(uploads) = uploads {
+						uploads.stop();
+					}
 					account.stop();
 				})
 				.shared(),

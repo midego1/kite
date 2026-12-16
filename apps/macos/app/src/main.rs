@@ -20,6 +20,9 @@ mod calendar_edit;
 mod calendar_reminders;
 mod calendar_view;
 mod commands;
+mod drive_move;
+mod drive_share;
+mod drive_uploads;
 mod drive_view;
 #[cfg(debug_assertions)]
 mod example_view;

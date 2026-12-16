@@ -212,6 +212,19 @@ pub struct Links {
 	pub max_days: i64,
 }
 
+/// The rows a folder list for "Move to…" reads.
+pub const FOLDERS_MAX: usize = 500;
+
+/// A place's folders, as "Move to…" shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folders {
+	pub folders: Vec<Item>,
+	/// The place's crumbs (empty at the top of My Drive).
+	pub path: Vec<super::Crumb>,
+	/// The viewer's role in the place.
+	pub role: String,
+}
+
 /// The bulk actions (`POST /api/drive/items/bulk`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bulk {
@@ -407,6 +420,26 @@ impl DriveApi {
 		Ok(answer["count"].as_i64().unwrap_or(ids.len() as i64))
 	}
 
+	/// The folders in a place (My Drive's top, or a folder) that items can be moved into, newest first (the first
+	/// [`FOLDERS_MAX`] of the place), with the place's crumbs and the viewer's role there: what "Move to…" offers.
+	pub fn folders(&self, place: &super::Place) -> Result<Folders, ApiError> {
+		let answer = self.call(Method::Get, &place.query(None, FOLDERS_MAX, None), None)?;
+		let folders = answer["items"]
+			.as_array()
+			.map(|rows| {
+				rows.iter()
+					.filter_map(Item::from_server)
+					.filter(|item| item.is_folder() && item.trashed_at.is_none())
+					.collect()
+			})
+			.unwrap_or_default();
+		Ok(Folders {
+			folders,
+			path: super::parse_crumbs(&answer["path"]),
+			role: answer["role"].as_str().unwrap_or("owner").to_string(),
+		})
+	}
+
 	pub fn sharing(&self, id: &str) -> Result<Sharing, ApiError> {
 		let answer = self.call(Method::Get, &format!("/api/drive/items/{}/shares", path_id(id)), None)?;
 		let candidates = answer["candidates"]
@@ -511,6 +544,7 @@ pub fn takes_new_items(place: &super::Place, role: &str) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::drive::Place;
 	use crate::http::fake::{FakeTransport, json as answer};
 	use std::sync::Mutex;
 
@@ -683,6 +717,28 @@ mod tests {
 			.on(Method::Post, "https://kite.example/api/drive/folders", |_| Err(HttpError::Network("offline".into())));
 		assert!(matches!(api(transport.clone()).create_folder("Plans", None, NOW), Err(ApiError::NotSent(_))));
 		assert!(transport.requests_to("https://kite.example/api/drive/items").is_empty());
+	}
+
+	#[test]
+	fn move_to_lists_the_folders_of_a_place() {
+		let transport = Arc::new(FakeTransport::default());
+		transport.on(Method::Get, "https://kite.example/api/drive/items", |request| {
+			assert!(request.url.contains("view=my&parent=d1&limit=500"), "{}", request.url);
+			let mut trashed = row("d3", "folder", "Old", Some("d1"));
+			trashed["trashedAt"] = json!("2026-12-16T10:00:00.000Z");
+			Ok(answer(
+				200,
+				json!({
+					"items": [row("d2", "folder", "Sub", Some("d1")), row("f1", "file", "a.txt", Some("d1")), trashed],
+					"path": [{ "id": "d1", "name": "Plans" }],
+					"role": "edit",
+				}),
+			))
+		});
+		let listed = api(transport).folders(&Place::Folder("d1".into())).unwrap();
+		assert_eq!(listed.folders.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["d2"]);
+		assert_eq!(listed.path.len(), 1);
+		assert_eq!(listed.role, "edit");
 	}
 
 	#[test]

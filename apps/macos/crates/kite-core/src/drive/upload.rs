@@ -451,7 +451,7 @@ pub enum Event {
 	/// [`Uploader::snapshot`] changed.
 	Changed,
 	/// A file or folder is in Drive now, in `parent` (None: the top of My Drive).
-	Uploaded { parent: Option<String>, item: Item },
+	Uploaded { parent: Option<String>, item: Box<Item> },
 }
 
 /// How long the engine waits before trying again.
@@ -470,13 +470,15 @@ impl Default for Pacing {
 	}
 }
 
+/// What the engine hears. The controls write the table themselves (so they answer at once, even while a part is
+/// being sent) and tell the engine what it is to do about it.
 enum Command {
-	Add(Vec<Transfer>, Sender<Result<Vec<i64>, String>>),
-	Pause(i64),
-	Resume(i64),
-	Cancel(i64),
-	Retry(i64),
-	ClearFinished,
+	/// The table changed: show it.
+	Changed,
+	/// A transfer waits again (resumed, tried again): no later try is due for it.
+	Waiting(i64),
+	/// A transfer was cancelled before it ran again: end its upload on the server.
+	Abort(Box<Transfer>),
 	/// The network may be back: try what waits for it now.
 	Wake,
 	Stop,
@@ -496,10 +498,45 @@ struct Shared {
 	notify: Box<dyn Fn(Event) + Send + Sync>,
 }
 
+/// Writes the snapshot from the table and tells the app. `offline` changes whether a transfer waits for the network
+/// (None leaves it).
+fn publish(shared: &Shared, db: &Connection, offline: Option<bool>) {
+	let rows = transfers(db).unwrap_or_default();
+	let current = shared.current.lock().unwrap().as_ref().map(|(id, _)| *id);
+	{
+		let mut snapshot = shared.snapshot.lock().unwrap();
+		snapshot.transfers = rows
+			.iter()
+			.map(|row| Shown {
+				id: row.id,
+				batch: row.batch.clone(),
+				kind: row.kind,
+				name: row.name.clone(),
+				size: row.size,
+				sent: if row.status == Status::Done { row.size.max(0) as u64 } else { row.bytes_done() },
+				status: row.status,
+				running: current == Some(row.id),
+				error: row.error.clone(),
+				item_id: row.item_id.clone(),
+				parent_id: row.parent_id.clone(),
+			})
+			.collect();
+		if let Some(offline) = offline {
+			snapshot.waiting_for_network = offline;
+		}
+		if !rows.iter().any(|row| row.status == Status::Waiting) {
+			snapshot.waiting_for_network = false;
+		}
+	}
+	(shared.notify)(Event::Changed);
+}
+
 /// An account's uploads: a thread that sends them one at a time, two parts at once.
 pub struct Uploader {
 	commands: Sender<Command>,
 	shared: Arc<Shared>,
+	/// The controls' own connection to the account's cache.
+	db: Mutex<Connection>,
 	thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -512,7 +549,8 @@ impl Uploader {
 		pacing: Pacing,
 		notify: impl Fn(Event) + Send + Sync + 'static,
 	) -> std::io::Result<Uploader> {
-		let store = Store::open(database, false).map_err(|error| std::io::Error::other(error.to_string()))?;
+		let open = || Store::open(database, false).map_err(|error| std::io::Error::other(error.to_string()));
+		let (store, controls) = (open()?, open()?);
 		let (commands, receiver) = channel();
 		let shared = Arc::new(Shared {
 			snapshot: Mutex::new(Snapshot::default()),
@@ -531,43 +569,89 @@ impl Uploader {
 		};
 		let thread =
 			std::thread::Builder::new().name("kite-drive-uploads".into()).spawn(move || engine.run(receiver))?;
-		Ok(Uploader { commands, shared, thread: Some(thread) })
+		Ok(Uploader { commands, shared, db: Mutex::new(controls.conn), thread: Some(thread) })
 	}
 
 	/// Adds transfers ([`plan`]) and returns their ids once they are stored.
 	pub fn add(&self, rows: Vec<Transfer>) -> Result<Vec<i64>, String> {
-		let (answer, receive) = channel();
-		self.commands.send(Command::Add(rows, answer)).map_err(|_| "the uploads have stopped".to_string())?;
-		receive.recv().map_err(|_| "the uploads have stopped".to_string())?
+		let ids = add(&self.db.lock().unwrap(), &rows).map_err(|error| error.to_string())?;
+		self.refresh();
+		let _ = self.commands.send(Command::Changed);
+		Ok(ids)
 	}
 
+	/// Pauses a transfer: the one under way stops at its next read, another one is not started.
 	pub fn pause(&self, id: i64) {
-		self.halt(id, PAUSE);
-		let _ = self.commands.send(Command::Pause(id));
+		if !self.halt(id, PAUSE) {
+			self.set(id, &[Status::Waiting], Status::Paused);
+			self.refresh();
+		}
 	}
 
 	pub fn resume(&self, id: i64) {
-		let _ = self.commands.send(Command::Resume(id));
+		if self.set(id, &[Status::Paused], Status::Waiting).is_some() {
+			let _ = self.commands.send(Command::Waiting(id));
+		}
 	}
 
 	/// Cancels a transfer: what it sent is let go of on the server.
 	pub fn cancel(&self, id: i64) {
-		self.halt(id, CANCEL);
-		let _ = self.commands.send(Command::Cancel(id));
+		if !self.halt(id, CANCEL)
+			&& let Some(row) = self.set(id, &[Status::Waiting, Status::Paused], Status::Cancelled)
+		{
+			let _ = self.commands.send(Command::Abort(Box::new(row)));
+		}
 	}
 
 	/// Tries a failed transfer again.
 	pub fn retry(&self, id: i64) {
-		let _ = self.commands.send(Command::Retry(id));
+		if self.set(id, &[Status::Failed], Status::Waiting).is_some() {
+			let _ = self.commands.send(Command::Waiting(id));
+		}
 	}
 
 	pub fn clear_finished(&self) {
-		let _ = self.commands.send(Command::ClearFinished);
+		let _ = clear_finished(&self.db.lock().unwrap(), None);
+		self.refresh();
+	}
+
+	/// Moves a transfer that is not under way from one of `from` to `to`; the row as it is now, or None when it was
+	/// not in one of them. The engine starts a transfer only once it holds `current` and sees it still waiting, so a
+	/// row changed here is never one it runs.
+	fn set(&self, id: i64, from: &[Status], to: Status) -> Option<Transfer> {
+		let current = self.shared.current.lock().unwrap();
+		if current.as_ref().is_some_and(|(running, _)| *running == id) {
+			return None;
+		}
+		let db = self.db.lock().unwrap();
+		let mut row = transfer(&db, id).ok().flatten()?;
+		if !from.contains(&row.status) {
+			return None;
+		}
+		row.status = to;
+		row.error = None;
+		row.updated_at = now_ms();
+		save(&db, &row).ok()?;
+		drop((current, db));
+		self.refresh();
+		Some(row)
+	}
+
+	/// Shows the table as it is now (a control changed it).
+	fn refresh(&self) {
+		publish(&self.shared, &self.db.lock().unwrap(), None);
 	}
 
 	/// The network is back (or the Mac woke): what waits for it is tried now.
 	pub fn wake(&self) {
 		let _ = self.commands.send(Command::Wake);
+	}
+
+	/// The transfer being sent and its bytes on the server or on their way now, without copying the list (what a
+	/// progress ring reads between the engine's words).
+	pub fn sending(&self) -> Option<(i64, u64)> {
+		let id = self.shared.current.lock().unwrap().as_ref().map(|(id, _)| *id)?;
+		Some((id, self.shared.sent.load(Ordering::Relaxed)))
 	}
 
 	pub fn snapshot(&self) -> Snapshot {
@@ -580,32 +664,43 @@ impl Uploader {
 		snapshot
 	}
 
-	fn halt(&self, id: i64, how: u8) {
+	/// Stops the transfer under way when it is this one (true); the engine records how it ended.
+	/// Stops the thread and waits for it.
+	pub fn stop(mut self) {
+		let thread = self.thread.take();
+		drop(self);
+		if let Some(thread) = thread {
+			let _ = thread.join();
+		}
+	}
+
+	fn halt(&self, id: i64, how: u8) -> bool {
 		if let Some((current, flag)) = &*self.shared.current.lock().unwrap()
 			&& *current == id
 		{
 			flag.store(how, Ordering::Relaxed);
+			return true;
 		}
+		false
 	}
 }
 
 impl Drop for Uploader {
-	/// Stops the thread at the next read of a part (what it sent stays on the server for next time) and waits for it.
+	/// Stops the thread at the next read of a part (what it sent stays on the server for next time). It is not waited
+	/// for (a request under way can take a while to give up, and this runs on the UI thread at sign-out); what it
+	/// writes after is what the next start would read anyway. [`Uploader::stop`] waits.
 	fn drop(&mut self) {
 		if let Some((_, flag)) = &*self.shared.current.lock().unwrap() {
 			flag.store(STOP, Ordering::Relaxed);
 		}
 		let _ = self.commands.send(Command::Stop);
-		if let Some(thread) = self.thread.take() {
-			let _ = thread.join();
-		}
 	}
 }
 
 /// How one run of a transfer ended.
 #[derive(Debug)]
 enum Outcome {
-	Done(Item),
+	Done(Box<Item>),
 	/// Stopped by pause, cancel or the app quitting (the flag's value).
 	Halted(u8),
 	/// Try again later; `offline` when Kite could not be reached.
@@ -700,7 +795,14 @@ impl Engine {
 				continue;
 			};
 			let flag = Arc::new(AtomicU8::new(RUN));
-			*self.shared.current.lock().unwrap() = Some((row.id, flag.clone()));
+			{
+				// A control may have paused or cancelled it since the table was read.
+				let mut current = self.shared.current.lock().unwrap();
+				if transfer(&self.db, row.id).ok().flatten().is_none_or(|now| now.status != Status::Waiting) {
+					continue;
+				}
+				*current = Some((row.id, flag.clone()));
+			}
 			self.shared.sent.store(row.bytes_done(), Ordering::Relaxed);
 			self.publish(None);
 			let id = row.id;
@@ -713,50 +815,20 @@ impl Engine {
 	}
 
 	fn handle(&mut self, command: Command) {
-		let now = now_ms();
-		let set = |db: &Connection, id: i64, from: &[Status], to: Status| -> Option<Transfer> {
-			let mut row = transfer(db, id).ok().flatten()?;
-			if !from.contains(&row.status) {
-				return None;
-			}
-			row.status = to;
-			row.error = None;
-			row.updated_at = now;
-			save(db, &row).ok()?;
-			Some(row)
-		};
 		match command {
-			Command::Add(rows, answer) => {
-				let added = add(&self.db, &rows).map_err(|error| error.to_string());
-				let _ = answer.send(added);
+			Command::Changed | Command::Stop => {}
+			Command::Waiting(id) => {
+				self.next_try.remove(&id);
+				self.again.remove(&id);
 			}
-			Command::Pause(id) => {
-				set(&self.db, id, &[Status::Waiting], Status::Paused);
-			}
-			Command::Resume(id) => {
-				if set(&self.db, id, &[Status::Paused], Status::Waiting).is_some() {
-					self.next_try.remove(&id);
-				}
-			}
-			Command::Retry(id) => {
-				if set(&self.db, id, &[Status::Failed], Status::Waiting).is_some() {
-					self.next_try.remove(&id);
-				}
-			}
-			Command::Cancel(id) => {
-				if let Some(row) = set(&self.db, id, &[Status::Waiting, Status::Paused], Status::Cancelled) {
-					self.next_try.remove(&id);
-					self.abort(&row);
-				}
-			}
-			Command::ClearFinished => {
-				let _ = clear_finished(&self.db, None);
+			Command::Abort(row) => {
+				self.next_try.remove(&row.id);
+				self.abort(&row);
 			}
 			Command::Wake => {
 				self.next_try.clear();
 				self.backoff = self.pacing.first;
 			}
-			Command::Stop => {}
 		}
 		self.publish(None);
 	}
@@ -829,37 +901,8 @@ impl Engine {
 		stop
 	}
 
-	/// Writes the snapshot from the table and tells the app. `offline` changes whether a transfer waits for the
-	/// network (None leaves it).
 	fn publish(&self, offline: Option<bool>) {
-		let rows = transfers(&self.db).unwrap_or_default();
-		let current = self.shared.current.lock().unwrap().as_ref().map(|(id, _)| *id);
-		{
-			let mut snapshot = self.shared.snapshot.lock().unwrap();
-			snapshot.transfers = rows
-				.iter()
-				.map(|row| Shown {
-					id: row.id,
-					batch: row.batch.clone(),
-					kind: row.kind,
-					name: row.name.clone(),
-					size: row.size,
-					sent: if row.status == Status::Done { row.size.max(0) as u64 } else { row.bytes_done() },
-					status: row.status,
-					running: current == Some(row.id),
-					error: row.error.clone(),
-					item_id: row.item_id.clone(),
-					parent_id: row.parent_id.clone(),
-				})
-				.collect();
-			if let Some(offline) = offline {
-				snapshot.waiting_for_network = offline;
-			}
-			if !rows.iter().any(|row| row.status == Status::Waiting) {
-				snapshot.waiting_for_network = false;
-			}
-		}
-		(self.shared.notify)(Event::Changed);
+		publish(&self.shared, &self.db, offline);
 	}
 
 	fn halted(flag: &AtomicU8) -> Option<Outcome> {
@@ -890,7 +933,7 @@ impl Engine {
 		let path = row.path();
 		if let Ok(Some(id)) = folder_made(&self.db, &row.batch, &path) {
 			return match self.api.item(&id) {
-				Ok(item) => Outcome::Done(item),
+				Ok(item) => Outcome::Done(Box::new(item)),
 				Err(error) => Outcome::of(error),
 			};
 		}
@@ -899,7 +942,7 @@ impl Engine {
 			match self.api.find_recent(parent.as_deref(), &row.name, Kind::Folder, None, started) {
 				Ok(Some(item)) => {
 					let _ = note_folder(&self.db, &row.batch, &path, &item.id);
-					return Outcome::Done(item);
+					return Outcome::Done(Box::new(item));
 				}
 				Ok(None) => {}
 				Err(error) => return Outcome::of(error),
@@ -912,7 +955,7 @@ impl Engine {
 		match self.api.create_folder(&row.name, parent.as_deref(), now) {
 			Ok(item) => {
 				let _ = note_folder(&self.db, &row.batch, &path, &item.id);
-				Outcome::Done(item)
+				Outcome::Done(Box::new(item))
 			}
 			Err(error) => Outcome::of(error),
 		}
@@ -932,7 +975,7 @@ impl Engine {
 		// since its complete may have gone through without the answer reaching us.
 		if let Some(upload) = row.upload_id.clone() {
 			match self.api.item(&upload) {
-				Ok(item) if item.kind == Kind::File && item.size == row.size => return Outcome::Done(item),
+				Ok(item) if item.kind == Kind::File && item.size == row.size => return Outcome::Done(Box::new(item)),
 				Ok(_) | Err(ApiError::Gone(_)) => {}
 				Err(error) => return Outcome::of(error),
 			}
@@ -941,7 +984,7 @@ impl Engine {
 		{
 			// An empty file is stored by its start: one asked for before may be there.
 			match self.api.find_recent(parent.as_deref(), &row.name, Kind::File, Some(0), started) {
-				Ok(Some(item)) => return Outcome::Done(item),
+				Ok(Some(item)) => return Outcome::Done(Box::new(item)),
 				Ok(None) => {}
 				Err(error) => return Outcome::of(error),
 			}
@@ -960,7 +1003,7 @@ impl Engine {
 				Err(outcome) => return outcome,
 			}
 			match self.complete(row) {
-				Completed::Done(item) => return Outcome::Done(item),
+				Completed::Done(item) => return Outcome::Done(Box::new(item)),
 				Completed::Missing if round == 0 => {
 					// What the server holds decides what goes again.
 					match self.open_upload(row, parent.as_deref()) {
@@ -1018,7 +1061,7 @@ impl Engine {
 		};
 		if answer["complete"] == json!(true) {
 			return Item::from_server(&answer["item"])
-				.map(Opened::Finished)
+				.map(|item| Opened::Finished(Box::new(item)))
 				.ok_or_else(|| ApiError::MaybeSent(HttpError::Body("no item in the answer".into())));
 		}
 		let id = answer["id"].as_str().filter(|id| !id.is_empty()).map(str::to_string);
@@ -1194,7 +1237,7 @@ impl PartSender<'_> {
 		let upload = row.upload_id.as_deref().unwrap_or_default();
 		let url = self.api.url(&format!("/api/drive/uploads/{}/parts/{number}", encode(upload)));
 		let (file, length) = self.body(row, number)?;
-		let mut reader = Halting { inner: file.take(length), flag, sent: &self.sent, counted };
+		let mut reader = Halting { inner: file.take(length), flag, sent: self.sent, counted };
 		let token = self
 			.api
 			.credentials
@@ -1233,7 +1276,7 @@ impl PartSender<'_> {
 			.ok_or_else(|| PartError::Api(ApiError::MaybeSent(HttpError::Body("no part URL in the answer".into()))))?
 			.to_string();
 		let (file, length) = self.body(row, number)?;
-		let mut reader = Halting { inner: file.take(length), flag, sent: &self.sent, counted };
+		let mut reader = Halting { inner: file.take(length), flag, sent: self.sent, counted };
 		// The store is another host: no token goes there.
 		let request = Request { method: Method::Put, url, headers: Vec::new(), body: None };
 		let response = self
@@ -1258,7 +1301,7 @@ impl PartSender<'_> {
 enum Opened {
 	Open,
 	/// An empty file is stored by its start.
-	Finished(Item),
+	Finished(Box<Item>),
 }
 
 enum Completed {

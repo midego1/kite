@@ -265,6 +265,14 @@ impl TextField {
 		cx.notify();
 	}
 
+	/// Selects `range` of the text (byte offsets, kept to the text and to character boundaries): a rename selects the
+	/// name without its extension, as Finder does.
+	pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+		self.selected_range = self.clamp_range(range);
+		self.selection_reversed = false;
+		cx.notify();
+	}
+
 	/// Keeps the text before an edit for undo. Typing (or deleting) in a row within [`TYPING_GROUP`] is one edit.
 	fn remember(&mut self, kind: EditKind) {
 		let now = Instant::now();

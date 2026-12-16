@@ -359,7 +359,7 @@ fn a_restart_mid_upload_sends_only_what_is_left() {
 	let snapshot = wait(&uploader, "the network to be missed", |snapshot| snapshot.waiting_for_network);
 	assert_eq!(status_of(&snapshot, ids[0]), Some(Status::Waiting), "waiting, not failed");
 	assert!(snapshot.transfers[0].error.is_none());
-	drop(uploader);
+	uploader.stop();
 	{
 		let mut drive = world.drive.lock().unwrap();
 		drive.hook = None;
@@ -399,7 +399,7 @@ fn a_lost_answer_to_complete_is_never_a_second_file() {
 	assert_eq!(drive.items.len(), 1, "one file");
 	assert_eq!(drive.next, 1, "one upload opened");
 	assert_eq!(drive.starts, 1, "never opened again");
-	assert!(world.transport.requests_to(&format!("{KITE}/api/drive/items/drv1")).len() >= 1, "the item was read");
+	assert!(!world.transport.requests_to(&format!("{KITE}/api/drive/items/drv1")).is_empty(), "the item was read");
 }
 
 /// An upload the server no longer knows (it ran out, or was cancelled on the web) and that made no file: a new one is
@@ -523,12 +523,51 @@ fn pausing_resuming_and_cancelling() {
 	uploader.cancel(ids[0]);
 	let snapshot = wait(&uploader, "the cancel", |snapshot| status_of(snapshot, ids[0]) == Some(Status::Cancelled));
 	assert!(!snapshot.waiting_for_network);
+	let started = Instant::now();
+	while world.drive.lock().unwrap().deletes.is_empty() {
+		assert!(started.elapsed() < Duration::from_secs(10), "the upload was never let go of");
+		std::thread::sleep(Duration::from_millis(5));
+	}
 	let drive = world.drive.lock().unwrap();
 	assert_eq!(drive.deletes, vec!["drv1".to_string()]);
 	assert!(drive.uploads.is_empty() && drive.items.is_empty());
 	drop(drive);
 	uploader.clear_finished();
 	wait(&uploader, "the list cleared", |snapshot| snapshot.transfers.is_empty());
+}
+
+/// A transfer paused or cancelled while another is being sent changes at once, and never starts.
+#[test]
+fn the_controls_answer_while_another_file_is_sent() {
+	let world = World::new("controls", 4);
+	let uploader: Arc<OnceLock<Arc<Uploader>>> = Arc::new(OnceLock::new());
+	let ids: Arc<OnceLock<Vec<i64>>> = Arc::new(OnceLock::new());
+	let (steering, waiting) = (uploader.clone(), ids.clone());
+	let mut steered = false;
+	world.hook(move |request, _| {
+		if request.url.contains("/parts/") && !steered {
+			steered = true;
+			let (uploader, ids) = (steering.get().unwrap(), waiting.get().unwrap());
+			uploader.pause(ids[1]);
+			uploader.cancel(ids[2]);
+			// Told before this part is even answered.
+			let snapshot = uploader.snapshot();
+			assert_eq!(status_of(&snapshot, ids[1]), Some(Status::Paused));
+			assert_eq!(status_of(&snapshot, ids[2]), Some(Status::Cancelled));
+		}
+		None
+	});
+	uploader.set(Arc::new(world.start())).ok().unwrap();
+	let uploader = uploader.get().unwrap().clone();
+	let files = [world.file("a.bin", b"0123456789"), world.file("b.bin", b"01234"), world.file("c.bin", b"012")];
+	let added = world.add(&uploader, &files, None);
+	ids.set(added.clone()).unwrap();
+	wait(&uploader, "the first file", |snapshot| status_of(snapshot, added[0]) == Some(Status::Done));
+	std::thread::sleep(Duration::from_millis(60));
+	let snapshot = uploader.snapshot();
+	assert_eq!(status_of(&snapshot, added[1]), Some(Status::Paused));
+	assert_eq!(status_of(&snapshot, added[2]), Some(Status::Cancelled));
+	assert_eq!(world.drive.lock().unwrap().starts, 1, "only the first one was opened");
 }
 
 /// A folder from the Mac: made once (with the same safe names as downloads), its files into it, hidden files and
@@ -600,7 +639,7 @@ fn a_file_changed_or_gone_on_the_mac_is_not_sent() {
 	world.drive.lock().unwrap().hook = None;
 	uploader.wake();
 	let snapshot = wait(&uploader, "both to fail", |snapshot| {
-		snapshot.transfers.iter().all(|shown| shown.status == Status::Failed)
+		snapshot.transfers.len() == 2 && snapshot.transfers.iter().all(|shown| shown.status == Status::Failed)
 	});
 	assert!(snapshot.transfers[0].error.as_deref().unwrap().contains("changed on this Mac"));
 	assert!(snapshot.transfers[1].error.as_deref().unwrap().contains("no longer on this Mac"));

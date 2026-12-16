@@ -37,7 +37,7 @@ pub fn belongs(item: &Item, place: &Place) -> Option<bool> {
 }
 
 /// The newest edit of each item (later edits of an item stand for it).
-fn newest<'a>(edits: &'a [Edit]) -> std::collections::HashMap<&'a str, &'a Edit> {
+fn newest(edits: &[Edit]) -> std::collections::HashMap<&str, &Edit> {
 	let mut newest = std::collections::HashMap::with_capacity(edits.len());
 	for edit in edits {
 		newest.insert(edit.id.as_str(), edit);
@@ -48,23 +48,35 @@ fn newest<'a>(edits: &'a [Edit]) -> std::collections::HashMap<&'a str, &'a Edit>
 /// A place's items with the edits laid over them: the listed ones as they are to look (or left out), then the ones
 /// edits bring into the place. None when no edit touches the list (it is used as read).
 pub fn apply(items: &[Item], place: &Place, edits: &[Edit]) -> Option<Vec<Item>> {
+	traced(items, place, edits).map(|(items, _)| items)
+}
+
+/// [`apply`], with where each item came from: its index in `items` when it is kept as it was, None when an edit
+/// changed or added it (what [`Ranks::patched`] takes).
+fn traced(items: &[Item], place: &Place, edits: &[Edit]) -> Option<(Vec<Item>, Vec<Option<u32>>)> {
 	if edits.is_empty() {
 		return None;
 	}
 	let newest = newest(edits);
 	let mut touched = false;
-	let mut listed = std::collections::HashSet::with_capacity(items.len());
+	// The edited items the list has (only those: a set of every id would cost more than the rest of a frame).
+	let mut listed = std::collections::HashSet::with_capacity(newest.len());
 	let mut out = Vec::with_capacity(items.len() + 1);
-	for item in items {
-		listed.insert(item.id.as_str());
+	let mut from = Vec::with_capacity(items.len() + 1);
+	for (index, item) in items.iter().enumerate() {
 		match newest.get(item.id.as_str()) {
-			None => out.push(item.clone()),
+			None => {
+				out.push(item.clone());
+				from.push(Some(index as u32));
+			}
 			Some(edit) => {
 				touched = true;
+				listed.insert(item.id.as_str());
 				if let Some(after) = &edit.after
 					&& belongs(after, place) != Some(false)
 				{
 					out.push(after.clone());
+					from.push(None);
 				}
 			}
 		}
@@ -78,19 +90,26 @@ pub fn apply(items: &[Item], place: &Place, edits: &[Edit]) -> Option<Vec<Item>>
 		{
 			touched = true;
 			out.push(after.clone());
-			listed.insert(edit.id.as_str());
+			from.push(None);
 		}
 	}
-	touched.then_some(out)
+	touched.then_some((out, from))
 }
 
-/// A list ready to draw: the items with the edits over them, their sort ranks and the rows in `order`. What the view
-/// does when it changes a row (one frame, PLAN.md 7.6), and the headless benchmark measures.
-pub fn relist(items: &[Item], place: &Place, edits: &[Edit], order: Order) -> Option<(Vec<Item>, Ranks, Vec<u32>)> {
-	let items = apply(items, place, edits)?;
-	let ranks = Ranks::new(&items);
-	let rows = sort::sorted(&items, &ranks, order);
-	Some((items, ranks, rows))
+/// A list ready to draw: the items with the edits over them, their sort ranks (from `ranks`, the items' own) and
+/// the rows in `order`. What the view does when it changes a row (one frame, PLAN.md 7.6), and the headless
+/// benchmark measures.
+pub fn relist(
+	items: &[Item],
+	ranks: &Ranks,
+	place: &Place,
+	edits: &[Edit],
+	order: Order,
+) -> Option<(Vec<Item>, Ranks, Vec<u32>)> {
+	let (laid, from) = traced(items, place, edits)?;
+	let ranks = Ranks::patched(items, ranks, &laid, &from);
+	let rows = sort::sorted(&laid, &ranks, order);
+	Some((laid, ranks, rows))
 }
 
 /// Whether a confirmed edit can be let go of: the cache read the place again after the server confirmed it
@@ -100,7 +119,8 @@ pub fn settled(edit: &Edit, listed: &[Item], place: &Place, fetched_at: Option<i
 	if now - confirmed >= SETTLE_MS {
 		return true;
 	}
-	if fetched_at.is_none_or(|fetched| fetched * 1000 < confirmed) {
+	// Seconds against milliseconds: a read within the second of the answer counts (what it shows decides).
+	if fetched_at.is_none_or(|fetched| (fetched + 1) * 1000 < confirmed) {
 		return false;
 	}
 	let cached = listed.iter().find(|item| item.id == edit.id);
@@ -193,7 +213,7 @@ mod tests {
 		let made = edit(1, item("d1", "a folder", None));
 		let renamed = edit(2, item("f2", "a", None));
 		let order = Order { column: Column::Name, descending: false };
-		let (items, _, rows) = relist(&listed, &place, &[made, renamed], order).unwrap();
+		let (items, _, rows) = relist(&listed, &Ranks::new(&listed), &place, &[made, renamed], order).unwrap();
 		let shown: Vec<&str> = rows.iter().map(|&row| items[row as usize].name.as_str()).collect();
 		assert_eq!(shown, ["a folder", "a", "b"]);
 	}
@@ -206,7 +226,7 @@ mod tests {
 		let fresh = vec![item("f1", "z", Some("d1"))];
 		assert!(!settled(&renamed, &fresh, &folder, Some(100), 100_000), "under way");
 		renamed.confirmed_at = Some(100_000);
-		assert!(!settled(&renamed, &fresh, &folder, Some(99), 100_500), "the place was read before the write");
+		assert!(!settled(&renamed, &fresh, &folder, Some(98), 100_500), "the place was read before the write");
 		assert!(!settled(&renamed, &stale, &folder, Some(100), 100_500), "read again, not showing it yet");
 		assert!(settled(&renamed, &fresh, &folder, Some(100), 100_500));
 		// Renamed again on another device meanwhile: the server's name wins once the time is up.

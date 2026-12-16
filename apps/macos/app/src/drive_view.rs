@@ -13,6 +13,10 @@
 //! code or hide other files (`drive::risk`, the web's rules) is shown in Finder instead of opened, so Gatekeeper and
 //! the person decide.
 //!
+//! Writing (D2) is in `drive_write.rs`: new folder, rename, move, trash, restore and delete forever show in the frame
+//! they are asked in and go to the server at once, uploads go to the account's uploader (`drive_uploads.rs`), and
+//! sharing is a sheet of its own (`drive_share.rs`). A toast says what was done, with Undo (⌘Z too).
+//!
 //! Its commands are in the registry (`commands.rs`) under the key context [`CONTEXT`]; they reach the view through
 //! [`with_drive`] and read [`state`] for their enabled checks.
 
@@ -25,24 +29,32 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
-	AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
-	InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollStrategy, SharedString,
-	StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
-	canvas, div, prelude::FluentBuilder as _, px, uniform_list,
+	AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+	FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollStrategy,
+	SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+	WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use kite_core::calendar::{Zone, layout};
+use kite_core::drive::api::Allowed;
 use kite_core::drive::download::{self, DownloadError, Downloaded, Downloader, Progress};
+use kite_core::drive::edit::Edit;
 use kite_core::drive::sort::{self, Column, Order, Ranks};
 use kite_core::drive::store::{self, Listing};
+use kite_core::drive::upload::Status;
 use kite_core::drive::{self, Crumb, Item, NAME, Place, Usage, View, sync};
 use kite_core::store::Store;
 use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
 use kite_glass::{Depth, Theme};
 
+use self::write::{Dialog, DragPreview, Dragged};
+use crate::drive_uploads::{self, DriveUploads};
 use crate::modules::{ModuleEvent, ModuleHost};
 use crate::shell::{AppState, theme};
 use crate::text_field::{TextField, TextFieldEvent};
+
+#[path = "drive_write.rs"]
+pub(crate) mod write;
 
 /// The key context of Drive: its commands' keys apply only inside it.
 pub const CONTEXT: &str = "Drive";
@@ -54,6 +66,8 @@ const SIZE_WIDTH: f32 = 84.;
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 /// How often a download's progress is redrawn.
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
+/// Uploads the list shows (the newest).
+const TRANSFERS_SHOWN: usize = 200;
 /// How long Quick Look is watched for its panel.
 const QUICK_LOOK_WAIT: Duration = Duration::from_secs(2);
 
@@ -93,6 +107,22 @@ pub struct DriveState {
 	pub cached: bool,
 	/// The Quick Look panel shows (as of the last check).
 	pub quick_look: bool,
+	/// Changes can be made now (`drive:write`, signed in, online).
+	pub can_write: bool,
+	/// Files can be uploaded (`drive:write`, signed in; offline they wait).
+	pub can_upload: bool,
+	/// New folders and uploads can go into the place on screen.
+	pub takes_new: bool,
+	/// What the chosen item allows.
+	pub allowed: Allowed,
+	/// ⌘Z has a change to take back.
+	pub can_undo: bool,
+	/// A name is being typed, or a sheet is open: Drive's own keys wait.
+	pub editing: bool,
+	/// The account has uploads to show.
+	pub transfers: bool,
+	/// The list of uploads is open.
+	pub transfers_open: bool,
 }
 
 fn active(cx: &App) -> Option<Entity<DriveView>> {
@@ -147,10 +177,16 @@ struct Listed {
 	place: Place,
 	/// The search it answers, when one was typed.
 	search: Option<String>,
+	/// As shown: the cache's list with the changes not yet in it laid over (`write::relist`).
 	items: Arc<Vec<Item>>,
 	ranks: Arc<Ranks>,
 	/// Indexes into `items`, in the order shown.
 	rows: Vec<u32>,
+	/// As the cache has it, and its ranks.
+	base: Arc<Vec<Item>>,
+	base_ranks: Arc<Ranks>,
+	/// When the cache last checked the place with the server (Unix seconds; None for a search).
+	fetched_at: Option<i64>,
 	order: Order,
 	path: Vec<Crumb>,
 	role: String,
@@ -232,6 +268,22 @@ pub struct DriveView {
 	quick_look: bool,
 	/// What the platform answered the last time it was asked to show Quick Look (diagnostics).
 	quick_look_answer: Option<bool>,
+	/// Changes shown before the cache has them (`kite_core::drive::edit`).
+	edits: Vec<Edit>,
+	/// Changes and batches made, for their serials.
+	writes: u64,
+	undo: Vec<write::Undo>,
+	toast: Option<write::Toast>,
+	renaming: Option<write::Renaming>,
+	dialog: Option<Dialog>,
+	/// The server said this sign-in may not write (a 403 for `drive:write`).
+	read_only: bool,
+	/// The list of uploads is open.
+	transfers_open: bool,
+	/// The uploads were looked at since the last batch was added.
+	transfers_seen: bool,
+	/// Redraws an upload's progress while one is sent.
+	upload_ticker: Option<Task<()>>,
 	_subscriptions: Vec<Subscription>,
 }
 
@@ -250,6 +302,7 @@ impl DriveView {
 			cx.subscribe_in(&search, window, |view: &mut DriveView, _, event: &TextFieldEvent, window, cx| {
 				view.on_search_field(*event, window, cx);
 			}),
+			cx.observe_global::<DriveUploads>(|view: &mut DriveView, cx| view.on_uploads(cx)),
 		];
 		let mut view = DriveView {
 			log: cx.global::<AppState>().log.clone(),
@@ -285,6 +338,16 @@ impl DriveView {
 			quick_look_watch: None,
 			quick_look: false,
 			quick_look_answer: None,
+			edits: Vec::new(),
+			writes: 0,
+			undo: Vec::new(),
+			toast: None,
+			renaming: None,
+			dialog: None,
+			read_only: false,
+			transfers_open: false,
+			transfers_seen: true,
+			upload_ticker: None,
 			_subscriptions: subscriptions,
 		};
 		view.read(cx);
@@ -367,7 +430,14 @@ impl DriveView {
 		}
 		let place_changed = self.listed.as_ref().is_none_or(|before| before.place != listed.place);
 		self.listed = Some(listed);
-		self.find_chosen();
+		self.relist(cx);
+		// The item whose name is being typed went (moved or deleted elsewhere): the typing stops.
+		if let Some(renaming) = &self.renaming
+			&& !renaming.new
+			&& self.chosen.as_deref() != Some(renaming.id.as_str())
+		{
+			self.end_rename(cx);
+		}
 		if place_changed {
 			self.scroll.scroll_to_item(self.chosen_row.unwrap_or(0), ScrollStrategy::Nearest);
 		}
@@ -480,7 +550,7 @@ impl DriveView {
 	fn open_item(&mut self, item: Item, _: &mut Window, cx: &mut Context<Self>) {
 		if item.is_folder() {
 			if item.trashed_at.is_some() {
-				self.problem = Some("Restore the folder on the web to open it.".into());
+				self.problem = Some("Restore the folder to open it.".into());
 				cx.notify();
 				return;
 			}
@@ -519,9 +589,13 @@ impl DriveView {
 		self.problem = None;
 		self.notice = None;
 		self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-		// Quick Look follows the choice, as in Finder.
+		// Quick Look follows the choice, as in Finder; a file it would not show (one that can run code goes to
+		// Finder instead) closes it rather than showing Finder at every step.
 		if self.quick_look {
-			self.preview_chosen(None, cx);
+			match self.chosen_item(cx) {
+				Some(item) if !item.is_folder() && opening(&item).is_err() => self.close_quick_look(cx),
+				_ => self.preview_chosen(None, cx),
+			}
 		}
 		self.publish_state(cx);
 		cx.notify();
@@ -560,6 +634,16 @@ impl DriveView {
 	}
 
 	fn on_row_click(&mut self, row: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+		// A name being typed for another row is kept, as in Finder when you click elsewhere.
+		let clicked = self
+			.current(cx)
+			.and_then(|listed| listed.rows.get(row).map(|&index| listed.items[index as usize].id.clone()));
+		if let Some(renaming) = &self.renaming {
+			if Some(&renaming.id) == clicked.as_ref() {
+				return;
+			}
+			self.commit_rename(window, cx);
+		}
 		self.choose_row(row, cx);
 		window.focus(&self.focus, cx);
 		if event.click_count() >= 2 {
@@ -569,15 +653,22 @@ impl DriveView {
 
 	/// `⎋`: closes Quick Look, else clears the search, else forgets the choice.
 	pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		if self.quick_look || cx.global::<AppState>().platform.quick_look_visible() {
+		if self.dialog.is_some() {
+			self.close_dialog(window, cx);
+		} else if self.renaming.is_some() {
+			self.end_rename(cx);
+			window.focus(&self.focus, cx);
+		} else if self.transfers_open {
+			self.transfers_open = false;
+		} else if self.quick_look || cx.global::<AppState>().platform.quick_look_visible() {
 			self.close_quick_look(cx);
 		} else if self.search_text(cx).is_some() {
 			self.clear_search(window, cx);
 		} else {
 			self.chosen = None;
 			self.chosen_row = None;
-			self.publish_state(cx);
 		}
+		self.publish_state(cx);
 		cx.notify();
 	}
 
@@ -967,6 +1058,15 @@ impl DriveView {
 			file,
 			cached: file && chosen.as_ref().is_some_and(|item| self.cached.contains(&item.id)),
 			quick_look: self.quick_look,
+			can_write: self.write_refusal(cx).is_none(),
+			can_upload: self.upload_refusal().is_none(),
+			takes_new: self.new_items_go(cx).is_some(),
+			// A stand-in for a folder still being made allows nothing yet.
+			allowed: chosen.as_ref().filter(|item| !item.id.starts_with("new:")).map(Allowed::of).unwrap_or_default(),
+			can_undo: !self.undo.is_empty(),
+			editing: self.renaming.is_some() || self.dialog.is_some(),
+			transfers: cx.try_global::<DriveUploads>().is_some_and(|uploads| !uploads.snapshot.transfers.is_empty()),
+			transfers_open: self.transfers_open,
 		};
 		let id = cx.entity_id();
 		if let Some(active) = cx.try_global::<ActiveDrive>()
@@ -975,6 +1075,42 @@ impl DriveView {
 		{
 			cx.global_mut::<ActiveDrive>().state = state;
 		}
+	}
+}
+
+impl DriveView {
+	/// The account's uploads changed: redrawn, with a ticker while one is sent (its bytes move between the engine's
+	/// words).
+	fn on_uploads(&mut self, cx: &mut Context<Self>) {
+		let sending = cx
+			.try_global::<DriveUploads>()
+			.is_some_and(|uploads| uploads.snapshot.transfers.iter().any(|shown| shown.running));
+		if sending && self.upload_ticker.is_none() {
+			self.upload_ticker = Some(cx.spawn(async move |this, cx| {
+				loop {
+					cx.background_executor().timer(PROGRESS_TICK).await;
+					let going = this
+						.update(cx, |view, cx| {
+							let going = cx
+								.try_global::<DriveUploads>()
+								.is_some_and(|uploads| uploads.snapshot.transfers.iter().any(|shown| shown.running));
+							if view.shown {
+								cx.notify();
+							}
+							if !going {
+								view.upload_ticker = None;
+							}
+							going
+						})
+						.unwrap_or(false);
+					if !going {
+						break;
+					}
+				}
+			}));
+		}
+		self.publish_state(cx);
+		cx.notify();
 	}
 }
 
@@ -992,16 +1128,21 @@ fn read_cache(database: &Path, place: Place, order: Order, search: Option<String
 	};
 	let found = listing.is_some();
 	let listing = listing.unwrap_or_default();
+	let fetched_at = (found && search.is_none()).then_some(listing.fetched_at);
 	let ranks = Ranks::new(&listing.items);
 	let rows = sort::sorted(&listing.items, &ranks, order);
 	let cached = store::current_files(&store.conn, &listing.items).unwrap_or_default();
 	let usage = store::usage(&store.conn).ok().flatten();
+	let (items, ranks) = (Arc::new(listing.items), Arc::new(ranks));
 	Ok(Read {
 		listed: Listed {
 			place,
 			search,
-			items: Arc::new(listing.items),
-			ranks: Arc::new(ranks),
+			base: items.clone(),
+			base_ranks: ranks.clone(),
+			fetched_at,
+			items,
+			ranks,
 			rows,
 			order,
 			path: listing.path,
@@ -1063,6 +1204,83 @@ fn opening(item: &Item) -> Result<(), String> {
 			item.name
 		)),
 	}
+}
+
+/// Whether a row can be dragged onto a folder: the person may move it (or take it out of the trash).
+fn movable(item: &Item) -> bool {
+	let allowed = Allowed::of(item);
+	!item.id.starts_with("new:") && (allowed.move_it || allowed.restore)
+}
+
+/// Whether a row takes rows and files dropped on it: a folder the person may add to.
+fn takes_drops(item: &Item) -> bool {
+	item.is_folder()
+		&& item.trashed_at.is_none()
+		&& !item.id.starts_with("new:")
+		&& matches!(item.role.as_str(), "owner" | "edit")
+}
+
+/// What a transfer's row says of it.
+fn transfer_text(shown: &kite_core::drive::upload::Shown, sent: u64, offline: bool) -> String {
+	let folder = shown.kind == drive::Kind::Folder;
+	match shown.status {
+		Status::Waiting if shown.running && !folder => {
+			format!("{} of {}", drive::size_text(sent as i64), drive::size_text(shown.size))
+		}
+		Status::Waiting if shown.running => "Making the folder".into(),
+		Status::Waiting if offline => "Waiting for the network".into(),
+		Status::Waiting => "Waiting".into(),
+		Status::Paused => "Paused".into(),
+		Status::Done => {
+			if folder {
+				"Made".into()
+			} else {
+				"Uploaded".into()
+			}
+		}
+		Status::Failed => shown.error.clone().unwrap_or_else(|| "Did not upload".into()),
+		Status::Cancelled => "Cancelled".into(),
+	}
+}
+
+/// A progress ring: `fraction` of it drawn over a faint track (the toolbar's uploads button).
+fn ring(fraction: f32, track: gpui::Hsla, done: gpui::Hsla) -> impl IntoElement {
+	canvas(
+		|_, _, _| {},
+		move |bounds, _, window, _| {
+			let center = bounds.center();
+			let radius = bounds.size.width.min(bounds.size.height) / 2. - px(1.5);
+			let top = gpui::point(center.x, center.y - radius);
+			let bottom = gpui::point(center.x, center.y + radius);
+			let radii = gpui::point(radius, radius);
+			let mut circle = gpui::PathBuilder::stroke(px(2.));
+			circle.move_to(top);
+			circle.arc_to(radii, px(0.), false, true, bottom);
+			circle.arc_to(radii, px(0.), false, true, top);
+			if let Ok(path) = circle.build() {
+				window.paint_path(path, track);
+			}
+			let fraction = fraction.clamp(0., 1.);
+			if fraction <= 0. {
+				return;
+			}
+			let mut arc = gpui::PathBuilder::stroke(px(2.));
+			arc.move_to(top);
+			if fraction >= 0.999 {
+				arc.arc_to(radii, px(0.), false, true, bottom);
+				arc.arc_to(radii, px(0.), false, true, top);
+			} else {
+				let angle = fraction * std::f32::consts::TAU;
+				let end = gpui::point(center.x + radius * angle.sin(), center.y - radius * angle.cos());
+				arc.arc_to(radii, px(0.), fraction > 0.5, true, end);
+			}
+			if let Ok(path) = arc.build() {
+				window.paint_path(path, done);
+			}
+		},
+	)
+	.size(px(16.))
+	.flex_none()
 }
 
 fn folder_name(path: &Path) -> String {
@@ -1163,6 +1381,17 @@ impl DriveView {
 					.items_center()
 					.gap(px(8.))
 					.child(self.breadcrumb(theme, cx))
+					.when_some(self.transfers_button(theme, cx), |bar, button| bar.child(button))
+					.when(self.new_items_go(cx).is_some() && self.upload_refusal().is_none(), |bar| {
+						bar.child(
+							kit::glass_button(theme, "drive-new-folder", "New Folder", ButtonKind::Plain)
+								.on_click(cx.listener(|drive, _, window, cx| drive.new_folder(window, cx))),
+						)
+						.child(
+							kit::glass_button(theme, "drive-upload", "Upload…", ButtonKind::Plain)
+								.on_click(cx.listener(|drive, _, window, cx| drive.upload(window, cx))),
+						)
+					})
 					.child(div().id("drive-search").w(px(220.)).flex_none().child(self.search.clone())),
 			)
 			.child(div().flex().child(views))
@@ -1193,19 +1422,30 @@ impl DriveView {
 			return crumbs.child(div().truncate().child("Search"));
 		}
 		let last = path.len();
+		let lit = p.row_open;
 		crumbs = crumbs.child(
 			div()
 				.id("drive-crumb-root")
 				.role(Role::Button)
 				.flex_none()
 				.cursor_pointer()
+				.rounded(px(4.))
 				.when(last > 0, |crumb| crumb.text_color(p.ink_2))
 				.child(root.title())
-				.on_click(cx.listener(move |drive, _, _, cx| drive.show_view(root, cx))),
+				.on_click(cx.listener(move |drive, _, _, cx| drive.show_view(root, cx)))
+				// A row dropped on My Drive goes to its top.
+				.when(root == View::Mine, |crumb| {
+					crumb.drag_over::<Dragged>(move |style, _, _, _| style.bg(lit)).on_drop(cx.listener(
+						|drive, dragged: &Dragged, _, cx| {
+							drive.drop_on(dragged, None, View::Mine.title().to_string(), cx);
+						},
+					))
+				}),
 		);
 		for (index, crumb) in path.into_iter().enumerate() {
 			let current = index + 1 == last;
 			let id = crumb.id.clone();
+			let (into, name) = (crumb.id.clone(), crumb.name.clone());
 			crumbs = crumbs.child(div().flex_none().text_color(p.ink_2).child("›")).child(
 				div()
 					.id(("drive-crumb", index))
@@ -1214,12 +1454,20 @@ impl DriveView {
 					.truncate()
 					.cursor_pointer()
 					.when(!current, |crumb| crumb.text_color(p.ink_2))
+					.rounded(px(4.))
 					.child(SharedString::from(crumb.name))
 					.on_click(cx.listener(move |drive, _, _, cx| {
 						if !current {
 							drive.go(Place::Folder(id.clone()), cx);
 						}
-					})),
+					}))
+					.when(!current, |crumb| {
+						crumb.drag_over::<Dragged>(move |style, _, _, _| style.bg(lit)).on_drop(cx.listener(
+							move |drive, dragged: &Dragged, _, cx| {
+								drive.drop_on(dragged, Some(into.clone()), name.clone(), cx);
+							},
+						))
+					}),
 			);
 		}
 		crumbs
@@ -1271,6 +1519,22 @@ impl DriveView {
 		let (zone, now) = (self.zone, now_ms());
 		let Some(listed) = self.current(cx) else { return Vec::new() };
 		let downloading = self.download.as_ref().map(|download| download.item.id.clone());
+		let renaming = self.renaming.as_ref().map(|renaming| (renaming.id.clone(), renaming.field.clone()));
+		let pending: HashSet<&str> =
+			self.edits.iter().filter(|edit| edit.confirmed_at.is_none()).map(|edit| edit.id.as_str()).collect();
+		let uploading: HashSet<String> = cx
+			.try_global::<DriveUploads>()
+			.map(|uploads| {
+				uploads
+					.snapshot
+					.transfers
+					.iter()
+					.filter(|shown| shown.status == Status::Waiting)
+					.filter_map(|shown| shown.parent_id.clone())
+					.collect()
+			})
+			.unwrap_or_default();
+		let lit = p.row_open;
 		range
 			.filter_map(|row| {
 				let item = &listed.items[*listed.rows.get(row)? as usize];
@@ -1283,8 +1547,13 @@ impl DriveView {
 					.when(item.is_folder(), |mark| mark.bg(p.kite_a))
 					.when(!item.is_folder(), |mark| mark.border_1().border_color(p.hair_strong));
 				let size = if item.is_folder() { "—".to_string() } else { drive::size_text(item.size) };
+				let field = renaming.as_ref().filter(|(id, _)| *id == item.id).map(|(_, field)| field.clone());
 				let note = if downloading.as_deref() == Some(item.id.as_str()) {
 					Some("Downloading…")
+				} else if pending.contains(item.id.as_str()) {
+					Some("Saving…")
+				} else if item.is_folder() && uploading.contains(&item.id) {
+					Some("Uploading into it…")
 				} else if item.trashed_at.is_some() && !matches!(self.place, Place::View(View::Trash)) {
 					Some("In Trash")
 				} else if item.shared && item.role == "owner" {
@@ -1317,7 +1586,14 @@ impl DriveView {
 								.items_center()
 								.gap(px(8.))
 								.child(mark)
-								.child(div().min_w_0().truncate().child(SharedString::from(item.name.clone())))
+								.child(match field {
+									Some(field) => div().flex_1().min_w_0().child(field).into_any_element(),
+									None => div()
+										.min_w_0()
+										.truncate()
+										.child(SharedString::from(item.name.clone()))
+										.into_any_element(),
+								})
 								.when(cached, |name| {
 									name.child(
 										div()
@@ -1361,6 +1637,28 @@ impl DriveView {
 						.on_click(cx.listener(move |drive, event: &ClickEvent, window, cx| {
 							drive.on_row_click(row, event, window, cx)
 						}))
+						.when(movable(item) && renaming.is_none(), |row| {
+							row.on_drag(Dragged { item: item.clone() }, |dragged: &Dragged, _, _, cx| {
+								DragPreview::of(dragged, cx)
+							})
+						})
+						.when(takes_drops(item), |row| {
+							let (into, name) = (item.id.clone(), item.name.clone());
+							let (into_paths, name_paths) = (into.clone(), name.clone());
+							row.drag_over::<Dragged>(move |style, _, _, _| style.bg(lit))
+								.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(lit))
+								.on_drop(cx.listener(move |drive, dragged: &Dragged, _, cx| {
+									drive.drop_on(dragged, Some(into.clone()), name.clone(), cx);
+								}))
+								.on_drop(cx.listener(move |drive, paths: &ExternalPaths, _, cx| {
+									drive.drop_paths(
+										paths,
+										Some(Some(into_paths.clone())),
+										Some(name_paths.clone()),
+										cx,
+									);
+								}))
+						})
 						.into_any_element(),
 				)
 			})
@@ -1379,26 +1677,47 @@ impl DriveView {
 			} else {
 				match &listed.place {
 					Place::View(View::Trash) => {
-						("Trash is empty", "Items you delete on the web wait here for a while.")
+						("Trash is empty", "Items you move to the Trash wait here for a while.")
 					}
 					Place::View(View::Shared) => ("Nothing shared with you", "Files people share with you show here."),
 					Place::View(View::Recent) => ("Nothing recent", "Files you open or change show here."),
-					Place::Folder(_) => ("This folder is empty", "Add files to it on the web."),
-					_ => ("Nothing here yet", "Upload files on the web to see them here."),
+					Place::Folder(_) if self.new_items_go(cx).is_some() => {
+						("This folder is empty", "Drop files here from Finder, or press ⇧⌘U to upload.")
+					}
+					Place::Folder(_) => ("This folder is empty", "Files added to it show here."),
+					_ => ("Nothing here yet", "Drop files here from Finder, or press ⇧⌘U to upload."),
 				}
 			};
-			return div().flex_1().child(kit::empty_state(theme, "drive-empty", title, body)).into_any_element();
+			return self
+				.drop_area("drive-drop-empty", theme, cx)
+				.child(kit::empty_state(theme, "drive-empty", title, body))
+				.into_any_element();
 		}
-		uniform_list(
-			"drive-items",
-			listed.rows.len(),
-			cx.processor(|this: &mut DriveView, range: Range<usize>, window, cx| this.rows(range, window, cx)),
-		)
-		.track_scroll(&self.scroll)
-		.flex_1()
-		.min_h_0()
-		.px(px(12.))
-		.into_any_element()
+		self.drop_area("drive-drop", theme, cx)
+			.child(
+				uniform_list(
+					"drive-items",
+					listed.rows.len(),
+					cx.processor(|this: &mut DriveView, range: Range<usize>, window, cx| this.rows(range, window, cx)),
+				)
+				.track_scroll(&self.scroll)
+				.size_full()
+				.px(px(12.)),
+			)
+			.into_any_element()
+	}
+
+	/// The list's area, where files from Finder are dropped (into the place on screen).
+	fn drop_area(&self, id: &'static str, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+		let lit = theme.palette.row_hover;
+		div()
+			.id(id)
+			.flex_1()
+			.min_h_0()
+			.flex()
+			.flex_col()
+			.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(lit))
+			.on_drop(cx.listener(|drive, paths: &ExternalPaths, _, cx| drive.drop_paths(paths, None, None, cx)))
 	}
 
 	fn status(&self, theme: &Theme) -> impl IntoElement {
@@ -1543,7 +1862,334 @@ impl DriveView {
 			kit::glass_button(theme, "drive-browser", "Open in Browser", ButtonKind::Plain)
 				.on_click(cx.listener(|drive, _, window, cx| drive.open_in_browser(window, cx))),
 		);
+		// Changes, as the web allows them for this item; none while this sign-in only reads.
+		let allowed = if item.id.starts_with("new:") || self.upload_refusal().is_some() {
+			Allowed::default()
+		} else {
+			Allowed::of(&item)
+		};
+		let action =
+			|id: &'static str, label: &'static str, run: fn(&mut DriveView, &mut Window, &mut Context<DriveView>)| {
+				kit::glass_button(theme, id, label, ButtonKind::Plain)
+					.on_click(cx.listener(move |drive, _, window, cx| run(drive, window, cx)))
+			};
+		let mut changes = div().w_full().pt(px(4.)).flex().flex_wrap().gap(px(8.));
+		if allowed.rename {
+			changes = changes.child(action("drive-rename", "Rename", DriveView::rename));
+		}
+		if allowed.move_it {
+			changes = changes.child(action("drive-move-to", "Move To…", DriveView::move_to));
+		}
+		if allowed.share {
+			changes = changes.child(action("drive-share-button", "Share…", DriveView::share));
+		}
+		if allowed.links {
+			changes = changes.child(action("drive-copy-link", "Copy Link", DriveView::copy_link));
+		}
+		if allowed.trash {
+			changes = changes.child(action("drive-trash", "Move to Trash", DriveView::move_to_trash));
+		}
+		if allowed.restore {
+			changes = changes.child(action("drive-restore", "Restore", DriveView::restore));
+		}
+		if allowed.delete_forever {
+			changes = changes.child(action("drive-delete", "Delete Immediately…", DriveView::delete_forever));
+		}
+		buttons = buttons.child(changes);
 		sheet.child(div().id("drive-side-body").flex_1().min_h_0().overflow_y_scroll().child(card.child(buttons)))
+	}
+}
+
+impl DriveView {
+	/// The toolbar's uploads button: a ring of what is left to send, with how many files; None without uploads.
+	fn transfers_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+		let p = &theme.palette;
+		let uploads = cx.try_global::<DriveUploads>()?;
+		if uploads.snapshot.transfers.is_empty() {
+			return None;
+		}
+		let live = drive_uploads::uploader(cx).and_then(|uploader| uploader.sending());
+		let (count, total, mut sent) = uploads.snapshot.remaining();
+		if let Some((id, now)) = live
+			&& let Some(shown) = uploads.snapshot.transfers.iter().find(|shown| shown.id == id)
+		{
+			sent = sent - shown.sent.min(sent) + now.min(shown.size.max(0) as u64);
+		}
+		let failed = uploads.snapshot.transfers.iter().filter(|shown| shown.status == Status::Failed).count();
+		let fraction = if total > 0 {
+			sent as f32 / total as f32
+		} else if count == 0 {
+			1.
+		} else {
+			0.
+		};
+		let label = match (count, failed) {
+			(0, 0) => "Uploads done".to_string(),
+			(0, failed) => format!("Uploads: {failed} did not upload"),
+			(count, _) => format!("Uploads: {count} left, {}%", (fraction * 100.) as u32),
+		};
+		let words = match (count, failed) {
+			(0, 0) => "Done".to_string(),
+			(0, failed) => format!("{failed} failed"),
+			(count, _) => count.to_string(),
+		};
+		Some(
+			div()
+				.id("drive-transfers-button")
+				.role(Role::Button)
+				.aria_label(SharedString::from(label))
+				.aria_expanded(self.transfers_open)
+				.flex_none()
+				.h(px(theme.metrics.control))
+				.px(px(10.))
+				.flex()
+				.items_center()
+				.gap(px(6.))
+				.rounded(px(theme.metrics.r_ctl))
+				.bg(p.chip)
+				.hover(|button| button.bg(p.chip_hover))
+				.cursor_pointer()
+				.text_size(px(12.))
+				.text_color(if failed > 0 { p.warn } else { p.ink })
+				.child(ring(fraction, p.hair_strong.into(), p.kite_a.into()))
+				.child(SharedString::from(words))
+				.on_click(cx.listener(|drive, _, window, cx| drive.toggle_transfers(window, cx))),
+		)
+	}
+
+	/// The list of uploads, under the toolbar's button.
+	fn transfers(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+		if !self.transfers_open {
+			return None;
+		}
+		let p = &theme.palette;
+		let uploads = cx.try_global::<DriveUploads>()?;
+		let live = drive_uploads::uploader(cx).and_then(|uploader| uploader.sending());
+		let offline = uploads.snapshot.waiting_for_network;
+		let finished = uploads.snapshot.transfers.iter().any(|shown| shown.status.finished());
+		let mut list = div()
+			.id("drive-transfers-list")
+			.role(Role::List)
+			.flex()
+			.flex_col()
+			.gap(px(2.))
+			.max_h(px(320.))
+			.overflow_y_scroll();
+		if uploads.snapshot.transfers.is_empty() {
+			list = list.child(div().p(px(8.)).text_color(p.ink_2).child("No uploads."));
+		}
+		// The newest first, as many as are worth reading.
+		for shown in uploads.snapshot.transfers.iter().rev().take(TRANSFERS_SHOWN) {
+			let sent = match live {
+				Some((id, now)) if id == shown.id => now.min(shown.size.max(0) as u64),
+				_ => shown.sent,
+			};
+			let id = shown.id;
+			let text = transfer_text(shown, sent, offline);
+			let button = |key: &'static str, label: &'static str, run: fn(&kite_core::drive::upload::Uploader, i64)| {
+				kit::glass_button(theme, (key, id as u64), label, ButtonKind::Plain).on_click(move |_, _, cx| {
+					if let Some(uploader) = drive_uploads::uploader(cx) {
+						run(&uploader, id);
+					}
+				})
+			};
+			let row = div()
+				.id(("drive-transfer", id as u64))
+				.role(Role::ListItem)
+				.aria_label(SharedString::from(format!("{}, {text}", shown.name)))
+				.flex()
+				.items_center()
+				.gap(px(8.))
+				.px(px(6.))
+				.py(px(4.))
+				.text_size(px(12.))
+				.child(
+					div()
+						.flex_1()
+						.min_w_0()
+						.flex()
+						.flex_col()
+						.child(div().truncate().text_color(p.ink).child(SharedString::from(shown.name.clone())))
+						.child(
+							div()
+								.truncate()
+								.text_color(if shown.status == Status::Failed { p.warn } else { p.ink_2 })
+								.child(SharedString::from(text)),
+						),
+				)
+				.when(shown.status == Status::Waiting, |row| {
+					row.child(button("drive-transfer-pause", "Pause", |uploader, id| uploader.pause(id)))
+				})
+				.when(shown.status == Status::Paused, |row| {
+					row.child(button("drive-transfer-resume", "Resume", |uploader, id| uploader.resume(id)))
+				})
+				.when(shown.status == Status::Failed, |row| {
+					row.child(button("drive-transfer-retry", "Try Again", |uploader, id| uploader.retry(id)))
+				})
+				.when(matches!(shown.status, Status::Waiting | Status::Paused), |row| {
+					row.child(button("drive-transfer-cancel", "Cancel", |uploader, id| uploader.cancel(id)))
+				});
+			list = list.child(row);
+		}
+		if uploads.snapshot.transfers.len() > TRANSFERS_SHOWN {
+			let more = uploads.snapshot.transfers.len() - TRANSFERS_SHOWN;
+			list = list.child(
+				div()
+					.p(px(6.))
+					.text_size(px(12.))
+					.text_color(p.ink_2)
+					.child(SharedString::from(format!("and {more} more"))),
+			);
+		}
+		Some(
+			div()
+				.absolute()
+				.top(px(56.))
+				.right(px(16.))
+				.child(
+					kit::sheet(theme, Depth::Float)
+						.id("drive-transfers")
+						.role(Role::Dialog)
+						.aria_label("Uploads")
+						.occlude()
+						.w(px(360.))
+						.p(px(10.))
+						.flex()
+						.flex_col()
+						.gap(px(6.))
+						.text_color(p.ink)
+						.child(
+							div()
+								.flex()
+								.items_center()
+								.child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::BOLD).child("Uploads"))
+								.when(finished, |head| {
+									head.child(
+										kit::glass_button(
+											theme,
+											"drive-transfers-clear",
+											"Clear Finished",
+											ButtonKind::Plain,
+										)
+										.on_click(|_, _, cx| {
+											if let Some(uploader) = drive_uploads::uploader(cx) {
+												uploader.clear_finished();
+											}
+										}),
+									)
+								}),
+						)
+						.when(offline, |sheet| {
+							sheet.child(
+								div()
+									.text_size(px(12.))
+									.text_color(p.ink_2)
+									.child("Kite cannot be reached; uploads go on once it can."),
+							)
+						})
+						.child(list),
+				)
+				.into_any_element(),
+		)
+	}
+
+	/// What was just done, at the bottom, with Undo when it can be taken back.
+	fn toast(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+		let p = &theme.palette;
+		let toast = self.toast.as_ref()?;
+		let undo = toast.undo;
+		Some(
+			div()
+				.absolute()
+				.bottom(px(16.))
+				.left_0()
+				.right_0()
+				.flex()
+				.justify_center()
+				.child(
+					div()
+						.id("drive-toast")
+						.role(Role::Status)
+						.aria_label(toast.text.clone())
+						.max_w(px(560.))
+						.px(px(14.))
+						.py(px(8.))
+						.rounded(px(theme.metrics.r_ctl))
+						.bg(p.glass_toast)
+						.text_color(p.on_dark)
+						.text_size(px(13.))
+						.flex()
+						.items_center()
+						.gap(px(12.))
+						.occlude()
+						.child(div().min_w_0().child(toast.text.clone()))
+						.when_some(undo, |row, serial| {
+							row.child(
+								div()
+									.id("drive-toast-action")
+									.role(Role::Button)
+									.aria_label("Undo")
+									.cursor_pointer()
+									.font_weight(FontWeight::SEMIBOLD)
+									.text_color(p.on_dark)
+									.child("Undo")
+									.on_click(cx.listener(move |drive, _, _, cx| drive.undo_toast(serial, cx))),
+							)
+						}),
+				)
+				.into_any_element(),
+		)
+	}
+
+	/// A sheet over Drive (Move to…, Share…, the question before deleting for good), over a scrim.
+	fn dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+		let p = &theme.palette;
+		let scrim = || {
+			div().id("drive-scrim").absolute().inset_0().flex().justify_center().items_center().bg(p.scrim).occlude()
+		};
+		let sheet = match self.dialog.as_ref()? {
+			Dialog::Move { picker, .. } => picker.clone().into_any_element(),
+			Dialog::Share { sheet, .. } => sheet.clone().into_any_element(),
+			Dialog::Delete(item) => {
+				let heading = SharedString::from(format!("Delete {} for good?", item.name));
+				kit::sheet(theme, Depth::Float)
+					.id("drive-delete-question")
+					.role(Role::Dialog)
+					.aria_label(heading.clone())
+					.w(px(360.))
+					.p(px(18.))
+					.flex()
+					.flex_col()
+					.gap(px(10.))
+					.text_color(p.ink)
+					.child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).child(heading))
+					.child(
+						div()
+							.text_size(px(13.))
+							.text_color(p.ink_2)
+							.child("It cannot be restored afterwards, here or on the web."),
+					)
+					.child(
+						div()
+							.flex()
+							.justify_end()
+							.gap(px(8.))
+							.child(
+								kit::glass_button(theme, "drive-delete-cancel", "Cancel", ButtonKind::Plain).on_click(
+									cx.listener(|drive, _, window, cx| drive.answer_delete(false, window, cx)),
+								),
+							)
+							.child(
+								kit::glass_button(theme, "drive-delete-confirm", "Delete", ButtonKind::Primary)
+									.on_click(
+										cx.listener(|drive, _, window, cx| drive.answer_delete(true, window, cx)),
+									),
+							),
+					)
+					.into_any_element()
+			}
+		};
+		Some(scrim().child(sheet).into_any_element())
 	}
 }
 
@@ -1595,8 +2241,12 @@ impl Render for DriveView {
 			.size_full()
 			.flex()
 			.gap(px(theme.metrics.gap))
+			.relative()
 			.child(main)
 			.child(self.side(&theme, cx))
+			.when_some(self.transfers(&theme, cx), |drive, list| drive.child(list))
+			.when_some(self.toast(&theme, cx), |drive, toast| drive.child(toast))
+			.when_some(self.dialog(&theme, cx), |drive, dialog| drive.child(dialog))
 			// Painted last: the measurements waiting for this frame end as it is drawn.
 			.when(!measured.is_empty(), |drive| {
 				drive.child(

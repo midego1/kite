@@ -173,6 +173,20 @@ pub trait Transport: Send + Sync {
 		}
 		Ok(response)
 	}
+
+	/// Like [`Transport::send`], but the body is `length` bytes read from `body` as they are sent (Drive's uploads),
+	/// so a part of any size never sits in memory; `request.body` is ignored and `Content-Length` is set here. A body
+	/// that fails to read (a file that went away, an upload paused) ends the request with [`HttpError::Body`] (or
+	/// [`HttpError::Dropped`] once bytes went out). This default reads the whole body first, which is what a test
+	/// server does.
+	fn upload(&self, request: Request, body: &mut dyn std::io::Read, length: u64) -> Result<Response, HttpError> {
+		let mut bytes = Vec::new();
+		std::io::Read::read_to_end(&mut std::io::Read::take(body, length), &mut bytes).map_err(reading)?;
+		if bytes.len() as u64 != length {
+			return Err(HttpError::Body(format!("the file ended after {} of {length} bytes", bytes.len())));
+		}
+		self.send(Request { body: Some(bytes), ..request })
+	}
 }
 
 impl<T: Transport + ?Sized> Transport for Arc<T> {
@@ -183,11 +197,22 @@ impl<T: Transport + ?Sized> Transport for Arc<T> {
 	fn download(&self, request: Request, sink: &mut dyn DownloadSink) -> Result<Response, HttpError> {
 		(**self).download(request, sink)
 	}
+
+	fn upload(&self, request: Request, body: &mut dyn std::io::Read, length: u64) -> Result<Response, HttpError> {
+		(**self).upload(request, body, length)
+	}
 }
 
 fn writing(error: std::io::Error) -> HttpError {
 	HttpError::Body(format!("writing the file: {error}"))
 }
+
+fn reading(error: std::io::Error) -> HttpError {
+	HttpError::Body(format!("reading the file: {error}"))
+}
+
+/// The longest an upload's connection may take no bytes before the request ends.
+const UPLOAD_STALL: Duration = Duration::from_secs(30);
 
 /// The largest body the app reads: a JMAP response is at most what 200 messages with bodies make.
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
@@ -200,9 +225,15 @@ const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 /// Downloads ([`Transport::download`]) go through an agent of their own: no limit on the whole request or the body,
 /// which may take as long as a large file takes, but 60 seconds at most for the answer to start and for any one read,
 /// so a connection that stalls still ends.
+///
+/// Uploads ([`Transport::upload`]) go through a third: no limit on sending the whole body, which takes as long as a
+/// part takes on the link, but [`UPLOAD_STALL`] at most for any one write, so a connection that stops taking bytes
+/// ends (a timeout, maybe sent, like the others) and a pause or a cancel does not wait for the socket to give up; then
+/// two minutes for the answer (a part sent through Kite is stored before it is answered).
 pub struct UreqTransport {
 	agent: ureq::Agent,
 	downloads: ureq::Agent,
+	uploads: ureq::Agent,
 }
 
 impl UreqTransport {
@@ -212,6 +243,10 @@ impl UreqTransport {
 	}
 
 	fn with_proxy(proxy: Option<ureq::Proxy>) -> UreqTransport {
+		UreqTransport::build(proxy, UPLOAD_STALL)
+	}
+
+	fn build(proxy: Option<ureq::Proxy>, upload_stall: Duration) -> UreqTransport {
 		let tls = || {
 			ureq::tls::TlsConfig::builder()
 				.provider(ureq::tls::TlsProvider::NativeTls)
@@ -237,6 +272,18 @@ impl UreqTransport {
 			.max_redirects(0)
 			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
 			.tls_config(tls())
+			.proxy(proxy.clone())
+			.build();
+		let uploads = ureq::Agent::config_builder()
+			.http_status_as_error(false)
+			.https_only(false)
+			.timeout_connect(Some(Duration::from_secs(15)))
+			.timeout_recv_response(Some(Duration::from_secs(120)))
+			.timeout_recv_body(Some(Duration::from_secs(60)))
+			.timeout_per_write(Some(upload_stall))
+			.max_redirects(0)
+			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
+			.tls_config(tls())
 			.proxy(proxy)
 			.build();
 		let agent = |config| {
@@ -244,7 +291,7 @@ impl UreqTransport {
 			let resolver = BeforeSending(ureq::unversioned::resolver::DefaultResolver::default());
 			ureq::Agent::with_parts(config, connector, resolver)
 		};
-		UreqTransport { agent: agent(config), downloads: agent(downloads) }
+		UreqTransport { agent: agent(config), downloads: agent(downloads), uploads: agent(uploads) }
 	}
 }
 
@@ -343,11 +390,18 @@ fn classify(error: ureq::Error) -> HttpError {
 }
 
 fn http_request(request: Request) -> Result<ureq::http::Request<Vec<u8>>, HttpError> {
+	let body = request.body.clone().unwrap_or_default();
+	http_builder(&request).body(body).map_err(|e| HttpError::InvalidUrl(e.to_string()))
+}
+
+fn http_builder(request: &Request) -> ureq::http::request::Builder {
 	let mut builder = ureq::http::Request::builder().uri(&request.url).method(request.method.as_str());
 	for (name, value) in &request.headers {
-		builder = builder.header(name, value);
+		if !name.eq_ignore_ascii_case("content-length") {
+			builder = builder.header(name, value);
+		}
 	}
-	builder.body(request.body.unwrap_or_default()).map_err(|e| HttpError::InvalidUrl(e.to_string()))
+	builder
 }
 
 fn head_of(response: &ureq::http::Response<ureq::Body>) -> Response {
@@ -389,6 +443,19 @@ impl Transport for UreqTransport {
 			};
 			sink.write_all(&buffer[..read]).map_err(writing)?;
 		}
+		Ok(answer)
+	}
+
+	fn upload(&self, request: Request, body: &mut dyn std::io::Read, length: u64) -> Result<Response, HttpError> {
+		let mut limited = std::io::Read::take(body, length);
+		// With its length named, ureq sends the body as it reads it, length-delimited, never chunked.
+		let http = http_builder(&request)
+			.header("Content-Length", length.to_string())
+			.body(ureq::SendBody::from_reader(&mut limited))
+			.map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
+		let response = self.uploads.run(http).map_err(classify)?;
+		let mut answer = head_of(&response);
+		answer.body = response.into_body().with_config().limit(1024 * 1024).read_to_vec().map_err(classify)?;
 		Ok(answer)
 	}
 }
@@ -473,6 +540,82 @@ mod classify_tests {
 		let _ = std::net::TcpStream::connect(("127.0.0.1", port));
 		hangs_up.join().unwrap();
 		assert!(matches!(lost, Err(HttpError::Dropped(_))), "{lost:?}");
+	}
+
+	/// An upload goes out as it is read, length-delimited (never chunked), and its answer comes back as `send`'s.
+	#[test]
+	fn the_transport_streams_an_upload() {
+		use std::io::{BufRead, BufReader, Read, Write};
+		let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = server.local_addr().unwrap().port();
+		let serving = std::thread::spawn(move || {
+			let (stream, _) = server.accept().unwrap();
+			let mut reader = BufReader::new(stream.try_clone().unwrap());
+			let mut head = Vec::new();
+			loop {
+				let mut line = String::new();
+				reader.read_line(&mut line).unwrap();
+				if line == "\r\n" || line.is_empty() {
+					break;
+				}
+				head.push(line.trim_end().to_ascii_lowercase());
+			}
+			let length: usize = head
+				.iter()
+				.find_map(|line| line.strip_prefix("content-length: ").map(|value| value.parse().unwrap()))
+				.unwrap();
+			let mut body = vec![0; length];
+			reader.read_exact(&mut body).unwrap();
+			let mut stream = stream;
+			let answer = b"{\"etag\":\"e1\"}";
+			write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len()).unwrap();
+			stream.write_all(answer).unwrap();
+			(head, body)
+		});
+		let transport = UreqTransport::with_proxy(None);
+		let mut file = std::io::Cursor::new(vec![7_u8; 300_000]);
+		let request =
+			Request { method: Method::Put, url: format!("http://127.0.0.1:{port}/p"), headers: vec![], body: None };
+		let answer = transport.upload(request, &mut file, 200_000).unwrap();
+		let (head, body) = serving.join().unwrap();
+		assert_eq!(answer.json().unwrap()["etag"], "e1");
+		assert_eq!(body.len(), 200_000, "only the length asked for");
+		assert!(!head.iter().any(|line| line.contains("chunked")), "{head:?}");
+		assert_eq!(file.position(), 200_000);
+	}
+
+	/// A connection that stops taking an upload's bytes (the server, or the link, went quiet) ends after the stall
+	/// limit, as a request that may have been sent, instead of holding the upload's thread until the socket gives up.
+	#[test]
+	fn a_stalled_upload_ends() {
+		use std::io::{BufRead, BufReader};
+		let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = server.local_addr().unwrap().port();
+		let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
+		let serving = std::thread::spawn(move || {
+			let (stream, _) = server.accept().unwrap();
+			// The head is read, then nothing more: the socket's buffers fill and the client's writes stop.
+			let mut reader = BufReader::new(stream);
+			loop {
+				let mut line = String::new();
+				reader.read_line(&mut line).unwrap();
+				if line == "\r\n" || line.is_empty() {
+					break;
+				}
+			}
+			let _ = ended_rx.recv_timeout(Duration::from_secs(30));
+		});
+		let transport = UreqTransport::build(None, Duration::from_millis(300));
+		let length = 256 * 1024 * 1024;
+		let mut body = std::io::Read::take(std::io::repeat(7), length);
+		let request =
+			Request { method: Method::Put, url: format!("http://127.0.0.1:{port}/p"), headers: vec![], body: None };
+		let started = std::time::Instant::now();
+		let stalled = transport.upload(request, &mut body, length);
+		let _ = ended_tx.send(());
+		serving.join().unwrap();
+		assert!(matches!(stalled, Err(HttpError::Timeout(_))), "{stalled:?}");
+		assert!(started.elapsed() < Duration::from_secs(20), "it ended by the stall limit: {:?}", started.elapsed());
 	}
 }
 

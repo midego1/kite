@@ -3,7 +3,8 @@
 //! - `kite-seed`: the spikes' synthetic mail (the same seed and generator, so the fingerprint stays the same), and
 //!   a calendar of 5,000 events for the Agenda's budgets (`calendar`) and a Drive of 10,000 items (`drive`).
 //! - `kite-bench-core`: the headless benchmark (database open, thread data, list switches, search), which runs on
-//!   Linux too and fails on a query budget with `--enforce`; with the Agenda's expansion and delta.
+//!   Linux too and fails on a query budget with `--enforce`; with the Agenda's expansion and delta, and Drive's
+//!   sort, its changes laid over a folder and the memory of an upload (`upload_memory`).
 //! - `kite-report`: the results table from `timings.csv`, and the comparison of two runs that fails on a regression.
 
 pub mod calendar;
@@ -15,3 +16,4 @@ pub mod html_bodies;
 pub mod random;
 pub mod remote;
 pub mod results;
+pub mod upload_memory;

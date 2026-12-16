@@ -53,9 +53,9 @@ pub struct Module {
 	pub count: Option<fn(&Store) -> Option<i64>>,
 	/// Whether this run registers it at all (the example asks for an explicit flag).
 	pub registered: fn() -> bool,
-	/// Work of its own while the account runs, whether or not its view is open (the Agenda's reminders), given the
-	/// account's cache.
-	pub background: Option<fn(PathBuf, &mut App) -> Task<()>>,
+	/// Work of its own while the account runs, whether or not its view is open (the Agenda's reminders, Drive's
+	/// uploads), given what a view gets.
+	pub background: Option<fn(&ModuleHost, &mut App) -> Task<()>>,
 }
 
 /// What a module's view works with.
@@ -111,11 +111,12 @@ const CALENDAR: Module = Module {
 		kite_core::calendar::store::left_today(&store.conn, kite_core::calendar::Zone::system(), now).ok()
 	}),
 	registered: || true,
-	background: Some(crate::calendar_reminders::run),
+	background: Some(|host, cx| crate::calendar_reminders::run(host.database.clone(), cx)),
 };
 
-/// Drive (PLAN.md 7, D1: reading): listed while the account's app session names it in `urn:kite:app` (`drive:read`
-/// granted and the module on for the person). No count: Drive has nothing waiting.
+/// Drive (PLAN.md 7, D1 reading, D2 writing and uploads): listed while the account's app session names it in
+/// `urn:kite:app` (`drive:read` granted and the module on for the person). No count: Drive has nothing waiting. Its
+/// uploads run while the account does (`drive_uploads.rs`).
 const DRIVE: Module = Module {
 	id: kite_core::drive::NAME,
 	title: "Drive",
@@ -124,7 +125,7 @@ const DRIVE: Module = Module {
 	sync: Some(|account| Box::new(kite_core::drive::sync::DriveSync::new(kite_core::paths::drive_cache(account)))),
 	count: None,
 	registered: || true,
-	background: None,
+	background: Some(crate::drive_uploads::run),
 };
 
 #[cfg(debug_assertions)]
@@ -174,8 +175,8 @@ pub fn domain_syncs(account: &str) -> Vec<Box<dyn DomainSync>> {
 }
 
 /// Every module's work of its own for an account that starts running, kept until it stops.
-pub fn background(database: &std::path::Path, cx: &mut App) -> Vec<Task<()>> {
-	registered().filter_map(|module| module.background.map(|run| run(database.to_path_buf(), cx))).collect()
+pub fn background(host: &ModuleHost, cx: &mut App) -> Vec<Task<()>> {
+	registered().filter_map(|module| module.background.map(|run| run(host, cx))).collect()
 }
 
 /// The rail's counts from the account's cache (blocking: run it off the UI thread).

@@ -60,8 +60,8 @@ use crate::account::{AuthError, Credentials};
 use crate::http::{HttpError, Transport};
 use crate::images;
 use crate::jmap::{
-	Answer, CORE, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError, JmapMailbox,
-	KITE_APP, MAIL, MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
+	AUTH_WARNING, Answer, CORE, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError,
+	JmapMailbox, KITE_APP, MAIL, MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, auth_warning_of, body_get_args, result_ids,
 };
 use crate::models::Folder;
 use crate::new_mail::NewMail;
@@ -1827,33 +1827,40 @@ impl Engine {
 		Ok(true)
 	}
 
-	fn fetch_bodies(&mut self, ids: &[String]) -> Outcome<()> {
+	/// Fetches the bodies of `ids` in batches. Answers the ids whose bodies arrived: the others were gone, too large,
+	/// timed out twice or left unanswered (marked unavailable).
+	fn fetch_bodies(&mut self, ids: &[String]) -> Outcome<HashSet<String>> {
+		let mut arrived = HashSet::new();
 		for chunk in ids.chunks(BODY_BATCH) {
-			self.fetch_body_batch(chunk)?;
+			arrived.extend(self.fetch_body_batch(chunk)?);
 		}
-		Ok(())
+		Ok(arrived)
 	}
 
 	/// One `Email/get` of bodies. An answer larger than the app reads, or one that does not come in time, is asked
 	/// for again in halves. A single message that is still too large is marked unavailable at once, one that times
 	/// out alone the second time, so background fetching never stalls on one message (and a dropped connection,
 	/// which fails the halves too, does not mark a whole batch).
-	fn fetch_body_batch(&mut self, ids: &[String]) -> Outcome<()> {
-		let answers = match self.client().call(vec![Call::new("Email/get", body_get_args(json!(ids)), "b")]) {
+	fn fetch_body_batch(&mut self, ids: &[String]) -> Outcome<Vec<String>> {
+		let warns = self.reads_auth_warnings();
+		let call = Call::new("Email/get", body_get_args(json!(ids), warns), "b");
+		let using: &[&str] = if warns { &[CORE, MAIL, KITE_APP] } else { &[CORE, MAIL] };
+		let answers = match self.client().call_using(using, vec![call]) {
 			Ok(answers) => answers,
 			Err(JmapError::Http(HttpError::TooLarge(_) | HttpError::Timeout(_))) if ids.len() > 1 => {
 				let (first, second) = ids.split_at(ids.len() / 2);
-				self.fetch_body_batch(first)?;
-				return self.fetch_body_batch(second);
+				let mut arrived = self.fetch_body_batch(first)?;
+				arrived.extend(self.fetch_body_batch(second)?);
+				return Ok(arrived);
 			}
 			Err(JmapError::Http(HttpError::TooLarge(_))) => {
 				self.store.mark_bodies_unavailable(ids)?;
-				return Ok(());
+				return Ok(Vec::new());
 			}
 			Err(error @ JmapError::Http(HttpError::Timeout(_))) => {
 				if self.body_timeouts.remove(&ids[0]) {
 					self.store.mark_bodies_unavailable(ids)?;
-					return Ok(());
+					return Ok(Vec::new());
 				}
 				self.body_timeouts.insert(ids[0].clone());
 				return Err(error.into());
@@ -1869,16 +1876,57 @@ impl Engine {
 			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
 		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
 		self.store.mark_bodies_unavailable(&unanswered)?;
-		Ok(())
+		Ok(bodies.into_iter().map(|body| body.id).collect())
+	}
+
+	/// Whether this Kite answers the reader's sender warning (B5): asked for with every body, and again as a
+	/// conversation opens.
+	fn reads_auth_warnings(&self) -> bool {
+		self.client().session.capabilities.iter().any(|name| name == AUTH_WARNING)
 	}
 
 	fn open_conversation(&mut self, key: i64) -> Outcome<()> {
 		let ids = self.store.conversation_messages_without_body(&[key])?;
-		if !ids.is_empty() {
-			self.fetch_bodies(&ids)?;
+		let arrived = if ids.is_empty() { HashSet::new() } else { self.fetch_bodies(&ids)? };
+		if self.reads_auth_warnings() {
+			// A body that arrived just now brought its warning; every other settled message is read again, also one
+			// whose body turned out unavailable in this same open (it has none yet).
+			let again: Vec<String> =
+				self.store.conversation_received_settled(key)?.into_iter().filter(|id| !arrived.contains(id)).collect();
+			// The reader shows what was kept meanwhile; a failure is tried again at the next open. A sign-in that has
+			// ended is the run loop's to say, as for any other request.
+			if let Err(error) = self.read_auth_warnings(&again) {
+				if error.signed_out().is_some() {
+					return Err(error);
+				}
+				eprintln!("kite-sync: the sender warnings of an opened conversation: {error}");
+			}
 		}
 		(self.notify)(SyncEvent::BodiesReady(key));
 		self.load_images(key, false)
+	}
+
+	/// Reads the sender warnings of messages whose bodies are here again, as the web reads them each time a message
+	/// opens: Kite works the display-name part out from the mailbox's contacts as they are now, so a contact added or
+	/// renamed since changes it without a change of the message.
+	fn read_auth_warnings(&mut self, ids: &[String]) -> Outcome<()> {
+		let chunk = self.client().session.max_objects_in_get;
+		for ids in ids.chunks(chunk) {
+			let call = Call::new(
+				"Email/get",
+				json!({ "ids": ids, "properties": ["id", crate::sender_warning::PROPERTY] }),
+				"w",
+			);
+			let answers = self.client().call_using(&[CORE, MAIL, KITE_APP], vec![call])?;
+			let answer = expect_method(&answers, "w", "Email/get", &["list"])?;
+			let warnings: Vec<(String, Option<String>)> = answer
+				.list()
+				.iter()
+				.filter_map(|email| Some((email.get("id")?.as_str()?.to_string(), auth_warning_of(email))))
+				.collect();
+			self.store.set_auth_warnings(&warnings)?;
+		}
+		Ok(())
 	}
 
 	/// Inlines a conversation's `cid:` images (`remote` false) or remote images (`remote` true).

@@ -1662,6 +1662,7 @@ impl Composer {
 			div()
 				.id("composer-attach-problem")
 				.role(Role::Alert)
+				.aria_label(SharedString::from(problem.clone()))
 				.text_size(px(12.))
 				.text_color(p.warn)
 				.child(SharedString::from(problem))
@@ -1960,6 +1961,8 @@ impl Composer {
 				kit::glass_button(theme, ("composer-from-choice", index), SharedString::from(label), ButtonKind::Plain)
 					.px(px(10.))
 					.role(Role::RadioButton)
+					// The address alone: the checkmark drawn in front is said as the toggled state.
+					.aria_label(SharedString::from(display.clone()))
 					.aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
 					.on_click(cx.listener(move |composer, _, _, cx| composer.set_from(display.clone(), cx))),
 			);
@@ -2104,6 +2107,7 @@ impl Render for Composer {
 				div()
 					.id("composer-status")
 					.role(Role::Status)
+					.aria_label(SharedString::from(status.clone()))
 					.flex_1()
 					.text_size(px(12.))
 					.text_color(if warning { p.warn } else { p.ink_2 })

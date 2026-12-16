@@ -17,12 +17,14 @@ runner's temporary folder that the job removes at its end.
   approval. It builds the app from scratch (no cache), signs it with the Developer ID certificate
   (`scripts/sign.sh <identity>`), notarises and staples it (`scripts/notarize.sh dist/Kite.app`), then makes the disk
   image, signs, notarises and staples that too, and keeps it as the run's artifact `kite-macos`. Before anything is
-  built the job checks that the commit is on `main` (`git merge-base --is-ancestor`), whatever the environment's rules
-  say, so a tag on a commit that never went through a pull request is refused. It then publishes the build as the
-  Stable update (`scripts/publish-update.sh`, below) and keeps the version's section of `apps/macos/CHANGELOG.md`
-  (`scripts/release-notes.mjs`) as the artifact `kite-macos-notes`. A second job, which holds no secret and checks
-  out no code (only its `GITHUB_TOKEN` may write releases), makes the GitHub release "Kite for macOS `<version>`" from
-  those two artifacts. That release is never marked as the repository's latest, which stays the web app's.
+  built the job checks that the commit is on `main` (`apps/macos/scripts/on-main.sh`, which fetches `main` itself and
+  compares full ref names, so a tag or branch named `origin/main` cannot stand in for it), whatever the environment's
+  rules say, so a tag put by mistake on a commit that never went through a pull request is refused. It then publishes
+  the build as the Stable update (`scripts/publish-update.sh`, below) and keeps the version's section of
+  `apps/macos/CHANGELOG.md` (`scripts/release-notes.mjs`) as the artifact `kite-macos-notes`. A second job, which
+  holds no secret and checks out no code (only its `GITHUB_TOKEN` may write releases), makes the GitHub release "Kite
+  for macOS `<version>`" from those two artifacts. That release is never marked as the repository's latest, which
+  stays the web app's.
 - **A push to `main` that changes the Mac app** (`apps/macos/**` or the release workflow) runs the same build in the
   environment `macos-beta` as a Beta (`KITE_CHANNEL=beta`) and publishes it as the Beta update only: no disk image,
   no GitHub release. While one runs, the newest push after it waits and the ones in between are skipped. The job
@@ -30,6 +32,9 @@ runner's temporary folder that the job removes at its end.
 - **A run by hand** (Actions → macOS release → Run workflow) is a `trial` by default: signed, notarised, the disk
   image as the artifact, nothing published (`macos-release`, after your approval). Choose `beta` to publish a Beta
   from `main` at once (`macos-beta`; refused on any other branch).
+- **These checks only catch mistakes.** The workflow and `on-main.sh` come from the tagged or dispatched commit, so a
+  malicious commit can change or delete them. What keeps a release in the right hands is the tag ruleset and the
+  environments' required reviewers (step 1).
 - **Without the secrets** the release job's first step names the missing ones in a notice and the run's summary, and
   every other step is skipped. The run stays green, so `main` never shows a failure for secrets that are not set yet.
   Without the update secrets, or without the public key in the app's `Info.plist`, only the publishing step is
@@ -123,8 +128,10 @@ New tag ruleset, named "macOS release tags":
 - **Bypass list:** Repository admin (you), so you can still push a release tag.
 - **Rules:** Restrict creations, Restrict updates and Restrict deletions.
 
-Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. The
-workflow's own check that the tagged commit is on `main` stays as a second guard.
+Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. This
+ruleset and the two environments' required reviewers are the security boundary. The workflow's own checks (the
+commit is on `main`, a Beta runs from `main`) only catch mistakes, such as a tag on the wrong commit: they run from
+the tagged or dispatched commit, which could change them.
 
 Then, in the terminal you run the next steps in, define this helper. It asks for a value once, or reads it from a
 file, and stores it in both environments, without the value appearing on a command line or in the shell's history
@@ -292,6 +299,7 @@ fix, which publishes the next Beta.
 
 The scripts have no secrets to try on a pull request, so they are checked as far as they can be without them: the ad
 hoc signature and the dry-run disk image on the macOS VM, `apps/macos/scripts/appcast.test.mjs` (the feed and the key
-checks) and `release-notes.test.mjs` in the scripts job, and `shellcheck` and `actionlint` locally. A change to
-`notarize.sh` or the release job is tried for real with a run by hand on `main` after it merges (step 4),
-`publish-update.sh` with the first Beta after it merges, and the GitHub release job with the next tag.
+checks), `release-notes.test.mjs` and `on-main.test.mjs` (the check that a commit is on `main`, against a throwaway
+repository) in the scripts job, and `shellcheck` and `actionlint` locally. A change to `notarize.sh` or the release
+job is tried for real with a run by hand on `main` after it merges (step 4), `publish-update.sh` with the first Beta
+after it merges, and the GitHub release job with the next tag.

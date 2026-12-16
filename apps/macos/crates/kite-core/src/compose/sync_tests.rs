@@ -1763,6 +1763,29 @@ fn an_upload_kite_fails_holds_only_its_own_draft() {
 	assert_eq!((saved.error.as_deref(), saved.unsaved()), (None, false));
 }
 
+/// A draft whose file Kite keeps failing says, once the outbox stops trying, when it is tried again: the next change
+/// (or the next start) saves it.
+#[test]
+fn a_draft_whose_upload_keeps_failing_says_when_it_is_tried_again() {
+	let mut world = World::new("attach-given-up", true);
+	let draft = new_draft(&world);
+	attach(&world, &draft, "plan.pdf", b"%PDF");
+	world.type_text(&draft, "With a file");
+	world.kite.lock().unwrap().upload_status = Some(503);
+	world.now += save_after();
+	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize + 2);
+	let reason = "Kite could not take the attachment plan.pdf (503). It is tried again when you change the draft, or \
+		when the app starts again.";
+	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().error.as_deref(), Some(reason));
+	assert!(world.notices().contains(&json!({ "draft": draft.id, "error": reason })));
+	world.kite.lock().unwrap().upload_status = None;
+	world.type_text(&draft, "With a file, changed");
+	world.now += save_after();
+	world.settle();
+	let saved = world.drafts.get(&draft.id).unwrap().unwrap();
+	assert_eq!((saved.error.as_deref(), saved.unsaved()), (None, false));
+}
+
 /// A send whose file Kite keeps failing is given back after its tries, saying so; nothing is sent.
 #[test]
 fn a_send_whose_upload_keeps_failing_comes_back() {
@@ -1776,7 +1799,8 @@ fn a_send_whose_upload_keeps_failing_comes_back() {
 	assert!(world.notices().iter().all(|notice| notice.get("reopen").is_none()), "not given back at the first try");
 	world.wait_out(crate::outbox::MAX_ATTEMPTS as usize + 2);
 	assert_eq!(sent_count(&world), 0);
-	let reason = "Kite could not take the attachment plan.pdf (500). It was not sent. Try sending it again.";
+	let reason = "Kite could not take the attachment plan.pdf (500). Kite kept failing to take its files for about \
+		twenty minutes, so it was not sent. Try sending it again.";
 	let back = world.drafts.get(&draft.id).unwrap().unwrap();
 	assert_eq!((back.sending, back.open), (crate::compose::Sending::No, true));
 	assert_eq!(back.error.as_deref(), Some(reason));

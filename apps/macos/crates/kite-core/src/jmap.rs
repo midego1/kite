@@ -71,8 +71,12 @@ pub const KITE_APP: &str = "urn:kite:app";
 /// copies by it (`compose.draftMessageId` in `urn:kite:app`).
 pub const DRAFT_MESSAGE_ID: &str = "urn:kite:app#compose.draftMessageId";
 
-/// The session's capability names, plus `urn:kite:app#<module>` for each module Kite's app capability names and
-/// [`DRAFT_MESSAGE_ID`] when its `compose` says so.
+/// Listed in [`Session::capabilities`] when the server answers the reader's sender warning (`kite:authWarning` in
+/// `urn:kite:app`'s `mail.emailProperties`, B5).
+pub const AUTH_WARNING: &str = "urn:kite:app#mail.authWarning";
+
+/// The session's capability names, plus `urn:kite:app#<module>` for each module Kite's app capability names,
+/// [`DRAFT_MESSAGE_ID`] when its `compose` says so and [`AUTH_WARNING`] when its `mail` does.
 fn capabilities(document: &Value) -> Vec<String> {
 	let Some(map) = document.get("capabilities").and_then(Value::as_object) else { return Vec::new() };
 	let mut names: Vec<String> = map.keys().cloned().collect();
@@ -82,6 +86,10 @@ fn capabilities(document: &Value) -> Vec<String> {
 	}
 	if app.and_then(|app| app.pointer("/compose/draftMessageId")).and_then(Value::as_bool) == Some(true) {
 		names.push(DRAFT_MESSAGE_ID.into());
+	}
+	let email_properties = app.and_then(|app| app.pointer("/mail/emailProperties")).and_then(Value::as_array);
+	if email_properties.is_some_and(|list| list.iter().any(|name| name == crate::sender_warning::PROPERTY)) {
+		names.push(AUTH_WARNING.into());
 	}
 	names
 }
@@ -769,6 +777,9 @@ pub struct EmailBody {
 	pub text: Option<String>,
 	pub html: Option<String>,
 	pub attachments: Vec<AttachmentInfo>,
+	/// The sender warning, as the cache keeps it ([`crate::sender_warning::SenderWarning::stored`]): None for a clean
+	/// message, and from a Kite that does not answer it.
+	pub auth_warning: Option<String>,
 }
 
 pub const BODY_PROPERTIES: [&str; 5] = ["id", "bodyValues", "textBody", "htmlBody", "attachments"];
@@ -818,6 +829,7 @@ impl EmailBody {
 			text: part_value("textBody", "text/plain"),
 			html: part_value("htmlBody", "text/html"),
 			attachments,
+			auth_warning: auth_warning_of(value),
 			id,
 		})
 	}
@@ -828,12 +840,22 @@ const TRUNCATED_TEXT: &str =
 const TRUNCATED_HTML: &str =
 	"<p><em>This message is longer than Kite for Mac shows. Open it in Kite in your browser to read the rest.</em></p>";
 
+/// An Email's `kite:authWarning` as the cache keeps it: None when it says nothing (or was not asked for).
+pub fn auth_warning_of(email: &Value) -> Option<String> {
+	use crate::sender_warning::{PROPERTY, SenderWarning};
+	SenderWarning::parse(email.get(PROPERTY)?).map(|warning| warning.stored())
+}
+
 /// `Email/get` arguments for bodies: both parts' values, each at most 2 MB (a longer one is cut, which the reader
-/// says).
-pub fn body_get_args(ids: Value) -> Value {
+/// says), and with `auth_warning` the sender warning (a request that names [`KITE_APP`]).
+pub fn body_get_args(ids: Value, auth_warning: bool) -> Value {
+	let mut properties: Vec<&str> = BODY_PROPERTIES.to_vec();
+	if auth_warning {
+		properties.push(crate::sender_warning::PROPERTY);
+	}
 	json!({
 		"ids": ids,
-		"properties": BODY_PROPERTIES,
+		"properties": properties,
 		"fetchTextBodyValues": true,
 		"fetchHTMLBodyValues": true,
 		"maxBodyValueBytes": 2_000_000,
@@ -874,6 +896,12 @@ mod tests {
 			session.capabilities.contains(&DRAFT_MESSAGE_ID.to_string()),
 			"a server that keeps a draft's Message-ID"
 		);
+		assert!(!session.capabilities.contains(&AUTH_WARNING.to_string()));
+		document["capabilities"][KITE_APP]["mail"] = json!({ "emailProperties": ["kite:snoozedUntil"] });
+		assert!(!Session::parse(&document).unwrap().capabilities.contains(&AUTH_WARNING.to_string()));
+		document["capabilities"][KITE_APP]["mail"] = json!({ "emailProperties": ["kite:authWarning"] });
+		let session = Session::parse(&document).unwrap();
+		assert!(session.capabilities.contains(&AUTH_WARNING.to_string()), "a server that judges senders");
 	}
 
 	#[test]

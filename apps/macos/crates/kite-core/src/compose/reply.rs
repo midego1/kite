@@ -299,7 +299,7 @@ pub fn load_parent(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<Op
 	use rusqlite::OptionalExtension as _;
 	conn.query_row(
 		"SELECT m.id, m.direction, m.from_name, m.from_addr, m.to_addr, m.subject, m.received_at, b.html,
-		        coalesce(b.text, ''), x.id, x.address, m.body_state = 0
+		        CASE WHEN m.body_state = 2 THEN '' ELSE coalesce(b.text, '') END, x.id, x.address, m.body_state = 0
 		 FROM message m JOIN mailbox x ON x.key = m.mailbox_key LEFT JOIN body b ON b.message_key = m.key
 		 WHERE m.id = ?1",
 		[id],

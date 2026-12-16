@@ -1411,6 +1411,20 @@ impl Shell {
 		cx.notify();
 	}
 
+	/// Whether a sheet is over the window.
+	pub fn has_sheet(&self) -> bool {
+		self.sheet.is_some()
+	}
+
+	/// Whether the running account's sign-in was granted `scope`. Without credentials (the demo, a cached account
+	/// before its engine runs) everything is, as the Agenda's own check has it.
+	pub fn granted(&self, scope: &str) -> bool {
+		self.running
+			.as_ref()
+			.and_then(|running| running.account.credentials())
+			.is_none_or(|credentials| credentials.scopes().iter().any(|granted| granted == scope))
+	}
+
 	/// Whether the sheet over the window is a `V` (a second `?` closes the shortcuts sheet).
 	pub fn sheet_is<V: 'static>(&self) -> bool {
 		self.sheet.as_ref().is_some_and(|(sheet, _)| sheet.clone().downcast::<V>().is_ok())
@@ -1720,6 +1734,7 @@ impl Shell {
 				div()
 					.id("held-sends-status")
 					.role(Role::Status)
+					.aria_label(SharedString::from(held_text(&state.held, state.settling)))
 					.text_size(px(13.))
 					.text_color(p.ink_2)
 					.child(SharedString::from(held_text(&state.held, state.settling))),
@@ -1730,6 +1745,7 @@ impl Shell {
 				div()
 					.id("held-sends-note")
 					.role(Role::Alert)
+					.aria_label(SharedString::from(note.clone()))
 					.text_size(px(13.))
 					.text_color(p.warn)
 					.child(SharedString::from(note.clone())),
@@ -1797,6 +1813,7 @@ impl Shell {
 				div()
 					.id("signing-out-status")
 					.role(Role::Status)
+					.aria_label("Stopping sync and removing this account from your Mac…")
 					.text_size(px(13.))
 					.text_color(p.ink_2)
 					.child("Stopping sync and removing this account from your Mac…"),
@@ -1806,6 +1823,7 @@ impl Shell {
 					div()
 						.id("signing-out-status")
 						.role(Role::Alert)
+						.aria_label(SharedString::from(format!("Signing out did not finish: {error}.")))
 						.text_size(px(13.))
 						.text_color(p.warn)
 						.child(SharedString::from(format!("Signing out did not finish: {error}."))),

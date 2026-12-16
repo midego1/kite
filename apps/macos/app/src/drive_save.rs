@@ -170,7 +170,14 @@ impl Render for SaveSheet {
 		} else {
 			format!("Saving to {into}")
 		});
-		let mut list = div().id("drive-save-list").role(Role::List).flex().flex_col().gap(px(2.)).max_h(px(280.));
+		let mut list = div()
+			.id("drive-save-list")
+			.role(Role::List)
+			.aria_label("Files")
+			.flex()
+			.flex_col()
+			.gap(px(2.))
+			.max_h(px(280.));
 		list = list.overflow_y_scroll();
 		for shown in &rows {
 			list = list.child(crate::drive_view::transfer_row(&theme, shown, shown.sent, offline));
@@ -193,6 +200,7 @@ impl Render for SaveSheet {
 						div()
 							.id("drive-save-problem")
 							.role(Role::Status)
+							.aria_label(SharedString::from(problem.clone()))
 							.text_size(px(12.))
 							.text_color(p.warn)
 							.child(SharedString::from(problem)),
@@ -279,6 +287,12 @@ impl Render for RiskSheet {
 		let mut warning = div()
 			.id("drive-risk-warning")
 			.role(Role::Alert)
+			.aria_label(SharedString::from(format!(
+				"{} {} {}",
+				self.risk.heading(),
+				self.risk.reasons.join(" "),
+				save::RISK_ADVICE
+			)))
 			.flex()
 			.flex_col()
 			.gap(px(6.))

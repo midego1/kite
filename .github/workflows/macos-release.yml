@@ -12,9 +12,11 @@ name: macOS release
 #
 # Releases and trials run in the GitHub environment macos-release, which admits only main and `macos-v*` tags; Betas
 # run in macos-beta, which admits only main. Both hold the same secrets and ask for an approval before the job starts
-# (docs/macos-release.md). The job also checks for itself that its commit is on main, and that a Beta runs on main. Pull requests never get here: macos.yml signs ad hoc and makes the disk image as a dry run. Without the
-# secrets the first step names the ones missing and every other step is skipped, so the run stays green until they
-# are set; without the update secrets only publishing is skipped. Secrets reach only the steps that use them, as files
+# (docs/macos-release.md). The job also checks for itself that its commit is on main, and that a Beta runs on main;
+# those checks catch mistakes, while the tag ruleset and the environments' reviewers are the security boundary. Pull
+# requests never get here: macos.yml signs ad hoc and makes the disk image as a dry run. Without the secrets the first
+# step names the ones missing and every other step is skipped, so the run stays green until they are set; without the
+# update secrets only publishing is skipped. Secrets reach only the steps that use them, as files
 # in the runner's temporary folder that the last step removes, and are never printed.
 on:
   push:
@@ -95,8 +97,10 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       # Whatever the environment's branch rules say: a signed build is only ever made of a commit that is on main, so a
-      # tag pushed on a commit that never went through a pull request is refused before anything is signed, and a Beta
-      # is only ever made from main itself.
+      # tag pushed by mistake on a commit that never went through a pull request is refused before anything is signed,
+      # and a Beta is only ever made from main itself. The script fetches main itself and compares full ref names only
+      # (a tag named origin/main fools a short name). These catch mistakes; the tag ruleset and the environments'
+      # reviewers are the security boundary.
       - name: The commit is on main
         if: steps.check.outputs.ready == 'true'
         run: |
@@ -104,7 +108,7 @@ jobs:
             echo "::error::A Beta is only made from main; this run is for $GITHUB_REF."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          if ! scripts/on-main.sh "$GITHUB_SHA"; then
             echo "::error::$GITHUB_SHA is not on main; a release is only made of a commit that main contains."
             exit 1
           fi

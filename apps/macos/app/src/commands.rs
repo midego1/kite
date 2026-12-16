@@ -71,6 +71,11 @@ pub struct Command {
 	pub also: &'static [&'static str],
 	/// The key context its key applies in (`Mail`), or None for everywhere.
 	pub context: Option<&'static str>,
+	/// The module it belongs to when its id does not say so (Save to Drive, from mail), or None: off with the module.
+	pub module: Option<&'static str>,
+	/// The sign-in scope it needs (`calendar:write`), or None. Its enabled check refuses it without the scope too; the
+	/// shortcuts sheet reads this to leave it out of a sign-in that was not granted it.
+	pub scope: Option<&'static str>,
 	pub menu: Option<MenuGroup>,
 	/// The macOS standard action it stands for (Undo, Copy, ...), so text fields get it too.
 	pub os_action: Option<OsAction>,
@@ -108,6 +113,8 @@ macro_rules! commands {
 		key: $key:expr,
 		$(also: $also:expr,)?
 		$(context: $context:expr,)?
+		$(module: $module:expr,)?
+		$(scope: $scope:expr,)?
 		menu: $menu:expr,
 		os_action: $os:expr,
 		enabled: $enabled:expr,
@@ -122,6 +129,8 @@ macro_rules! commands {
 			key: $key,
 			also: commands!(@also $($also)?),
 			context: commands!(@context $($context)?),
+			module: commands!(@context $($module)?),
+			scope: commands!(@context $($scope)?),
 			menu: $menu,
 			os_action: $os,
 			action: || Box::new($action),
@@ -858,6 +867,7 @@ commands! {
 		key: Some("c"),
 		also: &["cmd-n"],
 		context: calendar_view::CONTEXT,
+		scope: kite_core::oauth::CALENDAR_WRITE_SCOPE,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
 		enabled: |cx| calendar_ready(cx, |state| state.writable),
@@ -868,6 +878,7 @@ commands! {
 		name: "Edit Event",
 		key: Some("cmd-e"),
 		context: calendar_view::CONTEXT,
+		scope: kite_core::oauth::CALENDAR_WRITE_SCOPE,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
 		enabled: |cx| calendar_ready(cx, |state| state.writable && state.chosen),
@@ -879,6 +890,7 @@ commands! {
 		key: Some("backspace"),
 		also: &["delete"],
 		context: calendar_view::CONTEXT,
+		scope: kite_core::oauth::CALENDAR_WRITE_SCOPE,
 		menu: Some(MenuGroup::Calendar),
 		os_action: None,
 		enabled: |cx| calendar_ready(cx, |state| state.writable && state.chosen),
@@ -1109,6 +1121,7 @@ commands! {
 		name: "New Folder",
 		key: Some("cmd-shift-n"),
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_write && state.takes_new),
@@ -1119,6 +1132,7 @@ commands! {
 		name: "Upload Files…",
 		key: Some("cmd-shift-u"),
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_upload && state.takes_new),
@@ -1129,6 +1143,7 @@ commands! {
 		name: "Rename",
 		key: Some("enter"),
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.rename),
@@ -1139,6 +1154,7 @@ commands! {
 		name: "Move To…",
 		key: Some("cmd-shift-m"),
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.move_it),
@@ -1150,6 +1166,7 @@ commands! {
 		key: Some("cmd-backspace"),
 		also: &["cmd-delete"],
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.trash),
@@ -1170,6 +1187,7 @@ commands! {
 		name: "Delete Immediately…",
 		key: Some("alt-cmd-backspace"),
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.delete_forever),
@@ -1190,6 +1208,7 @@ commands! {
 		name: "Copy Link",
 		key: Some("alt-cmd-c"),
 		context: drive_view::CONTEXT,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Drive),
 		os_action: None,
 		enabled: |cx| drive_ready(cx, |state| state.can_write && state.allowed.links),
@@ -1230,6 +1249,8 @@ commands! {
 		name: "Save Attachments to Drive…",
 		key: Some("ctrl-cmd-s"),
 		context: crate::mail::CONTEXT,
+		module: kite_core::drive::NAME,
+		scope: kite_core::drive::api::WRITE_SCOPE,
 		menu: Some(MenuGroup::Mailbox),
 		os_action: None,
 		enabled: |cx| crate::mail_attachments::saveable(cx).is_some(),

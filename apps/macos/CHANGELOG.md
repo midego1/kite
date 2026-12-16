@@ -7,7 +7,7 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
-- Press `?` (or `⌘/`, or Help > Keyboard Shortcuts) for a list of every key the app knows, grouped by where it works.
+- Press `?` (or `⌘/`, or Help > Keyboard Shortcuts) for a list of every key you can use, grouped by where it works.
 - Choose how much room each message in the list gets with View > Density: Compact, Default or Comfortable, as on the
   web. Your choice is kept on this Mac.
 - Help > Open Log File opens the app's own log, for when something goes wrong. Nothing in it leaves your Mac.

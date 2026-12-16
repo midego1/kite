@@ -1412,6 +1412,20 @@ impl Shell {
 	}
 
 	/// Whether the sheet over the window is a `V` (a second `?` closes the shortcuts sheet).
+	/// Whether a sheet is over the window.
+	pub fn has_sheet(&self) -> bool {
+		self.sheet.is_some()
+	}
+
+	/// Whether the running account's sign-in was granted `scope`. Without credentials (the demo, a cached account
+	/// before its engine runs) everything is, as the Agenda's own check has it.
+	pub fn granted(&self, scope: &str) -> bool {
+		self.running
+			.as_ref()
+			.and_then(|running| running.account.credentials())
+			.is_none_or(|credentials| credentials.scopes().iter().any(|granted| granted == scope))
+	}
+
 	pub fn sheet_is<V: 'static>(&self) -> bool {
 		self.sheet.as_ref().is_some_and(|(sheet, _)| sheet.clone().downcast::<V>().is_ok())
 	}

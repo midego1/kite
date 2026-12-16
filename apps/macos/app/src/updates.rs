@@ -1,7 +1,7 @@
 //! Check for Updates… and the update channel (PLAN.md 5.2, docs/macos-release.md). Sparkle does the work
 //! (`kite_mac::updater`); this keeps the channel (`kite_core::update_channel`) and gives the commands what they read.
 //! Off a Mac, outside the bundle, or in a bundle without the release's feed and key, there is no updater: the
-//! commands are then greyed.
+//! commands are then disabled (the palette leaves them out and they do nothing).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,18 +45,82 @@ pub fn available() -> bool {
 	false
 }
 
+/// Whether "Check for Updates…" can start a check now: the updater runs and Sparkle has no session that its window
+/// does not show (a check or download it started by itself), during which it would ignore the request.
+pub fn can_check() -> bool {
+	#[cfg(target_os = "macos")]
+	return kite_mac::updater::can_check();
+	#[cfg(not(target_os = "macos"))]
+	false
+}
+
 /// "Check for Updates…". While a check runs, Sparkle brings its window forward instead of starting another.
 pub fn check() {
 	#[cfg(target_os = "macos")]
 	kite_mac::updater::check();
 }
 
-/// "Get Beta Updates": turns Beta on or off, kept for this Mac; it applies at the next check.
+/// "Get Beta Updates": turns Beta on or off, kept for this Mac; it applies at the next check. The choice is saved
+/// first: when it cannot be, the previous one stays in effect and an alert says so.
 pub fn toggle_beta(cx: &mut App) {
-	let channel = if channel() == Channel::Beta { Channel::Stable } else { Channel::Beta };
-	BETA.store(channel == Channel::Beta, Ordering::Relaxed);
-	if let Err(error) = update_channel::save(&kite_core::paths::app_directory(), channel) {
+	if let Err(error) = switch_channel(&kite_core::paths::app_directory()) {
 		eprintln!("[kite] the update channel could not be kept: {error}");
+		if let Some(window) = cx.active_window() {
+			let detail = format!("Kite keeps the updates it had: {}. ({error})", channel_name(channel()));
+			let _ = window.update(cx, |_, window, cx| {
+				drop(window.prompt(
+					gpui::PromptLevel::Warning,
+					"The update channel could not be changed",
+					Some(&detail),
+					&["OK"],
+					cx,
+				));
+			});
+		}
 	}
 	crate::commands::refresh_menus(cx);
+}
+
+/// Saves the other channel in `directory`, then uses it; on a failed save nothing changes.
+fn switch_channel(directory: &std::path::Path) -> std::io::Result<Channel> {
+	let next = if channel() == Channel::Beta { Channel::Stable } else { Channel::Beta };
+	update_channel::save(directory, next)?;
+	BETA.store(next == Channel::Beta, Ordering::Relaxed);
+	Ok(next)
+}
+
+fn channel_name(channel: Channel) -> &'static str {
+	match channel {
+		Channel::Stable => "Stable",
+		Channel::Beta => "Beta",
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// The only test that changes the channel, so no other one sees it move.
+	#[test]
+	fn a_channel_that_cannot_be_saved_is_not_used() {
+		let directory = std::env::temp_dir().join(format!("kite-channel-switch-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&directory);
+		BETA.store(false, Ordering::Relaxed);
+
+		assert_eq!(switch_channel(&directory).unwrap(), Channel::Beta);
+		assert_eq!(channel(), Channel::Beta);
+		assert_eq!(update_channel::load(&directory), Some(Channel::Beta));
+
+		// Where the file goes is now a folder: saving fails, and Beta stays, on disk and in effect.
+		std::fs::remove_file(directory.join(update_channel::FILE)).unwrap();
+		std::fs::create_dir(directory.join(update_channel::FILE)).unwrap();
+		assert!(switch_channel(&directory).is_err());
+		assert_eq!(channel(), Channel::Beta, "the previous choice stays in effect");
+
+		std::fs::remove_dir(directory.join(update_channel::FILE)).unwrap();
+		assert_eq!(switch_channel(&directory).unwrap(), Channel::Stable);
+		assert_eq!(channel(), Channel::Stable);
+		assert_eq!(update_channel::load(&directory), Some(Channel::Stable));
+		let _ = std::fs::remove_dir_all(&directory);
+	}
 }

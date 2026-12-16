@@ -228,7 +228,8 @@ jobs:
           retention-days: 30
       # A tag's build becomes the Stable update every installation is offered, a Beta the update of those that chose
       # Beta (Sparkle, docs/macos-release.md). It needs the update secrets and the public key in resources/Info.plist;
-      # without them the step says so and the disk image above is still the release. A trial never publishes.
+      # without them the step says so and the disk image above is still the release. A trial never publishes, and a
+      # run by hand is a trial unless it is a Beta, which runs on main only (KIND, above).
       - name: Publish the update
         if: steps.check.outputs.ready == 'true' && (env.KIND == 'release' || env.KIND == 'beta')
         env:

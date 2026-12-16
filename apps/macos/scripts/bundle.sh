@@ -63,9 +63,13 @@ if [ ! -d "$SPARKLE_DIR/Sparkle.framework" ]; then
 		echo "Sparkle $SPARKLE_VERSION's download does not match its SHA-256; nothing was bundled."
 		exit 1
 	fi
-	rm -rf "$SPARKLE_DIR"
-	mkdir -p "$SPARKLE_DIR"
-	tar -xJf "$ARCHIVE" -C "$SPARKLE_DIR"
+	# Unpacked beside the cache and renamed into place only once complete, so an interrupted run never leaves a cache
+	# that the check above would take for whole.
+	STAGING="$SPARKLE_DIR.partial"
+	rm -rf "$STAGING" "$SPARKLE_DIR"
+	mkdir -p "$STAGING"
+	tar -xJf "$ARCHIVE" -C "$STAGING"
+	mv "$STAGING" "$SPARKLE_DIR"
 	rm -rf "$DOWNLOAD"
 fi
 

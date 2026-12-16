@@ -19,6 +19,8 @@ pub mod html;
 pub mod http;
 pub mod images;
 pub mod jmap;
+pub mod list_density;
+pub mod log_file;
 pub mod machine;
 pub mod models;
 pub mod new_mail;

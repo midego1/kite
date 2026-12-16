@@ -13,6 +13,7 @@ use gpui::{
 	Action, App, Context, KeyBinding, KeyBindingContextPredicate, KeyContext, Menu, MenuItem, NativeView, OsAction,
 	Window, actions,
 };
+use kite_core::list_density::Density;
 use kite_core::models::{Folder, ListKind};
 use kite_core::sync::triage::Intent;
 
@@ -29,10 +30,11 @@ pub enum MenuGroup {
 	Calendar,
 	Drive,
 	Window,
+	Help,
 }
 
 impl MenuGroup {
-	const ALL: [MenuGroup; 7] = [
+	const ALL: [MenuGroup; 8] = [
 		MenuGroup::App,
 		MenuGroup::View,
 		MenuGroup::Mailbox,
@@ -40,6 +42,7 @@ impl MenuGroup {
 		MenuGroup::Calendar,
 		MenuGroup::Drive,
 		MenuGroup::Window,
+		MenuGroup::Help,
 	];
 
 	fn title(self) -> &'static str {
@@ -51,6 +54,7 @@ impl MenuGroup {
 			MenuGroup::Calendar => "Calendar",
 			MenuGroup::Drive => "Drive",
 			MenuGroup::Window => "Window",
+			MenuGroup::Help => "Help",
 		}
 	}
 }
@@ -74,6 +78,8 @@ pub struct Command {
 	pub action: fn() -> Box<dyn Action>,
 	/// Whether it can run now. A disabled command is greyed in the menu, skipped by its key and (later) the palette.
 	pub enabled: fn(&App) -> bool,
+	/// Whether its menu item carries a checkmark (a choice that is in effect, as the list's density), or None.
+	pub checked: Option<fn(&App) -> bool>,
 	/// What it does.
 	pub perform: fn(&mut App),
 }
@@ -105,6 +111,7 @@ macro_rules! commands {
 		menu: $menu:expr,
 		os_action: $os:expr,
 		enabled: $enabled:expr,
+		$(checked: $checked:expr,)?
 		perform: $perform:expr $(,)?
 	}),* $(,)?) => {
 		actions!(kite, [$($action),*]);
@@ -119,6 +126,7 @@ macro_rules! commands {
 			os_action: $os,
 			action: || Box::new($action),
 			enabled: $enabled,
+			checked: commands!(@checked $($checked)?),
 			perform: $perform,
 		}),*];
 
@@ -142,6 +150,8 @@ macro_rules! commands {
 	(@also) => { &[] };
 	(@also $also:expr) => { $also };
 	(@context) => { None };
+	(@checked) => { None };
+	(@checked $checked:expr) => { Some($checked) };
 	(@context $context:expr) => { Some($context) };
 }
 
@@ -318,6 +328,36 @@ commands! {
 		os_action: None,
 		enabled: always,
 		perform: |cx| crate::shell::toggle_appearance(cx),
+	},
+	DensityCompact {
+		id: "view.density_compact",
+		name: "Density: Compact",
+		key: None,
+		menu: Some(MenuGroup::View),
+		os_action: None,
+		enabled: always,
+		checked: |cx| crate::mail::density(cx) == Density::Compact,
+		perform: |cx| crate::mail::set_density(Density::Compact, cx),
+	},
+	DensityDefault {
+		id: "view.density_default",
+		name: "Density: Default",
+		key: None,
+		menu: Some(MenuGroup::View),
+		os_action: None,
+		enabled: always,
+		checked: |cx| crate::mail::density(cx) == Density::Default,
+		perform: |cx| crate::mail::set_density(Density::Default, cx),
+	},
+	DensityComfortable {
+		id: "view.density_comfortable",
+		name: "Density: Comfortable",
+		key: None,
+		menu: Some(MenuGroup::View),
+		os_action: None,
+		enabled: always,
+		checked: |cx| crate::mail::density(cx) == Density::Comfortable,
+		perform: |cx| crate::mail::set_density(Density::Comfortable, cx),
 	},
 	CommandPalette {
 		id: "view.command_palette",
@@ -1242,6 +1282,25 @@ commands! {
 			}
 		},
 	},
+	KeyboardShortcuts {
+		id: "help.keyboard_shortcuts",
+		name: "Keyboard Shortcuts",
+		key: Some("?"),
+		also: &["cmd-/"],
+		menu: Some(MenuGroup::Help),
+		os_action: None,
+		enabled: |cx| crate::shell::active_shell(cx).is_some(),
+		perform: |cx| with_shell(cx, crate::shortcuts::toggle),
+	},
+	OpenLogFile {
+		id: "help.open_log_file",
+		name: "Open Log File",
+		key: None,
+		menu: Some(MenuGroup::Help),
+		os_action: None,
+		enabled: always,
+		perform: crate::open_log_file,
+	},
 }
 
 /// The command with this id.
@@ -1346,7 +1405,7 @@ pub fn refresh_menus(cx: &mut App) {
 					name: command.name.into(),
 					action: (command.action)(),
 					os_action: command.os_action,
-					checked: false,
+					checked: command.checked.is_some_and(|checked| checked(cx)),
 					disabled: !command.is_enabled(cx),
 				})
 				.collect(),
@@ -1378,6 +1437,7 @@ pub fn key_label(key: &str) -> String {
 		"enter" => "↩".to_string(),
 		"escape" => "⎋".to_string(),
 		"backspace" => "⌫".to_string(),
+		"delete" => "⌦".to_string(),
 		"tab" => "⇥".to_string(),
 		"space" => "Space".to_string(),
 		"up" => "↑".to_string(),

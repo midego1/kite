@@ -248,6 +248,18 @@ impl Store {
 		rows.collect()
 	}
 
+	/// The key a conversation has now: one that left its folder and came back (an action undone) is keyed anew.
+	pub fn conversation_key(&self, mailbox_key: i64, thread_id: &str, folder: &str) -> Result<Option<i64>> {
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT key FROM conversation WHERE mailbox_key = ?1 AND thread_id = ?2 AND folder = ?3")?;
+		let mut rows = statement.query(params![mailbox_key, thread_id, folder])?;
+		Ok(match rows.next()? {
+			Some(row) => Some(row.get(0)?),
+			None => None,
+		})
+	}
+
 	/// The rows for a set of keys (a page of the list), by primary key, in chunks of 500 like the Swift spike.
 	pub fn conversations(&self, keys: &[i64]) -> Result<Vec<ConversationRow>> {
 		let mut result = Vec::with_capacity(keys.len());

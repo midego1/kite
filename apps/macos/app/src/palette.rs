@@ -4,6 +4,9 @@
 //! rows) is left out. Return runs the chosen one, ↑ and ↓ choose, Escape or a click outside closes it, and the
 //! focus goes back where it was.
 //!
+//! The same sheet also asks for one of a few choices (Move to… lists the folders, [`Palette::choose`]): typing
+//! filters them alike, and Return hands the chosen one's index back ([`PaletteEvent::Chose`]).
+//!
 //! Opening it and each keystroke in it are measured to the frame they draw (`palette_open`, `palette_filter`;
 //! budget: one frame at 120 Hz, PLAN.md 4.1).
 
@@ -35,16 +38,43 @@ pub enum PaletteEvent {
 	Dismiss,
 	/// Close it and run this command.
 	Run(&'static Command),
+	/// Close it: this choice (its index) was chosen.
+	Chose(usize),
 }
 
+/// What an entry does when chosen.
+#[derive(Clone, Copy)]
+enum Does {
+	Run(&'static Command),
+	Choose(usize),
+}
+
+/// What the palette's parts are called: the sheet, its field and placeholder, its list, and when nothing matches.
+pub struct Words {
+	pub sheet: &'static str,
+	pub field: &'static str,
+	pub placeholder: &'static str,
+	pub list: &'static str,
+	pub nothing: &'static str,
+}
+
+const COMMAND_WORDS: Words = Words {
+	sheet: "Command palette",
+	field: "Command",
+	placeholder: "Type a command",
+	list: "Commands",
+	nothing: "No command matches",
+};
+
 struct Entry {
-	command: &'static Command,
+	does: Does,
 	key: Option<SharedString>,
 	name: SharedString,
 }
 
 pub struct Palette {
 	field: Entity<TextField>,
+	words: Words,
 	/// Every command it can offer, the view's own first.
 	entries: Vec<Entry>,
 	/// The entries that answer the query, best first.
@@ -69,7 +99,7 @@ impl Palette {
 				(
 					command.context.is_none(),
 					Entry {
-						command,
+						does: Does::Run(command),
 						key: command.key.map(|key| commands::key_label(key).into()),
 						name: command.name.into(),
 					},
@@ -79,16 +109,40 @@ impl Palette {
 		// The view's own commands first, each group in the registry's order.
 		entries.sort_by_key(|(app, _)| *app);
 		let entries: Vec<Entry> = entries.into_iter().map(|(_, entry)| entry).collect();
-		let field = cx.new(|cx| TextField::new("Command", "Type a command", cx));
+		let detail = format!("kind={};commands={}", cx.global::<AppState>().launch_kind, entries.len());
+		Palette::build(entries, COMMAND_WORDS, (opened, detail), window, cx)
+	}
+
+	/// Asks for one of `choices`.
+	pub fn choose(choices: Vec<String>, words: Words, window: &mut Window, cx: &mut Context<Self>) -> Palette {
+		let entries = choices
+			.into_iter()
+			.enumerate()
+			.map(|(index, name)| Entry { does: Does::Choose(index), key: None, name: name.into() })
+			.collect();
+		let detail = format!("kind={};choices", cx.global::<AppState>().launch_kind);
+		let mut palette = Palette::build(entries, words, (Instant::now(), detail), window, cx);
+		palette.frame_metrics.clear();
+		palette
+	}
+
+	fn build(
+		entries: Vec<Entry>,
+		words: Words,
+		(opened, detail): (Instant, String),
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> Palette {
+		let field = cx.new(|cx| TextField::new(words.field, words.placeholder, cx));
 		let subscription = cx.subscribe_in(&field, window, |palette: &mut Palette, _, event, _, cx| {
 			palette.on_field(*event, cx);
 		});
 		field.read(cx).focus_handle(cx).focus(window, cx);
 		let shown = (0..entries.len()).collect();
 		let log = cx.global::<AppState>().log.clone();
-		let detail = format!("kind={};commands={}", cx.global::<AppState>().launch_kind, entries.len());
 		Palette {
 			field,
+			words,
 			entries,
 			shown,
 			selected: 0,
@@ -127,7 +181,7 @@ impl Palette {
 			.entries
 			.iter()
 			.enumerate()
-			.filter_map(|(index, entry)| commands::rank(&query, entry.command.name).map(|score| (score, index)))
+			.filter_map(|(index, entry)| commands::rank(&query, &entry.name).map(|score| (score, index)))
 			.collect();
 		scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
 		self.shown = scored.into_iter().map(|(_, index)| index).collect();
@@ -145,7 +199,10 @@ impl Palette {
 
 	fn run(&mut self, index: usize, cx: &mut Context<Self>) {
 		if let Some(entry) = self.shown.get(index).and_then(|entry| self.entries.get(*entry)) {
-			cx.emit(PaletteEvent::Run(entry.command));
+			cx.emit(match entry.does {
+				Does::Run(command) => PaletteEvent::Run(command),
+				Does::Choose(choice) => PaletteEvent::Chose(choice),
+			});
 		}
 	}
 
@@ -154,9 +211,15 @@ impl Palette {
 		self.field.read(cx).text()
 	}
 
-	/// The ids of the commands listed, in order (the smoke run).
-	pub fn listed(&self) -> Vec<&'static str> {
-		self.shown.iter().map(|index| self.entries[*index].command.id).collect()
+	/// The ids of the commands listed, in order, or the choices' names (the smoke run).
+	pub fn listed(&self) -> Vec<&str> {
+		self.shown
+			.iter()
+			.map(|index| match self.entries[*index].does {
+				Does::Run(command) => command.id,
+				Does::Choose(_) => &self.entries[*index].name,
+			})
+			.collect()
 	}
 
 	fn rows(&self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -233,7 +296,7 @@ impl Render for Palette {
 				.flex()
 				.items_center()
 				.text_color(p.ink_2)
-				.child("No command matches")
+				.child(self.words.nothing)
 				.into_any_element()
 		} else {
 			uniform_list(
@@ -249,7 +312,7 @@ impl Render for Palette {
 			.id("palette")
 			.key_context("Palette")
 			.role(Role::Dialog)
-			.aria_label("Command palette")
+			.aria_label(self.words.sheet)
 			.w(px(560.))
 			.p(px(10.))
 			.flex()
@@ -262,7 +325,7 @@ impl Render for Palette {
 				div()
 					.id("palette-list")
 					.role(Role::List)
-					.aria_label("Commands")
+					.aria_label(self.words.list)
 					.font_weight(FontWeight::NORMAL)
 					.child(list),
 			)

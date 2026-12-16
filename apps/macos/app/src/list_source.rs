@@ -84,9 +84,14 @@ impl ConversationSource {
 	}
 
 	/// The same list after a sync: rows are read again, the selection follows its conversation, the scroll stays.
-	pub fn refresh(&mut self, keys: Vec<i64>) {
+	/// A conversation whose row was read is found by `key_of` (its mailbox, thread and folder): the store keys it
+	/// anew when it leaves its folder and comes back (an action undone), and may give its old key to another.
+	pub fn refresh(&mut self, keys: Vec<i64>, key_of: impl FnOnce(&ConversationRow) -> Option<i64>) {
 		self.now = dates::now();
-		let selected = self.selected_key();
+		let selected = match self.selected.and_then(|index| self.row(index)) {
+			Some(row) => key_of(row),
+			None => self.selected_key(),
+		};
 		self.rows = vec![None; keys.len()];
 		self.keys = keys;
 		self.selected = selected.and_then(|key| self.index_of(key));
@@ -113,6 +118,33 @@ impl ConversationSource {
 		if from_top {
 			self.scroll.scroll_to_item(0, ScrollStrategy::Top);
 		}
+	}
+
+	/// Takes a row out at once (a triage action took it out of the list); the selection stays on its conversation,
+	/// or, when it was this one, on the row that takes its place (the caller chooses).
+	pub fn remove(&mut self, index: usize) {
+		if index >= self.keys.len() {
+			return;
+		}
+		self.keys.remove(index);
+		self.rows.remove(index);
+		self.selected = match self.selected {
+			Some(selected) if selected > index => Some(selected - 1),
+			Some(selected) if selected == index => None,
+			other => other,
+		};
+	}
+
+	/// Puts a row back where it was (an action undone before the engine said so), the selection following its
+	/// conversation.
+	pub fn insert(&mut self, index: usize, row: ConversationRow) {
+		if self.keys.contains(&row.key) {
+			return;
+		}
+		let index = index.min(self.keys.len());
+		self.selected = self.selected.map(|selected| if selected >= index { selected + 1 } else { selected });
+		self.keys.insert(index, row.key);
+		self.rows.insert(index, Some(ListRow::new(row, self.now)));
 	}
 
 	fn selected_key(&self) -> Option<i64> {
@@ -167,5 +199,55 @@ impl ConversationSource {
 			}
 			page += 1;
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn row(key: i64, thread: &str) -> ConversationRow {
+		ConversationRow {
+			key,
+			mailbox_key: 1,
+			thread_id: thread.into(),
+			folder: "inbox".into(),
+			subject: "Subject".into(),
+			sender: "Ann".into(),
+			snippet: String::new(),
+			latest_at: 0,
+			message_count: 1,
+			unread_count: 0,
+			starred: false,
+			has_attachment: false,
+		}
+	}
+
+	#[test]
+	fn the_selection_follows_a_conversation_the_store_keyed_anew() {
+		let mut list = ConversationSource::new();
+		list.replace(vec![2]);
+		// ⌘Z put the conversation back under the key it had; the engine moves it back under a new one.
+		list.insert(0, row(1, "t1"));
+		list.selected = Some(0);
+		list.refresh(vec![3, 2], |gone| (gone.thread_id == "t1").then_some(3));
+		assert_eq!(list.selected, Some(0));
+		assert_eq!(list.key(0), Some(3));
+
+		// Its old key given to another conversation listed too: the selection stays with this one.
+		let mut list = ConversationSource::new();
+		list.replace(vec![2]);
+		list.insert(0, row(1, "t1"));
+		list.selected = Some(0);
+		list.refresh(vec![1, 3, 2], |gone| (gone.thread_id == "t1").then_some(3));
+		assert_eq!(list.key(list.selected.unwrap()), Some(3));
+
+		// A conversation that is really gone takes the selection with it, never to the holder of its old key.
+		let mut list = ConversationSource::new();
+		list.replace(vec![2]);
+		list.insert(0, row(1, "t1"));
+		list.selected = Some(0);
+		list.refresh(vec![1, 2], |_| None);
+		assert_eq!(list.selected, None);
 	}
 }

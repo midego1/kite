@@ -2319,58 +2319,19 @@ impl CalendarView {
 
 	/// What was just done, or what the sync task had to say, at the bottom.
 	fn toast(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-		let p = &theme.palette;
 		let toast = self.toast.as_ref()?;
 		let label = match &toast.action {
 			Some(ToastAction::Undo(_)) => Some("Undo"),
 			Some(ToastAction::Resend { .. }) => Some("Send Again"),
 			None => None,
 		};
-		let action = toast.action.clone();
-		Some(
-			div()
-				.absolute()
-				.bottom(px(16.))
-				.left_0()
-				.right_0()
-				.flex()
-				.justify_center()
-				.child(
-					div()
-						.id("calendar-toast")
-						.role(Role::Status)
-						.aria_label(toast.text.clone())
-						.max_w(px(520.))
-						.px(px(14.))
-						.py(px(8.))
-						.rounded(px(theme.metrics.r_ctl))
-						.bg(p.glass_toast)
-						.text_color(p.on_dark)
-						.text_size(px(13.))
-						.flex()
-						.items_center()
-						.gap(px(12.))
-						.occlude()
-						.child(div().min_w_0().child(toast.text.clone()))
-						.when_some(label.zip(action), |row, (label, action)| {
-							row.child(
-								div()
-									.id("calendar-toast-action")
-									.role(Role::Button)
-									.aria_label(label)
-									.cursor_pointer()
-									.font_weight(FontWeight::SEMIBOLD)
-									.text_color(p.on_dark)
-									.child(label)
-									.on_click(cx.listener(move |calendar, _, _, cx| {
-										calendar.toast = None;
-										calendar.toast_action(action.clone(), cx);
-									})),
-							)
-						}),
-				)
-				.into_any_element(),
-		)
+		let action = label.zip(toast.action.clone()).map(|(label, action)| {
+			kit::toast_action(theme, "calendar-toast-action", label).on_click(cx.listener(move |calendar, _, _, cx| {
+				calendar.toast = None;
+				calendar.toast_action(action.clone(), cx);
+			}))
+		});
+		Some(kit::toast(theme, "calendar-toast", toast.text.clone(), action).into_any_element())
 	}
 
 	fn upcoming_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

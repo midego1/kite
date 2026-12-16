@@ -129,6 +129,30 @@ pub fn unconfirmed_bounced(draft: &Draft, bounced: &[Bounced]) -> Vec<String> {
 	found
 }
 
+/// What stops a draft from being sent, in the web composer's words, or None. `identities` are the addresses this user
+/// may send as (all mailboxes; an empty list is one not read yet, which Kite then checks).
+pub fn send_problem(draft: &Draft, identities: &[Identity]) -> Option<String> {
+	let mut bad = Vec::new();
+	let mut recipients = 0;
+	for list in [&draft.to, &draft.cc, &draft.bcc] {
+		let (good, wrong) = parse_list(list);
+		recipients += good.len();
+		bad.extend(wrong);
+	}
+	if !bad.is_empty() {
+		return Some(format!("Check {}: it is not an email address.", bad.join(", ")));
+	}
+	if recipients == 0 {
+		return Some("Add at least one recipient.".into());
+	}
+	let from = address_of(&draft.from);
+	let own = identities.iter().filter(|identity| identity.mailbox_id == draft.mailbox_id);
+	if !identities.is_empty() && !own.clone().any(|identity| identity.email.eq_ignore_ascii_case(&from)) {
+		return Some("Choose a From address you may send as.".into());
+	}
+	None
+}
+
 /// What a draft started as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -240,7 +264,7 @@ impl Draft {
 
 	/// The id of the identity it is sent as: the From address in the draft's mailbox (Kite's `<mailboxId>~<address>`).
 	pub fn identity_id(&self) -> String {
-		format!("{}~{}", self.mailbox_id, address_of(&self.from))
+		format!("{}~{}", self.mailbox_id, address_of(&self.from).to_lowercase())
 	}
 
 	/// The JMAP id of the mailbox's Drafts.
@@ -464,5 +488,53 @@ mod tests {
 		assert!(draft.apply(&fields));
 		assert!(!draft.is_empty());
 		assert_eq!(new_message_id("nobody").rsplit_once('@').unwrap().1, "kite.invalid");
+	}
+
+	#[test]
+	fn a_draft_needs_recipients_good_addresses_and_a_from_it_may_send_as() {
+		let identities = [
+			Identity {
+				id: "m1~owner@example.com".into(),
+				mailbox_id: "m1".into(),
+				name: "Owner".into(),
+				email: "owner@example.com".into(),
+			},
+			Identity {
+				id: "m2~sales@example.com".into(),
+				mailbox_id: "m2".into(),
+				name: String::new(),
+				email: "sales@example.com".into(),
+			},
+		];
+		let mut draft = Draft::new("m1", "Owner <OWNER@example.com>", 5);
+		assert_eq!(send_problem(&draft, &identities).as_deref(), Some("Add at least one recipient."));
+		draft.bcc = "sam@a.test".into();
+		assert_eq!(send_problem(&draft, &identities), None, "Bcc alone is enough; the From matches without case");
+		draft.to = "sam@a.test, nobody".into();
+		assert_eq!(send_problem(&draft, &identities).as_deref(), Some("Check nobody: it is not an email address."));
+		draft.to = "sam@a.test".into();
+		draft.from = "sales@example.com".into();
+		assert_eq!(
+			send_problem(&draft, &identities).as_deref(),
+			Some("Choose a From address you may send as."),
+			"another mailbox's address is not this mailbox's to send as"
+		);
+		assert_eq!(send_problem(&draft, &[]), None, "not read yet: Kite checks");
+	}
+
+	#[test]
+	fn bounced_recipients_are_named_until_confirmed() {
+		let bounced = [
+			Bounced { address: "bo@x.test".into(), reason: "bounce".into(), detail: None },
+			Bounced { address: "cy@x.test".into(), reason: "complaint".into(), detail: None },
+		];
+		let mut draft = Draft::new("m1", "owner@example.com", 5);
+		draft.to = "Bo <BO@x.test>, ann@x.test".into();
+		draft.bcc = "cy@x.test, bo@x.test".into();
+		assert_eq!(unconfirmed_bounced(&draft, &bounced), ["bo@x.test", "cy@x.test"]);
+		draft.confirmed = vec!["Bo@X.test".into()];
+		assert_eq!(unconfirmed_bounced(&draft, &bounced), ["cy@x.test"]);
+		assert_eq!(bounced[0].note(), "Mail to bo@x.test bounced before.");
+		assert_eq!(bounced[1].note(), "cy@x.test marked earlier mail as spam.");
 	}
 }

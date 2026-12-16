@@ -38,6 +38,7 @@ use gpui::{
 	prelude::FluentBuilder as _, px, uniform_list,
 };
 use kite_core::images;
+use kite_core::list_density::Density;
 use kite_core::models::{
 	ConversationRow, Folder, FolderCounts, ListKind, ListScope, MailboxInfo, MessageDetail, OwnFolder,
 };
@@ -59,7 +60,44 @@ use crate::text_field::{TextField, TextFieldEvent};
 pub const CONTEXT: &str = "Mail";
 /// The key context of the question asked before an action that cannot be taken back (Return and Escape answer it).
 pub const CONFIRM_CONTEXT: &str = "MailConfirm";
-const ROW_HEIGHT: f32 = 68.;
+
+/// A list row's height and padding at each density: the preview line is left out when compact, and comfortable
+/// gives each row more room (the web's Density setting).
+fn row_geometry(density: Density) -> (f32, f32) {
+	match density {
+		// One line less than the default.
+		Density::Compact => (48., 8.),
+		Density::Default => (68., 8.),
+		// Four points more padding on each side and two between the lines.
+		Density::Comfortable => (80., 12.),
+	}
+}
+
+/// The list's density on this Mac (`kite_core::list_density`), read at launch.
+pub struct ListDensity(pub Density);
+
+impl Global for ListDensity {}
+
+/// The density the mail list draws with now.
+pub fn density(cx: &App) -> Density {
+	cx.try_global::<ListDensity>().map(|density| density.0).unwrap_or_default()
+}
+
+/// Chooses the list's density (View > Density), keeps it for the next start and redraws the list.
+pub fn set_density(density: Density, cx: &mut App) {
+	cx.set_global(ListDensity(density));
+	if let Err(error) = kite_core::list_density::save(&kite_core::paths::app_directory(), density) {
+		eprintln!("[kite] the list density could not be kept: {error}");
+	}
+	crate::commands::refresh_menus(cx);
+	let text = format!("Density: {}", density.name());
+	if let (Some(mail), Some(window)) = (active(cx), cx.active_window()) {
+		cx.defer(move |cx| {
+			window.update(cx, |_, _, cx| mail.update(cx, |mail, cx| mail.tell(&text, cx))).ok();
+		});
+	}
+	cx.refresh_windows();
+}
 /// How long typing must pause before the server is asked too (PLAN.md 3.1).
 pub const SERVER_SEARCH_DELAY: Duration = Duration::from_millis(250);
 /// How long a toast stays.
@@ -1247,6 +1285,7 @@ impl MailView {
 			self.show_held();
 		}
 		let theme = theme(window, cx);
+		let density = density(cx);
 		let show_mailbox = self.scope.mailbox_key.is_none() && self.mailboxes.len() > 1;
 		let mut drew = false;
 		let mut items = Vec::with_capacity(range.len());
@@ -1256,9 +1295,9 @@ impl MailView {
 				Some(row) => {
 					drew = true;
 					let mailbox = self.mailboxes.iter().find(|mailbox| mailbox.key == row.row.mailbox_key);
-					(row_element(&theme, row, mailbox.filter(|_| show_mailbox), selected), row.label.clone())
+					(row_element(&theme, row, mailbox.filter(|_| show_mailbox), selected, density), row.label.clone())
 				}
-				None => (div().h(px(ROW_HEIGHT)), SharedString::default()),
+				None => (div().h(px(row_geometry(density).0)), SharedString::default()),
 			};
 			items.push(
 				element
@@ -1579,8 +1618,15 @@ fn label_color(color: i64) -> Color {
 	colors[color.rem_euclid(colors.len() as i64) as usize].1
 }
 
-fn row_element(theme: &Theme, list_row: &ListRow, mailbox: Option<&MailboxInfo>, selected: bool) -> gpui::Div {
+fn row_element(
+	theme: &Theme,
+	list_row: &ListRow,
+	mailbox: Option<&MailboxInfo>,
+	selected: bool,
+	density: Density,
+) -> gpui::Div {
 	let p = &theme.palette;
+	let (height, padding) = row_geometry(density);
 	let row = &list_row.row;
 	let unread = row.unread_count > 0;
 	let partly = unread && row.unread_count < row.message_count;
@@ -1606,11 +1652,11 @@ fn row_element(theme: &Theme, list_row: &ListRow, mailbox: Option<&MailboxInfo>,
 	}
 	top = top.child(div().flex_none().text_size(px(12.)).text_color(p.ink_2).child(list_row.date.clone()));
 	div()
-		.h(px(ROW_HEIGHT))
+		.h(px(height))
 		.flex()
 		.gap(px(8.))
 		.px(px(10.))
-		.py(px(8.))
+		.py(px(padding))
 		.rounded(px(theme.metrics.r_ctl))
 		.when(selected, |row| row.bg(p.row_open))
 		.when(!selected, |row| {
@@ -1634,7 +1680,10 @@ fn row_element(theme: &Theme, list_row: &ListRow, mailbox: Option<&MailboxInfo>,
 						.text_color(p.ink)
 						.child(list_row.subject.clone()),
 				)
-				.child(div().truncate().text_size(px(12.)).text_color(p.ink_2).child(list_row.snippet.clone())),
+				.when(density.shows_preview(), |lines| {
+					lines.child(div().truncate().text_size(px(12.)).text_color(p.ink_2).child(list_row.snippet.clone()))
+				})
+				.when(density == Density::Comfortable, |lines| lines.gap(px(2.))),
 		)
 }
 

@@ -1411,7 +1411,12 @@ impl Shell {
 		cx.notify();
 	}
 
-	fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+	/// Whether the sheet over the window is a `V` (a second `?` closes the shortcuts sheet).
+	pub fn sheet_is<V: 'static>(&self) -> bool {
+		self.sheet.as_ref().is_some_and(|(sheet, _)| sheet.clone().downcast::<V>().is_ok())
+	}
+
+	pub fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		self.sheet = None;
 		let focus = self.sheet_return.take().unwrap_or_else(|| self.focus.clone());
 		window.focus(&focus, cx);

@@ -60,7 +60,14 @@ someone else removes the previous account's tokens and mail from the Mac.
 same). In the list, `j` and `k` move, `↩` opens, `⎋` closes, `g` then `i`, `s`, `t`, `d` or `a` goes to Inbox,
 Starred, Sent, Drafts or Archive, `/` searches, and `⌘R` checks for mail. `⌘K` opens the command palette,
 `⇧⌘L` switches between light and night, and `⌘Q` quits. Keys without ⌘, ⌥ or ⌃ never act while you type in a
-field: there they type.
+field: there they type. `?` or `⌘/` (Help > Keyboard Shortcuts) lists every key of the command registry by where it
+works (`app/src/shortcuts.rs`), and View > Density chooses Compact, Default or Comfortable rows for the list, kept for
+this Mac in `view.json` in the app's folder (`kite_core::list_density`).
+
+Nothing is reported off the Mac. What the app writes to standard error goes to its log when it was started from the
+Finder or the Dock (`~/Library/Logs/Kite/kite.log`, moved aside to `kite.old.log` past 2 MB at a start;
+`kite_core::log_file`), and Help > Open Log File opens it in Console. Started from a terminal, the app keeps writing
+there; `KITE_LOG_FILE=1` sends it to the log anyway.
 
 ### Search
 

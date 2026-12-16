@@ -11,9 +11,11 @@
 //!    local search lists the demo's launch plan (from Sent: every folder is searched), and Escape clears it and
 //!    then returns to the list;
 //! 8. `palette`: ⌘K opens the command palette, typing filters it, and Return runs Go to Inbox and closes it;
-//! 9. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
-//!    then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that);
-//! 10. `compose`: New Message opens a composer whose editor (macOS: the WKWebView) takes keys typed as a keyboard
+//! 9. `view`: `?` opens the keyboard shortcuts sheet and Escape closes it; View > Density goes to Compact and back
+//!    to Default;
+//! 10. `triage`: `s` stars the chosen conversation at once, `e` takes it out of the Inbox at once and the engine
+//!     then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that);
+//! 11. `compose`: New Message opens a composer whose editor (macOS: the WKWebView) takes keys typed as a keyboard
 //!     types them, the text reaches the draft kept on this Mac, a file attached is kept with it, closing keeps it
 //!     there, and a reply starts with "Re:" and the quote and is gone again after Delete Draft.
 //!
@@ -171,6 +173,8 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 	push(shell, cx, "search", search);
 	let palette = check_palette(shell, cx).await;
 	push(shell, cx, "palette", palette);
+	let view = check_view(shell, cx).await;
+	push(shell, cx, "view", view);
 	let triage = check_triage(shell, cx).await;
 	push(shell, cx, "triage", triage);
 	let compose = check_compose(shell, cx).await;
@@ -727,6 +731,29 @@ async fn check_palette(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	})
 	.await?;
 	Ok(format!("{key} opened it, \"inbox\" listed Go to Inbox first, Return ran it"))
+}
+
+async fn check_view(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	use crate::shortcuts::ShortcutsSheet;
+	use kite_core::list_density::Density;
+
+	press(cx, &["?"])?;
+	wait_for(shell, cx, "? opening the shortcuts sheet", |shell, _, _| {
+		shell.sheet_is::<ShortcutsSheet>().then_some(())
+	})
+	.await?;
+	press(cx, &["escape"])?;
+	wait_for(shell, cx, "Escape closing the shortcuts sheet", |shell, _, _| {
+		(!shell.sheet_is::<ShortcutsSheet>()).then_some(())
+	})
+	.await?;
+	perform(cx, "view.density_compact")?;
+	wait_for(shell, cx, "Density: Compact", |_, _, cx| (crate::mail::density(cx) == Density::Compact).then_some(()))
+		.await?;
+	perform(cx, "view.density_default")?;
+	wait_for(shell, cx, "Density: Default", |_, _, cx| (crate::mail::density(cx) == Density::Default).then_some(()))
+		.await?;
+	Ok("? opened the shortcuts sheet and Escape closed it; the density went to Compact and back".into())
 }
 
 /// The queries the search benchmark types, a keystroke at a time: kite-bench-core's, then some with operators.

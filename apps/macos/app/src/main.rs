@@ -12,6 +12,9 @@
 //!   reaches the server's example routes and adds its table to the account's cache.
 //! - `KITE_BENCH_SEARCH=1`: after the first rows, type the search benchmark's queries into the search field one
 //!   keystroke at a time, record each (`search_keystroke`) and quit (`scripts/bench.sh --search`).
+//! - `KITE_LOG_FILE=1`: write standard error to the log file (`kite_core::paths::log_file`) also when it goes
+//!   to a terminal or a pipe. Without it only an app whose standard error goes nowhere (started from the Finder or
+//!   the Dock) writes there; Help > Open Log File opens it either way.
 //! - `KITE_TIMINGS=1`: append measurements to `timings.csv` (`kite_core::paths::timings`); otherwise they are only
 //!   printed (`KITE_QUIET=1` keeps them off standard output too).
 
@@ -38,6 +41,7 @@ mod modules;
 mod new_mail;
 mod palette;
 mod shell;
+mod shortcuts;
 mod signin_view;
 mod smoke;
 mod text_field;
@@ -62,6 +66,7 @@ fn main() {
 	launch_clock::init();
 	let at_main = launch_clock::ms_since_process_start();
 	let env = |name: &str| std::env::var(name).unwrap_or_default();
+	log_to_file(env("KITE_LOG_FILE") == "1");
 	let options = Options {
 		launch_kind: Some(env("KITE_LAUNCH_KIND")).filter(|kind| !kind.is_empty()).unwrap_or_else(|| "manual".into()),
 		autoquit: env("KITE_AUTOQUIT") == "1",
@@ -85,6 +90,7 @@ fn main() {
 			log,
 			launch_kind: options.launch_kind.clone(),
 		});
+		cx.set_global(mail::ListDensity(kite_core::list_density::load(&kite_core::paths::app_directory())));
 		commands::install(cx);
 		new_mail::install(cx);
 		text_field::bind_keys(cx);
@@ -126,4 +132,53 @@ fn main() {
 		.detach();
 		cx.activate(true);
 	});
+}
+
+/// Sends standard error to the app's log (`kite_core::log_file`) when it goes nowhere, as for an app started from the
+/// Finder or the Dock (its standard error is `/dev/null`), or always with `forced`. A terminal or a pipe (a smoke run,
+/// CI) keeps it.
+fn log_to_file(forced: bool) {
+	#[cfg(unix)]
+	{
+		use std::os::fd::{AsRawFd as _, BorrowedFd};
+		use std::os::unix::fs::MetadataExt as _;
+
+		// SAFETY: descriptor 2 stays open for the whole process; it is only borrowed to read what it is.
+		let stderr = unsafe { BorrowedFd::borrow_raw(2) };
+		let nowhere = match (stderr.try_clone_to_owned().map(std::fs::File::from), std::fs::metadata("/dev/null")) {
+			(Ok(file), Ok(null)) => {
+				file.metadata().is_ok_and(|meta| meta.dev() == null.dev() && meta.ino() == null.ino())
+			}
+			// Closed: nothing would read it.
+			(Err(_), _) => true,
+			(Ok(_), Err(_)) => false,
+		};
+		if !(forced || nowhere) {
+			return;
+		}
+		let path = kite_core::paths::log_file();
+		match kite_core::log_file::open(&path, env!("CARGO_PKG_VERSION")) {
+			Ok(file) => {
+				// SAFETY: both descriptors are open for the call; descriptor 2 keeps its own copy once `file` closes.
+				unsafe { libc::dup2(file.as_raw_fd(), 2) };
+			}
+			Err(error) => eprintln!("[kite] the log {} could not be opened: {error}", path.display()),
+		}
+	}
+	#[cfg(not(unix))]
+	let _ = forced;
+}
+
+/// Help > Open Log File: the app's log in the app the system opens logs with (Console on a Mac), made first when
+/// nothing was written yet (a run from a terminal).
+pub fn open_log_file(cx: &mut App) {
+	let path = kite_core::paths::log_file();
+	if !path.exists() {
+		let made = kite_core::paths::ensure_parent(&path).and_then(|()| std::fs::write(&path, ""));
+		if let Err(error) = made {
+			eprintln!("[kite] the log {} could not be made: {error}", path.display());
+			return;
+		}
+	}
+	cx.open_with_system(&path);
 }

@@ -661,9 +661,9 @@ impl Store {
 			// A body written again counts a revision (`Store::thread_signature`), with its attachments in the same
 			// transaction.
 			let mut body = transaction.prepare_cached(
-				"INSERT INTO body (message_key, html, text) VALUES (?1, ?2, ?3)
+				"INSERT INTO body (message_key, html, text, auth_warning) VALUES (?1, ?2, ?3, ?4)
 				 ON CONFLICT (message_key) DO UPDATE SET html = excluded.html, text = excluded.text,
-				   revision = revision + 1",
+				   auth_warning = excluded.auth_warning, revision = revision + 1",
 			)?;
 			let mut fetched = transaction.prepare_cached("UPDATE message SET body_state = 1 WHERE key = ?1")?;
 			let mut clear = transaction.prepare_cached("DELETE FROM attachment WHERE message_key = ?1")?;
@@ -674,7 +674,7 @@ impl Store {
 				let Some(key) = key_of.query_row(params![item.id], |row| row.get::<_, i64>(0)).optional()? else {
 					continue;
 				};
-				body.execute(params![key, item.html, searchable_text(item)])?;
+				body.execute(params![key, item.html, searchable_text(item), item.auth_warning])?;
 				fetched.execute(params![key])?;
 				clear.execute(params![key])?;
 				for file in &item.attachments {
@@ -810,6 +810,34 @@ impl Store {
 			}
 		}
 		Ok(ids)
+	}
+
+	/// The received messages of a conversation whose bodies are here: those whose sender warning is asked for again
+	/// when it opens (one fetched with its body has it already).
+	pub fn conversation_received_with_body(&self, conversation_key: i64) -> Result<Vec<String>> {
+		let mut statement = self.conn.prepare_cached(
+			"SELECT m.id FROM conversation c
+			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
+			 JOIN body b ON b.message_key = m.key
+			 WHERE c.key = ?1 AND m.direction = 'inbound'",
+		)?;
+		let rows = statement.query_map(params![conversation_key], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// Kite's sender warnings, read again (`id`, as the cache keeps it). Only a body whose warning changed is written
+	/// (its revision moves, so the reader is built again); a message without a body here is left alone. Answers how
+	/// many changed.
+	pub fn set_auth_warnings(&self, warnings: &[(String, Option<String>)]) -> Result<usize> {
+		let mut statement = self.conn.prepare_cached(
+			"UPDATE body SET auth_warning = ?2, revision = revision + 1
+			 WHERE message_key = (SELECT key FROM message WHERE id = ?1) AND auth_warning IS NOT ?2",
+		)?;
+		let mut changed = 0;
+		for (id, warning) in warnings {
+			changed += statement.execute(params![id, warning])?;
+		}
+		Ok(changed)
 	}
 
 	/// The `Email/query` conditions that hold a server search to what the local search covers: one mailbox (its
@@ -1168,6 +1196,7 @@ pub(super) mod tests {
 					cid: None,
 					inline: false,
 				}],
+				auth_warning: None,
 			}])
 			.unwrap();
 		assert_eq!(store.messages_without_body(10).unwrap(), vec!["e2"]);
@@ -1180,8 +1209,13 @@ pub(super) mod tests {
 		assert_eq!(store.list_message_ids(1, "received", Some(11)).unwrap(), vec!["e2"]);
 		// A body fetched again with other text of the same length still changes what the reader shows.
 		let before = store.thread_signature(conversation).unwrap();
-		let again =
-			|html: &str| EmailBody { id: "e1".into(), text: None, html: Some(html.into()), attachments: vec![] };
+		let again = |html: &str| EmailBody {
+			id: "e1".into(),
+			text: None,
+			html: Some(html.into()),
+			attachments: vec![],
+			auth_warning: None,
+		};
 		store.apply_bodies(&[again("<p>The <b>quarterly</b> NUMBERS</p>")]).unwrap();
 		let after = store.thread_signature(conversation).unwrap();
 		assert_ne!(before, after);

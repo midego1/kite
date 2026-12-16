@@ -23,7 +23,11 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - Attach files to a message with Attach…, `⇧⌘A` or by dropping them on the composer, within the limits your Kite sets.
   Files that can hide a program carry the same warning as on the web, and a forward brings the original's attachments
   along, naming any it leaves out and why. When Kite cannot take or hand over a file for a while, only that message
-  waits: it says so and is tried again, and a message being sent comes back to you if it keeps failing.
+  waits: it says so and is tried again, and a message being sent comes back to you if it keeps failing for about
+  twenty minutes. A draft that still fails after that is tried again when you change it or start the app again.
+- The reader warns you, as the web does, when Kite could not fully verify who sent a message: the open message says
+  why under its subject, in red when the sender's domain check failed or the name copies one of your contacts, and
+  earlier messages of the conversation carry an "Unverified sender" badge.
 - Drafts are kept on the Mac as you type, so nothing is lost when the app quits or crashes (an open composer comes back
   at the next start), and they are saved to your Drafts on Kite a few seconds after you stop typing. Delete Draft
   removes one from both.

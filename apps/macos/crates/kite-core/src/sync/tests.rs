@@ -13,6 +13,7 @@ use crate::account::StaticCredentials;
 use crate::http::fake::{FakeTransport, json as answer};
 use crate::http::{Method, Request, Response};
 use crate::models::{Folder, ListScope};
+use crate::sender_warning::{Concern, Spoofed};
 
 const ORIGIN: &str = "https://kite.example";
 const API: &str = "https://kite.example/jmap/api";
@@ -66,6 +67,8 @@ struct Kite {
 	badge_requests: Vec<Value>,
 	/// The badge's reads fail (`serverFail`).
 	badge_fails: bool,
+	/// `kite:authWarning` by message id, answered only to a request that names `urn:kite:app` and asks for it.
+	warnings: HashMap<String, Value>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -363,6 +366,10 @@ impl Kite {
 									let snoozed = self.snoozed.contains(&mail.id);
 									email["kite:snoozedUntil"] =
 										if snoozed { json!(rfc3339(now() + 3_600)) } else { Value::Null };
+								}
+								if kite && asks("kite:authWarning") {
+									email["kite:authWarning"] =
+										self.warnings.get(&mail.id).cloned().unwrap_or(Value::Null);
 								}
 								list.push(email);
 							}
@@ -889,6 +896,81 @@ fn a_read_only_sign_in_never_marks_read() {
 	setup.engine.mark_read(t1.key).unwrap();
 	assert!(setup.engine.outbox.is_empty().unwrap());
 	assert_eq!(inbox(setup.engine.store(), None).into_iter().find(|row| row.key == t1.key).unwrap().unread_count, 2);
+}
+
+/// A server that offers `kite:authWarning` (B5) sends it with the bodies, and each later open reads it again:
+/// the display-name check follows the contacts, so the warning can change without the message changing.
+#[test]
+fn the_sender_warning_comes_with_the_bodies_and_is_read_again_on_open() {
+	let mut kite = standard_mail();
+	kite.warnings.insert("e1".into(), json!({ "concerns": ["spf_failed"], "spoofedContact": null }));
+	let mut setup = setup("authwarning", kite);
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		document["capabilities"][crate::jmap::KITE_APP] =
+			json!({ "modules": [], "mail": { "emailProperties": ["kite:authWarning"] } });
+		Ok(answer(200, document))
+	});
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	setup.engine.step().unwrap();
+	let warning = |setup: &Setup, id: &str| {
+		let thread = setup.engine.store().thread(t1.key).unwrap();
+		thread.into_iter().find(|message| message.id == id).unwrap().sender_warning
+	};
+	let first = warning(&setup, "e1").expect("e1 carries the warning");
+	assert_eq!(first.concerns, vec![Concern::SpfFailed]);
+	assert!(!first.danger());
+	assert_eq!(warning(&setup, "e2"), None);
+	{
+		let kite = setup.kite.lock().unwrap();
+		let asked = kite.requests.iter().any(|request| {
+			let using = request["using"].as_array().unwrap();
+			using.iter().any(|name| name == crate::jmap::KITE_APP)
+				&& request["methodCalls"].as_array().unwrap().iter().any(|call| {
+					call[0] == "Email/get"
+						&& call[1]["properties"].as_array().is_some_and(|properties| {
+							properties.iter().any(|property| property == "kite:authWarning")
+								&& properties.iter().any(|property| property == "bodyValues")
+						})
+				})
+		});
+		assert!(asked, "the bodies are asked with the warning, under urn:kite:app");
+	}
+
+	// The contacts changed on the server: a copied contact name now. Opening again reads only the warning.
+	setup.kite.lock().unwrap().warnings.insert(
+		"e2".into(),
+		json!({ "concerns": ["display_name_spoof", "reply_to_mismatch"], "spoofedContact": "ada@friends.example" }),
+	);
+	setup.kite.lock().unwrap().warnings.remove("e1");
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	setup.engine.step().unwrap();
+	assert_eq!(warning(&setup, "e1"), None, "a warning the server dropped is dropped");
+	let second = warning(&setup, "e2").expect("e2 carries the new warning");
+	assert!(second.danger());
+	assert_eq!(second.spoofed, Spoofed::Contact("ada@friends.example".into()));
+	let kite = setup.kite.lock().unwrap();
+	let reread = kite.requests.iter().any(|request| {
+		request["methodCalls"].as_array().unwrap().iter().any(|call| {
+			call[0] == "Email/get" && call[2] == "w" && call[1]["properties"] == json!(["id", "kite:authWarning"])
+		})
+	});
+	assert!(reread, "the open read the warnings again");
+}
+
+/// A server without the property is never asked for it.
+#[test]
+fn a_server_without_the_warning_is_not_asked_for_it() {
+	let mut setup = setup("noauthwarning", standard_mail());
+	run_until_idle(&mut setup.engine);
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
+	setup.engine.handle(SyncCommand::Open(t1.key));
+	setup.engine.step().unwrap();
+	let kite = setup.kite.lock().unwrap();
+	assert!(!kite.requests.iter().any(|request| request.to_string().contains("kite:authWarning")));
+	assert!(setup.engine.store().thread(t1.key).unwrap().iter().all(|message| message.sender_warning.is_none()));
 }
 
 #[test]

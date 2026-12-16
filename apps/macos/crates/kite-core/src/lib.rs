@@ -29,6 +29,7 @@ pub mod reader_text;
 pub mod realtime;
 pub mod schema;
 pub mod search;
+pub mod sender_warning;
 pub mod signin;
 pub mod store;
 pub mod sync;

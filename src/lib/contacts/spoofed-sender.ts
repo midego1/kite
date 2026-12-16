@@ -1,7 +1,7 @@
 import { getDb } from "@/db";
 import { parseEmailAddressParts } from "@/lib/email/address";
 import { findSpoofedContact } from "@/lib/agent/auto-read/facts-utils";
-import { loadTrustedContacts } from "@/lib/agent/auto-read/trusted-contacts";
+import { loadImpersonableContacts, loadTrustedContacts } from "@/lib/agent/auto-read/trusted-contacts";
 
 /**
  * A trusted contact (manually saved, or someone the owner has sent mail to) whose display name
@@ -23,4 +23,30 @@ export async function findSpoofedSenderContact(
 	const db = getDb(env);
 	const trusted = await loadTrustedContacts(db, userId, { address: normalizedAddress, name });
 	return findSpoofedContact(normalizedAddress, name, trusted);
+}
+
+/**
+ * `findSpoofedSenderContact` for many From headers of one owner's mail at once (JMAP's `kite:authWarning`): the
+ * owner's contacts are read once, not once per message. Keyed by the From header as given.
+ */
+export async function findSpoofedSenderContacts(
+	env: CloudflareEnv,
+	userId: string,
+	fromAddrs: readonly string[],
+): Promise<Map<string, string | null>> {
+	const senders = [...new Set(fromAddrs)].map((fromAddr) => ({ fromAddr, ...parseEmailAddressParts(fromAddr) }));
+	const named = senders.filter((sender) => sender.name);
+	const contacts = named.length
+		? await loadImpersonableContacts(
+				getDb(env),
+				userId,
+				named.map((sender) => sender.name ?? ""),
+			)
+		: [];
+	return new Map(
+		senders.map((sender) => [
+			sender.fromAddr,
+			sender.name ? findSpoofedContact(sender.address.trim().toLowerCase(), sender.name, contacts) : null,
+		]),
+	);
 }

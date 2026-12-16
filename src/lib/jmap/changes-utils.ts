@@ -90,21 +90,25 @@ export async function verifyMailState(key: string, value: unknown): Promise<Mail
 export type WrittenRow = { seq: number; type: string; objectId: string; privateTo: string | null };
 
 /**
- * The newState of a set method: the position up to which every row after `start` is one of its own writes (`own`,
- * `<type>:<object id>`) or another user's draft, which this account never reads. It stops before the first other
- * change (a delivery landing between the writes), so a client that moves from oldState to newState misses nothing;
- * a write of its own after that change is reported again by /changes, which is harmless.
+ * The newState of a set method: the position up to which every row after `start` is one of its own writes or a row
+ * private to another user (their draft, their mailbox colour), which this account never reads. A row is its own when
+ * it names one of its objects (`own`, `<type>:<object id>`) and lies in a range its writes produced (`writes`, each
+ * `[after, upTo]` of the log around one write, `trackWrite`): another actor's change to the same email or folder
+ * during the call lies outside them. It stops before the first other change, so a client that moves from oldState to
+ * newState misses nothing; a write of its own after that change is reported again by /changes, which is harmless.
  */
 export function ownWritesEnd(
 	rows: readonly WrittenRow[],
 	own: ReadonlySet<string>,
+	writes: ReadonlyArray<readonly [number, number]>,
 	viewerId: string,
 	start: number,
 ): number {
 	let end = start;
 	for (const row of rows) {
-		const othersDraft = row.privateTo !== null && row.privateTo !== viewerId;
-		if (!othersDraft && !own.has(`${row.type}:${row.objectId}`)) break;
+		const othersOnly = row.privateTo !== null && row.privateTo !== viewerId;
+		const written = writes.some(([after, upTo]) => row.seq > after && row.seq <= upTo);
+		if (!othersOnly && !(written && own.has(`${row.type}:${row.objectId}`))) break;
 		end = row.seq;
 	}
 	return end;

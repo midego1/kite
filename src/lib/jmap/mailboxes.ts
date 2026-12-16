@@ -8,7 +8,9 @@ import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { JmapError } from "./errors";
 import { decodeMailboxRef, encodeMailboxRef, roleToStatus, SYSTEM_ROLES } from "./ids";
 import { currentEmailState, getMailboxState, stateAfterWrites } from "./state";
-import { mailMailboxChanges } from "./changes";
+import { mailMailboxChanges, trackStatement, trackWrite } from "./changes";
+import { mailboxColors } from "./kite";
+import { KITE_MAILBOX_PROPERTIES, requestedKiteProperties } from "./kite-utils";
 import type { AccessibleMailbox, JmapContext, JmapMethodHandler, SystemRole } from "./types";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
 
@@ -86,11 +88,19 @@ function rights(mailbox: AccessibleMailbox, system: boolean) {
 	};
 }
 
-/** Every Mailbox object visible to the account. */
-export async function buildAllMailboxes(ctx: JmapContext) {
+/**
+ * Every Mailbox object visible to the account; with `colors` (urn:kite:app's `kite:color`, asked for by name) each
+ * carries its colour: the Kite mailbox its mark's, a folder the one picked for it, a system mailbox none.
+ */
+export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: boolean } = {}) {
 	const accessible = await listJmapMailboxes(ctx);
 	const ids = accessible.map((row) => row.id);
-	const [foldersByMailbox, counts] = await Promise.all([listFoldersByMailbox(ctx, ids), loadCounts(ctx, ids)]);
+	const [foldersByMailbox, counts, colors] = await Promise.all([
+		listFoldersByMailbox(ctx, ids),
+		loadCounts(ctx, ids),
+		options.colors ? mailboxColors(ctx, accessible) : null,
+	]);
+	const color = (value: string | null | undefined) => (colors ? { "kite:color": value ?? null } : {});
 	const list: Array<Record<string, unknown>> = [];
 	let sortBase = 0;
 
@@ -110,6 +120,7 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 			unreadThreads: accountCounts.unread,
 			myRights: rights(mailbox, true),
 			isSubscribed: true,
+			...color(colors?.get(mailbox.id)),
 		});
 		for (const role of SYSTEM_ROLES) {
 			const id = encodeMailboxRef({ kind: "role", mailboxId: mailbox.id, role });
@@ -126,6 +137,7 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 				unreadThreads: role === "inbox" ? c.unread : 0,
 				myRights: rights(mailbox, true),
 				isSubscribed: true,
+				...color(null),
 			});
 		}
 		for (const folder of foldersByMailbox.get(mailbox.id) ?? []) {
@@ -143,6 +155,7 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 				unreadThreads: c.unread,
 				myRights: rights(mailbox, false),
 				isSubscribed: true,
+				...color(folder.color),
 			});
 		}
 		sortBase += 100;
@@ -153,9 +166,10 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 export const mailboxGet: JmapMethodHandler = async (ctx, args) => {
 	// The state before the data: a change while reading is then reported again rather than skipped.
 	const state = await getMailboxState(ctx);
-	const all = await buildAllMailboxes(ctx);
-	const ids = args.ids as string[] | null | undefined;
 	const properties = args.properties as string[] | null | undefined;
+	const kite = requestedKiteProperties(KITE_MAILBOX_PROPERTIES, properties, !!ctx.kite);
+	const all = await buildAllMailboxes(ctx, { colors: kite.has("kite:color") });
+	const ids = args.ids as string[] | null | undefined;
 	const wanted = ids ? all.filter((item) => ids.includes(item.id as string)) : all;
 	const found = new Set(wanted.map((item) => item.id as string));
 	return {
@@ -227,7 +241,9 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 		}
 		const id = newId("fld");
 		try {
-			await insertRow(ctx.db, folders, { id, userId: mailbox.userId, mailboxId: mailbox.id, name });
+			await trackWrite(ctx, () =>
+				insertRow(ctx.db, folders, { id, userId: mailbox.userId, mailboxId: mailbox.id, name }),
+			);
 		} catch {
 			notCreated[creationId] = {
 				type: "invalidProperties",
@@ -261,7 +277,9 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 	}
 
 	for (const id of (args.destroy ?? []) as string[]) {
-		const failure = await destroyFolder(ctx, accessible, id, !!args.onDestroyRemoveEmails, written);
+		const failure = await trackWrite(ctx, () =>
+			destroyFolder(ctx, accessible, id, !!args.onDestroyRemoveEmails, written),
+		);
 		if (failure) notDestroyed[id] = failure;
 		else {
 			destroyed.push(id);
@@ -337,10 +355,13 @@ async function updateFolder(
 	const name = typeof patch.name === "string" ? patch.name.trim() : "";
 	if (!name || name.length > 80) return { type: "invalidProperties", properties: ["name"] };
 	try {
-		await ctx.db
-			.update(folders)
-			.set({ name })
-			.where(and(eq(folders.id, target.folderId), eq(folders.mailboxId, target.mailbox.id)));
+		await trackStatement(
+			ctx,
+			ctx.db
+				.update(folders)
+				.set({ name })
+				.where(and(eq(folders.id, target.folderId), eq(folders.mailboxId, target.mailbox.id))),
+		);
 	} catch {
 		return { type: "invalidProperties", properties: ["name"], description: "A folder with that name already exists" };
 	}

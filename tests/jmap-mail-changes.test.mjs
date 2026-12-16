@@ -138,11 +138,18 @@ test("one state for emails, threads and mailboxes, moved by the account's own ma
 	assert.notEqual(after, start);
 	assert.equal(parse(after).seq > parse(start).seq, true);
 
-	// Spam analysis, snoozing and the connected account are not part of an Email object: no new state.
-	run("UPDATE messages SET spam_signals = '[]', spam_score = 3, snoozed_until = 99 WHERE id = ?", id);
+	// The spam score and the connected account are part of nothing JMAP answers: no new state.
+	run("UPDATE messages SET spam_score = 3, external_account_id = NULL WHERE id = ?", id);
 	assert.equal(await state(owner), after);
+	// Snoozing and the stored sender signals are, through urn:kite:app (migration 0121).
+	run("UPDATE messages SET snoozed_until = 99 WHERE id = ?", id);
+	const snoozed = await state(owner);
+	assert.notEqual(snoozed, after);
+	run("UPDATE messages SET spam_signals = '[]' WHERE id = ?", id);
+	const signalled = await state(owner);
+	assert.notEqual(signalled, snoozed);
 	run("UPDATE messages SET read = 1 WHERE id = ?", id);
-	assert.notEqual(await state(owner), after);
+	assert.notEqual(await state(owner), signalled);
 	// The member reads the team mailbox, not the owner's own.
 	const memberStart = await state(member);
 	insert();
@@ -608,14 +615,15 @@ test("the head and window reads use the log's index, never a scan of the table",
 	}
 });
 
-/** Every `messages` column is either one an Email object is built from (the trigger logs it) or named here. */
+/**
+ * Every `messages` column is either one an Email object (with urn:kite:app's properties, migration 0121) is built from,
+ * which the trigger logs, or named here.
+ */
 const NOT_IN_EMAIL_OBJECTS = new Set([
 	"spam_score",
 	"spam_verdict",
-	"spam_signals",
 	"spam_analyzed_at",
 	"spam_analysis_error",
-	"snoozed_until",
 	"trashed_at",
 	"external_account_id",
 ]);
@@ -674,6 +682,8 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 		["subject", "Changed"],
 		["html_body", "<p>Changed</p>"],
 		["body_size", 12],
+		["snoozed_until", 99],
+		["spam_signals", "[]"],
 	]) {
 		run(`UPDATE messages SET ${column} = ? WHERE id = ?`, value, id);
 		assert.deepEqual(take(), ["mbx-own email m-1 thr-1 updated"], column);
@@ -711,19 +721,23 @@ test("triggers: every write path logs exactly what changes an Email, a Mailbox o
 	assert.deepEqual(take(), ["mbx-team email m-2 m-2 destroyed"], "the cascade to its attachments logs nothing more");
 	insert({ id: "m-3", mailbox_id: null });
 	assert.deepEqual(take(), []);
-	// Screener mail is not part of JMAP until approved: nothing while it is held, created when approved.
+	// Screener mail is logged under its mailbox's held key, which only urn:kite:app reads; approving moves it out.
 	insert({ id: "m-4", status: "screening", thread_id: "thr-4" });
 	run("UPDATE messages SET subject = 'Held' WHERE id = 'm-4'");
 	run(
 		"INSERT INTO message_attachments (id, message_id, filename, content_type, size, r2_key, created_at) VALUES ('att-4', 'm-4', 'a.pdf', 'application/pdf', 3, 'k', 1)",
 	);
-	assert.deepEqual(take(), []);
+	assert.deepEqual(take(), [
+		"mbx-own~held email m-4 thr-4 created",
+		"mbx-own~held email m-4 thr-4 updated",
+		"mbx-own~held email m-4 thr-4 updated",
+	]);
 	run("UPDATE messages SET status = 'received' WHERE id = 'm-4'");
-	assert.deepEqual(take(), ["mbx-own email m-4 thr-4 created"]);
+	assert.deepEqual(take(), ["mbx-own~held email m-4 thr-4 destroyed", "mbx-own email m-4 thr-4 created"]);
 	run("UPDATE messages SET status = 'screening' WHERE id = 'm-4'");
-	assert.deepEqual(take(), ["mbx-own email m-4 thr-4 destroyed"]);
+	assert.deepEqual(take(), ["mbx-own email m-4 thr-4 destroyed", "mbx-own~held email m-4 thr-4 created"]);
 	run("DELETE FROM messages WHERE id = 'm-4'");
-	assert.deepEqual(take(), []);
+	assert.deepEqual(take(), ["mbx-own~held email m-4 thr-4 destroyed"]);
 
 	run("INSERT INTO folders (id, user_id, mailbox_id, name, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'F', 1)");
 	run("UPDATE folders SET name = 'G' WHERE id = 'fld-1'");

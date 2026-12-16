@@ -1,5 +1,6 @@
 import { selectCapabilities } from "@/lib/modules/capability-utils";
 import type { CapabilityResult, JsonValue, ModuleCapabilities, ModuleId } from "@/lib/modules/module-types";
+import { kiteMailSurface } from "./kite-utils";
 import type { JmapMethodError, JmapModuleSurface } from "./types";
 
 /** The module part of a request when no module declares anything: the session and dispatch stay core-only. */
@@ -23,15 +24,16 @@ const APP_MODULE_READ_SCOPES = [
 
 /**
  * An app token's session: core JMAP plus `urn:kite:app`, whose `modules` names the modules that are on for its user
- * and that the grant has a scope for (write implies read, so the read scope is the test). No module methods: their
- * routes, not JMAP, are what an app calls.
+ * and that the grant has a scope for (write implies read, so the read scope is the test), and whose `mail` lists the
+ * Email and Mailbox properties and the Email/query filter a request naming it gets (`kiteMailSurface`, B5). No module
+ * methods: their routes, not JMAP, are what an app calls.
  */
 export function appModulesSurface(enabled: Iterable<ModuleId>, scopes: readonly string[]): JmapModuleSurface {
 	const on = new Set(enabled);
 	const modules = APP_MODULE_READ_SCOPES.filter(([id, scope]) => on.has(id) && scopes.includes(scope)).map(
 		([id]) => id,
 	);
-	return { ...NO_JMAP_MODULES, capabilities: { [KITE_APP_CAPABILITY]: { modules } } };
+	return { ...NO_JMAP_MODULES, capabilities: { [KITE_APP_CAPABILITY]: { modules, mail: kiteMailSurface() } } };
 }
 
 /** Whether an app grant holds any scope `appModulesSurface` looks at, so module state is read only when it matters. */
@@ -79,4 +81,10 @@ export function moduleMethodResult(result: CapabilityResult): Record<string, unk
 		default:
 			return { type: "serverFail" };
 	}
+}
+
+/** Whether a session offers urn:kite:app (an app token's) and, given `using`, whether a request names it. */
+export function kiteAppRequested(modules: JmapModuleSurface | undefined, using?: readonly string[]): boolean {
+	const offered = Object.hasOwn(modules?.capabilities ?? {}, KITE_APP_CAPABILITY);
+	return offered && (!using || using.includes(KITE_APP_CAPABILITY));
 }

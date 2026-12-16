@@ -9,6 +9,7 @@ import { LIMITS } from "./constants";
 import { corsHeaders, JmapError, problemResponse } from "./errors";
 import { readBlob, storeUpload } from "./blobs";
 import { loadJmapModules } from "./modules";
+import { kiteAppRequested } from "./module-utils";
 import { processRequest, sessionState, validateRequest } from "./processor";
 import { buildSession } from "./session";
 import { eventSource } from "./event-source";
@@ -45,6 +46,8 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 		createdIds: {},
 		modules: await loadJmapModules(env, auth),
 	};
+	// The session and the event stream of an app token answer the states its urn:kite:app requests read.
+	ctx.kite = kiteAppRequested(ctx.modules);
 
 	if (path === "/jmap/session" && request.method === "GET") {
 		return new Response(JSON.stringify(buildSession(ctx, await sessionState(ctx))), { headers: JSON_HEADERS });

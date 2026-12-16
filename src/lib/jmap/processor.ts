@@ -24,7 +24,7 @@ import {
 	identitySet,
 } from "./identities";
 import { jmapMethodRefusal } from "./app-scope-utils";
-import { moduleMethodResult } from "./module-utils";
+import { kiteAppRequested, moduleMethodResult } from "./module-utils";
 import { unescapePointerToken } from "./pointer-utils";
 import { getEmailState } from "./state";
 import type {
@@ -132,6 +132,9 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 	Object.assign(ctx.createdIds, request.createdIds ?? {});
 	// The getters of this request answer one state, read the first time one asks (`getEmailState`).
 	ctx.requestState = undefined;
+	ctx.writes = undefined;
+	// `validateRequest` let `urn:kite:app` through only when the session offers it (an app token).
+	ctx.kite = kiteAppRequested(ctx.modules, request.using);
 
 	for (const [name, rawArgs, callId] of request.methodCalls) {
 		const handler = Object.hasOwn(METHODS, name) ? METHODS[name] : moduleHandler(ctx, name);

@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
+import { queryInChunks } from "@/db/chunk-utils";
 import { contacts } from "@/db/schema";
 import { findSpoofedContact, normalizeDisplayName } from "./facts-utils";
 import type { FactsContact } from "./facts-types";
@@ -44,6 +45,34 @@ async function displayNameMatch(db: AppDatabase, ownerUserId: string, senderAddr
 		if (page.length < DISPLAY_NAME_PAGE) return [];
 		after = page[page.length - 1].id;
 	}
+}
+
+/**
+ * The owner's trusted contacts a display name can impersonate, for many senders at once: every named one, page by
+ * page, and those whose address is one of `names` (a display name that is an address). `findSpoofedContact` over
+ * them answers as it does over `loadTrustedContacts` for each sender alone.
+ */
+export async function loadImpersonableContacts(
+	db: AppDatabase,
+	ownerUserId: string,
+	names: readonly string[],
+): Promise<FactsContact[]> {
+	const addresses = [...new Set(names.map(normalizeDisplayName).filter((name) => name.includes("@")))];
+	const named: FactsContact[] = [];
+	let after = "";
+	for (;;) {
+		const page = await db
+			.select(contactColumns)
+			.from(contacts)
+			.where(and(trustedOf(ownerUserId), isNotNull(contacts.displayName), gt(contacts.id, after)))
+			.orderBy(asc(contacts.id))
+			.limit(DISPLAY_NAME_PAGE);
+		named.push(...page);
+		if (page.length < DISPLAY_NAME_PAGE) break;
+		after = page[page.length - 1].id;
+	}
+	const byAddress = await queryInChunks(addresses, (chunk) => addressMatches(db, ownerUserId, chunk));
+	return [...byAddress, ...named].map(({ email, displayName, source }) => ({ email, displayName, source }));
 }
 
 /**

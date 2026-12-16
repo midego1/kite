@@ -29,6 +29,7 @@ import {
 import { invalidArguments } from "./errors";
 import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
 import { inJmapEmailScope } from "./email-scope-utils";
+import { isHeldKey, keysOfMailboxes, logKeysFor } from "./kite-utils";
 import type { AccessibleMailbox, JmapContext, JmapMethodError } from "./types";
 
 /**
@@ -42,6 +43,7 @@ import type { AccessibleMailbox, JmapContext, JmapMethodError } from "./types";
 type MailChangeHead = {
 	epoch: string;
 	mailboxes: AccessibleMailbox[];
+	/** Per log key the account reads (its mailboxes, and their held keys with `urn:kite:app`, `logKeysFor`). */
 	heads: MailboxHead[];
 	fingerprint: string;
 	state: MailState;
@@ -66,7 +68,10 @@ async function all<Row>(ctx: JmapContext, query: string, ...params: unknown[]): 
  */
 async function readMailChangeHead(ctx: JmapContext): Promise<MailChangeHead | null> {
 	const mailboxes = await listJmapMailboxes(ctx);
-	const ids = mailboxes.map((mailbox) => mailbox.id);
+	const keys = logKeysFor(
+		mailboxes.map((mailbox) => mailbox.id),
+		!!ctx.kite,
+	);
 	let rows: Array<{
 		epoch: string;
 		secret: string;
@@ -81,7 +86,7 @@ async function readMailChangeHead(ctx: JmapContext): Promise<MailChangeHead | nu
 				(SELECT max(c.seq) FROM mail_changes c WHERE c.mailbox_id = j.value) AS head,
 				(SELECT f.seq FROM mail_change_floors f WHERE f.mailbox_id = j.value) AS floor
 			FROM mail_change_state s LEFT JOIN json_each(?) j ON 1 WHERE s.id = 1`,
-			JSON.stringify(ids),
+			JSON.stringify(keys),
 		);
 	} catch (error) {
 		if (missingTable(error)) return null;
@@ -91,7 +96,8 @@ async function readMailChangeHead(ctx: JmapContext): Promise<MailChangeHead | nu
 	const heads = rows
 		.filter((row): row is typeof row & { mailboxId: string } => row.mailboxId !== null)
 		.map((row) => ({ mailboxId: row.mailboxId, head: row.head, floor: row.floor }));
-	const fingerprint = await mailboxFingerprint(ctx.auth.userId, ids);
+	// The held keys are part of it: a state read with urn:kite:app is only continued by a request that names it too.
+	const fingerprint = await mailboxFingerprint(ctx.auth.userId, keys);
 	const epoch = rows[0].epoch;
 	const key = serverSecret(ctx.env) ?? rows[0].secret;
 	return { epoch, mailboxes, heads, fingerprint, state: { epoch, seq: headSeq(heads), fingerprint }, key };
@@ -107,10 +113,10 @@ export async function readMailState(ctx: JmapContext): Promise<string | null> {
 const WRITTEN_ROWS_READ = 1000;
 
 /**
- * A set method's newState (RFC 8620 §5.3): its old state moved past its own writes (`own`, `<type>:<object id>`) and
- * nothing else, so a delivery that lands between the writes and this read is never folded into it (`ownWritesEnd`).
- * The old state itself when the epoch or the account's mailboxes changed meanwhile, which /changes then refuses or
- * answers in full. Null before migration 0120.
+ * A set method's newState (RFC 8620 §5.3): its old state moved past its own writes (`own`, `<type>:<object id>`, in
+ * the log ranges `trackWrite` recorded) and nothing else, so a delivery, or another actor's change to the same email,
+ * that lands meanwhile is never folded into it (`ownWritesEnd`). The old state itself when the epoch or the account's
+ * mailboxes changed meanwhile, which /changes then refuses or answers in full. Null before migration 0120.
  */
 export async function readStateAfterWrites(
 	ctx: JmapContext,
@@ -128,25 +134,90 @@ export async function readStateAfterWrites(
 		JSON.stringify(head.heads.map((row) => row.mailboxId)),
 		old.seq,
 	);
-	return signMailState(head.key, { ...old, seq: ownWritesEnd(rows, own, ctx.auth.userId, old.seq) });
+	return signMailState(head.key, {
+		...old,
+		seq: ownWritesEnd(rows, own, ctx.writes ?? [], ctx.auth.userId, old.seq),
+	});
+}
+
+/** The log's last row for everyone, or null before migration 0120. */
+const LOG_END = "SELECT coalesce(max(seq), 0) AS seq FROM mail_changes";
+
+function missingLog(error: unknown): boolean {
+	return /no such table: mail_changes/i.test(String(error));
+}
+
+async function logEnd(ctx: JmapContext): Promise<number | null> {
+	try {
+		const row = await ctx.env.DB.prepare(LOG_END).first<{ seq: number }>();
+		return Number(row?.seq ?? 0);
+	} catch (error) {
+		if (missingLog(error)) return null;
+		throw error;
+	}
+}
+
+function recordWrites(ctx: JmapContext, after: number | null, upTo: number | null) {
+	if (after !== null && upTo !== null && upTo > after) (ctx.writes ??= []).push([after, upTo]);
+}
+
+/**
+ * Runs one write of a set method and records the log rows it may have written (`ctx.writes`): those after the log's
+ * end before it, up to its end after it. A row another actor wrote in that window is told apart by its object
+ * (`ownWritesEnd`); a write of one statement uses `trackStatement`, which leaves no window at all.
+ */
+export async function trackWrite<T>(ctx: JmapContext, write: () => Promise<T>): Promise<T> {
+	const after = await logEnd(ctx);
+	try {
+		return await write();
+	} finally {
+		recordWrites(ctx, after, after === null ? null : await logEnd(ctx));
+	}
+}
+
+/**
+ * One statement of a set method, run in a batch (one transaction) between two reads of the log's end, so the rows
+ * between them are exactly the ones it wrote. Before migration 0120 the statement runs alone.
+ */
+export async function trackStatement(
+	ctx: JmapContext,
+	statement: { toSQL(): { sql: string; params: unknown[] } },
+): Promise<void> {
+	const { sql: text, params } = statement.toSQL();
+	try {
+		const [before, , after] = await ctx.env.DB.batch<{ seq: number }>([
+			ctx.env.DB.prepare(LOG_END),
+			ctx.env.DB.prepare(text).bind(...params),
+			ctx.env.DB.prepare(LOG_END),
+		]);
+		recordWrites(ctx, Number(before.results[0]?.seq ?? 0), Number(after.results[0]?.seq ?? 0));
+	} catch (error) {
+		if (!missingLog(error)) throw error;
+		await ctx.env.DB.prepare(text)
+			.bind(...params)
+			.run();
+	}
 }
 
 type FirstRows = Map<string, { firstSeq: number | null; createdAfter: boolean }>;
 
 /**
- * Per mailbox: its first row after `since`, and whether it was created after `since` (its first row in the log is
- * its own creation, after the state).
+ * Per mailbox: its first row after `since` that the account reads (rows private to another user, their drafts and
+ * mailbox colours, left out), and whether it was created after `since` (its first row in the log is its own creation,
+ * after the state).
  */
 async function readFirstRows(ctx: JmapContext, since: number, mailboxIds: string[]): Promise<FirstRows> {
 	const rows = await all<{ mailboxId: string; firstSeq: number | null; firstEver: number | null; firstRow: string }>(
 		ctx,
 		`SELECT j.value AS mailboxId,
-			(SELECT min(c.seq) FROM mail_changes c WHERE c.mailbox_id = j.value AND c.seq > ?) AS firstSeq,
+			(SELECT min(c.seq) FROM mail_changes c WHERE c.mailbox_id = j.value AND c.seq > ?
+				AND (c.private_to IS NULL OR c.private_to = ?)) AS firstSeq,
 			(SELECT min(c.seq) FROM mail_changes c WHERE c.mailbox_id = j.value) AS firstEver,
 			(SELECT c.type || ':' || c.change FROM mail_changes c WHERE c.mailbox_id = j.value ORDER BY c.seq LIMIT 1)
 				AS firstRow
 		FROM json_each(?) j`,
 		since,
+		ctx.auth.userId,
 		JSON.stringify(mailboxIds),
 	);
 	return new Map(
@@ -183,7 +254,9 @@ async function resolveSince(ctx: JmapContext, sinceState: unknown): Promise<Reso
 	if (since.fingerprint !== head.fingerprint) {
 		const first = await readFirstRows(ctx, since.seq, ids);
 		newMailboxes = new Set(ids.filter((id) => first.get(id)?.createdAfter));
-		const kept = ids.filter((id) => !newMailboxes.has(id));
+		const keys = head.heads.map((row) => row.mailboxId);
+		const added = new Set(keysOfMailboxes(keys, newMailboxes));
+		const kept = keys.filter((key) => !added.has(key));
 		if ((await mailboxFingerprint(ctx.auth.userId, kept)) !== since.fingerprint)
 			return cannotCalculate(MAILBOXES_CHANGED);
 	}
@@ -283,6 +356,7 @@ async function visibleEmails(ctx: JmapContext, head: MailChangeHead, ids: string
 		viewerId: ctx.auth.userId,
 		mailboxIds: new Set(head.mailboxes.map((mailbox) => mailbox.id)),
 		ownMailOnly: !ctx.auth.mailboxIds,
+		held: !!ctx.kite,
 	};
 	return new Set(rows.filter((row) => inJmapEmailScope(row, scope)).map((row) => row.id));
 }
@@ -391,6 +465,7 @@ async function threadMembers(
 		viewerId: ctx.auth.userId,
 		mailboxIds: new Set(head.mailboxes.map((mailbox) => mailbox.id)),
 		ownMailOnly: !ctx.auth.mailboxIds,
+		held: !!ctx.kite,
 	};
 	for (const row of rows) {
 		if (!inJmapEmailScope(row, scope)) continue;
@@ -431,7 +506,10 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 	const resolved = await resolveSince(ctx, args.sinceState);
 	if ("type" in resolved) return resolved;
 	const { head, since } = resolved;
-	const touchedIds = head.heads.filter((row) => (row.head ?? 0) > since.seq).map((row) => row.mailboxId);
+	// Held mail is in no Mailbox's counts, so held keys touch no Mailbox.
+	const touchedIds = head.heads
+		.filter((row) => (row.head ?? 0) > since.seq && !isHeldKey(row.mailboxId))
+		.map((row) => row.mailboxId);
 	const readCap = limit * STRUCTURAL_ROWS_PER_ID;
 	const [first, folders, read] = await Promise.all([
 		touchedIds.length ? readFirstRows(ctx, since.seq, touchedIds) : (new Map() as FirstRows),
@@ -441,10 +519,12 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 					ctx,
 					`SELECT seq, mailbox_id AS mailboxId, type, object_id AS objectId, change FROM mail_changes
 					WHERE mailbox_id IN (SELECT value FROM json_each(?)) AND type <> 'email' AND seq > ? AND seq <= ?
+						AND (private_to IS NULL OR private_to = ?)
 					ORDER BY seq LIMIT ?`,
 					JSON.stringify(touchedIds),
 					since.seq,
 					head.state.seq,
+					ctx.auth.userId,
 					readCap + 1,
 				)
 			: ([] as StructuralLogRow[]),
@@ -453,6 +533,8 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 	const end = read.length > readCap ? read[readCap].seq - 1 : head.state.seq;
 	const structural = read.slice(0, readCap);
 	const touched: TouchedMailbox[] = touchedIds
+		// A mailbox whose only rows since are private to someone else (their draft, their colour) is not touched.
+		.filter((mailboxId) => (first.get(mailboxId)?.firstSeq ?? null) !== null)
 		.map((mailboxId) => ({
 			mailboxId,
 			firstSeq: first.get(mailboxId)?.firstSeq ?? head.state.seq,

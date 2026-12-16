@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { messages } from "@/db/schema";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { recordDeletes, recordKiteChange, recordMove } from "@/lib/external-accounts/two-way-record";
+import { trackStatement, trackWrite } from "./changes";
 import type { JmapContext } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
@@ -32,8 +33,12 @@ export async function destroyEmails(
 		}
 		await recordDeletes(ctx.env, ctx.auth.user, [row]);
 		if (row.status === "trash" || row.status === "draft")
-			await deleteMessageWithObjects(ctx.env, ctx.db, row.id, row.rawR2Key);
-		else await ctx.db.update(messages).set({ status: "trash", folderId: null }).where(eq(messages.id, id));
+			await trackWrite(ctx, () => deleteMessageWithObjects(ctx.env, ctx.db, row.id, row.rawR2Key));
+		else
+			await trackStatement(
+				ctx,
+				ctx.db.update(messages).set({ status: "trash", folderId: null }).where(eq(messages.id, id)),
+			);
 		destroyed.push(id);
 	}
 	return { destroyed, notDestroyed };

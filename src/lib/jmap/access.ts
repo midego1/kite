@@ -36,22 +36,28 @@ export async function listAccessibleMailboxIdSet(ctx: JmapContext): Promise<Set<
 	return new Set((await listJmapMailboxes(ctx)).map((row) => row.id));
 }
 
+type JmapFolder = { id: string; name: string; color: string | null };
+
 /** User folders for a set of mailboxes, keyed by mailbox id. */
-export async function listFoldersByMailbox(
-	ctx: JmapContext,
-	mailboxIds: string[],
-): Promise<Map<string, Array<{ id: string; name: string }>>> {
-	const result = new Map<string, Array<{ id: string; name: string }>>();
+export async function listFoldersByMailbox(ctx: JmapContext, mailboxIds: string[]): Promise<Map<string, JmapFolder[]>> {
+	const result = new Map<string, JmapFolder[]>();
 	if (mailboxIds.length === 0) return result;
 	const rows = await queryInChunks(mailboxIds, (chunk) =>
 		ctx.db
-			.select({ id: folders.id, mailboxId: folders.mailboxId, name: folders.name })
+			.select({
+				id: folders.id,
+				mailboxId: folders.mailboxId,
+				name: folders.name,
+				color: folders.color,
+				colorIsCustom: folders.colorIsCustom,
+			})
 			.from(folders)
 			.where(inArray(folders.mailboxId, chunk)),
 	);
 	for (const row of rows) {
 		const list = result.get(row.mailboxId) ?? [];
-		list.push({ id: row.id, name: row.name });
+		// A colour someone picked (`kite:color`); the default blue is no choice.
+		list.push({ id: row.id, name: row.name, color: row.colorIsCustom ? row.color : null });
 		result.set(row.mailboxId, list);
 	}
 	return result;

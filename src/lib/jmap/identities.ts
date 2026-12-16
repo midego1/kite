@@ -11,6 +11,7 @@ import { listJmapMailboxes, listSendableAddresses } from "./access";
 import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
 import { JmapError, invalidArguments } from "./errors";
 import { identityDigest, maxChangesArgument } from "./changes-utils";
+import { trackWrite } from "./changes";
 import type { JmapContext, JmapMethodHandler } from "./types";
 
 const identityObject = (mailboxId: string, address: string, name: string) => ({
@@ -153,26 +154,28 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 		const { draft } = submittable;
 		try {
 			const attachments = await loadMessageAttachmentContents(ctx.env, draft.id);
-			const result = await sendEmail(ctx.env, {
-				userId: ctx.auth.userId,
-				from: identity.address,
-				to: draft.toAddr,
-				cc: draft.ccAddr ?? undefined,
-				bcc: draft.bccAddr ?? undefined,
-				subject: draft.subject ?? "(no subject)",
-				text: draft.textBody ?? undefined,
-				html: draft.htmlBody ?? undefined,
-				inReplyTo: draft.inReplyTo,
-				references: draft.references,
-				threadId: draft.threadId,
-				mailboxId: identity.mailboxId,
-				attachments,
-				publicOrigin: ctx.origin,
-				// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
-				connectedAccounts: jmapSendsAsConnected(ctx.auth),
-			});
+			const result = await trackWrite(ctx, () =>
+				sendEmail(ctx.env, {
+					userId: ctx.auth.userId,
+					from: identity.address,
+					to: draft.toAddr,
+					cc: draft.ccAddr ?? undefined,
+					bcc: draft.bccAddr ?? undefined,
+					subject: draft.subject ?? "(no subject)",
+					text: draft.textBody ?? undefined,
+					html: draft.htmlBody ?? undefined,
+					inReplyTo: draft.inReplyTo,
+					references: draft.references,
+					threadId: draft.threadId,
+					mailboxId: identity.mailboxId,
+					attachments,
+					publicOrigin: ctx.origin,
+					// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
+					connectedAccounts: jmapSendsAsConnected(ctx.auth),
+				}),
+			);
 			try {
-				await deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key);
+				await trackWrite(ctx, () => deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key));
 			} catch (error) {
 				// Sending is irreversible, so cleanup failure must not invite a retry
 				// that could deliver the same message twice.

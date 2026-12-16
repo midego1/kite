@@ -656,7 +656,7 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 	assert.equal(session.username, "owner@example.com");
 	assert.equal(session.accounts["user-1"].isReadOnly, true);
 	// Reading mail alone gives an app no modules, and changing the calendar is no reason to call the mail writable.
-	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY], { modules: [] });
+	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY].modules, []);
 	const planner = await signedIn(env, {
 		client: reader.client,
 		scopes: ["mail:read", "calendar:read", "calendar:write"],
@@ -665,15 +665,21 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, planner.tokens.access_token), env)
 	).json();
 	assert.equal(planning.accounts["user-1"].isReadOnly, true);
-	assert.deepEqual(planning.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar"] });
+	assert.deepEqual(planning.capabilities[m.KITE_APP_CAPABILITY].modules, ["calendar"]);
 	const writer = await signedIn(env, { client: reader.client });
 	const full = await (
 		await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, writer.tokens.access_token), env)
 	).json();
 	assert.equal(full.accounts["user-1"].isReadOnly, false);
-	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY], { modules: ["calendar", "drive"] });
+	assert.deepEqual(full.capabilities[m.KITE_APP_CAPABILITY].modules, ["calendar", "drive"]);
 	assert.deepEqual(full.accounts["user-1"].accountCapabilities[m.KITE_APP_CAPABILITY], {
 		modules: ["calendar", "drive"],
+		// B5: what a request naming it gets, so an app can tell this server from one before.
+		mail: {
+			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+			mailboxProperties: ["kite:color"],
+			emailQueryFilters: ["kite:screening"],
+		},
 	});
 	// A request may name the capability in `using`.
 	const using = await m.handleJmapRequest(
@@ -692,13 +698,17 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 });
 
 test("urn:kite:app names the modules that are on for the user and that the grant may read", async (t) => {
-	assert.deepEqual(m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities, {
-		[m.KITE_APP_CAPABILITY]: { modules: ["calendar", "drive"] },
-	});
-	assert.deepEqual(m.appModulesSurface(["drive"], ALL).capabilities[m.KITE_APP_CAPABILITY], { modules: ["drive"] });
+	assert.deepEqual(Object.keys(m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities), [
+		m.KITE_APP_CAPABILITY,
+	]);
 	assert.deepEqual(
-		m.appModulesSurface(["calendar", "drive"], ["mail:read", "drive:read"]).capabilities[m.KITE_APP_CAPABILITY],
-		{ modules: ["drive"] },
+		m.appModulesSurface(["calendar", "drive", "finance"], ALL).capabilities[m.KITE_APP_CAPABILITY].modules,
+		["calendar", "drive"],
+	);
+	assert.deepEqual(m.appModulesSurface(["drive"], ALL).capabilities[m.KITE_APP_CAPABILITY].modules, ["drive"]);
+	assert.deepEqual(
+		m.appModulesSurface(["calendar", "drive"], ["mail:read", "drive:read"]).capabilities[m.KITE_APP_CAPABILITY].modules,
+		["drive"],
 	);
 	assert.deepEqual(m.appModulesSurface(["calendar", "drive"], ["mail:read"]).methods, {});
 	assert.equal(m.appScopesReachModules(["mail:read", "mail:send"]), false);
@@ -710,7 +720,7 @@ test("urn:kite:app names the modules that are on for the user and that the grant
 	const { tokens } = await signedIn(env);
 	database.db.exec("UPDATE module_settings SET enabled = 0 WHERE module_id = 'calendar'");
 	const session = await (await m.handleJmapRequest(request(`${ISSUER}/jmap/session`, tokens.access_token), env)).json();
-	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY], { modules: ["drive"] });
+	assert.deepEqual(session.capabilities[m.KITE_APP_CAPABILITY].modules, ["drive"]);
 });
 
 test("JMAP: a read-only app reads its user's mail, but cannot move, write, send or upload", async (t) => {

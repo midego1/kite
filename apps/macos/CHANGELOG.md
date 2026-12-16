@@ -43,6 +43,11 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   making a second copy.
 - Share files and folders with people, and make or copy public links, as on the web. A sign-in that may only read
   Drive keeps it read-only and says so.
+- Save attachments to Drive from the mail you are reading: one with its own Save to Drive…, or all of them with Save
+  All to Drive… or `⌃⌘S`, into a folder of yours. Kite copies them on the server, so nothing is downloaded first,
+  and you follow them, or try again, in Drive's list of uploads. A file Kite flags as risky is saved only once you
+  have read why and accepted it, as on the web. The folder picker works from the keyboard, and a save interrupted
+  by a lost connection never ends up as two copies.
 
 - Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
   has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac

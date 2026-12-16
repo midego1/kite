@@ -298,7 +298,13 @@ pub struct Shell {
 	pub(crate) palette: Option<Entity<Palette>>,
 	palette_return: Option<FocusHandle>,
 	_palette_events: Option<gpui::Subscription>,
+	/// A sheet over the whole window (Save to Drive from mail), its events, and where the focus goes back to.
+	sheet: Option<(AnyView, gpui::Subscription)>,
+	sheet_return: Option<FocusHandle>,
 }
+
+/// A sheet over the window ([`Shell::show_sheet`]) is done.
+pub struct SheetClosed;
 
 impl Shell {
 	pub fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Shell {
@@ -356,6 +362,8 @@ impl Shell {
 			palette: None,
 			palette_return: None,
 			_palette_events: None,
+			sheet: None,
+			sheet_return: None,
 		};
 		if demo {
 			shell.start_demo(window, cx);
@@ -804,6 +812,7 @@ impl Shell {
 
 	/// Takes the account's views away (mail shown from the cache included).
 	fn close_views(&mut self, cx: &mut Context<Self>) {
+		self.sheet = None;
 		self.mail = None;
 		self.early_commands = None;
 		self.cached = None;
@@ -950,6 +959,33 @@ impl Shell {
 		self.palette = None;
 		self._palette_events = None;
 		let focus = self.palette_return.take().unwrap_or_else(|| self.focus.clone());
+		window.focus(&focus, cx);
+		cx.notify();
+	}
+
+	// MARK: Sheets over the window
+
+	/// Shows a sheet over the whole window, on a scrim, whatever is on screen (Save to Drive from the mail reader);
+	/// Escape, or the sheet's [`SheetClosed`], closes it and the focus goes back where it was.
+	pub fn show_sheet<V: Render + gpui::EventEmitter<SheetClosed>>(
+		&mut self,
+		sheet: Entity<V>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.sheet.is_none() {
+			self.sheet_return = window.focused(cx);
+		}
+		let subscription = cx.subscribe_in(&sheet, window, |shell, _, _: &SheetClosed, window, cx| {
+			shell.close_sheet(window, cx);
+		});
+		self.sheet = Some((sheet.into(), subscription));
+		cx.notify();
+	}
+
+	fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.sheet = None;
+		let focus = self.sheet_return.take().unwrap_or_else(|| self.focus.clone());
 		window.focus(&focus, cx);
 		cx.notify();
 	}
@@ -1352,6 +1388,26 @@ impl Render for Shell {
 							cx.listener(|shell, _, window, cx| shell.close_palette(window, cx)),
 						)
 						.child(palette),
+				)
+			})
+			.when_some(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()), |root, sheet| {
+				root.child(
+					div()
+						.id("sheet-scrim")
+						.absolute()
+						.inset_0()
+						.flex()
+						.justify_center()
+						.items_center()
+						.bg(theme.palette.scrim)
+						.occlude()
+						.on_key_down(cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+							if event.keystroke.key == "escape" {
+								cx.stop_propagation();
+								shell.close_sheet(window, cx);
+							}
+						}))
+						.child(sheet),
 				)
 			})
 			// Painted last: everything above is drawn when this runs.

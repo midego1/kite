@@ -12,6 +12,7 @@ import type { SessionUser } from "@/lib/auth/types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { driveTypesCondition } from "./categories";
 import type { DriveCategory } from "./category-names-utils";
+import { getDriveRole } from "./access";
 import { toDriveItemDtos } from "./dto";
 import { fail, notFound, ok } from "./errors";
 import { editableFolder } from "./items";
@@ -21,8 +22,9 @@ import { newDriveStore } from "./objects";
 import { getQuotaLimit, reserveDriveFile } from "./quota";
 import { QUOTA_ERROR } from "./quota-utils";
 import { writeDriveChange } from "./revisions";
+import { isClientDriveId, judgeSaveClaim } from "./save-claim-utils";
 import { normalizeUploadContentType } from "./upload-utils";
-import type { DriveAnswer, DriveItemDto } from "./types";
+import type { DriveAnswer, DriveItemDto, DriveRole } from "./types";
 
 function senderName(from: string): string {
 	const named = from.match(/^\s*"?([^"<]+?)"?\s*<[^>]+>\s*$/)?.[1];
@@ -146,10 +148,56 @@ export async function attachmentRiskRefusal(
 	};
 }
 
+type Db = ReturnType<typeof getDb>;
+
+const SAVE_IN_PROGRESS = "This attachment is still being saved. Try again in a moment.";
+
 /**
- * `POST /api/drive/attachments/[id]/save` `{ parentId, name?, acknowledge? }`: copies a readable attachment into a
- * Drive folder the user can edit, as an independent file counted against the folder owner's quota. A flagged file
- * (`attachment-risk.ts`) answers 409 `ATTACHMENT_RISK` unless `acknowledge` is true.
+ * What a client's `id` names (`judgeSaveClaim`): the id to save under, or the answer that settles the request: the
+ * file this save already made (`replayed: true`), 409 `SAVE_IN_PROGRESS` while it is still copying, or 409 `ID_TAKEN`.
+ * A copy that stopped long ago is removed first, so this request makes it again under the same id.
+ */
+async function claimSaveId(
+	env: CloudflareEnv,
+	db: Db,
+	user: SessionUser,
+	attachmentId: string,
+	id: string,
+	takeOver = true,
+): Promise<{ id: string } | { answer: DriveAnswer }> {
+	const [row] = await db.select().from(driveItems).where(eq(driveItems.id, id)).limit(1);
+	const role = row ? (await getDriveRole(db, user.id, row, { allowTrashed: true, allowUploading: true })).role : null;
+	const claim = judgeSaveClaim(row ?? null, attachmentId, role, new Date());
+	if (claim.kind === "free" || !row) return { id };
+	if (claim.kind === "replay") {
+		const [item] = await toDriveItemDtos(db, [row], () => role as DriveRole);
+		return { answer: ok({ item, replayed: true }) };
+	}
+	if (claim.kind === "taken") return { answer: fail(409, "This file id is already in use", "ID_TAKEN") };
+	if (claim.kind === "stale" && takeOver) {
+		// Only the row as it was read: a request that took it over meanwhile keeps its own.
+		await writeDriveChange(
+			env,
+			[
+				db
+					.delete(driveItems)
+					.where(
+						and(eq(driveItems.id, id), eq(driveItems.status, "uploading"), eq(driveItems.updatedAt, row.updatedAt)),
+					),
+			],
+			{ users: [row.ownerId] },
+		);
+		return claimSaveId(env, db, user, attachmentId, id, false);
+	}
+	return { answer: fail(409, SAVE_IN_PROGRESS, "SAVE_IN_PROGRESS") };
+}
+
+/**
+ * `POST /api/drive/attachments/[id]/save` `{ parentId, name?, acknowledge?, id? }`: copies a readable attachment into
+ * a Drive folder the user can edit, as an independent file counted against the folder owner's quota. A flagged file
+ * (`attachment-risk.ts`) answers 409 `ATTACHMENT_RISK` unless `acknowledge` is true. With `id` (an app's, PLAN.md S1)
+ * the file gets that id and the request is safe to send again: what the id already names answers first
+ * (`claimSaveId`), before any other check.
  */
 export async function saveAttachmentToDrive(
 	env: CloudflareEnv,
@@ -157,10 +205,19 @@ export async function saveAttachmentToDrive(
 	attachmentId: string,
 	body: unknown,
 ): Promise<DriveAnswer> {
-	const value = (body ?? {}) as { parentId?: unknown; name?: unknown; acknowledge?: unknown };
+	const value = (body ?? {}) as { parentId?: unknown; name?: unknown; acknowledge?: unknown; id?: unknown };
 	if (value.parentId !== undefined && value.parentId !== null && typeof value.parentId !== "string")
 		return fail(400, "Invalid folder");
 	const db = getDb(env);
+	let id = newId("drv");
+	const clientId = value.id !== undefined;
+	if (clientId) {
+		if (!isClientDriveId(value.id))
+			return fail(400, "A file id is drv_ followed by 21 to 36 letters, digits, _ or -", "INVALID_ID");
+		const claimed = await claimSaveId(env, db, user, attachmentId, value.id);
+		if ("answer" in claimed) return claimed.answer;
+		id = claimed.id;
+	}
 	const parentId = (value.parentId as string | null | undefined) || null;
 	// The folder is checked before the attachment is opened, so a refusal never leaves its stream unread.
 	const ownerId = parentId ? (await editableFolder(db, user.id, parentId)).folder.ownerId : user.id;
@@ -169,7 +226,6 @@ export async function saveAttachmentToDrive(
 	const refused = await attachmentRiskRefusal(env, source, value.acknowledge === true);
 	if (refused) return refused;
 	const store = await newDriveStore(env);
-	const id = newId("drv");
 	const now = new Date();
 	const size = source.file.size;
 	const file = {
@@ -187,7 +243,18 @@ export async function saveAttachmentToDrive(
 		sourceAttachmentId: attachmentId,
 		now,
 	};
-	if (!(await reserveDriveFile(env, file, await getQuotaLimit(env, ownerId)))) {
+	let reserved: boolean;
+	try {
+		reserved = await reserveDriveFile(env, file, await getQuotaLimit(env, ownerId));
+	} catch (error) {
+		// Two requests with one client id at once: the other one's row won the insert.
+		await source.file.body.cancel().catch(() => undefined);
+		if (!clientId) throw error;
+		const claimed = await claimSaveId(env, db, user, attachmentId, id, false);
+		if ("answer" in claimed) return claimed.answer;
+		throw error;
+	}
+	if (!reserved) {
 		await source.file.body.cancel().catch(() => undefined);
 		return fail(413, QUOTA_ERROR);
 	}
@@ -201,7 +268,9 @@ export async function saveAttachmentToDrive(
 			{ items: [id] },
 		);
 	} catch (error) {
-		await writeDriveChange(env, [db.delete(driveItems).where(eq(driveItems.id, id))], { users: [ownerId] });
+		// Only this request's row: one that took a stopped copy over under the same id is not this one's to remove.
+		const own = and(eq(driveItems.id, id), eq(driveItems.status, "uploading"), eq(driveItems.createdAt, now));
+		await writeDriveChange(env, [db.delete(driveItems).where(own)], { users: [ownerId] });
 		throw error;
 	}
 	const [row] = await db.select().from(driveItems).where(eq(driveItems.id, id)).limit(1);

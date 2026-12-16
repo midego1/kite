@@ -911,7 +911,7 @@ impl DriveView {
 					return;
 				}
 			};
-			let files = rows.iter().filter(|row| row.kind == Kind::File).count();
+			let files = rows.iter().filter(|row| row.kind == upload::TransferKind::File).count();
 			let added = cx.update(|cx| drive_uploads::add(rows, cx)).await;
 			this.update(cx, |view, cx| {
 				match added {

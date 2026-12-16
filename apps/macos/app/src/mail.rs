@@ -181,6 +181,8 @@ pub struct Reader {
 	unfolded: HashSet<i64>,
 	/// The store's digest of the conversation this was built from (`Store::thread_signature`).
 	signature: u64,
+	/// Its attachments that can be saved to Drive (`mail_attachments.rs`), the newest message's first.
+	pub attachments: Vec<kite_core::drive::save::Saveable>,
 }
 
 /// The list's search (PLAN.md 3.1 and 4.3).
@@ -777,7 +779,9 @@ impl MailView {
 		let (messages, signature) = store.thread_with_signature(key).unwrap_or_default();
 		let unread = self.list.row(index).is_some_and(|row| row.unread_count > 0);
 		self.reader_task = None;
-		self.reader = Some(build_reader(key, messages, signature));
+		let mut reader = build_reader(key, messages, signature);
+		reader.attachments = crate::mail_attachments::read(store, &reader.messages);
+		self.reader = Some(reader);
 		self.record(Metric::ThreadOpenData, started, "kind=cache");
 		self.send(SyncCommand::Open(key));
 		if unread {
@@ -819,7 +823,8 @@ impl MailView {
 					if messages.is_empty() {
 						return Some(None);
 					}
-					let fresh = build_reader(key, messages, signature);
+					let mut fresh = build_reader(key, messages, signature);
+					fresh.attachments = crate::mail_attachments::read(&store, &fresh.messages);
 					let html =
 						fresh.html.then(|| kite_core::thread_html::document_with_images(&fresh.messages, &images));
 					Some(Some((fresh, html)))
@@ -856,6 +861,7 @@ impl MailView {
 			reader.remote_images = fresh.remote_images && !reader.remote_loaded;
 			reader.messages = fresh.messages;
 			reader.signature = fresh.signature;
+			reader.attachments = fresh.attachments;
 		}
 		// Images that came while it was built (Load images) stay: the document is made again with them, here.
 		let html = match self.reader.as_ref() {
@@ -1423,7 +1429,7 @@ impl MailView {
 				kit::glass_button(theme, "close-reader", "Close", ButtonKind::Plain)
 					.on_click(cx.listener(|this, _, _, cx| this.close_reader(cx))),
 			);
-		let sheet = sheet.child(toolbar);
+		let sheet = sheet.child(toolbar).children(crate::mail_attachments::strip(theme, &reader.attachments, cx));
 		#[cfg(target_os = "macos")]
 		if reader.html
 			&& let Some(web) = self.web.as_ref()
@@ -1520,6 +1526,7 @@ fn build_reader(key: i64, messages: Vec<MessageDetail>, signature: u64) -> Reade
 		images_failed: 0,
 		unfolded: HashSet::new(),
 		signature,
+		attachments: Vec::new(),
 	}
 }
 

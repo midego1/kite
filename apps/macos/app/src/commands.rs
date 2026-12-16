@@ -1121,6 +1121,16 @@ commands! {
 		enabled: drive_shown,
 		perform: |cx| drive(cx, DriveView::refresh),
 	},
+	SaveAttachmentsToDrive {
+		id: "mail.save_attachments_to_drive",
+		name: "Save Attachments to Drive…",
+		key: Some("ctrl-cmd-s"),
+		context: crate::mail::CONTEXT,
+		menu: Some(MenuGroup::Mailbox),
+		os_action: None,
+		enabled: |cx| crate::mail_attachments::saveable(cx).is_some(),
+		perform: |cx| crate::mail::with_mail(cx, crate::mail_attachments::save_all),
+	},
 	SignOut {
 		id: "account.sign_out",
 		name: "Sign Out",
@@ -1443,6 +1453,13 @@ mod tests {
 		assert_eq!(keys("cmd-3", &calendar_field).0, 1);
 		assert_eq!(keys("cmd-r", &drive).0, 1, "⌘R checks Drive there");
 		assert_eq!(keys("j", &drive).0, 1);
+		// Save to Drive is the reader's: ⌃⌘S in mail (from its search field too), not in Drive or the Agenda.
+		assert_eq!(keys("ctrl-cmd-s", &mail).0, 1);
+		assert_eq!(keys("ctrl-cmd-s", &field).0, 1);
+		assert_eq!(keys("ctrl-cmd-s", &drive).0, 0);
+		assert_eq!(keys("ctrl-cmd-s", &calendar).0, 0);
+		let save = find("mail.save_attachments_to_drive").expect("save to drive");
+		assert_eq!(save.menu, Some(MenuGroup::Mailbox));
 		let quick_look = find("drive.quick_look").expect("Quick Look");
 		assert!(applies_in(quick_look, &drive) && !applies_in(quick_look, &calendar));
 		// Writing: ↩ renames, as in Finder, but never from a field (the rename field's own ↩ ends the name); ⌘⌫ and

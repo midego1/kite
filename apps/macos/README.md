@@ -297,6 +297,25 @@ Provider). The rail lists it while the account's JMAP session names it in `urn:k
   whose answer was lost is looked for by name, so a retry never makes a second file. Offline, uploads wait and go on
   once Kite answers; refusals that will not change fail the upload with the server's words. The toolbar's ring shows
   what is left; its list pauses, resumes, cancels (which frees the space the server reserved) and tries again.
+- **Save to Drive** (S1; `kite_core::drive::save`, `app/src/mail_attachments.rs`, `app/src/drive_save.rs`): the
+  reader lists the open conversation's attachments under its subject (not the images shown inside a message, and
+  only files Kite keeps as attachments, blob id `att~<id>`), each with Save to Drive…, plus Save All to Drive… and
+  the command Save Attachments to Drive… (`⌃⌘S`, Mailbox menu, palette). A sheet over the window walks the folders
+  of the person's own from the top of My Drive (Drive's Move to… picker), never a linked folder (those stay in the
+  browser; the server refuses an app that names one, 403). A file the web's rules flag (`kite_core::drive::risk`)
+  is saved only once "I understand the risk" is ticked, which the request says (`acknowledge`). The picker works
+  from the keyboard: ↑ ↓ pick a folder, → or ⌘↓ opens it, ← or ⌘↑ goes back, Space ticks the box, Return saves,
+  Escape cancels. Each attachment is then a row of Drive's uploads (kind `attachment`): the server copies it
+  (`POST /api/drive/attachments/<id>/save`) and nothing is downloaded first. The sheet shows those rows as Drive's
+  list of uploads does, and closing it leaves them going. The row names the file it asks for (the route's `id`,
+  `drv_` and 32 hex digits, kept in `item_id`), so after a lost answer or a timeout the same request is sent again:
+  the server answers the file it made, or 409 `SAVE_IN_PROGRESS` while it is still copying (the save waits and asks
+  again), and never makes a second copy. Offline, saves wait; a full Drive (413), a folder or attachment that is
+  gone (404) or a refused folder (403) fail with the server's words and Try Again, which asks the server again. A
+  file the server flags that the app did not (it also reads inside archives) fails with Save Anyway…, which shows
+  the server's own reasons (kept in `drive_transfer.risk`, migration 8) with the same box to tick before it is sent
+  again. Without `drive:write` (or with Drive off) none of it is shown. As on the web, a save is not undone with
+  `⌘Z`: the copy is an ordinary file, moved to the Trash in Drive.
 
 ### Commands
 

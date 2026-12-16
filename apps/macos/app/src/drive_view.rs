@@ -40,7 +40,7 @@ use kite_core::drive::download::{self, DownloadError, Downloaded, Downloader, Pr
 use kite_core::drive::edit::Edit;
 use kite_core::drive::sort::{self, Column, Order, Ranks};
 use kite_core::drive::store::{self, Listing};
-use kite_core::drive::upload::Status;
+use kite_core::drive::upload::{Shown, Status, TransferKind, Uploader};
 use kite_core::drive::{self, Crumb, Item, NAME, Place, Usage, View, sync};
 use kite_core::store::Store;
 use kite_core::timing::{Metric, TimingLog};
@@ -1221,9 +1221,12 @@ fn takes_drops(item: &Item) -> bool {
 }
 
 /// What a transfer's row says of it.
-fn transfer_text(shown: &kite_core::drive::upload::Shown, sent: u64, offline: bool) -> String {
-	let folder = shown.kind == drive::Kind::Folder;
+pub fn transfer_text(shown: &Shown, sent: u64, offline: bool) -> String {
+	let folder = shown.kind == TransferKind::Folder;
+	let attachment = shown.kind == TransferKind::Attachment;
 	match shown.status {
+		// Copied by the server: nothing to count here.
+		Status::Waiting if shown.running && attachment => "Saving to Drive".into(),
 		Status::Waiting if shown.running && !folder => {
 			format!("{} of {}", drive::size_text(sent as i64), drive::size_text(shown.size))
 		}
@@ -1231,16 +1234,77 @@ fn transfer_text(shown: &kite_core::drive::upload::Shown, sent: u64, offline: bo
 		Status::Waiting if offline => "Waiting for the network".into(),
 		Status::Waiting => "Waiting".into(),
 		Status::Paused => "Paused".into(),
-		Status::Done => {
-			if folder {
-				"Made".into()
-			} else {
-				"Uploaded".into()
-			}
-		}
+		Status::Done if folder => "Made".into(),
+		Status::Done if attachment => "Saved".into(),
+		Status::Done => "Uploaded".into(),
+		Status::Failed if attachment => shown.error.clone().unwrap_or_else(|| "Was not saved".into()),
 		Status::Failed => shown.error.clone().unwrap_or_else(|| "Did not upload".into()),
 		Status::Cancelled => "Cancelled".into(),
 	}
+}
+
+/// One row of the uploads list (Drive's, and Save to Drive's sheet): the name, where it is, and its controls (Pause,
+/// Resume, Try Again, Cancel, and Save Anyway for an attachment the server flagged).
+pub fn transfer_row(theme: &Theme, shown: &Shown, sent: u64, offline: bool) -> gpui::Stateful<gpui::Div> {
+	let p = &theme.palette;
+	let id = shown.id;
+	let text = transfer_text(shown, sent, offline);
+	let button = |key: &'static str, label: &'static str, run: fn(&Uploader, i64)| {
+		kit::glass_button(theme, (key, id as u64), label, ButtonKind::Plain).on_click(move |_, _, cx| {
+			if let Some(uploader) = drive_uploads::uploader(cx) {
+				run(&uploader, id);
+			}
+		})
+	};
+	let flagged = shown.status == Status::Failed
+		&& shown.kind == TransferKind::Attachment
+		&& shown.error.as_deref() == Some(kite_core::drive::save::RISK_REFUSED);
+	div()
+		.id(("drive-transfer", id as u64))
+		.role(Role::ListItem)
+		.aria_label(SharedString::from(format!("{}, {text}", shown.name)))
+		.flex()
+		.items_center()
+		.gap(px(8.))
+		.px(px(6.))
+		.py(px(4.))
+		.text_size(px(12.))
+		.child(
+			div()
+				.flex_1()
+				.min_w_0()
+				.flex()
+				.flex_col()
+				.child(div().truncate().text_color(p.ink).child(SharedString::from(shown.name.clone())))
+				.child(
+					div()
+						.truncate()
+						.text_color(if shown.status == Status::Failed { p.warn } else { p.ink_2 })
+						.child(SharedString::from(text)),
+				),
+		)
+		.when(shown.status == Status::Waiting, |row| {
+			row.child(button("drive-transfer-pause", "Pause", |uploader, id| uploader.pause(id)))
+		})
+		.when(shown.status == Status::Paused, |row| {
+			row.child(button("drive-transfer-resume", "Resume", |uploader, id| uploader.resume(id)))
+		})
+		.when(flagged, |row| {
+			// Shows the server's reasons and the box to tick first, as the web does.
+			let (name, risk) = (shown.name.clone(), shown.risk.clone());
+			row.child(
+				kit::glass_button(theme, ("drive-transfer-anyway", id as u64), "Save Anyway…", ButtonKind::Plain)
+					.on_click(move |_, window, cx| {
+						crate::drive_save::confirm_risk(id, name.clone(), risk.clone(), window, cx)
+					}),
+			)
+		})
+		.when(shown.status == Status::Failed && !flagged, |row| {
+			row.child(button("drive-transfer-retry", "Try Again", |uploader, id| uploader.retry(id)))
+		})
+		.when(matches!(shown.status, Status::Waiting | Status::Paused), |row| {
+			row.child(button("drive-transfer-cancel", "Cancel", |uploader, id| uploader.cancel(id)))
+		})
 }
 
 /// A progress ring: `fraction` of it drawn over a faint track (the toolbar's uploads button).
@@ -1289,7 +1353,7 @@ fn folder_name(path: &Path) -> String {
 		.map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
 	std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
 
@@ -1984,51 +2048,7 @@ impl DriveView {
 				Some((id, now)) if id == shown.id => now.min(shown.size.max(0) as u64),
 				_ => shown.sent,
 			};
-			let id = shown.id;
-			let text = transfer_text(shown, sent, offline);
-			let button = |key: &'static str, label: &'static str, run: fn(&kite_core::drive::upload::Uploader, i64)| {
-				kit::glass_button(theme, (key, id as u64), label, ButtonKind::Plain).on_click(move |_, _, cx| {
-					if let Some(uploader) = drive_uploads::uploader(cx) {
-						run(&uploader, id);
-					}
-				})
-			};
-			let row = div()
-				.id(("drive-transfer", id as u64))
-				.role(Role::ListItem)
-				.aria_label(SharedString::from(format!("{}, {text}", shown.name)))
-				.flex()
-				.items_center()
-				.gap(px(8.))
-				.px(px(6.))
-				.py(px(4.))
-				.text_size(px(12.))
-				.child(
-					div()
-						.flex_1()
-						.min_w_0()
-						.flex()
-						.flex_col()
-						.child(div().truncate().text_color(p.ink).child(SharedString::from(shown.name.clone())))
-						.child(
-							div()
-								.truncate()
-								.text_color(if shown.status == Status::Failed { p.warn } else { p.ink_2 })
-								.child(SharedString::from(text)),
-						),
-				)
-				.when(shown.status == Status::Waiting, |row| {
-					row.child(button("drive-transfer-pause", "Pause", |uploader, id| uploader.pause(id)))
-				})
-				.when(shown.status == Status::Paused, |row| {
-					row.child(button("drive-transfer-resume", "Resume", |uploader, id| uploader.resume(id)))
-				})
-				.when(shown.status == Status::Failed, |row| {
-					row.child(button("drive-transfer-retry", "Try Again", |uploader, id| uploader.retry(id)))
-				})
-				.when(matches!(shown.status, Status::Waiting | Status::Paused), |row| {
-					row.child(button("drive-transfer-cancel", "Cancel", |uploader, id| uploader.cancel(id)))
-				});
+			let row = transfer_row(theme, shown, sent, offline);
 			list = list.child(row);
 		}
 		if uploads.snapshot.transfers.len() > TRANSFERS_SHOWN {

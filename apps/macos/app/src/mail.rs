@@ -137,8 +137,9 @@ struct Done {
 /// An action asked about before it is made ([`Planned::confirm`]), for the conversation it was asked for.
 struct Asking {
 	key: i64,
-	/// How many messages the question was about: asked again when the conversation has another count by the answer.
-	count: i64,
+	/// The messages the question was about: asked again when the conversation holds others by the answer, and only
+	/// these are acted on (a message come in meanwhile is never deleted for good unasked).
+	messages: Vec<String>,
 	intent: Intent,
 	planned: Planned,
 	confirm: Confirm,
@@ -381,6 +382,7 @@ impl MailView {
 		let Some(store) = self.store.as_ref() else { return };
 		self.mailboxes = store.mailboxes().unwrap_or_default();
 		self.counts = store.counts().unwrap_or_default();
+		crate::new_mail::set_badge(store.badge_unread().unwrap_or(0));
 		self.own_folders = store.own_folders().unwrap_or_default();
 		self.capabilities = store.capabilities().unwrap_or_default();
 		if self.scope.mailbox_key.is_some_and(|key| self.mailboxes.iter().all(|mailbox| mailbox.key != key)) {
@@ -462,6 +464,7 @@ impl MailView {
 			// The shell handles these.
 			SyncEvent::SignedOut(_)
 			| SyncEvent::Stopped(_)
+			| SyncEvent::NewMail(_)
 			| SyncEvent::ModuleHidden(_)
 			| SyncEvent::ModuleShown(_)
 			| SyncEvent::DomainNotice(..)
@@ -953,12 +956,22 @@ impl MailView {
 		let Some(row) = self.target().map(|(_, row)| row.clone()) else { return };
 		let Some(planned) = triage::plan(&intent, &row) else { return };
 		if let Some(confirm) = planned.confirm.clone() {
-			self.asking = Some(Asking { key: row.key, count: row.message_count, intent, planned, confirm });
+			let messages = self.asked_messages(row.key, &planned.action);
+			self.asking = Some(Asking { key: row.key, messages, intent, planned, confirm });
 			window.focus(&self.confirm_focus, cx);
 			cx.notify();
 			return;
 		}
-		self.act(&intent, planned, started, window, cx);
+		self.act(&intent, planned, None, started, window, cx);
+	}
+
+	/// The ids of the messages `action` would touch in the conversation `key`, as the cache holds them now.
+	fn asked_messages(&self, key: i64, action: &MailAction) -> Vec<String> {
+		let Some(store) = self.store.as_ref() else { return Vec::new() };
+		let messages = store.conversation_messages(&[key], action.whole_thread()).unwrap_or_default();
+		let mut ids: Vec<String> = messages.into_iter().map(|message| message.id).collect();
+		ids.sort();
+		ids
 	}
 
 	/// The answer to the question asked before an action: `yes` makes it, on the conversation it was asked for.
@@ -970,12 +983,12 @@ impl MailView {
 		let Some(row) = self.target().map(|(_, row)| row.clone()).filter(|row| yes && row.key == asking.key) else {
 			return;
 		};
-		if row.message_count != asking.count {
+		if self.asked_messages(row.key, &asking.planned.action) != asking.messages {
 			// The conversation changed while the question was open: asked again, about what it holds now.
 			self.triage(asking.intent, window, cx);
 			return;
 		}
-		self.act(&asking.intent, asking.planned, started, window, cx);
+		self.act(&asking.intent, asking.planned, Some(asking.messages), started, window, cx);
 	}
 
 	/// A triage action chosen for one conversation (Move to…'s list was made for it): made only while that one is
@@ -1004,11 +1017,13 @@ impl MailView {
 		self.asking.is_some()
 	}
 
-	/// Makes a planned action on [`Self::target`].
+	/// Makes a planned action on [`Self::target`]; `confirmed`, the messages a question was answered about, limits it
+	/// to them.
 	fn act(
 		&mut self,
 		intent: &Intent,
 		planned: Planned,
+		confirmed: Option<Vec<String>>,
 		started: Instant,
 		window: &mut Window,
 		cx: &mut Context<Self>,
@@ -1027,6 +1042,7 @@ impl MailView {
 			conversations: vec![row.key],
 			action: action.clone(),
 			token: Some(token.clone()),
+			confirmed,
 		});
 		if !sent {
 			self.say_restarting(cx);

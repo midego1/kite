@@ -744,6 +744,122 @@ test("pruning keeps the floor of a held key, so an app's state that needs a prun
 	assert.deepEqual(statements, ["SELECT created_at AS createdAt FROM mail_changes ORDER BY seq LIMIT 1"]);
 });
 
+test("kite:unreadEmails and kite:totalEmails count as the web does, and their changes reach Mailbox/changes", async (t) => {
+	const { app, key, call, run, insert, state, changes } = await fixture(t);
+	run(
+		"INSERT INTO folders (id, user_id, mailbox_id, name, color, color_is_custom, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'Bills', '#e65454', 1, 1)",
+	);
+	const later = Math.floor(Date.now() / 1000) + 3_600;
+	const fresh = insert({});
+	insert({ read: 1 });
+	const snoozed = insert({ snoozed_until: later });
+	insert({ snoozed_until: 1_000 });
+	insert({ status: "screening" });
+	insert({ folder_id: "fld-1" });
+	insert({ folder_id: "fld-1", read: 1, snoozed_until: later });
+	insert({ status: "archived" });
+	insert({ direction: "outbound", status: "sent", read: 0 });
+	const owner = app("owner");
+	const asked = ["id", "totalEmails", "unreadEmails", "kite:totalEmails", "kite:unreadEmails"];
+	const counts = async (ctx, using) =>
+		Object.fromEntries(
+			(await call(ctx, "Mailbox/get", { ids: null, properties: asked }, using)).list.map((mailbox) => [
+				mailbox.id,
+				mailbox,
+			]),
+		);
+	const first = await counts(owner);
+	// RFC 8621 keeps snoozed mail in the Inbox; the web, and so kite:unreadEmails, leaves it out until it comes back.
+	assert.deepEqual(
+		[first["mbx-own~inbox"].unreadEmails, first["mbx-own~inbox"]["kite:unreadEmails"]],
+		[3, 2],
+		JSON.stringify(first["mbx-own~inbox"]),
+	);
+	assert.deepEqual([first["mbx-own~inbox"].totalEmails, first["mbx-own~inbox"]["kite:totalEmails"]], [4, 3]);
+	assert.deepEqual(
+		[first["mbx-own~f~fld-1"]["kite:totalEmails"], first["mbx-own~f~fld-1"]["kite:unreadEmails"]],
+		[2, 1],
+		"a folder counts all its mail, snoozed too",
+	);
+	assert.equal(first["mbx-own~archive"]["kite:totalEmails"], 1);
+	assert.equal(first["mbx-own~sent"]["kite:unreadEmails"], 0, "sent mail is never unread");
+	assert.deepEqual(
+		[first["mbx-own"]["kite:totalEmails"], first["mbx-own"]["kite:unreadEmails"]],
+		[8, 5],
+		"the whole mailbox counts everything but the Screener",
+	);
+	assert.deepEqual([first["mbx-team~inbox"]["kite:totalEmails"], first["mbx-team~inbox"]["kite:unreadEmails"]], [0, 0]);
+	// Only for a request that names urn:kite:app, and never in the default list.
+	assert.ok(Object.values(await counts(owner, CORE)).every((mailbox) => !("kite:unreadEmails" in mailbox)));
+	assert.ok(Object.values(await counts(key("owner"))).every((mailbox) => !("kite:unreadEmails" in mailbox)));
+	const plain = (await call(owner, "Mailbox/get", { ids: ["mbx-own~inbox"] })).list[0];
+	assert.ok(!("kite:unreadEmails" in plain) && "unreadEmails" in plain);
+
+	// Waking the snoozed message and reading another are counts-only changes that name the Kite counts.
+	const since = await state(owner);
+	const plainSince = await state(owner, CORE);
+	const set = await call(owner, "Email/set", {
+		update: { [snoozed]: { "kite:snoozedUntil": null }, [fresh]: { "keywords/$seen": true } },
+	});
+	assert.deepEqual(Object.keys(set.updated ?? {}).sort(), [fresh, snoozed].sort(), JSON.stringify(set));
+	const moved = await changes(owner, since, "Mailbox/changes");
+	assert.ok(moved.updated.includes("mbx-own~inbox"), JSON.stringify(moved));
+	assert.deepEqual(moved.updatedProperties, [
+		"totalEmails",
+		"unreadEmails",
+		"totalThreads",
+		"unreadThreads",
+		"kite:unreadEmails",
+		"kite:totalEmails",
+	]);
+	assert.deepEqual(
+		(await changes(owner, plainSince, "Mailbox/changes", CORE)).updatedProperties,
+		["totalEmails", "unreadEmails", "totalThreads", "unreadThreads"],
+		"a request without the capability is told of the four RFC 8621 counts only",
+	);
+	const after = (await counts(owner))["mbx-own~inbox"];
+	assert.deepEqual([after.unreadEmails, after["kite:unreadEmails"]], [2, 2], JSON.stringify(after));
+});
+
+test("asked for the Kite counts, Mailbox/get reads the messages once, and the RFC 8621 counts stay the same", async (t) => {
+	const { app, call, insert, database } = await fixture(t);
+	insert({});
+	insert({ snoozed_until: Math.floor(Date.now() / 1000) + 3_600 });
+	insert({ mailbox_id: "mbx-team" });
+	insert({ mailbox_id: "mbx-team", read: 1 });
+	// Drafts and templates are their author's alone: neither user's JMAP counts see the other's.
+	for (const user_id of ["owner", "member"])
+		for (const status of ["draft", "template"])
+			insert({ mailbox_id: "mbx-team", user_id, status, direction: "outbound" });
+	const statements = [];
+	const prepare = database.db.prepare.bind(database.db);
+	database.db.prepare = (sql) => {
+		statements.push(sql);
+		return prepare(sql);
+	};
+	const rfc = ["id", "totalEmails", "unreadEmails", "totalThreads", "unreadThreads"];
+	const read = async (ctx, properties) => {
+		statements.length = 0;
+		const list = (await call(ctx, "Mailbox/get", { ids: null, properties })).list;
+		const scans = statements.filter((sql) => /from "messages"/i.test(sql) && /group by/i.test(sql)).length;
+		return { list, scans };
+	};
+	for (const user of ["owner", "member"]) {
+		const plain = await read(app(user), rfc);
+		const kite = await read(app(user), [...rfc, "kite:unreadEmails", "kite:totalEmails"]);
+		const strip = (list) => list.map((mailbox) => Object.fromEntries(rfc.map((name) => [name, mailbox[name]])));
+		assert.deepEqual(strip(kite.list), strip(plain.list), `${user}: the same RFC 8621 counts`);
+		// The database keeps prepared statements, so only the first of each is seen.
+		if (user === "owner") {
+			assert.equal(plain.scans, 1, "one grouped read without the Kite counts");
+			assert.equal(kite.scans, 2, "the web's two grouped reads (mail, then drafts and templates), nothing more");
+		}
+	}
+	const team = Object.fromEntries((await read(app("member"), [...rfc, "kite:totalEmails"])).list.map((m) => [m.id, m]));
+	assert.equal(team["mbx-team"].totalEmails, 4, "the two received, the member's own draft and template");
+	assert.equal(team["mbx-team"]["kite:totalEmails"], 5, "the web also counts the owner's template, as it always has");
+});
+
 test("kite:color: each Kite mailbox's mark, a folder's chosen colour, and a choice logged for its user alone", async (t) => {
 	const { app, call, run, state, changes, insert } = await fixture(t);
 	run(

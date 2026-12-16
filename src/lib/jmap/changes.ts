@@ -29,7 +29,7 @@ import {
 import { invalidArguments } from "./errors";
 import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
 import { inJmapEmailScope } from "./email-scope-utils";
-import { isHeldKey, keysOfMailboxes, logKeysFor } from "./kite-utils";
+import { isHeldKey, KITE_MAILBOX_COUNT_PROPERTIES, keysOfMailboxes, logKeysFor } from "./kite-utils";
 import type { AccessibleMailbox, JmapContext, JmapMethodError } from "./types";
 
 /**
@@ -569,7 +569,12 @@ export async function mailMailboxChanges(ctx: JmapContext, args: Record<string, 
 	if (!(await stillHolds(ctx, resolved))) return cannotCalculate(PRUNED_MEANWHILE);
 	return {
 		...(await answer(ctx, args, resolved, plan.seq, plan.hasMore || plan.seq < head.state.seq)),
-		updatedProperties: plan.countsOnly && plan.lists.updated.length ? MAILBOX_COUNT_PROPERTIES : null,
+		updatedProperties:
+			plan.countsOnly && plan.lists.updated.length
+				? ctx.kite
+					? [...MAILBOX_COUNT_PROPERTIES, ...KITE_MAILBOX_COUNT_PROPERTIES]
+					: MAILBOX_COUNT_PROPERTIES
+				: null,
 		...plan.lists,
 	};
 }

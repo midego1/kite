@@ -62,6 +62,9 @@ pub enum Metric {
 	/// Headless: a change saved on the server reaching the screen: the realtime word to the change log read, written
 	/// and the period read and laid out again (the network is in-process; its time on a real link is not in it).
 	CalendarRemoteChange,
+	/// Headless: new mail reaching the screen (PLAN.md 4.1, 5.4): the realtime word to the change log read with the
+	/// message, written to the cache and told, and the Inbox read again (the network is in-process).
+	MailNewMessage,
 	/// A triage key (`e`, `#`, `!`, `s`, `⇧I`, `⇧U`), a menu item or Undo to the frame with the row changed or gone
 	/// (the view changes what it holds before the engine stores and sends it, PLAN.md 2.4).
 	MailAction,
@@ -89,7 +92,7 @@ pub enum Metric {
 }
 
 impl Metric {
-	pub const ALL: [Metric; 31] = [
+	pub const ALL: [Metric; 32] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -111,6 +114,7 @@ impl Metric {
 		Metric::CalendarWrite,
 		Metric::CalendarEditorOpen,
 		Metric::CalendarRemoteChange,
+		Metric::MailNewMessage,
 		Metric::MailAction,
 		Metric::MailActionApply,
 		Metric::DriveOpen,
@@ -146,6 +150,7 @@ impl Metric {
 			Metric::CalendarWrite => "calendar_write",
 			Metric::CalendarEditorOpen => "calendar_editor_open",
 			Metric::CalendarRemoteChange => "calendar_remote_change",
+			Metric::MailNewMessage => "mail_new_message",
 			Metric::MailAction => "mail_action",
 			Metric::MailActionApply => "mail_action_apply",
 			Metric::DriveOpen => "drive_open",
@@ -185,7 +190,7 @@ impl Metric {
 			// One frame at 120 Hz.
 			Metric::CalendarWrite => Some(8.3),
 			Metric::CalendarEditorOpen => Some(50.0),
-			Metric::CalendarRemoteChange => Some(2000.0),
+			Metric::CalendarRemoteChange | Metric::MailNewMessage => Some(2000.0),
 			Metric::MailAction => Some(8.3),
 			Metric::MailActionApply => Some(16.0),
 			Metric::DriveOpen | Metric::DriveQuickLook => Some(100.0),

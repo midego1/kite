@@ -347,6 +347,13 @@ impl JmapClient {
 
 	/// Sends method calls in one request (at most [`Session::max_calls`]) and returns the answers in order.
 	pub fn call(&self, calls: Vec<Call>) -> Result<Vec<Answer>, JmapError> {
+		self.call_using(&[CORE, MAIL], calls)
+	}
+
+	/// [`JmapClient::call`] with the capabilities the request names (`using`): a request that names Kite's
+	/// [`KITE_APP`] gets its properties, and with them Screener mail in its mail methods, so only a request that
+	/// needs them names it.
+	pub fn call_using(&self, using: &[&str], calls: Vec<Call>) -> Result<Vec<Answer>, JmapError> {
 		if calls.is_empty() {
 			return Ok(Vec::new());
 		}
@@ -363,7 +370,7 @@ impl JmapClient {
 				json!([call.name, Value::Object(args), call.id])
 			})
 			.collect();
-		let body = json!({ "using": [CORE, MAIL], "methodCalls": method_calls });
+		let body = json!({ "using": using, "methodCalls": method_calls });
 		let response = send_authorized(&*self.transport, &*self.credentials, &|| {
 			Request::post_json(&self.session.api_url, &body)
 		})?;

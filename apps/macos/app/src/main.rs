@@ -157,12 +157,46 @@ fn log_to_file(forced: bool) {
 			return;
 		}
 		let path = kite_core::paths::log_file();
-		match kite_core::log_file::open(&path, env!("CARGO_PKG_VERSION")) {
+		let version = env!("CARGO_PKG_VERSION");
+		// SAFETY: both descriptors are open for the call; descriptor 2 keeps its own copy once `file` closes, and
+		// `dup2` swaps it in one step, so a write from another thread goes to the old log or the new one, never nowhere.
+		let point_stderr_at = |file: &std::fs::File| unsafe { libc::dup2(file.as_raw_fd(), 2) };
+		match kite_core::log_file::open(&path, version) {
 			Ok(file) => {
-				// SAFETY: both descriptors are open for the call; descriptor 2 keeps its own copy once `file` closes.
-				unsafe { libc::dup2(file.as_raw_fd(), 2) };
+				point_stderr_at(&file);
 			}
-			Err(error) => eprintln!("[kite] the log {} could not be opened: {error}", path.display()),
+			Err(error) => {
+				eprintln!("[kite] the log {} could not be opened: {error}", path.display());
+				return;
+			}
+		}
+		// A long run fills the log too: it is looked at once a minute and moved aside past its limit. The thread only
+		// sleeps between looks, and ends with the process. A log that cannot be moved aside is tried again at the next
+		// look; the failure is said once until a move succeeds, so the log does not fill with the same line.
+		let spawned = std::thread::Builder::new().name("kite-log".into()).spawn(move || {
+			let mut failing = false;
+			loop {
+				std::thread::sleep(kite_core::log_file::CHECK_EVERY);
+				match kite_core::log_file::rotate_if_full(&path, version) {
+					Ok(Some(file)) => {
+						point_stderr_at(&file);
+						failing = false;
+					}
+					Ok(None) => {}
+					Err(error) => {
+						if !failing {
+							eprintln!(
+								"[kite] the log {} could not be moved aside; trying again in a minute: {error}",
+								path.display()
+							);
+						}
+						failing = true;
+					}
+				}
+			}
+		});
+		if let Err(error) = spawned {
+			eprintln!("[kite] the log is not moved aside during this run: {error}");
 		}
 	}
 	#[cfg(not(unix))]

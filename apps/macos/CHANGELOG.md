@@ -10,7 +10,7 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 - VoiceOver reads more of the app: status lines, problems and notices are read when you reach them, list rows say how
   much of a conversation is unread and where they are in the list, headings are marked as headings, and Drive's paths
   and Calendar's "more" links say where they lead. VoiceOver does not yet speak a new notice by itself.
-- Press `?` (or `⌘/`, or Help > Keyboard Shortcuts) for a list of every key the app knows, grouped by where it works.
+- Press `?` (or `⌘/`, or Help > Keyboard Shortcuts) for a list of every key you can use, grouped by where it works.
 - Choose how much room each message in the list gets with View > Density: Compact, Default or Comfortable, as on the
   web. Your choice is kept on this Mac.
 - Help > Open Log File opens the app's own log, for when something goes wrong. Nothing in it leaves your Mac.

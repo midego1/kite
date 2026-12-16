@@ -147,8 +147,9 @@ pub fn set_host(host: Option<ComposeHost>, cx: &mut App) {
 }
 
 /// The account's sign-in ended: each composer hands its last change to the writer (the editor asked at once, at most
-/// [`FLUSH_WAIT`]) and its window goes, its draft still marked shown, so it comes back with the account. Signing out
-/// does not wait for this: the account's drafts go with it.
+/// [`FLUSH_WAIT`]) and its window goes, its draft still marked shown, so it comes back with the account. One the
+/// person was already closing finishes that close instead. Signing out does not wait for this: the account's drafts
+/// go with it.
 pub fn put_away(cx: &mut App) {
 	let composers = open_composers(cx);
 	if cx.has_global::<Composers>() {
@@ -605,6 +606,15 @@ enum Closing {
 	/// Waiting for the writer to answer the close or the delete.
 	Writing,
 	Done,
+}
+
+impl Closing {
+	/// Whether the account's sign-in ending puts the window away ([`put_away`]). Only an open one: a window already
+	/// closing (the person closed it) finishes that close, so the draft does not come back with the account; one
+	/// writing, put away or closed has nothing left to hand over.
+	fn puts_away(self) -> bool {
+		self == Closing::Open
+	}
 }
 
 /// How long closing waits for the editor's last change.
@@ -1275,7 +1285,7 @@ impl Composer {
 	/// The account's sign-in ended ([`put_away`]): the editor's last change goes to the writer, then the window
 	/// goes without closing the row.
 	fn put_away(&mut self, cx: &mut Context<Self>) {
-		if !matches!(self.closing, Closing::Open | Closing::Flushing) {
+		if !self.closing.puts_away() {
 			return;
 		}
 		self.closing = Closing::PuttingAway;
@@ -1655,6 +1665,17 @@ mod web {
 
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn only_an_open_window_is_put_away() {
+		use super::Closing;
+		assert!(Closing::Open.puts_away());
+		// The person closed it: that close finishes (the row is closed), and the draft is not opened again later.
+		assert!(!Closing::Flushing.puts_away());
+		for closing in [Closing::PuttingAway, Closing::Writing, Closing::Done] {
+			assert!(!closing.puts_away(), "{closing:?}");
+		}
+	}
+
 	use std::sync::mpsc::channel;
 
 	use super::*;

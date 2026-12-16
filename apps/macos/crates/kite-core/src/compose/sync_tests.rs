@@ -43,6 +43,8 @@ struct Kite {
 	refuse_destroy: Option<Value>,
 	/// The next request is done, and its answer lost.
 	lose_answer: bool,
+	/// The next `Email/query` calls (this many) fail with `serverFail`.
+	fail_query: usize,
 	/// The next request is lost before it arrives.
 	drop_request: bool,
 	/// The next request that destroys something is lost before it arrives.
@@ -67,6 +69,11 @@ impl Kite {
 		for call in body["methodCalls"].as_array().unwrap() {
 			let (name, args, id) = (call[0].as_str().unwrap(), &call[1], call[2].as_str().unwrap());
 			let args = resolve_references(args, &responses);
+			if name == "Email/query" && self.fail_query > 0 {
+				self.fail_query -= 1;
+				responses.push(json!(["error", { "type": "serverFail" }, id]));
+				continue;
+			}
 			let answer = match name {
 				"Email/query" => {
 					let wanted = args["filter"]["header"][1].as_str().unwrap();
@@ -440,6 +447,31 @@ fn a_lost_answer_never_leaves_two_copies() {
 	assert_eq!(copies.len(), 1, "one copy, never two");
 	assert_eq!(copies[0].id, "srv-2");
 	assert_eq!(world.drafts.get(&draft.id).unwrap().unwrap().server_id.as_deref(), Some("srv-2"));
+}
+
+/// A save whose lookup failed while its create went through asks the lookup again on its own: the copy a lost
+/// answer left is still found and destroyed.
+#[test]
+fn a_failed_lookup_is_asked_again() {
+	let mut world = World::new("lookup-again", true);
+	let draft = new_draft(&world);
+	world.type_text(&draft, "First");
+	world.now += save_after();
+	world.kite.lock().unwrap().lose_answer = true;
+	assert!(world.step().is_err());
+	assert_eq!(world.copies().len(), 1, "made on Kite, answer lost");
+	world.kite.lock().unwrap().fail_query = 1;
+	world.settle();
+	assert_eq!(world.copies().iter().map(|copy| copy.id.as_str()).collect::<Vec<_>>(), ["srv-2"], "one copy");
+	let queries = world
+		.kite
+		.lock()
+		.unwrap()
+		.requests
+		.iter()
+		.filter(|request| request["methodCalls"].as_array().unwrap().iter().all(|call| call[0] == "Email/query"))
+		.count();
+	assert_eq!(queries, 1, "the lookup asked on its own once");
 }
 
 /// On a Kite that does not keep a draft's Message-ID, the copy saved last is destroyed by its id.
@@ -822,6 +854,34 @@ fn a_change_while_saving_is_saved_next() {
 	world.settle();
 	assert_eq!(world.copies()[0].email["bodyValues"]["text"]["value"], "Two");
 	assert!(!world.drafts.get(&draft.id).unwrap().unwrap().unsaved());
+}
+
+#[test]
+fn only_a_refused_address_is_a_refused_from() {
+	let refused = |error: Value| answer_of("Email/set", json!({ "notCreated": { "d": error } }));
+	assert!(from_refused(&[refused(json!({
+		"type": "forbidden", "description": "Sender address does not match the selected mailbox"
+	}))]));
+	assert!(from_refused(&[refused(json!({
+		"type": "forbidden",
+		"description": "Sending as a connected account works only from Kite's composer. Open the draft there, or choose another From."
+	}))]));
+	assert!(
+		!from_refused(&[refused(json!({
+			"type": "forbidden", "description": "You do not have permission to send from this mailbox"
+		}))]),
+		"another From would not help"
+	);
+	assert!(!from_refused(&[refused(json!({ "type": "forbidden" }))]), "nothing says it was the address");
+	assert!(!from_refused(&[refused(json!({ "type": "invalidProperties", "description": "Bad address" }))]));
+	assert!(
+		!from_refused(&[Answer { name: "error".into(), args: json!({ "type": "forbidden" }), id: "s".into() }]),
+		"a method error is about the app, not the From"
+	);
+}
+
+fn answer_of(name: &str, args: Value) -> Answer {
+	Answer { name: name.into(), args, id: "s".into() }
 }
 
 #[test]

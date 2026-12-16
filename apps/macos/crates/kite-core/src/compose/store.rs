@@ -660,6 +660,14 @@ mod tests {
 		let kept = store.get(&written_draft.id).unwrap().expect("kept");
 		assert!(!kept.open);
 		assert_eq!(store.open_drafts().unwrap(), Vec::<Draft>::new());
+		// Untouched, but taking over a message of Kite's Drafts: kept, so that message is never destroyed by it.
+		let taking_over = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&taking_over, Some("msg-old")).unwrap();
+		store.close(&taking_over.id, 3).unwrap();
+		let kept = store.get(&taking_over.id).unwrap().expect("kept");
+		assert!(!kept.open);
+		assert_eq!(store.discarded(&taking_over.id).unwrap(), None, "not deleted");
+		assert_eq!(store.replaces(&taking_over.id).unwrap().as_deref(), Some("msg-old"));
 	}
 
 	#[test]

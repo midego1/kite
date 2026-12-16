@@ -286,7 +286,7 @@ fn run(store: &DraftStore, client: &JmapClient, context: &DomainContext<'_>, act
 		Saved::Refused(reason) if draft.sending == Sending::Waiting => {
 			send_failed(store, context, action, id, &reason)?;
 		}
-		Saved::Refused(_) if refusal_type(&answers) == Some("forbidden") && own_from(store, context, &draft)? => {
+		Saved::Refused(_) if from_refused(&answers) && own_from(store, context, &draft)? => {
 			// Saved again at once, from the mailbox's own address.
 			context.outbox.postpone(&[action], "", context.now, 0)?;
 		}
@@ -406,11 +406,16 @@ fn send_failed(
 	Ok(())
 }
 
-/// The type of the SetError (or method error) a save was refused with.
-pub fn refusal_type(answers: &[Answer]) -> Option<&str> {
-	let set = answers.iter().find(|answer| answer.id == "s")?;
-	let error = if set.name == "error" { &set.args } else { set.args.pointer("/notCreated/d")? };
-	error.get("type").and_then(Value::as_str)
+/// Kite refused the draft's From itself: a `forbidden` SetError whose description is about the address (Kite's
+/// "Sender address does not match the selected mailbox", or a connected account's "choose another From"). A method
+/// error (a scope this app lacks) and a refusal of the mailbox itself (no permission to send from it) are not: another
+/// From would not help.
+pub fn from_refused(answers: &[Answer]) -> bool {
+	let Some(set) = answers.iter().find(|answer| answer.id == "s" && answer.name != "error") else { return false };
+	let Some(error) = set.args.pointer("/notCreated/d") else { return false };
+	let description = error.get("description").and_then(Value::as_str).unwrap_or_default();
+	error.get("type").and_then(Value::as_str) == Some("forbidden")
+		&& (description.contains("address") || description.contains("From"))
 }
 
 /// Kite refused the draft as `forbidden`: when its From is not the mailbox's own address (a reply goes from the

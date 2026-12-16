@@ -3,9 +3,10 @@
 //! spikes' synthetic mail. `--account` seeds a listed account's cache in the app's data folder instead
 //! (`KITE_DATA_DIR`, which must be set): what the launch benchmark (scripts/bench.sh) opens, so it measures the first
 //! rows from the cache as a returning person sees them. Either way the database also gets the benchmark's calendar
-//! (5,000 events, 500 series, around today: `kite_bench::calendar`).
+//! (5,000 events, 500 series, around today: `kite_bench::calendar`) and Drive (10,000 items in one folder:
+//! `kite_bench::drive`; for an account, with one file downloaded to its cache for Quick Look).
 
-use kite_bench::{calendar, generator};
+use kite_bench::{calendar, drive, generator};
 use kite_core::account::{AccountRecord, save_accounts};
 use kite_core::{paths, store};
 
@@ -44,6 +45,7 @@ fn main() {
 		println!("rust messages={messages} threads={threads} fnv={hash:x}");
 		return;
 	}
+	let mut drive_cache = None;
 	let path = if account {
 		if std::env::var_os("KITE_DATA_DIR").is_none() {
 			eprintln!("--account writes into the app's data folder: set KITE_DATA_DIR to a scratch folder");
@@ -53,6 +55,10 @@ fn main() {
 		if let Err(error) = save_accounts(std::slice::from_ref(&record)) {
 			eprintln!("Could not write the account list: {error}");
 			std::process::exit(1);
+		}
+		drive_cache = paths::drive_cache(&record.id);
+		if let Some(cache) = &drive_cache {
+			let _ = std::fs::remove_dir_all(cache);
 		}
 		record.database()
 	} else {
@@ -89,6 +95,13 @@ fn main() {
 		Ok(events) => println!("Calendar: {events} events ({} series)", calendar::SERIES),
 		Err(error) => {
 			eprintln!("Seeding the calendar failed: {error}");
+			std::process::exit(1);
+		}
+	}
+	match drive::seed(&store.conn, now_ms, drive_cache.as_deref()) {
+		Ok(items) => println!("Drive: {items} items ({} in {})", drive::FOLDER_ITEMS, drive::FOLDER_NAME),
+		Err(error) => {
+			eprintln!("Seeding Drive failed: {error}");
 			std::process::exit(1);
 		}
 	}

@@ -62,10 +62,20 @@ pub enum Metric {
 	/// Headless: a change saved on the server reaching the screen: the realtime word to the change log read, written
 	/// and the period read and laid out again (the network is in-process; its time on a real link is not in it).
 	CalendarRemoteChange,
+	/// ⌘3, `g f` or a click to the frame with Drive's place drawn (PLAN.md 7.6).
+	DriveOpen,
+	/// `⌘↓`, a double click or `⌘↑` to the frame with the folder's rows drawn from the cache.
+	DriveFolder,
+	/// A click on a column (or its command) to the frame with the folder sorted again.
+	DriveSortFrame,
+	/// Headless: a folder of 10,000 items sorted by a column (the sort alone).
+	DriveSort,
+	/// Space to the Quick Look panel on screen, for a file already downloaded.
+	DriveQuickLook,
 }
 
 impl Metric {
-	pub const ALL: [Metric; 21] = [
+	pub const ALL: [Metric; 26] = [
 		Metric::LaunchFirstFrame,
 		Metric::LaunchFirstRows,
 		Metric::ThreadOpenData,
@@ -87,6 +97,11 @@ impl Metric {
 		Metric::CalendarWrite,
 		Metric::CalendarEditorOpen,
 		Metric::CalendarRemoteChange,
+		Metric::DriveOpen,
+		Metric::DriveFolder,
+		Metric::DriveSortFrame,
+		Metric::DriveSort,
+		Metric::DriveQuickLook,
 	];
 
 	pub fn name(self) -> &'static str {
@@ -112,6 +127,11 @@ impl Metric {
 			Metric::CalendarWrite => "calendar_write",
 			Metric::CalendarEditorOpen => "calendar_editor_open",
 			Metric::CalendarRemoteChange => "calendar_remote_change",
+			Metric::DriveOpen => "drive_open",
+			Metric::DriveFolder => "drive_folder",
+			Metric::DriveSortFrame => "drive_sort_frame",
+			Metric::DriveSort => "drive_sort",
+			Metric::DriveQuickLook => "drive_quick_look",
 		}
 	}
 
@@ -142,6 +162,10 @@ impl Metric {
 			Metric::CalendarWrite => Some(8.3),
 			Metric::CalendarEditorOpen => Some(50.0),
 			Metric::CalendarRemoteChange => Some(2000.0),
+			Metric::DriveOpen | Metric::DriveQuickLook => Some(100.0),
+			Metric::DriveFolder => Some(50.0),
+			Metric::DriveSortFrame => Some(16.0),
+			Metric::DriveSort => Some(5.0),
 			Metric::DbOpen | Metric::ScrollFps | Metric::ScrollHitchPercent => None,
 		}
 	}
@@ -165,7 +189,11 @@ impl Metric {
 				| Metric::CalendarOpen
 				| Metric::CalendarPeriod
 				| Metric::CalendarWrite
-				| Metric::CalendarEditorOpen,
+				| Metric::CalendarEditorOpen
+				| Metric::DriveOpen
+				| Metric::DriveFolder
+				| Metric::DriveSortFrame
+				| Metric::DriveQuickLook,
 				Some("vm"),
 			) => None,
 			_ => self.budget_ms(),

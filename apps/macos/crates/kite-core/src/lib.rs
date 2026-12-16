@@ -12,6 +12,7 @@ pub mod account;
 pub mod calendar;
 pub mod dates;
 pub mod demo;
+pub mod drive;
 pub mod example;
 pub mod html;
 pub mod http;

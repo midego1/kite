@@ -16,6 +16,7 @@ use gpui::{
 use kite_core::models::{Folder, ListKind};
 
 use crate::calendar_view::{self, CalendarView};
+use crate::drive_view::{self, DriveView};
 
 /// The menu a command is listed in, in the menu bar's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,12 +25,13 @@ pub enum MenuGroup {
 	View,
 	Mailbox,
 	Calendar,
+	Drive,
 	Window,
 }
 
 impl MenuGroup {
-	const ALL: [MenuGroup; 5] =
-		[MenuGroup::App, MenuGroup::View, MenuGroup::Mailbox, MenuGroup::Calendar, MenuGroup::Window];
+	const ALL: [MenuGroup; 6] =
+		[MenuGroup::App, MenuGroup::View, MenuGroup::Mailbox, MenuGroup::Calendar, MenuGroup::Drive, MenuGroup::Window];
 
 	fn title(self) -> &'static str {
 		match self {
@@ -37,6 +39,7 @@ impl MenuGroup {
 			MenuGroup::View => "View",
 			MenuGroup::Mailbox => "Mailbox",
 			MenuGroup::Calendar => "Calendar",
+			MenuGroup::Drive => "Drive",
 			MenuGroup::Window => "Window",
 		}
 	}
@@ -192,6 +195,34 @@ fn calendar(cx: &mut App, f: fn(&mut CalendarView, &mut Window, &mut Context<Cal
 	crate::calendar_view::with_calendar(cx, f);
 }
 
+fn drive_available(cx: &App) -> bool {
+	crate::shell::module_available(cx, kite_core::drive::NAME)
+}
+
+/// Drive is on screen.
+fn drive_shown(cx: &App) -> bool {
+	drive_view::state(cx).is_some() && crate::shell::shows(cx, crate::shell::Section::Module(kite_core::drive::NAME))
+}
+
+/// Drive lists something to choose.
+fn drive_has_rows(cx: &App) -> bool {
+	drive_shown(cx) && drive_view::state(cx).is_some_and(|state| state.rows > 0)
+}
+
+/// Drive has an item chosen.
+fn drive_chosen(cx: &App) -> bool {
+	drive_shown(cx) && drive_view::state(cx).is_some_and(|state| state.chosen)
+}
+
+/// Drive has a file chosen.
+fn drive_file(cx: &App) -> bool {
+	drive_shown(cx) && drive_view::state(cx).is_some_and(|state| state.file)
+}
+
+fn drive(cx: &mut App, f: fn(&mut DriveView, &mut Window, &mut Context<DriveView>)) {
+	drive_view::with_drive(cx, f);
+}
+
 commands! {
 	About {
 		id: "app.about",
@@ -262,6 +293,16 @@ commands! {
 		os_action: None,
 		enabled: calendar_available,
 		perform: |cx| with_shell(cx, |shell, window, cx| shell.show_module(kite_core::calendar::NAME, window, cx)),
+	},
+	OpenDrive {
+		id: "drive.open",
+		name: "Open Drive",
+		key: Some("cmd-3"),
+		also: &["g f"],
+		menu: Some(MenuGroup::View),
+		os_action: None,
+		enabled: drive_available,
+		perform: |cx| with_shell(cx, |shell, window, cx| shell.show_module(kite_core::drive::NAME, window, cx)),
 	},
 	SearchMail {
 		id: "mail.search",
@@ -587,6 +628,204 @@ commands! {
 		enabled: calendar_idle,
 		perform: |cx| calendar(cx, CalendarView::toggle_reminders),
 	},
+	DriveMine {
+		id: "drive.my_drive",
+		name: "My Drive",
+		key: Some("cmd-shift-i"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::show_mine),
+	},
+	DriveRecent {
+		id: "drive.recent",
+		name: "Recent",
+		key: Some("cmd-shift-f"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::show_recent),
+	},
+	DriveShared {
+		id: "drive.shared",
+		name: "Shared with Me",
+		key: Some("cmd-shift-s"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::show_shared),
+	},
+	DriveTrash {
+		id: "drive.trash",
+		name: "Trash",
+		key: None,
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::show_trash),
+	},
+	DriveNext {
+		id: "drive.next",
+		name: "Next Item",
+		key: Some("down"),
+		also: &["j"],
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_has_rows,
+		perform: |cx| drive(cx, DriveView::next),
+	},
+	DrivePrevious {
+		id: "drive.previous",
+		name: "Previous Item",
+		key: Some("up"),
+		also: &["k"],
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_has_rows,
+		perform: |cx| drive(cx, DriveView::previous),
+	},
+	DriveOpenItem {
+		id: "drive.open_item",
+		name: "Open",
+		key: Some("cmd-down"),
+		also: &["cmd-o"],
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_chosen,
+		perform: |cx| drive(cx, DriveView::open_chosen),
+	},
+	DriveUp {
+		id: "drive.up",
+		name: "Enclosing Folder",
+		key: Some("cmd-up"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_shown(cx) && drive_view::state(cx).is_some_and(|state| state.in_folder),
+		perform: |cx| drive(cx, DriveView::go_up),
+	},
+	DriveQuickLook {
+		id: "drive.quick_look",
+		name: "Quick Look",
+		key: Some("space"),
+		also: &["cmd-y"],
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_file(cx) || drive_view::state(cx).is_some_and(|state| state.quick_look),
+		perform: |cx| drive(cx, DriveView::quick_look),
+	},
+	DriveClose {
+		id: "drive.close",
+		name: "Close Quick Look or Search",
+		key: Some("escape"),
+		context: drive_view::CONTEXT,
+		menu: None,
+		os_action: None,
+		enabled: |cx| {
+			drive_shown(cx)
+				&& drive_view::state(cx).is_some_and(|state| state.quick_look || state.searching || state.chosen)
+		},
+		perform: |cx| drive(cx, DriveView::close),
+	},
+	DriveSearch {
+		id: "drive.search",
+		name: "Search in Drive",
+		key: Some("/"),
+		also: &["cmd-f"],
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::focus_search),
+	},
+	DriveSortName {
+		id: "drive.sort_name",
+		name: "Sort by Name",
+		key: Some("ctrl-alt-cmd-1"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::sort_name),
+	},
+	DriveSortOwner {
+		id: "drive.sort_owner",
+		name: "Sort by Owner",
+		key: Some("ctrl-alt-cmd-2"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::sort_owner),
+	},
+	DriveSortModified {
+		id: "drive.sort_modified",
+		name: "Sort by Date Modified",
+		key: Some("ctrl-alt-cmd-3"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::sort_modified),
+	},
+	DriveSortSize {
+		id: "drive.sort_size",
+		name: "Sort by Size",
+		key: Some("ctrl-alt-cmd-4"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::sort_size),
+	},
+	DriveDownloadTo {
+		id: "drive.download_to",
+		name: "Download To…",
+		key: Some("alt-cmd-s"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_file,
+		perform: |cx| drive(cx, DriveView::download_to),
+	},
+	DriveShowInFinder {
+		id: "drive.show_in_finder",
+		name: "Show in Finder",
+		key: Some("alt-cmd-r"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: |cx| drive_file(cx) && drive_view::state(cx).is_some_and(|state| state.cached),
+		perform: |cx| drive(cx, DriveView::show_in_finder),
+	},
+	DriveOpenInBrowser {
+		id: "drive.open_in_browser",
+		name: "Open in Browser",
+		key: None,
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::open_in_browser),
+	},
+	DriveRefresh {
+		id: "drive.refresh",
+		name: "Check for Changes",
+		key: Some("cmd-r"),
+		context: drive_view::CONTEXT,
+		menu: Some(MenuGroup::Drive),
+		os_action: None,
+		enabled: drive_shown,
+		perform: |cx| drive(cx, DriveView::refresh),
+	},
 	SignOut {
 		id: "account.sign_out",
 		name: "Sign Out",
@@ -870,6 +1109,24 @@ mod tests {
 		let today = find("calendar.today").expect("today");
 		assert!(applies_in(today, &calendar) && !applies_in(today, &mail));
 		assert_eq!(find("calendar.previous").expect("previous").keys().collect::<Vec<_>>(), ["k", "left"]);
+		// Drive's keys apply in it alone, as in Finder; ⌘3 and `g f` everywhere but a field.
+		let drive = stack(&["Kite", crate::drive_view::CONTEXT]);
+		let drive_field = stack(&["Kite", crate::drive_view::CONTEXT, crate::text_field::CONTEXT]);
+		assert_eq!(keys("space", &drive).0, 1, "Space is Quick Look");
+		assert_eq!(keys("space", &drive_field).0, 0, "and types in the search field");
+		assert_eq!(keys("space", &mail).0, 0);
+		assert_eq!(keys("cmd-down", &drive).0, 1);
+		assert_eq!(keys("cmd-up", &drive).0, 1);
+		assert_eq!(keys("cmd-up", &calendar).0, 0);
+		assert_eq!(keys("g f", &mail).0, 1);
+		assert_eq!(keys("g f", &calendar).0, 1);
+		assert_eq!(keys("g f", &drive).0, 1);
+		assert_eq!(keys("g f", &drive_field).0, 0);
+		assert_eq!(keys("cmd-3", &calendar_field).0, 1);
+		assert_eq!(keys("cmd-r", &drive).0, 1, "⌘R checks Drive there");
+		assert_eq!(keys("j", &drive).0, 1);
+		let quick_look = find("drive.quick_look").expect("Quick Look");
+		assert!(applies_in(quick_look, &drive) && !applies_in(quick_look, &calendar));
 	}
 
 	#[test]

@@ -1,5 +1,5 @@
 //! The modules beside mail (PLAN.md 7.7: Agenda and Drive): how one joins the app without changing the shell. The
-//! Agenda (`calendar_view.rs`) is the first.
+//! Agenda (`calendar_view.rs`) and Drive (`drive_view.rs`).
 //!
 //! A module declares itself once in [`MODULES`]:
 //! - the rail lists it in the fixed module group under the mail folders, with its `count` (read from the account's
@@ -33,6 +33,9 @@ use kite_core::account::{AccountRecord, Credentials};
 use kite_core::store::Store;
 use kite_core::sync::{DomainSync, SyncCommand};
 
+/// Makes a module's sync task for the account with this id.
+pub type MakeSync = fn(&str) -> Box<dyn DomainSync>;
+
 /// One module.
 pub struct Module {
 	/// Stable (`calendar`, `drive`): the section's id, its sync task's name, its outbox kinds' prefix, its view's key
@@ -45,7 +48,7 @@ pub struct Module {
 	/// Builds its view the first time it is chosen.
 	pub open: fn(&ModuleHost, &mut Window, &mut App) -> AnyView,
 	/// Its sync, run on the account's engine.
-	pub sync: Option<fn() -> Box<dyn DomainSync>>,
+	pub sync: Option<MakeSync>,
 	/// The rail's count, read from the account's cache off the UI thread (None: no count, or not readable yet).
 	pub count: Option<fn(&Store) -> Option<i64>>,
 	/// Whether this run registers it at all (the example asks for an explicit flag).
@@ -102,7 +105,7 @@ const CALENDAR: Module = Module {
 	title: "Calendar",
 	capability: Some(kite_core::calendar::sync::CAPABILITY),
 	open: crate::calendar_view::open,
-	sync: Some(|| Box::new(kite_core::calendar::sync::CalendarSync::default())),
+	sync: Some(|_| Box::new(kite_core::calendar::sync::CalendarSync::default())),
 	count: Some(|store| {
 		let now = kite_core::dates::now() * 1000;
 		kite_core::calendar::store::left_today(&store.conn, kite_core::calendar::Zone::system(), now).ok()
@@ -111,15 +114,29 @@ const CALENDAR: Module = Module {
 	background: Some(crate::calendar_reminders::run),
 };
 
+/// Drive (PLAN.md 7, D1: reading): listed while the account's app session names it in `urn:kite:app` (`drive:read`
+/// granted and the module on for the person). No count: Drive has nothing waiting.
+const DRIVE: Module = Module {
+	id: kite_core::drive::NAME,
+	title: "Drive",
+	capability: Some(kite_core::drive::CAPABILITY),
+	open: crate::drive_view::open,
+	sync: Some(|account| Box::new(kite_core::drive::sync::DriveSync::new(kite_core::paths::drive_cache(account)))),
+	count: None,
+	registered: || true,
+	background: None,
+};
+
 #[cfg(debug_assertions)]
 pub static MODULES: &[Module] = &[
 	CALENDAR,
+	DRIVE,
 	Module {
 		id: kite_core::example::NAME,
 		title: "Voorbeeld",
 		capability: None,
 		open: crate::example_view::open,
-		sync: Some(|| Box::new(kite_core::example::ExampleSync)),
+		sync: Some(|_| Box::new(kite_core::example::ExampleSync)),
 		count: Some(|store| kite_core::example::count(&store.conn).ok()),
 		registered: || std::env::var("KITE_EXAMPLE_MODULE").as_deref() == Ok("1"),
 		background: None,
@@ -127,7 +144,7 @@ pub static MODULES: &[Module] = &[
 ];
 
 #[cfg(not(debug_assertions))]
-pub static MODULES: &[Module] = &[CALENDAR];
+pub static MODULES: &[Module] = &[CALENDAR, DRIVE];
 
 /// The modules this run registers.
 pub fn registered() -> impl Iterator<Item = &'static Module> {
@@ -149,10 +166,11 @@ pub fn find(id: &str) -> Option<&'static Module> {
 	registered().find(|module| module.id == id)
 }
 
-/// Every module's sync task for a new engine. A task checks the session's capabilities itself
-/// (`context.client.session.capabilities`), since the engine starts before the first session is read.
-pub fn domain_syncs() -> Vec<Box<dyn DomainSync>> {
-	registered().filter_map(|module| module.sync.map(|make| make())).collect()
+/// Every module's sync task for a new engine of the account `account` (its id). A task checks the session's
+/// capabilities itself (`context.client.session.capabilities`), since the engine starts before the first session is
+/// read.
+pub fn domain_syncs(account: &str) -> Vec<Box<dyn DomainSync>> {
+	registered().filter_map(|module| module.sync.map(|make| make(account))).collect()
 }
 
 /// Every module's work of its own for an account that starts running, kept until it stops.

@@ -104,5 +104,5 @@ rm -rf "$FRAMEWORK/XPCServices" "$FRAMEWORK/Versions/B/XPCServices" "$FRAMEWORK/
 	"$FRAMEWORK/Versions/B/Modules"
 cp "$SPARKLE_DIR/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 
-scripts/sign.sh -
+KITE_APP="$APP" scripts/sign.sh -
 echo "Built $APP ($VERSION, build $BUILD_NUMBER, $CHANNEL, $(du -sh "$APP" | cut -f1))"

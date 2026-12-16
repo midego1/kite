@@ -187,16 +187,27 @@ front of the custom domain honours by default; no cache rule is needed.
 
 ## When something leaks or expires
 
-- **The certificate or its password:** revoke the certificate at developer.apple.com → Certificates, make a new one
-  (step 2) and set both secrets again. Apps already notarised stay valid.
+- **The certificate (the `.p12` file, or the secret holding it):** treat its private key as stolen. A Developer ID
+  certificate cannot be revoked from the Certificates page: ask Apple to revoke it through Apple Developer Support
+  (developer.apple.com/contact), naming the certificate ("Developer ID Application: … (TEAMID)" and its serial number,
+  shown in Keychain Access → Get Info) and when it leaked. Then make a new certificate (step 2) and set both secrets
+  again. Once Apple revokes it, assume every release signed with it no longer installs or opens, notarised or not:
+  release the current version again with the new certificate (a new tag, step "Making a release"), replace the
+  downloads that pointed at the old one, and tell the people who use Kite to download it again. Where you can,
+  publish that release as an update before the revocation takes effect, so installed apps update while they still
+  open.
+- **Only the `.p12` password:** without the file it opens nothing. Export the certificate again with a new password
+  (step 2) and set both secrets.
 - **The API key:** revoke it in App Store Connect and make a new one (step 3).
 - **The R2 token:** roll or delete it in R2 → Manage API tokens and set the two secrets again (step 6). It can only
   write the update bucket.
 - **The Sparkle private key:** whoever holds it can sign an update the apps accept, but must also serve it from the
-  feed's address, so first make sure the bucket and the domain are yours alone (roll the R2 token). Then make a new
-  key (step 5), put its public key in the `Info.plist`, and publish one last update signed with the old key: Sparkle
-  2 accepts an update whose new public key differs as long as the update is signed by the old one and by Apple's
-  Developer ID, so the apps move to the new key with it. Never publish the private key's file, even briefly.
+  feed's address and sign it with your Developer ID, so first make sure the bucket and the domain are yours alone
+  (roll the R2 token). Moving the apps to a new key takes one update that carries the new public key and is signed
+  the way the installed apps still accept; Sparkle's documentation on changing keys, for the release in
+  `sparkle-version.sh`, says which signatures that update needs. `publish-update.sh` does not do it: it signs only
+  with the key the app it publishes carries, so that one update is signed and added to the feed by hand with
+  `sign_update` and `scripts/appcast.mjs`. Never publish the private key's file, even briefly.
 - A Developer ID certificate lasts five years. The release job fails at signing once it has expired, with codesign
   naming the certificate.
 

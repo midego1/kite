@@ -29,7 +29,7 @@
 //!
 //! The view adds and steers transfers with [`Uploader`] and reads [`Uploader::snapshot`] when told it changed.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -262,6 +262,25 @@ pub fn clear_finished(db: &Connection, before: Option<i64>) -> rusqlite::Result<
 	Ok(())
 }
 
+/// Failed and cancelled transfers that ended before `before` (None: all) and may still hold an upload open on the
+/// server (its reserved space and one of the owner's 20 upload slots, for three days): what clearing them ends.
+fn left_open(db: &Connection, before: Option<i64>) -> rusqlite::Result<Vec<Transfer>> {
+	let mut statement = db.prepare_cached(&format!(
+		"SELECT {COLUMNS} FROM drive_transfer
+		 WHERE status IN ('failed', 'cancelled') AND upload_id IS NOT NULL AND updated_at < ?1 ORDER BY id"
+	))?;
+	statement.query_map(params![before.unwrap_or(i64::MAX)], row_of)?.collect()
+}
+
+/// The server let go of a transfer's upload: the row no longer names it.
+fn forget_upload_id(db: &Connection, id: i64, upload: &str) -> rusqlite::Result<()> {
+	db.execute(
+		"UPDATE drive_transfer SET upload_id = NULL, mode = NULL, done_parts = '[]' WHERE id = ?1 AND upload_id = ?2",
+		params![id, upload],
+	)?;
+	Ok(())
+}
+
 /// Forgets every transfer (Drive left this sign-in). Call it inside a transaction.
 pub fn clear(db: &Connection) -> rusqlite::Result<()> {
 	db.execute_batch("DELETE FROM drive_transfer; DELETE FROM drive_upload_folder;")
@@ -371,6 +390,8 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 		created_at: now,
 		updated_at: now,
 	};
+	// The batch's folder paths, so two folders whose names become the same safe name stay two folders.
+	let mut folders = HashSet::new();
 	// (source, its folder in the batch)
 	let mut queue: VecDeque<(PathBuf, String)> = paths.iter().map(|path| (path.clone(), String::new())).collect();
 	while let Some((path, folder)) = queue.pop_front() {
@@ -384,7 +405,13 @@ pub fn plan(paths: &[PathBuf], parent: Option<&str>, batch: &str, now: i64) -> R
 		if meta.is_file() {
 			rows.push(blank(Kind::File, &path, &folder, name, meta.len() as i64, fingerprint(&meta)));
 		} else if meta.is_dir() {
-			let row = blank(Kind::Folder, &path, &folder, name, 0, String::new());
+			let mut unique = name.clone();
+			let mut number = 2;
+			while !folders.insert(format!("{folder}/{unique}").to_lowercase()) {
+				unique = format!("{name} {number}");
+				number += 1;
+			}
+			let row = blank(Kind::Folder, &path, &folder, unique, 0, String::new());
 			let inside = row.path();
 			rows.push(row);
 			let mut entries: Vec<PathBuf> = std::fs::read_dir(&path)
@@ -535,9 +562,10 @@ fn publish(shared: &Shared, db: &Connection, offline: Option<bool>) {
 pub struct Uploader {
 	commands: Sender<Command>,
 	shared: Arc<Shared>,
-	/// The controls' own connection to the account's cache.
-	db: Mutex<Connection>,
-	thread: Option<std::thread::JoinHandle<()>>,
+	/// The controls' own connection to the account's cache, closed (None) once stopped: a control used after that
+	/// (another holder of the uploader, a task still under way at sign-out) writes nothing to the account's folder.
+	db: Mutex<Option<Connection>>,
+	thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Uploader {
@@ -569,12 +597,16 @@ impl Uploader {
 		};
 		let thread =
 			std::thread::Builder::new().name("kite-drive-uploads".into()).spawn(move || engine.run(receiver))?;
-		Ok(Uploader { commands, shared, db: Mutex::new(controls.conn), thread: Some(thread) })
+		Ok(Uploader { commands, shared, db: Mutex::new(Some(controls.conn)), thread: Mutex::new(Some(thread)) })
 	}
 
 	/// Adds transfers ([`plan`]) and returns their ids once they are stored.
 	pub fn add(&self, rows: Vec<Transfer>) -> Result<Vec<i64>, String> {
-		let ids = add(&self.db.lock().unwrap(), &rows).map_err(|error| error.to_string())?;
+		let ids = {
+			let db = self.db.lock().unwrap();
+			let db = db.as_ref().ok_or_else(|| "Uploads stopped.".to_string())?;
+			add(db, &rows).map_err(|error| error.to_string())?
+		};
 		self.refresh();
 		let _ = self.commands.send(Command::Changed);
 		Ok(ids)
@@ -610,8 +642,19 @@ impl Uploader {
 		}
 	}
 
+	/// Forgets the finished transfers; a failed or cancelled one whose upload may still be open on the server has it
+	/// ended there too.
 	pub fn clear_finished(&self) {
-		let _ = clear_finished(&self.db.lock().unwrap(), None);
+		let open = {
+			let db = self.db.lock().unwrap();
+			let Some(db) = db.as_ref() else { return };
+			let open = left_open(db, None).unwrap_or_default();
+			let _ = clear_finished(db, None);
+			open
+		};
+		for row in open {
+			let _ = self.commands.send(Command::Abort(Box::new(row)));
+		}
 		self.refresh();
 	}
 
@@ -624,14 +667,14 @@ impl Uploader {
 			return None;
 		}
 		let db = self.db.lock().unwrap();
-		let mut row = transfer(&db, id).ok().flatten()?;
+		let mut row = transfer(db.as_ref()?, id).ok().flatten()?;
 		if !from.contains(&row.status) {
 			return None;
 		}
 		row.status = to;
 		row.error = None;
 		row.updated_at = now_ms();
-		save(&db, &row).ok()?;
+		save(db.as_ref()?, &row).ok()?;
 		drop((current, db));
 		self.refresh();
 		Some(row)
@@ -639,7 +682,9 @@ impl Uploader {
 
 	/// Shows the table as it is now (a control changed it).
 	fn refresh(&self) {
-		publish(&self.shared, &self.db.lock().unwrap(), None);
+		if let Some(db) = &*self.db.lock().unwrap() {
+			publish(&self.shared, db, None);
+		}
 	}
 
 	/// The network is back (or the Mac woke): what waits for it is tried now.
@@ -665,13 +710,21 @@ impl Uploader {
 	}
 
 	/// Stops the transfer under way when it is this one (true); the engine records how it ended.
-	/// Stops the thread and waits for it.
-	pub fn stop(mut self) {
-		let thread = self.thread.take();
-		drop(self);
+	/// Stops the thread and waits for it, whoever else still holds the uploader: its controls write nothing after.
+	pub fn stop(&self) {
+		self.db.lock().unwrap().take();
+		self.signal_stop();
+		let thread = self.thread.lock().unwrap().take();
 		if let Some(thread) = thread {
 			let _ = thread.join();
 		}
+	}
+
+	fn signal_stop(&self) {
+		if let Some((_, flag)) = &*self.shared.current.lock().unwrap() {
+			flag.store(STOP, Ordering::Relaxed);
+		}
+		let _ = self.commands.send(Command::Stop);
 	}
 
 	fn halt(&self, id: i64, how: u8) -> bool {
@@ -690,10 +743,7 @@ impl Drop for Uploader {
 	/// for (a request under way can take a while to give up, and this runs on the UI thread at sign-out); what it
 	/// writes after is what the next start would read anyway. [`Uploader::stop`] waits.
 	fn drop(&mut self) {
-		if let Some((_, flag)) = &*self.shared.current.lock().unwrap() {
-			flag.store(STOP, Ordering::Relaxed);
-		}
-		let _ = self.commands.send(Command::Stop);
+		self.signal_stop();
 	}
 }
 
@@ -723,6 +773,16 @@ impl Outcome {
 			ApiError::Refused { status: 429, .. } => Outcome::Later { offline: false, why: "too many uploads".into() },
 			other => Outcome::Failed(other.text()),
 		}
+	}
+}
+
+/// Whether the file on the Mac is still the one added (its fingerprint, the modification time and size), else the
+/// failure to record (`when` says when it changed).
+fn source_unchanged(row: &Transfer, when: &str) -> Result<(), Outcome> {
+	match std::fs::metadata(&row.source) {
+		Ok(meta) if fingerprint(&meta) == row.fingerprint => Ok(()),
+		Ok(_) => Err(Outcome::Failed(format!("The file changed on this Mac {when}. Add it again."))),
+		Err(_) => Err(Outcome::Failed("The file is no longer on this Mac.".into())),
 	}
 }
 
@@ -759,7 +819,11 @@ fn now_ms() -> i64 {
 
 impl Engine {
 	fn run(mut self, commands: Receiver<Command>) {
-		let _ = clear_finished(&self.db, Some(now_ms() - KEEP_FINISHED_MS));
+		let before = now_ms() - KEEP_FINISHED_MS;
+		for row in left_open(&self.db, Some(before)).unwrap_or_default() {
+			self.abort(&row);
+		}
+		let _ = clear_finished(&self.db, Some(before));
 		self.publish(None);
 		loop {
 			// What was asked meanwhile comes first.
@@ -833,14 +897,17 @@ impl Engine {
 		self.publish(None);
 	}
 
-	/// Ends a cancelled transfer's upload on the server, so its reserved space is free again (best effort: an upload
-	/// left open ends by itself after three days).
+	/// Ends a cancelled or failed transfer's upload on the server, so its reserved space and its upload slot are free
+	/// again, and forgets it in the row once the server let it go (an upload it never heard of counts). Best effort:
+	/// one that could not be ended now is tried again when the row is cleared, and ends by itself after three days.
 	fn abort(&self, row: &Transfer) {
-		if let Some(upload) = &row.upload_id {
-			let path = format!("/api/drive/uploads/{}", encode(upload));
-			if let Err(error) = self.api.call(Method::Delete, &path, None) {
-				eprintln!("kite-drive: cancelling upload {upload} on the server: {error}");
+		let Some(upload) = &row.upload_id else { return };
+		let path = format!("/api/drive/uploads/{}", encode(upload));
+		match self.api.call(Method::Delete, &path, None) {
+			Ok(_) | Err(ApiError::Gone(_)) => {
+				let _ = forget_upload_id(&self.db, row.id, upload);
 			}
+			Err(error) => eprintln!("kite-drive: ending upload {upload} on the server: {error}"),
 		}
 	}
 
@@ -890,11 +957,14 @@ impl Engine {
 				row.status = Status::Failed;
 				row.error = Some("Kite kept losing the upload. Try again.".into());
 				let _ = save(&self.db, &row);
+				self.abort(&row);
 			}
 			Outcome::Failed(why) => {
+				// Nothing more goes into its upload (trying again opens a new one), so the server lets it go now.
 				row.status = Status::Failed;
 				row.error = Some(why);
 				let _ = save(&self.db, &row);
+				self.abort(&row);
 			}
 		}
 		self.publish(Some(false));
@@ -963,10 +1033,8 @@ impl Engine {
 
 	fn send_file(&mut self, row: &mut Transfer, parent: Option<String>, flag: &AtomicU8) -> Outcome {
 		// The file as it was added, and only read.
-		match std::fs::metadata(&row.source) {
-			Ok(meta) if fingerprint(&meta) == row.fingerprint => {}
-			Ok(_) => return Outcome::Failed("The file changed on this Mac since it was added. Add it again.".into()),
-			Err(_) => return Outcome::Failed("The file is no longer on this Mac.".into()),
+		if let Err(outcome) = source_unchanged(row, "since it was added") {
+			return outcome;
 		}
 		if let Some(outcome) = Self::halted(flag) {
 			return outcome;
@@ -1001,6 +1069,11 @@ impl Engine {
 			match self.send_parts(row, flag) {
 				Ok(()) => {}
 				Err(outcome) => return outcome,
+			}
+			// Saved again while its parts went (the same size, so no read came up short): the parts would make a file
+			// of the old and the new. It fails before the file is made, and the upload is ended.
+			if let Err(outcome) = source_unchanged(row, "while it was uploading") {
+				return outcome;
 			}
 			match self.complete(row) {
 				Completed::Done(item) => return Outcome::Done(Box::new(item)),

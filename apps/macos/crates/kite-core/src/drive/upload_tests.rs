@@ -683,3 +683,134 @@ fn plans_and_their_limits() {
 	assert_eq!(content_type("Q.PNG"), "image/png");
 	assert_eq!(content_type("noextension"), "application/octet-stream");
 }
+
+/// Waits until the fake Drive satisfies `done` (10 s at most).
+fn wait_for_drive(world: &World, what: &str, done: impl Fn(&Drive) -> bool) {
+	let started = Instant::now();
+	while !done(&world.drive.lock().unwrap()) {
+		assert!(started.elapsed() < Duration::from_secs(10), "waited in vain for {what}");
+		std::thread::sleep(Duration::from_millis(5));
+	}
+}
+
+/// A file saved again with the same size while its parts go: the parts would make a file of the old and the new
+/// bytes. It fails before "complete", and its upload is ended on the server.
+#[test]
+fn a_file_saved_again_while_it_uploads_is_never_put_together() {
+	let world = World::new("saved-during", 4);
+	let path = world.file("draft.txt", b"0123456789");
+	let saving = path.clone();
+	let mut saved = false;
+	world.hook(move |request, _| {
+		if request.url.ends_with("/parts/2") && !saved {
+			saved = true;
+			// The same length, other bytes, a later time: what an editor's save does.
+			std::fs::write(&saving, b"abcdefghij").unwrap();
+			let later = std::time::SystemTime::now() + Duration::from_secs(5);
+			std::fs::File::options().write(true).open(&saving).unwrap().set_modified(later).unwrap();
+		}
+		None
+	});
+	let uploader = world.start();
+	let ids = world.add(&uploader, &[path], None);
+	let snapshot = wait(&uploader, "the failure", |snapshot| status_of(snapshot, ids[0]) == Some(Status::Failed));
+	assert_eq!(
+		snapshot.transfers[0].error.as_deref(),
+		Some("The file changed on this Mac while it was uploading. Add it again.")
+	);
+	wait_for_drive(&world, "the upload to be ended", |drive| drive.deletes == ["drv1"]);
+	let drive = world.drive.lock().unwrap();
+	assert_eq!(drive.completes, 0, "never put together");
+	assert!(drive.items.is_empty() && drive.uploads.is_empty());
+}
+
+/// A transfer that fails for good ends its upload on the server at once (it holds its size against the quota and one
+/// of the owner's 20 upload slots for three days otherwise). One that could not be ended then is ended when cleared.
+#[test]
+fn a_failed_upload_is_ended_on_the_server_then_or_when_cleared() {
+	let world = World::new("failed-ends", 4);
+	world.hook(|request, _| {
+		request
+			.url
+			.ends_with("/complete")
+			.then(|| Ok(answer(409, json!({ "error": "Drive needs a database update", "code": "MIGRATION_PENDING" }))))
+	});
+	let uploader = world.start();
+	let ids = world.add(&uploader, &[world.file("a.bin", b"0123456789")], None);
+	wait(&uploader, "the failure", |snapshot| status_of(snapshot, ids[0]) == Some(Status::Failed));
+	wait_for_drive(&world, "the upload to be ended", |drive| drive.deletes == ["drv1"]);
+	assert!(world.drive.lock().unwrap().uploads.is_empty(), "its space is free again");
+	// Tried again: a new upload, since the first is gone.
+	world.drive.lock().unwrap().hook = None;
+	uploader.retry(ids[0]);
+	wait(&uploader, "the upload, tried again", all_done);
+	assert_eq!(world.drive.lock().unwrap().files["drv2"], b"0123456789");
+
+	// The end cannot reach the server at first: clearing the list ends it then.
+	let world = World::new("failed-ends-on-clear", 4);
+	let mut unreachable = true;
+	world.hook(move |request, _| {
+		if request.url.ends_with("/complete") {
+			return Some(Ok(answer(409, json!({ "error": "Drive needs a database update" }))));
+		}
+		if request.method == Method::Delete && unreachable {
+			unreachable = false;
+			return Some(Err(HttpError::Network("offline".into())));
+		}
+		None
+	});
+	let uploader = world.start();
+	let ids = world.add(&uploader, &[world.file("b.bin", b"0123456789")], None);
+	wait(&uploader, "the failure", |snapshot| status_of(snapshot, ids[0]) == Some(Status::Failed));
+	std::thread::sleep(Duration::from_millis(60));
+	assert!(world.drive.lock().unwrap().deletes.is_empty(), "the first end did not reach the server");
+	uploader.clear_finished();
+	wait_for_drive(&world, "the upload to be ended on clearing", |drive| drive.deletes == ["drv1"]);
+	assert!(world.drive.lock().unwrap().uploads.is_empty());
+	// Ended once: clearing again sends nothing more.
+	uploader.clear_finished();
+	std::thread::sleep(Duration::from_millis(60));
+	assert_eq!(world.drive.lock().unwrap().deletes, ["drv1"]);
+}
+
+/// Two folders side by side whose names become the same safe name ("Notes" and "Notes" with a hidden character) stay
+/// two Drive folders, each with its own files.
+#[test]
+fn folders_whose_names_clean_up_alike_stay_apart() {
+	let scratch = Scratch::new("plan-alike");
+	let top = scratch.0.join("Top");
+	for (folder, file) in [("Notes", "a.txt"), ("Notes\u{200B}", "b.txt"), ("notes", "c.txt")] {
+		std::fs::create_dir_all(top.join(folder)).unwrap();
+		std::fs::write(top.join(folder).join(file), b"x").unwrap();
+	}
+	let rows = plan(&[top], None, "b", 0).unwrap();
+	let paths: Vec<(Kind, String)> = rows.iter().map(|row| (row.kind, row.path())).collect();
+	let folders: Vec<&String> = paths.iter().filter(|(kind, _)| *kind == Kind::Folder).map(|(_, path)| path).collect();
+	assert_eq!(folders.len(), 4, "{paths:?}");
+	let unique: std::collections::HashSet<String> = folders.iter().map(|path| path.to_lowercase()).collect();
+	assert_eq!(unique.len(), 4, "every folder has a path of its own: {paths:?}");
+	// Each file stays in the folder it was in.
+	for file in rows.iter().filter(|row| row.kind == Kind::File) {
+		let parent = rows.iter().find(|row| row.kind == Kind::Folder && row.path() == file.folder).unwrap();
+		assert_eq!(file.source.parent().unwrap(), parent.source, "{} in {}", file.name, file.folder);
+	}
+}
+
+/// Signing out while a task still holds the uploader: it stops all the same, and the other holder writes nothing.
+#[test]
+fn an_uploader_held_elsewhere_still_stops() {
+	let world = World::new("held", 4);
+	let uploader = Arc::new(world.start());
+	let held = uploader.clone();
+	uploader.stop();
+	drop(uploader);
+	let path = world.file("late.txt", b"0123");
+	let rows = plan(&[path], None, "b1", now_ms()).unwrap();
+	assert_eq!(held.add(rows), Err("Uploads stopped.".into()));
+	held.retry(1);
+	std::thread::sleep(Duration::from_millis(50));
+	let drive = world.drive.lock().unwrap();
+	assert_eq!(drive.starts, 0, "nothing was sent");
+	let store = world.scratch.store();
+	assert!(transfers(&store.conn).unwrap().is_empty(), "nothing was written to the account's cache");
+}

@@ -40,13 +40,14 @@ pub fn offline(cx: &App) -> Option<String> {
 }
 
 /// Takes the account's uploader away (signing out, or the engine starting again): the caller stops it off the UI
-/// thread with [`Uploader::stop`], so nothing writes to the account's folder afterwards.
-pub fn take(cx: &mut App) -> Option<Uploader> {
+/// thread with [`Uploader::stop`], so nothing writes to the account's folder afterwards, even while a task started
+/// before still holds it.
+pub fn take(cx: &mut App) -> Option<Arc<Uploader>> {
 	let uploads = cx.try_global::<DriveUploads>()?;
 	uploads.uploader.as_ref()?;
 	let uploads = cx.global_mut::<DriveUploads>();
 	uploads.snapshot = Snapshot::default();
-	Arc::into_inner(uploads.uploader.take()?)
+	uploads.uploader.take()
 }
 
 /// The sync engine's status changed: a way back to Kite wakes the uploads that wait for it.

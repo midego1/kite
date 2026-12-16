@@ -211,6 +211,9 @@ fn reading(error: std::io::Error) -> HttpError {
 	HttpError::Body(format!("reading the file: {error}"))
 }
 
+/// The longest an upload's connection may take no bytes before the request ends.
+const UPLOAD_STALL: Duration = Duration::from_secs(30);
+
 /// The largest body the app reads: a JMAP response is at most what 200 messages with bodies make.
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -223,8 +226,10 @@ const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 /// which may take as long as a large file takes, but 60 seconds at most for the answer to start and for any one read,
 /// so a connection that stalls still ends.
 ///
-/// Uploads ([`Transport::upload`]) go through a third: no limit on sending the body, which takes as long as a part
-/// takes on the link, then two minutes for the answer (a part sent through Kite is stored before it is answered).
+/// Uploads ([`Transport::upload`]) go through a third: no limit on sending the whole body, which takes as long as a
+/// part takes on the link, but [`UPLOAD_STALL`] at most for any one write, so a connection that stops taking bytes
+/// ends (a timeout, maybe sent, like the others) and a pause or a cancel does not wait for the socket to give up; then
+/// two minutes for the answer (a part sent through Kite is stored before it is answered).
 pub struct UreqTransport {
 	agent: ureq::Agent,
 	downloads: ureq::Agent,
@@ -238,6 +243,10 @@ impl UreqTransport {
 	}
 
 	fn with_proxy(proxy: Option<ureq::Proxy>) -> UreqTransport {
+		UreqTransport::build(proxy, UPLOAD_STALL)
+	}
+
+	fn build(proxy: Option<ureq::Proxy>, upload_stall: Duration) -> UreqTransport {
 		let tls = || {
 			ureq::tls::TlsConfig::builder()
 				.provider(ureq::tls::TlsProvider::NativeTls)
@@ -271,6 +280,7 @@ impl UreqTransport {
 			.timeout_connect(Some(Duration::from_secs(15)))
 			.timeout_recv_response(Some(Duration::from_secs(120)))
 			.timeout_recv_body(Some(Duration::from_secs(60)))
+			.timeout_per_write(Some(upload_stall))
 			.max_redirects(0)
 			.user_agent(concat!("Kite-macOS/", env!("CARGO_PKG_VERSION")))
 			.tls_config(tls())
@@ -572,6 +582,40 @@ mod classify_tests {
 		assert_eq!(body.len(), 200_000, "only the length asked for");
 		assert!(!head.iter().any(|line| line.contains("chunked")), "{head:?}");
 		assert_eq!(file.position(), 200_000);
+	}
+
+	/// A connection that stops taking an upload's bytes (the server, or the link, went quiet) ends after the stall
+	/// limit, as a request that may have been sent, instead of holding the upload's thread until the socket gives up.
+	#[test]
+	fn a_stalled_upload_ends() {
+		use std::io::{BufRead, BufReader};
+		let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = server.local_addr().unwrap().port();
+		let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
+		let serving = std::thread::spawn(move || {
+			let (stream, _) = server.accept().unwrap();
+			// The head is read, then nothing more: the socket's buffers fill and the client's writes stop.
+			let mut reader = BufReader::new(stream);
+			loop {
+				let mut line = String::new();
+				reader.read_line(&mut line).unwrap();
+				if line == "\r\n" || line.is_empty() {
+					break;
+				}
+			}
+			let _ = ended_rx.recv_timeout(Duration::from_secs(30));
+		});
+		let transport = UreqTransport::build(None, Duration::from_millis(300));
+		let length = 256 * 1024 * 1024;
+		let mut body = std::io::Read::take(std::io::repeat(7), length);
+		let request =
+			Request { method: Method::Put, url: format!("http://127.0.0.1:{port}/p"), headers: vec![], body: None };
+		let started = std::time::Instant::now();
+		let stalled = transport.upload(request, &mut body, length);
+		let _ = ended_tx.send(());
+		serving.join().unwrap();
+		assert!(matches!(stalled, Err(HttpError::Timeout(_))), "{stalled:?}");
+		assert!(started.elapsed() < Duration::from_secs(20), "it ended by the stall limit: {:?}", started.elapsed());
 	}
 }
 

@@ -467,10 +467,16 @@ impl DriveApi {
 		Ok(parse_shares(&answer))
 	}
 
+	/// Takes a share back. A 404 says the share or the item is gone, not which: a share taken back by a request whose
+	/// answer was lost (and asked again), or elsewhere, is what that usually is, so the shares are read again and say
+	/// it (the item gone answers 404 then too).
 	pub fn unshare(&self, id: &str, share_id: &str) -> Result<Vec<Share>, ApiError> {
 		let path = format!("/api/drive/items/{}/shares?shareId={}", path_id(id), path_id(share_id));
-		let answer = self.call_twice(Method::Delete, &path, None)?;
-		Ok(parse_shares(&answer))
+		match self.call_twice(Method::Delete, &path, None) {
+			Ok(answer) => Ok(parse_shares(&answer)),
+			Err(ApiError::Gone(_)) => self.sharing(id).map(|sharing| sharing.shares),
+			Err(error) => Err(error),
+		}
 	}
 
 	pub fn links(&self, id: &str) -> Result<Links, ApiError> {
@@ -786,6 +792,40 @@ mod tests {
 			Ok(answer(403, json!({ "error": "Only the owner can manage links" })))
 		});
 		assert_eq!(api.links("f1").unwrap_err().text(), "Only the owner can manage links.");
+	}
+
+	/// A share taken back whose answer was lost: asked again, the server answers 404 (it is gone). The shares are read
+	/// again, so the sheet shows it taken back instead of saying the item is gone; an item really gone still says so.
+	#[test]
+	fn a_share_taken_back_twice_reads_the_shares_again() {
+		let transport = Arc::new(FakeTransport::default());
+		let deletes = Arc::new(Mutex::new(0));
+		let counted = deletes.clone();
+		transport.on(Method::Delete, "https://kite.example/api/drive/items/f1/shares", move |_| {
+			let mut count = counted.lock().unwrap();
+			*count += 1;
+			match *count {
+				// Done on the server, the answer lost.
+				1 => Err(HttpError::Dropped("reset".into())),
+				_ => Ok(answer(404, json!({ "error": "Not found" }))),
+			}
+		});
+		transport.on(Method::Get, "https://kite.example/api/drive/items/f1/shares", |_| {
+			Ok(answer(
+				200,
+				json!({ "shares": [{ "id": "s2", "userId": "u2", "name": "Ben", "email": "ben@example.com", "role": "view" }],
+					"candidates": [], "role": "owner" }),
+			))
+		});
+		let api = api(transport.clone());
+		let shares = api.unshare("f1", "s1").expect("taken back");
+		assert_eq!(shares.iter().map(|share| share.id.as_str()).collect::<Vec<_>>(), ["s2"]);
+		assert_eq!(*deletes.lock().unwrap(), 2);
+		// The item itself gone: the read again says so.
+		transport.on(Method::Get, "https://kite.example/api/drive/items/f1/shares", |_| {
+			Ok(answer(404, json!({ "error": "Not found" })))
+		});
+		assert!(matches!(api.unshare("f1", "s1"), Err(ApiError::Gone(_))));
 	}
 
 	#[test]

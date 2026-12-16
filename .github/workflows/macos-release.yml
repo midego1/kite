@@ -74,6 +74,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+      # Whatever the environment's branch rules say: a signed build is only ever made of a commit that is on main, so a
+      # tag pushed on a commit that never went through a pull request is refused before anything is signed.
+      - name: The commit is on main
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main; a release is only made of a commit that main contains."
+            exit 1
+          fi
       - name: The tag names the app's version
         if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
         env:
@@ -112,6 +121,8 @@ jobs:
           certificate="$RUNNER_TEMP/developer-id.p12"
           printf '%s' "$MACOS_DEVELOPER_ID_P12" | base64 --decode >"$certificate"
           security create-keychain -p "$password" "$keychain"
+          # Named for the cleanup at once, so a failure below still has the keychain deleted.
+          echo "KITE_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
           security set-keychain-settings -lut 7200 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           security import "$certificate" -k "$keychain" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
@@ -126,7 +137,6 @@ jobs:
             echo "::error::The certificate holds no Developer ID Application identity of the team in APPLE_TEAM_ID."
             exit 1
           fi
-          echo "KITE_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
           echo "KITE_SIGNING_IDENTITY=$identity" >>"$GITHUB_ENV"
       - name: Sign Kite.app with the Developer ID
         if: steps.check.outputs.ready == 'true'
@@ -168,7 +178,10 @@ jobs:
         if: always()
         working-directory: .
         run: |
-          if [ -n "${KITE_KEYCHAIN:-}" ]; then
-            security delete-keychain "$KITE_KEYCHAIN" || true
-          fi
+          # By the path the keychain step uses as well, in case that step failed before it could name it.
+          for keychain in "${KITE_KEYCHAIN:-}" "$RUNNER_TEMP/kite-signing.keychain-db"; do
+            if [ -n "$keychain" ] && [ -e "$keychain" ]; then
+              security delete-keychain "$keychain" || rm -f "$keychain"
+            fi
+          done
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"

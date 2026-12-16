@@ -7,6 +7,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
 
 ### Added
 
+- Kite > Check for Updates… looks for a newer version, and the app also looks once a day by itself after asking you
+  the first time. Updates are checked against the app's own signature before they are installed. Turn on Kite > Get
+  Beta Updates to get test versions early.
 - Press `?` (or `⌘/`, or Help > Keyboard Shortcuts) for a list of every key the app knows, grouped by where it works.
 - Choose how much room each message in the list gets with View > Density: Compact, Default or Comfortable, as on the
   web. Your choice is kept on this Mac.

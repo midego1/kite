@@ -36,3 +36,4 @@ pub mod store;
 pub mod sync;
 pub mod thread_html;
 pub mod timing;
+pub mod update_channel;

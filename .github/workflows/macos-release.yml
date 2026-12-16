@@ -2,7 +2,8 @@ name: macOS release
 
 # The Mac app for download (docs/macos-release.md, docs/macos-app/PLAN.md section 5.2). A `macos-v*` tag, or a run by
 # hand, builds Kite.app, signs it with the Developer ID certificate and the hardened runtime, notarises and staples
-# it, and puts it in a signed, notarised and stapled disk image, kept as this run's artifact.
+# it, and puts it in a signed, notarised and stapled disk image, kept as this run's artifact. A tag's build is then
+# published as the Stable update (scripts/publish-update.sh) when the update secrets are set.
 #
 # It runs in the GitHub environment macos-release, which holds the secrets and, protected, asks for an approval before
 # the job starts and admits only main and `macos-v*` tags. Pull requests never get here: macos.yml signs ad hoc and
@@ -164,6 +165,34 @@ jobs:
           path: apps/macos/dist/Kite-*.dmg
           if-no-files-found: error
           retention-days: 30
+      # A tag's build becomes the Stable update every installation is offered (Sparkle, docs/macos-release.md). It
+      # needs the update secrets and the public key in resources/Info.plist; without them the step says so and the
+      # disk image above is still the release. A run by hand never publishes.
+      - name: Publish the update
+        if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          KITE_RELEASE_NOTES_URL: https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/apps/macos/CHANGELOG.md
+        run: |
+          missing=""
+          for name in SPARKLE_ED_PRIVATE_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_ENDPOINT; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -z "$(plutil -extract SUPublicEDKey raw -o - dist/Kite.app/Contents/Info.plist 2>/dev/null || true)" ]; then
+            missing="$missing SUPublicEDKey(apps/macos/resources/Info.plist)"
+          fi
+          if [ -n "$missing" ]; then
+            echo "::notice title=Update not published::Not set:$missing. The disk image is the release; docs/macos-release.md says how to publish updates."
+            echo "The update was not published; not set:$missing." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          scripts/publish-update.sh
       - name: Remove the keychain and the key
         if: always()
         working-directory: .

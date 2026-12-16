@@ -43,6 +43,7 @@ mod shortcuts;
 mod signin_view;
 mod smoke;
 mod text_field;
+mod updates;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -89,6 +90,7 @@ fn main() {
 			launch_kind: options.launch_kind.clone(),
 		});
 		cx.set_global(mail::ListDensity(kite_core::list_density::load(&kite_core::paths::app_directory())));
+		updates::start(options.smoke || options.autoquit || options.bench_search);
 		commands::install(cx);
 		new_mail::install(cx);
 		text_field::bind_keys(cx);

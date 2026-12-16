@@ -26,14 +26,15 @@ apps/macos/
 │  │                       kit parts in GPUI (sky, sheet, button, tag, key cap, empty state)
 │  ├─ kite-mac/          the macOS glue behind the `Platform` trait: WKWebView (the reader's and the composer's
 │  │                       editor), the Keychain, the web sign-in sheet (ASWebAuthenticationSession), Quick Look
-│  │                       (QLPreviewPanel), the power state (objc2, IOKit), notifications with their actions and the
-│  │                       Dock badge
+│  │                       (QLPreviewPanel), the power state (objc2, IOKit), notifications with their actions, the
+│  │                       Dock badge and Sparkle (the updater, loaded at run time)
 │  └─ kite-bench/        seed, headless benchmark and report
 ├─ app/                  the binary: window, rail and host, sign-in, mail list, search and reader, the Agenda,
 │                          Drive, the composer, the text field, command registry and palette, module registry,
 │                          smoke run
 ├─ resources/            Info.plist, entitlements and the composer's editor script
-└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
+└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, publish-update.sh and appcast.mjs (updates),
+                           bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
 ```
 
 GPUI is pinned to Zed's `v1.31.0` tag (`d62d34e7670e83f6972ce583a54530bab66e8d9e`). Moving it is a pull request of its
@@ -54,7 +55,9 @@ open dist/Kite.app
 
 A download build is signed with the Developer ID, notarised and put in a disk image by
 `.github/workflows/macos-release.yml` on a `macos-v*` tag; `docs/macos-release.md` has the secrets it needs and the
-steps to make them.
+steps to make them. A tag's build is also published as an update: the app checks for one with Sparkle (Kite > Check
+for Updates…, and once a day by itself), on the Stable channel or, with Kite > Get Beta Updates, on Beta. The updater
+starts only in a build whose `Info.plist` carries Sparkle's public key, so local and pull request builds never update.
 
 Type the address of your Kite, or your email address on it (the app then looks for Kite at that domain and at
 `mail.<domain>`), and sign in in the sheet that opens; the app asks for reading, organizing and sending (`mail:read`,

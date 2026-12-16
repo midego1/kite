@@ -413,6 +413,7 @@ fn a_deletion_for_good_in_spam_goes_through_trash_as_the_server_wants() {
 
 	// Undone before anything went out: back in Spam, nothing left to send.
 	let t8 = spam(&setup, "t8").unwrap();
+	let mailbox_key = setup.engine.store().conversations(&[t8]).unwrap()[0].mailbox_key;
 	act(&mut setup, t8, MailAction::DeleteForever, "x");
 	assert!(spam(&setup, "t8").is_none());
 	assert_eq!(
@@ -422,6 +423,8 @@ fn a_deletion_for_good_in_spam_goes_through_trash_as_the_server_wants() {
 	setup.engine.handle(SyncCommand::Undo("x".into()));
 	// Restored, it may be listed under a new key.
 	let t8 = spam(&setup, "t8").expect("back in Spam");
+	// What the list follows its selection by.
+	assert_eq!(setup.engine.store().conversation_key(mailbox_key, "t8", "spam").unwrap(), Some(t8));
 	assert!(setup.engine.outbox.is_empty().unwrap(), "the move to Trash is cancelled with the deletion");
 
 	// Undone after the move went out but before the deletion: moved back to Spam on the server.

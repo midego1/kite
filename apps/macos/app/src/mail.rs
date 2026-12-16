@@ -397,7 +397,7 @@ impl MailView {
 		if new_list {
 			self.list.replace(keys);
 		} else {
-			self.list.refresh(keys);
+			self.list.refresh(keys, |row| store.conversation_key(row.mailbox_key, &row.thread_id, &row.folder).ok()?);
 		}
 	}
 

@@ -326,11 +326,15 @@ impl MailView {
 	}
 
 	/// The engine to send commands to (a view shown from the cache gets its engine once the sign-in is resumed, and
-	/// a restarted engine replaces the one before). A new engine knows nothing of what was done before it, so nothing
-	/// done before can be undone from here: Undo is taken away rather than answered with a wrong reason.
-	pub fn set_commands(&mut self, commands: Sender<SyncCommand>, cx: &mut Context<Self>) {
+	/// a restarted engine replaces the one before). A restarted engine knows nothing of what was done before it, so
+	/// nothing done before can be undone from here: Undo is taken away rather than answered with a wrong reason.
+	/// The first engine (`adopts`) is handed what was done from the cache before it started, in order, so that
+	/// stays undoable.
+	pub fn set_commands(&mut self, commands: Sender<SyncCommand>, adopts: bool, cx: &mut Context<Self>) {
 		self.commands = commands;
-		self.forget_undo(cx);
+		if !adopts {
+			self.forget_undo(cx);
+		}
 	}
 
 	/// The engine this view sends to (the smoke run swaps it to check what a restart does).
@@ -970,8 +974,14 @@ impl MailView {
 
 	/// A triage action chosen for one conversation (Move to…'s list was made for it): made only while that one is
 	/// still the conversation acted on, never on another chosen meanwhile.
-	pub fn triage_for(&mut self, key: i64, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
-		if self.target().is_some_and(|(_, row)| row.key == key) {
+	pub fn triage_for(
+		&mut self,
+		chosen_for: &ConversationRow,
+		intent: Intent,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.target().is_some_and(|(_, row)| triage::same_conversation(row, chosen_for)) {
 			self.triage(intent, window, cx);
 		} else {
 			self.say("Nothing moved: another conversation is chosen now", None, cx);
@@ -1003,7 +1013,7 @@ impl MailView {
 		let token = format!("mail-{}", self.actions);
 		// A search lists every folder: only what is gone for good leaves it.
 		let leaves = match self.search.active {
-			true => action == MailAction::DeleteForever,
+			true => triage::leaves_search(self.search_folder().as_deref(), &action),
 			false => triage::leaves(&self.scope.list, &action),
 		};
 		// Sent first: with no engine to take it, nothing changes here either.
@@ -1078,7 +1088,8 @@ impl MailView {
 		let done = self.done.remove(position);
 		match self.list.index_of(done.before.key) {
 			Some(index) => self.list.update_row(index, |row| *row = done.before.clone()),
-			None if done.leaves && !self.search.active => {
+			// Put back at once where it was listed; anywhere else the engine's change lists it, if it belongs.
+			None if done.leaves && !self.search.active && triage::lists(&self.scope, &done.before) => {
 				self.list.insert(done.index.unwrap_or(0), done.before.clone());
 			}
 			None => {}

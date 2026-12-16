@@ -580,6 +580,7 @@ fn a_message_deleted_on_the_server_drops_its_changes_without_a_word() {
 	setup.engine.reconcile(&["e1".into(), "e2".into()]).unwrap();
 	let left: Vec<String> = waiting(&setup).into_iter().map(|action| action.entity_id).collect();
 	assert_eq!(left, ["e2"], "only the deleted message's change goes");
+	assert_eq!(setup.engine.status.waiting, 1, "the status no longer counts the change that went with it");
 	assert!(setup.engine.store().message_state("e1").unwrap().is_none());
 	assert!(mail_notices(&setup).is_empty());
 }
@@ -666,16 +667,157 @@ fn the_demo_triages_here_only_and_undo_works_there_too() {
 	engine.handle(SyncCommand::Undo("t".into()));
 	let back = engine.store().conversation_ids(&ListScope::folder(Folder::Inbox, None)).unwrap()[0];
 	assert!(first_thread.contains(&thread(&engine, back)), "the newest is back at the top");
+	// Moved to Trash again, then deleted for good: gone here at once, and back (by its messages' ids) after Undo.
+	engine.handle(SyncCommand::Mail {
+		conversations: vec![back],
+		action: MailAction::move_to(Folder::Trash),
+		token: Some("t2".into()),
+	});
 	let trash = engine.store().conversation_ids(&ListScope::folder(Folder::Trash, None)).unwrap();
-	if let Some(&trashed) = trash.first() {
-		engine.handle(SyncCommand::Mail {
-			conversations: vec![trashed],
-			action: MailAction::DeleteForever,
-			token: Some("f".into()),
-		});
-		engine.handle(SyncCommand::Undo("f".into()));
-		assert!(engine.store().conversation_ids(&ListScope::folder(Folder::Trash, None)).unwrap().contains(&trashed));
-	}
+	let trashed = *trash.first().expect("in Trash");
+	let ids: Vec<String> = engine
+		.store()
+		.conversation_messages(&[trashed], false)
+		.unwrap()
+		.into_iter()
+		.map(|message| message.id)
+		.collect();
+	assert!(!ids.is_empty());
+	let held = |engine: &Engine| ids.iter().filter(|id| engine.store().message_state(id).unwrap().is_some()).count();
+	engine.handle(SyncCommand::Mail {
+		conversations: vec![trashed],
+		action: MailAction::DeleteForever,
+		token: Some("f".into()),
+	});
+	assert_eq!(held(&engine), 0, "deleted here at once");
+	engine.handle(SyncCommand::Undo("f".into()));
+	assert_eq!(held(&engine), ids.len(), "every message back");
 	drop(engine);
 	let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_star_goes_on_the_row_that_offered_it_even_with_a_starred_reply_elsewhere() {
+	let mut setup = triage_setup("triage-star-row");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.find("e4").flagged = true;
+		kite.bump("m1");
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	assert!(!setup.engine.store().conversations(&[t1]).unwrap()[0].starred, "the Inbox row shows no star");
+
+	act(&mut setup, t1, MailAction::Star(true), "s");
+	assert!(setup.engine.store().conversations(&[t1]).unwrap()[0].starred, "starred where it was asked");
+	let starred = setup.engine.outbox.waiting(crate::outbox::MAIL_FLAGGED, "e2").unwrap().expect("e2 starred");
+	assert_eq!(field_value(&starred.payload), &json!(true), "the newest message in the Inbox");
+	assert!(setup.engine.outbox.waiting(crate::outbox::MAIL_FLAGGED, "e4").unwrap().is_none());
+}
+
+#[test]
+fn a_deletion_for_good_that_cannot_all_be_queued_queues_none_and_keeps_the_mail() {
+	let mut setup = triage_setup("triage-forever-atomic");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.add("e10", "t10", "m1~trash", 1_600, true);
+		kite.add("e11", "t10", "m1~trash", 1_700, true);
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	let t10 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t10").unwrap();
+	// The second deletion cannot be written: the first must not be left to go out without an Undo.
+	setup
+		.engine
+		.outbox
+		.execute_for_test(
+			"CREATE TEMP TRIGGER no_second BEFORE INSERT ON action WHEN NEW.entity_id = 'e11'
+			 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+		)
+		.unwrap();
+	act(&mut setup, t10, MailAction::DeleteForever, "f");
+	setup.engine.outbox.execute_for_test("DROP TRIGGER no_second").unwrap();
+	assert!(setup.engine.outbox.waiting(MAIL_DESTROY, "e10").unwrap().is_none(), "none queued");
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t10").is_some(), "kept here");
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e10").as_deref(), Some("m1~trash"), "never deleted");
+}
+
+#[test]
+fn a_deletion_for_good_from_spam_goes_when_its_move_to_trash_is_refused() {
+	let mut setup = triage_setup("triage-forever-refused");
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.add("e8", "t8", "m1~junk", 1_400, true);
+		kite.refuse.push(("e8".into(), "forbidden"));
+	}
+	setup.engine.handle(SyncCommand::SyncNow);
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().requests.clear();
+	let t8 = conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t8").unwrap();
+	act(&mut setup, t8, MailAction::DeleteForever, "x");
+	run_until_idle(&mut setup.engine);
+	// Without the move, the server would only move it to Trash: the deletion goes with the move.
+	assert!(setup.engine.outbox.waiting(MAIL_DESTROY, "e8").unwrap().is_none());
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	assert!(sets(&setup).iter().all(|set| set.get("destroy").is_none()), "no deletion sent");
+	assert_eq!(server_mailbox(&setup, "e8").as_deref(), Some("m1~junk"));
+	assert!(conversation(&setup.engine, ListKind::Folder(Folder::Spam), "t8").is_some(), "read back in Spam");
+}
+
+#[test]
+fn a_change_is_marked_as_maybe_done_before_its_request_leaves() {
+	let mut setup = triage_setup("triage-marked-first");
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
+	// The mark cannot be written: then the request must not leave (Undo would take it for never sent).
+	setup
+		.engine
+		.outbox
+		.execute_for_test(
+			"CREATE TEMP TRIGGER no_step BEFORE UPDATE OF step ON action BEGIN SELECT RAISE(ABORT, 'disk'); END;",
+		)
+		.unwrap();
+	for _ in 0..5 {
+		let _ = setup.engine.step();
+	}
+	assert!(sets(&setup).is_empty(), "nothing went out unmarked");
+	setup.engine.outbox.execute_for_test("DROP TRIGGER no_step").unwrap();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(server_mailbox(&setup, "e1").as_deref(), Some("m1~archive"));
+}
+
+#[test]
+fn a_change_the_cache_cannot_take_is_never_queued() {
+	let mut setup = triage_setup("triage-cache-first");
+	let t1 = in_inbox(&setup.engine, "t1").unwrap();
+	setup
+		.engine
+		.store()
+		.conn
+		.execute_batch(
+			"CREATE TEMP TRIGGER no_move BEFORE UPDATE OF folder ON message BEGIN SELECT RAISE(ABORT, 'disk'); END;",
+		)
+		.unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "a");
+	setup.engine.store().conn.execute_batch("DROP TRIGGER no_move").unwrap();
+	// Sent, it could not be shown here, and a sync would keep it from being shown later.
+	assert!(setup.engine.outbox.is_empty().unwrap(), "nothing queued");
+	assert!(in_inbox(&setup.engine, "t1").is_some());
+
+	// Queueing fails: the cache is set back.
+	setup
+		.engine
+		.outbox
+		.execute_for_test(
+			"CREATE TEMP TRIGGER no_queue BEFORE INSERT ON action BEGIN SELECT RAISE(ABORT, 'full'); END;",
+		)
+		.unwrap();
+	act(&mut setup, t1, MailAction::move_to(Folder::Archived), "b");
+	setup.engine.outbox.execute_for_test("DROP TRIGGER no_queue").unwrap();
+	assert!(setup.engine.outbox.is_empty().unwrap());
+	assert!(in_inbox(&setup.engine, "t1").is_some(), "back in the Inbox");
 }

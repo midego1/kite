@@ -210,8 +210,20 @@ impl Outbox {
 	/// already ([`SENT`]), when it is sent again with the value back. A change to the value the message already has
 	/// is no change. Returns how many actions wait for these messages of this kind afterwards.
 	pub fn queue_field(&self, kind: &str, changes: &[(String, Value, Value)], now: i64) -> Result<usize> {
-		let domain = domain_of(kind);
 		let transaction = self.conn.unchecked_transaction()?;
+		let waiting = Outbox::queue_field_in(&transaction, kind, changes, now)?;
+		transaction.commit()?;
+		Ok(waiting)
+	}
+
+	/// [`Outbox::queue_field`] inside the caller's transaction.
+	fn queue_field_in(
+		transaction: &Connection,
+		kind: &str,
+		changes: &[(String, Value, Value)],
+		now: i64,
+	) -> Result<usize> {
+		let domain = domain_of(kind);
 		let mut waiting = 0;
 		{
 			let mut existing = transaction
@@ -239,13 +251,18 @@ impl Outbox {
 							delete.execute(params![key])?;
 							continue;
 						}
-						let start = start.unwrap_or_else(|| from.clone());
-						replace.execute(params![key, json!({ "value": value, "from": start }).to_string(), now])?;
+						// A bare value keeps its start unknown (the value here may be its own, not the server's), so
+						// it is never cancelled out.
+						let payload = match start {
+							Some(start) => json!({ "value": value, "from": start }),
+							None => value.clone(),
+						};
+						replace.execute(params![key, payload.to_string(), now])?;
 						waiting += 1;
 					}
 					None if value == from => {}
 					None => {
-						let seq = Outbox::next_seq(&transaction, domain, entity_id)?;
+						let seq = Outbox::next_seq(transaction, domain, entity_id)?;
 						let payload = json!({ "value": value, "from": from }).to_string();
 						insert.execute(params![domain, kind, entity_id, new_client_id(), seq, payload, now])?;
 						waiting += 1;
@@ -253,8 +270,19 @@ impl Outbox {
 				}
 			}
 		}
-		transaction.commit()?;
 		Ok(waiting)
+	}
+
+	/// Queues deletions for good, each `(message id, list it is deleted from, list it is in)`, due at `due_at`: a
+	/// message in another list than the one it is deleted from is moved there first. All of them or none.
+	pub fn queue_destroys(&self, destroys: &[(String, Value, Value)], now: i64, due_at: i64) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		let moves: Vec<(String, Value, Value)> = destroys.iter().filter(|(_, to, from)| to != from).cloned().collect();
+		Outbox::queue_field_in(&transaction, MAIL_MOVE, &moves, now)?;
+		for (id, from, _) in destroys {
+			Outbox::insert_in(&transaction, MAIL_DESTROY, id, &json!({ "from": from }), now, due_at)?;
+		}
+		transaction.commit()
 	}
 
 	/// The waiting action of a kind for a message, if any (a field change: there is at most one).
@@ -299,9 +327,22 @@ impl Outbox {
 	}
 
 	fn insert(&self, kind: &str, entity_id: &str, payload: &Value, now: i64, due_at: i64) -> Result<Action> {
-		let domain = domain_of(kind);
 		let transaction = self.conn.unchecked_transaction()?;
-		let seq = Outbox::next_seq(&transaction, domain, entity_id)?;
+		let action = Outbox::insert_in(&transaction, kind, entity_id, payload, now, due_at)?;
+		transaction.commit()?;
+		Ok(action)
+	}
+
+	fn insert_in(
+		transaction: &Connection,
+		kind: &str,
+		entity_id: &str,
+		payload: &Value,
+		now: i64,
+		due_at: i64,
+	) -> Result<Action> {
+		let domain = domain_of(kind);
+		let seq = Outbox::next_seq(transaction, domain, entity_id)?;
 		let client_id = new_client_id();
 		transaction.execute(
 			"INSERT INTO action (domain, kind, entity_id, client_id, seq, payload, created_at, next_attempt_at)
@@ -309,7 +350,6 @@ impl Outbox {
 			params![domain, kind, entity_id, client_id, seq, payload.to_string(), now, due_at],
 		)?;
 		let key = transaction.last_insert_rowid();
-		transaction.commit()?;
 		Ok(Action {
 			key,
 			kind: kind.into(),
@@ -479,6 +519,22 @@ impl Outbox {
 		Ok(())
 	}
 
+	/// Sets (or, with `None`, clears) the step of these actions, all in one statement.
+	pub fn set_steps(&self, actions: &[&Action], step: Option<&str>) -> Result<()> {
+		let keys = json!(actions.iter().map(|action| action.key).collect::<Vec<_>>()).to_string();
+		self.conn.execute(
+			"UPDATE action SET step = ?2 WHERE key IN (SELECT value FROM json_each(?1))",
+			params![keys, step],
+		)?;
+		Ok(())
+	}
+
+	/// Runs SQL on the outbox's connection (a test makes a write fail with a temporary trigger).
+	#[cfg(test)]
+	pub fn execute_for_test(&self, sql: &str) -> Result<()> {
+		self.conn.execute_batch(sql)
+	}
+
 	/// Makes every waiting action due now (tests stand in for the time passing).
 	#[cfg(test)]
 	pub fn make_due(&self) -> Result<()> {
@@ -616,11 +672,11 @@ mod tests {
 		outbox.done(&[&sent]).unwrap();
 		assert!(outbox.waiting(MAIL_FLAGGED, "e2").unwrap().is_some());
 
-		// A bare value from an older build is replaced, never cancelled.
+		// A bare value from an older build is replaced, its start still unknown, so it is never cancelled.
 		outbox.queue_latest(MAIL_SEEN, &[("e3".into(), json!(true))], 7).unwrap();
 		outbox.queue_field(MAIL_SEEN, &[change("e3", json!(false), json!(true))], 8).unwrap();
 		let old = outbox.waiting(MAIL_SEEN, "e3").unwrap().unwrap();
-		assert_eq!(old.payload, json!({ "value": false, "from": true }));
+		assert_eq!(old.payload, json!(false));
 
 		// A deletion for good waits its grace, and everything shows in the pending sets and the count. It is written
 		// with its deadline in one row: no second write can fail and leave it due at once.
@@ -639,6 +695,18 @@ mod tests {
 		assert!(pending.flagged.contains("e2") && pending.seen.contains("e3") && pending.destroyed.contains("e4"));
 		assert!(pending.placed("e4") && !pending.placed("e2") && pending.any("e2") && !pending.any("e9"));
 		assert_eq!(outbox.count("mail").unwrap(), 3);
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	#[test]
+	fn a_value_queued_by_an_older_build_is_never_cancelled_out() {
+		let (outbox, dir) = open("outbox-legacy-start");
+		// An older build queued the bare value; the cache already shows it, the server may not.
+		outbox.queue_latest(MAIL_SEEN, &[("e1".into(), json!(true))], 1).unwrap();
+		outbox.queue_field(MAIL_SEEN, &[("e1".into(), json!(false), json!(true))], 2).unwrap();
+		outbox.queue_field(MAIL_SEEN, &[("e1".into(), json!(true), json!(false))], 3).unwrap();
+		let waiting = outbox.waiting(MAIL_SEEN, "e1").unwrap().expect("still sent: the server's value is not known");
+		assert_eq!(field_value(&waiting.payload), &json!(true));
 		let _ = std::fs::remove_dir_all(dir);
 	}
 }

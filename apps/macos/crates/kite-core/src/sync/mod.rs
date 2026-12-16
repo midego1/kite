@@ -771,8 +771,9 @@ impl Engine {
 				self.refetch = ids;
 			}
 			fetched?;
-			self.store_refetch()?;
+			// The list shows the repaired state even when the note cannot be written (it is fetched again then).
 			(self.notify)(SyncEvent::Changed);
+			self.store_refetch()?;
 			return Ok(true);
 		}
 		if let Some(key) = self.opened.pop_front() {
@@ -1617,23 +1618,32 @@ impl Engine {
 					.collect();
 				undo.changes =
 					chosen.iter().map(|message| (message.id.clone(), json!(message.read), json!(read))).collect();
-				if queue {
-					self.outbox.queue_field(MAIL_SEEN, &field_changes(&undo.changes), now)?;
-				}
 				let flags: Vec<_> = chosen.iter().map(|message| (message.key, Some(*read), None)).collect();
 				self.store.set_flags_local(&flags)?;
+				if queue {
+					self.queue_or_put_back(MAIL_SEEN, &undo.changes, now)?;
+				}
 			}
 			MailAction::Star(star) => {
 				undo.kind = MAIL_FLAGGED;
 				let chosen: Vec<&triage::Touched> = if *star {
-					// The newest message of each conversation without a star.
+					// The newest message in the row's folder of each conversation that shows no star there (as the
+					// list's star is that folder's: a starred reply in Sent leaves the Inbox row without one).
+					let folders: HashMap<i64, String> =
+						self.store.conversations(conversations)?.into_iter().map(|row| (row.key, row.folder)).collect();
+					let in_row = |message: &&triage::Touched| {
+						folders.get(&message.conversation_key).is_some_and(|folder| *folder == message.folder)
+					};
 					let starred: HashSet<i64> = touched
 						.iter()
+						.filter(in_row)
 						.filter(|message| message.starred)
 						.map(|message| message.conversation_key)
 						.collect();
 					let mut newest: HashMap<i64, &triage::Touched> = HashMap::new();
-					for message in touched.iter().filter(|message| !starred.contains(&message.conversation_key)) {
+					for message in
+						touched.iter().filter(in_row).filter(|message| !starred.contains(&message.conversation_key))
+					{
 						newest.insert(message.conversation_key, message);
 					}
 					newest.into_values().collect()
@@ -1642,11 +1652,11 @@ impl Engine {
 				};
 				undo.changes =
 					chosen.iter().map(|message| (message.id.clone(), json!(message.starred), json!(star))).collect();
-				if queue {
-					self.outbox.queue_field(MAIL_FLAGGED, &field_changes(&undo.changes), now)?;
-				}
 				let flags: Vec<_> = chosen.iter().map(|message| (message.key, None, Some(*star))).collect();
 				self.store.set_flags_local(&flags)?;
+				if queue {
+					self.queue_or_put_back(MAIL_FLAGGED, &undo.changes, now)?;
+				}
 			}
 			MailAction::Move(list) => {
 				undo.kind = MAIL_MOVE;
@@ -1657,14 +1667,15 @@ impl Engine {
 				} else if moves.is_empty() && elsewhere {
 					self.tell(mail_notice("no_folder", ""));
 				}
-				if queue {
-					self.outbox.queue_field(MAIL_MOVE, &field_changes(&undo.changes), now)?;
-				}
 				self.store.move_local(&moves)?;
+				if queue {
+					self.queue_or_put_back(MAIL_MOVE, &undo.changes, now)?;
+				}
 			}
 			MailAction::DeleteForever => {
 				undo.kind = MAIL_DESTROY;
 				let mut keys = Vec::new();
+				let mut destroys = Vec::new();
 				for message in touched.iter().filter(|message| triage::deletes_for_good(&message.folder)) {
 					let from = self.store.folder_id(message.mailbox_key, &message.folder)?;
 					// The server deletes only from Trash and Drafts and moves anything else to Trash
@@ -1677,19 +1688,21 @@ impl Engine {
 					} else {
 						from.clone()
 					};
-					if queue {
-						if trash != from {
-							let change = [(message.id.clone(), json!(trash), json!(from))];
-							self.outbox.queue_field(MAIL_MOVE, &change, now)?;
-						}
-						let payload = json!({ "from": trash });
-						self.outbox.push_due(MAIL_DESTROY, &message.id, &payload, now, now + DESTROY_GRACE)?;
-					}
-					// Where it was and where it is deleted from: an Undo moves it back when they differ.
-					undo.changes.push((message.id.clone(), json!(from), json!(trash)));
+					destroys.push((message.id.clone(), json!(trash), json!(from)));
 					keys.push(message.key);
 				}
-				undo.snapshot = self.store.remove_local(&keys)?;
+				// Taken out here first, then every deletion queued at once: none can go out without what Undo
+				// needs, and when queueing fails nothing is deleted and the messages come back.
+				let snapshot = self.store.remove_local(&keys)?;
+				if queue && let Err(error) = self.outbox.queue_destroys(&destroys, now, now + DESTROY_GRACE) {
+					if self.store.restore_local(&snapshot).is_err() {
+						self.note_refetch(destroys.into_iter().map(|(id, _, _)| id))?;
+					}
+					return Err(error.into());
+				}
+				// Where it was and where it is deleted from: an Undo moves it back when they differ.
+				undo.changes = destroys.into_iter().map(|(id, trash, from)| (id, from, trash)).collect();
+				undo.snapshot = snapshot;
 			}
 		}
 		if token.is_some() && !undo.changes.is_empty() {
@@ -1699,6 +1712,30 @@ impl Engine {
 			}
 		}
 		Ok(())
+	}
+
+	/// Queues changes the cache already shows, each `(id, before, after)`. Written there first, so the outbox never
+	/// holds a change the cache could not take (a sync keeps a waiting change's field as the cache has it); when
+	/// queueing fails, the cache is set back.
+	fn queue_or_put_back(&mut self, kind: &str, changes: &[(String, Value, Value)], now: i64) -> Outcome<()> {
+		let Err(error) = self.outbox.queue_field(kind, &field_changes(changes), now) else { return Ok(()) };
+		let mut flags = Vec::new();
+		let mut moves = Vec::new();
+		for (id, before, _) in changes {
+			let Some(state) = self.store.message_state(id)? else { continue };
+			match kind {
+				MAIL_SEEN => flags.push((state.key, before.as_bool(), None)),
+				MAIL_FLAGGED => flags.push((state.key, None, before.as_bool())),
+				_ => {
+					if let Some((_, list)) = self.store.list_of_folder(before.as_str().unwrap_or_default())? {
+						moves.push((state.key, list));
+					}
+				}
+			}
+		}
+		self.store.set_flags_local(&flags)?;
+		self.store.move_local(&moves)?;
+		Err(error.into())
 	}
 
 	/// Undoes the triage action made with `token`. A deletion for good that has not gone out comes back whole; one
@@ -1790,10 +1827,15 @@ impl Engine {
 	/// Messages the server no longer has (or this account no longer sees): gone here too, and whatever waited to be
 	/// sent about them is dropped without a word (PLAN.md 2.4).
 	fn remove_gone(&mut self, ids: &[String]) -> Outcome<()> {
+		let mut dropped = 0;
 		for id in ids {
-			self.outbox.drop_entity("mail", id)?;
+			dropped += self.outbox.drop_entity("mail", id)?;
 		}
 		self.store.remove_messages(ids)?;
+		if dropped > 0 {
+			// The status no longer counts a change that will never be sent.
+			self.count_waiting()?;
+		}
 		Ok(())
 	}
 
@@ -1812,7 +1854,18 @@ impl Engine {
 	fn give_up_mail(&mut self, actions: &[&Action]) -> Outcome<()> {
 		// Noted (in the cache too) before the changes go, so a restart in between still reads the messages again.
 		self.note_refetch(actions.iter().map(|action| action.entity_id.clone()))?;
+		// A deletion for good from Spam waits on its move to Trash: without that move the server would only move
+		// the message to Trash, so it goes too (unless it may have gone out already).
+		let mut destroys = Vec::new();
+		for action in actions.iter().filter(|action| action.kind == MAIL_MOVE) {
+			if let Some(destroy) = self.outbox.waiting(MAIL_DESTROY, &action.entity_id)?
+				&& destroy.step.is_none()
+			{
+				destroys.push(destroy);
+			}
+		}
 		self.outbox.drop_actions(actions)?;
+		self.outbox.drop_actions(&destroys.iter().collect::<Vec<_>>())?;
 		Ok(())
 	}
 
@@ -1901,12 +1954,18 @@ impl Engine {
 		if !destroy.is_empty() {
 			args.insert("destroy".into(), json!(destroy));
 		}
+		// Marked as possibly done before the request leaves (Undo then sends the opposite rather than drop it, even
+		// when nothing can be written after the answer), and unmarked only when it certainly did nothing.
+		let fresh: Vec<usize> =
+			batch.iter().enumerate().filter(|(_, action)| action.step.is_none()).map(|(index, _)| index).collect();
+		self.outbox.set_steps(&fresh.iter().map(|&index| &batch[index]).collect::<Vec<_>>(), Some(SENT))?;
 		let outcome = self.client().call(vec![Call::new("Email/set", Value::Object(args), "s")]);
 		if may_have_been_done(&outcome) {
-			for action in batch.iter_mut().filter(|action| action.step.is_none()) {
-				self.outbox.set_step(action, SENT)?;
-				action.step = Some(SENT.into());
+			for &index in &fresh {
+				batch[index].step = Some(SENT.into());
 			}
+		} else {
+			self.outbox.set_steps(&fresh.iter().map(|&index| &batch[index]).collect::<Vec<_>>(), None)?;
 		}
 		let batch: Vec<&Action> = batch.iter().collect();
 		let delay = self.backoff.as_secs() as i64;

@@ -335,7 +335,7 @@ async fn check_restart(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 		.update_in(cx, |shell, _, cx| {
 			let mail = shell.mail.clone()?;
 			let engine = mail.read(cx).commands();
-			mail.update(cx, |mail, cx| mail.set_commands(std::sync::mpsc::channel().0, cx));
+			mail.update(cx, |mail, cx| mail.set_commands(std::sync::mpsc::channel().0, false, cx));
 			Some(engine)
 		})
 		.map_err(|e| e.to_string())?
@@ -357,7 +357,7 @@ async fn check_restart(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 	shell
 		.update_in(cx, |shell, _, cx| {
 			if let Some(mail) = shell.mail.clone() {
-				mail.update(cx, |mail, cx| mail.set_commands(engine, cx));
+				mail.update(cx, |mail, cx| mail.set_commands(engine, false, cx));
 			}
 		})
 		.map_err(|e| e.to_string())?;
@@ -656,11 +656,27 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 /// The triage part: no engine runs, so each action stays in the view alone, which is what `mail_action` measures
 /// (the engine's half is `mail_action_apply`, in kite-bench-core).
 async fn run_triage_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
-	choose_first_row(shell, cx)?;
-	settle(cx).await;
-	for _ in 0..TRIAGE_ROUNDS {
+	for round in 1..=TRIAGE_ROUNDS {
+		// The same conversation each round: Archive chooses the next one, and Undo leaves the choice there.
+		choose_first_row(shell, cx)?;
+		settle(cx).await;
+		let (rows, _) =
+			shell.update_in(cx, |shell, _, cx| listed(shell, cx)).map_err(|e| e.to_string())?.ok_or("no mail")?;
 		for key in TRIAGE_KEYS {
 			press(cx, &[key])?;
+			// Each action measured is one made: the row is gone after `e`, back after ⌘Z.
+			let expected = match key {
+				"e" => Some(rows - 1),
+				"cmd-z" => Some(rows),
+				_ => None,
+			};
+			if let Some(expected) = expected {
+				wait_for(shell, cx, "the triage benchmark's action", |shell, _, cx| {
+					listed(shell, cx).filter(|(now, _)| *now == expected)
+				})
+				.await
+				.map_err(|error| format!("round {round}, {key}: {error}"))?;
+			}
 			cx.background_executor().timer(KEYSTROKE_GAP).await;
 		}
 	}

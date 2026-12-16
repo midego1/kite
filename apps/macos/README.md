@@ -103,10 +103,12 @@ Read and Unread (`⇧I`, `⇧U`), Move to Inbox and Move to… (`v`, which lists
 folders) act on the open conversation, or the chosen row, from their keys, the **Message** menu and the palette;
 `g !` and `g x` show Spam and Trash. What each does to which conversation is the core's
 (`crates/kite-core/src/sync/triage.rs`: `plan`, `allowed`, `leaves`, `shown`, `move_choices`), and the web's keys
-(`message-shortcuts.ts`): Read and Star act on the whole conversation in its mailbox, a move on the row's folder.
-Delete moves to Trash, from Spam too, and does nothing in Trash: `#` never deletes anything for good. Delete Forever,
-in Trash and Spam only, and Delete on a draft delete for good, and ask first in the web's words ("Delete forever?",
-"Delete this draft?"): a sheet over the view, where Return does it and Escape does not. Drafts are never moved. Move
+(`message-shortcuts.ts`): Read acts on the whole conversation in its mailbox, Star on its newest message in the
+row's folder (as the row's star is that folder's; taking it off takes every star in the conversation), a move on the
+row's folder. Delete moves to Trash, from Spam too, and does nothing in Trash: outside Drafts, `#` never deletes
+anything for good. Delete Forever, in Trash and Spam only, and Delete on a draft (`#` in Drafts) delete for good, and
+ask first in the web's words ("Delete forever?", "Delete this draft?"): a sheet over the view, where Return does it
+and Escape does not. Drafts are never moved. Move
 to Spam is a plain move of mail that came in (nothing in Sent, Drafts or Spam): reporting spam, which trains the
 filter and can block the sender, is the web's, since JMAP has no such call; Move to Inbox takes mail out of Spam.
 A sign-in that may only read mail (no `mail:organize`, or a read-only account) offers none of them, and the list's
@@ -114,22 +116,25 @@ status says why. The view (`app/src/mail.rs`) takes the row out (or shows its ne
 to the next older conversation when it was open, and sends the action with a token; until the engine says it is in
 the store (`SyncEvent::Applied`) the row stays as shown, whatever the list reads meanwhile.
 
-The engine writes it in one transaction and queues it in the outbox: a read mark and a star as `mail.seen` and
+The engine writes it in the cache in one transaction, then queues it in the outbox (only what the cache took, so a
+sync never keeps a change the cache does not show): a read mark and a star as `mail.seen` and
 `mail.flagged`, a move as `mail.move` (one `mailboxIds` patch per message), a deletion for good as `mail.destroy`,
 which waits 10 seconds before it goes. Kite's server deletes only from Trash and Drafts and moves anything else to
 Trash (`src/lib/jmap/email-destroy.ts`), so a deletion for good in Spam is a move to Trash, sent at once, and then the
-deletion. All of them go in one `Email/set`. A change and its opposite cancel out while neither has gone; while a
+deletion, all queued at once or none. All of them go in one `Email/set`. A change and its opposite cancel out while neither has gone; while a
 change waits, a sync keeps what it gave the message, and a message deleted on the server drops its waiting changes
 without a word.
 
 What a failure does to a waiting change:
 
 - Not through, or maybe done (no connection, a TLS failure, a timeout, a 5xx, a 401 or 408, a `serverFail` or
-  `serverUnavailable`): tried again later, never counted; a request that may have been done is marked so.
+  `serverUnavailable`): tried again later, never counted. Each change is marked as maybe done before its request
+  leaves, and unmarked only when the request certainly did nothing.
 - A 429: waits 30 seconds, not counted.
 - The whole request refused (any other 4xx, 403 and 404 included, or a method error such as `invalidArguments`):
   each change in it counts, backs off on its own, and is given up after 8 tries.
-- One message refused with `forbidden`, `invalidPatch`, `invalidProperties` or `tooLarge`: given up at once.
+- One message refused with `forbidden`, `invalidPatch`, `invalidProperties` or `tooLarge`: given up at once. A
+  deletion for good from Spam goes with its move to Trash (without it the server would only move the message).
 - One message refused otherwise (`overQuota`, `rateLimit`, ...): counts and backs off like a refused request.
 - One message `notFound`: its changes go without a word (a deletion of it is done).
 - A missing `mail:organize`, or a `forbidden` or `accountReadOnly` for the whole call: everything waiting is given
@@ -142,8 +147,9 @@ wait in the outbox, survive a restart, and the list's status says how many wait.
 **Undo** (`⌘Z` in mail, and the toast's Undo) takes back the newest of the last 20 actions: the row shows as it was at
 once, a change that has not gone is dropped, one that went gets the opposite change for the messages that still have
 what it gave them (a message changed since stays, and the toast says so), and a deletion for good comes back whole
-within its 10 seconds (from Spam, moved back there). The undo list lives as long as the window's engine: when the
-engine starts again (the sign-in is resumed), nothing done before can be undone, and Undo is taken away.
+within its 10 seconds (from Spam, moved back there), in the mailbox it was deleted from. The undo list lives as long
+as the window's engine: what was done from the cache before the first engine started is handed to it in order and
+stays undoable, but when the engine starts again, nothing done before can be undone, and Undo is taken away.
 
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links
 open in the browser), and plain text natively. Images attached to the message show at once; remote images stay

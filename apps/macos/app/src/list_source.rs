@@ -84,18 +84,17 @@ impl ConversationSource {
 	}
 
 	/// The same list after a sync: rows are read again, the selection follows its conversation, the scroll stays.
-	/// A conversation the store keyed anew (it left its folder and came back: an action undone) is found again by
-	/// `rekeyed`, from the row last read for it.
-	pub fn refresh(&mut self, keys: Vec<i64>, rekeyed: impl FnOnce(&ConversationRow) -> Option<i64>) {
+	/// A conversation whose row was read is found by `key_of` (its mailbox, thread and folder): the store keys it
+	/// anew when it leaves its folder and comes back (an action undone), and may give its old key to another.
+	pub fn refresh(&mut self, keys: Vec<i64>, key_of: impl FnOnce(&ConversationRow) -> Option<i64>) {
 		self.now = dates::now();
-		let selected = self.selected_key();
-		let selected_row = self.selected.and_then(|index| self.row(index)).cloned();
+		let selected = match self.selected.and_then(|index| self.row(index)) {
+			Some(row) => key_of(row),
+			None => self.selected_key(),
+		};
 		self.rows = vec![None; keys.len()];
 		self.keys = keys;
-		self.selected = selected.and_then(|key| self.index_of(key)).or_else(|| {
-			let key = rekeyed(selected_row.as_ref()?)?;
-			self.index_of(key)
-		});
+		self.selected = selected.and_then(|key| self.index_of(key));
 	}
 
 	/// A search's result: its keys, with the rows the search thread read. A new search (`from_top`) starts at the
@@ -234,8 +233,21 @@ mod tests {
 		list.refresh(vec![3, 2], |gone| (gone.thread_id == "t1").then_some(3));
 		assert_eq!(list.selected, Some(0));
 		assert_eq!(list.key(0), Some(3));
-		// A conversation that is really gone takes the selection with it.
-		list.refresh(vec![2], |_| None);
+
+		// Its old key given to another conversation listed too: the selection stays with this one.
+		let mut list = ConversationSource::new();
+		list.replace(vec![2]);
+		list.insert(0, row(1, "t1"));
+		list.selected = Some(0);
+		list.refresh(vec![1, 3, 2], |gone| (gone.thread_id == "t1").then_some(3));
+		assert_eq!(list.key(list.selected.unwrap()), Some(3));
+
+		// A conversation that is really gone takes the selection with it, never to the holder of its old key.
+		let mut list = ConversationSource::new();
+		list.replace(vec![2]);
+		list.insert(0, row(1, "t1"));
+		list.selected = Some(0);
+		list.refresh(vec![1, 2], |_| None);
 		assert_eq!(list.selected, None);
 	}
 }

@@ -208,6 +208,33 @@ pub fn leaves(list: &crate::models::ListKind, action: &MailAction) -> bool {
 	}
 }
 
+/// Whether an action takes a row out of a search's results: one searching Spam or Trash (`folder`) lists only that
+/// folder, and any other search every folder but those two.
+pub fn leaves_search(folder: Option<&str>, action: &MailAction) -> bool {
+	match (folder, action) {
+		(_, MailAction::DeleteForever) => true,
+		(Some(folder), MailAction::Move(to)) => to != folder,
+		(None, MailAction::Move(to)) => to == Folder::Spam.raw() || to == Folder::Trash.raw(),
+		_ => false,
+	}
+}
+
+/// Whether a list shows a conversation (as [`crate::store::Store::conversation_ids`] chooses them).
+pub fn lists(scope: &crate::models::ListScope, row: &crate::models::ConversationRow) -> bool {
+	use crate::models::ListKind;
+	scope.mailbox_key.is_none_or(|key| key == row.mailbox_key)
+		&& match &scope.list {
+			ListKind::Folder(folder) => row.folder == folder.raw(),
+			ListKind::Own(list) => row.folder == list.as_str(),
+			ListKind::Starred => row.starred && row.folder != Folder::Spam.raw() && row.folder != Folder::Trash.raw(),
+		}
+}
+
+/// Whether two rows are the same conversation: its key alone may have been given to another since.
+pub fn same_conversation(a: &crate::models::ConversationRow, b: &crate::models::ConversationRow) -> bool {
+	a.key == b.key && a.mailbox_key == b.mailbox_key && a.thread_id == b.thread_id && a.folder == b.folder
+}
+
 /// Where "Move to…" offers to move a conversation, with each place's name: the Inbox and Archive (not for sent mail,
 /// which only goes to a folder), then its mailbox's own folders; never where it is, and nothing for a draft.
 pub fn move_choices(row: &crate::models::ConversationRow, own: &[crate::models::OwnFolder]) -> Vec<(Intent, String)> {
@@ -286,8 +313,9 @@ type HeldRow = (&'static str, Vec<String>, Vec<SqlValue>);
 /// Rows taken out of the store (a deletion for good), to put back while the deletion has not gone out yet.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-	/// Per message: its row, its body's and its attachments', each `(table, columns, values)`, the message first.
-	rows: Vec<Vec<HeldRow>>,
+	/// Per message: its Kite mailbox's id (a mailbox key may be given to another mailbox later), and its row, its
+	/// body's and its attachments', each `(table, columns, values)`, the message first.
+	rows: Vec<(String, Vec<HeldRow>)>,
 }
 
 impl Snapshot {
@@ -300,7 +328,7 @@ impl Snapshot {
 		let rows = self
 			.rows
 			.iter()
-			.filter(|message| {
+			.filter(|(_, message)| {
 				message.first().is_some_and(|(_, columns, values)| {
 					columns
 						.iter()
@@ -527,14 +555,16 @@ impl Store {
 			if message.is_empty() {
 				continue;
 			}
-			let (mailbox_key, thread_id, folder, read): (i64, String, String, bool) = transaction.query_row(
-				"SELECT mailbox_key, thread_id, folder, read FROM message WHERE key = ?1",
+			let (mailbox_key, mailbox_id, thread_id, folder, read): (i64, String, String, String, bool) = transaction
+				.query_row(
+				"SELECT m.mailbox_key, b.id, m.thread_id, m.folder, m.read
+					 FROM message m JOIN mailbox b ON b.key = m.mailbox_key WHERE m.key = ?1",
 				params![key],
-				|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+				|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
 			)?;
 			message.extend(rows_of(&transaction, "body", "message_key", key)?);
 			message.extend(rows_of(&transaction, "attachment", "message_key", key)?);
-			snapshot.rows.push(message);
+			snapshot.rows.push((mailbox_id, message));
 			// The body and attachments go with it (foreign keys), and so does its search row (a trigger).
 			transaction.execute("DELETE FROM message WHERE key = ?1", params![key])?;
 			if !read {
@@ -548,7 +578,8 @@ impl Store {
 		Ok(snapshot)
 	}
 
-	/// Puts back what [`Store::remove_local`] took (rows whose Kite mailbox is gone meanwhile stay out). Returns how
+	/// Puts back what [`Store::remove_local`] took (rows whose Kite mailbox is gone meanwhile stay out, also when its
+	/// key now names another mailbox). Returns how
 	/// many messages came back. A message is known by its JMAP id: one the sync brought back meanwhile stays as the
 	/// sync has it. Keys freed by the removal may have been taken since (by a message of the same second, or an
 	/// attachment of another message): a message then gets the next free key of its second, and an attachment a new
@@ -561,7 +592,7 @@ impl Store {
 		let taken = |sql: &str, value: &SqlValue| -> Result<bool> {
 			Ok(transaction.query_row(sql, params![value], |_| Ok(())).optional()?.is_some())
 		};
-		for message in &snapshot.rows {
+		for (mailbox_id, message) in &snapshot.rows {
 			let Some((_, columns, values)) = message.first() else { continue };
 			let value =
 				|name: &str| columns.iter().position(|column| column == name).and_then(|index| values.get(index));
@@ -570,7 +601,10 @@ impl Store {
 			else {
 				continue;
 			};
-			let mailbox_here = taken("SELECT 1 FROM mailbox WHERE key = ?1", &SqlValue::Integer(*mailbox_key))?;
+			let mailbox_here: Option<String> = transaction
+				.query_row("SELECT id FROM mailbox WHERE key = ?1", params![mailbox_key], |row| row.get(0))
+				.optional()?;
+			let mailbox_here = mailbox_here.as_ref() == Some(mailbox_id);
 			// The sync brought it back meanwhile (its deletion was refused): nothing to put back.
 			if !mailbox_here || taken("SELECT 1 FROM message WHERE id = ?1", id)? {
 				continue;
@@ -741,6 +775,29 @@ mod tests {
 		let _ = std::fs::remove_dir_all(dir);
 	}
 
+	#[test]
+	fn putting_back_never_files_a_message_in_another_mailbox_given_its_key() {
+		let (store, dir) = seeded("triage-restore-mailbox");
+		let key: i64 = store.conn.query_row("SELECT key FROM message WHERE id = 'e3'", [], |row| row.get(0)).unwrap();
+		let mailbox: i64 =
+			store.conn.query_row("SELECT key FROM mailbox WHERE id = 'm1'", [], |row| row.get(0)).unwrap();
+		let snapshot = store.remove_local(&[key]).unwrap();
+		// m1 goes (its mail with it), and a mailbox added later is given its key.
+		store.conn.execute("DELETE FROM mailbox WHERE key = ?1", params![mailbox]).unwrap();
+		store
+			.conn
+			.execute(
+				"INSERT INTO mailbox (key, id, address, name, color, position) VALUES (?1, 'm9', 'new@example.com', 'New', 0, 9)",
+				params![mailbox],
+			)
+			.unwrap();
+		assert_eq!(store.restore_local(&snapshot).unwrap(), 0);
+		let found: i64 =
+			store.conn.query_row("SELECT count(*) FROM message WHERE id = 'e3'", [], |row| row.get(0)).unwrap();
+		assert_eq!(found, 0, "not put in the mailbox that has the key now");
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
 	/// Keys freed by a deletion can be taken before its Undo: by a message of the same second (keys follow dates)
 	/// and by another message's attachment. Putting back gives the message and its attachment new keys and leaves
 	/// the other message's rows alone.
@@ -850,6 +907,30 @@ mod tests {
 		assert!(!leaves(&ListKind::Starred, &MailAction::move_to(Folder::Archived)), "still starred");
 		assert!(leaves(&ListKind::Starred, &MailAction::move_to(Folder::Trash)));
 		assert!(leaves(&ListKind::Starred, &MailAction::DeleteForever));
+	}
+
+	#[test]
+	fn a_row_leaves_a_list_or_a_search_only_when_it_no_longer_belongs_there() {
+		use crate::models::{ListKind, ListScope};
+		let trash = Some(Folder::Trash.raw());
+		assert!(leaves_search(trash, &MailAction::move_to(Folder::Inbox)), "a search of Trash lists only Trash");
+		assert!(!leaves_search(None, &MailAction::move_to(Folder::Archived)), "still found in Archive");
+		assert!(leaves_search(None, &MailAction::move_to(Folder::Spam)));
+		assert!(!leaves_search(None, &MailAction::Star(true)));
+		assert!(leaves_search(None, &MailAction::DeleteForever));
+
+		let scope = |list: ListKind, mailbox_key: Option<i64>| ListScope { list, mailbox_key };
+		let starred_trash = row("trash", 0, true);
+		assert!(lists(&scope(ListKind::Folder(Folder::Trash), None), &starred_trash));
+		assert!(!lists(&scope(ListKind::Folder(Folder::Inbox), None), &starred_trash), "Undo in Inbox of a Trash row");
+		assert!(!lists(&scope(ListKind::Starred, None), &starred_trash));
+		assert!(lists(&scope(ListKind::Starred, Some(1)), &row("received", 0, true)));
+		assert!(!lists(&scope(ListKind::Folder(Folder::Trash), Some(2)), &starred_trash), "another mailbox");
+
+		let a = row("received", 0, false);
+		let reused = crate::models::ConversationRow { thread_id: "other".into(), ..a.clone() };
+		assert!(same_conversation(&a, &a.clone()));
+		assert!(!same_conversation(&a, &reused), "the same key given to another conversation");
 	}
 
 	#[test]

@@ -229,9 +229,15 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 		})
 		.ok();
 		settle(cx).await;
-		let sent = cx.update(|_, cx| composer.read(cx).type_into_body(typed)).map_err(|e| e.to_string())?;
-		if !sent {
-			return Err("the editor is in no window".into());
+		// A key at a time, as a person types: keys sent all at once would queue in the web view and measure the queue.
+		for character in typed.chars() {
+			let sent = cx
+				.update(|_, cx| composer.read(cx).type_into_body(&character.to_string()))
+				.map_err(|e| e.to_string())?;
+			if !sent {
+				return Err("the editor is in no window".into());
+			}
+			cx.background_executor().timer(KEYSTROKE_GAP).await;
 		}
 		wait_for(shell, cx, "the typed text reaching the draft", |_, _, cx| {
 			composer.read(cx).body_text().contains(typed).then_some(())

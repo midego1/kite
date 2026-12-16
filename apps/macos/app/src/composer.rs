@@ -74,8 +74,11 @@ pub fn set_host(host: Option<ComposeHost>, cx: &mut App) {
 	let closing = if host.is_none() { open_composers(cx) } else { Vec::new() };
 	cx.default_global::<Composers>().host = host;
 	for composer in closing {
-		composer.update(cx, |composer, _| composer.closing = Closing::Done);
-		if let Some(window) = composer.read(cx).window {
+		let window = composer.update(cx, |composer, _| {
+			composer.closing = Closing::Done;
+			composer.window.take()
+		});
+		if let Some(window) = window {
 			window.update(cx, |_, window, _| window.remove_window()).ok();
 		}
 	}
@@ -85,10 +88,18 @@ pub fn host(cx: &App) -> Option<ComposeHost> {
 	cx.try_global::<Composers>()?.host.clone()
 }
 
-/// The composers on screen, oldest first.
+/// The composers on screen, oldest first: a composer whose window was removed is not, even while something still
+/// holds it.
 pub fn open_composers(cx: &App) -> Vec<Entity<Composer>> {
 	cx.try_global::<Composers>()
-		.map(|composers| composers.open.iter().filter_map(WeakEntity::upgrade).collect())
+		.map(|composers| {
+			composers
+				.open
+				.iter()
+				.filter_map(WeakEntity::upgrade)
+				.filter(|composer| composer.read(cx).window.is_some())
+				.collect()
+		})
 		.unwrap_or_default()
 }
 

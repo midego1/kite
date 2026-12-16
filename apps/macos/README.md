@@ -164,9 +164,10 @@ blocked until **Load images**, which fetches them through Kite's image proxy.
 New Message (`c`, `⌘N`), Reply (`r`), Reply All (`a`, `⇧R`) and Forward (`f`) open a composer in a window of its own:
 GPUI fields for To, Cc, Bcc and the subject, and the body in a WKWebView (`kite_mac::editor`) running the small
 contentEditable editor in `resources/composer/editor.js`, so typing gets the Mac's input methods, spelling,
-autocorrection and dictation. Its document (`kite_core::compose::editor`) runs only that script, by a nonce, loads
-nothing from the network (the reader's rule list and a Content-Security-Policy with `default-src 'none'`) and takes the
-draft as JSON, so a quoted message can neither run a script nor end the editor early. The draft's HTML is never put
+autocorrection and dictation. Its document (`kite_core::compose::editor`) runs only its own scripts, by a nonce made
+fresh for each document (128 random bits), loads nothing from the network (the reader's rule list and a
+Content-Security-Policy with `default-src 'none'`) and hands the draft to the script as an escaped string, so a quoted
+message can neither run a script nor end the editor early. The draft's HTML is never put
 in as HTML: the script parses it in an inert document and rebuilds only what the web composer's outgoing allowlist
 keeps (tags, attributes, styles, link and image schemes), and pasted or dropped content goes in as plain text, as on
 the web. Its one bridge, the `kite` message handler, hears only the main frame and carries the editor's text and

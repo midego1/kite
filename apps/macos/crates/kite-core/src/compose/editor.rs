@@ -33,8 +33,9 @@ impl Default for EditorTheme {
 	}
 }
 
-/// A random nonce for one document's script.
-pub fn new_nonce() -> String {
+/// A fresh nonce for one document's scripts: 128 bits from the system's random source, made for each document and
+/// kept nowhere else, so nothing in a draft can know it.
+fn new_nonce() -> String {
 	super::random_hex(16)
 }
 
@@ -44,20 +45,28 @@ fn color(value: &str, fallback: &str) -> String {
 	if safe { value.to_string() } else { fallback.to_string() }
 }
 
-/// The JSON of the draft's HTML, safe inside a `<script type="application/json">` block.
-fn json_block(html: &str) -> String {
-	Value::String(html.to_string()).to_string().replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026")
+/// The draft's HTML as a JavaScript string literal (JSON) that cannot end its script element: `<`, `>`, `&` and the
+/// line separators are escaped.
+fn script_string(html: &str) -> String {
+	Value::String(html.to_string())
+		.to_string()
+		.replace('<', "\\u003c")
+		.replace('>', "\\u003e")
+		.replace('&', "\\u0026")
+		.replace('\u{2028}', "\\u2028")
+		.replace('\u{2029}', "\\u2029")
 }
 
-/// The editor's document for a draft's HTML.
-pub fn document(html: &str, theme: &EditorTheme, nonce: &str) -> String {
+/// The editor's document for a draft's HTML, with a fresh nonce. The draft is handed to the editor's script as a
+/// string (`KITE_DRAFT`), never as markup: the script rebuilds what the web composer allows from it.
+pub fn document(html: &str, theme: &EditorTheme) -> String {
+	let nonce = new_nonce();
 	let fallback = EditorTheme::default();
 	let background = color(&theme.background, &fallback.background);
 	let ink = color(&theme.ink, &fallback.ink);
 	let muted = color(&theme.muted, &fallback.muted);
 	let link = color(&theme.link, &fallback.link);
 	let scheme = if theme.dark { "dark" } else { "light" };
-	let nonce: String = nonce.chars().filter(char::is_ascii_alphanumeric).collect();
 	format!(
 		r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -74,10 +83,10 @@ blockquote, .kite-quote {{ margin: 0.6em 0; padding-inline-start: 0.9em; border-
 img {{ max-width: 100%; height: auto; }}
 </style></head>
 <body><div id="editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Message"></div>
-<script type="application/json" id="initial">{initial}</script>
+<script nonce="{nonce}">var KITE_DRAFT = {draft};</script>
 <script nonce="{nonce}">{script}</script>
 </body></html>"#,
-		initial = json_block(html),
+		draft = script_string(html),
 		script = SCRIPT.replace("</script", "<\\/script"),
 	)
 }
@@ -176,32 +185,48 @@ pub const FOCUS: &str = "window.kite && window.kite.focus();";
 mod tests {
 	use super::*;
 
+	/// The nonce a page's policy names, and the nonces its script elements carry.
+	fn nonces(page: &str) -> (String, Vec<String>) {
+		let policy = page.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap().to_string();
+		let scripts = page.split("<script").skip(1).map(|tag| tag.split('>').next().unwrap().to_string()).collect();
+		(policy, scripts)
+	}
+
 	#[test]
-	fn the_document_runs_only_its_own_script_and_keeps_the_draft_as_data() {
-		let draft =
-			r#"<p>Hi</p></div><script>alert(1)</script><img src="https://tracker.example/x.png" onerror="x()">"#;
-		let page = document(draft, &EditorTheme::default(), "abc123");
-		assert!(page.contains("default-src 'none'; script-src 'nonce-abc123'"));
-		assert!(page.contains("<script nonce=\"abc123\">"));
-		assert_eq!(page.matches("<script").count(), 2, "the data block and the editor's script, nothing of the draft");
-		assert!(!page.contains("</div><script>alert"), "the draft is JSON, never markup");
-		let start = page.find("id=\"initial\">").unwrap() + "id=\"initial\">".len();
-		let end = start + page[start..].find("</script>").unwrap();
+	fn the_document_runs_only_its_own_scripts_and_keeps_the_draft_as_a_string() {
+		let draft = "<p>Hi</p></div></script><script>alert(1)</script><img src=\"https://tracker.example/x.png\" \
+		             onerror=\"x()\">\u{2028}<!--";
+		let page = document(draft, &EditorTheme::default());
+		let (nonce, scripts) = nonces(&page);
+		assert_eq!(nonce.len(), 32, "128 random bits");
+		assert!(nonce.chars().all(|c| c.is_ascii_hexdigit()));
+		assert!(page.contains(&format!("default-src 'none'; script-src 'nonce-{nonce}'")));
+		assert_eq!(scripts, vec![format!(" nonce=\"{nonce}\""); 2], "the draft and the editor's script, nothing else");
+		assert!(!page.contains("</div></script>") && !page.contains("<script>alert"), "the draft is never markup");
+		let start = page.find("var KITE_DRAFT = ").unwrap() + "var KITE_DRAFT = ".len();
+		let end = start + page[start..].find(";</script>").unwrap();
+		assert!(!page[start..end].contains(['<', '>', '&', '\u{2028}']));
 		let back: String = serde_json::from_str(&page[start..end]).unwrap();
 		assert_eq!(back, draft, "and it comes back whole");
 		assert!(page.contains("window.kite = {"));
 	}
 
 	#[test]
+	fn every_document_gets_a_fresh_nonce() {
+		let pages: Vec<String> = (0..8).map(|_| nonces(&document("", &EditorTheme::default())).0).collect();
+		let distinct: std::collections::HashSet<&String> = pages.iter().collect();
+		assert_eq!(distinct.len(), pages.len());
+	}
+
+	#[test]
 	fn colours_that_could_end_the_style_are_not_used() {
 		let theme = EditorTheme { background: "red; } body { display: none".into(), ..EditorTheme::default() };
-		let page = document("", &theme, "n");
+		let page = document("", &theme);
 		assert!(page.contains("background: #ffffff;"));
 		let theme = EditorTheme { background: "rgba(10, 20, 30, 0.9)".into(), dark: true, ..EditorTheme::default() };
-		let page = document("", &theme, "n\"><script>");
+		let page = document("", &theme);
 		assert!(page.contains("background: rgba(10, 20, 30, 0.9);"));
 		assert!(page.contains("color-scheme: dark"));
-		assert!(page.contains("'nonce-nscript'"), "only the nonce's letters and digits");
 	}
 
 	#[test]

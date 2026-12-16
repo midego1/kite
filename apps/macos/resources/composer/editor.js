@@ -8,6 +8,8 @@
 // - `{ type: "latency", handled, frame }`: for a typed key, the milliseconds from the key to the change made in the
 //   page, and to the next frame drawn (null when no frame came within FRAME_WAIT_MS, as in a window not on screen).
 
+/* global KITE_DRAFT -- the draft, set by the document's first script */
+
 (() => {
 	const editor = document.getElementById("editor");
 	const INPUT_DELAY_MS = 200;
@@ -314,8 +316,8 @@
 	editor.addEventListener("paste", (event) => insertPlain(event, event.clipboardData));
 	editor.addEventListener("drop", (event) => insertPlain(event, event.dataTransfer));
 
-	const initial = document.getElementById("initial");
-	editor.replaceChildren(sanitized(initial ? JSON.parse(initial.textContent || '""') : ""));
+	// The draft, as kite_core::compose::editor::document hands it over: a string, rebuilt here as allowed elements.
+	editor.replaceChildren(sanitized(typeof KITE_DRAFT === "string" ? KITE_DRAFT : ""));
 
 	window.kite = {
 		exec,

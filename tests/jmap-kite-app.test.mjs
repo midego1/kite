@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { bundleModules, root } from "./support/modules-bundle.mjs";
@@ -405,6 +406,140 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 		assert.equal(answers.get(id), web, from);
 		if (index < senders.length) assert.equal(web, expected[from] ?? null, from);
 	}
+});
+
+test("the display-name check keys irregular names once, then reads only the contacts that can match", async (t) => {
+	const { env, app, call, insert, database } = await fixture(t);
+	const contact = database.db.prepare(
+		"INSERT INTO contacts (id, user_id, email, display_name, source, created_at) VALUES (?, 'owner', ?, ?, ?, 1)",
+	);
+	database.db.transaction(() => {
+		// A large Arabic and Chinese address book: every name is beyond printable ASCII, so only code can normalise it.
+		for (let i = 0; i < 3000; i++) {
+			const n = String(i).padStart(4, "0");
+			const name = i % 2 ? `李明${n}` : `محمد ${n}`;
+			contact.run(`c-${n}`, `person${n}@contacts.test`, name, ["manual", "outbound", "inbound"][i % 3]);
+		}
+		contact.run("c-arabic", "ali@contacts.test", "محمد علي", "manual");
+		contact.run("c-cjk", "wang@contacts.test", "王小明", "outbound");
+		contact.run("c-race", "race@contacts.test", "竞赛", "manual");
+		// An address stored as an older release or an import left it: the web compares lower(trim(email)).
+		contact.run("c-addr", " Boss@Corp.Test ", "老板", "manual");
+	})();
+	const senders = [
+		// Arabic presentation forms and full-width digits normalise (NFKC) to the stored names.
+		"ﻣﺤﻤﺪ ﻋﻠﻲ <x1@bad.test>",
+		"王小明 <x2@bad.test>",
+		"李明００４３ <x3@bad.test>",
+		"boss@corp.test <x4@bad.test>",
+		"محمد 0044 <x5@bad.test>",
+		"Stranger <x6@bad.test>",
+		"王大明 <x7@bad.test>",
+		"竞赛 <x8@bad.test>",
+		"赛跑 <x9@bad.test>",
+	];
+	const ids = Array.from({ length: 200 }, (_, i) => insert({ from_addr: senders[i % senders.length] }));
+
+	/** One Email/get of the page, with every contacts statement it ran and the rows those read. */
+	const read = async () => {
+		const reads = [];
+		const prepare = database.prepare.bind(database);
+		database.prepare = (sql) => {
+			const statement = prepare(sql);
+			if (!/from\s+"?contacts"?\b/i.test(sql)) return statement;
+			const bind = statement.bind.bind(statement);
+			statement.bind = (...params) => {
+				const bound = bind(...params);
+				const all = bound.all.bind(bound);
+				bound.all = async (...args) => {
+					const result = await all(...args);
+					reads.push({ sql, params, rows: result.results.length });
+					return result;
+				};
+				return bound;
+			};
+			return statement;
+		};
+		const result = await call(app("owner"), "Email/get", { ids, properties: ["from", "kite:authWarning"] });
+		database.prepare = prepare;
+		for (const { sql, params } of reads) {
+			const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
+			assert.ok(!plan.some((step) => /SCAN contacts\b/.test(step.detail)), `${sql}\n${JSON.stringify(plan)}`);
+		}
+		const answers = new Map(result.list.map((email) => [email.id, email["kite:authWarning"]?.spoofedContact ?? null]));
+		return { rows: reads.reduce((sum, entry) => sum + entry.rows, 0), statements: reads.length, answers };
+	};
+	/** Every answer is the web reader's. */
+	const sameAsWeb = async (answers) => {
+		for (const [index, id] of ids.entries()) {
+			const from = senders[index % senders.length];
+			assert.equal(answers.get(id), await lib.findSpoofedSenderContact(env, "owner", from), from);
+		}
+	};
+	const unkeyed = () =>
+		database.db
+			.prepare(
+				"SELECT count(*) AS n FROM contacts WHERE name_key IS NULL AND display_name GLOB '*[^ -~]*' AND source <> 'inbound'",
+			)
+			.get().n;
+
+	// The first read after the update meets every irregular name unkeyed, reads them once and keys them.
+	assert.equal(unkeyed(), 2004);
+	const first = await read();
+	await sameAsWeb(first.answers);
+	assert.equal(unkeyed(), 0);
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-arabic'").get().name_key, "محمد علي");
+
+	// From then on a page reads only the contacts its senders can match, however large the address book.
+	const second = await read();
+	await sameAsWeb(second.answers);
+	assert.ok(second.statements <= 2, `${second.statements} contact statements`);
+	assert.ok(second.rows <= 8, `${second.rows} contact rows read for 200 messages over 3,004 contacts`);
+	const byFrom = new Map(ids.map((id, index) => [senders[index % senders.length], second.answers.get(id)]));
+	assert.equal(byFrom.get("ﻣﺤﻤﺪ ﻋﻠﻲ <x1@bad.test>"), "ali@contacts.test");
+	assert.equal(byFrom.get("王小明 <x2@bad.test>"), "wang@contacts.test");
+	assert.equal(byFrom.get("李明００４３ <x3@bad.test>"), "person0043@contacts.test");
+	assert.equal(byFrom.get("boss@corp.test <x4@bad.test>"), "boss@corp.test", "the address as the web compares it");
+	assert.equal(byFrom.get("محمد 0044 <x5@bad.test>"), null, "an address-book name from an inbound-only contact");
+	assert.equal(byFrom.get("王大明 <x7@bad.test>"), null);
+
+	// A rename clears the key (trigger), so the renamed contact is read once more and matches its new name only.
+	database.db.prepare("UPDATE contacts SET display_name = '王大明' WHERE id = 'c-cjk'").run();
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-cjk'").get().name_key, null);
+	// A rename while the check works out a key: the key of the old name is never stored for the new one.
+	database.db.prepare("UPDATE contacts SET display_name = '竞赛 ' WHERE id = 'c-race'").run();
+	const prepare = database.prepare.bind(database);
+	let raced = false;
+	database.prepare = (sql) => {
+		if (!raced && /UPDATE contacts SET name_key/.test(sql)) {
+			raced = true;
+			database.db.prepare("UPDATE contacts SET display_name = '赛跑' WHERE id = 'c-race'").run();
+		}
+		return prepare(sql);
+	};
+	const third = await read();
+	database.prepare = prepare;
+	assert.equal(raced, true);
+	assert.ok(third.rows <= 10, `${third.rows} contact rows read after two renames`);
+	const keys = Object.fromEntries(
+		database.db
+			.prepare("SELECT id, name_key FROM contacts WHERE id IN ('c-cjk', 'c-race')")
+			.all()
+			.map((row) => [row.id, row.name_key]),
+	);
+	assert.deepEqual(keys, { "c-cjk": "王大明", "c-race": null });
+	await sameAsWeb((await read()).answers);
+	assert.equal(database.db.prepare("SELECT name_key FROM contacts WHERE id = 'c-race'").get().name_key, "赛跑");
+});
+
+test("the stored name keys follow normalizeDisplayName; changing it needs a migration that clears them", async () => {
+	const source = await readFile(join(root, "src/lib/agent/auto-read/facts-utils.ts"), "utf8");
+	assert.ok(
+		source.includes(
+			'return (name ?? "").normalize("NFKC").replace(/["\'`]/g, "").replace(/\\s+/g, " ").trim().toLowerCase();',
+		),
+		"normalizeDisplayName changed: add a migration that sets contacts.name_key to NULL, then update this test",
+	);
 });
 
 test("kite:attachmentRisk names the attachments to warn about, and an attachment arriving is logged", async (t) => {

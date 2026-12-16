@@ -166,6 +166,12 @@ pub const OFFLINE_DAYS: i64 = 90;
 pub const LISTS_PER_REQUEST: usize = 16;
 /// How often the server is asked for changes while nothing else asks.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// How long the Dock badge's number goes unread at most ([`Engine::read_badge`]): it is read again once mail changed,
+/// and otherwise only after this, for what changes it without a change to mail (a snooze that runs out).
+pub const BADGE_REFRESH: Duration = Duration::from_secs(15 * 60);
+
+/// The read mark and the place each message the outbox still holds a change for started from, by its id.
+type UnsentChanges = HashMap<String, (Option<bool>, Option<String>)>;
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 
 /// The Email state `Email/changes` starts from.
@@ -573,6 +579,10 @@ pub struct Engine {
 	announced: VecDeque<(String, Instant)>,
 	/// The messages told lately, oldest first, so an announcement heard twice is told once.
 	told: VecDeque<String>,
+	/// The mail state ([`EMAIL_STATE`]) the Dock badge was last read at: read again once a sync moves it.
+	badge_state: Option<String>,
+	/// When the Dock badge is read again with no change to mail ([`BADGE_REFRESH`]).
+	badge_at: Instant,
 	/// Single messages whose body request timed out once: a second time marks the body unavailable.
 	body_timeouts: HashSet<String>,
 	opened: VecDeque<i64>,
@@ -657,6 +667,8 @@ impl Engine {
 			reconciling,
 			announced: VecDeque::new(),
 			told: VecDeque::new(),
+			badge_state: None,
+			badge_at: Instant::now(),
 			body_timeouts: HashSet::new(),
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
@@ -1210,9 +1222,6 @@ impl Engine {
 	/// What is due of a sync: mail's first sync or its changes, and the domains' poll.
 	fn sync_due(&mut self) -> Outcome<()> {
 		let mut synced = None;
-		// After mail's changes, and at the poll while the socket is open: a snooze that runs out changes the count
-		// with no change to announce.
-		let badge_due = self.mail_due || (self.poll_due && self.live);
 		if self.mail_due {
 			self.set_status(|status| status.syncing = true);
 			let result =
@@ -1226,17 +1235,17 @@ impl Engine {
 			result?;
 			told?;
 			self.mail_due = false;
-			if badge_due {
-				self.read_badge()?;
-			}
 			let at = now();
 			self.store.set_sync_value("last_synced", &at.to_string())?;
 			synced = Some(at);
 		}
+		// Once mail changed, and now and then for what changes the count with no change to mail (a snooze that runs
+		// out): never at every poll, since the server counts every message for it.
+		let mail_moved = synced.is_some() && self.store.sync_value(EMAIL_STATE)? != self.badge_state;
+		if mail_moved || (self.poll_due && Instant::now() >= self.badge_at) {
+			self.read_badge();
+		}
 		if self.poll_due {
-			if badge_due && synced.is_none() {
-				self.read_badge()?;
-			}
 			self.step_domains(true)?;
 			self.poll_due = false;
 		}
@@ -1397,17 +1406,52 @@ impl Engine {
 		}
 	}
 
-	/// Reads the Dock badge's number ([`BADGE_UNREAD`]): the web's count of unread Inbox mail (`kite:unreadEmails`,
-	/// which leaves snoozed mail out), else, from a server before it, JMAP's (`unreadEmails`, snoozed mail in), with
-	/// what the outbox has not sent yet counted as done ([`Engine::unsent_inbox_unread`]). Its own request: only it
-	/// names Kite's capability, which would bring Screener mail into the mail requests.
-	fn read_badge(&mut self) -> Outcome<()> {
+	/// Reads the Dock badge's number ([`BADGE_UNREAD`]) at the mail state the last sync left: the web's count of unread
+	/// Inbox mail (`kite:unreadEmails`, which leaves snoozed mail out), else, from a server before it, JMAP's
+	/// (`unreadEmails`, snoozed mail in), with what the outbox has not sent yet counted as done
+	/// ([`Engine::unsent_inbox_unread`]). Its own request: only it names Kite's capability, which would bring
+	/// Screener mail into the mail requests. A failure keeps the number it had and is tried again at the next poll:
+	/// the badge never holds mail's sync up.
+	fn read_badge(&mut self) {
+		let state = match self.store.sync_value(EMAIL_STATE) {
+			Ok(state) => state,
+			Err(error) => return eprintln!("kite-sync: badge state unreadable: {error}"),
+		};
+		match self.badge_unread() {
+			Ok(unread) => {
+				self.badge_state = state;
+				self.badge_at = Instant::now() + BADGE_REFRESH;
+				let stored = self.store.sync_value(BADGE_UNREAD).ok().flatten().and_then(|value| value.parse().ok());
+				if stored != Some(unread) {
+					match self.store.set_sync_value(BADGE_UNREAD, &unread.to_string()) {
+						Ok(()) => (self.notify)(SyncEvent::Changed),
+						Err(error) => eprintln!("kite-sync: badge not stored: {error}"),
+					}
+				}
+			}
+			Err(error) => {
+				eprintln!("kite-sync: badge not read: {error}");
+				self.badge_at = Instant::now();
+			}
+		}
+	}
+
+	/// The Dock badge's number from the server ([`Engine::read_badge`]). With Kite's capability the same request reads
+	/// when the messages the outbox still holds are snoozed (`kite:snoozedUntil`): the server leaves those out of its
+	/// count whatever is done to them here, so they leave the outbox's part too.
+	fn badge_unread(&self) -> Outcome<i64> {
+		let unsent = self.unsent_changes()?;
 		let client = self.client();
 		let kite = client.session.capabilities.iter().any(|capability| capability == KITE_APP);
 		let using: &[&str] = if kite { &[CORE, MAIL, KITE_APP] } else { &[CORE, MAIL] };
 		let properties = json!(["id", "role", "unreadEmails", "kite:unreadEmails"]);
-		let answers = client
-			.call_using(using, vec![Call::new("Mailbox/get", json!({ "ids": null, "properties": properties }), "b")])?;
+		let mut calls = vec![Call::new("Mailbox/get", json!({ "ids": null, "properties": properties }), "b")];
+		let most = client.session.max_objects_in_get.clamp(1, 500);
+		let asked: Vec<&String> = unsent.keys().take(most).collect();
+		if kite && !asked.is_empty() {
+			calls.push(Call::new("Email/get", json!({ "ids": asked, "properties": ["id", "kite:snoozedUntil"] }), "s"));
+		}
+		let answers = client.call_using(using, calls)?;
 		let answer = expect_method(&answers, "b", "Mailbox/get", &["list"])?;
 		let server: i64 = answer
 			.list()
@@ -1416,19 +1460,26 @@ impl Engine {
 			.filter_map(|mailbox| mailbox.get("kite:unreadEmails").or_else(|| mailbox.get("unreadEmails")))
 			.filter_map(Value::as_i64)
 			.sum();
-		let unread = (server + self.unsent_inbox_unread()?).max(0);
-		if self.store.sync_value(BADGE_UNREAD)?.and_then(|value| value.parse().ok()) != Some(unread) {
-			self.store.set_sync_value(BADGE_UNREAD, &unread.to_string())?;
-			(self.notify)(SyncEvent::Changed);
+		let mut snoozed = HashSet::new();
+		if kite && !asked.is_empty() {
+			let instant = now();
+			for email in expect_method(&answers, "s", "Email/get", &["list"])?.list() {
+				let until =
+					email.get("kite:snoozedUntil").and_then(Value::as_str).and_then(crate::dates::parse_rfc3339);
+				if until.is_some_and(|until| until > instant)
+					&& let Some(id) = email.get("id").and_then(Value::as_str)
+				{
+					snoozed.insert(id.to_string());
+				}
+			}
 		}
-		Ok(())
+		Ok((server + self.unsent_inbox_unread(unsent, &snoozed)?).max(0))
 	}
 
-	/// How the read marks and moves the outbox has not sent yet change the Inboxes' unread mail: each message's place
-	/// and mark here against the ones it started from (the `from` its waiting changes keep), which the server still
-	/// has.
-	fn unsent_inbox_unread(&self) -> Outcome<i64> {
-		let mut started: HashMap<String, (Option<bool>, Option<String>)> = HashMap::new();
+	/// The read marks and moves the outbox has not sent yet, per message: the mark and the place each started from
+	/// (the `from` its waiting changes keep), which the server still has.
+	fn unsent_changes(&self) -> Outcome<UnsentChanges> {
+		let mut started = UnsentChanges::new();
 		for action in self.outbox.pending("mail")? {
 			let from = action.payload.get("from");
 			let entry = started.entry(action.entity_id.clone()).or_default();
@@ -1438,9 +1489,19 @@ impl Engine {
 				_ => {}
 			}
 		}
+		Ok(started)
+	}
+
+	/// How the read marks and moves the outbox has not sent yet ([`Engine::unsent_changes`]) change the Inboxes'
+	/// unread mail: each message's place and mark here against the ones it started from. Snoozed messages are left
+	/// out, as the server's count leaves them out.
+	fn unsent_inbox_unread(&self, started: UnsentChanges, snoozed: &HashSet<String>) -> Outcome<i64> {
 		let inbox = Folder::Inbox.raw();
 		let mut delta = 0;
 		for (id, (read_from, folder_from)) in started {
+			if snoozed.contains(&id) {
+				continue;
+			}
 			let Some(here) = self.store.message_state(&id)? else { continue };
 			let was_inbox = match folder_from {
 				Some(folder) => self.store.list_of_folder(&folder)?.is_some_and(|(_, list)| list == inbox),

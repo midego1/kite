@@ -5,7 +5,7 @@ import { automaticMailboxColors, mailboxLabelColor } from "@/components/messages
 import { readLayoutPreferences } from "@/lib/preferences/layout";
 import { buildMessageCounts } from "@/app/api/messages/counts/utils";
 import type { FolderCount, MessageFolder } from "@/hooks/types";
-import { loadMessageCountRows } from "@/lib/messages/count-rows";
+import type { CountRow } from "@/lib/messages/count-rows";
 import { attachmentRiskFor, authWarningFor, type KiteEmailProperty } from "./kite-utils";
 import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
 import type { AccessibleMailbox, JmapContext, SystemRole } from "./types";
@@ -139,23 +139,18 @@ const ROLE_FOLDERS: Record<SystemRole, MessageFolder> = {
 
 /**
  * `kite:unreadEmails` and `kite:totalEmails` of every JMAP mailbox: the numbers the web shows for it, added up by the
- * web's own `buildMessageCounts` from the web's own rows. They differ from RFC 8621's counts where the web's folders
+ * web's own `buildMessageCounts` from the web's own rows (`loadMessageCountRows`). They differ from RFC 8621's counts where the web's folders
  * differ from JMAP's mailboxes: snoozed mail is in no system mailbox until it comes back (JMAP keeps it in the Inbox),
  * and mail in a folder that is also archived counts as Archive. A Kite mailbox counts all its mail but the Screener's,
  * a folder all its mail. `fixed` holds the Kite mailboxes and their system mailboxes by JMAP id, `folders` the folders
  * by folder id; a folder with no mail is not in it.
  */
-export async function webMailboxCounts(
-	ctx: JmapContext,
+export function webMailboxCounts(
+	rows: CountRow[],
 	mailboxes: readonly AccessibleMailbox[],
-): Promise<{ fixed: Map<string, FolderCount>; folders: Record<string, FolderCount> }> {
+): { fixed: Map<string, FolderCount>; folders: Record<string, FolderCount> } {
 	const result = new Map<string, FolderCount>();
 	if (mailboxes.length === 0) return { fixed: result, folders: {} };
-	const rows = await loadMessageCountRows(
-		ctx.db,
-		mailboxes.map((mailbox) => mailbox.id),
-		ctx.auth.userId,
-	);
 	const counts = buildMessageCounts(rows, new Set(Object.values(ROLE_FOLDERS)));
 	const none = (): FolderCount => ({ total: 0, unread: 0 });
 	const byMailbox = new Map(counts.mailboxes.map((entry) => [entry.mailboxId, entry]));

@@ -648,6 +648,45 @@ test("kite:unreadEmails and kite:totalEmails count as the web does, and their ch
 	assert.deepEqual([after.unreadEmails, after["kite:unreadEmails"]], [2, 2], JSON.stringify(after));
 });
 
+test("asked for the Kite counts, Mailbox/get reads the messages once, and the RFC 8621 counts stay the same", async (t) => {
+	const { app, call, insert, database } = await fixture(t);
+	insert({});
+	insert({ snoozed_until: Math.floor(Date.now() / 1000) + 3_600 });
+	insert({ mailbox_id: "mbx-team" });
+	insert({ mailbox_id: "mbx-team", read: 1 });
+	// Drafts and templates are their author's alone: neither user's JMAP counts see the other's.
+	for (const user_id of ["owner", "member"])
+		for (const status of ["draft", "template"])
+			insert({ mailbox_id: "mbx-team", user_id, status, direction: "outbound" });
+	const statements = [];
+	const prepare = database.db.prepare.bind(database.db);
+	database.db.prepare = (sql) => {
+		statements.push(sql);
+		return prepare(sql);
+	};
+	const rfc = ["id", "totalEmails", "unreadEmails", "totalThreads", "unreadThreads"];
+	const read = async (ctx, properties) => {
+		statements.length = 0;
+		const list = (await call(ctx, "Mailbox/get", { ids: null, properties })).list;
+		const scans = statements.filter((sql) => /from "messages"/i.test(sql) && /group by/i.test(sql)).length;
+		return { list, scans };
+	};
+	for (const user of ["owner", "member"]) {
+		const plain = await read(app(user), rfc);
+		const kite = await read(app(user), [...rfc, "kite:unreadEmails", "kite:totalEmails"]);
+		const strip = (list) => list.map((mailbox) => Object.fromEntries(rfc.map((name) => [name, mailbox[name]])));
+		assert.deepEqual(strip(kite.list), strip(plain.list), `${user}: the same RFC 8621 counts`);
+		// The database keeps prepared statements, so only the first of each is seen.
+		if (user === "owner") {
+			assert.equal(plain.scans, 1, "one grouped read without the Kite counts");
+			assert.equal(kite.scans, 2, "the web's two grouped reads (mail, then drafts and templates), nothing more");
+		}
+	}
+	const team = Object.fromEntries((await read(app("member"), [...rfc, "kite:totalEmails"])).list.map((m) => [m.id, m]));
+	assert.equal(team["mbx-team"].totalEmails, 4, "the two received, the member's own draft and template");
+	assert.equal(team["mbx-team"]["kite:totalEmails"], 5, "the web also counts the owner's template, as it always has");
+});
+
 test("kite:color: each Kite mailbox's mark, a folder's chosen colour, and a choice logged for its user alone", async (t) => {
 	const { app, call, run, state, changes, insert } = await fixture(t);
 	run(

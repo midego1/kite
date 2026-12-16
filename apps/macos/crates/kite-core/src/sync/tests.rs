@@ -62,8 +62,10 @@ struct Kite {
 	pages: u64,
 	/// Snoozed messages: in their Inbox for JMAP, left out of `kite:unreadEmails` as the web leaves them out.
 	snoozed: HashSet<String>,
-	/// The Dock badge's reads (a request of one `Mailbox/get`, call `b`), kept out of `requests`.
+	/// The Dock badge's reads (a request whose first call is `Mailbox/get` `b`), kept out of `requests`.
 	badge_requests: Vec<Value>,
+	/// The badge's reads fail (`serverFail`).
+	badge_fails: bool,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -244,8 +246,12 @@ impl Kite {
 
 	fn handle(&mut self, body: &Value) -> Value {
 		let calls = body["methodCalls"].as_array().unwrap();
-		if calls.len() == 1 && calls[0][0] == "Mailbox/get" && calls[0][2] == "b" {
+		let kite = body["using"].as_array().unwrap().iter().any(|name| name == crate::jmap::KITE_APP);
+		if calls[0][0] == "Mailbox/get" && calls[0][2] == "b" {
 			self.badge_requests.push(body.clone());
+			if self.badge_fails {
+				return json!({ "methodResponses": [["error", { "type": "serverFail" }, "b"]], "sessionState": "s" });
+			}
 		} else {
 			self.requests.push(body.clone());
 		}
@@ -267,7 +273,6 @@ impl Kite {
 			let (name, result) = match name {
 				"Mailbox/get" => {
 					let state = self.state();
-					let kite = body["using"].as_array().unwrap().iter().any(|name| name == crate::jmap::KITE_APP);
 					let list: Vec<Value> = self
 						.folders
 						.iter()
@@ -345,12 +350,22 @@ impl Kite {
 							args["ids"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect()
 						}
 					};
-					let bodies = args["properties"].as_array().unwrap().iter().any(|property| property == "bodyValues");
+					let asks =
+						|name: &str| args["properties"].as_array().unwrap().iter().any(|property| property == name);
+					let (bodies, snooze) = (asks("bodyValues"), kite && asks("kite:snoozedUntil"));
 					let mut list = Vec::new();
 					let mut not_found = Vec::new();
 					for id in ids {
 						match self.mail.iter().find(|mail| mail.id == id) {
-							Some(mail) => list.push(self.email(mail, bodies)),
+							Some(mail) => {
+								let mut email = self.email(mail, bodies);
+								if snooze {
+									let snoozed = self.snoozed.contains(&mail.id);
+									email["kite:snoozedUntil"] =
+										if snoozed { json!(rfc3339(now() + 3_600)) } else { Value::Null };
+								}
+								list.push(email);
+							}
 							None => not_found.push(id),
 						}
 					}

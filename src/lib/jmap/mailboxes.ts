@@ -5,6 +5,7 @@ import { insertRow } from "@/lib/db/pending-columns";
 import { newId } from "@/lib/ids";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
+import { loadMessageCountRows, type CountRow } from "@/lib/messages/count-rows";
 import { JmapError } from "./errors";
 import { decodeMailboxRef, encodeMailboxRef, roleToStatus, SYSTEM_ROLES } from "./ids";
 import { currentEmailState, getMailboxState, stateAfterWrites } from "./state";
@@ -26,29 +27,45 @@ const ROLE_ORDER: Record<SystemRole, number> = { inbox: 1, drafts: 2, sent: 3, a
 
 type Counts = { total: number; unread: number };
 
-/**
- * Per-mailbox tallies in one pass: rows grouped by (mailbox, status, folder)
- * are folded into the JMAP Mailbox each combination belongs to.
- */
-async function loadCounts(ctx: JmapContext, mailboxIds: string[]): Promise<Map<string, Counts>> {
-	const result = new Map<string, Counts>();
-	if (mailboxIds.length === 0) return result;
-	// Grouped by mailbox, so a mailbox's rows never span two chunks.
-	const rows = await queryInChunks(mailboxIds, (chunk) =>
-		ctx.db
-			.select({
-				mailboxId: messages.mailboxId,
-				status: messages.status,
-				folderId: messages.folderId,
-				total: count(),
-				unread: sql<number>`sum(case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end)`,
-			})
-			.from(messages)
-			.where(and(inArray(messages.mailboxId, chunk), visibleDraftsCondition(ctx.auth.userId)))
-			.groupBy(messages.mailboxId, messages.status, messages.folderId),
-	);
+type CountedRow = { mailboxId: string | null; status: string; folderId: string | null; total: number; unread: number };
 
-	const add = (key: string, row: { total: number; unread: number }) => {
+/**
+ * Per-mailbox tallies in one pass: rows grouped by (mailbox, status, folder) are folded into the JMAP Mailbox each
+ * combination belongs to. With `rows`, the web's grouped rows (`loadMessageCountRows`, read for `kite:unreadEmails`)
+ * are folded instead of reading the messages a second time; other users' templates, which the web counts, are not.
+ */
+async function loadCounts(ctx: JmapContext, mailboxIds: string[], rows?: CountRow[]): Promise<Map<string, Counts>> {
+	if (rows)
+		return foldCounts(
+			rows
+				.filter((row) => !row.othersTemplate)
+				.map((row) => {
+					const total = row.total ?? 1;
+					return { ...row, total, unread: row.direction === "inbound" && !row.read ? total : 0 };
+				}),
+		);
+	if (mailboxIds.length === 0) return new Map();
+	// Grouped by mailbox, so a mailbox's rows never span two chunks.
+	return foldCounts(
+		await queryInChunks(mailboxIds, (chunk) =>
+			ctx.db
+				.select({
+					mailboxId: messages.mailboxId,
+					status: messages.status,
+					folderId: messages.folderId,
+					total: count(),
+					unread: sql<number>`sum(case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end)`,
+				})
+				.from(messages)
+				.where(and(inArray(messages.mailboxId, chunk), visibleDraftsCondition(ctx.auth.userId)))
+				.groupBy(messages.mailboxId, messages.status, messages.folderId),
+		),
+	);
+}
+
+function foldCounts(rows: CountedRow[]): Map<string, Counts> {
+	const result = new Map<string, Counts>();
+	const add = (key: string, row: CountedRow) => {
 		const current = result.get(key) ?? { total: 0, unread: 0 };
 		result.set(key, { total: current.total + row.total, unread: current.unread + Number(row.unread ?? 0) });
 	};
@@ -96,11 +113,13 @@ function rights(mailbox: AccessibleMailbox, system: boolean) {
 export async function buildAllMailboxes(ctx: JmapContext, options: { colors?: boolean; webCounts?: boolean } = {}) {
 	const accessible = await listJmapMailboxes(ctx);
 	const ids = accessible.map((row) => row.id);
+	// The web's numbers come from the web's own grouped rows, and JMAP's are added up from the same rows: one read.
+	const countRows = options.webCounts ? loadMessageCountRows(ctx.db, ids, ctx.auth.userId) : undefined;
 	const [foldersByMailbox, counts, colors, web] = await Promise.all([
 		listFoldersByMailbox(ctx, ids),
-		loadCounts(ctx, ids),
+		countRows ? countRows.then((rows) => loadCounts(ctx, ids, rows)) : loadCounts(ctx, ids),
 		options.colors ? mailboxColors(ctx, accessible) : null,
-		options.webCounts ? webMailboxCounts(ctx, accessible) : null,
+		countRows ? countRows.then((rows) => webMailboxCounts(rows, accessible)) : null,
 	]);
 	const color = (value: string | null | undefined) => (colors ? { "kite:color": value ?? null } : {});
 	const webCount = (count: { total: number; unread: number } | undefined) =>

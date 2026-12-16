@@ -104,8 +104,7 @@ at most 500 a list per change, newest first, the next change going on where that
 
 While the realtime socket (B3, `kite_core::realtime`) is open, its word replaces mail's poll: `new_message` at
 delivery, `agent_draft`, and `revision` with `changed: true` (the hub's check every 15 seconds while an app is
-connected) each ask for changes at once, and the minute's poll only gives the calendar and Drive their turn (and reads
-the Dock badge's count, below). The socket opening (also after a drop) asks once, for what was not announced while it
+connected) each ask for changes at once, and the minute's poll only gives the calendar and Drive their turn. The socket opening (also after a drop) asks once, for what was not announced while it
 was closed; while it is closed, mail is asked every minute again. A failed request waits its backoff (from 5 seconds,
 doubling up to 5 minutes) and is then asked again whatever the socket says: its words in the meantime wait for the
 backoff too, and only asking (the window coming forward, the Mac waking) cuts it short. A sign-in the socket is refused with stops it (the engine's own request
@@ -193,9 +192,12 @@ account's engine. A click brings the app forward. Leave to notify is asked the f
 time there is new mail; refused, nothing is shown or asked again. While the app is in front, mail goes to
 Notification Center without a banner (the window lists it); the Agenda's reminders still show. The Dock icon's badge
 counts what the web counts: the unread Inbox messages on the server (`kite:unreadEmails`, which leaves snoozed mail out
-until it comes back; JMAP's `unreadEmails` from a server before it), over every mailbox, read after each sync of mail
-and at each minute's poll while the socket is open (a snooze that runs out is in no change). What is done here moves it
-at once, and changes the outbox has not sent yet are counted as done. It goes when there are none or on sign-out.
+until it comes back; JMAP's `unreadEmails` from a server before it), over every mailbox. The server counts every
+message for it, so it is read only after a sync of mail that brought a change, and otherwise every 15 minutes (a snooze
+that runs out is in no change); a read that fails keeps the number it had and is tried again at the next poll, without
+holding mail up. What is done here moves it at once, and changes the outbox has not sent yet are counted as done, except
+for snoozed messages, which the server's count leaves out whatever is done to them. It goes when there are none or on
+sign-out.
 Notifications need the app's bundle: a binary run outside `Kite.app` shows none.
 
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links

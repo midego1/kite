@@ -723,14 +723,111 @@ fn the_badge_counts_the_webs_unread_inbox_mail() {
 	assert_eq!(store(&setup), 1, "sent: the server has it");
 	assert!(setup.kite.lock().unwrap().mail.iter().filter(|mail| mail.thread == "t1").all(|mail| mail.seen));
 
-	// A snooze that runs out changes nothing the log reports: while the socket is open, the poll reads the badge.
+	// A snooze that runs out changes nothing the log reports: the badge catches up at its own, slow, refresh.
 	setup.engine.handle(SyncCommand::Live(true));
 	run_until_idle(&mut setup.engine);
 	setup.kite.lock().unwrap().snoozed.clear();
+	let poll = |setup: &mut Setup| {
+		setup.engine.next_poll = Instant::now();
+		setup.engine.tick();
+		run_until_idle(&mut setup.engine);
+	};
+	let reads = setup.kite.lock().unwrap().badge_requests.len();
+	poll(&mut setup);
+	assert_eq!(setup.kite.lock().unwrap().badge_requests.len(), reads, "not at every poll");
+	assert_eq!(store(&setup), 1);
+	setup.engine.badge_at = Instant::now();
+	poll(&mut setup);
+	assert_eq!(store(&setup), 2, "e5 is back");
+	assert!(setup.engine.badge_at > Instant::now() + BADGE_REFRESH - Duration::from_secs(60), "the next in a while");
+}
+
+/// The badge's read counts every message on the server, so it is asked only once mail changed (a sync that moves the
+/// mail state), whether the socket is open or mail is polled, and otherwise every [`BADGE_REFRESH`].
+#[test]
+fn the_badge_is_read_once_mail_changed_not_at_every_poll() {
+	let mut setup = setup_offering_kite("live-badge-polls", badge_mail());
+	run_until_idle(&mut setup.engine);
+	let reads = |setup: &Setup| setup.kite.lock().unwrap().badge_requests.len();
+	assert_eq!(reads(&setup), 1, "after the first sync");
+	let poll = |setup: &mut Setup| {
+		setup.engine.next_poll = Instant::now();
+		setup.engine.tick();
+		run_until_idle(&mut setup.engine);
+	};
+	// The socket closed: mail is polled, and a poll that finds nothing new reads no badge.
+	poll(&mut setup);
+	poll(&mut setup);
+	assert_eq!(reads(&setup), 1);
+	assert!(setup.kite.lock().unwrap().requests.len() > 2, "mail was polled");
+	setup.kite.lock().unwrap().add("e7", "t7", "m1~inbox", 3_000, false);
+	poll(&mut setup);
+	assert_eq!(reads(&setup), 2, "the poll brought mail");
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 4);
+	// The socket open: its word brings mail, and the badge with it; a quiet poll asks nothing.
+	setup.engine.handle(SyncCommand::Live(true));
+	run_until_idle(&mut setup.engine);
+	poll(&mut setup);
+	assert_eq!(reads(&setup), 2);
+	setup.kite.lock().unwrap().add("e8", "t8", "m1~inbox", 3_100, false);
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(reads(&setup), 3);
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 5);
+	// A word that finds nothing new reads no badge either.
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(reads(&setup), 3);
+}
+
+/// A badge that cannot be read keeps the number it had and never holds mail's sync up: mail is stored and the sync
+/// counts as done, and the badge is asked again at the next poll.
+#[test]
+fn a_badge_that_cannot_be_read_keeps_its_number_and_mail_goes_on() {
+	let mut setup = setup_offering_kite("live-badge-fails", badge_mail());
+	run_until_idle(&mut setup.engine);
+	setup.engine.handle(SyncCommand::Live(true));
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 3);
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.badge_fails = true;
+		kite.add("e7", "t7", "m1~inbox", 3_000, false);
+	}
+	setup.engine.store().set_sync_value("last_synced", "1").unwrap();
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.store().message_state("e7").unwrap().is_some(), "mail synced");
+	assert_ne!(setup.engine.store().sync_value("last_synced").unwrap().as_deref(), Some("1"), "and counts as done");
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 3, "the last number");
+	setup.kite.lock().unwrap().badge_fails = false;
 	setup.engine.next_poll = Instant::now();
 	setup.engine.tick();
 	run_until_idle(&mut setup.engine);
-	assert_eq!(store(&setup), 2, "e5 is back");
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 4, "asked again at the poll");
+}
+
+/// A snoozed message read or moved here: the server never counted it, so the outbox's part leaves it out too (the
+/// same request reads its `kite:snoozedUntil`).
+#[test]
+fn a_snoozed_message_changed_here_is_not_taken_off_the_badge() {
+	let mut setup = setup_offering_kite("live-badge-snoozed", badge_mail());
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 3);
+	setup.engine.mail_pause_until = now() + 1_000;
+	let t5 = thread_in(&setup.engine, ListKind::Folder(Folder::Inbox), "t5").unwrap();
+	setup.engine.handle(SyncCommand::Mail {
+		conversations: vec![t5],
+		action: MailAction::Read(true),
+		token: None,
+		confirmed: None,
+	});
+	setup.kite.lock().unwrap().add("e7", "t7", "m1~inbox", 3_000, false);
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 4, "e1, e2, e6 and e7: e5 was never in it");
+	let read = setup.kite.lock().unwrap().badge_requests.last().unwrap().clone();
+	assert_eq!(read["methodCalls"][1][1]["ids"], json!(["e5"]), "{read}");
 }
 
 /// A server before `kite:unreadEmails` (no capability, or one that does not answer it): JMAP's count, snoozed mail

@@ -33,7 +33,7 @@ apps/macos/
 │                          Drive, the composer, the text field, command registry and palette, module registry,
 │                          smoke run
 ├─ resources/            Info.plist, entitlements and the composer's editor script
-└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, publish-update.sh, appcast.mjs and
+└─ scripts/              bundle.sh, sign.sh, notarize.sh, dmg.sh, on-main.sh, publish-update.sh, appcast.mjs and
                            release-notes.mjs (updates), bench.sh, gen-tokens.mjs, gen-calendar-fixtures.mjs
 ```
 

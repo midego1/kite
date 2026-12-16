@@ -6,6 +6,7 @@ import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { listSendIdentities } from "@/lib/external-accounts/identities";
 import { jmapSendsAsConnected } from "./app-scope-utils";
+import { submissionConfirmedSuppressed } from "./compose-utils";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
 import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
@@ -172,6 +173,8 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 					publicOrigin: ctx.origin,
 					// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
 					connectedAccounts: jmapSendsAsConnected(ctx.auth),
+					// The listed recipients the person confirmed, as the web composer's send does.
+					confirmedSuppressed: submissionConfirmedSuppressed(value.confirmedSuppressed),
 				}),
 			);
 			// Only a draft whose row is gone is reported destroyed (RFC 8621 §7.5's implicit Email/set); a cleanup that

@@ -51,7 +51,6 @@ use kite_core::jmap::EmailSummary;
 use kite_core::models::{Folder, ListScope};
 use kite_core::outbox::{MAIL_MOVE, Outbox};
 use kite_core::store::{SearchMode, Store};
-use kite_core::sync::UNQUEUED;
 use kite_core::timing::{Metric, Span, TimingLog};
 use kite_core::{machine, paths, reader_text, search, thread_html};
 
@@ -446,7 +445,7 @@ impl Deltas<'_> {
 				let note: Vec<String> = planned.changes.iter().map(|(id, _, _)| id.clone()).collect();
 				writer.move_local(&planned.moves, &note).expect("move");
 				outbox.queue_field(MAIL_MOVE, &changes, now).expect("queue");
-				writer.clear_sync_values(UNQUEUED).expect("note");
+				writer.clear_unqueued(&note).expect("note");
 				let elapsed = span.elapsed_ms();
 				writer.checkpoint().expect("checkpoint");
 				log.record(

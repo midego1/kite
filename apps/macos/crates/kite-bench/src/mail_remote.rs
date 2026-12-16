@@ -19,7 +19,7 @@ use kite_core::jmap::{CORE, MAIL};
 use kite_core::models::{Folder, ListScope};
 use kite_core::realtime;
 use kite_core::store::Store;
-use kite_core::sync::{EMAIL_STATE, Engine, EngineConfig, MAILBOX_STATE, NEW_MAIL_AFTER, SyncCommand, SyncEvent};
+use kite_core::sync::{EMAIL_STATE, Engine, EngineConfig, MAILBOX_STATE, SyncCommand, SyncEvent};
 use kite_core::timing::{Metric, Span, TimingLog};
 use serde_json::{Map, Value, json};
 
@@ -204,10 +204,9 @@ pub fn measure(path: &Path, rounds: usize, log: &TimingLog) {
 	let now = kite_core::dates::now();
 	let (list, inbox) = {
 		let store = Store::open(&database, false).expect("open the copy");
-		// Synced before: the change log goes on from here, and nothing in the cache is new.
+		// Synced before: the change log goes on from here.
 		store.set_sync_value(EMAIL_STATE, "bench-0").expect("state");
 		store.set_sync_value(MAILBOX_STATE, "bench-mailboxes").expect("state");
-		store.set_sync_value(NEW_MAIL_AFTER, &now.to_string()).expect("state");
 		mailboxes(&store)
 	};
 	let server = Arc::new(Server { mailboxes: list, inbox, log: Mutex::new(Log::default()) });
@@ -256,7 +255,8 @@ pub fn measure(path: &Path, rounds: usize, log: &TimingLog) {
 			log.state = round as u64;
 		}
 		let span = Span::begin();
-		let word = json!({ "type": "new_message", "mailboxId": "m1" }).to_string();
+		let word =
+			json!({ "type": "new_message", "messageId": format!("bench-new-{round}"), "mailboxId": "m1" }).to_string();
 		for command in realtime::commands_for(&word) {
 			engine.handle(command);
 		}

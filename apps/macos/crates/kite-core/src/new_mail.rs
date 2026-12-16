@@ -3,16 +3,20 @@
 //! the system is asked to show, and turns the person's answer into an engine command. The app only hands it over to
 //! the notification center (`kite_mac::notifications`), so the rules here test on Linux.
 //!
-//! - **What is new.** A message the change log (or a full sync after `cannotCalculateChanges`) brought here for the
-//!   first time, unread in an Inbox, that came in after the newest one told before (the cache's own mail at the
-//!   first sync counts as told): mail moved back to the Inbox, imported mail and the first sync are never told.
+//! - **What is new.** Exactly what the web tells: a message the hub announced with `new_message` while the socket
+//!   was open ([`crate::sync::SyncCommand::NewMessage`]), once a sync has brought it here, unread and in neither Spam
+//!   nor Trash. The server announces no mail the Screener holds or shows as a new sender, no spam or trash and
+//!   nothing read where it came from; mail that arrives otherwise (approved in the Screener, moved back, imported,
+//!   the first sync, a sync while the socket was closed) is shown and never told.
 //! - **How many.** Up to [`ONE_BY_ONE`] messages are told one by one, newest first; more at once are told as one
 //!   ("12 new messages", with who they are from), so a Mac that wakes after a night does not fill the screen.
 //! - **Permission.** Asked once, the first time there is something to tell. Refused (or no notification center, as
 //!   outside `Kite.app`), nothing is shown and nothing is asked again; the badge still counts.
 //! - **Answers.** Archive and Mark as read act on the conversation the message is in, as `e` and `⇧I` do in the
-//!   list, through the engine's outbox (so they wait offline, and a read-only sign-in changes nothing). A click on
-//!   the notification itself brings the app forward.
+//!   list, through the engine's outbox (so they wait offline, and a read-only sign-in changes nothing), without an
+//!   Undo: no window says what was done. A click on the notification itself brings the app forward.
+//! - **The badge** ([`crate::store::Store::badge_unread`]) counts what the web counts: the unread Inbox messages on
+//!   the server, snoozed mail left out, moved at once by what is done here.
 
 use crate::models::Folder;
 use crate::sync::{MailAction, SyncCommand};
@@ -21,7 +25,7 @@ use crate::sync::{MailAction, SyncCommand};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewMail {
 	pub message_id: String,
-	/// The conversation row it is in now (Inbox).
+	/// The conversation row it is in now.
 	pub conversation_key: i64,
 	/// The sender's name, else the address.
 	pub sender: String,
@@ -173,7 +177,7 @@ pub fn shows_in_front(id: &str) -> bool {
 	!id.starts_with("mail:")
 }
 
-/// What the Dock badge says for this many unread conversations in the Inbox: nothing for none.
+/// What the Dock badge says for this many unread Inbox messages: nothing for none.
 pub fn badge_label(unread: i64) -> Option<String> {
 	(unread > 0).then(|| unread.to_string())
 }
@@ -256,7 +260,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_badge_counts_unread_conversations() {
+	fn the_badge_says_the_number_or_nothing() {
 		assert_eq!(badge_label(0), None);
 		assert_eq!(badge_label(-1), None);
 		assert_eq!(badge_label(12).as_deref(), Some("12"));

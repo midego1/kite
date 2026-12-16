@@ -853,17 +853,9 @@ impl Store {
 		Ok(Some(scope))
 	}
 
-	/// Which of these message ids the store does not hold.
-	/// The newest `receivedAt` here (0 with no mail).
-	pub fn newest_received_at(&self) -> Result<i64> {
-		self.conn.query_row("SELECT coalesce(max(received_at), 0) FROM message", [], |row| row.get(0))
-	}
-
-	/// Of the messages `ids`, those that are new mail ([`crate::new_mail`]): unread in an Inbox and received no
-	/// earlier than `after` (seconds: one received in the same second as the last told is still new, and `ids` are
-	/// messages that were not here before, so none was told already), newest first, with the conversation row each
-	/// is in.
-	pub fn new_mail(&self, ids: &[String], after: i64) -> Result<Vec<crate::new_mail::NewMail>> {
+	/// Of the messages `ids`, those that are new mail ([`crate::new_mail`]): here, unread and in neither Spam nor
+	/// Trash, newest first, with the conversation row each is in.
+	pub fn new_mail(&self, ids: &[String]) -> Result<Vec<crate::new_mail::NewMail>> {
 		if ids.is_empty() {
 			return Ok(Vec::new());
 		}
@@ -871,11 +863,12 @@ impl Store {
 			"SELECT m.id, c.key, m.from_name, m.from_addr, m.subject, m.snippet, m.received_at
 			 FROM message m JOIN conversation c
 			   ON c.mailbox_key = m.mailbox_key AND c.thread_id = m.thread_id AND c.folder = m.folder
-			 WHERE m.id IN (SELECT value FROM json_each(?1)) AND m.folder = ?2 AND m.read = 0 AND m.received_at >= ?3
+			 WHERE m.id IN (SELECT value FROM json_each(?1)) AND m.folder NOT IN (?2, ?3) AND m.read = 0
 			 ORDER BY m.received_at DESC, m.key DESC",
 		)?;
 		let json = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
-		let rows = statement.query_map(params![json, crate::models::Folder::Inbox.raw(), after], |row| {
+		let (spam, trash) = (crate::models::Folder::Spam.raw(), crate::models::Folder::Trash.raw());
+		let rows = statement.query_map(params![json, spam, trash], |row| {
 			let name: String = row.get(2)?;
 			let address: String = row.get(3)?;
 			Ok(crate::new_mail::NewMail {
@@ -890,6 +883,7 @@ impl Store {
 		rows.collect()
 	}
 
+	/// Which of these message ids the store does not hold.
 	pub fn unknown_message_ids(&self, ids: &[String]) -> Result<Vec<String>> {
 		if ids.is_empty() {
 			return Ok(Vec::new());

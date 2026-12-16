@@ -60,8 +60,8 @@ use crate::account::{AuthError, Credentials};
 use crate::http::{HttpError, Transport};
 use crate::images;
 use crate::jmap::{
-	Answer, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError, JmapMailbox,
-	MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
+	Answer, CORE, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError, JmapMailbox,
+	KITE_APP, MAIL, MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, body_get_args, result_ids,
 };
 use crate::models::Folder;
 use crate::new_mail::NewMail;
@@ -96,16 +96,21 @@ const SEARCH_ATTEMPTS: u32 = 3;
 pub const UNDO_DEPTH: usize = 20;
 /// How long mail changes wait when the server asked for less (429), uncounted.
 const WRITE_PAUSE: i64 = 30;
-/// The outbox kinds mail sends.
 /// The `sync_state` name of the messages to read again ([`Engine::note_refetch`]).
 const REFETCH: &str = "refetch";
-/// The `sync_state` name of the newest `receivedAt` told as new mail ([`crate::new_mail`]); the first sync sets it
-/// to the newest mail it read, so none of that is told.
-pub const NEW_MAIL_AFTER: &str = "new_mail_after";
+/// How long an announced message ([`SyncCommand::NewMessage`]) is waited for: a sync brings it within seconds, and
+/// one this account does not hold never comes.
+const ANNOUNCED_FOR: Duration = Duration::from_secs(15 * 60);
+/// The most announced messages waited for at once, and remembered as told.
+const ANNOUNCED_MOST: usize = 500;
+const TOLD_MOST: usize = 2_000;
+/// The `sync_state` name of the Dock badge's number ([`Store::badge_unread`]).
+pub const BADGE_UNREAD: &str = "badge_unread";
 /// The `sync_state` name of the messages a local change was written to the cache for and the outbox may not hold
 /// yet: written in the cache's transaction, cleared once the outbox has them, read again at the next start when it is
 /// still there (the app stopped between the two writes). Without it, the change log would never bring them back.
 pub const UNQUEUED: &str = "unqueued";
+/// The outbox kinds mail sends.
 const MAIL_KINDS: [&str; 4] = [MAIL_SEEN, MAIL_FLAGGED, MAIL_MOVE, MAIL_DESTROY];
 
 /// What the person is told about mail ([`SyncEvent::MailNotice`]): `kind` and the `text` to show. Kinds:
@@ -183,12 +188,18 @@ pub enum SyncCommand {
 	/// Ask the server for changes now (the person asked, the window came forward, the Mac woke): mail and every
 	/// domain task run as at a poll.
 	SyncNow,
-	/// The server said the mail changed (the realtime socket's `new_message`, `revision` or `agent_draft`): mail's
-	/// changes are read now, and nothing else.
+	/// The server said the mail changed (the realtime socket's `revision` or `agent_draft`): mail's changes are read
+	/// now (once a backoff after a failure is over), and nothing else.
 	MailChanged,
+	/// The server announced a message delivered (the realtime socket's `new_message`, with its id): mail's changes are
+	/// read as for [`SyncCommand::MailChanged`], and the message is told ([`SyncEvent::NewMail`]) once it is here,
+	/// unread and in neither Spam nor Trash. This is the web's rule: it tells exactly the messages the hub announces,
+	/// and the server announces none the Screener holds or shows as a new sender, no spam or trash and nothing already
+	/// read where it came from. Mail that arrives otherwise (a sync, approval in the Screener) is never told.
+	NewMessage(String),
 	/// Whether the realtime socket is open. While it is, its word replaces mail's poll (PLAN.md 2.3, step 4: no
 	/// polling while the socket is open); the domains keep their own timers. When it opens, mail's changes are read
-	/// once, since nothing was announced while it was closed.
+	/// once (after any backoff), since nothing was announced while it was closed.
 	Live(bool),
 	/// A conversation was opened: fetch its bodies first, then inline its `cid:` images.
 	Open(i64),
@@ -557,6 +568,11 @@ pub struct Engine {
 	/// A round of checks of held mail is under way ([`RECONCILE_FROM`]): mail is polled to go on with it, also while
 	/// the socket is open, since no word comes for it.
 	reconciling: bool,
+	/// Messages the hub announced ([`SyncCommand::NewMessage`]) and not yet here, oldest first, with when: told once a
+	/// sync brings them, forgotten after [`ANNOUNCED_FOR`] (a message this account does not hold never comes).
+	announced: VecDeque<(String, Instant)>,
+	/// The messages told lately, oldest first, so an announcement heard twice is told once.
+	told: VecDeque<String>,
 	/// Single messages whose body request timed out once: a second time marks the body unavailable.
 	body_timeouts: HashSet<String>,
 	opened: VecDeque<i64>,
@@ -618,10 +634,8 @@ impl Engine {
 			store.clear_sync_values(UNQUEUED)?;
 			transaction.commit()?;
 		}
-		// Mail already here counts as told: an update from a build without notifications tells nothing old.
-		if store.sync_value(NEW_MAIL_AFTER)?.is_none() && !first_sync {
-			store.set_sync_value(NEW_MAIL_AFTER, &store.newest_received_at()?.to_string())?;
-		}
+		// The watermark of an earlier build, which told mail by its time.
+		store.clear_sync_values("new_mail_after")?;
 		// Known from the token's scopes before the session is read (which may add that it is read-only).
 		let read_only = !config.offline && !config.credentials.scopes().iter().any(|scope| scope == ORGANIZE_SCOPE);
 		let poll_interval = config.poll_interval;
@@ -641,6 +655,8 @@ impl Engine {
 			backoff: Duration::from_secs(5),
 			live: false,
 			reconciling,
+			announced: VecDeque::new(),
+			told: VecDeque::new(),
 			body_timeouts: HashSet::new(),
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
@@ -735,15 +751,21 @@ impl Engine {
 					domain.retry_at = None;
 				}
 			}
-			SyncCommand::MailChanged => {
+			// A word never cuts a backoff short (`sync_at`): only the person does ([`SyncCommand::SyncNow`]).
+			SyncCommand::MailChanged => self.mail_due = true,
+			SyncCommand::NewMessage(id) => {
 				self.mail_due = true;
-				self.sync_at = Instant::now();
+				if !self.told.contains(&id) && !self.announced.iter().any(|(other, _)| *other == id) {
+					if self.announced.len() == ANNOUNCED_MOST {
+						self.announced.pop_front();
+					}
+					self.announced.push_back((id, Instant::now()));
+				}
 			}
 			SyncCommand::Live(live) => {
 				if live && !self.live {
 					// Nothing was announced while it was closed.
 					self.mail_due = true;
-					self.sync_at = Instant::now();
 				}
 				self.live = live;
 			}
@@ -1188,19 +1210,33 @@ impl Engine {
 	/// What is due of a sync: mail's first sync or its changes, and the domains' poll.
 	fn sync_due(&mut self) -> Outcome<()> {
 		let mut synced = None;
+		// After mail's changes, and at the poll while the socket is open: a snooze that runs out changes the count
+		// with no change to announce.
+		let badge_due = self.mail_due || (self.poll_due && self.live);
 		if self.mail_due {
 			self.set_status(|status| status.syncing = true);
-			if self.store.sync_value(MAILBOX_STATE)?.is_none() || self.store.sync_value(EMAIL_STATE)?.is_none() {
-				self.first_sync()?;
-			} else {
-				self.changes()?;
-			}
+			let result =
+				if self.store.sync_value(MAILBOX_STATE)?.is_none() || self.store.sync_value(EMAIL_STATE)?.is_none() {
+					self.first_sync()
+				} else {
+					self.changes()
+				};
+			// Told also when the sync failed part way: what it stored is here.
+			let told = self.tell_announced();
+			result?;
+			told?;
 			self.mail_due = false;
+			if badge_due {
+				self.read_badge()?;
+			}
 			let at = now();
 			self.store.set_sync_value("last_synced", &at.to_string())?;
 			synced = Some(at);
 		}
 		if self.poll_due {
+			if badge_due && synced.is_none() {
+				self.read_badge()?;
+			}
 			self.step_domains(true)?;
 			self.poll_due = false;
 		}
@@ -1247,8 +1283,6 @@ impl Engine {
 		})?;
 		self.store.set_sync_value(EMAIL_STATE, &read.email_state)?;
 		self.store.set_sync_value(MAILBOX_STATE, &read.mailbox_state)?;
-		// What the first sync read is not new: only mail after it is told.
-		self.store.set_sync_value(NEW_MAIL_AFTER, &self.store.newest_received_at()?.to_string())?;
 		Ok(())
 	}
 
@@ -1268,7 +1302,7 @@ impl Engine {
 				// Only a revision list (a server before B2) says which mailboxes moved; any other state cannot.
 				let from =
 					if revision::Revisions::parse(&mailbox_state).is_some() { mailbox_state.as_str() } else { "" };
-				self.revision_fallback(from, &read, Vec::new())?
+				self.revision_fallback(from, &read)?
 			}
 			Err(kind) => return Err(method_failed("Email/changes", &kind)),
 		};
@@ -1306,37 +1340,21 @@ impl Engine {
 	}
 
 	/// The change log's answers (B2), page by page: what was created or updated is stored as the gets brought it,
-	/// what was destroyed (or is no longer in a mailbox this account reads) goes. Mail new here is told
-	/// ([`SyncEvent::NewMail`]). True when the revision fallback took over and has more to check (see
-	/// [`Engine::revision_fallback`]).
+	/// what was destroyed (or is no longer in a mailbox this account reads) goes. True when the revision fallback
+	/// took over and has more to check (see [`Engine::revision_fallback`]).
 	fn apply_change_log(&mut self, answers: Vec<Answer>, read: &Mailboxes) -> Outcome<bool> {
-		let mut unknown = Vec::new();
-		let result = match self.change_log_pages(answers, read, &mut unknown) {
-			// The log no longer reaches back far enough: the changed lists are read again, and what the pages before
-			// stored is told with what that brings.
-			Ok(true) => {
-				(self.notify)(SyncEvent::Changed);
-				return self.revision_fallback("", read, unknown);
-			}
-			other => other.map(|_| false),
-		};
-		// Told also when a later page failed: what the pages before stored is here now, so it would never be new
-		// again.
+		let result = self.change_log_pages(answers, read);
+		// Also when a later page failed: what the pages before stored is shown.
 		(self.notify)(SyncEvent::Changed);
-		let told = self.tell_new_mail(&unknown);
-		let more = result?;
-		told?;
-		Ok(more)
+		match result? {
+			// The log no longer reaches back far enough: the changed lists are read again.
+			true => self.revision_fallback("", read),
+			false => Ok(false),
+		}
 	}
 
-	/// Applies the change log's pages, collecting the messages new here in `unknown`. True when the log cannot go
-	/// on (`cannotCalculateChanges` on a later page).
-	fn change_log_pages(
-		&mut self,
-		mut answers: Vec<Answer>,
-		read: &Mailboxes,
-		unknown: &mut Vec<String>,
-	) -> Outcome<bool> {
+	/// Applies the change log's pages. True when the log cannot go on (`cannotCalculateChanges` on a later page).
+	fn change_log_pages(&mut self, mut answers: Vec<Answer>, read: &Mailboxes) -> Outcome<bool> {
 		self.store.apply_mailboxes(&read.mailboxes)?;
 		let mut state = self.store.sync_value(EMAIL_STATE)?.unwrap_or_default();
 		loop {
@@ -1346,7 +1364,6 @@ impl Engine {
 			let destroyed = changes.strings("destroyed");
 			let new_state = changes.text("newState").unwrap_or_default().to_string();
 			let more = changes.args.get("hasMoreChanges").and_then(Value::as_bool) == Some(true);
-			unknown.extend(self.store.unknown_message_ids(&changes.strings("created"))?);
 			let emails: Vec<EmailSummary> =
 				created.list().iter().chain(updated.list()).filter_map(EmailSummary::parse).collect();
 			let mut gone = created.strings("notFound");
@@ -1380,17 +1397,83 @@ impl Engine {
 		}
 	}
 
-	/// Tells the person about the messages of `ids` (not here before this sync) that are new mail: unread in an Inbox,
-	/// and no older than the newest told before ([`NEW_MAIL_AFTER`], which moves on to them).
-	fn tell_new_mail(&mut self, ids: &[String]) -> Outcome<()> {
-		if ids.is_empty() {
+	/// Reads the Dock badge's number ([`BADGE_UNREAD`]): the web's count of unread Inbox mail (`kite:unreadEmails`,
+	/// which leaves snoozed mail out), else, from a server before it, JMAP's (`unreadEmails`, snoozed mail in), with
+	/// what the outbox has not sent yet counted as done ([`Engine::unsent_inbox_unread`]). Its own request: only it
+	/// names Kite's capability, which would bring Screener mail into the mail requests.
+	fn read_badge(&mut self) -> Outcome<()> {
+		let client = self.client();
+		let kite = client.session.capabilities.iter().any(|capability| capability == KITE_APP);
+		let using: &[&str] = if kite { &[CORE, MAIL, KITE_APP] } else { &[CORE, MAIL] };
+		let properties = json!(["id", "role", "unreadEmails", "kite:unreadEmails"]);
+		let answers = client
+			.call_using(using, vec![Call::new("Mailbox/get", json!({ "ids": null, "properties": properties }), "b")])?;
+		let answer = expect_method(&answers, "b", "Mailbox/get", &["list"])?;
+		let server: i64 = answer
+			.list()
+			.iter()
+			.filter(|mailbox| mailbox.get("role").and_then(Value::as_str) == Some("inbox"))
+			.filter_map(|mailbox| mailbox.get("kite:unreadEmails").or_else(|| mailbox.get("unreadEmails")))
+			.filter_map(Value::as_i64)
+			.sum();
+		let unread = (server + self.unsent_inbox_unread()?).max(0);
+		if self.store.sync_value(BADGE_UNREAD)?.and_then(|value| value.parse().ok()) != Some(unread) {
+			self.store.set_sync_value(BADGE_UNREAD, &unread.to_string())?;
+			(self.notify)(SyncEvent::Changed);
+		}
+		Ok(())
+	}
+
+	/// How the read marks and moves the outbox has not sent yet change the Inboxes' unread mail: each message's place
+	/// and mark here against the ones it started from (the `from` its waiting changes keep), which the server still
+	/// has.
+	fn unsent_inbox_unread(&self) -> Outcome<i64> {
+		let mut started: HashMap<String, (Option<bool>, Option<String>)> = HashMap::new();
+		for action in self.outbox.pending("mail")? {
+			let from = action.payload.get("from");
+			let entry = started.entry(action.entity_id.clone()).or_default();
+			match action.kind.as_str() {
+				MAIL_SEEN => entry.0 = entry.0.or(from.and_then(Value::as_bool)),
+				MAIL_MOVE => entry.1 = entry.1.clone().or(from.and_then(Value::as_str).map(String::from)),
+				_ => {}
+			}
+		}
+		let inbox = Folder::Inbox.raw();
+		let mut delta = 0;
+		for (id, (read_from, folder_from)) in started {
+			let Some(here) = self.store.message_state(&id)? else { continue };
+			let was_inbox = match folder_from {
+				Some(folder) => self.store.list_of_folder(&folder)?.is_some_and(|(_, list)| list == inbox),
+				None => here.folder == inbox,
+			};
+			let was_unread = !read_from.unwrap_or(here.read);
+			delta += i64::from(here.folder == inbox && !here.read) - i64::from(was_inbox && was_unread);
+		}
+		Ok(delta)
+	}
+
+	/// Tells the person about the announced messages that are here now ([`SyncCommand::NewMessage`]): those still
+	/// unread and in neither Spam nor Trash. One that is here but no longer new (read, moved to Trash meanwhile) is
+	/// let go untold, one not here yet waits for a later sync until [`ANNOUNCED_FOR`] is over.
+	fn tell_announced(&mut self) -> Outcome<()> {
+		let instant = Instant::now();
+		self.announced.retain(|(_, at)| instant.duration_since(*at) < ANNOUNCED_FOR);
+		if self.announced.is_empty() {
 			return Ok(());
 		}
-		let after: i64 = self.store.sync_value(NEW_MAIL_AFTER)?.and_then(|value| value.parse().ok()).unwrap_or(0);
-		let new = self.store.new_mail(ids, after)?;
-		let Some(newest) = new.iter().map(|mail| mail.received_at).max() else { return Ok(()) };
-		self.store.set_sync_value(NEW_MAIL_AFTER, &newest.to_string())?;
-		(self.notify)(SyncEvent::NewMail(new));
+		let ids: Vec<String> = self.announced.iter().map(|(id, _)| id.clone()).collect();
+		let unknown: HashSet<String> = self.store.unknown_message_ids(&ids)?.into_iter().collect();
+		let new = self.store.new_mail(&ids)?;
+		self.announced.retain(|(id, _)| unknown.contains(id));
+		for mail in &new {
+			if self.told.len() == TOLD_MOST {
+				self.told.pop_front();
+			}
+			self.told.push_back(mail.message_id.clone());
+		}
+		if !new.is_empty() {
+			(self.notify)(SyncEvent::NewMail(new));
+		}
 		Ok(())
 	}
 
@@ -1399,22 +1482,15 @@ impl Engine {
 	/// stale (M5): [`RECONCILE_BATCH`] of them per list and pass, newest first. A list's cursor is saved only once its
 	/// batch was checked, so a failed request checks the same batch again; a list that reached its end is marked
 	/// done and left alone while the others go on. True when some list has more to check, so the next poll goes on.
-	///
-	/// `carried`: messages new here that the change log's pages stored before it gave way, told with what this
-	/// brings (also when it fails part way: whatever was stored is told, as it would never be new again).
-	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes, carried: Vec<String>) -> Outcome<bool> {
-		let mut fresh = carried;
-		let result = self.fallback_pass(old_state, read, &mut fresh);
+	fn revision_fallback(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<bool> {
+		let result = self.fallback_pass(old_state, read);
 		if result.is_err() {
 			(self.notify)(SyncEvent::Changed);
 		}
-		let told = self.tell_new_mail(&fresh);
-		let more = result?;
-		told?;
-		Ok(more)
+		result
 	}
 
-	fn fallback_pass(&mut self, old_state: &str, read: &Mailboxes, fresh: &mut Vec<String>) -> Outcome<bool> {
+	fn fallback_pass(&mut self, old_state: &str, read: &Mailboxes) -> Outcome<bool> {
 		let mailboxes = &read.mailboxes;
 		let all = mailboxes.iter().filter(|mailbox| mailbox.parent_id.is_none()).map(|mailbox| mailbox.id.clone());
 		let change = revision::compare(old_state, &read.mailbox_state, all.collect::<Vec<_>>().into_iter());
@@ -1437,8 +1513,6 @@ impl Engine {
 		let mut cursors: Vec<(String, String)> = Vec::new();
 		self.read_pages(requests, |engine, results| {
 			let pages = PageResult::pages(results);
-			let ids: Vec<String> = pages.iter().flat_map(|page| page.ids.iter().cloned()).collect();
-			fresh.extend(engine.store.unknown_message_ids(&ids)?);
 			engine.apply_pages(&pages)?;
 			for page in &pages {
 				let window: HashSet<&str> = page.ids.iter().map(String::as_str).collect();

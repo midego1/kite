@@ -258,6 +258,9 @@ struct SigningOut {
 	forget: Option<Arc<Forget>>,
 }
 
+/// The most notification answers kept for an engine that does not run yet.
+const EARLY_ANSWERS: usize = 32;
+
 pub struct Shell {
 	options: Options,
 	focus: FocusHandle,
@@ -277,6 +280,9 @@ pub struct Shell {
 	pub(crate) mail: Option<Entity<MailView>>,
 	/// Commands the mail view sent before its engine ran (shown from the cache while the sign-in is resumed).
 	early_commands: Option<std::sync::mpsc::Receiver<SyncCommand>>,
+	/// Notification answers given before any engine ran (a notification answered as the app starts), by account:
+	/// sent to the engine of that account once it runs, dropped for any other.
+	early_answers: Vec<(String, SyncCommand)>,
 	/// The account shown from its cache before its engine runs.
 	cached: Option<Cached>,
 	pub section: Section,
@@ -341,6 +347,7 @@ impl Shell {
 			launched: Rc::new(Cell::new(None)),
 			smoke: None,
 			running: None,
+			early_answers: Vec::new(),
 			resuming: None,
 			restart: None,
 			signing_out: None,
@@ -605,6 +612,11 @@ impl Shell {
 			events: module_events.clone(),
 		};
 		let background = modules::background(&host, cx);
+		for (answered_for, command) in std::mem::take(&mut self.early_answers) {
+			if answered_for == account.record.id {
+				account.send(command);
+			}
+		}
 		self.running =
 			Some(Running { account, module_events, _events: event_task, _power: power_task, _background: background });
 		if let Some(id) = reopen {
@@ -715,8 +727,8 @@ impl Shell {
 	}
 
 	/// What the person did with a notification (`kite_core::new_mail`): a click brings the app forward; Archive and
-	/// Mark as read go to the engine of the account the notification is about, and to nothing once it is not the one
-	/// running (signed out meanwhile).
+	/// Mark as read go to the engine of the account the notification is about, and to nothing once another one runs
+	/// (signed out meanwhile). Answered before any engine runs (the app was started by the answer), they wait for it.
 	pub fn on_notification(&mut self, id: &str, action: &str, cx: &mut Context<Self>) {
 		let answer = kite_core::new_mail::answer(action);
 		if answer == kite_core::new_mail::Answer::Open {
@@ -724,11 +736,12 @@ impl Shell {
 			return;
 		}
 		let Some((account, message)) = kite_core::new_mail::parse_alert_id(id) else { return };
-		let Some(running) = self.running.as_ref().filter(|running| running.account.record.id == account) else {
-			return;
-		};
-		if let Some(command) = kite_core::new_mail::command(message, answer) {
-			running.account.send(command);
+		let Some(command) = kite_core::new_mail::command(message, answer) else { return };
+		match self.running.as_ref() {
+			Some(running) if running.account.record.id == account => running.account.send(command),
+			Some(_) => {}
+			None if self.early_answers.len() < EARLY_ANSWERS => self.early_answers.push((account.to_string(), command)),
+			None => {}
 		}
 	}
 
@@ -839,6 +852,7 @@ impl Shell {
 		self.mail = None;
 		crate::new_mail::set_badge(0);
 		self.early_commands = None;
+		self.early_answers.clear();
 		self.cached = None;
 		self.module_views.clear();
 		self.section = Section::Mail;

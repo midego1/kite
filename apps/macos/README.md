@@ -98,16 +98,17 @@ conversations are built here from their messages. When Kite cannot go on from th
 a state from another epoch after a restore, one pruned away, or a mailbox gained or lost), the app reads every list's
 newest 200 again without dropping what it holds, and checks the mail it holds beyond them by id, 500 a list at each
 following sync (polled also while the socket is open) until every list is checked, since the log never names what
-changed in the gap; new mail stored by pages before the log gave way, or before a page failed, is still told; against a server before B2 it compares per-mailbox
+changed in the gap; against a server before B2 it compares per-mailbox
 revisions instead, reads the newest 200 of the mailboxes that moved and checks the other messages held of them by id,
 at most 500 a list per change, newest first, the next change going on where that one stopped.
 
 While the realtime socket (B3, `kite_core::realtime`) is open, its word replaces mail's poll: `new_message` at
 delivery, `agent_draft`, and `revision` with `changed: true` (the hub's check every 15 seconds while an app is
-connected) each ask for changes at once, and the minute's poll only gives the calendar and Drive their turn. The
-socket opening (also after a drop) asks once, for what was not announced while it was closed; while it is closed,
-mail is asked every minute again. A failed request waits its backoff (from 5 seconds, doubling up to 5 minutes) and
-is then asked again whatever the socket says. A sign-in the socket is refused with stops it (the engine's own request
+connected) each ask for changes at once, and the minute's poll only gives the calendar and Drive their turn (and reads
+the Dock badge's count, below). The socket opening (also after a drop) asks once, for what was not announced while it
+was closed; while it is closed, mail is asked every minute again. A failed request waits its backoff (from 5 seconds,
+doubling up to 5 minutes) and is then asked again whatever the socket says: its words in the meantime wait for the
+backoff too, and only asking (the window coming forward, the Mac waking) cuts it short. A sign-in the socket is refused with stops it (the engine's own request
 then says the sign-in ended). The window coming forward and the Mac waking ask for changes too. Marking read is written
 locally first and sent from the outbox (`outbox.sqlite`, apart from the cache); a sync keeps the local state until
 the server confirms it. A request that does not get through never counts against an action; a refusal of the action
@@ -177,16 +178,24 @@ stays undoable, but when the engine starts again, nothing done before can be und
 
 ### New mail
 
-Mail that the change log (or a full read after `cannotCalculateChanges`) brings here for the first time, unread in an
-Inbox and newer than the newest told before, is told as a macOS notification (`kite_core::new_mail`, handed to
-`UNUserNotificationCenter` by `kite_mac::notifications`): one per message with its sender, subject and preview, up to
-three at once; more are told as one ("12 new messages", with who they are from). Mail moved back to the Inbox, the
-first sync's mail and what an older cache already held are never told. Each notification about one message offers
-**Archive** and **Mark as Read**, which act on its conversation as `e` and `⇧I` do, through the outbox (so they wait
-offline, and a read-only sign-in changes nothing); a click brings the app forward. Leave to notify is asked the first
+The app tells exactly the mail the web tells: each message the hub announces with `new_message` while the socket is
+open, once a sync has brought it here, unread and in neither Spam nor Trash, is told as a macOS notification
+(`kite_core::new_mail`, handed to `UNUserNotificationCenter` by `kite_mac::notifications`): one per message with its
+sender, subject and preview, up to three at once; more are told as one ("12 new messages", with who they are from).
+The server announces no mail the Screener holds or shows as a new sender (its Inbox mode), no spam or trash and nothing
+read where it came from, so none of that is told, and neither is mail that arrives otherwise: approved in the
+Screener, moved back to the Inbox, imported, the first sync's, or delivered while the socket was closed. What is told
+follows the words, not the times the messages carry, so mail committed out of order is still told; an announcement is
+waited for 15 minutes and told once. Each notification about one message offers **Archive** and **Mark as Read**,
+which act on its conversation as `e` and `⇧I` do, through the outbox (so they wait offline, and a read-only sign-in
+changes nothing), without an Undo, since no window says what was done; an answer given as the app starts waits for its
+account's engine. A click brings the app forward. Leave to notify is asked the first
 time there is new mail; refused, nothing is shown or asked again. While the app is in front, mail goes to
 Notification Center without a banner (the window lists it); the Agenda's reminders still show. The Dock icon's badge
-counts the unread conversations in the Inbox, over every mailbox, and goes when there are none or on sign-out.
+counts what the web counts: the unread Inbox messages on the server (`kite:unreadEmails`, which leaves snoozed mail out
+until it comes back; JMAP's `unreadEmails` from a server before it), over every mailbox, read after each sync of mail
+and at each minute's poll while the socket is open (a snooze that runs out is in no change). What is done here moves it
+at once, and changes the outbox has not sent yet are counted as done. It goes when there are none or on sign-out.
 Notifications need the app's bundle: a binary run outside `Kite.app` shows none.
 
 The reader shows HTML mail in one WKWebView with a strict content security policy, no network and no navigation (links

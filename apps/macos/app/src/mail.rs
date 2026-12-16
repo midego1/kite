@@ -382,7 +382,7 @@ impl MailView {
 		let Some(store) = self.store.as_ref() else { return };
 		self.mailboxes = store.mailboxes().unwrap_or_default();
 		self.counts = store.counts().unwrap_or_default();
-		crate::new_mail::set_badge(self.counts.unread.get(&(None, Folder::Inbox)).copied().unwrap_or(0));
+		crate::new_mail::set_badge(store.badge_unread().unwrap_or(0));
 		self.own_folders = store.own_folders().unwrap_or_default();
 		self.capabilities = store.capabilities().unwrap_or_default();
 		if self.scope.mailbox_key.is_some_and(|key| self.mailboxes.iter().all(|mailbox| mailbox.key != key)) {

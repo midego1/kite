@@ -345,7 +345,6 @@ impl Snapshot {
 	}
 }
 
-/// Every row of `table` where `column` is `key`, with its column names.
 /// Adds `ids` to the note of messages whose local change the outbox may not hold yet ([`crate::sync::UNQUEUED`]).
 fn note_in(transaction: &Transaction<'_>, ids: &[String]) -> Result<()> {
 	if ids.is_empty() {
@@ -367,6 +366,7 @@ fn note_in(transaction: &Transaction<'_>, ids: &[String]) -> Result<()> {
 	Ok(())
 }
 
+/// Every row of `table` where `column` is `key`, with its column names.
 fn rows_of(transaction: &Transaction<'_>, table: &'static str, column: &str, key: i64) -> Result<Vec<HeldRow>> {
 	let mut statement = transaction.prepare_cached(&format!("SELECT * FROM {table} WHERE {column} = ?1"))?;
 	let columns: Vec<String> = statement.column_names().map(str::to_string).collect();
@@ -378,7 +378,8 @@ fn rows_of(transaction: &Transaction<'_>, table: &'static str, column: &str, key
 }
 
 /// Moves the rail's unread counts of own folders (`folder.unread`, the server's, until the next sync brings them
-/// again) by `deltas` per (Kite mailbox, list). System folders count from the conversation rows and need nothing.
+/// again) by `deltas` per (Kite mailbox, list); system folders count from the conversation rows. The Dock badge's
+/// number ([`crate::sync::BADGE_UNREAD`], the server's until it is read again) moves by the Inboxes' part.
 fn adjust_unread(transaction: &Transaction<'_>, deltas: &HashMap<(i64, String), i64>) -> Result<()> {
 	let mut update = transaction
 		.prepare_cached("UPDATE folder SET unread = max(unread + ?3, 0) WHERE mailbox_key = ?1 AND list = ?2")?;
@@ -387,10 +388,27 @@ fn adjust_unread(transaction: &Transaction<'_>, deltas: &HashMap<(i64, String), 
 			update.execute(params![mailbox_key, list, delta])?;
 		}
 	}
+	let inbox: i64 = deltas.iter().filter(|((_, list), _)| list == Folder::Inbox.raw()).map(|(_, delta)| delta).sum();
+	if inbox != 0 {
+		transaction.execute(
+			"UPDATE sync_state SET value = CAST(max(CAST(value AS INTEGER) + ?2, 0) AS TEXT) WHERE name = ?1",
+			params![crate::sync::BADGE_UNREAD, inbox],
+		)?;
+	}
 	Ok(())
 }
 
 impl Store {
+	/// The Dock badge's number: the unread mail of the Inboxes as the web counts it, read from the server after each
+	/// sync of mail ([`crate::sync::BADGE_UNREAD`]) and moved by what is done here meanwhile. Before the first read
+	/// (offline, the demo), the Inboxes' JMAP counts as the last sync left them.
+	pub fn badge_unread(&self) -> Result<i64> {
+		if let Some(unread) = self.sync_value(crate::sync::BADGE_UNREAD)?.and_then(|value| value.parse().ok()) {
+			return Ok(unread);
+		}
+		self.conn.query_row("SELECT coalesce(sum(unread), 0) FROM folder WHERE role = 'inbox'", [], |row| row.get(0))
+	}
+
 	/// Notes messages whose change goes to the outbox before the cache takes it ([`crate::sync::UNQUEUED`]).
 	pub fn note_unqueued(&self, ids: &[String]) -> Result<()> {
 		let transaction = self.conn.unchecked_transaction()?;

@@ -2,8 +2,10 @@
 //! signed in with the app token as a Bearer. It carries no data, only word that something changed, which it passes
 //! to the sync engine as commands:
 //! - `module_changed` for a module the app syncs (the calendar, Drive): that module's task checks it now;
-//! - `new_message`, `agent_draft`, and `revision` when the hub says the mail changed (its 15-second watch while an
-//!   app is connected): mail's changes are read now ([`SyncCommand::MailChanged`]);
+//! - `new_message`, with the id of the message delivered: mail's changes are read now and the message is told once it
+//!   is here ([`SyncCommand::NewMessage`]), as the web tells exactly the messages this word announces;
+//! - `agent_draft`, and `revision` when the hub says the mail changed (its 15-second watch while an app is
+//!   connected): mail's changes are read now ([`SyncCommand::MailChanged`]);
 //! - whether it is open ([`SyncCommand::Live`]): while it is, mail is not polled at all (PLAN.md 2.3, step 4), and
 //!   when it opens the engine reads mail's changes once, since nothing was announced while it was closed; each module
 //!   task is told the same (`{"live": true}`), so it can poll less.
@@ -101,7 +103,11 @@ pub fn commands_for(text: &str) -> Vec<SyncCommand> {
 			.find(|module| message["moduleId"].as_str() == Some(**module))
 			.map(|module| vec![SyncCommand::Domain { domain: module, command: json!({ "refresh": true }) }])
 			.unwrap_or_default(),
-		Some("new_message" | "agent_draft") => vec![SyncCommand::MailChanged],
+		Some("new_message") => match message["messageId"].as_str() {
+			Some(id) if !id.is_empty() => vec![SyncCommand::NewMessage(id.to_string())],
+			_ => vec![SyncCommand::MailChanged],
+		},
+		Some("agent_draft") => vec![SyncCommand::MailChanged],
 		Some("revision") if message["changed"].as_bool() == Some(true) => vec![SyncCommand::MailChanged],
 		_ => Vec::new(),
 	}
@@ -358,6 +364,10 @@ mod tests {
 		let drive = SyncCommand::Domain { domain: crate::drive::NAME, command: json!({ "refresh": true }) };
 		assert_eq!(commands_for(r#"{"type":"module_changed","moduleId":"drive"}"#), vec![drive]);
 		assert!(commands_for(r#"{"type":"module_changed","moduleId":"finance"}"#).is_empty());
+		assert_eq!(
+			commands_for(r#"{"type":"new_message","messageId":"msg-1","mailboxId":"m","subject":"Hi"}"#),
+			vec![SyncCommand::NewMessage("msg-1".into())]
+		);
 		assert_eq!(commands_for(r#"{"type":"new_message","mailboxId":"m"}"#), vec![SyncCommand::MailChanged]);
 		assert_eq!(commands_for(r#"{"type":"agent_draft","mailboxId":"m"}"#), vec![SyncCommand::MailChanged]);
 		assert_eq!(

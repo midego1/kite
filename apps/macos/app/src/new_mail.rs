@@ -102,7 +102,8 @@ thread_local! {
 	static BADGE: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
 }
 
-/// Sets the Dock badge to `unread` conversations in the Inbox (none takes it away). UI thread.
+/// Sets the Dock badge to `unread` Inbox messages as the web counts them ([`kite_core::store::Store::badge_unread`]; none
+/// takes it away). UI thread.
 pub fn set_badge(unread: i64) {
 	let label = new_mail::badge_label(unread);
 	let changed = BADGE.with(|shown| {

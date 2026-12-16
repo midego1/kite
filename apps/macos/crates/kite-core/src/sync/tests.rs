@@ -3,7 +3,7 @@
 //! another epoch or one pruned away), or, as Kite before B2, per-mailbox revisions in the state string and
 //! `cannotCalculateChanges` for every `/changes` method ([`Kite::without_log`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
@@ -60,6 +60,10 @@ struct Kite {
 	snapshots: HashMap<String, Snapshot>,
 	/// How many pages of changes were handed out past one (each a state of its own).
 	pages: u64,
+	/// Snoozed messages: in their Inbox for JMAP, left out of `kite:unreadEmails` as the web leaves them out.
+	snoozed: HashSet<String>,
+	/// The Dock badge's reads (a request of one `Mailbox/get`, call `b`), kept out of `requests`.
+	badge_requests: Vec<Value>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -239,7 +243,12 @@ impl Kite {
 	}
 
 	fn handle(&mut self, body: &Value) -> Value {
-		self.requests.push(body.clone());
+		let calls = body["methodCalls"].as_array().unwrap();
+		if calls.len() == 1 && calls[0][0] == "Mailbox/get" && calls[0][2] == "b" {
+			self.badge_requests.push(body.clone());
+		} else {
+			self.requests.push(body.clone());
+		}
 		let mut results: Map<String, Value> = Map::new();
 		let mut responses = Vec::new();
 		for call in body["methodCalls"].as_array().unwrap() {
@@ -258,14 +267,20 @@ impl Kite {
 			let (name, result) = match name {
 				"Mailbox/get" => {
 					let state = self.state();
+					let kite = body["using"].as_array().unwrap().iter().any(|name| name == crate::jmap::KITE_APP);
 					let list: Vec<Value> = self
 						.folders
 						.iter()
 						.map(|(id, parent, role)| {
-							let unread = self.mail.iter().filter(|mail| &mail.mailbox == id && !mail.seen).count();
-							json!({ "id": id, "name": Kite::name(id), "parentId": parent, "role": role, "sortOrder": 0,
-								"totalEmails": self.mail.iter().filter(|mail| &mail.mailbox == id).count(), "unreadEmails": unread,
-								"myRights": { "maySetSeen": !self.read_only.contains(id) } })
+							let unread = self.mail.iter().filter(|mail| &mail.mailbox == id && !mail.seen);
+							let awake = unread.clone().filter(|mail| !self.snoozed.contains(&mail.id)).count();
+							let mut mailbox = json!({ "id": id, "name": Kite::name(id), "parentId": parent, "role": role,
+								"sortOrder": 0, "totalEmails": self.mail.iter().filter(|mail| &mail.mailbox == id).count(),
+								"unreadEmails": unread.count(), "myRights": { "maySetSeen": !self.read_only.contains(id) } });
+							if kite {
+								mailbox["kite:unreadEmails"] = json!(awake);
+							}
+							mailbox
 						})
 						.collect();
 					("Mailbox/get", json!({ "list": list, "state": state, "notFound": [] }))

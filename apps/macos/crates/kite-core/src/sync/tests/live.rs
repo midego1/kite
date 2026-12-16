@@ -33,6 +33,13 @@ fn synced(name: &str, kite: Kite) -> Setup {
 	setup
 }
 
+/// The hub's `new_message` for each of `ids` ([`SyncCommand::NewMessage`]).
+fn announce(setup: &mut Setup, ids: &[&str]) {
+	for id in ids {
+		setup.engine.handle(SyncCommand::NewMessage(id.to_string()));
+	}
+}
+
 fn thread_in(engine: &Engine, list: ListKind, thread: &str) -> Option<i64> {
 	let store = engine.store();
 	let keys = store.conversation_ids(&ListScope { list, mailbox_key: None }).unwrap();
@@ -51,7 +58,7 @@ fn new_mail_comes_in_one_request_and_is_told_once() {
 		kite.add("e9", "t9", "m1~inbox", 3_000, false);
 		kite.requests.clear();
 	}
-	setup.engine.handle(SyncCommand::MailChanged);
+	announce(&mut setup, &["e9"]);
 	assert!(setup.engine.step().unwrap());
 	{
 		let kite = setup.kite.lock().unwrap();
@@ -79,42 +86,122 @@ fn new_mail_comes_in_one_request_and_is_told_once() {
 	assert_eq!(mail[0].subject, "Subject e9");
 	assert_eq!(Some(mail[0].conversation_key), thread_in(&setup.engine, ListKind::Folder(Folder::Inbox), "t9"));
 
-	// The same state again (another word, nothing new): nothing more is told, and nothing is read but the log.
+	// The same word again (heard twice, nothing new): nothing more is told, and nothing is read but the log.
 	setup.kite.lock().unwrap().requests.clear();
-	setup.engine.handle(SyncCommand::MailChanged);
+	announce(&mut setup, &["e9"]);
 	setup.engine.step().unwrap();
 	assert_eq!(told(&setup), [vec!["e9".to_string()]]);
 	assert_eq!(setup.kite.lock().unwrap().requests.len(), 1);
+	assert!(setup.engine.announced.is_empty());
 }
 
-/// Only mail that came in is told: not mail moved back to the Inbox, imported (older than what is here), already
-/// read, or outside an Inbox; mail of every mailbox is.
+/// Of the announced messages, those still new when they are here are told, in any mailbox and folder the account
+/// reads: not one already read, nor one in Spam or Trash. One that is here before its word comes is told too.
 #[test]
-fn only_unread_mail_that_came_in_is_told() {
+fn only_announced_mail_still_new_is_told() {
 	let mut kite = standard_mail();
-	kite.add("a1", "ta", "m1~archive", 2_500, false);
+	kite.folders.push(("m1~junk".into(), Some("m1".into()), Some("junk".into())));
 	let mut setup = synced("live-only-new", kite);
 	{
 		let mut kite = setup.kite.lock().unwrap();
-		kite.find("a1").mailbox = "m1~inbox".into();
-		kite.bump("m1");
-		kite.add("old", "to", "m1~inbox", 500, false);
 		kite.add("read", "tr", "m1~inbox", 4_000, true);
-		kite.add("sent", "ts", "m1~sent", 4_100, false);
+		kite.add("spam", "tsp", "m1~junk", 4_100, false);
 		kite.add("team", "tt", "m2~inbox", 4_200, false);
+		kite.add("filed", "tf", "m1~archive", 4_300, false);
 	}
-	setup.engine.handle(SyncCommand::MailChanged);
+	announce(&mut setup, &["read", "spam", "team", "filed"]);
 	run_until_idle(&mut setup.engine);
-	assert_eq!(told(&setup), [vec!["team".to_string()]]);
-	assert!(inbox_threads(&setup.engine).contains(&"ta".to_string()), "moved back, shown, not told");
+	assert_eq!(told(&setup), [vec!["filed".to_string(), "team".to_string()]], "newest first");
+	assert!(setup.engine.announced.is_empty(), "here: let go, told or not");
 
-	// A message told is the newest told: one that comes in later but is older (a late delivery from before it) is
-	// not told again after a restart either.
-	restart(&mut setup);
-	setup.kite.lock().unwrap().add("late", "tl", "m1~inbox", 4_150, false);
+	// Stored by a sync before the word came (the hub's watch said the mail changed first).
+	setup.kite.lock().unwrap().add("early", "te", "m1~inbox", 4_400, false);
 	setup.engine.handle(SyncCommand::MailChanged);
 	run_until_idle(&mut setup.engine);
-	assert_eq!(told(&setup).len(), 1);
+	assert_eq!(told(&setup).len(), 1, "no word yet");
+	announce(&mut setup, &["early"]);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(told(&setup)[1], ["early"]);
+}
+
+/// The web tells exactly what the hub announces, and the hub announces no mail the Screener holds or shows as a new
+/// sender in the Inbox (its Inbox mode), nor held mail that is approved later. Such mail reaches the app as an
+/// ordinary change (the hub's revision watch, a poll, a socket that opens): it is shown and never told.
+#[test]
+fn mail_the_hub_never_announced_is_never_told() {
+	let mut setup = synced("live-unannounced", standard_mail());
+	// A new sender in the Screener's Inbox mode: unread in the Inbox, announced by no `new_message`.
+	setup.kite.lock().unwrap().add("screened", "ts", "m1~inbox", 3_000, false);
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert!(inbox_threads(&setup.engine).contains(&"ts".to_string()));
+	// Held mail approved: created in the change log at its new place, received long ago or just now.
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		kite.add("approved", "ta", "m2~inbox", 500, false);
+		kite.add("approved-new", "tan", "m2~inbox", 3_500, false);
+	}
+	setup.engine.handle(SyncCommand::Live(true));
+	run_until_idle(&mut setup.engine);
+	assert!(inbox_threads(&setup.engine).contains(&"tan".to_string()));
+	assert!(told(&setup).is_empty(), "{:?}", told(&setup));
+}
+
+/// Mail committed out of order (a delivery that took longer, received before mail already told) is told: what is
+/// told follows the hub's words, not the times the messages carry.
+#[test]
+fn mail_announced_out_of_order_is_told() {
+	let mut setup = synced("live-out-of-order", standard_mail());
+	setup.kite.lock().unwrap().add("later", "tl", "m1~inbox", 5_000, false);
+	announce(&mut setup, &["later"]);
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().add("sooner", "ts", "m1~inbox", 4_000, false);
+	announce(&mut setup, &["sooner"]);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(told(&setup), [vec!["later".to_string()], vec!["sooner".to_string()]]);
+}
+
+/// An announced message not here yet waits for a later sync; one this account never gets is forgotten after
+/// [`ANNOUNCED_FOR`].
+#[test]
+fn an_announced_message_waits_for_its_sync_for_a_while() {
+	let mut setup = synced("live-waiting", standard_mail());
+	announce(&mut setup, &["coming", "never"]);
+	run_until_idle(&mut setup.engine);
+	assert!(told(&setup).is_empty());
+	assert_eq!(setup.engine.announced.len(), 2);
+	setup.kite.lock().unwrap().add("coming", "tc", "m1~inbox", 3_000, false);
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(told(&setup), [vec!["coming".to_string()]]);
+	assert_eq!(setup.engine.announced.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["never"]);
+	setup.engine.announced[0].1 = Instant::now() - ANNOUNCED_FOR;
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.announced.is_empty());
+}
+
+/// A word while a failure's backoff runs waits for it (the socket's word, a socket that opens); only the person's
+/// asking cuts it short.
+#[test]
+fn a_word_never_cuts_a_backoff_short() {
+	let mut setup = synced("live-backoff-word", standard_mail());
+	let retry = Instant::now() + Duration::from_secs(40);
+	setup.engine.sync_at = retry;
+	setup.engine.mail_due = true;
+	for word in [
+		SyncCommand::MailChanged,
+		SyncCommand::NewMessage("e9".into()),
+		SyncCommand::Live(true),
+		SyncCommand::Live(false),
+		SyncCommand::Live(true),
+	] {
+		setup.engine.handle(word);
+		assert_eq!(setup.engine.sync_at, retry);
+	}
+	assert!(!setup.engine.step().unwrap(), "nothing before the backoff is over");
+	setup.engine.handle(SyncCommand::SyncNow);
+	assert!(setup.engine.sync_at <= Instant::now());
 }
 
 /// `cannotCalculateChanges` for a state the log cannot continue (an install restored from a backup gets a new epoch;
@@ -134,7 +221,7 @@ fn a_state_the_log_cannot_continue_reads_every_list_again() {
 			}
 			kite.requests.clear();
 		}
-		setup.engine.handle(SyncCommand::MailChanged);
+		announce(&mut setup, &["e9"]);
 		run_until_idle(&mut setup.engine);
 		{
 			let kite = setup.kite.lock().unwrap();
@@ -172,7 +259,8 @@ fn many_changes_come_in_pages() {
 		kite.bump("m1");
 		kite.requests.clear();
 	}
-	setup.engine.handle(SyncCommand::MailChanged);
+	let ids: Vec<String> = (0..450).map(|index| format!("n{index}")).collect();
+	announce(&mut setup, &ids.iter().map(String::as_str).collect::<Vec<_>>());
 	assert!(setup.engine.step().unwrap());
 	{
 		let kite = setup.kite.lock().unwrap();
@@ -199,7 +287,7 @@ fn a_failed_get_of_the_changes_moves_no_state() {
 		kite.add("e9", "t9", "m1~inbox", 3_000, false);
 		kite.fail_id = Some(("gc", "serverFail"));
 	}
-	setup.engine.handle(SyncCommand::MailChanged);
+	announce(&mut setup, &["e9"]);
 	assert!(setup.engine.step().is_err());
 	assert_eq!(setup.engine.store().sync_value(EMAIL_STATE).unwrap(), state);
 	assert!(!inbox_threads(&setup.engine).contains(&"t9".to_string()));
@@ -430,30 +518,34 @@ fn a_notifications_actions_act_on_its_conversation() {
 	assert_eq!(server_folder(&setup, "e2").as_deref(), Some("m1~archive"));
 }
 
-/// A cache from a build that told no new mail: what is in it counts as told at the first start of this one.
+/// The watermark an earlier build told new mail by is let go at the start.
 #[test]
-fn an_older_cache_tells_nothing_it_already_holds() {
+fn an_earlier_builds_watermark_is_let_go() {
 	let mut setup = synced("live-older-cache", standard_mail());
-	setup.engine.store().conn.execute("DELETE FROM sync_state WHERE name = ?1", [NEW_MAIL_AFTER]).unwrap();
+	setup.engine.store().set_sync_value("new_mail_after", "2000").unwrap();
 	restart(&mut setup);
-	assert_eq!(setup.engine.store().sync_value(NEW_MAIL_AFTER).unwrap().as_deref(), Some("2000"));
+	assert_eq!(setup.engine.store().sync_value("new_mail_after").unwrap(), None);
 }
 
-/// Pages of the change log after a sleep, 450 new messages (ids in the order they came, as the log's are).
-fn new_in_pages(setup: &Setup) {
-	let mut kite = setup.kite.lock().unwrap();
-	for index in 0..450 {
-		kite.add(&format!("n{index:03}"), &format!("tn{index:03}"), "m1~inbox", 10_000 + index, false);
+/// Pages of the change log after a sleep, 450 new messages (ids in the order they came, as the log's are), each
+/// announced.
+fn new_in_pages(setup: &mut Setup) {
+	let ids: Vec<String> = (0..450).map(|index| format!("n{index:03}")).collect();
+	{
+		let mut kite = setup.kite.lock().unwrap();
+		for (index, id) in ids.iter().enumerate() {
+			kite.add(id, &format!("t{id}"), "m1~inbox", 10_000 + index as i64, false);
+		}
+		kite.requests.clear();
 	}
-	kite.requests.clear();
+	announce(setup, &ids.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-/// A later page that fails: what the pages before stored is told now, since the next sync goes on from their
-/// state and would never see it as new; the rest is told once it comes.
+/// A later page that fails: what the pages before stored is told now; the rest is told once it comes.
 #[test]
 fn mail_of_a_page_before_one_that_failed_is_told() {
 	let mut setup = synced("live-page-failed", standard_mail());
-	new_in_pages(&setup);
+	new_in_pages(&mut setup);
 	{
 		let mut kite = setup.kite.lock().unwrap();
 		kite.fail_from = 1;
@@ -486,7 +578,7 @@ fn mail_of_a_page_before_one_that_failed_is_told() {
 #[test]
 fn mail_of_a_page_before_a_fallback_is_told_with_it() {
 	let mut setup = synced("live-page-fallback", standard_mail());
-	new_in_pages(&setup);
+	new_in_pages(&mut setup);
 	{
 		let mut kite = setup.kite.lock().unwrap();
 		kite.fail_from = 1;
@@ -571,4 +663,83 @@ fn a_queued_change_clears_only_its_own_note() {
 	let mut noted = setup.engine.store().unqueued().unwrap();
 	noted.sort();
 	assert_eq!(noted, ["e1", "e2"], "t1's, not t5's");
+}
+
+/// A setup whose session offers Kite's capability, so the badge's read gets `kite:unreadEmails`.
+fn setup_offering_kite(name: &str, kite: Kite) -> Setup {
+	let setup = setup(name, kite);
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		document["capabilities"][crate::jmap::KITE_APP] = json!({ "modules": [] });
+		Ok(answer(200, document))
+	});
+	setup
+}
+
+/// Four unread messages in two Inbox conversations, one of them snoozed (the web leaves it out until it comes back).
+fn badge_mail() -> Kite {
+	let mut kite = standard_mail();
+	kite.add("e6", "t1", "m1~inbox", 2_100, false);
+	kite.snoozed.insert("e5".into());
+	kite
+}
+
+/// The Dock badge counts what the web's counts it: unread Inbox messages on the server, snoozed mail left out (not
+/// the unread conversations here, nor JMAP's `unreadEmails`); what is done here moves it at once, and while the
+/// outbox has not sent it the server's number is read as if it had.
+#[test]
+fn the_badge_counts_the_webs_unread_inbox_mail() {
+	let mut setup = setup_offering_kite("live-badge", badge_mail());
+	run_until_idle(&mut setup.engine);
+	let store = |setup: &Setup| setup.engine.store().badge_unread().unwrap();
+	assert_eq!(store(&setup), 3, "e1, e2 and e6; e5 is snoozed");
+	assert_eq!(setup.engine.store().counts().unwrap().unread[&(None, Folder::Inbox)], 2, "two conversations");
+	let read = setup.kite.lock().unwrap().badge_requests[0].clone();
+	assert!(read["using"].as_array().unwrap().contains(&json!(crate::jmap::KITE_APP)));
+	assert!(
+		setup.kite.lock().unwrap().requests.iter().all(|request| request["using"].as_array().unwrap().len() == 2),
+		"only the badge's read names Kite's capability: the mail requests never see Screener mail"
+	);
+
+	// Read here, not sent yet: the badge drops at once, and a sync meanwhile counts the change as done.
+	setup.engine.mail_pause_until = now() + 1_000;
+	let t1 = thread_in(&setup.engine, ListKind::Folder(Folder::Inbox), "t1").unwrap();
+	setup.engine.handle(SyncCommand::Mail {
+		conversations: vec![t1],
+		action: MailAction::Read(true),
+		token: None,
+		confirmed: None,
+	});
+	assert_eq!(store(&setup), 0);
+	setup.kite.lock().unwrap().add("e7", "t7", "m2~inbox", 3_000, false);
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(store(&setup), 1, "the server's 4 less the 3 read here");
+	setup.engine.mail_pause_until = 0;
+	setup.engine.outbox.make_due().unwrap();
+	run_until_idle(&mut setup.engine);
+	setup.engine.handle(SyncCommand::MailChanged);
+	run_until_idle(&mut setup.engine);
+	assert_eq!(store(&setup), 1, "sent: the server has it");
+	assert!(setup.kite.lock().unwrap().mail.iter().filter(|mail| mail.thread == "t1").all(|mail| mail.seen));
+
+	// A snooze that runs out changes nothing the log reports: while the socket is open, the poll reads the badge.
+	setup.engine.handle(SyncCommand::Live(true));
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().snoozed.clear();
+	setup.engine.next_poll = Instant::now();
+	setup.engine.tick();
+	run_until_idle(&mut setup.engine);
+	assert_eq!(store(&setup), 2, "e5 is back");
+}
+
+/// A server before `kite:unreadEmails` (no capability, or one that does not answer it): JMAP's count, snoozed mail
+/// in.
+#[test]
+fn the_badge_takes_jmaps_count_from_a_server_before_kites() {
+	let mut setup = setup("live-badge-plain", badge_mail());
+	run_until_idle(&mut setup.engine);
+	assert_eq!(setup.engine.store().badge_unread().unwrap(), 4);
+	let read = setup.kite.lock().unwrap().badge_requests[0].clone();
+	assert!(!read["using"].as_array().unwrap().contains(&json!(crate::jmap::KITE_APP)));
 }

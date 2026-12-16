@@ -1,6 +1,5 @@
 import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
-import { queryInChunks } from "@/db/chunk-utils";
 import { contacts } from "@/db/schema";
 import { findSpoofedContact, normalizeDisplayName } from "./facts-utils";
 import type { FactsContact } from "./facts-types";
@@ -48,30 +47,62 @@ async function displayNameMatch(db: AppDatabase, ownerUserId: string, senderAddr
 }
 
 /**
- * The owner's trusted contacts a display name can impersonate, for many senders at once: every named one, page by
- * page, and those whose address is one of `names` (a display name that is an address). `findSpoofedContact` over
- * them answers as it does over `loadTrustedContacts` for each sender alone.
+ * The name key of `contacts_trusted_name_key_idx` (migration 0121): the display name without spaces and quotes, in
+ * ASCII lower case. For a display name of plain printable ASCII, `normalizeDisplayName` changes nothing else, so two
+ * such names normalise alike exactly when their keys are equal. The text must stay the index's expression, or SQLite
+ * scans instead.
+ */
+const NAME_KEY_SQL = `lower(replace(replace(replace(replace(display_name, ' ', ''), '"', ''), '''', ''), '\`', ''))`;
+/** Trusted named contacts, as both indexes of migration 0121 are partial on (literals, so SQLite can use them). */
+const TRUSTED_NAMED_SQL = `user_id = ? AND display_name IS NOT NULL AND source <> 'inbound'`;
+/** A display name holding anything but printable ASCII, which only code can normalise (`contacts_trusted_irregular_name_idx`). */
+const IRREGULAR_NAME_SQL = `display_name GLOB '*[^ -~]*'`;
+
+type ContactRow = { id: string; email: string; displayName: string | null; source: FactsContact["source"] };
+
+async function rows(env: CloudflareEnv, query: string, ...params: unknown[]): Promise<ContactRow[]> {
+	const result = await env.DB.prepare(query)
+		.bind(...params)
+		.all<ContactRow>();
+	return result.results ?? [];
+}
+
+/**
+ * The owner's trusted contacts a display name among `names` can impersonate, for many senders at once, in the order
+ * `loadTrustedContacts` gives them for one: contacts whose address is such a name (a display name that is an address)
+ * first, then the named contacts by id, so `findSpoofedContact` names the same contact as the web reader (the lowest id
+ * among those sharing a name). Read through indexes only: the contacts whose plain-ASCII name has one of the senders'
+ * keys, and those whose name holds anything else, never every named contact.
  */
 export async function loadImpersonableContacts(
-	db: AppDatabase,
+	env: CloudflareEnv,
 	ownerUserId: string,
 	names: readonly string[],
 ): Promise<FactsContact[]> {
-	const addresses = [...new Set(names.map(normalizeDisplayName).filter((name) => name.includes("@")))];
-	const named: FactsContact[] = [];
-	let after = "";
-	for (;;) {
-		const page = await db
-			.select(contactColumns)
-			.from(contacts)
-			.where(and(trustedOf(ownerUserId), isNotNull(contacts.displayName), gt(contacts.id, after)))
-			.orderBy(asc(contacts.id))
-			.limit(DISPLAY_NAME_PAGE);
-		named.push(...page);
-		if (page.length < DISPLAY_NAME_PAGE) break;
-		after = page[page.length - 1].id;
-	}
-	const byAddress = await queryInChunks(addresses, (chunk) => addressMatches(db, ownerUserId, chunk));
+	const normalized = [...new Set(names.map(normalizeDisplayName).filter(Boolean))];
+	if (!normalized.length) return [];
+	const addresses = normalized.filter((name) => name.includes("@"));
+	const keys = [...new Set(normalized.map((name) => name.replace(/ /g, "")))];
+	const columns = "id, email, display_name AS displayName, source";
+	const [byAddress, byKey, irregular] = await Promise.all([
+		addresses.length
+			? rows(
+					env,
+					`SELECT ${columns} FROM contacts WHERE user_id = ? AND source <> 'inbound'
+					AND email IN (SELECT value FROM json_each(?))`,
+					ownerUserId,
+					JSON.stringify(addresses),
+				)
+			: [],
+		rows(
+			env,
+			`SELECT ${columns} FROM contacts WHERE ${TRUSTED_NAMED_SQL} AND ${NAME_KEY_SQL} IN (SELECT value FROM json_each(?))`,
+			ownerUserId,
+			JSON.stringify(keys),
+		),
+		rows(env, `SELECT ${columns} FROM contacts WHERE ${TRUSTED_NAMED_SQL} AND ${IRREGULAR_NAME_SQL}`, ownerUserId),
+	]);
+	const named = [...byKey, ...irregular].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 	return [...byAddress, ...named].map(({ email, displayName, source }) => ({ email, displayName, source }));
 }
 

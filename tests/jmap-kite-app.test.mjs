@@ -14,7 +14,9 @@ const lib = await bundleModules(
 		["SqliteDatabase", "server/runtime/sqlite-database.ts"],
 		["applyMigrations", "server/runtime/migrate.ts"],
 		["getDb", "src/db/index.ts"],
-		["processRequest", "src/lib/jmap/processor.ts"],
+		["processRequest, sessionState", "src/lib/jmap/processor.ts"],
+		["buildSession", "src/lib/jmap/session.ts"],
+		["findSpoofedSenderContact", "src/lib/contacts/spoofed-sender.ts"],
 		["pruneMailChanges", "src/lib/maintenance/pruning.ts"],
 		["appModulesSurface, KITE_APP_CAPABILITY", "src/lib/jmap/module-utils.ts"],
 	],
@@ -122,7 +124,7 @@ async function fixture(t) {
 const sorted = (list) => [...list].sort();
 
 test("a request gets urn:kite:app's mail only when it names the capability and its session offers it", async (t) => {
-	const { app, key, call, insert, get, run } = await fixture(t);
+	const { app, key, call, insert, get, run, database } = await fixture(t);
 	const id = insert({ spam_signals: signals("dmarc_failed"), snoozed_until: 2_000_000_000 });
 	run(
 		"INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, status, created_at) VALUES ('held', 'owner', 'mbx-own', 'inbound', 'x@y.test', 'owner@example.com', 'screening', 5)",
@@ -150,10 +152,35 @@ test("a request gets urn:kite:app's mail only when it names the capability and i
 		const set = await call(ctx, "Email/set", { update: { [id]: { "kite:snoozedUntil": null } } }, using);
 		assert.deepEqual(Object.keys(set.updated), [id], "an unknown property is left alone, as before");
 	}
-	assert.ok(run("SELECT 1").changes === 0);
+	assert.equal(
+		database.db.prepare("SELECT snoozed_until AS until FROM messages WHERE id = ?").get(id).until,
+		2_000_000_000,
+		"Email/set without the capability leaves the snooze alone",
+	);
 	// The default property list stays RFC 8621's.
 	const full = (await call(app("owner"), "Email/get", { ids: [id] })).list[0];
 	assert.ok(!Object.keys(full).some((name) => name.startsWith("kite:")));
+});
+
+test("an app token's session state equals every response's sessionState, with or without urn:kite:app", async (t) => {
+	const { app, insert, run } = await fixture(t);
+	insert();
+	// Held mail moves only the states of requests that name the capability, which the session must not follow.
+	run(
+		"INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, status, created_at) VALUES ('held', 'owner', 'mbx-own', 'inbound', 'x@y.test', 'owner@example.com', 'screening', 5)",
+	);
+	const session = lib.buildSession(app("owner"), await lib.sessionState(app("owner"))).state;
+	for (const using of [KITE, CORE]) {
+		const ctx = app("owner");
+		const response = await lib.processRequest(ctx, {
+			using,
+			methodCalls: [["Email/get", { accountId: "owner", ids: [] }, "c"]],
+		});
+		assert.equal(response.sessionState, session, `sessionState with ${using.length} capabilities`);
+		const getState = response.methodResponses[0][1].state;
+		if (using === KITE) assert.notEqual(getState, session, "the capability's own Email state includes held mail");
+		else assert.equal(getState, session);
+	}
 });
 
 test("kite:snoozedUntil: set and cleared with mail:organize and full access, validated, and logged", async (t) => {
@@ -198,6 +225,24 @@ test("kite:snoozedUntil: set and cleared with mail:organize and full access, val
 	const bad = await call(member, "Email/set", { update: { [inbox]: { "kite:snoozedUntil": "next week" } } });
 	assert.equal(bad.notUpdated[inbox].type, "invalidProperties");
 	assert.equal((await get(member, [inbox], ["kite:snoozedUntil"]))[inbox]["kite:snoozedUntil"], until.toISOString());
+	// A snooze is judged where the patch leaves the email: out of the Inbox it is refused whole, into it it is allowed.
+	const other = insert({ mailbox_id: "mbx-team" });
+	const away = await call(member, "Email/set", {
+		update: { [other]: { mailboxIds: { "mbx-team~archive": true }, "kite:snoozedUntil": until.toISOString() } },
+	});
+	assert.deepEqual(away.notUpdated[other]?.properties, ["kite:snoozedUntil"]);
+	assert.deepEqual(database.db.prepare("SELECT status, snoozed_until FROM messages WHERE id = ?").get(other), {
+		status: "received",
+		snoozed_until: null,
+	});
+	const back = await call(member, "Email/set", {
+		update: { [archived]: { mailboxIds: { "mbx-team~inbox": true }, "kite:snoozedUntil": until.toISOString() } },
+	});
+	assert.deepEqual(Object.keys(back.updated), [archived]);
+	assert.deepEqual(database.db.prepare("SELECT status, snoozed_until FROM messages WHERE id = ?").get(archived), {
+		status: "received",
+		snoozed_until: Math.floor(until.getTime() / 1000),
+	});
 
 	// Access: an app that may only read, and a read-only member of the mailbox, are refused.
 	const reader = await call(app("member", ["mail:read"]), "Email/set", {
@@ -255,6 +300,85 @@ test("kite:authWarning: the stored sender signals and the display-name check, th
 	assert.deepEqual((await get(app("member"), [clean], ["kite:authWarning"]))[clean]["kite:authWarning"].concerns, [
 		"dmarc_failed",
 	]);
+});
+
+test("kite:authWarning's display-name check names the web reader's contact and reads only indexed candidates", async (t) => {
+	const { env, app, call, insert, database } = await fixture(t);
+	const contact = database.db.prepare(
+		"INSERT INTO contacts (id, user_id, email, display_name, source, created_at) VALUES (?, 'owner', ?, ?, ?, 1)",
+	);
+	database.db.transaction(() => {
+		for (let i = 0; i < 3000; i++) {
+			const n = String(i).padStart(4, "0");
+			contact.run(`c-${n}`, `person${n}@contacts.test`, `Person ${n}`, i % 3 ? "manual" : "outbound");
+		}
+		// Two contacts share a name: the web names the lower id, and so must the app.
+		contact.run("c-zz-maya", "maya.b@contacts.test", "Maya Lee", "manual");
+		contact.run("c-aa-maya", "maya.a@contacts.test", "Maya Lee", "manual");
+		contact.run("c-jose", "jose@contacts.test", "JOSÉ RUIZ", "manual");
+		contact.run("c-tab", "tab@contacts.test", "Ada\tLovelace", "outbound");
+		contact.run("c-boss", "boss@corp.test", "The Boss", "manual");
+		contact.run("c-inbound", "seen@contacts.test", "Seen Once", "inbound");
+	})();
+	const senders = [
+		"Maya Lee <evil@bad.test>",
+		'"MAYA  LEE" <evil2@bad.test>',
+		"José Ruiz <evil3@bad.test>",
+		"Ada Lovelace <evil4@bad.test>",
+		"Ｐｅｒｓｏｎ 0042 <evil5@bad.test>",
+		"boss@corp.test <evil6@bad.test>",
+		"Person 0042 <person0042@contacts.test>",
+		"Seen Once <evil7@bad.test>",
+		...Array.from({ length: 120 }, (_, i) => `Stranger ${i} <s${i}@bad.test>`),
+	];
+	const ids = Array.from({ length: 500 }, (_, i) => insert({ from_addr: senders[i % senders.length] }));
+
+	const statements = [];
+	const prepare = database.prepare.bind(database);
+	database.prepare = (sql) => {
+		const statement = prepare(sql);
+		if (!/from\s+"?contacts"?\b/i.test(sql)) return statement;
+		const bind = statement.bind.bind(statement);
+		statement.bind = (...params) => {
+			statements.push({ sql, params });
+			return bind(...params);
+		};
+		return statement;
+	};
+	const answers = new Map();
+	for (let start = 0; start < ids.length; start += 200) {
+		const result = await call(app("owner"), "Email/get", {
+			ids: ids.slice(start, start + 200),
+			properties: ["from", "kite:authWarning"],
+		});
+		for (const email of result.list) answers.set(email.id, email["kite:authWarning"]?.spoofedContact ?? null);
+	}
+	database.prepare = prepare;
+
+	// What each statement reads: no scan of the contacts, and only the candidates (D1 bills the rows a search reads).
+	let read = 0;
+	for (const { sql, params } of statements) {
+		const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
+		assert.ok(!plan.some((step) => /SCAN contacts/.test(step.detail)), `${sql}\n${JSON.stringify(plan)}`);
+		read += database.db.prepare(sql).all(...params).length;
+	}
+	assert.ok(statements.length <= 9, `${statements.length} contact statements for 500 messages`);
+	assert.ok(read <= 30, `${read} contact rows read for 500 messages over 3,005 contacts`);
+
+	const expected = {
+		"Maya Lee <evil@bad.test>": "maya.a@contacts.test",
+		'"MAYA  LEE" <evil2@bad.test>': "maya.a@contacts.test",
+		"José Ruiz <evil3@bad.test>": "jose@contacts.test",
+		"Ada Lovelace <evil4@bad.test>": "tab@contacts.test",
+		"Ｐｅｒｓｏｎ 0042 <evil5@bad.test>": "person0042@contacts.test",
+		"boss@corp.test <evil6@bad.test>": "boss@corp.test",
+	};
+	for (const [index, id] of ids.entries()) {
+		const from = senders[index % senders.length];
+		const web = await lib.findSpoofedSenderContact(env, "owner", from);
+		assert.equal(answers.get(id), web, from);
+		if (index < senders.length) assert.equal(web, expected[from] ?? null, from);
+	}
 });
 
 test("kite:attachmentRisk names the attachments to warn about, and an attachment arriving is logged", async (t) => {
@@ -380,7 +504,7 @@ test("kite:screening: held mail for a request naming urn:kite:app only, in its o
 	const snoozed = await call(ownerApp, "Email/set", {
 		update: { [held]: { "kite:snoozedUntil": new Date(Date.now() + DAY).toISOString() } },
 	});
-	assert.equal(snoozed.notUpdated[held].type, "invalidProperties", "held mail is not in the Inbox");
+	assert.equal(snoozed.notUpdated[held].type, "forbidden", "held mail leaves the Screener by a decision");
 
 	// Approved: the app sees an update, a client without the capability a new email.
 	const beforeApproval = await state(ownerApp);
@@ -422,7 +546,7 @@ test("pruning keeps the floor of a held key, so an app's state that needs a prun
 });
 
 test("kite:color: each Kite mailbox's mark, a folder's chosen colour, and a choice logged for its user alone", async (t) => {
-	const { app, call, run, state, changes } = await fixture(t);
+	const { app, call, run, state, changes, insert } = await fixture(t);
 	run(
 		"INSERT INTO folders (id, user_id, mailbox_id, name, color, color_is_custom, created_at) VALUES ('fld-1', 'owner', 'mbx-own', 'Bills', '#e65454', 1, 1), ('fld-2', 'owner', 'mbx-own', 'Plain', '#2563eb', 0, 1)",
 	);
@@ -455,6 +579,20 @@ test("kite:color: each Kite mailbox's mark, a folder's chosen colour, and a choi
 	// The member reads the same mailbox but not the owner's colours: nothing for them.
 	assert.deepEqual((await changes(app("member"), memberStart, "Mailbox/changes")).all, []);
 	assert.notEqual((await colors(app("member")))["mbx-team"], "#1f9a46");
+	// Mail in the shared mailbox touches it for the member too: still only its counts, never the owner's colour row.
+	const memberMail = await state(app("member"));
+	run(
+		"UPDATE user_preferences SET layout = ? WHERE user_id = 'owner'",
+		JSON.stringify({ labelColors: { mailboxes: { "mbx-team": "purple" } } }),
+	);
+	insert({ mailbox_id: "mbx-team" });
+	const shared = await changes(app("member"), memberMail, "Mailbox/changes");
+	assert.ok(shared.updated.includes("mbx-team"), JSON.stringify(shared));
+	assert.ok(Array.isArray(shared.updatedProperties), "the owner's colour does not make the member reread it whole");
+	run(
+		"UPDATE user_preferences SET layout = ? WHERE user_id = 'owner'",
+		JSON.stringify({ labelColors: { mailboxes: { "mbx-team": "green" } } }),
+	);
 
 	// Only the entries that changed, and a layout change without colours logs nothing.
 	const next = await state(owner);

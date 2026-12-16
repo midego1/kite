@@ -10,6 +10,8 @@ import type { MailboxRef } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
 
+const NO_SNOOZE = { set: false } as const;
+
 /** What an Email/set update writes, or why it is refused (the error object for `notUpdated`). */
 export type EmailUpdatePlan = { set: Partial<MessageRow> } | { error: Record<string, unknown> };
 
@@ -24,14 +26,16 @@ export function planEmailUpdate(
 	kite: boolean,
 	now = new Date(),
 ): EmailUpdatePlan {
-	// Snoozing needs the same access as moving (the web asks full access too).
-	const snooze = kite ? snoozePatch(patch, row, now) : ({ set: false } as const);
-	if ("error" in snooze)
-		return { error: { type: "invalidProperties", properties: ["kite:snoozedUntil"], description: snooze.error } };
-	if (row.status === SCREENING_STATUS && (snooze.set || touchesMailboxIds(patch)))
+	const snoozes = kite && Object.hasOwn(patch, "kite:snoozedUntil");
+	if (row.status === SCREENING_STATUS && (snoozes || touchesMailboxIds(patch)))
 		return { error: { type: "forbidden", description: "Mail held in the Screener is approved or denied in Kite" } };
 	const move = targetFromMailboxIds(row, patch, accessible);
 	if (move && "error" in move) return { error: move.error };
+	// Snoozing needs the same access as moving (the web asks full access too), and is judged where the patch leaves
+	// the email: a move out of the Inbox and a snooze in one patch is refused, as the web cannot do both.
+	const snooze = snoozes ? snoozePatch(patch, { ...row, status: move?.status ?? row.status }, now) : NO_SNOOZE;
+	if ("error" in snooze)
+		return { error: { type: "invalidProperties", properties: ["kite:snoozedUntil"], description: snooze.error } };
 	const flags = keywordsFromPatch(patch);
 	const set: Partial<MessageRow> = {};
 	if (flags.read !== undefined) set.read = flags.read;

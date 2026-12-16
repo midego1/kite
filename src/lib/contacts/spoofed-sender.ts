@@ -38,7 +38,7 @@ export async function findSpoofedSenderContacts(
 	const named = senders.filter((sender) => sender.name);
 	const contacts = named.length
 		? await loadImpersonableContacts(
-				getDb(env),
+				env,
 				userId,
 				named.map((sender) => sender.name ?? ""),
 			)

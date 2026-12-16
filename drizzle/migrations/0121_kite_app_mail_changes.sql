@@ -10,8 +10,15 @@
 --   it counts for (`kite:noteCount`, the rule of `conversationCondition` in src/lib/notes/service.ts).
 -- * A mailbox colour chosen or cleared in the account's layout logs an update of that mailbox, private to the user
 --   whose colour it is (`kite:color`).
--- Additive: triggers only, no table or index. Rolling back to the release before leaves these triggers in place, which
--- that release reads as it reads 0120's: rows under a held key are never read, colour rows report a mailbox update.
+-- * Two partial indexes on the trusted contacts (`kite:authWarning`'s display-name check, findSpoofedSenderContacts in
+--   src/lib/contacts/spoofed-sender.ts): one on the name key of display names in plain printable ASCII, one listing the
+--   contacts whose display name holds anything else, so a page of mail reads only the contacts its senders' names can
+--   match, never every named contact.
+-- Additive: triggers and two indexes, no table or column. Rolling back to the release before leaves them in place:
+-- that release ignores the indexes, never reads rows under a held key and reads a colour row as a mailbox update. Its
+-- pruning, though, deletes every floor whose key is not a mailbox id, which includes each `<mailbox id>~held` floor;
+-- after rolling forward again, an app's state from before such a prune may miss held-mail changes pruned meanwhile
+-- instead of being refused (docs/runbooks/recovery.md#rolling-back-the-kite-capability-in-jmap).
 DROP TRIGGER IF EXISTS `mail_changes_messages_ai`;
 DROP TRIGGER IF EXISTS `mail_changes_messages_au`;
 DROP TRIGGER IF EXISTS `mail_changes_messages_ad`;
@@ -153,3 +160,10 @@ CREATE TRIGGER `mail_changes_user_preferences_au` AFTER UPDATE OF `layout` ON `u
 			EXCEPT SELECT key, value FROM json_each(CASE WHEN json_valid(NEW.layout) THEN NEW.layout ELSE '{}' END,
 				'$.labelColors.mailboxes')));
 END;
+
+CREATE INDEX IF NOT EXISTS `contacts_trusted_name_key_idx` ON `contacts` (`user_id`,
+	lower(replace(replace(replace(replace(display_name, ' ', ''), '"', ''), '''', ''), '`', '')))
+	WHERE display_name IS NOT NULL AND source <> 'inbound';
+
+CREATE INDEX IF NOT EXISTS `contacts_trusted_irregular_name_idx` ON `contacts` (`user_id`)
+	WHERE display_name IS NOT NULL AND source <> 'inbound' AND display_name GLOB '*[^ -~]*';

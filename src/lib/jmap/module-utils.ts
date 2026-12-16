@@ -83,8 +83,7 @@ export function moduleMethodResult(result: CapabilityResult): Record<string, unk
 	}
 }
 
-/** Whether a session offers urn:kite:app (an app token's) and, given `using`, whether a request names it. */
-export function kiteAppRequested(modules: JmapModuleSurface | undefined, using?: readonly string[]): boolean {
-	const offered = Object.hasOwn(modules?.capabilities ?? {}, KITE_APP_CAPABILITY);
-	return offered && (!using || using.includes(KITE_APP_CAPABILITY));
+/** Whether a request names urn:kite:app and its session offers it (only an app token's does). */
+export function kiteAppRequested(modules: JmapModuleSurface | undefined, using: readonly string[]): boolean {
+	return using.includes(KITE_APP_CAPABILITY) && Object.hasOwn(modules?.capabilities ?? {}, KITE_APP_CAPABILITY);
 }

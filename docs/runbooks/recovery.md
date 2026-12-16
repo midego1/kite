@@ -119,6 +119,21 @@ target first (Admin overview, or `AUTO_APPLY_MIGRATIONS=1`).
   and **Restore separate copies** includes them. Materialize before taking the
   backup to avoid both.
 
+## Rolling back the Kite capability in JMAP
+
+Migration 0121 adds triggers to the mail change log and two indexes on contacts; it
+adds no table or column, so the release before it runs on the migrated schema. That
+release ignores the indexes, never reads the change log rows of Screener mail (their
+key ends in `~held`) and reads a mailbox colour row as an update of that mailbox.
+
+One thing does not survive the rollback. Each time the older release prunes the log,
+it deletes every pruning floor whose key is not a mailbox id, which includes the
+floor of every `~held` key. After rolling forward again, a native app's sync state
+from before such a prune is no longer refused when the held rows it needs were
+pruned: the app may miss changes to Screener mail from that time (mail held, then
+approved or denied) until it reads everything again, for example after signing in
+again. Mail apps that do not ask for Kite's own properties are not affected.
+
 ## Backup or restore incident
 
 1. Review the latest successful backup record in **Admin → Backups**, its

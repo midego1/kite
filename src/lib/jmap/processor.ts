@@ -26,7 +26,7 @@ import {
 import { jmapMethodRefusal } from "./app-scope-utils";
 import { kiteAppRequested, moduleMethodResult } from "./module-utils";
 import { unescapePointerToken } from "./pointer-utils";
-import { getEmailState } from "./state";
+import { currentEmailState, getEmailState } from "./state";
 import type {
 	JmapContext,
 	JmapInvocation,
@@ -193,8 +193,14 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 	};
 }
 
+/**
+ * The Session's `state`, which every response's `sessionState` must equal (RFC 8620 §3.4): always the state without
+ * urn:kite:app, whose held Screener keys would make it differ between the session (and the event stream) and a
+ * request that names the capability. A request without it answers the state its getters answered.
+ */
 export async function sessionState(ctx: JmapContext): Promise<string> {
-	return getEmailState(ctx);
+	if (!ctx.kite) return getEmailState(ctx);
+	return currentEmailState({ ...ctx, kite: false, requestState: undefined });
 }
 
 export function validateRequest(body: unknown, modules?: Pick<JmapModuleSurface, "capabilities">): JmapRequest {

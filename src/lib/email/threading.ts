@@ -85,6 +85,18 @@ export async function resolveThreadId(db: Db, input: ResolveThreadInput): Promis
 	return (await isOwnSentCopy(db, input.mailboxId, seed, input.sender)) ? seed : newId("thr");
 }
 
+/**
+ * The thread of a reply's draft (`Email/set` create): the conversation of the message it answers, as an imported draft
+ * joins it, so the message it becomes is filed there. A new message (no reply headers) stays unthreaded until its send.
+ */
+export async function replyThreadId(
+	db: Db,
+	input: { mailboxId: string; messageId: string | null; inReplyTo: string | null; references: string[] },
+): Promise<string | null> {
+	if (!input.inReplyTo && input.references.length === 0) return null;
+	return resolveThreadId(db, input);
+}
+
 /** A `LIKE … ESCAPE '\'` pattern matching `value` anywhere, with `%`, `_` and `\` taken literally. */
 function likeContains(value: string): string {
 	return `%${value.replace(/[%_\\]/g, (char) => `\\${char}`)}%`;

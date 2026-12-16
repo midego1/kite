@@ -819,6 +819,15 @@ async fn run_search_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext
 /// [`COMPOSER_TEXT`] into its editor one key at a time as the keyboard does (`composer_keystroke`, measured in the
 /// page), then Delete Draft. Without the editor (not macOS) only the opening is measured.
 async fn run_compose_bench(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+	// New Message is a mail command: the Drive part before this one leaves Drive on screen.
+	shell
+		.update_in(cx, |shell, window, cx| shell.set_section(crate::shell::Section::Mail, window, cx))
+		.map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "the mail view", |_, _, cx| {
+		crate::mail::state(cx).filter(|state| !state.confirming).map(|_| ())
+	})
+	.await?;
+	settle(cx).await;
 	for round in 1..=COMPOSER_OPENS {
 		perform(cx, "mail.new_message").map_err(|error| format!("round {round}: {error}"))?;
 		let (composer, _) = opened_composer(shell, cx, 0).await.map_err(|error| format!("round {round}: {error}"))?;

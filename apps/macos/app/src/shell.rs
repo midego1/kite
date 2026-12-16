@@ -388,11 +388,20 @@ impl Shell {
 		if first.database().exists() {
 			let (sender, receiver) = std::sync::mpsc::channel();
 			self.early_commands = Some(receiver);
-			self.cached = Some(Cached {
-				record: first.clone(),
-				commands: sender.clone(),
-				module_events: cx.new(|_| ModuleEvents),
-			});
+			let module_events = cx.new(|_| ModuleEvents);
+			// Writing works from the cache too: what the composers tell the sync waits for the engine, as the
+			// modules' commands do, and the drafts open when the app quit come back at once.
+			crate::composer::set_host(
+				Some(crate::composer::ComposeHost {
+					database: first.database(),
+					drafts: first.directory().join("drafts.sqlite"),
+					commands: sender.clone(),
+					events: module_events.clone(),
+				}),
+				cx,
+			);
+			crate::composer::reopen(cx);
+			self.cached = Some(Cached { record: first.clone(), commands: sender.clone(), module_events });
 			self.open_mail(first.database(), sender, window, cx);
 		}
 		if self.options.autoquit {
@@ -506,6 +515,8 @@ impl Shell {
 		// A module opened from the cache keeps its view (and the events it listens to); what it sends now reaches the
 		// engine through the cache's channel for as long as the view holds it.
 		let cached = self.cached.take().filter(|cached| cached.record.id == account.record.id);
+		// Its composers are on screen already: they were opened from the cache.
+		let composers_open = cached.is_some();
 		// Views built against an engine that is gone (this is a restart) are built again against this one, the one on
 		// screen at once: theirs would send to the old engine and listen to its events.
 		let reopen = if cached.is_none() && !self.module_views.is_empty() {
@@ -524,7 +535,9 @@ impl Shell {
 			for command in early.try_iter() {
 				account.send(command);
 			}
-			if cached.is_some() && !self.module_views.is_empty() {
+			// What a module view or a composer opened from the cache still sends reaches the engine; the thread ends
+			// once the last of them is gone.
+			if cached.is_some() {
 				let engine = account.sender();
 				std::thread::Builder::new()
 					.name("kite-cached-commands".into())
@@ -614,7 +627,9 @@ impl Shell {
 			}),
 			cx,
 		);
-		crate::composer::reopen(cx);
+		if !composers_open {
+			crate::composer::reopen(cx);
+		}
 		self.running =
 			Some(Running { account, module_events, _events: event_task, _power: power_task, _background: background });
 		if let Some(id) = reopen {
@@ -823,6 +838,9 @@ impl Shell {
 
 	/// Takes the account's views away (mail shown from the cache included).
 	fn close_views(&mut self, cx: &mut Context<Self>) {
+		// The composers write into this account's drafts: they close with its views (a draft open when they did
+		// comes back with the account).
+		crate::composer::set_host(None, cx);
 		self.sheet = None;
 		self.mail = None;
 		self.early_commands = None;

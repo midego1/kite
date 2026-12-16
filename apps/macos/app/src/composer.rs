@@ -215,7 +215,7 @@ pub fn open(start: Start, cx: &mut App) {
 	}
 }
 
-/// Opens every composer that was open when the app last stopped.
+/// Opens every composer that was open when the app last stopped (and is not open now).
 pub fn reopen(cx: &mut App) {
 	let Some(host) = host(cx) else { return };
 	let path = host.drafts.clone();
@@ -227,7 +227,10 @@ pub fn reopen(cx: &mut App) {
 		match kept {
 			Ok(drafts) => {
 				cx.update(|cx| {
-					for draft in drafts {
+					// A draft already on screen (the engine started again under it) keeps its window.
+					let shown: Vec<String> =
+						open_composers(cx).iter().map(|composer| composer.read(cx).draft_id().to_string()).collect();
+					for draft in drafts.into_iter().filter(|draft| !shown.contains(&draft.id)) {
 						open(Start::Kept(Box::new(draft)), cx);
 					}
 				});

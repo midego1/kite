@@ -32,6 +32,7 @@ test("API route files do not use requireUser, which throws a 500 for unauthentic
  */
 const APP_TOKEN_ROUTES = new Map([
 	["src/app/api/remote-images/route.ts", { GET: "mail:read" }],
+	["src/app/api/suppressions/route.ts", { GET: "mail:send", DELETE: "mail:send" }],
 	["src/app/api/calendar/events/route.ts", { GET: "calendar:read", POST: "calendar:write" }],
 	["src/app/api/calendar/changes/route.ts", { GET: "calendar:read" }],
 	["src/app/api/calendar/events/[eventId]/route.ts", { PATCH: "calendar:write", DELETE: "calendar:write" }],

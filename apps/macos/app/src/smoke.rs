@@ -216,7 +216,7 @@ fn kept_draft(cx: &mut AsyncWindowContext, id: &str) -> Result<Option<kite_core:
 }
 
 /// Writing: New Message opens a composer whose editor takes typed keys (macOS), the text reaches the draft kept on
-/// this Mac, and closing the window keeps it there (closed, waiting for the offline engine to save it to Kite); Reply
+/// this Mac, Send holds it for the undo delay and Undo gives it back, and closing the window keeps it there (closed, waiting for the offline engine to save it to Kite); Reply
 /// starts with "Re:" and the quote, and Delete Draft takes it away again.
 async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
 	perform(cx, "mail.new_message")?;
@@ -248,6 +248,33 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 			composer.read(cx).body_text().contains(typed).then_some(())
 		})
 		.await?;
+	}
+	// Send holds the message for the undo delay, and Undo gives it back to be written (no server here: it would wait).
+	cx.update(|_, cx| {
+		composer.update(cx, |composer, cx| {
+			composer.set_to("Sam <sam@sender.test>", cx);
+			composer.send(cx);
+		})
+	})
+	.map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "Send holding the message", |_, _, cx| composer.read(cx).is_sending().then_some(())).await?;
+	let mut waiting = None;
+	for _ in 0..200 {
+		waiting = kept_draft(cx, &id)?;
+		if waiting.as_ref().is_some_and(|draft| draft.sending == kite_core::compose::Sending::Waiting) {
+			break;
+		}
+		cx.background_executor().timer(Duration::from_millis(25)).await;
+	}
+	if !waiting.as_ref().is_some_and(|draft| draft.sending == kite_core::compose::Sending::Waiting && !draft.open) {
+		return Err(format!("the draft waiting to be sent is {waiting:?}"));
+	}
+	cx.update(|_, cx| composer.update(cx, |composer, cx| composer.undo_send(cx))).map_err(|e| e.to_string())?;
+	wait_for(shell, cx, "Undo giving the draft back", |_, _, cx| (!composer.read(cx).is_sending()).then_some(()))
+		.await?;
+	let undone = kept_draft(cx, &id)?;
+	if !undone.as_ref().is_some_and(|draft| draft.sending == kite_core::compose::Sending::No && draft.open) {
+		return Err(format!("the draft after Undo is {undone:?}"));
 	}
 	cx.update(|_, cx| composer.update(cx, |composer, cx| composer.close_window(cx))).map_err(|e| e.to_string())?;
 	wait_for(shell, cx, "the composer closing", |_, _, cx| {
@@ -313,7 +340,8 @@ async fn check_compose(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -
 		return Err("Delete Draft left the reply on this Mac".into());
 	}
 	Ok(format!(
-		"a composer opened in {open_ms:.0} ms{}, kept its draft on this Mac when closed; a reply quoted \"{subject}\" and was deleted",
+		"a composer opened in {open_ms:.0} ms{}, held a send and gave it back on Undo, kept its draft on this Mac when \
+		 closed; a reply quoted \"{subject}\" and was deleted",
 		if typed.is_empty() { "" } else { ", took typed keys" }
 	))
 }

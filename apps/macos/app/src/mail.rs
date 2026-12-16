@@ -1154,6 +1154,11 @@ impl MailView {
 		}
 	}
 
+	/// Tells the person something at the bottom, as a toast without Undo.
+	pub fn tell(&mut self, text: &str, cx: &mut Context<Self>) {
+		self.say(text, None, cx);
+	}
+
 	/// Shows a toast, replacing the one before.
 	fn say(&mut self, text: &str, undo: Option<String>, cx: &mut Context<Self>) {
 		let hide = cx.spawn(async move |this, cx| {

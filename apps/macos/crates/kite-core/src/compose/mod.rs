@@ -15,10 +15,20 @@
 //!   headers and the quote. The headers of the message answered (its Message-ID, References and Cc) are read from Kite
 //!   before the first save, since the cache does not keep them.
 //!
-//! Sending, the From choice, attachments and bounced addresses come with phase 4b.
+//! - **Sending** ([`sync`]): Send closes the composer and holds the message for the web's undo-send delay
+//!   ([`undo_send_seconds`]); Undo within it opens it again. Then the draft is saved and handed to `EmailSubmission/set`,
+//!   and a send goes out at most once: the draft is marked [`Sending::Out`] before the request leaves, a request that
+//!   never reached Kite is tried again, and one whose answer was lost is never repeated but checked (a send removes
+//!   the draft from Kite's Drafts) and, when that cannot be told, given back to the person to decide.
+//! - **From** is one of the addresses Kite lets this user send as from the draft's mailbox ([`Identity`], read with
+//!   `Identity/get`), and **bounced addresses** ([`Bounced`], the web's Settings → Bounced addresses) are marked in the
+//!   composer and confirmed once before sending, as on the web.
+//!
+//! Attachments come with phase 4c.
 
 pub mod editor;
 pub mod reply;
+pub mod send;
 pub mod store;
 pub mod sync;
 
@@ -28,6 +38,134 @@ use serde::{Deserialize, Serialize};
 pub const NAME: &str = "compose";
 /// How long after the last change a draft is saved on Kite.
 pub const SAVE_AFTER_MS: i64 = 3_000;
+
+/// The undo-send delay when Kite does not say it (a Kite from before its app capability described the composer): the
+/// app's own choice, a moment to take a send back. The web's setting starts at no delay, but this is used only when
+/// the person's setting cannot be read.
+pub const DEFAULT_UNDO_SEND_SECONDS: i64 = 5;
+
+/// Where a draft's send stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sending {
+	/// Not being sent: a draft being written.
+	#[default]
+	No,
+	/// Send was pressed; it leaves at `send_at`, and Undo can still take it back.
+	Waiting,
+	/// The send request is out (or was, when the app stopped): never asked for again.
+	Out,
+	/// The send request's answer was lost: whether it went out is checked, never by sending again.
+	Unknown,
+}
+
+impl Sending {
+	pub fn raw(self) -> i64 {
+		match self {
+			Sending::No => 0,
+			Sending::Waiting => 1,
+			Sending::Out => 2,
+			Sending::Unknown => 3,
+		}
+	}
+
+	pub fn from_raw(raw: i64) -> Sending {
+		match raw {
+			1 => Sending::Waiting,
+			2 => Sending::Out,
+			3 => Sending::Unknown,
+			_ => Sending::No,
+		}
+	}
+}
+
+/// An address this user may send as (JMAP `Identity`): one of a mailbox's own addresses or a connected account's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+	/// Kite's id, `<mailboxId>~<address>`.
+	pub id: String,
+	pub mailbox_id: String,
+	pub name: String,
+	pub email: String,
+}
+
+impl Identity {
+	/// As the From field shows it and a draft keeps it.
+	pub fn display(&self) -> String {
+		Address { name: self.name.clone(), email: self.email.clone() }.display()
+	}
+}
+
+/// An address on the user's bounced list (a hard bounce or a complaint), as Settings → Bounced addresses lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bounced {
+	pub address: String,
+	/// `bounce` or `complaint`.
+	pub reason: String,
+	/// The receiving server's words, if any.
+	pub detail: Option<String>,
+}
+
+impl Bounced {
+	/// The composer's note under the fields, in the web's words.
+	pub fn note(&self) -> String {
+		match self.reason.as_str() {
+			"complaint" => format!("{} marked earlier mail as spam.", self.address),
+			_ => format!("Mail to {} bounced before.", self.address),
+		}
+	}
+}
+
+/// The listed recipients of a draft that the person has not confirmed yet (lowercase addresses).
+pub fn unconfirmed_bounced(draft: &Draft, bounced: &[Bounced]) -> Vec<String> {
+	let listed: std::collections::HashSet<String> = bounced.iter().map(|entry| entry.address.to_lowercase()).collect();
+	let mut found = Vec::new();
+	for list in [&draft.to, &draft.cc, &draft.bcc] {
+		for address in parse_list(list).0 {
+			let address = address.email.to_lowercase();
+			if listed.contains(&address)
+				&& !draft.confirmed.iter().any(|confirmed| confirmed.eq_ignore_ascii_case(&address))
+				&& !found.contains(&address)
+			{
+				found.push(address);
+			}
+		}
+	}
+	found
+}
+
+/// What stops a draft from being sent, in the web composer's words, or None. `identities` are the addresses this user
+/// may send as (all mailboxes; an empty list is one not read yet, which Kite then checks).
+pub fn send_problem(draft: &Draft, identities: &[Identity]) -> Option<String> {
+	let mut bad = Vec::new();
+	let mut recipients = 0;
+	for list in [&draft.to, &draft.cc, &draft.bcc] {
+		let (good, wrong) = parse_list(list);
+		recipients += good.len();
+		bad.extend(wrong);
+	}
+	if !bad.is_empty() {
+		return Some(format!("Check {}: it is not an email address.", bad.join(", ")));
+	}
+	if recipients == 0 {
+		return Some("Add at least one recipient.".into());
+	}
+	let from = address_of(&draft.from);
+	let own = identities.iter().filter(|identity| identity.mailbox_id == draft.mailbox_id);
+	if !identities.is_empty() && !own.clone().any(|identity| identity.email.eq_ignore_ascii_case(&from)) {
+		return Some("Choose a From address you may send as.".into());
+	}
+	None
+}
+
+/// The From to use instead of `from` once Kite's identities are known: None while `from` is one of the mailbox's
+/// identities (or none is known), else the mailbox's first identity. A reply starts from the address the message it
+/// answers was sent from, which this user may no longer send as.
+pub fn allowed_from(from: &str, mailbox_id: &str, identities: &[Identity]) -> Option<String> {
+	let address = address_of(from);
+	let mut own = identities.iter().filter(|identity| identity.mailbox_id == mailbox_id).peekable();
+	let first = own.peek().map(|identity| identity.display())?;
+	(!own.any(|identity| identity.email.eq_ignore_ascii_case(&address))).then_some(first)
+}
 
 /// What a draft started as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +238,14 @@ pub struct Draft {
 	pub updated_at: i64,
 	/// Why the last save on Kite failed, in plain words, while it does.
 	pub error: Option<String>,
+	/// Where its send stands.
+	pub sending: Sending,
+	/// When a waiting send leaves (milliseconds): Undo works until then.
+	pub send_at: Option<i64>,
+	/// Bounced recipients the person confirmed sending to anyway (`confirmedSuppressed`).
+	pub confirmed: Vec<String>,
+	/// `error` is why a send did not go out (or may not have), not a refused save.
+	pub not_sent: bool,
 }
 
 impl Draft {
@@ -130,6 +276,11 @@ impl Draft {
 	/// Kite does not hold this version yet.
 	pub fn unsaved(&self) -> bool {
 		self.revision > self.saved_revision
+	}
+
+	/// The id of the identity it is sent as: the From address in the draft's mailbox (Kite's `<mailboxId>~<address>`).
+	pub fn identity_id(&self) -> String {
+		format!("{}~{}", self.mailbox_id, address_of(&self.from).to_lowercase())
 	}
 
 	/// The JMAP id of the mailbox's Drafts.
@@ -318,17 +469,46 @@ pub fn normalize(entry: &str) -> String {
 	address_of(entry).to_lowercase()
 }
 
-/// One entry as JMAP takes it.
+/// One entry as JMAP takes it: a bare address, or a name and an address in angle brackets that end the entry. Text
+/// after the closing bracket, or a bracket in the name outside its quotes (two addresses in one entry), makes the
+/// whole entry not an address, so nothing typed is dropped on the way to Kite.
 pub fn parse_address(entry: &str) -> Option<Address> {
+	if entry.contains('<') && !entry.trim_end().ends_with('>') {
+		return None;
+	}
 	let email = address_of(entry);
 	if !is_address(&email) {
 		return None;
 	}
 	let name = match entry.trim().rfind('<') {
-		Some(open) => unquote_name(entry.trim()[..open].trim()),
+		Some(open) => {
+			let name = entry.trim()[..open].trim();
+			if name_is_malformed(name) {
+				return None;
+			}
+			unquote_name(name)
+		}
 		None => String::new(),
 	};
 	Some(Address { name, email })
+}
+
+/// Whether a display name holds `<` or `>` outside a quoted part (where a backslash escapes the next character), or
+/// opens a quote it never closes (`"Sam <s@a.test>, Jo <j@b.test>` would otherwise read as Jo alone).
+fn name_is_malformed(name: &str) -> bool {
+	let mut quoted = false;
+	let mut characters = name.chars();
+	while let Some(character) = characters.next() {
+		match character {
+			'\\' if quoted => {
+				characters.next();
+			}
+			'"' => quoted = !quoted,
+			'<' | '>' if !quoted => return true,
+			_ => {}
+		}
+	}
+	quoted
 }
 
 /// A display name as written: one enclosing pair of quotes taken off and its escapes read, so a name ending in a
@@ -399,6 +579,9 @@ mod tests {
 			]
 		);
 		assert_eq!(bad, ["not an address", "x@"]);
+		let (good, bad) = parse_list("Sam <sam@a.test> not an address, Jo <jo@b.test> , <y@z.test>>");
+		assert_eq!(good, [Address { name: "Jo".into(), email: "jo@b.test".into() }]);
+		assert_eq!(bad, ["Sam <sam@a.test> not an address", "<y@z.test>>"]);
 		assert_eq!(Address { name: "Doe, Jo".into(), email: "jo@b.test".into() }.display(), r#""Doe, Jo" <jo@b.test>"#);
 		assert_eq!(Address { name: "Sam".into(), email: "s@a.test".into() }.display(), "Sam <s@a.test>");
 	}
@@ -411,6 +594,25 @@ mod tests {
 		);
 		assert_eq!(split_cached_addresses("A, B, C <c@d.test>"), [r#""A, B, C" <c@d.test>"#]);
 		assert_eq!(split_cached_addresses("nobody"), Vec::<String>::new());
+	}
+
+	/// Two addresses typed as one entry are not one address: the send check names the entry instead of sending to the
+	/// second only. A bracket inside a quoted name is part of the name.
+	#[test]
+	fn an_entry_with_two_addresses_is_not_an_address() {
+		assert_eq!(parse_address("Sam <sam@a.test> and Jo <jo@b.test>"), None);
+		assert_eq!(parse_address("Sam > Jo <jo@b.test>"), None);
+		assert_eq!(parse_address(r#""Sam <sam@a.test>, Jo <jo@b.test>"#), None, "a quote never closed");
+		assert_eq!(
+			parse_address(r#""Sam <boss>" <sam@a.test>"#),
+			Some(Address { name: "Sam <boss>".into(), email: "sam@a.test".into() })
+		);
+		assert_eq!(parse_address("sam@a.test").map(|address| address.email).as_deref(), Some("sam@a.test"));
+		let draft = Draft { to: "Sam <sam@a.test> and Jo <jo@b.test>".into(), ..Draft::new("m1", "o@x.test", 1) };
+		assert_eq!(
+			send_problem(&draft, &[]).as_deref(),
+			Some("Check Sam <sam@a.test> and Jo <jo@b.test>: it is not an email address.")
+		);
 	}
 
 	#[test]
@@ -435,5 +637,65 @@ mod tests {
 		assert!(draft.apply(&fields));
 		assert!(!draft.is_empty());
 		assert_eq!(new_message_id("nobody").rsplit_once('@').unwrap().1, "kite.invalid");
+	}
+
+	#[test]
+	fn a_draft_needs_recipients_good_addresses_and_a_from_it_may_send_as() {
+		let identities = [
+			Identity {
+				id: "m1~owner@example.com".into(),
+				mailbox_id: "m1".into(),
+				name: "Owner".into(),
+				email: "owner@example.com".into(),
+			},
+			Identity {
+				id: "m2~sales@example.com".into(),
+				mailbox_id: "m2".into(),
+				name: String::new(),
+				email: "sales@example.com".into(),
+			},
+		];
+		let mut draft = Draft::new("m1", "Owner <OWNER@example.com>", 5);
+		assert_eq!(send_problem(&draft, &identities).as_deref(), Some("Add at least one recipient."));
+		draft.bcc = "sam@a.test".into();
+		assert_eq!(send_problem(&draft, &identities), None, "Bcc alone is enough; the From matches without case");
+		draft.to = "sam@a.test, nobody".into();
+		assert_eq!(send_problem(&draft, &identities).as_deref(), Some("Check nobody: it is not an email address."));
+		draft.to = "Sam <sam@a.test> not an address".into();
+		assert_eq!(
+			send_problem(&draft, &identities).as_deref(),
+			Some("Check Sam <sam@a.test> not an address: it is not an email address."),
+			"text after the brackets is not dropped"
+		);
+		draft.to = "sam@a.test".into();
+		draft.from = "sales@example.com".into();
+		assert_eq!(
+			send_problem(&draft, &identities).as_deref(),
+			Some("Choose a From address you may send as."),
+			"another mailbox's address is not this mailbox's to send as"
+		);
+		assert_eq!(send_problem(&draft, &[]), None, "not read yet: Kite checks");
+		assert_eq!(
+			allowed_from("sales@example.com", "m1", &identities).as_deref(),
+			Some(identities[0].display().as_str())
+		);
+		assert_eq!(allowed_from("Owner <OWNER@example.com>", "m1", &identities), None);
+		assert_eq!(allowed_from("sales@example.com", "m9", &identities), None, "no identity known for the mailbox");
+	}
+
+	#[test]
+	fn bounced_recipients_are_named_until_confirmed() {
+		let bounced = [
+			Bounced { address: "bo@x.test".into(), reason: "bounce".into(), detail: None },
+			Bounced { address: "cy@x.test".into(), reason: "complaint".into(), detail: None },
+		];
+		let mut draft = Draft::new("m1", "owner@example.com", 5);
+		draft.to = "Bo <BO@x.test>, ann@x.test".into();
+		draft.bcc = "cy@x.test, bo@x.test".into();
+		assert_eq!(unconfirmed_bounced(&draft, &bounced), ["bo@x.test", "cy@x.test"]);
+		draft.confirmed = vec!["Bo@X.test".into()];
+		assert_eq!(unconfirmed_bounced(&draft, &bounced), ["cy@x.test"]);
+		assert_eq!(bounced[0].note(), "Mail to bo@x.test bounced before.");
+		assert_eq!(bounced[1].note(), "cy@x.test marked earlier mail as spam.");
 	}
 }

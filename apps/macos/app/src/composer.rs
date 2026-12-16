@@ -16,16 +16,22 @@
 //! - **Replies and forwards** start from the open conversation's last message, with the web's subject, recipients
 //!   and quote (`kite_core::compose::reply`).
 //!
-//! Sending, the From choice, attachments and bounced addresses come with phase 4b.
+//! - **Sending** (⌘↩ or Send): the From must be one of the addresses Kite lets this user send as from the mailbox
+//!   (`Identity/get`, offered as a choice), and recipients on the bounced list are named under the fields and confirmed
+//!   once, as on the web. The window then shows "Sending…" with Undo for the web's undo-send delay and closes; the
+//!   sync task sends after it ([`kite_core::compose::send`]), at most once. A send that did not go out, or may not have,
+//!   opens the draft again with why, also when its window had already closed ([`notice`]).
+//!
+//! Attachments come with phase 4c.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui::{
 	App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
 	IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
@@ -34,7 +40,7 @@ use gpui::{
 };
 use kite_core::compose::editor::{EditorMessage, Format};
 use kite_core::compose::store::DraftStore;
-use kite_core::compose::{self, Draft, Fields, Kind, reply};
+use kite_core::compose::{self, Bounced, Draft, Fields, Identity, Kind, reply};
 use kite_core::sync::SyncCommand;
 use kite_core::timing::{Metric, TimingLog};
 use kite_glass::kit::{self, ButtonKind};
@@ -45,11 +51,14 @@ use crate::text_field::{TextField, TextFieldEvent};
 /// The key context of a composer window.
 pub const CONTEXT: &str = "Composer";
 
-actions!(composer, [CloseComposer]);
+actions!(composer, [CloseComposer, SendMessage]);
 
-/// Binds the composer's own keys: ⌘W closes it once the editor has handed its last change over.
+/// Binds the composer's own keys: ⌘W closes it once the editor has handed its last change over, ⌘↩ sends.
 pub fn bind_keys(cx: &mut App) {
-	cx.bind_keys([KeyBinding::new("cmd-w", CloseComposer, Some(CONTEXT))]);
+	cx.bind_keys([
+		KeyBinding::new("cmd-w", CloseComposer, Some(CONTEXT)),
+		KeyBinding::new("cmd-enter", SendMessage, Some(CONTEXT)),
+	]);
 }
 
 /// What composers of the running account work with, set by the shell while an account runs.
@@ -67,7 +76,38 @@ pub struct ComposeHost {
 /// engine started again (or after the cache) gives it its sender, and what could not be sent meanwhile (the engine
 /// had stopped) is held and sent on that one.
 #[derive(Clone)]
-struct Line(Arc<Mutex<LineState>>);
+struct Line(Arc<Mutex<LineState>>, SendGate);
+
+/// Whether the account's composers may queue a send. Signing out closes it before it reads which sends this Mac
+/// holds, so no send is queued after that reading and deleted with the drafts unasked; closing waits for a send being
+/// queued to be written. Opened again when signing out stops.
+#[derive(Clone, Default)]
+pub struct SendGate(Arc<RwLock<bool>>);
+
+impl SendGate {
+	/// No send is queued from now on; returns once a send being queued is written. Blocks: off the UI thread.
+	pub fn close(&self) {
+		*self.0.write().unwrap_or_else(PoisonError::into_inner) = true;
+	}
+
+	pub fn open(&self) {
+		*self.0.write().unwrap_or_else(PoisonError::into_inner) = false;
+	}
+
+	/// Held while a send is queued: None when the gate is closed.
+	fn enter(&self) -> Option<RwLockReadGuard<'_, bool>> {
+		let open = self.0.read().unwrap_or_else(PoisonError::into_inner);
+		(!*open).then_some(open)
+	}
+}
+
+/// Why a send pressed while signing out is not queued.
+const SIGNING_OUT: &str = "you are signing out. Cancel signing out to send it";
+
+/// The gate of the running account's composers ([`SendGate`]).
+pub fn send_gate(cx: &App) -> Option<SendGate> {
+	line(cx).map(|line| line.1)
+}
 
 struct LineState {
 	sender: Sender<SyncCommand>,
@@ -76,7 +116,7 @@ struct LineState {
 
 impl Line {
 	fn new(sender: Sender<SyncCommand>) -> Line {
-		Line(Arc::new(Mutex::new(LineState { sender, held: Vec::new() })))
+		Line(Arc::new(Mutex::new(LineState { sender, held: Vec::new() })), SendGate::default())
 	}
 
 	fn send(&self, command: SyncCommand) {
@@ -138,8 +178,9 @@ pub fn set_host(host: Option<ComposeHost>, cx: &mut App) {
 }
 
 /// The account's sign-in ended: each composer hands its last change to the writer (the editor asked at once, at most
-/// [`FLUSH_WAIT`]) and its window goes, its draft still marked shown, so it comes back with the account. Signing out
-/// does not wait for this: the account's drafts go with it.
+/// [`FLUSH_WAIT`]) and its window goes, its draft still marked shown, so it comes back with the account. One the
+/// person was already closing finishes that close instead. Signing out does not wait for this: the account's drafts
+/// go with it.
 pub fn put_away(cx: &mut App) {
 	let composers = open_composers(cx);
 	if cx.has_global::<Composers>() {
@@ -158,13 +199,49 @@ fn line(cx: &App) -> Option<Line> {
 	cx.try_global::<Composers>()?.line.clone()
 }
 
-/// A notice of the sync task's compose work: for the composer of the draft it names, if one is open.
+/// A notice of the sync task's compose work: for the composer of the draft it names. A draft whose send did not go
+/// out (or may not have) and that no composer shows is opened again (`{"draft", "error", "reopen": true}`).
 pub fn notice(notice: &serde_json::Value, cx: &mut App) {
-	let Some(id) = notice.get("draft").and_then(serde_json::Value::as_str) else { return };
-	for composer in open_composers(cx) {
-		if composer.read(cx).draft_id() == id {
-			composer.update(cx, |composer, cx| composer.on_notice(notice, cx));
+	let Some(id) = notice.get("draft").and_then(serde_json::Value::as_str).map(String::from) else { return };
+	if let Some(composer) = showing(&id, cx) {
+		composer.update(cx, |composer, cx| composer.on_notice(notice, cx));
+		return;
+	}
+	if notice.get("reopen").and_then(serde_json::Value::as_bool) != Some(true) {
+		return;
+	}
+	let Some(path) = host(cx).map(|host| host.drafts) else { return };
+	cx.spawn(async move |cx| {
+		let read_from = path.clone();
+		let draft = cx
+			.background_executor()
+			.spawn(async move { DraftStore::open(&read_from).and_then(|store| store.get(&id)) })
+			.await;
+		match draft {
+			Ok(Some(draft)) => cx.update(|cx| {
+				// Another account started meanwhile: the draft is this one's, and opens when it is back (it is
+				// marked open).
+				if writes_to(host(cx).as_ref(), &path) {
+					open(Start::Returned(Box::new(draft)), cx);
+				}
+			}),
+			Ok(None) => {}
+			Err(error) => eprintln!("[kite] a draft that was not sent could not be read: {error}"),
 		}
+	})
+	.detach();
+}
+
+/// Whether the composers write to the drafts at `path` (the account they were read for is still the one open).
+fn writes_to(host: Option<&ComposeHost>, path: &std::path::Path) -> bool {
+	host.is_some_and(|host| host.drafts == path)
+}
+
+/// What the composers offer changed (the identities, the bounced list or the undo delay, as Kite says): each open
+/// one reads it again.
+pub fn offers_changed(cx: &mut App) {
+	for composer in open_composers(cx) {
+		composer.update(cx, |composer, cx| composer.read_offers(cx));
 	}
 }
 
@@ -183,6 +260,14 @@ pub fn open_composers(cx: &App) -> Vec<Entity<Composer>> {
 		.unwrap_or_default()
 }
 
+/// The open composer showing a draft, if any.
+fn showing(id: &str, cx: &App) -> Option<Entity<Composer>> {
+	open_composers(cx).into_iter().find(|composer| {
+		let composer = composer.read(cx);
+		composer.draft.id == id && composer.window.is_some()
+	})
+}
+
 /// What a composer starts from.
 pub enum Start {
 	/// A new message from the mailbox the mail view shows (else the first).
@@ -191,6 +276,8 @@ pub enum Start {
 	Answer { kind: Kind, message_id: String },
 	/// A draft kept on this Mac (one that was open when the app quit).
 	Kept(Box<Draft>),
+	/// A draft whose send did not go out, or may not have: shown with why.
+	Returned(Box<Draft>),
 }
 
 /// Opens a composer for `start`. Reading the cache and laying out the window stay within the composer's open budget
@@ -198,7 +285,16 @@ pub enum Start {
 pub fn open(start: Start, cx: &mut App) {
 	let started = Instant::now();
 	let (Some(host), Some(line)) = (host(cx), line(cx)) else { return };
-	let kept = matches!(start, Start::Kept(_));
+	if let Start::Kept(draft) | Start::Returned(draft) = &start
+		&& let Some(shown) = showing(&draft.id, cx)
+	{
+		if let Some(window) = shown.read(cx).window {
+			window.update(cx, |_, window, _| window.activate_window()).ok();
+		}
+		return;
+	}
+	let kept = matches!(start, Start::Kept(_) | Start::Returned(_));
+	let returned = matches!(start, Start::Returned(_));
 	let draft = match prepare(&host, start) {
 		Ok(Some(draft)) => draft,
 		Ok(None) => return,
@@ -219,7 +315,7 @@ pub fn open(start: Start, cx: &mut App) {
 			}),
 			..Default::default()
 		},
-		|window, cx| cx.new(|cx| Composer::new(&host, line, draft, kept, started, window, cx)),
+		|window, cx| cx.new(|cx| Composer::new(&host, line, draft, Opening { kept, returned, started }, window, cx)),
 	);
 	match opened {
 		Ok(handle) => {
@@ -253,7 +349,7 @@ pub fn reopen(cx: &mut App) {
 				cx.update(|cx| {
 					// Another account started meanwhile: its composers write elsewhere, so these stay for when this
 					// one is back.
-					if host(cx).is_none_or(|host| host.drafts != path) {
+					if !writes_to(host(cx).as_ref(), &path) {
 						return;
 					}
 					// A draft already on screen (the engine started again under it) keeps its window.
@@ -273,7 +369,7 @@ pub fn reopen(cx: &mut App) {
 /// Builds the draft a composer starts with. None: there is nothing to answer (the message left the cache).
 fn prepare(host: &ComposeHost, start: Start) -> Result<Option<Draft>, String> {
 	let now_ms = kite_core::dates::now() * 1000;
-	if let Start::Kept(draft) = start {
+	if let Start::Kept(draft) | Start::Returned(draft) = start {
 		return Ok(Some(*draft));
 	}
 	let cache = kite_core::store::Store::open(&host.database, true).map_err(|error| error.to_string())?;
@@ -301,7 +397,7 @@ fn prepare(host: &ComposeHost, start: Start) -> Result<Option<Draft>, String> {
 			let own = reply::own_addresses(&cache.conn).map_err(|error| error.to_string())?;
 			Ok(Some(reply::start(kind, &parent, &own, &mailbox, &address, now_ms)))
 		}
-		Start::Kept(_) => unreachable!("answered above"),
+		Start::Kept(_) | Start::Returned(_) => unreachable!("answered above"),
 	}
 }
 
@@ -319,6 +415,12 @@ enum Write {
 	Close,
 	/// Delete the draft, here and on Kite.
 	Discard,
+	/// Send it after the undo delay, with the bounced recipients the person confirmed: the composer's send number
+	/// `generation`.
+	Send(Vec<String>, u64),
+	/// Take a waiting send back; answers whether it was in time, or why Undo could not be written (the send still
+	/// waits, so Undo can be tried again).
+	Undo(oneshot::Sender<Result<bool, String>>),
 }
 
 /// What the writer did, told back to its composer in order.
@@ -332,6 +434,10 @@ enum Written {
 	Closed(Result<(), String>),
 	/// Deleted here (else why not: the window stays open).
 	Discarded(Result<(), String>),
+	/// The send is queued, and leaves at `send_at` (milliseconds) unless taken back.
+	Queued { generation: u64, send_at: i64 },
+	/// The send could not be queued (why): the window stays, with the draft.
+	NotQueued { generation: u64, error: String },
 }
 
 /// The draft's writer: one row, written in order off the UI thread, each write answered. Each change written tells
@@ -357,8 +463,10 @@ fn writer(
 			let mut row = Row { store, line, id, unopened: None, since: Fields::default(), unwritten: None };
 			while let Some(write) = writes.next().await {
 				if let Some(answer) = row.apply(write) {
-					if let Written::Failed(error) | Written::Closed(Err(error)) | Written::Discarded(Err(error)) =
-						&answer
+					if let Written::Failed(error)
+					| Written::Closed(Err(error))
+					| Written::Discarded(Err(error))
+					| Written::NotQueued { error, .. } = &answer
 					{
 						eprintln!("[kite] the draft could not be written: {error}");
 					}
@@ -368,6 +476,109 @@ fn writer(
 		})
 		.detach();
 	(sender, answered)
+}
+
+/// What the composer offers, read from the drafts' store (the sync task keeps it as Kite says). The undo delay is not
+/// here: the writer reads it when it queues a send, and says when the send leaves.
+#[derive(Clone, Debug, Default)]
+struct Offers {
+	identities: Vec<Identity>,
+	bounced: Vec<Bounced>,
+}
+
+fn read_offers(path: &std::path::Path) -> kite_core::compose::store::Result<Offers> {
+	let store = DraftStore::open(path)?;
+	Ok(Offers { identities: store.identities()?, bounced: store.bounced()? })
+}
+
+/// A send on its way: the window says so, with Undo, until the undo delay is over (then it closes; the send is the
+/// sync task's).
+struct SendState {
+	/// Which of the composer's sends: an answer about an earlier one (Undo, then Send again) is not this one's.
+	generation: u64,
+	/// Undo was asked for and not answered yet.
+	undoing: bool,
+	/// Closes the window when the send leaves: started once the writer says when that is (None until then).
+	_close: Option<gpui::Task<()>>,
+	/// The window was closed before the writer queued the send: it goes once the send is queued, and stays, saying
+	/// why, when it could not be.
+	close_asked: bool,
+}
+
+/// The send on its way, if it is the composer's send `generation`.
+fn current_send(sending: &mut Option<SendState>, generation: u64) -> Option<&mut SendState> {
+	sending.as_mut().filter(|sending| sending.generation == generation)
+}
+
+/// What stops a send of a draft now: a problem to say, or bounced recipients to ask about first.
+#[derive(Debug, PartialEq, Eq)]
+enum Hold {
+	Problem(String),
+	Ask(Vec<String>),
+}
+
+/// Checks a draft (as the fields show it, with what was confirmed) before it is sent, as the web does.
+fn send_hold(draft: &Draft, offers: &Offers) -> Option<Hold> {
+	if let Some(problem) = compose::send_problem(draft, &offers.identities) {
+		return Some(Hold::Problem(problem));
+	}
+	let listed = compose::unconfirmed_bounced(draft, &offers.bounced);
+	(!listed.is_empty()).then_some(Hold::Ask(listed))
+}
+
+/// Why a draft that opens was not sent, said from the start: a send gave it back (just now, or before the app
+/// stopped), never a save Kite refused.
+fn not_sent_on_open(draft: &Draft, returned: bool) -> Option<String> {
+	draft.error.clone().filter(|_| returned || draft.not_sent)
+}
+
+/// The footer's words for a send given back: Kite's reason after "Not sent:", or the words of a check that could not
+/// tell, which say themselves what is known.
+fn not_sent_text(reason: &str) -> String {
+	if uncertain(reason) { reason.to_string() } else { format!("Not sent: {reason}") }
+}
+
+/// Whether a send given back may have gone out: said until the next send, whatever is edited meanwhile (a refusal is
+/// answered by the edit, so it goes then).
+fn uncertain(reason: &str) -> bool {
+	[compose::send::MAY_NOT_HAVE_BEEN_SENT, compose::send::PROBABLY_SENT, compose::send::DELIVERY_UNKNOWN]
+		.contains(&reason)
+}
+
+/// Why a send is refused on macOS when the editor cannot hand its text over (it did not open, or is not ready).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the editor exists only on macOS"))]
+const EDITOR_NOT_READY: &str = "the editor is not ready, so its text could not be read. Press Send again in a moment.";
+
+/// Whether the editor's answer to a flush (or the end of its wait) is the one the composer waits for: each flush has
+/// its own number, so the wait of an earlier one never finishes a later.
+fn answers_flush(token: u64, current: u64) -> bool {
+	token == current
+}
+
+/// When a send queued at `now_ms` with an undo delay of `delay` seconds may leave: the whole delay from this
+/// millisecond (the engine rounds a deadline up to its next second, so Undo never gets less), or at once for no
+/// delay.
+fn send_deadline(now_ms: i64, delay: i64) -> i64 {
+	if delay <= 0 { now_ms.div_euclid(1000) * 1000 } else { now_ms + delay * 1000 }
+}
+
+/// Whether a send goes on once its flush is over: only with the editor's answer, since without it the last words
+/// typed may be missing from the body. The draft stays open, as the person left it, to be sent again.
+fn send_after_flush(editor_answered: bool) -> Result<(), &'static str> {
+	if editor_answered {
+		Ok(())
+	} else {
+		Err("the editor did not hand over its last change in time. Press Send again.")
+	}
+}
+
+/// How a composer opens.
+struct Opening {
+	/// A draft kept on this Mac (its row exists).
+	kept: bool,
+	/// A draft given back by a send that did not go out.
+	returned: bool,
+	started: Instant,
 }
 
 /// One composer's draft row, as its writer keeps it.
@@ -434,6 +645,41 @@ impl Row {
 				}
 				Err(error) => Err(error.to_string()),
 			})),
+			Write::Send(confirmed, generation) => {
+				// Held until the send is written: signing out waits for it before reading what this Mac holds.
+				let gate = self.line.1.clone();
+				let open = gate.enter();
+				let queued = match self.unwritten.take() {
+					Some(fields) => self.write(fields, now_ms).map(|_| ()),
+					None => Ok(()),
+				}
+				.and_then(|()| {
+					if open.is_none() {
+						return Err(SIGNING_OUT.to_string());
+					}
+					let delay = self.store.undo_send_seconds().map_err(|error| error.to_string())?;
+					let send_at = send_deadline(kite_core::dates::now_millis(), delay);
+					let queued =
+						self.store.queue_send(&self.id, send_at, &confirmed).map_err(|error| error.to_string())?;
+					Ok(queued.then_some(send_at))
+				});
+				Some(match queued {
+					Ok(Some(send_at)) => {
+						self.tell(compose::sync::send_command(&self.id));
+						Written::Queued { generation, send_at }
+					}
+					Ok(None) => Written::NotQueued { generation, error: "the draft is no longer on this Mac".into() },
+					Err(error) => Written::NotQueued { generation, error },
+				})
+			}
+			Write::Undo(answer) => {
+				let undone = self.store.undo_send(&self.id).map_err(|error| {
+					eprintln!("[kite] the send could not be taken back: {error}");
+					error.to_string()
+				});
+				answer.send(undone).ok();
+				None
+			}
 		}
 	}
 
@@ -490,12 +736,41 @@ enum Closing {
 	Done,
 }
 
+impl Closing {
+	/// Whether the account's sign-in ending puts the window away ([`put_away`]). Only an open one: a window already
+	/// closing (the person closed it) finishes that close, so the draft does not come back with the account; one
+	/// writing, put away or closed has nothing left to hand over.
+	fn puts_away(self) -> bool {
+		self == Closing::Open
+	}
+}
+
+/// Why a send could not be handed to the writer.
+const WRITER_GONE: &str = "the drafts on this Mac could not be opened";
+
 /// How long closing waits for the editor's last change.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the editor exists only on macOS"))]
 const FLUSH_WAIT: Duration = Duration::from_millis(300);
 
 pub struct Composer {
 	draft: Draft,
+	/// The From as chosen (the draft's until it is written).
+	from: String,
+	offers: Offers,
+	drafts: PathBuf,
+	/// The bounced recipients the person confirmed sending to (kept with the send).
+	confirmed: Vec<String>,
+	/// Bounced recipients asked about before sending.
+	asking: Option<Vec<String>>,
+	/// Send was pressed: waiting for the editor's last change, with what was confirmed.
+	pending_send: Option<Vec<String>>,
+	/// The window was closed while Send waited for the editor's text ([`Composer::close`]).
+	close_when_sent: bool,
+	/// The body the editor handed over while a send was on its way, written once Undo gives the draft back.
+	unwritten_body: Option<(String, String)>,
+	sending: Option<SendState>,
+	/// The number of the composer's last send.
+	send_generation: u64,
 	focus: FocusHandle,
 	window: Option<gpui::AnyWindowHandle>,
 	to: Entity<TextField>,
@@ -514,8 +789,10 @@ pub struct Composer {
 	saved: Option<i64>,
 	/// Why Kite refused the draft (its last answer).
 	refused: Option<String>,
-	/// What went wrong on this Mac (a write, close or delete), said as it is.
+	/// What went wrong on this Mac (a write, close or delete), or what stops a send, said as it is.
 	problem: Option<String>,
+	/// Why the send did not go out, or may not have.
+	not_sent: Option<String>,
 	/// The writer ended (the drafts could not be opened): nothing more is written.
 	writer_gone: bool,
 	closing: Closing,
@@ -538,11 +815,11 @@ impl Composer {
 		host: &ComposeHost,
 		line: Line,
 		draft: Draft,
-		kept: bool,
-		started: Instant,
+		opening: Opening,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> Composer {
+		let Opening { kept, returned, started } = opening;
 		let (writes, mut answers) = writer(host.drafts.clone(), line, draft.id.clone(), cx);
 		let _ = writes.unbounded_send(Write::Open(Box::new(draft.clone()), kept));
 		cx.spawn(async move |this, cx| {
@@ -580,7 +857,18 @@ impl Composer {
 		});
 		let show_copies = !draft.cc.is_empty() || !draft.bcc.is_empty();
 		let saved = (draft.server_id.is_some() && !draft.unsaved()).then_some(draft.revision);
+		let not_sent = not_sent_on_open(&draft, returned);
 		let mut composer = Composer {
+			from: draft.from.clone(),
+			offers: Offers::default(),
+			drafts: host.drafts.clone(),
+			confirmed: draft.confirmed.clone(),
+			asking: None,
+			pending_send: None,
+			close_when_sent: false,
+			unwritten_body: None,
+			sending: None,
+			send_generation: 0,
 			focus: cx.focus_handle(),
 			window: Some(window.window_handle()),
 			to,
@@ -595,6 +883,7 @@ impl Composer {
 			saved,
 			refused: None,
 			problem: None,
+			not_sent,
 			writer_gone: false,
 			closing: Closing::Open,
 			flush_token: 0,
@@ -607,6 +896,7 @@ impl Composer {
 			draft,
 		};
 		composer.attach_editor(window, cx);
+		composer.read_offers(cx);
 		// A new message starts at To, an answer in its body (where the caret is before the quote).
 		if composer.draft.kind == Kind::New && composer.draft.to.is_empty() {
 			let focus = composer.to.read(cx).focus_handle(cx);
@@ -640,6 +930,17 @@ impl Composer {
 	/// Deletes the draft and closes the window, as Delete Draft does.
 	pub fn delete_draft(&mut self, cx: &mut Context<Self>) {
 		self.discard(cx);
+	}
+
+	/// Sets To as if typed (the smoke run).
+	pub fn set_to(&mut self, to: &str, cx: &mut Context<Self>) {
+		self.to.update(cx, |field, cx| field.set_text(to, cx));
+		self.changed(cx);
+	}
+
+	/// A send is on its way (the window shows Sending… and Undo).
+	pub fn is_sending(&self) -> bool {
+		self.sending.is_some()
 	}
 
 	/// The body as the editor last handed it over.
@@ -684,7 +985,7 @@ impl Composer {
 
 	fn fields(&self, cx: &App) -> Fields {
 		Fields {
-			from: self.draft.from.clone(),
+			from: self.from.clone(),
 			to: self.to.read(cx).text().to_string(),
 			cc: self.cc.read(cx).text().to_string(),
 			bcc: self.bcc.read(cx).text().to_string(),
@@ -699,11 +1000,19 @@ impl Composer {
 		self.write_fields(None, cx);
 	}
 
-	/// Writes the fields as they are now, with the body the editor just handed over (`body`: HTML and text) when
-	/// there is one, if anything differs from the draft as last written.
+	/// Writes the fields as they are now, with the body the editor last handed over (`body`: HTML and text) when
+	/// there is one, if anything differs from the draft as last written. Not while a send is on its way: what is typed
+	/// meanwhile is kept here and written once Undo gives the draft back.
 	fn write_fields(&mut self, body: Option<(String, String)>, cx: &mut Context<Self>) {
+		if body.is_some() {
+			self.unwritten_body = body;
+		}
+		if self.sending.is_some() {
+			cx.notify();
+			return;
+		}
 		let mut fields = self.fields(cx);
-		if let Some((html, text)) = body {
+		if let Some((html, text)) = self.unwritten_body.take() {
 			fields.html = html;
 			fields.text = text;
 		}
@@ -726,6 +1035,7 @@ impl Composer {
 				self.written = Some(revision);
 				self.refused = None;
 				self.problem = None;
+				self.not_sent = self.not_sent.take().filter(|reason| uncertain(reason));
 			}
 			Written::Failed(error) => {
 				self.writing = self.writing.saturating_sub(1);
@@ -744,6 +1054,33 @@ impl Composer {
 				self.closing = Closing::Open;
 				self.problem = Some(format!("Not deleted: {error}"));
 			}
+			Written::Queued { generation, send_at } => {
+				let wait = Duration::from_millis((send_at - kite_core::dates::now_millis()).max(0) as u64);
+				if current_send(&mut self.sending, generation).is_some_and(|sending| sending.close_asked) {
+					// Closed while it was being queued: it is, so the window goes.
+					self.closing = Closing::Done;
+					self.remove_window(cx);
+					return;
+				}
+				if let Some(sending) = current_send(&mut self.sending, generation) {
+					sending._close = Some(cx.spawn(async move |this, cx| {
+						cx.background_executor().timer(wait + Duration::from_secs(1)).await;
+						this.update(cx, |composer, cx| {
+							if current_send(&mut composer.sending, generation).is_some_and(|sending| !sending.undoing) {
+								composer.closing = Closing::Done;
+								composer.remove_window(cx);
+							}
+						})
+						.ok();
+					}));
+				}
+			}
+			Written::NotQueued { generation, error } => {
+				if current_send(&mut self.sending, generation).is_some() {
+					self.sending = None;
+					self.not_sent = Some(error);
+				}
+			}
 		}
 		cx.notify();
 	}
@@ -751,6 +1088,11 @@ impl Composer {
 	/// The writer is gone (the drafts could not be opened): said, and a close waiting for it closes.
 	fn writer_ended(&mut self, cx: &mut Context<Self>) {
 		self.writer_gone = true;
+		// A send the writer never said it queued was not: the window stays, with the draft.
+		if self.sending.as_ref().is_some_and(|sending| sending._close.is_none()) {
+			self.sending = None;
+			self.not_sent = Some(WRITER_GONE.into());
+		}
 		match self.closing {
 			Closing::Writing | Closing::PuttingAway => {
 				self.closing = Closing::Done;
@@ -786,13 +1128,7 @@ impl Composer {
 			}
 			EditorMessage::Flushed { token, html, text } => {
 				self.write_fields(Some((html, text)), cx);
-				if token == self.flush_token {
-					match self.closing {
-						Closing::Flushing => self.finish_close(cx),
-						Closing::PuttingAway => self.finish_put_away(cx),
-						_ => {}
-					}
-				}
+				self.flushed(token, true, cx);
 			}
 			EditorMessage::Latency { handled, frame } => {
 				let kind = cx.global::<AppState>().launch_kind.clone();
@@ -809,7 +1145,67 @@ impl Composer {
 		}
 	}
 
+	/// Asks the editor for its last change. What waits for it goes on at the editor's answer or after [`FLUSH_WAIT`],
+	/// whichever comes first, and only for this ask ([`answers_flush`]): Undo then Send again, or a close tried again,
+	/// has a wait of its own. False without an editor ready to answer.
+	#[cfg(target_os = "macos")]
+	fn flush(&mut self, cx: &mut Context<Self>) -> bool {
+		let Some(editor) = self.editor.as_ref().filter(|_| self.ready) else { return false };
+		self.flush_token += 1;
+		let token = self.flush_token;
+		editor.evaluate(&kite_core::compose::editor::flush_script(token));
+		cx.spawn(async move |this, cx| {
+			cx.background_executor().timer(FLUSH_WAIT).await;
+			this.update(cx, |composer, cx| composer.flushed(token, false, cx)).ok();
+		})
+		.detach();
+		true
+	}
+
+	/// The editor answered the flush `token` (`answered`), or its wait is over: the close or the put-away waiting for
+	/// it goes on (each only once: a second call finds nothing waiting). A send goes on only with the editor's answer,
+	/// which has written the body as the person left it ([`send_after_flush`]).
+	#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the editor exists only on macOS"))]
+	fn flushed(&mut self, token: u64, answered: bool, cx: &mut Context<Self>) {
+		if !answers_flush(token, self.flush_token) {
+			return;
+		}
+		match self.closing {
+			Closing::Flushing => self.finish_close(cx),
+			Closing::PuttingAway => self.finish_put_away(cx),
+			_ => {}
+		}
+		if self.pending_send.is_some() {
+			match send_after_flush(answered) {
+				Ok(()) => self.finish_send(cx),
+				Err(problem) => {
+					self.pending_send = None;
+					self.close_when_sent = false;
+					self.not_sent = Some(problem.into());
+					cx.notify();
+				}
+			}
+		}
+	}
+
 	fn on_notice(&mut self, notice: &serde_json::Value, cx: &mut Context<Self>) {
+		if notice.get("sent").and_then(serde_json::Value::as_bool) == Some(true) {
+			self.closing = Closing::Done;
+			self.remove_window(cx);
+			return;
+		}
+		if notice.get("reopen").and_then(serde_json::Value::as_bool) == Some(true) {
+			let error = notice.get("error").and_then(serde_json::Value::as_str).unwrap_or("The message was not sent.");
+			self.sending = None;
+			self.not_sent = Some(error.to_string());
+			if notice.get("bounced").is_some() {
+				self.read_offers(cx);
+			}
+			// Anything typed while it was on its way.
+			self.changed(cx);
+			cx.notify();
+			return;
+		}
 		if let Some(error) = notice.get("error").and_then(serde_json::Value::as_str) {
 			self.refused = Some(error.to_string());
 		} else if let Some(revision) = notice.get("saved").and_then(serde_json::Value::as_i64) {
@@ -831,12 +1227,12 @@ impl Composer {
 			}
 		} else if let Some(from) = notice.get("from").and_then(serde_json::Value::as_str) {
 			// Kite refused the From a reply started with: the row took the mailbox's address while it still had that
-			// From, and so does the composer (written through for the same reason as the Cc).
+			// From, and so does the From choice unless the person chose another (written through for the same reason
+			// as the Cc).
 			let was = notice.get("was").and_then(serde_json::Value::as_str).unwrap_or_default();
-			if self.draft.from == was {
-				let mut fields = self.fields(cx);
-				fields.from = from.to_string();
-				self.send_fields(fields);
+			if self.from == was && self.sending.is_none() {
+				self.from = from.to_string();
+				self.changed(cx);
 			}
 		}
 		cx.notify();
@@ -880,25 +1276,199 @@ impl Composer {
 		cx.notify();
 	}
 
+	/// Reads what the composer offers (identities, bounced list) off the UI thread.
+	fn read_offers(&mut self, cx: &mut Context<Self>) {
+		let path = self.drafts.clone();
+		cx.spawn(async move |this, cx| {
+			let offers = cx.background_executor().spawn(async move { read_offers(&path) }).await;
+			match offers {
+				Ok(offers) => {
+					this.update(cx, |composer, cx| {
+						composer.offers = offers;
+						// A From this user may not send as (a reply starts from the address the message answered
+						// was sent from): the mailbox's first identity instead.
+						if composer.sending.is_none()
+							&& let Some(from) = compose::allowed_from(
+								&composer.from,
+								&composer.draft.mailbox_id,
+								&composer.offers.identities,
+							) {
+							composer.set_from(from, cx);
+						}
+						cx.notify();
+					})
+					.ok();
+				}
+				Err(error) => eprintln!("[kite] the composer's addresses could not be read: {error}"),
+			}
+		})
+		.detach();
+	}
+
+	/// The identities of the draft's mailbox: the From choices.
+	fn own_identities(&self) -> Vec<&Identity> {
+		self.offers.identities.iter().filter(|identity| identity.mailbox_id == self.draft.mailbox_id).collect()
+	}
+
+	/// The From chosen.
+	fn set_from(&mut self, from: String, cx: &mut Context<Self>) {
+		if self.sending.is_some() || from == self.from {
+			return;
+		}
+		self.from = from;
+		self.changed(cx);
+	}
+
+	/// The draft as the fields show it now, with what was confirmed.
+	fn current(&self, cx: &App) -> Draft {
+		let mut draft = self.draft.clone();
+		draft.apply(&self.fields(cx));
+		draft.confirmed = self.confirmed.clone();
+		draft
+	}
+
+	/// The bounced recipients not yet confirmed, as the fields show them.
+	fn unconfirmed(&self, cx: &App) -> Vec<String> {
+		compose::unconfirmed_bounced(&self.current(cx), &self.offers.bounced)
+	}
+
+	/// Send (⌘↩): checks the draft as the web does, asks about bounced recipients once, then sends once the editor has
+	/// handed its last change over.
+	pub fn send(&mut self, cx: &mut Context<Self>) {
+		if self.sending.is_some() || self.pending_send.is_some() || self.closing != Closing::Open {
+			return;
+		}
+		if let Some(hold) = send_hold(&self.current(cx), &self.offers) {
+			self.hold(hold, cx);
+			return;
+		}
+		self.pending_send = Some(self.confirmed.clone());
+		// On macOS the text is the editor's: sent only once it handed it over ([`Composer::flushed`]).
+		#[cfg(target_os = "macos")]
+		if !self.flush(cx) {
+			self.pending_send = None;
+			self.close_when_sent = false;
+			self.not_sent = Some(EDITOR_NOT_READY.into());
+			cx.notify();
+		}
+		#[cfg(not(target_os = "macos"))]
+		self.finish_send(cx);
+	}
+
+	/// A send held back: the problem said, or the question about bounced recipients asked.
+	fn hold(&mut self, hold: Hold, cx: &mut Context<Self>) {
+		match hold {
+			Hold::Problem(problem) => self.problem = Some(problem),
+			Hold::Ask(listed) => self.asking = Some(listed),
+		}
+		cx.notify();
+	}
+
+	/// The answer to the question about bounced recipients: Send Anyway confirms them and sends.
+	fn answer_bounced(&mut self, send: bool, cx: &mut Context<Self>) {
+		let Some(listed) = self.asking.take() else { return };
+		if send {
+			self.confirmed.extend(listed);
+			self.send(cx);
+		}
+		cx.notify();
+	}
+
+	/// Writes the draft as it is and hands it to the sync task, which sends it after the undo delay. The fields are
+	/// checked again first: they stay editable while the editor hands its last change over. The window says Sending…
+	/// at once, and closes when the writer's answer says the send leaves ([`Written::Queued`]); a send the writer could
+	/// not queue leaves it open.
+	fn finish_send(&mut self, cx: &mut Context<Self>) {
+		let Some(confirmed) = self.pending_send.take() else { return };
+		// A close asked for while the editor handed its text over goes with the send: once it is queued.
+		let close_asked = std::mem::take(&mut self.close_when_sent);
+		let mut draft = self.current(cx);
+		draft.confirmed = confirmed.clone();
+		if let Some(hold) = send_hold(&draft, &self.offers) {
+			self.hold(hold, cx);
+			return;
+		}
+		self.changed(cx);
+		self.send_generation += 1;
+		let generation = self.send_generation;
+		if self.writer_gone || self.writes.unbounded_send(Write::Send(confirmed, generation)).is_err() {
+			self.not_sent = Some(WRITER_GONE.into());
+			cx.notify();
+			return;
+		}
+		self.sending = Some(SendState { generation, undoing: false, _close: None, close_asked });
+		self.problem = None;
+		self.not_sent = None;
+		cx.notify();
+	}
+
+	/// Undo: the send is taken back when it has not left yet, and the draft can be written again.
+	pub fn undo_send(&mut self, cx: &mut Context<Self>) {
+		let Some(sending) = &mut self.sending else { return };
+		if sending.undoing {
+			return;
+		}
+		sending.undoing = true;
+		let generation = sending.generation;
+		let (answer, undone) = oneshot::channel();
+		let _ = self.writes.unbounded_send(Write::Undo(answer));
+		cx.spawn(async move |this, cx| {
+			let undone = undone.await.unwrap_or_else(|_| Err(WRITER_GONE.into()));
+			this.update(cx, |composer, cx| {
+				// The send came back meanwhile (Kite refused it, which says why), or another took its place: this
+				// answer is not theirs.
+				let Some(sending) = current_send(&mut composer.sending, generation) else { return };
+				match undone {
+					Ok(true) => {
+						composer.sending = None;
+						composer.changed(cx);
+					}
+					Ok(false) => {
+						// It has left: the window closes when Kite says it was sent.
+						sending.undoing = false;
+						composer.problem = Some("Too late to undo: the message is on its way.".into());
+					}
+					Err(error) => {
+						// Nothing was written: the send still waits, and Undo can be tried again.
+						sending.undoing = false;
+						composer.problem = Some(format!("Undo did not work ({error}): try again."));
+					}
+				}
+				cx.notify();
+			})
+			.ok();
+		})
+		.detach();
+	}
+
 	/// Closes the window once the editor has handed its last change over (or after [`FLUSH_WAIT`]). Answers whether
 	/// the window may close now.
 	fn close(&mut self, cx: &mut Context<Self>) -> bool {
+		if self.pending_send.is_some() {
+			// Send waits for the editor's text: the window goes once the send is queued, and stays to say why when
+			// it is not.
+			self.close_when_sent = true;
+			return false;
+		}
+		if let Some(sending) = &mut self.sending {
+			if sending._close.is_none() {
+				// Not queued yet: the window goes once it is, and stays to say why when it cannot be.
+				sending.close_asked = true;
+				return false;
+			}
+			// The send goes on; there is nothing else to write. The window goes now, so a send that comes back opens
+			// a new one.
+			self.closing = Closing::Done;
+			self.remove_window(cx);
+			return false;
+		}
 		match self.closing {
 			Closing::Done => true,
 			Closing::Flushing | Closing::PuttingAway | Closing::Writing => false,
 			Closing::Open => {
 				self.closing = Closing::Flushing;
 				#[cfg(target_os = "macos")]
-				if let Some(editor) = &self.editor
-					&& self.ready
-				{
-					self.flush_token += 1;
-					editor.evaluate(&kite_core::compose::editor::flush_script(self.flush_token));
-					cx.spawn(async move |this, cx| {
-						cx.background_executor().timer(FLUSH_WAIT).await;
-						this.update(cx, |composer, cx| composer.finish_close(cx)).ok();
-					})
-					.detach();
+				if self.flush(cx) {
 					return false;
 				}
 				self.finish_close(cx);
@@ -928,21 +1498,12 @@ impl Composer {
 	/// The account's sign-in ended ([`put_away`]): the editor's last change goes to the writer, then the window
 	/// goes without closing the row.
 	fn put_away(&mut self, cx: &mut Context<Self>) {
-		if !matches!(self.closing, Closing::Open | Closing::Flushing) {
+		if !self.closing.puts_away() {
 			return;
 		}
 		self.closing = Closing::PuttingAway;
 		#[cfg(target_os = "macos")]
-		if let Some(editor) = &self.editor
-			&& self.ready
-		{
-			self.flush_token += 1;
-			editor.evaluate(&kite_core::compose::editor::flush_script(self.flush_token));
-			cx.spawn(async move |this, cx| {
-				cx.background_executor().timer(FLUSH_WAIT).await;
-				this.update(cx, |composer, cx| composer.finish_put_away(cx)).ok();
-			})
-			.detach();
+		if self.flush(cx) {
 			return;
 		}
 		self.finish_put_away(cx);
@@ -981,6 +1542,9 @@ impl Composer {
 		if let Some(problem) = &self.problem {
 			return (problem.clone(), true);
 		}
+		if let Some(reason) = &self.not_sent {
+			return (not_sent_text(reason), true);
+		}
 		if let Some(reason) = &self.refused {
 			return (format!("Not saved to Drafts: {reason}"), true);
 		}
@@ -999,6 +1563,73 @@ impl Composer {
 impl Focusable for Composer {
 	fn focus_handle(&self, _: &App) -> FocusHandle {
 		self.focus.clone()
+	}
+}
+
+impl Composer {
+	/// The From: the address alone, or a choice among the addresses Kite lets this user send as from the mailbox.
+	fn sender_choice(&self, theme: &kite_glass::Theme, cx: &mut Context<Self>) -> gpui::Div {
+		let own = self.own_identities();
+		let chosen = compose::address_of(&self.from);
+		if own.len() < 2 {
+			return div().text_size(px(13.)).child(SharedString::from(self.from.clone()));
+		}
+		let mut choice =
+			div().id("composer-from").role(Role::RadioGroup).aria_label("From").flex().flex_wrap().gap(px(4.));
+		for (index, identity) in own.into_iter().enumerate() {
+			let selected = identity.email.eq_ignore_ascii_case(&chosen);
+			let display = identity.display();
+			let label = if selected { format!("✓ {display}") } else { display.clone() };
+			choice = choice.child(
+				kit::glass_button(theme, ("composer-from-choice", index), SharedString::from(label), ButtonKind::Plain)
+					.px(px(10.))
+					.role(Role::RadioButton)
+					.aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+					.on_click(cx.listener(move |composer, _, _, cx| composer.set_from(display.clone(), cx))),
+			);
+		}
+		div().child(choice)
+	}
+
+	/// A line for each bounced recipient not yet confirmed, in the web's words.
+	fn bounced_notes(&self, theme: &kite_glass::Theme, cx: &App) -> Vec<gpui::Div> {
+		let listed = self.unconfirmed(cx);
+		self.offers
+			.bounced
+			.iter()
+			.filter(|entry| listed.contains(&entry.address))
+			.map(|entry| {
+				div()
+					.pl(px(64.))
+					.text_size(px(12.))
+					.text_color(theme.palette.warn)
+					.child(SharedString::from(entry.note()))
+			})
+			.collect()
+	}
+
+	/// The question before sending to bounced recipients, as the web asks it once.
+	fn question(&self, theme: &kite_glass::Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+		let listed = self.asking.as_ref()?;
+		let text = format!("Mail to {} bounced before or was marked as spam. Send anyway?", listed.join(", "));
+		Some(
+			div()
+				.id("composer-bounced-question")
+				.role(Role::AlertDialog)
+				.aria_label(SharedString::from(text.clone()))
+				.flex()
+				.items_center()
+				.gap(px(8.))
+				.child(div().flex_1().text_size(px(13.)).child(SharedString::from(text)))
+				.child(
+					kit::glass_button(theme, "composer-bounced-cancel", "Cancel", ButtonKind::Plain)
+						.on_click(cx.listener(|composer, _, _, cx| composer.answer_bounced(false, cx))),
+				)
+				.child(
+					kit::glass_button(theme, "composer-bounced-send", "Send Anyway", ButtonKind::Primary)
+						.on_click(cx.listener(|composer, _, _, cx| composer.answer_bounced(true, cx))),
+				),
+		)
 	}
 }
 
@@ -1049,7 +1680,7 @@ impl Render for Composer {
 			.flex()
 			.flex_col()
 			.gap(px(6.))
-			.child(header_line(&theme, "From", div().text_size(px(13.)).child(self.draft.from.clone())))
+			.child(header_line(&theme, "From", self.sender_choice(&theme, cx)))
 			.child(
 				div()
 					.flex()
@@ -1075,7 +1706,8 @@ impl Render for Composer {
 					self.bcc.clone(),
 				))
 			})
-			.child(header_line(&theme, "Subject", self.subject.clone()));
+			.child(header_line(&theme, "Subject", self.subject.clone()))
+			.children(self.bounced_notes(&theme, cx));
 		#[cfg(target_os = "macos")]
 		let body = match &self.editor {
 			Some(editor) => {
@@ -1087,6 +1719,7 @@ impl Render for Composer {
 		#[cfg(not(target_os = "macos"))]
 		let body = div().flex_1().text_color(p.ink_2).child("The message body is written in the Mac app's editor.");
 		let (status, warning) = self.status();
+		let status = if self.sending.is_some() && !warning { "Sending…".to_string() } else { status };
 		let footer = div()
 			.flex()
 			.items_center()
@@ -1100,15 +1733,29 @@ impl Render for Composer {
 					.text_color(if warning { p.warn } else { p.ink_2 })
 					.child(SharedString::from(status)),
 			)
-			.child(
-				kit::glass_button(&theme, "composer-delete", "Delete Draft", ButtonKind::Plain)
-					.on_click(cx.listener(|composer, _, _, cx| composer.discard(cx))),
-			);
+			.when(self.sending.is_none(), |footer| {
+				footer
+					.child(
+						kit::glass_button(&theme, "composer-delete", "Delete Draft", ButtonKind::Plain)
+							.on_click(cx.listener(|composer, _, _, cx| composer.discard(cx))),
+					)
+					.child(
+						kit::glass_button(&theme, "composer-send", "Send", ButtonKind::Primary)
+							.on_click(cx.listener(|composer, _, _, cx| composer.send(cx))),
+					)
+			})
+			.when(self.sending.is_some(), |footer| {
+				footer.child(
+					kit::glass_button(&theme, "composer-undo", "Undo", ButtonKind::Plain)
+						.on_click(cx.listener(|composer, _, _, cx| composer.undo_send(cx))),
+				)
+			});
 		div()
 			.id("composer")
 			.key_context(CONTEXT)
 			.track_focus(&self.focus)
 			.on_action(cx.listener(|composer, _: &CloseComposer, _, cx| composer.close_window(cx)))
+			.on_action(cx.listener(|composer, _: &SendMessage, _, cx| composer.send(cx)))
 			.size_full()
 			.relative()
 			.child(kit::sky(&theme))
@@ -1124,6 +1771,7 @@ impl Render for Composer {
 						.child(headers)
 						.child(toolbar)
 						.child(body)
+						.children(self.question(&theme, cx))
 						.child(footer),
 				),
 			)
@@ -1150,7 +1798,7 @@ mod web {
 	use kite_core::compose::editor::{EditorMessage, EditorTheme, document};
 	use kite_mac::editor::Editor;
 
-	use super::{CloseComposer, Composer};
+	use super::{CloseComposer, Composer, SendMessage};
 
 	/// The composer's editor, shown in its window through `gpui::NativeView`.
 	pub struct Web {
@@ -1193,8 +1841,9 @@ mod web {
 			// are fields of this struct, the view dropped first).
 			let view =
 				unsafe { NativeView::new(editor.ns_view(), window, cx) }.map_err(|error| format!("{error:#}"))?;
-			// ⌘W must reach the composer before the editor; every other key is the editor's first (typing).
+			// ⌘W and ⌘↩ must reach the composer before the editor; every other key is the editor's first (typing).
 			view.reserve_action::<CloseComposer>();
+			view.reserve_action::<SendMessage>();
 			let task = cx.spawn(async move |this, cx| {
 				while let Some(message) = messages.next().await {
 					let Some(message) = EditorMessage::parse(&message) else { continue };
@@ -1220,9 +1869,164 @@ mod web {
 
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn only_an_open_window_is_put_away() {
+		use super::Closing;
+		assert!(Closing::Open.puts_away());
+		// The person closed it: that close finishes (the row is closed), and the draft is not opened again later.
+		assert!(!Closing::Flushing.puts_away());
+		for closing in [Closing::PuttingAway, Closing::Writing, Closing::Done] {
+			assert!(!closing.puts_away(), "{closing:?}");
+		}
+	}
+
 	use std::sync::mpsc::channel;
 
 	use super::*;
+
+	fn row(path: &std::path::Path, id: &str) -> Row {
+		let (sender, _engine) = channel();
+		Row {
+			store: DraftStore::open(path).unwrap(),
+			line: Line::new(sender),
+			id: id.to_string(),
+			unopened: None,
+			since: Fields::default(),
+			unwritten: None,
+		}
+	}
+
+	/// The writer answers a send with when it leaves (the delay it read itself, so the window's close never runs on
+	/// a delay the composer had not read yet), and says so when it could not queue it.
+	#[test]
+	fn the_writer_says_when_a_send_leaves() {
+		let directory = std::env::temp_dir().join(format!("kite-composer-send-{}", compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		DraftStore::open(&path).unwrap().set_undo_send_seconds(30).unwrap();
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.to = "sam@x.test".into();
+		let mut row = row(&path, &draft.id);
+		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
+		let before = kite_core::dates::now_millis();
+		let Some(Written::Queued { generation, send_at }) = row.apply(Write::Send(Vec::new(), 3)) else {
+			panic!("queued")
+		};
+		assert_eq!(generation, 3);
+		assert!((before + 30_000..=kite_core::dates::now_millis() + 30_000).contains(&send_at), "{send_at}");
+		assert!(
+			matches!(row.apply(Write::Send(Vec::new(), 4)), Some(Written::NotQueued { generation: 4, .. })),
+			"already on its way"
+		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// While signing out reads and deletes what this Mac holds, no send is queued (the text is still written), and
+	/// one is again once signing out stopped. Undo says when it could not be written, apart from too late.
+	#[test]
+	fn no_send_is_queued_while_signing_out() {
+		let directory = std::env::temp_dir().join(format!("kite-composer-gate-{}", compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.to = "sam@x.test".into();
+		let mut row = row(&path, &draft.id);
+		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
+		row.line.1.close();
+		row.unwritten = Some(Fields { text: "Typed last".into(), html: "<p>Typed last</p>".into(), ..draft.fields() });
+		let Some(Written::NotQueued { error, .. }) = row.apply(Write::Send(Vec::new(), 1)) else { panic!("refused") };
+		assert_eq!(error, SIGNING_OUT);
+		let store = DraftStore::open(&path).unwrap();
+		assert!(store.held_sends().unwrap().is_empty(), "nothing for signing out to delete unasked");
+		assert_eq!(store.get(&draft.id).unwrap().unwrap().text, "Typed last", "the text is kept");
+		row.line.1.open();
+		assert!(matches!(row.apply(Write::Send(Vec::new(), 2)), Some(Written::Queued { generation: 2, .. })));
+		let (answer, mut undone) = oneshot::channel();
+		assert!(row.apply(Write::Undo(answer)).is_none());
+		assert_eq!(undone.try_recv().unwrap(), Some(Ok(true)));
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// An answer about a send (Undo's, the writer's) counts only for that send: not for one that came back meanwhile,
+	/// nor for the next one.
+	#[test]
+	fn answers_count_only_for_their_own_send() {
+		let mut sending = Some(SendState { generation: 2, undoing: true, _close: None, close_asked: false });
+		assert!(current_send(&mut sending, 1).is_none(), "an earlier send's");
+		assert!(current_send(&mut sending, 2).is_some());
+		assert!(current_send(&mut None, 2).is_none(), "the send came back meanwhile");
+	}
+
+	/// The undo delay counts from the moment of Send, not from the start of its second; no delay sends at once.
+	#[test]
+	fn a_send_waits_the_whole_undo_delay() {
+		assert_eq!(send_deadline(100_900, 5), 105_900, "the engine leaves it at 106 s, never 105 s");
+		assert_eq!(send_deadline(100_900, 0), 100_000, "the engine's second has come");
+	}
+
+	/// A send never leaves with a body the editor has not handed over: the wait running out keeps the draft open.
+	#[test]
+	fn a_send_waits_for_the_editors_own_answer() {
+		assert!(send_after_flush(true).is_ok());
+		assert!(not_sent_text(send_after_flush(false).unwrap_err()).starts_with("Not sent: the editor"));
+	}
+
+	/// The wait for the editor's last change ends only the flush it was started for.
+	#[test]
+	fn a_flushs_wait_ends_only_that_flush() {
+		assert!(answers_flush(2, 2));
+		assert!(!answers_flush(1, 2), "Send, Undo, Send: the first wait is over, the second flush is not");
+	}
+
+	/// What is sent is what the fields show when the send is queued: a recipient made unreadable or a bounced address
+	/// added while the editor handed its last change over stops it.
+	#[test]
+	fn a_send_is_checked_as_it_is_queued() {
+		let identity = Identity {
+			id: "m1~owner@example.com".into(),
+			mailbox_id: "m1".into(),
+			name: "Owner".into(),
+			email: "owner@example.com".into(),
+		};
+		let bounced = Bounced { address: "bo@x.test".into(), reason: "bounce".into(), detail: None };
+		let offers = Offers { identities: vec![identity], bounced: vec![bounced] };
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.to = "sam@x.test".into();
+		assert_eq!(send_hold(&draft, &offers), None);
+		draft.to = "sam@x.test, nobody".into();
+		assert!(matches!(send_hold(&draft, &offers), Some(Hold::Problem(_))));
+		draft.to = "sam@x.test, bo@x.test".into();
+		assert_eq!(send_hold(&draft, &offers), Some(Hold::Ask(vec!["bo@x.test".into()])));
+		draft.confirmed = vec!["bo@x.test".into()];
+		assert_eq!(send_hold(&draft, &offers), None, "confirmed");
+	}
+
+	/// A draft a send gave back says why when it opens, after a restart too; a save Kite refused is not a send.
+	#[test]
+	fn a_draft_given_back_says_why_when_it_opens() {
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.error = Some("Refused".into());
+		assert_eq!(not_sent_on_open(&draft, false), None, "a refused save");
+		assert_eq!(not_sent_on_open(&draft, true).as_deref(), Some("Refused"));
+		draft.not_sent = true;
+		assert_eq!(not_sent_on_open(&draft, false).as_deref(), Some("Refused"), "kept on this Mac across a restart");
+		assert_eq!(not_sent_text("Kite refused it."), "Not sent: Kite refused it.");
+		assert_eq!(not_sent_text(compose::send::DELIVERY_UNKNOWN), compose::send::DELIVERY_UNKNOWN, "no refusal");
+		// An edit answers a refusal, never the question whether a send went out.
+		assert!(uncertain(compose::send::PROBABLY_SENT) && uncertain(compose::send::MAY_NOT_HAVE_BEEN_SENT));
+		assert!(!uncertain("Kite refused it."));
+		assert_eq!(not_sent_text(compose::send::PROBABLY_SENT), compose::send::PROBABLY_SENT, "not \"Not sent\"");
+	}
+
+	/// A draft given back while another account is open is not shown in its windows.
+	#[test]
+	fn a_draft_given_back_opens_only_with_its_own_account() {
+		let (commands, _engine) = channel();
+		let host = ComposeHost { database: "a/mail.sqlite".into(), drafts: "a/drafts.sqlite".into(), commands };
+		assert!(writes_to(Some(&host), std::path::Path::new("a/drafts.sqlite")));
+		assert!(!writes_to(Some(&host), std::path::Path::new("b/drafts.sqlite")));
+		assert!(!writes_to(None, std::path::Path::new("a/drafts.sqlite")));
+	}
 
 	fn changed(id: &str) -> SyncCommand {
 		SyncCommand::Domain { domain: compose::NAME, command: compose::sync::changed(id) }
@@ -1252,19 +2056,11 @@ mod tests {
 		let directory = std::env::temp_dir().join(format!("kite-composer-row-{}", compose::new_draft_id()));
 		std::fs::create_dir_all(&directory).unwrap();
 		let path = directory.join("drafts.sqlite");
-		let (sender, _engine) = channel();
 		let mut draft = Draft::new("m1", "owner@example.com", 1);
 		let id = draft.id.clone();
 		draft.cc = "ann@x.test".into();
 		draft.resolved = false;
-		let mut row = Row {
-			store: DraftStore::open(&path).unwrap(),
-			line: Line::new(sender),
-			id: id.clone(),
-			unopened: None,
-			since: Fields::default(),
-			unwritten: None,
-		};
+		let mut row = row(&path, &id);
 		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
 		let sync = DraftStore::open(&path).unwrap();
 		assert!(sync.resolve(&id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test"))).unwrap());

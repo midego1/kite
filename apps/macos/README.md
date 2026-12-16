@@ -242,8 +242,47 @@ composer's rules (`htmlToPlainText`). `scripts/composer-editor.test.mjs` checks 
   first save; a reply all's Cc is filled in then, unless you changed it, and the threading headers go with the draft.
 - **Delete Draft** removes it here at once and from Kite's Drafts when the engine gets to it.
 
-Sending (with Kite's undo-send delay), the From choice among the addresses you may send as, attachments and bounced
-addresses come next (phase 4b).
+- **From** is one of the addresses Kite lets you send as from the draft's mailbox, read with `Identity/get` (the
+  mailbox's own addresses and connected accounts) into `drafts.sqlite` when the engine starts and every half hour (a
+  minute later when a reading fails, which never holds up saving and sending); with more than one, the composer offers
+  them as a choice. A draft from any other address is not sent.
+- **Send** (`⌘↩`) checks the draft as the web does (at least one recipient, every entry an address, nothing typed
+  after an address's closing bracket), again as it is queued, then holds it for your undo-send delay (Kite's
+  `urn:kite:app` → `compose.undoSendSeconds`, read from the session again with the From addresses, so a change on the
+  web counts; 5 seconds when Kite does not say): the window shows "Sending…" with **Undo** and closes when the delay
+  is over. The compose task then saves it and hands that copy to `EmailSubmission/set` (`kite_core::compose::send`). A
+  send goes out at most once: the draft is marked as out before the request leaves (Undo can no longer win, and only
+  that send and version is), a request that never reached Kite (no connection) waits for the next try, and one whose
+  answer was lost, or that Kite answered with a server error, is never asked for again but checked by the id of the
+  copy sent. Kite keeps no record of a send and only takes the draft out of Drafts, which another client can do too,
+  so the draft opens again either way, saying it was most likely sent (gone from Drafts) or may not have been (still
+  there), to look in Sent first; a copy still there is looked for again a few times first, since Kite takes a draft
+  out of Drafts only once its send returned. A refusal opens the draft again with why, also after a restart. A connected
+  account's send whose final answer was lost (Kite's "Delivery unknown") is said as uncertain, never as "Not sent",
+  and that warning stays with the draft through later saves until it is sent again. The undo delay counts from the
+  moment Send was pressed, the send uses the body as the editor handed it over (it waits for the editor's answer, and
+  says so instead of sending when that does not come), and a window closed before the send was queued stays open
+  should it not be.
+- **Signing out** deletes the drafts on this Mac, so with a send still held (waiting for its undo delay or a
+  connection, or out with no answer yet) it asks first: **Send Now** sends the waiting ones at once and signs out once
+  every send has gone or been checked, **Discard and Sign Out** takes the waiting ones back (one already out is still
+  checked first, and one that comes back to wait because it never reached Kite is taken back too), and a send that
+  comes back meanwhile stops the sign-out with its window open; drafts Discard took back then come back to their
+  windows. While it asks and waits no composer can queue a send (Send says why), so nothing is deleted unasked; when
+  the sign-in ends meanwhile, the question goes and the drafts stay for the account's return.
+- **Nothing else deletes held sends.** An account's folder (or the demo's) is only deleted through
+  `kite_core::signin::remove_folder`, which keeps the folder when its drafts still hold a send that has not settled.
+  The waiting sends become drafts again, so they never leave by themselves, and one already out is checked when that
+  account signs in again. This covers signing in as someone else after a sign-in ended (the account replaced loses its
+  sign-in, but its folder stays and the new mailbox says so), signing out of the demo and making the demo again (around
+  its drafts), and Sign Out itself should a send appear after it asked. Only **Sign Out Anyway**, offered when the
+  drafts cannot be read, deletes the folder regardless. A test fails on any new code that deletes files without being
+  reviewed for this (`every_deletion_of_files_is_reviewed_for_unsent_mail`).
+- **Bounced addresses** (Settings → Bounced addresses on the web, `GET /api/suppressions`) are named under the fields
+  in the web's words, and Send asks once before sending to them; Kite refusing a send for a newly listed address opens
+  the draft again with the address named.
+
+Attachments come next (phase 4c).
 
 ### Modules
 
@@ -502,8 +541,8 @@ Environment variables of the app: `KITE_DATA_DIR` (where it keeps its data; the 
 `KITE_BENCH_SEARCH=1` (the search benchmark), `KITE_EXAMPLE_MODULE=1` (the example module, debug builds) and
 `KITE_SMOKE=1` (the smoke run on the demo mailbox: a registry key, the list from the cache, opening a conversation
 into the web view, the read state written by the engine, the mail view's own keys, typing a search, the command
-palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys and keeps its draft; exits with the
-result).
+palette, triage keys with ⌘Z and Move to…, a composer that takes typed keys, holds a send and gives it back on
+Undo, and keeps its draft; exits with the result).
 
 With an account, the app also records `launch_first_rows` (process start to the first list rows drawn from the cache),
 `thread_open_data`, `view_switch`, `search_keystroke`, `palette_open` and `palette_filter` (one frame at 120 Hz,

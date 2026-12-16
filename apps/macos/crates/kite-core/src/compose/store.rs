@@ -5,14 +5,14 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
-use super::{Draft, Fields, Kind};
+use super::{Bounced, Draft, Fields, Identity, Kind, Sending};
 
 pub type Result<T> = rusqlite::Result<T>;
 
 /// `user_version`. Bump it with a migration once a build has shipped.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS draft (
   id TEXT PRIMARY KEY,
@@ -44,8 +44,51 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS draft (
 );
 CREATE INDEX IF NOT EXISTS draft_replaces_idx ON draft(replaces);";
 
+/// Version 2 (phase 4b): sending (with `not_sent`: the draft's error is why a send did not go out, not a refused save),
+/// and what the composer offers: the addresses the user may send as, the bounced list and Kite's undo-send delay, as
+/// last read.
+const SENDING: &str = "ALTER TABLE draft ADD COLUMN sending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE draft ADD COLUMN not_sent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE draft ADD COLUMN send_at INTEGER;
+ALTER TABLE draft ADD COLUMN confirmed TEXT NOT NULL DEFAULT '[]';
+CREATE TABLE IF NOT EXISTS identity (
+  id TEXT PRIMARY KEY,
+  mailbox_id TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL,
+  position INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bounced (
+  address TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  detail TEXT
+);
+CREATE TABLE IF NOT EXISTS setting (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);";
+
+/// Runs the migrations the database still needs, in one transaction that holds the write lock before it reads the
+/// version: the composer and the sync task each open the drafts, and the second must see what the first migrated.
+fn migrate(conn: &Connection) -> Result<()> {
+	let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+	let version: i64 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+	if version >= VERSION {
+		return Ok(());
+	}
+	if version < 1 {
+		transaction.execute_batch(SCHEMA)?;
+	}
+	if version < 2 {
+		transaction.execute_batch(SENDING)?;
+	}
+	transaction.pragma_update(None, "user_version", VERSION)?;
+	transaction.commit()
+}
+
 const COLUMNS: &str = "id, mailbox_id, from_addr, to_addr, cc_addr, bcc_addr, subject, html, text, kind, parent_id,
-  in_reply_to, refs, resolved, message_id, server_id, revision, saved_revision, open, created_at, updated_at, error";
+  in_reply_to, refs, resolved, message_id, server_id, revision, saved_revision, open, created_at, updated_at, error,
+  sending, send_at, confirmed, not_sent";
 
 fn draft(row: &rusqlite::Row<'_>) -> Result<Draft> {
 	let refs: String = row.get(12)?;
@@ -73,7 +116,29 @@ fn draft(row: &rusqlite::Row<'_>) -> Result<Draft> {
 		created_at: row.get(19)?,
 		updated_at: row.get(20)?,
 		error: row.get(21)?,
+		sending: Sending::from_raw(row.get(22)?),
+		send_at: row.get(23)?,
+		confirmed: serde_json::from_str(&row.get::<_, String>(24)?).unwrap_or_default(),
+		not_sent: row.get(25)?,
 	})
+}
+
+/// The sends this Mac still holds: drafts waiting for their time (or a connection), and sends whose outcome is not
+/// known yet (out, or being checked). Signing out deletes the drafts, so it asks about these first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldSends {
+	pub waiting: Vec<String>,
+	pub unsettled: Vec<String>,
+}
+
+impl HeldSends {
+	pub fn is_empty(&self) -> bool {
+		self.waiting.is_empty() && self.unsettled.is_empty()
+	}
+
+	pub fn count(&self) -> usize {
+		self.waiting.len() + self.unsettled.len()
+	}
 }
 
 /// A draft the person deleted, whose copies on Kite are still to be destroyed.
@@ -100,6 +165,10 @@ pub struct DraftStore {
 	conn: Connection,
 }
 
+/// What a draft says when its send may have gone out: kept until the next send.
+const UNCERTAIN: [&str; 3] =
+	[super::send::MAY_NOT_HAVE_BEEN_SENT, super::send::PROBABLY_SENT, super::send::DELIVERY_UNKNOWN];
+
 impl DraftStore {
 	pub fn open(path: &Path) -> Result<DraftStore> {
 		let conn = Connection::open_with_flags(
@@ -111,8 +180,7 @@ impl DraftStore {
 		conn.pragma_update(None, "synchronous", "FULL")?;
 		let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 		if version < VERSION {
-			conn.execute_batch(SCHEMA)?;
-			conn.pragma_update(None, "user_version", VERSION)?;
+			migrate(&conn)?;
 		}
 		Ok(DraftStore { conn })
 	}
@@ -120,7 +188,7 @@ impl DraftStore {
 	/// An in-memory store, for tests.
 	pub fn memory() -> Result<DraftStore> {
 		let conn = Connection::open_in_memory()?;
-		conn.execute_batch(SCHEMA)?;
+		migrate(&conn)?;
 		Ok(DraftStore { conn })
 	}
 
@@ -193,7 +261,7 @@ impl DraftStore {
 		self.conn.execute(
 			"UPDATE draft SET from_addr = ?2, to_addr = ?3, cc_addr = ?4, bcc_addr = ?5, subject = ?6, html = ?7,
 			   text = ?8, revision = revision + 1, updated_at = ?9
-			 WHERE id = ?1 AND discarded = 0",
+			 WHERE id = ?1 AND discarded = 0 AND sending = 0",
 			params![
 				id,
 				fields.from,
@@ -255,7 +323,7 @@ impl DraftStore {
 	/// task's work after a restart.
 	pub fn waiting(&self) -> Result<Vec<String>> {
 		let mut statement = self.conn.prepare_cached(
-			"SELECT id FROM draft WHERE discarded = 1 OR revision > saved_revision OR replaces IS NOT NULL
+			"SELECT id FROM draft WHERE discarded = 1 OR revision > saved_revision OR replaces IS NOT NULL OR sending <> 0
 			   OR tidy <> '[]'
 			 ORDER BY updated_at",
 		)?;
@@ -377,11 +445,14 @@ impl DraftStore {
 		tidy.retain(|copy| copy != &kept);
 		tidy.sort();
 		tidy.dedup();
+		// A send's uncertain outcome stays said: saving the draft again tells nothing about it.
 		transaction.execute(
 			"UPDATE draft SET saved_revision = max(saved_revision, ?2), server_id = ?3,
-			   error = CASE WHEN ?5 THEN NULL ELSE error END, tidy = ?4
+			   error = CASE WHEN ?5 AND NOT (not_sent = 1 AND error IN (?6, ?7, ?8)) THEN NULL ELSE error END,
+			   not_sent = CASE WHEN ?5 AND NOT (not_sent = 1 AND error IN (?6, ?7, ?8)) THEN 0 ELSE not_sent END,
+			   tidy = ?4
 			 WHERE id = ?1",
-			params![id, revision, kept, json_of(&tidy), current],
+			params![id, revision, kept, json_of(&tidy), current, UNCERTAIN[0], UNCERTAIN[1], UNCERTAIN[2]],
 		)?;
 		transaction.commit()
 	}
@@ -418,14 +489,240 @@ impl DraftStore {
 	}
 
 	/// Why the last save failed (None once it is saved).
+	/// Kite refused (or, with None, took) a save of the draft. A send's uncertain outcome is kept over it: the
+	/// composer hears of the refusal at once, and the warning lasts until the next send.
 	pub fn set_error(&self, id: &str, error: Option<&str>) -> Result<()> {
-		self.conn.execute("UPDATE draft SET error = ?2 WHERE id = ?1", params![id, error])?;
+		self.conn.execute(
+			"UPDATE draft SET error = ?2, not_sent = 0
+			 WHERE id = ?1 AND NOT (not_sent = 1 AND error IN (?3, ?4, ?5))",
+			params![id, error, UNCERTAIN[0], UNCERTAIN[1], UNCERTAIN[2]],
+		)?;
 		Ok(())
 	}
 
-	/// Forgets every draft (the account was removed).
+	/// Forgets every draft and what was read for the composer (the account was removed).
 	pub fn clear(&self) -> Result<()> {
-		self.conn.execute("DELETE FROM draft", [])?;
+		self.conn
+			.execute_batch("DELETE FROM draft; DELETE FROM identity; DELETE FROM bounced; DELETE FROM setting;")?;
+		Ok(())
+	}
+
+	/// Send was pressed: the draft waits until `send_at` (milliseconds) with the recipients confirmed so far, and its
+	/// composer is closed. False when it is gone or already being sent.
+	pub fn queue_send(&self, id: &str, send_at: i64, confirmed: &[String]) -> Result<bool> {
+		let confirmed = serde_json::to_string(confirmed).unwrap_or_else(|_| "[]".into());
+		let changed = self.conn.execute(
+			"UPDATE draft SET sending = 1, send_at = ?2, confirmed = ?3, open = 0, error = NULL, not_sent = 0
+			 WHERE id = ?1 AND discarded = 0 AND sending = 0",
+			params![id, send_at, confirmed],
+		)?;
+		Ok(changed == 1)
+	}
+
+	/// Undo: a waiting send becomes a draft being written again. False when it is too late (the send is out).
+	pub fn undo_send(&self, id: &str) -> Result<bool> {
+		let changed = self.conn.execute(
+			"UPDATE draft SET sending = 0, send_at = NULL, open = 1 WHERE id = ?1 AND sending = 1",
+			params![id],
+		)?;
+		Ok(changed == 1)
+	}
+
+	/// The send request is about to leave: from now on Undo is too late and the send is never asked for again. Only
+	/// the send that was checked: the one leaving at `send_at` with `revision` as Kite holds it. False when Undo came
+	/// first, or Undo and another Send (a later time, maybe another version).
+	pub fn claim_send(&self, id: &str, send_at: Option<i64>, revision: i64) -> Result<bool> {
+		let changed = self.conn.execute(
+			"UPDATE draft SET sending = 2
+			 WHERE id = ?1 AND sending = 1 AND send_at IS ?2 AND revision = ?3 AND saved_revision = ?3",
+			params![id, send_at, revision],
+		)?;
+		Ok(changed == 1)
+	}
+
+	/// Moves a send on: back to waiting (the request never reached Kite) or to unknown (its answer was lost).
+	pub fn set_sending(&self, id: &str, sending: Sending) -> Result<()> {
+		self.conn.execute("UPDATE draft SET sending = ?2 WHERE id = ?1", params![id, sending.raw()])?;
+		Ok(())
+	}
+
+	/// The send did not happen (or may not have): the draft is written again, opened with why.
+	pub fn send_failed(&self, id: &str, error: &str) -> Result<()> {
+		self.conn.execute(
+			"UPDATE draft SET sending = 0, send_at = NULL, open = 1, error = ?2, not_sent = 1 WHERE id = ?1",
+			params![id, error],
+		)?;
+		Ok(())
+	}
+
+	/// [`DraftStore::send_failed`] only for the send that was read: the one waiting to leave at `send_at` with
+	/// `revision`. False when Undo came first, maybe with another Send (a later time): that send is not given back.
+	pub fn send_failed_for(&self, id: &str, send_at: Option<i64>, revision: i64, error: &str) -> Result<bool> {
+		let changed = self.conn.execute(
+			"UPDATE draft SET sending = 0, send_at = NULL, open = 1, error = ?4, not_sent = 1
+			 WHERE id = ?1 AND sending = 1 AND send_at IS ?2 AND revision = ?3",
+			params![id, send_at, revision, error],
+		)?;
+		Ok(changed == 1)
+	}
+
+	/// Like [`DraftStore::send_failed`], for a send whose copy on Kite is gone (most likely sent, which nothing can
+	/// prove): this Mac keeps the draft, as not saved on Kite, so a close keeps it in Drafts and Send saves it first.
+	pub fn send_gone(&self, id: &str, error: &str) -> Result<()> {
+		self.conn.execute(
+			"UPDATE draft SET sending = 0, send_at = NULL, open = 1, error = ?2, not_sent = 1, server_id = NULL,
+			   saved_revision = 0
+			 WHERE id = ?1",
+			params![id, error],
+		)?;
+		Ok(())
+	}
+
+	/// The sends not settled yet ([`HeldSends`]).
+	pub fn held_sends(&self) -> Result<HeldSends> {
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT id, sending FROM draft WHERE sending <> 0 AND discarded = 0 ORDER BY updated_at")?;
+		let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, Sending::from_raw(row.get(1)?))))?;
+		let mut held = HeldSends::default();
+		for row in rows {
+			let (id, sending) = row?;
+			if sending == Sending::Waiting { held.waiting.push(id) } else { held.unsettled.push(id) }
+		}
+		Ok(held)
+	}
+
+	/// Send Now (before signing out): every waiting send leaves now instead of at the end of its undo delay (a time
+	/// already past stays). Answers every waiting draft, for the task to run each now: one whose time had passed may
+	/// still wait for its earlier copies to go, on the outbox's backoff. A send whose time the task already read finds
+	/// its claim refused and reads it again.
+	pub fn send_now(&self, now_ms: i64) -> Result<Vec<String>> {
+		let mut statement = self.conn.prepare_cached(
+			"UPDATE draft SET send_at = min(coalesce(send_at, ?1), ?1) WHERE sending = 1 AND discarded = 0 RETURNING id",
+		)?;
+		let rows = statement.query_map(params![now_ms], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// Signing out without sending: every waiting send is taken back, as Undo does (the draft marked shown, so it
+	/// comes back with the account should signing out stop), so nothing leaves once the account is gone. A send
+	/// already out is not: its outcome is still to be checked. Answers the drafts taken back.
+	pub fn drop_waiting_sends(&self) -> Result<Vec<String>> {
+		let mut statement = self
+			.conn
+			.prepare_cached("UPDATE draft SET sending = 0, send_at = NULL, open = 1 WHERE sending = 1 RETURNING id")?;
+		let rows = statement.query_map([], |row| row.get(0))?;
+		rows.collect()
+	}
+
+	/// A send that never reached Kite, while signing out discards the sends: taken back instead of waiting again.
+	/// False when it is no longer out.
+	pub fn drop_send(&self, id: &str) -> Result<bool> {
+		let changed = self.conn.execute(
+			"UPDATE draft SET sending = 0, send_at = NULL, open = 1 WHERE id = ?1 AND sending = 2",
+			params![id],
+		)?;
+		Ok(changed == 1)
+	}
+
+	/// Which of `ids` are drafts again, not given back with why (taken back by Discard, or by the person).
+	pub fn taken_back(&self, ids: &[String]) -> Result<Vec<String>> {
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT 1 FROM draft WHERE id = ?1 AND discarded = 0 AND sending = 0 AND not_sent = 0")?;
+		let mut taken = Vec::new();
+		for id in ids {
+			if statement.exists(params![id])? {
+				taken.push(id.clone());
+			}
+		}
+		Ok(taken)
+	}
+
+	/// How many of `ids` a send gave back (kept here, opened again with why).
+	pub fn given_back(&self, ids: &[String]) -> Result<usize> {
+		let mut count = 0;
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT 1 FROM draft WHERE id = ?1 AND discarded = 0 AND sending = 0 AND not_sent = 1")?;
+		for id in ids {
+			if statement.exists(params![id])? {
+				count += 1;
+			}
+		}
+		Ok(count)
+	}
+
+	/// The addresses the user may send as, as Kite last listed them.
+	pub fn identities(&self) -> Result<Vec<Identity>> {
+		let mut statement =
+			self.conn.prepare_cached("SELECT id, mailbox_id, name, email FROM identity ORDER BY position")?;
+		let rows = statement.query_map([], |row| {
+			Ok(Identity { id: row.get(0)?, mailbox_id: row.get(1)?, name: row.get(2)?, email: row.get(3)? })
+		})?;
+		rows.collect()
+	}
+
+	/// Replaces the identities with Kite's list.
+	pub fn set_identities(&self, identities: &[Identity]) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		transaction.execute("DELETE FROM identity", [])?;
+		for (position, identity) in identities.iter().enumerate() {
+			transaction.execute(
+				"INSERT OR REPLACE INTO identity (id, mailbox_id, name, email, position) VALUES (?1, ?2, ?3, ?4, ?5)",
+				params![identity.id, identity.mailbox_id, identity.name, identity.email, position as i64],
+			)?;
+		}
+		transaction.commit()
+	}
+
+	/// The bounced list, as Kite last gave it (and the addresses a refused send named since).
+	pub fn bounced(&self) -> Result<Vec<Bounced>> {
+		let mut statement = self.conn.prepare_cached("SELECT address, reason, detail FROM bounced ORDER BY address")?;
+		let rows = statement
+			.query_map([], |row| Ok(Bounced { address: row.get(0)?, reason: row.get(1)?, detail: row.get(2)? }))?;
+		rows.collect()
+	}
+
+	/// Replaces the bounced list with Kite's.
+	pub fn set_bounced(&self, bounced: &[Bounced]) -> Result<()> {
+		let transaction = self.conn.unchecked_transaction()?;
+		transaction.execute("DELETE FROM bounced", [])?;
+		for entry in bounced {
+			transaction.execute(
+				"INSERT OR REPLACE INTO bounced (address, reason, detail) VALUES (lower(?1), ?2, ?3)",
+				params![entry.address, entry.reason, entry.detail],
+			)?;
+		}
+		transaction.commit()
+	}
+
+	/// Addresses a send was refused for, kept until the list is read again.
+	pub fn add_bounced(&self, addresses: &[String]) -> Result<()> {
+		for address in addresses {
+			self.conn.execute(
+				"INSERT OR IGNORE INTO bounced (address, reason) VALUES (lower(?1), 'bounce')",
+				params![address],
+			)?;
+		}
+		Ok(())
+	}
+
+	/// Kite's undo-send delay as last read (seconds).
+	pub fn undo_send_seconds(&self) -> Result<i64> {
+		let value: Option<String> = self
+			.conn
+			.query_row("SELECT value FROM setting WHERE key = 'undo_send_seconds'", [], |row| row.get(0))
+			.optional()?;
+		Ok(value.and_then(|value| value.parse().ok()).unwrap_or(super::DEFAULT_UNDO_SEND_SECONDS))
+	}
+
+	pub fn set_undo_send_seconds(&self, seconds: i64) -> Result<()> {
+		self.conn.execute(
+			"INSERT INTO setting (key, value) VALUES ('undo_send_seconds', ?1)
+			 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+			params![seconds.to_string()],
+		)?;
 		Ok(())
 	}
 }
@@ -505,6 +802,14 @@ mod tests {
 		let kept = store.get(&written_draft.id).unwrap().expect("kept");
 		assert!(!kept.open);
 		assert_eq!(store.open_drafts().unwrap(), Vec::<Draft>::new());
+		// Untouched, but taking over a message of Kite's Drafts: kept, so that message is never destroyed by it.
+		let taking_over = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&taking_over, Some("msg-old")).unwrap();
+		store.close(&taking_over.id, 3).unwrap();
+		let kept = store.get(&taking_over.id).unwrap().expect("kept");
+		assert!(!kept.open);
+		assert_eq!(store.discarded(&taking_over.id).unwrap(), None, "not deleted");
+		assert_eq!(store.replaces(&taking_over.id).unwrap().as_deref(), Some("msg-old"));
 	}
 
 	#[test]
@@ -634,6 +939,242 @@ mod tests {
 		assert_eq!((written.cc.as_str(), written.text.as_str(), written.revision), ("pat@x.test", "Yes", 3));
 		// Nothing changed: nothing written.
 		assert_eq!(store.write_changes(&draft.id, &edited, &edited, 4).unwrap().unwrap().revision, 3);
+	}
+
+	#[test]
+	fn a_send_waits_can_be_undone_until_it_is_claimed_and_is_never_claimed_twice() {
+		let store = DraftStore::memory().unwrap();
+		let draft = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		let draft = written(&store, &draft, "Hello", 2);
+		store.saved(&draft.id, draft.revision, "srv-1", &[]).unwrap();
+		assert!(store.queue_send(&draft.id, 9_000, &["bo@x.test".into()]).unwrap());
+		assert!(!store.queue_send(&draft.id, 9_500, &[]).unwrap(), "already waiting");
+		let waiting = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((waiting.sending, waiting.send_at, waiting.open), (Sending::Waiting, Some(9_000), false));
+		assert_eq!(waiting.confirmed, ["bo@x.test"]);
+		assert_eq!(store.open_drafts().unwrap(), Vec::new(), "no composer opens it after a restart");
+		assert_eq!(store.waiting().unwrap(), std::slice::from_ref(&draft.id), "the task still has it to send");
+		let mut late = waiting.fields();
+		late.text = "typed after Send".into();
+		assert_eq!(store.write(&draft.id, &late, 3).unwrap().unwrap().text, "Hello", "nothing changes a send");
+
+		assert!(store.undo_send(&draft.id).unwrap());
+		let undone = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((undone.sending, undone.send_at, undone.open), (Sending::No, None, true));
+		let revision = draft.revision;
+		assert!(!store.claim_send(&draft.id, Some(9_000), revision).unwrap(), "Undo came first: nothing to send");
+
+		assert!(store.queue_send(&draft.id, 10_000, &[]).unwrap());
+		assert!(!store.claim_send(&draft.id, Some(9_000), revision).unwrap(), "only the send that was checked");
+		assert!(store.claim_send(&draft.id, Some(10_000), revision).unwrap());
+		assert!(!store.claim_send(&draft.id, Some(10_000), revision).unwrap(), "claimed once");
+		assert!(!store.undo_send(&draft.id).unwrap(), "too late once it is out");
+		store.set_sending(&draft.id, Sending::Unknown).unwrap();
+		assert_eq!(store.get(&draft.id).unwrap().unwrap().sending, Sending::Unknown);
+		store.send_failed(&draft.id, "Kite may not have sent this message.").unwrap();
+		let back = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((back.sending, back.open, back.not_sent), (Sending::No, true, true));
+		assert_eq!(back.error.as_deref(), Some("Kite may not have sent this message."));
+		assert!(store.queue_send(&draft.id, 11_000, &[]).unwrap());
+		assert!(!store.get(&draft.id).unwrap().unwrap().not_sent, "sent again: no longer given back");
+	}
+
+	/// Signing out reads the sends this Mac still holds: a queued send is never among the drafts deleted unasked. Send
+	/// Now moves a waiting send's time to now; dropping them takes back only those waiting, and a send that came back
+	/// is told apart.
+	#[test]
+	fn held_sends_are_known_before_signing_out() {
+		let store = DraftStore::memory().unwrap();
+		assert!(store.held_sends().unwrap().is_empty());
+		let mut ids = Vec::new();
+		for text in ["One", "Two", "Three"] {
+			let draft = Draft::new("m1", "owner@example.com", 1);
+			store.insert(&draft, None).unwrap();
+			let draft = written(&store, &draft, text, 2);
+			store.saved(&draft.id, draft.revision, &format!("srv-{text}"), &[]).unwrap();
+			assert!(store.queue_send(&draft.id, 9_000, &[]).unwrap());
+			ids.push(draft.id);
+		}
+		store.set_sending(&ids[1], Sending::Out).unwrap();
+		store.set_sending(&ids[2], Sending::Unknown).unwrap();
+		let held = store.held_sends().unwrap();
+		assert_eq!((held.waiting.as_slice(), held.unsettled.len(), held.count()), (&ids[..1], 2, 3));
+		assert_eq!(store.send_now(5_000).unwrap(), &ids[..1]);
+		assert_eq!(store.get(&ids[0]).unwrap().unwrap().send_at, Some(5_000));
+		assert_eq!(store.send_now(8_000).unwrap(), &ids[..1], "still run now, its time past");
+		assert_eq!(store.get(&ids[0]).unwrap().unwrap().send_at, Some(5_000), "never later than it was");
+		store.close(&ids[0], 3).unwrap();
+		assert_eq!(store.drop_waiting_sends().unwrap(), &ids[..1]);
+		assert!(store.get(&ids[0]).unwrap().unwrap().open, "comes back with the account");
+		let held = store.held_sends().unwrap();
+		assert!(held.waiting.is_empty() && held.unsettled.len() == 2, "a send out is still to be checked");
+		assert_eq!(store.given_back(&ids).unwrap(), 0, "taken back by the person is not given back");
+		assert_eq!(store.taken_back(&ids).unwrap(), &ids[..1]);
+		assert!(store.drop_send(&ids[1]).unwrap(), "out, and known never to have reached Kite");
+		assert!(!store.drop_send(&ids[2]).unwrap(), "its outcome unknown: still checked");
+		store.send_failed(&ids[2], "Kite may not have sent this message.").unwrap();
+		assert_eq!(store.given_back(&ids).unwrap(), 1);
+		assert_eq!(store.taken_back(&ids).unwrap(), &ids[..2]);
+	}
+
+	/// A send held with a later version than the one Kite holds (Undo, a change, Send again before it was saved) is not
+	/// claimed: the version Kite holds is not the one to send.
+	#[test]
+	fn a_send_is_claimed_only_for_the_version_kite_holds() {
+		let store = DraftStore::memory().unwrap();
+		let draft = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		let draft = written(&store, &draft, "Hello", 2);
+		store.saved(&draft.id, draft.revision, "srv-1", &[]).unwrap();
+		assert!(store.queue_send(&draft.id, 9_000, &[]).unwrap());
+		assert!(store.undo_send(&draft.id).unwrap());
+		let changed = written(&store, &draft, "Hello again", 3);
+		assert!(store.queue_send(&draft.id, 9_000, &[]).unwrap());
+		assert!(!store.claim_send(&draft.id, Some(9_000), changed.revision).unwrap(), "not saved yet");
+		assert!(!store.claim_send(&draft.id, Some(9_000), draft.revision).unwrap(), "an older version");
+		store.saved(&draft.id, changed.revision, "srv-2", &[]).unwrap();
+		assert!(store.claim_send(&draft.id, Some(9_000), changed.revision).unwrap());
+	}
+
+	/// The error of a draft a send gave back is said as a send's after a restart; a save refused later, or a save that
+	/// went through, is not one.
+	#[test]
+	fn a_draft_given_back_by_a_send_stays_one_until_it_is_saved() {
+		let store = DraftStore::memory().unwrap();
+		let draft = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		let draft = written(&store, &draft, "Hello", 2);
+		store.saved(&draft.id, draft.revision, "srv-1", &[]).unwrap();
+		store.send_failed(&draft.id, "Refused").unwrap();
+		let back = store.open_drafts().unwrap();
+		assert_eq!((back[0].error.as_deref(), back[0].not_sent), (Some("Refused"), true));
+		store.set_error(&draft.id, Some("Too large")).unwrap();
+		assert!(!store.get(&draft.id).unwrap().unwrap().not_sent, "a save's refusal");
+		store.send_failed(&draft.id, "Refused").unwrap();
+		let changed = written(&store, &draft, "Hello again", 3);
+		store.saved(&draft.id, changed.revision, "srv-2", &[]).unwrap();
+		let saved = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((saved.error, saved.not_sent), (None, false));
+	}
+
+	/// A send whose copy left Kite's Drafts gives the draft back as not saved on Kite, so it can be sent (or kept)
+	/// again.
+	#[test]
+	fn a_draft_whose_copy_is_gone_comes_back_unsaved() {
+		let store = DraftStore::memory().unwrap();
+		let draft = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		let draft = written(&store, &draft, "Hello", 2);
+		store.saved(&draft.id, draft.revision, "srv-1", &[]).unwrap();
+		store.send_gone(&draft.id, "Most likely sent").unwrap();
+		let back = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((back.server_id.is_none(), back.unsaved(), back.open, back.not_sent), (true, true, true, true));
+	}
+
+	/// The warning that a send may have gone out lasts through saves of the draft, refused or not, until the next send.
+	#[test]
+	fn an_uncertain_send_stays_said_until_the_next_send() {
+		let store = DraftStore::memory().unwrap();
+		let draft = Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		let draft = written(&store, &draft, "Hello", 2);
+		store.saved(&draft.id, draft.revision, "srv-1", &[]).unwrap();
+		store.send_gone(&draft.id, super::super::send::PROBABLY_SENT).unwrap();
+		store.set_error(&draft.id, Some("Kite refused it")).unwrap();
+		store.saved(&draft.id, draft.revision, "srv-2", &[]).unwrap();
+		let back = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((back.error.as_deref(), back.not_sent), (Some(super::super::send::PROBABLY_SENT), true));
+		assert!(store.queue_send(&draft.id, 9_000, &[]).unwrap());
+		let sending = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((sending.error, sending.not_sent), (None, false), "a new send starts afresh");
+		store.send_failed(&draft.id, "Refused").unwrap();
+		store.saved(&draft.id, draft.revision, "srv-3", &[]).unwrap();
+		assert_eq!(store.get(&draft.id).unwrap().unwrap().error, None, "a refusal is no uncertainty");
+	}
+
+	/// The composer and the sync task each open the drafts: a second opener that read the old version before the first
+	/// migrated reads it again under the write lock and leaves the database alone.
+	#[test]
+	fn a_migration_reads_the_version_under_the_write_lock() {
+		let directory = std::env::temp_dir().join(format!("kite-drafts-lock-{}", super::super::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		{
+			let conn = Connection::open(&path).unwrap();
+			conn.execute_batch(SCHEMA).unwrap();
+			conn.pragma_update(None, "user_version", 1).unwrap();
+		}
+		let late = Connection::open(&path).unwrap();
+		let read: i64 = late.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+		assert_eq!(read, 1, "the second opener saw version 1");
+		DraftStore::open(&path).unwrap();
+		migrate(&late).expect("migrated already: nothing to do, no duplicate column");
+		assert!(DraftStore::open(&path).is_ok());
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	#[test]
+	fn identities_bounced_addresses_and_the_undo_delay_are_kept_as_last_read() {
+		let store = DraftStore::memory().unwrap();
+		assert_eq!(store.undo_send_seconds().unwrap(), super::super::DEFAULT_UNDO_SEND_SECONDS);
+		store.set_undo_send_seconds(10).unwrap();
+		store.set_undo_send_seconds(20).unwrap();
+		assert_eq!(store.undo_send_seconds().unwrap(), 20);
+		let one =
+			Identity { id: "m1~a@x.test".into(), mailbox_id: "m1".into(), name: "A".into(), email: "a@x.test".into() };
+		let two = Identity {
+			id: "m1~b@x.test".into(),
+			mailbox_id: "m1".into(),
+			name: String::new(),
+			email: "b@x.test".into(),
+		};
+		store.set_identities(&[two.clone(), one.clone()]).unwrap();
+		store.set_identities(&[one.clone(), two.clone()]).unwrap();
+		assert_eq!(store.identities().unwrap(), [one, two], "Kite's order, the old list gone");
+		store
+			.set_bounced(&[Bounced {
+				address: "Bo@X.test".into(),
+				reason: "complaint".into(),
+				detail: Some("spam".into()),
+			}])
+			.unwrap();
+		store.add_bounced(&["bo@x.test".into(), "new@x.test".into()]).unwrap();
+		let listed = store.bounced().unwrap();
+		assert_eq!(listed.iter().map(|entry| entry.address.as_str()).collect::<Vec<_>>(), ["bo@x.test", "new@x.test"]);
+		assert_eq!(listed[0].reason, "complaint", "a refusal never overwrites what Kite said");
+		store.clear().unwrap();
+		assert!(store.identities().unwrap().is_empty() && store.bounced().unwrap().is_empty());
+	}
+
+	#[test]
+	fn a_version_1_database_is_moved_on_with_its_drafts() {
+		let directory = std::env::temp_dir().join(format!("kite-drafts-{}", super::super::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		{
+			let conn = Connection::open(&path).unwrap();
+			conn.execute_batch(SCHEMA).unwrap();
+			conn.pragma_update(None, "user_version", 1).unwrap();
+			conn.execute(
+				"INSERT INTO draft (id, mailbox_id, from_addr, message_id, created_at, updated_at, text)
+				 VALUES ('dft_old', 'm1', 'o@x.test', 'kite.1@x.test', 1, 1, 'kept')",
+				[],
+			)
+			.unwrap();
+		}
+		let store = DraftStore::open(&path).unwrap();
+		let old = store.get("dft_old").unwrap().unwrap();
+		assert_eq!((old.text.as_str(), old.sending, old.confirmed.len()), ("kept", Sending::No, 0));
+		assert!(store.queue_send("dft_old", 5, &[]).unwrap());
+		drop(store);
+		let again = DraftStore::open(&path).unwrap();
+		assert_eq!(
+			again.get("dft_old").unwrap().unwrap().sending,
+			Sending::Waiting,
+			"opened again, not migrated twice"
+		);
+		std::fs::remove_dir_all(&directory).unwrap();
 	}
 
 	/// The composer took the filled-in Cc (its writer's baseline moved to it): the person changing the Cc back to the

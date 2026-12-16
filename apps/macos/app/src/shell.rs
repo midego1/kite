@@ -21,6 +21,7 @@ use gpui::{
 	WindowBounds, WindowOptions, canvas, div, point, prelude::FluentBuilder, px, size,
 };
 use kite_core::account::{AccountRecord, SecretStore, load_accounts, save_accounts};
+use kite_core::compose::store::{DraftStore, HeldSends};
 use kite_core::http::Transport;
 use kite_core::models::{Folder, ListKind};
 use kite_core::signin;
@@ -228,26 +229,60 @@ struct Forget {
 	record: AccountRecord,
 	source: Source,
 	directory: std::path::PathBuf,
+	/// The person chose to delete the drafts whatever they hold (they could not be read): else a folder whose drafts
+	/// still hold sends is kept ([`signin::remove_folder`]).
+	anyway: bool,
 }
 
 impl Forget {
 	/// Runs off the UI thread. Each step can run again after a failure.
-	fn run(&self, platform: Arc<dyn kite_mac::Platform>) -> Result<(), String> {
+	fn run(&self, platform: Arc<dyn kite_mac::Platform>) -> Result<signin::Folder, String> {
 		match &self.source {
-			Source::Demo => match std::fs::remove_dir_all(&self.directory) {
-				Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-					Err(format!("the demo mailbox could not be deleted: {error}"))
-				}
-				_ => Ok(()),
-			},
+			Source::Demo => forget_demo(&self.directory, self.anyway),
 			Source::Server(signed_in) => {
 				let mut accounts = load_accounts();
 				let secrets = KeychainSecrets(platform);
-				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &|list| save_accounts(list))
+				let save = |list: &[AccountRecord]| save_accounts(list);
+				signin::sign_out(Some(signed_in), &secrets, &mut accounts, &self.record, &save, self.anyway)
 					.map_err(|error| error.to_string())
 			}
 		}
 	}
+}
+
+/// Signing out of the demo: its folder goes as an account's does, kept while its drafts hold sends.
+fn forget_demo(directory: &std::path::Path, anyway: bool) -> Result<signin::Folder, String> {
+	let removed = if anyway {
+		signin::remove_folder_anyway(directory).map(|()| signin::Folder::Removed)
+	} else {
+		signin::remove_folder(directory)
+	};
+	removed.map_err(|error| format!("the demo mailbox could not be deleted: {error}"))
+}
+
+/// Makes the demo mailbox at `folder` afresh, around the drafts of one kept for the sends they held.
+fn reseed_demo(folder: &std::path::Path) -> Result<(), String> {
+	match signin::remove_folder(folder).map_err(|error| error.to_string())? {
+		signin::Folder::Removed => {}
+		signin::Folder::Kept(_) => signin::clear_but_drafts(folder).map_err(|error| error.to_string())?,
+	}
+	std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+	let store = kite_core::store::Store::open(&folder.join("mail.sqlite"), false).map_err(|error| error.to_string())?;
+	kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|error| error.to_string())
+}
+
+/// What the sign-in screen says once a folder was kept for the sends its drafts held: some may have gone out, so
+/// none is called unsent.
+pub(crate) fn kept_text(count: usize) -> String {
+	let (messages, was, they) = if count == 1 {
+		("1 message".to_string(), "was", "It comes")
+	} else {
+		(format!("{count} messages"), "were", "They come")
+	};
+	format!(
+		"{messages} still being sent or checked {was} kept on this Mac. {they} back when that account signs in again, \
+		 to send again or to check whether it went out."
+	)
 }
 
 /// Signing out, while it runs and when a step of it failed (the person tries again or goes on).
@@ -256,6 +291,86 @@ struct SigningOut {
 	error: Option<String>,
 	/// What is left to do, once the engine has stopped.
 	forget: Option<Arc<Forget>>,
+}
+
+/// Sign Out found sends this Mac still holds (waiting for their undo delay or a connection, or out with no answer
+/// yet): signing out deletes `drafts.sqlite`, so it asks first, and waits while they go out or are checked.
+struct HeldAtSignOut {
+	held: HeldSends,
+	/// The drafts held when Sign Out was pressed: one a send gives back meanwhile stops the sign-out, so the person
+	/// sees it.
+	ids: Vec<String>,
+	/// Waiting for them to settle (Send Now, or what is out being checked); false: asking.
+	settling: bool,
+	/// Discard was chosen: what waits (or comes back to wait) is taken back, and comes back to its window should
+	/// signing out stop.
+	discarding: bool,
+	/// What stopped it, or why the held sends could not be read.
+	note: Option<String>,
+}
+
+/// What a draft taken back by Discard says when signing out stopped after all.
+const DISCARD_STOPPED: &str = "signing out stopped, so it was not discarded. It is a draft again.";
+
+/// Why signing out stopped: a send came back. What it found (refused, sent or not) is the composer's to say.
+fn came_back_text(back: usize) -> String {
+	format!(
+		"{} came back, so you are still signed in. {} what happened.",
+		messages(back),
+		if back == 1 { "Its window says" } else { "Their windows say" }
+	)
+}
+
+/// Looks at the sends held in the drafts at `path`: what is held now, and how many of `ids` (those held when Sign Out
+/// asked) a send gave back. With Discard chosen, what waits again is taken back first.
+fn look_at_held(path: &std::path::Path, ids: &[String], discarding: bool) -> Result<(HeldSends, usize), String> {
+	let look = || -> kite_core::compose::store::Result<(HeldSends, usize)> {
+		let store = DraftStore::open(path)?;
+		if discarding {
+			store.drop_waiting_sends()?;
+		}
+		Ok((store.held_sends()?, store.given_back(ids)?))
+	};
+	look().map_err(|error| error.to_string())
+}
+
+/// How often Sign Out looks whether the held sends have settled.
+const HELD_POLL: Duration = Duration::from_secs(1);
+
+/// The sends held in the drafts at `path`.
+fn read_held(path: &std::path::Path) -> Result<HeldSends, String> {
+	DraftStore::open(path).and_then(|store| store.held_sends()).map_err(|error| error.to_string())
+}
+
+/// "1 message", "2 messages".
+fn messages(count: usize) -> String {
+	if count == 1 { "1 message".into() } else { format!("{count} messages") }
+}
+
+/// What Sign Out says about the sends it holds.
+fn held_text(held: &HeldSends, settling: bool) -> String {
+	if settling {
+		return format!(
+			"Waiting for {} to be sent or checked. You are signed out once {}.",
+			messages(held.count()),
+			if held.count() == 1 { "it is" } else { "they are" }
+		);
+	}
+	let mut text = Vec::new();
+	if !held.waiting.is_empty() {
+		let it = if held.waiting.len() == 1 { "it" } else { "them" };
+		text.push(format!(
+			"{} not sent yet. Signing out deletes what this Mac holds: send {it} now, or discard {it}.",
+			messages(held.waiting.len())
+		));
+	}
+	if !held.unsettled.is_empty() {
+		text.push(format!(
+			"{} may have gone out, and Kite is checking. Signing out waits for the answer.",
+			messages(held.unsettled.len())
+		));
+	}
+	text.join(" ")
 }
 
 /// The most notification answers kept for an engine that does not run yet.
@@ -274,6 +389,12 @@ pub struct Shell {
 	restart: Option<Task<()>>,
 	/// Signing out: no sign-in is offered until it is done, so it never deletes what a new sign-in wrote.
 	signing_out: Option<SigningOut>,
+	/// Sign Out waiting on sends this Mac still holds.
+	held: Option<HeldAtSignOut>,
+	/// Reads the held sends for Sign Out.
+	held_check: Option<Task<()>>,
+	/// Closed by Sign Out while it reads and deletes what this Mac holds; opened again when it stops.
+	send_gate: Option<crate::composer::SendGate>,
 	cleanup: Option<Task<()>>,
 	pub(crate) sign_in: Option<Entity<SignInView>>,
 	_sign_in_events: Option<gpui::Subscription>,
@@ -351,6 +472,9 @@ impl Shell {
 			resuming: None,
 			restart: None,
 			signing_out: None,
+			held: None,
+			held_check: None,
+			send_gate: None,
 			cleanup: None,
 			sign_in: None,
 			_sign_in_events: None,
@@ -461,21 +585,7 @@ impl Shell {
 		// Writing the demo mailbox takes a few hundred milliseconds of disk: never on the UI thread.
 		self.task = Some(cx.spawn_in(window, async move |this, cx| {
 			let folder = directory.clone();
-			let seeded = cx
-				.background_executor()
-				.spawn(async move {
-					let _ = std::fs::remove_dir_all(&folder);
-					std::fs::create_dir_all(&folder)
-						.map_err(|error| error.to_string())
-						.and_then(|()| {
-							kite_core::store::Store::open(&folder.join("mail.sqlite"), false)
-								.map_err(|error| error.to_string())
-						})
-						.and_then(|store| {
-							kite_core::demo::seed(&store, kite_core::dates::now()).map_err(|error| error.to_string())
-						})
-				})
-				.await;
+			let seeded = cx.background_executor().spawn(async move { reseed_demo(&folder) }).await;
 			this.update_in(cx, |shell, window, cx| match seeded {
 				Ok(()) => {
 					let record =
@@ -691,6 +801,10 @@ impl Shell {
 					return;
 				}
 				SyncEvent::DomainChanged(module) => {
+					if module == kite_core::compose::NAME {
+						// What the composers offer (identities, the bounced list, the undo delay).
+						crate::composer::offers_changed(cx);
+					}
 					if let Some(running) = &self.running {
 						running.module_events.update(cx, |_, cx| cx.emit(ModuleEvent::Changed(module)));
 					}
@@ -788,9 +902,210 @@ impl Shell {
 		}));
 	}
 
-	/// Signs out: the engine stops, then the account leaves the list and its sign-in and local data are deleted. The
-	/// sign-in screen comes once that is done; until then (and when a step fails) the window says so.
+	/// Signs out, once no send is held on this Mac: one waiting (for its undo delay or a connection) would be deleted
+	/// with the drafts, and one out would never be checked. With any, the window asks first ([`HeldAtSignOut`]).
 	pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.signing_out.is_some() || self.held.is_some() {
+			return;
+		}
+		let Some(running) = self.running.as_ref() else { return };
+		let path = running.account.directory.join("drafts.sqlite");
+		// No send is queued once this reading starts (one being queued is written first), so none is deleted unasked.
+		let gate = crate::composer::send_gate(cx).unwrap_or_default();
+		self.send_gate = Some(gate.clone());
+		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
+			let held = cx
+				.background_executor()
+				.spawn(async move {
+					gate.close();
+					read_held(&path)
+				})
+				.await;
+			this.update_in(cx, |shell, window, cx| match held {
+				Ok(held) if held.is_empty() => shell.sign_out_now(false, window, cx),
+				Ok(held) => {
+					let ids = held.waiting.iter().chain(&held.unsettled).cloned().collect();
+					shell.held = Some(HeldAtSignOut { held, ids, settling: false, discarding: false, note: None });
+					cx.notify();
+				}
+				Err(error) => {
+					let note = format!("The messages waiting to be sent could not be read: {error}.");
+					let held = HeldSends::default();
+					shell.held = Some(HeldAtSignOut {
+						held,
+						ids: Vec::new(),
+						settling: false,
+						discarding: false,
+						note: Some(note),
+					});
+					cx.notify();
+				}
+			})
+			.ok();
+		}));
+	}
+
+	/// Send Now: the held sends leave at once; signing out follows once they settled.
+	fn send_held_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if let Some(running) = &self.running {
+			let command = kite_core::compose::sync::send_now_command();
+			running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		}
+		self.settle_held(window, cx);
+	}
+
+	/// Discard: the waiting sends are taken back (deleted with the drafts); one already out is still checked first,
+	/// and one that comes back to wait (it never reached Kite) is taken back too, by the engine and by each look.
+	fn discard_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(running) = self.running.as_ref() else { return };
+		let path = running.account.directory.join("drafts.sqlite");
+		let command = kite_core::compose::sync::discard_sends_command(true);
+		running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		if let Some(held) = &mut self.held {
+			held.discarding = true;
+		}
+		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
+			let dropped = cx
+				.background_executor()
+				.spawn(async move {
+					DraftStore::open(&path)
+						.and_then(|store| store.drop_waiting_sends())
+						.map_err(|error| error.to_string())
+				})
+				.await;
+			this.update_in(cx, |shell, window, cx| match dropped {
+				Ok(_) => shell.settle_held(window, cx),
+				Err(error) => {
+					// Nothing was taken back (one write): the choice is open again, so the engine no longer discards.
+					shell.end_discarding();
+					if let Some(held) = &mut shell.held {
+						held.note = Some(format!("The messages could not be discarded: {error}."));
+					}
+					cx.notify();
+				}
+			})
+			.ok();
+		}));
+	}
+
+	/// Waits until no send is held, then signs out; a send given back meanwhile stops it, and its window says why.
+	fn settle_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(held) = &mut self.held else { return };
+		held.settling = true;
+		held.note = None;
+		let Some(running) = self.running.as_ref() else { return };
+		let path = running.account.directory.join("drafts.sqlite");
+		let ids = held.ids.clone();
+		let discarding = held.discarding;
+		self.held_check = Some(cx.spawn_in(window, async move |this, cx| {
+			loop {
+				let (path, ids) = (path.clone(), ids.clone());
+				let read = cx.background_executor().spawn(async move { look_at_held(&path, &ids, discarding) }).await;
+				let done = this
+					.update_in(cx, |shell, window, cx| {
+						let Some(state) = &mut shell.held else { return true };
+						match read {
+							Ok((_, back)) if back > 0 => {
+								state.settling = false;
+								state.held = HeldSends::default();
+								state.note = Some(came_back_text(back));
+								shell.stop_signing_out(cx);
+							}
+							Ok((held, _)) if held.is_empty() => {
+								shell.held = None;
+								shell.sign_out_now(false, window, cx);
+								return true;
+							}
+							Ok((held, _)) => {
+								state.held = held;
+								cx.notify();
+								return false;
+							}
+							Err(error) => {
+								// Sends may be queued again from here on: this question is over (only OK is left),
+								// and Sign Out asks again with what is held then.
+								state.settling = false;
+								state.held = HeldSends::default();
+								state.note = Some(format!(
+									"The messages waiting to be sent could not be read: {error}. You are still signed \
+									 in; Sign Out again to try again."
+								));
+								shell.stop_signing_out(cx);
+							}
+						}
+						cx.notify();
+						true
+					})
+					.unwrap_or(true);
+				if done {
+					return;
+				}
+				cx.background_executor().timer(HELD_POLL).await;
+			}
+		}));
+		cx.notify();
+	}
+
+	/// Leaves the held sends as they are, signed in.
+	fn cancel_sign_out(&mut self, cx: &mut Context<Self>) {
+		self.stop_signing_out(cx);
+		self.held = None;
+		self.held_check = None;
+		cx.notify();
+	}
+
+	/// Discard is no longer chosen: the engine tries a send that never reached Kite again, as it does normally.
+	fn end_discarding(&mut self) {
+		let Some(held) = self.held.as_mut().filter(|held| held.discarding) else { return };
+		held.discarding = false;
+		if let Some(running) = &self.running {
+			let command = kite_core::compose::sync::discard_sends_command(false);
+			running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		}
+	}
+
+	/// Signing out stopped with the account still here: its composers may queue sends again, the engine no longer
+	/// discards them, and each draft Discard took back that is a draft again comes back to its window with why. Each
+	/// only once.
+	fn stop_signing_out(&mut self, cx: &mut Context<Self>) {
+		if let Some(gate) = self.send_gate.take() {
+			gate.open();
+		}
+		let Some(held) = self.held.as_mut().filter(|held| held.discarding) else { return };
+		held.discarding = false;
+		let Some(running) = &self.running else { return };
+		let command = kite_core::compose::sync::discard_sends_command(false);
+		running.account.send(SyncCommand::Domain { domain: kite_core::compose::NAME, command });
+		let (path, ids) = (running.account.directory.join("drafts.sqlite"), held.ids.clone());
+		cx.spawn(async move |_, cx| {
+			let taken_back = cx
+				.background_executor()
+				.spawn(async move { DraftStore::open(&path).and_then(|store| store.taken_back(&ids)) })
+				.await;
+			match taken_back {
+				Ok(taken_back) => cx.update(|cx| {
+					for id in taken_back {
+						let notice = serde_json::json!({ "draft": id, "reopen": true, "error": DISCARD_STOPPED });
+						crate::composer::notice(&notice, cx);
+					}
+				}),
+				Err(error) => eprintln!("[kite] the drafts Discard took back could not be read: {error}"),
+			}
+		})
+		.detach();
+	}
+
+	/// Signs out after reading the drafts could not be done: what this Mac holds is deleted.
+	fn sign_out_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.held = None;
+		self.held_check = None;
+		self.sign_out_now(true, window, cx);
+	}
+
+	/// Signs out: the engine stops, then the account leaves the list and its sign-in and local data are deleted (but
+	/// for a folder whose drafts still hold sends, unless `anyway`: [`Forget::anyway`]). The sign-in screen comes once
+	/// that is done; until then (and when a step fails) the window says so.
+	fn sign_out_now(&mut self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
 		if self.signing_out.is_some() {
 			return;
 		}
@@ -811,7 +1126,7 @@ impl Shell {
 					account.stop()
 				})
 				.await;
-			let forget = Arc::new(Forget { record, source, directory });
+			let forget = Arc::new(Forget { record, source, directory, anyway });
 			this.update_in(cx, |shell, window, cx| shell.forget(forget, window, cx)).ok();
 		}));
 		cx.notify();
@@ -825,9 +1140,13 @@ impl Shell {
 			let job = forget.clone();
 			let result = cx.background_executor().spawn(async move { job.run(platform) }).await;
 			this.update_in(cx, |shell, window, cx| match result {
-				Ok(()) => {
+				Ok(folder) => {
 					shell.signing_out = None;
-					shell.show_sign_in(None, window, cx);
+					let kept = match folder {
+						signin::Folder::Kept(count) => Some(kept_text(count)),
+						signin::Folder::Removed => None,
+					};
+					shell.show_sign_in(kept, window, cx);
 				}
 				Err(error) => {
 					eprintln!("[kite] signing out: {error}");
@@ -855,6 +1174,12 @@ impl Shell {
 	/// Stops the open account without forgetting it (its sign-in ended): the engine stops off the UI thread.
 	fn close_account(&mut self, cx: &mut Context<Self>) {
 		self.restart = None;
+		// A Sign Out still asking or waiting ends with the account: its drafts are kept for when it is back.
+		self.held = None;
+		self.held_check = None;
+		if let Some(gate) = self.send_gate.take() {
+			gate.open();
+		}
 		// The composers keep what was typed last before their windows go (their drafts come back with the account).
 		crate::composer::put_away(cx);
 		self.close_views(cx);
@@ -903,10 +1228,15 @@ impl Shell {
 		let view = cx.new(|cx| SignInView::new(message, stopping, window, cx));
 		self._sign_in_events =
 			Some(cx.subscribe_in(&view, window, |shell, _, event: &SignInEvent, window, cx| match event {
-				SignInEvent::SignedIn(signed_in) => {
+				SignInEvent::SignedIn(signed_in, kept) => {
 					let signed_in = signed_in.clone();
 					let directory = signed_in.record.directory();
 					shell.start(signed_in.record.clone(), Source::Server(signed_in), directory, window, cx);
+					// The account replaced kept its folder for the sends it held: said once the new mail shows.
+					if let (Some(kept), Some(mail)) = (kept, &shell.mail) {
+						let text = kept_text(*kept);
+						mail.update(cx, |mail, cx| mail.tell(&text, cx));
+					}
 				}
 				SignInEvent::Demo => shell.start_demo(window, cx),
 			}));
@@ -1338,6 +1668,85 @@ impl Shell {
 		cx.notify();
 	}
 
+	/// Sign Out's question about the sends this Mac holds, or its wait for them.
+	fn held_sheet(&self, state: &HeldAtSignOut, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+		let p = &theme.palette;
+		let mut sheet = kit::sheet(theme, Depth::Float)
+			.id("held-sends")
+			.role(Role::AlertDialog)
+			.aria_label("Messages not sent yet")
+			.w(px(420.))
+			.p(px(28.))
+			.flex()
+			.flex_col()
+			.gap(px(14.))
+			.child(
+				div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(p.ink).child("Messages not sent yet"),
+			);
+		if !state.held.is_empty() {
+			sheet = sheet.child(
+				div()
+					.id("held-sends-status")
+					.role(Role::Status)
+					.text_size(px(13.))
+					.text_color(p.ink_2)
+					.child(SharedString::from(held_text(&state.held, state.settling))),
+			);
+		}
+		if let Some(note) = &state.note {
+			sheet = sheet.child(
+				div()
+					.id("held-sends-note")
+					.role(Role::Alert)
+					.text_size(px(13.))
+					.text_color(p.warn)
+					.child(SharedString::from(note.clone())),
+			);
+		}
+		let unreadable = state.held.is_empty() && state.ids.is_empty() && state.note.is_some();
+		let mut buttons = div().flex().justify_end().gap(px(8.)).child(
+			kit::glass_button(
+				theme,
+				"held-cancel",
+				if state.held.is_empty() { "OK" } else { "Cancel" },
+				ButtonKind::Plain,
+			)
+			.on_click(cx.listener(|shell, _, _, cx| shell.cancel_sign_out(cx))),
+		);
+		if unreadable {
+			buttons = buttons.child(
+				kit::glass_button(theme, "held-sign-out", "Sign Out Anyway", ButtonKind::Primary)
+					.on_click(cx.listener(|shell, _, window, cx| shell.sign_out_anyway(window, cx))),
+			);
+		} else if !state.settling && !state.held.waiting.is_empty() {
+			buttons = buttons
+				.child(
+					kit::glass_button(theme, "held-discard", "Discard and Sign Out", ButtonKind::Plain)
+						.on_click(cx.listener(|shell, _, window, cx| shell.discard_held(window, cx))),
+				)
+				.child(
+					kit::glass_button(theme, "held-send", "Send Now", ButtonKind::Primary)
+						.on_click(cx.listener(|shell, _, window, cx| shell.send_held_now(window, cx))),
+				);
+		} else if !state.settling && !state.held.is_empty() {
+			buttons = buttons.child(
+				kit::glass_button(theme, "held-wait", "Sign Out When Checked", ButtonKind::Primary)
+					.on_click(cx.listener(|shell, _, window, cx| shell.settle_held(window, cx))),
+			);
+		}
+		div()
+			.id("held-sends-scrim")
+			.absolute()
+			.inset_0()
+			.flex()
+			.justify_center()
+			.items_center()
+			.bg(p.scrim)
+			.occlude()
+			.child(sheet.child(buttons))
+			.into_any_element()
+	}
+
 	/// "Signing out…", or why it did not finish with Try again.
 	fn signing_out_sheet(&self, state: &SigningOut, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
 		let p = &theme.palette;
@@ -1461,6 +1870,9 @@ impl Render for Shell {
 						.child(palette),
 				)
 			})
+			.when_some(self.held.as_ref().map(|state| self.held_sheet(state, &theme, cx)), |root, sheet| {
+				root.child(sheet)
+			})
 			.when_some(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()), |root, sheet| {
 				root.child(
 					div()
@@ -1501,5 +1913,198 @@ impl Render for Shell {
 				.absolute()
 				.size_0(),
 			)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A send queued in the drafts (its window already closed as if sent) is found before Sign Out deletes them, so
+	/// it is never dropped unasked; so is one out with no answer yet.
+	#[test]
+	fn sign_out_finds_a_queued_send_before_deleting_the_drafts() {
+		let directory = std::env::temp_dir().join(format!("kite-sign-out-{}", kite_core::compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		assert!(read_held(&path).unwrap().is_empty(), "nothing held: Sign Out goes ahead");
+		let store = DraftStore::open(&path).unwrap();
+		let draft = kite_core::compose::Draft::new("m1", "owner@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		assert!(store.queue_send(&draft.id, i64::MAX, &[]).unwrap());
+		let held = read_held(&path).unwrap();
+		assert_eq!(held.waiting, std::slice::from_ref(&draft.id));
+		assert_eq!(
+			held_text(&held, false),
+			"1 message not sent yet. Signing out deletes what this Mac holds: send it now, or discard it."
+		);
+		store.set_sending(&draft.id, kite_core::compose::Sending::Unknown).unwrap();
+		let held = read_held(&path).unwrap();
+		assert_eq!(held.unsettled.len(), 1, "out: still to be checked");
+		assert_eq!(
+			held_text(&held, false),
+			"1 message may have gone out, and Kite is checking. Signing out waits for the answer."
+		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// With Discard chosen, each look takes back what waits, also a send that came back to wait (it never reached
+	/// Kite); a send given back with why stops signing out, and says only that it came back.
+	#[test]
+	fn discard_takes_back_what_comes_back_to_wait() {
+		let directory = std::env::temp_dir().join(format!("kite-discard-{}", kite_core::compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		let store = DraftStore::open(&path).unwrap();
+		let mut ids = Vec::new();
+		for _ in 0..3 {
+			let draft = kite_core::compose::Draft::new("m1", "owner@example.com", 1);
+			store.insert(&draft, None).unwrap();
+			assert!(store.queue_send(&draft.id, i64::MAX, &[]).unwrap());
+			ids.push(draft.id);
+		}
+		store.set_sending(&ids[1], kite_core::compose::Sending::Out).unwrap();
+		store.set_sending(&ids[2], kite_core::compose::Sending::Unknown).unwrap();
+		let (held, back) = look_at_held(&path, &ids, true).unwrap();
+		assert_eq!((held.waiting.len(), held.unsettled.len(), back), (0, 2, 0));
+		store.set_sending(&ids[1], kite_core::compose::Sending::Waiting).unwrap();
+		let (held, back) = look_at_held(&path, &ids, true).unwrap();
+		assert_eq!((held.waiting.len(), held.unsettled.len(), back), (0, 1, 0), "never sent after Discard");
+		store.send_failed(&ids[2], kite_core::compose::send::PROBABLY_SENT).unwrap();
+		let (held, back) = look_at_held(&path, &ids, true).unwrap();
+		assert_eq!((held.count(), back), (0, 1), "came back: signing out stops");
+		assert_eq!(
+			came_back_text(back),
+			"1 message came back, so you are still signed in. Its window says what happened."
+		);
+		assert_eq!(store.taken_back(&ids).unwrap(), &ids[..2], "these come back to their windows");
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// A demo folder whose drafts hold a send waiting for its undo delay.
+	fn demo_with_a_send(name: &str) -> (std::path::PathBuf, String) {
+		let directory = std::env::temp_dir().join(format!("kite-{name}-{}", kite_core::compose::new_draft_id()));
+		reseed_demo(&directory).unwrap();
+		let store = DraftStore::open(&directory.join("drafts.sqlite")).unwrap();
+		let draft = kite_core::compose::Draft::new("m1", "robin@example.com", 1);
+		store.insert(&draft, None).unwrap();
+		assert!(store.queue_send(&draft.id, i64::MAX, &[]).unwrap());
+		(directory, draft.id)
+	}
+
+	/// Making the demo again keeps the drafts of one whose sends were held (made drafts again), and the mail is new.
+	#[test]
+	fn the_demo_is_made_again_around_held_sends() {
+		let (directory, id) = demo_with_a_send("demo-reseed");
+		reseed_demo(&directory).unwrap();
+		let draft = DraftStore::open(&directory.join("drafts.sqlite")).unwrap().get(&id).unwrap().unwrap();
+		assert_eq!((draft.sending, draft.open), (kite_core::compose::Sending::No, true), "a draft again, not sent");
+		assert!(directory.join("mail.sqlite").exists(), "seeded again");
+		reseed_demo(&directory).unwrap();
+		assert!(
+			DraftStore::open(&directory.join("drafts.sqlite")).unwrap().get(&id).unwrap().is_none(),
+			"nothing held any more: made afresh"
+		);
+		std::fs::remove_dir_all(&directory).ok();
+	}
+
+	/// Signing out of the demo keeps its folder while a send is held, unless the person chose to delete it.
+	#[test]
+	fn signing_out_of_the_demo_keeps_held_sends() {
+		let (directory, _) = demo_with_a_send("demo-sign-out");
+		assert_eq!(forget_demo(&directory, false).unwrap(), signin::Folder::Kept(1));
+		assert!(directory.exists());
+		let (other, _) = demo_with_a_send("demo-anyway");
+		assert_eq!(forget_demo(&other, true).unwrap(), signin::Folder::Removed);
+		assert!(!other.exists());
+		assert_eq!(forget_demo(&directory, false).unwrap(), signin::Folder::Removed, "drafts only: it goes");
+		assert!(!directory.exists());
+	}
+
+	/// Every file that deletes files or folders outside its tests, with why it never takes unsent mail with it. A new
+	/// one fails here until it is reviewed: an account's folder (or the demo's) goes only through
+	/// `signin::remove_folder`, which keeps it while its drafts hold sends.
+	const DELETES: &[(&str, &str)] = &[
+		("crates/kite-core/src/signin.rs", "the held-send check itself, and the deletion a person chose after it"),
+		("crates/kite-core/src/store.rs", "the mail cache's own database file, which holds no drafts"),
+		("crates/kite-core/src/drive/sync.rs", "Drive's downloads, in the caches folder"),
+		("crates/kite-core/src/drive/download.rs", "Drive's downloads, in the caches folder"),
+		("app/src/smoke.rs", "the smoke run's own folder in the temporary folder"),
+		("crates/kite-bench/src/mail_remote.rs", "a benchmark's scratch folder"),
+		("crates/kite-bench/src/remote.rs", "a benchmark's scratch folder"),
+		("crates/kite-bench/src/upload_memory.rs", "a benchmark's scratch database"),
+		("crates/kite-bench/src/bin/kite-seed.rs", "a benchmark's seeded database, under KITE_DATA_DIR only"),
+		("crates/kite-bench/src/bin/kite-bench-core.rs", "a benchmark's outbox"),
+		("crates/kite-bench/src/bin/kite-report.rs", "a benchmark's log"),
+	];
+
+	#[test]
+	fn every_deletion_of_files_is_reviewed_for_unsent_mail() {
+		fn files(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+			for entry in std::fs::read_dir(directory).unwrap() {
+				let path = entry.unwrap().path();
+				if path.is_dir() {
+					if !path.ends_with("tests") {
+						files(&path, found);
+					}
+				} else if path.extension().is_some_and(|extension| extension == "rs") {
+					found.push(path);
+				}
+			}
+		}
+		let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+		let mut found = Vec::new();
+		files(&root.join("app/src"), &mut found);
+		for crate_directory in std::fs::read_dir(root.join("crates")).unwrap() {
+			let source = crate_directory.unwrap().path().join("src");
+			if source.is_dir() {
+				files(&source, &mut found);
+			}
+		}
+		let mut unreviewed = Vec::new();
+		let mut reviewed = Vec::new();
+		for path in found {
+			let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+			if name.ends_with("tests.rs") {
+				continue;
+			}
+			let text = std::fs::read_to_string(&path).unwrap();
+			let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+			let deletes =
+				["remove_dir_all(", "remove_file(", "remove_database("].iter().any(|call| code.contains(call));
+			if deletes && DELETES.iter().any(|(file, _)| *file == name) {
+				reviewed.push(name);
+			} else if deletes {
+				unreviewed.push(name);
+			}
+		}
+		assert!(unreviewed.is_empty(), "files that delete without review for unsent mail: {unreviewed:?}");
+		let stale: Vec<_> = DELETES.iter().filter(|(file, _)| !reviewed.iter().any(|name| name == file)).collect();
+		assert!(stale.is_empty(), "listed but no longer deleting anything: {stale:?}");
+	}
+
+	#[test]
+	fn a_kept_folder_is_said() {
+		assert_eq!(
+			kept_text(1),
+			"1 message still being sent or checked was kept on this Mac. It comes back when that account signs in \
+			 again, to send again or to check whether it went out."
+		);
+		assert!(kept_text(2).starts_with("2 messages still being sent or checked were kept"));
+		assert!(!kept_text(1).contains("not sent"), "a send that may have gone out is never called unsent");
+	}
+
+	#[test]
+	fn sign_out_counts_what_it_waits_for() {
+		let held = HeldSends { waiting: vec!["a".into(), "b".into()], unsettled: vec!["c".into()] };
+		assert_eq!(
+			held_text(&held, false),
+			"2 messages not sent yet. Signing out deletes what this Mac holds: send them now, or discard them. \
+			 1 message may have gone out, and Kite is checking. Signing out waits for the answer."
+		);
+		assert_eq!(
+			held_text(&held, true),
+			"Waiting for 3 messages to be sent or checked. You are signed out once they are."
+		);
 	}
 }

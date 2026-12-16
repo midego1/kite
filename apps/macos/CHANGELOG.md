@@ -26,9 +26,18 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   Space shows a file with Quick Look, `⌘O` opens it in its own app, and Download To… saves a copy where you like.
 - Files from Drive are marked as downloaded from the internet, so your Mac checks them before they run. Kite does not
   open or preview a file that can run a program or hide other files (an installer, a script, an archive): it shows it
-  in Finder instead, for you to open only if you expected it.
+  in Finder instead, for you to open only if you expected it. Moving onto such a file while Quick Look is open closes
+  the preview.
 - When Drive is turned off for you, or this sign-in may no longer read it, Kite removes your Drive and its downloaded
   files from the Mac, and shows it again once it is back.
+- Organize your Drive on the Mac: make folders, rename, move (also by dragging a file onto a folder), move to the
+  Trash, restore and delete for good. Every change shows at once and can be undone with `⌘Z` or from the note at the
+  bottom; something changed on another device in the meantime is left as it is.
+- Upload files and folders by dragging them from Finder into Drive, or with Upload Files…. Large files upload in the
+  background, pause and resume, and pick up where they were after a restart or a lost connection, without ever
+  making a second copy.
+- Share files and folders with people, and make or copy public links, as on the web. A sign-in that may only read
+  Drive keeps it read-only and says so.
 
 - Search your mail as you type, on the Mac and offline: words, "phrases" and the operators from:, to:, subject:,
   has:attachment, is:unread, is:starred, before: and after:. When you pause, Kite adds what it finds that the Mac

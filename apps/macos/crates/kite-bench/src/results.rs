@@ -114,10 +114,13 @@ impl Row {
 	}
 
 	/// The value a budget and a comparison look at: the median for frame rates and hitches, else the 95th percentile,
-	/// of each round apart and their median when the samples were measured in rounds.
+	/// of each round apart and their median when the samples were measured in rounds; for an upload's memory, the
+	/// most.
 	pub fn judged(&self) -> f64 {
 		match self.metric {
 			Some(Metric::ScrollFps | Metric::ScrollHitchPercent) => self.p50,
+			// Memory: the most any upload used.
+			Some(Metric::DriveUploadMemory) => self.worst,
 			_ if !self.rounds.is_empty() => percentile(&self.rounds, 0.5),
 			_ => self.p95,
 		}
@@ -207,6 +210,16 @@ pub fn summarize(samples: &[Sample], runs: Option<&HashSet<String>>) -> Vec<Row>
 				}
 				Some(Metric::ScrollHitchPercent) => {
 					("≤ 1 %".to_string(), if p50 <= 1.0 { Verdict::Pass } else { Verdict::Fail })
+				}
+				// Memory, not time: every upload is held to it.
+				Some(Metric::DriveUploadMemory) => {
+					let budget = Metric::DriveUploadMemory.budget_ms().unwrap_or(f64::INFINITY);
+					let most = values.last().copied().unwrap_or(f64::NAN);
+					limit = Some(budget);
+					(
+						format!("≤ {} MB (every upload)", format(budget)),
+						if most <= budget { Verdict::Pass } else { Verdict::Fail },
+					)
 				}
 				Some(m) => match m.budget_for(kind) {
 					Some(budget) if rounds.is_empty() => {

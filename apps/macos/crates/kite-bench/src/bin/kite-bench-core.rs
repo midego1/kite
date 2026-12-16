@@ -29,7 +29,10 @@
 //! (`write_ms` tells a stalled disk from a slow layout).
 //!
 //! Then Drive (PLAN.md 7.6), on the seeded folder of 10,000 items: read from the cache as the view reads it
-//! with what sorting needs (`drive_read`, information), and sorted by each column both ways (`drive_sort`).
+//! with what sorting needs (`drive_read`, information), and sorted by each column both ways (`drive_sort`); then
+//! three changes waiting for the server (a rename, one moved in, one to the Trash) laid over it and sorted again, as
+//! the view does on every change (`drive_overlay`); last, a 2 GB file uploaded by the upload engine to an
+//! in-process Drive, with the most memory in use meanwhile (`drive_upload_memory_mb`, counted by the allocator).
 //! `--enforce` exits 1 when a row of this run is over its budget.
 
 use std::collections::HashSet;
@@ -47,6 +50,10 @@ use kite_core::models::{Folder, ListScope};
 use kite_core::store::{SearchMode, Store};
 use kite_core::timing::{Metric, Span, TimingLog};
 use kite_core::{machine, paths, reader_text, search, thread_html};
+
+/// Counts the heap for Drive's upload budget.
+#[global_allocator]
+static ALLOCATOR: kite_bench::upload_memory::Counting = kite_bench::upload_memory::Counting;
 
 const QUERIES: [&str; 5] = ["invoice", "kite launch", "meeting notes", "refund", "rotterdam shipment"];
 /// The app's search with its operators, typed after the plain queries.
@@ -241,6 +248,7 @@ fn main() {
 		kite_bench::remote::measure(&path, rounds, &log);
 	}
 	measure_drive(&path, rounds, &log);
+	kite_bench::upload_memory::measure(&paths::bench_directory(), rounds, &log);
 
 	println!();
 	let csv = std::fs::read_to_string(paths::timings()).unwrap_or_else(|error| {
@@ -527,6 +535,36 @@ fn measure_drive(path: &Path, rounds: usize, log: &TimingLog) {
 					),
 				);
 			}
+		}
+	}
+	// Changes under way, laid over the folder as the view lays them: a rename, one moved in, one to the Trash.
+	use kite_core::drive::edit::{self, Edit};
+	let (Some(first), Some(last)) = (listing.items.first(), listing.items.last()) else { return };
+	let renamed =
+		kite_core::drive::Item { name: "Renamed.pdf".into(), name_folded: "renamed.pdf".into(), ..first.clone() };
+	let trashed = kite_core::drive::Item { trashed_at: Some(1), ..last.clone() };
+	let moved_in = kite_core::drive::Item {
+		id: "drv_bench_moved".into(),
+		parent_id: Some(kite_bench::drive::FOLDER_ID.into()),
+		..first.clone()
+	};
+	let edits = [
+		Edit { serial: 1, id: renamed.id.clone(), after: Some(renamed), confirmed_at: None },
+		Edit { serial: 2, id: trashed.id.clone(), after: Some(trashed), confirmed_at: None },
+		Edit { serial: 3, id: moved_in.id.clone(), after: Some(moved_in), confirmed_at: None },
+	];
+	let order = Order { column: Column::Name, descending: false };
+	for _ in 0..rounds {
+		for count in 1..=edits.len() {
+			let span = Span::begin();
+			let laid = edit::relist(&listing.items, &ranks, &place, &edits[..count], order);
+			let ms = span.elapsed_ms();
+			let rows = laid.map_or(0, |(_, _, rows)| rows.len());
+			log.record(
+				Metric::DriveOverlay,
+				ms,
+				&format!("kind=headless;items={};changes={count};rows={rows}", listing.items.len()),
+			);
 		}
 	}
 }

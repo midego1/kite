@@ -85,6 +85,115 @@ impl Ranks {
 	pub fn fits(&self, len: usize) -> bool {
 		self.name.len() == len
 	}
+
+	/// The ranks of `items`, a list made from `base` (ranked by `ranks`) by keeping some of its items as they are and
+	/// adding others: `from[i]` is the index in `base` that `items[i]` was kept from, None for an item that is new or
+	/// changed. What the view does on every change it lays over a folder (PLAN.md 7.6: one frame): the kept items keep
+	/// their order and the others are placed among them by a binary search, so it costs a pass over the list
+	/// instead of sorting every name again. The order is [`Ranks::new`]'s.
+	pub fn patched(base: &[Item], ranks: &Ranks, items: &[Item], from: &[Option<u32>]) -> Ranks {
+		if !ranks.fits(base.len()) || from.len() != items.len() {
+			return Ranks::new(items);
+		}
+		// Where each base item went (u32::MAX: left out or changed), and the items to place.
+		let mut kept = vec![u32::MAX; base.len()];
+		let mut placed: Vec<(Vec<u8>, u32)> = Vec::new();
+		for (index, origin) in from.iter().enumerate() {
+			match origin {
+				Some(origin) if (*origin as usize) < base.len() => kept[*origin as usize] = index as u32,
+				_ => placed.push((natural_key(&items[index].name_folded), index as u32)),
+			}
+		}
+		let owner = match patched_owners(base, ranks, items, from) {
+			Some(owner) => owner,
+			None => return Ranks::new(items),
+		};
+		let before = |key: &[u8], x: &Item, y: &Item, y_key: &[u8]| {
+			key.cmp(y_key).then_with(|| x.name_folded.cmp(&y.name_folded)).then_with(|| x.id.cmp(&y.id))
+		};
+		placed
+			.sort_unstable_by(|(a_key, a), (b_key, b)| before(a_key, &items[*a as usize], &items[*b as usize], b_key));
+		// The base in name order.
+		let mut by_name = vec![0u32; base.len()];
+		for (index, rank) in ranks.name.iter().enumerate() {
+			by_name[*rank as usize] = index as u32;
+		}
+		let mut key = Vec::new();
+		let positions: Vec<usize> = placed
+			.iter()
+			.map(|(placed_key, index)| {
+				let item = &items[*index as usize];
+				by_name.partition_point(|&base_index| {
+					let other = &base[base_index as usize];
+					key.clear();
+					push_natural_key(&mut key, &other.name_folded);
+					before(&key, other, item, placed_key) == Ordering::Less
+				})
+			})
+			.collect();
+		let mut name = vec![0; items.len()];
+		let mut rank = 0u32;
+		let mut next = 0;
+		let mut give = |index: u32, rank: &mut u32| {
+			name[index as usize] = *rank;
+			*rank += 1;
+		};
+		for (position, base_index) in by_name.iter().enumerate() {
+			while next < placed.len() && positions[next] <= position {
+				give(placed[next].1, &mut rank);
+				next += 1;
+			}
+			let index = kept[*base_index as usize];
+			if index != u32::MAX {
+				give(index, &mut rank);
+			}
+		}
+		for (_, index) in &placed[next..] {
+			give(*index, &mut rank);
+		}
+		Ranks { name, owner }
+	}
+}
+
+/// The owner ranks of a list made from `base` (see [`Ranks::patched`]), or None when an added item's owner is not
+/// in `base` (its rank among the owners is not known without ranking them all again).
+fn patched_owners(base: &[Item], ranks: &Ranks, items: &[Item], from: &[Option<u32>]) -> Option<Vec<u32>> {
+	let mut wanted: Vec<(&str, Option<u32>)> = Vec::new();
+	for (index, origin) in from.iter().enumerate() {
+		if origin.is_none_or(|origin| origin as usize >= base.len()) {
+			let owner = items[index].owner_name.as_str();
+			if !wanted.iter().any(|(name, _)| *name == owner) {
+				wanted.push((owner, None));
+			}
+		}
+	}
+	let mut missing = wanted.len();
+	for (index, item) in base.iter().enumerate() {
+		if missing == 0 {
+			break;
+		}
+		for (name, rank) in wanted.iter_mut() {
+			if rank.is_none() && *name == item.owner_name {
+				*rank = Some(ranks.owner[index]);
+				missing -= 1;
+			}
+		}
+	}
+	if missing > 0 {
+		return None;
+	}
+	Some(
+		from.iter()
+			.enumerate()
+			.map(|(index, origin)| match origin {
+				Some(origin) if (*origin as usize) < base.len() => ranks.owner[*origin as usize],
+				_ => {
+					let owner = items[index].owner_name.as_str();
+					wanted.iter().find(|(name, _)| *name == owner).and_then(|(_, rank)| *rank).unwrap_or(0)
+				}
+			})
+			.collect(),
+	)
 }
 
 /// The order of `items` (indexes into it): folders first, then by the column, ties by name (and the name's ties by
@@ -237,6 +346,66 @@ mod tests {
 			shared: false,
 			trashed_at: None,
 			updated_at,
+		}
+	}
+
+	/// Ranks patched after a change sort exactly as ranks made from scratch: kept items, renamed ones, new ones (with
+	/// names equal to kept ones, and before and after all of them), dropped ones, and an owner the base never had.
+	#[test]
+	fn patched_ranks_sort_as_new_ones() {
+		let names = ["Scan 10", "scan 2", "Notes", "a", "Budget 3", "budget 3", "Zebra", "Minutes 1", "minutes 01"];
+		let base: Vec<Item> = names
+			.iter()
+			.enumerate()
+			.map(|(index, name)| {
+				let kind = if index % 3 == 0 { Kind::Folder } else { Kind::File };
+				let mut item = item(&format!("i{index}"), kind, name, index as i64 * 7 % 5, index as i64 * 3 % 4);
+				item.owner_name = ["Ada", "Ben", "Cleo"][index % 3].into();
+				item
+			})
+			.collect();
+		let ranks = Ranks::new(&base);
+		let renamed = |index: usize, name: &str| Item {
+			name: name.into(),
+			name_folded: name.to_lowercase(),
+			..base[index].clone()
+		};
+		let cases: Vec<(Vec<Item>, Vec<Option<u32>>)> = vec![
+			// One renamed in place.
+			(
+				base.iter().enumerate().map(|(i, it)| if i == 2 { renamed(2, "scan 3") } else { it.clone() }).collect(),
+				(0..base.len() as u32).map(|i| (i != 2).then_some(i)).collect(),
+			),
+			// One dropped, two added: the same name as a kept one, and before everything.
+			{
+				let mut items: Vec<Item> = base.iter().skip(1).cloned().collect();
+				let mut from: Vec<Option<u32>> = (1..base.len() as u32).map(Some).collect();
+				items.push(Item { id: "new1".into(), ..renamed(4, "Budget 3") });
+				items.push(Item { id: "new0".into(), ..renamed(5, "0 first") });
+				from.extend([None, None]);
+				(items, from)
+			},
+			// Everything changed, and an owner the base never had.
+			(
+				base.iter()
+					.enumerate()
+					.map(|(i, it)| Item {
+						owner_name: if i == 0 { "Dirk".into() } else { it.owner_name.clone() },
+						..renamed(i, &format!("{} x", it.name))
+					})
+					.collect(),
+				vec![None; base.len()],
+			),
+		];
+		for (items, from) in cases {
+			let patched = Ranks::patched(&base, &ranks, &items, &from);
+			let fresh = Ranks::new(&items);
+			for column in Column::ALL {
+				for descending in [false, true] {
+					let order = Order { column, descending };
+					assert_eq!(sorted(&items, &patched, order), sorted(&items, &fresh, order), "{order:?}");
+				}
+			}
 		}
 	}
 

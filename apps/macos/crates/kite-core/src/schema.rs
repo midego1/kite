@@ -17,7 +17,7 @@
 //! build) is thrown away and synced again rather than repaired (PLAN.md, section 2.2).
 
 /// Every migration, in order. Append only once shipped: a shipped migration never changes.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 /// The `user_version` of a database with every migration applied.
 pub fn latest_version() -> i64 {
@@ -297,6 +297,48 @@ CREATE TABLE drive_file (
 );
 CREATE TABLE drive_file_gone (
   path TEXT PRIMARY KEY
+) WITHOUT ROWID;
+";
+
+/// Migration 7: Drive's uploads (D2, PLAN.md 7.3), kept so an upload resumes after a restart.
+///
+/// - `drive_transfer`: one row per file (or folder) to upload, in the order added: the batch it came in (one drop, one
+///   "Upload…"), where it is on this Mac, its folder within the batch (`a/b`, empty at the top), where the batch goes
+///   (`parent_id`, None for the top of My Drive), the name it gets, its size, type and fingerprint (`mtime:size` in
+///   milliseconds, as the web's), the server's upload (id, mode, part size and count, the parts it has, when it was
+///   started), its status (`waiting`, `paused`, `done`, `failed`, `cancelled`), what went wrong, the item it became.
+/// - `drive_upload_folder`: the folders a batch made, by their path in it, so its files go into them and a folder is
+///   never made twice.
+const V7: &str = "
+CREATE TABLE drive_transfer (
+  id INTEGER PRIMARY KEY,
+  batch TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  source TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  parent_id TEXT,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  upload_id TEXT,
+  mode TEXT,
+  part_size INTEGER NOT NULL DEFAULT 0,
+  parts INTEGER NOT NULL DEFAULT 0,
+  done_parts TEXT NOT NULL DEFAULT '[]',
+  started_at INTEGER,
+  status TEXT NOT NULL,
+  error TEXT,
+  item_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX drive_transfer_status_idx ON drive_transfer(status, id);
+CREATE TABLE drive_upload_folder (
+  batch TEXT NOT NULL,
+  path TEXT NOT NULL,
+  folder_id TEXT NOT NULL,
+  PRIMARY KEY (batch, path)
 ) WITHOUT ROWID;
 ";
 

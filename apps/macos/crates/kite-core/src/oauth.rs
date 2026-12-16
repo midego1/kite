@@ -27,8 +27,8 @@ pub const CLIENT_NAME: &str = "Kite for Mac";
 /// sending for the composer of phase 4 (and the Agenda's invitations), reading and writing the Agenda (B8, A2), and
 /// reading Drive (B8; writing it is D2's). The person can untick all but the first on the consent screen. A server
 /// that does not offer a scope is not asked for it.
-pub const APP_SCOPES: [&str; 6] =
-	["mail:read", "mail:organize", "mail:send", "calendar:read", "calendar:write", "drive:read"];
+pub const APP_SCOPES: [&str; 7] =
+	["mail:read", "mail:organize", "mail:send", "calendar:read", "calendar:write", "drive:read", "drive:write"];
 /// The scope an Agenda write needs; without it the Agenda reads only.
 pub const CALENDAR_WRITE_SCOPE: &str = "calendar:write";
 /// The scope invitations need (the server sends them as mail).
@@ -525,7 +525,7 @@ pub mod tests {
 				json!({
 					"resource": format!("{ORIGIN}/app"),
 					"authorization_servers": [ORIGIN],
-					"scopes_supported": ["mail:read", "mail:organize", "mail:send", "calendar:read", "calendar:write", "drive:read"],
+					"scopes_supported": ["mail:read", "mail:organize", "mail:send", "calendar:read", "calendar:write", "drive:read", "drive:write"],
 					"bearer_methods_supported": ["header"],
 				}),
 			))
@@ -625,7 +625,10 @@ pub mod tests {
 		assert_eq!(query["code_challenge_method"], "S256");
 		assert_eq!(query["code_challenge"], request.pkce.challenge);
 		assert_eq!(query["resource"], "https://kite.example/app");
-		assert_eq!(query["scope"], "mail:read mail:organize mail:send calendar:read calendar:write drive:read");
+		assert_eq!(
+			query["scope"],
+			"mail:read mail:organize mail:send calendar:read calendar:write drive:read drive:write"
+		);
 		assert_eq!(query["redirect_uri"], REDIRECT_URI);
 
 		let callback = format!("{REDIRECT_URI}?code=the-code&state={}&iss=https%3A%2F%2Fkite.example", request.state);

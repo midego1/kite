@@ -197,6 +197,8 @@ pub fn clear(db: &Connection) -> rusqlite::Result<()> {
 		"DELETE FROM drive_entry; DELETE FROM drive_listing; DELETE FROM drive_item; DELETE FROM drive_file;
 		 DELETE FROM drive_file_gone;",
 	)?;
+	// Uploads still to go are dropped too: they would go to a Drive this sign-in no longer has.
+	super::upload::clear(db)?;
 	db.execute("DELETE FROM sync_state WHERE name = ?1", params![USAGE_ROW])?;
 	Ok(())
 }

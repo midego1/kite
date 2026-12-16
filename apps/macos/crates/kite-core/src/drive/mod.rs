@@ -7,11 +7,14 @@
 //! - [`sort`]: the local sort by name, owner, date or size (the server sorts only by date).
 //! - [`download`]: a file's bytes into the account's cache folder, resumed with `Range`.
 
+pub mod api;
 pub mod download;
+pub mod edit;
 pub mod risk;
 pub mod sort;
 pub mod store;
 pub mod sync;
+pub mod upload;
 
 use chrono::DateTime;
 use serde_json::Value;

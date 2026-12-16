@@ -13,7 +13,16 @@
 //!   headers and the quote. The headers of the message answered (its Message-ID, References and Cc) are read from Kite
 //!   before the first save, since the cache does not keep them.
 //!
-//! Sending, the From choice, attachments and bounced addresses come with phase 4b.
+//! - **Sending** ([`sync`]): Send closes the composer and holds the message for the web's undo-send delay
+//!   ([`undo_send_seconds`]); Undo within it opens it again. Then the draft is saved and handed to `EmailSubmission/set`,
+//!   and a send goes out at most once: the draft is marked [`Sending::Out`] before the request leaves, a request that
+//!   never reached Kite is tried again, and one whose answer was lost is never repeated but checked (a send removes
+//!   the draft from Kite's Drafts) and, when that cannot be told, given back to the person to decide.
+//! - **From** is one of the addresses Kite lets this user send as from the draft's mailbox ([`Identity`], read with
+//!   `Identity/get`), and **bounced addresses** ([`Bounced`], the web's Settings → Bounced addresses) are marked in the
+//!   composer and confirmed once before sending, as on the web.
+//!
+//! Attachments come with phase 4c.
 
 pub mod editor;
 pub mod reply;
@@ -26,6 +35,99 @@ use serde::{Deserialize, Serialize};
 pub const NAME: &str = "compose";
 /// How long after the last change a draft is saved on Kite.
 pub const SAVE_AFTER_MS: i64 = 3_000;
+
+/// The undo-send delay when Kite does not say it (an older Kite): the web's default.
+pub const DEFAULT_UNDO_SEND_SECONDS: i64 = 5;
+
+/// Where a draft's send stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sending {
+	/// Not being sent: a draft being written.
+	#[default]
+	No,
+	/// Send was pressed; it leaves at `send_at`, and Undo can still take it back.
+	Waiting,
+	/// The send request is out (or was, when the app stopped): never asked for again.
+	Out,
+	/// The send request's answer was lost: whether it went out is checked, never by sending again.
+	Unknown,
+}
+
+impl Sending {
+	pub fn raw(self) -> i64 {
+		match self {
+			Sending::No => 0,
+			Sending::Waiting => 1,
+			Sending::Out => 2,
+			Sending::Unknown => 3,
+		}
+	}
+
+	pub fn from_raw(raw: i64) -> Sending {
+		match raw {
+			1 => Sending::Waiting,
+			2 => Sending::Out,
+			3 => Sending::Unknown,
+			_ => Sending::No,
+		}
+	}
+}
+
+/// An address this user may send as (JMAP `Identity`): one of a mailbox's own addresses or a connected account's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+	/// Kite's id, `<mailboxId>~<address>`.
+	pub id: String,
+	pub mailbox_id: String,
+	pub name: String,
+	pub email: String,
+}
+
+impl Identity {
+	/// As the From field shows it and a draft keeps it.
+	pub fn display(&self) -> String {
+		Address { name: self.name.clone(), email: self.email.clone() }.display()
+	}
+}
+
+/// An address on the user's bounced list (a hard bounce or a complaint), as Settings → Bounced addresses lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bounced {
+	pub address: String,
+	/// `bounce` or `complaint`.
+	pub reason: String,
+	/// The receiving server's words, if any.
+	pub detail: Option<String>,
+}
+
+impl Bounced {
+	/// The composer's note under the fields, in the web's words.
+	pub fn note(&self) -> String {
+		match self.reason.as_str() {
+			"complaint" => format!("{} marked earlier mail as spam.", self.address),
+			_ => format!("Mail to {} bounced before.", self.address),
+		}
+	}
+}
+
+/// The listed recipients of a draft that the person has not confirmed yet (lowercase addresses).
+pub fn unconfirmed_bounced(draft: &Draft, bounced: &[Bounced]) -> Vec<String> {
+	let listed: std::collections::HashSet<String> =
+		bounced.iter().map(|entry| entry.address.to_lowercase()).collect();
+	let mut found = Vec::new();
+	for list in [&draft.to, &draft.cc, &draft.bcc] {
+		for address in parse_list(list).0 {
+			let address = address.email.to_lowercase();
+			if listed.contains(&address)
+				&& !draft.confirmed.iter().any(|confirmed| confirmed.eq_ignore_ascii_case(&address))
+				&& !found.contains(&address)
+			{
+				found.push(address);
+			}
+		}
+	}
+	found
+}
 
 /// What a draft started as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +200,12 @@ pub struct Draft {
 	pub updated_at: i64,
 	/// Why the last save on Kite failed, in plain words, while it does.
 	pub error: Option<String>,
+	/// Where its send stands.
+	pub sending: Sending,
+	/// When a waiting send leaves (milliseconds): Undo works until then.
+	pub send_at: Option<i64>,
+	/// Bounced recipients the person confirmed sending to anyway (`confirmedSuppressed`).
+	pub confirmed: Vec<String>,
 }
 
 impl Draft {
@@ -128,6 +236,11 @@ impl Draft {
 	/// Kite does not hold this version yet.
 	pub fn unsaved(&self) -> bool {
 		self.revision > self.saved_revision
+	}
+
+	/// The id of the identity it is sent as: the From address in the draft's mailbox (Kite's `<mailboxId>~<address>`).
+	pub fn identity_id(&self) -> String {
+		format!("{}~{}", self.mailbox_id, address_of(&self.from))
 	}
 
 	/// The JMAP id of the mailbox's Drafts.

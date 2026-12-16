@@ -247,11 +247,27 @@ impl DraftStore {
 		self.get(id)
 	}
 
+	/// A transaction that takes the write lock at once (`BEGIN IMMEDIATE`): the composer's writer and the sync task
+	/// each read and then write the same row, and a deferred one would fail when the other wrote in between.
+	fn immediate(&self) -> Result<rusqlite::Transaction<'_>> {
+		rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+	}
+
+	/// Puts the mailbox's own address in place of a From Kite refused, if the draft still has that From (a change of
+	/// the person's is never overwritten). Counted as a change, so the draft is saved again.
+	pub fn set_from(&self, id: &str, was: &str, from: &str) -> Result<bool> {
+		let changed = self.conn.execute(
+			"UPDATE draft SET from_addr = ?3, revision = revision + 1 WHERE id = ?1 AND from_addr = ?2 AND discarded = 0",
+			params![id, was, from],
+		)?;
+		Ok(changed > 0)
+	}
+
 	/// Writes what a composer changed since `since` (the fields as it last had them written): a field it did not
 	/// change keeps what the row holds now, which the sync task may have filled in meanwhile (a reply all's Cc), so a
 	/// snapshot taken before that never writes the old value back. The read and the write are one transaction.
 	pub fn write_changes(&self, id: &str, since: &Fields, fields: &Fields, now_ms: i64) -> Result<Option<Draft>> {
-		let transaction = self.conn.unchecked_transaction()?;
+		let transaction = self.immediate()?;
 		let Some(current) = self.get(id)? else { return Ok(None) };
 		let written = self.write(id, &current.fields().with_changes(since, fields), now_ms)?;
 		transaction.commit()?;
@@ -288,7 +304,7 @@ impl DraftStore {
 	/// Deletes a draft here. One that was never saved on Kite (and replaces nothing) is gone at once; otherwise it is
 	/// kept, marked, until the sync task destroyed its copies. True when there is something to destroy on Kite.
 	pub fn discard(&self, id: &str, now_ms: i64) -> Result<bool> {
-		let transaction = self.conn.unchecked_transaction()?;
+		let transaction = self.immediate()?;
 		let on_kite: Option<bool> = transaction
 			.query_row(
 				"SELECT server_id IS NOT NULL OR replaces IS NOT NULL OR attempted = 1 OR tidy <> '[]' FROM draft
@@ -356,7 +372,7 @@ impl DraftStore {
 		cc: Option<(&str, &str)>,
 	) -> Result<bool> {
 		let refs = serde_json::to_string(references).unwrap_or_else(|_| "[]".into());
-		let transaction = self.conn.unchecked_transaction()?;
+		let transaction = self.immediate()?;
 		let current: Option<String> = transaction
 			.query_row("SELECT cc_addr FROM draft WHERE id = ?1", params![id], |row| row.get(0))
 			.optional()?;
@@ -376,7 +392,7 @@ impl DraftStore {
 	/// the same write, so no crash between the two loses them. The message the draft took over stays to be replaced
 	/// until a destroy of it went through ([`Self::tidied`]).
 	pub fn saved(&self, id: &str, revision: i64, server_id: &str, earlier: &[String]) -> Result<()> {
-		let transaction = self.conn.unchecked_transaction()?;
+		let transaction = self.immediate()?;
 		let mut tidy = self.tidy(id)?;
 		tidy.extend(earlier.iter().cloned());
 		tidy.retain(|copy| copy != server_id);
@@ -403,7 +419,7 @@ impl DraftStore {
 	/// A destroy of `asked` was answered: what Kite did not confirm gone (`left`) stays to be destroyed, the rest is
 	/// forgotten, and the message the draft took over with it once it is gone.
 	pub fn tidied(&self, id: &str, asked: &[String], left: &[String]) -> Result<()> {
-		let transaction = self.conn.unchecked_transaction()?;
+		let transaction = self.immediate()?;
 		let mut tidy = self.tidy(id)?;
 		tidy.retain(|copy| !asked.contains(copy) || left.contains(copy));
 		let replaces = self.replaces(id)?;
@@ -618,10 +634,13 @@ mod tests {
 		// A save asked for whose answer never came: Kite may hold it, so it is destroyed there too.
 		let asked = Draft::new("m1", "owner@example.com", 1);
 		store.insert(&asked, None).unwrap();
-		store.attempted(&asked.id).unwrap();
+		assert!(store.attempted(&asked.id).unwrap(), "a live draft is claimed");
 		assert!(store.discard(&asked.id, 2).unwrap());
 		assert!(store.discarded(&asked.id).unwrap().is_some());
 		store.forget(&asked.id).unwrap();
+
+		assert!(!store.attempted(&asked.id).unwrap(), "a deleted one never is: no create goes to Kite");
+		assert!(!store.attempted("dft_unknown").unwrap());
 
 		let saved = Draft::new("m1", "owner@example.com", 1);
 		store.insert(&saved, None).unwrap();
@@ -805,5 +824,38 @@ mod tests {
 			"opened again, not migrated twice"
 		);
 		std::fs::remove_dir_all(&directory).unwrap();
+	}
+
+	/// The composer took the filled-in Cc (its writer's baseline moved to it): the person changing the Cc back to the
+	/// one it opened with is a change, and the people they removed are gone from the row.
+	#[test]
+	fn a_filled_in_cc_changed_back_is_written() {
+		let store = DraftStore::memory().unwrap();
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		draft.cc = "ann@x.test".into();
+		draft.resolved = false;
+		store.insert(&draft, None).unwrap();
+		let opened = draft.fields();
+		assert!(store.resolve(&draft.id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test"))).unwrap());
+		// The composer shows it and writes it through: the row has it already, and the baseline is now that Cc.
+		let mut shown = opened.clone();
+		shown.cc = "ann@x.test, bo@x.test".into();
+		store.write_changes(&draft.id, &opened, &shown, 2).unwrap();
+		let mut undone = shown.clone();
+		undone.cc = "ann@x.test".into();
+		let written = store.write_changes(&draft.id, &shown, &undone, 3).unwrap().unwrap();
+		assert_eq!(written.cc, "ann@x.test");
+	}
+
+	/// A From Kite refused is replaced by the mailbox's own address only while the draft still has it.
+	#[test]
+	fn a_refused_from_is_replaced_only_while_it_is_the_drafts() {
+		let store = DraftStore::memory().unwrap();
+		let draft = Draft::new("m1", "Sales <sales@example.com>", 1);
+		store.insert(&draft, None).unwrap();
+		assert!(!store.set_from(&draft.id, "Other <other@example.com>", "owner@example.com").unwrap());
+		assert!(store.set_from(&draft.id, "Sales <sales@example.com>", "Owner <owner@example.com>").unwrap());
+		let now = store.get(&draft.id).unwrap().unwrap();
+		assert_eq!((now.from.as_str(), now.revision), ("Owner <owner@example.com>", 1));
 	}
 }

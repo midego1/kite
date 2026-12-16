@@ -838,6 +838,11 @@ impl Composer {
 			fields.html = html;
 			fields.text = text;
 		}
+		self.send_fields(fields);
+	}
+
+	/// Hands `fields` to the writer if they differ from the draft as last written.
+	fn send_fields(&mut self, fields: Fields) {
 		if self.draft.apply(&fields) && !self.writer_gone && self.writes.unbounded_send(Write::Fields(fields)).is_ok() {
 			// What the footer says waits for the writer's answer.
 			self.writing += 1;
@@ -900,9 +905,15 @@ impl Composer {
 		match message {
 			EditorMessage::Ready { html, text } => {
 				self.ready = true;
-				// The editor gives the HTML back as it holds it; that is no change of the person's.
-				self.draft.html = html;
-				self.draft.text = text;
+				// The editor gives the HTML back as it rebuilt it (from the web's allowlist). A draft still to be
+				// saved (an answer's quote, say) is saved as the editor holds it; for one Kite holds as it is, the
+				// rebuilt copy is no change of the person's.
+				if self.draft.unsaved() {
+					self.write_fields(Some((html, text)), cx);
+				} else {
+					self.draft.html = html;
+					self.draft.text = text;
+				}
 				cx.notify();
 			}
 			EditorMessage::Input { html, text } => {
@@ -960,10 +971,21 @@ impl Composer {
 			// composer opened with (the row took it on the same condition). The row has it already.
 			let opened = notice.get("opened").and_then(serde_json::Value::as_str).unwrap_or_default();
 			if self.cc.read(cx).text() == opened && self.draft.cc == opened {
-				self.draft.cc = cc.to_string();
 				let cc = cc.to_string();
 				self.cc.update(cx, |field, cx| field.set_text(&cc, cx));
 				self.show_copies = true;
+				// Written through (the row has it already): the writer's baseline moves to it, so changing the Cc back
+				// to the one it opened with is a change of the person's, and written.
+				self.write_fields(None, cx);
+			}
+		} else if let Some(from) = notice.get("from").and_then(serde_json::Value::as_str) {
+			// Kite refused the From a reply started with: the row took the mailbox's address while it still had that
+			// From, and so does the From choice unless the person chose another (written through for the same reason
+			// as the Cc).
+			let was = notice.get("was").and_then(serde_json::Value::as_str).unwrap_or_default();
+			if self.from == was && self.sending.is_none() {
+				self.from = from.to_string();
+				self.changed(cx);
 			}
 		}
 		cx.notify();
@@ -1015,6 +1037,16 @@ impl Composer {
 				Ok(offers) => {
 					this.update(cx, |composer, cx| {
 						composer.offers = offers;
+						// A From this user may not send as (a reply starts from the address the message answered
+						// was sent from): the mailbox's first identity instead.
+						if composer.sending.is_none()
+							&& let Some(from) = compose::allowed_from(
+								&composer.from,
+								&composer.draft.mailbox_id,
+								&composer.offers.identities,
+							) {
+							composer.set_from(from, cx);
+						}
 						cx.notify();
 					})
 					.ok();
@@ -1572,5 +1604,43 @@ mod tests {
 		line.clone().rebind(next);
 		line.send(changed("c"));
 		assert_eq!(engine.try_iter().collect::<Vec<_>>(), [changed("b"), changed("c")]);
+	}
+
+	/// A reply all's Cc filled in by the sync task: a body change queued before the composer took it keeps it, and
+	/// once the composer took it (written through), changing the Cc back to the one it opened with removes the people
+	/// added, in the row too.
+	#[test]
+	fn a_filled_in_cc_is_kept_by_older_changes_and_can_be_undone() {
+		let directory = std::env::temp_dir().join(format!("kite-composer-row-{}", compose::new_draft_id()));
+		std::fs::create_dir_all(&directory).unwrap();
+		let path = directory.join("drafts.sqlite");
+		let (sender, _engine) = channel();
+		let mut draft = Draft::new("m1", "owner@example.com", 1);
+		let id = draft.id.clone();
+		draft.cc = "ann@x.test".into();
+		draft.resolved = false;
+		let mut row = Row {
+			store: DraftStore::open(&path).unwrap(),
+			line: Line::new(sender),
+			id: id.clone(),
+			unopened: None,
+			since: Fields::default(),
+			unwritten: None,
+		};
+		assert!(row.apply(Write::Open(Box::new(draft.clone()), false)).is_none());
+		let sync = DraftStore::open(&path).unwrap();
+		assert!(sync.resolve(&id, None, &[], Some(("ann@x.test, bo@x.test", "ann@x.test"))).unwrap());
+		let mut typed = draft.fields();
+		typed.text = "Yes".into();
+		assert!(matches!(row.apply(Write::Fields(typed.clone())), Some(Written::Fields(_))));
+		assert_eq!(sync.get(&id).unwrap().unwrap().cc, "ann@x.test, bo@x.test", "kept by the older change");
+		let mut shown = typed.clone();
+		shown.cc = "ann@x.test, bo@x.test".into();
+		row.apply(Write::Fields(shown.clone()));
+		let mut undone = shown;
+		undone.cc = "ann@x.test".into();
+		row.apply(Write::Fields(undone));
+		assert_eq!(sync.get(&id).unwrap().unwrap().cc, "ann@x.test", "the people removed are gone");
+		std::fs::remove_dir_all(&directory).ok();
 	}
 }

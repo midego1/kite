@@ -9,6 +9,7 @@ import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
 import { attachmentObjectKey, sanitizeFilename } from "./attachment-name-utils";
+import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE } from "./attachment-limits-utils";
 import {
 	ATTACHMENT_ROW_COLUMNS,
 	deleteUnreferencedObjects,
@@ -34,9 +35,7 @@ import type { AttachmentContent, AttachmentMetadata, StoredAttachment } from "./
 
 const log = createLogger("attachments");
 
-export const MAX_ATTACHMENT_SIZE = 25_000_000;
-export const MAX_TOTAL_ATTACHMENT_SIZE = 25_000_000;
-export const MAX_ATTACHMENT_COUNT = 10;
+export { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE };
 
 export function validateAttachments(attachments: AttachmentContent[]): void {
 	if (attachments.length > MAX_ATTACHMENT_COUNT) {

@@ -238,6 +238,50 @@ test("the copy of a message the mailbox sent itself joins the sent message's thr
 	assert.notEqual(forged.thread_id, "self-1@example.com");
 });
 
+test("a draft's or template's Message-ID is not Kite's own send: copies join no thread and synced mail is kept", async (t) => {
+	const f = await setup(t);
+	// An app gives its drafts a Message-ID of its own, and a draft row is outbound like a sent one.
+	f.database.db.exec(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, provider_message_id, from_addr, to_addr, status, thread_id, created_at) VALUES
+			('draft-1', 'owner', 'mailbox-a', 'outbound', '<draft-1@example.com>', 'Owner <a@example.com>', 'alias@example.com', 'draft', 'draft-1@example.com', 1),
+			('template-1', 'owner', 'mailbox-a', 'outbound', '<template-1@example.com>', 'Owner <a@example.com>', 'alias@example.com', 'template', 'template-1@example.com', 1);
+		INSERT INTO external_accounts (id, user_id, mailbox_id, label, address, preset, imap_host, imap_port, imap_security, username, created_at, updated_at)
+			VALUES ('account-1', 'owner', 'mailbox-a', 'Elsewhere', 'me@elsewhere.test', 'other', 'imap.elsewhere.test', 993, 'tls', 'me@elsewhere.test', 1, 1);
+	`);
+	for (const id of ["draft-1@example.com", "template-1@example.com"]) {
+		const copy = await deliver(f, { from: "Owner <a@example.com>", to: "alias@example.com", id });
+		assert.notEqual(copy.thread_id, id, "received mail never seeds into a draft's thread");
+	}
+	// Synced mail with a draft's or template's Message-ID is stored, where a sent message's copy would be dropped.
+	f.database.db.exec(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, provider_message_id, from_addr, to_addr, status, created_at)
+			VALUES ('sent-1', 'owner', 'mailbox-a', 'outbound', '<sent-1@example.com>', 'Owner <a@example.com>', 'b@elsewhere.test', 'sent', 1);
+	`);
+	const synced = async (id) => {
+		const raw = encoder.encode(mail({ from: "Owner <me@elsewhere.test>", to: "b@elsewhere.test", id }));
+		const rawR2Key = `external/account-1/1/${(counter += 1)}.eml`;
+		await f.env.BUCKET.put(rawR2Key, raw);
+		return deliverInboundMessage(f.env, {
+			target: { mailboxId: "mailbox-a", userId: "owner" },
+			from: "me@elsewhere.test",
+			to: "b@elsewhere.test",
+			rawR2Key,
+			raw: raw.buffer,
+			deliveredAddress: "me@elsewhere.test",
+			headers: {},
+			authenticationResults: null,
+			external: { accountId: "account-1", read: true, starred: false },
+		});
+	};
+	assert.equal((await synced("draft-1@example.com")).delivered, true);
+	assert.equal((await synced("template-1@example.com")).delivered, true);
+	assert.deepEqual(await synced("sent-1@example.com"), {
+		delivered: false,
+		reason: "duplicate",
+		duplicateOf: "sent-1",
+	});
+});
+
 test("received mail never seeds into a thread its Message-ID already keys", async (t) => {
 	const f = await setup(t);
 	const root = await conversation(f);

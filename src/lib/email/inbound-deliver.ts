@@ -1,4 +1,4 @@
-import { and, eq, inArray, like, or, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages, users } from "@/db/schema";
 import { messageExternalAccounts } from "@/db/schema/external-accounts";
@@ -21,7 +21,7 @@ import { exceedsOneTimeCodeRawLength, extractOneTimeCode } from "@/lib/email/one
 import { getLatestEmailContent, htmlToReadableText } from "@/lib/email/reply-content-utils";
 import { resolveThreadId } from "@/lib/email/threading";
 import { normalizeMessageId } from "@/lib/email/thread-lookup";
-import { redeliveryOf } from "@/lib/email/redelivery";
+import { duplicateOf, redeliveryOf } from "@/lib/email/redelivery";
 import { senderDmarc } from "@/lib/email/thread-join-utils";
 import { analyzeSpam } from "@/lib/spam/engine";
 import { configuredSpamIntelligenceProvider } from "@/lib/spam/providers/abuse-ch-key";
@@ -146,39 +146,6 @@ export async function storedFromRaw(env: CloudflareEnv, mailboxId: string, rawR2
 		.where(and(eq(messages.mailboxId, mailboxId), eq(messages.rawR2Key, rawR2Key)))
 		.limit(1);
 	return stored?.id ?? null;
-}
-
-/**
- * The message of this mailbox a synced message duplicates, or null (spec §6.4): the same Message-ID (whichever
- * spelling, with or without angle brackets, its row stored) on a row that came from the same account (a rebuilt
- * INBOX, a message moved back into it), an import (`imports/…`, mail the users brought in themselves) or Kite's own
- * sending. Mail that reached the mailbox any other way is not compared: anyone can send the Kite address a copy with
- * a Message-ID they made up, and that copy must not hide the real message.
- */
-async function duplicateOf(
-	env: CloudflareEnv,
-	mailboxId: string,
-	accountId: string,
-	messageId: string | null,
-): Promise<string | null> {
-	const normalized = normalizeMessageId(messageId);
-	if (!normalized) return null;
-	const [found] = await getDb(env)
-		.select({ id: messages.id })
-		.from(messages)
-		.where(
-			and(
-				eq(messages.mailboxId, mailboxId),
-				inArray(messages.providerMessageId, [normalized, `<${normalized}>`]),
-				or(
-					sql`${messageExternalAccounts}.${sql.identifier("external_account_id")} = ${accountId}`,
-					like(messages.rawR2Key, "imports/%"),
-					eq(messages.direction, "outbound"),
-				),
-			),
-		)
-		.limit(1);
-	return found?.id ?? null;
 }
 
 /**

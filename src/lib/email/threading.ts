@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, or, sql, type Column } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, or, sql, type Column } from "drizzle-orm";
 import type { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
@@ -6,6 +6,7 @@ import type { ResolveThreadInput } from "@/lib/email/threading-types";
 import { normalizeMessageId, selectThreadLookupIds } from "@/lib/email/thread-lookup";
 import { isThreadParticipant } from "@/lib/email/thread-join-utils";
 import { normalizeEmailAddress } from "@/lib/email/address";
+import { PRIVATE_STATUSES } from "@/lib/messages/draft-privacy-utils";
 
 export { normalizeMessageId } from "@/lib/email/thread-lookup";
 
@@ -144,7 +145,8 @@ async function senderTakesPart(
 /**
  * Whether received mail whose Message-ID keys a thread is the copy of a message this mailbox sent itself: an outbound
  * row of the mailbox carries that Message-ID and keys that thread with it, its From is the same address, and DMARC did
- * not fail. A send to the mailbox's own address or alias comes back this way and belongs with the sent message.
+ * not fail. A send to the mailbox's own address or alias comes back this way and belongs with the sent message. A
+ * draft or template does not count: it was never sent, and its Message-ID is whatever the client gave it.
  */
 async function isOwnSentCopy(
 	db: Db,
@@ -161,6 +163,7 @@ async function isOwnSentCopy(
 			and(
 				eq(messages.mailboxId, mailboxId),
 				eq(messages.direction, "outbound"),
+				notInArray(messages.status, [...PRIVATE_STATUSES]),
 				eq(messages.threadId, messageId),
 				inArray(messages.providerMessageId, [messageId, `<${messageId}>`]),
 			),

@@ -174,14 +174,9 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 					connectedAccounts: jmapSendsAsConnected(ctx.auth),
 				}),
 			);
-			try {
-				await trackWrite(ctx, () => deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key));
-			} catch (error) {
-				// Sending is irreversible, so cleanup failure must not invite a retry
-				// that could deliver the same message twice.
-				console.error(`Failed to clean up submitted draft ${draft.id}`, error);
-			}
-			destroyedEmails.push(draft.id);
+			// Only a draft whose row is gone is reported destroyed (RFC 8621 §7.5's implicit Email/set); a cleanup that
+			// failed, or failed after the row (its objects), is only logged.
+			if (await removeSubmittedDraft(ctx, draft)) destroyedEmails.push(draft.id);
 			ctx.createdIds[creationId] = result.messageId;
 			created[creationId] = {
 				id: result.messageId,
@@ -240,3 +235,25 @@ export const emailSubmissionQuery: JmapMethodHandler = async (ctx) => ({
 export const emailSubmissionChanges: JmapMethodHandler = async () => ({ type: "cannotCalculateChanges" });
 
 export { JmapError };
+
+/**
+ * Deletes a sent draft with its objects; true once its row is gone. Sending is irreversible, so a failed cleanup must
+ * not invite a retry that could deliver the same message twice: it is logged, never thrown.
+ */
+async function removeSubmittedDraft(
+	ctx: JmapContext,
+	draft: { id: string; rawR2Key: string | null },
+): Promise<boolean> {
+	try {
+		await trackWrite(ctx, () => deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key));
+		return true;
+	} catch (error) {
+		console.error(`Failed to clean up submitted draft ${draft.id}`, error);
+		try {
+			const [left] = await ctx.db.select({ id: messages.id }).from(messages).where(eq(messages.id, draft.id)).limit(1);
+			return !left;
+		} catch {
+			return false;
+		}
+	}
+}

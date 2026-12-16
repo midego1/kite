@@ -136,9 +136,13 @@ export function snoozePatch(
 	if (typeof value !== "string" || !UTC_DATE.test(value))
 		return { error: "kite:snoozedUntil must be a UTCDate or null" };
 	const date = new Date(value);
-	if (Number.isNaN(date.getTime())) return { error: "kite:snoozedUntil must be a UTCDate or null" };
+	// `Date` rolls an impossible day or time over (February 30 becomes March 2), so the parsed time must read back as
+	// the one given.
+	if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19) !== value.slice(0, 19))
+		return { error: "kite:snoozedUntil must be a UTCDate or null" };
 	if (date <= now) return { error: "Choose a future snooze time" };
-	// As in the web: only mail in the Inbox is snoozed; waking it works wherever it is.
-	if (row.status !== "received") return { error: "Only mail in the Inbox can be snoozed" };
+	// As in the web: only received mail (the Inbox or one of the mailbox's folders) is snoozed; waking it works
+	// wherever it is.
+	if (row.status !== "received") return { error: "Only mail in the Inbox or one of its folders can be snoozed" };
 	return { set: true, value: date };
 }

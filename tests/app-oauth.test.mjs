@@ -794,6 +794,56 @@ test("JMAP: mail:organize moves and flags mail, and an app that writes drafts ma
 	assert.equal(database.db.prepare("SELECT status FROM messages WHERE id = 'message-1'").get().status, "received");
 });
 
+test("JMAP: a submitted draft is reported destroyed only once its row is gone", async (t) => {
+	const { env, database } = await fixture(t);
+	const { tokens } = await signedIn(env, { scopes: ["mail:read", "mail:send"] });
+	database.db.exec("UPDATE domains SET sending_provider = 'cloudflare', sending_enabled = 1 WHERE id = 'domain-1'");
+	env.EMAIL = { send: async () => ({ messageId: "<sent@example.com>" }) };
+	env.OUTBOUND_QUEUE = { send: async () => {} };
+	const draft = (id) =>
+		database.db.exec(
+			`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, created_at) VALUES ('${id}', 'user-1', 'mailbox-1', 'outbound', 'owner@example.com', 'sam@sender.test', 'Draft', 'draft', 1)`,
+		);
+	const submit = async (id) =>
+		(
+			await (
+				await jmap(env, tokens.access_token, [
+					["EmailSubmission/set", { create: { s: { emailId: id, identityId: "mailbox-1~owner@example.com" } } }, "0"],
+				])
+			).json()
+		).methodResponses;
+	const quiet = t.mock.method(console, "error", () => {});
+
+	// The row could not be deleted: the send stands, and nothing tells the client the draft is gone.
+	draft("draft-kept");
+	const prepare = database.prepare.bind(database);
+	database.prepare = (sql) => {
+		if (/^delete from "messages"/i.test(sql)) throw new Error("disk I/O error");
+		return prepare(sql);
+	};
+	const kept = await submit("draft-kept");
+	database.prepare = prepare;
+	assert.ok(kept[0][1].created?.s, JSON.stringify(kept));
+	assert.deepEqual(
+		kept.map(([name]) => name),
+		["EmailSubmission/set"],
+	);
+	assert.ok(database.db.prepare("SELECT id FROM messages WHERE id = 'draft-kept'").get());
+
+	// The row went and only its objects failed: the draft is gone, and the client is told.
+	draft("draft-gone");
+	const remove = env.BUCKET.delete;
+	env.BUCKET.delete = async () => {
+		throw new Error("bucket unavailable");
+	};
+	const gone = await submit("draft-gone");
+	env.BUCKET.delete = remove;
+	assert.ok(gone[0][1].created?.s, JSON.stringify(gone));
+	assert.deepEqual(gone[1]?.[1]?.destroyed, ["draft-gone"]);
+	assert.equal(database.db.prepare("SELECT id FROM messages WHERE id = 'draft-gone'").get(), undefined);
+	assert.ok(quiet.mock.callCount() >= 2, "both failed cleanups are logged");
+});
+
 test("the JMAP scope rules: keys are never refused, apps only within their scopes and never into module methods", () => {
 	const key = {};
 	const reader = { app: { scopes: ["mail:read"] } };

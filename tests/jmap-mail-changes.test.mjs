@@ -856,7 +856,7 @@ test("getters answer the state read before their data, one per request: mail lan
 });
 
 test("a set method's newState covers its own writes only, never a delivery landing among them", async (t) => {
-	const { database, call, insert, owner, state } = await fixture(t);
+	const { database, call, insert, run, owner, state } = await fixture(t);
 	const mine = insert({ id: "m-mine" });
 	const start = await state(owner);
 
@@ -898,6 +898,58 @@ test("a set method's newState covers its own writes only, never a delivery landi
 		["m-during-folder"],
 		"Mailbox/set stops before the delivery too",
 	);
+
+	// Another device changes one of the emails a folder removal moves, between its two writes: that change is not the
+	// call's own, so the client still hears of it.
+	const folder3 = (await call(owner, "Mailbox/set", { create: { f: { parentId: "mbx-own", name: "Moving" } } })).created
+		.f.id;
+	await call(owner, "Email/set", { update: { [mine]: { mailboxIds: { [folder3]: true } } } });
+	const elsewhere = before(database, /^delete from "folders"/i, () =>
+		run("UPDATE messages SET starred = 1 - starred WHERE id = ?", mine),
+	);
+	const raced3 = await call(owner, "Mailbox/set", { destroy: [folder3], onDestroyRemoveEmails: true });
+	assert.equal(elsewhere(), true);
+	assert.deepEqual(raced3.destroyed, [folder3]);
+	assert.deepEqual(
+		(await call(owner, "Email/changes", { sinceState: raced3.newState })).updated,
+		[mine],
+		"the flag changed elsewhere is reported",
+	);
+});
+
+test("a set method's write stands when reading the log's end fails; it is only left for /changes to report", async (t) => {
+	const { database, call, owner, state } = await fixture(t);
+	const quiet = t.mock.method(console, "error", () => {});
+	/** Fails the `nth` read of the log's end from now on, once. */
+	const failRead = (nth) => {
+		const prepare = database.prepare.bind(database);
+		let seen = 0;
+		database.prepare = (sql) => {
+			if (/^SELECT coalesce\(max\(seq\), 0\) AS seq FROM mail_changes$/.test(sql) && ++seen === nth) {
+				database.prepare = prepare;
+				throw new Error("D1_ERROR: network connection lost");
+			}
+			return prepare(sql);
+		};
+		return () => {
+			database.prepare = prepare;
+			return seen >= nth;
+		};
+	};
+	for (const nth of [1, 2]) {
+		const start = await state(owner);
+		const restore = failRead(nth);
+		const created = await call(owner, "Mailbox/set", { create: { f: { parentId: "mbx-own", name: `Bills ${nth}` } } });
+		assert.equal(restore(), true);
+		assert.ok(
+			created.created?.f,
+			`the folder is created when read ${nth} fails: ${JSON.stringify(created.notCreated)}`,
+		);
+		assert.equal(created.newState, start, "its row is not claimed");
+		const changes = await call(owner, "Mailbox/changes", { sinceState: created.newState });
+		assert.ok(changes.created.includes(created.created.f.id), "so /changes reports it");
+	}
+	assert.equal(quiet.mock.callCount(), 2);
 });
 
 test("a state the server did not give out is refused, as is one from before access was given again", async (t) => {

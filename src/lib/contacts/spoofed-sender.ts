@@ -1,7 +1,7 @@
 import { getDb } from "@/db";
 import { parseEmailAddressParts } from "@/lib/email/address";
 import { findSpoofedContact } from "@/lib/agent/auto-read/facts-utils";
-import { loadImpersonableContacts, loadTrustedContacts } from "@/lib/agent/auto-read/trusted-contacts";
+import { contactsFor, loadImpersonableContacts, loadTrustedContacts } from "@/lib/agent/auto-read/trusted-contacts";
 
 /**
  * A trusted contact (manually saved, or someone the owner has sent mail to) whose display name
@@ -36,17 +36,19 @@ export async function findSpoofedSenderContacts(
 ): Promise<Map<string, string | null>> {
 	const senders = [...new Set(fromAddrs)].map((fromAddr) => ({ fromAddr, ...parseEmailAddressParts(fromAddr) }));
 	const named = senders.filter((sender) => sender.name);
-	const contacts = named.length
+	const loaded = named.length
 		? await loadImpersonableContacts(
 				env,
 				userId,
 				named.map((sender) => sender.name ?? ""),
 			)
-		: [];
+		: { byAddress: [], named: [] };
 	return new Map(
 		senders.map((sender) => [
 			sender.fromAddr,
-			sender.name ? findSpoofedContact(sender.address.trim().toLowerCase(), sender.name, contacts) : null,
+			sender.name
+				? findSpoofedContact(sender.address.trim().toLowerCase(), sender.name, contactsFor(loaded, sender.name))
+				: null,
 		]),
 	);
 }

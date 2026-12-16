@@ -243,6 +243,24 @@ test("kite:snoozedUntil: set and cleared with mail:organize and full access, val
 		status: "received",
 		snoozed_until: Math.floor(until.getTime() / 1000),
 	});
+	// A folder of the mailbox holds received mail too, which the web snoozes: so may a move into one with a snooze.
+	database.db
+		.prepare(
+			"INSERT INTO folders (id, user_id, mailbox_id, name, created_at) VALUES ('fld-team', 'owner', 'mbx-team', 'Projects', 1)",
+		)
+		.run();
+	const filed = await call(member, "Email/set", {
+		update: { [other]: { mailboxIds: { "mbx-team~f~fld-team": true }, "kite:snoozedUntil": until.toISOString() } },
+	});
+	assert.deepEqual(Object.keys(filed.updated), [other]);
+	assert.deepEqual(
+		database.db.prepare("SELECT status, folder_id, snoozed_until FROM messages WHERE id = ?").get(other),
+		{
+			status: "received",
+			folder_id: "fld-team",
+			snoozed_until: Math.floor(until.getTime() / 1000),
+		},
+	);
 
 	// Access: an app that may only read, and a read-only member of the mailbox, are refused.
 	const reader = await call(app("member", ["mail:read"]), "Email/set", {
@@ -318,6 +336,10 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 		contact.run("c-jose", "jose@contacts.test", "JOSÉ RUIZ", "manual");
 		contact.run("c-tab", "tab@contacts.test", "Ada\tLovelace", "outbound");
 		contact.run("c-boss", "boss@corp.test", "The Boss", "manual");
+		// Two more share a name, and another sender uses the higher one's address as its name: reading both in one
+		// request must not move that contact ahead for the sender using the name.
+		contact.run("c-ab-boss", "a.boss@corp.test", "Big Boss", "manual");
+		contact.run("c-zy-boss", "b.boss@corp.test", "Big Boss", "manual");
 		contact.run("c-inbound", "seen@contacts.test", "Seen Once", "inbound");
 	})();
 	const senders = [
@@ -327,6 +349,8 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 		"Ada Lovelace <evil4@bad.test>",
 		"Ｐｅｒｓｏｎ 0042 <evil5@bad.test>",
 		"boss@corp.test <evil6@bad.test>",
+		"Big Boss <evil8@bad.test>",
+		"b.boss@corp.test <evil9@bad.test>",
 		"Person 0042 <person0042@contacts.test>",
 		"Seen Once <evil7@bad.test>",
 		...Array.from({ length: 120 }, (_, i) => `Stranger ${i} <s${i}@bad.test>`),
@@ -363,7 +387,7 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 		read += database.db.prepare(sql).all(...params).length;
 	}
 	assert.ok(statements.length <= 9, `${statements.length} contact statements for 500 messages`);
-	assert.ok(read <= 30, `${read} contact rows read for 500 messages over 3,005 contacts`);
+	assert.ok(read <= 30, `${read} contact rows read for 500 messages over 3,007 contacts`);
 
 	const expected = {
 		"Maya Lee <evil@bad.test>": "maya.a@contacts.test",
@@ -372,6 +396,8 @@ test("kite:authWarning's display-name check names the web reader's contact and r
 		"Ada Lovelace <evil4@bad.test>": "tab@contacts.test",
 		"Ｐｅｒｓｏｎ 0042 <evil5@bad.test>": "person0042@contacts.test",
 		"boss@corp.test <evil6@bad.test>": "boss@corp.test",
+		"Big Boss <evil8@bad.test>": "a.boss@corp.test",
+		"b.boss@corp.test <evil9@bad.test>": "b.boss@corp.test",
 	};
 	for (const [index, id] of ids.entries()) {
 		const from = senders[index % senders.length];

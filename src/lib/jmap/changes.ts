@@ -147,13 +147,14 @@ function missingLog(error: unknown): boolean {
 	return /no such table: mail_changes/i.test(String(error));
 }
 
+/** The log's end, or null before migration 0120 or when the read fails: a write is then left untracked. */
 async function logEnd(ctx: JmapContext): Promise<number | null> {
 	try {
 		const row = await ctx.env.DB.prepare(LOG_END).first<{ seq: number }>();
 		return Number(row?.seq ?? 0);
 	} catch (error) {
-		if (missingLog(error)) return null;
-		throw error;
+		if (!missingLog(error)) console.error("jmap.write_tracking_failed", error);
+		return null;
 	}
 }
 
@@ -164,38 +165,43 @@ function recordWrites(ctx: JmapContext, after: number | null, upTo: number | nul
 /**
  * Runs one write of a set method and records the log rows it may have written (`ctx.writes`): those after the log's
  * end before it, up to its end after it. A row another actor wrote in that window is told apart by its object
- * (`ownWritesEnd`); a write of one statement uses `trackStatement`, which leaves no window at all.
+ * (`ownWritesEnd`); a write of one statement uses `trackStatement`, which leaves no window at all. The bookkeeping
+ * never changes the write's outcome: when a read of the log's end fails, the write runs (or its result stands)
+ * untracked, so newState stays before its rows and /changes reports them again.
  */
 export async function trackWrite<T>(ctx: JmapContext, write: () => Promise<T>): Promise<T> {
 	const after = await logEnd(ctx);
 	try {
 		return await write();
 	} finally {
-		recordWrites(ctx, after, after === null ? null : await logEnd(ctx));
+		if (after !== null) recordWrites(ctx, after, await logEnd(ctx));
 	}
 }
 
 /**
  * One statement of a set method, run in a batch (one transaction) between two reads of the log's end, so the rows
- * between them are exactly the ones it wrote. Before migration 0120 the statement runs alone.
+ * between them are exactly the ones it wrote; answers the statement's rows (its `RETURNING`, if any). Before
+ * migration 0120 the statement runs alone.
  */
-export async function trackStatement(
+export async function trackStatement<T = Record<string, unknown>>(
 	ctx: JmapContext,
 	statement: { toSQL(): { sql: string; params: unknown[] } },
-): Promise<void> {
+): Promise<T[]> {
 	const { sql: text, params } = statement.toSQL();
 	try {
-		const [before, , after] = await ctx.env.DB.batch<{ seq: number }>([
+		const [before, written, after] = await ctx.env.DB.batch<{ seq: number }>([
 			ctx.env.DB.prepare(LOG_END),
 			ctx.env.DB.prepare(text).bind(...params),
 			ctx.env.DB.prepare(LOG_END),
 		]);
 		recordWrites(ctx, Number(before.results[0]?.seq ?? 0), Number(after.results[0]?.seq ?? 0));
+		return (written.results ?? []) as unknown as T[];
 	} catch (error) {
 		if (!missingLog(error)) throw error;
-		await ctx.env.DB.prepare(text)
+		const { results } = await ctx.env.DB.prepare(text)
 			.bind(...params)
-			.run();
+			.all<T>();
+		return results ?? [];
 	}
 }
 

@@ -113,7 +113,7 @@ test("kite:attachmentRisk lists the attachments the web warns about first, with 
 	);
 });
 
-test("kite:snoozedUntil: a future UTCDate for Inbox mail, null to wake any received mail, nothing else", () => {
+test("kite:snoozedUntil: a future UTCDate for received mail, null to wake any received mail, nothing else", () => {
 	const now = new Date("2026-12-16T10:00:00Z");
 	const inbox = { direction: "inbound", status: "received" };
 	assert.deepEqual(utils.snoozePatch({ keywords: {} }, inbox, now), { set: false });
@@ -126,7 +126,19 @@ test("kite:snoozedUntil: a future UTCDate for Inbox mail, null to wake any recei
 		set: true,
 		value: null,
 	});
-	for (const value of ["2026-12-17T08:00:00+01:00", "tomorrow", 1_800_000_000, "2026-13-45T99:00:00Z"])
+	// Mail in one of the mailbox's folders is received too, and the web snoozes it.
+	assert.equal(utils.snoozePatch({ "kite:snoozedUntil": "2026-12-17T08:00:00Z" }, inbox, now).set, true);
+	// Days and times `Date` would roll over (February 30, 24:00, 08:60) are refused, not moved.
+	for (const value of [
+		"2026-12-17T08:00:00+01:00",
+		"tomorrow",
+		1_800_000_000,
+		"2026-13-45T99:00:00Z",
+		"2027-02-30T08:00:00Z",
+		"2027-04-31T08:00:00Z",
+		"2027-01-01T24:00:00Z",
+		"2027-01-01T08:60:00Z",
+	])
 		assert.deepEqual(
 			utils.snoozePatch({ "kite:snoozedUntil": value }, inbox, now),
 			{ error: "kite:snoozedUntil must be a UTCDate or null" },
@@ -137,7 +149,7 @@ test("kite:snoozedUntil: a future UTCDate for Inbox mail, null to wake any recei
 	});
 	assert.deepEqual(
 		utils.snoozePatch({ "kite:snoozedUntil": "2026-12-17T08:00:00Z" }, { ...inbox, status: "archived" }, now),
-		{ error: "Only mail in the Inbox can be snoozed" },
+		{ error: "Only mail in the Inbox or one of its folders can be snoozed" },
 	);
 	assert.deepEqual(utils.snoozePatch({ "kite:snoozedUntil": null }, { direction: "outbound", status: "sent" }, now), {
 		error: "Only received mail can be snoozed",

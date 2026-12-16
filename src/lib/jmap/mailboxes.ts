@@ -277,9 +277,7 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 	}
 
 	for (const id of (args.destroy ?? []) as string[]) {
-		const failure = await trackWrite(ctx, () =>
-			destroyFolder(ctx, accessible, id, !!args.onDestroyRemoveEmails, written),
-		);
+		const failure = await destroyFolder(ctx, accessible, id, !!args.onDestroyRemoveEmails, written);
 		if (failure) notDestroyed[id] = failure;
 		else {
 			destroyed.push(id);
@@ -380,11 +378,12 @@ async function destroyFolder(
 	if (!target.folderId || target.mailbox.permission !== "full_access") return { type: "forbidden" };
 	const inFolder = and(eq(messages.folderId, target.folderId), eq(messages.mailboxId, target.mailbox.id));
 	if (removeEmails) {
-		const moved = await ctx.db
-			.update(messages)
-			.set({ status: "trash", folderId: null })
-			.where(inFolder)
-			.returning({ id: messages.id });
+		// One statement each, between two reads of the log (`trackStatement`): another device's change to one of these
+		// emails meanwhile is never counted as this call's own.
+		const moved = await trackStatement<{ id: string }>(
+			ctx,
+			ctx.db.update(messages).set({ status: "trash", folderId: null }).where(inFolder).returning({ id: messages.id }),
+		);
 		written.push(...moved.map((row) => `email:${row.id}`));
 	} else {
 		const [inUse] = await ctx.db
@@ -396,6 +395,9 @@ async function destroyFolder(
 		const snoozed = await ctx.db.select({ id: messages.id }).from(messages).where(inFolder);
 		written.push(...snoozed.map((row) => `email:${row.id}`));
 	}
-	await ctx.db.delete(folders).where(and(eq(folders.id, target.folderId), eq(folders.mailboxId, target.mailbox.id)));
+	await trackStatement(
+		ctx,
+		ctx.db.delete(folders).where(and(eq(folders.id, target.folderId), eq(folders.mailboxId, target.mailbox.id))),
+	);
 	return null;
 }

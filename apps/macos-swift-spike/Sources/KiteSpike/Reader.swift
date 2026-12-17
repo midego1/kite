@@ -42,8 +42,11 @@ final class WebViewPool: NSObject, WKNavigationDelegate {
 	/// Loads a conversation; `span` started when it was selected and ends when WebKit has loaded the document (nil
 	/// when the open conversation is drawn again because its bodies arrived: nothing is measured then).
 	func load(_ html: String, span: Span?, detail: String) {
-		pendingSpan = span
-		pendingDetail = detail
+		// A redraw while an open is still being measured keeps that measurement (it then ends with the redraw).
+		if span != nil || pendingSpan == nil {
+			pendingSpan = span
+			pendingDetail = detail
+		}
 		pendingNavigation = reader.loadHTMLString(html, baseURL: nil)
 	}
 

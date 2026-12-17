@@ -176,7 +176,7 @@ public final class JMAPClient: Sendable {
 			throw JMAPError.protocolError("no methodResponses")
 		}
 		return try answers.map { answer in
-			guard let parts = answer.arrayValue, parts.count == 3, let name = parts[0].stringValueValue, let id = parts[2].stringValueValue else {
+			guard let parts = answer.arrayValue, parts.count == 3, let name = parts[0].stringValue, let id = parts[2].stringValue else {
 				throw JMAPError.protocolError("a malformed method response")
 			}
 			return JMAPAnswer(name: name, args: parts[1], id: id)

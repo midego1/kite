@@ -1,7 +1,8 @@
 //! The smoke run (`KITE_SMOKE=1`, CI's second layer, PLAN.md section 4.4), on the invented demo mailbox with its
 //! sync engine offline. After the first frame it checks, one step after the other:
 //!
-//! 1. `keys`: a key bound through the command registry runs its command (⇧⌘L flips the theme and back);
+//! 1. `keys`: a key bound through the command registry runs its command (⇧⌘L flips the theme and back), and
+//!    (macOS) the app delegate says the restorable state uses secure coding;
 //! 2. `rows`: the list shows the demo Inbox from the cache;
 //! 3. `open`: opening the newest conversation builds the reader from the cache and shows it read at once;
 //! 4. `webview` (macOS): its HTML is in the reader's WKWebView and WebKit finished loading it;
@@ -56,6 +57,11 @@ impl Smoke {
 		.detach();
 		cx.spawn_in(window, async move |shell, cx| {
 			let keys = cx.update(check_keys).unwrap_or_else(|error| Err(error.to_string()));
+			#[cfg(target_os = "macos")]
+			let keys = keys.and_then(|detail| match kite_mac::accessibility::secure_restorable_state() {
+				Some(true) => Ok(format!("{detail}; restorable state uses secure coding")),
+				answer => Err(format!("{detail}; the app delegate's secure restorable state answer was {answer:?}")),
+			});
 			push(&shell, cx, "keys", keys);
 			run_mail_steps(&shell, cx).await;
 			#[cfg(target_os = "macos")]

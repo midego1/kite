@@ -150,3 +150,25 @@ pub fn opt_into_secure_restorable_state() -> bool {
 		objc2::ffi::class_addMethod(class, selector, imp, types.as_ptr().cast::<c_char>()).as_bool()
 	}
 }
+
+/// What the app delegate answers to `-applicationSupportsSecureRestorableState:`; None when there is no delegate, it
+/// does not answer, or this is not the main thread.
+pub fn secure_restorable_state() -> Option<bool> {
+	if !crate::on_main_thread() {
+		return None;
+	}
+	// SAFETY: AppKit getters on the main thread; the delegate is asked only when it answers the selector, which takes
+	// the application and returns a BOOL.
+	unsafe {
+		let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+		if app.is_null() {
+			return None;
+		}
+		let delegate: *mut AnyObject = msg_send![app, delegate];
+		if delegate.is_null() || !answers(delegate, sel!(applicationSupportsSecureRestorableState:)) {
+			return None;
+		}
+		let answer: Bool = msg_send![delegate, applicationSupportsSecureRestorableState: app];
+		Some(answer.as_bool())
+	}
+}

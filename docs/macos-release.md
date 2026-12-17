@@ -1,33 +1,45 @@
 # Releasing the Mac app
 
-How Kite for macOS is signed, notarised, shipped and updated, which secrets that takes, where each comes from, and the steps
-the owner of the Apple Developer account runs. The plan behind it is `docs/macos-app/PLAN.md`, section 5.2; the app
-itself is `apps/macos/README.md`.
+How Kite for macOS is signed, notarised, shipped and updated, which secrets that takes, where each comes from, and the
+steps the owner of the Apple Developer account runs. The plan behind it is `docs/macos-app/PLAN.md`, section 5.2; the
+app itself is `apps/macos/README.md`.
 
 No key, certificate or password is ever in this repository, in a log or in an artifact. They live as secrets of the
-GitHub environment `macos-release` and reach only the workflow steps that use them, as files in the runner's
-temporary folder that the job removes at its end.
+GitHub environments `macos-release` and `macos-beta` and reach only the workflow steps that use them, as files in the
+runner's temporary folder that the job removes at its end.
 
 ## What runs where
 
 - **Every pull request** (`.github/workflows/macos.yml`) builds `Kite.app`, signs it ad hoc with the hardened runtime
   (`apps/macos/scripts/bundle.sh`, which calls `scripts/sign.sh`), and makes the disk image as a dry run
   (`scripts/dmg.sh`): unsigned, mounted read-only, the app inside checked with `codesign`. No secret is used.
-- **A `macos-v*` tag, or a run by hand** (`.github/workflows/macos-release.yml`) runs in the environment
-  `macos-release`. It builds the app from scratch (no cache), signs it with the Developer ID certificate
+- **A `macos-v*` tag** (`.github/workflows/macos-release.yml`) runs in the environment `macos-release`, after your
+  approval. It builds the app from scratch (no cache), signs it with the Developer ID certificate
   (`scripts/sign.sh <identity>`), notarises and staples it (`scripts/notarize.sh dist/Kite.app`), then makes the disk
-  image, signs, notarises and staples that too. The disk image is kept as the run's artifact `kite-macos`. Before
-  anything is built the job checks that the commit is on `main` (`apps/macos/scripts/on-main.sh`, which fetches `main`
-  itself and compares full ref names, so a tag or branch named `origin/main` cannot stand in for it), whatever the
-  environment's rules say, so a tag put by mistake on a commit that `main` does not contain is refused.
-  That check only catches mistakes: the workflow and the script come from the tagged or dispatched commit, so a
+  image, signs, notarises and staples that too, and keeps it as the run's artifact `kite-macos`. Before anything is
+  built the job checks that the commit is on `main` (`apps/macos/scripts/on-main.sh`, which fetches `main` itself and
+  compares full ref names, so a tag or branch named `origin/main` cannot stand in for it), whatever the environment's
+  rules say, so a tag put by mistake on a commit that `main` does not contain is refused. It then publishes
+  the build as the Stable update (`scripts/publish-update.sh`, below) and keeps the version's section of
+  `apps/macos/CHANGELOG.md` (`scripts/release-notes.mjs`) as the artifact `kite-macos-notes`. A second job, which
+  holds no secret and checks out no code (only its `GITHUB_TOKEN` may write releases), makes the GitHub release "Kite
+  for macOS `<version>`" from those two artifacts. That release is never marked as the repository's latest, which
+  stays the web app's.
+- **A push to `main` that changes the Mac app** (`apps/macos/**` or the release workflow) runs the same build in the
+  environment `macos-beta` as a Beta (`KITE_CHANNEL=beta`) and publishes it as the Beta update only: no disk image,
+  no GitHub release. While one runs, the newest push after it waits and the ones in between are skipped. The job
+  itself refuses a Beta from anything but `refs/heads/main`, whatever the environment's rules say.
+- **A run by hand** (Actions → macOS release → Run workflow) is a `trial` by default: signed, notarised, the disk
+  image as the artifact, nothing published (`macos-release`, after your approval). Choose `beta` to publish a Beta
+  from `main` at once (`macos-beta`; refused on any other branch).
+- **These checks only catch mistakes.** The workflow and `on-main.sh` come from the tagged or dispatched commit, so a
   malicious commit can change or delete them. What keeps a release in the right hands is the tag ruleset and the
-  environment's required reviewers (step 1). A tag's build is then published as the Stable update
-  (`scripts/publish-update.sh`, below); a run by hand never publishes.
+  environments' required reviewers (step 1).
 - **Without the secrets** the release job's first step names the missing ones in a notice and the run's summary, and
   every other step is skipped. The run stays green, so `main` never shows a failure for secrets that are not set yet.
   Without the update secrets, or without the public key in the app's `Info.plist`, only the publishing step is
-  skipped, with a notice: the disk image is still the release.
+  skipped, with a notice: the disk image is still the release. Until you make the environments (step 1), GitHub
+  makes each one, empty and unprotected, the first time a run names it; that is harmless, because it holds no secret.
 
 ## Updates
 
@@ -46,22 +58,26 @@ time, and **Kite → Get Beta Updates** chooses the channel.
   the feed's signature covers them; a signed feed cannot link to notes elsewhere unless those are signed too. The
   feed also names the app it is for (`<sparkle:bundleIdentifier>net.midego.kite</sparkle:bundleIdentifier>`), which
   the app requires (`SURequireFeedBundleIdentifier`), so a feed signed with the same key for anything else is refused.
-- **Everything is signed.** Each archive (`Kite-<version>-<build>-<digest>.zip`, the notarised and stapled app; the
-  digest is the start of its SHA-256, so an archive is never replaced, even when a build is published again) carries an
-  EdDSA signature in the feed, and the feed carries one of its own (`SURequireSignedFeed`). The app checks both with
-  the public key in its `Info.plist` (`SUPublicEDKey`) and refuses anything else, on top of the Developer ID signature
-  and notarisation it checks anyway. Without a public key in the `Info.plist` the updater does not start and both
-  menu items do nothing (the command palette leaves them out), which is what every build before step 5 below gets.
+- **Everything is signed.** Each archive (the notarised and stapled app, `Kite-<version>-<build>-<digest>.zip`, or
+  `Kite-<version>-<build>-beta-<digest>.zip` for a Beta; the digest is the start of its SHA-256, so an archive is never
+  replaced, even when a build is published again) carries an EdDSA signature in the feed, and the feed carries one of
+  its own (`SURequireSignedFeed`). The app checks both with the public key in its `Info.plist` (`SUPublicEDKey`) and
+  refuses anything else, on top of the Developer ID signature and notarisation it checks anyway. Without a public key
+  in the `Info.plist` the updater does not start and both menu items do nothing (the command palette leaves them
+  out), which is what every build before step 5 below gets.
 - **Publishing** (`scripts/publish-update.sh`) refuses an app without a notarisation ticket and a private key that
   does not belong to the app's public key, zips the app, signs the archive and checks that signature with the public
   key, reads the current feed from R2, adds the update with `scripts/appcast.mjs`, signs the feed, and uploads the
-  archive and then the feed. The feed is replaced only if nobody changed it in between (its ETag), so two releases at
-  once cannot drop each other's update; the second one fails and is simply run again.
+  archive and then the feed. The archive is uploaded only if no object has its name yet (`If-None-Match: *`); one
+  that is there already has the same digest, so it is kept and the log says so. The feed is replaced only if nobody
+  changed it in between (its ETag), so two releases at once cannot drop each other's update; the second one fails and
+  is simply run again.
 
 ## The secrets
 
-All of them are secrets of the environment `macos-release` (Settings → Environments → macos-release → Environment
-secrets), not of the repository, so only a job in that environment can read them.
+All of them are secrets of both environments, `macos-release` and `macos-beta` (Settings → Environments → the
+environment → Environment secrets), not of the repository, so only a job in one of them can read them. The commands
+below store each one in both at once.
 
 | Secret | What it is | Where it comes from |
 | --- | --- | --- |
@@ -89,13 +105,24 @@ The public half of the Sparkle key is not a secret: it goes into `apps/macos/res
 These are run once, on a Mac signed in to the Apple Developer account as its Account Holder (only that role may make
 Developer ID certificates), with the GitHub CLI signed in to this repository (`gh auth status`).
 
-### 1. Make the environment
+### 1. Make the environments
 
-In the repository's Settings → Environments → New environment, name it `macos-release`, then:
+In the repository's Settings → Environments → New environment, make `macos-release`:
 
 - **Required reviewers:** yourself. A release then waits for your approval before the job starts.
 - **Deployment branches and tags:** Selected branches and tags, with the tag rule `macos-v*` and the branch `main`.
   A run from any other branch is refused before it can read a secret.
+
+and `macos-beta`:
+
+- **Deployment branches and tags:** Selected branches and tags, with only the branch `main`.
+- **Required reviewers:** yourself. Each Beta then waits for your approval, as a release does. A Beta is not a
+  lesser target: it is signed with the same Developer ID, its archive is signed with the same EdDSA key and uploaded
+  with the same R2 token into the same bucket as Stable updates, and it goes into the same feed. A run that could
+  publish a Beta without you could therefore also replace what every Stable installation is offered. A merge to
+  `main` is not that approval either: its branch rule asks for no approving review (its required check is the
+  independent review). A Beta you do not approve is simply never published, and the newest one waiting replaces the
+  older ones.
 
 Then protect the tags themselves, so that only you can make a release: Settings → Rules → Rulesets → New ruleset →
 New tag ruleset, named "macOS release tags":
@@ -106,9 +133,29 @@ New tag ruleset, named "macOS release tags":
 - **Rules:** Restrict creations, Restrict updates and Restrict deletions.
 
 Anyone else who can push to the repository is then refused when pushing, moving or deleting a `macos-v*` tag. This
-ruleset and the environment's required reviewers are the security boundary. The workflow's own check that the commit
-is on `main` only catches mistakes, such as a tag on the wrong commit: it runs from the tagged commit, which could
-change it.
+ruleset and the two environments' required reviewers are the security boundary. The workflow's own checks (the
+commit is on `main`, a Beta runs from `main`) only catch mistakes, such as a tag on the wrong commit: they run from
+the tagged or dispatched commit, which could change them.
+
+Then, in the terminal you run the next steps in, define this helper. It asks for a value once, or reads it from a
+file, and stores it in both environments, without the value appearing on a command line or in the shell's history
+(it works in zsh, the Mac's shell, and in bash):
+
+```sh
+kite_secret() {
+  local value
+  if [ -t 0 ]; then
+    printf '%s: ' "$1"
+    IFS= read -rs value
+    echo
+  else
+    value="$(cat)"
+  fi
+  for environment in macos-release macos-beta; do
+    printf '%s' "$value" | gh secret set "$1" --env "$environment" -R midego1/kite || return 1
+  done
+}
+```
 
 ### 2. The Developer ID Application certificate
 
@@ -121,9 +168,9 @@ change it.
 3. Store both, and the team ID, without them passing through the clipboard or the shell history:
 
    ```sh
-   base64 -i DeveloperID.p12 | gh secret set MACOS_DEVELOPER_ID_P12 --env macos-release -R midego1/kite
-   gh secret set MACOS_DEVELOPER_ID_P12_PASSWORD --env macos-release -R midego1/kite   # asks for the value
-   gh secret set APPLE_TEAM_ID --env macos-release -R midego1/kite                     # asks for the value
+   base64 -i DeveloperID.p12 | kite_secret MACOS_DEVELOPER_ID_P12
+   kite_secret MACOS_DEVELOPER_ID_P12_PASSWORD   # asks for the value
+   kite_secret APPLE_TEAM_ID                     # asks for the value
    rm DeveloperID.p12
    ```
 
@@ -137,17 +184,17 @@ change it.
 2. Store it with its key ID and the issuer ID shown on that page:
 
    ```sh
-   gh secret set APPLE_API_KEY_P8 --env macos-release -R midego1/kite < AuthKey_XXXXXXXXXX.p8
-   gh secret set APPLE_API_KEY_ID --env macos-release -R midego1/kite      # asks for the value
-   gh secret set APPLE_API_ISSUER_ID --env macos-release -R midego1/kite   # asks for the value
+   kite_secret APPLE_API_KEY_P8 < AuthKey_XXXXXXXXXX.p8
+   kite_secret APPLE_API_KEY_ID      # asks for the value
+   kite_secret APPLE_API_ISSUER_ID   # asks for the value
    ```
 
 3. Keep the `.p8` file in a password manager, or delete it: a lost key is revoked and replaced on the same page.
 
 ### 4. Try it before the first release
 
-Run the workflow by hand on `main` (Actions → macOS release → Run workflow), approve it, and wait for the artifact.
-Without a tag it builds whatever version `main` has. Then, on any Mac:
+Run the workflow by hand on `main` (Actions → macOS release → Run workflow, kind `trial`), approve it, and wait for
+the artifact. Without a tag it builds whatever version `main` has. Then, on any Mac:
 
 ```sh
 spctl --assess --type open --context context:primary-signature --verbose=4 Kite-*.dmg   # "accepted, source=Notarized Developer ID"
@@ -169,7 +216,7 @@ tools="$PWD/target/sparkle/2.11.0/bin"
 "$tools/generate_keys"                                 # makes the key in your login keychain, prints the public key
 keydir="$(mktemp -d)"                                  # a private folder outside the checkout
 "$tools/generate_keys" -x "$keydir/sparkle-private-key"
-gh secret set SPARKLE_ED_PRIVATE_KEY --env macos-release -R midego1/kite < "$keydir/sparkle-private-key"
+kite_secret SPARKLE_ED_PRIVATE_KEY < "$keydir/sparkle-private-key"
 rm -rf "$keydir"
 ```
 
@@ -189,10 +236,10 @@ In the Cloudflare dashboard of the account that holds `midego.net`:
    applied to the bucket `kite-macos-updates` only, no expiry (or one you note down). Store what it shows once:
 
    ```sh
-   gh secret set R2_ACCESS_KEY_ID --env macos-release -R midego1/kite       # asks for the value
-   gh secret set R2_SECRET_ACCESS_KEY --env macos-release -R midego1/kite   # asks for the value
-   gh secret set R2_ENDPOINT --env macos-release -R midego1/kite            # https://<account id>.r2.cloudflarestorage.com
-   gh secret set R2_BUCKET --env macos-release -R midego1/kite --body kite-macos-updates
+   kite_secret R2_ACCESS_KEY_ID       # asks for the value
+   kite_secret R2_SECRET_ACCESS_KEY   # asks for the value
+   kite_secret R2_ENDPOINT            # https://<account id>.r2.cloudflarestorage.com
+   printf kite-macos-updates | kite_secret R2_BUCKET
    ```
 
 The feed is uploaded with `Cache-Control: no-cache` and each archive with an hour's cache, which Cloudflare's cache in
@@ -210,9 +257,21 @@ front of the custom domain honours by default; no cache rule is needed.
    ```
 
 3. Approve the waiting job in the run (Review deployments). The job refuses a tag that does not name the version in
-   `Cargo.toml`.
-4. Once steps 5 and 6 are done, the run ends by publishing the update; its summary names the archive. Installed apps
-   are offered it at their next check, or at once with Check for Updates.
+   `Cargo.toml`, or whose version has no section with entries in the changelog.
+4. Once steps 5 and 6 are done, the run publishes the update; its summary names the archive. Installed apps are
+   offered it at their next check, or at once with Check for Updates.
+5. The GitHub release "Kite for macOS 0.2.0" follows with the disk image and the notes; link to it for downloads. A
+   rerun leaves a release that exists as it is (edit it on GitHub if needed).
+
+## Betas
+
+Every merge to `main` that changes the Mac app starts a Beta run in `macos-beta`, which waits for your approval (step
+1) and publishes the Beta once it finishes. It carries the same version as the last release with a higher
+build number, which Sparkle shows as "Kite 0.2.0 (1234)". Anyone who wants Betas installs the current release and
+turns on Kite → Get Beta Updates; turning it off again waits for the next Stable release with a higher build number,
+it never goes back to an older version. The feed keeps the newest ten updates of each channel, and
+`publish-update.sh` deletes the archives of the ones it drops. A Beta that breaks something is replaced by merging a
+fix, which publishes the next Beta.
 
 ## When something leaks or expires
 
@@ -241,12 +300,16 @@ front of the custom domain honours by default; no cache rule is needed.
   1. Make the new key pair (step 5) without replacing the secret yet, and merge a pull request that puts the new
      public key in `SUPublicEDKey` and a new feed address in `SUFeedURL` (`apps/macos/resources/Info.plist`), for
      example `https://kite-updates.midego.net/macos/appcast-2.xml`, with a new version as for a certificate above.
+     Reject the Beta that merge starts (Review deployments): it would fail at publishing anyway, because the secret's
+     key does not belong to that app.
   2. Build and notarise that version (a run by hand, step 4) and publish it by hand into the **old** feed, signed with
      the **old** key: the archive with `sign_update`, the item added with `scripts/appcast.mjs`, the feed signed with
-     `sign_update` and uploaded as `publish-update.sh` does. Installed apps accept it because the old key signed both,
+     `sign_update` and uploaded as `publish-update.sh` does. Add it without a channel, so Beta installations take it
+     too. Installed apps accept it because the old key signed both,
      and accept the new key inside it because the app is signed with the same Developer ID (Sparkle refuses a change
      of key that is not). Once updated they read only the new feed.
-  3. Set `SPARKLE_ED_PRIVATE_KEY` to the new key, then tag that version as usual: its run makes the disk image and
+  3. Set `SPARKLE_ED_PRIVATE_KEY` to the new key in both environments (`kite_secret`, step 1), then tag that version
+     as usual: its run makes the disk image and
      starts the new feed with it. From then on every release is published as usual into the new feed, which
      `publish-update.sh` takes from the app's `SUFeedURL` and signs with the new key (it refuses a key that does not
      belong to the app it publishes, so the tag must come after the secret).
@@ -261,9 +324,9 @@ front of the custom domain honours by default; no cache rule is needed.
 
 ## Checks on a pull request that changes this
 
-The scripts have no secrets to try on a pull request, so they are checked as far as they can be without them: the
-ad hoc signature and the dry-run disk image on the macOS VM, `apps/macos/scripts/appcast.test.mjs` (the feed and the
-key checks), `release-notes.test.mjs` and `on-main.test.mjs` (the check that a commit is on `main`, against a
-throwaway repository) in the scripts job, and `shellcheck` and `actionlint` locally. A change to `notarize.sh` or the
-release job is tried for real with a run by hand on `main` after it merges (step 4); `publish-update.sh` only with the
-next tag.
+The scripts have no secrets to try on a pull request, so they are checked as far as they can be without them: the ad
+hoc signature and the dry-run disk image on the macOS VM, `apps/macos/scripts/appcast.test.mjs` (the feed and the key
+checks), `release-notes.test.mjs` and `on-main.test.mjs` (the check that a commit is on `main`, against a throwaway
+repository) in the scripts job, and `shellcheck` and `actionlint` locally. A change to `notarize.sh` or the release
+job is tried for real with a run by hand on `main` after it merges (step 4), `publish-update.sh` with the first Beta
+after it merges, and the GitHub release job with the next tag.

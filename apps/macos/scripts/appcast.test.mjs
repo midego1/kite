@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 
-import { addItem, emptyFeed, feedItems, parseSigned, publicKeyOf, stripSignature, verifies } from "./appcast.mjs";
+import {
+	addItem,
+	droppedUrls,
+	emptyFeed,
+	feedItems,
+	parseSigned,
+	publicKeyOf,
+	stripSignature,
+	verifies,
+} from "./appcast.mjs";
 
 const signed = 'sparkle:edSignature="c2lnbmF0dXJl+/A=" length="1234567"';
 const item = (build, channel = "stable", version = "0.2.0") => ({
@@ -60,6 +69,18 @@ test("the same build published again replaces itself, and each channel keeps its
 		feedItems(feed).map(({ build }) => build),
 		["10", "4", "3"],
 	);
+});
+
+test("a Beta and the Stable release of the same build both stay, whichever is published last", () => {
+	const beta = { ...item(20, "beta"), url: "https://kite-updates.midego.net/macos/Kite-0.2.0-20-beta.zip" };
+	for (const feed of [addItem(addItem("", item(20)), beta), addItem(addItem("", beta), item(20))]) {
+		assert.deepEqual(
+			feedItems(feed)
+				.map(({ build, channel }) => `${build} ${channel}`)
+				.sort(),
+			["20 beta", "20 stable"],
+		);
+	}
 });
 
 test("a signed feed loses its old signature before an update is added", () => {
@@ -121,4 +142,14 @@ test("the public key of a private key, and a signature that verifies only with i
 	const other = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32);
 	assert.equal(verifies(archive, signature, other.toString("base64")), false);
 	assert.throws(() => verifies(archive, signature, ""), /not base64/);
+});
+
+test("the archives a feed stopped listing are named, so they can be deleted", () => {
+	let before = emptyFeed();
+	for (let build = 1; build <= 3; build += 1) before = addItem(before, item(build, "beta"), 2);
+	before = addItem(before, item(10), 2);
+	const after = addItem(before, item(11, "beta"), 2);
+	assert.deepEqual(droppedUrls(before, after), ["https://kite-updates.midego.net/macos/Kite-0.2.0-2.zip"]);
+	assert.deepEqual(droppedUrls(after, addItem(after, item(11, "beta"), 2)), [], "the same build again drops nothing");
+	assert.deepEqual(droppedUrls("", after), []);
 });

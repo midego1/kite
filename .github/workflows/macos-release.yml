@@ -1,19 +1,36 @@
 name: macOS release
 
-# The Mac app for download (docs/macos-release.md, docs/macos-app/PLAN.md section 5.2). A `macos-v*` tag, or a run by
-# hand, builds Kite.app, signs it with the Developer ID certificate and the hardened runtime, notarises and staples
-# it, and puts it in a signed, notarised and stapled disk image, kept as this run's artifact. A tag's build is then
-# published as the Stable update (scripts/publish-update.sh) when the update secrets are set.
+# The Mac app for download and its updates (docs/macos-release.md, docs/macos-app/PLAN.md section 5.2). Every run
+# builds Kite.app from scratch, signs it with the Developer ID certificate and the hardened runtime, and notarises and
+# staples it. Then, by what started it:
 #
-# It runs in the GitHub environment macos-release, which holds the secrets and, protected, asks for an approval before
-# the job starts and admits only main and `macos-v*` tags. Pull requests never get here: macos.yml signs ad hoc and
-# makes the disk image as a dry run. Without the secrets the first step names the ones missing and every other step is
-# skipped, so the run stays green until they are set. Secrets reach only the steps that use them, as files in the
-# runner's temporary folder that the last step removes, and are never printed.
+# - a `macos-v*` tag (release): a signed, notarised and stapled disk image, the Stable update
+#   (scripts/publish-update.sh) and the GitHub release "Kite for macOS <version>" with the disk image and the
+#   version's section of apps/macos/CHANGELOG.md;
+# - a push to main that changes the Mac app (beta): a Beta build, published as the Beta update only;
+# - a run by hand: a trial (the disk image as an artifact, nothing published), or a Beta from main.
+#
+# Releases and trials run in the GitHub environment macos-release, which admits only main and `macos-v*` tags; Betas
+# run in macos-beta, which admits only main. Both hold the same secrets and ask for an approval before the job starts
+# (docs/macos-release.md). The job also checks for itself that its commit is on main, and that a Beta runs on main;
+# those checks catch mistakes, while the tag ruleset and the environments' reviewers are the security boundary. Pull
+# requests never get here: macos.yml signs ad hoc and makes the disk image as a dry run. Without the secrets the first
+# step names the ones missing and every other step is skipped, so the run stays green until they are set; without the
+# update secrets only publishing is skipped. Secrets reach only the steps that use them, as files
+# in the runner's temporary folder that the last step removes, and are never printed.
 on:
   push:
     tags: ["macos-v*"]
+    branches: [main]
+    # Path filters are not evaluated for tags: every `macos-v*` tag runs.
+    paths: ["apps/macos/**", ".github/workflows/macos-release.yml"]
   workflow_dispatch:
+    inputs:
+      kind:
+        description: "trial: sign and notarise, publish nothing (macos-release). beta: publish a Beta from main (macos-beta)."
+        type: choice
+        options: [trial, beta]
+        default: trial
 
 concurrency:
   group: macos-release-${{ github.ref }}
@@ -34,10 +51,14 @@ jobs:
   release:
     name: Build, sign and notarise (macOS VM)
     runs-on: macos-26
-    environment: macos-release
+    environment: ${{ ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || inputs.kind == 'beta') && 'macos-beta' || 'macos-release' }}
     timeout-minutes: 120
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/apps/macos/target
+      # release (a tag), beta (main) or trial (a run by hand that asked for no Beta).
+      KIND: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') && 'release' || 'beta') || inputs.kind }}
     steps:
       - name: Are the signing and notarisation secrets set?
         id: check
@@ -76,18 +97,23 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       # Whatever the environment's branch rules say: a signed build is only ever made of a commit that is on main, so a
-      # tag pushed by mistake on a commit that main does not contain is refused before anything is signed.
-      # The script fetches main itself and compares full ref names only (a tag named origin/main fools a short name).
-      # It catches mistakes; the tag ruleset and the environment's reviewers are the security boundary.
+      # tag pushed by mistake on a commit that main does not contain is refused before anything is signed,
+      # and a Beta is only ever made from main itself. The script fetches main itself and compares full ref names only
+      # (a tag named origin/main fools a short name). These catch mistakes; the tag ruleset and the environments'
+      # reviewers are the security boundary.
       - name: The commit is on main
         if: steps.check.outputs.ready == 'true'
         run: |
+          if [ "$KIND" = beta ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A Beta is only made from main; this run is for $GITHUB_REF."
+            exit 1
+          fi
           if ! scripts/on-main.sh "$GITHUB_SHA"; then
             echo "::error::$GITHUB_SHA is not on main; a release is only made of a commit that main contains."
             exit 1
           fi
       - name: The tag names the app's version, and the changelog has its section
-        if: steps.check.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
+        if: steps.check.outputs.ready == 'true' && env.KIND == 'release'
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -114,7 +140,11 @@ jobs:
       # A release is built from scratch: no cache another run could have written goes into a signed download.
       - name: Build and bundle Kite.app
         if: steps.check.outputs.ready == 'true'
-        run: scripts/bundle.sh
+        run: |
+          if [ "$KIND" = beta ]; then
+            export KITE_CHANNEL=beta
+          fi
+          scripts/bundle.sh
       - name: Put the Developer ID certificate in a keychain of this run
         if: steps.check.outputs.ready == 'true'
         env:
@@ -163,8 +193,9 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: scripts/notarize.sh dist/Kite.app
+      # A Beta is only an update: people reach it from a Stable install with Get Beta Updates.
       - name: Make the disk image, sign, notarise and staple it
-        if: steps.check.outputs.ready == 'true'
+        if: steps.check.outputs.ready == 'true' && env.KIND != 'beta'
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
@@ -174,18 +205,36 @@ jobs:
             scripts/notarize.sh "$dmg"
           done
       - name: Keep the disk image
-        if: steps.check.outputs.ready == 'true'
+        if: steps.check.outputs.ready == 'true' && env.KIND != 'beta'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kite-macos
           path: apps/macos/dist/Kite-*.dmg
           if-no-files-found: error
           retention-days: 30
-      # A tag's build becomes the Stable update every installation is offered (Sparkle, docs/macos-release.md). It
-      # needs the update secrets and the public key in resources/Info.plist; without them the step says so and the
-      # disk image above is still the release. A run by hand never publishes, not even one started on a tag.
+      # The GitHub release's notes, written here so the job that makes it runs no code of the repository.
+      - name: Write the release notes
+        if: steps.check.outputs.ready == 'true' && env.KIND == 'release'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release-notes.mjs "${TAG#macos-v}" >dist/release-notes.md
+      - name: Keep the release notes
+        if: steps.check.outputs.ready == 'true' && env.KIND == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kite-macos-notes
+          path: apps/macos/dist/release-notes.md
+          if-no-files-found: error
+          retention-days: 30
+      # A tag's build becomes the Stable update every installation is offered, a Beta the update of those that chose
+      # Beta (Sparkle, docs/macos-release.md). It needs the update secrets and the public key in resources/Info.plist;
+      # without them the step says so and the disk image above is still the release. A trial never publishes, and a
+      # run by hand is a trial unless it is a Beta, which runs on main only (KIND, above). A Stable update also needs
+      # the tag push itself, so it never rests on KIND alone.
       - name: Publish the update
-        if: steps.check.outputs.ready == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: >-
+          steps.check.outputs.ready == 'true' && (env.KIND == 'beta' || (env.KIND == 'release' &&
+          github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')))
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -219,3 +268,41 @@ jobs:
             fi
           done
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"
+
+  # The GitHub release of a tag, with the disk image and the version's notes, both artifacts of the build job. Apart
+  # from the build so that only this job, which checks out no code, runs nothing of the repository and holds none of
+  # the build's secrets, may write to the repository (its GITHUB_TOKEN may write releases). It is never marked as the
+  # latest release: that stays the web app's (release-publish.yml). A release that exists already is left as it is.
+  github-release:
+    name: GitHub release
+    needs: release
+    if: needs.release.outputs.ready == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kite-macos
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kite-macos-notes
+          path: notes
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#macos-v}"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice title=GitHub release kept::The release $TAG exists already; it is left as it is."
+            exit 0
+          fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Kite for macOS $version" --notes-file notes/release-notes.md dist/Kite-*.dmg
+          echo "Released Kite for macOS $version: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >>"$GITHUB_STEP_SUMMARY"

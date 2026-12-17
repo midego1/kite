@@ -10,10 +10,11 @@
 # version's section of CHANGELOG.md (a Beta's: "Unreleased"), put inside the signed feed (scripts/release-notes.mjs).
 # KITE_APP names another bundle than dist/Kite.app. The archive and the feed are read from the paths of SUFeedURL: a
 # feed at https://host/macos/appcast.xml is the object macos/appcast.xml and its archives
-# macos/Kite-<version>-<build>-<digest>.zip, where the digest is the start of the archive's SHA-256: an archive is
-# never replaced, so a feed always names bytes its signature fits. Nothing is uploaded unless the app is notarised, the
-# private key belongs to the app's SUPublicEDKey and the archive's signature verifies with it. No secret is passed on
-# a command line.
+# macos/Kite-<version>-<build>-<digest>.zip (-<build>-beta-<digest>.zip for a Beta), where the digest is the start of
+# the archive's SHA-256: an archive is never replaced, so a feed always names bytes its signature fits. Nothing is
+# uploaded unless the app is notarised, the private key belongs to the app's SUPublicEDKey and the archive's signature
+# verifies with it. No secret is passed on a command line. The archives of updates the feed drops (it keeps the newest
+# ten of each channel, and one build's newer archive replaces its older one) are deleted afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -72,6 +73,12 @@ if [ "$PREFIX" = "$FEED_KEY" ]; then
 else
 	PREFIX="$PREFIX/"
 fi
+# A Beta's archive has a name of its own: a Beta and the Stable release of the same commit share the build number.
+if [ "$CHANNEL" = beta ]; then
+	ARCHIVE_BASE="Kite-$VERSION-$BUILD-beta"
+else
+	ARCHIVE_BASE="Kite-$VERSION-$BUILD"
+fi
 OBJECTS="${R2_ENDPOINT%/}/$R2_BUCKET"
 
 if ! xcrun stapler validate "$APP" >/dev/null; then
@@ -108,7 +115,7 @@ put() {
 }
 
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$WORK/Kite.zip"
-ARCHIVE_NAME="Kite-$VERSION-$BUILD-$(shasum -a 256 "$WORK/Kite.zip" | cut -c1-16).zip"
+ARCHIVE_NAME="$ARCHIVE_BASE-$(shasum -a 256 "$WORK/Kite.zip" | cut -c1-16).zip"
 mv "$WORK/Kite.zip" "$WORK/$ARCHIVE_NAME"
 SIGNED="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$WORK/$ARCHIVE_NAME")"
 node scripts/appcast.mjs verify --file "$WORK/$ARCHIVE_NAME" --signed "$SIGNED" --public-key "$PUBLIC_KEY"
@@ -149,7 +156,7 @@ else
 	NOTES=(--notes-file "$WORK/notes.md")
 fi
 node scripts/appcast.mjs --feed "$WORK/current.xml" --out "$WORK/appcast.xml" --version "$VERSION" --build "$BUILD" \
-	--channel "$CHANNEL" --url "$BASE_URL/$ARCHIVE_NAME" --signed "$SIGNED" \
+	--channel "$CHANNEL" --url "$BASE_URL/$ARCHIVE_NAME" --signed "$SIGNED" --dropped "$WORK/dropped.txt" \
 	--bundle-id "$BUNDLE_ID" ${NOTES[@]+"${NOTES[@]}"}
 printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$WORK/appcast.xml" >/dev/null
 if ! grep -q "sparkle-signatures" "$WORK/appcast.xml"; then
@@ -159,13 +166,20 @@ fi
 
 # The archive first, so the feed never names one that is not there. Its name holds its digest, so it is a new object
 # even for a build published again: until the feed is replaced, the feed and the archive it names still fit, and
-# nothing that serves the archive can hold older bytes under its name. The archive the feed named before stays.
-STATUS="$(put "$WORK/$ARCHIVE_NAME" "$PREFIX$ARCHIVE_NAME" application/zip "public, max-age=31536000, immutable")"
-if [ "$STATUS" != 200 ]; then
+# nothing that serves the archive can hold older bytes under its name. The archive the feed named before stays. It is
+# written only where no object has its name yet (If-None-Match), so no object is ever replaced: one already there
+# (412) has the same digest, from an earlier run of this build that stopped before the feed was written.
+STATUS="$(put "$WORK/$ARCHIVE_NAME" "$PREFIX$ARCHIVE_NAME" application/zip "public, max-age=31536000, immutable" \
+	--header "If-None-Match: *")"
+case "$STATUS" in
+200) ;;
+412) echo "$ARCHIVE_NAME is in the bucket already (its name is its digest, so these are its bytes); it is kept." ;;
+*)
 	echo "Uploading $ARCHIVE_NAME answered HTTP $STATUS; the feed is unchanged."
 	cat "$WORK/put.out"
 	exit 1
-fi
+	;;
+esac
 STATUS="$(put "$WORK/appcast.xml" "$FEED_KEY" "application/xml; charset=utf-8" no-cache --header "$CONDITION")"
 case "$STATUS" in
 200) ;;
@@ -179,6 +193,29 @@ case "$STATUS" in
 	exit 1
 	;;
 esac
+
+# The archives of updates the feed no longer lists: no app is offered them any more. Only names this script makes
+# are deleted, and a failure (an HTTP error, or no answer at all) only leaves an archive behind: the feed is out.
+while IFS= read -r url; do
+	name="${url#"$BASE_URL"/}"
+	case "$name" in
+	Kite-[0-9]*.zip) ;;
+	*) continue ;;
+	esac
+	case "$name" in
+	*/*) continue ;;
+	esac
+	if ! STATUS="$(r2 --request DELETE --output "$WORK/delete.out" --write-out '%{http_code}' \
+		"$OBJECTS/$PREFIX$name")"; then
+		echo "Could not delete $name (R2 did not answer); it stays in the bucket."
+		continue
+	fi
+	if [ "$STATUS" = 204 ] || [ "$STATUS" = 200 ] || [ "$STATUS" = 404 ]; then
+		echo "Deleted $name, which the feed no longer lists."
+	else
+		echo "Could not delete $name (HTTP $STATUS); it stays in the bucket."
+	fi
+done <"$WORK/dropped.txt"
 
 echo "Published Kite $VERSION (build $BUILD) on $CHANNEL: $BASE_URL/$ARCHIVE_NAME"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

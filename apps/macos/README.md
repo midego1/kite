@@ -54,10 +54,12 @@ open dist/Kite.app
 ```
 
 A download build is signed with the Developer ID, notarised and put in a disk image by
-`.github/workflows/macos-release.yml` on a `macos-v*` tag; `docs/macos-release.md` has the secrets it needs and the
-steps to make them. A tag's build is also published as an update: the app checks for one with Sparkle (Kite > Check
-for Updates…, and once a day by itself), on the Stable channel or, with Kite > Get Beta Updates, on Beta. The updater
-starts only in a build whose `Info.plist` carries Sparkle's public key, so local and pull request builds never update.
+`.github/workflows/macos-release.yml` on a `macos-v*` tag, which also makes the GitHub release "Kite for macOS
+<version>" with the disk image and the version's notes from `CHANGELOG.md`; `docs/macos-release.md` has the secrets it
+needs and the steps to make them. A tag's build is also published as the Stable update, and every merge to `main` that
+changes the Mac app as a Beta: the app checks for one with Sparkle (Kite > Check for Updates…, and once a day by
+itself), on the Stable channel or, with Kite > Get Beta Updates, on Beta. The updater starts only in a build whose
+`Info.plist` carries Sparkle's public key, so local and pull request builds never update.
 
 Type the address of your Kite, or your email address on it (the app then looks for Kite at that domain and at
 `mail.<domain>`), and sign in in the sheet that opens; the app asks for reading, organizing and sending (`mail:read`,

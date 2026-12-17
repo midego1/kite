@@ -224,7 +224,14 @@ test("setup token decision", () => {
 });
 
 test("production refuses the example setup token and short ones, even when they match", () => {
-	for (const configured of ["a-long-random-string", " a-long-random-string ", "abc", "x".repeat(15)]) {
+	for (const configured of [
+		"a-long-random-string",
+		" a-long-random-string ",
+		"replace-with-a-long-random-string",
+		"replace-with-openssl-rand-hex-32-output",
+		"abc",
+		"x".repeat(15),
+	]) {
 		const decision = setupToken.evaluateSetupToken({ configured, provided: configured, production: true });
 		assert.equal(decision.status, 503, configured);
 		assert.match(decision.error, /example value or shorter than 16 characters/);

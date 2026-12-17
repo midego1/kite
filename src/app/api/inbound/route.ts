@@ -5,6 +5,7 @@ import { readRelayHeader, verifyInboundSignature } from "@/lib/email/intake-sign
 import { inboundAttachmentLimitReasonFromRaw } from "@/lib/email/inbound-attachments";
 import { readRelayHeaders } from "@/lib/email/relay-headers";
 import { recordRelaySignatureProblem } from "@/lib/alerts/relay-signature";
+import { isExampleSecret } from "@/lib/security/example-secrets";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { readRawBody } from "@/lib/http/request";
 
@@ -22,6 +23,9 @@ export async function POST(request: Request) {
 	const env = getEnv();
 	const secret = env.INBOUND_WEBHOOK_SECRET?.trim();
 	if (!secret) return NextResponse.json({ error: "INBOUND_WEBHOOK_SECRET is not configured" }, { status: 503 });
+	// A published example value would let anyone who read the repository post signed mail.
+	if (isExampleSecret(secret))
+		return NextResponse.json({ error: "INBOUND_WEBHOOK_SECRET is an example value" }, { status: 503 });
 
 	const from = readRelayHeader(request.headers, "from") ?? "";
 	const to = readRelayHeader(request.headers, "to") ?? "";

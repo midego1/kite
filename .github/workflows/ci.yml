@@ -259,7 +259,8 @@ jobs:
       - name: Create .env.docker from the example, as the install guide does
         run: |
           cp .env.docker.example .env.docker
-          # The runner may use port 25 itself; the web app is what is checked here.
+          # Keeps the SMTP listener off: the web app is what is checked here. (compose still publishes 25:25, which
+          # is free on a hosted runner.)
           echo 'SMTP_INBOUND_PORT=0' >> .env.docker
           # Turns /api/inbound on, so an unsigned request is refused with 401 (without it the route answers 503).
           echo 'INBOUND_WEBHOOK_SECRET=ci-only-not-a-secret-0123456789abcdef' >> .env.docker
@@ -291,8 +292,11 @@ jobs:
           status="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/api/inbound)"
           echo "POST /api/inbound (unsigned) -> $status"
           test "$status" = "401"
-          # The build commit comes from the KITE_BUILD_COMMIT build argument, since the image has no .git.
-          docker compose exec -T kite grep -rqF "$(printf '%.7s' "$KITE_BUILD_COMMIT")" .next-node/static
+          # The build commit comes from the KITE_BUILD_COMMIT build argument, since the image has no .git. The
+          # bundles embed its first 7 characters (scripts/build-version.mjs), as a whole string, so look for that
+          # exact string rather than the characters anywhere.
+          short="${KITE_BUILD_COMMIT:0:7}"
+          docker compose exec -T kite grep -rqF "\"$short\"" .next-node/static
       - name: Show the container log
         if: failure()
         run: docker compose logs --no-color kite

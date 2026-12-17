@@ -35,7 +35,12 @@ test("a missing encryption key is a warning that never blocks setup", () => {
 });
 
 test("the example or a short encryption key blocks first-run setup in production only", () => {
-	for (const value of ["a-long-random-string", "short"]) {
+	for (const value of [
+		"a-long-random-string",
+		"replace-with-a-long-random-string",
+		"replace-with-openssl-rand-hex-32-output",
+		"short",
+	]) {
 		const production = checks.checkEncryptionKey({ env: { APP_ENCRYPTION_KEY: value }, production: true });
 		assert.equal(production.severity, "required", value);
 		assert.equal(checks.hasBlockingFailure([production]), true);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { touchesDocker } from "../scripts/changed-areas.mjs";
@@ -47,10 +48,53 @@ test(".env.docker.example holds no active setting, so a copy starts Kite with it
 	assert.deepEqual(active, []);
 });
 
-test("every setting in .env.docker.example is one the server or the app reads", () => {
+/** Every name the Node server reads from its environment: `optional("NAME")` and `process.env.NAME` under server/. */
+function namesTheServerReads() {
+	const names = new Set();
+	const files = readdirSync(new URL("server/", root), { recursive: true, withFileTypes: true });
+	for (const file of files.filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
+		const text = readFileSync(join(file.parentPath, file.name), "utf8");
+		for (const match of text.matchAll(
+			/\boptional\("([A-Z][A-Z0-9_]+)"\)|process\.env\.([A-Z][A-Z0-9_]+)|process\.env\["([A-Z][A-Z0-9_]+)"\]/g,
+		)) {
+			names.add(match[1] ?? match[2] ?? match[3]);
+		}
+	}
+	return names;
+}
+
+// Read by Node itself (not by Kite's code), and still meant for the container.
+const READ_BY_NODE = new Set(["NODE_EXTRA_CA_CERTS"]);
+
+test("every setting in .env.docker.example is one the Node server reads", () => {
 	const example = read(".env.docker.example");
 	const names = [...example.matchAll(/^# ([A-Z][A-Z0-9_]+)=/gm)].map((match) => match[1]);
 	assert.ok(names.length > 20);
-	const docs = read("docs/self-hosting.md") + read("docs/providers.md") + read("docs/deployment.md");
-	for (const name of names) assert.ok(docs.includes(name), `${name} is in no documentation page`);
+	const read_ = namesTheServerReads();
+	for (const name of names) {
+		assert.ok(read_.has(name) || READ_BY_NODE.has(name), `${name} is in the example but server/ never reads it`);
+	}
+});
+
+test(".env.docker.example lists the documented container settings", () => {
+	const example = read(".env.docker.example");
+	const listed = new Set([...example.matchAll(/^# ([A-Z][A-Z0-9_]+)=/gm)].map((match) => match[1]));
+	const table = read("docs/self-hosting.md").split("## Configuration reference")[1].split("\n## ")[0];
+	const documented = [...table.matchAll(/^\| ((?:`[A-Z][A-Z0-9_]+`(?:, )?)+) \|/gm)].flatMap((match) =>
+		[...match[1].matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((name) => name[1]),
+	);
+	assert.ok(documented.length > 30);
+	// DATA_DIR is fixed at /data by the image.
+	for (const name of documented.filter((name) => name !== "DATA_DIR")) {
+		assert.ok(listed.has(name), `${name} is in the configuration reference but not in .env.docker.example`);
+	}
+});
+
+test("the secrets in .env.docker.example have no value, so none can be copied from the repository", () => {
+	const example = read(".env.docker.example");
+	for (const name of ["SETUP_TOKEN", "APP_ENCRYPTION_KEY", "INBOUND_WEBHOOK_SECRET"]) {
+		assert.match(example, new RegExp(`^# ${name}=$`, "m"), `${name} has a value in the example`);
+	}
+	// Nothing set by default that the Node server ignores (migrations apply at every start, server/index.ts).
+	assert.doesNotMatch(example, /^# AUTO_APPLY_MIGRATIONS=/m);
 });

@@ -1,10 +1,6 @@
+import { isExampleSecret } from "@/lib/security/example-secrets";
 import type { CloudflareTokenOutcome, SetupRequirementCheck } from "./types";
 
-/**
- * The Deploy to Cloudflare button offers the value from .dev.vars.example as the default, so a
- * deploy that keeps it would encrypt provider keys with a value anyone can read in the repository.
- */
-const EXAMPLE_ENCRYPTION_KEYS: ReadonlySet<string> = new Set(["a-long-random-string"]);
 const MIN_ENCRYPTION_KEY_LENGTH = 16;
 
 const DEPLOYMENT_DOCS = "https://github.com/midego1/kite/blob/main/docs/deployment.md";
@@ -30,7 +26,7 @@ export function checkEncryptionKey({ env, production }: Pick<CheckInput, "env" |
 			message: `Not set, so provider keys and webhook secrets are stored as plain text in D1. Add a long random string (for example from \`openssl rand -hex 32\`) as the secret APP_ENCRYPTION_KEY under the Worker's Settings → Variables and secrets, and keep a copy: changing it later makes stored keys unreadable. See ${DEPLOYMENT_DOCS}#step-2-deploy-kite.`,
 		};
 	}
-	if (EXAMPLE_ENCRYPTION_KEYS.has(key) || key.length < MIN_ENCRYPTION_KEY_LENGTH) {
+	if (isExampleSecret(key) || key.length < MIN_ENCRYPTION_KEY_LENGTH) {
 		return {
 			key: name,
 			configured: false,

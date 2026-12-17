@@ -14,8 +14,10 @@ docker compose up -d --build
 ```
 
 `.env.docker.example` lists every setting in the [configuration reference](#configuration-reference)
-below that applies to the container, each commented out with a placeholder, so the file works
-unedited with the defaults (web app on port 3000, SMTP listener on port 25). `docker compose` needs
+below except `DATA_DIR`, which the image fixes at `/data`, each commented out, so the file works
+unedited with the defaults (web app on port 3000, SMTP listener on port 25). It leaves the secrets
+(`SETUP_TOKEN`, `APP_ENCRYPTION_KEY`, `INBOUND_WEBHOOK_SECRET`) without a value: make each with
+`openssl rand -hex 32`. Kite refuses the example strings it has published for them. `docker compose` needs
 `.env.docker` to exist, even if it is empty. The image has no Git history, so Settings → Help &
 about shows the build's commit as "unknown" unless you pass it:
 `KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build`.

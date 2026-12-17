@@ -10,6 +10,8 @@
 //! adds updates through Sparkle ([`updater`], macOS only); sharing follows later.
 
 #[cfg(target_os = "macos")]
+pub mod accessibility;
+#[cfg(target_os = "macos")]
 mod auth_session;
 #[cfg(target_os = "macos")]
 pub mod dock;

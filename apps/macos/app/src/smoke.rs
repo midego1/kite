@@ -17,7 +17,9 @@
 //!     then out of the store's Inbox, ⌘Z brings it back, and `v` asks where to move it (Escape closes that);
 //! 11. `compose`: New Message opens a composer whose editor (macOS: the WKWebView) takes keys typed as a keyboard
 //!     types them, the text reaches the draft kept on this Mac, a file attached is kept with it, closing keeps it
-//!     there, and a reply starts with "Re:" and the quote and is gone again after Delete Draft.
+//!     there, and a reply starts with "Re:" and the quote and is gone again after Delete Draft;
+//! 12. `a11y` (macOS): the sign-in window, asked the way VoiceOver asks (AppKit's accessibility tree, read in the
+//!     app), names its title, its text, the address field and both buttons.
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
@@ -56,6 +58,11 @@ impl Smoke {
 			let keys = cx.update(check_keys).unwrap_or_else(|error| Err(error.to_string()));
 			push(&shell, cx, "keys", keys);
 			run_mail_steps(&shell, cx).await;
+			#[cfg(target_os = "macos")]
+			{
+				let a11y = check_sign_in_accessibility(&shell, cx).await;
+				push(&shell, cx, "a11y", a11y);
+			}
 			shell.update(cx, finish).ok();
 		})
 		.detach();
@@ -179,6 +186,57 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 	push(shell, cx, "triage", triage);
 	let compose = check_compose(shell, cx).await;
 	push(shell, cx, "compose", compose);
+}
+
+/// Shows the sign-in window (the last step: it closes the demo mailbox) and reads what AppKit tells an assistive
+/// app about it, until the card's names are there. The first question only activates GPUI's tree (it answers with
+/// the window alone and sends the rest with the next frame), so the detail says what that first answer held.
+#[cfg(target_os = "macos")]
+async fn check_sign_in_accessibility(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
+	use kite_mac::accessibility::{AxElement, window_elements};
+	const NAMES: [&str; 5] =
+		["Sign in to Kite", crate::signin_view::INTRO, "Your Kite address", "Look around first", "Sign in"];
+	let missing = |elements: &[AxElement]| -> Vec<&'static str> {
+		NAMES.into_iter().filter(|name| !elements.iter().any(|element| element.name == *name)).collect()
+	};
+	let short = |name: &str| -> String { name.chars().take(24).collect() };
+	let listed = |elements: &[AxElement]| -> String {
+		let named: Vec<String> = elements
+			.iter()
+			.filter(|element| !element.name.is_empty() || element.depth == 0)
+			.take(40)
+			.map(|element| format!("{}{} \"{}\"", "-".repeat(element.depth), element.role, short(&element.name)))
+			.collect();
+		format!("{} elements: {}", elements.len(), named.join(", "))
+	};
+
+	shell.update_in(cx, |shell, window, cx| shell.show_sign_in(None, window, cx)).map_err(|error| error.to_string())?;
+	settle(cx).await;
+	let first = cx.update(|_, _| window_elements()).map_err(|error| error.to_string())?;
+	let first_found = NAMES.len() - missing(&first).len();
+	let started = Instant::now();
+	loop {
+		let (elements, active) =
+			cx.update(|window, _| (window_elements(), window.is_a11y_active())).map_err(|error| error.to_string())?;
+		let absent = missing(&elements);
+		if absent.is_empty() {
+			let ms = started.elapsed().as_secs_f64() * 1000.0;
+			return Ok(format!(
+				"all {} names after {ms:.0} ms; the first question saw {first_found}; {}",
+				NAMES.len(),
+				listed(&elements)
+			));
+		}
+		if started.elapsed() > STEP {
+			let absent: Vec<String> = absent.iter().map(|name| short(name)).collect();
+			return Err(format!(
+				"missing {absent:?} after {} s (GPUI's tree active: {active}; the first question saw {first_found}); {}",
+				STEP.as_secs(),
+				listed(&elements)
+			));
+		}
+		cx.background_executor().timer(Duration::from_millis(50)).await;
+	}
 }
 
 /// Runs a command of the registry as its key would, when it is enabled.

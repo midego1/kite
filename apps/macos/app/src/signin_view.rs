@@ -24,7 +24,7 @@ use crate::shell::{AppState, theme};
 use crate::text_field::{TextField, TextFieldEvent};
 
 /// What the sign-in sheet says under its title, also read by VoiceOver with the sheet.
-const INTRO: &str = "Kite for Mac reads your mail from your own Kite. Your password stays in Kite's sign-in page; the \
+pub(crate) const INTRO: &str = "Kite for Mac reads your mail from your own Kite. Your password stays in Kite's sign-in page; the \
 	app keeps only a token, in your Keychain.";
 
 /// What the screen tells the shell.
@@ -211,16 +211,33 @@ impl Render for SignInView {
 				.id("sign-in")
 				.role(Role::Dialog)
 				.aria_label("Sign in to Kite")
-				.aria_description(INTRO)
 				.w(px(400.))
 				.p(px(28.))
 				.flex()
 				.flex_col()
 				.gap(px(14.))
+				// The title and the words under it are nodes of their own, so VoiceOver reads them in turn (plain text
+				// inside an element is not read: docs/voiceover.md).
 				.child(
-					div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(p.ink).child("Sign in to Kite"),
+					div()
+						.id("sign-in-title")
+						.role(Role::Heading)
+						.aria_level(1)
+						.aria_label("Sign in to Kite")
+						.text_size(px(22.))
+						.font_weight(FontWeight::BOLD)
+						.text_color(p.ink)
+						.child("Sign in to Kite"),
 				)
-				.child(div().text_size(px(13.)).text_color(p.ink_2).child(INTRO))
+				.child(
+					div()
+						.id("sign-in-intro")
+						.role(Role::Label)
+						.aria_label(INTRO)
+						.text_size(px(13.))
+						.text_color(p.ink_2)
+						.child(INTRO),
+				)
 				.child(self.field.clone())
 				.when_some(message, |sheet, (text, failed)| {
 					sheet.child(

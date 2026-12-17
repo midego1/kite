@@ -207,6 +207,12 @@ final class AppModel: ObservableObject {
 			launchAccount = nil
 			account.resume(record, store: store)
 		}
+		// Mail a sign-out could not remove (the app quit before it was done) goes now.
+		Task.detached(priority: .utility) {
+			for id in AccountFiles.removeOrphans(keeping: AccountList.load()) {
+				AccountController.log("removed the mail of a signed-out account (\(id))")
+			}
+		}
 		if autoBench {
 			Task { @MainActor in await AutoBench(model: self).run() }
 		} else if autoQuit {

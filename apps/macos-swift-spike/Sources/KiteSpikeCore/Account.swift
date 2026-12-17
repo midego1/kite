@@ -58,6 +58,37 @@ public enum AccountList {
 	}
 }
 
+/// The accounts' folders in the app's folder (each holds one account's mail).
+public enum AccountFiles {
+	/// Removes an account's folder, and with it its mail, at once (signing out does this before anything else).
+	public static func remove(_ record: AccountRecord, in directory: URL = SpikePaths.directory) throws {
+		guard AccountRecord.isSafeId(record.id) else { return }
+		let folder = directory.appendingPathComponent(record.id, isDirectory: true)
+		guard FileManager.default.fileExists(atPath: folder.path) else { return }
+		try FileManager.default.removeItem(at: folder)
+	}
+
+	/// Removes the `a-…` folders no account in `accounts.json` names: what a sign-out the app could not finish (it
+	/// quit, or the disk refused) left behind. Returns the ids removed.
+	@discardableResult
+	public static func removeOrphans(keeping accounts: [AccountRecord], in directory: URL = SpikePaths.directory)
+		-> [String]
+	{
+		let kept = Set(accounts.map(\.id))
+		let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+		var removed: [String] = []
+		for name in names.sorted() where AccountRecord.isSafeId(name) && !kept.contains(name) {
+			do {
+				try FileManager.default.removeItem(at: directory.appendingPathComponent(name, isDirectory: true))
+				removed.append(name)
+			} catch {
+				FileHandle.standardError.write(Data("kite-account: could not remove \(name): \(error.localizedDescription)\n".utf8))
+			}
+		}
+		return removed
+	}
+}
+
 /// What the Keychain holds for an account: the tokens and what is needed to renew and revoke them.
 public struct StoredCredentials: Codable, Equatable, Sendable {
 	public var clientId: String
@@ -89,43 +120,75 @@ public struct KeychainError: Error, LocalizedError {
 	}
 }
 
-/// Generic password items in the login Keychain, one per server and user, under the app's own service name.
+/// Generic password items, one per server and user, under the app's own service name, readable only on this Mac
+/// once it was unlocked after a start (`AfterFirstUnlockThisDeviceOnly`). They go to the data protection Keychain
+/// when the build may use it (a build signed with a team identity, as the real app will be); an ad hoc build may
+/// not (`errSecMissingEntitlement`), and then they stay in the login Keychain, which asks again after each new build
+/// (each is a new code identity).
 public struct KeychainSecretStore: SecretStore {
 	public let service: String
 
 	public init(service: String = "net.midego.kite.spike.swift") { self.service = service }
 
-	private func query(_ account: String) -> [String: Any] {
-		[kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+	private func query(_ account: String, dataProtection: Bool) -> [String: Any] {
+		var query: [String: Any] = [
+			kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+			kSecAttrAccount as String: account,
+		]
+		if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
+		return query
 	}
 
 	public func set(_ account: String, _ secret: Data) throws {
-		let status = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: secret] as CFDictionary)
-		if status == errSecSuccess { return }
-		guard status == errSecItemNotFound else { throw KeychainError(status: status) }
-		var item = query(account)
-		item[kSecValueData as String] = secret
-		item[kSecAttrLabel as String] = "Kite (Swift prototype): \(account)"
-		let added = SecItemAdd(item as CFDictionary, nil)
-		guard added == errSecSuccess else { throw KeychainError(status: added) }
+		let status = write(account, secret, dataProtection: true)
+		if status == errSecSuccess {
+			// An older copy in the login Keychain would otherwise be found by nothing and linger.
+			SecItemDelete(query(account, dataProtection: false) as CFDictionary)
+			return
+		}
+		guard status == errSecMissingEntitlement else { throw KeychainError(status: status) }
+		let legacy = write(account, secret, dataProtection: false)
+		guard legacy == errSecSuccess else { throw KeychainError(status: legacy) }
+	}
+
+	private func write(_ account: String, _ secret: Data, dataProtection: Bool) -> OSStatus {
+		let item = query(account, dataProtection: dataProtection)
+		var attributes: [String: Any] = [kSecValueData as String: secret]
+		if dataProtection {
+			attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+		}
+		let status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+		guard status == errSecItemNotFound else { return status }
+		var added = item.merging(attributes) { _, new in new }
+		added[kSecAttrLabel as String] = "Kite (Swift prototype): \(account)"
+		return SecItemAdd(added as CFDictionary, nil)
 	}
 
 	public func get(_ account: String) throws -> Data? {
-		var item = query(account)
-		item[kSecReturnData as String] = true
-		item[kSecMatchLimit as String] = kSecMatchLimitOne
-		var result: CFTypeRef?
-		let status = SecItemCopyMatching(item as CFDictionary, &result)
-		if status == errSecItemNotFound { return nil }
-		guard status == errSecSuccess else { throw KeychainError(status: status) }
-		return result as? Data
+		for dataProtection in [true, false] {
+			var item = query(account, dataProtection: dataProtection)
+			item[kSecReturnData as String] = true
+			item[kSecMatchLimit as String] = kSecMatchLimitOne
+			var result: CFTypeRef?
+			let status = SecItemCopyMatching(item as CFDictionary, &result)
+			if status == errSecSuccess { return result as? Data }
+			if status == errSecItemNotFound || (dataProtection && status == errSecMissingEntitlement) { continue }
+			throw KeychainError(status: status)
+		}
+		return nil
 	}
 
 	@discardableResult public func delete(_ account: String) throws -> Bool {
-		let status = SecItemDelete(query(account) as CFDictionary)
-		if status == errSecItemNotFound { return false }
-		guard status == errSecSuccess else { throw KeychainError(status: status) }
-		return true
+		var deleted = false
+		for dataProtection in [true, false] {
+			let status = SecItemDelete(query(account, dataProtection: dataProtection) as CFDictionary)
+			if status == errSecSuccess {
+				deleted = true
+			} else if status != errSecItemNotFound && !(dataProtection && status == errSecMissingEntitlement) {
+				throw KeychainError(status: status)
+			}
+		}
+		return deleted
 	}
 }
 

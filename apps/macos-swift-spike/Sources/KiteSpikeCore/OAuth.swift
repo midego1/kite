@@ -291,7 +291,10 @@ public struct OAuthClient: Sendable {
 			throw RefreshError.unavailable(error.localizedDescription)
 		}
 		if response.isSuccess {
-			guard let tokens = Self.tokens(from: response, now: now) else { throw RefreshError.unavailable("no tokens") }
+			// Kite rotates the refresh token on every refresh; a server that does not keeps the one it had.
+			guard let tokens = Self.tokens(from: response, now: now, keeping: refreshToken) else {
+				throw RefreshError.unavailable("no access token in the answer")
+			}
 			return tokens
 		}
 		switch response.json?["error"]?.stringValue ?? "" {
@@ -316,9 +319,10 @@ public struct OAuthClient: Sendable {
 		}
 	}
 
-	static func tokens(from response: HTTPResponse, now: Int64) -> Tokens? {
+	/// The tokens of an answer; `keeping` is the refresh token to keep when a refresh answer brings none.
+	static func tokens(from response: HTTPResponse, now: Int64, keeping: String? = nil) -> Tokens? {
 		guard let body = response.json, let access = body["access_token"]?.stringValue,
-			let refresh = body["refresh_token"]?.stringValue
+			let refresh = body["refresh_token"]?.stringValue ?? keeping
 		else { return nil }
 		let expiresIn = body["expires_in"]?.intValue ?? 3600
 		let scopes = (body["scope"]?.stringValue ?? "").split(separator: " ").map(String.init)

@@ -52,6 +52,64 @@ final class FakeKite: @unchecked Sendable {
 	/// How many changes one `Email/changes` answers at most (`hasMoreChanges` beyond).
 	var pageSize = 1000
 
+	/// The Mailbox state: Kite's revision list (one revision per Kite mailbox, bumped by every write to its mail),
+	/// or an opaque string that changes with every write (a state the app cannot compare).
+	enum StateStyle { case revisions, opaque }
+	var stateStyle = StateStyle.revisions
+	private var revisions: [String: Int] = [:]
+	private var apiRequests = 0
+
+	/// How many JMAP API requests were made.
+	var apiCount: Int {
+		lock.lock()
+		defer { lock.unlock() }
+		return apiRequests
+	}
+
+	/// The method calls of every API request, in order: (method, args).
+	var calls: [[(String, JSONValue)]] {
+		transport.requests.filter { $0.url.path == "/jmap/api" }.map { request in
+			(JSONValue.parse(request.body ?? Data())?["methodCalls"]?.arrayValue ?? []).compactMap { call in
+				guard let parts = call.arrayValue, parts.count == 3, let name = parts[0].stringValue else { return nil }
+				return (name, parts[1])
+			}
+		}
+	}
+
+	private func tops(_ object: JSONValue?) -> [String] {
+		(object?["mailboxIds"]?.objectValue ?? [:]).keys.compactMap { $0.split(separator: "~").first.map(String.init) }
+	}
+
+	private func bump(_ tops: [String]) {
+		for top in tops { revisions[top, default: 0] += 1 }
+	}
+
+	var mailboxState: String {
+		switch stateStyle {
+		case .opaque:
+			return "o\(state)"
+		case .revisions:
+			var entries: [(String, JSONValue)] = []
+			for mailbox in mailboxes where mailbox["parentId"]?.stringValue == nil {
+				guard let id = mailbox["id"]?.stringValue else { continue }
+				let name = mailbox["name"]?.stringValue ?? ""
+				let revision = Double(revisions[id] ?? 0)
+				let entry: JSONValue = [.string(id), "full", .string(name), "example.com", .string(name), .number(revision)]
+				entries.append((id, entry))
+			}
+			let list = JSONValue.array(entries.sorted { $0.0 < $1.0 }.map { $0.1 })
+			return String(decoding: list.encoded(), as: UTF8.self)
+		}
+	}
+
+	/// The account loses a Kite mailbox (its mail stays on the server, out of reach).
+	func removeMailbox(_ id: String) {
+		lock.lock()
+		defer { lock.unlock() }
+		mailboxes.removeAll { $0["id"]?.stringValue == id || $0["parentId"]?.stringValue == id }
+		state += 1
+	}
+
 	init() {
 		let origin = Self.origin
 		transport.on("GET", "\(origin)/jmap/session") { request in
@@ -117,6 +175,7 @@ final class FakeKite: @unchecked Sendable {
 			"receivedAt": .string(date), "preview": .string(String((text ?? subject).prefix(80))), "hasAttachment": false,
 		]
 		bodies[id] = (text, html)
+		bump([String(mailbox.split(separator: "~").first ?? "")])
 		record(id, "created")
 	}
 
@@ -124,14 +183,17 @@ final class FakeKite: @unchecked Sendable {
 		lock.lock()
 		defer { lock.unlock() }
 		guard var object = emails[id]?.objectValue else { return }
+		let before = tops(emails[id])
 		change(&object)
 		emails[id] = .object(object)
+		bump(before + tops(.object(object)))
 		record(id, "updated")
 	}
 
 	func destroy(_ id: String, logged: Bool = true) {
 		lock.lock()
 		defer { lock.unlock() }
+		bump(tops(emails[id]))
 		emails[id] = nil
 		if logged { record(id, "destroyed") } else { state += 1 }
 	}
@@ -141,6 +203,7 @@ final class FakeKite: @unchecked Sendable {
 	private func answer(_ request: JSONValue) -> JSONValue {
 		lock.lock()
 		defer { lock.unlock() }
+		apiRequests += 1
 		var responses: [JSONValue] = []
 		for call in request["methodCalls"]?.arrayValue ?? [] {
 			guard let parts = call.arrayValue, parts.count == 3, let name = parts[0].stringValue,
@@ -166,7 +229,7 @@ final class FakeKite: @unchecked Sendable {
 	private func method(_ name: String, _ args: [String: JSONValue]) -> (String, JSONValue) {
 		switch name {
 		case "Mailbox/get":
-			return (name, ["accountId": "u1", "state": "m1", "list": .array(mailboxes), "notFound": []])
+			return (name, ["accountId": "u1", "state": .string(mailboxState), "list": .array(mailboxes), "notFound": []])
 		case "Email/get":
 			let ids = args["ids"]?.strings ?? []
 			let properties = args["properties"]?.strings ?? []

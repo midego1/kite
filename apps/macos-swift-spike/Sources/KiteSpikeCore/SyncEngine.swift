@@ -33,8 +33,12 @@ public struct SyncStatus: Sendable, Equatable {
 /// - Changes come from `Email/changes` from the state the store holds, with an `Email/get` of what was created and
 ///   updated (back-references, one round trip) and the Mailbox list beside them, page after page while
 ///   `hasMoreChanges`. A state is opaque to the app.
-/// - When Kite cannot go on from the state (`cannotCalculateChanges`), every list's newest 200 are read again without
-///   dropping what is held, and every held message is checked by id (gone ones are taken out).
+/// - When Kite cannot go on from the state (`cannotCalculateChanges`: a Kite without its change log, or a state from
+///   before a restore), the Mailbox states say which Kite mailboxes moved (`Revisions`). Only their lists' newest 200
+///   are read again, without dropping what is held, and the mail held beyond them is checked by id in a round of
+///   batches (`reconcileBatch` per list per sync, a cursor per list), as the Rust engine does. A state that names no
+///   mailboxes makes every mailbox count, and such a full round starts at most every `fullCheckInterval`; in
+///   between the stored states are kept and nothing is read.
 /// - A failed request waits its backoff (5 s, doubling to 5 minutes); a sign-in that is over stops the engine.
 public actor SyncEngine {
 	public static let firstPage = 100
@@ -43,8 +47,15 @@ public actor SyncEngine {
 	public static let prefetchBodies = 500
 	public static let bodyBatch = 50
 	public static let pollInterval: Duration = .seconds(60)
+	public static let changeWindow = 200
+	public static let reconcileBatch = 500
+	public static let fullCheckInterval: TimeInterval = 15 * 60
 	static let emailState = "email_state"
 	static let mailboxState = "mailbox_state"
+	static let reconcileCursor = "reconcile:"
+	static let reconcileDone = "done"
+	static let reconcileFrom = "reconcile_from"
+	static let lastFullCheck = "last_full_check"
 
 	public enum Command: Sendable {
 		/// Sync now (asked at this time: a sync finished since then answers it).
@@ -70,10 +81,22 @@ public actor SyncEngine {
 	private var workPending = false
 	private var stopped = false
 	private var ticker: Task<Void, Never>?
+	/// A round of checks after a gap in the change log is under way: polled also while the socket is open.
+	private(set) var reconciling = false
+	private nonisolated let window: Int
+	private nonisolated let batch: Int
+	private nonisolated let now: @Sendable () -> Date
 
-	public init(client: JMAPClient, store: SpikeStore, onEvent: @escaping @Sendable (SyncEvent) -> Void) {
+	public init(
+		client: JMAPClient, store: SpikeStore, window: Int = SyncEngine.changeWindow,
+		reconcileBatch: Int = SyncEngine.reconcileBatch, now: @escaping @Sendable () -> Date = { Date() },
+		onEvent: @escaping @Sendable (SyncEvent) -> Void
+	) {
 		self.client = client
 		self.store = store
+		self.window = window
+		self.batch = reconcileBatch
+		self.now = now
 		self.onEvent = onEvent
 		let stream = AsyncStream.makeStream(of: Command.self)
 		commands = stream.stream
@@ -108,7 +131,7 @@ public actor SyncEngine {
 				retryPending = false
 				await runSync()
 			case .tick:
-				if !status.live && !retryPending { await runSync() }
+				if (!status.live || reconciling) && !retryPending { await runSync() }
 			case .live(let open):
 				status.live = open
 				publish()
@@ -211,10 +234,11 @@ public actor SyncEngine {
 	private var listsPerRequest: Int { max(1, min(16, client.session.maxCalls / 2)) }
 
 	/// Reads a page of each list (`position`, `limit`), as many lists per request as allowed, and stores each request's
-	/// pages as they arrive. Returns how many ids each list's query answered.
+	/// pages as they arrive. A list's progress only grows: reading its newest page again never undoes older pages
+	/// already held. Returns the ids each list's query answered.
 	@discardableResult
-	func readPages(_ requests: [(list: SyncList, position: Int64, limit: Int)]) async throws -> [String: Int] {
-		var counts: [String: Int] = [:]
+	func readPages(_ requests: [(list: SyncList, position: Int64, limit: Int)]) async throws -> [String: [String]] {
+		var pageIds: [String: [String]] = [:]
 		var start = 0
 		while start < requests.count {
 			let chunk = Array(requests[start..<min(start + listsPerRequest, requests.count)])
@@ -240,20 +264,21 @@ public actor SyncEngine {
 			for (index, request) in chunk.enumerated() {
 				let query = try expectAnswer(answers, id: "q\(index)", method: "Email/query")
 				let get = try expectAnswer(answers, id: "g\(index)", method: "Email/get")
-				counts[request.list.jmapId] = query.strings("ids").count
+				pageIds[request.list.jmapId] = query.strings("ids")
 				emails += get.list.compactMap(EmailSummary.parse)
 			}
 			try store.applySummaries(emails)
 			for request in chunk {
-				let read = Int64(counts[request.list.jmapId] ?? 0)
-				let fetched = request.position + read
-				try store.setListProgress(
-					request.list.jmapId, fetched: fetched,
-					complete: read < Int64(request.limit) || fetched >= Self.offlineMessages)
+				let read = Int64(pageIds[request.list.jmapId]?.count ?? 0)
+				let fetched = max(request.list.fetched, request.position + read)
+				let complete =
+					read < Int64(request.limit) || fetched >= Self.offlineMessages
+					|| (request.position == 0 && request.list.complete)
+				try store.setListProgress(request.list.jmapId, fetched: fetched, complete: complete)
 			}
 			onEvent(.changed)
 		}
-		return counts
+		return pageIds
 	}
 
 	func firstSync() async throws {
@@ -279,18 +304,30 @@ public actor SyncEngine {
 		]
 	}
 
+	/// What a fallback after `cannotCalculateChanges` did.
+	enum Fallback {
+		/// Done: the states are saved.
+		case done
+		/// A round of checks goes on at the next sync.
+		case more
+		/// Nothing was read (a full round ran too recently): the stored states stay as they were.
+		case deferred
+	}
+
 	func changes() async throws {
 		var state = try store.syncValue(Self.emailState) ?? ""
+		let oldMailboxState = try store.syncValue(Self.mailboxState) ?? ""
 		var answers = try await client.call(changeCalls(state) + Self.mailboxCalls())
 		let read = try Self.mailboxRead(answers)
 		try store.applyMailboxes(read.mailboxes)
-		while true {
+		var firstPage = true
+		var outcome = Fallback.done
+		pages: while true {
 			switch try methodAnswer(answers, id: "c", method: "Email/changes") {
 			case .failure(let failure) where failure.type == "cannotCalculateChanges":
-				try await fullCheck(read)
-				try store.setSyncValue(Self.mailboxState, read.mailboxState)
-				onEvent(.changed)
-				return
+				// A later page that cannot go on: the log no longer reaches back, so every mailbox counts.
+				outcome = try await fallback(from: firstPage ? oldMailboxState : "", read)
+				break pages
 			case .failure(let failure):
 				throw JMAPError.protocolError("Email/changes failed: \(failure.type)")
 			case .success(let changes):
@@ -304,39 +341,153 @@ public actor SyncEngine {
 				try store.setSyncValue(Self.emailState, newState)
 				onEvent(.changed)
 				guard changes.args["hasMoreChanges"]?.boolValue == true else {
-					try store.setSyncValue(Self.mailboxState, read.mailboxState)
-					return
+					outcome = try await continueReconcile() ? .more : .done
+					break pages
 				}
 				// More to come from the same state would ask the same page forever.
 				if newState == state {
 					throw JMAPError.protocolError("Email/changes has more changes but stays at state \(newState)")
 				}
 				state = newState
+				firstPage = false
 				answers = try await client.call(changeCalls(state))
 			}
 		}
+		switch outcome {
+		case .deferred:
+			reconciling = false
+		case .more:
+			// The round's mailbox state is not taken as handled until every list is checked: the next sync compares
+			// with the same state and goes on from the saved cursors.
+			reconciling = true
+		case .done:
+			reconciling = false
+			let handled = try store.syncValue(Self.reconcileFrom) ?? read.mailboxState
+			try store.setSyncValue(Self.mailboxState, handled)
+			try store.clearSyncValues(prefix: Self.reconcileCursor)
+			try store.setSyncValue(Self.reconcileFrom, nil)
+		}
+		onEvent(.changed)
 	}
 
-	/// After a gap in the change log: every list's newest page again, then every held message checked by id.
-	func fullCheck(_ read: MailboxRead) async throws {
-		let lists = try store.syncLists()
-		try await readPages(lists.map { (list: $0, position: 0, limit: Self.page) })
-		let held = try store.heldMessageIds()
-		let most = min(max(client.session.maxObjectsInGet, 1), 500)
+	/// After `cannotCalculateChanges`: the lists of the Kite mailboxes that moved read again (their newest
+	/// `window`), and the mail held beyond that window checked by id, a batch per list per sync.
+	func fallback(from oldMailboxState: String, _ read: MailboxRead) async throws -> Fallback {
+		let tops = read.mailboxes.filter { $0.parentId == nil }.map(\.id)
+		let change = Revisions.compare(oldMailboxState, read.mailboxState, all: tops)
+		if change.isEmpty {
+			try store.setSyncValue(Self.emailState, read.emailState)
+			return .done
+		}
+		if !change.precise {
+			let roundUnderWay = try store.syncValue(Self.reconcileFrom) != nil
+			let last = try store.syncValue(Self.lastFullCheck).flatMap(Double.init)
+			let time = now().timeIntervalSince1970
+			if !roundUnderWay, let last, time - last < Self.fullCheckInterval { return .deferred }
+			if !roundUnderWay { try store.setSyncValue(Self.lastFullCheck, String(time)) }
+		}
+		let mailboxIds = try store.mailboxJmapIds()
+		let lists = try store.syncLists().filter { list in
+			mailboxIds[list.mailboxId].map { change.changed.contains($0) } ?? false
+		}
+		let pages = try await readPages(lists.map { (list: $0, position: 0, limit: window) })
+		var beyond: [String] = []
+		var cursors: [(String, String)] = []
+		for list in lists {
+			let name = Self.reconcileCursor + list.jmapId
+			let saved = try store.syncValue(name)
+			if saved == Self.reconcileDone { continue }
+			let inWindow = Set(pages[list.jmapId] ?? [])
+			let held = try store.listMessagesNewestFirst(
+				mailboxId: list.mailboxId, folder: list.folder, after: saved.flatMap(Self.cursor),
+				limit: batch + inWindow.count)
+			var taken = 0
+			var last: (Int64, Int64)?
+			for message in held where !inWindow.contains(message.jmapId) {
+				if taken == batch { break }
+				beyond.append(message.jmapId)
+				taken += 1
+				last = (message.receivedAt, message.key)
+			}
+			// Short of a whole batch: the end of the list was reached.
+			if let last, taken == batch {
+				cursors.append((name, "\(last.0):\(last.1)"))
+			} else {
+				cursors.append((name, Self.reconcileDone))
+			}
+		}
+		try await reconcile(beyond)
+		if !cursors.isEmpty, try store.syncValue(Self.reconcileFrom) == nil {
+			try store.setSyncValue(Self.reconcileFrom, read.mailboxState)
+		}
+		for (name, value) in cursors { try store.setSyncValue(name, value) }
+		try store.setSyncValue(Self.emailState, read.emailState)
+		return cursors.contains { $0.1 != Self.reconcileDone } ? .more : .done
+	}
+
+	/// Goes on with a round of checks while the change log answers again: the next batch past each list's cursor.
+	/// True while some list has more to check.
+	func continueReconcile() async throws -> Bool {
+		guard try store.syncValue(Self.reconcileFrom) != nil else { return false }
+		var beyond: [String] = []
+		var more = false
+		var cursors: [(String, String)] = []
+		for list in try store.syncLists() {
+			let name = Self.reconcileCursor + list.jmapId
+			guard let saved = try store.syncValue(name), saved != Self.reconcileDone else { continue }
+			let held = try store.listMessagesNewestFirst(
+				mailboxId: list.mailboxId, folder: list.folder, after: Self.cursor(saved), limit: batch)
+			beyond += held.map(\.jmapId)
+			if let last = held.last, held.count == batch {
+				cursors.append((name, "\(last.receivedAt):\(last.key)"))
+				more = true
+			} else {
+				cursors.append((name, Self.reconcileDone))
+			}
+		}
+		try await reconcile(beyond)
+		for (name, value) in cursors { try store.setSyncValue(name, value) }
+		return more
+	}
+
+	static func cursor(_ value: String) -> (receivedAt: Int64, key: Int64)? {
+		let parts = value.split(separator: ":")
+		guard parts.count == 2, let at = Int64(parts[0]), let key = Int64(parts[1]) else { return nil }
+		return (at, key)
+	}
+
+	/// Checks messages held here by id: gone ones are taken out, moved or changed ones stored as the server has
+	/// them. As many gets per request as the session allows.
+	func reconcile(_ ids: [String]) async throws {
+		guard !ids.isEmpty else { return }
+		let perGet = min(max(client.session.maxObjectsInGet, 1), 500)
+		let perRequest = max(client.session.maxCalls, 1)
+		var chunks: [[String]] = []
 		var start = 0
-		while start < held.count {
-			let chunk = Array(held[start..<min(start + most, held.count)])
-			start += most
-			let answers = try await client.call([
+		while start < ids.count {
+			chunks.append(Array(ids[start..<min(start + perGet, ids.count)]))
+			start += perGet
+		}
+		var group = 0
+		while group < chunks.count {
+			let slice = Array(chunks[group..<min(group + perRequest, chunks.count)])
+			group += perRequest
+			let calls = slice.enumerated().map { index, chunk in
 				JMAPCall(
 					"Email/get", ["ids": .array(chunk.map(JSONValue.string)), "properties": EmailSummary.properties],
-					id: "g")
-			])
-			let get = try expectAnswer(answers, id: "g", method: "Email/get")
-			try store.applySummaries(get.list.compactMap(EmailSummary.parse))
-			try store.removeMessages(jmapIds: get.strings("notFound"))
+					id: "f\(index)")
+			}
+			let answers = try await client.call(calls)
+			var emails: [EmailSummary] = []
+			var gone: [String] = []
+			for index in slice.indices {
+				let get = try expectAnswer(answers, id: "f\(index)", method: "Email/get")
+				emails += get.list.compactMap(EmailSummary.parse)
+				gone += get.strings("notFound")
+			}
+			try store.applySummaries(emails)
+			try store.removeMessages(jmapIds: gone)
 		}
-		try store.setSyncValue(Self.emailState, read.emailState)
 	}
 
 	// MARK: Background work

@@ -45,7 +45,26 @@ extension SpikeStore {
 		}
 	}
 
+	/// Removes every sync value whose name starts with `prefix` (a round of checks' cursors).
+	public func clearSyncValues(prefix: String) throws {
+		try pool.write { db in
+			try db.execute(
+				sql: "DELETE FROM sync_value WHERE substr(name, 1, length(?)) = ?", arguments: [prefix, prefix])
+		}
+	}
+
 	// MARK: Mailboxes
+
+	/// The JMAP id of each Kite mailbox held, by its local id.
+	public func mailboxJmapIds() throws -> [Int64: String] {
+		try pool.read { db in
+			var ids: [Int64: String] = [:]
+			for row in try Row.fetchAll(db, sql: "SELECT id, jmap_id FROM mailbox WHERE jmap_id IS NOT NULL") {
+				ids[row[0]] = row[1]
+			}
+			return ids
+		}
+	}
 
 	/// Replaces the Kite mailboxes and their folders with the server's (`Mailbox/get` of everything). A mailbox the
 	/// account lost takes its mail with it.
@@ -349,7 +368,27 @@ extension SpikeStore {
 		}
 	}
 
-	/// Every message held, by JMAP id: what a full check compares with the server after a gap in the change log.
+	/// A list's messages, newest first, past a cursor (the date and key of the last one checked): what a round of
+	/// checks after a gap in the change log walks through, a batch at a time.
+	public func listMessagesNewestFirst(
+		mailboxId: Int64, folder: Folder, after cursor: (receivedAt: Int64, key: Int64)?, limit: Int
+	) throws -> [(jmapId: String, receivedAt: Int64, key: Int64)] {
+		try pool.read { db in
+			var sql = "SELECT jmap_id, received_at, id FROM message WHERE mailbox_id = ? AND folder = ? AND jmap_id IS NOT NULL"
+			var arguments: StatementArguments = [mailboxId, folder.rawValue]
+			if let cursor {
+				sql += " AND (received_at < ? OR (received_at = ? AND id < ?))"
+				arguments += [cursor.receivedAt, cursor.receivedAt, cursor.key]
+			}
+			sql += " ORDER BY received_at DESC, id DESC LIMIT ?"
+			arguments += [limit]
+			return try Row.fetchAll(db, sql: sql, arguments: arguments).map { row in
+				(jmapId: row[0] as String, receivedAt: row[1] as Int64, key: row[2] as Int64)
+			}
+		}
+	}
+
+	/// Every message held, by JMAP id.
 	public func heldMessageIds() throws -> [String] {
 		try pool.read { db in
 			try String.fetchAll(db, sql: "SELECT jmap_id FROM message WHERE jmap_id IS NOT NULL ORDER BY received_at DESC")

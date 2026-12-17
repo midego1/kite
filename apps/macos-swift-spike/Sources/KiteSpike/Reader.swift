@@ -62,8 +62,12 @@ final class WebViewPool: NSObject, WKNavigationDelegate {
 	func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
 		-> WKNavigationActionPolicy
 	{
-		// The reader never navigates: a clicked link is cancelled. The real app would open it in the browser.
-		navigationAction.navigationType == .linkActivated ? .cancel : .allow
+		// Only the reader's own documents load (`loadHTMLString` without a base URL: about:blank in the main frame).
+		// Everything else is cancelled: a clicked link (the real app would open it in the browser), a meta refresh,
+		// a form, a frame. This holds also before the content rule list is compiled, right after launch.
+		ReaderPolicy.allows(
+			url: navigationAction.request.url, mainFrame: navigationAction.targetFrame?.isMainFrame ?? false,
+			linkActivated: navigationAction.navigationType == .linkActivated) ? .allow : .cancel
 	}
 }
 
@@ -76,7 +80,8 @@ struct ReaderWebView: NSViewRepresentable {
 /// Builds one HTML document for a conversation: earlier messages folded in `<details>` (no script needed),
 /// the newest open. Bodies are inserted as stored (Kite stores sanitized HTML); plain text is escaped.
 enum ThreadHTML {
-	static let csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
+	static let csp =
+		"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
 
 	static let head = """
 		<!doctype html><html><head><meta charset="utf-8">

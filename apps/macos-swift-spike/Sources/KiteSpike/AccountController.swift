@@ -17,8 +17,9 @@ final class AccountController: ObservableObject {
 		case needsSignIn(String)
 	}
 
-	/// The test server the coordinator set up; any Kite address or email address on a Kite works.
-	static let exampleServer = "https://paseo-box.tail60821.ts.net:3443"
+	/// Shown in the empty field.
+	static let placeholder = "kite.example.com"
+	/// The address last signed in to, so it is typed once.
 	private static let lastAddressKey = "kite-spike-last-address"
 
 	@Published var phase: Phase = .none
@@ -41,7 +42,9 @@ final class AccountController: ObservableObject {
 	private var observers: [NSObjectProtocol] = []
 
 	init() {
-		address = UserDefaults.standard.string(forKey: Self.lastAddressKey) ?? Self.exampleServer
+		// KITE_SPIKE_SERVER fills the field for a test run; otherwise the address last signed in to, else nothing.
+		let override = ProcessInfo.processInfo.environment["KITE_SPIKE_SERVER"].flatMap { $0.isEmpty ? nil : $0 }
+		address = override ?? UserDefaults.standard.string(forKey: Self.lastAddressKey) ?? ""
 		let center = NotificationCenter.default
 		observers.append(
 			center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -169,7 +172,13 @@ final class AccountController: ObservableObject {
 	/// Opening a conversation fetches the bodies it lacks first.
 	func fetchBodies(_ ids: [String]) {
 		guard let engine, !ids.isEmpty else { return }
-		Task.detached { try? await engine.fetchBodies(ids) }
+		Task.detached {
+			do {
+				try await engine.fetchBodies(ids)
+			} catch {
+				AccountController.log("could not fetch bodies: \(error.localizedDescription)")
+			}
+		}
 	}
 
 	// MARK: Signing in and out
@@ -219,17 +228,21 @@ final class AccountController: ObservableObject {
 			transport: transport, credentials: StaticCredentials(tokens.accessToken), sessionURL: info.sessionURL)
 		let record = AccountRecord(server: info.issuer, username: session.session.username, addedAt: now)
 
-		// One account at a time: the one before goes, with its mail and tokens.
+		// One account at a time: the one before goes, with its mail and tokens. Its grant is revoked also when it is
+		// the same account signing in again: every sign-in registers a new client, and the server replaces only a
+		// grant of the same client, so the old refresh token would otherwise stay valid.
 		stopSync()
 		let previous = self.record ?? AccountList.load().first
-		let previousCredentials = credentials
 		if let previous {
-			if previous.id != record.id { await previousCredentials?.revoke() }
-			try? secrets.delete(previous.secretAccount)
+			let previousCredentials =
+				credentials ?? (try? OAuthCredentials.load(client: oauth, secrets: secrets, account: previous.secretAccount))
+			await previousCredentials?.revoke()
+			deleteSecret(previous.secretAccount)
+			if previous.id != record.id { removeFiles(previous) }
 		}
+		credentials = nil
 		try OAuthCredentials.save(stored, secrets: secrets, account: record.secretAccount)
 		try AccountList.save([record])
-		if let previous, previous.id != record.id { try? FileManager.default.removeItem(at: previous.directory) }
 
 		try FileManager.default.createDirectory(at: record.directory, withIntermediateDirectories: true)
 		let store = try SpikeStore(path: record.database.path, kind: .account)
@@ -262,22 +275,45 @@ final class AccountController: ObservableObject {
 		}
 	}
 
-	/// Signs out: the sync stops, the refresh token is revoked on the server (best effort), the tokens leave the
-	/// Keychain and the account's mail leaves the Mac. The window goes back to the demo data.
+	/// Signs out: the sync stops, the account's tokens leave the Keychain and its mail leaves the Mac at once, the
+	/// window goes back to the demo data, and then the refresh token is revoked on the server (best effort). A
+	/// folder left behind (the app quit, the disk refused) is removed at the next launch.
 	func signOut() {
 		guard let record else { return }
-		let credentials = credentials
+		let credentials = credentials ?? (try? OAuthCredentials.load(client: oauth, secrets: secrets, account: record.secretAccount))
 		stopSync()
 		self.credentials = nil
 		self.record = nil
 		phase = .none
-		try? secrets.delete(record.secretAccount)
-		try? AccountList.save([])
-		model?.useDemoStore()
-		Task {
-			await credentials?.revoke()
-			try? FileManager.default.removeItem(at: record.directory)
+		do {
+			try AccountList.save([])
+		} catch {
+			Self.log("could not update accounts.json: \(error.localizedDescription)")
 		}
+		deleteSecret(record.secretAccount)
+		model?.useDemoStore()
+		removeFiles(record)
+		Task { await credentials?.revoke() }
+	}
+
+	private func deleteSecret(_ account: String) {
+		do {
+			try secrets.delete(account)
+		} catch {
+			Self.log("could not remove the tokens from the Keychain: \(error.localizedDescription)")
+		}
+	}
+
+	private func removeFiles(_ record: AccountRecord) {
+		do {
+			try AccountFiles.remove(record)
+		} catch {
+			Self.log("could not remove \(record.id); it goes at the next launch: \(error.localizedDescription)")
+		}
+	}
+
+	nonisolated static func log(_ text: String) {
+		FileHandle.standardError.write(Data("kite-account: \(text)\n".utf8))
 	}
 }
 
@@ -353,7 +389,7 @@ struct SignInSheet: View {
 			.font(.system(size: 13))
 			.foregroundStyle(.secondary)
 			.fixedSize(horizontal: false, vertical: true)
-			TextField(AccountController.exampleServer, text: $account.address)
+			TextField(AccountController.placeholder, text: $account.address)
 				.textFieldStyle(.roundedBorder)
 				.disabled(busy)
 				.onSubmit { if !busy { account.signIn() } }

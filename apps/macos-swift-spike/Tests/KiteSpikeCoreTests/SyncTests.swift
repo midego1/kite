@@ -266,7 +266,7 @@ final class SyncEngineTests: XCTestCase {
 		try? FileManager.default.removeItem(at: directory)
 	}
 
-	func makeKite() -> FakeKite {
+	static func makeKite() -> FakeKite {
 		let kite = FakeKite()
 		kite.addMailbox("m1", "Ada Example <ada@example.com>", roles: ["inbox", "sent", "drafts", "archive", "junk", "trash"])
 		kite.addMailbox("m2", "team@example.com", roles: ["inbox", "sent", "archive", "junk", "trash"])
@@ -285,14 +285,14 @@ final class SyncEngineTests: XCTestCase {
 		return (engine, store)
 	}
 
-	func inbox(_ store: SpikeStore, mailbox: Int64? = nil) throws -> [ConversationRow] {
+	static func inbox(_ store: SpikeStore, mailbox: Int64? = nil) throws -> [ConversationRow] {
 		let ids = try store.conversationIDs(ListScope(folder: .inbox, mailboxId: mailbox))
 		let rows = try store.conversations(ids: ids)
 		return ids.compactMap { rows[$0] }
 	}
 
 	func testFirstSyncFillsMailboxesListsAndConversations() async throws {
-		let kite = makeKite()
+		let kite = Self.makeKite()
 		let (engine, store) = try await makeEngine(kite)
 		try await engine.firstSync()
 
@@ -301,7 +301,7 @@ final class SyncEngineTests: XCTestCase {
 		XCTAssertEqual(mailboxes.map(\.address), ["ada@example.com", "team@example.com"])
 		XCTAssertEqual(try store.syncLists().first?.folder, .inbox, "Inbox lists are read first")
 
-		let rows = try inbox(store)
+		let rows = try Self.inbox(store)
 		XCTAssertEqual(rows.map(\.subject), ["Re: Lunch on Friday", "Invoice 42"])
 		let lunch = rows[0]
 		XCTAssertEqual(lunch.messageCount, 2, "the Inbox row counts the thread's Inbox messages")
@@ -320,10 +320,10 @@ final class SyncEngineTests: XCTestCase {
 	}
 
 	func testChangesAddUpdateAndRemove() async throws {
-		let kite = makeKite()
+		let kite = Self.makeKite()
 		let (engine, store) = try await makeEngine(kite)
 		try await engine.firstSync()
-		let lunchId = try XCTUnwrap(try inbox(store).first?.id)
+		let lunchId = try XCTUnwrap(try Self.inbox(store).first?.id)
 
 		kite.addEmail("e6", thread: "t4", mailbox: "m2~inbox", from: ("Di Example", "di@example.org"), subject: "New hire", at: 1_797_100_000)
 		kite.update("e1") { $0["keywords"] = ["$seen": true] }
@@ -331,7 +331,7 @@ final class SyncEngineTests: XCTestCase {
 		kite.destroy("e4")
 		try await engine.changes()
 
-		let rows = try inbox(store)
+		let rows = try Self.inbox(store)
 		XCTAssertEqual(rows.map(\.subject), ["New hire", "Re: Lunch on Friday"])
 		XCTAssertEqual(rows[1].id, lunchId, "a conversation keeps its id across syncs")
 		XCTAssertEqual(rows[1].unreadCount, 0)
@@ -340,11 +340,11 @@ final class SyncEngineTests: XCTestCase {
 		// A move to a folder this step does not show takes the message out.
 		kite.update("e6") { $0["mailboxIds"] = ["m2~drafts": true] }
 		try await engine.changes()
-		XCTAssertEqual(try inbox(store).map(\.subject), ["Re: Lunch on Friday"])
+		XCTAssertEqual(try Self.inbox(store).map(\.subject), ["Re: Lunch on Friday"])
 	}
 
 	func testChangesArePagedUntilTheLogIsRead() async throws {
-		let kite = makeKite()
+		let kite = Self.makeKite()
 		let (engine, store) = try await makeEngine(kite)
 		try await engine.firstSync()
 		kite.pageSize = 2
@@ -352,26 +352,26 @@ final class SyncEngineTests: XCTestCase {
 			kite.addEmail("n\(index)", thread: "n\(index)", mailbox: "m1~inbox", from: ("Ed Example", "ed@example.com"), subject: "Note \(index)", at: 1_797_200_000 + Int64(index))
 		}
 		try await engine.changes()
-		XCTAssertEqual(try inbox(store, mailbox: nil).count, 7)
+		XCTAssertEqual(try Self.inbox(store, mailbox: nil).count, 7)
 		XCTAssertEqual(try store.syncValue(SyncEngine.emailState), String(kite.state))
 	}
 
 	func testAGapInTheChangeLogChecksEverythingHeld() async throws {
-		let kite = makeKite()
+		let kite = Self.makeKite()
 		let (engine, store) = try await makeEngine(kite)
 		try await engine.firstSync()
 		kite.destroy("e4", logged: false)
 		kite.forgetChanges = true
 		try await engine.changes()
-		XCTAssertEqual(try inbox(store).map(\.subject), ["Re: Lunch on Friday"])
+		XCTAssertEqual(try Self.inbox(store).map(\.subject), ["Re: Lunch on Friday"])
 		XCTAssertEqual(try store.heldMessageIds().sorted(), ["e1", "e2", "e3"])
 	}
 
 	func testBodiesArriveAndAreSearchable() async throws {
-		let kite = makeKite()
+		let kite = Self.makeKite()
 		let (engine, store) = try await makeEngine(kite)
 		try await engine.firstSync()
-		let lunch = try XCTUnwrap(try inbox(store).first)
+		let lunch = try XCTUnwrap(try Self.inbox(store).first)
 		XCTAssertFalse(try store.thread(lunch.threadId).contains { $0.bodyLoaded })
 		XCTAssertEqual(try store.threadMessagesWithoutBody(lunch.threadId).count, 3)
 

@@ -131,3 +131,12 @@ public enum FormEncoding {
 		return fields
 	}
 }
+
+/// What the reader's web view may load: its own documents only (`loadHTMLString` without a base URL is about:blank
+/// in the main frame), never a link, a refresh, a form or a frame.
+public enum ReaderPolicy {
+	public static func allows(url: URL?, mainFrame: Bool, linkActivated: Bool) -> Bool {
+		guard mainFrame, !linkActivated, let url else { return false }
+		return url.scheme == "about" && url.absoluteString.hasPrefix("about:blank")
+	}
+}

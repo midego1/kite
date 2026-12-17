@@ -25,10 +25,67 @@ public enum RealtimeSignal: Sendable, Equatable {
 	}
 }
 
+/// One open connection to the hub.
+public protocol RealtimeConnection: Sendable {
+	func send(_ text: String) async throws
+	/// The next text message (nil for a frame that is not text); throws when the connection is lost.
+	func receive() async throws -> String?
+	func close()
+}
+
+public enum RealtimeConnectError: Error, Equatable {
+	/// The hub refused the token (HTTP 401).
+	case refused
+	case failed(String)
+}
+
+/// Opens connections; URLSession's WebSocket on the Mac, a script in tests.
+public protocol RealtimeConnector: Sendable {
+	/// An open connection: the handshake is done and a first `ping` went out.
+	func connect(url: URL, token: String) async throws -> RealtimeConnection
+}
+
+public struct URLSessionRealtimeConnector: RealtimeConnector {
+	private let session = URLSession(configuration: .ephemeral)
+
+	public init() {}
+
+	public func connect(url: URL, token: String) async throws -> RealtimeConnection {
+		var request = URLRequest(url: url)
+		request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+		let task = session.webSocketTask(with: request)
+		task.resume()
+		do {
+			try await task.send(.string("ping"))
+		} catch {
+			let status = (task.response as? HTTPURLResponse)?.statusCode
+			task.cancel(with: .goingAway, reason: nil)
+			throw status == 401 ? RealtimeConnectError.refused : RealtimeConnectError.failed(error.localizedDescription)
+		}
+		return WebSocketConnection(task: task)
+	}
+}
+
+final class WebSocketConnection: RealtimeConnection, @unchecked Sendable {
+	let task: URLSessionWebSocketTask
+
+	init(task: URLSessionWebSocketTask) { self.task = task }
+
+	func send(_ text: String) async throws { try await task.send(.string(text)) }
+
+	func receive() async throws -> String? {
+		if case .string(let text) = try await task.receive() { return text }
+		return nil
+	}
+
+	func close() { task.cancel(with: .goingAway, reason: nil) }
+}
+
 /// The realtime socket: a WebSocket to the account's hub, signed in with the app token as a Bearer (docs/app-sign-in.md).
 /// While it is open, mail is not polled. It keeps trying: a lost connection is made again after 2 s, doubling to
 /// 5 minutes. Every 25 s it sends the hub's keep-alive `ping` (answered `pong`); 70 s without a word counts as lost.
-/// A refused token is refreshed once; a sign-in that is over stops it.
+/// A refused token is refreshed once (not again while the hub keeps refusing the refreshed one); a sign-in that is
+/// over stops it.
 public final class RealtimeSocket: @unchecked Sendable {
 	static let keepAlive: Duration = .seconds(25)
 	static let silence: TimeInterval = 70
@@ -37,20 +94,24 @@ public final class RealtimeSocket: @unchecked Sendable {
 
 	private let url: URL
 	private let credentials: CredentialProvider
+	private let connector: RealtimeConnector
+	private let sleep: @Sendable (Duration) async -> Void
 	private let onSignal: @Sendable (RealtimeSignal) -> Void
 	private let onLive: @Sendable (Bool) -> Void
-	private let session = URLSession(configuration: .ephemeral)
 	private let lock = NSLock()
 	private var loop: Task<Void, Never>?
 	private var heard = Date()
 
 	public init?(
-		origin: String, credentials: CredentialProvider, onSignal: @escaping @Sendable (RealtimeSignal) -> Void,
-		onLive: @escaping @Sendable (Bool) -> Void
+		origin: String, credentials: CredentialProvider, connector: RealtimeConnector = URLSessionRealtimeConnector(),
+		sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+		onSignal: @escaping @Sendable (RealtimeSignal) -> Void, onLive: @escaping @Sendable (Bool) -> Void
 	) {
 		guard let url = RealtimeSignal.url(origin: origin) else { return nil }
 		self.url = url
 		self.credentials = credentials
+		self.connector = connector
+		self.sleep = sleep
 		self.onSignal = onSignal
 		self.onLive = onLive
 	}
@@ -90,17 +151,17 @@ public final class RealtimeSocket: @unchecked Sendable {
 
 	private func run() async {
 		var retry = Self.firstRetry
-		var refreshedFor: String?
+		// The token the last refresh gave: when the hub refuses that one too, it is not refreshed again (a hub that
+		// refuses every token does not spend a refresh each time); only a token renewed elsewhere is tried.
+		var refreshed: String?
 		while !Task.isCancelled {
 			switch await connection() {
 			case .stop:
 				return
 			case .refused(let token):
-				// Refreshed once per refused token: a hub that refuses every token does not spend a refresh each time.
-				if refreshedFor != token {
-					refreshedFor = token
+				if token != refreshed {
 					do {
-						_ = try await credentials.refreshAfterRejection(token)
+						refreshed = try await credentials.refreshAfterRejection(token)
 						continue
 					} catch AuthError.signedOut {
 						return
@@ -109,7 +170,8 @@ public final class RealtimeSocket: @unchecked Sendable {
 			case .lost(let wasOpen):
 				if wasOpen { retry = Self.firstRetry }
 			}
-			try? await Task.sleep(for: retry)
+			if Task.isCancelled { return }
+			await sleep(retry)
 			retry = min(retry * 2, Self.maxRetry)
 		}
 	}
@@ -123,16 +185,13 @@ public final class RealtimeSocket: @unchecked Sendable {
 		} catch {
 			return .lost(wasOpen: false)
 		}
-		var request = URLRequest(url: url)
-		request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-		let socket = session.webSocketTask(with: request)
-		socket.resume()
+		let socket: RealtimeConnection
 		do {
-			try await socket.send(.string("ping"))
+			socket = try await connector.connect(url: url, token: token)
+		} catch RealtimeConnectError.refused {
+			return .refused(token: token)
 		} catch {
-			let status = (socket.response as? HTTPURLResponse)?.statusCode
-			socket.cancel(with: .goingAway, reason: nil)
-			return status == 401 ? .refused(token: token) : .lost(wasOpen: false)
+			return .lost(wasOpen: false)
 		}
 		markHeard()
 		onLive(true)
@@ -143,25 +202,25 @@ public final class RealtimeSocket: @unchecked Sendable {
 				try? await Task.sleep(for: Self.keepAlive)
 				if Task.isCancelled { return }
 				if quietFor > Self.silence {
-					socket.cancel(with: .goingAway, reason: nil)
+					socket.close()
 					return
 				}
-				try? await socket.send(.string("ping"))
+				try? await socket.send("ping")
 			}
 		}
 		defer { keepAlive.cancel() }
 
 		while !Task.isCancelled {
 			do {
-				let message = try await socket.receive()
+				let text = try await socket.receive()
 				markHeard()
-				if case .string(let text) = message, let signal = RealtimeSignal.parse(text) { onSignal(signal) }
+				if let text, let signal = RealtimeSignal.parse(text) { onSignal(signal) }
 			} catch {
-				socket.cancel(with: .goingAway, reason: nil)
+				socket.close()
 				return .lost(wasOpen: true)
 			}
 		}
-		socket.cancel(with: .goingAway, reason: nil)
+		socket.close()
 		return .stop
 	}
 }

@@ -216,9 +216,10 @@ Kite also runs as one container on any server. It uses SQLite and local files in
 - **Inbound mail**: a built-in SMTP listener, or a small Cloudflare relay Worker if you want to keep MX on Cloudflare.
 - **Outbound mail**: any SMTP relay, Cloudflare Email Sending, Resend, or Amazon SES.
 
-Create a `.env.docker` file with the settings for receiving and sending mail described in [docs/self-hosting.md](docs/self-hosting.md), then start the container:
+Copy `.env.docker.example` to `.env.docker` and set what you need for receiving and sending mail, as described in [docs/self-hosting.md](docs/self-hosting.md), then start the container:
 
 ```bash
+cp .env.docker.example .env.docker
 docker compose up -d --build
 ```
 

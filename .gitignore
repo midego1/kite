@@ -42,6 +42,8 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 !.env.example
+# The template that docs/self-hosting.md tells people to copy to .env.docker (which is ignored above).
+!.env.docker.example
 
 # vercel
 .vercel

@@ -15,6 +15,11 @@ FROM deps AS build
 COPY . .
 ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY
 ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
+# The build context has no .git, so the commit shown under Settings -> Help & about comes from here (the release
+# itself is read from VERSION). Empty is fine: the build then says "unknown". The release and commit are embedded in
+# the bundles at build time; the runtime stage needs neither VERSION nor scripts/build-version.mjs.
+ARG KITE_BUILD_COMMIT=
+ENV KITE_BUILD_COMMIT=$KITE_BUILD_COMMIT
 RUN npm run build:node && rm -rf .next-node/cache
 
 # Production dependencies only. The Workers toolchain arrives as transitive

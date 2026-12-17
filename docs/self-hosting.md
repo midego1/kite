@@ -13,6 +13,13 @@ cp .env.docker.example .env.docker      # edit: how to receive and send mail
 docker compose up -d --build
 ```
 
+`.env.docker.example` lists every setting in the [configuration reference](#configuration-reference)
+below that applies to the container, each commented out with a placeholder, so the file works
+unedited with the defaults (web app on port 3000, SMTP listener on port 25). `docker compose` needs
+`.env.docker` to exist, even if it is empty. The image has no Git history, so Settings → Help &
+about shows the build's commit as "unknown" unless you pass it:
+`KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build`.
+
 Open `http://your-host:3000/setup`, create the admin account and add your
 domain. Once the first mailbox is created, a "Get started" checklist walks
 through the optional parts (inviting people, modules, phishing lookups, an AI

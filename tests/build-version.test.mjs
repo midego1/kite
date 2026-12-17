@@ -15,6 +15,14 @@ test("Cloudflare build metadata takes precedence over GitHub", () => {
 	assert.equal(getBuildVersion({ CF_BUILD_SHA: "1234567890", GITHUB_SHA: "abcdef012345" }).commit, "1234567");
 });
 
+test("a commit passed to a build without git (the Docker image) wins, a malformed one is ignored", () => {
+	assert.equal(
+		getBuildVersion({ KITE_BUILD_COMMIT: "0123456789abcdef", GITHUB_SHA: "abcdef012345" }).commit,
+		"0123456",
+	);
+	assert.match(getBuildVersion({ KITE_BUILD_COMMIT: "not a commit" }).commit, /^[a-f0-9]{7}$|^unknown$/);
+});
+
 test("without valid CI metadata the local source revision is used", () => {
 	assert.match(getBuildVersion({}).commit, /^[a-f0-9]{7}$/);
 	assert.match(getBuildVersion({ GITHUB_SHA: "not a commit" }).commit, /^[a-f0-9]{7}$/);

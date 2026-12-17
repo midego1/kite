@@ -1,6 +1,11 @@
 services:
   kite:
-    build: .
+    build:
+      context: .
+      args:
+        # Shown as the build's commit in Settings -> Help & about; the image has no .git to read it from. Optional:
+        # KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build
+        KITE_BUILD_COMMIT: ${KITE_BUILD_COMMIT:-}
     image: kite:local
     restart: unless-stopped
     ports:

@@ -19,7 +19,9 @@ function getBuildTime(env) {
  * revision and the build time, which the sidebar footer shows as "Updated".
  */
 export function getBuildVersion(env = process.env) {
-	let commit = env.CF_PAGES_COMMIT_SHA || env.CF_BUILD_SHA || env.GITHUB_SHA || "";
+	// KITE_BUILD_COMMIT is for builds without git: the Docker image, whose context leaves out .git (docker-compose.yml,
+	// the KITE_BUILD_COMMIT build argument).
+	let commit = env.KITE_BUILD_COMMIT || env.CF_PAGES_COMMIT_SHA || env.CF_BUILD_SHA || env.GITHUB_SHA || "";
 	if (!/^[a-f0-9]{7,40}$/i.test(commit)) {
 		try {
 			commit = execFileSync("git", ["-C", fileURLToPath(root), "rev-parse", "HEAD"], {

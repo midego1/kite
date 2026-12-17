@@ -5,6 +5,7 @@ import {
 	checkAppUrl,
 	checkCloudflareTokenResult,
 	checkEncryptionKey,
+	checkOutboundMail,
 	checkWorkerName,
 	hasBlockingFailure,
 } from "./configuration-utils";
@@ -30,11 +31,10 @@ function getSetupRequirementChecks(env: CloudflareEnv, context: SetupCheckContex
 				configured: !!env.DB,
 				message: "DATA_DIR must be writable; the SQLite database is created there on start.",
 			},
-			{
-				key: "Outbound mail",
-				configured: mailer?.configured === true,
-				message: "Set SMTP_URL, or CF_ACCOUNT_ID with CF_TOKEN to send through Cloudflare. Receiving works without it.",
-			},
+			checkOutboundMail({
+				env: env as unknown as Parameters<typeof checkOutboundMail>[0]["env"],
+				mailerConfigured: mailer?.configured === true,
+			}),
 			{
 				key: "Cloudflare API credentials (optional)",
 				configured: true,

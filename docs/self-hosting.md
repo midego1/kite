@@ -22,6 +22,13 @@ unedited with the defaults (web app on port 3000, SMTP listener on port 25). It 
 about shows the build's commit as "unknown" unless you pass it:
 `KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build`.
 
+The unedited file is enough to open `/setup` and create the admin account. Receiving mail works
+as soon as a domain is added, but nothing can be sent until you set one outbound option from
+[Sending mail](#sending-mail) (`SMTP_URL`, `CF_ACCOUNT_ID` with `CF_TOKEN`, `RESEND_API_KEY`, or
+the `AWS_*` settings), or save Resend or Amazon SES keys in the app after setup. The setup page
+lists a missing one as a warning, not a blocker. A value containing `$` needs single quotes in
+`.env.docker`, because Docker Compose expands `$`.
+
 Open `http://your-host:3000/setup`, create the admin account and add your
 domain. Once the first mailbox is created, a "Get started" checklist walks
 through the optional parts (inviting people, modules, phishing lookups, an AI

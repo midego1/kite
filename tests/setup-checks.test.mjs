@@ -110,3 +110,21 @@ test("only unmet required checks block", () => {
 	assert.equal(checks.hasBlockingFailure([{ key: "a", configured: false, severity: "required", message: "" }]), true);
 	assert.equal(checks.hasBlockingFailure([{ key: "a", configured: true, message: "" }]), false);
 });
+
+test("on a self-hosted install, outbound mail only warns when nothing is set, and any provider counts", () => {
+	const none = checks.checkOutboundMail({ env: {}, mailerConfigured: false });
+	assert.equal(none.configured, false);
+	assert.equal(none.severity, "recommended");
+	assert.match(none.message, /Receiving works without it/);
+	assert.equal(checks.hasBlockingFailure([none]), false);
+
+	assert.equal(checks.checkOutboundMail({ env: {}, mailerConfigured: true }).configured, true);
+	assert.equal(checks.checkOutboundMail({ env: { RESEND_API_KEY: "re_x" }, mailerConfigured: false }).configured, true);
+	const ses = { AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "secret", AWS_REGION: "eu-west-1" };
+	assert.equal(checks.checkOutboundMail({ env: ses, mailerConfigured: false }).configured, true);
+	// SES needs all three values.
+	assert.equal(
+		checks.checkOutboundMail({ env: { ...ses, AWS_REGION: " " }, mailerConfigured: false }).configured,
+		false,
+	);
+});

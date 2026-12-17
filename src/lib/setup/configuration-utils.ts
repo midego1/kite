@@ -38,6 +38,38 @@ export function checkEncryptionKey({ env, production }: Pick<CheckInput, "env" |
 	return { key: name, configured: true, message: "" };
 }
 
+type OutboundMailEnv = {
+	RESEND_API_KEY?: string;
+	AWS_ACCESS_KEY_ID?: string;
+	AWS_SECRET_ACCESS_KEY?: string;
+	AWS_REGION?: string;
+};
+
+/**
+ * Sending on the self-hosted server. Receiving needs nothing, and a domain can send through Resend or Amazon SES with
+ * keys saved in the app after setup, so a missing setting only warns. `mailerConfigured` is the server's own mailer
+ * (SMTP_URL, or Cloudflare Email Sending); RESEND_API_KEY and the AWS_* trio count as configured too.
+ */
+export function checkOutboundMail({
+	env,
+	mailerConfigured,
+}: {
+	env: OutboundMailEnv;
+	mailerConfigured: boolean;
+}): SetupRequirementCheck {
+	const name = "Outbound mail";
+	const has = (value: string | undefined) => !!value?.trim();
+	const sesConfigured = has(env.AWS_ACCESS_KEY_ID) && has(env.AWS_SECRET_ACCESS_KEY) && has(env.AWS_REGION);
+	if (mailerConfigured || has(env.RESEND_API_KEY) || sesConfigured) return { key: name, configured: true, message: "" };
+	return {
+		key: name,
+		configured: false,
+		severity: "recommended",
+		message:
+			"Not set, so nothing can be sent yet. Receiving works without it. Set SMTP_URL, CF_ACCOUNT_ID with CF_TOKEN, RESEND_API_KEY, or AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, or add Resend or Amazon SES keys in the app after setup.",
+	};
+}
+
 export function checkAppUrl({ env, origin }: Pick<CheckInput, "env" | "origin">): SetupRequirementCheck {
 	const name = "Public address (APP_URL)";
 	const configuredUrl = env.APP_URL?.trim();

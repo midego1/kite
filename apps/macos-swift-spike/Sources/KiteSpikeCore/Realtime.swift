@@ -26,7 +26,7 @@ public enum RealtimeSignal: Sendable, Equatable {
 }
 
 /// One open connection to the hub.
-public protocol RealtimeConnection: Sendable {
+public protocol RealtimeConnection: AnyObject, Sendable {
 	func send(_ text: String) async throws
 	/// The next text message (nil for a frame that is not text); throws when the connection is lost.
 	func receive() async throws -> String?
@@ -100,6 +100,9 @@ public final class RealtimeSocket: @unchecked Sendable {
 	private let onLive: @Sendable (Bool) -> Void
 	private let lock = NSLock()
 	private var loop: Task<Void, Never>?
+	private var stopped = false
+	/// The open connection, closed by `stop` (a pending receive does not end on cancellation).
+	private var current: RealtimeConnection?
 	private var heard = Date()
 
 	public init?(
@@ -120,15 +123,36 @@ public final class RealtimeSocket: @unchecked Sendable {
 		lock.lock()
 		defer { lock.unlock() }
 		guard loop == nil else { return }
+		stopped = false
 		loop = Task.detached { [self] in await self.run() }
 	}
 
 	public func stop() {
 		lock.lock()
 		let running = loop
+		let open = current
 		loop = nil
+		current = nil
+		stopped = true
 		lock.unlock()
 		running?.cancel()
+		open?.close()
+	}
+
+	/// Keeps the connection to close on `stop`; false (and closes it) when the socket was stopped meanwhile.
+	private func adopt(_ connection: RealtimeConnection) -> Bool {
+		lock.lock()
+		let keep = !stopped
+		if keep { current = connection }
+		lock.unlock()
+		if !keep { connection.close() }
+		return keep
+	}
+
+	private func release(_ connection: RealtimeConnection) {
+		lock.lock()
+		if current.map({ $0 === connection }) == true { current = nil }
+		lock.unlock()
 	}
 
 	private func markHeard() {
@@ -193,6 +217,8 @@ public final class RealtimeSocket: @unchecked Sendable {
 		} catch {
 			return .lost(wasOpen: false)
 		}
+		guard adopt(socket) else { return .stop }
+		defer { release(socket) }
 		markHeard()
 		onLive(true)
 		defer { onLive(false) }

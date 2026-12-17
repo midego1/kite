@@ -209,8 +209,12 @@ final class AppModel: ObservableObject {
 		}
 		// Mail a sign-out could not remove (the app quit before it was done) goes now.
 		Task.detached(priority: .utility) {
-			for id in AccountFiles.removeOrphans(keeping: AccountList.load()) {
-				AccountController.log("removed the mail of a signed-out account (\(id))")
+			do {
+				for id in try AccountFiles.removeOrphans() {
+					AccountController.log("removed the mail of a signed-out account (\(id))")
+				}
+			} catch {
+				AccountController.log("accounts.json cannot be read, so no account folder is removed: \(error.localizedDescription)")
 			}
 		}
 		if autoBench {

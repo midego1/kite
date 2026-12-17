@@ -216,6 +216,31 @@ final class AccountFilesTests: XCTestCase {
 		let names = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
 		XCTAssertEqual(names, [kept.id, "not-an-account", "spike.sqlite"])
 	}
+
+	func testADamagedAccountListRemovesNothing() throws {
+		let directory = FileManager.default.temporaryDirectory.appendingPathComponent("kite-files-\(UUID().uuidString)")
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let record = AccountRecord(server: "https://kite.example.com", username: "ada@example.com", addedAt: 1)
+		let other = AccountRecord(server: "https://kite.example.com", username: "bo@example.com", addedAt: 1)
+		for account in [record, other] {
+			try FileManager.default.createDirectory(
+				at: directory.appendingPathComponent(account.id), withIntermediateDirectories: true)
+		}
+		let file = directory.appendingPathComponent("accounts.json")
+
+		try Data("{\"accounts\": [".utf8).write(to: file)
+		XCTAssertThrowsError(try AccountFiles.removeOrphans(listedIn: file, in: directory))
+		XCTAssertEqual(AccountList.load(from: file), [], "the app itself reads a damaged list as no account")
+		for account in [record, other] {
+			XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(account.id).path))
+		}
+
+		try AccountList.save([record], to: file)
+		XCTAssertEqual(try AccountFiles.removeOrphans(listedIn: file, in: directory), [other.id])
+
+		try FileManager.default.removeItem(at: file)
+		XCTAssertEqual(try AccountFiles.removeOrphans(listedIn: file, in: directory), [record.id], "no list: no accounts")
+	}
 }
 
 final class RefreshAndReaderTests: XCTestCase {
@@ -296,6 +321,47 @@ final class ScriptedConnection: RealtimeConnection, @unchecked Sendable {
 	func close() {}
 }
 
+/// A connection whose receive waits until it is closed, as a quiet WebSocket does (cancelling the task does not end it).
+final class QuietConnection: RealtimeConnection, @unchecked Sendable {
+	private let lock = NSLock()
+	private var waiting: CheckedContinuation<String?, Error>?
+	private var isClosed = false
+	let closed: XCTestExpectation
+
+	init(closed: XCTestExpectation) { self.closed = closed }
+
+	func send(_ text: String) async throws {}
+
+	func receive() async throws -> String? {
+		try await withCheckedThrowingContinuation { continuation in
+			lock.lock()
+			if isClosed {
+				lock.unlock()
+				continuation.resume(throwing: RealtimeConnectError.failed("closed"))
+				return
+			}
+			waiting = continuation
+			lock.unlock()
+		}
+	}
+
+	func close() {
+		lock.lock()
+		let first = !isClosed
+		isClosed = true
+		let pending = waiting
+		waiting = nil
+		lock.unlock()
+		pending?.resume(throwing: RealtimeConnectError.failed("closed"))
+		if first { closed.fulfill() }
+	}
+}
+
+struct QuietConnector: RealtimeConnector {
+	let connection: QuietConnection
+	func connect(url: URL, token: String) async throws -> RealtimeConnection { connection }
+}
+
 /// Hands out `kite_at_fake_1`, then `kite_at_fake_2` once refreshed; counts refreshes.
 actor CountingCredentials: CredentialProvider {
 	private(set) var refreshes = 0
@@ -328,6 +394,26 @@ final class Recorder: @unchecked Sendable {
 }
 
 final class RealtimeSocketTests: XCTestCase {
+	func testStopClosesTheOpenConnection() async throws {
+		let closed = expectation(description: "the open connection is closed")
+		let open = expectation(description: "the socket is open")
+		let connection = QuietConnection(closed: closed)
+		let events = Recorder()
+		let socket = try XCTUnwrap(
+			RealtimeSocket(
+				origin: FakeKite.origin, credentials: StaticCredentials("kite_at_fake_1"),
+				connector: QuietConnector(connection: connection), sleep: { _ in },
+				onSignal: { _ in },
+				onLive: { live in
+					events.add("live \(live)")
+					if live { open.fulfill() }
+				}))
+		socket.start()
+		await fulfillment(of: [open], timeout: 5)
+		socket.stop()
+		await fulfillment(of: [closed], timeout: 5)
+	}
+
 	func testRefusedTokenRefreshesOnceThenReconnectsWithBackoff() async throws {
 		let connector = ScriptedConnector([
 			.refuse, .open([#"{"type":"new_message","messageId":"e9"}"#, "pong"]), .fail, .fail, .refuse, .refuse,

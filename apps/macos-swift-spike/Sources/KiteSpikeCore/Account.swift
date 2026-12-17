@@ -49,6 +49,14 @@ public enum AccountList {
 		return file.accounts.filter { AccountRecord.isSafeId($0.id) }
 	}
 
+	/// The accounts, for what must not take a damaged file for no accounts (the launch's folder sweep): a missing
+	/// file is no accounts, a file that cannot be read or decoded throws.
+	public static func loadExisting(from url: URL = AccountList.url) throws -> [AccountRecord] {
+		guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+		let data = try Data(contentsOf: url)
+		return try JSONDecoder().decode(File.self, from: data).accounts.filter { AccountRecord.isSafeId($0.id) }
+	}
+
 	/// Written atomically.
 	public static func save(_ accounts: [AccountRecord], to url: URL = AccountList.url) throws {
 		try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -68,8 +76,17 @@ public enum AccountFiles {
 		try FileManager.default.removeItem(at: folder)
 	}
 
-	/// Removes the `a-…` folders no account in `accounts.json` names: what a sign-out the app could not finish (it
-	/// quit, or the disk refused) left behind. Returns the ids removed.
+	/// The launch's sweep: the `a-…` folders no account in `accounts.json` names are removed. Nothing is removed when
+	/// the file exists but cannot be read or decoded (it throws): a damaged list must not cost every account its mail.
+	@discardableResult
+	public static func removeOrphans(listedIn accountsFile: URL = AccountList.url, in directory: URL = SpikePaths.directory)
+		throws -> [String]
+	{
+		removeOrphans(keeping: try AccountList.loadExisting(from: accountsFile), in: directory)
+	}
+
+	/// Removes the `a-…` folders not among `accounts`: what a sign-out the app could not finish (it quit, or the disk
+	/// refused) left behind. Returns the ids removed.
 	@discardableResult
 	public static func removeOrphans(keeping accounts: [AccountRecord], in directory: URL = SpikePaths.directory)
 		-> [String]

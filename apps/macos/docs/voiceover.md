@@ -29,8 +29,8 @@ and live setting on these nodes, and then a check on a Mac. Until then, the chec
 
 The smoke run (`app/src/smoke.rs`, step `a11y`, on the macOS VM) shows the sign-in window. It reads AppKit's
 accessibility tree from inside the app, the way VoiceOver does, so it needs no Accessibility permission
-(`kite_mac::accessibility::window_elements`). It fails unless the title, the line under it, the address field and both
-buttons are named. Its line in the log lists what it found.
+(`kite_mac::accessibility::window_elements`). It fails unless the dialog holds the title as a heading, the line under
+it as text, the address field and both buttons, each with its name and role. Its line in the log lists what it found.
 
 `app/src/a11y_tests.rs` reads the source of the app and of `kite-glass` on every `cargo test`. It fails when:
 

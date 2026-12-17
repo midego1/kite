@@ -20,7 +20,7 @@
 //!     types them, the text reaches the draft kept on this Mac, a file attached is kept with it, closing keeps it
 //!     there, and a reply starts with "Re:" and the quote and is gone again after Delete Draft;
 //! 12. `a11y` (macOS): the sign-in window, asked the way VoiceOver asks (AppKit's accessibility tree, read in the
-//!     app), names its title, its text, the address field and both buttons.
+//!     app), holds a dialog with its title as a heading, its text, the address field and both buttons.
 //!
 //! It prints one line per step and exits 0 when all passed, 1 when one failed, or 2 when it hangs past the watchdog.
 
@@ -200,10 +200,37 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 #[cfg(target_os = "macos")]
 async fn check_sign_in_accessibility(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
 	use kite_mac::accessibility::{AxElement, window_elements};
-	const NAMES: [&str; 5] =
-		["Sign in to Kite", crate::signin_view::INTRO, "Your Kite address", "Look around first", "Sign in"];
+	// Each part of the card with the role VoiceOver reads it as (AccessKit's names: a GPUI heading is `Heading`).
+	const NAMES: [(&str, &str); 5] = [
+		("Heading", "Sign in to Kite"),
+		("AXStaticText", crate::signin_view::INTRO),
+		("AXTextField", "Your Kite address"),
+		("AXButton", "Look around first"),
+		("AXButton", "Sign in"),
+	];
+	// They count only inside the dialog (an `AXWindow` named like the card, inside the app's window), so the
+	// dialog's own name never stands in for the heading, and nothing elsewhere stands in for the card.
 	let missing = |elements: &[AxElement]| -> Vec<&'static str> {
-		NAMES.into_iter().filter(|name| !elements.iter().any(|element| element.name == *name)).collect()
+		let dialog = elements
+			.iter()
+			.position(|element| element.depth > 0 && element.role == "AXWindow" && element.name == "Sign in to Kite");
+		let card: &[AxElement] = dialog.map_or(&[], |at| {
+			let depth = elements[at].depth;
+			let end = elements[at + 1..]
+				.iter()
+				.position(|element| element.depth <= depth)
+				.map_or(elements.len(), |n| at + 1 + n);
+			&elements[at + 1..end]
+		});
+		let mut absent: Vec<&'static str> = NAMES
+			.into_iter()
+			.filter(|(role, name)| !card.iter().any(|element| element.role == *role && element.name == *name))
+			.map(|(_, name)| name)
+			.collect();
+		if dialog.is_none() {
+			absent.insert(0, "the dialog");
+		}
+		absent
 	};
 	let short = |name: &str| -> String { name.chars().take(24).collect() };
 	let listed = |elements: &[AxElement]| -> String {
@@ -219,7 +246,7 @@ async fn check_sign_in_accessibility(shell: &WeakEntity<Shell>, cx: &mut AsyncWi
 	shell.update_in(cx, |shell, window, cx| shell.show_sign_in(None, window, cx)).map_err(|error| error.to_string())?;
 	settle(cx).await;
 	let first = cx.update(|_, _| window_elements()).map_err(|error| error.to_string())?;
-	let first_found = NAMES.len() - missing(&first).len();
+	let first_found = NAMES.len().saturating_sub(missing(&first).len());
 	let started = Instant::now();
 	loop {
 		let (elements, active) =
@@ -228,7 +255,7 @@ async fn check_sign_in_accessibility(shell: &WeakEntity<Shell>, cx: &mut AsyncWi
 		if absent.is_empty() {
 			let ms = started.elapsed().as_secs_f64() * 1000.0;
 			return Ok(format!(
-				"all {} names after {ms:.0} ms; the first question saw {first_found}; {}",
+				"all {} parts in the dialog, in their roles, after {ms:.0} ms; the first question saw {first_found}; {}",
 				NAMES.len(),
 				listed(&elements)
 			));

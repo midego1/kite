@@ -4,6 +4,20 @@ The Mac app's accessibility check (PLAN.md 1.3 and phase 5). GPUI reports an ele
 id and a role, and VoiceOver reads only that element's label: the text drawn inside it is not read. So the rule is the
 same everywhere: an element that matters gets an id, a role and an `aria_label` that says what it shows.
 
+## The tree is built when something first asks
+
+GPUI (at the revision the app pins) builds its accessibility tree only once an assistive app asks for it, so a Mac
+without VoiceOver pays nothing for it. The first question about a window gets the window alone: AccessKit answers
+with GPUI's empty root node, which macOS leaves out, so an inspector sees just the window and its three title bar
+buttons. GPUI then draws a frame and sends the full tree, and AccessKit tells macOS the window's content changed. On
+the CI Mac that took 64 ms. VoiceOver follows that notice and reads the card. A tool that reads the tree once and
+stops (a one-shot accessibility dump) has to ask a second time, or watch for the change, to see the content. That is
+GPUI's design, not a missing role or label. The smoke run's `a11y` step asks the way such a tool does and checks both
+answers: the first holds none of the card's names, and the ones after it hold all five.
+
+Building the tree from the first frame would make the first answer complete. It would also mean building the tree on
+every frame for everyone, which is why the app does not do it.
+
 ## Known gap: nothing is announced by itself
 
 A status line, problem, notice or toast is read when VoiceOver reaches it, not spoken the moment it appears. GPUI (at
@@ -12,6 +26,11 @@ live node that carries a value; these nodes carry a label. Spoken announcements 
 and live setting on these nodes, and then a check on a Mac. Until then, the checks below say "read when reached".
 
 ## What the tests check
+
+The smoke run (`app/src/smoke.rs`, step `a11y`, on the macOS VM) shows the sign-in window. It reads AppKit's
+accessibility tree from inside the app, the way VoiceOver does, so it needs no Accessibility permission
+(`kite_mac::accessibility::window_elements`). It fails unless the dialog holds the title as a heading, the line under
+it as text, the address field and both buttons, each with its name and role. Its line in the log lists what it found.
 
 `app/src/a11y_tests.rs` reads the source of the app and of `kite-glass` on every `cargo test`. It fails when:
 
@@ -27,8 +46,9 @@ Turn VoiceOver on (⌘F5), use the demo mailbox (Look around first, or `KITE_DEM
 VO-arrow keys and Tab. A mismatch is a bug against this list.
 
 **Sign-in**
-- The sheet is read as "Sign in to Kite", with a line on what it is for.
-- The server field is read with its name, and both buttons are read.
+- The sheet is read as the dialog "Sign in to Kite". Its title is read as a heading, followed by the line on what it is
+  for.
+- The address field is read with its name, and both buttons are read.
 - A failed sign-in is read when VoiceOver reaches it.
 
 **Rail**

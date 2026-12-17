@@ -1232,7 +1232,7 @@ impl Shell {
 		}
 	}
 
-	fn show_sign_in(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+	pub(crate) fn show_sign_in(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
 		self.close_views(cx);
 		let stopping = self.stopping.clone();
 		let view = cx.new(|cx| SignInView::new(message, stopping, window, cx));

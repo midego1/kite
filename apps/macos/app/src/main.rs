@@ -80,6 +80,13 @@ fn main() {
 	let platform: Arc<dyn kite_mac::Platform> = Arc::from(kite_mac::platform());
 	let transport: Arc<dyn kite_core::http::Transport> = Arc::new(kite_core::http::UreqTransport::new());
 
+	// AppKit asks the app delegate whether the restorable state may use secure coding, and logs a warning at
+	// launch when it does not answer; GPUI's delegate does not, so it is taught to say yes before the app runs.
+	#[cfg(target_os = "macos")]
+	if !kite_mac::accessibility::opt_into_secure_restorable_state() {
+		eprintln!("[kite] could not opt into secure restorable state: GPUI's app delegate class was not found");
+	}
+
 	gpui_platform::application().run(move |cx: &mut App| {
 		let mut options = options;
 		options.launch_marks.push(("launch_app", launch_clock::ms_since_process_start()));

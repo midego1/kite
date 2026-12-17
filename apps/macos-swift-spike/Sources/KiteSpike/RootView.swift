@@ -11,11 +11,14 @@ struct RootView: View {
 		ZStack(alignment: .bottomTrailing) {
 			SkyBackground()
 			if let problem = model.loadError {
-				Text(problem)
-					.font(.system(size: 14, design: .monospaced))
-					.padding(24)
-					.background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.92)))
-					.frame(maxWidth: .infinity, maxHeight: .infinity)
+				VStack(spacing: 16) {
+					Text(problem)
+						.font(.system(size: 14, design: .monospaced))
+					Button("Sign in to Kite…") { model.account.showingSignIn = true }
+				}
+				.padding(24)
+				.background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.92)))
+				.frame(maxWidth: .infinity, maxHeight: .infinity)
 			} else {
 				HStack(spacing: 12) {
 					RailView(model: model)
@@ -37,6 +40,18 @@ struct RootView: View {
 				.padding(20)
 		}
 		.ignoresSafeArea()
+		.modifier(SignInSheetPresenter(account: model.account))
+	}
+}
+
+/// Presents the sign-in sheet; observes the account itself, so the rest of the window is not redrawn by it.
+struct SignInSheetPresenter: ViewModifier {
+	@ObservedObject var account: AccountController
+
+	func body(content: Content) -> some View {
+		content.sheet(isPresented: $account.showingSignIn) {
+			SignInSheet(account: account)
+		}
 	}
 }
 
@@ -173,10 +188,11 @@ struct RailView: View {
 				mailboxButton(id: mailbox.id, name: mailbox.name, color: mailbox.color)
 			}
 			Spacer()
-			Text("Spike: local data only. j/k or ↑/↓ move, Enter opens, / searches, V lanes, F search query, B scroll bench, H hides the timings.")
+			Text("j/k or ↑/↓ move, Enter opens, / searches, V lanes, F search query, B scroll bench, H hides the timings.")
 				.font(.system(size: 11))
 				.foregroundStyle(Color.onDark2)
-				.padding(10)
+				.padding(.horizontal, 10)
+			AccountFooter(account: model.account)
 		}
 		.padding(8)
 		.glassSheet(.rail)

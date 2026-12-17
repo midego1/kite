@@ -1,8 +1,8 @@
 # Kite macOS spike: native Swift (SwiftUI + AppKit)
 
-A throwaway prototype that answers one question with numbers: **can a native Swift app hit the speed budgets from `docs/notes/macos-app-plan.md` (section 3)?** It is one of two spikes; a Rust/GPUI variant comes next, measured the same way, and the stack is picked on the results.
+A prototype that first answered one question with numbers: **can a native Swift app hit the speed budgets from `docs/notes/macos-app-plan.md` (section 3)?** The Mac app now continues in Swift on top of it. Step 1 signs in to a real Kite and shows its mail, read only (see [Signing in and sync](#signing-in-and-sync)); without an account it runs on the generated demo mail as before, which is what the benchmarks measure.
 
-This branch (`spike/macos-swift`) is never merged. Nothing here talks to a server: all mail comes from a local generator.
+This branch (`spike/macos-swift`) is never merged into `main`.
 
 ## What it does
 
@@ -30,7 +30,20 @@ This branch (`spike/macos-swift`) is never merged. Nothing here talks to a serve
   | `⌘Q` | quit |
 
   Letters are not case sensitive (`Shift+J` is `j`). `⌘`, `⌃` and `⌥` combinations are left to the system and the menus, and while the search field has the keyboard everything but `Esc` and `Enter` is the field's own (a real text field here: caret, selection, paste and input methods work; `Esc` and `Enter` are left alone while an input method is composing). `⌘F` is the one extra: the Mac's key for search.
-- **Optimistic read:** opening an unread conversation marks it read in the row at once; the write goes to SQLite in the background.
+- **Optimistic read (demo data):** opening an unread conversation marks it read in the row at once; the write goes to SQLite in the background. Synced mail is not marked read yet (step 1 is read only).
+
+## Signing in and sync
+
+The prototype talks to Kite the way the Rust app on `main` does (`apps/macos/crates/kite-core`), ported to Swift in `KiteSpikeCore`:
+
+- **Sign in:** **Sign in to Kite…** at the bottom of the rail (or in the window when there is no demo database). Type the address of your Kite (`kite.example.com`) or your email address on it (the app then looks at that domain and at `mail.<domain>`); the field keeps the address last signed in to, so it is typed once, and `KITE_SPIKE_SERVER=<address>` fills it for a test run. The app reads Kite's app resource metadata, registers itself as a public OAuth client, and opens Kite's own sign-in page in the system's web sign-in sheet (`ASWebAuthenticationSession`, OAuth 2.1 with PKCE, `docs/app-sign-in.md`). It asks only for **Read mail** (`mail:read`). The redirect `net.midego.kite.spike.swift:/oauth` brings the code back; the app keeps only the tokens, in the Keychain (service `net.midego.kite.spike.swift`, one item per server and user, readable on this Mac only once it was unlocked; in the data protection Keychain when the build is signed with a team identity, in the login Keychain for this ad hoc build), and renews the access token a minute before it runs out. `accounts.json` in the app's folder names the account (nothing secret), and its mail lives in `<app folder>/<account id>/mail.sqlite`. One account at a time: signing in again, as the same person or someone else, revokes the sign-in before on the server, and someone else's mail leaves the Mac.
+- **Sign out:** at the bottom of the rail. It stops the sync, removes the tokens from the Keychain and the account's mail from the Mac at once, goes back to the demo data, and then revokes the refresh token on the server (best effort). Mail a sign-out could not remove (the app quit first) is removed at the next launch: an account folder that `accounts.json` no longer names.
+- **Sync** (`SyncEngine`): the first sync reads the mailboxes, then the newest 100 conversations of every list, Inbox lists first, so the list fills after the second request. Older mail (up to 2,000 messages per list) and the bodies of the newest 500 messages follow in the background, one request at a time; opening a conversation fetches the bodies it lacks first and shows the preview with "Loading the message…" until they are in. Changes come from `Email/changes` with an `Email/get` of what was created and updated in the same request, page after page; when Kite cannot answer from the state (`cannotCalculateChanges`: a Kite whose change log is not there or not migrated yet, or a state from before a restore), the Mailbox states say which Kite mailboxes changed, as in the Rust app: only their lists' newest 200 are read again (older pages already held are kept), and the mail held beyond them is checked by id, 500 per list per sync, until every list is checked. When the states cannot be compared, every mailbox counts, and such a full check runs at most every 15 minutes; nothing is read in between. A failed request is tried again after 5 seconds, doubling to 5 minutes; a sign-in that is over shows **Sign in again** and keeps the cached mail on screen.
+- **New mail:** the realtime socket (`/api/realtime` with the token) announces new mail and changes, and the app asks for them at once; while the socket is closed it checks every minute. Coming to the front and waking the Mac also check.
+- **The reader** loads only its own documents: links, refreshes, forms and frames are cancelled, and the page's Content-Security-Policy also refuses forms and a base URL.
+- **What the window shows:** each Kite mailbox is a mailbox in the rail and a lane in Side by side; Inbox, Archive, Sent, Spam and Trash are the folders. A conversation is one row per thread and folder, and the reader shows the whole thread. A sync keeps the selected conversation and the row at the top of the view where they were. Every key works as on the demo data.
+- **Not yet:** marking read on the server, moving, flags, composing and sending; Drafts and own folders; Agenda and Drive.
+- **Demo mode:** without an account the app runs on the demo database. `KITE_SPIKE_DEMO=1` (or `--demo`) runs it on the demo data also when an account is signed in; `scripts/bench.sh` and the CI scripted run always set it.
 
 ## The budgets and how each is measured
 
@@ -64,6 +77,8 @@ git switch spike/macos-swift
 cd apps/macos-swift-spike
 ```
 
+(For a branch under review, such as `feature/macos-swift-sync`, fetch and switch to that one instead.)
+
 ### 3. Build
 
 ```bash
@@ -96,6 +111,10 @@ scripts/bundle.sh && open .build/KiteSpike.app
 ```
 
 Scroll fast with the trackpad, hold `j` or `↓`, press `/` and type a search (`F` for the faster query), press `V`. Every action adds rows to the log. Then print the table for everything recorded so far:
+
+To try it on your own mail, choose **Sign in to Kite…** at the bottom of the rail and type your Kite's address. The first time the app reads its token from the Keychain after a new build, macOS may ask for your login password (the build is signed ad hoc, so each build is a new app to the Keychain); choose **Always Allow**. Launches with an account add `data=account` to the launch timing, so they are told apart from the demo's.
+
+Instead of building, you can download the app a pull request's CI run built: the run's artifact `kite-macos-swift-<short sha>` (kept 14 days) holds `KiteSpike.app`, ad hoc signed and not notarised, so open it the first time with right-click, **Open**.
 
 ```bash
 swift run -c release kite-spike-report             # every run in the log
@@ -133,7 +152,7 @@ Runs: 6
 
 ## Known limits of the spike
 
-- No network, no sync, no compose, no accounts: the budgets are for the local-first read path only, which is what the UI touches in the real app.
+- The budgets are for the local-first read path only, which is what the UI touches in the real app; the benchmarks run on the demo data. Sync is read only: no compose, no moves, no flags.
 - The reader renders every conversation in WebKit, also plain text; the real app would draw plain text natively and be faster there.
 - The sky is static (no drifting fields or kite) so it does not skew the numbers; materials are `NSVisualEffectView` blending within the window, not yet Liquid Glass.
 - Light theme only; system font instead of Fira Sans.
@@ -144,11 +163,13 @@ Runs: 6
 
 ```
 Package.swift                 SwiftPM package, macOS 26, GRDB 7.12
-Sources/KiteSpikeCore/        store, schema, generator, search query, timing log, results table
-Sources/KiteSpike/            the app: model, list (NSTableView), reader (WKWebView), glass layout, HUD, scroll meter, scripted bench
+Sources/KiteSpikeCore/        store, schema, generator, search query, timing log, results table; sign-in (OAuth, Keychain,
+                              accounts.json), the JMAP client, the sync engine and its store writes, the realtime socket
+Sources/KiteSpike/            the app: model, account (sign-in sheet, sync, socket), list (NSTableView), reader (WKWebView),
+                              glass layout, HUD, scroll meter, scripted bench
 Sources/KiteSpikeSeed/        kite-spike-seed
 Sources/KiteSpikeReport/      kite-spike-report
-Tests/KiteSpikeCoreTests/     smoke test (seed 600, list, thread, search, counts)
+Tests/KiteSpikeCoreTests/     smoke test (seed 600, list, thread, search, counts); sign-in, JMAP and sync against a fake Kite
 scripts/bundle.sh             release build wrapped in .build/KiteSpike.app (ad-hoc signed)
 scripts/bench.sh              launches plus the scripted run, then the table
 ```

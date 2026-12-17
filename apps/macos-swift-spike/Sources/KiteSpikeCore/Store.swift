@@ -35,11 +35,19 @@ func questionMarks(_ count: Int) -> String {
 /// The local store. The UI reads only from here; in the real app a sync engine would write to it in the background.
 /// Reads run on the calling thread (a `DatabasePool` reader, so they never wait for a writer).
 public final class SpikeStore: @unchecked Sendable {
+	/// The seeded demo data, or a signed-in account's synced mail (its search index keeps its text).
+	public enum Kind: Sendable {
+		case demo
+		case account
+	}
+
 	public let pool: DatabasePool
 	public let path: String
+	public let kind: Kind
 
-	public init(path: String = SpikePaths.database.path, readonly: Bool = false) throws {
+	public init(path: String = SpikePaths.database.path, readonly: Bool = false, kind: Kind = .demo) throws {
 		self.path = path
+		self.kind = kind
 		var config = Configuration()
 		config.readonly = readonly
 		config.maximumReaderCount = 4
@@ -50,13 +58,21 @@ public final class SpikeStore: @unchecked Sendable {
 			try db.execute(sql: "PRAGMA temp_store = MEMORY")
 		}
 		pool = try DatabasePool(path: path, configuration: config)
-		if !readonly { try Self.migrator.migrate(pool) }
+		if !readonly { try Self.migrator(kind).migrate(pool) }
 	}
 
-	static var migrator: DatabaseMigrator {
+	static func migrator(_ kind: Kind) -> DatabaseMigrator {
 		var migrator = DatabaseMigrator()
 		migrator.registerMigration("v1") { db in
 			try db.execute(sql: Schema.v1)
+		}
+		migrator.registerMigration("v2") { db in
+			try db.execute(sql: Schema.v2)
+		}
+		if kind == .account {
+			migrator.registerMigration("account-search") { db in
+				try db.execute(sql: Schema.accountSearch)
+			}
 		}
 		return migrator
 	}
@@ -91,12 +107,13 @@ public final class SpikeStore: @unchecked Sendable {
 	}
 
 	static let conversationColumns =
-		"id, mailbox_id, folder, subject, sender, snippet, latest_at, message_count, unread_count, starred, has_attachment"
+		"id, mailbox_id, folder, subject, sender, snippet, latest_at, message_count, unread_count, starred, has_attachment, coalesce(thread_id, id)"
 
 	static func conversation(_ row: Row) -> ConversationRow {
 		ConversationRow(
 			id: row[0], mailboxId: row[1], folder: row[2], subject: row[3], sender: row[4], snippet: row[5],
-			latestAt: row[6], messageCount: row[7], unreadCount: row[8], starred: row[9], hasAttachment: row[10])
+			latestAt: row[6], messageCount: row[7], unreadCount: row[8], starred: row[9], hasAttachment: row[10],
+			threadId: row[11])
 	}
 
 	/// The rows for a set of ids (a page of the list), by primary key.
@@ -129,7 +146,7 @@ public final class SpikeStore: @unchecked Sendable {
 				db.cachedStatement(
 					sql: """
 						SELECT m.id, m.thread_id, m.mailbox_id, m.from_name, m.from_addr, m.to_addr, m.subject, m.received_at,
-						       m.read, b.html, b.text
+						       m.read, b.html, b.text, m.snippet, b.message_id IS NOT NULL
 						FROM message m LEFT JOIN body b ON b.message_id = m.id
 						WHERE m.thread_id = ? ORDER BY m.received_at
 						"""),
@@ -137,7 +154,8 @@ public final class SpikeStore: @unchecked Sendable {
 			).map { row in
 				MessageDetail(
 					id: row[0], threadId: row[1], mailboxId: row[2], fromName: row[3], fromAddr: row[4], toAddr: row[5],
-					subject: row[6], receivedAt: row[7], read: row[8], html: row[9], text: (row[10] as String?) ?? "")
+					subject: row[6], receivedAt: row[7], read: row[8], html: row[9], text: (row[10] as String?) ?? "",
+					snippet: row[11], bodyLoaded: row[12])
 			}
 		}
 	}
@@ -151,6 +169,8 @@ public final class SpikeStore: @unchecked Sendable {
 		let expression = mode == .fast ? SearchQuery.ftsExpressionFast(text) : SearchQuery.ftsExpression(text)
 		guard let match = expression else { return [] }
 		let order = mode == .fast ? "rowid DESC" : "rank"
+		// The demo's conversation id is its thread id (a primary key lookup); a synced thread's rows share theirs.
+		let threadColumn = kind == .demo ? "c.id" : "c.thread_id"
 		return try pool.read { db in
 			let mailboxFilter = mailboxId == nil ? "" : "AND c.mailbox_id = ?"
 			var arguments: StatementArguments = [match]
@@ -160,9 +180,9 @@ public final class SpikeStore: @unchecked Sendable {
 				db.cachedStatement(
 					sql: """
 						SELECT c.id, c.mailbox_id, c.folder, c.subject, c.sender, c.snippet, c.latest_at, c.message_count,
-						       c.unread_count, c.starred, c.has_attachment
+						       c.unread_count, c.starred, c.has_attachment, coalesce(c.thread_id, c.id)
 						FROM conversation c
-						WHERE c.id IN (
+						WHERE \(threadColumn) IN (
 						  SELECT m.thread_id FROM message m
 						  WHERE m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY \(order) LIMIT 2000)
 						) \(mailboxFilter)

@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 // Kite macOS spike, native variant (SwiftUI + AppKit, GRDB/SQLite with FTS5).
-// A throwaway prototype that measures the speed budgets in docs/notes/macos-app-plan.md.
-// It never talks to a server: all data comes from the local seeder.
+// A prototype that measures the speed budgets in docs/notes/macos-app-plan.md, on the seeded demo data or on a
+// signed-in Kite account's synced mail (read only).
 
 import PackageDescription
 

@@ -39,10 +39,14 @@ final class WebViewPool: NSObject, WKNavigationDelegate {
 		}
 	}
 
-	/// Loads a conversation; `span` started when it was selected and ends when WebKit has loaded the document.
-	func load(_ html: String, span: Span, detail: String) {
-		pendingSpan = span
-		pendingDetail = detail
+	/// Loads a conversation; `span` started when it was selected and ends when WebKit has loaded the document (nil
+	/// when the open conversation is drawn again because its bodies arrived: nothing is measured then).
+	func load(_ html: String, span: Span?, detail: String) {
+		// A redraw while an open is still being measured keeps that measurement (it then ends with the redraw).
+		if span != nil || pendingSpan == nil {
+			pendingSpan = span
+			pendingDetail = detail
+		}
 		pendingNavigation = reader.loadHTMLString(html, baseURL: nil)
 	}
 
@@ -58,8 +62,12 @@ final class WebViewPool: NSObject, WKNavigationDelegate {
 	func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
 		-> WKNavigationActionPolicy
 	{
-		// The spike has no network: a clicked link is cancelled. The real app would open it in the browser.
-		navigationAction.navigationType == .linkActivated ? .cancel : .allow
+		// Only the reader's own documents load (`loadHTMLString` without a base URL: about:blank in the main frame).
+		// Everything else is cancelled: a clicked link (the real app would open it in the browser), a meta refresh,
+		// a form, a frame. This holds also before the content rule list is compiled, right after launch.
+		ReaderPolicy.allows(
+			url: navigationAction.request.url, mainFrame: navigationAction.targetFrame?.isMainFrame ?? false,
+			linkActivated: navigationAction.navigationType == .linkActivated) ? .allow : .cancel
 	}
 }
 
@@ -72,7 +80,8 @@ struct ReaderWebView: NSViewRepresentable {
 /// Builds one HTML document for a conversation: earlier messages folded in `<details>` (no script needed),
 /// the newest open. Bodies are inserted as stored (Kite stores sanitized HTML); plain text is escaped.
 enum ThreadHTML {
-	static let csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
+	static let csp =
+		"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
 
 	static let head = """
 		<!doctype html><html><head><meta charset="utf-8">
@@ -89,6 +98,7 @@ enum ThreadHTML {
 		dt{font-weight:600}dd{margin:0}
 		.body{max-width:46em;overflow-x:auto}
 		.plain{white-space:pre-wrap}
+		.loading{color:#6b7096;font-size:13px;font-style:italic}
 		img{max-width:100%;height:auto}
 		</style></head><body>
 		"""
@@ -105,17 +115,27 @@ enum ThreadHTML {
 				"<dl><dt>From</dt><dd>\(escape(message.fromName)) &lt;\(escape(message.fromAddr))&gt;</dd>"
 				+ "<dt>To</dt><dd>\(escape(message.toAddr))</dd><dt>Date</dt><dd>\(escape(date))</dd></dl>"
 				+ "<div class=\"body\">"
-				+ (message.html ?? "<div class=\"plain\">\(escape(message.text))</div>")
+				+ body(message)
 				+ "</div>"
 			if isLast {
 				html += "<article>\(section)</article>"
 			} else {
-				let preview = escape(String(message.text.replacingOccurrences(of: "\n", with: " ").prefix(140)))
+				let previewText = message.bodyLoaded && !message.text.isEmpty ? message.text : message.snippet
+				let preview = escape(String(previewText.replacingOccurrences(of: "\n", with: " ").prefix(140)))
 				html += "<details><summary><b>\(escape(message.fromName))</b><span>\(preview)</span>"
 				html += "<time>\(escape(Formatters.time(message.receivedAt)))</time></summary>\(section)</details>"
 			}
 		}
 		return html + "</body></html>"
+	}
+
+	/// The stored body (sanitized HTML as Kite serves it, or escaped plain text), or the preview while a synced
+	/// message's body is still on its way.
+	static func body(_ message: MessageDetail) -> String {
+		guard message.bodyLoaded else {
+			return "<div class=\"plain\">\(escape(message.snippet))</div><p class=\"loading\">Loading the message…</p>"
+		}
+		return message.html ?? "<div class=\"plain\">\(escape(message.text))</div>"
 	}
 
 	static func escape(_ text: String) -> String {

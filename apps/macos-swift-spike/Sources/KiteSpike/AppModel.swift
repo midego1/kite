@@ -430,7 +430,9 @@ final class AppModel: ObservableObject {
 	/// field has the keyboard and runs the command, which is the same work as the click that would do it.
 	func handleKey(_ event: NSEvent) -> Bool {
 		// The sign-in sheet (or any sheet) has the keyboard: its field types, Escape cancels, Enter signs in.
+		// So does any other window, such as Kite's sign-in page: the keys are the mail window's only.
 		if account.showingSignIn || NSApp.keyWindow?.sheetParent != nil { return false }
+		if let mailWindow = activeTable?.table?.window, NSApp.keyWindow !== mailWindow { return false }
 		let responder = NSApp.keyWindow?.firstResponder
 		let searching = responder is NSText
 		// An input method is composing in the field: Escape and Enter belong to it.

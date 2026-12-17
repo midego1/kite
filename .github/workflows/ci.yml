@@ -59,6 +59,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       web: ${{ steps.areas.outputs.web || 'true' }}
+      docker: ${{ steps.areas.outputs.docker || 'true' }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -235,6 +236,73 @@ jobs:
             exit 1
           fi
           echo "All E2E shards succeeded."
+
+  docker-image:
+    # Builds the self-hosted image with docker compose, starts it the way docs/self-hosting.md tells people to
+    # (.env.docker copied from .env.docker.example) and waits for its HEALTHCHECK to report healthy. The Node build
+    # job only proves that `npm run build:node` works in a full checkout; the image's runtime stage copies selected
+    # paths, so something the started server still needs from the checkout (#554: next.config.ts importing a build
+    # script) only fails here. A pull request that changes none of the files in DOCKER_PATHS
+    # (scripts/changed-areas.mjs) skips it; pushes and dispatches always run it. GitHub-hosted: Boat runners are not
+    # meant for Docker builds and only Mission validation uses them.
+    name: Docker image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' && needs.changes.outputs.docker != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      KITE_BUILD_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Create .env.docker from the example, as the install guide does
+        run: |
+          cp .env.docker.example .env.docker
+          # Keeps the SMTP listener off: the web app is what is checked here. (compose still publishes 25:25, which
+          # is free on a hosted runner.)
+          echo 'SMTP_INBOUND_PORT=0' >> .env.docker
+          # Turns /api/inbound on, so an unsigned request is refused with 401 (without it the route answers 503).
+          echo 'INBOUND_WEBHOOK_SECRET=ci-only-not-a-secret-0123456789abcdef' >> .env.docker
+      - name: Build and start the image
+        run: docker compose up -d --build
+      - name: Wait for the HEALTHCHECK to report healthy
+        run: |
+          container="$(docker compose ps -q kite)"
+          for attempt in $(seq 1 60); do
+            state="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container")"
+            echo "attempt $attempt: $state"
+            case "$state" in
+              "running healthy") exit 0 ;;
+              "running unhealthy" | "exited"* | "restarting"* | "dead"*)
+                echo "::error::The container is '$state', not healthy."
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+          echo "::error::The container did not become healthy within 5 minutes."
+          exit 1
+      - name: Check the running app
+        run: |
+          status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/setup/status)"
+          echo "GET /api/setup/status -> $status"
+          test "$status" = "200"
+          # A request that needs a signature is refused, not answered with a server error.
+          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/api/inbound)"
+          echo "POST /api/inbound (unsigned) -> $status"
+          test "$status" = "401"
+          # The build commit comes from the KITE_BUILD_COMMIT build argument, since the image has no .git. The
+          # bundles embed its first 7 characters (scripts/build-version.mjs), as a whole string, so look for that
+          # exact string rather than the characters anywhere.
+          short="${KITE_BUILD_COMMIT:0:7}"
+          docker compose exec -T kite grep -rqF "\"$short\"" .next-node/static
+      - name: Show the container log
+        if: failure()
+        run: docker compose logs --no-color kite
+      - name: Remove the container and its volume
+        if: always()
+        run: docker compose down --volumes
 
   node-build:
     name: Node build

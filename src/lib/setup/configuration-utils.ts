@@ -1,10 +1,6 @@
+import { isExampleSecret } from "@/lib/security/example-secrets";
 import type { CloudflareTokenOutcome, SetupRequirementCheck } from "./types";
 
-/**
- * The Deploy to Cloudflare button offers the value from .dev.vars.example as the default, so a
- * deploy that keeps it would encrypt provider keys with a value anyone can read in the repository.
- */
-const EXAMPLE_ENCRYPTION_KEYS: ReadonlySet<string> = new Set(["a-long-random-string"]);
 const MIN_ENCRYPTION_KEY_LENGTH = 16;
 
 const DEPLOYMENT_DOCS = "https://github.com/midego1/kite/blob/main/docs/deployment.md";
@@ -30,7 +26,7 @@ export function checkEncryptionKey({ env, production }: Pick<CheckInput, "env" |
 			message: `Not set, so provider keys and webhook secrets are stored as plain text in D1. Add a long random string (for example from \`openssl rand -hex 32\`) as the secret APP_ENCRYPTION_KEY under the Worker's Settings → Variables and secrets, and keep a copy: changing it later makes stored keys unreadable. See ${DEPLOYMENT_DOCS}#step-2-deploy-kite.`,
 		};
 	}
-	if (EXAMPLE_ENCRYPTION_KEYS.has(key) || key.length < MIN_ENCRYPTION_KEY_LENGTH) {
+	if (isExampleSecret(key) || key.length < MIN_ENCRYPTION_KEY_LENGTH) {
 		return {
 			key: name,
 			configured: false,
@@ -40,6 +36,38 @@ export function checkEncryptionKey({ env, production }: Pick<CheckInput, "env" |
 		};
 	}
 	return { key: name, configured: true, message: "" };
+}
+
+type OutboundMailEnv = {
+	RESEND_API_KEY?: string;
+	AWS_ACCESS_KEY_ID?: string;
+	AWS_SECRET_ACCESS_KEY?: string;
+	AWS_REGION?: string;
+};
+
+/**
+ * Sending on the self-hosted server. Receiving needs nothing, and a domain can send through Resend or Amazon SES with
+ * keys saved in the app after setup, so a missing setting only warns. `mailerConfigured` is the server's own mailer
+ * (SMTP_URL, or Cloudflare Email Sending); RESEND_API_KEY and the AWS_* trio count as configured too.
+ */
+export function checkOutboundMail({
+	env,
+	mailerConfigured,
+}: {
+	env: OutboundMailEnv;
+	mailerConfigured: boolean;
+}): SetupRequirementCheck {
+	const name = "Outbound mail";
+	const has = (value: string | undefined) => !!value?.trim();
+	const sesConfigured = has(env.AWS_ACCESS_KEY_ID) && has(env.AWS_SECRET_ACCESS_KEY) && has(env.AWS_REGION);
+	if (mailerConfigured || has(env.RESEND_API_KEY) || sesConfigured) return { key: name, configured: true, message: "" };
+	return {
+		key: name,
+		configured: false,
+		severity: "recommended",
+		message:
+			"Not set, so nothing can be sent yet. Receiving works without it. Set SMTP_URL, CF_ACCOUNT_ID with CF_TOKEN, RESEND_API_KEY, or AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, or add Resend or Amazon SES keys in the app after setup.",
+	};
 }
 
 export function checkAppUrl({ env, origin }: Pick<CheckInput, "env" | "origin">): SetupRequirementCheck {

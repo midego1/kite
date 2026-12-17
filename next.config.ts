@@ -1,15 +1,31 @@
 import type { NextConfig } from "next";
+import { PHASE_PRODUCTION_SERVER } from "next/constants";
 import { getApiSecurityHeaders, getSecurityHeaders } from "./src/lib/security/headers";
-import { getBuildVersion } from "./scripts/build-version.mjs";
 
-const build = getBuildVersion();
+type BuildVersionEnv = Record<
+	"NEXT_PUBLIC_KITE_BUILD_VERSION" | "NEXT_PUBLIC_KITE_BUILD_COMMIT" | "NEXT_PUBLIC_KITE_BUILD_TIME",
+	string
+>;
 
-const nextConfig: NextConfig = {
-	env: {
+/**
+ * The release, source revision and build time that `next build` embeds in the bundles. Only the build reads
+ * `VERSION` and git (scripts/build-version.mjs), so the script is imported only then: a started server (the Docker
+ * runtime image, which holds neither the script nor VERSION) loads this file again and the values are already in
+ * the bundles it serves.
+ */
+async function buildVersionEnv(phase: string): Promise<Partial<BuildVersionEnv>> {
+	if (phase === PHASE_PRODUCTION_SERVER) return {};
+	const { getBuildVersion } = await import("./scripts/build-version.mjs");
+	const build = getBuildVersion();
+	return {
 		NEXT_PUBLIC_KITE_BUILD_VERSION: build.version,
 		NEXT_PUBLIC_KITE_BUILD_COMMIT: build.commit,
 		NEXT_PUBLIC_KITE_BUILD_TIME: build.builtAt,
-	},
+	};
+}
+
+const nextConfig = (env: Partial<BuildVersionEnv>): NextConfig => ({
+	env,
 	distDir: process.env.KITE_RUNTIME === "node" ? ".next-node" : undefined,
 	turbopack: {
 		root: import.meta.dirname,
@@ -52,6 +68,8 @@ const nextConfig: NextConfig = {
 			})),
 		];
 	},
-};
+});
 
-export default nextConfig;
+export default async function config(phase: string): Promise<NextConfig> {
+	return nextConfig(await buildVersionEnv(phase));
+}

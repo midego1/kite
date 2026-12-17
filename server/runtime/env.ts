@@ -101,6 +101,12 @@ export function createNodeRuntime(): NodeRuntime {
 		INBOUND_WEBHOOK_SECRET: optional("INBOUND_WEBHOOK_SECRET"),
 		SETUP_TOKEN: optional("SETUP_TOKEN"),
 		URLHAUS_AUTH_KEY: optional("URLHAUS_AUTH_KEY"),
+		// Read by getResendKeyStatus (outbound-provider.ts) and getAwsConfig (src/lib/aws/config.ts) when nothing is
+		// saved in the app, as on Workers.
+		RESEND_API_KEY: optional("RESEND_API_KEY"),
+		AWS_ACCESS_KEY_ID: optional("AWS_ACCESS_KEY_ID"),
+		AWS_SECRET_ACCESS_KEY: optional("AWS_SECRET_ACCESS_KEY"),
+		AWS_REGION: optional("AWS_REGION"),
 		MICROSOFT_OAUTH_CLIENT_ID: optional("MICROSOFT_OAUTH_CLIENT_ID"),
 		MICROSOFT_OAUTH_CLIENT_SECRET: optional("MICROSOFT_OAUTH_CLIENT_SECRET"),
 		MICROSOFT_OAUTH_TENANT: optional("MICROSOFT_OAUTH_TENANT"),

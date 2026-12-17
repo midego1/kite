@@ -195,7 +195,7 @@ case "$STATUS" in
 esac
 
 # The archives of updates the feed no longer lists: no app is offered them any more. Only names this script makes
-# are deleted, and a failure only leaves an archive behind.
+# are deleted, and a failure (an HTTP error, or no answer at all) only leaves an archive behind: the feed is out.
 while IFS= read -r url; do
 	name="${url#"$BASE_URL"/}"
 	case "$name" in
@@ -205,7 +205,11 @@ while IFS= read -r url; do
 	case "$name" in
 	*/*) continue ;;
 	esac
-	STATUS="$(r2 --request DELETE --output "$WORK/delete.out" --write-out '%{http_code}' "$OBJECTS/$PREFIX$name")"
+	if ! STATUS="$(r2 --request DELETE --output "$WORK/delete.out" --write-out '%{http_code}' \
+		"$OBJECTS/$PREFIX$name")"; then
+		echo "Could not delete $name (R2 did not answer); it stays in the bucket."
+		continue
+	fi
 	if [ "$STATUS" = 204 ] || [ "$STATUS" = 200 ] || [ "$STATUS" = 404 ]; then
 		echo "Deleted $name, which the feed no longer lists."
 	else

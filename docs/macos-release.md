@@ -152,7 +152,7 @@ kite_secret() {
     value="$(cat)"
   fi
   for environment in macos-release macos-beta; do
-    printf '%s' "$value" | gh secret set "$1" --env "$environment" -R midego1/kite
+    printf '%s' "$value" | gh secret set "$1" --env "$environment" -R midego1/kite || return 1
   done
 }
 ```

@@ -6,7 +6,7 @@
 //! AccessKit only once something asks (the first question activates it and gets the window alone; the next frame
 //! sends the rest), so the smoke run asks, lets a frame be drawn and asks again (docs/voiceover.md).
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CString, c_char};
 
 use objc2::encode::Encode;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
@@ -138,9 +138,10 @@ pub fn opt_into_secure_restorable_state() -> bool {
 	if class.instance_method(selector).is_some() {
 		return true;
 	}
-	// The method's type: a BOOL, then self, _cmd and the application.
-	let types = format!("{}@:@\0", <Bool as Encode>::ENCODING);
-	let types = CStr::from_bytes_with_nul(types.as_bytes()).unwrap_or(c"c@:@");
+	// The method's type: a BOOL (`B` on Apple silicon, `c` on Intel), then self, _cmd and the application.
+	let Ok(types) = CString::new(format!("{}@:@", <Bool as Encode>::ENCODING)) else {
+		return false;
+	};
 	let method: extern "C" fn(&AnyObject, Sel, *mut AnyObject) -> Bool = supports_secure_restorable_state;
 	// SAFETY: the class is registered and the function matches the selector's signature and `types`; adding a
 	// method to a registered class is allowed (it only fails when the class has one, which was checked above).

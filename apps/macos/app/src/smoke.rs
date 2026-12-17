@@ -200,7 +200,9 @@ async fn run_mail_steps(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
 #[cfg(target_os = "macos")]
 async fn check_sign_in_accessibility(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Step {
 	use kite_mac::accessibility::{AxElement, window_elements};
-	// Each part of the card with the role VoiceOver reads it as (AccessKit's names: a GPUI heading is `Heading`).
+	// Each part of the card with the role AppKit is given for it. A GPUI heading is AccessKit's `Heading`, not
+	// AppKit's `AXHeading`, so this proves the element and its name, not that VoiceOver calls it a heading
+	// (docs/voiceover.md).
 	const NAMES: [(&str, &str); 5] = [
 		("Heading", "Sign in to Kite"),
 		("AXStaticText", crate::signin_view::INTRO),
@@ -208,12 +210,12 @@ async fn check_sign_in_accessibility(shell: &WeakEntity<Shell>, cx: &mut AsyncWi
 		("AXButton", "Look around first"),
 		("AXButton", "Sign in"),
 	];
-	// They count only inside the dialog (an `AXWindow` named like the card, inside the app's window), so the
+	// They count only inside the dialog (an `AXWindow` named "Kite sign-in", inside the app's window), so the
 	// dialog's own name never stands in for the heading, and nothing elsewhere stands in for the card.
 	let missing = |elements: &[AxElement]| -> Vec<&'static str> {
-		let dialog = elements
-			.iter()
-			.position(|element| element.depth > 0 && element.role == "AXWindow" && element.name == "Sign in to Kite");
+		let dialog = elements.iter().position(|element| {
+			element.depth > 0 && element.role == "AXWindow" && element.name == crate::signin_view::DIALOG_NAME
+		});
 		let card: &[AxElement] = dialog.map_or(&[], |at| {
 			let depth = elements[at].depth;
 			let end = elements[at + 1..]

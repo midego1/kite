@@ -11,9 +11,9 @@ The Mac app has its own versions (`macos-v0.1.0` and on) and its own release not
   the first time. Updates are checked against the app's own signature before they are installed. Turn on Kite > Get
   Beta Updates to get test versions early.
 - VoiceOver reads more of the app: status lines, problems and notices are read when you reach them, list rows say how
-  much of a conversation is unread and where they are in the list, headings are marked as headings, and Drive's paths
-  and Calendar's "more" links say where they lead. The sign-in window reads its title and the line under it too.
-  VoiceOver does not yet speak a new notice by itself.
+  much of a conversation is unread and where they are in the list, and Drive's paths and Calendar's "more" links say
+  where they lead. The sign-in window reads its title and the line under it too. VoiceOver does not yet speak a new
+  notice by itself, and may not yet call titles headings or list them in its Headings rotor.
 - Press `?` (or `⌘/`, or Help > Keyboard Shortcuts) for a list of every key you can use, grouped by where it works.
 - Choose how much room each message in the list gets with View > Density: Compact, Default or Comfortable, as on the
   web. Your choice is kept on this Mac.

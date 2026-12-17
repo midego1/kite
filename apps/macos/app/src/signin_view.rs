@@ -23,7 +23,10 @@ use crate::account::KeychainSecrets;
 use crate::shell::{AppState, theme};
 use crate::text_field::{TextField, TextFieldEvent};
 
-/// What the sign-in sheet says under its title, also read by VoiceOver with the sheet.
+/// What VoiceOver calls the sign-in sheet.
+pub(crate) const DIALOG_NAME: &str = "Kite sign-in";
+
+/// What the sign-in sheet says under its title, which VoiceOver reads as text of its own.
 pub(crate) const INTRO: &str = "Kite for Mac reads your mail from your own Kite. Your password stays in Kite's sign-in page; the \
 	app keeps only a token, in your Keychain.";
 
@@ -210,7 +213,8 @@ impl Render for SignInView {
 			kit::sheet(&theme, Depth::Float)
 				.id("sign-in")
 				.role(Role::Dialog)
-				.aria_label("Sign in to Kite")
+				// Not the title's words, which the heading inside says: VoiceOver would read them twice.
+				.aria_label(DIALOG_NAME)
 				.w(px(400.))
 				.p(px(28.))
 				.flex()

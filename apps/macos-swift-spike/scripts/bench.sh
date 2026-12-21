@@ -6,7 +6,8 @@
 #   scripts/bench.sh --runs 10  more launches
 #   scripts/bench.sh --fast-search  the app runs the faster search query (key F in the window), as the GPUI spike does
 #
-# The app window opens and closes by itself; do not touch the keyboard or mouse while it runs.
+# The app window opens and closes by itself; do not touch the keyboard or mouse while it runs. It always runs on the
+# demo data (KITE_SPIKE_DEMO=1), also when an account is signed in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -46,12 +47,12 @@ if [ "$KIND" = cold ]; then sudo -v; fi
 for i in $(seq 1 "$RUNS"); do
 	echo "Launch $i of $RUNS ($KIND)"
 	if [ "$KIND" = cold ]; then sudo purge; sleep 2; fi
-	run_app env KITE_SPIKE_LAUNCH_KIND="$KIND" KITE_SPIKE_AUTOQUIT=1 KITE_SPIKE_SEARCH="$SEARCH" "$BIN"
+	run_app env KITE_SPIKE_DEMO=1 KITE_SPIKE_LAUNCH_KIND="$KIND" KITE_SPIKE_AUTOQUIT=1 KITE_SPIKE_SEARCH="$SEARCH" "$BIN"
 	sleep 1
 done
 
 echo "Scripted run: thread opens, searches, view switches, scroll bench (about a minute)"
-run_app env KITE_SPIKE_LAUNCH_KIND=warm KITE_SPIKE_AUTOBENCH=1 KITE_SPIKE_SEARCH="$SEARCH" "$BIN"
+run_app env KITE_SPIKE_DEMO=1 KITE_SPIKE_LAUNCH_KIND=warm KITE_SPIKE_AUTOBENCH=1 KITE_SPIKE_SEARCH="$SEARCH" "$BIN"
 
 echo
 "$REPORT" --last $((RUNS + 1))

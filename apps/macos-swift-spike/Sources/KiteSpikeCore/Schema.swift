@@ -54,6 +54,49 @@ enum Schema {
 		  prefix = '2 3'
 		);
 		"""
+
+	/// Step 1 of the real app: what a synced account adds. Every column is nullable or defaulted, so the demo
+	/// database takes the migration in place (a demo row has no JMAP id; its conversation id is its thread id).
+	static let v2 = """
+		ALTER TABLE mailbox ADD COLUMN jmap_id TEXT;
+		ALTER TABLE mailbox ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+		CREATE UNIQUE INDEX mailbox_jmap_idx ON mailbox(jmap_id);
+		ALTER TABLE message ADD COLUMN jmap_id TEXT;
+		CREATE UNIQUE INDEX message_jmap_idx ON message(jmap_id);
+		ALTER TABLE conversation ADD COLUMN thread_id INTEGER;
+		CREATE INDEX conversation_thread_idx ON conversation(thread_id);
+		CREATE TABLE folder_list (
+		  jmap_id TEXT PRIMARY KEY,
+		  mailbox_id INTEGER NOT NULL,
+		  folder TEXT NOT NULL,
+		  position INTEGER NOT NULL DEFAULT 0,
+		  total INTEGER NOT NULL DEFAULT 0,
+		  unread INTEGER NOT NULL DEFAULT 0,
+		  fetched INTEGER NOT NULL DEFAULT 0,
+		  complete INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE thread_key (
+		  id INTEGER PRIMARY KEY,
+		  mailbox_id INTEGER NOT NULL,
+		  jmap_id TEXT NOT NULL,
+		  UNIQUE (mailbox_id, jmap_id)
+		);
+		CREATE TABLE sync_value (
+		  name TEXT PRIMARY KEY,
+		  value TEXT NOT NULL
+		);
+		"""
+
+	/// An account's database only: the search index keeps its text, so a message that changes or goes can be taken
+	/// out of it (the demo's contentless index is written once by the seeder and never changes).
+	static let accountSearch = """
+		DROP TABLE message_fts;
+		CREATE VIRTUAL TABLE message_fts USING fts5(
+		  subject, from_name, from_addr, snippet, body,
+		  tokenize = 'unicode61 remove_diacritics 2',
+		  prefix = '2 3'
+		);
+		"""
 }
 
 /// Turns what the person typed into an FTS5 expression: every word must match, each as a prefix.

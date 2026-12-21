@@ -51,13 +51,28 @@ jobs:
           "$BIN/kite-spike-report" || true
       - name: Bundle the app
         run: scripts/bundle.sh
+      # The built app, ad hoc signed (not notarised), to download from the run and open on a Mac without building.
+      # ditto keeps the bundle and its signature; the first open is right-click, Open.
+      - name: Zip the app
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          NAME="kite-macos-swift-${HEAD_SHA:0:8}"
+          ditto -c -k --keepParent .build/KiteSpike.app "$RUNNER_TEMP/$NAME.zip"
+          echo "APP_ARTIFACT=$NAME" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.APP_ARTIFACT }}
+          path: ${{ runner.temp }}/${{ env.APP_ARTIFACT }}.zip
+          retention-days: 14
+          if-no-files-found: error
       - name: Scripted run on the runner (informative only, a VM has no real GPU or ProMotion)
         continue-on-error: true
         timeout-minutes: 5
         env:
           KITE_SPIKE_DIR: ${{ runner.temp }}/kite-spike
         run: |
-          KITE_SPIKE_LAUNCH_KIND=ci KITE_SPIKE_AUTOBENCH=1 .build/KiteSpike.app/Contents/MacOS/KiteSpike &
+          KITE_SPIKE_DEMO=1 KITE_SPIKE_LAUNCH_KIND=ci KITE_SPIKE_AUTOBENCH=1 .build/KiteSpike.app/Contents/MacOS/KiteSpike &
           PID=$!
           for _ in $(seq 1 180); do
             if ! kill -0 "$PID" 2>/dev/null; then break; fi

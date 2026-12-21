@@ -8,7 +8,8 @@ import KiteSpikeCore
 final class ConversationSource {
 	static let pageSize = 100
 
-	let store: SpikeStore?
+	/// The demo store or the account's; switched when the person signs in or out.
+	var store: SpikeStore?
 	let mailboxId: Int64?
 	private(set) var ids: [Int64] = []
 	private var cache: [Int64: ConversationRow] = [:]
@@ -18,6 +19,8 @@ final class ConversationSource {
 	/// Set by the table showing this source: reload everything, or redraw some rows.
 	var onReload: (() -> Void)?
 	var onRowsChanged: ((IndexSet) -> Void)?
+	/// A sync changed the list: the table keeps its selection and the row at its top (given the ids before).
+	var onRefresh: (([Int64]) -> Void)?
 
 	init(store: SpikeStore?, mailboxId: Int64?) {
 		self.store = store
@@ -34,6 +37,16 @@ final class ConversationSource {
 		cache.reserveCapacity(min(ids.count, 4096))
 		for row in rows { cache[row.id] = row }
 		onReload?()
+	}
+
+	/// New ids after a sync, without the jump of `replace`: the table keeps what is selected and what is in view.
+	func refresh(ids: [Int64]) {
+		let old = self.ids
+		self.ids = ids
+		generation += 1
+		inFlight = []
+		cache = [:]
+		if let onRefresh { onRefresh(old) } else { onReload?() }
 	}
 
 	/// Reads the first rows synchronously, so the first frame has data.

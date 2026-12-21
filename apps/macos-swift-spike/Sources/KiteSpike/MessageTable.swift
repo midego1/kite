@@ -111,7 +111,32 @@ final class TableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelega
 		source.onRowsChanged = { [weak self] rows in
 			self?.table?.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
 		}
+		source.onRefresh = { [weak self] old in self?.refresh(oldIds: old) }
 		reload()
+	}
+
+	/// After a sync: the same conversation stays selected (without opening it again) and the row at the top of the
+	/// view stays where it was, so new mail arriving above does not move what is being read.
+	func refresh(oldIds: [Int64]) {
+		guard let table, let source else { return }
+		let selectedRow = table.selectedRow
+		let selectedId = selectedRow >= 0 && selectedRow < oldIds.count ? oldIds[selectedRow] : nil
+		let visible = table.rows(in: table.visibleRect)
+		let anchorRow = visible.location
+		let anchorId = anchorRow >= 0 && anchorRow < oldIds.count ? oldIds[anchorRow] : nil
+		let offset = anchorId == nil ? 0 : table.visibleRect.minY - table.rect(ofRow: anchorRow).minY
+		suppressOpen = true
+		table.reloadData()
+		if let selectedId, let index = source.index(of: selectedId) {
+			table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+		} else {
+			table.deselectAll(nil)
+		}
+		suppressOpen = false
+		if let anchorId, let index = source.index(of: anchorId), let clip = table.enclosingScrollView?.contentView {
+			clip.scroll(to: NSPoint(x: clip.bounds.minX, y: table.rect(ofRow: index).minY + offset))
+			table.enclosingScrollView?.reflectScrolledClipView(clip)
+		}
 	}
 
 	/// Reloads and draws at once, so a search or a switch is measured up to drawn rows.

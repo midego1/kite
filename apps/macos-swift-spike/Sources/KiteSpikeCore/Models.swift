@@ -51,10 +51,13 @@ public struct ConversationRow: Sendable, Equatable {
 	public var unreadCount: Int
 	public let starred: Bool
 	public let hasAttachment: Bool
+	/// The thread the row shows (its messages, in every folder). The demo's conversation id is its thread id; a
+	/// synced thread has one row per folder it has mail in.
+	public let threadId: Int64
 
 	public init(
 		id: Int64, mailboxId: Int64, folder: String, subject: String, sender: String, snippet: String, latestAt: Int64,
-		messageCount: Int, unreadCount: Int, starred: Bool, hasAttachment: Bool
+		messageCount: Int, unreadCount: Int, starred: Bool, hasAttachment: Bool, threadId: Int64? = nil
 	) {
 		self.id = id
 		self.mailboxId = mailboxId
@@ -67,6 +70,7 @@ public struct ConversationRow: Sendable, Equatable {
 		self.unreadCount = unreadCount
 		self.starred = starred
 		self.hasAttachment = hasAttachment
+		self.threadId = threadId ?? id
 	}
 }
 
@@ -83,6 +87,10 @@ public struct MessageDetail: Sendable {
 	public let read: Bool
 	public let html: String?
 	public let text: String
+	/// The list's preview of the message, shown while its body is still on its way.
+	public let snippet: String
+	/// False for a synced message whose body has not been fetched yet.
+	public let bodyLoaded: Bool
 }
 
 /// Which conversations a list shows.

@@ -2,7 +2,7 @@
 
 Decisions for the interface translations, so one word stays one word everywhere. Add a line when you settle a new term. How the catalogs work is in [Translations](../../docs/translations.md).
 
-The Arabic has not been reviewed by a native speaker yet; treat it as a first draft. Until it has been, Automatic never picks it: it is used only by someone who chooses العربية in the Language setting. After a review, set `automatic: true` for it in `INTERFACE_LANGUAGES` (`src/lib/i18n/language-utils.ts`) and update this note and [Translations](../../docs/translations.md).
+The Arabic and Japanese have not been reviewed by a native speaker yet; treat them as first drafts. Until a language has been reviewed, Automatic never picks it: it is used only by someone who chooses العربية or 日本語 in the Language setting. After a review, set `automatic: true` for it in `INTERFACE_LANGUAGES` (`src/lib/i18n/language-utils.ts`) and update this note and [Translations](../../docs/translations.md).
 
 ## Product names
 
@@ -10,39 +10,39 @@ These are names, written in Latin letters in every language and never translated
 
 ## Terms
 
-| English | Nederlands | العربية | Note |
-| --- | --- | --- | --- |
-| Inbox | Inbox | البريد الوارد | The ordinary Dutch word, so not "Postvak IN". |
-| Mailbox | Mailbox | صندوق البريد | |
-| Connected account | Gekoppeld account | حساب مرتبط | The sidebar's "Connected accounts" section lists them as views of the Inbox. |
-| Starred | Met ster | المميّزة بنجمة | |
-| Snooze, Snoozed | Uitstellen, Uitgesteld | تأجيل، المؤجّلة | A real verb rather than the anglicism. |
-| Sent | Verzonden | المُرسَلة | |
-| Draft, Drafts | Concept, Concepten | مسودة، المسودات | |
-| Archive (verb) | Archiveren | أرشفة | Key `Archive`. |
-| Archive (place) | Archief | الأرشيف | Key `folder\|Archive`. |
-| Archive (file type) | Archiefbestand | ملف مضغوط | Key `file\|Archive`. All attachment type labels have the `file\|` prefix. |
-| Archived | Gearchiveerd | المؤرشفة | |
-| Spam | Spam | البريد العشوائي | |
-| Trash | Prullenbak | سلة المهملات | |
-| For you | Voor jou | لك | Informal, as all Dutch text is: *je*, never *u*. |
-| Reply, Reply all | Beantwoorden, Allen beantwoorden | رد، الرد على الكل | |
-| Forward | Doorsturen | إعادة توجيه | |
-| Attachment | Bijlage | مرفق | |
-| Composer | Schrijfvenster | نافذة الكتابة | |
-| Unsubscribe | Uitschrijven | إلغاء الاشتراك | Not "Afmelden", which is Sign out. |
-| Mailing list | Mailinglijst | قائمة بريدية | The reader notice for mail with List-Id or List-Unsubscribe. |
-| Booking, Bookings | Afspraken | الحجز، الحجوزات | One Dutch word for the module and its pages. |
-| Mark as read, Mark as unread | Markeer als gelezen, Markeer als ongelezen | تعليم كمقروءة، تعليم كغير مقروءة | The same words on every mark action. |
-| Good night | Goedenacht | مساء الخير | A greeting on arrival; the usual Arabic phrase is a goodbye. |
-| Calendar | Agenda | التقويم | |
-| Money (phone tab, short for Money Watch) | Geld | المال | Its accessible name stays Money Watch. |
-| Sender, Recipient | Afzender, Ontvanger | مرسل، مستلم | |
-| Phishing | Phishing | تصيد | |
-| Not phishing | Geen phishing | ليست تصيدًا | The button that marks a flagged message as genuine and trusts its sender. |
-| AI | AI | الذكاء الاصطناعي | |
-| SPF, DKIM, DMARC | SPF, DKIM, DMARC | SPF، DKIM، DMARC | The authentication standards' own acronyms, kept in Latin letters in every language. |
-| Unverified sender | Niet-geverifieerde afzender | مُرسِل غير موثّق | The reader's sender authentication warning and its thread badge. |
+| English | Nederlands | العربية | 日本語 | Note |
+| --- | --- | --- | --- | --- |
+| Inbox | Inbox | البريد الوارد | 受信トレイ | The ordinary Dutch word, so not "Postvak IN". |
+| Mailbox | Mailbox | صندوق البريد | メールボックス |  |
+| Connected account | Gekoppeld account | حساب مرتبط | 接続済みアカウント | The sidebar's "Connected accounts" section lists them as views of the Inbox. |
+| Starred | Met ster | المميّزة بنجمة | スター付き |  |
+| Snooze, Snoozed | Uitstellen, Uitgesteld | تأجيل، المؤجّلة | スヌーズ、スヌーズ中 | A real verb rather than the anglicism. |
+| Sent | Verzonden | المُرسَلة | 送信済み |  |
+| Draft, Drafts | Concept, Concepten | مسودة، المسودات | 下書き |  |
+| Archive (verb) | Archiveren | أرشفة | アーカイブ | Key `Archive`. |
+| Archive (place) | Archief | الأرشيف | アーカイブ | Key `folder\ |
+| Archive (file type) | Archiefbestand | ملف مضغوط | アーカイブファイル | Key `file\ |
+| Archived | Gearchiveerd | المؤرشفة | アーカイブ済み |  |
+| Spam | Spam | البريد العشوائي | 迷惑メール |  |
+| Trash | Prullenbak | سلة المهملات | ゴミ箱 |  |
+| For you | Voor jou | لك | あなたへ | Informal, as all Dutch text is: *je*, never *u*. |
+| Reply, Reply all | Beantwoorden, Allen beantwoorden | رد، الرد على الكل | 返信、全員に返信 |  |
+| Forward | Doorsturen | إعادة توجيه | 転送 |  |
+| Attachment | Bijlage | مرفق | 添付ファイル |  |
+| Composer | Schrijfvenster | نافذة الكتابة | 作成画面 |  |
+| Unsubscribe | Uitschrijven | إلغاء الاشتراك | 配信停止 | Not "Afmelden", which is Sign out. |
+| Mailing list | Mailinglijst | قائمة بريدية | メーリングリスト | The reader notice for mail with List-Id or List-Unsubscribe. |
+| Booking, Bookings | Afspraken | الحجز، الحجوزات | 予約 | One Dutch word for the module and its pages. |
+| Mark as read, Mark as unread | Markeer als gelezen, Markeer als ongelezen | تعليم كمقروءة، تعليم كغير مقروءة | 既読にする、未読にする | The same words on every mark action. |
+| Good night | Goedenacht | مساء الخير | こんばんは | A greeting on arrival; the usual Arabic phrase is a goodbye. |
+| Calendar | Agenda | التقويم | カレンダー |  |
+| Money (phone tab, short for Money Watch) | Geld | المال | お金 | Its accessible name stays Money Watch. |
+| Sender, Recipient | Afzender, Ontvanger | مرسل، مستلم | 送信者、宛先 |  |
+| Phishing | Phishing | تصيد | フィッシング |  |
+| Not phishing | Geen phishing | ليست تصيدًا | フィッシングではない | The button that marks a flagged message as genuine and trusts its sender. |
+| AI | AI | الذكاء الاصطناعي | AI |  |
+| SPF, DKIM, DMARC | SPF, DKIM, DMARC | SPF، DKIM، DMARC | SPF、DKIM、DMARC | The authentication standards' own acronyms, kept in Latin letters in every language. |
+| Unverified sender | Niet-geverifieerde afzender | مُرسِل غير موثّق | 未確認の送信者 | The reader's sender authentication warning and its thread badge. |
 
 ## Arabic counts
 

@@ -62,7 +62,7 @@ const {
 } = await import(pathToFileURL(outfile).href);
 
 const CATALOGS = Object.fromEntries(
-	["nl", "ar"].map((language) => [
+	["nl", "ar", "ja"].map((language) => [
 		language,
 		JSON.parse(readFileSync(join(root, "src/locales", `${language}.json`), "utf8")),
 	]),

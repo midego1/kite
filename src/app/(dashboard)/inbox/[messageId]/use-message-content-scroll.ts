@@ -1,21 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { needsScrollReset, type SeenScroll } from "./message-content-scroll-utils";
 
-export function useMessageContentScroll(messageId: string, loading: boolean) {
+/**
+ * The reader's scroll pane starts each message at its top. Writing `scrollTop` makes the browser lay the new
+ * message out at once, so it is written only when the pane is known to be scrolled: its position is kept from its
+ * own scroll events (read while the layout is clean), and a pane that is new, or was never scrolled, is at the top.
+ */
+export function useMessageContentScroll(messageId: string) {
 	const scrollRef = useRef<HTMLDivElement>(null);
-	const [scrolled, setScrolled] = useState(false);
+	const seen = useRef<SeenScroll<HTMLDivElement>>({ element: null, top: 0 });
 
 	useEffect(() => {
-		if (scrollRef.current) scrollRef.current.scrollTop = 0;
+		const element = scrollRef.current;
+		if (element && needsScrollReset(seen.current, element)) element.scrollTop = 0;
+		seen.current = { element, top: 0 };
 	}, [messageId]);
 
-	// Declared after the reset above so it measures the new message's position.
-	useEffect(() => {
-		setScrolled((scrollRef.current?.scrollTop ?? 0) > 0);
-	}, [messageId, loading]);
-
 	function handleScroll() {
-		setScrolled((scrollRef.current?.scrollTop ?? 0) > 0);
+		const element = scrollRef.current;
+		seen.current = { element, top: element?.scrollTop ?? 0 };
 	}
 
-	return { scrollRef, scrolled, handleScroll };
+	return { scrollRef, handleScroll };
 }

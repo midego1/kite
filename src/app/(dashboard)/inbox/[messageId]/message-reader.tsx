@@ -92,7 +92,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const { enabled: showFullRecipientAddresses } = useShowFullRecipientAddresses();
 	usePageLoading(loading);
 	const thread = useMessageThread(messageId);
-	const { scrollRef, handleScroll } = useMessageContentScroll(messageId, loading);
+	const { scrollRef, handleScroll } = useMessageContentScroll(messageId);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
 	const actionState = useReaderActionState(messageId);
@@ -110,7 +110,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		const sessionKey = getClientSessionKey();
 		const cachedData = shownFromCache(messageId);
 		const shown = !!cachedData;
-		const complete = shown && cachedData.attachments !== undefined;
+		// A message fetched ahead is shown at once, and this request's answer still replaces it.
+		const complete = shown && cachedData.attachments !== undefined && !cachedData.warmed;
 
 		async function loadMessage(): Promise<MessageDetailResponse | null> {
 			// One request for the message and its conversation; the conversation hook shares it.

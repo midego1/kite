@@ -143,16 +143,17 @@ for (const view of ["conversation", "list"] as const) {
 				await expect(toast).toBeVisible();
 				await expectAdvancedTo(page, nextId, newer.subject);
 				await expect(rows(page, newer.subject)).toHaveCount(0);
-				// Going on is no navigation, and asks only what opening the message with j asks: its conversation once,
-				// then the reader's own summary, notes and read-state calls.
+				// Going on is no navigation, and asks only what opening the message with j asks: its conversation at
+				// most once (it was fetched ahead while the message before it was open, and the reader takes that
+				// request over), then the reader's own summary, notes and read-state calls.
 				const nextCalls = () =>
 					watched.messageCalls
 						.filter((call) => call.startsWith(`/api/messages/${nextId}/`))
 						.map((call) => call.slice(`/api/messages/${nextId}/`.length));
-				await expect.poll(() => nextCalls()).toContain("thread?detail=1");
+				await expect.poll(() => nextCalls().some((call) => /^(summary|notes)\b/.test(call))).toBe(true);
 				await page.waitForTimeout(1_000);
 				expect(watched.navigations).toEqual([]);
-				expect(nextCalls().filter((call) => call === "thread?detail=1")).toHaveLength(1);
+				expect(nextCalls().filter((call) => call === "thread?detail=1").length).toBeLessThanOrEqual(1);
 				for (const call of nextCalls()) expect(call).toMatch(/^(thread|summary|notes)\b/);
 
 				await toast.getByRole("button", { name: "Undo" }).click();

@@ -324,3 +324,14 @@ export function paintPixelSky(
 			if (color) set(kiteX + i, kiteY + j, hex(color));
 		}
 }
+
+/**
+ * Whether any reported attribute now has another value than before the report. A MutationObserver also reports an
+ * attribute written with the value it already had.
+ */
+export function attributesChanged(
+	records: readonly { attributeName: string | null; oldValue: string | null }[],
+	current: (name: string) => string | null,
+): boolean {
+	return records.some((record) => record.attributeName !== null && record.oldValue !== current(record.attributeName));
+}

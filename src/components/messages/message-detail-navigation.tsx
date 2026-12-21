@@ -18,8 +18,14 @@ import type {
 	QueuedSteps,
 	ReaderDirection,
 } from "./message-detail-navigation-types";
-import { positionRequestPath, readerNavigationShortcuts, withOpenedUnread } from "./message-detail-navigation-utils";
-import { useNavigationNeighbours } from "./use-navigation-neighbours";
+import {
+	positionRequestPath,
+	readerNavigationShortcuts,
+	steppedRequestPath,
+	withOpenedUnread,
+} from "./message-detail-navigation-utils";
+import { useNavigationNeighbours, warmNavigationNeighbours } from "./use-navigation-neighbours";
+import { warmNeighbourThread } from "./reader-thread";
 import { ReaderPosition } from "./reader-position";
 import { arrivedAt, liveSteps, queueStep, takeStep } from "./reader-step-queue-utils";
 import { useConversationView } from "./use-conversation-view";
@@ -29,6 +35,11 @@ import { useT } from "@/lib/i18n/use-t";
 
 const NavigationContext = createContext<MessageDetailNavigationContextValue | null>(null);
 const NO_IDS: readonly string[] = [];
+/**
+ * How long the open message's neighbours are known before they are fetched ahead: long enough for the reader to say
+ * the open message was unread, which is part of the request made on arrival at a neighbour.
+ */
+const WARM_NEIGHBOURS_AFTER_MS = 40;
 
 export function MessageDetailNavigationProvider({ children, config, messageId }: MessageDetailNavigationProviderProps) {
 	const { mailboxScope, isLoading: mailboxesLoading } = useSelectedMailbox();
@@ -76,6 +87,21 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 	useEffect(() => {
 		if (openId && neighbours && !queued) return publishReaderAdvance(openId, neighbours);
 	}, [openId, neighbours, queued]);
+	// Older and Newer are fetched ahead (the message with its conversation, and its own neighbours), so a step to
+	// either draws from the cache and the step after it does not wait for the server.
+	const nextId = neighbours?.nextId ?? null;
+	const previousId = neighbours?.previousId ?? null;
+	useEffect(() => {
+		if (!openId || (!nextId && !previousId)) return;
+		const timer = window.setTimeout(() => {
+			for (const id of [nextId, previousId]) {
+				if (!id) continue;
+				warmNeighbourThread(id);
+				warmNavigationNeighbours(steppedRequestPath(base, id, opened));
+			}
+		}, WARM_NEIGHBOURS_AFTER_MS);
+		return () => window.clearTimeout(timer);
+	}, [base, openId, nextId, previousId, opened]);
 	const step = useCallback(
 		(direction: ReaderDirection) => {
 			if (openId) setSteps((current) => queueStep(current, openId, direction));

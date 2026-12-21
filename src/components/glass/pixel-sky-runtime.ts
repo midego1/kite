@@ -2,7 +2,14 @@
 // whole number of device pixels so the squares stay sharp. Its timer sleeps until the drift takes its next position, it
 // redraws only when a cell would change, and not at all while the tab is hidden or the canvas is off screen.
 
-import { buildPixelSky, paintPixelSky, PIXEL_CELL, pixelSkyPose, pixelSkyPoseKey } from "./pixel-sky-utils";
+import {
+	attributesChanged,
+	buildPixelSky,
+	paintPixelSky,
+	PIXEL_CELL,
+	pixelSkyPose,
+	pixelSkyPoseKey,
+} from "./pixel-sky-utils";
 import type { PixelSkyColors, PixelSkyLayout, PixelSkyScene, Rgba } from "./pixel-sky-types";
 
 /** A still sky is drawn this far into the drift, where the clouds and the tail sit well. */
@@ -134,12 +141,19 @@ export function mountPixelSky(canvas: HTMLCanvasElement, layout: PixelSkyLayout)
 	});
 	onScreen.observe(host);
 	// The theme is a class on <html>.
-	const theme = new MutationObserver(() => {
+	const theme = new MutationObserver((records) => {
+		// An attribute written with the value it had is reported too (every navigation does that), and changes no
+		// colour: reading the colours then would make the browser restyle the page in the middle of opening a message.
+		if (!attributesChanged(records, (name) => document.documentElement.getAttribute(name))) return;
 		readColors();
 		drawn = "";
 		draw();
 	});
-	theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-design"] });
+	theme.observe(document.documentElement, {
+		attributes: true,
+		attributeFilter: ["class", "data-design"],
+		attributeOldValue: true,
+	});
 	document.addEventListener("visibilitychange", schedule);
 
 	return {

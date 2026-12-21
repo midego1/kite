@@ -2,6 +2,12 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { packToolbarActions, type OverflowItem } from "@/components/messages/bulk-toolbar-overflow-utils";
+import {
+	hasVisibleActions,
+	initialVisibleActions,
+	rememberVisibleActions,
+	sameActions,
+} from "./reader-toolbar-overflow-utils";
 
 /** Marks the header's flexible spacer, whose width is the room the reader toolbar could still grow into. */
 export const READER_TOOLBAR_SPACER_ATTR = "data-reader-toolbar-spacer";
@@ -32,11 +38,17 @@ function naturalLeadWidth(lead: HTMLElement) {
  * The room is the row's own width plus the header's spacer: the row grows by exactly what the spacer gives up,
  * so the figure does not depend on which actions are showing. On a phone the row fills the header itself and
  * there is no spacer. `measureKey` should change whenever an action's label (so its width) can change.
+ *
+ * Every opened message draws a new toolbar, and reading a width while it is drawn makes the browser lay the whole
+ * new message out on the spot, and again once the rest has rendered. So a toolbar whose key was measured before
+ * starts from what fitted then (almost always in the same room) and measures nothing while it is drawn: the resize
+ * observer reports every element it starts to watch once, after the frame's layout, where reading costs nothing,
+ * and corrects the rare answer that no longer holds. Only the first toolbar of a key is measured before its paint.
  */
 export function useReaderToolbarOverflow(ids: string[], measureKey: string) {
 	const rootRef = useRef<HTMLDivElement>(null);
-	// Optimistic until the first measurement (a layout effect, so it resolves before paint).
-	const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set(ids));
+	// Until the first measurement: what fitted last time, else every action.
+	const [visibleIds, setVisibleIds] = useState<Set<string>>(() => initialVisibleActions(measureKey, ids));
 
 	useLayoutEffect(() => {
 		const root = rootRef.current;
@@ -59,20 +71,23 @@ export function useReaderToolbarOverflow(ids: string[], measureKey: string) {
 			});
 			// An action too wide for what is left (Reply all, with its label) must not hide the icon-only ones after it.
 			const next = packToolbarActions(available, reserved, gap, items, { skipOversized: true });
-			setVisibleIds((current) =>
-				current.size === next.size && [...next].every((id) => current.has(id)) ? current : next,
-			);
+			rememberVisibleActions(measureKey, next);
+			return next;
 		}
+		const apply = (next: Set<string>) => setVisibleIds((current) => (sameActions(current, next) ? current : next));
 
-		recompute();
-		const observer = new ResizeObserver(recompute);
+		// Nothing remembered for this key: measured now, so the first toolbar never paints a row that does not fit.
+		if (!hasVisibleActions(measureKey)) apply(recompute());
+		const observer = new ResizeObserver(() => apply(recompute()));
 		observer.observe(root);
 		if (spacer) observer.observe(spacer);
-		// A web font that finishes loading after mount changes every label's width without resizing anything.
+		// A web font that finishes loading after mount changes every label's width without resizing anything. Fonts
+		// already loaded change nothing, and asking then would only measure during the draw after all.
 		let cancelled = false;
-		void document.fonts?.ready.then(() => {
-			if (!cancelled) recompute();
-		});
+		if (document.fonts && document.fonts.status !== "loaded")
+			void document.fonts.ready.then(() => {
+				if (!cancelled) apply(recompute());
+			});
 		return () => {
 			cancelled = true;
 			observer.disconnect();

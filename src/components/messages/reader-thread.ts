@@ -1,5 +1,7 @@
 import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { getCachedMessageDetail, rememberConversation, rememberMessageDetail } from "@/lib/messages/detail-cache";
 import type { ReaderThreadResponse } from "./reader-thread-types";
+import { conversationOf, detailFromThread } from "./reader-thread-utils";
 
 type ReaderThreadResult = { ok: boolean; data: ReaderThreadResponse & { error?: string } };
 
@@ -26,11 +28,44 @@ function load(messageId: string): Promise<ReaderThreadResult> {
 export function warmReaderThread(messageId: string): void {
 	const key = requestKey(messageId);
 	if (requests.has(key)) return;
-	const now = Date.now();
-	for (const [id, entry] of warmed) if (now - entry.at >= WARM_FOR_MS) warmed.delete(id);
+	forgetOldWarmed();
+	// Already asked for moments ago, as a neighbour of the message that was open: that request is the reader's.
+	if (warmed.has(key)) return;
 	const request = load(messageId);
 	request.catch(() => undefined);
-	warmed.set(key, { at: now, request });
+	warmed.set(key, { at: Date.now(), request });
+}
+
+function forgetOldWarmed(): void {
+	const now = Date.now();
+	for (const [id, entry] of warmed) if (now - entry.at >= WARM_FOR_MS) warmed.delete(id);
+}
+
+/**
+ * Fetches a message next to the open one ahead (Older and Newer, once the reader knows them), so stepping to it
+ * draws it from the cache instead of waiting for the server. The answer is kept as `warmed`: the reader shows it at
+ * once and still takes its own answer over it. A reader that opens the message within `WARM_FOR_MS` takes this very
+ * request over, so stepping quickly asks once. Nothing is asked for a message already held, or with data saving on.
+ */
+export function warmNeighbourThread(messageId: string): void {
+	const key = requestKey(messageId);
+	forgetOldWarmed();
+	if (requests.has(key) || warmed.has(key)) return;
+	if (getCachedMessageDetail(messageId)?.body) return;
+	if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
+	const sessionKey = getClientSessionKey();
+	const request = load(messageId);
+	warmed.set(key, { at: Date.now(), request });
+	request
+		.then(({ ok, data }) => {
+			if (!ok) return;
+			const detail = detailFromThread(messageId, data);
+			// A reader that opened the message meanwhile has stored its own answer, which is not replaced.
+			if (!detail || getCachedMessageDetail(messageId)?.body) return;
+			rememberMessageDetail(messageId, { ...detail, warmed: true }, sessionKey);
+			rememberConversation(messageId, conversationOf(data), sessionKey);
+		})
+		.catch(() => undefined);
 }
 
 /**

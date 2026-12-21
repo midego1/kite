@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+	knownShowFullRecipientAddresses,
 	loadShowFullRecipientAddresses,
 	updateShowFullRecipientAddresses,
 } from "./use-show-full-recipient-addresses-utils";
@@ -11,11 +12,13 @@ import { useT } from "@/lib/i18n/use-t";
 /** The signed-in user's choice for To, Cc, and Bcc. Default is the mailbox only. */
 export function useShowFullRecipientAddresses() {
 	const t = useT();
-	const [enabled, setEnabledState] = useState(false);
-	const [isLoading, setIsLoading] = useState(true);
+	// Known already when an earlier reader of this tab asked: no second render, and no request.
+	const [enabled, setEnabledState] = useState(() => knownShowFullRecipientAddresses() ?? false);
+	const [isLoading, setIsLoading] = useState(() => knownShowFullRecipientAddresses() === undefined);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
+		if (knownShowFullRecipientAddresses() !== undefined) return;
 		let cancelled = false;
 		loadShowFullRecipientAddresses()
 			.then((stored) => {

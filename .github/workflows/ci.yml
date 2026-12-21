@@ -304,6 +304,57 @@ jobs:
         if: always()
         run: docker compose down --volumes
 
+  build-smoke:
+    # The E2E shards run on the dev server, where the client is served module by module and the chunk grouping
+    # (scripts/client-chunk-groups.mjs) is off. This builds the Worker as a deploy does, starts `vite preview` and
+    # opens /login and /inbox in a browser (scripts/quality/preview-smoke.mjs): a chunk that fails to load or to
+    # evaluate fails here instead of in production. About three minutes, beside the other jobs.
+    name: Production build smoke
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # Every job restores the same node_modules, saved right after a clean `npm ci` so
+      # nothing a later step writes into it ends up in the cache.
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: ${{ steps.node-modules.outputs.cache-primary-key }}
+      - name: Restore the Playwright browser
+        id: playwright-browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      # Headless runs only need the headless shell, and the runner image already has Chrome's system libraries.
+      - if: steps.playwright-browser.outputs.cache-hit != 'true'
+        run: npx playwright install --only-shell chromium
+      - if: steps.playwright-browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-browser.outputs.cache-primary-key }}
+      - name: Build the Worker
+        run: npm run build
+      - name: Load the built app in a browser
+        run: npm run smoke:preview
+
   node-build:
     name: Node build
     needs: changes

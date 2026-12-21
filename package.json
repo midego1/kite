@@ -20,6 +20,7 @@
 		"deploy:local": "npm run deploy",
 		"upload": "npm run build && wrangler versions upload",
 		"preview": "npm run build && vite preview --port 3000",
+		"smoke:preview": "node scripts/quality/preview-smoke.mjs",
 		"cf-typegen": "wrangler types --env-interface CloudflareEnv ./cloudflare-env.d.ts",
 		"bundles": "npm run db:bundle && npm run changelog:bundle",
 		"db:bundle": "node scripts/generate-migration-bundle.mjs",

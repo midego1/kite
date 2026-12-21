@@ -52,6 +52,8 @@ Measured on the commit that added it (scripts and stylesheets of a cold load, as
 | `/settings/appearance` |            313 |            64 |     2,425 |    2,314 |            742 |           655 |
 | `/accounts`            |            283 |            34 |     2,262 |    2,157 |            685 |           600 |
 
+The E2E suite runs on the dev server, where the grouping is off, so a separate CI job, "Production build smoke", runs `npm run build` and `npm run smoke:preview` (`scripts/quality/preview-smoke.mjs`): it starts `vite preview` on the build with a throwaway database and one signed-in account, opens `/login` and `/inbox` in headless Chromium and fails on a console or page error, a file of the build that did not load, a page that did not come up, or a cold `/inbox` that asks for more than 40 script files (the grouping gives it about 15; an admin a few more). It takes about a minute after the build and runs beside the other jobs. Run it locally the same way after `npm run build`.
+
 When a route's size matters after a change to the tiers or to what a public page imports, measure it the same way: build, `vite preview`, load the route in a fresh browser context and add up the `.js` and `.css` files it requested.
 
 `npm run quality:report` requires built JavaScript output in both `dist/client` and `dist/server` and records raw/gzip totals and the 15 largest chunks in `test-results/quality/bundle.json`. Gzip totals are summed per chunk, not a route's initial transfer size, and server raw/gzip bytes are not a Cloudflare deployment-limit measurement. It enforces two things from `scripts/quality/bundle-budgets.json` (logic in `scripts/quality/bundle-budget-utils.mjs`, tested by `tests/bundle-budget.test.mjs`):

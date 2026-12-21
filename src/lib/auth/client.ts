@@ -77,9 +77,14 @@ async function stepUpChallengeOf(response: Response) {
 	return isStepUpRequired(body) ? body.stepUp : null;
 }
 
-/** The request itself, or, for a plain GET the start-up request already asked for, its answer from there (once). */
-async function send(input: RequestInfo | URL, headers: HeadersInit | undefined, init: RequestInit): Promise<Response> {
-	return (await startAnswer(input, headers, init)) ?? fetch(input, { ...init, headers: getAuthHeaders(headers) });
+/**
+ * The request itself, or, for a plain GET the start-up request already asked for, its answer from there (once).
+ * Without such an answer the request leaves in the same tick, as it always did.
+ */
+function send(input: RequestInfo | URL, headers: HeadersInit | undefined, init: RequestInit): Promise<Response> {
+	const request = () => fetch(input, { ...init, headers: getAuthHeaders(headers) });
+	const started = startAnswer(input, headers, init);
+	return started ? started.then((response) => response ?? request()) : request();
 }
 
 export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions = {}): Promise<Response> {

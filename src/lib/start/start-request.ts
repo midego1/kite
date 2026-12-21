@@ -100,7 +100,7 @@ export function startAnswer(
 	return takeStartPart(input, init);
 }
 
-const loadedPage = typeof window === "undefined" ? null : startPlanPage(window.location.pathname);
+const loadedPage = typeof window === "undefined" || !window.location ? null : startPlanPage(window.location.pathname);
 let noted: string[] = [];
 let planTimer: number | null = null;
 let planClosed = false;

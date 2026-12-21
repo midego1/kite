@@ -136,6 +136,13 @@ for (const view of ["conversation", "list"] as const) {
 		}) => {
 			const { api, newer } = await deliverPair(`Reader trash ${view}`);
 			try {
+				// Counted over the whole test: the next message is fetched ahead while this one is open.
+				const conversations: string[] = [];
+				page.on("request", (request) => {
+					const url = new URL(request.url());
+					if (url.pathname.endsWith("/thread") && url.searchParams.get("detail") === "1")
+						conversations.push(url.pathname.split("/")[3]!);
+				});
 				const nextId = await openNewerFromList(page, newer.subject, newer.id);
 				const watched = watchRequests(page);
 				await page.getByRole("button", { name: /^Move to trash/ }).click();
@@ -143,9 +150,8 @@ for (const view of ["conversation", "list"] as const) {
 				await expect(toast).toBeVisible();
 				await expectAdvancedTo(page, nextId, newer.subject);
 				await expect(rows(page, newer.subject)).toHaveCount(0);
-				// Going on is no navigation, and asks only what opening the message with j asks: its conversation at
-				// most once (it was fetched ahead while the message before it was open, and the reader takes that
-				// request over), then the reader's own summary, notes and read-state calls.
+				// Going on is no navigation, and asks only what opening the message with j asks: its conversation, then
+				// the reader's own summary, notes and read-state calls.
 				const nextCalls = () =>
 					watched.messageCalls
 						.filter((call) => call.startsWith(`/api/messages/${nextId}/`))
@@ -153,7 +159,11 @@ for (const view of ["conversation", "list"] as const) {
 				await expect.poll(() => nextCalls().some((call) => /^(summary|notes)\b/.test(call))).toBe(true);
 				await page.waitForTimeout(1_000);
 				expect(watched.navigations).toEqual([]);
-				expect(nextCalls().filter((call) => call === "thread?detail=1").length).toBeLessThanOrEqual(1);
+				// The conversation of the next message: once ahead, while the message before it was open, and once by
+				// the reader that went on to it, since the move changed the mail. Never none, never a third.
+				const asked = conversations.filter((id) => id === nextId).length;
+				expect(asked).toBeGreaterThanOrEqual(1);
+				expect(asked).toBeLessThanOrEqual(2);
 				for (const call of nextCalls()) expect(call).toMatch(/^(thread|summary|notes)\b/);
 
 				await toast.getByRole("button", { name: "Undo" }).click();

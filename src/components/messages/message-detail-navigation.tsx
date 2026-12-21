@@ -35,11 +35,10 @@ import { useT } from "@/lib/i18n/use-t";
 
 const NavigationContext = createContext<MessageDetailNavigationContextValue | null>(null);
 const NO_IDS: readonly string[] = [];
-/**
- * How long the open message's neighbours are known before they are fetched ahead: long enough for the reader to say
- * the open message was unread, which is part of the request made on arrival at a neighbour.
- */
-const WARM_NEIGHBOURS_AFTER_MS = 40;
+/** With data saving on nothing is fetched ahead: neither the messages next to the open one nor their neighbours. */
+function savesData(): boolean {
+	return !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+}
 
 export function MessageDetailNavigationProvider({ children, config, messageId }: MessageDetailNavigationProviderProps) {
 	const { mailboxScope, isLoading: mailboxesLoading } = useSelectedMailbox();
@@ -88,20 +87,27 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 		if (openId && neighbours && !queued) return publishReaderAdvance(openId, neighbours);
 	}, [openId, neighbours, queued]);
 	// Older and Newer are fetched ahead (the message with its conversation, and its own neighbours), so a step to
-	// either draws from the cache and the step after it does not wait for the server.
+	// either draws from the cache and the step after it does not wait for the server. Only once the reader has the
+	// open message on screen: it has then said whether the message was unread (`opened`), which is part of the
+	// request made on arrival at a neighbour, so each neighbour is asked about once.
+	const [shownId, setShownId] = useState<string | null>(null);
+	const shown = useCallback(
+		(id: string, unread: boolean) => {
+			if (unread) recordUnread(id);
+			setShownId(id);
+		},
+		[recordUnread],
+	);
 	const nextId = neighbours?.nextId ?? null;
 	const previousId = neighbours?.previousId ?? null;
 	useEffect(() => {
-		if (!openId || (!nextId && !previousId)) return;
-		const timer = window.setTimeout(() => {
-			for (const id of [nextId, previousId]) {
-				if (!id) continue;
-				warmNeighbourThread(id);
-				warmNavigationNeighbours(steppedRequestPath(base, id, opened));
-			}
-		}, WARM_NEIGHBOURS_AFTER_MS);
-		return () => window.clearTimeout(timer);
-	}, [base, openId, nextId, previousId, opened]);
+		if (!openId || shownId !== openId || savesData()) return;
+		for (const id of [nextId, previousId]) {
+			if (!id) continue;
+			warmNeighbourThread(id);
+			warmNavigationNeighbours(steppedRequestPath(base, id, opened));
+		}
+	}, [base, openId, shownId, nextId, previousId, opened]);
 	const step = useCallback(
 		(direction: ReaderDirection) => {
 			if (openId) setSteps((current) => queueStep(current, openId, direction));
@@ -119,12 +125,12 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 			base,
 			positionPath,
 			hrefPrefix: config.hrefPrefix,
-			recordUnread,
+			shown,
 			queued,
 			step,
 			tookStep,
 		}),
-		[config.hrefPrefix, openId, neighbours, base, positionPath, recordUnread, queued, step, tookStep],
+		[config.hrefPrefix, openId, neighbours, base, positionPath, shown, queued, step, tookStep],
 	);
 	return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
@@ -141,10 +147,8 @@ export function MessageDetailNavigation({ messageId, unread }: MessageDetailNavi
 	const viewHref = useViewHref();
 	const { shortcutsEnabled } = useShortcuts();
 	const glass = useGlassInbox();
-	const recordUnread = context?.recordUnread;
-	useEffect(() => {
-		if (unread) recordUnread?.(messageId);
-	}, [recordUnread, messageId, unread]);
+	const shown = context?.shown;
+	useEffect(() => shown?.(messageId, unread), [shown, messageId, unread]);
 	const neighbours = context?.messageId === messageId ? context.neighbours : null;
 	const previousId = neighbours?.previousId ?? null;
 	const nextId = neighbours?.nextId ?? null;

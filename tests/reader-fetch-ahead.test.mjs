@@ -56,7 +56,6 @@ await build({
 			export * from "./src/components/messages/message-detail-navigation-utils.ts";
 			export * from "./src/components/messages/use-show-full-recipient-addresses-utils.ts";
 			export * from "./src/components/message-actions/reader-toolbar-overflow-utils.ts";
-			export * from "./src/app/(dashboard)/inbox/[messageId]/message-content-scroll-utils.ts";
 			export { attributesChanged } from "./src/components/glass/pixel-sky-utils.ts";
 			export { getUserTimeZone } from "./src/lib/time/utils.ts";
 		`,
@@ -136,10 +135,50 @@ test("an answer made ahead never replaces the one the reader stored meanwhile", 
 	assert.equal(cached.warmed, undefined);
 });
 
-test("a failed fetch ahead keeps nothing", async () => {
+test("a failed fetch ahead keeps nothing and is not handed to the reader", async () => {
 	reader.warmNeighbourThread("m-5");
 	await answer(0, { error: "Not found" }, 404);
 	assert.equal(reader.getCachedMessageDetail("m-5"), undefined);
+	// The reader asks itself instead of taking the failure over.
+	const own = reader.fetchReaderThread("m-5");
+	assert.equal(pending.length, 2);
+	await answer(1, thread("m-5", "The reader's own"));
+	assert.equal((await own).ok, true);
+});
+
+test("a change to the mail drops the request made ahead, not what it cached", async () => {
+	reader.warmNeighbourThread("m-6");
+	await answer(0, thread("m-6", "Before the change"));
+	announce("kite:messages-changed", null);
+	// Still shown at once from the cache, and still marked as not the reader's own answer.
+	assert.equal(reader.getCachedMessageDetail("m-6").warmed, true);
+	// The reader that steps there asks anew.
+	const own = reader.fetchReaderThread("m-6");
+	assert.equal(pending.length, 2);
+	await answer(1, thread("m-6", "After the change"));
+	assert.equal((await own).data.messages[0].subject, "After the change");
+});
+
+test("a change to the mail while the request ahead is out drops it too", async () => {
+	reader.warmNeighbourThread("m-7");
+	announce("kite:messages-changed", { readIds: ["m-1"] });
+	const own = reader.fetchReaderThread("m-7");
+	assert.equal(pending.length, 2);
+	await answer(0, thread("m-7", "Asked ahead"));
+	await answer(1, thread("m-7", "Asked by the reader"));
+	assert.equal((await own).data.messages[0].subject, "Asked by the reader");
+});
+
+test("an account change forgets what was asked ahead", async () => {
+	const path = reader.navigationRequestPath("folder=inbox", "m-8", []);
+	reader.warmNeighbourThread("m-8");
+	reader.warmNavigationNeighbours(path);
+	assert.equal(pending.length, 2);
+	reader.clearWarmedReaderThreads();
+	reader.clearWarmedNavigationNeighbours();
+	reader.fetchReaderThread("m-8").catch(() => undefined);
+	reader.warmNavigationNeighbours(path);
+	assert.equal(pending.length, 4);
 });
 
 test("the request made on arrival at a neighbour is the one asked ahead", () => {
@@ -232,15 +271,6 @@ test("the toolbar starts from what fitted last time", () => {
 	assert.equal(reader.sameActions(new Set(["a", "b"]), new Set(["b", "a"])), true);
 	assert.equal(reader.sameActions(new Set(["a", "b"]), new Set(["a"])), false);
 	assert.equal(reader.sameActions(new Set(["a"]), new Set(["b"])), false);
-});
-
-test("the reader's pane is scrolled back only when it was seen scrolled", () => {
-	const pane = {};
-	assert.equal(reader.needsScrollReset({ element: null, top: 0 }, pane), false);
-	assert.equal(reader.needsScrollReset({ element: pane, top: 0 }, pane), false);
-	assert.equal(reader.needsScrollReset({ element: pane, top: 120 }, pane), true);
-	// A pane drawn anew starts at its top by itself.
-	assert.equal(reader.needsScrollReset({ element: {}, top: 120 }, pane), false);
 });
 
 test("an attribute written with its own value is no theme change", () => {

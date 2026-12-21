@@ -30,7 +30,8 @@ export type MessageDetailNavigationContextValue = {
 	/** The request that asks for the message's place; null until the neighbours are known. */
 	positionPath: string | null;
 	hrefPrefix: string;
-	recordUnread: (messageId: string) => void;
+	/** The reader has the message on screen, unread or not: an unread one joins the visit's opened unread ones. */
+	shown: (messageId: string, unread: boolean) => void;
 	/** j and k presses not carried out yet, while they belong to the open message (`liveSteps`). */
 	queued: QueuedSteps | null;
 	/** Queues a press from the open message. */

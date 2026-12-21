@@ -52,7 +52,6 @@ import { rememberMessageDetail, withLocalRead } from "@/lib/messages/detail-cach
 import { fetchReaderThread } from "@/components/messages/reader-thread";
 import { detailFromThread } from "@/components/messages/reader-thread-utils";
 import { useOpenMessageBody } from "./use-open-message-body";
-import { useMessageContentScroll } from "./use-message-content-scroll";
 import { MessageTranslationBar } from "@/components/messages/message-translation-bar";
 import { translationAvailability } from "@/components/messages/message-translation-utils";
 import { useMessageTranslation } from "@/components/messages/use-message-translation";
@@ -92,7 +91,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 	const { enabled: showFullRecipientAddresses } = useShowFullRecipientAddresses();
 	usePageLoading(loading);
 	const thread = useMessageThread(messageId);
-	const { scrollRef, handleScroll } = useMessageContentScroll(messageId);
 	const summary = useThreadSummary(messageId, "thread");
 	const notes = useConversationNotes(messageId);
 	const actionState = useReaderActionState(messageId);
@@ -257,9 +255,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 			/>
 
 			<div
-				ref={scrollRef}
 				data-reader-scroll
-				onScroll={handleScroll}
 				className="h-full overflow-y-auto overscroll-contain scrollbar-gutter-stable flex-1 min-h-0"
 			>
 				{!message.read && <MarkAsRead messageId={message.id} />}

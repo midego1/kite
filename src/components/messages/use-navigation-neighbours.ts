@@ -39,6 +39,11 @@ export function warmNavigationNeighbours(path: string): void {
 	warmed.set(key, { at: now, path, request });
 }
 
+/** Forgets every answer asked ahead: the account changed. */
+export function clearWarmedNavigationNeighbours(): void {
+	warmed.clear();
+}
+
 function takeWarmed(path: string): Promise<MessageNavigationResponse> | null {
 	const key = warmKey(path);
 	const entry = warmed.get(key);

@@ -45,28 +45,41 @@ function forgetOldWarmed(): void {
  * Fetches a message next to the open one ahead (Older and Newer, once the reader knows them), so stepping to it
  * draws it from the cache instead of waiting for the server. The answer is kept as `warmed`: the reader shows it at
  * once and still takes its own answer over it. A reader that opens the message within `WARM_FOR_MS` takes this very
- * request over, so stepping quickly asks once. Nothing is asked for a message already held, or with data saving on.
+ * request over, so stepping quickly asks once. Nothing is asked for a message already held, and a change to the mail
+ * drops the request (not what it cached), so the reader never takes an answer from before the change as its own.
  */
 export function warmNeighbourThread(messageId: string): void {
 	const key = requestKey(messageId);
 	forgetOldWarmed();
 	if (requests.has(key) || warmed.has(key)) return;
 	if (getCachedMessageDetail(messageId)?.body) return;
-	if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
 	const sessionKey = getClientSessionKey();
 	const request = load(messageId);
+	// A request that failed is not handed to the reader, which asks itself.
+	const drop = () => {
+		if (warmed.get(key)?.request === request) warmed.delete(key);
+	};
 	warmed.set(key, { at: Date.now(), request });
 	request
 		.then(({ ok, data }) => {
-			if (!ok) return;
+			if (!ok) return drop();
 			const detail = detailFromThread(messageId, data);
 			// A reader that opened the message meanwhile has stored its own answer, which is not replaced.
 			if (!detail || getCachedMessageDetail(messageId)?.body) return;
 			rememberMessageDetail(messageId, { ...detail, warmed: true }, sessionKey);
 			rememberConversation(messageId, conversationOf(data), sessionKey);
 		})
-		.catch(() => undefined);
+		.catch(drop);
 }
+
+/** Forgets every request made ahead: the account changed, or the mail did. */
+export function clearWarmedReaderThreads(): void {
+	warmed.clear();
+}
+
+// A request made ahead is from before a change to the mail, so the reader must not take it over as its own answer.
+// What it put in the cache stays (marked `warmed`): the message still shows at once and the reader asks anew.
+if (typeof window !== "undefined") window.addEventListener("kite:messages-changed", clearWarmedReaderThreads);
 
 /**
  * The reader's one request when a message opens (`/thread?detail=1`): the message, its conversation and the rest of

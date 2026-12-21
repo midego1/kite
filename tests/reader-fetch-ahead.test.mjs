@@ -161,7 +161,7 @@ test("a change to the mail drops the request made ahead, not what it cached", as
 
 test("a change to the mail while the request ahead is out drops it too", async () => {
 	reader.warmNeighbourThread("m-7");
-	announce("kite:messages-changed", { readIds: ["m-1"] });
+	announce("kite:messages-changed", {});
 	const own = reader.fetchReaderThread("m-7");
 	assert.equal(pending.length, 2);
 	await answer(0, thread("m-7", "Asked ahead"));
@@ -169,13 +169,27 @@ test("a change to the mail while the request ahead is out drops it too", async (
 	assert.equal((await own).data.messages[0].subject, "Asked by the reader");
 });
 
+test("a read keeps the request made ahead, so the reader that steps there takes it over", async () => {
+	// Opening an unread message asks for its neighbours and then announces that it was read.
+	reader.warmNeighbourThread("m-7b");
+	announce("kite:messages-changed", { readIds: ["m-1"] });
+	const taken = reader.fetchReaderThread("m-7b");
+	assert.equal(pending.length, 1);
+	await answer(0, thread("m-7b", "Asked once"));
+	assert.equal((await taken).data.messages[0].subject, "Asked once");
+	// An empty list of reads says nothing was only read.
+	reader.warmNeighbourThread("m-7c");
+	announce("kite:messages-changed", { readIds: [] });
+	reader.fetchReaderThread("m-7c").catch(() => undefined);
+	assert.equal(pending.length, 3);
+});
+
 test("an account change forgets what was asked ahead", async () => {
 	const path = reader.navigationRequestPath("folder=inbox", "m-8", []);
 	reader.warmNeighbourThread("m-8");
 	reader.warmNavigationNeighbours(path);
 	assert.equal(pending.length, 2);
-	reader.clearWarmedReaderThreads();
-	reader.clearWarmedNavigationNeighbours();
+	announce("kite:auth-session-changed", { authenticated: true });
 	reader.fetchReaderThread("m-8").catch(() => undefined);
 	reader.warmNavigationNeighbours(path);
 	assert.equal(pending.length, 4);

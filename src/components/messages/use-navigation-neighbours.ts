@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useState } from "react";
-import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { MessageNavigationResponse } from "@/app/api/messages/navigation/types";
 import type { NavigationAnswer, NavigationNeighboursInput } from "./use-navigation-neighbours-types";
 import { navigationRequestPath, takeOpenedUnreadMessage, warmedAnswerHolds } from "./message-detail-navigation-utils";
@@ -39,11 +39,6 @@ export function warmNavigationNeighbours(path: string): void {
 	warmed.set(key, { at: now, path, request });
 }
 
-/** Forgets every answer asked ahead: the account changed. */
-export function clearWarmedNavigationNeighbours(): void {
-	warmed.clear();
-}
-
 function takeWarmed(path: string): Promise<MessageNavigationResponse> | null {
 	const key = warmKey(path);
 	const entry = warmed.get(key);
@@ -58,6 +53,8 @@ if (typeof window !== "undefined") {
 		const readIds = (event as CustomEvent<{ readIds?: string[] } | null>).detail?.readIds;
 		for (const [key, entry] of warmed) if (!warmedAnswerHolds(entry.path, readIds)) warmed.delete(key);
 	});
+	// An account change forgets them all.
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => warmed.clear());
 }
 
 /**

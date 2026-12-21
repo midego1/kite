@@ -1,4 +1,4 @@
-import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch, getClientSessionKey } from "@/lib/auth/client";
 import { getCachedMessageDetail, rememberConversation, rememberMessageDetail } from "@/lib/messages/detail-cache";
 import type { ReaderThreadResponse } from "./reader-thread-types";
 import { conversationOf, detailFromThread } from "./reader-thread-utils";
@@ -72,14 +72,18 @@ export function warmNeighbourThread(messageId: string): void {
 		.catch(drop);
 }
 
-/** Forgets every request made ahead: the account changed, or the mail did. */
-export function clearWarmedReaderThreads(): void {
-	warmed.clear();
-}
-
 // A request made ahead is from before a change to the mail, so the reader must not take it over as its own answer.
-// What it put in the cache stays (marked `warmed`): the message still shows at once and the reader asks anew.
-if (typeof window !== "undefined") window.addEventListener("kite:messages-changed", clearWarmedReaderThreads);
+// What it put in the cache stays (marked `warmed`): the message still shows at once and the reader asks anew. A
+// read is no such change: it alters no conversation's content, every opened unread message causes one right after
+// its neighbours were asked for, and a read of the message itself is applied over the answer (`withLocalRead`).
+// An account change forgets them all. Listened for here, so only pages with the reader load this.
+if (typeof window !== "undefined") {
+	window.addEventListener("kite:messages-changed", (event) => {
+		const readIds = (event as CustomEvent<{ readIds?: string[] } | null>).detail?.readIds;
+		if (!readIds?.length) warmed.clear();
+	});
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => warmed.clear());
+}
 
 /**
  * The reader's one request when a message opens (`/thread?detail=1`): the message, its conversation and the rest of

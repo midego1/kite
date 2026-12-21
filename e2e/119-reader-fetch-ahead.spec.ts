@@ -99,3 +99,37 @@ test("the open message fetches its two neighbours ahead, none of theirs, and lea
 	await expect(page.getByRole("main").getByText(`Body of ${oldest.subject}.`)).toBeVisible();
 	release();
 });
+
+test("with data saving on, only the open message is asked for", async ({ page }) => {
+	await page.addInitScript(() =>
+		Object.defineProperty(navigator, "connection", { configurable: true, value: { saveData: true } }),
+	);
+	const [, middle, newest] = await deliverThree("Fetch ahead saving");
+	await page.goto("/inbox");
+	await expect(page.getByRole("main").getByText(newest.subject, { exact: true })).toBeVisible();
+	await page.waitForLoadState("networkidle");
+	expect(
+		await page.evaluate(() => (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData),
+	).toBe(true);
+
+	const threads: string[] = [];
+	const neighbours: string[] = [];
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		const thread = /^\/api\/messages\/(msg_[^/]+)\/thread$/.exec(url.pathname);
+		if (thread && url.searchParams.get("detail") === "1") threads.push(thread[1]!);
+		if (url.pathname === "/api/messages/navigation" && !url.searchParams.has("count"))
+			neighbours.push(url.searchParams.get("messageId") ?? "");
+	});
+	await openMessage(page, middle.subject);
+	await expect(page.getByRole("heading", { level: 1, name: middle.subject })).toBeVisible();
+	// Older and Newer are known, so a fetch-ahead would have started by now.
+	await expect(page.getByRole("button", { name: "Older email" })).toBeEnabled();
+	await page.waitForTimeout(2_000);
+	await page.waitForLoadState("networkidle");
+
+	// Its own conversation and its own neighbours: nothing about the messages next to it.
+	expect(threads).toEqual([middle.id]);
+	expect(neighbours.length).toBeGreaterThan(0);
+	expect(neighbours.filter((id) => id !== middle.id)).toEqual([]);
+});

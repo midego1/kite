@@ -50,6 +50,11 @@ test("the start-up request answers only a signed-in browser, and only for lists 
 		"/api/messages/bulk",
 		"/api/messages/msg_x/thread?detail=1",
 		"https://example.com/api/messages?status=received",
+		// What a page never remembers is not answered either.
+		"/api/messages?status=received&q=invoice",
+		"/api/messages?status=received&cursor=abc",
+		"/api/messages?status=received&offset=25",
+		"/api/messages?status=received&semantic=0",
 	]) {
 		expect((await admin.get(startUrl([part]))).status(), part).toBe(400);
 	}
@@ -67,9 +72,8 @@ test("each part is what its own address answers, a refusal included", async () =
 	const list = `/api/messages?timeZone=UTC&direction=inbound&status=received&mailboxId=${chosen}&limit=25&group=thread`;
 	const counts = `/api/messages/counts?mailboxId=${chosen}`;
 	const foreign = "/api/messages?status=received&mailboxId=mbx_not_a_mailbox_of_mine";
-	const invalid = "/api/messages?status=received&cursor=not-a-cursor";
 
-	const response = await admin.get(startUrl([list, counts, foreign, invalid]));
+	const response = await admin.get(startUrl([list, counts, foreign]));
 	expect(response.status()).toBe(200);
 	expect(response.headers()["cache-control"]).toContain("no-store");
 	const { parts } = (await response.json()) as { parts: Part[] };
@@ -79,7 +83,6 @@ test("each part is what its own address answers, a refusal included", async () =
 		[list, 200],
 		[counts, 200],
 		[foreign, 404],
-		[invalid, 400],
 	]);
 	for (const part of parts) {
 		const alone = await admin.get(part.url);
@@ -193,9 +196,11 @@ test("the page is not rendered over and over while one of its files is still on 
 	});
 	// The session answer is there at once (the start-up request); a file of the Inbox page arrives two seconds
 	// later, so meanwhile React cannot show the page.
+	let held = 0;
 	await page.route(
 		(url) => url.pathname.endsWith("/src/components/messages/message-folder-page.tsx"),
 		async (route) => {
+			held += 1;
 			await new Promise((resolve) => setTimeout(resolve, 2_000));
 			await route.continue();
 		},
@@ -205,6 +210,8 @@ test("the page is not rendered over and over while one of its files is still on 
 	await inboxShown(page);
 	expect(seen.start).toHaveLength(1);
 	expect(seen.session).toBe(0);
+	// The file really was held back: were it renamed, this test would pass without testing anything.
+	expect(held).toBeGreaterThan(0);
 	// A start writes a few dozen times. Rendering in a loop while waiting wrote thousands of times in those seconds.
 	expect(await page.evaluate(() => (window as unknown as { traceWrites: number }).traceWrites)).toBeLessThan(400);
 });

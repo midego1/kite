@@ -8,14 +8,19 @@ import { bundleModules, root } from "./support/modules-bundle.mjs";
 // The browser half reads the page it loaded on when the module is first evaluated.
 const timers = [];
 const stored = new Map();
+const listeners = [];
 globalThis.window = {
 	location: { pathname: "/inbox/msg_open" },
 	setTimeout: (run) => timers.push(run),
 	clearTimeout: () => {},
-	// The list hooks listen for app events when their module loads.
-	addEventListener: () => {},
+	// The list hooks and the start-up request listen for app events when their modules load.
+	addEventListener: (type, listener) => listeners.push([type, listener]),
 	removeEventListener: () => {},
 };
+/** What the app does after any change to mail: every listener of the event runs. */
+function announceMailChanged() {
+	for (const [type, listener] of listeners) if (type === "kite:messages-changed") listener(new Event(type));
+}
 globalThis.localStorage = {
 	getItem: (key) => stored.get(key) ?? null,
 	setItem: (key, value) => stored.set(key, value),
@@ -25,6 +30,7 @@ globalThis.localStorage = {
 const {
 	START_AUTO_MAILBOX,
 	START_GLOBAL,
+	START_HAND_OUT_MS,
 	START_MAX_AGE_MS,
 	START_MAX_PAGES,
 	START_MAX_PARTS,
@@ -38,6 +44,7 @@ const {
 	startRequestScript,
 	wantsAutoMailbox,
 	withMailboxId,
+	withinBudget,
 	writeStartPlan,
 	clearStartPlan,
 	forgetStartRequest,
@@ -47,7 +54,7 @@ const {
 	d1SessionMode,
 } = await bundleModules("kite-start-request-", [
 	[
-		"START_AUTO_MAILBOX, START_GLOBAL, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, writeStartPlan",
+		"START_AUTO_MAILBOX, START_GLOBAL, START_HAND_OUT_MS, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, withinBudget, writeStartPlan",
 		"src/lib/start/start-request-utils.ts",
 	],
 	["clearStartPlan, forgetStartRequest, noteStartUrl, takeStartPart", "src/lib/start/start-request.ts"],
@@ -141,6 +148,10 @@ test("a start-up request names only parts, and only a few", () => {
 	assert.deepEqual(parseStartParts(search([INBOX, INBOX])), [INBOX]);
 	assert.deepEqual(parseStartParts(search([])), []);
 	assert.equal(parseStartParts(search([INBOX, "/api/accounts"])), null);
+	// What a page never remembers is not answered either: a search, a later page, a list by meaning.
+	for (const extra of ["q=invoice", "title=invoice", "cursor=abc", "offset=25", "semantic=0"]) {
+		assert.equal(parseStartParts(search([`${INBOX}&${extra}`])), null, extra);
+	}
 	assert.equal(parseStartParts(search([INBOX, "/api/messages/msg_1"])), null);
 	const many = Array.from({ length: START_MAX_PARTS + 1 }, (_, index) => `/api/messages/counts?mailboxId=mbx_${index}`);
 	assert.equal(parseStartParts(search(many)), null);
@@ -317,6 +328,63 @@ test("an old, failed or abandoned start-up request answers nothing", async () =>
 	startWith([], ["/api/auth/me"], new Promise(() => {}));
 	await assert.rejects(takeStartPart("/api/auth/me", { signal: AbortSignal.abort(new Error("gone")) }), /gone/);
 	forgetStartRequest();
+});
+
+test("a part nobody took yet is not handed out after the mail changed", async () => {
+	const unread = `${INBOX}&read=unread`;
+	startWith([
+		{ url: INBOX, status: 200, body: { messages: [{ id: "msg_1" }] } },
+		{ url: unread, status: 200, body: { messages: [{ id: "msg_1" }] } },
+	]);
+	assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	// The person reads msg_1; the unread list of the page load still holds it.
+	announceMailChanged();
+	assert.equal(window[START_GLOBAL], null);
+	assert.equal(takeStartPart(unread, {}), null);
+
+	// A change while a caller still waits for the answer: that caller fetches the address itself too.
+	let answer;
+	startWith([], ["/api/auth/me", unread], new Promise((resolve) => (answer = resolve)));
+	const waiting = takeStartPart(unread, {});
+	announceMailChanged();
+	answer({ parts: [{ url: unread, status: 200, body: {} }] });
+	assert.equal(await waiting, null);
+});
+
+test("after the first hand-out the other parts wait only a few seconds", async (t) => {
+	const unread = `${INBOX}&read=unread`;
+	const parts = [
+		{ url: INBOX, status: 200, body: {} },
+		{ url: COUNTS, status: 200, body: {} },
+		{ url: unread, status: 200, body: {} },
+	];
+	let now = 1_000;
+	t.mock.method(performance, "now", () => now);
+	startWith(parts);
+	// A slow load: the code arrives long after the request left, and the first part is still handed out.
+	now += START_MAX_AGE_MS - 1;
+	assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	now += START_HAND_OUT_MS;
+	assert.equal((await takeStartPart(COUNTS, {})).status, 200);
+	now += 1;
+	assert.equal(takeStartPart(unread, {}), null);
+	assert.equal(window[START_GLOBAL], null);
+});
+
+test("a part gets a time budget, and a slow or failing one is left out", async () => {
+	assert.equal(await withinBudget(Promise.resolve("list"), 50), "list");
+	assert.equal(await withinBudget(Promise.reject(new Error("broken")), 50), null);
+	const started = Date.now();
+	let finish;
+	const slow = new Promise((resolve) => (finish = resolve));
+	assert.equal(await withinBudget(slow, 30), null);
+	assert.ok(Date.now() - started < 1_000);
+	// Its late answer changes nothing.
+	finish("late");
+	await slow;
+	// The other parts of the same answer are not held up by it.
+	const answered = await Promise.all([Promise.resolve("session"), withinBudget(new Promise(() => {}), 20)]);
+	assert.deepEqual(answered, ["session", null]);
 });
 
 test("the page's list and counts are remembered for its next start, and forgotten with the account", () => {

@@ -30,8 +30,21 @@ export const START_MAX_PARTS = 6;
  * @public Exercised by the unit tests.
  */
 export const START_MAX_PAGES = 12;
-/** A part is handed out for this long after the page started; later the address is fetched as usual. */
+/**
+ * How long after the page started the first part may still be handed out: a slow load takes this long to get its
+ * code. Later the address is fetched as usual.
+ */
 export const START_MAX_AGE_MS = 30_000;
+/**
+ * Once the first part was handed out the page is running, and whatever it does not ask for within these few
+ * seconds is fetched as usual: a part waiting longer would show mail as it was when the page loaded.
+ */
+export const START_HAND_OUT_MS = 5_000;
+/**
+ * The server's time for one list or counts part. A part that takes longer is left out and the browser asks for it
+ * alone, so the answer always leaves well inside the session check's own timeout (`AUTH_ME_TIMEOUT_MS`, 6 s).
+ */
+export const START_PART_BUDGET_MS = 3_000;
 
 export const START_SESSION_URL = "/api/auth/me";
 export const START_MAILBOXES_URL = "/api/mailboxes";
@@ -119,11 +132,31 @@ export function withMailboxId(url: string, mailboxId: string): string {
 	return `${parts.path}?${params}`;
 }
 
-/** The parts of a start-up request, in order, or null when it asks for something that is not a part. */
+/**
+ * The parts of a start-up request, in order, or null when it asks for something that is not a part: only what a
+ * page may remember is answered, so never a search, a later page or a list by meaning.
+ */
 export function parseStartParts(search: URLSearchParams): string[] | null {
 	const parts = [...new Set(search.getAll(START_PART_PARAM))];
-	if (parts.length > START_MAX_PARTS || !parts.every(isStartPartUrl)) return null;
+	if (parts.length > START_MAX_PARTS || !parts.every(isRememberedStartUrl)) return null;
 	return parts;
+}
+
+/** `work`'s answer, or null when it takes longer than `budgetMs` (its late answer is dropped) or fails. */
+export function withinBudget<T>(work: Promise<T>, budgetMs: number): Promise<T | null> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => resolve(null), budgetMs);
+		work.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			() => {
+				clearTimeout(timer);
+				resolve(null);
+			},
+		);
+	});
 }
 
 /**

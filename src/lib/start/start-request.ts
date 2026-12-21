@@ -1,6 +1,7 @@
 import {
 	START_AUTO_MAILBOX,
 	START_GLOBAL,
+	START_HAND_OUT_MS,
 	START_MAX_AGE_MS,
 	START_MAX_PARTS,
 	START_PLAN_STORAGE_KEY,
@@ -25,21 +26,33 @@ const PLAN_WINDOW_MS = 3_000;
 type StartWindow = Window & { [START_GLOBAL]?: StartRequestHandle | null };
 
 const taken = new Set<string>();
+/** `performance.now()` when the first part was handed out. */
+let firstTakenAt: number | null = null;
 
 function pending(): StartRequestHandle | null {
 	if (typeof window === "undefined") return null;
 	const start = (window as StartWindow)[START_GLOBAL];
 	if (!start) return null;
-	if (performance.now() - start.at <= START_MAX_AGE_MS) return start;
+	const now = performance.now();
+	const fresh = firstTakenAt === null ? now - start.at <= START_MAX_AGE_MS : now - firstTakenAt <= START_HAND_OUT_MS;
+	if (fresh) return start;
 	forgetStartRequest();
 	return null;
 }
 
-/** Drops the start-up answer: it is too old, the account changed, or a caller gave up waiting for it. */
+/**
+ * Drops the start-up answer: it is too old, the account changed, the mail changed or a caller gave up waiting
+ * for it.
+ */
 export function forgetStartRequest(): void {
 	taken.clear();
+	firstTakenAt = null;
 	if (typeof window !== "undefined") (window as StartWindow)[START_GLOBAL] = null;
 }
+
+// The answer shows mail as it was when the page loaded. After any change (an action here, new mail, another tab) a
+// part nobody took yet would be out of date, so every address is fetched from then on.
+if (typeof window !== "undefined") window.addEventListener?.("kite:messages-changed", forgetStartRequest);
 
 /** Whether the start-up request asked for `url`, as sent or with its mailbox left to the server. */
 function asked(start: StartRequestHandle, url: string): boolean {
@@ -73,6 +86,7 @@ export function takeStartPart(url: string, init: RequestInit): Promise<Response 
 			const part = answer?.parts.find((candidate) => candidate.url === url);
 			if (!part || taken.has(url) || pending() !== start) return null;
 			taken.add(url);
+			firstTakenAt ??= performance.now();
 			return new Response(JSON.stringify(part.body), {
 				status: part.status,
 				headers: { "Content-Type": "application/json" },

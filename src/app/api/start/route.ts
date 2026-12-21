@@ -3,11 +3,13 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
 import {
 	START_MAILBOXES_URL,
+	START_PART_BUDGET_MS,
 	START_SESSION_URL,
 	autoMailboxId,
 	parseStartParts,
 	wantsAutoMailbox,
 	withMailboxId,
+	withinBudget,
 	type StartPart,
 } from "@/lib/start/start-request-utils";
 import { GET as getSession } from "../auth/me/route";
@@ -40,6 +42,10 @@ async function answerPart(request: Request, url: string): Promise<StartPart | nu
 /**
  * The start-up request (src/lib/start/start-request-utils.ts): the session and the mailboxes, plus the list and
  * counts a mail view named, in one answer. Read-only, and nothing here decides access: each part does.
+ *
+ * The session is therefore looked up once here and once more by every part (four to eight lookups on the primary).
+ * Handing the loaded user to the parts would mean changing the four handlers so they can be called without their own
+ * check, which is exactly what keeps a part as strict as its address; the lookups are indexed reads by token.
  */
 export async function GET(request: Request) {
 	const { error } = await requireSessionUser(getEnv(), request);
@@ -48,14 +54,17 @@ export async function GET(request: Request) {
 	if (!asked) return NextResponse.json({ error: "Unknown start-up part" }, { status: 400 });
 
 	const session = answerPart(request, START_SESSION_URL);
-	const mailboxes = answerPart(request, START_MAILBOXES_URL);
+	const mailboxes = withinBudget(answerPart(request, START_MAILBOXES_URL), START_PART_BUDGET_MS);
 	// A part that leaves its mailbox to the server waits for the mailbox list; the others run beside it.
-	const parts = asked.map(async (url) => {
+	const answer = async (url: string) => {
 		if (!wantsAutoMailbox(url)) return answerPart(request, url);
 		const list = await mailboxes;
 		const mailboxId = list?.status === 200 ? autoMailboxId(list.body) : null;
 		return mailboxId ? answerPart(request, withMailboxId(url, mailboxId)) : null;
-	});
+	};
+	// A slow part must not hold the session answer back: past its budget (the mailbox list's too, above) a part is
+	// left out, and the browser asks for that address alone while everything else is already there.
+	const parts = asked.map((url) => withinBudget(answer(url), START_PART_BUDGET_MS));
 	const answered = await Promise.all([session, mailboxes, ...parts]);
 	return NextResponse.json(
 		{ parts: answered.filter((part): part is StartPart => part !== null) },

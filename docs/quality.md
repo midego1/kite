@@ -38,15 +38,15 @@ Root and relay shared dependencies must declare identical version ranges. Existi
 
 The client build groups its chunks by where the app loads them (`scripts/client-chunk-groups.mjs`, used by `vite.config.ts`; `tests/client-chunk-groups.test.mjs`). The tiers `app` (every page), `shell` (every signed-in page), `dashboard` (Mail, Calendar, Booking), `mail` (the mail views) and `compose` each become one chunk: what the tier's root files reach through static imports and no earlier tier does. A module that a page outside the tier also uses moves down to the tier that page has (the `app` chunk for a public page, `shell` for a signed-in one), so no page downloads a whole tier for one module of it. Code only behind an `import()` is in no tier and keeps the bundler's own chunks. A tier whose root file was moved fails the build, so the grouping cannot silently stop working.
 
-Measured on the commit that added it (scripts and stylesheets of a cold load, as built and gzipped per file; `main` at c46f8cc2 before): the whole client went from 445 to 189 script files, 3.51 MB to 3.35 MB raw and 1.13 MB to 1.03 MB gzip, because each file carries less wrapping.
+Measured on the commit that added it (scripts and stylesheets of a cold load, as built and gzipped per file; `main` at c46f8cc2 before): the whole client went from 445 to 189 script files, 3.51 MB to 3.35 MB raw and 1.13 MB to 1.03 MB gzip, because each file carries less wrapping, and the Worker's scripts from 9.19 MB to 7.75 MB raw (2.58 MB to 2.50 MB gzip), because its lists of the files each client component needs became short.
 
 | Route                  | Scripts before | Scripts after | KB before | KB after | gzip KB before | gzip KB after |
 | ---------------------- | -------------: | ------------: | --------: | -------: | -------------: | ------------: |
 | `/` (signed out)       |            139 |            20 |     1,386 |    1,424 |            371 |           361 |
-| `/login`               |             91 |            13 |     1,302 |    1,382 |            337 |           347 |
-| `/inbox`               |            249 |            15 |     2,182 |    2,085 |            652 |           573 |
+| `/login`               |             91 |            13 |     1,302 |    1,383 |            337 |           347 |
+| `/inbox`               |            249 |            15 |     2,182 |    2,086 |            652 |           573 |
 | `/for-you`             |            208 |            14 |     1,835 |    1,816 |            535 |           489 |
-| `/calendar`            |            233 |            22 |     1,933 |    1,909 |            568 |           518 |
+| `/calendar`            |            233 |            22 |     1,933 |    1,910 |            568 |           518 |
 | `/drive`               |            234 |            27 |     1,882 |    1,886 |            555 |           515 |
 | `/finance`             |            210 |            18 |     1,874 |    1,877 |            546 |           507 |
 | `/settings/appearance` |            313 |            64 |     2,425 |    2,314 |            742 |           655 |

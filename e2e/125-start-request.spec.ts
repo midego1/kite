@@ -179,6 +179,36 @@ test("a start-up request that never answers does not hold the start", async ({ p
 	expect(seen.lists.length).toBeGreaterThan(0);
 });
 
+test("the page is not rendered over and over while one of its files is still on its way", async ({ page }) => {
+	// The parts of the app along the start note themselves in the boot trace each time they render, so the writes
+	// to it count the renders.
+	await page.addInitScript(() => {
+		const counted = window as unknown as { traceWrites: number };
+		counted.traceWrites = 0;
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+			if (this === window.sessionStorage) counted.traceWrites += 1;
+			return setItem.call(this, key, value);
+		};
+	});
+	// The session answer is there at once (the start-up request); a file of the Inbox page arrives two seconds
+	// later, so meanwhile React cannot show the page.
+	await page.route(
+		(url) => url.pathname.endsWith("/src/components/messages/message-folder-page.tsx"),
+		async (route) => {
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+			await route.continue();
+		},
+	);
+	const seen = watchStart(page);
+	await page.goto("/inbox");
+	await inboxShown(page);
+	expect(seen.start).toHaveLength(1);
+	expect(seen.session).toBe(0);
+	// A start writes a few dozen times. Rendering in a loop while waiting wrote thousands of times in those seconds.
+	expect(await page.evaluate(() => (window as unknown as { traceWrites: number }).traceWrites)).toBeLessThan(400);
+});
+
 test("a page without a list sends no start-up request", async ({ page }) => {
 	const seen = watchStart(page);
 	await page.goto("/settings/about");

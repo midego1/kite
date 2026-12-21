@@ -8,6 +8,7 @@ import { clearAppBadge } from "@/lib/app-badge-utils";
 import { changesCurrentAccount } from "./client-utils";
 import { canResend, requestStepUp } from "./step-up-client";
 import { isStepUpRequired } from "./step-up-utils";
+import { startAnswer } from "@/lib/start/start-request";
 import type { AuthFetchOptions, AuthSessionChangedDetail, AuthSessionResponse } from "./client-types";
 
 // The session token lives only in the httpOnly ep_session cookie. The browser keeps
@@ -76,12 +77,14 @@ async function stepUpChallengeOf(response: Response) {
 	return isStepUpRequired(body) ? body.stepUp : null;
 }
 
+/** The request itself, or, for a plain GET the start-up request already asked for, its answer from there (once). */
+async function send(input: RequestInfo | URL, headers: HeadersInit | undefined, init: RequestInit): Promise<Response> {
+	return (await startAnswer(input, headers, init)) ?? fetch(input, { ...init, headers: getAuthHeaders(headers) });
+}
+
 export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions = {}): Promise<Response> {
 	const { redirectOnUnauthorized = true, stepUp = true, headers, ...requestInit } = init;
-	const response = await fetch(input, {
-		...requestInit,
-		headers: getAuthHeaders(headers),
-	});
+	const response = await send(input, headers, requestInit);
 
 	// A sensitive change needs the person to confirm it is them first: ask once, then send the same request again.
 	if (stepUp && typeof window !== "undefined" && !(input instanceof Request) && canResend(requestInit.body)) {

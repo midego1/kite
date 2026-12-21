@@ -22,6 +22,7 @@ import { useToastsAtTop } from "@/components/ui/toast-zone";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useMessagePolling } from "@/hooks/use-message-polling";
 import { clearMessageClientState } from "@/hooks/utils";
+import { clearStartPlan, forgetStartRequest } from "@/lib/start/start-request";
 import { clearMessageDetailCache } from "@/lib/messages/detail-cache";
 import { AUTH_ME_STALE_EVENT, AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/me-client";
@@ -52,6 +53,9 @@ export function Providers({ children, initialBranding }: { children: React.React
 			clearMailboxClientState();
 			clearMessageClientState();
 			clearMessageDetailCache();
+			// The start-up answer and the remembered start-up addresses belong to the account that was signed in.
+			forgetStartRequest();
+			clearStartPlan();
 			// The dashboard layout outlives an account switch, so its all-mailbox counts (the app badge) would keep the old account's number.
 			if ((event as CustomEvent<AuthSessionChangedDetail>).detail?.authenticated) {
 				void clearAppBadge(navigator);

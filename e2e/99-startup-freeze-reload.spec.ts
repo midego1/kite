@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { askOneByOne } from "./support/helpers";
 
 // The service worker's freeze watchdog (public/kite-sw.js): while the startup screen is up, the page posts it a
 // heartbeat about twice a second, and a visible tab whose heartbeats stop for 10 seconds is reloaded from outside
@@ -91,6 +92,7 @@ async function watchLoads(page: Page, context: BrowserContext, { holdSessionFor 
 		}
 	});
 	if (holdSessionFor > 0) {
+		await askOneByOne(page);
 		await page.route("**/api/auth/me", (route) => {
 			if (loads.length <= holdSessionFor) return;
 			return route.continue();

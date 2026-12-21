@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { createSignedInAccount, okJson } from "./support/auto-read";
 import { ADMIN, BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
 import { contrastBetween } from "./support/contrast";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, askOneByOne, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
 
 // The empty reading pane's command center (src/components/command-center/): a greeting with the date, the
@@ -26,6 +26,7 @@ async function openInbox(page: Page) {
 
 /** Answers the session as a member: the same account, without the admin role. */
 async function asMember(page: Page) {
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", async (route) => {
 		const response = await route.fetch();
 		const body = (await response.json()) as { user: Record<string, unknown> };

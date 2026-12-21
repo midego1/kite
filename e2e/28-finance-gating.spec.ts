@@ -208,10 +208,13 @@ const sidebarItem = (page: Page) => page.getByRole("navigation").first().locator
 /** First paints on the dev server compile on demand and can take longer than one expect timeout. */
 const PAGE_TIMEOUT = 30_000;
 
-/** Resolves with whether the page's next `/api/auth/me` answered, or false when it was aborted or never came. */
+/**
+ * Resolves with whether the page's next `/api/auth/me` answered, or false when it was aborted or never came. On a
+ * mail view that answer arrives inside the start-up request (`/api/start`).
+ */
 function authMeAnswered(page: Page): Promise<boolean> {
 	return new Promise((resolve) => {
-		const isMe = (request: Request) => new URL(request.url()).pathname === "/api/auth/me";
+		const isMe = (request: Request) => ["/api/auth/me", "/api/start"].includes(new URL(request.url()).pathname);
 		const settle = (ok: boolean) => {
 			clearTimeout(timer);
 			page.off("requestfinished", finished);

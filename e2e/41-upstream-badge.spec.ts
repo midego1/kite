@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { ADMIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, signIn, uniqueToken } from "./support/helpers";
+import { apiContext, askOneByOne, deliverInbound, signIn, uniqueToken } from "./support/helpers";
 
 type BadgeCall = ["set", number] | ["clear"];
 
@@ -97,6 +97,7 @@ test("a hidden account change clears the badge and refreshes it when visible", a
 	// Keep revision replies silent: the counts hook must recover without a realtime refresh.
 	await page.routeWebSocket("**/api/realtime", () => {});
 	let unread = 9;
+	await askOneByOne(page);
 	await page.route("**/api/messages/counts*", async (route) => {
 		const response = await route.fetch();
 		const data = await response.json();
@@ -125,6 +126,7 @@ test("visible-tab refresh timers defer badge updates while hidden", async ({ pag
 	await page.routeWebSocket("**/api/realtime", () => {});
 	let unread = 9;
 	let requests = 0;
+	await askOneByOne(page);
 	await page.route("**/api/messages/counts*", async (route) => {
 		requests += 1;
 		const response = await route.fetch();

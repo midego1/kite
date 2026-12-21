@@ -56,8 +56,18 @@ const OFF_PREFIXES = [
 	"/api/realtime",
 ];
 
-/** Sign-in, single-use tokens, first-run setup and the migration status and runner read the primary. */
-const PRIMARY_PREFIXES = ["/api/auth/", "/api/setup", "/api/seed", "/api/migrations", "/api/admin/migrations"];
+/**
+ * Sign-in, single-use tokens, first-run setup and the migration status and runner read the primary. So does the
+ * start-up request, which carries the answer of `/api/auth/me` (src/lib/start/start-request-utils.ts).
+ */
+const PRIMARY_PREFIXES = [
+	"/api/auth/",
+	"/api/setup",
+	"/api/seed",
+	"/api/migrations",
+	"/api/admin/migrations",
+	"/api/start",
+];
 
 function hasPrefix(pathname: string, prefixes: readonly string[]): boolean {
 	return prefixes.some((prefix) => pathname === prefix.replace(/\/$/, "") || pathname.startsWith(prefix));

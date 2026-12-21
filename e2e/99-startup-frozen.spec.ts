@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { askOneByOne } from "./support/helpers";
 
 // A start that does not finish: the session check that hangs (the screen keeps moving and ends in its error state)
 // and a main thread that stops, which runs no timer, so neither "Reload Kite" nor the boot watchdog's box can
@@ -36,6 +37,7 @@ async function holdSessionCheck(page: Page) {
 		AbortSignal.timeout = () => new AbortController().signal;
 	});
 	const held: (() => Promise<void>)[] = [];
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => {
 		held.push(() => route.continue());
 	});
@@ -52,6 +54,7 @@ test("a session check that never answers keeps the bar moving past 15% and ends 
 	page,
 }) => {
 	test.setTimeout(60_000);
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", () => undefined);
 	await page.goto("/inbox", { waitUntil: "commit" });
 	await page.waitForSelector(`${OVERLAY}[role="status"]`, { state: "attached", timeout: 20_000 });

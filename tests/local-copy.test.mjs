@@ -52,9 +52,11 @@ const {
 ]);
 const {
 	LOCAL_COPY_BUILD,
+	confirmLocalCopyUser,
 	forgetLocalAnswers,
 	isLocalCopyOn,
 	localCopySettled,
+	localCopyUser,
 	saveLocalAnswer,
 	dropLocalAnswers,
 	rewriteLocalAnswers,
@@ -70,12 +72,15 @@ const {
 	localAuthMe,
 	fetchAuthMe,
 	fetchMailboxOptions,
+	isFailedMailboxList,
 	clearMailboxClientState,
+	START_GLOBAL,
+	forgetStartRequest,
 } = await bundleModules(
 	"kite-local-copy-",
 	[
 		[
-			"LOCAL_COPY_BUILD, forgetLocalAnswers, isLocalCopyOn, localCopySettled, saveLocalAnswer, dropLocalAnswers, rewriteLocalAnswers, setLocalCopy, startedFromLocalCopy, takeLocalAnswer, wipeLocalCopy",
+			"LOCAL_COPY_BUILD, confirmLocalCopyUser, forgetLocalAnswers, isLocalCopyOn, localCopySettled, localCopyUser, saveLocalAnswer, dropLocalAnswers, rewriteLocalAnswers, setLocalCopy, startedFromLocalCopy, takeLocalAnswer, wipeLocalCopy",
 			"src/lib/local-copy/local-copy.ts",
 		],
 		[
@@ -83,7 +88,9 @@ const {
 			"src/hooks/utils.ts",
 		],
 		["localAuthMe, fetchAuthMe", "src/lib/auth/me-client.ts"],
-		["fetchMailboxOptions, clearMailboxClientState", "src/components/mailbox-provider-utils.ts"],
+		["fetchMailboxOptions, isFailedMailboxList, clearMailboxClientState", "src/components/mailbox-provider-utils.ts"],
+		["START_GLOBAL", "src/lib/start/start-request-utils.ts"],
+		["forgetStartRequest", "src/lib/start/start-request.ts"],
 	],
 	{ sourcemap: false },
 );
@@ -104,12 +111,15 @@ async function freshBrowser({ user = "user_a", on = true, page = "/inbox" } = {}
 	globalThis.indexedDB = new IDBFactory();
 	globalThis.location = { pathname: page };
 	forgetLocalAnswers();
+	forgetStartRequest();
 	clearMessageClientState();
 	clearMailboxClientState();
 	globalThis.fetch = answerFetch;
 	fetched.length = 0;
 	answers = new Map();
 	if (user) stored.set(SESSION_KEY, user);
+	// What an earlier test's session check said about this user is not this browser's.
+	confirmLocalCopyUser(user);
 	if (on && user) stored.set(LOCAL_COPY_SETTING_KEY, user);
 }
 
@@ -831,13 +841,16 @@ test("a failed mailbox request is never kept as an account without mailboxes", a
 			status: 503,
 			headers: { "Content-Type": "application/json" },
 		});
-	assert.deepEqual(await fetchMailboxOptions(true), []);
+	const failed = await fetchMailboxOptions(true);
+	assert.deepEqual(failed, []);
+	// A page that shows the copy's mailboxes can tell it from "no mailboxes" and keeps them.
+	assert.equal(isFailedMailboxList(failed), true);
 	await localCopySettled();
 	assert.equal(await rows(), null);
 
 	globalThis.fetch = answerFetch;
 	answers.set(MAILBOXES, { mailboxes: [{ id: "mb_1", localPart: "ada", secret: "not kept" }] });
-	await fetchMailboxOptions(true);
+	assert.equal(isFailedMailboxList(await fetchMailboxOptions(true)), false);
 	await localCopySettled();
 	const [kept] = await rows();
 	assert.equal(kept.url, MAILBOXES);
@@ -891,18 +904,136 @@ test("a wipe a closed tab cut short reads nothing at the next start and is finis
 	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
 });
 
-test("changes still waiting are written when the page goes, and a wipe ends 'started from the copy'", async () => {
+test("a wipe ends 'started from the copy'", async () => {
 	await freshBrowser();
 	save(SESSION, { user: { id: "user_a" } });
-	window.dispatchEvent(new Event("pagehide"));
-	await new Promise((resolve) => setTimeout(resolve, 50));
-	assert.deepEqual(
-		(await rows()).map((r) => r.url),
-		[SESSION],
-	);
+	await localCopySettled();
 	startPage();
 	await localAuthMe();
 	assert.equal(startedFromLocalCopy(), true);
 	await wipeLocalCopy();
 	assert.equal(startedFromLocalCopy(), false);
+});
+
+/** What the start-up request's inline script left, answered for `user` while the browser said `believed`. */
+function startRequestFor(user, believed = user) {
+	const parts = [
+		{ url: SESSION, body: { user: { id: user, name: user }, modules: [] } },
+		{ url: MAILBOXES, body: { mailboxes: [{ id: "mb_1", localPart: user, signature: `Signed, ${user}` }] } },
+		{ url: INBOX, body: list([`mail of ${user}`]) },
+		{ url: COUNTS, body: counts(3) },
+	].map((part) => ({ ...part, status: 200 }));
+	window[START_GLOBAL] = {
+		at: performance.now(),
+		user: believed,
+		urls: parts.map((part) => part.url),
+		response: Promise.resolve({ parts }),
+	};
+}
+
+/** What a page asks for while it starts, the session check first as the app does, or all at once. */
+async function startApp(sessionFirst) {
+	const params = new URLSearchParams(INBOX.split("?")[1]);
+	const session = fetchAuthMe();
+	if (sessionFirst) await session;
+	const [mailboxes, messages, unread] = await Promise.all([
+		fetchMailboxOptions(),
+		fetchMessageList(params),
+		fetchMessageCounts("mb_1"),
+	]);
+	return { session: await session, mailboxes, messages, unread };
+}
+
+/** The server as user B's session sees it. */
+function answerAsUserB() {
+	answers.set(SESSION, { user: { id: "user_b", name: "Bo" }, modules: [] });
+	answers.set(MAILBOXES, { mailboxes: [{ id: "mb_b", localPart: "bo" }] });
+	answers.set(INBOX, list(["b1"]));
+	answers.set(COUNTS, counts(1));
+}
+
+for (const sessionFirst of [true, false]) {
+	const order = sessionFirst ? "session check first" : "all at once";
+
+	test(`a start-up answer for user A is neither kept nor shown as user B's after another tab switched (${order})`, async () => {
+		// B keeps mail here. This tab loaded as A: its start-up request was answered before any code ran, and then
+		// another tab switched the browser to B.
+		await freshBrowser({ user: "user_b" });
+		startRequestFor("user_a");
+		answerAsUserB();
+		const shown = await startApp(sessionFirst);
+		await localCopySettled();
+		assert.equal(JSON.stringify(shown).includes("user_a"), false);
+		assert.equal(shown.session.user.id, "user_b");
+		assert.equal(shown.messages.messages[0].id, "b1");
+		const kept = (await rows()) ?? [];
+		assert.equal(JSON.stringify(kept).includes("user_a"), false);
+		assert.deepEqual(kept.map((r) => r.url).sort(), [SESSION, MAILBOXES, INBOX, COUNTS].sort());
+		assert.ok(kept.every((r) => r.user === "user_b"));
+	});
+
+	test(`a session cookie another tab changed before the session key: nothing is kept under the old name (${order})`, async () => {
+		// The key still says A (the other tab closed before it changed it), but every answer is B's.
+		await freshBrowser({ user: "user_a" });
+		startRequestFor("user_b", "user_a");
+		answerAsUserB();
+		await startApp(sessionFirst);
+		await localCopySettled();
+		assert.deepEqual((await rows()) ?? [], []);
+		// The parts were not handed out: they do not name the user this browser believes is signed in.
+		assert.deepEqual([...new Set(fetched)].sort(), [SESSION, MAILBOXES, INBOX, COUNTS].sort());
+		// Still nothing later on this page, until a session check agrees with the browser again.
+		save(INBOX, list(["b2"]));
+		saveLocalAnswer(COUNTS, counts(9), localCopyUser());
+		await localCopySettled();
+		assert.deepEqual((await rows()) ?? [], []);
+		answers.set(SESSION, { user: { id: "user_a", name: "Ada" }, modules: [] });
+		await fetchAuthMe();
+		save(INBOX, list(["a1"]));
+		await localCopySettled();
+		assert.deepEqual((await rows()).map((r) => r.url).sort(), [SESSION, INBOX].sort());
+	});
+}
+
+test("a write that finds a wipe another tab never finished removes the old rows before it writes", async () => {
+	await freshBrowser();
+	save(INBOX, list(["old"]));
+	await localCopySettled();
+	stored.set(LOCAL_COPY_KEPT_KEY, LOCAL_COPY_WIPING);
+	save(COUNTS, counts(2));
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => r.url),
+		[COUNTS],
+	);
+	assert.equal(stored.get(LOCAL_COPY_KEPT_KEY), "1");
+});
+
+test("a read mark in a list asked for as one user stays theirs after the counts were asked for as another", async () => {
+	await freshBrowser();
+	answers.set(INBOX, list(["a1"]));
+	answers.set(COUNTS, counts(1));
+	await fetchMessageList(new URLSearchParams(INBOX.split("?")[1]));
+	await localCopySettled();
+	stored.set(SESSION_KEY, "user_b");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	await fetchMessageCounts("mb_1");
+	markMessagesReadInCaches(["a1"], true);
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => [r.user, r.url]),
+		[["user_b", COUNTS]],
+	);
+});
+
+test("a realtime notice before the list was asked for does not end the start from the copy", async () => {
+	await freshBrowser();
+	save(INBOX, list(["m1"]));
+	await localCopySettled();
+	startPage();
+	// The socket opened: it says so every time, whether or not anything changed.
+	window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { realtime: true } }));
+	const shown = await fetchMessageList(new URLSearchParams(INBOX.split("?")[1]));
+	assert.equal(isLocalAnswer(shown), true);
+	assert.equal(shown.messages[0].id, "m1");
 });

@@ -88,6 +88,14 @@ async function copyHolds(page: Page, subject: string) {
 		.toBe(true);
 }
 
+/** Resolves once the copy holds a row with `text`. */
+async function copied(page: Page, text: string): Promise<void> {
+	await expect
+		.poll(async () => JSON.stringify((await copyRows(page)) ?? []).includes(text), { timeout: 60_000 })
+		.toBe(true)
+		.catch(() => {});
+}
+
 test("off by default: a visit, a reload and the settings page write nothing to IndexedDB", async ({ page }) => {
 	await page.goto("/inbox");
 	await expect(page.locator("[data-message-row]").first()).toBeVisible({ timeout: 30_000 });
@@ -147,6 +155,16 @@ test.describe("with mail kept in this browser", () => {
 		await signIn(page, `${first.username}@${DOMAIN}`, AUTO_READ_ACCOUNT_PASSWORD);
 		await expect(page).toHaveURL(/\/inbox/);
 		await expect(row(page, kept)).toBeVisible({ timeout: 30_000 });
+	}
+
+	/** "Add account": another user signs in over the one signed in, in the same browser. */
+	async function signInOver(page: Page, username: string) {
+		await page.goto("/login?add=1");
+		await waitForHydration(page);
+		await page.getByLabel("Email").fill(`${username}@${DOMAIN}`);
+		await page.getByLabel("Password").fill(AUTO_READ_ACCOUNT_PASSWORD);
+		await page.getByRole("button", { name: "Sign in", exact: true }).click();
+		await expect(page).toHaveURL(/\/inbox/);
 	}
 
 	test("a reload draws the last list before any request is answered, the server then corrects it, and turning it off or signing out removes it", async ({
@@ -251,6 +269,65 @@ test.describe("with mail kept in this browser", () => {
 		expect(errors).toEqual([]);
 	});
 
+	test("a start-up answer that waited while another tab switched the account is not kept or shown as the other user's", async ({
+		page,
+		context,
+	}) => {
+		test.setTimeout(150_000);
+		// The second user keeps mail in this browser; then the first signs in over them.
+		await signIn(page, `${second.username}@${DOMAIN}`, AUTO_READ_ACCOUNT_PASSWORD);
+		await expect(row(page, others)).toBeVisible({ timeout: 30_000 });
+		await turnOn(page);
+		await signInOver(page, first.username);
+		await expect(row(page, kept)).toBeVisible({ timeout: 30_000 });
+		await page.goto("about:blank");
+
+		// The first user's page loads slowly: its start-up request is answered while its scripts are on their way.
+		let loadScripts = () => {};
+		const scripts = new Promise<void>((resolve) => (loadScripts = resolve));
+		let answerApi = () => {};
+		const api = new Promise<void>((resolve) => (answerApi = resolve));
+		const slow = await context.newPage();
+		await slow.route("**/*", async (route) => {
+			const request = route.request();
+			const { pathname } = new URL(request.url());
+			if (request.resourceType() === "script") await scripts;
+			else if (pathname.startsWith("/api/") && pathname !== "/api/start") await api;
+			await route.continue().catch(() => {});
+		});
+		const started = slow.waitForResponse((response) => new URL(response.url()).pathname === "/api/start");
+		await slow.goto("/inbox", { waitUntil: "commit" });
+		const answer = await (await started).text();
+		expect(answer).toContain(first.username);
+
+		// Another tab switches the browser to the second user, whose setting is on, and goes away.
+		await signInOver(page, second.username);
+		await expect(row(page, others)).toBeVisible({ timeout: 30_000 });
+		await page.evaluate(([key, id]) => localStorage.setItem(key, id), [SETTING_KEY, second.id]);
+		await page.goto("about:blank");
+
+		// The slow page's code runs now. Everything it asks the server is held, so whatever it draws or keeps comes
+		// from the start-up answer alone.
+		const asked = slow.waitForRequest((request) => new URL(request.url()).pathname === "/api/auth/me", {
+			timeout: 60_000,
+		});
+		loadScripts();
+		await Promise.race([asked, copied(slow, first.username)]);
+		// Longer than the copy waits before it writes.
+		await slow.waitForTimeout(2_000);
+		expect(JSON.stringify((await copyRows(slow)) ?? [])).not.toContain(first.username);
+		await expect(row(slow, kept)).toHaveCount(0);
+
+		// Once the server answers, the page is the second user's, and so is all that is kept.
+		answerApi();
+		await expect(row(slow, others)).toBeVisible({ timeout: 30_000 });
+		await copyHolds(slow, others);
+		const rows = (await copyRows(slow))!;
+		expect(rows.every((item) => item.user === second.id)).toBe(true);
+		expect(JSON.stringify(rows)).not.toContain(first.username);
+		await slow.close();
+	});
+
 	test("another account signing in removes the copy, sees none of it and keeps nothing itself", async ({ page }) => {
 		await signInFirst(page);
 		await turnOn(page);
@@ -258,13 +335,7 @@ test.describe("with mail kept in this browser", () => {
 		await expect(row(page, kept)).toBeVisible({ timeout: 30_000 });
 		await copyHolds(page, kept);
 
-		// "Add account": the second user signs in over the first in the same browser.
-		await page.goto("/login?add=1");
-		await waitForHydration(page);
-		await page.getByLabel("Email").fill(`${second.username}@${DOMAIN}`);
-		await page.getByLabel("Password").fill(AUTO_READ_ACCOUNT_PASSWORD);
-		await page.getByRole("button", { name: "Sign in", exact: true }).click();
-		await expect(page).toHaveURL(/\/inbox/);
+		await signInOver(page, second.username);
 		await expect(row(page, others)).toBeVisible({ timeout: 30_000 });
 		await expect(row(page, kept)).toHaveCount(0);
 		await expect.poll(() => copyRows(page)).toBeNull();

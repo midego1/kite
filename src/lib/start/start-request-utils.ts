@@ -16,6 +16,8 @@ const START_ROUTE = "/api/start";
 const START_PART_PARAM = "u";
 /** localStorage: `{ [page]: string[] }`, the addresses the page asked for when it last started. */
 export const START_PLAN_STORAGE_KEY = "kite-start-plan";
+/** localStorage: the signed-in user's id (`SESSION_STORAGE_KEY` in auth/client.ts, repeated here for the inline scripts). */
+export const SESSION_USER_STORAGE_KEY = "kite-session-user";
 /** The property of `window` the inline script leaves its request on. */
 export const START_GLOBAL = "__kiteStart";
 /**
@@ -179,11 +181,25 @@ type StartResponse = { parts: StartPart[] };
 export type StartRequestHandle = {
 	/** `performance.now()` when the request left. */
 	at: number;
+	/** `SESSION_USER_STORAGE_KEY` when the request left: who this browser said was signed in, or null. */
+	user: string | null;
 	/** The parts asked for, as sent (a mailbox may still be `START_AUTO_MAILBOX`); the session and mailboxes included. */
 	urls: string[];
 	/** The answer, or null when the request failed. */
 	response: Promise<StartResponse | null>;
 };
+
+/**
+ * The user a start-up answer is for, as its own session part names them, or null when it names none. The parts are
+ * all answered for the session cookie of one request, so this is whose mailboxes and mail the other parts hold,
+ * whatever the browser believed when it asked.
+ * @public Exercised by the unit tests.
+ */
+export function startAnswerUser(answer: StartResponse): string | null {
+	const session = answer.parts.find((part) => part.url === START_SESSION_URL && part.status === 200);
+	const id = (session?.body as { user?: { id?: unknown } } | null | undefined)?.user?.id;
+	return typeof id === "string" ? id : null;
+}
 
 /** The stored plans with `page` set to `urls` (most recent last), within `START_MAX_PAGES`. */
 export function writeStartPlan(raw: string | null, page: string, urls: readonly string[]): string {
@@ -229,10 +245,15 @@ export const startRequestScript = `(() => {
 			];
 		}
 		if (!urls || !urls.length) return;
+		let user = null;
+		try {
+			user = localStorage.getItem(${JSON.stringify(SESSION_USER_STORAGE_KEY)});
+		} catch {}
 		const query = new URLSearchParams();
 		for (const url of urls) query.append(${JSON.stringify(START_PART_PARAM)}, url);
 		window[${JSON.stringify(START_GLOBAL)}] = {
 			at: performance.now(),
+			user,
 			urls: [${JSON.stringify(START_SESSION_URL)}, ${JSON.stringify(START_MAILBOXES_URL)}].concat(urls),
 			response: fetch(${JSON.stringify(START_ROUTE)} + "?" + query, { credentials: "same-origin", cache: "no-store", headers: { "X-Time-Zone": timeZone } })
 				.then((response) => (response.ok ? response.json() : null))

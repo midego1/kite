@@ -64,6 +64,18 @@ function copyOwner(): string | null {
 	return user && user !== "legacy-session" && readItem(LOCAL_COPY_SETTING_KEY) === user ? user : null;
 }
 
+/**
+ * The user this browser believes is signed in while the server's session is somebody else's (`endLocalCopyOf`).
+ * Answers this tab gets then are the other user's, so none is kept under this name until a session check agrees again.
+ */
+let disprovedUser: string | null = null;
+
+/** Whose answers this tab may write: the copy's owner, unless the server said that they are not who is signed in. */
+function copyWriter(): string | null {
+	const user = copyOwner();
+	return user === disprovedUser ? null : user;
+}
+
 /** Whether mail is kept in this browser for the signed-in user. */
 export function isLocalCopyOn(): boolean {
 	return copyOwner() !== null;
@@ -74,7 +86,21 @@ export function isLocalCopyOn(): boolean {
  * handed to `saveLocalAnswer` with its answer: by then another tab may have switched this browser to another account.
  */
 export function localCopyUser(): string | null {
-	return copyOwner();
+	return copyWriter();
+}
+
+/** The server's session is `user`'s, as this browser believed: answers may be kept for them (again). */
+export function confirmLocalCopyUser(user: string): void {
+	if (disprovedUser === user) disprovedUser = null;
+}
+
+/**
+ * The server's session is not `believed`'s, the user this browser says is signed in: the copy goes, and nothing this
+ * tab still receives is kept under their name.
+ */
+export function endLocalCopyOf(believed: string | null): Promise<void> {
+	disprovedUser = believed;
+	return wipeLocalCopy();
 }
 
 /** For `useSyncExternalStore`: the setting changed here or in another tab. */
@@ -228,11 +254,19 @@ function deleteDatabase(): Promise<void> {
 	});
 }
 
+/** Whether a wipe was asked for (here or in another tab) and its delete has not gone through. */
+function isWiping(): boolean {
+	return readItem(LOCAL_COPY_KEPT_KEY) === LOCAL_COPY_WIPING;
+}
+
 /** Applies `batch` in one transaction; false when the copy could not be written (it is then wiped). */
 async function applyChanges(batch: LocalCopyChange[]): Promise<boolean> {
-	const owner = copyOwner();
+	const owner = copyWriter();
 	// A change for anyone else was asked for before another tab changed the account: it is never written.
 	if (!owner || !batch.some((next) => next.user === owner)) return true;
+	// A tab that closed mid-wipe left rows behind: they go first, so this write never makes them readable again.
+	if (isWiping()) await deleteDatabase();
+	if (isWiping()) return true;
 	try {
 		localStorage.setItem(LOCAL_COPY_KEPT_KEY, "1");
 	} catch {
@@ -242,8 +276,8 @@ async function applyChanges(batch: LocalCopyChange[]): Promise<boolean> {
 	if (!db) return false;
 	return new Promise<boolean>((resolve) => {
 		// Read again now: the setting or the account may have changed while the database opened.
-		const user = copyOwner();
-		if (!user) {
+		const user = copyWriter();
+		if (!user || isWiping()) {
 			db.close();
 			resolve(true);
 			return;
@@ -290,7 +324,7 @@ function flush(): void {
 type ChangeKind = LocalCopyChange extends infer C ? (C extends unknown ? Omit<C, "user" | "at"> : never) : never;
 
 function change(next: ChangeKind, user: string | null, delayMs = WRITE_DELAY_MS): void {
-	if (typeof indexedDB === "undefined" || !user || copyOwner() !== user) return;
+	if (typeof indexedDB === "undefined" || !user || copyWriter() !== user) return;
 	changes.push({ ...next, user, at: Date.now() });
 	// The earliest deadline asked for wins: an answer that arrives while a drop waits writes both.
 	const at = Date.now() + delayMs;
@@ -314,7 +348,7 @@ export function saveLocalAnswer(url: string, body: unknown, user: string | null)
  */
 export function dropLocalAnswers(kinds: readonly LocalCopyKind[]): void {
 	// For whoever owns the copy now: a drop only ever removes, and only what was kept before it.
-	change({ type: "drop", kinds }, copyOwner(), DROP_DELAY_MS);
+	change({ type: "drop", kinds }, copyWriter(), DROP_DELAY_MS);
 }
 
 /** Changes every kept answer of a kind the way the tab's own caches, filled for `user`, were just changed. */
@@ -359,15 +393,13 @@ export function localCopySettled(): Promise<void> {
 }
 
 if (typeof window !== "undefined") {
-	// What was read shows mail as it was when the page loaded; after any change every address is fetched.
-	window.addEventListener?.("kite:messages-changed", forgetLocalAnswers);
-	// Changes still waiting when the page goes (a read mark, a drop with no answer after it) are written on the way out.
-	window.addEventListener?.("pagehide", () => {
-		if (writeTimer === null) return;
-		clearTimeout(writeTimer);
-		flush();
+	// What was read shows mail as it was when the page loaded; after a change made here every address is fetched.
+	// A realtime notice ends nothing: one comes each time the socket opens, often before the list was asked for, and
+	// whatever is drawn from the copy is asked for again at once, so the change it announces follows by itself.
+	window.addEventListener?.("kite:messages-changed", (event) => {
+		if (!(event as CustomEvent<{ realtime?: boolean }>).detail?.realtime) forgetLocalAnswers();
 	});
 	// A wipe a navigation or a closed tab cut short is finished by the next page.
 	const kept = readItem(LOCAL_COPY_KEPT_KEY);
-	if (kept === LOCAL_COPY_WIPING || (kept !== null && !copyOwner())) void wipeLocalCopy();
+	if (isWiping() || (kept !== null && !copyOwner())) void wipeLocalCopy();
 }

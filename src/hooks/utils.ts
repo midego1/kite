@@ -125,7 +125,9 @@ export function markMessagesReadInCaches(messageIds: string[], read: boolean) {
 		const fetchedAt = messageListFetchedAt.get(response);
 		if (fetchedAt) messageListFetchedAt.set(next, fetchedAt);
 		messageListCache.set(key, next);
-		saveLocalAnswer(`${LIST_URL}?${key}`, next, cachesCopyUser);
+		const copyUser = listCopyUsers.get(response) ?? null;
+		listCopyUsers.set(next, copyUser);
+		saveLocalAnswer(`${LIST_URL}?${key}`, next, copyUser);
 	}
 	for (const id of ids) setCachedMessageRead(id, read);
 }
@@ -152,20 +154,22 @@ if (typeof window !== "undefined") {
 				const counts = (body as { counts?: MessageCounts } | null)?.counts;
 				return counts ? { counts: applyMessageCountsDelta(counts, delta) } : body;
 			},
-			cachesCopyUser,
+			countsCopyUser,
 		);
 	});
 }
 
 const LIST_URL = "/api/messages";
 const COUNTS_URL = "/api/messages/counts";
-/** Answers that came from the local copy, not the server: whoever shows one asks the server next. */
 /**
- * The user this tab's list and counts caches were last filled for, as far as the local copy goes (`localCopyUser()`
- * when the request was sent): a change made to those caches in place is mirrored into the copy as theirs, so it is
- * left out once another tab switched this browser to another account.
+ * The user each cached list was asked for, as far as the local copy goes (`localCopyUser()` when the request was
+ * sent): a read mark made in a cached list is mirrored into the copy as theirs, so it is left out once another tab
+ * switched this browser to another account.
  */
-let cachesCopyUser: string | null = null;
+const listCopyUsers = new WeakMap<MessageListResponse, string | null>();
+/** The same for the counts, which move together: whoever this tab's counts were last asked for. */
+let countsCopyUser: string | null = null;
+/** Answers that came from the local copy, not the server: whoever shows one asks the server next. */
 const localAnswers = new WeakSet<object>();
 
 /** Whether a list or counts answer came from the local copy (local-copy.ts), so the server is still to be asked. */
@@ -280,7 +284,7 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 		) {
 			messageCountsCache.set(key, counts);
 			cachedCountsBreakdown.set(key, breakdown);
-			cachesCopyUser = copyUser;
+			countsCopyUser = copyUser;
 			if (res.ok) saveLocalAnswer(url, { counts }, copyUser);
 		}
 		return counts;
@@ -330,7 +334,7 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);
-				cachesCopyUser = copyUser;
+				listCopyUsers.set(response, copyUser);
 				if (ok && Array.isArray(response.messages)) saveLocalAnswer(url, response, copyUser);
 			}
 			return response;

@@ -1,4 +1,5 @@
 import {
+	SESSION_USER_STORAGE_KEY,
 	START_MAILBOXES_URL,
 	START_SESSION_URL,
 	isRememberedStartUrl,
@@ -31,8 +32,8 @@ export const LOCAL_COPY_SETTING_KEY = "kite-local-mail";
  */
 export const LOCAL_COPY_KEPT_KEY = "kite-local-mail-kept";
 export const LOCAL_COPY_WIPING = "wipe";
-/** localStorage: the signed-in user's id (`SESSION_STORAGE_KEY` in auth/client.ts, repeated here for the inline script). */
-export const LOCAL_COPY_SESSION_KEY = "kite-session-user";
+/** localStorage: the signed-in user's id. */
+export const LOCAL_COPY_SESSION_KEY = SESSION_USER_STORAGE_KEY;
 export const LOCAL_COPY_DB = "kite-local-mail";
 /**
  * The database version. The copy is disposable, so a new version never migrates: every store is dropped and made

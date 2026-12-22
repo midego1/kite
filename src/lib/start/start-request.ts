@@ -5,8 +5,10 @@ import {
 	START_MAX_AGE_MS,
 	START_MAX_PARTS,
 	START_PLAN_STORAGE_KEY,
+	SESSION_USER_STORAGE_KEY,
 	isRememberedStartUrl,
 	isStartListUrl,
+	startAnswerUser,
 	startPlanPage,
 	wantsAutoMailbox,
 	withMailboxId,
@@ -29,19 +31,38 @@ const taken = new Set<string>();
 /** `performance.now()` when the first part was handed out. */
 let firstTakenAt: number | null = null;
 
+/** The user a stored session key names; "legacy-session" (auth/client.ts) names none. */
+function userOf(key: string | null | undefined): string | null {
+	return key && key !== "legacy-session" ? key : null;
+}
+
+/** Who this browser says is signed in now, or null. Read every time: another tab may sign out or switch the account. */
+function signedInUser(): string | null {
+	try {
+		return userOf(localStorage.getItem(SESSION_USER_STORAGE_KEY));
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The start-up request while its parts may still be handed out. It left before any code ran, so another tab may have
+ * switched this browser to another account since: then it is dropped, and every address is asked for again as the
+ * account that is signed in now.
+ */
 function pending(): StartRequestHandle | null {
 	if (typeof window === "undefined") return null;
 	const start = (window as StartWindow)[START_GLOBAL];
 	if (!start) return null;
 	const now = performance.now();
 	const fresh = firstTakenAt === null ? now - start.at <= START_MAX_AGE_MS : now - firstTakenAt <= START_HAND_OUT_MS;
-	if (fresh) return start;
+	if (fresh && userOf(start.user) === signedInUser()) return start;
 	forgetStartRequest();
 	return null;
 }
 
 /**
- * Drops the start-up answer: it is too old, the account changed, the mail changed or a caller gave up waiting
+ * Drops the start-up answer: it is too old, the account changed (here or in another tab), the mail changed or a caller gave up waiting
  * for it.
  */
 export function forgetStartRequest(): void {
@@ -72,6 +93,16 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | null | undef
 }
 
 /**
+ * Whether `answer` is the signed-in user's. The session key alone cannot tell: another tab's switch changes the
+ * cookie a moment before the key, and a request that left in between is answered for the other account. An answer
+ * that does not name the user this browser believes is signed in is never handed out.
+ */
+function isSignedInUsers(answer: Parameters<typeof startAnswerUser>[0]): boolean {
+	const user = signedInUser();
+	return user === null || startAnswerUser(answer) === user;
+}
+
+/**
  * The start-up request's answer for `url` as a response, or null when it has none (not asked for, already handed
  * out, too old, failed): the caller then fetches the address itself. Only a plain GET without headers of its own is
  * ever answered this way, so a request that must read fresh data never is.
@@ -83,8 +114,13 @@ export function takeStartPart(url: string, init: RequestInit): Promise<Response 
 	if (taken.has(url) || !asked(start, url)) return null;
 	return untilAborted(start.response, init.signal).then(
 		(answer) => {
-			const part = answer?.parts.find((candidate) => candidate.url === url);
-			if (!part || taken.has(url) || pending() !== start) return null;
+			if (!answer || pending() !== start) return null;
+			if (!isSignedInUsers(answer)) {
+				forgetStartRequest();
+				return null;
+			}
+			const part = answer.parts.find((candidate) => candidate.url === url);
+			if (!part || taken.has(url)) return null;
 			taken.add(url);
 			firstTakenAt ??= performance.now();
 			return new Response(JSON.stringify(part.body), {

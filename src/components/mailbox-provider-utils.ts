@@ -96,6 +96,14 @@ export function localMailboxOptions(): Promise<MailboxOption[] | null> | null {
 	});
 }
 
+/** Mailbox lists that stand for a request the server did not answer with one (an error), not for "no mailboxes". */
+const failedMailboxLists = new WeakSet<MailboxOption[]>();
+
+/** Whether `items` stands for a failed request: a page that already shows the local copy's mailboxes keeps them. */
+export function isFailedMailboxList(items: MailboxOption[]): boolean {
+	return failedMailboxLists.has(items);
+}
+
 export async function fetchMailboxOptions(force = false): Promise<MailboxOption[]> {
 	const sessionToken = getClientSessionKey();
 	if (!force && mailboxesCache && mailboxesCacheSessionToken === sessionToken) return mailboxesCache;
@@ -110,6 +118,7 @@ export async function fetchMailboxOptions(force = false): Promise<MailboxOption[
 		.then(({ ok, data }) => {
 			semanticSearchAvailableCache = data.semanticSearchAvailable !== false;
 			const items = toMailboxOptions(data);
+			if (!ok) failedMailboxLists.add(items);
 			if (requestGeneration === cacheGeneration) {
 				mailboxesCache = items;
 				mailboxesCacheSessionToken = sessionToken;

@@ -35,11 +35,13 @@ const {
 	START_MAX_PAGES,
 	START_MAX_PARTS,
 	START_PLAN_STORAGE_KEY,
+	SESSION_USER_STORAGE_KEY,
 	autoMailboxId,
 	defaultStartPlan,
 	isRememberedStartUrl,
 	isStartPartUrl,
 	parseStartParts,
+	startAnswerUser,
 	startPlanPage,
 	startRequestScript,
 	wantsAutoMailbox,
@@ -54,7 +56,7 @@ const {
 	d1SessionMode,
 } = await bundleModules("kite-start-request-", [
 	[
-		"START_AUTO_MAILBOX, START_GLOBAL, START_HAND_OUT_MS, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, withinBudget, writeStartPlan",
+		"START_AUTO_MAILBOX, START_GLOBAL, START_HAND_OUT_MS, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, SESSION_USER_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startAnswerUser, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, withinBudget, writeStartPlan",
 		"src/lib/start/start-request-utils.ts",
 	],
 	["clearStartPlan, forgetStartRequest, noteStartUrl, takeStartPart", "src/lib/start/start-request.ts"],
@@ -255,9 +257,65 @@ test("a failed start-up request answers null, so every address is fetched as bef
 	assert.equal(await dom.window[START_GLOBAL].response, null);
 });
 
-function startWith(parts, urls = ["/api/auth/me", "/api/mailboxes", ...parts.map((part) => part.url)], response) {
-	window[START_GLOBAL] = { at: performance.now(), urls, response: response ?? Promise.resolve({ parts }) };
+function startWith(
+	parts,
+	urls = ["/api/auth/me", "/api/mailboxes", ...parts.map((part) => part.url)],
+	response,
+	user = null,
+) {
+	window[START_GLOBAL] = { at: performance.now(), user, urls, response: response ?? Promise.resolve({ parts }) };
 }
+
+test("the inline script says who the browser believed was signed in when the request left", () => {
+	assert.equal(boot().handle.user, null);
+	assert.equal(boot({ saved: { [SESSION_USER_STORAGE_KEY]: "user_a" } }).handle.user, "user_a");
+	assert.equal(boot({ blockStorage: true }).handle.user, null);
+});
+
+test("parts are handed out only while the browser and the answer name the same user", async () => {
+	const session = (id) => ({ url: "/api/auth/me", status: 200, body: { user: { id } } });
+	const mail = { url: INBOX, status: 200, body: { messages: [] } };
+	const parts = [session("user_a"), mail];
+	assert.equal(startAnswerUser({ parts }), "user_a");
+	assert.equal(startAnswerUser({ parts: [mail] }), null);
+	assert.equal(startAnswerUser({ parts: [{ ...session("user_a"), status: 500 }] }), null);
+	const key = (value) => (value === null ? stored.delete : stored.set).call(stored, SESSION_USER_STORAGE_KEY, value);
+	try {
+		key("user_a");
+		startWith(parts, undefined, undefined, "user_a");
+		assert.equal((await takeStartPart(INBOX, {})).status, 200);
+		// Another tab switched the account, or signed out, before the parts were asked for.
+		for (const now of ["user_b", null]) {
+			key("user_a");
+			startWith(parts, undefined, undefined, "user_a");
+			key(now);
+			assert.equal(takeStartPart(INBOX, {}), null);
+			assert.equal(window[START_GLOBAL], null);
+		}
+		// ... or while a caller waited for the answer.
+		key("user_a");
+		let answer;
+		startWith(parts, undefined, new Promise((resolve) => (answer = resolve)), "user_a");
+		const waiting = takeStartPart(INBOX, {});
+		key("user_b");
+		answer({ parts });
+		assert.equal(await waiting, null);
+		// The answer is another user's than the key says, or does not say whose it is.
+		for (const answered of [[session("user_b"), mail], [mail]]) {
+			key("user_a");
+			startWith(answered, undefined, undefined, "user_a");
+			assert.equal(await takeStartPart(INBOX, {}), null);
+			assert.equal(window[START_GLOBAL], null);
+		}
+		// A session from before the key was kept names nobody: as before, the cookie's answer is used.
+		startWith(parts);
+		key("legacy-session");
+		assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	} finally {
+		key(null);
+		forgetStartRequest();
+	}
+});
 
 test("an answer is handed out once, to a plain GET for exactly that address", async () => {
 	assert.equal(takeStartPart(INBOX, {}), null);

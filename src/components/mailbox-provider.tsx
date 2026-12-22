@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import {
 	clearMailboxesCache,
 	fetchMailboxOptions,
+	isFailedMailboxList,
 	localMailboxOptions,
 	getCachedSemanticSearchAvailable,
 	MAILBOXES_CHANGED_EVENT,
@@ -117,9 +118,12 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 		const loaded = () => {
 			if (!cancelled && sessionToken === getClientSessionKey()) setIsLoading(false);
 		};
-		const ask = () =>
+		// A refresh that failed leaves the local copy's mailboxes, and with them the rows of their lists, on screen.
+		const ask = (showsLocalCopy = false) =>
 			fetchMailboxOptions()
-				.then(show)
+				.then((items) => {
+					if (!showsLocalCopy || !isFailedMailboxList(items)) show(items);
+				})
 				.catch(() => {})
 				.finally(loaded);
 
@@ -131,7 +135,7 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 					show(items);
 					loaded();
 				}
-				return ask();
+				return ask(items !== null);
 			});
 		} else {
 			void ask();

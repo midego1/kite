@@ -2,7 +2,13 @@
 
 import { BOOT_STALLED_EVENT, markBootPhase } from "@/components/boot-trace-utils";
 import { authFetch, getClientSessionKey } from "@/lib/auth/client";
-import { saveLocalAnswer, takeLocalAnswer, wipeLocalCopy } from "@/lib/local-copy/local-copy";
+import {
+	confirmLocalCopyUser,
+	endLocalCopyOf,
+	saveLocalAnswer,
+	takeLocalAnswer,
+	wipeLocalCopy,
+} from "@/lib/local-copy/local-copy";
 import { START_SESSION_URL } from "@/lib/start/start-request-utils";
 import type { AuthMeResponse } from "./me-client-types";
 import { AUTH_ME_TIMEOUT_MS } from "./me-client-utils";
@@ -56,8 +62,11 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 		markBootPhase("auth-answered");
 		// The copy belongs to the user this browser believes is signed in; a session of anyone else ends it.
 		// The answer names its own user, so it can only ever be kept as theirs.
-		if (session.user.id === getClientSessionKey()) saveLocalAnswer(START_SESSION_URL, session, session.user.id);
-		else void wipeLocalCopy();
+		const believed = getClientSessionKey();
+		if (session.user.id === believed) {
+			confirmLocalCopyUser(believed);
+			saveLocalAnswer(START_SESSION_URL, session, believed);
+		} else void endLocalCopyOf(believed);
 		return session;
 	} finally {
 		release();

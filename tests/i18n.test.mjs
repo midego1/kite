@@ -201,11 +201,12 @@ test("a key the catalog lacks falls back to English, and context prefixes never 
 	assert.equal(createTranslator("en", undefined, {}).t("folder|Archive"), "Archive");
 });
 
-test("Automatic takes Dutch from the browser; Arabic, still a draft, only by choice", () => {
+test("Automatic takes Dutch and Japanese from the browser; Arabic, still a draft, only by choice", () => {
 	for (const [preference, browser, expected] of [
 		["auto", "nl-BE", "nl"],
 		["auto", "NL", "nl"],
 		["auto", "nl_NL", "nl"],
+		["auto", "ja-JP", "ja"],
 		["auto", "ar", "en"],
 		["auto", "AR-eg", "en"],
 		["auto", "en-GB", "en"],

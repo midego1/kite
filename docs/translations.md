@@ -1,8 +1,8 @@
 # Translations
 
-Kite's interface is available in English and Dutch, with Arabic and Japanese as opt-in drafts. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
+Kite's interface is available in English, Dutch and Japanese, with Arabic as an opt-in draft. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
 
-**Automatic** takes Dutch from a browser set to Dutch and uses English otherwise. Arabic and Japanese have not been reviewed by a native speaker yet, so Automatic never picks them: you get one only by choosing العربية or 日本語. Once a language has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
+**Automatic** takes Dutch or Japanese from a browser set to either and uses English otherwise. Arabic has not been reviewed by a native speaker yet, so Automatic never picks it: you get it only by choosing العربية. Once a language has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
 
 **Direction** on Automatic follows the interface language: right to left when Arabic is the chosen language, left to right otherwise. An explicit Left to right or Right to left always wins.
 
@@ -12,7 +12,7 @@ Pages anyone can open without an account (the home page, sign-in and setup, `/bo
 
 This setting changes Kite's own text. The mail you read is not translated by it (**Translate** in the reader does that), and nor is what you write: text that goes into a message, such as `Re:` or the line above a quote, stays as it was. Dates, numbers and sizes use the interface language; in English they keep following the browser's locale, as they always did.
 
-Corrections to the Arabic and Japanese are welcome.
+Corrections to the Arabic are welcome.
 
 ## How it works
 
@@ -33,7 +33,7 @@ Translate what people read, not what goes into mail or what the server stores: s
 ## Add a string
 
 1. Wrap it: `t("Save changes")`.
-2. Add it to `src/locales/nl.json` and `src/locales/ar.json`, and to the [glossary](../src/locales/GLOSSARY.md) if it is a new term.
+2. Add it to `src/locales/nl.json`, `src/locales/ar.json` and `src/locales/ja.json`, and to the [glossary](../src/locales/GLOSSARY.md) if it is a new term.
 3. `node --test tests/i18n.test.mjs`.
 
 ## Add a language

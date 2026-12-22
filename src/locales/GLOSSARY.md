@@ -2,7 +2,7 @@
 
 Decisions for the interface translations, so one word stays one word everywhere. Add a line when you settle a new term. How the catalogs work is in [Translations](../../docs/translations.md).
 
-The Arabic and Japanese have not been reviewed by a native speaker yet; treat them as first drafts. Until a language has been reviewed, Automatic never picks it: it is used only by someone who chooses العربية or 日本語 in the Language setting. After a review, set `automatic: true` for it in `INTERFACE_LANGUAGES` (`src/lib/i18n/language-utils.ts`) and update this note and [Translations](../../docs/translations.md).
+The Arabic has not been reviewed by a native speaker yet; treat it as a first draft. Until a language has been reviewed, Automatic never picks it: it is used only by someone who chooses العربية in the Language setting. After a review, set `automatic: true` for it in `INTERFACE_LANGUAGES` (`src/lib/i18n/language-utils.ts`) and update this note and [Translations](../../docs/translations.md).
 
 ## Product names
 

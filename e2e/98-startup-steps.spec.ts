@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { askOneByOne } from "./support/helpers";
 import { RELEASE_VERSION } from "./support/constants";
 
 // The startup screen's step log (src/components/startup-steps.tsx): five lines that fill in with real facts of
@@ -97,6 +98,7 @@ test("the steps fill in with the facts of this start while the session check run
 	page,
 }) => {
 	await trackSteps(page);
+	await askOneByOne(page);
 	const session = await hold(page, "**/api/auth/me");
 	await page.goto("/inbox");
 	await expect.poll(() => session.held.length).toBeGreaterThan(0);
@@ -151,6 +153,7 @@ test("database updates waiting are named on the database line, as a warning", as
 test("a failed session check shows the failure instead of the steps, and Continue anyway opens the app", async ({
 	page,
 }) => {
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => route.abort("failed"));
 	await page.goto("/inbox");
 	const failure = page.getByRole("alert").filter({ hasText: "Kite couldn't check your sign-in." });

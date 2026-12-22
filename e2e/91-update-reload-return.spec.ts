@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { VERSION_ROUTE } from "./support/constants";
 import { RELOAD_RETURN_ENABLED } from "../src/components/reload-return-utils";
+import { askOneByOne } from "./support/helpers";
 import { mkdirSync } from "node:fs";
 
 const MESSAGE = "Kite was updated. Reload to get the latest version.";
@@ -483,6 +484,7 @@ async function hangSessionCheck(page: Page) {
 	await page.addInitScript(() => {
 		AbortSignal.timeout = () => new AbortController().signal;
 	});
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", () => undefined);
 }
 
@@ -633,6 +635,7 @@ for (const look of LOOKS) {
 test("a startup failure ends the return: the plain failure screen shows and the marker is gone", async ({ page }) => {
 	test.skip(!RELOAD_RETURN_ENABLED, SCENE_OFF);
 	await markReturn(page);
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => route.abort("failed"));
 	await page.goto("/inbox");
 	const failure = page.getByRole("alert").filter({ hasText: "Kite couldn't check your sign-in." });

@@ -12,6 +12,7 @@ import { interfaceDirectionBootstrapScript } from "@/components/interface-direct
 import { assetRecoveryScript } from "@/components/asset-recovery-utils";
 import { bootTraceScript } from "@/components/boot-trace-utils";
 import { reloadReturnBootstrapScript } from "@/components/reload-return-utils";
+import { startRequestScript } from "@/lib/start/start-request-utils";
 import { getHomeBranding } from "./home-server-utils";
 import "./globals.css";
 
@@ -112,6 +113,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 					}}
 				/>
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: legacyStorageMigrationScript }} />
+				{/* Early, so a mail view's session, mailboxes and first list are on their way while the scripts load. */}
+				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: startRequestScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: sidebarBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: interfaceDirectionBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />

@@ -13,6 +13,8 @@ export type MessageDetailResponse = {
 	/** The list an inbound message came from; null or absent when it is not from one. */
 	mailingList?: MailingListInfo | null;
 	error?: string;
+	/** Fetched ahead while a message next to it was open (`CachedMessageDetail.warmed`). */
+	warmed?: boolean;
 };
 
 export type MessageAttachment = {

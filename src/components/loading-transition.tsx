@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useIsFetching } from "@tanstack/react-query";
+import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useBranding } from "@/components/branding-provider";
 import { markLoaderMounted } from "@/components/asset-recovery-utils";
 import { markBootPhase } from "@/components/boot-trace-utils";
@@ -101,6 +101,31 @@ function ChildrenCommitted() {
 	return null;
 }
 
+/**
+ * How many queries are fetching, like `useIsFetching`, but it asks for a render only when the number changed since
+ * it last asked. `useIsFetching` asks on every query cache notice for as long as the number differs from the one
+ * of the last committed render. While the page's client components are still on their way, the render that shows
+ * the page cannot commit, so that never ends: each forced render creates the page's query observers again, which
+ * sends more notices, and the tab renders thousands of times a second until the chunk arrives. With the start-up
+ * request the session answer can be here before the page's chunks.
+ */
+function useFetchingCount(): number {
+	const client = useQueryClient();
+	const [count, setCount] = useState(() => client.isFetching());
+	const asked = useRef(count);
+	useEffect(() => {
+		const sync = () => {
+			const next = client.isFetching();
+			if (asked.current === next) return;
+			asked.current = next;
+			setCount(next);
+		};
+		sync();
+		return client.getQueryCache().subscribe(notifyManager.batchCalls(sync));
+	}, [client]);
+	return count;
+}
+
 export function LoadingTransition({ children, ready, failure }: LoadingTransitionProps) {
 	const branding = useBranding();
 	const [showInitialLoader] = useState(() => !hasShownInitialLoadingTransition);
@@ -114,7 +139,7 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 	const [pendingLoads, setPendingLoads] = useState(0);
 	const [dataWaitExpired, setDataWaitExpired] = useState(false);
 	const loadingIds = useRef(new Set<string>());
-	const fetchingQueries = useIsFetching();
+	const fetchingQueries = useFetchingCount();
 	// The step log's last line: the visible time the start took, known once the screen completes.
 	const [visibleMs, setVisibleMs] = useState<number | null>(null);
 	const readVisibleMs = useVisibleStartupTime();

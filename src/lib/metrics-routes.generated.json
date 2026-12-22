@@ -284,6 +284,7 @@
 	"/api/setup/prepare",
 	"/api/setup/status",
 	"/api/shared-files/[id]",
+	"/api/start",
 	"/api/suppressions",
 	"/api/templates/[id]",
 	"/api/templates",

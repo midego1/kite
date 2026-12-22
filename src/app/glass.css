@@ -325,9 +325,9 @@
 	--ease: cubic-bezier(0.16, 1, 0.3, 1);
 	/* Type */
 	--sans:
-		"Fira Sans", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu", system-ui,
-		-apple-system, "Segoe UI", sans-serif;
-	--cond: "Fira Sans Condensed", "Fira Sans", system-ui, sans-serif;
+		"Fira Sans", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu",
+		var(--font-japanese), system-ui, -apple-system, "Segoe UI", sans-serif;
+	--cond: "Fira Sans Condensed", "Fira Sans", var(--font-japanese), system-ui, sans-serif;
 }
 
 /* The sky on the page itself, so it is there from the first paint: the drifting layers arrive with their own chunk.

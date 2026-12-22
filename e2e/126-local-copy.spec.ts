@@ -88,14 +88,6 @@ async function copyHolds(page: Page, subject: string) {
 		.toBe(true);
 }
 
-/** Resolves once the copy holds a row with `text`. */
-async function copied(page: Page, text: string): Promise<void> {
-	await expect
-		.poll(async () => JSON.stringify((await copyRows(page)) ?? []).includes(text), { timeout: 60_000 })
-		.toBe(true)
-		.catch(() => {});
-}
-
 test("off by default: a visit, a reload and the settings page write nothing to IndexedDB", async ({ page }) => {
 	await page.goto("/inbox");
 	await expect(page.locator("[data-message-row]").first()).toBeVisible({ timeout: 30_000 });
@@ -308,19 +300,23 @@ test.describe("with mail kept in this browser", () => {
 
 		// The slow page's code runs now. Everything it asks the server is held, so whatever it draws or keeps comes
 		// from the start-up answer alone.
-		const asked = slow.waitForRequest((request) => new URL(request.url()).pathname === "/api/auth/me", {
-			timeout: 60_000,
+		let askedForSession = false;
+		slow.on("request", (request) => {
+			if (new URL(request.url()).pathname === "/api/auth/me") askedForSession = true;
 		});
+		const showsFirst = async () => (await slow.locator("body").innerText()).includes(first.username);
 		loadScripts();
-		await Promise.race([asked, copied(slow, first.username)]);
+		await expect.poll(async () => askedForSession || (await showsFirst()), { timeout: 60_000 }).toBe(true);
 		// Longer than the copy waits before it writes.
 		await slow.waitForTimeout(2_000);
 		expect(JSON.stringify((await copyRows(slow)) ?? [])).not.toContain(first.username);
-		await expect(row(slow, kept)).toHaveCount(0);
+		expect(await showsFirst()).toBe(false);
+		expect(askedForSession).toBe(true);
 
 		// Once the server answers, the page is the second user's, and so is all that is kept.
 		answerApi();
 		await expect(row(slow, others)).toBeVisible({ timeout: 30_000 });
+		expect(await showsFirst()).toBe(false);
 		await copyHolds(slow, others);
 		const rows = (await copyRows(slow))!;
 		expect(rows.every((item) => item.user === second.id)).toBe(true);

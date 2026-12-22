@@ -45,7 +45,7 @@ Never kept: message bodies, attachments, conversations you opened, searches and 
 
 The copy is removed completely when you turn the setting off, when you sign out, when another account signs in or you switch account in this browser, and when the server says your session has ended. Each row belongs to one user and one version of Kite: a row of another user or version, or one older than seven days, is never shown and is deleted. Lists and counts are also dropped whenever mail changes while Kite is open, and kept again from the server's next answer.
 
-The setting is per browser and per user, and it does not follow your account to other browsers. Storage in the browser is not encrypted by Kite: anyone who can open this browser profile can read what is kept, including for a moment after your session expired (until the server's answer sends the page to sign-in and removes the copy). Leave it off on a computer you share. In a private window, or when the browser refuses or runs out of storage, Kite works as if the setting were off.
+The setting is per browser and per user, and it does not follow your account to other browsers. The choice itself (your user id, in `localStorage`) stays in this browser after you sign out, so signing in again here starts a new, empty copy; it never applies to another account. Storage in the browser is not encrypted by Kite: anyone who can open this browser profile can read what is kept, including for a moment after your session expired (until the server's answer sends the page to sign-in and removes the copy). Leave it off on a computer you share. In a private window, or when the browser refuses or runs out of storage, Kite works as if the setting were off.
 
 ## Usage statistics
 

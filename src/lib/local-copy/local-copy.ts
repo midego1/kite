@@ -102,7 +102,10 @@ function pending(): LocalCopyHandle | null {
 	return null;
 }
 
-/** Drops what the inline script read: the page is running, the mail changed, the account changed or the copy was wiped. */
+/**
+ * Drops what the inline script read: the page is running, the mail changed, the account changed or the copy was wiped.
+ * @public Exercised by the unit tests.
+ */
 export function forgetLocalAnswers(): void {
 	taken.clear();
 	if (typeof window !== "undefined") (window as LocalWindow)[LOCAL_COPY_GLOBAL] = null;

@@ -127,6 +127,20 @@ function useFetchingCount(): number {
 	return count;
 }
 
+/** How long the screen still stays (its minimum time) and how long its last step takes; neither when the page was drawn from the local copy. */
+function completionTimes(showInitialLoader: boolean, fromLocalCopy: boolean, startedAt: number) {
+	if (fromLocalCopy) return { remaining: 0, completion: 0 };
+	return {
+		remaining: showInitialLoader ? Math.max(0, MINIMUM_LOADING_TIME - (Date.now() - startedAt)) : 0,
+		completion: COMPLETION_TIME,
+	};
+}
+
+/** Whether the page has what it shows: nothing it reports is loading and, unless it was drawn from the local copy, no query is fetching. */
+function isDataLoaded(pendingLoads: number, fetchingQueries: number, fromLocalCopy: boolean): boolean {
+	return pendingLoads === 0 && (fromLocalCopy || fetchingQueries === 0);
+}
+
 export function LoadingTransition({ children, ready, failure }: LoadingTransitionProps) {
 	const branding = useBranding();
 	const [showInitialLoader] = useState(() => !hasShownInitialLoadingTransition);
@@ -156,8 +170,8 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 	// A page drawn from mail kept in this browser is shown as soon as it is drawn: the requests that refresh it
 	// run behind it, and the screen does not stay for its minimum time.
 	const fromLocalCopy = ready && startedFromLocalCopy();
-	const canComplete =
-		ready && pageMounted && (dataWaitExpired || (pendingLoads === 0 && (fromLocalCopy || fetchingQueries === 0)));
+	const dataLoaded = dataWaitExpired || isDataLoaded(pendingLoads, fetchingQueries, fromLocalCopy);
+	const canComplete = ready && pageMounted && dataLoaded;
 	const overlayVisible = loaderVisible || failure != null;
 
 	// The boot watchdog (asset-recovery-utils.ts) leaves a startup screen that React runs alone. A layout effect
@@ -201,9 +215,7 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 
 	useEffect(() => {
 		if (!canComplete) return;
-		const remaining =
-			showInitialLoader && !fromLocalCopy ? Math.max(0, MINIMUM_LOADING_TIME - (Date.now() - startedAt)) : 0;
-		const completion = fromLocalCopy ? 0 : COMPLETION_TIME;
+		const { remaining, completion } = completionTimes(showInitialLoader, fromLocalCopy, startedAt);
 		const completeTimer = window.setTimeout(() => {
 			setProgress(100);
 			setVisibleMs(readVisibleMs());

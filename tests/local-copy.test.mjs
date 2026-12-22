@@ -24,6 +24,7 @@ globalThis.fetch = async (url) => {
 	});
 };
 
+// The pure half with its source map, so the coverage gate sees it; the browser half reaches a wide slice of the app.
 const {
 	LOCAL_COPY_DB,
 	LOCAL_COPY_DB_VERSION,
@@ -39,13 +40,19 @@ const {
 	localCopyKind,
 	localCopyScript,
 	nextLocalCopyRecords,
+} = await bundleModules("kite-local-copy-utils-", [
+	[
+		"LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION, LOCAL_COPY_GLOBAL, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_MAX_COUNTS, LOCAL_COPY_MAX_LISTS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_STORE, isUsableRecord, localCopyKey, localCopyKind, localCopyScript, nextLocalCopyRecords",
+		"src/lib/local-copy/local-copy-utils.ts",
+	],
+]);
+const {
 	LOCAL_COPY_BUILD,
 	forgetLocalAnswers,
 	isLocalCopyOn,
 	localCopySettled,
 	saveLocalAnswer,
 	dropLocalAnswers,
-	rewriteLocalAnswers,
 	setLocalCopy,
 	startedFromLocalCopy,
 	takeLocalAnswer,
@@ -61,11 +68,7 @@ const {
 	"kite-local-copy-",
 	[
 		[
-			"LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION, LOCAL_COPY_GLOBAL, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_MAX_COUNTS, LOCAL_COPY_MAX_LISTS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_STORE, isUsableRecord, localCopyKey, localCopyKind, localCopyScript, nextLocalCopyRecords",
-			"src/lib/local-copy/local-copy-utils.ts",
-		],
-		[
-			"LOCAL_COPY_BUILD, forgetLocalAnswers, isLocalCopyOn, localCopySettled, saveLocalAnswer, dropLocalAnswers, rewriteLocalAnswers, setLocalCopy, startedFromLocalCopy, takeLocalAnswer, wipeLocalCopy",
+			"LOCAL_COPY_BUILD, forgetLocalAnswers, isLocalCopyOn, localCopySettled, saveLocalAnswer, dropLocalAnswers, setLocalCopy, startedFromLocalCopy, takeLocalAnswer, wipeLocalCopy",
 			"src/lib/local-copy/local-copy.ts",
 		],
 		[

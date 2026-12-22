@@ -34,11 +34,20 @@ export const LOCAL_COPY_DB_VERSION = 1;
 export const LOCAL_COPY_STORE = "answers";
 /** The property of `window` the inline script leaves what it read on. */
 export const LOCAL_COPY_GLOBAL = "__kiteLocal";
-/** Message lists kept at most; the one written longest ago goes first. */
+/**
+ * Message lists kept at most; the one written longest ago goes first.
+ * @public Exercised by the unit tests.
+ */
 export const LOCAL_COPY_MAX_LISTS = 12;
-/** Counts answers kept at most. */
+/**
+ * Counts answers kept at most.
+ * @public Exercised by the unit tests.
+ */
 export const LOCAL_COPY_MAX_COUNTS = 6;
-/** An answer older than this is neither shown nor kept. */
+/**
+ * An answer older than this is neither shown nor kept.
+ * @public Exercised by the unit tests.
+ */
 export const LOCAL_COPY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long after the page started an answer may still be handed out; later every address is fetched as usual. */
 export const LOCAL_COPY_HAND_OUT_MS = 30_000;
@@ -76,11 +85,15 @@ export function localCopyKind(url: string): LocalCopyKind | null {
 	return isStartListUrl(url) ? "list" : "counts";
 }
 
+/** @public Exercised by the unit tests. */
 export function localCopyKey(user: string, url: string): string {
 	return `${user}\n${url}`;
 }
 
-/** Whether a stored row may be shown to, and kept for, `user` running `build` at `now`. */
+/**
+ * Whether a stored row may be shown to, and kept for, `user` running `build` at `now`.
+ * @public Exercised by the unit tests.
+ */
 export function isUsableRecord(record: unknown, user: string, build: string, now: number): record is LocalCopyRecord {
 	if (!record || typeof record !== "object") return false;
 	const row = record as Partial<LocalCopyRecord>;

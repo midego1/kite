@@ -8,6 +8,7 @@ import {
 	LOCAL_COPY_SESSION_KEY,
 	LOCAL_COPY_SETTING_KEY,
 	LOCAL_COPY_STORE,
+	LOCAL_COPY_WAIT_MS,
 	localCopyKind,
 	nextLocalCopyRecords,
 	type LocalCopyChange,
@@ -29,6 +30,12 @@ export const LOCAL_COPY_BUILD = `${BUILD_VERSION_LABEL} ${BUILD_TIME}`;
 const SETTING_CHANGED_EVENT = "kite:local-copy-setting";
 /** Writes wait this long, so they are batched into one transaction and stay out of the way of the start. */
 const WRITE_DELAY_MS = 400;
+/**
+ * A drop waits this long for the answer that replaces what it drops. The tab asks for the lists on screen again
+ * right after a change, so their rows in the copy are replaced in one transaction instead of being absent until that
+ * answer has come: a reload in between still starts from the copy (one change behind, which the server corrects).
+ */
+const DROP_DELAY_MS = 3_000;
 
 type LocalWindow = Window & { [LOCAL_COPY_GLOBAL]?: LocalCopyHandle | null };
 
@@ -92,6 +99,24 @@ export function setLocalCopy(on: boolean): void {
 
 const taken = new Set<string>();
 let sessionFromCopy = false;
+/** What a handle read, or null once the app has waited `LOCAL_COPY_WAIT_MS` for it; made at the app's first question. */
+const reads = new WeakMap<LocalCopyHandle, Promise<Record<string, unknown> | null>>();
+
+function readOf(start: LocalCopyHandle): Promise<Record<string, unknown> | null> {
+	let read = reads.get(start);
+	if (!read) {
+		read = new Promise((resolve) => {
+			const timer = setTimeout(() => resolve(null), LOCAL_COPY_WAIT_MS);
+			const settle = (answers: Record<string, unknown> | null) => {
+				clearTimeout(timer);
+				resolve(answers);
+			};
+			start.answers.then(settle, () => settle(null));
+		});
+		reads.set(start, read);
+	}
+	return read;
+}
 
 function pending(): LocalCopyHandle | null {
 	if (typeof window === "undefined") return null;
@@ -120,14 +145,11 @@ export function takeLocalAnswer<T>(url: string): Promise<T | null> | null {
 	const start = pending();
 	if (!start || taken.has(url) || localCopyKind(url) === null) return null;
 	taken.add(url);
-	return start.answers.then(
-		(answers) => {
-			if (!answers || pending() !== start || !(url in answers)) return null;
-			if (localCopyKind(url) === "session") sessionFromCopy = true;
-			return answers[url] as T;
-		},
-		() => null,
-	);
+	return readOf(start).then((answers) => {
+		if (!answers || pending() !== start || !(url in answers)) return null;
+		if (localCopyKind(url) === "session") sessionFromCopy = true;
+		return answers[url] as T;
+	});
 }
 
 /** Whether this page was started from the copy (its session came from there): the startup screen then steps aside at once. */
@@ -139,6 +161,8 @@ export function startedFromLocalCopy(): boolean {
 
 let changes: LocalCopyChange[] = [];
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
+/** `Date.now()` at which `writeTimer` fires. */
+let writeAt = 0;
 let queue: Promise<void> = Promise.resolve();
 
 function openDatabase(): Promise<IDBDatabase | null> {
@@ -244,10 +268,15 @@ function flush(): void {
 		.catch(() => undefined);
 }
 
-function change(next: LocalCopyChange): void {
+function change(next: LocalCopyChange, delayMs = WRITE_DELAY_MS): void {
 	if (typeof indexedDB === "undefined" || !copyOwner()) return;
 	changes.push(next);
-	writeTimer ??= setTimeout(flush, WRITE_DELAY_MS);
+	// The earliest deadline asked for wins: an answer that arrives while a drop waits writes both.
+	const at = Date.now() + delayMs;
+	if (writeTimer !== null && writeAt <= at) return;
+	if (writeTimer !== null) clearTimeout(writeTimer);
+	writeAt = at;
+	writeTimer = setTimeout(flush, delayMs);
 }
 
 /** Keeps the server's answer for `url`, when the copy is on and `url` is one it keeps. */
@@ -255,9 +284,12 @@ export function saveLocalAnswer(url: string, body: unknown): void {
 	if (localCopyKind(url) !== null) change({ type: "put", url, body });
 }
 
-/** Forgets every kept answer of these kinds (the mail changed: what was kept may no longer be true). */
+/**
+ * Forgets every kept answer of these kinds (the mail changed: what was kept may no longer be true), together with
+ * the next answer that is kept, or after `DROP_DELAY_MS` when none comes.
+ */
 export function dropLocalAnswers(kinds: readonly LocalCopyKind[]): void {
-	change({ type: "drop", kinds });
+	change({ type: "drop", kinds }, DROP_DELAY_MS);
 }
 
 /** Changes every kept answer of a kind the way the tab's own caches were just changed. */

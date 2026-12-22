@@ -160,6 +160,8 @@ test.describe("with mail kept in this browser", () => {
 
 		await page.goto("/inbox");
 		await expect(row(page, leaving)).toBeVisible({ timeout: 30_000 });
+		// The realtime connection's first notice asks for the list once more; the copy holds a list throughout.
+		await page.waitForLoadState("networkidle");
 		await copyHolds(page, leaving);
 		const rows = (await copyRows(page))!;
 		// Only this user's rows, only the four kinds of answer, and no message body.

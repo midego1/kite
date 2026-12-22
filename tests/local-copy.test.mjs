@@ -35,6 +35,7 @@ const {
 	LOCAL_COPY_MAX_LISTS,
 	LOCAL_COPY_SETTING_KEY,
 	LOCAL_COPY_STORE,
+	LOCAL_COPY_WAIT_MS,
 	isUsableRecord,
 	localCopyKey,
 	localCopyKind,
@@ -42,7 +43,7 @@ const {
 	nextLocalCopyRecords,
 } = await bundleModules("kite-local-copy-utils-", [
 	[
-		"LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION, LOCAL_COPY_GLOBAL, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_MAX_COUNTS, LOCAL_COPY_MAX_LISTS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_STORE, isUsableRecord, localCopyKey, localCopyKind, localCopyScript, nextLocalCopyRecords",
+		"LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION, LOCAL_COPY_GLOBAL, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_MAX_COUNTS, LOCAL_COPY_MAX_LISTS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_STORE, LOCAL_COPY_WAIT_MS, isUsableRecord, localCopyKey, localCopyKind, localCopyScript, nextLocalCopyRecords",
 		"src/lib/local-copy/local-copy-utils.ts",
 	],
 ]);
@@ -347,6 +348,29 @@ test("without IndexedDB, or with a newer database version, the start and every w
 	);
 });
 
+test("a read that never answers holds the start for a moment only, counted from the app's first question", async () => {
+	await freshBrowser();
+	const real = globalThis.indexedDB;
+	// An IndexedDB whose open never answers.
+	globalThis.indexedDB = { open: () => ({}) };
+	try {
+		const handle = startPage();
+		assert.ok(handle);
+		// The app's code arrives late; the wait starts only now.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const asked = Date.now();
+		assert.equal(await takeLocalAnswer(INBOX), null);
+		const waited = Date.now() - asked;
+		assert.ok(waited >= LOCAL_COPY_WAIT_MS - 20 && waited < LOCAL_COPY_WAIT_MS + 500, `${waited} ms`);
+		// Everyone else who asks gets the same answer without waiting again.
+		const again = Date.now();
+		assert.equal(await takeLocalAnswer(COUNTS), null);
+		assert.ok(Date.now() - again < 100);
+	} finally {
+		globalThis.indexedDB = real;
+	}
+});
+
 test("a copy that cannot be written (no room) is removed whole", async () => {
 	await freshBrowser();
 	saveLocalAnswer(SESSION, { user: { id: "user_a" } });
@@ -560,6 +584,29 @@ test("a read mark and a counts change reach the copy; any other change to mail d
 	assert.deepEqual(
 		(await rows()).map((r) => r.url),
 		[SESSION],
+	);
+});
+
+test("a drop waits for the answer that replaces it, so the list on screen is never missing from the copy", async () => {
+	await freshBrowser();
+	const params = new URLSearchParams(INBOX.split("?")[1]);
+	answers.set(INBOX, list(["m1"]));
+	await fetchMessageList(params);
+	await localCopySettled();
+
+	// New mail: the tab drops its lists and asks again; the answer takes a while.
+	window.dispatchEvent(new Event("kite:messages-changed"));
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	assert.deepEqual(
+		(await rows()).map((r) => r.body.messages.map((m) => m.id)),
+		[["m1"]],
+	);
+	answers.set(INBOX, list(["m2", "m1"]));
+	await fetchMessageList(params, true);
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	assert.deepEqual(
+		(await rows()).map((r) => r.body.messages.map((m) => m.id)),
+		[["m2", "m1"]],
 	);
 });
 

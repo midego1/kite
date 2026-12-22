@@ -51,8 +51,12 @@ export const LOCAL_COPY_MAX_COUNTS = 6;
 export const LOCAL_COPY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long after the page started an answer may still be handed out; later every address is fetched as usual. */
 export const LOCAL_COPY_HAND_OUT_MS = 30_000;
-/** How long the inline reader waits for IndexedDB before the start goes on without the copy. */
-const LOCAL_COPY_READ_TIMEOUT_MS = 1_500;
+/**
+ * How long the app waits for the inline reader once it first asks for an answer; then the start goes on without the
+ * copy. Counted from the app's first question, not from the page's start: on a slow device the app's code takes
+ * longer to load than any fixed time, and the read has usually finished long before.
+ */
+export const LOCAL_COPY_WAIT_MS = 300;
 
 /** One kept answer. `key` is the user and the address, so two users' answers can never share a row. */
 export type LocalCopyRecord = {
@@ -171,7 +175,8 @@ const MAIL_VIEW_PAGES = ["inbox", "starred", "snoozed", "sent", "drafts", "archi
  * Runs in <head>: when this browser's signed-in user turned the copy on and the page is a mail view, it reads the
  * copy and leaves the usable answers on `window` (local-copy.ts hands them out). It only reads: rows of another
  * user or build, or past their age, are left out here and removed by the next write. Any failure (no IndexedDB, a
- * private window, a newer database version, a read that hangs) resolves to null and the page starts as usual.
+ * private window, a newer database version) resolves to null and the page starts as usual; a read that hangs never
+ * resolves, and the app stops waiting for it after `LOCAL_COPY_WAIT_MS`.
  * Without the setting it does nothing, so IndexedDB is never opened.
  */
 export function localCopyScript(build: string): string {
@@ -192,7 +197,6 @@ export function localCopyScript(build: string): string {
 					done = true;
 					resolve(value);
 				};
-				setTimeout(() => finish(null), ${LOCAL_COPY_READ_TIMEOUT_MS});
 				try {
 					const open = indexedDB.open(${JSON.stringify(LOCAL_COPY_DB)}, ${LOCAL_COPY_DB_VERSION});
 					open.onupgradeneeded = () => {

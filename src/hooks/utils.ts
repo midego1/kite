@@ -8,7 +8,13 @@ import { withReadState } from "@/lib/messages/thread-unread-utils";
 import type { MessageFilterOptions, MessageFolder } from "./types";
 import type { MessageCounts, MessageCountsDelta, MessageListResponse } from "./types";
 import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
-import { dropLocalAnswers, rewriteLocalAnswers, saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
+import {
+	dropLocalAnswers,
+	localCopyUser,
+	rewriteLocalAnswers,
+	saveLocalAnswer,
+	takeLocalAnswer,
+} from "@/lib/local-copy/local-copy";
 
 /**
  * The search string goes to the server whole; operators are parsed there
@@ -119,7 +125,7 @@ export function markMessagesReadInCaches(messageIds: string[], read: boolean) {
 		const fetchedAt = messageListFetchedAt.get(response);
 		if (fetchedAt) messageListFetchedAt.set(next, fetchedAt);
 		messageListCache.set(key, next);
-		saveLocalAnswer(`${LIST_URL}?${key}`, next);
+		saveLocalAnswer(`${LIST_URL}?${key}`, next, cachesCopyUser);
 	}
 	for (const id of ids) setCachedMessageRead(id, read);
 }
@@ -140,16 +146,26 @@ if (typeof window !== "undefined") {
 	window.addEventListener("kite:message-counts-delta", (event) => {
 		const delta = (event as CustomEvent<MessageCountsDelta>).detail;
 		if (!delta) return;
-		rewriteLocalAnswers("counts", (body) => {
-			const counts = (body as { counts?: MessageCounts } | null)?.counts;
-			return counts ? { counts: applyMessageCountsDelta(counts, delta) } : body;
-		});
+		rewriteLocalAnswers(
+			"counts",
+			(body) => {
+				const counts = (body as { counts?: MessageCounts } | null)?.counts;
+				return counts ? { counts: applyMessageCountsDelta(counts, delta) } : body;
+			},
+			cachesCopyUser,
+		);
 	});
 }
 
 const LIST_URL = "/api/messages";
 const COUNTS_URL = "/api/messages/counts";
 /** Answers that came from the local copy, not the server: whoever shows one asks the server next. */
+/**
+ * The user this tab's list and counts caches were last filled for, as far as the local copy goes (`localCopyUser()`
+ * when the request was sent): a change made to those caches in place is mirrored into the copy as theirs, so it is
+ * left out once another tab switched this browser to another account.
+ */
+let cachesCopyUser: string | null = null;
 const localAnswers = new WeakSet<object>();
 
 /** Whether a list or counts answer came from the local copy (local-copy.ts), so the server is still to be asked. */
@@ -249,6 +265,7 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	// A newer request for the scope (one that asks for more) replaces this one's answer in the cache.
 	const sent = {};
 	latestCountsRequest.set(key, sent);
+	const copyUser = localCopyUser();
 	const request = (async () => {
 		const res = await authFetch(url, {
 			headers: freshReadHeaders(),
@@ -263,7 +280,8 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 		) {
 			messageCountsCache.set(key, counts);
 			cachedCountsBreakdown.set(key, breakdown);
-			if (res.ok) saveLocalAnswer(url, { counts });
+			cachesCopyUser = copyUser;
+			if (res.ok) saveLocalAnswer(url, { counts }, copyUser);
 		}
 		return counts;
 	})().finally(() => {
@@ -304,6 +322,7 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 	}
 
 	const requestGeneration = messageCacheGeneration;
+	const copyUser = localCopyUser();
 	const request = authFetch(url, { headers: freshReadHeaders() })
 		.then(async (res) => ({ ok: res.ok, data: (await res.json()) as unknown }))
 		.then(({ ok, data }) => {
@@ -311,7 +330,8 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);
-				if (ok && Array.isArray(response.messages)) saveLocalAnswer(url, response);
+				cachesCopyUser = copyUser;
+				if (ok && Array.isArray(response.messages)) saveLocalAnswer(url, response, copyUser);
 			}
 			return response;
 		})

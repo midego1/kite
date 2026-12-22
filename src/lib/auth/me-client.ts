@@ -55,7 +55,8 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 		// The boot trace's phase: from here React renders the app with the answer.
 		markBootPhase("auth-answered");
 		// The copy belongs to the user this browser believes is signed in; a session of anyone else ends it.
-		if (session.user.id === getClientSessionKey()) saveLocalAnswer(START_SESSION_URL, session);
+		// The answer names its own user, so it can only ever be kept as theirs.
+		if (session.user.id === getClientSessionKey()) saveLocalAnswer(START_SESSION_URL, session, session.user.id);
 		else void wipeLocalCopy();
 		return session;
 	} finally {

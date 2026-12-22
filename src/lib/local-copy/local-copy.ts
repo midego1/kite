@@ -9,6 +9,7 @@ import {
 	LOCAL_COPY_SETTING_KEY,
 	LOCAL_COPY_STORE,
 	LOCAL_COPY_WAIT_MS,
+	LOCAL_COPY_WIPING,
 	localCopyKind,
 	nextLocalCopyRecords,
 	type LocalCopyChange,
@@ -68,6 +69,14 @@ export function isLocalCopyOn(): boolean {
 	return copyOwner() !== null;
 }
 
+/**
+ * The user an answer asked for now may be kept for, or null while the copy is off. Read when the request is sent and
+ * handed to `saveLocalAnswer` with its answer: by then another tab may have switched this browser to another account.
+ */
+export function localCopyUser(): string | null {
+	return copyOwner();
+}
+
 /** For `useSyncExternalStore`: the setting changed here or in another tab. */
 export function subscribeToLocalCopySetting(onChange: () => void): () => void {
 	window.addEventListener("storage", onChange);
@@ -90,7 +99,8 @@ export function setLocalCopy(on: boolean): void {
 	} else {
 		// The setting goes first: a write another tab has waiting checks it right before it writes.
 		removeItem(LOCAL_COPY_SETTING_KEY);
-		void wipeLocalCopy();
+		// Always deleted, whatever the marker says: a row must never outlive the switch.
+		void wipeLocalCopy(true);
 	}
 	window.dispatchEvent(new Event(SETTING_CHANGED_EVENT));
 }
@@ -192,11 +202,18 @@ function openDatabase(): Promise<IDBDatabase | null> {
 }
 
 function deleteDatabase(): Promise<void> {
+	try {
+		// Until the delete went through nothing is read from the copy, and a page that loads finishes it.
+		localStorage.setItem(LOCAL_COPY_KEPT_KEY, LOCAL_COPY_WIPING);
+	} catch {
+		// Without storage nothing was kept.
+	}
 	return new Promise((resolve) => {
 		try {
 			const request = indexedDB.deleteDatabase(LOCAL_COPY_DB);
 			request.onsuccess = () => {
-				removeItem(LOCAL_COPY_KEPT_KEY);
+				// A write that started meanwhile (another tab) set the marker again: its rows are not this delete's.
+				if (readItem(LOCAL_COPY_KEPT_KEY) === LOCAL_COPY_WIPING) removeItem(LOCAL_COPY_KEPT_KEY);
 				resolve();
 			};
 			request.onerror = (event) => {
@@ -213,7 +230,9 @@ function deleteDatabase(): Promise<void> {
 
 /** Applies `batch` in one transaction; false when the copy could not be written (it is then wiped). */
 async function applyChanges(batch: LocalCopyChange[]): Promise<boolean> {
-	if (!copyOwner()) return true;
+	const owner = copyOwner();
+	// A change for anyone else was asked for before another tab changed the account: it is never written.
+	if (!owner || !batch.some((next) => next.user === owner)) return true;
 	try {
 		localStorage.setItem(LOCAL_COPY_KEPT_KEY, "1");
 	} catch {
@@ -268,9 +287,11 @@ function flush(): void {
 		.catch(() => undefined);
 }
 
-function change(next: LocalCopyChange, delayMs = WRITE_DELAY_MS): void {
-	if (typeof indexedDB === "undefined" || !copyOwner()) return;
-	changes.push(next);
+type ChangeKind = LocalCopyChange extends infer C ? (C extends unknown ? Omit<C, "user" | "at"> : never) : never;
+
+function change(next: ChangeKind, user: string | null, delayMs = WRITE_DELAY_MS): void {
+	if (typeof indexedDB === "undefined" || !user || copyOwner() !== user) return;
+	changes.push({ ...next, user, at: Date.now() });
 	// The earliest deadline asked for wins: an answer that arrives while a drop waits writes both.
 	const at = Date.now() + delayMs;
 	if (writeTimer !== null && writeAt <= at) return;
@@ -279,9 +300,12 @@ function change(next: LocalCopyChange, delayMs = WRITE_DELAY_MS): void {
 	writeTimer = setTimeout(flush, delayMs);
 }
 
-/** Keeps the server's answer for `url`, when the copy is on and `url` is one it keeps. */
-export function saveLocalAnswer(url: string, body: unknown): void {
-	if (localCopyKind(url) !== null) change({ type: "put", url, body });
+/**
+ * Keeps the server's answer for `url`, when `url` is one the copy keeps and `user` (`localCopyUser()` when the
+ * request was sent, or the user the answer itself names) still owns the copy.
+ */
+export function saveLocalAnswer(url: string, body: unknown, user: string | null): void {
+	if (localCopyKind(url) !== null) change({ type: "put", url, body }, user);
 }
 
 /**
@@ -289,25 +313,38 @@ export function saveLocalAnswer(url: string, body: unknown): void {
  * the next answer that is kept, or after `DROP_DELAY_MS` when none comes.
  */
 export function dropLocalAnswers(kinds: readonly LocalCopyKind[]): void {
-	change({ type: "drop", kinds }, DROP_DELAY_MS);
+	// For whoever owns the copy now: a drop only ever removes, and only what was kept before it.
+	change({ type: "drop", kinds }, copyOwner(), DROP_DELAY_MS);
 }
 
-/** Changes every kept answer of a kind the way the tab's own caches were just changed. */
-export function rewriteLocalAnswers(kind: LocalCopyKind, rewrite: (body: unknown) => unknown): void {
-	change({ type: "rewrite", kind, rewrite });
+/** Changes every kept answer of a kind the way the tab's own caches, filled for `user`, were just changed. */
+export function rewriteLocalAnswers(
+	kind: LocalCopyKind,
+	rewrite: (body: unknown) => unknown,
+	user: string | null,
+): void {
+	change({ type: "rewrite", kind, rewrite }, user);
 }
 
 /**
  * Removes the copy: the setting was turned off, the user signed out, the account changed or the session ended.
  * A browser that never kept anything does not touch IndexedDB.
  */
-export function wipeLocalCopy(): Promise<void> {
+export function wipeLocalCopy(always = false): Promise<void> {
 	forgetLocalAnswers();
+	sessionFromCopy = false;
 	changes = [];
 	if (writeTimer !== null) clearTimeout(writeTimer);
 	writeTimer = null;
 	if (typeof window === "undefined" || typeof indexedDB === "undefined") return Promise.resolve();
-	if (readItem(LOCAL_COPY_KEPT_KEY) === null && readItem(LOCAL_COPY_SETTING_KEY) === null) return Promise.resolve();
+	if (!always && readItem(LOCAL_COPY_KEPT_KEY) === null && readItem(LOCAL_COPY_SETTING_KEY) === null)
+		return Promise.resolve();
+	try {
+		// Said before the delete is even queued: a tab closed right now leaves the wipe to the next page.
+		localStorage.setItem(LOCAL_COPY_KEPT_KEY, LOCAL_COPY_WIPING);
+	} catch {
+		// Without storage nothing was kept.
+	}
 	queue = queue.then(deleteDatabase).catch(() => undefined);
 	return queue;
 }
@@ -324,6 +361,13 @@ export function localCopySettled(): Promise<void> {
 if (typeof window !== "undefined") {
 	// What was read shows mail as it was when the page loaded; after any change every address is fetched.
 	window.addEventListener?.("kite:messages-changed", forgetLocalAnswers);
-	// A wipe a navigation cut short (the sign-in page after an ended session) is finished by the next page.
-	if (readItem(LOCAL_COPY_KEPT_KEY) !== null && !copyOwner()) void wipeLocalCopy();
+	// Changes still waiting when the page goes (a read mark, a drop with no answer after it) are written on the way out.
+	window.addEventListener?.("pagehide", () => {
+		if (writeTimer === null) return;
+		clearTimeout(writeTimer);
+		flush();
+	});
+	// A wipe a navigation or a closed tab cut short is finished by the next page.
+	const kept = readItem(LOCAL_COPY_KEPT_KEY);
+	if (kept === LOCAL_COPY_WIPING || (kept !== null && !copyOwner())) void wipeLocalCopy();
 }

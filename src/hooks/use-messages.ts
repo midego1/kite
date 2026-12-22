@@ -42,6 +42,7 @@ export function useMessages(
 		let cancelled = false;
 		let refreshTimer: number | null = null;
 		let requestNumber = 0;
+		let showsLocalCopy = false;
 
 		function apply(data: MessageListResponse) {
 			setMessages(data.messages ?? []);
@@ -62,9 +63,12 @@ export function useMessages(
 				const params = getMessageQueryParams(folder, mailboxId, filters, folderId);
 				const data = await fetchMessageList(params, force);
 				if (!cancelled && currentRequest === requestNumber) {
+					// A refresh that failed (no list in the answer) leaves the local copy's rows on screen.
+					if (showsLocalCopy && !Array.isArray(data.messages)) return;
 					apply(data);
+					showsLocalCopy = isLocalAnswer(data);
 					// Rows from the local copy are on screen: the server is asked at once and its answer replaces them.
-					if (isLocalAnswer(data)) {
+					if (showsLocalCopy) {
 						setIsLoading(false);
 						void loadMessages();
 					}

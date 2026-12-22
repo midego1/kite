@@ -10,9 +10,13 @@ import {
  * a mail view starts with in IndexedDB, so a reload can draw them before the network answers. The server stays the
  * truth: every answer shown from the copy is asked for again at once and replaced by what the server says.
  *
- * What is kept is exactly what the server answered this user for: the session (`/api/auth/me`), the mailbox list
- * (`/api/mailboxes`), the first page of message lists and the counts (the addresses a start may remember, see
- * `isRememberedStartUrl`: never a search, a later page or a list by meaning). No message bodies, no attachments.
+ * What is kept is what the server answered this user for: the session (`/api/auth/me`), the mailbox list
+ * (`/api/mailboxes`, the fields the app maps), the first page of message lists (the row fields in
+ * `LOCAL_COPY_ROW_FIELDS` only) and the counts (the addresses a start may remember, see `isRememberedStartUrl`: never
+ * a search, a later page or a list by meaning). No message bodies, no attachments.
+ *
+ * An answer belongs to the user it was asked for, never to whoever is signed in when it is written: every change
+ * names its user, and a change of anyone but the copy's owner at the time of the write is left out.
  *
  * This file is the pure half (what may be kept, what is still usable, what is evicted, the inline reader); the
  * browser half is local-copy.ts.
@@ -20,8 +24,13 @@ import {
 
 /** localStorage: the id of the user who turned the copy on in this browser. Absent means off. */
 export const LOCAL_COPY_SETTING_KEY = "kite-local-mail";
-/** localStorage: set before the first write and removed after a wipe, so a browser that never kept mail never opens IndexedDB. */
+/**
+ * localStorage: set before the first write and removed after a wipe, so a browser that never kept mail never opens
+ * IndexedDB. While a wipe is on its way it holds `LOCAL_COPY_WIPING`: nothing is read from the copy then, and the
+ * next page finishes a wipe that was cut short.
+ */
 export const LOCAL_COPY_KEPT_KEY = "kite-local-mail-kept";
+export const LOCAL_COPY_WIPING = "wipe";
 /** localStorage: the signed-in user's id (`SESSION_STORAGE_KEY` in auth/client.ts, repeated here for the inline script). */
 export const LOCAL_COPY_SESSION_KEY = "kite-session-user";
 export const LOCAL_COPY_DB = "kite-local-mail";
@@ -113,17 +122,83 @@ export function isUsableRecord(record: unknown, user: string, build: string, now
 	);
 }
 
+/**
+ * The fields of a message list row that are kept. Left out on purpose: Bcc recipients, the spam score, signals and
+ * analysis, and the storage key. A field the list starts to draw from is added here.
+ */
+const LOCAL_COPY_ROW_FIELDS = [
+	"id",
+	"userId",
+	"mailboxId",
+	"folderId",
+	"direction",
+	"providerMessageId",
+	"fromAddr",
+	"toAddr",
+	"ccAddr",
+	"fromContactName",
+	"fromContactHasAvatar",
+	"toContactName",
+	"subject",
+	"snippet",
+	"status",
+	"read",
+	"starred",
+	"snoozedUntil",
+	"threadId",
+	"inReplyTo",
+	"references",
+	"spamVerdict",
+	"threadCount",
+	"threadUnread",
+	"threadInboundCount",
+	"threadMessageIds",
+	"agentSuggestions",
+	"sendState",
+	"hasAttachments",
+	"screenerPending",
+	"via",
+	"lineSummary",
+	"createdAt",
+] as const;
+
+function keptRow(row: unknown): unknown {
+	if (!row || typeof row !== "object") return row;
+	const kept: Record<string, unknown> = {};
+	for (const field of LOCAL_COPY_ROW_FIELDS) {
+		if (field in row) kept[field] = (row as Record<string, unknown>)[field];
+	}
+	return kept;
+}
+
+/**
+ * A message list answer as it is kept: its rows cut down to `LOCAL_COPY_ROW_FIELDS`.
+ * @public Exercised by the unit tests.
+ */
+export function keptListAnswer(body: unknown): unknown {
+	const messages = (body as { messages?: unknown } | null)?.messages;
+	if (!Array.isArray(messages)) return body;
+	return { ...(body as object), messages: messages.map(keptRow) };
+}
+
 /** One change to the copy; changes are applied in the order they were asked for. */
-export type LocalCopyChange =
+export type LocalCopyChange = {
+	/** The user the change is for: who the answer was asked for, not who is signed in when it is written. */
+	user: string;
+	/** `Date.now()` when it was asked for. */
+	at: number;
+} & (
 	| { type: "put"; url: string; body: unknown }
-	/** Forgets every answer of these kinds. */
+	/** Forgets every answer of these kinds kept up to `at`; one kept later (by another tab) stays. */
 	| { type: "drop"; kinds: readonly LocalCopyKind[] }
 	/** Replaces the body of every answer of a kind; `rewrite` returns the body unchanged to leave one alone. */
-	| { type: "rewrite"; kind: LocalCopyKind; rewrite: (body: unknown) => unknown };
+	| { type: "rewrite"; kind: LocalCopyKind; rewrite: (body: unknown) => unknown }
+);
 
 /**
  * The rows the store should hold after `changes`: what was there and is still usable, changed, within the limits.
- * Rows of another user, another build or past their age are never carried over.
+ * Rows of another user, another build or past their age are never carried over, and a change for anyone but `user`
+ * (an answer that was on its way when another tab changed the account) is left out.
  */
 export function nextLocalCopyRecords(
 	stored: readonly unknown[],
@@ -135,20 +210,22 @@ export function nextLocalCopyRecords(
 	const rows = new Map<string, LocalCopyRecord>();
 	for (const record of stored) if (isUsableRecord(record, user, build, now)) rows.set(record.url, record);
 	for (const change of changes) {
+		if (change.user !== user) continue;
 		if (change.type === "put") {
-			if (localCopyKind(change.url) === null) continue;
+			const kind = localCopyKind(change.url);
+			if (kind === null) continue;
 			rows.set(change.url, {
 				key: localCopyKey(user, change.url),
 				user,
 				url: change.url,
 				build,
-				at: now,
-				body: change.body,
+				at: Math.min(change.at, now),
+				body: kind === "list" ? keptListAnswer(change.body) : change.body,
 			});
 		} else if (change.type === "drop") {
-			for (const url of [...rows.keys()]) {
+			for (const [url, row] of [...rows]) {
 				const kind = localCopyKind(url);
-				if (kind && change.kinds.includes(kind)) rows.delete(url);
+				if (kind && change.kinds.includes(kind) && row.at <= change.at) rows.delete(url);
 			}
 		} else {
 			for (const [url, row] of rows) {
@@ -184,6 +261,7 @@ export function localCopyScript(build: string): string {
 	try {
 		const user = localStorage.getItem(${JSON.stringify(LOCAL_COPY_SESSION_KEY)});
 		if (!user || localStorage.getItem(${JSON.stringify(LOCAL_COPY_SETTING_KEY)}) !== user) return;
+		if (localStorage.getItem(${JSON.stringify(LOCAL_COPY_KEPT_KEY)}) === ${JSON.stringify(LOCAL_COPY_WIPING)}) return;
 		if (!${JSON.stringify(MAIL_VIEW_PAGES)}.includes(location.pathname.split("/").filter(Boolean)[0])) return;
 		const build = ${JSON.stringify(build)};
 		const store = ${JSON.stringify(LOCAL_COPY_STORE)};

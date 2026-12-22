@@ -227,7 +227,7 @@ test.describe("with mail kept in this browser", () => {
 		await expect(toggle).not.toBeChecked();
 		await expect.poll(() => copyRows(page)).toBeNull();
 		expect(await stored(page, SETTING_KEY)).toBeNull();
-		expect(await stored(page, KEPT_KEY)).toBeNull();
+		await expect.poll(() => stored(page, KEPT_KEY)).toBeNull();
 		await page.goto("/inbox");
 		await expect(row(page, arriving)).toBeVisible({ timeout: 30_000 });
 		await page.waitForTimeout(1500);
@@ -242,7 +242,7 @@ test.describe("with mail kept in this browser", () => {
 		await page.getByRole("button", { name: "Sign out" }).click();
 		await expect(page).toHaveURL(/\/login/);
 		await expect.poll(() => copyRows(page)).toBeNull();
-		expect(await stored(page, KEPT_KEY)).toBeNull();
+		await expect.poll(() => stored(page, KEPT_KEY)).toBeNull();
 		// Signed out, a mail view reads nothing and goes to sign-in.
 		await page.goto("/inbox");
 		await expect(page).toHaveURL(/\/login/);
@@ -268,7 +268,7 @@ test.describe("with mail kept in this browser", () => {
 		await expect(row(page, others)).toBeVisible({ timeout: 30_000 });
 		await expect(row(page, kept)).toHaveCount(0);
 		await expect.poll(() => copyRows(page)).toBeNull();
-		expect(await stored(page, KEPT_KEY)).toBeNull();
+		await expect.poll(() => stored(page, KEPT_KEY)).toBeNull();
 
 		// The first user's choice is not the second user's: nothing is read at a reload and nothing is kept.
 		await page.reload();

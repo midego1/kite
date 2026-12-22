@@ -2,7 +2,7 @@ import { authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { MailboxOption } from "./mailbox-provider";
 import { clearStoredState } from "@/hooks/use-stored-state";
 import { MAILING_LIST_NOTICE_STORAGE_KEY } from "@/components/messages/mailing-list-notice-utils";
-import { saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
+import { localCopyUser, saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
 import { START_MAILBOXES_URL } from "@/lib/start/start-request-utils";
 
 let mailboxesCache: MailboxOption[] | null = null;
@@ -103,19 +103,25 @@ export async function fetchMailboxOptions(force = false): Promise<MailboxOption[
 
 	const requestGeneration = cacheGeneration;
 	mailboxesRequestSessionToken = sessionToken;
+	// Who the answer may be kept for is decided now: another tab may switch the account before it arrives.
+	const copyUser = localCopyUser();
 	mailboxesRequest = authFetch(START_MAILBOXES_URL)
-		.then((res) => res.json())
-		.then((data) => {
-			semanticSearchAvailableCache = (data as { semanticSearchAvailable?: boolean }).semanticSearchAvailable !== false;
-			const items = toMailboxOptions(data as MailboxesAnswer);
+		.then(async (res) => ({ ok: res.ok, data: (await res.json()) as MailboxesAnswer }))
+		.then(({ ok, data }) => {
+			semanticSearchAvailableCache = data.semanticSearchAvailable !== false;
+			const items = toMailboxOptions(data);
 			if (requestGeneration === cacheGeneration) {
 				mailboxesCache = items;
 				mailboxesCacheSessionToken = sessionToken;
-				// Only the fields above are kept in the browser, with the mail (when that setting is on).
-				saveLocalAnswer(START_MAILBOXES_URL, {
-					mailboxes: items,
-					semanticSearchAvailable: semanticSearchAvailableCache,
-				} satisfies MailboxesAnswer);
+				// Only the fields above are kept in the browser, with the mail (when that setting is on), and only a
+				// real answer for the session that asked: a failed request is never kept as "no mailboxes".
+				if (ok && Array.isArray(data.mailboxes) && sessionToken === getClientSessionKey()) {
+					saveLocalAnswer(
+						START_MAILBOXES_URL,
+						{ mailboxes: items, semanticSearchAvailable: semanticSearchAvailableCache } satisfies MailboxesAnswer,
+						copyUser,
+					);
+				}
 			}
 			return items;
 		})

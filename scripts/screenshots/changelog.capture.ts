@@ -1912,6 +1912,7 @@ const SHOTS: Shot[] = [
 				await page.goto("/inbox");
 				await expect(page.locator("#kite-sidebar-panel")).toBeVisible();
 				await expect(page.locator("[data-message-row]").first()).toBeVisible();
+				await expect(page.locator("#kite-sidebar-panel")).toContainText("送信済み");
 				return page;
 			},
 		}),

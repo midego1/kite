@@ -1,13 +1,61 @@
 "use client";
 
 import { useEffect, useEffectEvent, useState } from "react";
-import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { MessageNavigationResponse } from "@/app/api/messages/navigation/types";
 import type { NavigationAnswer, NavigationNeighboursInput } from "./use-navigation-neighbours-types";
-import { navigationRequestPath, takeOpenedUnreadMessage } from "./message-detail-navigation-utils";
+import { navigationRequestPath, takeOpenedUnreadMessage, warmedAnswerHolds } from "./message-detail-navigation-utils";
 
 /** Changes come in bursts (a move, then its counts); the neighbours are asked again once they settle. */
 const REFRESH_DEBOUNCE_MS = 300;
+
+/** How long an answer asked ahead waits for the reader that steps to its message. */
+const WARM_FOR_MS = 10_000;
+const warmed = new Map<string, { at: number; path: string; request: Promise<MessageNavigationResponse> }>();
+/** Shared only within the session that asked: an account switch never reuses another's answer. */
+const warmKey = (path: string) => `${getClientSessionKey()}:${path}`;
+
+function load(path: string): Promise<MessageNavigationResponse> {
+	return authFetch(path).then((response) => {
+		if (!response.ok) throw new Error("Unable to load message navigation");
+		return response.json() as Promise<MessageNavigationResponse>;
+	});
+}
+
+/**
+ * Asks ahead for the neighbours of a message next to the open one (`steppedRequestPath`), so a j or k pressed right
+ * after arriving there does not wait for the server first. The reader that steps there takes the request over once.
+ */
+export function warmNavigationNeighbours(path: string): void {
+	const now = Date.now();
+	for (const [key, entry] of warmed) if (now - entry.at >= WARM_FOR_MS) warmed.delete(key);
+	const key = warmKey(path);
+	if (warmed.has(key)) return;
+	const request = load(path);
+	// A failed request is asked again by the reader itself.
+	request.catch(() => {
+		if (warmed.get(key)?.request === request) warmed.delete(key);
+	});
+	warmed.set(key, { at: now, path, request });
+}
+
+function takeWarmed(path: string): Promise<MessageNavigationResponse> | null {
+	const key = warmKey(path);
+	const entry = warmed.get(key);
+	warmed.delete(key);
+	return entry && Date.now() - entry.at < WARM_FOR_MS ? entry.request : null;
+}
+
+// A change to the mail may move the order, so answers asked ahead are dropped, except when it only read messages
+// the answer already counted as unread.
+if (typeof window !== "undefined") {
+	window.addEventListener("kite:messages-changed", (event) => {
+		const readIds = (event as CustomEvent<{ readIds?: string[] } | null>).detail?.readIds;
+		for (const [key, entry] of warmed) if (!warmedAnswerHolds(entry.path, readIds)) warmed.delete(key);
+	});
+	// An account change forgets them all.
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => warmed.clear());
+}
 
 /**
  * The open message's Newer and Older entries, asked for as soon as it opens (beside its own request) and again after
@@ -40,11 +88,7 @@ export function useNavigationNeighbours({
 		const ids = others ? others.split(",") : [];
 		const path = navigationRequestPath(base, messageId, openUnread ? [...ids, messageId] : ids);
 		const sessionKey = getClientSessionKey();
-		void authFetch(path)
-			.then((response) => {
-				if (!response.ok) throw new Error("Unable to load message navigation");
-				return response.json() as Promise<MessageNavigationResponse>;
-			})
+		void (takeWarmed(path) ?? load(path))
 			.then((response) => {
 				if (cancelled || getClientSessionKey() !== sessionKey) return;
 				setAnswer({ path, base, messageId, sentUnread: openUnread, response });

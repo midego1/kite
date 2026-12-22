@@ -40,14 +40,21 @@ export function isValidTimeZone(value: string): boolean {
 	}
 }
 
+/** The stored choice last read and the zone it gave: every date on screen asks, and the answer rarely changes. */
+let storedZone: { raw: string; timeZone: string } | null = null;
+
 export function getUserTimeZone(): string {
 	if (typeof window !== "undefined") {
 		try {
-			const saved = JSON.parse(window.localStorage.getItem("kite-user-time-zone") ?? "null") as {
+			const raw = window.localStorage.getItem("kite-user-time-zone");
+			if (raw !== null && storedZone?.raw === raw) return storedZone.timeZone;
+			const saved = JSON.parse(raw ?? "null") as {
 				timeZone?: unknown;
 			} | null;
-			if (typeof saved?.timeZone === "string" && isValidTimeZone(saved.timeZone))
-				return normalizeTimeZone(saved.timeZone);
+			if (raw !== null && typeof saved?.timeZone === "string" && isValidTimeZone(saved.timeZone)) {
+				storedZone = { raw, timeZone: normalizeTimeZone(saved.timeZone) };
+				return storedZone.timeZone;
+			}
 		} catch {
 			/* Device time remains available without storage. */
 		}

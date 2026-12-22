@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ImageOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useGlassReadingType, useReaderFont } from "@/components/messages/use-reader-font";
@@ -70,10 +71,22 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 			measure();
 		}
 
-		element.addEventListener("load", attach);
+		// The message cannot be seen until the frame has its height. Once its document has loaded the height is
+		// read and applied at once, not a frame later and whenever React next renders, as the observer's reports
+		// must be.
+		function onLoad() {
+			attach();
+			const root = element?.contentDocument?.documentElement;
+			if (!root) return;
+			cancelAnimationFrame(pending.current);
+			const next = Math.ceil(root.scrollHeight);
+			flushSync(() => setHeight((current) => (current === next ? current : next)));
+		}
+
+		element.addEventListener("load", onLoad);
 		attach();
 		return () => {
-			element.removeEventListener("load", attach);
+			element.removeEventListener("load", onLoad);
 			observer?.disconnect();
 			cancelAnimationFrame(pending.current);
 		};

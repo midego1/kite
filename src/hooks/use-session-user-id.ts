@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/me-client";
 import type { AuthMeResponse } from "@/lib/auth/me-client-types";
@@ -21,11 +21,18 @@ export function useSessionUserId(): string | null {
 	const client = useQueryClient();
 	const [userId, setUserId] = useState(() => readSessionUserId(client));
 
+	const asked = useRef(userId);
+
 	useEffect(() => {
 		let scheduled = false;
 		const sync = () => {
 			scheduled = false;
-			setUserId(readSessionUserId(client));
+			// Only when it changed: a state update that repeats the value still asks for a render while an earlier
+			// one has not committed, and the cache sends a notice for every observer a render creates.
+			const next = readSessionUserId(client);
+			if (asked.current === next) return;
+			asked.current = next;
+			setUserId(next);
 		};
 		const schedule = () => {
 			if (scheduled) return;

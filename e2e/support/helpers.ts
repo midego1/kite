@@ -110,6 +110,16 @@ export async function openMessage(page: Page, subject: string | RegExp): Promise
 	await expect(page).toHaveURL(/\/msg_[\w-]+/);
 }
 
+/**
+ * Makes the page ask for its session, mailboxes, first list and counts one request at a time, as it does whenever the
+ * start-up request (`GET /api/start`, src/lib/start/start-request-utils.ts) has no answer for one of them. A spec that
+ * holds, fails or rewrites one of those requests calls this first, before the page loads: otherwise the answer
+ * arrives inside the start-up request and never passes the spec's route.
+ */
+export async function askOneByOne(page: Page): Promise<void> {
+	await page.route("**/api/start?*", (route) => route.fulfill({ json: { parts: [] } }));
+}
+
 /** An API client that sends the same Origin a browser would, so session mutations pass the CSRF check. */
 export async function apiContext(
 	storageState?: string | Awaited<ReturnType<APIRequestContext["storageState"]>>,

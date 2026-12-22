@@ -56,8 +56,20 @@ const OFF_PREFIXES = [
 	"/api/realtime",
 ];
 
-/** Sign-in, single-use tokens, first-run setup and the migration status and runner read the primary. */
-const PRIMARY_PREFIXES = ["/api/auth/", "/api/setup", "/api/seed", "/api/migrations", "/api/admin/migrations"];
+/**
+ * Sign-in, single-use tokens, first-run setup and the migration status and runner read the primary. So does the
+ * start-up request, which carries the answer of `/api/auth/me` (src/lib/start/start-request-utils.ts). Its list and
+ * counts parts share that session, so a start's first list is read from the primary too and not from a replica:
+ * correct, but it is the heaviest read of a start; lists asked for afterwards go to a replica as before.
+ */
+const PRIMARY_PREFIXES = [
+	"/api/auth/",
+	"/api/setup",
+	"/api/seed",
+	"/api/migrations",
+	"/api/admin/migrations",
+	"/api/start",
+];
 
 function hasPrefix(pathname: string, prefixes: readonly string[]): boolean {
 	return prefixes.some((prefix) => pathname === prefix.replace(/\/$/, "") || pathname.startsWith(prefix));

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { askOneByOne } from "./support/helpers";
 
 // A start that stops moving while its page stays alive: its timers run, so the frozen-thread notice never shows and
 // the service worker keeps getting heartbeats, but the startup screen shows nothing new. The boot watchdog
@@ -25,6 +26,7 @@ async function hangSessionCheck(page: Page, held: number) {
 		AbortSignal.timeout = () => new AbortController().signal;
 	});
 	let seen = 0;
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => {
 		seen += 1;
 		if (seen <= held) return;
@@ -120,6 +122,7 @@ async function waitOnChunk(page: Page) {
 		chunk.push(() => route.fulfill({ contentType: "text/javascript", body: "" }));
 	});
 	const session: (() => Promise<void>)[] = [];
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => {
 		if (loads.length > 1) return route.continue();
 		session.push(() => route.continue());

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { askOneByOne } from "./support/helpers";
 
 // Startup never ends on an endless loader: a file that hangs instead of failing gets an automatic reload and then
 // a static "Kite couldn't load" (the inline watchdog in src/components/asset-recovery-utils.ts), and a session
@@ -99,6 +100,7 @@ test.describe("the session check", () => {
 	test("a session check that fails once is retried and the inbox loads", async ({ page }) => {
 		await openInbox(page);
 		let requests = 0;
+		await askOneByOne(page);
 		await page.route(AUTH_ME, (route) =>
 			requests++ === 0 ? route.fulfill({ status: 503, body: "{}" }) : route.continue(),
 		);
@@ -111,6 +113,7 @@ test.describe("the session check", () => {
 	test("a session check that hangs times out, is retried and the inbox loads", async ({ page }) => {
 		await openInbox(page);
 		let requests = 0;
+		await askOneByOne(page);
 		await page.route(AUTH_ME, (route) => (requests++ === 0 ? undefined : route.continue()));
 		await page.reload();
 		// One 6-second timeout and a 1-second wait.
@@ -121,6 +124,7 @@ test.describe("the session check", () => {
 	test("a session check that keeps hanging shows the error state after one shorter retry", async ({ page }) => {
 		await openInbox(page);
 		let requests = 0;
+		await askOneByOne(page);
 		await page.route(AUTH_ME, () => {
 			requests += 1;
 		});
@@ -137,6 +141,7 @@ test.describe("the session check", () => {
 	}) => {
 		await openInbox(page);
 		let requests = 0;
+		await askOneByOne(page);
 		await page.route(AUTH_ME, (route) => {
 			requests += 1;
 			return route.fulfill({ status: 503, body: "{}" });
@@ -156,6 +161,7 @@ test.describe("the session check", () => {
 
 	test("coming back online after a failed check tries again by itself", async ({ page }) => {
 		await openInbox(page);
+		await askOneByOne(page);
 		await page.route(AUTH_ME, (route) => route.fulfill({ status: 503, body: "{}" }));
 		await page.reload();
 		await expect(sessionFailure(page)).toBeVisible({ timeout: 10_000 });
@@ -167,6 +173,7 @@ test.describe("the session check", () => {
 
 	test("Continue anyway opens the app without a session, which arrives on the next focus", async ({ page }) => {
 		await openInbox(page);
+		await askOneByOne(page);
 		await page.route(AUTH_ME, (route) => route.fulfill({ status: 503, body: "{}" }));
 		await page.reload();
 		await sessionFailure(page).getByRole("button", { name: "Continue anyway" }).click();
@@ -182,6 +189,7 @@ test.describe("the session check", () => {
 
 	test("a signed-out answer still goes to the sign-in page", async ({ page }) => {
 		await openInbox(page);
+		await askOneByOne(page);
 		await page.route(AUTH_ME, (route) => route.fulfill({ status: 401, body: '{"error":"Unauthorized"}' }));
 		await page.reload();
 		await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });

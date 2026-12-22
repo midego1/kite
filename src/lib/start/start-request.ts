@@ -1,0 +1,171 @@
+import {
+	START_AUTO_MAILBOX,
+	START_GLOBAL,
+	START_HAND_OUT_MS,
+	START_MAX_AGE_MS,
+	START_MAX_PARTS,
+	START_PLAN_STORAGE_KEY,
+	isRememberedStartUrl,
+	isStartListUrl,
+	startPlanPage,
+	wantsAutoMailbox,
+	withMailboxId,
+	writeStartPlan,
+	type StartRequestHandle,
+} from "./start-request-utils";
+
+/**
+ * The browser's half of the start-up request (start-request-utils.ts). `takeStartPart` gives `authFetch` the answer
+ * the inline script already asked for, once per address; `noteStartUrl` remembers which addresses this page asks for
+ * while it starts, so the next start can ask for them before any code has loaded.
+ */
+
+/** How long after the page's first list request its other start-up requests are still remembered with it. */
+const PLAN_WINDOW_MS = 3_000;
+
+type StartWindow = Window & { [START_GLOBAL]?: StartRequestHandle | null };
+
+const taken = new Set<string>();
+/** `performance.now()` when the first part was handed out. */
+let firstTakenAt: number | null = null;
+
+function pending(): StartRequestHandle | null {
+	if (typeof window === "undefined") return null;
+	const start = (window as StartWindow)[START_GLOBAL];
+	if (!start) return null;
+	const now = performance.now();
+	const fresh = firstTakenAt === null ? now - start.at <= START_MAX_AGE_MS : now - firstTakenAt <= START_HAND_OUT_MS;
+	if (fresh) return start;
+	forgetStartRequest();
+	return null;
+}
+
+/**
+ * Drops the start-up answer: it is too old, the account changed, the mail changed or a caller gave up waiting
+ * for it.
+ */
+export function forgetStartRequest(): void {
+	taken.clear();
+	firstTakenAt = null;
+	if (typeof window !== "undefined") (window as StartWindow)[START_GLOBAL] = null;
+}
+
+// The answer shows mail as it was when the page loaded. After any change (an action here, new mail, another tab) a
+// part nobody took yet would be out of date, so every address is fetched from then on.
+if (typeof window !== "undefined") window.addEventListener?.("kite:messages-changed", forgetStartRequest);
+
+/** Whether the start-up request asked for `url`, as sent or with its mailbox left to the server. */
+function asked(start: StartRequestHandle, url: string): boolean {
+	if (start.urls.includes(url)) return true;
+	const open = withMailboxId(url, START_AUTO_MAILBOX);
+	return open !== url && start.urls.some((planned) => wantsAutoMailbox(planned) && planned === open);
+}
+
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+	if (!signal) return promise;
+	if (signal.aborted) return Promise.reject(signal.reason);
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(signal.reason);
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+	});
+}
+
+/**
+ * The start-up request's answer for `url` as a response, or null when it has none (not asked for, already handed
+ * out, too old, failed): the caller then fetches the address itself. Only a plain GET without headers of its own is
+ * ever answered this way, so a request that must read fresh data never is.
+ * @public Exercised by the unit tests; the app goes through `startAnswer`.
+ */
+export function takeStartPart(url: string, init: RequestInit): Promise<Response | null> | null {
+	const start = pending();
+	if (!start || (init.method && init.method.toUpperCase() !== "GET") || init.body != null) return null;
+	if (taken.has(url) || !asked(start, url)) return null;
+	return untilAborted(start.response, init.signal).then(
+		(answer) => {
+			const part = answer?.parts.find((candidate) => candidate.url === url);
+			if (!part || taken.has(url) || pending() !== start) return null;
+			taken.add(url);
+			firstTakenAt ??= performance.now();
+			return new Response(JSON.stringify(part.body), {
+				status: part.status,
+				headers: { "Content-Type": "application/json" },
+			});
+		},
+		(reason: unknown) => {
+			// The caller stopped waiting (a timeout, the boot watchdog): its retry must reach the server itself.
+			forgetStartRequest();
+			throw reason;
+		},
+	);
+}
+
+/**
+ * What `authFetch` asks before it sends a request: the start-up answer for it, or null to send it. Only a plain GET
+ * (an address, no headers of the caller's own) is noted for the page's plan or answered from the start-up request.
+ */
+export function startAnswer(
+	input: RequestInfo | URL,
+	headers: HeadersInit | undefined,
+	init: RequestInit,
+): Promise<Response | null> | null {
+	if (typeof input !== "string" || headers !== undefined || (init.method ?? "GET").toUpperCase() !== "GET") return null;
+	noteStartUrl(input);
+	return takeStartPart(input, init);
+}
+
+const loadedPage = typeof window === "undefined" || !window.location ? null : startPlanPage(window.location.pathname);
+let noted: string[] = [];
+let planTimer: number | null = null;
+let planClosed = false;
+
+function savePlan(): void {
+	planClosed = true;
+	planTimer = null;
+	// Lists first: they are what the first row waits for.
+	const urls = [...noted.filter(isStartListUrl), ...noted.filter((url) => !isStartListUrl(url))];
+	if (!loadedPage || startPlanPage(window.location.pathname) !== loadedPage) return;
+	try {
+		const stored = localStorage.getItem(START_PLAN_STORAGE_KEY);
+		const next = writeStartPlan(stored, loadedPage, urls);
+		if (next !== stored) localStorage.setItem(START_PLAN_STORAGE_KEY, next);
+	} catch {
+		// Without storage every start asks the usual way.
+	}
+}
+
+/**
+ * Called for every GET the app sends. While the page it loaded on starts, the list and counts addresses it asks for
+ * are kept as that page's plan; a search or a later page of a list never is.
+ * @public Exercised by the unit tests; the app goes through `startAnswer`.
+ */
+export function noteStartUrl(url: string): void {
+	if (planClosed || !loadedPage || typeof window === "undefined") return;
+	if (startPlanPage(window.location.pathname) !== loadedPage) {
+		planClosed = true;
+		if (planTimer !== null) window.clearTimeout(planTimer);
+		return;
+	}
+	if (!isRememberedStartUrl(url) || noted.includes(url)) return;
+	// Until the page's own list is asked for there is no plan to add to.
+	if (planTimer === null && !isStartListUrl(url)) {
+		if (noted.length < START_MAX_PARTS) noted.push(url);
+		return;
+	}
+	noted.push(url);
+	if (planTimer === null) planTimer = window.setTimeout(savePlan, PLAN_WINDOW_MS);
+}
+
+/** Forgets every remembered plan and what this page noted (sign-out, another account): they name mailboxes. */
+export function clearStartPlan(): void {
+	planClosed = true;
+	noted = [];
+	if (typeof window === "undefined") return;
+	if (planTimer !== null) window.clearTimeout(planTimer);
+	planTimer = null;
+	try {
+		localStorage.removeItem(START_PLAN_STORAGE_KEY);
+	} catch {
+		// Nothing was stored.
+	}
+}

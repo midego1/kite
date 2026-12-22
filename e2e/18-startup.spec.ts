@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { askOneByOne } from "./support/helpers";
 import { RELEASE_VERSION } from "./support/constants";
 
 test("a stale offline hint cannot pause the session check indefinitely", async ({ page }) => {
@@ -34,6 +35,7 @@ test("preferences saved before the rename to Kite still apply", async ({ page })
 test("a failed session check does not leave the startup overlay loading, and Continue anyway opens the app", async ({
 	page,
 }) => {
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => route.abort("failed"));
 	await page.goto("/inbox");
 	// After its retries the check shows an error state instead of the progress bar (e2e/65-startup-recovery.spec.ts).
@@ -50,6 +52,7 @@ test("a stalled startup offers a reload without bypassing the session check", as
 		AbortSignal.timeout = () => new AbortController().signal;
 	});
 	let requests = 0;
+	await askOneByOne(page);
 	await page.route("**/api/auth/me", (route) => {
 		requests += 1;
 		if (requests > 1) return route.continue();

@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
+import { apiContext, askOneByOne, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
 
 /**
  * "Search by meaning" (docs/specs/semantic-search.md): the hybrid list, its "By meaning" chip, the meaning-only
@@ -79,6 +79,7 @@ test("a meaning-only match is labelled, and turning the By meaning chip off drop
 	// just not discoverable through the "dentist" query without a live embedding call.
 	const dutch = await waitForMessage(api, dutchSubject);
 
+	await askOneByOne(page);
 	await page.route("**/api/messages?**", async (route) => {
 		const url = new URL(route.request().url());
 		if (url.searchParams.get("q") !== "dentist" || url.searchParams.get("semantic") === "0") {
@@ -171,6 +172,7 @@ test("a meaning-only match is still found in conversation view, grouped under it
 	});
 	const dutch = await waitForMessage(api, dutchSubject);
 
+	await askOneByOne(page);
 	await page.route("**/api/messages?**", async (route) => {
 		const url = new URL(route.request().url());
 		if (url.searchParams.get("q") !== "dentist" || url.searchParams.get("group") !== "thread") {

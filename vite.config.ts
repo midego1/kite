@@ -3,6 +3,7 @@ import vinext from "vinext";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { imagesOptimizer } from "@vinext/cloudflare/images/images-optimizer";
 import { getBuildVersion } from "./scripts/build-version.mjs";
+import { clientChunkGroups } from "./scripts/client-chunk-groups.mjs";
 import { installFontFetchRetry } from "./scripts/font-fetch-retry.mjs";
 
 const build = getBuildVersion();
@@ -47,6 +48,8 @@ export default defineConfig(({ command }) => ({
 	...(process.env.KITE_VITE_CACHE_DIR ? { cacheDir: process.env.KITE_VITE_CACHE_DIR } : {}),
 	server: { allowedHosts: ["kite.local", "mail.dev"] },
 	plugins: [
+		// A cold start downloads a handful of script files instead of hundreds (scripts/client-chunk-groups.mjs).
+		clientChunkGroups(),
 		vinext({ images: { optimizer: imagesOptimizer() } }),
 		cloudflare({
 			remoteBindings: process.env.CLOUDFLARE_REMOTE_BINDINGS === "true",

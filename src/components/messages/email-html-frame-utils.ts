@@ -14,7 +14,7 @@ export const EMAIL_FRAME_SANDBOX = "allow-same-origin allow-popups allow-popups-
 const JAPANESE_FACE =
 	'@font-face{font-family:"Kite Japanese";src:local("Hiragino Kaku Gothic ProN"),local("Hiragino Sans"),' +
 	'local("Yu Gothic UI"),local("Yu Gothic"),local("Noto Sans JP");' +
-	"unicode-range:U+3000-30FF,U+31F0-31FF,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FF00-FFEF}";
+	"font-weight:100 900;unicode-range:U+3000-30FF,U+31F0-31FF,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FF00-FFEF,U+1F200-1F2FF,U+20000-2FA1F}";
 
 const BASE_STYLES = [
 	"html{overflow-y:hidden;overflow-x:auto}",

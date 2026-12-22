@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import {
 	clearMailboxesCache,
 	fetchMailboxOptions,
+	localMailboxOptions,
 	getCachedSemanticSearchAvailable,
 	MAILBOXES_CHANGED_EVENT,
 	isIdentityMailbox,
@@ -93,32 +94,48 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 		let cancelled = false;
 		const sessionToken = getClientSessionKey();
 
-		fetchMailboxOptions()
-			.then((items) => {
-				if (cancelled || sessionToken !== getClientSessionKey()) return;
-				setMailboxes(items);
-				setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
-				publishStartupStats({ mailboxes: items.length });
+		function show(items: MailboxOption[]) {
+			if (cancelled || sessionToken !== getClientSessionKey()) return;
+			setMailboxes(items);
+			setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
+			publishStartupStats({ mailboxes: items.length });
 
-				const storedId = localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY);
-				if (storedId) {
-					const found = items.find((mb) => mb.id === storedId);
-					if (found) {
-						setSelectedMailboxState(found);
-						return;
-					}
+			const storedId = localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY);
+			if (storedId) {
+				const found = items.find((mb) => mb.id === storedId);
+				if (found) {
+					setSelectedMailboxState(found);
+					return;
 				}
+			}
 
-				const primary = items.find((mb) => mb.isPrimary) ?? items[0] ?? null;
-				if (primary) {
-					setSelectedMailboxState(primary);
-					localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, primary.id);
+			const primary = items.find((mb) => mb.isPrimary) ?? items[0] ?? null;
+			// The server's list after the local copy's: a chosen mailbox that is gone gives way, even to none.
+			setSelectedMailboxState(primary);
+			if (primary) localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, primary.id);
+		}
+		const loaded = () => {
+			if (!cancelled && sessionToken === getClientSessionKey()) setIsLoading(false);
+		};
+		const ask = () =>
+			fetchMailboxOptions()
+				.then(show)
+				.catch(() => {})
+				.finally(loaded);
+
+		// With mail kept in this browser, the list of the last visit is shown first; the server's then replaces it.
+		const local = localMailboxOptions();
+		if (local) {
+			void local.then((items) => {
+				if (items) {
+					show(items);
+					loaded();
 				}
-			})
-			.catch(() => {})
-			.finally(() => {
-				if (!cancelled && sessionToken === getClientSessionKey()) setIsLoading(false);
+				return ask();
 			});
+		} else {
+			void ask();
+		}
 
 		return () => {
 			cancelled = true;

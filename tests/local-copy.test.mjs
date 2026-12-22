@@ -1,0 +1,613 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { IDBFactory } from "fake-indexeddb";
+import { bundleModules } from "./support/modules-bundle.mjs";
+
+// The browser half reads `window`, `localStorage` and `indexedDB` as a page would; each test starts with empty ones.
+const stored = new Map();
+globalThis.localStorage = {
+	getItem: (key) => stored.get(key) ?? null,
+	setItem: (key, value) => stored.set(key, String(value)),
+	removeItem: (key) => stored.delete(key),
+};
+globalThis.window = new EventTarget();
+globalThis.location = { pathname: "/inbox" };
+globalThis.indexedDB = new IDBFactory();
+const fetched = [];
+let answers = new Map();
+globalThis.fetch = async (url) => {
+	fetched.push(String(url));
+	const body = answers.get(String(url));
+	return new Response(JSON.stringify(body ?? { error: "not found" }), {
+		status: body ? 200 : 404,
+		headers: { "Content-Type": "application/json" },
+	});
+};
+
+const {
+	LOCAL_COPY_DB,
+	LOCAL_COPY_DB_VERSION,
+	LOCAL_COPY_GLOBAL,
+	LOCAL_COPY_KEPT_KEY,
+	LOCAL_COPY_MAX_AGE_MS,
+	LOCAL_COPY_MAX_COUNTS,
+	LOCAL_COPY_MAX_LISTS,
+	LOCAL_COPY_SETTING_KEY,
+	LOCAL_COPY_STORE,
+	isUsableRecord,
+	localCopyKey,
+	localCopyKind,
+	localCopyScript,
+	nextLocalCopyRecords,
+	LOCAL_COPY_BUILD,
+	forgetLocalAnswers,
+	isLocalCopyOn,
+	localCopySettled,
+	saveLocalAnswer,
+	dropLocalAnswers,
+	rewriteLocalAnswers,
+	setLocalCopy,
+	startedFromLocalCopy,
+	takeLocalAnswer,
+	wipeLocalCopy,
+	fetchMessageList,
+	fetchMessageCounts,
+	isLocalAnswer,
+	markMessagesReadInCaches,
+	clearMessageClientState,
+	localAuthMe,
+	fetchAuthMe,
+} = await bundleModules(
+	"kite-local-copy-",
+	[
+		[
+			"LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION, LOCAL_COPY_GLOBAL, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_MAX_COUNTS, LOCAL_COPY_MAX_LISTS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_STORE, isUsableRecord, localCopyKey, localCopyKind, localCopyScript, nextLocalCopyRecords",
+			"src/lib/local-copy/local-copy-utils.ts",
+		],
+		[
+			"LOCAL_COPY_BUILD, forgetLocalAnswers, isLocalCopyOn, localCopySettled, saveLocalAnswer, dropLocalAnswers, rewriteLocalAnswers, setLocalCopy, startedFromLocalCopy, takeLocalAnswer, wipeLocalCopy",
+			"src/lib/local-copy/local-copy.ts",
+		],
+		[
+			"fetchMessageList, fetchMessageCounts, isLocalAnswer, markMessagesReadInCaches, clearMessageClientState",
+			"src/hooks/utils.ts",
+		],
+		["localAuthMe, fetchAuthMe", "src/lib/auth/me-client.ts"],
+	],
+	{ sourcemap: false },
+);
+
+const SESSION = "/api/auth/me";
+const MAILBOXES = "/api/mailboxes";
+const INBOX = "/api/messages?timeZone=UTC&direction=inbound&status=received&mailboxId=mb_1&limit=25&group=thread";
+const COUNTS = "/api/messages/counts?mailboxId=mb_1";
+const SESSION_KEY = "kite-session-user";
+
+/** A new, empty browser: nothing stored, nothing in IndexedDB, nothing read at the start. */
+async function freshBrowser({ user = "user_a", on = true, page = "/inbox" } = {}) {
+	await localCopySettled();
+	stored.clear();
+	globalThis.indexedDB = new IDBFactory();
+	globalThis.location = { pathname: page };
+	forgetLocalAnswers();
+	clearMessageClientState();
+	fetched.length = 0;
+	answers = new Map();
+	if (user) stored.set(SESSION_KEY, user);
+	if (on && user) stored.set(LOCAL_COPY_SETTING_KEY, user);
+}
+
+/** Every row in the store, or null when the database does not exist. */
+async function rows() {
+	const names = (await indexedDB.databases()).map((db) => db.name);
+	if (!names.includes(LOCAL_COPY_DB)) return null;
+	return new Promise((resolve, reject) => {
+		const open = indexedDB.open(LOCAL_COPY_DB);
+		open.onerror = () => reject(open.error);
+		open.onsuccess = () => {
+			const db = open.result;
+			if (!db.objectStoreNames.contains(LOCAL_COPY_STORE)) {
+				db.close();
+				resolve([]);
+				return;
+			}
+			const all = db.transaction(LOCAL_COPY_STORE).objectStore(LOCAL_COPY_STORE).getAll();
+			all.onsuccess = () => {
+				db.close();
+				resolve(all.result);
+			};
+		};
+	});
+}
+
+/** A page load: runs the inline script as the browser would and returns what it left on `window`. */
+function startPage(build = LOCAL_COPY_BUILD) {
+	window[LOCAL_COPY_GLOBAL] = undefined;
+	new Function(localCopyScript(build))();
+	return window[LOCAL_COPY_GLOBAL] ?? null;
+}
+
+const list = (ids, read = false) => ({
+	messages: ids.map((id) => ({ id, read, direction: "inbound", subject: `Subject ${id}` })),
+	total: ids.length,
+});
+const counts = (unread) => ({
+	counts: {
+		folders: { inbox: { total: 9, unread } },
+		customFolders: {},
+		mailboxes: [{ mailboxId: "mb_1", total: 9, unread, inbox: 9 }],
+	},
+});
+
+test("only the session, the mailboxes and what a start may remember are ever kept", () => {
+	assert.equal(localCopyKind(SESSION), "session");
+	assert.equal(localCopyKind(MAILBOXES), "mailboxes");
+	assert.equal(localCopyKind(INBOX), "list");
+	assert.equal(localCopyKind(COUNTS), "counts");
+	// Never a search, a later page, a list by meaning, a message or its conversation.
+	for (const url of [
+		`${INBOX}&q=invoice`,
+		`${INBOX}&offset=25`,
+		`${INBOX}&cursor=abc`,
+		`${INBOX}&semantic=0`,
+		"/api/messages/msg_1",
+		"/api/messages/msg_1/thread?detail=1",
+		"/api/messages/navigation?id=msg_1",
+		"/api/agent/suggestions",
+		"https://example.com/api/mailboxes",
+	])
+		assert.equal(localCopyKind(url), null, url);
+});
+
+test("a row is usable only for its own user, the build that wrote it and for a week", () => {
+	const now = 1_800_000_000_000;
+	const row = { key: localCopyKey("user_a", INBOX), user: "user_a", url: INBOX, build: "b1", at: now - 1000, body: {} };
+	assert.equal(isUsableRecord(row, "user_a", "b1", now), true);
+	assert.equal(isUsableRecord(row, "user_b", "b1", now), false);
+	assert.equal(isUsableRecord(row, "user_a", "b2", now), false);
+	assert.equal(isUsableRecord({ ...row, at: now - LOCAL_COPY_MAX_AGE_MS - 1 }, "user_a", "b1", now), false);
+	assert.equal(isUsableRecord({ ...row, at: now + 3_600_000 }, "user_a", "b1", now), false);
+	// A row filed under another user's key, or one for an address that is never kept.
+	assert.equal(isUsableRecord({ ...row, key: localCopyKey("user_b", INBOX) }, "user_a", "b1", now), false);
+	assert.equal(
+		isUsableRecord({ ...row, url: `${INBOX}&q=x`, key: localCopyKey("user_a", `${INBOX}&q=x`) }, "user_a", "b1", now),
+		false,
+	);
+	assert.equal(isUsableRecord(null, "user_a", "b1", now), false);
+});
+
+test("changes are applied in order, foreign rows are not carried over and the oldest lists and counts are evicted", () => {
+	const now = 1_800_000_000_000;
+	const row = (user, url, at, body = {}) => ({ key: localCopyKey(user, url), user, url, build: "b1", at, body });
+	const kept = nextLocalCopyRecords(
+		[row("user_b", INBOX, now), row("user_a", SESSION, now - 5), row("user_a", COUNTS, now - 5, counts(4))],
+		[
+			{ type: "put", url: INBOX, body: list(["m1"]) },
+			{ type: "put", url: `${INBOX}&q=secret`, body: list(["m9"]) },
+			{ type: "rewrite", kind: "counts", rewrite: () => counts(3) },
+		],
+		"user_a",
+		"b1",
+		now,
+	);
+	assert.deepEqual(kept.map((r) => r.url).sort(), [COUNTS, INBOX, SESSION].sort());
+	assert.ok(kept.every((r) => r.user === "user_a" && r.key === localCopyKey("user_a", r.url)));
+	assert.equal(kept.find((r) => r.url === COUNTS).body.counts.folders.inbox.unread, 3);
+
+	assert.deepEqual(
+		nextLocalCopyRecords(kept, [{ type: "drop", kinds: ["list", "counts"] }], "user_a", "b1", now).map((r) => r.url),
+		[SESSION],
+	);
+
+	const many = [];
+	for (let i = 0; i < LOCAL_COPY_MAX_LISTS + 3; i++) many.push(row("user_a", `${INBOX}&folderId=f${i}`, now - i));
+	for (let i = 0; i < LOCAL_COPY_MAX_COUNTS + 2; i++)
+		many.push(row("user_a", `/api/messages/counts?mailboxId=mb_${i}`, now - i));
+	const within = nextLocalCopyRecords(many, [], "user_a", "b1", now);
+	assert.equal(within.filter((r) => localCopyKind(r.url) === "list").length, LOCAL_COPY_MAX_LISTS);
+	assert.equal(within.filter((r) => localCopyKind(r.url) === "counts").length, LOCAL_COPY_MAX_COUNTS);
+	// The newest stay.
+	assert.ok(within.some((r) => r.url === `${INBOX}&folderId=f0`));
+	assert.ok(!within.some((r) => r.url === `${INBOX}&folderId=f${LOCAL_COPY_MAX_LISTS + 2}`));
+});
+
+test("off by default: nothing opens or writes IndexedDB, and the start reads nothing", async () => {
+	await freshBrowser({ on: false });
+	assert.equal(isLocalCopyOn(), false);
+	assert.equal(startPage(), null);
+	assert.equal(takeLocalAnswer(INBOX), null);
+	saveLocalAnswer(SESSION, { user: { id: "user_a" } });
+	saveLocalAnswer(INBOX, list(["m1"]));
+	dropLocalAnswers(["list"]);
+	answers.set(INBOX, list(["m1"]));
+	await fetchMessageList(new URLSearchParams(INBOX.split("?")[1]));
+	await wipeLocalCopy();
+	await localCopySettled();
+	assert.deepEqual(await indexedDB.databases(), []);
+	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
+});
+
+test("on: answers are kept under the user's key and the next start hands each out once", async () => {
+	await freshBrowser();
+	assert.equal(isLocalCopyOn(), true);
+	saveLocalAnswer(SESSION, { user: { id: "user_a", name: "Ada" } });
+	saveLocalAnswer(INBOX, list(["m1", "m2"]));
+	saveLocalAnswer(COUNTS, counts(2));
+	saveLocalAnswer(`${INBOX}&q=secret`, list(["m9"]));
+	await localCopySettled();
+	const kept = await rows();
+	assert.deepEqual(kept.map((r) => r.url).sort(), [COUNTS, INBOX, SESSION].sort());
+	assert.ok(kept.every((r) => r.key === `user_a\n${r.url}` && r.build === LOCAL_COPY_BUILD));
+	assert.equal(stored.get(LOCAL_COPY_KEPT_KEY), "1");
+
+	const handle = startPage();
+	assert.equal(handle.user, "user_a");
+	assert.deepEqual(Object.keys(await handle.answers).sort(), [COUNTS, INBOX, SESSION].sort());
+	assert.deepEqual(await takeLocalAnswer(INBOX), list(["m1", "m2"]));
+	// Once: whoever showed it asks the server next.
+	assert.equal(takeLocalAnswer(INBOX), null);
+	// An address the copy has nothing for, and one it never keeps.
+	assert.equal(await takeLocalAnswer(MAILBOXES), null);
+	assert.equal(takeLocalAnswer("/api/messages/msg_1"), null);
+});
+
+test("the start reads nothing of another user, another build, an old copy, or on a page that is no mail view", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+
+	// Another build of the app.
+	assert.deepEqual(await startPage("another build").answers, {});
+	// Another user signed in here (their setting is off, so nothing is read at all).
+	stored.set(SESSION_KEY, "user_b");
+	assert.equal(startPage(), null);
+	// ... and even with their own setting on, the first user's rows are not theirs.
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	assert.deepEqual(await startPage().answers, {});
+	stored.set(SESSION_KEY, "user_a");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_a");
+
+	// Not a mail view.
+	for (const page of ["/login", "/", "/settings/inbox", "/calendar", "/d/token"]) {
+		globalThis.location = { pathname: page };
+		assert.equal(startPage(), null, page);
+	}
+	globalThis.location = { pathname: "/folders/f1/msg_2" };
+	assert.deepEqual(Object.keys(await startPage().answers), [INBOX]);
+
+	// Signed out.
+	stored.delete(SESSION_KEY);
+	assert.equal(startPage(), null);
+	stored.set(SESSION_KEY, "user_a");
+
+	// A week later.
+	const realNow = Date.now;
+	Date.now = () => realNow() + LOCAL_COPY_MAX_AGE_MS + 60_000;
+	try {
+		assert.deepEqual(await startPage().answers, {});
+	} finally {
+		Date.now = realNow;
+	}
+});
+
+test("without IndexedDB, or with a newer database version, the start and every write fall back silently", async () => {
+	await freshBrowser();
+	const real = globalThis.indexedDB;
+	// A private window that has no IndexedDB at all.
+	delete globalThis.indexedDB;
+	try {
+		assert.equal(await startPage().answers, null);
+		saveLocalAnswer(INBOX, list(["m1"]));
+		await localCopySettled();
+		await wipeLocalCopy();
+	} finally {
+		globalThis.indexedDB = real;
+	}
+	// One that refuses to open.
+	globalThis.indexedDB = {
+		open() {
+			throw new DOMException("denied", "SecurityError");
+		},
+		deleteDatabase() {
+			throw new DOMException("denied", "SecurityError");
+		},
+	};
+	try {
+		assert.equal(await startPage().answers, null);
+		saveLocalAnswer(INBOX, list(["m1"]));
+		await localCopySettled();
+		await wipeLocalCopy();
+	} finally {
+		globalThis.indexedDB = real;
+	}
+
+	// A database written by newer code (a rollback, an old tab): unreadable here, and removed by the next write.
+	await new Promise((resolve, reject) => {
+		const open = indexedDB.open(LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION + 1);
+		open.onupgradeneeded = () => open.result.createObjectStore("something-newer");
+		open.onerror = () => reject(open.error);
+		open.onsuccess = () => {
+			open.result.close();
+			resolve();
+		};
+	});
+	assert.equal(await startPage().answers, null);
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	assert.equal(await rows(), null);
+	// The write after that starts a new copy.
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => r.url),
+		[INBOX],
+	);
+});
+
+test("a copy that cannot be written (no room) is removed whole", async () => {
+	await freshBrowser();
+	saveLocalAnswer(SESSION, { user: { id: "user_a" } });
+	await localCopySettled();
+	assert.equal((await rows()).length, 1);
+
+	const { IDBObjectStore } = await import("fake-indexeddb");
+	const put = IDBObjectStore.prototype.put;
+	IDBObjectStore.prototype.put = function () {
+		throw new DOMException("no room", "QuotaExceededError");
+	};
+	try {
+		saveLocalAnswer(INBOX, list(["m1"]));
+		await localCopySettled();
+	} finally {
+		IDBObjectStore.prototype.put = put;
+	}
+	assert.equal(await rows(), null);
+	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
+});
+
+test("turning the setting off wipes at once, and a write that was waiting writes nothing", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	assert.equal((await rows()).length, 1);
+	const handle = startPage();
+	await handle.answers;
+
+	saveLocalAnswer(COUNTS, counts(1));
+	setLocalCopy(false);
+	await localCopySettled();
+	assert.equal(isLocalCopyOn(), false);
+	assert.equal(await rows(), null);
+	assert.equal(stored.has(LOCAL_COPY_SETTING_KEY), false);
+	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
+	// What the start read is gone from memory too.
+	assert.equal(takeLocalAnswer(INBOX), null);
+
+	// On again: an empty copy, for this user.
+	setLocalCopy(true);
+	assert.equal(stored.get(LOCAL_COPY_SETTING_KEY), "user_a");
+	saveLocalAnswer(INBOX, list(["m2"]));
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => r.body.messages[0].id),
+		["m2"],
+	);
+});
+
+test("another tab turned the setting off or signed out: a write here writes nothing", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["m1"]));
+	// The other tab removes the setting before this tab's write runs.
+	stored.delete(LOCAL_COPY_SETTING_KEY);
+	await localCopySettled();
+	assert.deepEqual(await indexedDB.databases(), []);
+
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_a");
+	saveLocalAnswer(INBOX, list(["m1"]));
+	stored.delete(SESSION_KEY);
+	await localCopySettled();
+	assert.deepEqual(await indexedDB.databases(), []);
+});
+
+test("sign-out and an account switch leave IndexedDB empty, and the next user never reads the previous user's mail", async () => {
+	await freshBrowser();
+	saveLocalAnswer(SESSION, { user: { id: "user_a" } });
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+
+	// Sign-out: the session key goes first (clearClientSessionKey), then the account's state is reset (providers.tsx).
+	stored.delete(SESSION_KEY);
+	await wipeLocalCopy();
+	assert.equal(await rows(), null);
+	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
+
+	// Signed in again and kept again; then another user signs in over it.
+	stored.set(SESSION_KEY, "user_a");
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	assert.equal((await rows()).length, 1);
+	stored.set(SESSION_KEY, "user_b");
+	await wipeLocalCopy();
+	assert.equal(await rows(), null);
+	// The first user's setting names them alone: it is not on for the second.
+	assert.equal(isLocalCopyOn(), false);
+	saveLocalAnswer(INBOX, list(["b1"]));
+	await localCopySettled();
+	assert.deepEqual(await indexedDB.databases(), []);
+
+	// Had the wipe been cut short, the second user turning the setting on still starts from nothing of the first's.
+	stored.set(SESSION_KEY, "user_a");
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	stored.set(SESSION_KEY, "user_b");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	assert.deepEqual(await startPage().answers, {});
+	saveLocalAnswer(COUNTS, counts(1));
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => [r.user, r.url]),
+		[["user_b", COUNTS]],
+	);
+});
+
+test("a wipe a navigation cut short is finished when the next page loads", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	// The session ended and the page left for sign-in before the delete ran.
+	stored.delete(SESSION_KEY);
+	assert.equal((await rows()).length, 1);
+	const next = await bundleModules(
+		"kite-local-copy-next-",
+		[["localCopySettled", "src/lib/local-copy/local-copy.ts"]],
+		{ sourcemap: false },
+	);
+	await next.localCopySettled();
+	assert.equal(await rows(), null);
+	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
+});
+
+test("a list from the copy is shown first, the next request reaches the server, and its answer is kept", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["old1", "old2"]));
+	saveLocalAnswer(COUNTS, counts(5));
+	await localCopySettled();
+	startPage();
+	const params = new URLSearchParams(INBOX.split("?")[1]);
+	answers.set(INBOX, list(["new1"]));
+	answers.set(COUNTS, counts(1));
+
+	const first = await fetchMessageList(params);
+	assert.deepEqual(
+		first.messages.map((m) => m.id),
+		["old1", "old2"],
+	);
+	assert.equal(isLocalAnswer(first), true);
+	assert.deepEqual(fetched, []);
+	// The hook asks again at once, without force: this time the server answers, and that is what later callers get.
+	const second = await fetchMessageList(params);
+	assert.deepEqual(
+		second.messages.map((m) => m.id),
+		["new1"],
+	);
+	assert.equal(isLocalAnswer(second), false);
+	assert.deepEqual(fetched, [INBOX]);
+	assert.equal(await fetchMessageList(params), second);
+
+	const keptCounts = await fetchMessageCounts("mb_1");
+	assert.equal(keptCounts.folders.inbox.unread, 5);
+	assert.equal(isLocalAnswer(keptCounts), true);
+	const serverCounts = await fetchMessageCounts("mb_1");
+	assert.equal(serverCounts.folders.inbox.unread, 1);
+	assert.equal(isLocalAnswer(serverCounts), false);
+
+	await localCopySettled();
+	const kept = Object.fromEntries((await rows()).map((r) => [r.url, r.body]));
+	assert.deepEqual(
+		kept[INBOX].messages.map((m) => m.id),
+		["new1"],
+	);
+	assert.equal(kept[COUNTS].counts.folders.inbox.unread, 1);
+});
+
+test("a failed list request is never kept, and a search is never kept", async () => {
+	await freshBrowser();
+	await fetchMessageList(new URLSearchParams(INBOX.split("?")[1]));
+	answers.set(`${INBOX}&q=secret`, list(["m9"]));
+	await fetchMessageList(new URLSearchParams(`${INBOX.split("?")[1]}&q=secret`));
+	await localCopySettled();
+	assert.equal(await rows(), null);
+});
+
+test("a read mark and a counts change reach the copy; any other change to mail drops its lists and counts", async () => {
+	await freshBrowser();
+	const params = new URLSearchParams(INBOX.split("?")[1]);
+	answers.set(INBOX, list(["m1", "m2"]));
+	answers.set(COUNTS, counts(2));
+	await fetchMessageList(params);
+	await fetchMessageCounts("mb_1");
+	saveLocalAnswer(SESSION, { user: { id: "user_a" } });
+
+	markMessagesReadInCaches(["m1"], true);
+	window.dispatchEvent(
+		new CustomEvent("kite:message-counts-delta", {
+			detail: { inboxUnreadDelta: -1, mailboxInboxUnreadDeltas: { mb_1: -1 } },
+		}),
+	);
+	await localCopySettled();
+	let kept = Object.fromEntries((await rows()).map((r) => [r.url, r.body]));
+	assert.deepEqual(
+		kept[INBOX].messages.map((m) => [m.id, m.read]),
+		[
+			["m1", true],
+			["m2", false],
+		],
+	);
+	assert.equal(kept[COUNTS].counts.folders.inbox.unread, 1);
+	assert.equal(kept[COUNTS].counts.mailboxes[0].unread, 1);
+
+	// A star only moves the counts.
+	window.dispatchEvent(new Event("kite:message-counts-changed"));
+	await localCopySettled();
+	assert.deepEqual((await rows()).map((r) => r.url).sort(), [INBOX, SESSION].sort());
+
+	// Anything else (a move, a delete, new mail): no list from before it stays.
+	window.dispatchEvent(new Event("kite:messages-changed"));
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => r.url),
+		[SESSION],
+	);
+});
+
+test("a change to mail also ends the hand-out of what the start read", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	await startPage().answers;
+	window.dispatchEvent(new Event("kite:messages-changed"));
+	assert.equal(takeLocalAnswer(INBOX), null);
+});
+
+test("the session starts from the copy only for its own user; the server's answer is kept, and no session wipes", async () => {
+	await freshBrowser();
+	const session = { user: { id: "user_a", name: "Ada" }, modules: [] };
+	assert.equal(localAuthMe(), null);
+	assert.equal(startedFromLocalCopy(), false);
+
+	answers.set(SESSION, session);
+	assert.deepEqual(await fetchAuthMe(), session);
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	assert.deepEqual((await rows()).map((r) => r.url).sort(), [INBOX, SESSION].sort());
+
+	// A row that names another user than the one signed in is not a session to start from.
+	startPage();
+	stored.set(SESSION_KEY, "user_b");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	assert.equal(localAuthMe(), null);
+	stored.set(SESSION_KEY, "user_a");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_a");
+
+	startPage();
+	assert.deepEqual(await localAuthMe(), session);
+	assert.equal(startedFromLocalCopy(), true);
+
+	// The server knows no session any more: the copy goes.
+	answers.delete(SESSION);
+	globalThis.fetch = async () => new Response("{}", { status: 401 });
+	assert.equal(await fetchAuthMe(), null);
+	await localCopySettled();
+	assert.equal(await rows(), null);
+});
+
+test("a session of another user than this browser believes is signed in ends the copy", async () => {
+	await freshBrowser();
+	saveLocalAnswer(INBOX, list(["m1"]));
+	await localCopySettled();
+	globalThis.fetch = async () =>
+		new Response(JSON.stringify({ user: { id: "user_b" } }), { headers: { "Content-Type": "application/json" } });
+	await fetchAuthMe();
+	await localCopySettled();
+	assert.equal(await rows(), null);
+});

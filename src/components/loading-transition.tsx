@@ -19,6 +19,7 @@ import type { LoadingTransitionProps } from "./loading-transition-types";
 import { LoadingRecovery } from "./loading-recovery";
 import { StartupSteps } from "./startup-steps";
 import { useStartupSteps, useVisibleStartupTime } from "./use-startup-steps";
+import { startedFromLocalCopy } from "@/lib/local-copy/local-copy";
 
 const MINIMUM_LOADING_TIME = 600;
 const COMPLETION_TIME = 220;
@@ -152,7 +153,11 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 		setPendingLoads(loadingIds.current.size);
 	}, []);
 	const loadingContext = useMemo(() => ({ reportLoading }), [reportLoading]);
-	const canComplete = ready && pageMounted && (dataWaitExpired || (pendingLoads === 0 && fetchingQueries === 0));
+	// A page drawn from mail kept in this browser is shown as soon as it is drawn: the requests that refresh it
+	// run behind it, and the screen does not stay for its minimum time.
+	const fromLocalCopy = ready && startedFromLocalCopy();
+	const canComplete =
+		ready && pageMounted && (dataWaitExpired || (pendingLoads === 0 && (fromLocalCopy || fetchingQueries === 0)));
 	const overlayVisible = loaderVisible || failure != null;
 
 	// The boot watchdog (asset-recovery-utils.ts) leaves a startup screen that React runs alone. A layout effect
@@ -196,7 +201,9 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 
 	useEffect(() => {
 		if (!canComplete) return;
-		const remaining = showInitialLoader ? Math.max(0, MINIMUM_LOADING_TIME - (Date.now() - startedAt)) : 0;
+		const remaining =
+			showInitialLoader && !fromLocalCopy ? Math.max(0, MINIMUM_LOADING_TIME - (Date.now() - startedAt)) : 0;
+		const completion = fromLocalCopy ? 0 : COMPLETION_TIME;
 		const completeTimer = window.setTimeout(() => {
 			setProgress(100);
 			setVisibleMs(readVisibleMs());
@@ -209,23 +216,20 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 			}
 			setInitialLoadComplete(true);
 			markBootPhase("complete");
-		}, remaining + COMPLETION_TIME);
+		}, remaining + completion);
 		// After a reload to a new version the screen showed the kite's return (reload-return-scene.tsx): the app is
 		// up, so its marker is cleared and the scene stops once the screen has faded, not before.
 		const returnTimer = isReloadReturnActive()
-			? window.setTimeout(endReloadReturn, remaining + COMPLETION_TIME + OVERLAY_FADE_TIME)
+			? window.setTimeout(endReloadReturn, remaining + completion + OVERLAY_FADE_TIME)
 			: null;
-		const unmountTimer = window.setTimeout(
-			() => setProgressMounted(false),
-			remaining + COMPLETION_TIME + OVERLAY_FADE_TIME,
-		);
+		const unmountTimer = window.setTimeout(() => setProgressMounted(false), remaining + completion + OVERLAY_FADE_TIME);
 		return () => {
 			window.clearTimeout(completeTimer);
 			window.clearTimeout(revealTimer);
 			window.clearTimeout(unmountTimer);
 			if (returnTimer !== null) window.clearTimeout(returnTimer);
 		};
-	}, [canComplete, showInitialLoader, startedAt, readVisibleMs]);
+	}, [canComplete, fromLocalCopy, showInitialLoader, startedAt, readVisibleMs]);
 
 	const showTopLoadingBar = initialLoadComplete && failure == null && (!ready || pendingLoads > 0);
 

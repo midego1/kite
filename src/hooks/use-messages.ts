@@ -7,6 +7,7 @@ import {
 	getCachedMessageList,
 	getMessageListFetchedAt,
 	getMessageQueryParams,
+	isLocalAnswer,
 } from "./utils";
 
 const REFRESH_DEBOUNCE_MS = 150;
@@ -60,7 +61,14 @@ export function useMessages(
 			try {
 				const params = getMessageQueryParams(folder, mailboxId, filters, folderId);
 				const data = await fetchMessageList(params, force);
-				if (!cancelled && currentRequest === requestNumber) apply(data);
+				if (!cancelled && currentRequest === requestNumber) {
+					apply(data);
+					// Rows from the local copy are on screen: the server is asked at once and its answer replaces them.
+					if (isLocalAnswer(data)) {
+						setIsLoading(false);
+						void loadMessages();
+					}
+				}
 			} finally {
 				if (!cancelled && currentRequest === requestNumber) setIsLoading(false);
 			}

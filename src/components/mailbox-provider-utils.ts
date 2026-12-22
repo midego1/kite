@@ -2,6 +2,8 @@ import { authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { MailboxOption } from "./mailbox-provider";
 import { clearStoredState } from "@/hooks/use-stored-state";
 import { MAILING_LIST_NOTICE_STORAGE_KEY } from "@/components/messages/mailing-list-notice-utils";
+import { saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
+import { START_MAILBOXES_URL } from "@/lib/start/start-request-utils";
 
 let mailboxesCache: MailboxOption[] | null = null;
 let mailboxesCacheSessionToken: string | null = null;
@@ -55,6 +57,45 @@ export function clearMailboxClientState() {
 	}
 }
 
+type MailboxesAnswer = { mailboxes?: MailboxOption[]; semanticSearchAvailable?: boolean };
+
+/** The fields of `/api/mailboxes` the app keeps of each mailbox. */
+function toMailboxOptions(data: MailboxesAnswer): MailboxOption[] {
+	return (Array.isArray(data.mailboxes) ? data.mailboxes : []).map((m) => ({
+		id: m.id,
+		domainId: m.domainId,
+		localPart: m.localPart,
+		hostname: m.hostname,
+		displayName: m.displayName,
+		signature: m.signature,
+		autoReplyEnabled: m.autoReplyEnabled,
+		autoReplySubject: m.autoReplySubject,
+		autoReplyBody: m.autoReplyBody,
+		hasAvatar: m.hasAvatar,
+		type: m.type,
+		permission: m.permission,
+		isPrimary: m.isPrimary,
+		senderAddresses: m.senderAddresses,
+		externalIdentities: m.externalIdentities,
+		screener: m.screener,
+		aiDisabled: m.aiDisabled === true,
+	}));
+}
+
+/**
+ * The mailbox list as the local copy holds it (local-copy.ts), for a page that starts from the copy; a plain null
+ * without one. The caller shows it and then asks the server with `fetchMailboxOptions`, whose answer replaces it.
+ */
+export function localMailboxOptions(): Promise<MailboxOption[] | null> | null {
+	const local = takeLocalAnswer<MailboxesAnswer>(START_MAILBOXES_URL);
+	if (!local) return null;
+	return local.then((data) => {
+		if (!data || !Array.isArray(data.mailboxes)) return null;
+		semanticSearchAvailableCache = data.semanticSearchAvailable !== false;
+		return toMailboxOptions(data);
+	});
+}
+
 export async function fetchMailboxOptions(force = false): Promise<MailboxOption[]> {
 	const sessionToken = getClientSessionKey();
 	if (!force && mailboxesCache && mailboxesCacheSessionToken === sessionToken) return mailboxesCache;
@@ -62,32 +103,19 @@ export async function fetchMailboxOptions(force = false): Promise<MailboxOption[
 
 	const requestGeneration = cacheGeneration;
 	mailboxesRequestSessionToken = sessionToken;
-	mailboxesRequest = authFetch("/api/mailboxes")
+	mailboxesRequest = authFetch(START_MAILBOXES_URL)
 		.then((res) => res.json())
 		.then((data) => {
 			semanticSearchAvailableCache = (data as { semanticSearchAvailable?: boolean }).semanticSearchAvailable !== false;
-			const items = ((data as { mailboxes?: MailboxOption[] }).mailboxes ?? []).map((m) => ({
-				id: m.id,
-				domainId: m.domainId,
-				localPart: m.localPart,
-				hostname: m.hostname,
-				displayName: m.displayName,
-				signature: m.signature,
-				autoReplyEnabled: m.autoReplyEnabled,
-				autoReplySubject: m.autoReplySubject,
-				autoReplyBody: m.autoReplyBody,
-				hasAvatar: m.hasAvatar,
-				type: m.type,
-				permission: m.permission,
-				isPrimary: m.isPrimary,
-				senderAddresses: m.senderAddresses,
-				externalIdentities: m.externalIdentities,
-				screener: m.screener,
-				aiDisabled: m.aiDisabled === true,
-			}));
+			const items = toMailboxOptions(data as MailboxesAnswer);
 			if (requestGeneration === cacheGeneration) {
 				mailboxesCache = items;
 				mailboxesCacheSessionToken = sessionToken;
+				// Only the fields above are kept in the browser, with the mail (when that setting is on).
+				saveLocalAnswer(START_MAILBOXES_URL, {
+					mailboxes: items,
+					semanticSearchAvailable: semanticSearchAvailableCache,
+				} satisfies MailboxesAnswer);
 			}
 			return items;
 		})

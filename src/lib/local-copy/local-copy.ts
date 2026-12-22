@@ -1,0 +1,294 @@
+import { BUILD_TIME, BUILD_VERSION_LABEL } from "@/lib/build-version";
+import {
+	LOCAL_COPY_DB,
+	LOCAL_COPY_DB_VERSION,
+	LOCAL_COPY_GLOBAL,
+	LOCAL_COPY_HAND_OUT_MS,
+	LOCAL_COPY_KEPT_KEY,
+	LOCAL_COPY_SESSION_KEY,
+	LOCAL_COPY_SETTING_KEY,
+	LOCAL_COPY_STORE,
+	localCopyKind,
+	nextLocalCopyRecords,
+	type LocalCopyChange,
+	type LocalCopyHandle,
+	type LocalCopyKind,
+} from "./local-copy-utils";
+
+/**
+ * The browser's half of the local copy (local-copy-utils.ts): hands the answers the inline script read to the code
+ * that asks for those addresses (once each, while the page starts), writes new answers, and wipes.
+ *
+ * Every failure is silent and leaves the app as it is without the copy: no IndexedDB, a private window, a full
+ * disk (the copy is wiped, so it is never half written), a newer database version.
+ */
+
+/** The build an answer is tied to: the code that wrote it is the only code that reads it. */
+export const LOCAL_COPY_BUILD = `${BUILD_VERSION_LABEL} ${BUILD_TIME}`;
+/** Fired in this tab when the setting changed. */
+const SETTING_CHANGED_EVENT = "kite:local-copy-setting";
+/** Writes wait this long, so they are batched into one transaction and stay out of the way of the start. */
+const WRITE_DELAY_MS = 400;
+
+type LocalWindow = Window & { [LOCAL_COPY_GLOBAL]?: LocalCopyHandle | null };
+
+function readItem(key: string): string | null {
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+function removeItem(key: string): void {
+	try {
+		localStorage.removeItem(key);
+	} catch {
+		// Nothing was stored.
+	}
+}
+
+/** The signed-in user when they turned the copy on in this browser, else null. Read every time: another tab may turn it off. */
+function copyOwner(): string | null {
+	if (typeof window === "undefined") return null;
+	const user = readItem(LOCAL_COPY_SESSION_KEY);
+	// "legacy-session" stands for a session from before the id was kept (auth/client.ts): it names no user.
+	return user && user !== "legacy-session" && readItem(LOCAL_COPY_SETTING_KEY) === user ? user : null;
+}
+
+/** Whether mail is kept in this browser for the signed-in user. */
+export function isLocalCopyOn(): boolean {
+	return copyOwner() !== null;
+}
+
+/** For `useSyncExternalStore`: the setting changed here or in another tab. */
+export function subscribeToLocalCopySetting(onChange: () => void): () => void {
+	window.addEventListener("storage", onChange);
+	window.addEventListener(SETTING_CHANGED_EVENT, onChange);
+	return () => {
+		window.removeEventListener("storage", onChange);
+		window.removeEventListener(SETTING_CHANGED_EVENT, onChange);
+	};
+}
+
+/** Turns the copy on for the signed-in user, or off, which wipes it at once. */
+export function setLocalCopy(on: boolean): void {
+	const user = readItem(LOCAL_COPY_SESSION_KEY);
+	if (on && user && user !== "legacy-session") {
+		try {
+			localStorage.setItem(LOCAL_COPY_SETTING_KEY, user);
+		} catch {
+			// Without storage the setting stays off.
+		}
+	} else {
+		// The setting goes first: a write another tab has waiting checks it right before it writes.
+		removeItem(LOCAL_COPY_SETTING_KEY);
+		void wipeLocalCopy();
+	}
+	window.dispatchEvent(new Event(SETTING_CHANGED_EVENT));
+}
+
+// ---- Reading: the answers the inline script found, handed out once each while the page starts.
+
+const taken = new Set<string>();
+let sessionFromCopy = false;
+
+function pending(): LocalCopyHandle | null {
+	if (typeof window === "undefined") return null;
+	const start = (window as LocalWindow)[LOCAL_COPY_GLOBAL];
+	if (!start) return null;
+	if (performance.now() - start.at <= LOCAL_COPY_HAND_OUT_MS && copyOwner() === start.user) return start;
+	forgetLocalAnswers();
+	return null;
+}
+
+/** Drops what the inline script read: the page is running, the mail changed, the account changed or the copy was wiped. */
+export function forgetLocalAnswers(): void {
+	taken.clear();
+	if (typeof window !== "undefined") (window as LocalWindow)[LOCAL_COPY_GLOBAL] = null;
+}
+
+/**
+ * The copy's answer for `url`, or null when it has none; a plain null (no promise) when no copy was read at all, so
+ * a browser without the setting takes exactly the path it always took. An address is answered once: whoever shows
+ * the answer asks the server next, and that request must reach it.
+ */
+export function takeLocalAnswer<T>(url: string): Promise<T | null> | null {
+	const start = pending();
+	if (!start || taken.has(url) || localCopyKind(url) === null) return null;
+	taken.add(url);
+	return start.answers.then(
+		(answers) => {
+			if (!answers || pending() !== start || !(url in answers)) return null;
+			if (localCopyKind(url) === "session") sessionFromCopy = true;
+			return answers[url] as T;
+		},
+		() => null,
+	);
+}
+
+/** Whether this page was started from the copy (its session came from there): the startup screen then steps aside at once. */
+export function startedFromLocalCopy(): boolean {
+	return sessionFromCopy;
+}
+
+// ---- Writing: changes are collected and applied together, one transaction after another.
+
+let changes: LocalCopyChange[] = [];
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
+let queue: Promise<void> = Promise.resolve();
+
+function openDatabase(): Promise<IDBDatabase | null> {
+	return new Promise((resolve) => {
+		try {
+			const open = indexedDB.open(LOCAL_COPY_DB, LOCAL_COPY_DB_VERSION);
+			open.onupgradeneeded = () => {
+				const db = open.result;
+				for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name);
+				db.createObjectStore(LOCAL_COPY_STORE, { keyPath: "key" });
+			};
+			open.onblocked = () => resolve(null);
+			open.onerror = (event) => {
+				event.preventDefault();
+				resolve(null);
+			};
+			open.onsuccess = () => {
+				const db = open.result;
+				// Another tab wipes or upgrades: let it.
+				db.onversionchange = () => db.close();
+				resolve(db);
+			};
+		} catch {
+			resolve(null);
+		}
+	});
+}
+
+function deleteDatabase(): Promise<void> {
+	return new Promise((resolve) => {
+		try {
+			const request = indexedDB.deleteDatabase(LOCAL_COPY_DB);
+			request.onsuccess = () => {
+				removeItem(LOCAL_COPY_KEPT_KEY);
+				resolve();
+			};
+			request.onerror = (event) => {
+				event.preventDefault();
+				resolve();
+			};
+			// A connection another tab still holds delays the delete; it goes through once that tab lets go.
+			request.onblocked = () => resolve();
+		} catch {
+			resolve();
+		}
+	});
+}
+
+/** Applies `batch` in one transaction; false when the copy could not be written (it is then wiped). */
+async function applyChanges(batch: LocalCopyChange[]): Promise<boolean> {
+	if (!copyOwner()) return true;
+	try {
+		localStorage.setItem(LOCAL_COPY_KEPT_KEY, "1");
+	} catch {
+		return true;
+	}
+	const db = await openDatabase();
+	if (!db) return false;
+	return new Promise<boolean>((resolve) => {
+		// Read again now: the setting or the account may have changed while the database opened.
+		const user = copyOwner();
+		if (!user) {
+			db.close();
+			resolve(true);
+			return;
+		}
+		try {
+			const transaction = db.transaction(LOCAL_COPY_STORE, "readwrite");
+			const store = transaction.objectStore(LOCAL_COPY_STORE);
+			const all = store.getAll();
+			all.onsuccess = () => {
+				const rows = nextLocalCopyRecords(all.result as unknown[], batch, user, LOCAL_COPY_BUILD, Date.now());
+				store.clear();
+				for (const row of rows) store.put(row);
+			};
+			transaction.oncomplete = () => {
+				db.close();
+				resolve(true);
+			};
+			const failed = (event: Event) => {
+				event.preventDefault();
+				db.close();
+				resolve(false);
+			};
+			transaction.onabort = failed;
+			transaction.onerror = failed;
+		} catch {
+			db.close();
+			resolve(false);
+		}
+	});
+}
+
+function flush(): void {
+	writeTimer = null;
+	const batch = changes;
+	changes = [];
+	if (batch.length === 0) return;
+	queue = queue
+		.then(() => applyChanges(batch))
+		// A copy that cannot be written (no room, a newer version, a damaged store) is removed, never left half written.
+		.then((written) => (written ? undefined : deleteDatabase()))
+		.catch(() => undefined);
+}
+
+function change(next: LocalCopyChange): void {
+	if (typeof indexedDB === "undefined" || !copyOwner()) return;
+	changes.push(next);
+	writeTimer ??= setTimeout(flush, WRITE_DELAY_MS);
+}
+
+/** Keeps the server's answer for `url`, when the copy is on and `url` is one it keeps. */
+export function saveLocalAnswer(url: string, body: unknown): void {
+	if (localCopyKind(url) !== null) change({ type: "put", url, body });
+}
+
+/** Forgets every kept answer of these kinds (the mail changed: what was kept may no longer be true). */
+export function dropLocalAnswers(kinds: readonly LocalCopyKind[]): void {
+	change({ type: "drop", kinds });
+}
+
+/** Changes every kept answer of a kind the way the tab's own caches were just changed. */
+export function rewriteLocalAnswers(kind: LocalCopyKind, rewrite: (body: unknown) => unknown): void {
+	change({ type: "rewrite", kind, rewrite });
+}
+
+/**
+ * Removes the copy: the setting was turned off, the user signed out, the account changed or the session ended.
+ * A browser that never kept anything does not touch IndexedDB.
+ */
+export function wipeLocalCopy(): Promise<void> {
+	forgetLocalAnswers();
+	changes = [];
+	if (writeTimer !== null) clearTimeout(writeTimer);
+	writeTimer = null;
+	if (typeof window === "undefined" || typeof indexedDB === "undefined") return Promise.resolve();
+	if (readItem(LOCAL_COPY_KEPT_KEY) === null && readItem(LOCAL_COPY_SETTING_KEY) === null) return Promise.resolve();
+	queue = queue.then(deleteDatabase).catch(() => undefined);
+	return queue;
+}
+
+/** @public Exercised by the unit tests: resolves once every change asked for so far is written. */
+export function localCopySettled(): Promise<void> {
+	if (writeTimer !== null) {
+		clearTimeout(writeTimer);
+		flush();
+	}
+	return queue;
+}
+
+if (typeof window !== "undefined") {
+	// What was read shows mail as it was when the page loaded; after any change every address is fetched.
+	window.addEventListener?.("kite:messages-changed", forgetLocalAnswers);
+	// A wipe a navigation cut short (the sign-in page after an ended session) is finished by the next page.
+	if (readItem(LOCAL_COPY_KEPT_KEY) !== null && !copyOwner()) void wipeLocalCopy();
+}

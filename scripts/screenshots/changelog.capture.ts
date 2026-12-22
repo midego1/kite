@@ -1891,6 +1891,31 @@ const SHOTS: Shot[] = [
 			},
 		}),
 	),
+	...(
+		[
+			["2026-12-22-japanese-interface-light", "light", undefined],
+			["2026-12-22-japanese-interface-classic", "light", "classic"],
+			["2026-12-22-japanese-interface-dark", "dark", undefined],
+		] as const
+	).map(
+		([name, theme, style]): Shot => ({
+			name,
+			theme,
+			style,
+			viewport: { width: 1280, height: 860 },
+			open: async (page) => {
+				await seedDemoData();
+				await page.addInitScript(() => {
+					localStorage.setItem("kite-layout-sync", "off");
+					localStorage.setItem("kite-interface-language", "ja");
+				});
+				await page.goto("/inbox");
+				await expect(page.locator("#kite-sidebar-panel")).toBeVisible();
+				await expect(page.locator("[data-message-row]").first()).toBeVisible();
+				return page;
+			},
+		}),
+	),
 	{
 		// Money Watch's Payments tab: invented receipts, an invoice and a refund with month totals per currency. Before the
 		// No AI shot, which turns AI off for the mailbox these are delivered to.

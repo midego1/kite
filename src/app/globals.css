@@ -47,9 +47,17 @@
 }
 
 /* The bundled fonts cover Latin only, so Japanese text falls back to a named system font
-   instead of whatever system-ui happens to pick on each platform. */
+   instead of whatever system-ui happens to pick on each platform. The unicode-range keeps
+   the named fonts to Japanese characters, so other languages keep their own glyph forms. */
+@font-face {
+	font-family: "Kite Japanese";
+	src:
+		local("Hiragino Kaku Gothic ProN"), local("Hiragino Sans"), local("Yu Gothic UI"), local("Yu Gothic"),
+		local("Noto Sans JP");
+	unicode-range: U+3000-30FF, U+31F0-31FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
 :root {
-	--font-japanese: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Noto Sans JP";
+	--font-japanese: "Kite Japanese";
 }
 
 /* The next/font variables live on <html>, so --font-ui must be declared there too to resolve. */

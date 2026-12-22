@@ -20,12 +20,12 @@ These are names, written in Latin letters in every language and never translated
 | Sent | Verzonden | المُرسَلة | 送信済み |  |
 | Draft, Drafts | Concept, Concepten | مسودة، المسودات | 下書き |  |
 | Archive (verb) | Archiveren | أرشفة | アーカイブ | Key `Archive`. |
-| Archive (place) | Archief | الأرشيف | アーカイブ | Key `folder\ |
-| Archive (file type) | Archiefbestand | ملف مضغوط | アーカイブファイル | Key `file\ |
+| Archive (place) | Archief | الأرشيف | アーカイブ | Key `folder\|Archive`. |
+| Archive (file type) | Archiefbestand | ملف مضغوط | アーカイブファイル | Key `file\|Archive`. All attachment type labels have the `file\|` prefix. |
 | Archived | Gearchiveerd | المؤرشفة | アーカイブ済み |  |
 | Spam | Spam | البريد العشوائي | 迷惑メール |  |
 | Trash | Prullenbak | سلة المهملات | ゴミ箱 |  |
-| For you | Voor jou | لك | あなたへ | Informal, as all Dutch text is: *je*, never *u*. |
+| For you | Voor jou | لك | あなた向け | Informal, as all Dutch text is: *je*, never *u*. |
 | Reply, Reply all | Beantwoorden, Allen beantwoorden | رد، الرد على الكل | 返信、全員に返信 |  |
 | Forward | Doorsturen | إعادة توجيه | 転送 |  |
 | Attachment | Bijlage | مرفق | 添付ファイル |  |

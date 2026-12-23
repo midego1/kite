@@ -254,11 +254,11 @@ test("a switch in the account menu leaves no bar of the account before it", asyn
 	await sendDraft(page);
 	await expect(undoBar(page)).toContainText(subject);
 
-	const account = page.getByRole("button", { name: "Open account menu" });
-	await account.click();
+	await page.getByRole("button", { name: "Open account menu" }).click();
 	await page.getByRole("button", { name: `${second.username}@${DOMAIN}` }).click();
-	await expect(account).toContainText(second.username);
-	expect(await undoBar(page).count()).toBe(0);
+	await expect.poll(() => page.evaluate((name) => localStorage.getItem(name), SESSION_KEY)).toBe(second.id);
+	// Shorter than its undo window, which would hide a bar left behind.
+	await expect(undoBar(page)).toHaveCount(0, { timeout: 3_000 });
 });
 
 test("a held message goes out when its time is up, and the tab then follows the switch", async ({ page, context }) => {

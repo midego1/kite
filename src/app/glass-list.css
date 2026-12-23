@@ -807,7 +807,7 @@ main:has(> .glass-list) {
 	font-variant-numeric: tabular-nums;
 }
 
-.glass-pager > span {
+.glass-pager > :first-child {
 	flex: 1;
 	min-width: 0;
 }
@@ -819,7 +819,7 @@ main:has(> .glass-list) {
 		padding-inline: 1.125rem;
 	}
 
-	.glass-pager > span {
+	.glass-pager > :first-child {
 		flex: none;
 		margin-inline-end: 0.375rem;
 	}

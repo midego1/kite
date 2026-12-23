@@ -21,11 +21,10 @@ import { useClearSelection } from "./use-clear-selection";
 import { useOpenRowBridge } from "./use-open-row-bridge";
 import type { MessageListHeaderProps } from "./message-list-header-types";
 import { GlassListPager, usePageTop } from "./glass-list-pager";
-import { GlassMailboxTag } from "./glass-mailbox-tag";
 import { MailboxTabs, useMailboxPanel } from "./mailbox-tabs";
 import { FolderListHeader, FolderListState } from "./folder-list-parts";
 import { useListDesign } from "./use-list-design";
-import { buildListPager, hasPages, isPagerShown } from "./message-list-pager-utils";
+import { buildListPager, isPagerShown } from "./message-list-pager-utils";
 import { ListSectionLabel, PagerSlot } from "./message-list-pager";
 import { MessageListRow } from "./message-list-row";
 import {
@@ -79,7 +78,7 @@ import { showProgressToast } from "@/components/ui/progress-toast";
 import { confirmReportPhishing } from "./phishing-report";
 import { confirmReportSpam } from "./spam-report";
 import { reportListActionError, reportReadOnlySkipped, reportSelectAllTruncated } from "./list-action-toast";
-import { MessageMailboxLabel } from "./message-mailbox-label";
+import { rowMailboxLabel } from "./row-mailbox-label";
 import { useMessageAccess } from "./use-message-access";
 import { useEmailPageTitle } from "./use-email-page-title";
 import { useListOpenedRead } from "./use-list-opened-read";
@@ -163,7 +162,7 @@ export function MessageFolderPage({
 		count: messages.length,
 		compact: compact || isMobile,
 	});
-	usePageTop(listRef, glass, loaded.offset);
+	usePageTop(listRef, glass, `${mailboxScope} ${loaded.offset}`);
 	// The Inbox list beside the reader lists starred mail first, as Zero does under "Pinned".
 	const pinsStars = config.folder === "inbox" && !config.folderId && (compact || isMobile);
 	const sections = groupListSections(messages, pinsStars, glass);
@@ -594,19 +593,6 @@ export function MessageFolderPage({
 	};
 	const filtered = hasActiveFilters || unreadOnly || view !== null;
 
-	function mailboxLabelOf(message: Message) {
-		if (labels === "off") return null;
-		// The glass rows name their mailbox in every view.
-		if (glass) return <GlassMailboxTag mailbox={access.mailboxOf(message.mailboxId)} />;
-		if (!access.showMailboxLabels) return null;
-		return (
-			<MessageMailboxLabel
-				mailbox={access.mailboxOf(message.mailboxId)}
-				variant={labels === "full" ? "full" : "compact"}
-			/>
-		);
-	}
-
 	return (
 		<div className={clsx("flex h-full min-h-0 flex-1 flex-col", pageClassName)} data-selection-scope="">
 			{/* The toolbar's own "{count} selected" is a text swap, not announced on its own; this live region
@@ -683,7 +669,7 @@ export function MessageFolderPage({
 								currentAccountName={accountNameOf(message)}
 								labels={labels}
 								viaSlot={messages.some((item) => item.via)}
-								mailboxLabel={mailboxLabelOf(message)}
+								mailboxLabel={rowMailboxLabel(access, message.mailboxId, { glass, labels })}
 								canManage={access.canManage(message.mailboxId)}
 								onSelectedChange={updateSelectedMessage}
 								onLongPressSelect={(messageId) => {
@@ -719,9 +705,7 @@ export function MessageFolderPage({
 					unavailable={loaded.unavailable}
 				/>
 			</div>
-			{glass && !skeleton && hasPages({ offset, shown: messages.length, total }) && (
-				<GlassListPager pager={pager} locked={locked} />
-			)}
+			{glass && !skeleton && pager.several && <GlassListPager pager={pager} locked={locked} />}
 		</div>
 	);
 }

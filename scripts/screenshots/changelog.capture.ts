@@ -2353,6 +2353,21 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// More than one page in the new design: a starred email first, the page count and its arrows under the rows.
+		name: "glass-list-pager-header",
+		theme: "light",
+		viewport: { width: 1440, height: 700 },
+		open: async (page) => {
+			await seedPagedMail("Weekly digest 3");
+			await page.goto("/inbox?inbox=glass&view=list");
+			await expect(page.getByRole("button", { name: "Next page" })).toBeVisible();
+			await expect(page.locator("[data-message-row]").first().locator(".glass-row-starred")).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page.locator(".glass-list[data-selection-scope]");
+		},
+	},
+	{
 		// Dark mode, every row selected: each ticked box shows its tick.
 		name: "2026-12-07-dark-checkbox-tick",
 		theme: "dark",

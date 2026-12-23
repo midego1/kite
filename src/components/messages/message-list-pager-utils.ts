@@ -20,6 +20,7 @@ export function buildListPager(input: ListPagerInput): MessageListPagerState {
 	const { offset, limit, shown, total, isLoading, nextCursor } = input;
 	return {
 		range: input.range,
+		several: offset > 0 || total > shown,
 		canPrevious: offset > 0 && !isLoading,
 		canNext: offset + shown < total && !isLoading,
 		previous: () => input.setOffset(Math.max(offset - limit, 0)),
@@ -29,11 +30,6 @@ export function buildListPager(input: ListPagerInput): MessageListPagerState {
 			input.setOffset(nextOffset);
 		},
 	};
-}
-
-/** Whether a list has more than one page, also while another one is on its way (the arrows are off then). */
-export function hasPages({ offset, shown, total }: Pick<ListPagerInput, "offset" | "shown" | "total">): boolean {
-	return offset > 0 || total > shown;
 }
 
 /** More than one page, and not while the bulk toolbar replaces the header (a page change drops that selection). */

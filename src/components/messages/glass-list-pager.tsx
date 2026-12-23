@@ -35,15 +35,18 @@ export function GlassListPager({ pager, locked }: { pager: MessageListPagerState
 	);
 }
 
-/** Puts a glass list back at its top when another page's rows arrive: its arrows are at the end of the last ones. */
-export function usePageTop(listRef: RefObject<HTMLElement | null>, enabled: boolean, loadedOffset: number) {
-	const shown = useRef(loadedOffset);
+/**
+ * Puts a glass list back at its top when it shows other rows (`page`): of another page, whose arrows are at the end of
+ * the last ones, or of another mailbox, whose tab stays in reach wherever the list is scrolled to.
+ */
+export function usePageTop(listRef: RefObject<HTMLElement | null>, enabled: boolean, page: string) {
+	const shown = useRef(page);
 	useLayoutEffect(() => {
-		if (shown.current === loadedOffset) return;
-		shown.current = loadedOffset;
+		if (shown.current === page) return;
+		shown.current = page;
 		if (!enabled) return;
 		// In a short window the whole column scrolls instead of the rows alone.
 		const scroller = listRef.current?.closest("[data-density]");
 		for (const element of [scroller, scroller?.closest("[data-selection-scope]")]) if (element) element.scrollTop = 0;
-	}, [enabled, listRef, loadedOffset]);
+	}, [enabled, listRef, page]);
 }

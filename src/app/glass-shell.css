@@ -257,10 +257,12 @@
 	color: var(--on-kite);
 }
 
-/* A name too long for the strip takes a second line. */
+/* A name too long for the strip takes a second line. It may use the item's own edges first, so one long word ("Instellingen")
+   stays whole. */
 :root[data-design="glass"] .rail-strip-label {
 	display: -webkit-box;
-	max-width: 100%;
+	max-width: calc(100% + 0.5rem);
+	margin-inline: -0.25rem;
 	overflow: hidden;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 2;

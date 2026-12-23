@@ -355,6 +355,39 @@ test("the narrow strip names its places, and More holds the folders and the mail
 	await page.context().close();
 });
 
+test("no place in the narrow strip has its name broken inside a word, in any language", async ({ browser }) => {
+	for (const language of ["en", "nl", "ar"]) {
+		const { page } = await openPage(browser, {
+			storage: { "kite-interface-language": language, "kite-layout-sync": "off" },
+		});
+		await page.goto("/inbox");
+		await expect(page.locator("[data-message-row]").first()).toBeVisible({ timeout: 60_000 });
+		const names = strip(page).locator(".rail-strip-label");
+		await expect(names.first()).toBeVisible();
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		// A name may take a second line, but only between two words.
+		const broken = await names.evaluateAll((labels) =>
+			labels
+				.filter((label) => {
+					const range = document.createRange();
+					range.selectNodeContents(label);
+					const lines = new Set([...range.getClientRects()].map((box) => Math.round(box.top)));
+					return lines.size > label.textContent!.trim().split(/\s+/).length;
+				})
+				.map((label) => label.textContent),
+		);
+		expect(broken, language).toEqual([]);
+		expect(await names.count()).toBeGreaterThanOrEqual(8);
+		// Nor does one reach the edge of the strip.
+		const [edge, boxes] = [await boxOf(strip(page)), await Promise.all((await names.all()).map(boxOf))];
+		expect(Math.min(...boxes.map((box) => box.x - edge.x)), language).toBeGreaterThanOrEqual(4);
+		expect(Math.min(...boxes.map((box) => edge.x + edge.width - box.x - box.width)), language).toBeGreaterThanOrEqual(
+			4,
+		);
+		await page.context().close();
+	}
+});
+
 test("the lines per email are chosen in Settings", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	const setting = page.getByRole("combobox", { name: "Lines per email" });
@@ -600,12 +633,12 @@ test("with several pages and a starred email the first email starts as high as i
 			subject: subject(`page ${index}`),
 			text: "One of many.",
 		});
-	const unstarred = async () => {
-		const answer = await user.api.get("/api/messages?status=received&group=thread&limit=25");
-		return ((await answer.json()) as { total: number; messages: { id: string }[] }) ?? null;
+	const inbox = async (limit: number) => {
+		const answer = await user.api.get(`/api/messages?status=received&group=thread&limit=${limit}`);
+		return (await answer.json()) as { total: number; messages: { id: string; subject: string | null }[] };
 	};
-	await expect.poll(async () => (await unstarred()).total, { timeout: 120_000 }).toBeGreaterThan(25);
-	const { messages } = await unstarred();
+	await expect.poll(async () => (await inbox(25)).total, { timeout: 120_000 }).toBeGreaterThan(25);
+	const { messages } = await inbox(25);
 	const starred = messages[10]!.id;
 	expect((await user.api.post(`/api/messages/${starred}/star`)).ok()).toBe(true);
 
@@ -649,9 +682,30 @@ test("with several pages and a starred email the first email starts as high as i
 		await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
 		await expect(next).toBeFocused();
 		await expect(page.getByRole("button", { name: "Previous page" })).toBeEnabled();
+
+		// So does another mailbox's list, also one seen before, which is there at once.
+		await page.getByRole("button", { name: "Previous page" }).click();
+		await expect(rows).toHaveCount(25);
+		const homeTab = page.locator(`#kite-mailbox-tab-${home.id}`);
+		for (const chosen of [homeTab, allTab(page), homeTab]) {
+			await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight));
+			expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+			await chosen.click();
+			await expect(chosen).toHaveAttribute("aria-selected", "true");
+			await expect(rows).toHaveCount(25);
+			await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+		}
 		expect(errors).toEqual([]);
 		await page.context().close();
 	}
+
+	// The next test starts from a short list again.
+	const many = (await inbox(100)).messages.filter((message) => message.subject?.startsWith(subject("page ")));
+	const trashed = await user.api.post("/api/messages/bulk", {
+		data: { messageIds: many.map((message) => message.id), action: "trash" },
+	});
+	expect(trashed.ok(), await trashed.text()).toBe(true);
+	expect(many).toHaveLength(26);
 });
 
 // Last, since the account has many more mailboxes from here on.

@@ -7,11 +7,13 @@ import { bundleModules, root } from "./support/modules-bundle.mjs";
 // The mailbox tabs over the glass list and the parts drawn with them: the keys, the counts under the names, the lanes'
 // tabs, the strip beside them, and the reader's one-line head.
 const m = await bundleModules("kite-mailbox-tabs-", [
-	["ALL_TAB, tabCounts, tabForKey", "src/components/messages/mailbox-tabs-utils.ts"],
+	["ALL_TAB, tabCounts, tabForKey, tabRoom", "src/components/messages/mailbox-tabs-utils.ts"],
 	["laneTabWidth", "src/components/messages/mailbox-lanes-utils.ts"],
 	["readerTime, shortRecipients", "src/components/messages/glass-message-head-utils.ts"],
 	["readStoredSwitch", "src/components/messages/use-stored-switch.ts"],
 	["groupListSections", "src/components/messages/message-list-sections-utils.ts"],
+	["buildListPager, isPagerShown", "src/components/messages/message-list-pager-utils.ts"],
+	["mailboxToShow", "src/components/mailbox-provider-utils.ts"],
 	[
 		"railWidth, readAccountSidebarMinimal, readInitialSidebarMinimal, saveInitialSidebarMinimal, sidebarMinimalKey",
 		"src/components/sidebar-state-utils.ts",
@@ -77,6 +79,49 @@ test("nothing is said before the counts arrive, never a wrong All read", () => {
 	assert.deepEqual(lines({ counts: null }), { [m.ALL_TAB]: null, a: null, b: null, c: null });
 	// A mailbox the answer does not mention holds nothing.
 	assert.equal(lines({ mailboxIds: ["a", "new"] }).new, "All read");
+});
+
+test("a tab keeps room for three digits and for the line without one, whatever the folder counts", () => {
+	assert.equal(m.tabRoom("inbox"), "999 unread\nAll read");
+	assert.equal(m.tabRoom("drafts"), "999 drafts\n0 drafts");
+	// The room is what the counts are written as, so no other wording can outgrow it unseen.
+	const most = [{ mailboxId: "a", folders: { inbox: { total: 999, unread: 999 } } }];
+	assert.equal(lines({ counts: most, mailboxIds: ["a"] }).a, m.tabRoom("inbox").split("\n")[0]);
+});
+
+test("a chosen mailbox that is gone gives way to the primary one, then the first, and to none only without any", () => {
+	const [sales, home, support] = [
+		{ id: "sales", isPrimary: false },
+		{ id: "home", isPrimary: true },
+		{ id: "support", isPrimary: false },
+	];
+	assert.equal(m.mailboxToShow([sales, home, support], "support"), support);
+	for (const chosen of ["gone", null, undefined]) assert.equal(m.mailboxToShow([sales, home, support], chosen), home);
+	assert.equal(m.mailboxToShow([sales, support], "gone"), sales);
+	assert.equal(m.mailboxToShow([], "gone"), null);
+});
+
+test("the line under the rows is there for every page of several, also while one loads and at the last", () => {
+	const pager = (offset, shown, total, isLoading = false) =>
+		m.buildListPager({
+			range: { start: offset + 1, end: offset + shown, total },
+			offset,
+			limit: 25,
+			shown,
+			total,
+			isLoading,
+			nextCursor: null,
+			setOffset: () => {},
+			setPageCursors: () => {},
+		});
+	assert.equal(pager(0, 25, 26).several, true);
+	assert.equal(pager(25, 1, 26).several, true);
+	assert.equal(pager(25, 0, 0).several, true);
+	assert.equal(pager(0, 25, 25).several, false);
+	assert.equal(pager(0, 0, 0).several, false);
+	// The classic pager goes while a page loads, since both its arrows are off then; the glass line stays.
+	assert.equal(m.isPagerShown(pager(25, 25, 60, true), false), false);
+	assert.equal(pager(25, 25, 60, true).several, true);
 });
 
 test("a lane's tab grows with its name, between a smallest and a widest", () => {

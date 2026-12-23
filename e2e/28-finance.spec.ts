@@ -16,7 +16,14 @@ import { startFakeModel } from "./support/fake-model";
 import { FINANCE_RECEIPT_RENEWAL_DAYS } from "./support/fake-model-scenarios";
 import type { FakeModel } from "./support/fake-model-types";
 import type { InboundMail } from "./support/helpers-types";
-import { apiContext, postInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
+import {
+	apiContext,
+	postInbound,
+	suppressMailboxTour,
+	uniqueToken,
+	waitForMessage,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { openPalette } from "./support/module-flows";
 import { restoreModules, setModuleState } from "./support/modules";
 import { readSuggestions, waitForFinishedJob } from "./support/triage";
@@ -2009,6 +2016,7 @@ test.describe("Money Watch view", () => {
 			await expect(drawer).toContainText("The database update for Money Watch has not been applied yet.");
 			await expect(drawer).not.toContainText("Loading");
 			await expect(drawer.getByRole("button", { name: "Edit" })).toHaveCount(0);
+			await waitForStartupScreen(page);
 			await page.keyboard.press("Escape");
 			await expect(drawer).toHaveCount(0);
 			await expect(page).toHaveURL(/\/finance$/);

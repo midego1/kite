@@ -827,6 +827,57 @@ test("a session answer from before the save changes nothing; a later one is foll
 	assert.equal(await startingKeys(), true);
 });
 
+test("a browser that refuses to keep the shortcuts setting loses the copy, so the next start asks the server", async (t) => {
+	await freshBrowser();
+	answers.set(SESSION, keysSession(true));
+	await fetchAuthMe();
+	answers.set(SHORTCUTS, { enabled: true });
+	await updateShortcutsEnabled(true);
+	await localCopySettled();
+	assert.equal(await startingKeys(), true);
+
+	// The small value is refused while everything stored can still be read: the older "on" must not count.
+	const { setItem } = localStorage;
+	t.after(() => (localStorage.setItem = setItem));
+	localStorage.setItem = (key, value) => {
+		if (key === "kite-local-mail-shortcuts") throw new DOMException("full", "QuotaExceededError");
+		setItem(key, value);
+	};
+	// The save's answer never comes: the page closes. Nothing is left to start from.
+	globalThis.fetch = () => new Promise(() => {});
+	void updateShortcutsEnabled(false);
+	await localCopySettled();
+	assert.equal(stored.has("kite-local-mail-shortcuts"), false);
+	assert.equal(await rows(), null);
+	forgetLocalAnswers();
+	startPage();
+	assert.equal(await localAuthMe(), null);
+});
+
+test("a kept off survives the wipe after a refused write, over a session copied later", async (t) => {
+	await freshBrowser();
+	answers.set(SHORTCUTS, { enabled: false });
+	await updateShortcutsEnabled(false);
+	await localCopySettled();
+
+	const { setItem } = localStorage;
+	t.after(() => (localStorage.setItem = setItem));
+	localStorage.setItem = (key, value) => {
+		if (key === "kite-local-mail-shortcuts") throw new DOMException("full", "QuotaExceededError");
+		setItem(key, value);
+	};
+	globalThis.fetch = () => new Promise(() => {});
+	void updateShortcutsEnabled(false);
+	await localCopySettled();
+	assert.equal(await rows(), null);
+	// A session asked for before the save answers only now, and is copied with the old "on".
+	save(SESSION, keysSession(true));
+	await localCopySettled();
+	forgetLocalAnswers();
+	startPage();
+	assert.equal((await localAuthMe()).user.keyboardShortcutsEnabled, false);
+});
+
 test("without the copy a saved shortcuts setting keeps nothing, and a wipe removes what was kept", async () => {
 	await freshBrowser({ on: false });
 	answers.set(SHORTCUTS, { enabled: false });

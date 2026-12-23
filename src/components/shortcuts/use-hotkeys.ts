@@ -10,6 +10,7 @@ import {
 	findSequenceMatch,
 	isBrowserChord,
 	isSpentKey,
+	isTypingInInput,
 } from "./use-hotkeys-utils";
 
 /** Where bare-key shortcuts never fire; mark other areas that own their keys with `data-shortcuts-off`. */
@@ -34,16 +35,7 @@ interface UseHotkeysOptions {
 	enabled?: boolean;
 }
 
-export function isTypingInInput(target: EventTarget | null): boolean {
-	if (!target || !(target instanceof HTMLElement)) return false;
-	const tagName = target.tagName.toUpperCase();
-	const isInputOrTextarea = tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
-	const isContentEditable = target.isContentEditable || target.getAttribute("contenteditable") === "true";
-	// A Select trigger is a button with role="combobox" that types ahead through its options, as a native
-	// select does, so its keys belong to it.
-	const isCombobox = target.getAttribute("role") === "combobox";
-	return isInputOrTextarea || isContentEditable || isCombobox;
-}
+export { isTypingInInput };
 
 /** An extra Shift is refused only where a shortcut asks for that: `?`, `#` and `!` are typed with Shift. */
 function matchShift(e: KeyboardEvent, shortcut: ShortcutDefinition): boolean {

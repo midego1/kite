@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 
 // Side by side in the glass design: one lane per mailbox with its own list, count, search line and keys, the reader
@@ -96,6 +96,8 @@ async function openLanes(page: Page, query = "?inbox=glass&view=lanes") {
 	await page.goto(`/inbox${query}`);
 	await expect(lanes(page)).toBeVisible({ timeout: 60_000 });
 	await expect(row(page, `${token} first home`)).toBeVisible({ timeout: 30_000 });
+	// A row under the startup screen already counts as visible, and keys do nothing there.
+	await waitForStartupScreen(page);
 }
 
 test("the switch and v turn the list into lanes and back, and the choice follows the account", async ({ browser }) => {

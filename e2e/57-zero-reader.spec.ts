@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, setSendingSettings, uniqueToken, waitForMessage } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	setSendingSettings,
+	uniqueToken,
+	waitForMessage,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { chooseWindowOption, dockedComposer } from "./support/composer";
 import { listActionsButton } from "./support/list-header";
 
@@ -255,8 +262,8 @@ test("a docked reply can be undone after opening another message, and the reply 
 		const window = page.getByRole("region", { name: "Compose message" });
 		await expect(window.getByRole("button", { name: "Minimize composer" })).toBeVisible();
 		await expect(window.getByRole("textbox", { name: "Message body" })).toContainText("Undo me later");
-		// Asked once, without waiting: a bar that stayed behind would leave by itself when its time ran out.
-		expect(await undoBar.count()).toBe(0);
+		// Taken back, it has no bar any more. Shorter than its undo window, which would hide a bar left behind.
+		await expect(undoBar).toHaveCount(0, { timeout: 3_000 });
 		await window.getByRole("button", { name: "Delete draft" }).click();
 		await expect(page.getByRole("region", { name: "Compose message" })).toHaveCount(0);
 
@@ -362,6 +369,8 @@ test("a row's hover actions, the star first, get their own space clear of the se
 	const list = page.getByRole("list", { name: "Inbox" });
 	const row = list.locator("[data-message-row]").filter({ has: page.getByText(subject, { exact: true }) });
 	await expect(row).toBeVisible();
+	// Under the startup screen the handle's arrow keys do nothing.
+	await waitForStartupScreen(page);
 	const handle = page.getByRole("separator", { name: "Resize message list" });
 	for (const key of ["ArrowLeft", "ArrowRight"] as const) {
 		// As narrow as the list goes, then wide.

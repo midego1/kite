@@ -238,6 +238,29 @@ test("an undone docked reply keeps no bar, and the tab follows the next switch",
 	await expect(page.getByRole("button", { name: "Open account menu" })).toContainText(second.username);
 });
 
+test("a switch in the account menu leaves no bar of the account before it", async ({ page, context }) => {
+	const subject = `Left behind ${token}`;
+	await signInFirst(page);
+	// Both accounts are signed in on this browser, the first one in use.
+	await halfFinishedSwitch(context);
+	const back = await context.request.post("/api/auth/switch", {
+		headers: { Origin: BASE_URL },
+		data: { userId: first.id },
+	});
+	expect(back.ok(), await back.text()).toBe(true);
+	await page.reload();
+	await expect(row(page)).toBeVisible({ timeout: 30_000 });
+	await openDraft(page, subject);
+	await sendDraft(page);
+	await expect(undoBar(page)).toContainText(subject);
+
+	const account = page.getByRole("button", { name: "Open account menu" });
+	await account.click();
+	await page.getByRole("button", { name: `${second.username}@${DOMAIN}` }).click();
+	await expect(account).toContainText(second.username);
+	expect(await undoBar(page).count()).toBe(0);
+});
+
 test("a held message goes out when its time is up, and the tab then follows the switch", async ({ page, context }) => {
 	await setSendingSettings(first.api!, { undoSeconds: 10 });
 	try {
@@ -380,4 +403,64 @@ test("after a sign-out in another tab unfinished work is kept under a cover, and
 	}
 	await notice(typed).getByRole("button", { name: "Discard and continue" }).click();
 	await expect(typed).toHaveURL(/\/login/, { timeout: 30_000 });
+});
+
+test("one stray 401 leaves every tab alone, and a session key that got lost comes back", async ({ page, context }) => {
+	const subject = `Stray ${token}`;
+	await signInFirst(page);
+	const writing = await context.newPage();
+	await writing.goto("/inbox");
+	await expect(row(writing)).toBeVisible({ timeout: 30_000 });
+	const field = await openDraft(writing, subject);
+	const key = () => writing.evaluate((name) => localStorage.getItem(name), SESSION_KEY);
+
+	let refused = 0;
+	await page.route(
+		(url) => url.pathname === "/api/messages",
+		(route) => (refused++ === 0 ? route.fulfill({ status: 401, json: { error: "Unauthorized" } }) : route.fallback()),
+	);
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+	// Refused once, asked for once more.
+	await expect.poll(() => refused).toBeGreaterThanOrEqual(2);
+	await page.waitForTimeout(1_000);
+	await expect(page).toHaveURL(/\/inbox$/);
+	await expect(row(page)).toBeVisible();
+	expect(await key()).toBe(first.id);
+	await expect(notice(writing)).toHaveCount(0);
+
+	// The key goes missing although nobody signed out: the covered tab asks the server and puts it back.
+	await writing.evaluate((name) => {
+		localStorage.removeItem(name);
+		window.dispatchEvent(new StorageEvent("storage", { key: name }));
+	}, SESSION_KEY);
+	await expect(notice(writing)).toHaveCount(0);
+	expect(await key()).toBe(first.id);
+	await field.fill(`${subject}, saved`);
+	await expect.poll(draftsOf, { timeout: 15_000 }).toContain(`${subject}, saved`);
+});
+
+test("a page the person chose not to leave offers the notice's buttons again", async ({ page, context }) => {
+	await signInFirst(page);
+	// Stands in for whatever asks "Leave site?"; the browser only asks on a page that was used.
+	await page.evaluate(() => window.addEventListener("beforeunload", (event) => event.preventDefault()));
+	await row(page).click();
+	await expect(page).toHaveURL(/\/inbox\/msg_/);
+	const asked: string[] = [];
+	page.on("dialog", (dialog) => {
+		asked.push(dialog.type());
+		void dialog.dismiss();
+	});
+	await halfFinishedSwitch(context);
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+	await expect(notice(page)).toContainText("Another account is signed in now");
+	await expect(notice(page).getByRole("button", { name: "Discard and continue" })).toBeVisible();
+	expect(asked).toEqual(["beforeunload"]);
+	await goBack(page);
+	await expect(notice(page)).toHaveCount(0);
+	await expect(page).toHaveURL(/\/inbox\/msg_/);
+	await expect(page.getByText("For the first user only.").first()).toBeVisible();
+	// Nothing asks again by itself.
+	expect(asked).toEqual(["beforeunload"]);
+	page.removeAllListeners("dialog");
+	page.on("dialog", (dialog) => void dialog.accept());
 });

@@ -90,6 +90,8 @@ const countsLine = (page: Page) => page.locator("[data-counts-line]");
 async function openInbox(page: Page, newest = "delta") {
 	await page.goto("/inbox");
 	await expect(rowLink(page, newest)).toBeVisible({ timeout: 60_000 });
+	// A row under the startup screen already counts as visible, and keys do nothing there.
+	await waitForStartupScreen(page);
 }
 
 test("the design is off until switched on in Settings, and follows the account", async ({ browser }) => {
@@ -284,7 +286,7 @@ test("j, k, x, s, Shift+I, Shift+U, e and # work on the rows, and g s only goes 
 	await expect(page).toHaveURL(/\/starred/);
 	await expect(page.getByRole("heading", { name: "No starred mail" })).toBeVisible();
 
-	await page.goto("/inbox");
+	await openInbox(page);
 	await expect(star(page, "delta")).toHaveAttribute("aria-pressed", "false");
 	await rowLink(page, "delta").focus();
 	await page.keyboard.press("Enter");

@@ -239,6 +239,30 @@ test.describe("the undo-send bar", () => {
 		await expect(popup(page).getByLabel("Subject")).toHaveValue("");
 	});
 
+	test("says nothing was sent while an Undo pressed in time is still under way", async ({ page }) => {
+		const api = await apiContext(STORAGE_STATE);
+		await setSendingSettings(api, { undoSeconds: 5 });
+		try {
+			await page.setViewportSize({ width: 1700, height: 900 });
+			await page.goto("/inbox");
+			await openComposer(page);
+			const subject = await fillAndSend(page);
+			const answer = await holdAnswer(page, "**/api/send/undo");
+			await undoBar(page).getByRole("button", { name: "Undo" }).click();
+			await answer.asked;
+			// Its time runs out before the answer arrives.
+			await expect(undoBar(page)).toHaveCount(0, { timeout: 8_000 });
+			await expect(page.getByText("Message sent", { exact: true })).toHaveCount(0);
+			answer.release();
+			await expect(popup(page).getByLabel("Subject")).toHaveValue(subject);
+			await expect(page.getByText("Sending undone")).toBeVisible();
+			await expect(page.getByText("Message sent", { exact: true })).toHaveCount(0);
+		} finally {
+			await setSendingSettings(api, { undoSeconds: 30 });
+			await api.dispose();
+		}
+	});
+
 	// The counts below are asked for once, without waiting: a bar that stayed behind leaves by itself in the end.
 	test.describe("of a docked reply that another composer replaced", () => {
 		test.use({ viewport: { width: 1700, height: 900 } });

@@ -801,7 +801,7 @@ main:has(> .glass-list) {
 	align-items: center;
 	height: 2.5rem;
 	border-block-start: 1px solid var(--hair);
-	padding-inline: 2.625rem 0.5rem;
+	padding-inline: 2.625rem 1rem;
 	color: var(--ink-2);
 	font-size: 0.8125rem;
 	font-variant-numeric: tabular-nums;

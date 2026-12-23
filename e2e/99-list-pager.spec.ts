@@ -210,7 +210,7 @@ test("in the glass list the pager is a line under the rows that never covers one
 	// Side by side at the end of the line.
 	const previousBox = (await page.getByRole("button", { name: "Previous page" }).boundingBox())!;
 	expect(Math.abs(nextBox.x - previousBox.x - previousBox.width)).toBeLessThanOrEqual(8);
-	expect(barBox.x + barBox.width - nextBox.x - nextBox.width).toBeLessThanOrEqual(16);
+	expect(rowBox.x + rowBox.width - nextBox.x - nextBox.width).toBeLessThanOrEqual(8);
 	expect(await reaches(next(page))).toBe(true);
 	await shot(page, "glass-line-under-rows");
 

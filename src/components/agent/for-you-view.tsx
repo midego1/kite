@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, PanelHeader } from "@/components/ui/page";
@@ -30,17 +30,58 @@ async function dismissAll(ids: string[]): Promise<number> {
 	return failed;
 }
 
+const rowsIn = (root: HTMLElement | null) =>
+	Array.from(root?.querySelectorAll<HTMLElement>("[data-for-you-entry]") ?? []);
+
+/** A row's message link, or its checkbox when it has none. */
+function focusRow(row: HTMLElement) {
+	(row.querySelector<HTMLElement>("a[href]") ?? row.querySelector<HTMLElement>("button, input"))?.focus();
+}
+
+/**
+ * A row that leaves the list with the focus in it hands it to the row after it, else the one before it, else to what
+ * the empty page says.
+ */
+function useFocusAfterLeaving() {
+	const root = useRef<HTMLDivElement>(null);
+	const empty = useRef<HTMLDivElement>(null);
+	/** The rows to try, nearest first, from the moment the focused one is taken out until the list is drawn again. */
+	const next = useRef<HTMLElement[] | null>(null);
+	useLayoutEffect(() => {
+		if (!next.current) return;
+		const row = next.current.find((candidate) => candidate.isConnected);
+		next.current = null;
+		if (row) focusRow(row);
+		else empty.current?.focus();
+	});
+	function leaving(id: string) {
+		const rows = rowsIn(root.current);
+		const index = rows.findIndex((row) => row.dataset.forYouEntry === id);
+		if (!rows[index]?.contains(document.activeElement)) return;
+		next.current = [...rows.slice(index + 1), ...rows.slice(0, index).reverse()];
+	}
+	return { root, empty, leaving };
+}
+
 function ForYouEntry({
 	suggestion,
 	mailbox,
 	selected,
 	onToggle,
+	onLeave,
 }: {
 	suggestion: OpenSuggestion;
 	mailbox: string | null;
 	selected: boolean;
 	onToggle: (id: string) => void;
+	/** Called while the row is still in the page. */
+	onLeave: (id: string) => void;
 }) {
+	const leave = useRef(onLeave);
+	useLayoutEffect(() => {
+		leave.current = onLeave;
+	});
+	useLayoutEffect(() => () => leave.current(suggestion.id), [suggestion.id]);
 	const subject = suggestion.message.subject || "(No subject)";
 	const summary = (
 		<>
@@ -96,6 +137,7 @@ export function ForYouView() {
 	const groups = groupForYou(suggestions);
 	const addresses = new Map(mailboxes.map((mailbox) => [mailbox.id, mailbox.address]));
 	const showMailbox = mailboxes.length > 1;
+	const { root, empty, leaving } = useFocusAfterLeaving();
 
 	function toggle(id: string) {
 		const next = new Set(listed);
@@ -104,8 +146,14 @@ export function ForYouView() {
 		setSelected(next);
 	}
 
-	async function dismissSelected() {
+	async function dismissSelected(button: HTMLElement) {
 		const ids = [...listed];
+		// The button is about to be disabled, which would drop the keyboard's place: it goes to the first row that stays.
+		if (button.matches(":focus-visible")) {
+			const rows = rowsIn(root.current);
+			const row = rows.find(({ dataset }) => !listed.has(dataset.forYouEntry!)) ?? rows[0];
+			if (row) focusRow(row);
+		}
 		setDismissing(true);
 		setError(null);
 		const failed = await dismissAll(ids);
@@ -118,7 +166,7 @@ export function ForYouView() {
 	}
 
 	return (
-		<div className="flex min-h-full flex-col">
+		<div ref={root} className="flex min-h-full flex-col">
 			<PanelHeader
 				icon={Sparkles}
 				title="For you"
@@ -138,7 +186,7 @@ export function ForYouView() {
 								variant="outline"
 								size="sm"
 								disabled={listed.size === 0 || dismissing}
-								onClick={() => void dismissSelected()}
+								onClick={(event) => void dismissSelected(event.currentTarget)}
 							>
 								{dismissing ? "Dismissing..." : listed.size > 0 ? `Dismiss (${listed.size})` : "Dismiss"}
 							</Button>
@@ -160,7 +208,9 @@ export function ForYouView() {
 					</p>
 				)}
 				{loaded && suggestions.length === 0 && (
-					<EmptyState icon={Sparkles} title="Nothing needs your attention right now." className="mt-6" />
+					<div ref={empty} tabIndex={-1} className="focus:outline-none">
+						<EmptyState icon={Sparkles} title="Nothing needs your attention right now." className="mt-6" />
+					</div>
 				)}
 				{groups.map((group) => (
 					<section
@@ -180,6 +230,7 @@ export function ForYouView() {
 									mailbox={showMailbox ? (addresses.get(suggestion.mailboxId) ?? null) : null}
 									selected={listed.has(suggestion.id)}
 									onToggle={toggle}
+									onLeave={leaving}
 								/>
 							))}
 						</ul>

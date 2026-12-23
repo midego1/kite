@@ -5,9 +5,8 @@ import toast from "react-hot-toast";
 import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import { useCompose } from "./compose-context";
 import { UndoSendBar } from "./undo-send-bar";
-import { requestUndoSend } from "./undo-send-client";
+import { isUndoing, requestUndoSend } from "./undo-send-client";
 import type { PendingUndoSend } from "./undo-send-types";
-import { UNDO_SAFETY_MARGIN_MS } from "./undo-send-utils";
 import { useT } from "@/lib/i18n/use-t";
 
 /*
@@ -54,8 +53,8 @@ export function endUndoSend(target: PendingUndoSend) {
 }
 
 /**
- * A docked reply shows its own bar. If it is replaced while the window is still open (another reply, a new message),
- * the bar moves to the host instead of going away with it.
+ * A docked reply shows its own bar. If it is replaced before the bar is done (another reply, a new message), the bar
+ * moves to the host instead of going away with it.
  */
 export function useUndoHandoff(held: PendingUndoSend | null) {
 	const latest = useRef(held);
@@ -67,14 +66,11 @@ export function useUndoHandoff(held: PendingUndoSend | null) {
 	useEffect(
 		() => () => {
 			const last = latest.current;
-			if (last && last.until - UNDO_SAFETY_MARGIN_MS > Date.now()) beginUndoSend(last);
+			if (last) beginUndoSend(last);
 		},
 		[],
 	);
 }
-
-/** One Undo request per message at a time, so a double click cannot ask twice. */
-const undoing = new Set<string>();
 
 export function UndoSendHost() {
 	const t = useT();
@@ -88,10 +84,8 @@ export function UndoSendHost() {
 	// The bar stays up while the request runs, so a failure that leaves the message held keeps its Undo, Send now and
 	// whatever state the bar was in; only an answer that says the message is gone or already out removes it.
 	async function undo(target: PendingUndoSend) {
-		if (undoing.has(target.messageId)) return;
-		undoing.add(target.messageId);
+		if (isUndoing(target.messageId)) return;
 		const outcome = await requestUndoSend(target);
-		undoing.delete(target.messageId);
 		if (!("draftId" in outcome)) {
 			if (outcome.gone) endUndoSend(target);
 			if (outcome.error) toast.error(outcome.error);

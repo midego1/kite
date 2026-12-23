@@ -29,7 +29,10 @@ export type SendingBarProps = {
 export type UndoSendBarProps = {
 	pending: PendingUndoSend;
 	onUndo: () => void;
-	/** The bar is done, once: the message went out (Send now answered, or the window ended), or the user dismissed a failure. */
+	/**
+	 * The bar is done, once: the server said what became of the message, or the user dismissed a failure. Null when
+	 * there is nothing to say (it still waits to go out, or another account is signed in).
+	 */
 	onExpire: (toast: ComposeToastState) => void;
 };
 

@@ -36,7 +36,11 @@ globalThis.window = {
 		assign: (url) => went.push(`assign ${url}`),
 	},
 	addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
-	removeEventListener: () => {},
+	removeEventListener: (type, listener) =>
+		listeners.set(
+			type,
+			(listeners.get(type) ?? []).filter((known) => known !== listener),
+		),
 	dispatchEvent: (event) => {
 		dispatched.push(event);
 		for (const listener of listeners.get(event.type) ?? []) listener(event);
@@ -55,7 +59,7 @@ const kite = await bundleModules("kite-tab-account-", [
 	["fetchAuthMe", "src/lib/auth/me-client.ts"],
 	["logoutClientSession", "src/lib/auth/logout.ts"],
 	["applyMigrations", "src/components/migration-apply.ts"],
-	["requestUndoSend", "src/components/compose/undo-send-client.ts"],
+	["isUndoing, requestUndoSend, settledSendStatus", "src/components/compose/undo-send-client.ts"],
 	["requestSendNow", "src/components/compose/send-now-client.ts"],
 	["flushLayoutSave, queueLayoutSave, startLayoutSync, stopLayoutSync", "src/components/layout-preferences-client.ts"],
 	[
@@ -490,6 +494,77 @@ test("an Undo that waits past the message's time ends without a word, and a real
 	globalThis.fetch = answer;
 });
 
+/** The server answers an Undo with `undo` and has the message as `status`; both may throw for a lost connection. */
+async function withMail(undo, status, run) {
+	const answer = globalThis.fetch;
+	const asked = [];
+	globalThis.fetch = async (input, init) => {
+		asked.push(String(input));
+		if (input === "/api/send/undo") return undo();
+		if (input === "/api/messages/msg_1") return status();
+		return answer(input, init);
+	};
+	try {
+		await run(asked);
+	} finally {
+		globalThis.fetch = answer;
+	}
+}
+const lost = () => Promise.reject(new TypeError("Failed to fetch"));
+const has = (status) => () => Response.json({ message: { status } });
+
+test("an Undo whose answer was lost asks what became of the message", async () => {
+	const notUndone = { error: "Could not undo send", gone: false };
+	const refused = () => Response.json({ error: "Message not found" }, { status: 404 });
+	const tooLate = () => Response.json({ error: "Already sent" }, { status: 409 });
+	for (const [undo, status, outcome] of [
+		[lost, has("draft"), { draftId: "msg_1" }],
+		[lost, has("queued"), notUndone],
+		[lost, lost, notUndone],
+		// Pressed again after an answer that was lost: the first one took it back.
+		[refused, has("draft"), { draftId: "msg_1" }],
+		// On its way out, which can still fail.
+		[tooLate, has("queued"), notUndone],
+		[tooLate, has("sent"), { error: "Already sent", gone: true }],
+	])
+		await withMail(undo, status, async () => {
+			const answer = kite.requestUndoSend(heldFor(5_000));
+			assert.equal(kite.isUndoing("msg_1"), true);
+			assert.deepEqual(await answer, outcome);
+			assert.equal(kite.isUndoing("msg_1"), false);
+		});
+});
+
+test("what became of a message is only said once the server has it as sent, taken back or failed", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { signal } = new AbortController();
+	const follow = async (answers) => {
+		let result = "waits";
+		const waiting = [...answers];
+		let asked = 0;
+		await withMail(
+			lost,
+			() => {
+				asked += 1;
+				return (waiting.length > 1 ? waiting.shift() : waiting[0])();
+			},
+			async () => {
+				void kite.settledSendStatus("msg_1", signal).then((status) => (result = status));
+				for (let round = 0; round < 12 && result === "waits"; round++) {
+					t.mock.timers.tick(10_000);
+					await new Promise((resolve) => setImmediate(resolve));
+				}
+			},
+		);
+		return [result, asked];
+	};
+	assert.deepEqual(await follow([has("queued"), lost, has("sent")]), ["sent", 3]);
+	assert.deepEqual(await follow([has("draft")]), ["draft", 1]);
+	// Still waiting after a while: nothing is claimed. Out of reach: asked on.
+	assert.deepEqual(await follow([has("queued")]), [null, 8]);
+	assert.deepEqual(await follow([lost]), ["waits", 12]);
+});
+
 test("a field whose text was saved is no unfinished work; one changed since is", async () => {
 	assert.deepEqual([...kite.savedTexts(JSON.stringify({ name: " Ann ", limits: [3, true, null] }))], ["Ann", "3"]);
 	const form = new FormData();
@@ -588,7 +663,9 @@ test("signing in again forgets an earlier sign-out", async () => {
 test("a page the person chose not to leave offers its way out again, and goes only when asked to", (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
 	// beforeEach settled the tab with the real clock; "Leave site?" answered with no is a reload that does nothing.
+	const askToLeave = () => window.dispatchEvent({ type: "beforeunload", defaultPrevented: true });
 	otherTabSets("b");
+	askToLeave();
 	assert.equal(kite.tabAccountState(), "leaving");
 	t.mock.timers.tick(4_000);
 	assert.equal(kite.tabAccountState(), "leaving");
@@ -599,6 +676,7 @@ test("a page the person chose not to leave offers its way out again, and goes on
 	assert.deepEqual(went, ["/inbox"]);
 	kite.loadSignedInAccount();
 	assert.deepEqual(went, ["/inbox", "/inbox"]);
+	askToLeave();
 	assert.equal(kite.tabAccountState(), "leaving");
 	t.mock.timers.tick(6_000);
 	assert.equal(kite.tabAccountState(), "held");
@@ -609,6 +687,20 @@ test("a page the person chose not to leave offers its way out again, and goes on
 	otherTabSets("b");
 	assert.equal(went.length, 3);
 	otherTabSets("a");
+});
+
+test("a reload that is only slow offers a way out and claims nothing unfinished", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+	otherTabSets("b");
+	window.dispatchEvent({ type: "beforeunload", defaultPrevented: false });
+	t.mock.timers.tick(6_000);
+	assert.equal(kite.tabAccountState(), "slow");
+	// The page is still on its way: nothing loads it a second time.
+	t.mock.timers.tick(20_000);
+	kite.checkTabAccount();
+	assert.deepEqual(went, ["/inbox"]);
+	otherTabSets("a");
+	assert.equal(kite.tabAccountState(), "same");
 });
 
 test("a database update that runs keeps the tab, which goes once it is done", async () => {

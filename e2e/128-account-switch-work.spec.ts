@@ -406,3 +406,35 @@ test("a page the person chose not to leave offers the notice's buttons again", a
 	page.removeAllListeners("dialog");
 	page.on("dialog", (dialog) => void dialog.accept());
 });
+
+test("an idle tab whose reload is slow never says that something is unfinished", async ({ page, context }) => {
+	await signInFirst(page);
+	const said: string[] = [];
+	await page.exposeFunction("noteCover", (text: string) => void said.push(text));
+	await page.evaluate(() =>
+		new MutationObserver(() => {
+			const cover = document.querySelector('[role="alertdialog"]');
+			if (cover) (window as unknown as { noteCover: (text: string) => void }).noteCover(cover.textContent ?? "");
+		}).observe(document.body, { childList: true, subtree: true, characterData: true }),
+	);
+	let load: () => void = () => {};
+	const held = new Promise<void>((resolve) => (load = resolve));
+	await page.route(
+		() => true,
+		async (route) => {
+			if (route.request().isNavigationRequest()) await held;
+			await route.fallback();
+		},
+	);
+	await halfFinishedSwitch(context);
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+	await expect.poll(() => said.join()).toContain("One moment…");
+	// After five seconds the way out is offered, for a page that was stopped, without a word about unfinished work.
+	await expect.poll(() => said.join()).toContain("Go back to");
+	expect(said.join()).not.toContain("unfinished");
+	load();
+	await expect(page.getByRole("button", { name: "Open account menu" })).toContainText(second.username, {
+		timeout: 30_000,
+	});
+	expect(said.join()).not.toContain("unfinished");
+});

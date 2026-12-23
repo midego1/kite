@@ -480,10 +480,10 @@ export function ComposeForm({
 		if (sent.draftId) {
 			announceDraftRemoved(sent.draftId);
 			void authFetch(`/api/drafts/${sent.draftId}`, { method: "DELETE" }).finally(() => {
-				window.dispatchEvent(new Event("kite:messages-changed"));
+				window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 			});
 		}
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 
 		// Undo pressed before the answer: this composer takes the message back, so nothing else may replace it.
 		const takingBack = undoRequested.current;
@@ -593,7 +593,7 @@ export function ComposeForm({
 		setAttachments([]);
 		await loadStoredAttachments(outcome.draftId);
 		setToast({ type: "success", message: t("Sending undone") });
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	}
 
 	async function loadStoredAttachments(id: string | null) {
@@ -632,7 +632,7 @@ export function ComposeForm({
 		}
 
 		resetComposer();
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 		announceDraftRemoved(id);
 
 		// A deleted reply is gone; nothing may offer to resume it.

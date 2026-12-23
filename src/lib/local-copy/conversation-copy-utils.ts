@@ -1,0 +1,168 @@
+import type {
+	ConversationChange,
+	ConversationRecord,
+	KeptConversation,
+	KeptMessage,
+	KeptMessagePatch,
+} from "./conversation-copy-types";
+import { LOCAL_COPY_MAX_AGE_MS, localCopyKey, type LocalCopyChange } from "./local-copy-utils";
+import { START_MAILBOXES_URL } from "@/lib/start/start-request-utils";
+
+/**
+ * The pure half of the kept conversations: which are held, changed and evicted. What of a conversation may be kept is
+ * decided where the reader's answer arrives (src/components/messages/reader-thread-copy-utils.ts).
+ */
+
+/**
+ * Conversations kept at most; the one opened longest ago goes first. About a day's reading: older mail is rarely
+ * opened again, and every body kept is one more that can be read in this browser profile.
+ * @public Exercised by the unit tests.
+ */
+export const CONVERSATION_COPY_MAX = 30;
+/**
+ * The longest conversation kept, in characters of JSON. Ordinary mail is 5,000 to 60,000 and a heavy newsletter 150,000;
+ * what is longer holds embedded images or very long threads, and would push out many others.
+ * @public Exercised by the unit tests.
+ */
+export const CONVERSATION_COPY_MAX_LENGTH = 300_000;
+/**
+ * All of them together (6 MB at two bytes a character): far below any browser's storage limit, and small enough that
+ * the store is read whole for each write without being noticed.
+ * @public Exercised by the unit tests.
+ */
+export const CONVERSATION_COPY_MAX_TOTAL = 3_000_000;
+
+/** Whether a stored conversation may be shown to, and kept for, `user` running `build` at `now`. */
+export function isUsableConversation(
+	record: unknown,
+	user: string,
+	build: string,
+	now: number,
+): record is ConversationRecord {
+	if (!record || typeof record !== "object") return false;
+	const row = record as Partial<ConversationRecord>;
+	return (
+		row.user === user &&
+		row.build === build &&
+		typeof row.key === "string" &&
+		row.key.startsWith(localCopyKey(user, "")) &&
+		typeof row.at === "number" &&
+		now - row.at <= LOCAL_COPY_MAX_AGE_MS &&
+		row.at <= now + 60_000 &&
+		Array.isArray(row.messageIds) &&
+		typeof row.body === "string"
+	);
+}
+
+function patchedMessage(message: KeptMessage, ids: ReadonlySet<string>, patch: KeptMessagePatch): KeptMessage {
+	return ids.has(message.id) ? { ...message, ...patch } : message;
+}
+
+function patchedConversation(
+	conversation: KeptConversation,
+	messageIds: readonly string[],
+	patch: KeptMessagePatch,
+): KeptConversation {
+	const ids = new Set(messageIds);
+	const { message } = conversation.opened;
+	return {
+		...conversation,
+		messages: conversation.messages.map((entry) => patchedMessage(entry, ids, patch)),
+		opened: message ? { ...conversation.opened, message: patchedMessage(message, ids, patch) } : conversation.opened,
+	};
+}
+
+function idsOf({ messages, opened }: KeptConversation): string[] {
+	return [...new Set([...messages, ...(opened.message ? [opened.message] : [])].map(({ id }) => id))];
+}
+
+/**
+ * `conversation`, asked for at `at`, with every later change made to it, or null when one of them ended it: an answer
+ * from before an action must not bring back what the action changed.
+ */
+export function withLaterChanges(
+	conversation: KeptConversation,
+	at: number,
+	changes: readonly ({ at: number } & ConversationChange)[],
+): KeptConversation | null {
+	const ids = new Set(idsOf(conversation));
+	let current = conversation;
+	for (const change of changes) {
+		if (change.at < at || change.type === "keep") continue;
+		if (change.messageIds !== null && !change.messageIds.some((id) => ids.has(id))) continue;
+		if (change.type === "forget") return null;
+		current = patchedConversation(current, change.messageIds, change.patch);
+	}
+	return current;
+}
+
+/** Whether a batch of changes concerns the kept conversations. The mailbox list says which mailboxes are still open to the user. */
+export function changesConversations(change: LocalCopyChange): boolean {
+	return (
+		change.type === "keep" ||
+		change.type === "forget" ||
+		change.type === "patch" ||
+		(change.type === "put" && change.url === START_MAILBOXES_URL)
+	);
+}
+
+function openMailboxes(body: unknown): Set<unknown> {
+	const mailboxes = (body as { mailboxes?: unknown } | null)?.mailboxes;
+	return new Set(Array.isArray(mailboxes) ? mailboxes.map((mailbox: { id?: unknown } | null) => mailbox?.id) : []);
+}
+
+/** Newest first, up to the limits on number and size. */
+function withinLimits(rows: ConversationRecord[]): ConversationRecord[] {
+	let total = 0;
+	return rows
+		.sort((a, b) => b.at - a.at)
+		.slice(0, CONVERSATION_COPY_MAX)
+		.filter((row) => (total += row.body.length) <= CONVERSATION_COPY_MAX_TOTAL);
+}
+
+/**
+ * The conversations the store should hold after `changes`. A row nothing changed is the very same object, so only the
+ * others need to be written. Rows of another user, another build or past their age are never carried over.
+ */
+export function nextConversationRecords(
+	stored: readonly unknown[],
+	changes: readonly LocalCopyChange[],
+	user: string,
+	build: string,
+	now: number,
+): ConversationRecord[] {
+	const rows = new Map<string, ConversationRecord>();
+	for (const record of stored) if (isUsableConversation(record, user, build, now)) rows.set(record.key, record);
+	const remove = (gone: (row: ConversationRecord) => boolean) => {
+		for (const [key, row] of [...rows]) if (gone(row)) rows.delete(key);
+	};
+	for (const change of changes) {
+		if (change.user !== user) continue;
+		if (change.type === "keep") {
+			const key = localCopyKey(user, change.messageId);
+			const body = JSON.stringify(change.conversation);
+			// The older answer is no longer what the server says, also when the new one is too long to keep.
+			rows.delete(key);
+			if (body.length > CONVERSATION_COPY_MAX_LENGTH) continue;
+			const messageIds = idsOf(change.conversation);
+			const messages = [...change.conversation.messages, change.conversation.opened.message];
+			const mailboxId = messages.find((message) => message?.id === change.messageId)?.mailboxId ?? null;
+			rows.set(key, { key, user, build, at: Math.min(change.at, now), mailboxId, messageIds, body });
+		} else if (change.type === "forget") {
+			const ids = change.messageIds;
+			remove((row) => row.at <= change.at && (ids === null || ids.some((id) => row.messageIds.includes(id))));
+		} else if (change.type === "patch") {
+			for (const [key, row] of rows) {
+				if (!change.messageIds.some((id) => row.messageIds.includes(id))) continue;
+				const conversation = JSON.parse(row.body) as KeptConversation;
+				const body = JSON.stringify(patchedConversation(conversation, change.messageIds, change.patch));
+				if (body !== row.body) rows.set(key, { ...row, body });
+			}
+		} else if (change.type === "put" && changesConversations(change)) {
+			// A mailbox that is no longer listed is one the user may no longer read.
+			const open = openMailboxes(change.body);
+			remove((row) => !open.has(row.mailboxId));
+		}
+	}
+	return withinLimits([...rows.values()]);
+}

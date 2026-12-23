@@ -5,6 +5,7 @@ import {
 	isRememberedStartUrl,
 	isStartListUrl,
 } from "@/lib/start/start-request-utils";
+import type { ConversationChange } from "./conversation-copy-types";
 
 /**
  * The local copy of mail: an opt-in, per-browser setting (off by default) that keeps the last answers of the requests
@@ -14,7 +15,8 @@ import {
  * What is kept is what the server answered this user for: the session (`/api/auth/me`), the mailbox list
  * (`/api/mailboxes`, the fields the app maps), the first page of message lists (the row fields in
  * `LOCAL_COPY_ROW_FIELDS` only) and the counts (the addresses a start may remember, see `isRememberedStartUrl`: never
- * a search, a later page or a list by meaning). No message bodies, no attachments.
+ * a search, a later page or a list by meaning). In a store of their own, which the start never reads, it also keeps the
+ * conversations opened last (conversation-copy-utils.ts). No attached files, no remote images.
  *
  * An answer belongs to the user it was asked for, and only when the server names the same one (`ANSWER_USER_HEADER`),
  * never to whoever is signed in when it is written: every change names its user, and a change of anyone but the copy's owner at the time of the write is left out.
@@ -42,8 +44,10 @@ export const LOCAL_COPY_DB = "kite-local-mail";
  * again empty. A browser that finds a newer version than its code knows (an older tab, a rollback) treats the copy
  * as unavailable and deletes it on its next write.
  */
-export const LOCAL_COPY_DB_VERSION = 1;
+export const LOCAL_COPY_DB_VERSION = 2;
 export const LOCAL_COPY_STORE = "answers";
+/** The conversations opened last, apart from the answers so that a start never reads them. */
+export const LOCAL_COPY_CONVERSATIONS = "conversations";
 /** The property of `window` the inline script leaves what it read on. */
 export const LOCAL_COPY_GLOBAL = "__kiteLocal";
 /**
@@ -129,7 +133,7 @@ export function isUsableRecord(record: unknown, user: string, build: string, now
  * The fields of a message list row that are kept. Left out on purpose: Bcc recipients, the spam score, signals and
  * analysis, and the storage key. A field the list starts to draw from is added here.
  */
-const LOCAL_COPY_ROW_FIELDS = [
+export const LOCAL_COPY_ROW_FIELDS = [
 	"id",
 	"userId",
 	"mailboxId",
@@ -196,7 +200,13 @@ export type LocalCopyChange = {
 	| { type: "drop"; kinds: readonly LocalCopyKind[] }
 	/** Replaces the body of every answer of a kind; `rewrite` returns the body unchanged to leave one alone. */
 	| { type: "rewrite"; kind: LocalCopyKind; rewrite: (body: unknown) => unknown }
+	| ConversationChange
 );
+
+/** Whether a change concerns the kept answers, not only the conversations. */
+export function changesAnswers(change: LocalCopyChange): boolean {
+	return change.type === "put" || change.type === "drop" || change.type === "rewrite";
+}
 
 /**
  * The rows the store should hold after `changes`: what was there and is still usable, changed, within the limits.
@@ -230,7 +240,7 @@ export function nextLocalCopyRecords(
 				const kind = localCopyKind(url);
 				if (kind && change.kinds.includes(kind) && row.at <= change.at) rows.delete(url);
 			}
-		} else {
+		} else if (change.type === "rewrite") {
 			for (const [url, row] of rows) {
 				if (localCopyKind(url) !== change.kind) continue;
 				const body = change.rewrite(row.body);
@@ -284,6 +294,7 @@ export function localCopyScript(build: string): string {
 						const db = open.result;
 						for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name);
 						db.createObjectStore(store, { keyPath: "key" });
+						db.createObjectStore(${JSON.stringify(LOCAL_COPY_CONVERSATIONS)}, { keyPath: "key" });
 					};
 					open.onblocked = () => finish(null);
 					open.onerror = (event) => {

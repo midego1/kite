@@ -18,7 +18,7 @@ const ITEM_CLASS =
 
 /** Asks the list and the counts again; mail normally arrives by itself, so this is about the view on screen. */
 function refreshList() {
-	window.dispatchEvent(new Event("kite:messages-changed"));
+	window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 }
 
 /**

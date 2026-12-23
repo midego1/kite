@@ -54,8 +54,11 @@ export async function runSingleMessageAction(
 	}
 
 	const data = (await response.json().catch(() => null)) as BulkMessageResponse | null;
-	if (action === "read" || action === "unread") markMessagesReadInCaches(messageIds, action === "read");
-	window.dispatchEvent(new Event("kite:messages-changed"));
+	const marksRead = action === "read" || action === "unread";
+	if (marksRead) markMessagesReadInCaches(messageIds, action === "read");
+	window.dispatchEvent(
+		new CustomEvent("kite:messages-changed", { detail: { changedIds: marksRead ? [] : messageIds } }),
+	);
 	offerUndoForMove(action, data);
 	if (action === "phishing") announcePhishingReports(data);
 	assertNothingSkipped(action, data);

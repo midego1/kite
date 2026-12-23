@@ -1003,5 +1003,12 @@
 	"Compose message": "Bericht opstellen",
 	"Close menu": "Menu sluiten",
 	"{count, plural, one {# open suggestion} other {# open suggestions}}": "{count, plural, one {# open suggestie} other {# open suggesties}}",
-	"Message list": "Berichtenlijst"
+	"Message list": "Berichtenlijst",
+	"your account": "je account",
+	"You are signed out": "Je bent afgemeld",
+	"Another account is signed in now": "Er is nu een ander account aangemeld",
+	"This tab still has something unfinished for {email}. It stays here, and nothing is saved or sent until that account is signed in again.": "Op dit tabblad staat nog iets onafgemaakts van {email}. Het blijft hier staan, en er wordt niets opgeslagen of verzonden tot dat account weer is aangemeld.",
+	"Sign in again": "Opnieuw aanmelden",
+	"Go back to {email}": "Terug naar {email}",
+	"Discard and continue": "Weggooien en doorgaan"
 }

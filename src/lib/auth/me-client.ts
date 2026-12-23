@@ -1,7 +1,7 @@
 "use client";
 
 import { BOOT_STALLED_EVENT, markBootPhase } from "@/components/boot-trace-utils";
-import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { authFetch, confirmSessionUser, getClientSessionKey } from "@/lib/auth/client";
 import {
 	confirmLocalCopyUser,
 	endLocalCopyOf,
@@ -9,6 +9,7 @@ import {
 	takeLocalAnswer,
 	wipeLocalCopy,
 } from "@/lib/local-copy/local-copy";
+import { disproveTabAccount, hasOpenMessageOrUpload, tabAccount } from "@/lib/auth/tab-account";
 import { START_SESSION_URL } from "@/lib/start/start-request-utils";
 import type { AuthMeResponse } from "./me-client-types";
 import { AUTH_ME_TIMEOUT_MS } from "./me-client-utils";
@@ -46,11 +47,23 @@ function sessionCheckSignal(timeoutMs: number): { signal: AbortSignal; release: 
 /** Resolves to null when there is no valid session; throws for any other failure. */
 export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthMeResponse | null> {
 	const { signal, release } = sessionCheckSignal(timeoutMs);
+	const shown = tabAccount();
+	const asked = getClientSessionKey();
 	// Keep the timeout and the stall signal listening until the body is read: authFetch resolves with the headers,
 	// and a body that stalls after them must still abort and retry.
 	try {
-		const response = await authFetch(START_SESSION_URL, { redirectOnUnauthorized: false, cache: "no-store", signal });
+		const response = await authFetch(START_SESSION_URL, {
+			redirectOnUnauthorized: false,
+			anyAccount: true,
+			cache: "no-store",
+			signal,
+		});
 		if (response.status === 401) {
+			if (shown !== null && shown === tabAccount() && hasOpenMessageOrUpload()) {
+				// Going to sign-in would lose what is unfinished here: the tab keeps its page and says so.
+				disproveTabAccount();
+				throw new AuthMeRequestError(response.status);
+			}
 			// The session ended without a sign-out here: mail kept in this browser goes with it.
 			void wipeLocalCopy();
 			markBootPhase("auth-answered");
@@ -60,6 +73,11 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 		const session = (await response.json()) as AuthMeResponse;
 		// The boot trace's phase: from here React renders the app with the answer.
 		markBootPhase("auth-answered");
+		// The server's word on who is signed in: it corrects what a half-finished switch in another tab left behind.
+		// An answer from before this tab changed the account itself says nothing any more.
+		if (shown === tabAccount()) confirmSessionUser(session.user.id, asked);
+		// Never this tab's session: the page keeps showing its own account until it is loaded again.
+		if (session.user.id !== tabAccount()) throw new AuthMeRequestError(409);
 		// The copy belongs to the user this browser believes is signed in; a session of anyone else ends it.
 		// The answer names its own user, so it can only ever be kept as theirs.
 		const believed = getClientSessionKey();

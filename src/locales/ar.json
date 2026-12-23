@@ -1003,5 +1003,12 @@
 	"Compose message": "إنشاء رسالة",
 	"Close menu": "إغلاق القائمة",
 	"{count, plural, one {# open suggestion} other {# open suggestions}}": "{count, plural, zero {# اقتراحات مفتوحة} one {اقتراح مفتوح واحد} two {اقتراحان مفتوحان} few {# اقتراحات مفتوحة} many {# اقتراحًا مفتوحًا} other {# اقتراح مفتوح}}",
-	"Message list": "قائمة الرسائل"
+	"Message list": "قائمة الرسائل",
+	"your account": "حسابك",
+	"You are signed out": "تم تسجيل خروجك",
+	"Another account is signed in now": "حساب آخر مسجَّل الدخول الآن",
+	"This tab still has something unfinished for {email}. It stays here, and nothing is saved or sent until that account is signed in again.": "ما زال في علامة التبويب هذه شيء غير مكتمل يخص {email}. سيبقى هنا، ولن يُحفظ أو يُرسل أي شيء حتى يُسجَّل الدخول إلى ذلك الحساب من جديد.",
+	"Sign in again": "تسجيل الدخول من جديد",
+	"Go back to {email}": "العودة إلى {email}",
+	"Discard and continue": "تجاهل ومتابعة"
 }

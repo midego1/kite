@@ -3,6 +3,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
 import { authFetch } from "@/lib/auth/client";
+import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import { useCompose } from "./compose-context";
 import { UndoSendBar } from "./undo-send-bar";
 import type { PendingUndoSend } from "./undo-send-types";
@@ -17,9 +18,16 @@ import { useT } from "@/lib/i18n/use-t";
 let pending: PendingUndoSend[] = [];
 const NONE: PendingUndoSend[] = [];
 const listeners = new Set<() => void>();
+/** While an Undo is offered, a switch of account in another tab does not reload this one. */
+let endWork: (() => void) | null = null;
 
 function setPending(next: PendingUndoSend[]) {
 	pending = next;
+	if (next.length > 0) endWork ??= beginUnfinishedWork();
+	else {
+		endWork?.();
+		endWork = null;
+	}
 	for (const listener of listeners) listener();
 }
 

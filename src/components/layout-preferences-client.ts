@@ -1,3 +1,4 @@
+import { getAuthHeaders } from "@/lib/auth/client";
 import type { LayoutPreferences, LayoutPreferencesResponse } from "@/lib/preferences/layout-types";
 import {
 	isRetryableLayoutLoad,
@@ -136,7 +137,7 @@ export async function flushLayoutSave({ closing = false }: { closing?: boolean }
 	try {
 		const response = await fetch(LAYOUT_API, {
 			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
+			headers: getAuthHeaders({ "Content-Type": "application/json" }),
 			body: JSON.stringify({ layout }),
 			keepalive: true,
 		});

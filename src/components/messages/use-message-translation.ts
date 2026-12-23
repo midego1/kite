@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useKeyChanged } from "@/hooks/use-synced-state";
+import { getAuthHeaders } from "@/lib/auth/client";
 import type { AiErrorBody } from "@/lib/agent/ai-error-utils";
 import { detectMessageLanguage } from "@/lib/agent/translation/detect-language-utils";
 import type { MessageTranslation, TranslationState } from "@/lib/agent/translation/translation-types";
@@ -98,7 +99,7 @@ export function useMessageTranslation(input: MessageTranslationInput): MessageTr
 				}
 				const response = await fetch(translationUrl(messageId), {
 					method: "POST",
-					headers: { "Content-Type": "application/json" },
+					headers: getAuthHeaders({ "Content-Type": "application/json" }),
 					body: JSON.stringify(requested),
 				});
 				if (!response.ok) {

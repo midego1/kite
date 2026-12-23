@@ -1,11 +1,12 @@
 "use client";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Toaster } from "react-hot-toast";
 import { clearMailboxClientState } from "@/components/mailbox-provider-utils";
 import { BrandingProvider } from "@/components/branding-provider";
 import type { Branding } from "@/lib/branding/types";
+import { AccountChangedNotice } from "@/components/account-changed-notice";
 import { CopyCodeHost } from "@/components/copy-code-host";
 import { ModuleNoticeHost } from "@/components/module-notice-host";
 import { NewMessagePopup } from "@/components/new-message-popup";
@@ -26,6 +27,7 @@ import { clearStartPlan, forgetStartRequest } from "@/lib/start/start-request";
 import { clearMessageDetailCache } from "@/lib/messages/detail-cache";
 import { wipeLocalCopy } from "@/lib/local-copy/local-copy";
 import { AUTH_ME_STALE_EVENT, AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
+import { subscribeToTabAccount, tabAccountState } from "@/lib/auth/tab-account";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/me-client";
 import type { AuthSessionChangedDetail } from "@/lib/auth/client-types";
 import { clearAppBadge } from "@/lib/app-badge-utils";
@@ -33,6 +35,8 @@ import { clearAppBadge } from "@/lib/app-badge-utils";
 export function Providers({ children, initialBranding }: { children: React.ReactNode; initialBranding?: Branding }) {
 	const realtime = useMessagePolling();
 	const toastsAtTop = useToastsAtTop();
+	// The realtime connection follows the session cookie: another account's new mail is not announced in this tab.
+	const ownAccount = useSyncExternalStore(subscribeToTabAccount, tabAccountState, () => "same") === "same";
 
 	const [client] = useState(
 		() =>
@@ -89,6 +93,7 @@ export function Providers({ children, initialBranding }: { children: React.React
 					</TooltipProvider>
 					<ThemeSync />
 					<FoldPostureSync />
+					<AccountChangedNotice />
 					<ConfirmDialogHost />
 					<StepUpDialogHost />
 					<CopyCodeHost />
@@ -98,7 +103,7 @@ export function Providers({ children, initialBranding }: { children: React.React
 					<LayoutPreferencesSync />
 					{/* A live region without role="status": specs and pages look up the single status line by role. */}
 					<div aria-live="polite" aria-atomic="true">
-						{realtime.notification && (
+						{realtime.notification && ownAccount && (
 							<NewMessagePopup notification={realtime.notification} onDismiss={realtime.dismissNotification} />
 						)}
 					</div>

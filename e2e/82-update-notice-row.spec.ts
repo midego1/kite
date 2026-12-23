@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS, VERSION_ROUTE } from "./support/constants";
 import { contrastBetween } from "./support/contrast";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // "Kite was updated" is a slim bar between a list's header and its rows, never part of the list and never over
 // mail. Pages without a list keep the toast.
@@ -124,6 +124,8 @@ test("it is skipped by selection and the j/k keys", async ({ page }) => {
 	await expect(rows.first()).toBeVisible();
 	const messageRows = await rows.count();
 	expect(messageRows).toBeGreaterThan(0);
+	// Under the startup screen j does nothing.
+	await waitForStartupScreen(page);
 	// From the top, j lands on the first message, not on the notice.
 	const firstId = await rows.first().getAttribute("data-message-row");
 	await page.keyboard.press("j");

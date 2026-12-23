@@ -30,7 +30,9 @@ function writeKept(kept: KeptShortcuts): void {
 	} catch {
 		// Storage can refuse a write and still be read: an older value here, or the copied session, would then count
 		// at the next start until its session check answers. The whole copy goes, so that start asks the server.
-		void wipeLocalCopy();
+		// An "off" already kept stays: it turns nothing on, and it holds off a session another tab has already read
+		// from the copy, or one asked for before this save and copied after the wipe.
+		void wipeLocalCopy(false, readKept(kept.user)?.enabled === false);
 	}
 }
 

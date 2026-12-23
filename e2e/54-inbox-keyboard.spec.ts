@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, askOneByOne, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
+import {
+	apiContext,
+	askOneByOne,
+	deliverInbound,
+	openMessage,
+	uniqueToken,
+	waitForStartupScreen,
+} from "./support/helpers";
 
 // Gmail-style keys on the three-pane inbox: j/k between rows, Enter or o to open, j/k between emails in the
 // reader, e and # to archive and trash, x to select, r/a/f to reply, reply all and forward, / to search
@@ -86,7 +93,7 @@ test("under the startup screen keys do nothing to a reloaded message, and the fi
 }) => {
 	const [subject] = await deliverMany(["Keys under the screen"]);
 	await openInbox(page, subject);
-	await rowLink(page, subject).click();
+	await openMessage(page, subject);
 	const heading = page.getByRole("heading", { level: 1, name: subject });
 	await expect(heading).toBeVisible();
 	const messageUrl = page.url();
@@ -195,6 +202,8 @@ test("with the keys turned off, Continue anyway after a failed session check lea
 		await page.goto("/inbox");
 		await page.getByRole("button", { name: "Continue anyway" }).click();
 		await expect(row).toBeVisible();
+		// Under the screen keys do nothing for everybody, which would prove nothing about the setting.
+		await waitForStartupScreen(page);
 		await keysDoNothing();
 
 		// The next check succeeds and names the setting.

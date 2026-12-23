@@ -14,9 +14,9 @@ export function isHeldKey(event: StartupKey, typing: boolean): boolean {
 	return !typing || event.ctrlKey || event.metaKey || event.key === "Escape";
 }
 
-/** Enter or Space on a control the screen hides, which the browser would press. */
+/** Enter or Space on a control the screen hides, which the browser would press, with a modifier held or not. */
 function pressesHiddenControl(event: KeyboardEvent, typing: boolean): boolean {
-	if (typing || event.ctrlKey || event.metaKey || (event.key !== "Enter" && event.key !== " ")) return false;
+	if (typing || (event.key !== "Enter" && event.key !== " ")) return false;
 	const target = event.target;
 	// On the page itself there is nothing to press, and Space there is the browser's scroll key.
 	if (!(target instanceof HTMLElement) || target === document.body || target === document.documentElement) return false;

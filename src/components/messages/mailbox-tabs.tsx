@@ -12,17 +12,16 @@ import { getMailboxAddress, getMailboxName } from "@/components/mailbox-selector
 import type { MessageFolder } from "@/hooks/types";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useT } from "@/lib/i18n/use-t";
-import { ALL_TAB, tabCounts, tabForKey } from "./mailbox-tabs-utils";
-import { laneHeadCount } from "./mailbox-lanes-utils";
+import { ALL_TAB, tabCounts, tabForKey, tabRoom } from "./mailbox-tabs-utils";
 import { useMailboxLabelColor } from "./use-label-colors";
 
 const PANEL_ID = "kite-mailbox-panel";
 const tabId = (id: string) => `kite-mailbox-tab-${id}`;
 
-/** What the list's scroll area carries as the panel the tabs show; nothing without tabs. */
-export function useMailboxPanel(glass: boolean) {
+/** What the list's scroll area carries as the panel the tabs show; nothing without tabs (`shown`, `MailboxTabs`). */
+export function useMailboxPanel(shown: boolean) {
 	const { mailboxes, allMailboxes, selectedMailbox } = useSelectedMailbox();
-	if (!glass || mailboxes.length < 2) return undefined;
+	if (!shown || mailboxes.length < 2) return undefined;
 	const chosen = allMailboxes ? ALL_TAB : (selectedMailbox?.id ?? ALL_TAB);
 	return { id: PANEL_ID, role: "tabpanel", "aria-labelledby": tabId(chosen) };
 }
@@ -37,10 +36,10 @@ function TabText({ tab, room }: { tab: Tab; room: string }) {
 			<span className="glass-tab-name">
 				{tab.mailbox && <GlassSwatch color={colorOf(tab.mailbox.id).value} />}
 				<span dir="auto" className="glass-tab-label" data-name={tab.name}>
-					{tab.name}
+					<span>{tab.name}</span>
 				</span>
 			</span>
-			{/* Room for two digits from the start, whatever the language, so a count that arrives moves nothing. */}
+			{/* Room for three digits from the start, whatever the language, so a count that arrives fits and moves nothing. */}
 			<span className="glass-tab-count">{tab.count}</span>
 			<span className="glass-tab-room" data-room={room} />
 		</>
@@ -114,7 +113,8 @@ function useOverflowing(count: number) {
  *
  * The counts are the per-mailbox breakdown of every mailbox. With all of them in view that is the request the page
  * makes anyway; with one chosen it is asked for once the first list is on screen (`listLoading`), never before it.
- * One mailbox has nothing to choose from, so it gets no tabs.
+ * One mailbox has nothing to choose from, so it gets no tabs, and neither does a user's own folder (the caller's part):
+ * its mail is one mailbox's, whichever is chosen, and holds none of these counts.
  */
 export function MailboxTabs({ folder, listLoading }: { folder: MessageFolder; listLoading: boolean }) {
 	const t = useT();
@@ -144,7 +144,7 @@ export function MailboxTabs({ folder, listLoading }: { folder: MessageFolder; li
 		hiddenMailboxIds,
 		folder,
 	});
-	const room = laneHeadCount(folder, { total: 99, unread: 99 }) ?? "";
+	const room = tabRoom(folder);
 	const tabs: Tab[] = [
 		{ id: ALL_TAB, mailbox: null, name: t("mailboxes|All"), count: lines[ALL_TAB] },
 		...mailboxes.map((mailbox) => ({

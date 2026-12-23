@@ -61,18 +61,21 @@ export function GlassMessageHead({
 		<div className="glass-msg-head">
 			<div className="glass-msg-line">
 				{name}
-				<button
-					type="button"
-					className="glass-msg-to"
-					title={t("Addresses and date")}
-					aria-expanded={open}
-					aria-controls={open ? id : undefined}
-					onClick={() => setOpen(!open)}
-				>
-					<span dir="auto">{recipients ? t("to {recipients}", { recipients }) : t("Details")}</span>
-					<ChevronDown aria-hidden="true" />
-				</button>
-				<GlassMessageTime createdAt={message.createdAt} />
+				{/* Parts of the line itself; in a narrow reader a line of their own under the name. */}
+				<div className="glass-msg-meta">
+					<button
+						type="button"
+						className="glass-msg-to"
+						title={t("Addresses and date")}
+						aria-expanded={open}
+						aria-controls={open ? id : undefined}
+						onClick={() => setOpen(!open)}
+					>
+						<span dir="auto">{recipients ? t("to {recipients}", { recipients }) : t("Details")}</span>
+						<ChevronDown aria-hidden="true" />
+					</button>
+					<GlassMessageTime createdAt={message.createdAt} />
+				</div>
 				<div className="glass-msg-aside">{aside}</div>
 			</div>
 			{open && (

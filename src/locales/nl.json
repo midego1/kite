@@ -881,6 +881,8 @@
 	"Refresh": "Vernieuwen",
 	"Inbox is clear": "De inbox is leeg",
 	"New mail for the mailboxes you chose appears here.": "Nieuwe mail voor de gekozen mailboxen verschijnt hier.",
+	"This mailbox is not available": "Deze mailbox is niet beschikbaar",
+	"It was removed, or you no longer have access to it.": "De mailbox is verwijderd of je hebt er geen toegang meer toe.",
 	"No starred mail": "Geen mail met een ster",
 	"Use the star on a message to keep it here.": "Gebruik de ster bij een bericht om het hier te bewaren.",
 	"Nothing is snoozed": "Niets is uitgesteld",

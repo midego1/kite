@@ -20,11 +20,12 @@ import { PartialBulkActionError } from "./bulk-action-batch-utils";
 import { useClearSelection } from "./use-clear-selection";
 import { useOpenRowBridge } from "./use-open-row-bridge";
 import type { MessageListHeaderProps } from "./message-list-header-types";
+import { GlassListPager, usePageTop } from "./glass-list-pager";
 import { GlassMailboxTag } from "./glass-mailbox-tag";
 import { MailboxTabs, useMailboxPanel } from "./mailbox-tabs";
 import { FolderListHeader, FolderListState } from "./folder-list-parts";
 import { useListDesign } from "./use-list-design";
-import { buildListPager, isPagerShown } from "./message-list-pager-utils";
+import { buildListPager, hasPages, isPagerShown } from "./message-list-pager-utils";
 import { ListSectionLabel, PagerSlot } from "./message-list-pager";
 import { MessageListRow } from "./message-list-row";
 import {
@@ -128,22 +129,32 @@ export function MessageFolderPage({
 	const [density] = useMessageListDensity();
 	const [labels] = useMessageListLabels();
 	const grouped = conversationView && config.folder !== "drafts";
-	const { messages, isLoading, total, limit, nextCursor, updateMessages, semantic, keywordTotal, checkedAt } =
-		useMessages(
-			config.folder,
-			mailboxScope,
-			{
-				query,
-				limit: pageSize,
-				offset,
-				cursor: offset > 0 ? pageCursors[offset] : null,
-				read: unreadOnly ? "unread" : "all",
-				group: grouped ? "thread" : undefined,
-				semantic: semanticOn,
-			},
-			!mailboxesLoading,
-			config.folderId,
-		);
+	const {
+		messages,
+		isLoading,
+		total,
+		limit,
+		nextCursor,
+		updateMessages,
+		semantic,
+		keywordTotal,
+		checkedAt,
+		...loaded
+	} = useMessages(
+		config.folder,
+		mailboxScope,
+		{
+			query,
+			limit: pageSize,
+			offset,
+			cursor: offset > 0 ? pageCursors[offset] : null,
+			read: unreadOnly ? "unread" : "all",
+			group: grouped ? "thread" : undefined,
+			semantic: semanticOn,
+		},
+		!mailboxesLoading,
+		config.folderId,
+	);
 	const semanticUnavailable = semanticUnavailableNote(query, semantic);
 	const { counts } = useMessageCounts(mailboxScope, !mailboxesLoading);
 	const listRef = useRef<HTMLDivElement>(null);
@@ -152,7 +163,8 @@ export function MessageFolderPage({
 		count: messages.length,
 		compact: compact || isMobile,
 	});
-	// The Inbox list beside the reader groups starred mail under "Pinned" first, as Zero does.
+	usePageTop(listRef, glass, loaded.offset);
+	// The Inbox list beside the reader lists starred mail first, as Zero does under "Pinned".
 	const pinsStars = config.folder === "inbox" && !config.folderId && (compact || isMobile);
 	const sections = groupListSections(messages, pinsStars, glass);
 	const orderedMessages = sections.flatMap((section) => section.messages);
@@ -474,7 +486,8 @@ export function MessageFolderPage({
 	}
 
 	const sideBySide = useSideBySide(config);
-	const panel = useMailboxPanel(glass);
+	const tabbed = glass && !config.folderId;
+	const panel = useMailboxPanel(tabbed);
 	// While this list is on screen the "Kite was updated" notice is its first row instead of a toast.
 	useRegisterUpdateList(listVisible);
 	useMessageListKeyboard({
@@ -533,7 +546,8 @@ export function MessageFolderPage({
 		setOffset,
 		setPageCursors,
 	});
-	const paged = isPagerShown(pager, selectedIds.length > 0 && !compact);
+	const locked = selectedIds.length > 0 && !compact;
+	const paged = !glass && isPagerShown(pager, locked);
 	// The label shares the pager's sticky line only when it names every row on the page; with several sections the
 	// line would keep saying "Pinned" over Primary mail, so the pager gets a slim row of its own above the labels.
 	const joinedLabel = sections.length === 1 ? sections[0] : undefined;
@@ -603,7 +617,7 @@ export function MessageFolderPage({
 					? `${selectedIds.length} ${selectedIds.length === 1 ? "email" : "emails"} selected`
 					: ""}
 			</p>
-			{glass && <MailboxTabs folder={config.folder} listLoading={mailboxesLoading || isLoading} />}
+			{tabbed && <MailboxTabs folder={config.folder} listLoading={mailboxesLoading || isLoading} />}
 			<FolderListHeader
 				glass={glass}
 				header={headerProps}
@@ -629,7 +643,6 @@ export function MessageFolderPage({
 					"max-md:pb-20",
 				)}
 				data-density={density}
-				data-paged={paged || undefined}
 				{...panel}
 			>
 				<div
@@ -703,8 +716,12 @@ export function MessageFolderPage({
 					emptyText={config.emptyText}
 					searching={hasActiveFilters}
 					filtered={filtered}
+					unavailable={loaded.unavailable}
 				/>
 			</div>
+			{glass && !skeleton && hasPages({ offset, shown: messages.length, total }) && (
+				<GlassListPager pager={pager} locked={locked} />
+			)}
 		</div>
 	);
 }

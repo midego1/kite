@@ -57,6 +57,8 @@ type ListStateProps = {
 	emptyText: MessageKey;
 	searching: boolean;
 	filtered: boolean;
+	/** The server refused the list: a mailbox that was removed, or that the user no longer has access to. */
+	unavailable: boolean;
 };
 
 /** What stands where the rows would: placeholders while the glass list first loads, and why a list is empty. */
@@ -65,7 +67,14 @@ export function FolderListState(props: ListStateProps) {
 	if (props.skeleton) return <GlassListSkeleton />;
 	if (props.loading || props.count > 0) return null;
 	if (props.glass)
-		return <GlassListEmpty folder={props.folder} customFolder={props.customFolder} filtered={props.filtered} />;
+		return (
+			<GlassListEmpty
+				folder={props.folder}
+				customFolder={props.customFolder}
+				filtered={props.filtered}
+				unavailable={props.unavailable}
+			/>
+		);
 	return (
 		<div className="px-6 py-4">
 			{!props.searching && (

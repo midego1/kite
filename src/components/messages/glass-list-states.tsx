@@ -6,7 +6,7 @@ import { GlassEmptyState } from "@/components/glass/kit/glass-empty-state";
 import { useMailSearch } from "@/components/mail-search/mail-search-context";
 import { useT } from "@/lib/i18n/use-t";
 import type { MessageFolder } from "@/hooks/types";
-import { emptyCopy } from "./glass-list-states-utils";
+import { emptyCopy, NO_MAILBOX } from "./glass-list-states-utils";
 import { withoutChipTerms } from "./message-list-chips-utils";
 
 const SKELETON_ROWS = 12;
@@ -31,15 +31,17 @@ export function GlassListEmpty({
 	folder,
 	customFolder,
 	filtered,
+	unavailable = false,
 }: {
 	folder: MessageFolder;
 	customFolder: boolean;
 	filtered: boolean;
+	unavailable?: boolean;
 }) {
 	const t = useT();
 	const { query, setQuery } = useMailSearch();
-	const searched = withoutChipTerms(query).trim();
-	const copy = emptyCopy(folder, customFolder, filtered);
+	const searched = unavailable ? "" : withoutChipTerms(query).trim();
+	const copy = unavailable ? NO_MAILBOX : emptyCopy(folder, customFolder, filtered);
 	return (
 		<GlassEmptyState
 			title={searched ? t("No mail matches “{query}”", { query: searched }) : t(copy.title)}

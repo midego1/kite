@@ -19,6 +19,7 @@ export type GlassIconName =
 	| "alert"
 	| "close"
 	| "back"
+	| "next"
 	| "up"
 	| "down"
 	| "refresh"

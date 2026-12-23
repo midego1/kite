@@ -42,3 +42,9 @@ export function tabCounts({
 	for (const id of mailboxIds) lines[id] = laneHeadCount(folder, counts && mailboxFolderCount(counts, id, folder));
 	return lines;
 }
+
+/** The widest line a tab keeps room for from the start: three digits, or "All read" where a language needs more for it. */
+export function tabRoom(folder: MessageFolder): string {
+	const lines = [999, 0].map((count) => laneHeadCount(folder, { total: count, unread: count }) ?? "");
+	return lines.join("\n");
+}

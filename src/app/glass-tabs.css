@@ -127,11 +127,12 @@
 .glass-tab {
 	position: relative;
 	display: grid;
+	/* Never narrower than what may not break in it: the count's room. */
+	grid-template-columns: minmax(min-content, 1fr);
 	/* The tabs share the bar out between them; only past their widest does the rest take what is left. */
 	flex: 1000 1 auto;
 	align-content: center;
 	row-gap: 0.0625rem;
-	min-width: 6.25rem;
 	max-width: 14rem;
 	padding-inline: 0.875rem 0.75rem;
 	/* The dark lid lifts off the tab that is chosen. */
@@ -237,21 +238,30 @@
 	line-height: 1.35;
 }
 
+/* As wide as the name in bold, so choosing a tab moves none of them. The name itself takes no part in the width, and
+   what does may break anywhere: a long name then gives way down to the count's room, which is as far as a tab shrinks. */
 .glass-tab-label {
+	display: grid;
 	min-width: 0;
+}
+
+.glass-tab-label > span {
+	grid-area: 1 / 1;
+	width: 0;
+	min-width: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-/* As wide as the name in bold, so choosing a tab moves none of them. */
 .glass-tab-label::after {
 	content: attr(data-name);
-	display: block;
+	grid-area: 1 / 1;
 	height: 0;
 	overflow: hidden;
 	font-weight: 700;
 	visibility: hidden;
+	word-break: break-all;
 }
 
 .glass-tab[aria-selected="true"] .glass-tab-name {
@@ -283,6 +293,7 @@
 }
 
 .glass-tab-room {
+	min-width: 4.625rem;
 	height: 0;
 	overflow: hidden;
 	visibility: hidden;
@@ -290,6 +301,7 @@
 
 .glass-tab-room::before {
 	content: attr(data-room);
+	white-space: pre;
 }
 
 .glass-tab[aria-selected="true"] > .glass-tab-count {
@@ -380,9 +392,12 @@
 
 	.glass-tab {
 		flex: none;
-		min-width: 5.5rem;
 		max-width: 11rem;
 		padding-inline: 0.8125rem;
+	}
+
+	.glass-tab-room {
+		min-width: 3.875rem;
 	}
 }
 

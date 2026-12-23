@@ -160,20 +160,17 @@ test("the glass menu starts as its strip and the classic one expanded, each reme
 	assert.ok(m.railWidth(true) > m.railWidth(false), "room for a word under each icon");
 });
 
-test("the glass list says Primary only next to Pinned", () => {
+test("the glass list starts with its starred mail and names only what follows it", () => {
 	const plain = [{ id: "1", starred: false }];
 	const mixed = [...plain, { id: "2", starred: true }];
+	const labels = (messages, glass) => m.groupListSections(messages, true, glass).map((section) => section.label);
+	assert.deepEqual(labels(plain, true), [null]);
+	assert.deepEqual(labels(plain, false), ["Primary"]);
+	// A heading over the first email would push it down, and the star on the row already says what it is.
+	assert.deepEqual(labels(mixed, true), [null, "Primary"]);
+	assert.deepEqual(labels(mixed, false), ["Pinned", "Primary"]);
 	assert.deepEqual(
-		m.groupListSections(plain, true, true).map((section) => section.label),
-		[null],
+		m.groupListSections(mixed, true, true).map((section) => section.messages.map((message) => message.id)),
+		[["2"], ["1"]],
 	);
-	assert.deepEqual(
-		m.groupListSections(plain, true).map((section) => section.label),
-		["Primary"],
-	);
-	for (const glass of [false, true])
-		assert.deepEqual(
-			m.groupListSections(mixed, true, glass).map((section) => section.label),
-			["Pinned", "Primary"],
-		);
 });

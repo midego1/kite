@@ -10,6 +10,7 @@ import {
 	getCachedSemanticSearchAvailable,
 	MAILBOXES_CHANGED_EVENT,
 	isIdentityMailbox,
+	mailboxToShow,
 	SELECTED_MAILBOX_STORAGE_KEY,
 	ALL_MAILBOXES_HIDDEN_STORAGE_KEY,
 	ALL_MAILBOXES_STORAGE_KEY,
@@ -109,19 +110,10 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 			setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
 			publishStartupStats({ mailboxes: items.length });
 
-			const storedId = localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY);
-			if (storedId) {
-				const found = items.find((mb) => mb.id === storedId);
-				if (found) {
-					setSelectedMailboxState(found);
-					return;
-				}
-			}
-
-			const primary = items.find((mb) => mb.isPrimary) ?? items[0] ?? null;
 			// The server's list after the local copy's: a chosen mailbox that is gone gives way, even to none.
-			setSelectedMailboxState(primary);
-			if (primary) localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, primary.id);
+			const shown = mailboxToShow(items, localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY));
+			setSelectedMailboxState(shown);
+			if (shown) localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, shown.id);
 		}
 		const loaded = () => {
 			if (isCurrent()) setIsLoading(false);
@@ -184,16 +176,17 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 	}, []);
 
 	useEffect(() => {
-		// Reloads the list in place, keeping the chosen mailbox (now with its fresh From addresses).
+		// Reloads the list in place, keeping the chosen mailbox (now with its fresh From addresses) while it is still there.
 		function reloadMailboxes() {
 			clearMailboxesCache();
 			const sessionToken = getClientSessionKey();
 			fetchMailboxOptions()
 				.then((items) => {
-					if (sessionToken !== getClientSessionKey()) return;
+					// A request that failed says nothing about the mailboxes there are.
+					if (sessionToken !== getClientSessionKey() || isFailedMailboxList(items)) return;
 					setMailboxes(items);
 					setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
-					setSelectedMailboxState((current) => items.find((mailbox) => mailbox.id === current?.id) ?? current);
+					setSelectedMailboxState((current) => mailboxToShow(items, current?.id));
 				})
 				.catch(() => {});
 		}

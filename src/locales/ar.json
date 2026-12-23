@@ -881,6 +881,8 @@
 	"Refresh": "تحديث",
 	"Inbox is clear": "البريد الوارد خالٍ",
 	"New mail for the mailboxes you chose appears here.": "يظهر هنا البريد الجديد لصناديق البريد التي اخترتها.",
+	"This mailbox is not available": "صندوق البريد هذا غير متاح",
+	"It was removed, or you no longer have access to it.": "أُزيل، أو لم يعد لديك وصول إليه.",
 	"No starred mail": "لا رسائل مميّزة بنجمة",
 	"Use the star on a message to keep it here.": "استخدم النجمة على رسالة للاحتفاظ بها هنا.",
 	"Nothing is snoozed": "لا شيء مؤجّل",

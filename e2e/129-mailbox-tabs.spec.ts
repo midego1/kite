@@ -1,7 +1,15 @@
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, askOneByOne, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	askOneByOne,
+	buildMime,
+	deliverInbound,
+	postInbound,
+	suppressMailboxTour,
+	uniqueToken,
+} from "./support/helpers";
 import { openNavFolders } from "./support/nav";
 import { turnScreenerOff } from "./support/screener";
 import { chooseOption, expectSelectValue } from "./support/select";
@@ -149,16 +157,46 @@ test("each mailbox is a tab with its count, and choosing one lists its mail", as
 	await expect(row(page, "home")).toHaveCount(0);
 	await expect(page).toHaveURL(/\/inbox$/);
 
-	// The folder stays when the mailbox changes, and a user folder belongs to one mailbox, so its tabs lead to the Inbox.
+	// The folder stays when the mailbox changes.
 	await page.goto("/sent");
 	await expect(tab(page, "Sales")).toHaveAttribute("aria-selected", "true");
 	await allTab(page).click();
 	await expect(allTab(page)).toHaveAttribute("aria-selected", "true");
 	await expect(page).toHaveURL(/\/sent$/);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+// Its mail is one mailbox's, whichever was chosen last, so a chosen tab and Inbox counts over it would be untrue.
+test("a user's own folder belongs to one mailbox, so it has no tabs", async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	const move = (action: string, to?: string) =>
+		user.api.post("/api/messages/bulk", { data: { messageIds: [ids.get("quote")], action, folderId: to } });
+	expect((await move("folder", folderId)).ok()).toBe(true);
+	await openInbox(page);
 	await page.goto(`/folders/${folderId}`);
-	await allTab(page).click();
-	await expect(page).toHaveURL(/\/inbox$/);
-	await expect(row(page, "home")).toBeVisible();
+	const mail = page.locator("[data-message-row]", { hasText: subject("quote") });
+	await expect(mail).toBeVisible({ timeout: 60_000 });
+	const noTabs = async () => {
+		await expect(page.locator(".glass-head-title")).toBeVisible({ timeout: 60_000 });
+		await expect(page.locator(".glass-tabs")).toHaveCount(0);
+		await expect(page.getByRole("tabpanel")).toHaveCount(0);
+	};
+	await noTabs();
+	// The folder's name stands over the list, and each row names the mailbox it really is in.
+	await expect(page.locator(".glass-head-title")).toHaveText("Receipts");
+	await expect(mail.getByTestId("message-mailbox-label")).toHaveText(/Sales/);
+
+	// Nor with another mailbox chosen than the folder's; back in the Inbox that one is still the chosen tab.
+	const inbox = strip(page).getByRole("link", { name: /^Inbox/ });
+	await inbox.click();
+	await tab(page, LONG_NAME).click();
+	await expect(tab(page, LONG_NAME)).toHaveAttribute("aria-selected", "true");
+	await page.goto(`/folders/${folderId}`);
+	await noTabs();
+	await inbox.click();
+	await expect(tab(page, LONG_NAME)).toHaveAttribute("aria-selected", "true");
+	expect((await move("inbox")).ok()).toBe(true);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -194,56 +232,78 @@ test("the tabs are one Tab stop: the arrows, Home and End move the focus, and En
 	await page.context().close();
 });
 
-test("with one mailbox chosen the first list waits for no counts, and nothing moves when they arrive", async ({
-	browser,
-}) => {
-	const { page, errors } = await openPage(browser);
-	// The app icon's badge asks for every mailbox's counts as soon as the page starts, and the tabs then share its
-	// answer. Without a badge the tabs are the only ones to ask.
-	await page.addInitScript(() => Reflect.deleteProperty(Navigator.prototype, "setAppBadge"));
-	await openInbox(page);
-	await tab(page, "Sales").click();
-	await expect(row(page, "quote")).toBeVisible();
+// In each language, with counts that need the room kept for them: Dutch and Arabic write a longer line than English.
+for (const [language, count, name] of [
+	["en", "234 unread", "Sales"],
+	["nl", "234 ongelezen", "Sales"],
+	["ar", "234 غير مقروءة", "Sales"],
+] as const)
+	test(`with one mailbox chosen the first list waits for no counts, and nothing moves when they arrive (${language})`, async ({
+		browser,
+	}) => {
+		// At this width four tabs are as narrow as they get.
+		const { page, errors } = await openPage(browser, {
+			width: 1024,
+			storage: { "kite-interface-language": language, "kite-layout-sync": "off" },
+		});
+		// The app icon's badge asks for every mailbox's counts as soon as the page starts, and the tabs then share its
+		// answer. Without a badge the tabs are the only ones to ask.
+		await page.addInitScript(() => Reflect.deleteProperty(Navigator.prototype, "setAppBadge"));
+		const sales = page.locator(`#kite-mailbox-tab-${byName(name).id}`);
+		const rows = page.locator("[data-message-row]");
+		await page.goto("/inbox");
+		await sales.click();
+		await expect(rows.filter({ hasText: subject("quote") })).toBeVisible();
 
-	await askOneByOne(page);
-	const order: string[] = [];
-	let release = () => {};
-	const held = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	page.on("response", (response) => {
-		if (new URL(response.url()).pathname === "/api/messages") order.push("list answered");
-	});
-	await page.route(
-		(url) => url.pathname === "/api/messages/counts",
-		async (route) => {
-			// Every mailbox's numbers, for the tabs alone; the chosen mailbox's own are the page's as ever.
-			if (!new URL(route.request().url()).searchParams.has("mailboxId")) order.push("tab counts asked");
-			await held;
-			await route.continue();
-		},
-	);
-	await page.reload();
-	await expect(row(page, "quote")).toBeVisible({ timeout: 60_000 });
-	await expect.poll(() => order).toContain("tab counts asked");
-	expect(order[0]).toBe("list answered");
+		await askOneByOne(page);
+		const order: string[] = [];
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		page.on("response", (response) => {
+			if (new URL(response.url()).pathname === "/api/messages") order.push("list answered");
+		});
+		await page.route(
+			(url) => url.pathname === "/api/messages/counts",
+			async (route) => {
+				// Every mailbox's numbers, for the tabs alone; the chosen mailbox's own are the page's as ever.
+				if (!new URL(route.request().url()).searchParams.has("mailboxId")) order.push("tab counts asked");
+				await held;
+				const response = await route.fetch();
+				const body = (await response.json()) as { counts: { mailboxes: { folders?: Record<string, unknown> }[] } };
+				for (const mailbox of body.counts.mailboxes) mailbox.folders = { inbox: { total: 400, unread: 234 } };
+				await route.fulfill({ response, json: body });
+			},
+		);
+		await page.reload();
+		await expect(rows.filter({ hasText: subject("quote") })).toBeVisible({ timeout: 60_000 });
+		await expect.poll(() => order).toContain("tab counts asked");
+		expect(order[0]).toBe("list answered");
 
-	await page.evaluate(() => document.fonts.ready.then(() => undefined));
-	await expect(tab(page, "Sales")).toHaveAttribute("aria-selected", "true");
-	await expect(tab(page, "Sales").locator(".glass-tab-count")).toHaveText("");
-	const places = () =>
-		page
-			.locator('[data-mailbox-tabs] [role="tab"], [data-message-row]')
-			.evaluateAll((elements) =>
-				elements.map((element) => element.getBoundingClientRect()).map((box) => [box.left, box.top, box.width]),
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		await expect(sales).toHaveAttribute("aria-selected", "true");
+		await expect(sales.locator(".glass-tab-count")).toHaveText("");
+		const places = () =>
+			page
+				.locator('[data-mailbox-tabs] [role="tab"], [data-message-row]')
+				.evaluateAll((elements) =>
+					elements.map((element) => element.getBoundingClientRect()).map((box) => [box.left, box.top, box.width]),
+				);
+		const before = await places();
+		release();
+		await expect(sales.locator(".glass-tab-count")).toHaveText(count);
+		expect(await places()).toEqual(before);
+		// The whole line fits in the room that was kept for it.
+		const cut = await page
+			.locator("[data-mailbox-tabs] .glass-tab-count")
+			.evaluateAll((lines) =>
+				lines.filter((line) => line.scrollWidth > line.clientWidth).map((line) => line.textContent),
 			);
-	const before = await places();
-	release();
-	await expect(tab(page, "Sales").locator(".glass-tab-count")).toHaveText("4 unread");
-	expect(await places()).toEqual(before);
-	expect(errors).toEqual([]);
-	await page.context().close();
-});
+		expect(cut).toEqual([]);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
 
 test("an account with one mailbox has no tabs", async ({ browser }) => {
 	const { page } = await openPage(browser);
@@ -390,6 +450,208 @@ test("an attachment's menu shows under the pointer, with the focus in it, and al
 	await open.getByRole("button", { name: "Remove star", exact: true }).click();
 	await expect(open.getByRole("button", { name: "Remove star", exact: true })).toHaveCount(0);
 	await phone.page.context().close();
+});
+
+/** Texts of the open message's one-line head that lie over each other or run off the page. */
+const headProblems = (page: Page) =>
+	page
+		.locator("article[data-message-id]")
+		.last()
+		.evaluate((article) => {
+			const line = article.querySelector<HTMLElement>(".glass-msg-line")!;
+			// The words themselves: a box too small for them would hide what runs over its edge.
+			const words = (element: Element) => {
+				const range = document.createRange();
+				range.selectNodeContents(element);
+				return range.getBoundingClientRect();
+			};
+			const parts = {
+				name: line.firstElementChild!.getBoundingClientRect(),
+				recipients: line.querySelector(".glass-msg-to")!.getBoundingClientRect(),
+				time: words(line.querySelector(".glass-msg-time")!),
+				actions: line.querySelector(".glass-msg-aside")!.getBoundingClientRect(),
+			};
+			const bounds = line.getBoundingClientRect();
+			const named = Object.entries(parts);
+			return named.flatMap(([name, box], index) => [
+				...(box.width < 24 || box.left < bounds.left - 8 || box.right > bounds.right + 9
+					? [`${name} does not fit`]
+					: []),
+				...named
+					.slice(index + 1)
+					.filter(
+						([, other]) =>
+							box.left < other.right - 0.5 &&
+							other.left < box.right - 0.5 &&
+							box.top < other.bottom - 0.5 &&
+							other.top < box.bottom - 0.5,
+					)
+					.map(([other]) => `${name} over ${other}`),
+			]);
+		});
+
+test("a long sender or recipient never pushes the time over the star or off the screen", async ({ browser }) => {
+	test.setTimeout(240_000);
+	const home = mailboxes.find((mailbox) => mailbox.id === user.mailboxId)!;
+	const people = ["Annemarie van den Example-Harrington", "Bartholomew Longfellow of Example", "Christina Example"];
+	const cc = people.map((person, index) => `"${person}" <person${index}@example-company.test>`).join(", ");
+	const cases: [string, Mailbox, { from?: string; header?: string; cc?: string }][] = [
+		["own", byName(LONG_NAME), {}],
+		["address", home, { header: "annemarie.example@example-company.test" }],
+		["people", home, { header: `"${people[0]}" <annemarie@example-company.test>`, cc }],
+		["sender", home, { from: `"The harbour office for planning and permits of Example" <office@outside.test>` }],
+	];
+	for (const [name, to, { from, header, cc: copies }] of cases) {
+		const mail = {
+			from: from ?? `"Outside Sender" <sender@outside.test>`,
+			to: addressOf(to),
+			subject: subject(name),
+			text: "Who it is to is long.",
+			...(copies ? { headers: { Cc: copies } } : {}),
+		};
+		ids.set(name, (await deliverInbound(user.api, mail, buildMime({ ...mail, to: header ?? mail.to }))).id);
+	}
+	for (const width of [390, 320]) {
+		const { page } = await openPage(browser, { width, height: 844, phone: true });
+		for (const [name] of cases) {
+			await page.goto(`/inbox/${ids.get(name)}`);
+			await expect(page.getByRole("heading", { level: 1, name: subject(name) })).toBeVisible({ timeout: 60_000 });
+			await expect(page.locator(".glass-msg-aside").getByRole("button").first()).toBeVisible();
+			expect.soft(await headProblems(page), `${name} at ${width} px`).toEqual([]);
+		}
+		await page.context().close();
+	}
+	// On a desktop the reader is as narrow beside the lanes of Side by side.
+	const { page } = await openPage(browser, { storage: { "kite-inbox-view": "lanes", "kite-layout-sync": "off" } });
+	for (const [name] of cases) {
+		await page.goto(`/inbox/${ids.get(name)}`);
+		await expect(page.locator(".glass-lanes-layout")).toBeVisible({ timeout: 60_000 });
+		await expect(page.getByRole("heading", { level: 1, name: subject(name) })).toBeVisible({ timeout: 60_000 });
+		await expect(page.locator(".glass-msg-aside").getByRole("button").first()).toBeVisible();
+		expect.soft(await headProblems(page), `${name} beside the lanes`).toEqual([]);
+	}
+	await page.context().close();
+});
+
+for (const [name, event] of [
+	["the mailbox list is read again", "kite:mailboxes-changed"],
+	["its mail is asked for again", "kite:messages-changed"],
+] as const)
+	test(`a mailbox that is gone gives way to one the user still has once ${name}`, async ({ browser }) => {
+		const lost = await addMailbox(`lost${uniqueToken("")}`, "Visitors");
+		const { page, errors } = await openPage(browser);
+		await openInbox(page);
+		await tab(page, "Visitors").click();
+		await expect(tab(page, "Visitors")).toHaveAttribute("aria-selected", "true");
+		await expect(page.getByRole("heading", { name: "Inbox is clear" })).toBeVisible();
+		const removed = await admin.delete(`/api/mailboxes/${lost}`);
+		expect(removed.ok(), await removed.text()).toBe(true);
+
+		// Until the new mailbox list is there, an empty list must not say that a mailbox without access is clear.
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route("**/api/mailboxes", async (route) => {
+			await held;
+			await route.continue();
+		});
+		await page.evaluate((type) => window.dispatchEvent(new Event(type)), event);
+		if (event === "kite:messages-changed") {
+			await expect(page.getByRole("heading", { name: "This mailbox is not available" })).toBeVisible();
+			await expect(page.getByRole("heading", { name: "Inbox is clear" })).toHaveCount(0);
+		}
+		release();
+
+		// The account's first mailbox takes its place, as it does on a new visit: chosen, and the one Tab stop.
+		await expect(tab(page, "Visitors")).toHaveCount(0);
+		const chosen = tabs(page).locator('[role="tab"][aria-selected="true"]');
+		await expect(chosen).toHaveId(`kite-mailbox-tab-${user.mailboxId}`);
+		await expect(tabs(page).locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
+		await expect(chosen).toHaveAttribute("tabindex", "0");
+		await expect(row(page, "home")).toBeVisible();
+		// Only the refused request itself is in the console.
+		expect(errors.filter((error) => !error.includes("404"))).toEqual([]);
+		await page.context().close();
+	});
+
+// Eight pixels under the header, as in the picture the design was chosen from.
+test("with several pages and a starred email the first email starts as high as in a short list", async ({
+	browser,
+}) => {
+	test.setTimeout(240_000);
+	const top = async (page: Page) => (await boxOf(list(page).locator("[data-message-row]").first())).y;
+	const sizes = [{ width: 1440 }, { width: 390, height: 844, phone: true }];
+	const short: number[] = [];
+	for (const size of sizes) {
+		const { page } = await openPage(browser, size);
+		await openInbox(page);
+		short.push(await top(page));
+		await page.context().close();
+	}
+	// The picture's own number, where the first email's row began.
+	expect(short[0]).toBeLessThanOrEqual(126);
+
+	const home = mailboxes.find((mailbox) => mailbox.id === user.mailboxId)!;
+	for (let index = 0; index < 26; index++)
+		await postInbound(user.api, {
+			from: `"Outside Sender" <sender@outside.test>`,
+			to: addressOf(home),
+			subject: subject(`page ${index}`),
+			text: "One of many.",
+		});
+	const unstarred = async () => {
+		const answer = await user.api.get("/api/messages?status=received&group=thread&limit=25");
+		return ((await answer.json()) as { total: number; messages: { id: string }[] }) ?? null;
+	};
+	await expect.poll(async () => (await unstarred()).total, { timeout: 120_000 }).toBeGreaterThan(25);
+	const { messages } = await unstarred();
+	const starred = messages[10]!.id;
+	expect((await user.api.post(`/api/messages/${starred}/star`)).ok()).toBe(true);
+
+	for (const [index, size] of sizes.entries()) {
+		const { page, errors } = await openPage(browser, size);
+		await page.goto("/inbox");
+		const rows = list(page).locator("[data-message-row]");
+		await expect(rows).toHaveCount(25, { timeout: 60_000 });
+		// The startup screen lies over the page until its last step, and this test asks what the pointer reaches.
+		await expect(page.locator("[data-loading-overlay]")).toHaveCSS("pointer-events", "none", { timeout: 30_000 });
+		// The starred email is still first, with its star, and the others follow under their own name.
+		await expect(rows.first()).toHaveAttribute("data-message-row", starred);
+		await expect(rows.first().locator(".glass-row-starred")).toBeVisible();
+		const others = await boxOf(list(page).getByText("Primary", { exact: true }));
+		expect(others.y).toBeGreaterThanOrEqual((await boxOf(rows.first())).y + (await boxOf(rows.first())).height);
+		expect(await top(page)).toBe(short[index]);
+
+		// The page count and its arrows are on screen under the rows, wherever the list is scrolled to, and cover none.
+		const next = page.getByRole("button", { name: "Next page" });
+		const range = page.getByText(/^1 - 25 of \d+$/);
+		await expect(range).toBeInViewport({ ratio: 1 });
+		await expect(next).toBeInViewport({ ratio: 1 });
+		const scroller = page.locator("[data-density]").filter({ has: rows.first() });
+		const bottom = (await boxOf(scroller)).y + (await boxOf(scroller)).height;
+		expect((await boxOf(next)).y).toBeGreaterThanOrEqual(bottom - 1);
+		const [nextBox, reached] = [
+			await boxOf(next),
+			await next.evaluate((button) => {
+				const box = button.getBoundingClientRect();
+				return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+			}),
+		];
+		expect(reached).toBe(true);
+		if (size.phone) expect(Math.min(nextBox.width, nextBox.height)).toBeGreaterThanOrEqual(44);
+
+		// A new page starts at its top, and the arrows stay where they are, so they can be pressed again.
+		await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight));
+		await next.focus();
+		await page.keyboard.press("Enter");
+		await expect(rows.first()).not.toHaveAttribute("data-message-row", starred);
+		await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+		await expect(next).toBeFocused();
+		await expect(page.getByRole("button", { name: "Previous page" })).toBeEnabled();
+		expect(errors).toEqual([]);
+		await page.context().close();
+	}
 });
 
 // Last, since the account has many more mailboxes from here on.

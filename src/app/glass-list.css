@@ -252,7 +252,7 @@
 }
 
 /* A short window (200% zoom, a phone on its side): the header would leave the rows a sliver, so it scrolls away
-   with them. The sticky section labels and pager then stick to the top of the whole column. */
+   with them, and the pages' arrows come after the last row. */
 @media (max-height: 500px) {
 	.glass-list[data-selection-scope] {
 		overflow-y: auto;
@@ -266,12 +266,6 @@
 	.glass-list[data-selection-scope] > [data-density] {
 		flex: 1 0 auto;
 		overflow: visible;
-	}
-
-	/* The column is what scrolls now, so it takes over the clearance that keeps a focused row from under the sticky
-	   pager (the list's own `scroll-pt-8`). */
-	.glass-list[data-selection-scope]:has(> [data-paged]) {
-		scroll-padding-top: 2rem;
 	}
 }
 
@@ -799,47 +793,35 @@ main:has(> .glass-list) {
 	}
 }
 
-/* The header line of a paged list: the section label (when one names every row) and the pager in one sticky row
-   across the list's width, or the pager alone in a slim row. The surface only blurs what is behind it, which at rest
-   is the sheet itself, so nothing reads as a box; the arrows' right edge lines up with the stars'. Once it is stuck,
-   rows scroll under it: they are blurred behind the label and the count, and a hairline marks the edge. It adds no
-   fill of its own, since the sheet's fill stacked on the sheet would draw the lighter box this replaced. */
-.glass-list [data-list-bar] {
-	container: list-bar / scroll-state;
-	/* The classic row's white ground; the glass one is its surface child. */
-	background: transparent;
-	padding-inline-end: 0.75rem;
-	isolation: isolate;
+/* The page count and its arrows, under the rows: the scroll area ends above it, so it lies over nothing and needs no
+   ground of its own. The count starts where a row's text does and the arrows end where its time does. */
+.glass-pager {
+	display: flex;
+	flex: none;
+	align-items: center;
+	height: 2.5rem;
+	border-block-start: 1px solid var(--hair);
+	padding-inline: 2.625rem 0.5rem;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
 }
 
-.glass-list [data-list-bar-surface] {
-	position: absolute;
-	inset: 0;
-	z-index: -1;
-	pointer-events: none;
-	-webkit-backdrop-filter: blur(var(--blur));
-	backdrop-filter: blur(var(--blur));
+.glass-pager > span {
+	flex: 1;
+	min-width: 0;
 }
 
-@container list-bar scroll-state(stuck: top) {
-	.glass-list [data-list-bar-surface] {
-		box-shadow: 0 1px 0 var(--hair);
+/* The phone's New message button floats over the end of this line, so the arrows are beside the count. */
+@media (max-width: 767px) {
+	.glass-pager {
+		height: 3rem;
+		padding-inline: 1.125rem;
 	}
-}
 
-/* Where the surface cannot blur (no backdrop filter, or reduced transparency) rows would be sharp behind the label
-   and the arrows, so it takes the list sheet's near-opaque fill (glass.css makes `--glass-list` one in both cases). */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-	.glass-list [data-list-bar-surface] {
-		background: var(--glass-list);
-	}
-}
-
-@media (prefers-reduced-transparency: reduce) {
-	.glass-list [data-list-bar-surface] {
-		-webkit-backdrop-filter: none;
-		backdrop-filter: none;
-		background: var(--glass-list);
+	.glass-pager > span {
+		flex: none;
+		margin-inline-end: 0.375rem;
 	}
 }
 

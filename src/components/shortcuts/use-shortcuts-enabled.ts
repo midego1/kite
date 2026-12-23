@@ -13,8 +13,9 @@ import { storedShortcutsPreference, updateShortcutsEnabled, withShortcutsEnabled
  */
 export function useShortcutsEnabled() {
 	const queryClient = useQueryClient();
-	const { data: session, status } = useAuthMe();
-	const stored = storedShortcutsPreference(session, status === "error");
+	const { data: session, status, failureCount } = useAuthMe();
+	// A check that failed once counts as failed while it is tried again.
+	const stored = storedShortcutsPreference(session, status === "error" || failureCount > 0);
 	// What was chosen here holds over a session answer from before the change.
 	const [chosen, setChosen] = useState<boolean | null>(null);
 	const [saveError, setSaveError] = useState<string | null>(null);

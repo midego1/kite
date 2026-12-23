@@ -29,4 +29,6 @@ export type AuthMeResponse = {
 	isSetup: boolean;
 	/** The modules that are on for this user: a display hint, since the server checks again. */
 	modules: ModuleId[];
+	/** Set in the browser only: this is the local copy's session, which the server has not confirmed yet. */
+	fromLocalCopy?: true;
 };

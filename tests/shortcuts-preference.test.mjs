@@ -15,11 +15,20 @@ test("the session answer decides whether the keys are on", () => {
 	}
 });
 
-test("without a session answer the keys are on, also while a failed check is tried again", () => {
-	assert.deepEqual(storedShortcutsPreference(undefined, false), { enabled: true, error: null });
+test("without a session answer the keys are off, also while a failed check is tried again", () => {
+	assert.deepEqual(storedShortcutsPreference(undefined, false), { enabled: false, error: null });
+	assert.deepEqual(storedShortcutsPreference(null, false), { enabled: false, error: null });
 	const failed = storedShortcutsPreference(undefined, true);
-	assert.equal(failed.enabled, true);
+	assert.equal(failed.enabled, false);
 	assert.match(failed.error, /shortcut settings/);
+});
+
+test("the local copy's session decides only until a session check fails", () => {
+	for (const enabled of [true, false]) {
+		const session = { user: { keyboardShortcutsEnabled: enabled }, fromLocalCopy: true };
+		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, error: null });
+		assert.equal(storedShortcutsPreference(session, true).enabled, false);
+	}
 });
 
 test("a saved choice replaces the preference in the session and nothing else", () => {

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
+import { apiContext, askOneByOne, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // Gmail-style keys on the three-pane inbox: j/k between rows, Enter or o to open, j/k between emails in the
 // reader, e and # to archive and trash, x to select, r/a/f to reply, reply all and forward, / to search
@@ -106,6 +106,45 @@ test("Settings turns the keys off and on again for the next page", async ({ page
 		const api = await apiContext(STORAGE_STATE);
 		const restored = await api.patch("/api/settings/shortcuts", { data: { enabled: true } });
 		expect(restored.ok()).toBe(true);
+		await api.dispose();
+	}
+});
+
+test("with the keys turned off, Continue anyway after a failed session check leaves them off", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys without session"]);
+	const api = await apiContext(STORAGE_STATE);
+	const save = async (enabled: boolean) => {
+		const response = await api.patch("/api/settings/shortcuts", { data: { enabled } });
+		expect(response.ok(), await response.text()).toBe(true);
+	};
+	const row = rowLink(page, subject);
+	const keysDoNothing = async () => {
+		await row.focus();
+		await page.keyboard.press("x");
+		await page.keyboard.press("#");
+		await page.keyboard.press("e");
+		// A wrongly fired key would check, trash or archive the row; give it time to.
+		await page.waitForTimeout(1000);
+		await expect(row).toBeVisible();
+		await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+	};
+	await save(false);
+	try {
+		await askOneByOne(page);
+		await page.route("**/api/auth/me", (route) => route.fulfill({ status: 503, body: "{}" }));
+		await page.goto("/inbox");
+		await page.getByRole("button", { name: "Continue anyway" }).click();
+		await expect(row).toBeVisible();
+		await keysDoNothing();
+
+		// The next check succeeds and names the setting.
+		await page.unroute("**/api/auth/me");
+		const answered = page.waitForResponse((response) => response.url().endsWith("/api/auth/me"));
+		await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+		expect((await answered).status()).toBe(200);
+		await keysDoNothing();
+	} finally {
+		await save(true);
 		await api.dispose();
 	}
 });

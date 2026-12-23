@@ -38,6 +38,8 @@ function rowLink(page: Page, subject: string) {
 async function openInbox(page: Page, newest: string) {
 	await page.goto("/inbox");
 	await expect(rowLink(page, newest)).toBeVisible();
+	// The row is in the page under the startup screen too, where keys do nothing.
+	await waitForStartupScreen(page);
 }
 
 test("j and k move between rows, Enter opens, and j and k then move between emails", async ({ page }) => {
@@ -62,19 +64,78 @@ test("j and k move between rows, Enter opens, and j and k then move between emai
 	await expect(page.getByRole("heading", { level: 1, name: b })).toBeVisible();
 });
 
-test("a key pressed the moment the messages are in the page moves to the first one", async ({ page }) => {
+test("a key pressed the moment the messages can be seen moves to the first one", async ({ page }) => {
 	const [subject] = await deliverMany(["Keys first press"]);
-	// Presses j in the very task that puts the first row in the page: a listener that comes later misses it.
+	// Presses j in the very task that first shows a row: the row is in the page and the startup screen has stopped
+	// covering it (it starts to fade; before that keys do nothing). A listener that comes later misses it.
 	await page.addInitScript(() => {
 		const observer = new MutationObserver(() => {
-			if (!document.querySelector("[data-message-row]")) return;
+			const screen = document.querySelector("[data-loading-overlay]");
+			if (!screen?.hasAttribute("aria-hidden") || !document.querySelector("[data-message-row]")) return;
 			observer.disconnect();
 			document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
 		});
-		observer.observe(document, { childList: true, subtree: true });
+		observer.observe(document, { childList: true, subtree: true, attributeFilter: ["aria-hidden"] });
 	});
 	await openInbox(page, subject);
 	await expect(rowLink(page, subject)).toBeFocused();
+});
+
+test("under the startup screen keys do nothing to a reloaded message, and the first key after it works", async ({
+	page,
+}) => {
+	const [subject] = await deliverMany(["Keys under the screen"]);
+	await openInbox(page, subject);
+	await rowLink(page, subject).click();
+	const heading = page.getByRole("heading", { level: 1, name: subject });
+	await expect(heading).toBeVisible();
+	const messageUrl = page.url();
+
+	// A status request held open keeps the screen up while the message is drawn under it.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/migrations/pending", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.reload();
+	const screen = page.locator("[data-loading-overlay]");
+	await expect(heading).toBeVisible();
+	await expect(screen).toHaveCSS("opacity", "1");
+	await page.keyboard.press("#");
+	await page.keyboard.press("e");
+	// Select all: the one key the list hears ahead of the other listeners.
+	await page.keyboard.press("ControlOrMeta+a");
+	// A wrongly fired key would trash, archive or select; give it time to.
+	await page.waitForTimeout(1000);
+	// Still covered, so all three were pressed under the screen.
+	await expect(screen).toHaveCSS("opacity", "1");
+
+	release();
+	await waitForStartupScreen(page);
+	await expect(page).toHaveURL(messageUrl);
+	await expect(heading).toBeVisible();
+	await expect(rowLink(page, subject)).toBeVisible();
+	await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+
+	await page.keyboard.press("#");
+	await expect(rowLink(page, subject)).toHaveCount(0);
+});
+
+test("Settings shows no switch to click while a failed session check leaves the setting unknown", async ({ page }) => {
+	const toggle = page.getByRole("switch", { name: "Enable keyboard shortcuts" });
+	await askOneByOne(page);
+	await page.route("**/api/auth/me", (route) => route.fulfill({ status: 503, body: "{}" }));
+	await page.goto("/settings/inbox");
+	await page.getByRole("button", { name: "Continue anyway" }).click();
+	await expect(toggle).toBeDisabled();
+	await expect(page.getByText("Failed to load shortcut settings")).toBeVisible();
+
+	// The next check succeeds and names the setting.
+	await page.unroute("**/api/auth/me");
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	await expect(toggle).toBeEnabled();
+	await expect(toggle).toBeChecked();
 });
 
 test("Settings turns the keys off and on again for the next page", async ({ page }) => {
@@ -86,9 +147,8 @@ test("Settings turns the keys off and on again for the next page", async ({ page
 		await toggle.click();
 		await expect(toggle).not.toBeChecked();
 		await expect(toggle).toBeEnabled();
-		await openInbox(page, subject);
 		// The startup screen has gone, so every listener the page binds is there.
-		await waitForStartupScreen(page);
+		await openInbox(page, subject);
 		await page.keyboard.press("j");
 		await page.waitForTimeout(500);
 		await expect(rowLink(page, subject)).not.toBeFocused();

@@ -29,6 +29,8 @@ interface ShortcutsContextValue {
 	shortcutsEnabled: boolean;
 	/** Whether the user switched them off: what a page shows instead of the keys follows this, not a missing session. */
 	shortcutsTurnedOff: boolean;
+	/** Whether a session answer names the setting: without one there is nothing to show or change. */
+	shortcutsKnown: boolean;
 	shortcutsPreferenceError: string | null;
 	setShortcutsEnabled: (enabled: boolean) => Promise<void>;
 	/** Opens the command palette; the one way in for buttons. It works with keyboard shortcuts turned off too. */
@@ -69,6 +71,7 @@ export function ShortcutsProvider({
 	const {
 		enabled: shortcutsEnabled,
 		turnedOff: shortcutsTurnedOff,
+		known: shortcutsKnown,
 		error: shortcutsPreferenceError,
 		setEnabled: setShortcutsEnabled,
 	} = useShortcutsEnabled();
@@ -197,6 +200,7 @@ export function ShortcutsProvider({
 			value={{
 				shortcutsEnabled,
 				shortcutsTurnedOff,
+				shortcutsKnown,
 				shortcutsPreferenceError,
 				setShortcutsEnabled,
 				openCommandPalette,

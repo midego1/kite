@@ -41,7 +41,7 @@ What is kept, in the browser's IndexedDB database `kite-local-mail`, comes from 
 - **The first page of the message lists you opened** (at most 12 lists). Per row: the ids of the message, its mailbox, folder, conversation and author; sender, To and Cc recipients, their contact names and whether the sender's contact has a picture; subject; the preview line (or its one-line AI summary); date; read, star and snooze state; status and direction; the spam verdict (not its score or reasons); the Message-ID, In-Reply-To and References headers, which a reply started from the row needs; conversation counts; suggestion counts; send state; and whether it has attachments, waits for the Screener or came through a connected account. A Drafts list holds only your own drafts, as the server never lists another user's.
 - **The counts** of those views (at most 6).
 
-Beside it, in `localStorage`, Kite keeps your keyboard shortcuts setting once you change it in this browser (`kite-local-mail-shortcuts`: your user id, on or off, and when), so the next start never uses the old one. It goes with the rest of the copy.
+Beside it, in `localStorage`, Kite keeps your keyboard shortcuts setting once you change it in this browser (`kite-local-mail-shortcuts`: your user id, on or off, and when), so the next start never uses the old one. It goes with the rest of the copy. A browser that refuses to save it has the whole copy removed instead, so the next start asks the server.
 
 The preview line is the start of the message's text, so it can hold whatever a message opens with, such as a one-time code.
 

@@ -8,19 +8,20 @@ import type { ShortcutsSettingsResponse } from "./types";
  * The preference as the session names it. Keys act on mail, so they need an answer: without one (the user chose
  * "Continue anyway") they are off until a check succeeds, whatever the setting is. A session from the local copy starts
  * the page with its value, but once the check behind it `failed` that no longer counts either. What was `chosen` on this
- * page wins over an answer from before the change, but does not stand in for one.
+ * page wins over an answer from before the change, but does not stand in for one. Without an answer the setting is not
+ * `known`, so no switch may show it or change it.
  */
 export function storedShortcutsPreference(
 	session: AuthMeResponse | null | undefined,
 	failed: boolean,
 	chosen: boolean | null = null,
-): { enabled: boolean; turnedOff: boolean; error: string | null } {
+): { enabled: boolean; turnedOff: boolean; known: boolean; error: string | null } {
 	// Off by choice: only a session says so. No session (also during a sign-out) switches the keys off, not the choice.
 	const turnedOff = session ? !(chosen ?? session.user.keyboardShortcutsEnabled) : false;
 	if (session && !(session.fromLocalCopy && failed)) {
-		return { enabled: !turnedOff, turnedOff, error: null };
+		return { enabled: !turnedOff, turnedOff, known: true, error: null };
 	}
-	return { enabled: false, turnedOff, error: failed ? "Failed to load shortcut settings" : null };
+	return { enabled: false, turnedOff, known: false, error: failed ? "Failed to load shortcut settings" : null };
 }
 
 /** `user`'s session with the preference replaced; no session, or another user's, stays as it is. */

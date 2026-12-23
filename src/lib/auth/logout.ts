@@ -12,7 +12,7 @@ export async function logoutClientSession(): Promise<boolean> {
 	} catch {
 		// Local logout must complete even when the server request is unavailable.
 	} finally {
-		clearClientSessionKey();
+		clearClientSessionKey(true);
 	}
 	if (!nextUserId) return false;
 	setClientSessionKey(nextUserId);

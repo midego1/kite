@@ -25,7 +25,7 @@ import {
 	useDraftBodyFocus,
 } from "./compose-frame";
 import { useComposerZone } from "@/components/ui/toast-zone";
-import { beginUndoSend, useUndoHandoff } from "./undo-send-host";
+import { beginUndoSend, endUndoSend, useUndoHandoff } from "./undo-send-host";
 import { useCompose } from "./compose-context";
 import { ComposeFromRow } from "./compose-from-row";
 import { ComposeRecipients } from "./compose-recipients";
@@ -570,14 +570,20 @@ export function ComposeForm({
 		}
 	}
 
+	/** This composer may close in the same step (`popOut`), so the bar is ended for good and not only here. */
+	function finishUndo(pending: PendingUndoSend) {
+		endUndoSend(pending);
+		setPendingUndo(null);
+	}
+
 	async function undoHeldSend(pending: PendingUndoSend) {
 		const outcome = await requestUndoSend(pending);
 		if (!("draftId" in outcome)) {
-			if (outcome.gone) setPendingUndo(null);
+			if (outcome.gone) finishUndo(pending);
 			if (outcome.error) setToast({ type: "error", message: outcome.error });
 			return;
 		}
-		setPendingUndo(null);
+		finishUndo(pending);
 
 		// The held message is a draft again; restore the composer onto it so
 		// further edits and a later send use its stored attachments.
@@ -761,7 +767,7 @@ export function ComposeForm({
 						void undoSend(pendingUndo);
 					}}
 					onExpire={(toast) => {
-						setPendingUndo(null);
+						finishUndo(pendingUndo);
 						setToast(toast);
 					}}
 				/>

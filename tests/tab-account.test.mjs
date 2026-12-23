@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { beforeEach } from "node:test";
+import test, { after, beforeEach } from "node:test";
 import { bundleModules } from "./support/modules-bundle.mjs";
 
 // A tab shows one account; the session cookie is the whole browser's. What the tab does once they differ.
@@ -25,7 +25,9 @@ globalThis.document = {
 	addEventListener: () => {},
 	documentElement: { classList: { remove() {} } },
 };
+const addresses = [];
 globalThis.window = {
+	history: { replaceState: (_state, _title, url) => addresses.push(url) },
 	location: {
 		pathname: "/inbox/msg_1",
 		search: "",
@@ -51,11 +53,13 @@ const kite = await bundleModules("kite-tab-account-", [
 		"src/lib/auth/client.ts",
 	],
 	["fetchAuthMe", "src/lib/auth/me-client.ts"],
+	["logoutClientSession", "src/lib/auth/logout.ts"],
+	["applyMigrations", "src/components/migration-apply.ts"],
 	["requestUndoSend", "src/components/compose/undo-send-client.ts"],
 	["requestSendNow", "src/components/compose/send-now-client.ts"],
 	["flushLayoutSave, queueLayoutSave, startLayoutSync, stopLayoutSync", "src/components/layout-preferences-client.ts"],
 	[
-		"beginUnfinishedWork, checkTabAccount, hasAccountMoved, settleTabAccount, startAsKeptAccount, tabAccount, tabAccountState, tabAccountView, trackWrite, untilSameAccount",
+		"beginUnfinishedWork, checkTabAccount, hasAccountMoved, loadSignedInAccount, settleTabAccount, startAsKeptAccount, tabAccount, tabAccountState, tabAccountView, trackWrite, untilSameAccount",
 		"src/lib/auth/tab-account.ts",
 	],
 	["landingPathForOtherAccount, recentReloads, savedTexts", "src/lib/auth/tab-account-utils.ts"],
@@ -70,12 +74,29 @@ function otherTabSets(user) {
 	for (const listener of listeners.get("storage") ?? []) listener({ key: KEY });
 }
 
+/** The person signs out in another tab; the server never hears of it (offline). */
+async function otherTabSignsOutOffline() {
+	const answer = globalThis.fetch;
+	globalThis.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+	await kite.logoutClientSession();
+	globalThis.fetch = answer;
+	const left = new Map(localStorage.items);
+	// This tab is another one, which showed the account all along.
+	localStorage.setItem(KEY, "a");
+	kite.settleTabAccount("a");
+	localStorage.items.clear();
+	for (const [key, value] of left) localStorage.setItem(key, value);
+	otherTabSets(null);
+}
+
 /** The server: answers for whoever the cookie names, and refuses a request that expected somebody else. */
-const server = { cookie: "a", requests: [], sessionCheck: null };
+const server = { cookie: "a", requests: [], sessionCheck: null, strays: 0 };
 globalThis.fetch = async (input, init = {}) => {
 	const url = String(input);
 	const expected = new Headers(init.headers).get(kite.EXPECTED_USER_HEADER);
-	const refused = !server.cookie || (expected && expected !== server.cookie);
+	const stray = url !== "/api/auth/me" && server.strays > 0;
+	if (stray) server.strays -= 1;
+	const refused = stray || !server.cookie || (expected && expected !== server.cookie);
 	if (url === "/api/auth/me" && server.sessionCheck) return server.sessionCheck();
 	server.requests.push({ url, method: init.method ?? "GET", expected, refused: !!refused });
 	if (refused) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -88,13 +109,22 @@ beforeEach(() => {
 	page.composer = false;
 	window.location.pathname = "/inbox/msg_1";
 	sessionStorage.items.clear();
+	localStorage.items.clear();
 	localStorage.setItem(KEY, "a");
 	server.cookie = "a";
 	server.sessionCheck = null;
+	server.strays = 0;
 	kite.settleTabAccount("a");
 	went.length = 0;
+	addresses.length = 0;
 	dispatched.length = 0;
 	server.requests.length = 0;
+});
+
+// A tab left waiting looks again every half second, which would keep the test process running.
+after(() => {
+	localStorage.setItem(KEY, "a");
+	kite.settleTabAccount("a");
 });
 
 test("another tab's switch loads this tab again, without the old account's message in the address", () => {
@@ -330,9 +360,9 @@ test("a session check that finds nobody says so, and one that finds this user ag
 
 test("a sign-out in another tab is not undone by a cookie the server never heard was given up", async () => {
 	page.composer = true;
-	otherTabSets(null);
+	await otherTabSignsOutOffline();
 	await kite.checkSessionUser();
-	assert.equal(kite.tabAccountState(), "held");
+	assert.deepEqual(kite.tabAccountView(), { state: "held", signedOut: true, heldSend: false });
 	assert.equal(localStorage.getItem(KEY), null);
 	// Once the server agreed, its word that the user is back counts.
 	server.cookie = null;
@@ -366,6 +396,8 @@ test("a page drawn from mail kept in this browser starts over in place when the 
 		started.map((event) => event.detail),
 		[{ authenticated: true, startOver: true }],
 	);
+	// The open message was the first user's: the page mounts again on the list, still without a load.
+	assert.deepEqual(addresses, ["/inbox"]);
 	// What the old page asked for is not asked again in the new user's name.
 	assert.equal(answered, false);
 	assert.deepEqual(
@@ -500,5 +532,111 @@ test("the layout is asked for and saved only as this tab's own account", async (
 	} finally {
 		globalThis.fetch = answer;
 		kite.stopLayoutSync();
+	}
+});
+
+test("a stray 401 while the session is this tab's own does not end it, and a read is asked for once more", async () => {
+	server.strays = 1;
+	assert.equal((await (await kite.authFetch("/api/messages")).json()).of, "a");
+	server.strays = 1;
+	const save = { method: "PATCH", body: "{}", waitForAccount: true };
+	assert.equal((await (await kite.authFetch("/api/drafts/d1", save)).json()).of, "a");
+	// Any other write is answered as it was refused, and nothing is sent twice.
+	server.strays = 1;
+	server.requests.length = 0;
+	assert.equal((await kite.authFetch("/api/send", { method: "POST", body: "{}" })).status, 401);
+	assert.equal(server.requests.filter(({ url }) => url === "/api/send").length, 1);
+	// A route that always refuses is not asked forever.
+	server.strays = 10;
+	assert.equal((await kite.authFetch("/api/messages")).status, 401);
+	assert.equal(server.strays, 8);
+	page.composer = true;
+	assert.equal((await kite.authFetch("/api/messages")).status, 401);
+	assert.equal(localStorage.getItem(KEY), "a");
+	assert.equal(kite.tabAccountState(), "same");
+	assert.deepEqual(went, []);
+});
+
+test("a covered tab comes back when the server names its user, and puts a lost session key back", async () => {
+	page.composer = true;
+	otherTabSets(null);
+	assert.deepEqual(kite.tabAccountView(), { state: "held", signedOut: true, heldSend: false });
+	await kite.checkSessionUser();
+	assert.equal(kite.tabAccountState(), "same");
+	assert.equal(localStorage.getItem(KEY), "a");
+
+	// Signed out for real: the server knows nobody, or somebody else.
+	otherTabSets(null);
+	server.cookie = null;
+	await kite.checkSessionUser();
+	assert.equal(kite.tabAccountState(), "held");
+	assert.equal(localStorage.getItem(KEY), null);
+	server.cookie = "b";
+	await kite.checkSessionUser();
+	assert.equal(kite.tabAccountState(), "held");
+});
+
+test("signing in again forgets an earlier sign-out", async () => {
+	await otherTabSignsOutOffline();
+	kite.setClientSessionKey("a");
+	page.composer = true;
+	otherTabSets(null);
+	await kite.checkSessionUser();
+	assert.equal(kite.tabAccountState(), "same");
+});
+
+test("a page the person chose not to leave offers its way out again, and goes only when asked to", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+	// beforeEach settled the tab with the real clock; "Leave site?" answered with no is a reload that does nothing.
+	otherTabSets("b");
+	assert.equal(kite.tabAccountState(), "leaving");
+	t.mock.timers.tick(4_000);
+	assert.equal(kite.tabAccountState(), "leaving");
+	t.mock.timers.tick(2_000);
+	assert.equal(kite.tabAccountState(), "held");
+	// It does not ask again by itself.
+	t.mock.timers.tick(20_000);
+	assert.deepEqual(went, ["/inbox"]);
+	kite.loadSignedInAccount();
+	assert.deepEqual(went, ["/inbox", "/inbox"]);
+	assert.equal(kite.tabAccountState(), "leaving");
+	t.mock.timers.tick(6_000);
+	assert.equal(kite.tabAccountState(), "held");
+
+	// Back again, and the next switch is followed as ever.
+	otherTabSets("a");
+	assert.equal(kite.tabAccountState(), "same");
+	otherTabSets("b");
+	assert.equal(went.length, 3);
+	otherTabSets("a");
+});
+
+test("a database update that runs keeps the tab, which goes once it is done", async () => {
+	const answer = globalThis.fetch;
+	const channel = globalThis.BroadcastChannel;
+	// An open channel would keep the test process running.
+	globalThis.BroadcastChannel = undefined;
+	let finish;
+	globalThis.fetch = (input, init = {}) =>
+		input !== "/api/admin/migrations"
+			? answer(input, init)
+			: init.method === "POST"
+				? new Promise(
+						(resolve) => (finish = () => resolve(Response.json({ ready: true, pending: [], applied: ["x"] }))),
+					)
+				: Promise.resolve(Response.json({ pending: ["x"] }));
+	try {
+		const run = kite.applyMigrations(["x"], "admin");
+		await turn();
+		otherTabSets("b");
+		assert.equal(kite.tabAccountState(), "held");
+		assert.deepEqual(went, []);
+		finish();
+		assert.equal((await run).ok, true);
+		kite.checkTabAccount();
+		assert.deepEqual(went, ["/inbox"]);
+	} finally {
+		globalThis.fetch = answer;
+		globalThis.BroadcastChannel = channel;
 	}
 });

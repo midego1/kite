@@ -38,12 +38,18 @@ function subscribe(listener: () => void) {
 	};
 }
 
+/** Messages taken back or gone out: whatever still holds their bar, a composer that closes included, brings none back. */
+const ended = new Set<string>();
+
 /** Hands the undo bar of a message just sent to the host, so it outlives the composer that sent it. */
 export function beginUndoSend(held: PendingUndoSend) {
+	if (ended.has(held.messageId)) return;
 	setPending([...pending.filter((item) => item.messageId !== held.messageId), held]);
 }
 
-function clear(target: PendingUndoSend) {
+/** The message is no longer held: its bar goes, also one a composer handed over while its Undo was on its way. */
+export function endUndoSend(target: PendingUndoSend) {
+	ended.add(target.messageId);
 	setPending(pending.filter((item) => item.messageId !== target.messageId));
 }
 
@@ -87,11 +93,11 @@ export function UndoSendHost() {
 		const outcome = await requestUndoSend(target);
 		undoing.delete(target.messageId);
 		if (!("draftId" in outcome)) {
-			if (outcome.gone) clear(target);
+			if (outcome.gone) endUndoSend(target);
 			if (outcome.error) toast.error(outcome.error);
 			return;
 		}
-		clear(target);
+		endUndoSend(target);
 		openDraftComposer(outcome.draftId);
 		toast.success(t("Sending undone"));
 		window.dispatchEvent(new Event("kite:messages-changed"));
@@ -103,7 +109,7 @@ export function UndoSendHost() {
 			pending={item}
 			onUndo={() => void undo(item)}
 			onExpire={(result) => {
-				clear(item);
+				endUndoSend(item);
 				if (result) (result.type === "error" ? toast.error : toast.success)(result.message);
 			}}
 		/>

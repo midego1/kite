@@ -26,6 +26,8 @@ const RELOADS_KEY = "kite-account-reloads";
 const RECHECK_MS = 500;
 /** A write still on its way for the old account gets this long before the page goes. */
 const WRITES_WAIT_MS = 15_000;
+/** A page still here this long after it was told to load again was kept: the person answered "Leave site?" with no. */
+const LEAVE_WAIT_MS = 5_000;
 
 let tabUser: string | null = null;
 /** The key has named this tab's user, so a key that is gone means a sign-out and not a browser without storage. */
@@ -37,6 +39,9 @@ let provisional = false;
 let view: TabAccountView = { state: "same", signedOut: false, heldSend: false };
 let movedAt = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
+let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+/** The page would not go when it was told to, so something in it is unfinished and only the person can give it up. */
+let stayed = false;
 let writesInFlight = 0;
 /** Uploads, waiting saves and offered Undos; true for a message that still goes out by itself. */
 const work = new Map<symbol, boolean>();
@@ -116,7 +121,6 @@ export function canStartOver(): boolean {
 /** The server named this tab's own user again. */
 export function agreeTabAccount(): void {
 	provisional = false;
-	if (!disproved) return;
 	disproved = false;
 	checkTabAccount();
 }
@@ -144,7 +148,7 @@ export function hasOpenMessageOrUpload(): boolean {
 
 /** Whether a reload would lose something the person has not finished here, unsaved text in any field included. */
 function hasUnfinishedWork(): boolean {
-	if (hasOpenMessageOrUpload()) return true;
+	if (stayed || hasOpenMessageOrUpload()) return true;
 	for (const field of typedInto) {
 		if (!field.isConnected) typedInto.delete(field);
 		else if (textOf(field) !== "") return true;
@@ -199,6 +203,14 @@ export function loadSignedInAccount(): void {
 	setState("leaving");
 	if (timer !== null) clearInterval(timer);
 	timer = null;
+	forgetLeaving();
+	leaveTimer = setTimeout(() => {
+		leaveTimer = null;
+		if (state() !== "leaving") return;
+		stayed = true;
+		setState("held");
+		checkTabAccount();
+	}, LEAVE_WAIT_MS);
 	const { pathname, search } = window.location;
 	// Signed out: the same address, whose guard goes to sign-in. Another account cannot open this one's messages.
 	const target = sessionKey() ? landingPathForOtherAccount(pathname) : pathname + search;
@@ -206,11 +218,26 @@ export function loadSignedInAccount(): void {
 	else window.location.replace(target);
 }
 
+/** The page did not go, or came back as it was: it decides afresh. */
+function forgetLeaving(): void {
+	if (leaveTimer !== null) clearTimeout(leaveTimer);
+	leaveTimer = null;
+	stayed = false;
+}
+
+/** For a page that starts over in place as another account: its address no longer names what was the old one's. */
+export function leaveOldAddress(): void {
+	const { pathname, search } = window.location;
+	const target = landingPathForOtherAccount(pathname);
+	if (target !== pathname + search) window.history.replaceState(null, "", target);
+}
+
 /** Compares this tab with the browser's session and does what follows from it. */
 export function checkTabAccount(): void {
 	if (!hasAccountMoved()) {
 		if (timer !== null) clearInterval(timer);
 		timer = null;
+		forgetLeaving();
 		setState("same");
 		const waiting = waiters;
 		waiters = [];
@@ -283,7 +310,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 	// A page kept in the back-forward cache or frozen in the background may have missed the event.
 	window.addEventListener?.("pageshow", (event) => {
 		// Left for the other account and brought back as it was: it decides again.
-		if (event.persisted && state() === "leaving") setState("same");
+		if (event.persisted) {
+			forgetLeaving();
+			if (state() === "leaving") setState("same");
+		}
 		checkTabAccount();
 	});
 	document.addEventListener?.("visibilitychange", checkTabAccount);

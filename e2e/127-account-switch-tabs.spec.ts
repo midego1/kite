@@ -1,7 +1,15 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
 import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount } from "./support/auto-read";
-import { apiContext, deliverInbound, retireAccount, signIn, uniqueToken, waitForHydration } from "./support/helpers";
+import {
+	apiContext,
+	askOneByOne,
+	deliverInbound,
+	retireAccount,
+	signIn,
+	uniqueToken,
+	waitForHydration,
+} from "./support/helpers";
 
 /**
  * Two tabs of one browser share the session cookie (src/lib/auth/tab-account.ts). When one signs in, switches or signs
@@ -198,6 +206,40 @@ test("the Inbox loaded after a half-finished switch shows the new account, also 
 	await page.waitForTimeout(1_500);
 	await showsSecond(page);
 	expect(mixed).toEqual([]);
+	expect(await accountReloads(page)).toBe(0);
+});
+
+test("a message opened before the server's first word leaves no address behind for the new account", async ({
+	page,
+	context,
+}) => {
+	await signInFirst(page);
+	await page.goto("/settings/inbox");
+	await page.getByRole("switch", { name: "Keep mail in this browser" }).click();
+	await page.goto("/inbox");
+	await expect(row(page, mine)).toBeVisible({ timeout: 30_000 });
+	await page.waitForTimeout(1_500);
+	await page.goto("about:blank");
+	await context.addCookies((await second.api!.storageState()).cookies);
+
+	// The server's answers are held until the first user's message was opened from the kept list.
+	let answer: () => void = () => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	await page.route(
+		(url) => url.pathname.startsWith("/api/"),
+		async (route) => {
+			await held;
+			await route.fallback();
+		},
+	);
+	await askOneByOne(page);
+	await page.goto("/inbox");
+	await row(page, mine).click();
+	await expect(page).toHaveURL(/\/inbox\/msg_/);
+	answer();
+	await showsSecond(page);
+	await expect(page).toHaveURL(/\/inbox$/);
+	await expect(page.getByText(/not found/i)).toHaveCount(0);
 	expect(await accountReloads(page)).toBe(0);
 });
 

@@ -29,16 +29,15 @@ export function SendingBar({ onUndo, undoRequested }: SendingBarProps) {
 	);
 }
 
-export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
+export function UndoSendBar({ pending, onUndo, onFailed, onExpire }: UndoSendBarProps) {
 	const t = useT();
 	const { until, messageId, snapshot } = pending;
 	const [now, setNow] = useState(() => Date.now());
 	const [sendingNow, setSendingNow] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [failedFor, setFailedFor] = useState<string | null>(null);
 	// The message the bar has finished with, so a window ending, a Send now answer and a dismissal act once between them.
 	const settledFor = useRef<string | null>(null);
-	const failed = failedFor === messageId;
+	const failed = pending.failed !== undefined;
 	const remainingMs = until - UNDO_SAFETY_MARGIN_MS - now;
 
 	const settle = useCallback(
@@ -76,8 +75,8 @@ export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
 			return;
 		}
 		setSendingNow(false);
-		setError(outcome.error);
-		if (outcome.failed) setFailedFor(messageId);
+		if (outcome.failed) onFailed(outcome.error ?? t("Sending failed"));
+		else setError(outcome.error);
 	}
 
 	if (!failed && remainingMs <= 0) return null;
@@ -106,7 +105,7 @@ export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
 					<button
 						type="button"
 						className={TOAST_ACTION_CLASS}
-						onClick={() => settle({ type: "error", message: error ?? t("Sending failed") })}
+						onClick={() => settle({ type: "error", message: pending.failed ?? t("Sending failed") })}
 					>
 						{t("Dismiss")}
 					</button>

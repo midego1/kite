@@ -255,6 +255,8 @@ test("a docked reply can be undone after opening another message, and the reply 
 		const window = page.getByRole("region", { name: "Compose message" });
 		await expect(window.getByRole("button", { name: "Minimize composer" })).toBeVisible();
 		await expect(window.getByRole("textbox", { name: "Message body" })).toContainText("Undo me later");
+		// Asked once, without waiting: a bar that stayed behind would leave by itself when its time ran out.
+		expect(await undoBar.count()).toBe(0);
 		await window.getByRole("button", { name: "Delete draft" }).click();
 		await expect(page.getByRole("region", { name: "Compose message" })).toHaveCount(0);
 

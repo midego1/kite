@@ -203,6 +203,41 @@ test("Undo of a docked reply pressed after a switch is done on the way back", as
 	await expect(undoBar(page)).toHaveCount(0);
 });
 
+test("an undone docked reply keeps no bar, and the tab follows the next switch", async ({ page, context }) => {
+	await signInFirst(page);
+	await row(page).click();
+	await page
+		.getByRole("button", { name: /^Reply to / })
+		.first()
+		.click();
+	const body = page.locator('[data-compose-sheet="inline"]').getByRole("textbox", { name: "Message body" });
+	await expect(body).toHaveAttribute("contenteditable", "true");
+	await body.fill(`Taken back ${token}`);
+	await page.locator('[data-compose-sheet="inline"]').getByRole("button", { name: "Send", exact: true }).click();
+	await expect(undoBar(page)).toBeVisible();
+
+	// Its reader has gone, so the reply comes back in the floating composer.
+	await page
+		.getByRole("navigation", { name: "Kite" })
+		.getByRole("link", { name: /^Starred\b/ })
+		.click();
+	await expect(page).toHaveURL(/\/starred$/);
+	await undoBar(page).getByRole("button", { name: "Undo" }).click();
+	const composer = page.locator('[data-compose-sheet="popup"]');
+	await expect(composer.getByRole("textbox", { name: "Message body" })).toContainText(`Taken back ${token}`);
+	// Asked once, without waiting: a bar that stayed behind would leave by itself after 30 seconds.
+	expect(await undoBar(page).count()).toBe(0);
+	await composer.getByRole("button", { name: "Delete draft" }).click();
+	await expect(composer).toHaveCount(0);
+
+	// Nothing unfinished is left here, so the tab is not kept back under the notice.
+	const loaded = page.waitForEvent("load", { timeout: 10_000 });
+	await halfFinishedSwitch(context);
+	await page.evaluate(() => window.dispatchEvent(new Event("kite:auth-me-stale")));
+	await loaded;
+	await expect(page.getByRole("button", { name: "Open account menu" })).toContainText(second.username);
+});
+
 test("a held message goes out when its time is up, and the tab then follows the switch", async ({ page, context }) => {
 	await setSendingSettings(first.api!, { undoSeconds: 10 });
 	try {

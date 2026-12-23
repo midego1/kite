@@ -260,6 +260,24 @@ test("Dismiss and a card action inside the preview return focus to the row", asy
 	const { context, page } = await openAs(browser, account, account.mailboxId);
 	try {
 		await page.goto("/for-you");
+		await expect(page.locator("[data-for-you-entry]")).toHaveCount(3);
+
+		// Either action takes its row off the list at the next refresh, which may come before focus is looked at. So
+		// the refreshed list is held back while the row is still there, and let through afterwards.
+		let letThrough: () => void = () => {};
+		let gate: Promise<void> | null = null;
+		const holdList = () => {
+			gate = new Promise((resolve) => (letThrough = resolve));
+		};
+		await page.route(
+			(url) =>
+				url.pathname === "/api/agent/suggestions" &&
+				![...url.searchParams.keys()].some((key) => key === "messageId" || key === "threadId"),
+			async (route) => {
+				await gate;
+				await route.fallback();
+			},
+		);
 
 		// A card action (Discard, inside the reader card's block) resolves the suggestion; the reply row's
 		// own request to discard its draft disables the button clicked, which used to blur focus to nowhere
@@ -267,17 +285,23 @@ test("Dismiss and a card action inside the preview return focus to the row", asy
 		const replyLink = pageEntry(page, reply.subject!).getByRole("link").first();
 		await pageEntry(page, reply.subject!).hover({ position: START });
 		await expect(popover(page)).toBeVisible();
+		holdList();
 		await popover(page).getByRole("button", { name: "Discard" }).click();
 		await expect(popover(page)).toHaveCount(0);
 		await expect(replyLink).toBeFocused();
+		letThrough();
+		await expect(pageEntry(page, reply.subject!)).toHaveCount(0);
 
 		// The preview's own Dismiss does the same.
 		const phishingLink = pageEntry(page, phishing.subject!).getByRole("link").first();
 		await pageEntry(page, phishing.subject!).hover({ position: START });
 		await expect(popover(page)).toBeVisible();
+		holdList();
 		await popover(page).getByRole("button", { name: "Dismiss" }).click();
 		await expect(popover(page)).toHaveCount(0);
 		await expect(phishingLink).toBeFocused();
+		letThrough();
+		await expect(pageEntry(page, phishing.subject!)).toHaveCount(0);
 	} finally {
 		await closeAll(account, restore, context);
 	}

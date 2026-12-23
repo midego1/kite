@@ -87,8 +87,9 @@ export function endHeldSend(messageId: string, message: ComposeToastState) {
 }
 
 /**
- * Takes a held message back as a draft: in the composer still docked for it, else in a new one. The bar stays up while the request runs, so a failure that leaves the message held keeps its Undo and Send now; only an answer
- * that says the message is a draft again, gone or already out removes it.
+ * Takes a held message back as a draft: in the composer still docked for it, else in a new one. The bar stays up while
+ * the request runs, so a failure that leaves the message held keeps its Undo and Send now; only an answer that says the
+ * message is a draft again, gone or already out removes it.
  */
 export async function undoHeldSend(messageId: string) {
 	const item = held.find((candidate) => candidate.messageId === messageId);

@@ -8,6 +8,7 @@ type StartupKey = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey">;
 /**
  * Whether the app must not get a key while the startup screen covers the page: every key but typing in a field.
  * Chords and Escape are Kite's in a field too.
+ * @public Exercised by the unit tests.
  */
 export function isHeldKey(event: StartupKey, typing: boolean): boolean {
 	return !typing || event.ctrlKey || event.metaKey || event.key === "Escape";

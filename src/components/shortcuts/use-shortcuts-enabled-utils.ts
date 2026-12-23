@@ -2,14 +2,24 @@ import { authFetch } from "@/lib/auth/client";
 import type { AuthMeResponse } from "@/lib/auth/me-client-types";
 import type { ShortcutsSettingsResponse } from "./types";
 
-/** The preference as the session names it. Without a session answer (the check failed) the keys are on, their default. */
+/**
+ * The preference as the session names it. The signed-in pages mount only once the session check has settled, so without
+ * an answer the user chose "Continue anyway": the keys are on, their default, also while the check is tried again.
+ */
 export function storedShortcutsPreference(
 	session: AuthMeResponse | null | undefined,
 	failed: boolean,
-): { enabled: boolean; isLoading: boolean; error: string | null } {
-	if (session) return { enabled: session.user.keyboardShortcutsEnabled, isLoading: false, error: null };
-	if (failed) return { enabled: true, isLoading: false, error: "Failed to load shortcut settings" };
-	return { enabled: false, isLoading: true, error: null };
+): { enabled: boolean; error: string | null } {
+	if (session) return { enabled: session.user.keyboardShortcutsEnabled, error: null };
+	return { enabled: true, error: failed ? "Failed to load shortcut settings" : null };
+}
+
+/** The session with the preference replaced; no session stays none. */
+export function withShortcutsEnabled(
+	session: AuthMeResponse | null | undefined,
+	enabled: boolean,
+): AuthMeResponse | null | undefined {
+	return session ? { ...session, user: { ...session.user, keyboardShortcutsEnabled: enabled } } : session;
 }
 
 export async function updateShortcutsEnabled(enabled: boolean): Promise<boolean> {

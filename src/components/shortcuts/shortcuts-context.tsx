@@ -26,7 +26,6 @@ import { useInterfaceDirection } from "@/components/interface-direction-provider
 
 interface ShortcutsContextValue {
 	shortcutsEnabled: boolean;
-	shortcutsPreferenceLoading: boolean;
 	shortcutsPreferenceError: string | null;
 	setShortcutsEnabled: (enabled: boolean) => Promise<void>;
 	/** Opens the command palette; the one way in for buttons. It works with keyboard shortcuts turned off too. */
@@ -67,7 +66,6 @@ export function ShortcutsProvider({
 	const {
 		enabled: shortcutsEnabled,
 		error: shortcutsPreferenceError,
-		isLoading: shortcutsPreferenceLoading,
 		setEnabled: setShortcutsEnabled,
 	} = useShortcutsEnabled();
 
@@ -83,7 +81,7 @@ export function ShortcutsProvider({
 	const openCommandPalette = () => setIsCommandPaletteOpen(true);
 	const closeCommandPalette = () => setIsCommandPaletteOpen(false);
 	const openHelpModal = () => {
-		if (shortcutsEnabled && !shortcutsPreferenceLoading) setIsHelpModalOpen(true);
+		if (shortcutsEnabled) setIsHelpModalOpen(true);
 	};
 	const closeHelpModal = () => setIsHelpModalOpen(false);
 
@@ -162,7 +160,7 @@ export function ShortcutsProvider({
 		return [...bound, ...customShortcuts];
 	}, [commands, perform, customShortcuts]);
 
-	useHotkeys(baseShortcuts, { enabled: shortcutsEnabled && !shortcutsPreferenceLoading });
+	useHotkeys(baseShortcuts, { enabled: shortcutsEnabled });
 	const glass = useGlass();
 	const rtl = useInterfaceDirection() === "rtl";
 	const helpShortcuts = useMemo(() => withMailKeyHints(baseShortcuts, glass, rtl), [baseShortcuts, glass, rtl]);
@@ -194,7 +192,6 @@ export function ShortcutsProvider({
 		<ShortcutsContext.Provider
 			value={{
 				shortcutsEnabled,
-				shortcutsPreferenceLoading,
 				shortcutsPreferenceError,
 				setShortcutsEnabled,
 				openCommandPalette,
@@ -218,7 +215,7 @@ export function ShortcutsProvider({
 						onShowChangelog={showChangelog}
 					/>
 				)}
-				{shortcutsEnabled && !shortcutsPreferenceLoading && (
+				{shortcutsEnabled && (
 					<ShortcutsHelpDialog
 						isOpen={isHelpModalOpen}
 						onClose={closeHelpModal}

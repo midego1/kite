@@ -2,7 +2,7 @@ import { authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { MailboxOption } from "./mailbox-provider";
 import { clearStoredState } from "@/hooks/use-stored-state";
 import { MAILING_LIST_NOTICE_STORAGE_KEY } from "@/components/messages/mailing-list-notice-utils";
-import { localCopyUser, saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
+import { answerCopyUser, localCopyUser, saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
 import { START_MAILBOXES_URL } from "@/lib/start/start-request-utils";
 
 let mailboxesCache: MailboxOption[] | null = null;
@@ -111,11 +111,16 @@ export async function fetchMailboxOptions(force = false): Promise<MailboxOption[
 
 	const requestGeneration = cacheGeneration;
 	mailboxesRequestSessionToken = sessionToken;
-	// Who the answer may be kept for is decided now: another tab may switch the account before it arrives.
-	const copyUser = localCopyUser();
+	// Another tab may switch the account before the answer arrives, or have done so without this browser knowing:
+	// it is kept only for who asked, when the server names them.
+	const askedFor = localCopyUser();
 	mailboxesRequest = authFetch(START_MAILBOXES_URL)
-		.then(async (res) => ({ ok: res.ok, data: (await res.json()) as MailboxesAnswer }))
-		.then(({ ok, data }) => {
+		.then(async (res) => ({
+			ok: res.ok,
+			copyUser: answerCopyUser(askedFor, res),
+			data: (await res.json()) as MailboxesAnswer,
+		}))
+		.then(({ ok, copyUser, data }) => {
 			semanticSearchAvailableCache = data.semanticSearchAvailable !== false;
 			const items = toMailboxOptions(data);
 			if (!ok) failedMailboxLists.add(items);

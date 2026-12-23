@@ -18,6 +18,12 @@ const START_PART_PARAM = "u";
 export const START_PLAN_STORAGE_KEY = "kite-start-plan";
 /** localStorage: the signed-in user's id (`SESSION_STORAGE_KEY` in auth/client.ts, repeated here for the inline scripts). */
 export const SESSION_USER_STORAGE_KEY = "kite-session-user";
+/**
+ * The response header that names the user the mailboxes, a message list or its counts were answered for. The browser
+ * keeps such an answer only under that name (local-copy.ts): the session cookie decides whose mail it is, and another
+ * tab can change the cookie without this one knowing.
+ */
+export const ANSWER_USER_HEADER = "X-Kite-User";
 /** The property of `window` the inline script leaves its request on. */
 export const START_GLOBAL = "__kiteStart";
 /**

@@ -6,6 +6,7 @@ import { buildMessageCounts, parseCountsBreakdown } from "./utils";
 import { listAccessibleMailboxIds } from "@/lib/mailboxes/access";
 import { resolveMailboxScope } from "@/lib/mailboxes/scope-utils";
 import { loadMessageCountRows } from "@/lib/messages/count-rows";
+import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -29,5 +30,8 @@ export async function GET(request: Request) {
 	const rows = await loadMessageCountRows(db, scope.ids, user.id);
 
 	const breakdown = parseCountsBreakdown(url.searchParams.get("breakdown"));
-	return NextResponse.json({ counts: buildMessageCounts(rows, breakdown) });
+	return NextResponse.json(
+		{ counts: buildMessageCounts(rows, breakdown) },
+		{ headers: { [ANSWER_USER_HEADER]: user.id } },
+	);
 }

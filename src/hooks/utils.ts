@@ -9,6 +9,7 @@ import type { MessageFilterOptions, MessageFolder } from "./types";
 import type { MessageCounts, MessageCountsDelta, MessageListResponse } from "./types";
 import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
 import {
+	answerCopyUser,
 	dropLocalAnswers,
 	localCopyUser,
 	rewriteLocalAnswers,
@@ -162,12 +163,12 @@ if (typeof window !== "undefined") {
 const LIST_URL = "/api/messages";
 const COUNTS_URL = "/api/messages/counts";
 /**
- * The user each cached list was asked for, as far as the local copy goes (`localCopyUser()` when the request was
- * sent): a read mark made in a cached list is mirrored into the copy as theirs, so it is left out once another tab
- * switched this browser to another account.
+ * The user each cached list was asked for and answered for, as far as the local copy goes (`answerCopyUser`): a read
+ * mark made in a cached list is mirrored into the copy as theirs, so it is left out once another tab switched this
+ * browser to another account.
  */
 const listCopyUsers = new WeakMap<MessageListResponse, string | null>();
-/** The same for the counts, which move together: whoever this tab's counts were last asked for. */
+/** The same for the counts, which move together: whoever this tab's counts were last answered for. */
 let countsCopyUser: string | null = null;
 /** Answers that came from the local copy, not the server: whoever shows one asks the server next. */
 const localAnswers = new WeakSet<object>();
@@ -269,11 +270,12 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	// A newer request for the scope (one that asks for more) replaces this one's answer in the cache.
 	const sent = {};
 	latestCountsRequest.set(key, sent);
-	const copyUser = localCopyUser();
+	const askedFor = localCopyUser();
 	const request = (async () => {
 		const res = await authFetch(url, {
 			headers: freshReadHeaders(),
 		});
+		const copyUser = answerCopyUser(askedFor, res);
 		const data = (await res.json()) as { counts?: MessageCounts };
 		const counts = data.counts;
 		if (
@@ -326,10 +328,14 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 	}
 
 	const requestGeneration = messageCacheGeneration;
-	const copyUser = localCopyUser();
+	const askedFor = localCopyUser();
 	const request = authFetch(url, { headers: freshReadHeaders() })
-		.then(async (res) => ({ ok: res.ok, data: (await res.json()) as unknown }))
-		.then(({ ok, data }) => {
+		.then(async (res) => ({
+			ok: res.ok,
+			copyUser: answerCopyUser(askedFor, res),
+			data: (await res.json()) as unknown,
+		}))
+		.then(({ ok, copyUser, data }) => {
 			const response = data as MessageListResponse;
 			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {

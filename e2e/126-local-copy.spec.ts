@@ -1,6 +1,11 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
-import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount } from "./support/auto-read";
+import {
+	AUTO_READ_ACCOUNT_PASSWORD,
+	createSharedMailbox,
+	createSignedInAccount,
+	shareMailbox,
+} from "./support/auto-read";
 import {
 	apiContext,
 	deliverInbound,
@@ -322,6 +327,48 @@ test.describe("with mail kept in this browser", () => {
 		expect(rows.every((item) => item.user === second.id)).toBe(true);
 		expect(JSON.stringify(rows)).not.toContain(first.username);
 		await slow.close();
+	});
+
+	test("a running page keeps nothing of another user when the tab that switched the account closed halfway", async ({
+		page,
+		context,
+	}) => {
+		await signInFirst(page);
+		await turnOn(page);
+		// The All mailboxes view (it needs a second mailbox) names no mailbox, so whoever the cookie belongs to gets an
+		// answer.
+		const shared = await createSharedMailbox(admin, `shared-${token}`);
+		await shareMailbox(admin, shared, first.id, "read_only");
+		await page.evaluate(() => localStorage.setItem("kite-all-mailboxes", "true"));
+		await page.goto("/inbox");
+		await expect(row(page, kept)).toBeVisible({ timeout: 30_000 });
+		await copyHolds(page, kept);
+
+		// The other tab got its new cookie and closed before it changed the session key.
+		const mine = await context.cookies();
+		const theirs = (await second.api!.storageState()).cookies;
+		await context.addCookies(theirs);
+		// Mail changes, so the page asks for its list and counts again, and gets the second user's.
+		const answered = page.waitForResponse(
+			(response) => new URL(response.url()).pathname === "/api/messages" && response.ok(),
+		);
+		await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+		expect(await (await answered).text()).toContain(others);
+		expect(await stored(page, "kite-session-user")).toBe(first.id);
+		// Longer than the copy waits before it writes.
+		await page.waitForTimeout(1500);
+		expect(JSON.stringify((await copyRows(page)) ?? [])).not.toContain(others);
+		expect((await copyRows(page)) ?? []).toEqual([]);
+
+		// Back as the first user, the next start shows nothing of the second, before and after the server answers.
+		await page.goto("about:blank");
+		await context.addCookies(mine);
+		await page.goto("/inbox");
+		await expect(row(page, kept)).toBeVisible({ timeout: 30_000 });
+		await expect(row(page, others)).toHaveCount(0);
+		await copyHolds(page, kept);
+		expect(JSON.stringify(await copyRows(page))).not.toContain(others);
+		expect((await admin.delete(`/api/mailboxes/${shared}`)).ok()).toBe(true);
 	});
 
 	test("another account signing in removes the copy, sees none of it and keeps nothing itself", async ({ page }) => {

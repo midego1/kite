@@ -18,6 +18,7 @@ import {
 } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
+import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getDb, type AppDatabase } from "@/db";
 import { messages } from "@/db/schema";
@@ -510,19 +511,22 @@ export async function GET(request: Request) {
 		};
 	});
 
-	return NextResponse.json({
-		messages: enrichedRows,
-		total,
-		limit,
-		offset,
-		nextCursor,
-		grouped: groupByThread,
-		...(semanticStatus ? { semantic: semanticStatus, ...(semanticReason ? { semanticReason } : {}) } : {}),
-		// "Show all N keyword matches" (N-1 of review round 4): only while the honest cap above actually left
-		// keyword matches out, so the client knows both that there is more and how many, without a cursor that
-		// would have to skip or repeat rows to get there. Compared against `keywordRowsShown`, not `total` (N-2 of
-		// review round 5): `total` counts meaning-only rows too, so a page the cap filled with a mix of keyword and
-		// meaning-only rows — not meaning-only rows alone — still left keyword matches out with nothing to show for it.
-		...(keywordTotal !== undefined && keywordTotal > keywordRowsShown ? { keywordTotal } : {}),
-	});
+	return NextResponse.json(
+		{
+			messages: enrichedRows,
+			total,
+			limit,
+			offset,
+			nextCursor,
+			grouped: groupByThread,
+			...(semanticStatus ? { semantic: semanticStatus, ...(semanticReason ? { semanticReason } : {}) } : {}),
+			// "Show all N keyword matches" (N-1 of review round 4): only while the honest cap above actually left
+			// keyword matches out, so the client knows both that there is more and how many, without a cursor that
+			// would have to skip or repeat rows to get there. Compared against `keywordRowsShown`, not `total` (N-2 of
+			// review round 5): `total` counts meaning-only rows too, so a page the cap filled with a mix of keyword and
+			// meaning-only rows — not meaning-only rows alone — still left keyword matches out with nothing to show for it.
+			...(keywordTotal !== undefined && keywordTotal > keywordRowsShown ? { keywordTotal } : {}),
+		},
+		{ headers: { [ANSWER_USER_HEADER]: user.id } },
+	);
 }

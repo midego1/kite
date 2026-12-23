@@ -39,6 +39,8 @@ let provisional = false;
 let view: TabAccountView = { state: "same", signedOut: false, heldSend: false };
 let movedAt = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
+/** The address the tab gave up for another account. */
+let leftPath: string | null = null;
 let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** The page would not go when it was told to, so something in it is unfinished and only the person can give it up. */
 let stayed = false;
@@ -283,7 +285,17 @@ function forgetLeaving(): void {
 export function leaveOldAddress(): void {
 	const { pathname, search } = window.location;
 	const target = landingPathForOtherAccount(pathname);
-	if (target !== pathname + search) window.history.replaceState(null, "", target);
+	if (target === pathname + search) return;
+	leftPath = pathname;
+	window.history.replaceState(null, "", target);
+}
+
+/**
+ * Whether `pathname`, as the router tells it, is the address `leaveOldAddress` gave up: right after a page load the
+ * router goes on naming the old one for a moment, and a page mounted meanwhile would ask for the old account's message.
+ */
+export function isLeftAddress(pathname: string): boolean {
+	return pathname === leftPath && window.location.pathname !== pathname;
 }
 
 /** Compares this tab with the browser's session and does what follows from it. */

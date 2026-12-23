@@ -49,7 +49,7 @@ const kite = await bundleModules("kite-switch-here-", [
 	["authFetch, setClientSessionKey", "src/lib/auth/client.ts"],
 	["switchBrowserAccount, UNSAVED_WORK", "src/lib/auth/accounts-client.ts"],
 	["logoutClientSession", "src/lib/auth/logout.ts"],
-	["saveBeforeSwitch, hasLeftAccount, settleTabAccount, tabAccount", "src/lib/auth/tab-account.ts"],
+	["isLeftAddress, saveBeforeSwitch, hasLeftAccount, settleTabAccount, tabAccount", "src/lib/auth/tab-account.ts"],
 	["settleStepUp, subscribeToStepUp", "src/lib/auth/step-up-client.ts"],
 	["fetchReaderThread", "src/components/messages/reader-thread.ts"],
 	["loadShowFullRecipientAddresses", "src/components/messages/use-show-full-recipient-addresses-utils.ts"],
@@ -333,4 +333,24 @@ test("every request of the browser says for which account it is meant", () => {
 		}
 	}
 	assert.deepEqual(offenders, []);
+});
+
+test("the open message's address stays given up while the router still names it, until it is opened again", () => {
+	const { location, history } = globalThis.window;
+	const replaceState = history.replaceState;
+	history.replaceState = (_state, _title, url) => void (location.pathname = url);
+	try {
+		location.pathname = "/inbox/msg_left";
+		kite.settleTabAccount("user_a");
+		assert.equal(kite.isLeftAddress("/inbox/msg_left"), false);
+		kite.setClientSessionKey("user_b");
+		assert.equal(location.pathname, "/inbox");
+		assert.equal(kite.isLeftAddress("/inbox/msg_left"), true);
+		assert.equal(kite.isLeftAddress("/inbox"), false);
+		location.pathname = "/inbox/msg_left";
+		assert.equal(kite.isLeftAddress("/inbox/msg_left"), false);
+	} finally {
+		history.replaceState = replaceState;
+		location.pathname = "/inbox/msg_1";
+	}
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { AUTH_SESSION_CHANGED_EVENT, getClientSessionKey } from "@/lib/auth/client";
+import { startAnswersTaken } from "@/lib/start/start-request";
 import type { MessageRealtimeState, NewMessageEvent, RealtimeChannelMessage } from "./message-realtime-types";
 import {
 	areBrowserNotificationsEnabled,
@@ -41,6 +42,18 @@ export function useMessagePolling(): MessageRealtimeState {
 
 		function dispatchMessagesChanged() {
 			window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { realtime: true } }));
+		}
+
+		/**
+		 * The socket opened: mail may have changed while nothing was listening, so everything is refreshed once. That
+		 * is no notice of a change, so while the page is still starting it waits for the start-up answer to be used.
+		 */
+		function catchUp() {
+			const starting = startAnswersTaken();
+			if (!starting) return dispatchMessagesChanged();
+			void starting.then(() => {
+				if (!stopped) dispatchMessagesChanged();
+			});
 		}
 
 		function clearConnectionTimers() {
@@ -162,7 +175,7 @@ export function useMessagePolling(): MessageRealtimeState {
 				reconnectAttempt = 0;
 				revision = null;
 				setConnected(true);
-				dispatchMessagesChanged();
+				catchUp();
 				checkRevision();
 				heartbeatTimer = window.setInterval(sendHeartbeat, REALTIME_HEARTBEAT_INTERVAL_MS);
 				revisionTimer = window.setInterval(checkRevisionIfVisible, REALTIME_REVISION_INTERVAL_MS);
@@ -224,7 +237,7 @@ export function useMessagePolling(): MessageRealtimeState {
 				channel?.postMessage({ type: "status", connected } satisfies RealtimeChannelMessage);
 			} else if (message?.type === "status" && !leader) {
 				setConnected(message.connected);
-				if (message.connected) dispatchMessagesChanged();
+				if (message.connected) catchUp();
 			} else if (message?.type === "notification" && !leader) {
 				handleNotification(message.payload, false);
 			} else if (message?.type === "refresh") {

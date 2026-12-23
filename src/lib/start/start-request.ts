@@ -26,11 +26,22 @@ import {
 /** How long after the page's first list request its other start-up requests are still remembered with it. */
 const PLAN_WINDOW_MS = 3_000;
 
+/** After the last part was handed out: time for its caller to read it and put it on screen. */
+const SETTLE_MS = 100;
+
 type StartWindow = Window & { [START_GLOBAL]?: StartRequestHandle | null };
 
 const taken = new Set<string>();
 /** `performance.now()` when the first part was handed out. */
 let firstTakenAt: number | null = null;
+/** Resolves whoever waits for the start-up answer to be used up (`startAnswersTaken`). */
+let waiting: (() => void)[] = [];
+
+function endWait(): void {
+	const waiters = waiting;
+	waiting = [];
+	for (const done of waiters) done();
+}
 
 /** The user a stored session key names; "legacy-session" (auth/client.ts) names none. */
 function userOf(key: string | null | undefined): string | null {
@@ -70,6 +81,25 @@ export function forgetStartRequest(): void {
 	taken.clear();
 	firstTakenAt = null;
 	if (typeof window !== "undefined") (window as StartWindow)[START_GLOBAL] = null;
+	endWait();
+}
+
+/**
+ * For a refresh that announces no change of its own, only that one may have been missed (the realtime socket opened):
+ * null when it can go out now, else a promise that resolves once the page has every part of the start-up answer it
+ * waits for, the answer was dropped, or `START_HAND_OUT_MS` passed. Going out sooner would throw away the answer the
+ * page is starting from. A notice of a real change never waits.
+ */
+export function startAnswersTaken(): Promise<void> | null {
+	const start = pending();
+	if (!start || taken.size >= start.urls.length) return null;
+	return new Promise((resolve) => {
+		const limit = window.setTimeout(resolve, START_HAND_OUT_MS);
+		waiting.push(() => {
+			window.clearTimeout(limit);
+			window.setTimeout(resolve, SETTLE_MS);
+		});
+	});
 }
 
 // The answer shows mail as it was when the page loaded. After any change (an action here, new mail, another tab) a
@@ -115,14 +145,21 @@ export function takeStartPart(url: string, init: RequestInit): Promise<Response 
 	if (taken.has(url) || !asked(start, url)) return null;
 	return untilAborted(start.response, init.signal).then(
 		(answer) => {
-			if (!answer || pending() !== start) return null;
+			if (pending() !== start) return null;
+			if (!answer) {
+				forgetStartRequest();
+				return null;
+			}
 			if (!isSignedInUsers(answer)) {
 				forgetStartRequest();
 				return null;
 			}
-			const part = answer.parts.find((candidate) => candidate.url === url);
-			if (!part || taken.has(url)) return null;
+			if (taken.has(url)) return null;
+			// A part the server left out counts as taken too: its caller asks the server now.
 			taken.add(url);
+			if (taken.size >= start.urls.length) endWait();
+			const part = answer.parts.find((candidate) => candidate.url === url);
+			if (!part) return null;
 			firstTakenAt ??= performance.now();
 			const headers = new Headers({ "Content-Type": "application/json" });
 			// Every part was answered for the same cookie, so the session part names the user of them all.

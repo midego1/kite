@@ -9,6 +9,7 @@ import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Label } from "@/components/ui/label";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
+import { tabAccount } from "@/lib/auth/tab-account";
 import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
 import { cn } from "@/lib/utils";
 import { SendReview } from "@/components/agent/send-review";
@@ -25,7 +26,8 @@ import {
 	useDraftBodyFocus,
 } from "./compose-frame";
 import { useComposerZone } from "@/components/ui/toast-zone";
-import { beginUndoSend, endUndoSend, useUndoHandoff } from "./undo-send-host";
+import { useDockedSend } from "./use-docked-send";
+import { offerUndoSend, undoHeldSend } from "./undo-send-store";
 import { useCompose } from "./compose-context";
 import { ComposeFromRow } from "./compose-from-row";
 import { ComposeRecipients } from "./compose-recipients";
@@ -36,11 +38,10 @@ import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
 import { ComposeToast, type ComposeToastState } from "./compose-toast";
-import { SendingBar, UndoSendBar } from "./undo-send-bar";
+import { SendingBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
-import { requestUndoSend } from "./undo-send-client";
 import { heldSend } from "./undo-send-utils";
-import type { PendingUndoSend, PendingUndoSnapshot, SentAnswer } from "./undo-send-types";
+import type { PendingUndoSnapshot, SentAnswer } from "./undo-send-types";
 import { SubjectField } from "./subject-field";
 import { linkifyOutgoingHtml } from "@/lib/email/linkify-dom-utils";
 import { RichTextEditor } from "./rich-text-editor";
@@ -144,11 +145,11 @@ export function ComposeForm({
 	const [chosenFrom, setSelectedFrom] = useState("");
 	const { settings: sendingSettings } = useSendingSettings();
 	const [previewOpen, setPreviewOpen] = useState(false);
-	const [pendingUndo, setPendingUndo] = useState<PendingUndoSend | null>(null);
+	// The message sent from here is in its undo window, and this composer waits behind its bar.
+	const [undoOffered, setUndoOffered] = useState(false);
 	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
-	const undoingSend = useRef(false);
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
@@ -237,14 +238,14 @@ export function ComposeForm({
 		{ paused: agentRevision !== null && (loading || agentReview !== null) },
 	);
 
-	const { sentInline, setSentInline, setUndoing, sentDraftId } = useInlineSendLifecycle(inline, {
+	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, {
 		sending: !!sending,
-		pendingUndo: !!pendingUndo,
+		pendingUndo: undoOffered,
 		toast: !!toast,
 	});
 	useComposerZone(sentInline ? null : composerZone({ mode, minimized, modalMode }, besideAssistant));
 
-	useUndoHandoff(pendingUndo);
+	const docked = useDockedSend({ undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
 
 	useEffect(() => {
@@ -419,7 +420,7 @@ export function ComposeForm({
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
 		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, html, quotedHtml };
-		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt };
+		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender: tabAccount() };
 		const body = buildSendFormData({
 			attachments: unsent,
 			from: fromAddr,
@@ -441,7 +442,7 @@ export function ComposeForm({
 		setPreviewOpen(false);
 		setSending({ undoable: !scheduledAt && sendingSettings.undoSeconds > 0 });
 		setSentInline(mode !== "page");
-		sentDraftId.current = currentDraftId;
+		sentDraftIdRef.current = currentDraftId;
 		resetComposer();
 
 		let data: SentAnswer & { error?: string; code?: string; addresses?: unknown };
@@ -487,8 +488,8 @@ export function ComposeForm({
 
 		// Undo pressed before the answer: this composer takes the message back, so nothing else may replace it.
 		const takingBack = undoRequested.current;
-		finishSend(data, snapshot);
-		hold?.done(!takingBack);
+		finishSend(data, snapshot, sent.sender);
+		hold?.done(!takingBack, true);
 	}
 
 	function showProblem(found: ComposeProblem) {
@@ -502,19 +503,23 @@ export function ComposeForm({
 		formRef.current?.querySelector<HTMLElement>(`#${mode}-${field}`)?.focus();
 	}
 
-	/** A docked reply keeps its own undo bar and toast; any other composer closes, and the bar or toast outlives it. */
-	function finishSend(data: SentAnswer, snapshot: PendingUndoSnapshot) {
+	/**
+	 * The undo bar is the page's (undo-send-store.ts). A docked reply, and a composer whose Undo came before the answer,
+	 * wait behind it to take the message back; any other composer closes.
+	 */
+	function finishSend(data: SentAnswer, snapshot: PendingUndoSnapshot, sender: string | null) {
 		const pending = heldSend(data, snapshot);
-		if (pending && undoRequested.current) {
-			void undoSend(pending);
+		if (pending && (undoRequested.current || mode === "inline")) {
+			setUndoOffered(true);
+			offerUndoSend(pending, sender, docked);
+			if (undoRequested.current) void undoHeldSend(pending.messageId);
 			return;
 		}
 		if (mode === "inline") {
-			if (pending) setPendingUndo(pending);
-			else setToast({ type: "success", message: sentToastMessage(data) });
+			setToast({ type: "success", message: sentToastMessage(data) });
 			return;
 		}
-		if (pending) beginUndoSend(pending);
+		if (pending) offerUndoSend(pending, sender);
 		else hotToast.success(sentToastMessage(data));
 		if (onClose) onClose();
 		else router.push("/sent");
@@ -556,44 +561,28 @@ export function ComposeForm({
 		setQuotedHtml(snapshot.quotedHtml);
 	}
 
-	/** The bar stays up while the request runs or waits, as in UndoSendHost, so a message still held keeps its Undo. */
-	async function undoSend(pending: PendingUndoSend) {
-		if (undoingSend.current) return;
-		undoingSend.current = true;
-		setUndoing(true);
-		setPendingUndo(pending);
-		try {
-			await undoHeldSend(pending);
-		} finally {
-			undoingSend.current = false;
-			setUndoing(false);
-		}
-	}
-
-	/** This composer may close in the same step (`popOut`), so the bar is ended for good and not only here. */
-	function finishUndo(pending: PendingUndoSend) {
-		endUndoSend(pending);
-		setPendingUndo(null);
-	}
-
-	async function undoHeldSend(pending: PendingUndoSend) {
-		const outcome = await requestUndoSend(pending);
-		if (!("draftId" in outcome)) {
-			if (outcome.gone) finishUndo(pending);
-			if (outcome.error) setToast({ type: "error", message: outcome.error });
-			return;
-		}
-		finishUndo(pending);
-
-		// The held message is a draft again; restore the composer onto it so
-		// further edits and a later send use its stored attachments.
-		restoreComposer(pending.snapshot, outcome.draftId);
+	/** The held message is a draft again; this composer goes on with it, so edits and a later send use its attachments. */
+	async function takeBack(draftId: string, snapshot: PendingUndoSnapshot) {
+		setUndoOffered(false);
+		restoreComposer(snapshot, draftId);
 		setSentInline(false);
-		inline?.undone(outcome.draftId);
+		inline?.undone(draftId);
 		setAttachments([]);
-		await loadStoredAttachments(outcome.draftId);
+		await loadStoredAttachments(draftId);
 		setToast({ type: "success", message: t("Sending undone") });
 		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
+	}
+
+	/** The message this composer waited for went out or is gone. A docked reply finishes once its notice was read. */
+	function endUndoWindow(message: ComposeToastState) {
+		setUndoOffered(false);
+		if (mode === "popup") {
+			// Hidden since Send: left open it would be an invisible composer.
+			if (message) (message.type === "error" ? hotToast.error : hotToast.success)(message.message);
+			onClose?.();
+			return;
+		}
+		setToast(message);
 	}
 
 	async function loadStoredAttachments(id: string | null) {
@@ -758,18 +747,6 @@ export function ComposeForm({
 								}
 							: undefined
 					}
-				/>
-			)}
-			{pendingUndo && (
-				<UndoSendBar
-					pending={pendingUndo}
-					onUndo={() => {
-						void undoSend(pendingUndo);
-					}}
-					onExpire={(toast) => {
-						finishUndo(pendingUndo);
-						setToast(toast);
-					}}
 				/>
 			)}
 			{mode === "popup" && modalMode && !minimized && !sentInline && (

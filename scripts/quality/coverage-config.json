@@ -62,6 +62,7 @@
 		"src/app/(admin)/storage/leftovers-utils.ts",
 		"src/lib/email/mime-index-utils.ts",
 		"src/lib/start/start-request-utils.ts",
+		"src/lib/local-copy/local-copy-utils.ts",
 		"src/lib/storage/object-classes-utils.ts",
 		"src/lib/storage/s3-utils.ts",
 		"src/lib/storage/s3-presets-utils.ts",

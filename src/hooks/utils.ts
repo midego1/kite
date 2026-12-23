@@ -6,7 +6,15 @@ import { setCachedMessageRead } from "@/lib/messages/detail-cache";
 import { SENT_FOLDER_STATUS_PARAM } from "@/lib/messages/send-state-utils";
 import { withReadState } from "@/lib/messages/thread-unread-utils";
 import type { MessageFilterOptions, MessageFolder } from "./types";
-import type { MessageCounts, MessageListResponse } from "./types";
+import type { MessageCounts, MessageCountsDelta, MessageListResponse } from "./types";
+import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
+import {
+	dropLocalAnswers,
+	localCopyUser,
+	rewriteLocalAnswers,
+	saveLocalAnswer,
+	takeLocalAnswer,
+} from "@/lib/local-copy/local-copy";
 
 /**
  * The search string goes to the server whole; operators are parsed there
@@ -117,6 +125,9 @@ export function markMessagesReadInCaches(messageIds: string[], read: boolean) {
 		const fetchedAt = messageListFetchedAt.get(response);
 		if (fetchedAt) messageListFetchedAt.set(next, fetchedAt);
 		messageListCache.set(key, next);
+		const copyUser = listCopyUsers.get(response) ?? null;
+		listCopyUsers.set(next, copyUser);
+		saveLocalAnswer(`${LIST_URL}?${key}`, next, copyUser);
 	}
 	for (const id of ids) setCachedMessageRead(id, read);
 }
@@ -127,9 +138,43 @@ if (typeof window !== "undefined") {
 	window.addEventListener("kite:messages-changed", (event) => {
 		clearMessageListCache();
 		clearMessageCountsCache();
+		// The local copy keeps no list or count from before a change; the lists on screen are fetched and kept again.
+		dropLocalAnswers(["list", "counts"]);
 		if ((event as CustomEvent<{ realtime?: boolean }>).detail?.realtime)
 			primaryReadsUntil = Date.now() + PRIMARY_READ_MS;
 	});
+	window.addEventListener("kite:message-counts-changed", () => dropLocalAnswers(["counts"]));
+	// A read or unread in the Inbox moves the counts on screen at once; the kept counts move with them.
+	window.addEventListener("kite:message-counts-delta", (event) => {
+		const delta = (event as CustomEvent<MessageCountsDelta>).detail;
+		if (!delta) return;
+		rewriteLocalAnswers(
+			"counts",
+			(body) => {
+				const counts = (body as { counts?: MessageCounts } | null)?.counts;
+				return counts ? { counts: applyMessageCountsDelta(counts, delta) } : body;
+			},
+			countsCopyUser,
+		);
+	});
+}
+
+const LIST_URL = "/api/messages";
+const COUNTS_URL = "/api/messages/counts";
+/**
+ * The user each cached list was asked for, as far as the local copy goes (`localCopyUser()` when the request was
+ * sent): a read mark made in a cached list is mirrored into the copy as theirs, so it is left out once another tab
+ * switched this browser to another account.
+ */
+const listCopyUsers = new WeakMap<MessageListResponse, string | null>();
+/** The same for the counts, which move together: whoever this tab's counts were last asked for. */
+let countsCopyUser: string | null = null;
+/** Answers that came from the local copy, not the server: whoever shows one asks the server next. */
+const localAnswers = new WeakSet<object>();
+
+/** Whether a list or counts answer came from the local copy (local-copy.ts), so the server is still to be asked. */
+export function isLocalAnswer(answer: object | undefined): boolean {
+	return answer !== undefined && localAnswers.has(answer);
 }
 
 /**
@@ -203,17 +248,30 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	if (!force && messageCountsRequests.has(key) && coversBreakdown(requestedCountsBreakdown.get(key), breakdown))
 		return messageCountsRequests.get(key);
 
+	const params = new URLSearchParams();
+	setMailboxScopeParam(params, mailboxId);
+	if (breakdown) params.set("breakdown", breakdown);
+	const query = params.toString();
+	const url = `${COUNTS_URL}${query ? `?${query}` : ""}`;
+	// The local copy's counts first, when this page starts from it; the caller then asks again and reaches the server.
+	const local = force ? null : takeLocalAnswer<{ counts?: MessageCounts }>(url);
+	if (local) {
+		const kept = (await local)?.counts;
+		if (kept?.folders?.inbox && Array.isArray(kept.mailboxes)) {
+			localAnswers.add(kept);
+			return kept;
+		}
+		return fetchMessageCounts(mailboxId, force);
+	}
+
 	const requestGeneration = messageCacheGeneration;
 	const countsGeneration = messageCountsGeneration;
 	// A newer request for the scope (one that asks for more) replaces this one's answer in the cache.
 	const sent = {};
 	latestCountsRequest.set(key, sent);
+	const copyUser = localCopyUser();
 	const request = (async () => {
-		const params = new URLSearchParams();
-		setMailboxScopeParam(params, mailboxId);
-		if (breakdown) params.set("breakdown", breakdown);
-		const query = params.toString();
-		const res = await authFetch(`/api/messages/counts${query ? `?${query}` : ""}`, {
+		const res = await authFetch(url, {
 			headers: freshReadHeaders(),
 		});
 		const data = (await res.json()) as { counts?: MessageCounts };
@@ -226,6 +284,8 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 		) {
 			messageCountsCache.set(key, counts);
 			cachedCountsBreakdown.set(key, breakdown);
+			countsCopyUser = copyUser;
+			if (res.ok) saveLocalAnswer(url, { counts }, copyUser);
 		}
 		return counts;
 	})().finally(() => {
@@ -253,14 +313,29 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 	if (!force && messageListCache.has(key)) return messageListCache.get(key) ?? {};
 	if (!force && messageListRequests.has(key)) return messageListRequests.get(key) ?? {};
 
+	const url = `${LIST_URL}?${key}`;
+	// The local copy's list first, when this page starts from it; the caller then asks again and reaches the server.
+	const local = force ? null : takeLocalAnswer<MessageListResponse>(url);
+	if (local) {
+		const kept = await local;
+		if (kept && Array.isArray(kept.messages)) {
+			localAnswers.add(kept);
+			return kept;
+		}
+		return fetchMessageList(params, force);
+	}
+
 	const requestGeneration = messageCacheGeneration;
-	const request = authFetch(`/api/messages?${key}`, { headers: freshReadHeaders() })
-		.then((res) => res.json())
-		.then((data) => {
+	const copyUser = localCopyUser();
+	const request = authFetch(url, { headers: freshReadHeaders() })
+		.then(async (res) => ({ ok: res.ok, data: (await res.json()) as unknown }))
+		.then(({ ok, data }) => {
 			const response = data as MessageListResponse;
 			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);
+				listCopyUsers.set(response, copyUser);
+				if (ok && Array.isArray(response.messages)) saveLocalAnswer(url, response, copyUser);
 			}
 			return response;
 		})

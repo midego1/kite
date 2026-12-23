@@ -1,7 +1,15 @@
 "use client";
 
 import { BOOT_STALLED_EVENT, markBootPhase } from "@/components/boot-trace-utils";
-import { authFetch } from "@/lib/auth/client";
+import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import {
+	confirmLocalCopyUser,
+	endLocalCopyOf,
+	saveLocalAnswer,
+	takeLocalAnswer,
+	wipeLocalCopy,
+} from "@/lib/local-copy/local-copy";
+import { START_SESSION_URL } from "@/lib/start/start-request-utils";
 import type { AuthMeResponse } from "./me-client-types";
 import { AUTH_ME_TIMEOUT_MS } from "./me-client-utils";
 
@@ -41,8 +49,10 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 	// Keep the timeout and the stall signal listening until the body is read: authFetch resolves with the headers,
 	// and a body that stalls after them must still abort and retry.
 	try {
-		const response = await authFetch("/api/auth/me", { redirectOnUnauthorized: false, cache: "no-store", signal });
+		const response = await authFetch(START_SESSION_URL, { redirectOnUnauthorized: false, cache: "no-store", signal });
 		if (response.status === 401) {
+			// The session ended without a sign-out here: mail kept in this browser goes with it.
+			void wipeLocalCopy();
 			markBootPhase("auth-answered");
 			return null;
 		}
@@ -50,8 +60,29 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 		const session = (await response.json()) as AuthMeResponse;
 		// The boot trace's phase: from here React renders the app with the answer.
 		markBootPhase("auth-answered");
+		// The copy belongs to the user this browser believes is signed in; a session of anyone else ends it.
+		// The answer names its own user, so it can only ever be kept as theirs.
+		const believed = getClientSessionKey();
+		if (session.user.id === believed) {
+			confirmLocalCopyUser(believed);
+			saveLocalAnswer(START_SESSION_URL, session, believed);
+		} else void endLocalCopyOf(believed);
 		return session;
 	} finally {
 		release();
 	}
+}
+
+/**
+ * The session as the local copy holds it (local-copy.ts), for a page that starts from the copy; a plain null without
+ * one. It is the signed-in user's own or nothing, and the caller asks the server right after showing it.
+ */
+export function localAuthMe(): Promise<AuthMeResponse | null> | null {
+	const local = takeLocalAnswer<AuthMeResponse>(START_SESSION_URL);
+	if (!local) return null;
+	return local.then((session) => {
+		if (!session?.user?.id || session.user.id !== getClientSessionKey()) return null;
+		markBootPhase("auth-answered");
+		return session;
+	});
 }

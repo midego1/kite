@@ -662,6 +662,20 @@ function demoCalendarWeek() {
 
 const SHOTS: Shot[] = [
 	{
+		// Settings → Inbox: the switch that keeps the last lists in this browser (off by default).
+		name: "2026-12-22-keep-mail-in-browser-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/settings/inbox?inbox=classic");
+			const toggle = page.getByRole("switch", { name: "Keep mail in this browser" });
+			await toggle.scrollIntoViewIfNeeded();
+			await expect(toggle).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			return page;
+		},
+	},
+	{
 		// Calendar and Drive as rows of their own in the sidebar, between the mail folders and More.
 		name: "2026-12-09-sidebar-calendar-drive",
 		theme: "light",

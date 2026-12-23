@@ -20,6 +20,8 @@ const doomed = `Doomed ${token}`;
 let admin: APIRequestContext;
 let openedId = "";
 let doomedId = "";
+let closedId = "";
+let readElsewhereId = "";
 
 const thread = (url: URL) => /^\/api\/messages\/[^/]+\/thread$/.test(url.pathname);
 const article = (page: Page, id: string) => page.locator(`[data-reader-scroll] article[data-message-id="${id}"]`);
@@ -42,6 +44,26 @@ function keptIds(page: Page): Promise<string[] | null> {
 			};
 		});
 	});
+}
+
+/** Whether a kept message list has a row for this message. */
+function inKeptList(page: Page, id: string): Promise<boolean> {
+	return page.evaluate(
+		(messageId) =>
+			new Promise<boolean>((resolve, reject) => {
+				const open = indexedDB.open("kite-local-mail");
+				open.onerror = () => reject(open.error);
+				open.onsuccess = () => {
+					const all = open.result.transaction("answers").objectStore("answers").getAll();
+					all.onsuccess = () => {
+						open.result.close();
+						const rows = all.result.flatMap((answer) => answer.body?.messages ?? []);
+						resolve(rows.some((row: { id: string }) => row.id === messageId));
+					};
+				};
+			}),
+		id,
+	);
 }
 
 /** Holds the reader's requests until the returned function is called; `asked` counts them. */
@@ -93,7 +115,11 @@ test.beforeAll(async () => {
 			messageId: `<${token}@e2e.test>`,
 		})
 	).id;
-	doomedId = (await deliverInbound(first.api!, { from: FROM, to, subject: doomed, text: "Gone soon." })).id;
+	const deliver = async (name: string, text: string) =>
+		(await deliverInbound(first.api!, { from: FROM, to, subject: name, text })).id;
+	doomedId = await deliver(doomed, "Gone soon.");
+	closedId = await deliver(`Closed ${token}`, "Deleted in a hurry.");
+	readElsewhereId = await deliver(`Elsewhere ${token}`, "Read on a phone.");
 });
 
 test.afterAll(async () => {
@@ -230,4 +256,86 @@ test("another account signing in removes the conversations and is shown none of 
 	held.release();
 	await expect(page.getByText("Not found")).toBeVisible();
 	expect(await page.locator("body").innerText()).not.toContain(subject);
+});
+
+/** A page of this origin without any of Kite's code, so nothing there cleans the storage up. */
+async function emptyPage(page: Page) {
+	await page.route("**/nothing-here", (route) => route.fulfill({ contentType: "text/html", body: "<p>Nothing</p>" }));
+	await page.goto("/nothing-here");
+}
+
+test("a message deleted right before the tab closes, or elsewhere, leaves no text behind", async ({
+	page,
+	context,
+}) => {
+	await start(page);
+	await openAndKeep(page, closedId, "Deleted in a hurry.");
+	await openAndKeep(page, readElsewhereId, "Read on a phone.");
+	await page.goto(`/inbox/${closedId}`);
+	await expect(article(page, closedId)).toContainText("Deleted in a hurry.", { timeout: 30_000 });
+	const deleted = page.waitForResponse((response) => response.url().endsWith("/api/messages/bulk"));
+	await page
+		.getByRole("button", { name: /^Move to trash/ })
+		.first()
+		.click();
+	expect((await deleted).ok()).toBe(true);
+	const later = await context.newPage();
+	await page.close();
+	await emptyPage(later);
+	expect(await keptIds(later)).toEqual([readElsewhereId]);
+
+	// Moved to Spam by another session while Kite is not open here: the Inbox the next start asks for says so.
+	await later.goto("/inbox");
+	await expect(later.getByText(`Elsewhere ${token}`).first()).toBeVisible({ timeout: 30_000 });
+	await expect.poll(() => inKeptList(later, readElsewhereId), { timeout: 20_000 }).toBe(true);
+	await emptyPage(later);
+	expect(await inKeptList(later, readElsewhereId)).toBe(true);
+	const spam = { messageIds: [readElsewhereId], action: "spam" };
+	expect((await first.api!.post("/api/messages/bulk", { data: spam })).ok()).toBe(true);
+	await later.goto("/inbox");
+	await expect.poll(() => keptIds(later), { timeout: 30_000 }).toEqual([]);
+	const back = { messageIds: [readElsewhereId], action: "inbox" };
+	expect((await first.api!.post("/api/messages/bulk", { data: back })).ok()).toBe(true);
+});
+
+test("an old copy marks nothing as read: only the server's answer does", async ({ page }) => {
+	await start(page);
+	await openAndKeep(page, readElsewhereId, "Read on a phone.");
+	const writes: string[] = [];
+	page.on("request", (request) => {
+		const { pathname } = new URL(request.url());
+		if (request.method() !== "GET" && pathname.startsWith("/api/")) writes.push(`${request.method()} ${pathname}`);
+	});
+	// The copy says unread, whatever the server knows.
+	await emptyPage(page);
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve, reject) => {
+				const open = indexedDB.open("kite-local-mail");
+				open.onerror = () => reject(open.error);
+				open.onsuccess = () => {
+					const write = open.result.transaction("conversations", "readwrite");
+					const store = write.objectStore("conversations");
+					const all = store.getAll();
+					all.onsuccess = () => {
+						for (const row of all.result)
+							store.put({ ...row, body: row.body.replaceAll('"read":true', '"read":false') });
+					};
+					write.oncomplete = () => {
+						open.result.close();
+						resolve();
+					};
+				};
+			}),
+	);
+	const unread = { messageIds: [readElsewhereId], action: "unread" };
+	expect((await first.api!.post("/api/messages/bulk", { data: unread })).ok()).toBe(true);
+	const held = await holdThreads(page);
+	await page.goto(`/inbox/${readElsewhereId}`);
+	await expect(article(page, readElsewhereId)).toContainText("Read on a phone.", { timeout: 30_000 });
+	await page.waitForTimeout(1_500);
+	expect(held.answered).toBe(0);
+	expect(writes).toEqual([]);
+	held.release();
+	await expect.poll(() => writes).toContain(`POST /api/messages/${readElsewhereId}/read`);
 });

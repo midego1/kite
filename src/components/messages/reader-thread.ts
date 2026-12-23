@@ -1,5 +1,10 @@
 import { AUTH_SESSION_CHANGED_EVENT, authFetch, getClientSessionKey } from "@/lib/auth/client";
-import { getCachedMessageDetail, rememberConversation, rememberMessageDetail } from "@/lib/messages/detail-cache";
+import {
+	getCachedConversation,
+	getCachedMessageDetail,
+	rememberConversation,
+	rememberMessageDetail,
+} from "@/lib/messages/detail-cache";
 import {
 	answerCopyUser,
 	forgetConversations,
@@ -7,7 +12,7 @@ import {
 	localCopyUser,
 	readKeptConversation,
 } from "@/lib/local-copy/local-copy";
-import { isMarkedNoStore, keptConversation } from "./reader-thread-copy-utils";
+import { isMarkedNoStore, keptConversation, noLongerSettled } from "./reader-thread-copy-utils";
 import type { ReaderThreadResponse } from "./reader-thread-types";
 import { conversationOf, detailFromThread } from "./reader-thread-utils";
 
@@ -44,7 +49,8 @@ function load(messageId: string): Promise<ReaderThreadResult> {
 			if (copyUser === null) return;
 			const kept = storable ? keptConversation(messageId, data) : null;
 			if (kept) keepConversation(messageId, kept, copyUser, askedAt);
-			else forgetConversations([messageId]);
+			// Nor may the same conversation stay under another of its messages.
+			else forgetConversations([messageId, ...(data.messages ?? []).map(({ id }) => id)]);
 		};
 		return { ok: response.ok, refused, data, keep };
 	});
@@ -54,7 +60,10 @@ function load(messageId: string): Promise<ReaderThreadResult> {
 export async function refetchConversation(messageId: string): Promise<Pick<ReaderThreadResult, "ok" | "data">> {
 	const response = await authFetch(`/api/messages/${messageId}/thread`);
 	if (isRefusal(response.status)) forgetConversations([messageId]);
-	return { ok: response.ok, data: (await response.json()) as ReaderThreadResult["data"] };
+	const data = (await response.json()) as ReaderThreadResult["data"];
+	// A message that left the conversation, to Spam or for good, takes the kept copies holding it along.
+	if (response.ok) forgetConversations(noLongerSettled(getCachedConversation(messageId) ?? [], data));
+	return { ok: response.ok, data };
 }
 
 const keptReads = new Map<string, Promise<ReaderThreadResponse | null>>();

@@ -32,10 +32,15 @@ const {
 	CONVERSATION_COPY_MAX,
 	CONVERSATION_COPY_MAX_LENGTH,
 	CONVERSATION_COPY_MAX_TOTAL,
+	forgottenFrom,
+	forgottenText,
+	goneFromLists,
 	isUsableConversation,
 	nextConversationRecords,
+	parsedConversation,
 	LOCAL_COPY_CONVERSATIONS,
 	LOCAL_COPY_DB,
+	LOCAL_COPY_FORGOTTEN_KEY,
 	LOCAL_COPY_KEPT_KEY,
 	LOCAL_COPY_MAX_AGE_MS,
 	LOCAL_COPY_SETTING_KEY,
@@ -44,11 +49,11 @@ const {
 	keptConversation,
 } = await bundleModules("kite-conversation-copy-utils-", [
 	[
-		"CONVERSATION_COPY_MAX, CONVERSATION_COPY_MAX_LENGTH, CONVERSATION_COPY_MAX_TOTAL, isUsableConversation, nextConversationRecords",
+		"CONVERSATION_COPY_MAX, CONVERSATION_COPY_MAX_LENGTH, CONVERSATION_COPY_MAX_TOTAL, forgottenFrom, forgottenText, goneFromLists, isUsableConversation, nextConversationRecords, parsedConversation",
 		"src/lib/local-copy/conversation-copy-utils.ts",
 	],
 	[
-		"LOCAL_COPY_CONVERSATIONS, LOCAL_COPY_DB, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_WIPING, localCopyKey",
+		"LOCAL_COPY_CONVERSATIONS, LOCAL_COPY_DB, LOCAL_COPY_FORGOTTEN_KEY, LOCAL_COPY_KEPT_KEY, LOCAL_COPY_MAX_AGE_MS, LOCAL_COPY_SETTING_KEY, LOCAL_COPY_WIPING, localCopyKey",
 		"src/lib/local-copy/local-copy-utils.ts",
 	],
 	["keptConversation", "src/components/messages/reader-thread-copy-utils.ts"],
@@ -67,10 +72,14 @@ const {
 	refetchConversation,
 	warmNeighbourThread,
 	clearMessageDetailCache,
+	rememberConversation,
 	setCachedMessageRead,
 	settleTabAccount,
 	clearClientSessionKey,
 	fetchAuthMe,
+	fetchMessageList,
+	clearMessageListCache,
+	postBulkMessageBatch,
 } = await bundleModules(
 	"kite-conversation-copy-",
 	[
@@ -82,10 +91,12 @@ const {
 			"fetchReaderThread, keptReaderThread, refetchConversation, warmNeighbourThread",
 			"src/components/messages/reader-thread.ts",
 		],
-		["clearMessageDetailCache, setCachedMessageRead", "src/lib/messages/detail-cache.ts"],
+		["clearMessageDetailCache, rememberConversation, setCachedMessageRead", "src/lib/messages/detail-cache.ts"],
 		["settleTabAccount", "src/lib/auth/tab-account.ts"],
 		["clearClientSessionKey", "src/lib/auth/client.ts"],
 		["fetchAuthMe", "src/lib/auth/me-client.ts"],
+		["fetchMessageList, clearMessageListCache", "src/hooks/utils.ts"],
+		["postBulkMessageBatch", "src/components/messages/bulk-request.ts"],
 	],
 	{ sourcemap: false },
 );
@@ -102,6 +113,8 @@ const message = (id, extra = {}) => ({
 	starred: false,
 	snoozedUntil: null,
 	fromAddr: "sender@example.com",
+	toAddr: "me@example.com",
+	createdAt: "2026-12-20T10:00:00.000Z",
 	subject: `Subject ${id}`,
 	textBody: `Body of ${id}`,
 	htmlBody: null,
@@ -188,6 +201,22 @@ test("only settled mail is kept, without the fields that would be missed, and ne
 	const spamSignals = JSON.stringify([{ id: "dmarc_failed", score: 5, reason: "DMARC failed" }]);
 	assert.equal(keptConversation("m1", answerOf([message("m1", { spamSignals })])), null);
 	assert.equal(keptConversation("m1", answerOf([message("m1")], { spoofedContact: true })), null);
+	// Mail whose sender waits for a Screener decision, also where it is delivered to the Inbox (status "received").
+	assert.equal(keptConversation("m1", answerOf([message("m1"), message("m2", { screenerPending: true })])), null);
+	// A picture written into the HTML; one that is attached, linked, or only talked about is not in the text.
+	for (const html of [
+		'<img src="data:image/png;base64,iVBORw0KGgo=">',
+		'<img src="data&#58;image/gif;base64,R0lGOD">',
+		"<div style=\"background:url('DATA:image/svg+xml,%3Csvg%3E')\">",
+		'<img src="data:;base64,iVBORw0KGgo=">',
+	])
+		assert.equal(keptConversation("m1", answerOf([message("m1", { htmlBody: html })])), null, html);
+	for (const html of [
+		'<img src="cid:logo">',
+		'<img src="https://images.example/a.png">',
+		"<p>Your data: name, address</p>",
+	])
+		assert.ok(keptConversation("m1", answerOf([message("m1", { htmlBody: html })])), html);
 	// An answer without the opened message.
 	assert.equal(keptConversation("m9", answerOf([message("m1")])), null);
 	assert.equal(keptConversation("m1", { threadId: null, messages: [message("m1")] }), null);
@@ -513,4 +542,197 @@ test("a start reads no conversation, and a session answer alone leaves them unre
 	saveLocalAnswer("/api/auth/me", { user: { id: "user_a" } }, "user_a");
 	await localCopySettled();
 	assert.equal((await onDisk()).length, 1);
+});
+
+/** The messages in the kept conversations. */
+const ids = async () => ((await onDisk()) ?? []).flatMap(({ messageIds }) => messageIds).sort();
+/** Without running any timer early, as `localCopySettled` does: what is on disk soon after. */
+async function untilKept(expected, withinMs = 300) {
+	const end = Date.now() + withinMs;
+	while (Date.now() < end && String(await ids()) !== String(expected)) await new Promise((r) => setTimeout(r, 10));
+	assert.deepEqual(await ids(), expected);
+}
+
+test("a removal is made at once, not with the lists, and one a closing tab cut short is made by the next page", async () => {
+	await freshBrowser();
+	await open("m1");
+	await open("m2");
+	// Well within the wait of a list's drop, and without anything flushing the timer.
+	announce({ changedIds: ["m1"] });
+	await untilKept(["m2"]);
+	// Also when the server refuses it.
+	server.status = 404;
+	server.body = { error: "Not found" };
+	await fetchReaderThread("m2");
+	await untilKept([]);
+
+	// Deleted or reported: noted before the request has left, so a tab closed before its answer leaves nothing.
+	await freshBrowser();
+	await open("m1");
+	await open("m2");
+	void postBulkMessageBatch({ messageIds: ["m2"], action: "read" });
+	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), false);
+	void postBulkMessageBatch({ messageIds: ["m1"], action: "trash" });
+	assert.deepEqual(
+		forgottenFrom(stored.get(LOCAL_COPY_FORGOTTEN_KEY), "user_a").map(({ messageIds }) => messageIds),
+		[["m1"]],
+	);
+	announce({ changedIds: ["m1"] });
+	assert.equal(forgottenFrom(stored.get(LOCAL_COPY_FORGOTTEN_KEY), "user_a").length, 1);
+	await untilKept(["m2"]);
+
+	// The tab died with the note written and the database untouched.
+	await freshBrowser();
+	await open("m1");
+	await open("m2");
+	const note = forgottenText([{ type: "forget", user: "user_a", at: Date.now(), messageIds: ["m1"] }]);
+	stored.set(LOCAL_COPY_FORGOTTEN_KEY, note);
+	assert.equal(await keptReaderThread("m1"), null);
+	assert.deepEqual(await ids(), ["m1", "m2"]);
+	await bundleModules("kite-local-copy-next-page-", [["localCopySettled", "src/lib/local-copy/local-copy.ts"]]);
+	await untilKept(["m2"], 2_000);
+	// The note stays for a minute, for an answer another tab was slow to write; then the next write clears it.
+	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), true);
+	stored.set(
+		LOCAL_COPY_FORGOTTEN_KEY,
+		forgottenText([{ type: "forget", user: "user_a", at: Date.now() - 61_000, messageIds: ["m1"] }]),
+	);
+	await open("m3");
+	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), false);
+	stored.set(LOCAL_COPY_FORGOTTEN_KEY, note);
+	await wipeLocalCopy();
+	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), false);
+});
+
+test("removals are noted for one user, and too many of them become one that names none", () => {
+	const entry = (at, messageIds, user = "user_a") => ({ type: "forget", user, at, messageIds });
+	assert.deepEqual(forgottenFrom(forgottenText([entry(1, ["m1"]), entry(2, null)]), "user_a"), [
+		entry(1, ["m1"]),
+		entry(2, null),
+	]);
+	assert.deepEqual(forgottenFrom(forgottenText([entry(1, ["m1"])]), "user_b"), []);
+	for (const text of [null, "{", "7", "[null]"]) assert.deepEqual(forgottenFrom(text, "user_a"), []);
+	assert.equal(forgottenText([]), null);
+	const many = Array.from({ length: 5_000 }, (_, i) => `message-${i}`);
+	assert.deepEqual(forgottenFrom(forgottenText([entry(9, many), entry(3, ["m1"])]), "user_a"), [entry(9, null)]);
+});
+
+test("a refreshed conversation without one of its messages, or with one put aside, takes the kept one along", async () => {
+	const pair = answerOf([message("m1"), message("m2")]);
+	for (const left of [
+		[message("m1")],
+		[message("m1"), message("m2", { status: "spam" })],
+		[message("m1"), message("m2", { screenerPending: true })],
+	]) {
+		await freshBrowser();
+		await open("m1", pair);
+		rememberConversation("m1", pair.messages, stored.get(SESSION_KEY));
+		await refetchConversation("m1");
+		await localCopySettled();
+		assert.deepEqual(await ids(), ["m1", "m2"], "nothing changed");
+		server.body = { threadId: "t1", messages: left };
+		await refetchConversation("m1");
+		await untilKept([]);
+	}
+	// Opened by another message of it: the copy kept under the first goes, kept anew or not.
+	await freshBrowser();
+	await open("m1", pair);
+	await open("m3", answerOf([message("m1"), message("m3")]));
+	assert.deepEqual(await ids(), ["m1", "m3"]);
+	await open("m1", answerOf([message("m1"), message("m3")]));
+	await open("m4", answerOf([message("m1"), message("m4", { bccAddr: "hidden@example.com" })]));
+	assert.deepEqual(await ids(), []);
+});
+
+const LIST = "status=received&direction=inbound&mailboxId=mb_1&limit=50";
+const row = (id, day, extra = {}) => ({
+	id,
+	status: "received",
+	createdAt: `2026-12-${day}T10:00:00.000Z`,
+	threadMessageIds: [id],
+	...extra,
+});
+
+test("what a list no longer has goes, unless it was only pushed off a full page or merely left a passing view", () => {
+	const gone = (before, after, query = LIST) => {
+		const url = `/api/messages?${query}`;
+		const record = { key: localCopyKey("user_a", url), user: "user_a", url, build: "b1", at: NOW, body: before };
+		const put = { type: "put", url, body: after, user: "user_a", at: NOW + 5 };
+		return goneFromLists(
+			[record, null],
+			[put, { type: "drop", kinds: ["list"], user: "user_a", at: NOW }],
+			"user_a",
+			"b1",
+			NOW + 5,
+		);
+	};
+	const before = { messages: [row("m3", 13), row("m2", 12, { threadMessageIds: ["m2", "m0"] }), row("m1", 11)] };
+	assert.deepEqual(gone(before, { messages: [row("m3", 13)] }), [
+		{ type: "forget", messageIds: ["m2", "m0", "m1"], user: "user_a", at: NOW + 5 },
+	]);
+	// One message of a conversation that is still listed.
+	assert.deepEqual(gone(before, { messages: [row("m3", 13), row("m2", 12), row("m1", 11)] })[0].messageIds, ["m0"]);
+	// A full page: only what would still be on it.
+	const page = { messages: [row("m4", 14), row("m2", 12, { threadMessageIds: ["m2", "m0"] })], nextCursor: "c" };
+	assert.deepEqual(gone(before, page)[0].messageIds, ["m3"]);
+	assert.deepEqual(gone(before, before), []);
+	assert.deepEqual(gone(null, before), []);
+	for (const passing of ["read=unread", "starred=true", "snoozed=true"])
+		assert.deepEqual(gone(before, { messages: [] }, `${passing}&limit=50`), []);
+	assert.deepEqual(gone(before, null)[0].messageIds.length, 4);
+});
+
+test("a list this tab gets anyway removes what it shows was moved or deleted elsewhere", async () => {
+	const list = async (query, messages) => {
+		server.body = { messages, nextCursor: null };
+		clearMessageListCache();
+		await fetchMessageList(new URLSearchParams(query));
+		await localCopySettled();
+	};
+	await freshBrowser();
+	for (const id of ["m1", "m2", "m3", "m4", "m5"]) await open(id);
+	await list(LIST, [row("m1", 11), row("m2", 12)]);
+	assert.equal((await ids()).length, 5);
+	// Deleted on a phone while Kite was not open here: the next start's own list says so.
+	await list(LIST, [row("m1", 11)]);
+	assert.deepEqual(await ids(), ["m1", "m3", "m4", "m5"]);
+	await list("status=trash&limit=50", [row("m3", 13, { status: "trash" })]);
+	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), false, "a Trash list is no removal made here");
+	await list("q=plan&limit=50", [row("m4", 13, { status: "spam" })]);
+	await list("starred=true&limit=50", [row("m5", 13, { screenerPending: true })]);
+	assert.deepEqual(await ids(), ["m1"]);
+});
+
+test("a damaged row is not shown, and goes with the next change to it", async () => {
+	const good = { threadId: null, messages: [message("m1")], opened: {} };
+	assert.ok(parsedConversation(JSON.stringify(good)));
+	assert.ok(parsedConversation(JSON.stringify({ ...good, opened: { message: message("m1") } })));
+	const damaged = [
+		"{",
+		"null",
+		"{}",
+		JSON.stringify({ ...good, opened: null }),
+		JSON.stringify({ ...good, opened: { message: 1 } }),
+		JSON.stringify({ ...good, messages: [null] }),
+		JSON.stringify({ ...good, messages: [message("m1", { htmlBody: {} })] }),
+		JSON.stringify({ ...good, messages: [message("m1", { fromAddr: undefined })] }),
+		JSON.stringify({ ...good, messages: [message("m1", { attachments: [null] })] }),
+	];
+	for (const body of damaged) assert.equal(parsedConversation(body), null, body);
+
+	await freshBrowser();
+	await open("m1");
+	const [kept] = await onDisk();
+	await new Promise((resolve) => {
+		const request = indexedDB.open(LOCAL_COPY_DB);
+		request.onsuccess = () => {
+			const write = request.result.transaction(LOCAL_COPY_CONVERSATIONS, "readwrite");
+			write.objectStore(LOCAL_COPY_CONVERSATIONS).put({ ...kept, body: damaged[6] });
+			write.oncomplete = () => resolve(request.result.close());
+		};
+	});
+	assert.equal(await keptReaderThread("m1"), null);
+	patchKeptMessages(["m1"], { read: true });
+	await localCopySettled();
+	assert.deepEqual(await onDisk(), []);
 });

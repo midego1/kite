@@ -10,6 +10,12 @@ const SETTLED_STATUSES = new Set(["received", "sent", "archived"]);
 /** What the reader draws of a message beyond its list row. Attachments are their names, types and sizes, never files. */
 const KEPT_FIELDS = [...LOCAL_COPY_ROW_FIELDS, "textBody", "htmlBody", "attachments"] as const;
 
+/**
+ * A picture written into the HTML itself (`data:image/png;base64,…`, also with its colon as an entity): it is the
+ * picture, not a link to one, and no file is ever kept.
+ */
+const WRITTEN_IN_PICTURE = /data\s*(?::|&colon;|&#0*58;?|&#x0*3a;?)[^"'<>,]{0,300}(?:image|base64)/i;
+
 function keptMessage(message: ThreadMessage): KeptMessage {
 	const kept: Record<string, unknown> = {};
 	for (const field of KEPT_FIELDS) if (field in message) kept[field] = message[field];
@@ -18,13 +24,16 @@ function keptMessage(message: ThreadMessage): KeptMessage {
 
 /**
  * Whether the message looks the same without the fields the copy leaves out: a Bcc line or a warning about the sender
- * would be missing until the server answers, so such a message is not kept at all.
+ * would be missing until the server answers, so such a message is not kept at all. Nor is one whose sender waits for a
+ * Screener decision, or one with a picture in its HTML.
  */
 function isKeepable(message: ThreadMessage): boolean {
 	return (
 		SETTLED_STATUSES.has(message.status) &&
 		!message.sendState &&
 		!message.bccAddr &&
+		!message.screenerPending &&
+		!WRITTEN_IN_PICTURE.test(message.htmlBody ?? "") &&
 		deriveSenderAuthWarning(message.spamSignals, message.spoofedContact) === null
 	);
 }
@@ -47,6 +56,12 @@ export function keptConversation(messageId: string, answer: ReaderThreadResponse
 			mailingList: opened.mailingList,
 		},
 	};
+}
+
+/** The messages of `known` that `answer`, the conversation asked for again, no longer has as settled mail. */
+export function noLongerSettled(known: readonly ThreadMessage[], answer: ReaderThreadResponse): string[] {
+	const settled = new Set((answer.messages ?? []).filter(isKeepable).map(({ id }) => id));
+	return known.map(({ id }) => id).filter((id) => !settled.has(id));
 }
 
 /** What vinext and Next.js send with every API answer that sets no policy of its own, the lists' answers included. */

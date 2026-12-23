@@ -120,7 +120,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 				const detail = kept && detailFromThread(messageId, kept);
 				if (cancelled || answered || !detail) return;
 				fromCopy = true;
-				setData(withLocalRead(messageId, detail));
+				setData({ ...withLocalRead(messageId, detail), fromCopy: true });
 				setLoading(false);
 			});
 
@@ -283,7 +283,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 				data-reader-scroll
 				className="h-full overflow-y-auto overscroll-contain scrollbar-gutter-stable flex-1 min-h-0"
 			>
-				{!message.read && <MarkAsRead messageId={message.id} />}
+				{/* Only the server's answer opens a message: a copy may be of one moved to Spam or marked unread elsewhere. */}
+				{!message.read && !data.fromCopy && <MarkAsRead messageId={message.id} />}
 
 				{/* The reading column: header, notice and body share its one width. */}
 				<div className={glass ? "glass-thread" : "mx-auto w-full max-w-3xl"}>

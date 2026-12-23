@@ -36,6 +36,11 @@ export const LOCAL_COPY_KEPT_KEY = "kite-local-mail-kept";
 export const LOCAL_COPY_WIPING = "wipe";
 /** localStorage: the keyboard shortcuts setting as last saved in this browser (kept-shortcuts.ts). */
 export const LOCAL_COPY_SHORTCUTS_KEY = "kite-local-mail-shortcuts";
+/**
+ * localStorage: the conversations removed lately (message ids and times), noted before IndexedDB is asked to remove
+ * them: a tab that closes first leaves the removal to the next page (conversation-copy-utils.ts).
+ */
+export const LOCAL_COPY_FORGOTTEN_KEY = "kite-local-mail-forgotten";
 /** localStorage: the signed-in user's id. */
 export const LOCAL_COPY_SESSION_KEY = SESSION_USER_STORAGE_KEY;
 export const LOCAL_COPY_DB = "kite-local-mail";

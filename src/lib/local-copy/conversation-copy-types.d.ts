@@ -26,8 +26,10 @@ export type ConversationRecord = {
 /** What an action changes in a kept message without making the rest of its conversation untrue. */
 export type KeptMessagePatch = { read?: boolean; starred?: boolean; snoozedUntil?: string | null };
 
+/** Removes the conversations holding one of these messages, or all of them (null). */
+export type ForgetChange = { type: "forget"; messageIds: readonly string[] | null };
+
 export type ConversationChange =
 	| { type: "keep"; messageId: string; conversation: KeptConversation }
-	/** Removes the conversations holding one of these messages, or all of them (null). */
-	| { type: "forget"; messageIds: readonly string[] | null }
+	| ForgetChange
 	| { type: "patch"; messageIds: readonly string[]; patch: KeptMessagePatch };

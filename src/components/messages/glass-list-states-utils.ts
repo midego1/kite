@@ -30,6 +30,12 @@ const FOLDER_COPY: Partial<Record<MessageFolder, EmptyCopy>> = {
 
 const NO_MATCH: EmptyCopy = { title: msg("No mail matches"), text: msg("Try another search, or turn a filter off.") };
 
+/** The server refused the list, so nothing is known about what the mailbox holds. */
+export const NO_MAILBOX: EmptyCopy = {
+	title: msg("This mailbox is not available"),
+	text: msg("It was removed, or you no longer have access to it."),
+};
+
 const CUSTOM_FOLDER: EmptyCopy = {
 	title: msg("This folder is empty"),
 	text: msg("Messages you move here appear in this list."),

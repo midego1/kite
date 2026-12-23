@@ -142,12 +142,14 @@ test.describe("interface language", () => {
 			await page.addInitScript((value) => localStorage.setItem("kite-inbox-design", value), design);
 			await page.goto("/inbox");
 			const search = page.getByTestId("mail-search-panel").locator("input");
-			await expect(search).toHaveAttribute("placeholder", /^Mail doorzoeken/);
+			// The glass list keeps its field behind a button until it is wanted.
+			await expect(design === "classic" ? search : page.locator("[data-search-opener]")).toBeVisible();
 			// The key does nothing until the account's shortcut setting has loaded.
 			await expect(async () => {
 				await page.keyboard.press("/");
 				await expect(search).toBeFocused({ timeout: 500 });
 			}).toPass();
+			await expect(search).toHaveAttribute("placeholder", /^Mail doorzoeken/);
 			await expect(search).toHaveValue("");
 			if (design === "classic") {
 				await search.blur();

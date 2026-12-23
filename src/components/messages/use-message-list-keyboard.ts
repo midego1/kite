@@ -176,7 +176,7 @@ export function useMessageListKeyboard({
 		};
 		const handlers: Record<GlassListKeyId, () => void> = {
 			// The row's own star button, so the row keeps its state; a folder whose rows cannot be starred has none.
-			star: () => focusedRow(listRef.current)?.querySelector<HTMLButtonElement>("button.glass-row-star")?.click(),
+			star: () => focusedRow(listRef.current)?.querySelector<HTMLButtonElement>("[data-row-star]")?.click(),
 			read: () => mark("read"),
 			unread: () => mark("unread"),
 			view: () => toggleView?.(),

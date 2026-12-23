@@ -9,7 +9,7 @@ import { useMessageAccess } from "./use-message-access";
 
 /**
  * Which mailbox a glass row belongs to, in every view: a square swatch in the mailbox's label colour and its short
- * name, which a narrow list keeps for assistive technology and the title only.
+ * name.
  * The colour is mixed towards black or white so it holds on the glass (the kit's `GlassTag`).
  */
 export function GlassMailboxTag({ mailbox, inSheet }: { mailbox: MailboxOption | undefined; inSheet?: boolean }) {
@@ -26,7 +26,7 @@ export function GlassMailboxTag({ mailbox, inSheet }: { mailbox: MailboxOption |
 			// The row's own tag keeps the test id to itself while the sheet repeats it.
 			data-testid={inSheet ? undefined : "message-mailbox-label"}
 			data-label-variant="tag"
-			// A narrow list shows the swatch alone, so the title names the mailbox too.
+			// The row cuts a long name off, so the title has all of it.
 			title={name === address ? address : `${name} (${address})`}
 			className="glass-row-box"
 			nameClassName="glass-row-box-name"
@@ -36,7 +36,7 @@ export function GlassMailboxTag({ mailbox, inSheet }: { mailbox: MailboxOption |
 	);
 }
 
-/** The same tag for a row's ⋯ sheet, which a finger opens to read the name a narrow list leaves out. */
+/** The same tag for a row's ⋯ sheet, where a finger, which has no title to point at, reads a long name in full. */
 export function GlassSheetMailboxTag({ mailboxId }: { mailboxId: string | null | undefined }) {
 	const { mailboxOf } = useMessageAccess();
 	return <GlassMailboxTag mailbox={mailboxOf(mailboxId)} inSheet />;

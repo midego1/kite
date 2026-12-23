@@ -33,6 +33,16 @@ export function isIdentityMailbox(mailbox: Pick<MailboxOption, "type" | "isPrima
 	return mailbox.type === "personal" && !!mailbox.isPrimary;
 }
 
+/** The mailbox chosen before while `mailboxes` still has it, else the one a first visit starts with. */
+export function mailboxToShow(mailboxes: MailboxOption[], chosenId: string | null | undefined): MailboxOption | null {
+	return (
+		mailboxes.find((mailbox) => mailbox.id === chosenId) ??
+		mailboxes.find((mailbox) => mailbox.isPrimary) ??
+		mailboxes[0] ??
+		null
+	);
+}
+
 /** Fired after something the mailbox list carries changed elsewhere (a connected account's From addresses). */
 export const MAILBOXES_CHANGED_EVENT = "kite:mailboxes-changed";
 
@@ -56,6 +66,14 @@ export function clearMailboxClientState() {
 			MAILING_LIST_NOTICE_STORAGE_KEY,
 		]);
 	}
+}
+
+/**
+ * How many mailboxes the list this tab already has holds, 0 without one: a page that mounts again (from Settings to the
+ * Inbox) can keep the room of what depends on it while the provider hands the list out.
+ */
+export function cachedMailboxCount(): number {
+	return mailboxesCache && mailboxesCacheSessionToken === getClientSessionKey() ? mailboxesCache.length : 0;
 }
 
 type MailboxesAnswer = { mailboxes?: MailboxOption[]; semanticSearchAvailable?: boolean };

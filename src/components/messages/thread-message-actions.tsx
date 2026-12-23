@@ -4,8 +4,10 @@ import { createElement, useRef, useState } from "react";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { Ban, FileCode2, Forward, Mail, MailOpen, MoreVertical, Reply, ReplyAll, Star } from "lucide-react";
 import { useCompose } from "@/components/compose/compose-context";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
 import { usePaletteSource } from "@/components/shortcuts/palette-registry";
+import { useIsMobile } from "@/components/sidebar-mobile-utils";
 import { useDismissible } from "@/components/use-dismissible";
 import { getOwnAddressForMessage } from "@/app/(dashboard)/inbox/[messageId]/utils";
 import { Button } from "@/components/ui/button";
@@ -33,6 +35,60 @@ import { useT } from "@/lib/i18n/use-t";
 const MENU_ITEM_CLASS =
 	"flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm hover:bg-neutral-100 pointer-coarse:py-3 disabled:cursor-not-allowed disabled:text-neutral-400 disabled:hover:bg-transparent";
 
+/** The star as a button beside the message's time. */
+function StarButton({ starred, disabled, onToggle }: { starred: boolean; disabled: boolean; onToggle: () => void }) {
+	const t = useT();
+	const label = starred ? t("Remove star") : t("Star");
+	return (
+		<Tooltip label={label}>
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				className="h-8 w-8 px-0 pointer-coarse:h-11 pointer-coarse:w-11"
+				aria-label={label}
+				aria-pressed={starred}
+				disabled={disabled}
+				onClick={onToggle}
+			>
+				<Star className={starred ? "h-4 w-4 fill-amber-400 text-amber-400" : "h-4 w-4"} />
+			</Button>
+		</Tooltip>
+	);
+}
+
+/** On a phone the glass reader has an unset star in the message's menu; the folded line has no menu. */
+function useStarInMenu(starred: boolean, starOnly: boolean): boolean {
+	const glass = useGlassInbox();
+	const isMobile = useIsMobile();
+	return glass && isMobile && !starOnly && !starred;
+}
+
+/** The classic reader's Reply beside each message. The glass reader has the one Reply in its toolbar. */
+function ReplyButton({ disabled, onReply }: { disabled: boolean; onReply: () => void }) {
+	const t = useT();
+	if (useGlassInbox()) return null;
+	return (
+		<Tooltip label={t("Reply")}>
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				className="h-8 w-8 px-0 pointer-coarse:h-11 pointer-coarse:w-11"
+				aria-label={t("Reply")}
+				disabled={disabled}
+				onClick={onReply}
+			>
+				<Reply className="h-4 w-4 rtl:-scale-x-100" />
+			</Button>
+		</Tooltip>
+	);
+}
+
+/**
+ * One message's own star and menu. The glass reader leaves the Reply button out, since its toolbar has the one Reply
+ * (the menu still answers this message in particular), and on a phone an unset star is in the menu.
+ */
 export function ThreadMessageActions({
 	message,
 	mailboxId,
@@ -41,6 +97,7 @@ export function ThreadMessageActions({
 	starOnly = false,
 	remoteImagesShown = false,
 	translate,
+	onStarredChange,
 }: ThreadMessageActionsProps) {
 	const t = useT();
 	const { openDraftComposer } = useCompose();
@@ -60,13 +117,17 @@ export function ThreadMessageActions({
 	const cannotAnswer = !access.canSend(mailboxId);
 	const cannotManage = access.cannotManage(mailboxId);
 
+	const starInMenu = useStarInMenu(starred, starOnly);
+
 	if (starOnly && moreOpen) setMoreOpen(false);
 
 	async function onToggleStar() {
 		setPending(true);
 		setError(null);
 		try {
-			setStarred((await toggleMessageStar(message.id)).starred);
+			const next = (await toggleMessageStar(message.id)).starred;
+			setStarred(next);
+			onStarredChange?.(next);
 		} catch (nextError) {
 			setError(nextError instanceof Error ? nextError.message : t("Unable to update star"));
 		} finally {
@@ -160,35 +221,10 @@ export function ThreadMessageActions({
 					{error}
 				</span>
 			)}
-			<Tooltip label={starred ? t("Remove star") : t("Star")}>
-				<Button
-					type="button"
-					variant="ghost"
-					size="sm"
-					className="h-8 w-8 px-0 pointer-coarse:h-11 pointer-coarse:w-11"
-					aria-label={starred ? t("Remove star") : t("Star")}
-					aria-pressed={starred}
-					disabled={pending}
-					onClick={() => void onToggleStar()}
-				>
-					<Star className={starred ? "h-4 w-4 fill-amber-400 text-amber-400" : "h-4 w-4"} />
-				</Button>
-			</Tooltip>
+			{!starInMenu && <StarButton starred={starred} disabled={pending} onToggle={() => void onToggleStar()} />}
 			{!starOnly && (
 				<>
-					<Tooltip label={t("Reply")}>
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							className="h-8 w-8 px-0 pointer-coarse:h-11 pointer-coarse:w-11"
-							aria-label={t("Reply")}
-							disabled={pending || cannotAnswer}
-							onClick={() => void onReply("reply")}
-						>
-							<Reply className="h-4 w-4 rtl:-scale-x-100" />
-						</Button>
-					</Tooltip>
+					<ReplyButton disabled={pending || cannotAnswer} onReply={() => void onReply("reply")} />
 					<div ref={moreRef} className="relative">
 						<Tooltip label={t("More actions")}>
 							<Button
@@ -207,6 +243,18 @@ export function ThreadMessageActions({
 						</Tooltip>
 						{moreOpen && (
 							<div className="ui-menu absolute end-0 z-30 mt-1 max-h-[min(70vh,24rem)] w-56 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 text-neutral-700 shadow-lg">
+								{starInMenu && (
+									<button
+										type="button"
+										className={MENU_ITEM_CLASS}
+										onClick={() => {
+											setMoreOpen(false);
+											void onToggleStar();
+										}}
+									>
+										<Star className="h-4 w-4" /> {t("Star")}
+									</button>
+								)}
 								<button
 									type="button"
 									className={MENU_ITEM_CLASS}

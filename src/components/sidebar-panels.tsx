@@ -6,13 +6,14 @@ import { saveColumnWidth } from "./column-width-preferences";
 import { useGlass } from "./glass/use-glass-inbox";
 import { useInterfaceDirection } from "./interface-direction-provider";
 import { useSidebar } from "./sidebar-state";
+import { railWidth } from "./sidebar-state-utils";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup, usePanelRef } from "./ui/resizable";
 import { layoutPixels, pixelsPerPercent } from "./ui/resizable-utils";
 import { useSyncedPanel } from "./ui/use-synced-panel";
 import { useT } from "@/lib/i18n/use-t";
 
-/** The icon rail's width, which is the collapsed sidebar panel's size. */
-const RAIL_WIDTH = 72;
+/** At most this wide the panel is the icon rail, in either design. */
+const RAIL_MAX_WIDTH = railWidth(true) + 1;
 const SIDEBAR_WIDTH = { min: 200, max: 480 };
 const PAGE_MIN_WIDTH = 480;
 // Panel ids are DOM ids too, so they carry a prefix.
@@ -43,7 +44,7 @@ export function SidebarPanels({
 	const groupScale = useRef(1);
 	const saveWidth = (next: number) => {
 		// A handle that moved nothing is no choice: the width on screen may be the design's own, which is never saved.
-		if (next <= RAIL_WIDTH + 1 || next === width) return;
+		if (next <= RAIL_MAX_WIDTH || next === width) return;
 		saveColumnWidth(userId, "sidebar", next);
 		changedByPanel();
 		setWidth(next);
@@ -62,15 +63,15 @@ export function SidebarPanels({
 					id={SIDEBAR_PANEL_ID}
 					panelRef={panelRef}
 					collapsible
-					collapsedSize={RAIL_WIDTH}
+					collapsedSize={railWidth(glass)}
 					minSize={SIDEBAR_WIDTH.min}
 					maxSize={SIDEBAR_WIDTH.max}
-					defaultSize={minimal ? RAIL_WIDTH : width}
+					defaultSize={minimal ? railWidth(glass) : width}
 					groupResizeBehavior="preserve-pixel-size"
 					onResize={(size) => {
 						groupScale.current = pixelsPerPercent(size) ?? groupScale.current;
 						// The navigation switches to its rail as soon as a drag snaps the panel shut, not only on release.
-						const collapsed = size.inPixels <= RAIL_WIDTH + 1;
+						const collapsed = size.inPixels <= RAIL_MAX_WIDTH;
 						if (collapsed === minimal) return;
 						changedByPanel();
 						setMinimal(collapsed);

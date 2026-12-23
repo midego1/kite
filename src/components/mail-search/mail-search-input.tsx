@@ -8,6 +8,7 @@ import { GlassSearchField } from "@/components/glass/kit/glass-search-field";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { Input } from "@/components/ui/input";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
+import { withoutChipTerms } from "@/components/messages/message-list-chips-utils";
 import { useMailSearch } from "./mail-search-context";
 import { panelSearchClass, searchPillClass, searchPillInputClass } from "./search-pill";
 import { useShortcuts } from "@/components/shortcuts";
@@ -49,9 +50,20 @@ function focusList() {
 /**
  * The mail search. `panel` is the field inside the message list panel (Zero's "Search ⌘K"), always shown;
  * `header` is the top-bar pill that collapses to an icon on phones. In the glass design the panel field is the kit's
- * `GlassSearchField`, where Escape clears the words and then returns to the list, as Enter does.
+ * `GlassSearchField`, where Escape clears the words and then returns to the list, as Enter does; its header shows the
+ * field only while it is in use, so it is told when that starts and ends (`onOpenChange`).
  */
-export function MailSearchInput({ variant = "header" }: { variant?: "header" | "panel" }) {
+export function MailSearchInput({
+	variant = "header",
+	autoFocus,
+	onOpenChange,
+}: {
+	variant?: "header" | "panel";
+	/** Takes the focus as it appears (a press on the header's search button). */
+	autoFocus?: boolean;
+	/** True once the field has the focus, false when it loses it with nothing to search for. */
+	onOpenChange?: (open: boolean) => void;
+}) {
 	const t = useT();
 	const panel = variant === "panel";
 	const { input: query, setQuery } = useMailSearch();
@@ -109,10 +121,16 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 	}, [expanded]);
 
 	const field = {
-		onFocus: () => setFocused(true),
+		onFocus: () => {
+			setFocused(true);
+			onOpenChange?.(true);
+		},
 		onBlur: () => {
 			setFocused(false);
 			setExpanded(false);
+			// Another window took the focus: the field still has it when this one is back.
+			if (document.activeElement === inputRef.current) return;
+			if (!withoutChipTerms(query).trim()) onOpenChange?.(false);
 		},
 		onKeyDown,
 		value: query,
@@ -133,6 +151,7 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 			<GlassSearchField
 				{...field}
 				ref={inputRef}
+				autoFocus={autoFocus}
 				data-search-field=""
 				placeholder={t("Search mail")}
 				clearLabel={t("Clear search")}

@@ -381,3 +381,69 @@ test("every action on a message says for which account it is meant, and the serv
 		expect(response.status(), `${path} ${JSON.stringify(data)}`).toBe(401);
 	}
 });
+
+test("the mailbox tabs over the list are the new account's, whichever tab was chosen", async ({ page }) => {
+	const { domains } = await okJson<{ domains: { id: string; hostname: string }[] }>(await admin.get("/api/domains"));
+	const extra = async ({ account }: Person, name: string) => {
+		const localPart = `${name.toLowerCase()}-${uniqueToken("tab").toLowerCase()}`;
+		await okJson(
+			await admin.post("/api/mailboxes", {
+				data: { domainId: domains[0]!.id, localPart, displayName: name, ownerUserId: account.id },
+			}),
+		);
+		await okJson(
+			await account.api.patch("/api/settings/layout", {
+				data: { layout: { inboxDesign: "glass", inboxView: "list" } },
+			}),
+		);
+	};
+	await extra(from, "Oldsales");
+	await extra(into, "Newsales");
+	await openBoth(page, "/inbox?inbox=glass");
+	const tabs = page.locator("[data-mailbox-tabs]").getByRole("tab");
+	const old = tabs.filter({ hasText: "Oldsales" });
+	await old.click({ timeout: 30_000 });
+	await expect(old).toHaveAttribute("aria-selected", "true");
+
+	// The old account's mailboxes and counts, asked for again just before the switch, answer long after it.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let asked = 0;
+	let late = 0;
+	await page.route(
+		(url) => url.pathname === "/api/mailboxes" || url.pathname === "/api/messages/counts",
+		async (route) => {
+			if (sentAs(route) !== from.account.id) return route.continue();
+			asked += 1;
+			const response = await route.fetch();
+			await held;
+			await route.fulfill({ response }).catch(() => {});
+			late += 1;
+		},
+	);
+	await page.evaluate(() => window.dispatchEvent(new Event("kite:messages-changed")));
+	await expect.poll(() => asked).toBeGreaterThan(0);
+	await chooseOther(page);
+
+	const showsNewTabs = async () => {
+		await expect(tabs.filter({ hasText: "Newsales" })).toBeVisible({ timeout: 30_000 });
+		await expect(tabs).toHaveCount(3);
+		await expect(page.getByRole("tab", { selected: true })).toHaveCount(1);
+		await expect(old).toHaveCount(0);
+		await nothingOfOldAccount(page);
+		expect(await page.locator("body").innerHTML()).not.toContain("Oldsales");
+	};
+	await showsNewTabs();
+	release();
+	await expect.poll(() => late).toBe(asked);
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await showsNewTabs();
+	// Choosing a tab lists that mailbox's mail, as the new account.
+	await tabs
+		.filter({ hasText: into.account.address.split("@")[0]! })
+		.or(tabs.nth(1))
+		.first()
+		.click();
+	await expect(row(page, into.subject)).toBeVisible();
+	await nothingOfOldAccount(page);
+});

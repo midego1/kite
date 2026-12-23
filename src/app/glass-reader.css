@@ -1,5 +1,5 @@
 /* The reader of the glass inbox: the sheet's two states, the toolbar and phone bar, the reading column, notices,
-   messages, the reply row and the empty pane. The tokens are in glass.css. Unlayered, so these rules win over utility
+   messages, attachments and the empty pane. The tokens are in glass.css. Unlayered, so these rules win over utility
    classes on the same element.
 
    The toolbar and the reading column are both `reader` containers: tools drop their words at 38.4rem, notices stack
@@ -119,13 +119,17 @@
 
 :root[data-inbox="glass"] .reader-toolbar button[data-labelled] {
 	gap: 0.4375rem;
-	padding-inline: 0.6875rem;
-	border-color: var(--hair-strong);
-	background-color: var(--chip);
-	color: var(--ink);
+	padding-inline: 0.625rem;
 	font-size: 0.875rem;
 	font-weight: 500;
 	white-space: nowrap;
+}
+
+/* Reply, the one thing most mail asks for, is the only tool with an outline. */
+:root[data-inbox="glass"] .reader-toolbar button[data-main] {
+	border-color: var(--hair-strong);
+	background-color: var(--chip);
+	color: var(--ink);
 }
 
 :root[data-inbox="glass"] .reader-toolbar button:hover:not(:disabled) {
@@ -290,7 +294,7 @@
 }
 
 :root[data-inbox="glass"] .glass-thread-head {
-	margin-block-end: 0.5rem;
+	margin-block-end: 1rem;
 }
 
 :root[data-inbox="glass"] .glass-thread-subject {
@@ -331,150 +335,344 @@
 
 :root[data-inbox="glass"] .glass-thread > article {
 	border-block-start-color: var(--hair);
-	padding-block: 1rem 1.25rem;
+	padding-block: 0 1.25rem;
 }
 
-:root[data-inbox="glass"] .glass-msg-head {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: flex-start;
-	justify-content: space-between;
-	gap: 0.25rem 0.75rem;
-	margin-block-end: 1rem;
-}
-
-:root[data-inbox="glass"] .glass-msg-head dl {
-	display: grid;
-	min-width: 0;
-	flex: 1 1 14rem;
-	gap: 0.125rem;
-}
-
-:root[data-inbox="glass"] .glass-msg-head dl > div {
-	display: grid;
-	grid-template-columns: 3rem minmax(0, 1fr);
-	align-items: baseline;
-	gap: 0.5rem;
-}
-
-:root[data-inbox="glass"] .glass-msg-head dt {
-	color: var(--ink-2);
-	font-size: 0.8125rem;
-	line-height: 1.6;
-}
-
-:root[data-inbox="glass"] .glass-msg-head dd {
-	font-size: 0.875rem;
-	line-height: 1.45;
-	font-variant-numeric: tabular-nums;
-	overflow-wrap: anywhere;
-}
-
-:root[data-inbox="glass"] .glass-msg-head [data-head-row="from"] dd > b {
-	display: inline-block;
-	max-width: 100%;
-	vertical-align: bottom;
-}
-
-:root[data-inbox="glass"] .glass-msg-head [data-head-row="from"] dd > span[dir="ltr"] {
-	color: var(--ink-2);
-}
-
-:root[data-inbox="glass"] .glass-msg-aside {
-	display: flex;
-	flex-shrink: 0;
-	align-items: center;
-	gap: 0.5rem;
-}
-
-/* Earlier and later messages: folded to one line of sender, preview and time. */
+/* Earlier and later messages, folded to one line and open with the same head as the message being read. The section
+   of the ones above has no line of its own at its end: the open message draws it. */
 :root[data-inbox="glass"] .glass-msg {
 	border-block-start-color: var(--hair);
 	background: transparent;
 	padding-inline: 0;
 }
 
-:root[data-inbox="glass"] .glass-msg[data-expanded="false"]:hover {
-	background: var(--row-hover);
+:root[data-inbox="glass"] .glass-msg-head {
+	margin-block-end: 0.25rem;
 }
 
-:root[data-inbox="glass"] .glass-msg-avatar {
+:root[data-inbox="glass"] .glass-msg-line {
+	position: relative;
+	display: flex;
+	min-height: 3.5rem;
+	align-items: center;
+	gap: 0.5rem;
+	padding-block-start: 0.5rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-from {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--ink);
+	font-size: 0.9375rem;
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+:root[data-inbox="glass"] .glass-msg-meta {
+	display: contents;
+}
+
+/* Who it went to opens the addresses. */
+:root[data-inbox="glass"] .glass-msg-to {
+	display: inline-flex;
+	min-width: 0;
+	height: 1.75rem;
+	align-items: center;
+	gap: 0.25rem;
+	padding-inline: 0.375rem;
+	margin-inline-start: -0.125rem;
+	border-radius: var(--r-seg);
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	transition: background-color 0.15s var(--ease);
+}
+
+:root[data-inbox="glass"] .glass-msg-to > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+:root[data-inbox="glass"] .glass-msg-to > svg {
+	flex: none;
+	width: 0.75rem;
+	height: 0.75rem;
+	transition: rotate 0.15s var(--ease);
+}
+
+:root[data-inbox="glass"] .glass-msg-to[aria-expanded="true"] > svg {
+	rotate: 180deg;
+}
+
+:root[data-inbox="glass"] .glass-msg-to:hover {
+	background: var(--row-hover);
+	color: var(--ink);
+}
+
+:root[data-inbox="glass"] .glass-msg-time {
+	flex: none;
+	margin-inline-start: auto;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+:root[data-inbox="glass"] .glass-msg-time-narrow {
 	display: none;
 }
 
-:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-line {
-	min-height: 2.75rem;
-	flex-wrap: nowrap;
+:root[data-inbox="glass"] .glass-msg-aside {
+	display: flex;
+	flex: none;
 	align-items: center;
-	padding-block: 0;
+	gap: 0.5rem;
+	/* The last button's icon, not its empty edge, ends where the text column does. */
+	margin-inline-end: -0.5rem;
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .glass-msg-details {
+	display: grid;
+	gap: 0.125rem;
+	padding-block: 0.25rem 0.625rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-details > div {
+	display: grid;
+	grid-template-columns: 3rem minmax(0, 1fr);
+	align-items: baseline;
+	gap: 0.5rem;
+}
+
+:root[data-inbox="glass"] .glass-msg-details dt {
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	line-height: 1.6;
+}
+
+:root[data-inbox="glass"] .glass-msg-details dd {
+	font-size: 0.875rem;
+	line-height: 1.45;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+/* The line is one button: folded it holds everything, open it is the name and still takes a click beside it. */
+:root[data-inbox="glass"] .glass-msg-toggle {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.625rem;
+	text-align: start;
+	cursor: pointer;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="true"] .glass-msg-toggle::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="true"] :is(.glass-msg-to, .glass-msg-aside) {
+	z-index: 1;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-head {
+	margin: 0;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-line {
+	min-height: 0;
+	padding: 0;
 }
 
 :root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-toggle {
-	min-height: 2.75rem;
-	flex-basis: 0;
+	flex: 1;
+	height: 2.75rem;
 }
 
-:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-text {
-	display: grid;
-	grid-template-columns: 8.5rem minmax(0, 1fr);
-	align-items: baseline;
-	gap: 0.75rem;
+/* The hover reaches a little past the text column on both sides, so the text stays where it is. */
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-toggle::before,
+:root[data-inbox="glass"] .glass-msg-more::before {
+	content: "";
+	position: absolute;
+	z-index: -1;
+	inset: 0.125rem -0.5rem;
+	border-radius: var(--r-ctl);
+	background: var(--row-hover);
+	opacity: 0;
+	transition: opacity 0.15s var(--ease);
 }
 
-:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-who {
-	min-width: 0;
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-line,
+:root[data-inbox="glass"] .glass-msg-more {
+	isolation: isolate;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-toggle:hover::before,
+:root[data-inbox="glass"] .glass-msg-more:hover::before {
+	opacity: 1;
+}
+
+:root[data-inbox="glass"] .glass-msg-toggle > .glass-read-mark {
+	flex: none;
+	color: var(--mark);
+}
+
+:root[data-inbox="glass"] .glass-msg[data-unread="true"] .glass-msg-toggle > .glass-read-mark {
+	color: var(--indigo);
 }
 
 :root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-from {
-	margin: 0;
+	display: flex;
+	flex: none;
+	width: 7.5rem;
+	align-items: center;
+	gap: 0.375rem;
+	font-size: 0.875rem;
 	font-weight: 500;
+}
+
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-from > span:first-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 :root[data-inbox="glass"] .glass-msg[data-expanded="false"][data-unread="true"] .glass-msg-from {
 	font-weight: 700;
 }
 
-:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-snip {
-	font-size: 0.875rem;
+/* "Unverified sender" is a small triangle on a folded line; its words stay in the badge's name and title. */
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] [data-sender-auth-badge] {
+	padding: 0;
+	background: none;
 }
 
-:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-when {
-	margin: 0;
+:root[data-inbox="glass"] .glass-msg[data-expanded="false"] [data-sender-auth-badge] > span {
+	display: none;
+}
+
+:root[data-inbox="glass"] .glass-msg-snip {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
 	color: var(--ink-2);
-	font-size: 0.8125rem;
-	font-variant-numeric: tabular-nums;
+	font-size: 0.875rem;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
-@container reader (max-width: 32rem) {
-	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-text {
-		grid-template-columns: 6rem minmax(0, 1fr);
-	}
+:root[data-inbox="glass"] .glass-msg-flags {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 0.25rem;
+	color: var(--ink-2);
 }
 
-/* Too narrow for the sender, the preview and the date on one line: the date takes a line of its own. */
-@container reader (max-width: 27rem) {
-	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-line {
-		flex-wrap: wrap;
-	}
-
-	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-toggle {
-		flex-basis: 70%;
-	}
-
-	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-when {
-		order: 1;
-		flex-basis: 100%;
-		padding-block-end: 0.5rem;
-	}
+:root[data-inbox="glass"] .glass-msg-flags:empty {
+	display: none;
 }
 
-:root[data-inbox="glass"] .glass-reply-row {
+:root[data-inbox="glass"] .glass-msg-flags svg {
+	width: 0.9375rem;
+	height: 0.9375rem;
+}
+
+/* "3 older messages": the ones in between, all at once. */
+:root[data-inbox="glass"] .glass-msg-more {
+	position: relative;
 	display: flex;
-	flex-wrap: wrap;
-	gap: 0.5rem;
-	margin-block-start: 1.25rem;
-	padding-block-start: 1.25rem;
+	width: 100%;
+	height: 2.75rem;
+	align-items: center;
+	gap: 0.625rem;
 	border-block-start: 1px solid var(--hair);
+	color: var(--ink-2);
+	font-size: 0.875rem;
+	font-weight: 500;
+	text-align: start;
+}
+
+:root[data-inbox="glass"] .glass-msg-more > svg {
+	flex: none;
+	width: 0.875rem;
+	height: 0.875rem;
+}
+
+:root[data-inbox="glass"] :is(.glass-msg-toggle, .glass-msg-to, .glass-msg-more):focus-visible {
+	outline: 2px solid var(--indigo);
+	outline-offset: 2px;
+	border-radius: var(--r-seg);
+}
+
+/* In a narrow reader the name has a line of its own, and folded lines give the day without the time. */
+@container reader (max-width: 32rem) {
+	:root[data-inbox="glass"] .glass-msg[data-expanded="false"] .glass-msg-from {
+		width: auto;
+		max-width: 8rem;
+	}
+
+	:root[data-inbox="glass"] .glass-msg-toggle .glass-msg-time-line {
+		display: none;
+	}
+
+	:root[data-inbox="glass"] .glass-msg-toggle .glass-msg-time-narrow {
+		display: inline;
+	}
+}
+
+@container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-msg-line:has(> .glass-msg-meta) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0 0.5rem;
+		padding-block-start: 0.375rem;
+	}
+
+	/* The recipients give way to the time, whatever their length: it stays beside them, clear of the star. */
+	:root[data-inbox="glass"] .glass-msg-meta {
+		display: flex;
+		grid-area: 2 / 1;
+		min-width: 0;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	:root[data-inbox="glass"] .glass-msg-line > .glass-msg-aside {
+		grid-area: 1 / 2 / 3;
+	}
+
+	:root[data-inbox="glass"] .glass-msg-meta > .glass-msg-to {
+		margin-inline-start: -0.375rem;
+	}
+
+	:root[data-inbox="glass"] .glass-msg-meta > .glass-msg-time {
+		margin: 0;
+	}
+}
+
+@media (pointer: coarse) {
+	/* A finger's target around the small recipients line, without moving what is beside it. */
+	:root[data-inbox="glass"] .glass-msg-to {
+		position: relative;
+	}
+
+	:root[data-inbox="glass"] .glass-msg-to::before {
+		content: "";
+		position: absolute;
+		inset: -0.5rem 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root[data-inbox="glass"]
+		:is(.glass-msg-to, .glass-msg-to > svg, .glass-msg-toggle::before, .glass-msg-more::before) {
+		transition: none;
+	}
 }
 
 /* A message without styles of its own, in plain text, reads like the frame's (email-html-frame-utils.ts). */
@@ -486,34 +684,32 @@
 	line-height: 1.62;
 }
 
-/* Attachments are a row of chips; their heading is read aloud only. */
+/* Attachments are a row of outlined chips with "Download all" after them; their heading is read aloud only. */
 :root[data-inbox="glass"] .glass-thread [data-attachments] {
-	margin-block-start: 1.125rem;
+	margin-block-start: 1.25rem;
 }
 
-:root[data-inbox="glass"] .glass-thread [data-attachments] h2 {
+:root[data-inbox="glass"] .glass-thread [data-attachments] > div:first-child {
 	position: absolute;
 	width: 1px;
 	height: 1px;
+	margin: 0;
 	overflow: hidden;
 	clip-path: inset(50%);
 	white-space: nowrap;
 }
 
-:root[data-inbox="glass"] .glass-thread [data-attachments] > div:first-child:not(:has(button, a)) {
-	margin: 0;
-}
-
 :root[data-inbox="glass"] .glass-thread [data-attachment-chip] {
-	height: auto;
-	min-height: 2.5rem;
+	height: 2.5rem;
+	padding-inline: 0.6875rem 0.75rem;
 	border: 1px solid var(--hair-strong);
 	border-radius: var(--r-ctl);
 	background: var(--chip);
 	font-weight: 500;
 }
 
-:root[data-inbox="glass"] .glass-thread [data-attachment-chip]:hover {
+:root[data-inbox="glass"] .glass-thread [data-attachment-chip]:hover,
+:root[data-inbox="glass"] .glass-thread :hover > [data-attachment-chip] {
 	background: var(--chip-hover);
 }
 
@@ -521,6 +717,86 @@
 	font-size: 0.8125rem;
 	font-weight: 400;
 	font-variant-numeric: tabular-nums;
+}
+
+/* The menu of an attachment (Save to Drive) takes the place of its size under a pointer or with the focus in it. */
+:root[data-inbox="glass"] .glass-thread [data-attachment-menu] {
+	width: 1.75rem;
+	height: 1.75rem;
+	inset-inline-end: 0.3125rem;
+	border-radius: var(--r-seg);
+	color: var(--ink-2);
+}
+
+:root[data-inbox="glass"] .glass-thread [data-attachment-menu]:hover {
+	background: var(--row-hover);
+	color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	:root[data-inbox="glass"] .glass-thread [data-attachment-menu]:not([data-state="open"]) {
+		opacity: 0;
+	}
+
+	:root[data-inbox="glass"] .glass-thread div:is(:hover, :focus-within) > [data-attachment-menu] {
+		opacity: 1;
+	}
+
+	:root[data-inbox="glass"]
+		.glass-thread
+		div:is(:hover, :focus-within, :has(> [data-state="open"])):has(> [data-attachment-menu])
+		> [data-attachment-chip]
+		> [data-attachment-size] {
+		visibility: hidden;
+	}
+}
+
+/* Always there for a finger, beside the size. */
+@media not all and (hover: hover) and (pointer: fine) {
+	:root[data-inbox="glass"] .glass-thread [data-attachment-chip]:not(:last-child) {
+		padding-inline-end: 2.75rem;
+	}
+
+	:root[data-inbox="glass"] .glass-thread [data-attachment-menu] {
+		width: 2.5rem;
+		height: 2.5rem;
+		inset-inline-end: 0;
+	}
+}
+
+:root[data-inbox="glass"] .glass-thread [data-download-all] {
+	height: 2.5rem;
+	gap: 0.4375rem;
+	padding-inline: 0.625rem;
+	border-radius: var(--r-ctl);
+	color: var(--ink-2);
+	font-size: 0.875rem;
+	font-weight: 500;
+}
+
+:root[data-inbox="glass"] .glass-thread [data-download-all]:hover {
+	background: var(--row-hover);
+	color: var(--ink);
+}
+
+:root[data-inbox="glass"] .glass-thread [data-download-all] > svg {
+	width: 1rem;
+	height: 1rem;
+}
+
+@container reader (max-width: 27rem) {
+	:root[data-inbox="glass"] .glass-thread [data-download-all] {
+		min-width: var(--control-touch);
+		justify-content: center;
+	}
+
+	:root[data-inbox="glass"] .glass-thread [data-download-all] > span {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
 }
 
 /* ---------- a message on its way ---------- */

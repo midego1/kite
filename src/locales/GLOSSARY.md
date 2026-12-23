@@ -14,6 +14,8 @@ These are names, written in Latin letters in every language and never translated
 | --- | --- | --- | --- |
 | Inbox | Inbox | البريد الوارد | The ordinary Dutch word, so not "Postvak IN". |
 | Mailbox | Mailbox | صندوق البريد | |
+| All (the first mailbox tab) | Alle | الكل | Key `mailboxes\|All`; its accessible name is "All mailboxes". |
+| Lines per email | Regels per e-mail | عدد الأسطر لكل رسالة | The glass design's name for the density setting. |
 | Connected account | Gekoppeld account | حساب مرتبط | The sidebar's "Connected accounts" section lists them as views of the Inbox. |
 | Starred | Met ster | المميّزة بنجمة | |
 | Snooze, Snoozed | Uitstellen, Uitgesteld | تأجيل، المؤجّلة | A real verb rather than the anglicism. |

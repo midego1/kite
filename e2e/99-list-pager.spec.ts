@@ -8,6 +8,7 @@ import {
 	suppressMailboxTour,
 	uniqueToken,
 	waitForMessage,
+	waitForStartupScreen,
 } from "./support/helpers";
 
 test.use({ storageState: STORAGE_STATE });
@@ -125,6 +126,8 @@ test("in a short glass window a row reached by keyboard lands below the pager, n
 	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
 	await expect(next(page)).toBeAttached({ timeout: 60_000 });
 	await settled(page);
+	// Under the startup screen the arrow keys do nothing.
+	await waitForStartupScreen(page);
 
 	const column = page.locator(".glass-list[data-selection-scope]");
 	const links = column.locator("[data-message-row] a[href]");

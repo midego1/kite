@@ -18,6 +18,8 @@ const listeners = new Set<() => void>();
 let endWork: (() => void) | null = null;
 /** One Undo request per message at a time, so a double click cannot ask twice. */
 const undoing = new Set<string>();
+/** What a bar said whose time ran out while its Undo was under way: the answer to that Undo decides instead. */
+const overdue = new Map<string, ComposeToastState>();
 
 function setHeld(next: HeldSend[]) {
 	held = next;
@@ -53,13 +55,18 @@ function say(message: ComposeToastState) {
 	if (message) (message.type === "error" ? toast.error : toast.success)(message.message);
 }
 
-/** The message went out, is gone or was dismissed: its bar leaves for good, and `message` is said once. */
-export function endHeldSend(messageId: string, message: ComposeToastState) {
+function finish(messageId: string, message: ComposeToastState) {
 	const item = held.find((candidate) => candidate.messageId === messageId);
 	if (!item) return;
 	setHeld(held.filter((candidate) => candidate !== item));
 	if (item.docked?.mounted) item.docked.over(message);
 	else say(message);
+}
+
+/** The message went out, is gone or was dismissed: its bar leaves for good, and `message` is said once. */
+export function endHeldSend(messageId: string, message: ComposeToastState) {
+	if (undoing.has(messageId)) overdue.set(messageId, message);
+	else finish(messageId, message);
 }
 
 /**
@@ -74,12 +81,15 @@ export async function undoHeldSend(messageId: string, openDraft: (draftId: strin
 	const user = tabAccount();
 	const outcome = await requestUndoSend(item);
 	undoing.delete(messageId);
+	const late = overdue.get(messageId);
+	overdue.delete(messageId);
 	// The tab itself took another account meanwhile, which cannot open this draft.
 	if (tabAccount() !== user) return;
 	if (!("draftId" in outcome)) {
 		const problem = outcome.error ? { type: "error" as const, message: outcome.error } : null;
-		if (outcome.gone) endHeldSend(messageId, problem);
-		else say(problem);
+		if (outcome.gone) return finish(messageId, problem ?? late ?? null);
+		say(problem);
+		if (late !== undefined) finish(messageId, late);
 		return;
 	}
 	setHeld(held.filter((candidate) => candidate.messageId !== messageId));
@@ -92,6 +102,6 @@ export async function undoHeldSend(messageId: string, openDraft: (draftId: strin
 // Another account in this tab can neither undo nor hurry these messages, and must not read their subjects.
 if (typeof window !== "undefined") {
 	window.addEventListener?.(AUTH_SESSION_CHANGED_EVENT, () => {
-		for (const item of held) endHeldSend(item.messageId, null);
+		for (const item of held) finish(item.messageId, null);
 	});
 }

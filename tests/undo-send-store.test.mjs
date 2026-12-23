@@ -137,6 +137,27 @@ test("a failed undo keeps the bar and can be tried again; an answer that it is g
 	}
 });
 
+test("a time that runs out while the Undo is under way leaves the word to its answer", async () => {
+	const sent = { type: "success", message: "Message sent" };
+	for (const [body, status, told] of [
+		[{ draftId: "m1" }, 200, ["undone", "m1"]],
+		[{ error: "Too late" }, 409, ["over", { type: "error", message: "Too late" }]],
+		[{ error: "Try again" }, 500, ["over", sent]],
+	]) {
+		asked = 0;
+		const reply = await dock();
+		kite.offerUndoSend(message("m1"), reply.docked);
+		const undo = kite.undoHeldSend("m1", assert.fail);
+		await requested();
+		kite.endHeldSend("m1", sent);
+		assert.deepEqual(reply.told, [], "nothing is said before the answer");
+		answer(body, status);
+		await undo;
+		assert.deepEqual([reply.told, bars()], [[told], []]);
+		await reply.unmount();
+	}
+});
+
 test("a refused message says so until it is dismissed, and only its own bar changes", () => {
 	kite.offerUndoSend(message("m1"));
 	kite.offerUndoSend(message("m2"));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DockedSend } from "./undo-send-types";
 
 /**
@@ -19,7 +19,8 @@ export function useDockedSend(handlers: Omit<DockedSend, "mounted">): DockedSend
 		over: (toast) => latest.current.over(toast),
 	}));
 	const own = useRef(docked);
-	useEffect(() => {
+	// A layout effect, so no answer arrives between the composer leaving the page and the flag saying so.
+	useLayoutEffect(() => {
 		const current = own.current;
 		current.mounted = true;
 		return () => {

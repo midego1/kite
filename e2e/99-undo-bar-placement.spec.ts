@@ -214,6 +214,31 @@ test.describe("the undo-send bar", () => {
 		await expect(popup(page)).toHaveCount(0);
 	});
 
+	test("after an Undo that came before the answer and failed, the composer opens again for a new message", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1700, height: 900 });
+		await page.goto("/inbox");
+		await openComposer(page);
+		const answer = await holdAnswer(page, "**/api/send");
+		await page.route("**/api/send/undo", (route) => route.fulfill({ status: 500, json: { error: "Try again" } }));
+		const composer = popup(page);
+		await composer.getByLabel("To", { exact: true }).fill(RECIPIENT);
+		await composer.getByLabel("To", { exact: true }).press("Enter");
+		await composer.getByLabel("Subject").fill(`Placement ${uniqueToken()}`);
+		await composer.getByRole("textbox", { name: "Message body" }).fill("Undone too early");
+		await composer.getByRole("button", { name: "Send", exact: true }).click();
+		await page.getByRole("status").filter({ hasText: "Sending…" }).getByRole("button", { name: "Undo" }).click();
+		await answer.asked;
+		answer.release();
+		await expect(page.getByText("Try again")).toBeVisible();
+		await undoBar(page).getByRole("button", { name: "Send now" }).click();
+		await expect(page.getByText("Message sent", { exact: true })).toBeVisible();
+		expect(await undoBar(page).count()).toBe(0);
+		await openComposer(page);
+		await expect(popup(page).getByLabel("Subject")).toHaveValue("");
+	});
+
 	// The counts below are asked for once, without waiting: a bar that stayed behind leaves by itself in the end.
 	test.describe("of a docked reply that another composer replaced", () => {
 		test.use({ viewport: { width: 1700, height: 900 } });

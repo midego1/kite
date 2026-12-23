@@ -1,49 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { loadShortcutsEnabled, updateShortcutsEnabled } from "./use-shortcuts-enabled-utils";
+import { useCallback, useState } from "react";
+import { useAuthMe } from "@/hooks/use-auth-me";
+import { storedShortcutsPreference, updateShortcutsEnabled } from "./use-shortcuts-enabled-utils";
 
-/** Loads and updates the signed-in account's keyboard shortcut preference. */
+/**
+ * The signed-in account's keyboard shortcut preference, from the session answer every page starts with. It has no
+ * request of its own: the keys would then stay off until that was answered, with the messages already on screen.
+ */
 export function useShortcutsEnabled() {
-	const [enabled, setEnabledState] = useState(false);
-	const [isLoading, setIsLoading] = useState(true);
-	const [error, setError] = useState<string | null>(null);
-
-	useEffect(() => {
-		let cancelled = false;
-		loadShortcutsEnabled()
-			.then((storedEnabled) => {
-				if (!cancelled) setEnabledState(storedEnabled);
-			})
-			.catch((loadError) => {
-				if (cancelled) return;
-				setEnabledState(true);
-				setError(loadError instanceof Error ? loadError.message : "Failed to load shortcut settings");
-			})
-			.finally(() => {
-				if (!cancelled) setIsLoading(false);
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
+	const { data: session, status } = useAuthMe();
+	const stored = storedShortcutsPreference(session, status === "error");
+	// What was chosen here holds over a session answer from before the change; saving it refreshes the session
+	// (`changesCurrentAccount`), which the next page reads.
+	const [chosen, setChosen] = useState<boolean | null>(null);
+	const [saveError, setSaveError] = useState<string | null>(null);
 
 	const setEnabled = useCallback(
 		async (next: boolean) => {
-			const previous = enabled;
-			setEnabledState(next);
-			setError(null);
+			setChosen(next);
+			setSaveError(null);
 			try {
-				setEnabledState(await updateShortcutsEnabled(next));
+				setChosen(await updateShortcutsEnabled(next));
 			} catch (updateError) {
-				setEnabledState(previous);
+				setChosen(chosen);
 				const message = updateError instanceof Error ? updateError.message : "Failed to update shortcut settings";
-				setError(message);
+				setSaveError(message);
 				throw new Error(message);
 			}
 		},
-		[enabled],
+		[chosen],
 	);
 
-	return { enabled, error, isLoading, setEnabled };
+	return {
+		enabled: chosen ?? stored.enabled,
+		error: saveError ?? stored.error,
+		isLoading: chosen === null && stored.isLoading,
+		setEnabled,
+	};
 }

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // Gmail-style keys on the three-pane inbox: j/k between rows, Enter or o to open, j/k between emails in the
 // reader, e and # to archive and trash, x to select, r/a/f to reply, reply all and forward, / to search
@@ -60,6 +60,54 @@ test("j and k move between rows, Enter opens, and j and k then move between emai
 	await expect(page.getByRole("heading", { level: 1, name: a })).toBeVisible();
 	await page.keyboard.press("k");
 	await expect(page.getByRole("heading", { level: 1, name: b })).toBeVisible();
+});
+
+test("a key pressed the moment the messages are in the page moves to the first one", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys first press"]);
+	// Presses j in the very task that puts the first row in the page: a listener that comes later misses it.
+	await page.addInitScript(() => {
+		const observer = new MutationObserver(() => {
+			if (!document.querySelector("[data-message-row]")) return;
+			observer.disconnect();
+			document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+		});
+		observer.observe(document, { childList: true, subtree: true });
+	});
+	await openInbox(page, subject);
+	await expect(rowLink(page, subject)).toBeFocused();
+});
+
+test("Settings turns the keys off and on again for the next page", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys setting"]);
+	const toggle = page.getByRole("switch", { name: "Enable keyboard shortcuts" });
+	try {
+		await page.goto("/settings/inbox");
+		await expect(toggle).toBeChecked();
+		await toggle.click();
+		await expect(toggle).not.toBeChecked();
+		await expect(toggle).toBeEnabled();
+		await openInbox(page, subject);
+		// The startup screen has gone, so every listener the page binds is there.
+		await waitForStartupScreen(page);
+		await page.keyboard.press("j");
+		await page.waitForTimeout(500);
+		await expect(rowLink(page, subject)).not.toBeFocused();
+
+		await page.goto("/settings/inbox");
+		await expect(toggle).not.toBeChecked();
+		await toggle.click();
+		await expect(toggle).toBeChecked();
+		await expect(toggle).toBeEnabled();
+		await openInbox(page, subject);
+		await page.keyboard.press("j");
+		await expect(rowLink(page, subject)).toBeFocused();
+	} finally {
+		// Every spec shares this account.
+		const api = await apiContext(STORAGE_STATE);
+		const restored = await api.patch("/api/settings/shortcuts", { data: { enabled: true } });
+		expect(restored.ok()).toBe(true);
+		await api.dispose();
+	}
 });
 
 test("o opens the focused row and x selects it", async ({ page }) => {

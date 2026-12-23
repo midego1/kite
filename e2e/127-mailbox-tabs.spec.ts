@@ -265,7 +265,15 @@ test("an account with one mailbox has no tabs", async ({ browser }) => {
 test("the narrow strip names its places, and More holds the folders and the mailboxes", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await openNavFolders(page);
+	// The strip is the first thing drawn: a wide menu before it would lay the whole page out twice.
+	await page.addInitScript(() => {
+		new MutationObserver((records) => {
+			if (records.some((record) => record.oldValue === "full"))
+				document.documentElement.setAttribute("data-e2e-wide-menu", "");
+		}).observe(document, { subtree: true, attributeFilter: ["data-rail"], attributeOldValue: true });
+	});
 	await openInbox(page);
+	await expect(page.locator("html")).not.toHaveAttribute("data-e2e-wide-menu");
 	expect((await boxOf(strip(page))).width).toBeLessThan(100);
 	const inbox = strip(page).getByRole("link", { name: /^Inbox/ });
 	await expect(inbox).toHaveAttribute("aria-current", "page");

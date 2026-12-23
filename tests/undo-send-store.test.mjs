@@ -24,7 +24,10 @@ Object.assign(globalThis, {
 const kite = await bundleModules(
 	"kite-undo-send-",
 	[
-		["endHeldSend, failHeldSend, heldSends, offerUndoSend, undoHeldSend", "src/components/compose/undo-send-store.ts"],
+		[
+			"endHeldSend, failHeldSend, heldSends, offerUndoSend, openUndoneWith, undoHeldSend",
+			"src/components/compose/undo-send-store.ts",
+		],
 		["useDockedSend", "src/components/compose/use-docked-send.ts"],
 		["setClientSessionKey", "src/lib/auth/client.ts"],
 		["hasOpenMessageOrUpload, settleTabAccount", "src/lib/auth/tab-account.ts"],
@@ -43,6 +46,7 @@ beforeEach(() => {
 	kite.settleTabAccount(null);
 	localStorage.clear();
 	kite.setClientSessionKey("user_a");
+	kite.openUndoneWith(assert.fail);
 	assert.deepEqual(bars(), []);
 	asked = 0;
 	globalThis.fetch = async () => {
@@ -82,9 +86,9 @@ async function dock({ closesWhenUndone = false } = {}) {
 
 test("a reply that closes with its own undo leaves no bar, and the tab has nothing unfinished", async () => {
 	const reply = await dock({ closesWhenUndone: true });
-	kite.offerUndoSend(message("m1"), reply.docked);
+	kite.offerUndoSend(message("m1"), "user_a", reply.docked);
 	assert.equal(kite.hasOpenMessageOrUpload(), true);
-	const undo = kite.undoHeldSend("m1", assert.fail);
+	const undo = kite.undoHeldSend("m1");
 	await requested();
 	assert.deepEqual(bars(), ["m1"], "the bar stays while the request runs");
 	answer({ draftId: "m1" });
@@ -96,11 +100,15 @@ test("a reply that closes with its own undo leaves no bar, and the tab has nothi
 
 test("an undo answered after its reply was replaced opens the draft and leaves no bar", async () => {
 	const reply = await dock();
-	kite.offerUndoSend(message("m1"), reply.docked);
+	kite.offerUndoSend(message("m1"), "user_a", reply.docked);
 	const opened = [];
-	const undo = kite.undoHeldSend("m1", (id) => opened.push(id));
+	// The page as it was at the click must not open it: that one still had the reply docked.
+	const forget = kite.openUndoneWith(assert.fail);
+	const undo = kite.undoHeldSend("m1");
 	await requested();
 	await reply.unmount();
+	kite.openUndoneWith((id) => opened.push(id));
+	forget();
 	assert.deepEqual(bars(), ["m1"], "still held, so still offered");
 	answer({ draftId: "m1" });
 	await undo;
@@ -110,7 +118,7 @@ test("an undo answered after its reply was replaced opens the draft and leaves n
 test("a message sent now or whose time ran out loses its bar, before and after its reply is gone", async () => {
 	for (const first of ["ends", "unmounts"]) {
 		const reply = await dock();
-		kite.offerUndoSend(message("m1"), reply.docked);
+		kite.offerUndoSend(message("m1"), "user_a", reply.docked);
 		const sent = { type: "success", message: "Message sent" };
 		if (first === "unmounts") await reply.unmount();
 		kite.endHeldSend("m1", sent);
@@ -121,14 +129,14 @@ test("a message sent now or whose time ran out loses its bar, before and after i
 });
 
 test("a failed undo keeps the bar and can be tried again; an answer that it is gone removes it", async () => {
-	kite.offerUndoSend(message("m1"));
+	kite.offerUndoSend(message("m1"), "user_a");
 	for (const [status, left] of [
 		[500, ["m1"]],
 		[409, []],
 	]) {
 		asked = 0;
-		const undo = kite.undoHeldSend("m1", assert.fail);
-		void kite.undoHeldSend("m1", assert.fail);
+		const undo = kite.undoHeldSend("m1");
+		void kite.undoHeldSend("m1");
 		await requested();
 		assert.equal(asked, 1, "a double click asks once");
 		answer({ error: "No" }, status);
@@ -146,8 +154,8 @@ test("a time that runs out while the Undo is under way leaves the word to its an
 	]) {
 		asked = 0;
 		const reply = await dock();
-		kite.offerUndoSend(message("m1"), reply.docked);
-		const undo = kite.undoHeldSend("m1", assert.fail);
+		kite.offerUndoSend(message("m1"), "user_a", reply.docked);
+		const undo = kite.undoHeldSend("m1");
 		await requested();
 		kite.endHeldSend("m1", sent);
 		assert.deepEqual(reply.told, [], "nothing is said before the answer");
@@ -159,8 +167,8 @@ test("a time that runs out while the Undo is under way leaves the word to its an
 });
 
 test("a refused message says so until it is dismissed, and only its own bar changes", () => {
-	kite.offerUndoSend(message("m1"));
-	kite.offerUndoSend(message("m2"));
+	kite.offerUndoSend(message("m1"), "user_a");
+	kite.offerUndoSend(message("m2"), "user_a");
 	kite.failHeldSend("m1", "Refused");
 	assert.deepEqual(
 		kite.heldSends().map((item) => item.failed),
@@ -176,16 +184,21 @@ test("a refused message says so until it is dismissed, and only its own bar chan
 
 test("another account in this tab sees no bar of the old one, and an undo under way opens nothing for it", async () => {
 	const reply = await dock();
-	kite.offerUndoSend(message("m1"), reply.docked);
-	kite.offerUndoSend(message("m2"));
-	const undo = kite.undoHeldSend("m1", assert.fail);
+	kite.offerUndoSend(message("m1"), "user_a", reply.docked);
+	kite.offerUndoSend(message("m2"), "user_a");
+	const undo = kite.undoHeldSend("m1");
 	await requested();
 	kite.setClientSessionKey("user_b");
 	assert.deepEqual([bars(), reply.told], [[], [["over", null]]]);
 	answer({ draftId: "m1" });
 	await undo;
 	assert.deepEqual(reply.told, [["over", null]]);
-	kite.offerUndoSend(message("m3"));
+	// Sent as the old account and answered only now.
+	const told = reply.told.length;
+	kite.offerUndoSend(message("m4"), "user_a", reply.docked);
+	kite.offerUndoSend(message("m5"), "user_a");
+	assert.deepEqual([bars(), reply.told.slice(told)], [[], [["over", null]]]);
+	kite.offerUndoSend(message("m3"), "user_b");
 	assert.equal(kite.hasOpenMessageOrUpload(), true, "the new account's own message is kept");
 	kite.endHeldSend("m3", null);
 	await reply.unmount();

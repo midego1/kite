@@ -20,6 +20,16 @@ let endWork: (() => void) | null = null;
 const undoing = new Set<string>();
 /** What a bar said whose time ran out while its Undo was under way: the answer to that Undo decides instead. */
 const overdue = new Map<string, ComposeToastState>();
+/** Opens a draft as the page is when it is called: never the opener of a page or composer that is gone by then. */
+let openDraft: ((draftId: string) => void) | null = null;
+
+/** Names how the page opens a draft now (UndoSendHost); the result takes that back. */
+export function openUndoneWith(open: (draftId: string) => void) {
+	openDraft = open;
+	return () => {
+		if (openDraft === open) openDraft = null;
+	};
+}
 
 function setHeld(next: HeldSend[]) {
 	held = next;
@@ -41,8 +51,15 @@ export function subscribeToHeldSends(listener: () => void) {
 export const heldSends = () => held;
 export const noHeldSends = () => NONE;
 
-/** Offers Undo for a message just sent. `docked` is the composer that takes it back itself while it is mounted. */
-export function offerUndoSend(message: PendingUndoSend, docked?: DockedSend) {
+/**
+ * Offers Undo for a message that `sender` just sent. `docked` is the composer that takes it back itself while it is
+ * mounted. When the tab took another account before the server answered, that account is offered and told nothing.
+ */
+export function offerUndoSend(message: PendingUndoSend, sender: string | null, docked?: DockedSend) {
+	if (sender !== null && tabAccount() !== sender) {
+		if (docked?.mounted) docked.over(null);
+		return;
+	}
 	setHeld([...held.filter((item) => item.messageId !== message.messageId), { ...message, docked }]);
 }
 
@@ -70,11 +87,10 @@ export function endHeldSend(messageId: string, message: ComposeToastState) {
 }
 
 /**
- * Takes a held message back as a draft: in the composer still docked for it, else through `openDraft`. The bar stays
- * up while the request runs, so a failure that leaves the message held keeps its Undo and Send now; only an answer
+ * Takes a held message back as a draft: in the composer still docked for it, else in a new one. The bar stays up while the request runs, so a failure that leaves the message held keeps its Undo and Send now; only an answer
  * that says the message is a draft again, gone or already out removes it.
  */
-export async function undoHeldSend(messageId: string, openDraft: (draftId: string) => void) {
+export async function undoHeldSend(messageId: string) {
 	const item = held.find((candidate) => candidate.messageId === messageId);
 	if (!item || undoing.has(messageId)) return;
 	undoing.add(messageId);
@@ -94,7 +110,7 @@ export async function undoHeldSend(messageId: string, openDraft: (draftId: strin
 	}
 	setHeld(held.filter((candidate) => candidate.messageId !== messageId));
 	if (item.docked?.mounted) return item.docked.undone(outcome.draftId, item.snapshot);
-	openDraft(outcome.draftId);
+	openDraft?.(outcome.draftId);
 	toast.success(t("Sending undone"));
 	window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 }

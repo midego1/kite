@@ -37,12 +37,12 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 				drafts.push(id);
 				state.current.drafts.add(id);
 			},
-			done(accepted) {
+			done(accepted, sent = accepted) {
 				if (!held) return;
 				held = false;
 				const current = state.current;
 				current.sending -= 1;
-				if (!accepted) for (const id of drafts) current.drafts.delete(id);
+				if (!sent) for (const id of drafts) current.drafts.delete(id);
 				if (current.sending > 0) return;
 				const next = current.waiting;
 				current.waiting = null;
@@ -67,5 +67,8 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 		return true;
 	}, []);
 
-	return { holdForSend, defer };
+	/** Whether this draft is being sent or was sent, so nothing may offer to resume it. */
+	const isSent = useCallback((draftId: string) => state.current.drafts.has(draftId), []);
+
+	return { holdForSend, defer, isSent };
 }

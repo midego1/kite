@@ -124,6 +124,22 @@ test("a failed or taken back send drops the request, which its notice made condi
 	assert.equal(defer(NEW_MESSAGE), false);
 });
 
+test("a draft counts as sent from the click on, and stays so unless the send failed", async (t) => {
+	const { holdForSend, isSent } = await mountHolds(t);
+	for (const [id, answer, sent] of [
+		["accepted", [true], true],
+		["taken back", [false, true], true],
+		["failed", [false], false],
+	]) {
+		assert.equal(isSent(id), false);
+		const hold = holdForSend();
+		hold.draft(id);
+		assert.equal(isSent(id), true);
+		await act(async () => hold.done(...answer));
+		assert.equal(isSent(id), sent, id);
+	}
+});
+
 test("a send that stops before taking the slot leaves it free", async (t) => {
 	const { holdForSend, defer } = await mountHolds(t);
 	await releasingHold(holdForSend, async () => {});

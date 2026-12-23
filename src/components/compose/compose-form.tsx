@@ -9,6 +9,7 @@ import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Label } from "@/components/ui/label";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
+import { tabAccount } from "@/lib/auth/tab-account";
 import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
 import { cn } from "@/lib/utils";
 import { SendReview } from "@/components/agent/send-review";
@@ -92,7 +93,7 @@ export function ComposeForm({
 	const t = useT();
 	const router = useRouter();
 	const glass = useGlass();
-	const { recall, holdForSend, openDraftComposer } = useCompose();
+	const { recall, holdForSend } = useCompose();
 	// The glass sheet says an address problem under its field; the classic composer keeps its toast.
 	const [problem, setProblem] = useState<ComposeProblem | null>(null);
 	const { selectedMailbox, setSelectedMailbox, mailboxes, defaultFrom, rememberFrom } = useComposeMailbox();
@@ -419,7 +420,7 @@ export function ComposeForm({
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
 		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, html, quotedHtml };
-		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt };
+		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender: tabAccount() };
 		const body = buildSendFormData({
 			attachments: unsent,
 			from: fromAddr,
@@ -487,8 +488,8 @@ export function ComposeForm({
 
 		// Undo pressed before the answer: this composer takes the message back, so nothing else may replace it.
 		const takingBack = undoRequested.current;
-		finishSend(data, snapshot);
-		hold?.done(!takingBack);
+		finishSend(data, snapshot, sent.sender);
+		hold?.done(!takingBack, true);
 	}
 
 	function showProblem(found: ComposeProblem) {
@@ -506,19 +507,19 @@ export function ComposeForm({
 	 * The undo bar is the page's (undo-send-store.ts). A docked reply, and a composer whose Undo came before the answer,
 	 * wait behind it to take the message back; any other composer closes.
 	 */
-	function finishSend(data: SentAnswer, snapshot: PendingUndoSnapshot) {
+	function finishSend(data: SentAnswer, snapshot: PendingUndoSnapshot, sender: string | null) {
 		const pending = heldSend(data, snapshot);
 		if (pending && (undoRequested.current || mode === "inline")) {
 			setUndoOffered(true);
-			offerUndoSend(pending, docked);
-			if (undoRequested.current) void undoHeldSend(pending.messageId, openDraftComposer);
+			offerUndoSend(pending, sender, docked);
+			if (undoRequested.current) void undoHeldSend(pending.messageId);
 			return;
 		}
 		if (mode === "inline") {
 			setToast({ type: "success", message: sentToastMessage(data) });
 			return;
 		}
-		if (pending) offerUndoSend(pending);
+		if (pending) offerUndoSend(pending, sender);
 		else hotToast.success(sentToastMessage(data));
 		if (onClose) onClose();
 		else router.push("/sent");

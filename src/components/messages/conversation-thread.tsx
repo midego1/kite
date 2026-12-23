@@ -1,10 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { useSyncedState } from "@/hooks/use-synced-state";
-import { formatUserDate } from "@/lib/time/utils";
-import { ChevronsUpDown, Paperclip } from "lucide-react";
-import { ContactAvatar } from "@/components/contacts/contact-avatar";
+import { ChevronsUpDown } from "lucide-react";
 import { EmailBody } from "@/components/messages/email-body";
 import { RemoteImagesNotice } from "@/components/messages/email-html-frame";
 import { useLoadRemoteImages } from "@/components/messages/use-load-remote-images";
@@ -20,19 +19,13 @@ import { cn } from "@/lib/utils";
 import type { ThreadMessage } from "@/hooks/types";
 import type { ConversationMessageCardProps, ConversationThreadProps } from "./conversation-thread-types";
 import type { TranslationAvailability } from "./message-translation-types";
-import { ViaAccountChip } from "./via-account-chip";
+import { ClassicConversationLine } from "./classic-conversation-line";
+import { GlassConversationLine } from "./glass-conversation-line";
 import { ThreadMessageActions } from "./thread-message-actions";
-import {
-	getConversationRecipients,
-	getConversationSender,
-	getConversationSenderEmail,
-	partitionThread,
-} from "./conversation-thread-utils";
-import clsx from "clsx";
+import { getConversationSender, partitionThread } from "./conversation-thread-utils";
 import { LinkifiedText } from "./linkified-text";
 import { useReaderBody, useTranslatedReaderBody, type ReaderBodyInput } from "./use-reader-body";
 import { useT } from "@/lib/i18n/use-t";
-import { SenderAuthBadge } from "./sender-auth-badge";
 import { deriveSenderAuthWarning } from "./sender-auth-warning-utils";
 import { MessageTranslationBar } from "./message-translation-bar";
 import { useMessageTranslation } from "./use-message-translation";
@@ -59,6 +52,7 @@ export function ConversationThread({
 	translationAvailability: availability = "hidden",
 }: ConversationThreadProps) {
 	const t = useT();
+	const glass = useGlassInbox();
 	const slice = partitionThread(messages, currentMessageId, position, latestMessagesFirst);
 	if (slice.length === 0) return null;
 	const firstMessage = slice[0];
@@ -91,7 +85,14 @@ export function ConversationThread({
 						translationAvailability={availability}
 					/>
 				</li>
-				{collapsed ? (
+				{collapsed && glass ? (
+					<li>
+						<button type="button" className="glass-msg-more" onClick={() => onExpandedAllChange(true)}>
+							<ChevronsUpDown aria-hidden="true" />
+							{collapsedLabel}
+						</button>
+					</li>
+				) : collapsed ? (
 					<li className="flex items-center justify-center gap-1 border-t border-neutral-200 py-3 text-center">
 						<span className="flex flex-row items-center gap-2 px-6">
 							<span className="text-sm font-medium text-neutral-600">{collapsedLabel}</span>
@@ -169,7 +170,9 @@ function ThreadAttachmentChip({
 		<>
 			<Icon className={cn("h-4 w-4 shrink-0", iconColor)} aria-hidden="true" />
 			<span className="min-w-0 max-w-48 truncate text-neutral-900">{attachment.filename}</span>
-			<span className="shrink-0 text-neutral-500">{formatAttachmentSize(attachment.size)}</span>
+			<span data-attachment-size="" className="shrink-0 text-neutral-500">
+				{formatAttachmentSize(attachment.size)}
+			</span>
 		</>
 	);
 	if (needsRiskReview(attachment))
@@ -178,6 +181,7 @@ function ThreadAttachmentChip({
 				type="button"
 				onClick={() => onReview(attachment)}
 				title={t("{filename} · {label}", { filename: attachment.filename, label: t(visual.label) })}
+				data-attachment-chip=""
 				className={className}
 			>
 				{content}
@@ -187,6 +191,7 @@ function ThreadAttachmentChip({
 		<a
 			href={`/api/messages/${messageId}/attachments/${attachment.id}`}
 			title={t("{filename} · {label}", { filename: attachment.filename, label: t(visual.label) })}
+			data-attachment-chip=""
 			className={className}
 		>
 			{content}
@@ -218,23 +223,20 @@ export function ConversationMessageCard({
 	onShowRemoteImages,
 	translationAvailability: availability = "hidden",
 }: ConversationMessageCardProps) {
-	const t = useT();
 	const [locallyExpanded, setLocallyExpanded] = useState(defaultExpanded);
 	const [locallyRead, setLocallyRead] = useSyncedState(message.read);
+	const [starred, setStarred] = useSyncedState(message.starred);
+	const glass = useGlassInbox();
 	const [alwaysLoadRemoteImages] = useLoadRemoteImages();
 	const readerFont = useReaderFont();
 	const [reviewAttachment, setReviewAttachment] = useState<MessageAttachment | null>(null);
 	const expanded = locallyExpanded;
 	const sender = getConversationSender(message, currentAccountName);
-	const senderEmail = getConversationSenderEmail(message);
 	// spamSignals is only ever set on inbound mail, so a sent message in the thread derives no warning.
 	// The display-name check is left out here (unlike the open message's own badge): it needs a
 	// per-sender contact scan, and a thread can hold many distinct senders, so it runs only once,
 	// for the message actually open in the reader, not once per row of every thread rendered.
 	const senderAuthWarning = deriveSenderAuthWarning(message.spamSignals, null);
-	const recipients = getConversationRecipients(message, showFullRecipientAddresses ? "full" : "address");
-	// const href = `${getMessageBackHref(message.direction, message.status)}/${message.id}`;
-	const outbound = message.direction === "outbound";
 	const attachments = message.attachments.filter((attachment) => attachment.disposition === "attachment");
 
 	// Collapsed cards render no body, so they never sanitize; an open one sanitizes once per message and setting.
@@ -250,6 +252,25 @@ export function ConversationMessageCard({
 			}
 		: null;
 	const { body, translation } = useCardBody(message, input, availability);
+	function onToggle() {
+		const shouldExpand = !locallyExpanded;
+		setLocallyExpanded(shouldExpand);
+		if (!shouldExpand || locallyRead) return;
+		setLocallyRead(true);
+		void runSingleMessageAction(message.id, "read").catch(() => setLocallyRead(false));
+	}
+	const actions = (
+		<ThreadMessageActions
+			message={message.starred === starred ? message : { ...message, starred }}
+			mailboxId={mailboxId}
+			ownAddress={ownAddress}
+			ownAddresses={ownAddresses}
+			starOnly={!expanded}
+			remoteImagesShown={remoteImagesShown}
+			translate={translation.menu}
+			onStarredChange={setStarred}
+		/>
+	);
 
 	return (
 		<article
@@ -264,89 +285,34 @@ export function ConversationMessageCard({
 			)}
 		>
 			<div className="w-full">
-				<div className="glass-msg-line flex w-full flex-wrap items-start gap-x-3 py-4">
-					<button
-						type="button"
-						onClick={() => {
-							const shouldExpand = !locallyExpanded;
-							setLocallyExpanded(shouldExpand);
-							if (!shouldExpand || locallyRead) return;
-							setLocallyRead(true);
-							void runSingleMessageAction(message.id, "read").catch(() => setLocallyRead(false));
-						}}
-						aria-expanded={expanded}
-						className="glass-msg-toggle flex min-w-0 flex-1 basis-40 items-center gap-3 text-start cursor-pointer"
-					>
-						<ContactAvatar
-							mailboxId={mailboxId}
-							address={message.fromAddr}
-							name={sender}
-							hasManagedAvatar={message.fromContactHasAvatar}
-							managedAvatarUrl={outbound && mailboxId ? `/api/mailboxes/${mailboxId}/avatar` : undefined}
-							className={cn("glass-msg-avatar", expanded && "mt-1")}
-						/>
-						<span className="glass-msg-text min-w-0 flex-1">
-							<div className="glass-msg-who flex flex-col">
-								<span
-									className={cn(
-										"glass-msg-from reading-font truncate text-sm font-semibold mt-1",
-										locallyRead || outbound ? "text-neutral-900" : "font-semibold text-neutral-900",
-									)}
-								>
-									<span dir="auto">{sender}</span>
-									<SenderAuthBadge warning={senderAuthWarning} className="ms-1" />
-									{expanded && <span className="text-xs ms-1 opacity-50 font-normal">&lt;{senderEmail}&gt;</span>}
-								</span>
-								{expanded && recipients && (
-									<span className="text-xs font-normal text-neutral-500">{t("to {recipients}", { recipients })}</span>
-								)}
-							</div>
-							{!expanded && (
-								<span
-									dir="auto"
-									className={clsx(
-										!locallyRead ? "font-semibold" : "text-neutral-500",
-										"glass-msg-snip reading-font block truncate text-start text-[13px]",
-									)}
-								>
-									{message.snippet || t("No preview")}
-								</span>
-							)}
-						</span>
-					</button>
-					<span
-						className={clsx(
-							!locallyRead ? "font-semibold" : "",
-							"glass-msg-when flex shrink-0 items-center gap-2 text-xs me-2 mt-2",
-						)}
-					>
-						<ViaAccountChip message={message} filter className="font-medium" />
-						{attachments.length > 0 && (
-							<Paperclip
-								className="h-3.5 w-3.5"
-								aria-label={t("{count, plural, one {# attachment} other {# attachments}}", {
-									count: attachments.length,
-								})}
-							/>
-						)}
-						{formatUserDate(message.createdAt, {
-							month: "short",
-							day: "2-digit",
-							year: "numeric",
-							hour: "2-digit",
-							minute: "2-digit",
-						})}
-					</span>
-					<ThreadMessageActions
+				{glass ? (
+					<GlassConversationLine
 						message={message}
+						sender={sender}
+						read={locallyRead}
+						starred={starred}
+						expanded={expanded}
+						onToggle={onToggle}
+						warning={senderAuthWarning}
+						attachmentCount={attachments.length}
 						mailboxId={mailboxId}
-						ownAddress={ownAddress}
-						ownAddresses={ownAddresses}
-						starOnly={!expanded}
-						remoteImagesShown={remoteImagesShown}
-						translate={translation.menu}
+						fullRecipientAddresses={showFullRecipientAddresses}
+						actions={actions}
 					/>
-				</div>
+				) : (
+					<ClassicConversationLine
+						message={message}
+						sender={sender}
+						read={locallyRead}
+						expanded={expanded}
+						onToggle={onToggle}
+						warning={senderAuthWarning}
+						attachmentCount={attachments.length}
+						mailboxId={mailboxId}
+						fullRecipientAddresses={showFullRecipientAddresses}
+						actions={actions}
+					/>
+				)}
 				{expanded && body && (
 					<div className="pb-6 pt-1">
 						<MessageTranslationBar controller={translation} />

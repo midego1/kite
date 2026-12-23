@@ -1,0 +1,419 @@
+/* The mailbox tabs over the list of the glass inbox (`mailbox-tabs.tsx`). In globals.css like the list's own styles:
+   a file of its own would be one more thing the first list waits for. The tokens are in glass.css; only components of
+   the glass design carry these classes.
+
+   The list's sheet lies under the tabs as well. The bar covers it with a dark fill and the chosen tab leaves it open,
+   so that tab and the list are one pane of glass, with no second blur and nothing measured. A curve is a corner of a
+   dark tab, or a small square of the same fill with a round hole in it. The fill is solid and the tabs overlap by a
+   pixel, so the light list never shines through between two of them. */
+
+:root[data-design="glass"] {
+	--tabs-fill: oklch(0.29 0.106 270);
+	--tabs-fill-hover: oklch(0.36 0.108 270);
+}
+
+:root[data-design="glass"].dark {
+	--tabs-fill: oklch(0.17 0.055 275);
+	--tabs-fill-hover: oklch(0.24 0.06 275);
+}
+
+/* At night the list is a shade lighter than its bar, so the chosen tab stands out. */
+:root[data-design="glass"].dark [data-glass-sheet]:has(.glass-tabs) {
+	--sheet-fill: oklch(0.27 0.05 275 / 0.82);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+	:root[data-design="glass"].dark [data-glass-sheet]:has(.glass-tabs) {
+		--sheet-fill: oklch(0.27 0.05 275 / 0.97);
+	}
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	:root[data-design="glass"].dark [data-glass-sheet]:has(.glass-tabs) {
+		--sheet-fill: oklch(0.27 0.05 275 / 0.97);
+	}
+}
+
+/* A light edge around the dark bar would outline it. */
+:root[data-design="glass"] [data-glass-sheet]:has(.glass-tabs) {
+	border-color: transparent;
+}
+
+.glass-tabs {
+	--tab-curve: calc(var(--r-pane) - 1px);
+	/* Where the start and the end of the line are, for gradients, which only know left and right. */
+	--at-start: 0%;
+	--at-end: 100%;
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex: none;
+	height: 3.5rem;
+	color: var(--on-dark);
+}
+
+[dir="rtl"] .glass-tabs {
+	--at-start: 100%;
+	--at-end: 0%;
+}
+
+/* Its room while the mailboxes are on their way: the bar without tabs. */
+.glass-tabs[data-empty] {
+	border-start-start-radius: var(--tab-curve);
+	border-start-end-radius: var(--tab-curve);
+	background: var(--tabs-fill);
+}
+
+/* The list's own top corners, under the bar. A chosen first tab runs straight on into the list. */
+.glass-tabs::before,
+.glass-tabs::after {
+	content: "";
+	position: absolute;
+	top: 100%;
+	width: var(--tab-curve);
+	height: var(--tab-curve);
+	pointer-events: none;
+}
+
+.glass-tabs::before {
+	inset-inline-start: 0;
+	background: radial-gradient(
+		circle at var(--at-end) 100%,
+		transparent calc(var(--tab-curve) - 0.5px),
+		var(--tabs-fill) var(--tab-curve)
+	);
+}
+
+.glass-tabs::after {
+	inset-inline-end: 0;
+	background: radial-gradient(
+		circle at var(--at-start) 100%,
+		transparent calc(var(--tab-curve) - 0.5px),
+		var(--tabs-fill) var(--tab-curve)
+	);
+}
+
+.glass-tabs:has(.glass-tab[aria-selected="true"]:first-child)::before {
+	content: none;
+}
+
+.glass-tabs-row {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	/* No bounce at the ends, which would show the light list beside the tabs. */
+	overscroll-behavior-x: none;
+	scrollbar-width: none;
+	/* A tab scrolled into view leaves part of the next one showing. */
+	scroll-padding-inline: 2.5rem;
+	border-start-start-radius: var(--tab-curve);
+	border-start-end-radius: var(--tab-curve);
+}
+
+.glass-tabs-row::-webkit-scrollbar {
+	display: none;
+}
+
+/* The rest of the bar after the last tab, never less than the curve the last one opens with. */
+.glass-tabs-row::after {
+	content: "";
+	flex: 1 0 var(--tab-curve);
+	margin-inline-start: -1px;
+	background: var(--tabs-fill);
+}
+
+.glass-tab {
+	position: relative;
+	display: grid;
+	/* Never narrower than what may not break in it: the count's room. */
+	grid-template-columns: minmax(min-content, 1fr);
+	/* The tabs share the bar out between them; only past their widest does the rest take what is left. */
+	flex: 1000 1 auto;
+	align-content: center;
+	row-gap: 0.0625rem;
+	max-width: 14rem;
+	padding-inline: 0.875rem 0.75rem;
+	/* The dark lid lifts off the tab that is chosen. */
+	background: linear-gradient(var(--tabs-fill) 0 0) top / 100% 100% no-repeat;
+	color: var(--on-dark);
+	text-align: start;
+	transition:
+		background-size 0.24s var(--ease),
+		color 0.12s;
+	--swatch-share: 82%;
+	--swatch-toward: #fff;
+}
+
+.glass-tab + .glass-tab {
+	margin-inline-start: -1px;
+}
+
+.glass-tab[aria-selected="true"] {
+	background-size: 100% 0;
+	color: var(--ink);
+	--swatch-share: inherit;
+	--swatch-toward: inherit;
+}
+
+@media (hover: hover) {
+	.glass-tab:not([aria-selected="true"]):hover {
+		background-image: linear-gradient(var(--tabs-fill-hover) 0 0);
+	}
+}
+
+.glass-tab:focus-visible {
+	outline: 2px solid var(--on-dark);
+	outline-offset: -4px;
+	border-radius: var(--r-ctl);
+}
+
+.glass-tab[aria-selected="true"]:focus-visible {
+	outline-color: var(--indigo);
+}
+
+/* The dark tabs beside the chosen one round off towards it, */
+.glass-tab:has(+ .glass-tab[aria-selected="true"]) {
+	border-end-end-radius: var(--tab-curve);
+}
+
+.glass-tab[aria-selected="true"] + .glass-tab {
+	border-end-start-radius: var(--tab-curve);
+}
+
+.glass-tabs-row:has(.glass-tab[aria-selected="true"]:last-child)::after {
+	border-end-start-radius: var(--tab-curve);
+}
+
+/* and the chosen one has round shoulders. */
+.glass-tab[aria-selected="true"]::before,
+.glass-tab[aria-selected="true"]::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	width: var(--tab-curve);
+	height: var(--tab-curve);
+}
+
+.glass-tab[aria-selected="true"]::before {
+	inset-inline-start: 0;
+	background: radial-gradient(
+		circle at var(--at-end) 100%,
+		transparent calc(var(--tab-curve) - 0.5px),
+		var(--tabs-fill) var(--tab-curve)
+	);
+}
+
+.glass-tab[aria-selected="true"]::after {
+	inset-inline-end: 0;
+	background: radial-gradient(
+		circle at var(--at-start) 100%,
+		transparent calc(var(--tab-curve) - 0.5px),
+		var(--tabs-fill) var(--tab-curve)
+	);
+}
+
+.glass-tab[aria-selected="true"]:first-child::before {
+	content: none;
+}
+
+/* A line between two dark tabs. */
+.glass-tab:not([aria-selected="true"]) + .glass-tab:not([aria-selected="true"])::before {
+	content: "";
+	position: absolute;
+	inset-block: 1rem;
+	inset-inline-start: 0;
+	width: 1px;
+	background: var(--rail-line);
+}
+
+.glass-tab-name {
+	display: flex;
+	align-items: center;
+	gap: 0.4375rem;
+	min-width: 0;
+	font-size: 0.875rem;
+	font-weight: 500;
+	line-height: 1.35;
+}
+
+/* As wide as the name in bold, so choosing a tab moves none of them. The name itself takes no part in the width, and
+   what does may break anywhere: a long name then gives way down to the count's room, which is as far as a tab shrinks. */
+.glass-tab-label {
+	display: grid;
+	min-width: 0;
+}
+
+.glass-tab-label > span {
+	grid-area: 1 / 1;
+	width: 0;
+	min-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.glass-tab-label::after {
+	content: attr(data-name);
+	grid-area: 1 / 1;
+	height: 0;
+	overflow: hidden;
+	font-weight: 700;
+	visibility: hidden;
+	word-break: break-all;
+}
+
+.glass-tab[aria-selected="true"] .glass-tab-name {
+	font-weight: 700;
+}
+
+.glass-tab-count,
+.glass-tab-room {
+	font: 500 0.75rem/1.2 var(--cond);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.glass-tab-count {
+	min-height: 1lh;
+	color: var(--on-dark-2);
+}
+
+/* The count arrives after the name, so it takes no part in the tab's width; the room for one under it does. */
+.glass-tab > :is(.glass-tab-count, .glass-tab-room) {
+	grid-area: 2 / 1;
+}
+
+.glass-tab > .glass-tab-count {
+	width: 0;
+	min-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.glass-tab-room {
+	min-width: 4.625rem;
+	height: 0;
+	overflow: hidden;
+	visibility: hidden;
+}
+
+.glass-tab-room::before {
+	content: attr(data-room);
+	white-space: pre;
+}
+
+.glass-tab[aria-selected="true"] > .glass-tab-count {
+	color: var(--ink-2);
+}
+
+/* More tabs than fit: the button that lists them all. */
+.glass-tabs-more {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 2.75rem;
+	border-start-end-radius: var(--tab-curve);
+	background: var(--tabs-fill);
+	box-shadow: -1px 0 0 var(--rail-line);
+	color: var(--on-dark);
+}
+
+[dir="rtl"] .glass-tabs-more {
+	box-shadow: 1px 0 0 var(--rail-line);
+}
+
+.glass-tabs[data-overflowing] .glass-tabs-row {
+	border-start-end-radius: 0;
+}
+
+.glass-tabs-more svg {
+	width: 1.125rem;
+	height: 1.125rem;
+}
+
+.glass-tabs-more:is(:hover, [data-state="open"]) {
+	background: var(--tabs-fill-hover);
+}
+
+.glass-tabs-more:focus-visible {
+	outline: 2px solid var(--on-dark);
+	outline-offset: -4px;
+	border-radius: var(--r-ctl);
+}
+
+.glass-tabs-item {
+	display: grid;
+	grid-template-columns: 0.5rem minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 0.625rem;
+	min-height: 2.75rem;
+	padding: 0.25rem 0.75rem;
+	border-radius: var(--r-ctl);
+	color: var(--ink);
+	font-size: 0.875rem;
+	cursor: pointer;
+	outline: none;
+}
+
+.glass-tabs-item[data-highlighted] {
+	background: var(--row-hover);
+}
+
+.glass-tabs-item[data-state="checked"] {
+	font-weight: 700;
+}
+
+.glass-tabs-item-name {
+	display: grid;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	line-height: 1.35;
+}
+
+.glass-tabs-item-name > small {
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	font-weight: 400;
+	text-align: match-parent;
+	text-align: -webkit-match-parent;
+}
+
+.glass-tabs-item .glass-tab-count {
+	min-height: 0;
+	color: var(--ink-2);
+}
+
+@media (max-width: 767px) {
+	.glass-tabs {
+		height: 3.25rem;
+	}
+
+	.glass-tab {
+		flex: none;
+		max-width: 11rem;
+		padding-inline: 0.8125rem;
+	}
+
+	.glass-tab-room {
+		min-width: 3.875rem;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.glass-tab {
+		transition: none;
+	}
+}
+
+/* High contrast mode takes the fills away, so a line marks the chosen tab. */
+@media (forced-colors: active) {
+	.glass-tab {
+		border-block-end: 3px solid Canvas;
+	}
+
+	.glass-tab[aria-selected="true"] {
+		border-block-end-color: Highlight;
+	}
+}

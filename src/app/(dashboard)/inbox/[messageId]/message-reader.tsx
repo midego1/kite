@@ -49,7 +49,8 @@ import type { MessageAttachment, MessageDetailResponse } from "./types";
 import { fetchMessageDetail, getCachedMessageDetailForDisplay, getMessageHeaderParties } from "./utils";
 import { getClientSessionKey } from "@/lib/auth/client";
 import { rememberMessageDetail, withLocalRead } from "@/lib/messages/detail-cache";
-import { fetchReaderThread } from "@/components/messages/reader-thread";
+import { replaceInPlace } from "@/components/messages/reader-place";
+import { fetchReaderThread, keptReaderThread } from "@/components/messages/reader-thread";
 import { detailFromThread } from "@/components/messages/reader-thread-utils";
 import { useOpenMessageBody } from "./use-open-message-body";
 import { MessageTranslationBar } from "@/components/messages/message-translation-bar";
@@ -110,10 +111,23 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		const shown = !!cachedData;
 		// A message fetched ahead is shown at once, and this request's answer still replaces it.
 		const complete = shown && cachedData.attachments !== undefined && !cachedData.warmed;
+		// What the local copy holds shows until the server answers. The server wins, but a failure is no answer.
+		let answered = false;
+		let fromCopy = false;
+		let refused = false;
+		if (!shown)
+			void keptReaderThread(messageId)?.then((kept) => {
+				const detail = kept && detailFromThread(messageId, kept);
+				if (cancelled || answered || !detail) return;
+				fromCopy = true;
+				setData({ ...withLocalRead(messageId, detail), fromCopy: true });
+				setLoading(false);
+			});
 
 		async function loadMessage(): Promise<MessageDetailResponse | null> {
 			// One request for the message and its conversation; the conversation hook shares it.
-			const { ok, data: response } = await fetchReaderThread(messageId);
+			const { ok, data: response, ...outcome } = await fetchReaderThread(messageId);
+			refused = outcome.refused;
 			// The detail call answers on its own (and says why it cannot).
 			if (!ok) return fetchMessageDetail(messageId);
 			const built = detailFromThread(messageId, response);
@@ -124,15 +138,26 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		}
 
 		void loadMessage()
-			.catch(() => (shown ? null : fetchMessageDetail(messageId)))
+			.catch(() => (shown || fromCopy ? null : fetchMessageDetail(messageId)))
 			.then((nextData) => {
 				if (cancelled || complete || !nextData) return;
+				const failed = !!nextData.error && !refused;
+				if (failed && fromCopy) return;
+				answered = !failed;
 				// Dropped, and asked again for the account signed in now, instead of leaving the skeleton up.
-				if (getClientSessionKey() !== sessionKey) return setSessionRetry((value) => value + 1);
+				if (getClientSessionKey() !== sessionKey) {
+					if (fromCopy) setData(null);
+					if (fromCopy) setLoading(true);
+					return setSessionRetry((value) => value + 1);
+				}
 				// The body stays usable when the rest is unavailable.
 				if (shown && nextData.error) return;
-				setData(nextData);
-				setLoading(false);
+				const show = () => {
+					setData(nextData);
+					setLoading(false);
+				};
+				if (fromCopy) replaceInPlace(messageId, show);
+				else show();
 			});
 		return () => {
 			cancelled = true;
@@ -258,7 +283,8 @@ export function MessageReader({ messageId }: { messageId: string }) {
 				data-reader-scroll
 				className="h-full overflow-y-auto overscroll-contain scrollbar-gutter-stable flex-1 min-h-0"
 			>
-				{!message.read && <MarkAsRead messageId={message.id} />}
+				{/* Only the server's answer opens a message: a copy may be of one moved to Spam or marked unread elsewhere. */}
+				{!message.read && !data.fromCopy && <MarkAsRead messageId={message.id} />}
 
 				{/* The reading column: header, notice and body share its one width. */}
 				<div className={glass ? "glass-thread" : "mx-auto w-full max-w-3xl"}>
@@ -314,6 +340,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 								ownAddress={ownAddress}
 								ownAddresses={ownAddresses}
 								fullRecipientAddresses={showFullRecipientAddresses}
+								unverified={senderAuthWarning !== null}
 								menu={messageMenu}
 							/>
 							<ReaderNotices
@@ -380,8 +407,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 								onPreview={setPreviewAttachment}
 							/>
 							<MessageReplyButtons
-								senderName={fromName}
-								draft={message.status === "draft"}
 								mailboxId={message.mailboxId}
 								senderAddress={message.fromAddr}
 								direction={message.direction}

@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { STORAGE_STATE } from "../../e2e/support/constants";
 import { apiContext, openMessage, setSendingSettings } from "../../e2e/support/helpers";
+import { openMailSearch } from "../../e2e/support/list-header";
 import { OPENED, seedDemoData } from "./demo-data";
 
 // Review shots of the glass inbox design for its pull requests (docs/kite-inbox on the plan branch), against the
@@ -44,9 +45,9 @@ async function shootList(page: Page, shot: (name: string) => Promise<void>, word
 		await page.keyboard.press("Escape");
 		if (DESIGN !== "poc") await expect(page.getByRole("dialog", { name: "Menu" })).toHaveCount(0);
 	}
-	const field = DESIGN === "poc" ? page.locator("#q") : page.getByRole("textbox", { name: /^Search mail/ });
 	// The classic field is an icon until tapped on a phone, so it has no search shots.
 	if (DESIGN === "classic") return;
+	const field = DESIGN === "poc" ? page.locator("#q") : await openMailSearch(page);
 	await field.fill(word);
 	await shot("search");
 	await field.fill("zzzz nothing");

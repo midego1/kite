@@ -11,6 +11,7 @@ import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
 import {
 	answerCopyUser,
 	dropLocalAnswers,
+	forgetPutAside,
 	localCopyUser,
 	rewriteLocalAnswers,
 	saveLocalAnswer,
@@ -172,10 +173,17 @@ const listCopyUsers = new WeakMap<MessageListResponse, string | null>();
 let countsCopyUser: string | null = null;
 /** Answers that came from the local copy, not the server: whoever shows one asks the server next. */
 const localAnswers = new WeakSet<object>();
+/** Answers that refuse a list: 404, for a mailbox that is gone or that the user no longer has access to. */
+const refusedLists = new WeakSet<object>();
 
 /** Whether a list or counts answer came from the local copy (local-copy.ts), so the server is still to be asked. */
 export function isLocalAnswer(answer: object | undefined): boolean {
 	return answer !== undefined && localAnswers.has(answer);
+}
+
+/** Whether the server refused this list because its mailbox is not the user's (any more). */
+export function isRefusedList(answer: MessageListResponse): boolean {
+	return refusedLists.has(answer);
 }
 
 /**
@@ -332,16 +340,21 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 	const request = authFetch(url, { headers: freshReadHeaders() })
 		.then(async (res) => ({
 			ok: res.ok,
+			refused: res.status === 404,
 			copyUser: answerCopyUser(askedFor, res),
 			data: (await res.json()) as unknown,
 		}))
-		.then(({ ok, copyUser, data }) => {
+		.then(({ ok, refused, copyUser, data }) => {
 			const response = data as MessageListResponse;
+			if (refused) refusedLists.add(response);
 			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);
 				listCopyUsers.set(response, copyUser);
-				if (ok && Array.isArray(response.messages)) saveLocalAnswer(url, response, copyUser);
+				if (ok && Array.isArray(response.messages)) {
+					saveLocalAnswer(url, response, copyUser);
+					if (copyUser !== null) forgetPutAside(response.messages);
+				}
 			}
 			return response;
 		})

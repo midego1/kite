@@ -1,4 +1,4 @@
 ### Fixed
 
-- Glass inbox: the page count and arrows now share one line with the section name, on the list's own glass instead of a lighter box, and no longer sit over the first message.
-  ![The inbox list in the glass design, with Primary and the page arrows on one line](/changelog/glass-list-pager-header.webp)
+- In the new inbox design the page count and arrows are a line of their own under your emails, so they no longer sit over the first one and the list starts higher.
+  ![The inbox list in the new design, with a starred email first and the page count and arrows under the emails](/changelog/glass-list-pager-header.webp)

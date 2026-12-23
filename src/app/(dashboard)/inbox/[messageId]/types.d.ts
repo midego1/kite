@@ -15,6 +15,8 @@ export type MessageDetailResponse = {
 	error?: string;
 	/** Fetched ahead while a message next to it was open (`CachedMessageDetail.warmed`). */
 	warmed?: boolean;
+	/** From the local copy, until the server answers: shown, but nothing is written because of it. */
+	fromCopy?: true;
 };
 
 export type MessageAttachment = {

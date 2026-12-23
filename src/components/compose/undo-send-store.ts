@@ -96,7 +96,7 @@ export async function undoHeldSend(messageId: string, openDraft: (draftId: strin
 	if (item.docked?.mounted) return item.docked.undone(outcome.draftId, item.snapshot);
 	openDraft(outcome.draftId);
 	toast.success(t("Sending undone"));
-	window.dispatchEvent(new Event("kite:messages-changed"));
+	window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 }
 
 // Another account in this tab can neither undo nor hurry these messages, and must not read their subjects.

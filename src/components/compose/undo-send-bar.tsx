@@ -55,7 +55,10 @@ export function UndoSendBar({ pending, onUndo, onFailed, onExpire }: UndoSendBar
 		if (remainingMs <= 0) {
 			// The queue releases the message just after the bar hides: refresh Sent so it no longer reads "Sending…".
 			if (settle({ type: "success", message: t("Message sent") })) {
-				setTimeout(() => window.dispatchEvent(new Event("kite:messages-changed")), UNDO_SAFETY_MARGIN_MS + 1500);
+				setTimeout(
+					() => window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })),
+					UNDO_SAFETY_MARGIN_MS + 1500,
+				);
 			}
 			return;
 		}
@@ -69,7 +72,7 @@ export function UndoSendBar({ pending, onUndo, onFailed, onExpire }: UndoSendBar
 		const outcome = await requestSendNow(messageId);
 		// The window ended meanwhile (or the bar moved on): the answer no longer concerns anything on screen.
 		if (settledFor.current === messageId) return;
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 		if (outcome.ok) {
 			settle({ type: "success", message: t("Message sent") });
 			return;

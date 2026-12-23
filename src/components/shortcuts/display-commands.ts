@@ -13,10 +13,11 @@ import {
 	Sparkles,
 	type LucideIcon,
 } from "lucide-react";
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
 import { INTERFACE_DIRECTION_OPTIONS } from "@/components/interface-direction-utils";
 import { saveMessageListVisible } from "@/components/messages/message-list-visibility-utils";
-import { MESSAGE_DENSITY_OPTIONS, readingPaneOptions } from "@/components/messages/reading-layout-utils";
+import { densitySetting, readingPaneOptions } from "@/components/messages/reading-layout-utils";
 import {
 	useInterfaceDirectionPreference,
 	useInterfaceLanguagePreference,
@@ -81,6 +82,7 @@ function useLayoutCommands(): PaletteItem[] {
 	const [design, setDesign] = useInboxDesign();
 	const [readingPane, setReadingPane] = useReadingPaneMode();
 	const [density, setDensity] = useMessageListDensity();
+	const densityChoices = densitySetting(useGlass());
 	const [direction, setDirection] = useInterfaceDirectionPreference();
 	const [language, setLanguage] = useInterfaceLanguagePreference();
 	const [style, setStyle] = useStylePreference();
@@ -105,7 +107,15 @@ function useLayoutCommands(): PaletteItem[] {
 				setReadingPane(next);
 			},
 		),
-		choiceSetting("density", msg("Density"), AlignJustify, t, density, labelled(MESSAGE_DENSITY_OPTIONS), setDensity),
+		choiceSetting(
+			"density",
+			densityChoices.label,
+			AlignJustify,
+			t,
+			density,
+			labelled(densityChoices.options),
+			setDensity,
+		),
 		choiceSetting(
 			"direction",
 			msg("Direction"),

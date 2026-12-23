@@ -362,8 +362,8 @@ export async function seedDemoDataWith(beforeThread: (api: APIRequestContext) =>
 	await api.dispose();
 }
 
-/** Delivers enough invented mail to fill a second Inbox page (the list holds 25 rows), once. */
-export async function seedPagedMail(): Promise<void> {
+/** Delivers enough invented mail to fill a second Inbox page (the list holds 25 rows), once; `starred` stars one of it. */
+export async function seedPagedMail(starred?: string): Promise<void> {
 	const api = await apiContext(STORAGE_STATE);
 	const probe = await api.get(`/api/messages?${new URLSearchParams({ q: "Weekly digest 1", limit: "1" })}`);
 	const { messages: existing } = (await probe.json()) as { messages: unknown[] };
@@ -380,6 +380,12 @@ export async function seedPagedMail(): Promise<void> {
 			});
 			await waitForMessage(api, subject);
 		}
+	}
+	if (starred) {
+		const message = await waitForMessage(api, starred);
+		// The route toggles, and a retried capture finds the star already set.
+		const toggle = async () => (await api.post(`/api/messages/${message.id}/star`)).json();
+		if (!((await toggle()) as { starred?: boolean }).starred) await toggle();
 	}
 	await api.dispose();
 }

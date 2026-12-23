@@ -1,6 +1,5 @@
 "use client";
 
-import "@/app/glass-tabs.css";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";

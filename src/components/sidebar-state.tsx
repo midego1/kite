@@ -32,6 +32,11 @@ function useShownSidebarWidth(glass: boolean, width: number, chosen: boolean): n
 	return glass && compact && !chosen ? GLASS_COMPACT_WIDTH : width;
 }
 
+/** Phones start collapsed; elsewhere this device's choice, before the account's own is read. */
+function readStartingMinimal(glass: boolean): boolean {
+	return typeof window !== "undefined" && (isMobileViewport() || readInitialSidebarMinimal(glass));
+}
+
 const SidebarContext = createContext<SidebarState>({
 	minimal: false,
 	width: 260,
@@ -50,17 +55,20 @@ const SidebarContext = createContext<SidebarState>({
 });
 
 export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay = false }: SidebarProviderProps) {
-	const [minimal, setMinimal] = useState(false);
-	const [width, setWidth] = useState(expandedWidth);
-	const [widthChosen, setWidthChosen] = useState(false);
+	const glass = useGlass();
+	const sessionUserId = useAuthMe().data?.user?.id ?? null;
+	// Read for the first render already: this mounts in the browser only (behind `AuthGuard`), and a menu drawn wide
+	// first and as its strip right after would lay the whole page out twice before the first list.
+	const [minimal, setMinimal] = useState(() => readStartingMinimal(glass));
+	const [width, setWidth] = useState(() => readInitialColumnWidth("sidebar", expandedWidth, 200, 480));
+	const [widthChosen, setWidthChosen] = useState(() => isColumnWidthChosen(null, "sidebar", expandedWidth));
 	const [widthReady, setWidthReady] = useState(false);
-	const [userId, setUserId] = useState<string | null>(null);
+	const [userId, setUserId] = useState<string | null>(sessionUserId);
 	const pathname = usePathname();
 	const mobile = useIsMobile();
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const [toggleInListHeader, setToggleInListHeader] = useState(false);
 	const [menuOverResizeHandle, setMenuOverResizeHandle] = useState(false);
-	const glass = useGlass();
 	const narrow = useIsDrawerWidth();
 	const drawer = mobileOverlay && !mobile && glass && narrow;
 	const shownWidth = useShownSidebarWidth(glass, width, widthChosen);
@@ -80,7 +88,7 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 	useLayoutEffect(() => {
 		// Persisted preferences are only readable in the browser and must apply before paint.
 		// eslint-disable-next-line react-hooks/set-state-in-effect
-		setMinimal(isMobileViewport() || readInitialSidebarMinimal(glass));
+		setMinimal(readStartingMinimal(glass));
 		setWidth(readInitialColumnWidth("sidebar", expandedWidth, 200, 480));
 		setWidthChosen(isColumnWidthChosen(null, "sidebar", expandedWidth));
 		const frame = requestAnimationFrame(() => setWidthReady(true));
@@ -91,7 +99,6 @@ export function SidebarProvider({ children, expandedWidth = 260, mobileOverlay =
 		syncInitialSidebarWidth(minimal ? railWidth(glass) : width);
 	}, [width, minimal, glass]);
 
-	const sessionUserId = useAuthMe().data?.user?.id ?? null;
 	useEffect(() => {
 		// The sidebar preference is cosmetic, so every failure here degrades to the default.
 		if (!sessionUserId) return;

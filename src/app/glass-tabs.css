@@ -1,5 +1,6 @@
-/* The mailbox tabs over the list of the glass inbox (`mailbox-tabs.tsx`, which imports this file). The tokens are in
-   glass.css; only components of the glass design carry these classes.
+/* The mailbox tabs over the list of the glass inbox (`mailbox-tabs.tsx`). In globals.css like the list's own styles:
+   a file of its own would be one more thing the first list waits for. The tokens are in glass.css; only components of
+   the glass design carry these classes.
 
    The list's sheet lies under the tabs as well. The bar covers it with a dark fill and the chosen tab leaves it open,
    so that tab and the list are one pane of glass, with no second blur and nothing measured. A curve is a corner of a

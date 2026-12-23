@@ -11,4 +11,5 @@ export type ThreadMessageActionsProps = {
 	remoteImagesShown?: boolean;
 	/** Translate in the menu, where the message can be translated. */
 	translate?: MessageTranslateMenu;
+	onStarredChange?: (starred: boolean) => void;
 };

@@ -1,5 +1,7 @@
+import type { ReactNode } from "react";
 import type { ThreadMessage } from "@/hooks/types";
 import type { TranslationAvailability } from "./message-translation-types";
+import type { SenderAuthWarning } from "./sender-auth-warning-types";
 
 export type ConversationThreadProps = {
 	/** The message the reader is currently viewing; it is rendered by the page, not here. */
@@ -33,6 +35,21 @@ export type ConversationMessageCardProps = {
 	remoteImagesShown: boolean;
 	onShowRemoteImages: () => void;
 	translationAvailability?: TranslationAvailability;
+};
+
+/** The line above an earlier or later message, folded or open, in either design. */
+export type ConversationLineProps = {
+	message: ThreadMessage;
+	sender: string;
+	read: boolean;
+	expanded: boolean;
+	onToggle: () => void;
+	warning: SenderAuthWarning | null;
+	attachmentCount: number;
+	mailboxId: string | null;
+	fullRecipientAddresses: boolean;
+	/** The message's star and, once open, its menu. */
+	actions: ReactNode;
 };
 
 export type UseMessageThreadResult = {

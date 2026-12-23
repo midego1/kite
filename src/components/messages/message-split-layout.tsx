@@ -17,7 +17,6 @@ import {
 	saveColumnWidth,
 	setColumnWidthChosen,
 } from "@/components/column-width-preferences";
-import { useIsCompactWidth } from "@/components/sidebar-mobile-utils";
 import { queueLayoutSave } from "@/components/layout-preferences-client";
 import { LAYOUT_PREFERENCES_APPLIED_EVENT } from "@/components/layout-preferences-utils";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup, usePanelRef } from "@/components/ui/resizable";
@@ -151,7 +150,6 @@ function ListSplitLayout({ config }: MessageSplitLayoutProps) {
 	const [manualListVisible, setManualListVisible] = useState(true);
 	const { mode, groupKey, split, below, hinge, groupEdges, rtl, setMeasured, roomWidth, hingeListWidth } =
 		useFoldSplit();
-	const compactWindow = useIsCompactWidth();
 	const listPanelRef = usePanelRef();
 	const { userId } = useSidebar();
 	const assistantOpen = useAssistantOpen();
@@ -181,7 +179,6 @@ function ListSplitLayout({ config }: MessageSplitLayoutProps) {
 		hinged: hingeListWidth !== null,
 		chosen: widthChosen,
 		saved: listWidth,
-		compact: compactWindow,
 		roomWidth,
 	});
 	const listSize = pickListSize({ hingeListWidth, below, listHeight, besideWidth, listMaxSize });

@@ -147,14 +147,26 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	await openMessage(page, subject("newest"));
 	await expect(heading(page, "newest")).toBeVisible();
 	await expect(sheet(page)).toHaveAttribute("data-glass-sheet", "near");
-	await expect(page.getByTestId("reader-mailbox")).toContainText(address);
+	// The mailbox by its name, with its address in the title.
+	await expect(page.getByTestId("reader-mailbox")).toHaveAttribute("title", address);
+	// One line says who, to whom and when; the arrow after it opens the addresses and the complete date.
+	await expect(page.locator("[data-head-row]")).toHaveCount(0);
+	const details = page.getByRole("button", { name: /^to / });
+	await expect(details).toHaveAttribute("aria-expanded", "false");
+	await details.click();
+	await expect(details).toHaveAttribute("aria-expanded", "true");
 	await expect(page.locator("[data-head-row] dt")).toHaveText(["From", "To", "Date"]);
+	await expect(page.locator('[data-head-row="from"]')).toContainText("reader@outside.test");
+	await expect(page.locator('[data-head-row="to"]')).toContainText(address);
+	await details.click();
+	await expect(page.locator("[data-head-row]")).toHaveCount(0);
 	// The toolbar holds its four words, then More actions; marking is in that menu.
 	const bar = page.locator(".glass-reader-bar");
 	for (const name of [/^Reply/, /^Archive/, /^(Delete|Move to trash)/, /^Snooze/, /^More actions$/])
 		await expect(bar.getByRole("button", { name }).first()).toBeVisible();
 	await expect(bar.getByRole("button", { name: /^Mark as|Summarize|Kite AI/ })).toHaveCount(0);
-	await expect(page.getByRole("button", { name: /^Reply to Reader Sender/ })).toBeVisible();
+	// One Reply on the page, in the toolbar.
+	await expect(page.getByRole("button", { name: /^Reply/ })).toHaveCount(1);
 
 	// Previous and next step along the list.
 	await expect(page.getByRole("button", { name: "Newer email" })).toBeDisabled();
@@ -169,10 +181,7 @@ test("the pane is clear with nothing open, frosted with a message, and Escape cl
 	await expect(page.getByRole("button", { name: "Show original" })).toHaveCount(0);
 	await expect(page).toHaveURL(openId("newest"));
 	// Escape in an inline reply folds the reply away and leaves the message open.
-	await page
-		.locator(".glass-reply-row")
-		.getByRole("button", { name: /^Reply to/ })
-		.click();
+	await bar.getByRole("button", { name: /^Reply/ }).click();
 	const reply = page.getByRole("main").getByRole("region", { name: "Compose message" });
 	await reply.getByRole("textbox", { name: "Message body" }).click();
 	await page.keyboard.press("Escape");
@@ -224,9 +233,21 @@ test("starring, marking and expanding an earlier message keep the reader where i
 		.dispatchEvent("click");
 	await expect(reader(page).getByRole("button", { name: "Remove star", exact: true }).first()).toBeAttached();
 	expect(await scrollTop()).toBe(300);
+	// The earlier messages are above the open one: unfolding the first, out of sight now, moves nothing on screen.
+	const openMessage = reader(page).locator("article[data-message-id]").last();
+	const place = async () => Math.round((await openMessage.boundingBox())!.y);
+	const before = await place();
 	await folded.first().getByRole("button").first().dispatchEvent("click");
 	await expect(folded).toHaveCount(1);
-	expect(await scrollTop()).toBe(300);
+	await expect(reader(page).locator("article[data-message-id]").first()).toHaveAttribute("data-expanded", "true");
+	await expect.poll(place).toBe(before);
+	// One that is on screen opens downwards from its own line.
+	await folded.scrollIntoViewIfNeeded();
+	const second = reader(page).locator("article[data-message-id]").nth(1);
+	const top = Math.round((await second.boundingBox())!.y);
+	await folded.getByRole("button").first().click();
+	await expect(folded).toHaveCount(0);
+	await expect.poll(async () => Math.round((await second.boundingBox())!.y)).toBe(top);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -342,14 +363,22 @@ test("on a phone the actions are a bar at the bottom, and discarding the open dr
 		expect(box.y).toBeGreaterThan(844 - 90);
 	}
 	await expect(page.locator(".glass-reader-bar .reader-toolbar")).toHaveCount(0);
-	// At the narrowest phone the date of a folded message takes a line of its own, clear of the sender.
+	// At the narrowest phone a folded message is still one line: who, the start of the text, and its time at the end.
 	await page.setViewportSize({ width: 320, height: 700 });
 	await page.goto(`/inbox/${ids.get("third")}`);
 	const folded = page.locator('article.glass-msg[data-expanded="false"]').first();
 	await expect(folded).toBeVisible({ timeout: 60_000 });
-	const sender = (await folded.locator(".glass-msg-toggle").boundingBox())!;
-	const when = (await folded.locator(".glass-msg-when").boundingBox())!;
-	expect(when.y).toBeGreaterThanOrEqual(sender.y + sender.height - 1);
+	const line = (await folded.locator(".glass-msg-toggle").boundingBox())!;
+	expect(line.height).toBeLessThanOrEqual(60);
+	expect(line.height).toBeGreaterThanOrEqual(44);
+	const parts = await folded
+		.locator(".glass-msg-from, .glass-msg-snip, .glass-msg-time")
+		.evaluateAll((elements) =>
+			elements.map((element) => element.getBoundingClientRect()).map((b) => [b.left, b.right]),
+		);
+	expect(parts).toHaveLength(3);
+	for (const [index, [left]] of parts.entries())
+		if (index > 0) expect(left).toBeGreaterThanOrEqual(parts[index - 1]![1]!);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`/inbox/${ids.get("newest")}`);

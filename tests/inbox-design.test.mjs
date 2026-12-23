@@ -573,7 +573,7 @@ test("glass.css scopes every rule to the glass design and exposes only tokens it
 
 // The glass stylesheets that belong to no one area. Every other `glass-<area>.css` is an area's own.
 const SHARED_SHEETS = ["glass", "glass-kit", "glass-list", "glass-reader", "glass-lanes", "glass-compose", "glass-ui"]
-	.concat("glass-shell")
+	.concat("glass-shell", "glass-tabs")
 	.map((name) => `${name}.css`);
 // Of those, the ones for every glass page. glass-kit.css holds plain classes, glass.css has its own test above, and the
 // mail list, reader and lanes key on the mail views' own attribute.

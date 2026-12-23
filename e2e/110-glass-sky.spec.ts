@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openMessage } from "./support/helpers";
+import { widenGlassRail } from "./support/nav";
 import { chooseOption } from "./support/select";
 
 // The glass design's sky and sheets: pixel clouds and the pixel kite on a canvas behind sheets of glass, on the
@@ -130,6 +131,7 @@ test("the sky drifts behind sheets of glass, at night by default, without consol
 });
 
 test("no cloud lies behind the rail, however wide it was made", async ({ page }) => {
+	await widenGlassRail(page);
 	await page.addInitScript(() => localStorage.setItem("kite-column-width:sidebar", "480"));
 	await openInbox(page);
 	const rail = sheets(page, "far").filter({ has: page.getByRole("navigation") });

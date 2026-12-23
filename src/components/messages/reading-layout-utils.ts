@@ -7,6 +7,7 @@ import type {
 	ReadingPaneMode,
 } from "./reading-layout-types";
 import { msg } from "@/lib/i18n/translator";
+import type { MessageKey } from "@/lib/i18n/i18n-types";
 
 export const READING_PANE_STORAGE_KEY = "kite-reading-pane";
 /** The on/off switch that preceded the reading pane setting; read once to migrate it. */
@@ -38,7 +39,7 @@ const READING_PANE_OPTIONS: ReadingLayoutOption<ReadingPaneMode>[] = [
 	},
 ];
 
-export const MESSAGE_DENSITY_OPTIONS: ReadingLayoutOption<MessageListDensity>[] = [
+const MESSAGE_DENSITY_OPTIONS: ReadingLayoutOption<MessageListDensity>[] = [
 	{ value: "default", label: msg("Default"), description: msg("Balanced spacing with the sender and subject.") },
 	{
 		value: "comfortable",
@@ -47,6 +48,35 @@ export const MESSAGE_DENSITY_OPTIONS: ReadingLayoutOption<MessageListDensity>[] 
 	},
 	{ value: "compact", label: msg("Compact"), description: msg("Fit more emails on screen.") },
 ];
+
+/** The same choice in the glass design, whose rows it gives a number of lines (`glass-list.css`). */
+const ROW_LINES_OPTIONS: ReadingLayoutOption<MessageListDensity>[] = [
+	{
+		value: "default",
+		label: msg("lines|Automatic"),
+		description: msg("Two lines beside an open email, three in a narrow list and one in a wide list."),
+	},
+	{
+		value: "compact",
+		label: msg("Two lines"),
+		description: msg("The subject and the start of the text share a line."),
+	},
+	{
+		value: "comfortable",
+		label: msg("Three lines"),
+		description: msg("The start of the text gets a full line of its own."),
+	},
+];
+
+/** The density setting's name and choices as they read in the design on screen. */
+export function densitySetting(glass: boolean): {
+	label: MessageKey;
+	options: ReadingLayoutOption<MessageListDensity>[];
+} {
+	return glass
+		? { label: msg("Lines per email"), options: ROW_LINES_OPTIONS }
+		: { label: msg("Density"), options: MESSAGE_DENSITY_OPTIONS };
+}
 
 export const MESSAGE_LABEL_OPTIONS: SettingsChoiceOption<MessageListLabels>[] = [
 	{

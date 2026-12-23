@@ -1,7 +1,7 @@
 "use client";
 
 import { GlassSwatch } from "@/components/glass/kit/glass-tag";
-import { getMailboxAddress } from "@/components/mailbox-selector-utils";
+import { getMailboxAddress, getMailboxName } from "@/components/mailbox-selector-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { useMailboxLabelColor } from "./use-label-colors";
 import { useMessageAccess } from "./use-message-access";
@@ -28,10 +28,10 @@ export function GlassThreadHeader({
 			</h1>
 			<p className="glass-thread-meta">
 				{mailbox && color && (
-					<span className="glass-thread-box" data-testid="reader-mailbox">
+					<span className="glass-thread-box" data-testid="reader-mailbox" title={getMailboxAddress(mailbox)}>
 						<GlassSwatch color={color} />
 						<span className="sr-only">{t("Mailbox:")} </span>
-						<bdi>{getMailboxAddress(mailbox)}</bdi>
+						<bdi>{getMailboxName(mailbox)}</bdi>
 					</span>
 				)}
 				{count > 1 && <span>{t("{count, plural, one {# message} other {# messages}}", { count })}</span>}

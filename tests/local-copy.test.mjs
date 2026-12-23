@@ -72,6 +72,7 @@ const {
 	fetchMessageList,
 	fetchMessageCounts,
 	isLocalAnswer,
+	isRefusedList,
 	markMessagesReadInCaches,
 	clearMessageClientState,
 	localAuthMe,
@@ -91,7 +92,7 @@ const {
 			"src/lib/local-copy/local-copy.ts",
 		],
 		[
-			"fetchMessageList, fetchMessageCounts, isLocalAnswer, markMessagesReadInCaches, clearMessageClientState",
+			"fetchMessageList, fetchMessageCounts, isLocalAnswer, isRefusedList, markMessagesReadInCaches, clearMessageClientState",
 			"src/hooks/utils.ts",
 		],
 		["localAuthMe, fetchAuthMe", "src/lib/auth/me-client.ts"],
@@ -602,6 +603,21 @@ test("a wipe a navigation cut short is finished when the next page loads", async
 	await next.localCopySettled();
 	assert.equal(await rows(), null);
 	assert.equal(stored.has(LOCAL_COPY_KEPT_KEY), false);
+});
+
+test("a list the server refuses (404) is known as refused and never kept; an answered or a failed one is not", async () => {
+	await freshBrowser();
+	const params = new URLSearchParams(INBOX.split("?")[1]);
+	const answer = async (status, body) => {
+		clearMessageClientState();
+		globalThis.fetch = async () => Response.json(body, { status });
+		return fetchMessageList(params);
+	};
+	assert.equal(isRefusedList(await answer(404, { error: "Mailbox not found" })), true);
+	await localCopySettled();
+	assert.equal((await rows())?.length ?? 0, 0);
+	assert.equal(isRefusedList(await answer(500, { error: "no" })), false);
+	assert.equal(isRefusedList(await answer(200, list(["new1"]))), false);
 });
 
 test("a list from the copy is shown first, the next request reaches the server, and its answer is kept", async () => {

@@ -314,6 +314,7 @@ export function MessageReader({ messageId }: { messageId: string }) {
 								ownAddress={ownAddress}
 								ownAddresses={ownAddresses}
 								fullRecipientAddresses={showFullRecipientAddresses}
+								unverified={senderAuthWarning !== null}
 								menu={messageMenu}
 							/>
 							<ReaderNotices
@@ -380,8 +381,6 @@ export function MessageReader({ messageId }: { messageId: string }) {
 								onPreview={setPreviewAttachment}
 							/>
 							<MessageReplyButtons
-								senderName={fromName}
-								draft={message.status === "draft"}
 								mailboxId={message.mailboxId}
 								senderAddress={message.fromAddr}
 								direction={message.direction}

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { Archive, Clock, FileText, Inbox, Send, ShieldAlert, SquarePen, Star, Trash2 } from "lucide-react";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { useShortcuts } from "@/components/shortcuts";
-import type { MessageFolder } from "@/hooks/types";
+import type { MessageCounts, MessageFolder } from "@/hooks/types";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useForYouNav } from "./for-you-nav";
 import { useScreenerNav } from "./screener/screener-nav";
@@ -19,12 +19,13 @@ import type { CustomFolder } from "./dashboard-nav-types";
 import { getFolderNavCount, moveMessagesToSystemFolder } from "./dashboard-nav-utils";
 import { AllMailboxesFolders } from "./all-mailboxes-folders";
 import { useAllMailboxesNav } from "./use-all-mailboxes-nav";
-import { NavSectionHeader, useSectionOpen } from "./nav-section-header";
+import { NavSectionHeader, NavSectionLabel, useSectionOpen } from "./nav-section-header";
 import { ReorderableList } from "./reorderable-list";
 import { useAccountViews } from "./use-account-views";
 import { SidebarScaffold } from "./sidebar-scaffold";
 import { NavAfterFolders, NavHeader, NavIntro, NavPinned, navFooter, navLayoutKey } from "./dashboard-nav-sections";
 import { useSidebar } from "./sidebar-state";
+import { RailMore } from "./glass/rail-more";
 import { useGlass } from "./glass/use-glass-inbox";
 import { useT } from "@/lib/i18n/use-t";
 import { msg } from "@/lib/i18n/translator";
@@ -117,11 +118,15 @@ export function DashboardNav({
 	}
 
 	const isActiveHref = (href: string) => isActiveNavPath(pathname, href);
-	// A folded section still lists the page you are on. The icon rail has no section headers, so it lists everything.
-	const showMore = minimal || moreOpen;
-	const showFolders = minimal || foldersOpen;
+	// The strip leaves out what is not one of its few places; its "More" panel lists that.
+	const strip = glass && minimal;
+	// A folded section still lists the page you are on. The classic icon rail has no section headers, so it lists everything.
+	const listAll = minimal && !strip;
+	const showMore = listAll || (!minimal && moreOpen);
+	const showFolders = listAll || (!minimal && foldersOpen);
 	const openFolderId = pathname.startsWith("/folders/") ? (pathname.split("/")[2] ?? null) : null;
 	const foldersUnread = Object.values(counts.customFolders).reduce((sum, count) => sum + (count.unread ?? 0), 0);
+	const waiting = screener.waiting + forYou.waiting;
 
 	// A folder just made is shown, not folded away.
 	const showNewFolder = (folder: CustomFolder) => {
@@ -130,6 +135,23 @@ export function DashboardNav({
 	};
 
 	const footer = navFooter(glass && !minimal, notices);
+	const canManageFolders = (selectedMailbox?.permission ?? "full_access") === "full_access";
+	const createFolder = folderTarget.mailboxId && <CreateFolderButton target={folderTarget} onCreated={showNewFolder} />;
+
+	// For you and the Screener hide in either list: someone may have dragged them up.
+	const offered = (ordered: string[]) => screener.visibleIds(forYou.visibleIds(ordered));
+	const mainList = { id: "main", items: mainLinks.map(toItem) };
+	const moreList = { id: "more", items: moreItems };
+	const folderList = (all: boolean, slim: boolean) => (
+		<NavFolders
+			minimal={slim}
+			allMailboxes={allMailboxes}
+			folders={folders}
+			counts={counts.customFolders}
+			canManage={canManageFolders}
+			onlyFolderId={all ? undefined : openFolderId}
+		/>
+	);
 
 	return (
 		<SidebarScaffold
@@ -138,42 +160,33 @@ export function DashboardNav({
 			footer={footer.pinned}
 			account={accountMenu}
 		>
-			<NavIntro minimal={minimal} compose={{ ...compose, label: t(compose.label) }} />
+			<NavIntro minimal={minimal} glass={glass} compose={{ ...compose, label: t(compose.label) }} />
 			<ReorderableList
 				storageKey={navLayoutKey(glass)}
 				enabled={!minimal}
 				lists={[
-					// For you and the Screener hide in either list: someone may have dragged them up.
+					{ ...mainList, visibleIds: offered },
 					{
-						id: "main",
-						visibleIds: (ordered) => screener.visibleIds(forYou.visibleIds(ordered)),
-						items: mainLinks.map(toItem),
-					},
-					{
-						id: "more",
+						...moreList,
 						// The fixed rows sit in the boundary between the two lists, so they are never dragged or folded away.
 						before: (
-							<NavPinned minimal={minimal} links={moduleLinks.pinned}>
+							<NavPinned minimal={minimal} glass={glass} links={moduleLinks.pinned}>
 								{!minimal && (
 									<NavSectionHeader
 										label={t("More")}
 										open={moreOpen}
 										onToggle={toggleMore}
 										onDragPeek={peekMore}
-										count={screener.waiting + forYou.waiting}
+										count={waiting}
 									/>
 								)}
 							</NavPinned>
 						),
-						visibleIds: (ordered) => {
-							const offered = screener.visibleIds(forYou.visibleIds(ordered));
-							return showMore ? offered : offered.filter(isActiveHref);
-						},
-						items: moreItems,
+						visibleIds: (ordered) => (showMore ? offered(ordered) : offered(ordered).filter(isActiveHref)),
 					},
 				]}
 			/>
-			{minimal && <hr className="mx-6 my-2 border-neutral-200/70" />}
+			{listAll && <hr className="mx-6 my-2 border-neutral-200/70" />}
 			{!minimal && (
 				<NavSectionHeader
 					label={t("Folders")}
@@ -182,45 +195,79 @@ export function DashboardNav({
 					onDragPeek={peekFolders}
 					count={foldersUnread}
 				>
-					{folderTarget.mailboxId && <CreateFolderButton target={folderTarget} onCreated={showNewFolder} />}
+					{createFolder}
 				</NavSectionHeader>
 			)}
-			{allMailboxes ? (
-				<AllMailboxesFolders
-					customFolderCounts={counts.customFolders}
-					minimal={minimal}
-					onlyFolderId={showFolders ? undefined : openFolderId}
-				/>
-			) : (
-				<ReorderableList
-					storageKey="kite:nav:layout:folders"
-					enabled={!minimal}
-					lists={[
-						{
-							id: "folders",
-							visibleIds: (ordered) => (showFolders ? ordered : ordered.filter((id) => id === openFolderId)),
-							items: folders.map((folder) => ({
-								id: folder.id,
-								node: (
-									<FolderNavItem
-										folder={folder}
-										unread={counts.customFolders[folder.id]?.unread}
-										canManage={(selectedMailbox?.permission ?? "full_access") === "full_access"}
-									/>
-								),
-							})),
-						},
-					]}
-				/>
-			)}
-			{/* The glass rail has no placeholder box: the "+" beside "Folders" says the same in less room. */}
-			{!allMailboxes && !glass && !minimal && foldersOpen && folders.length === 0 && (
-				<div className="mx-6 rounded-lg border border-dashed border-neutral-200 px-3 py-3 text-xs text-neutral-500">
-					{t("No folders yet")}
-				</div>
+			{folderList(showFolders, minimal)}
+			<NoFoldersYet open={foldersOpen} folders={folders} />
+			{strip && (
+				<RailMore waiting={waiting + foldersUnread}>
+					<ReorderableList
+						storageKey={navLayoutKey(glass)}
+						enabled={false}
+						lists={[
+							{ ...mainList, hidden: true },
+							{ ...moreList, visibleIds: offered },
+						]}
+					/>
+					<NavSectionLabel label={t("Folders")}>{createFolder}</NavSectionLabel>
+					{folderList(true, false)}
+					<NavAfterFolders glass minimal={false} accountViews={accountViews} />
+				</RailMore>
 			)}
 			<NavAfterFolders glass={glass} minimal={minimal} accountViews={accountViews} />
 			{footer.menu}
 		</SidebarScaffold>
+	);
+}
+
+/** Says that a mailbox has no folders. The glass rail's "+" beside "Folders" says the same in less room. */
+function NoFoldersYet({ open, folders }: { open: boolean; folders: CustomFolder[] }) {
+	const t = useT();
+	const { allMailboxes } = useSelectedMailbox();
+	const { minimal } = useSidebar();
+	const glass = useGlass();
+	if (!open || allMailboxes || glass || minimal || folders.length > 0) return null;
+	return (
+		<div className="mx-6 rounded-lg border border-dashed border-neutral-200 px-3 py-3 text-xs text-neutral-500">
+			{t("No folders yet")}
+		</div>
+	);
+}
+
+/** The user's own folders: the chosen mailbox's, or in All mailboxes each mailbox's under its name. */
+function NavFolders({
+	minimal,
+	allMailboxes,
+	folders,
+	counts,
+	canManage,
+	onlyFolderId,
+}: {
+	minimal: boolean;
+	allMailboxes: boolean;
+	folders: CustomFolder[];
+	counts: MessageCounts["customFolders"];
+	canManage: boolean;
+	/** While the section is folded: the open folder's id, or null for none. Absent lists every folder. */
+	onlyFolderId: string | null | undefined;
+}) {
+	if (allMailboxes)
+		return <AllMailboxesFolders customFolderCounts={counts} minimal={minimal} onlyFolderId={onlyFolderId} />;
+	return (
+		<ReorderableList
+			storageKey="kite:nav:layout:folders"
+			enabled={!minimal}
+			lists={[
+				{
+					id: "folders",
+					visibleIds: (ordered) => (onlyFolderId === undefined ? ordered : ordered.filter((id) => id === onlyFolderId)),
+					items: folders.map((folder) => ({
+						id: folder.id,
+						node: <FolderNavItem folder={folder} unread={counts[folder.id]?.unread} canManage={canManage} />,
+					})),
+				},
+			]}
+		/>
 	);
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, getAuthHeaders } from "@/lib/auth/client";
 import {
 	MIGRATION_POLL_MS,
 	MIGRATION_RECOVERY_CAP_MS,
@@ -169,7 +169,7 @@ type PostResult = { transient: true } | { transient: false; ok: boolean; status:
 async function postApply(signal: AbortSignal): Promise<PostResult> {
 	let response: Response;
 	try {
-		response = await fetch(STATUS_API, { method: "POST", signal });
+		response = await fetch(STATUS_API, { method: "POST", headers: getAuthHeaders(), signal });
 	} catch {
 		return { transient: true };
 	}

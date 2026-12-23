@@ -56,3 +56,16 @@ export function getAuthGuardDecision(input: AuthGuardDecisionInput): AuthGuardDe
 	if (requirePrimary && !user.isPrimaryAdmin) return { authorized: false, redirect: "/admin" };
 	return { authorized: true, redirect: null };
 }
+
+/** Whether the stored time zone preference (time/client.ts) changed for one and the same user. */
+export function isTimeZoneChange(before: string | null, after: string | null): boolean {
+	const userOf = (stored: string | null): unknown => {
+		try {
+			return (JSON.parse(stored ?? "null") as { userId?: unknown } | null)?.userId ?? null;
+		} catch {
+			return null;
+		}
+	};
+	const user = userOf(before);
+	return user !== null && user === userOf(after);
+}

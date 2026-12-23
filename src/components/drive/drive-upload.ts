@@ -1,4 +1,5 @@
-import { authFetch, getAuthHeaders } from "@/lib/auth/client";
+import { authFetch, checkSessionUser, getAuthHeaders } from "@/lib/auth/client";
+import { untilSameAccount } from "@/lib/auth/tab-account";
 import type { DriveItemDto } from "@/lib/drive/types";
 import { driveError } from "./drive-api";
 import { uploadFingerprint } from "./drive-utils";
@@ -72,6 +73,7 @@ function putPart(
 async function startSession(file: File, parentId: string | null): Promise<UploadSession> {
 	const response = await authFetch("/api/drive/uploads", {
 		method: "POST",
+		waitForAccount: true,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({
 			name: file.name,
@@ -93,9 +95,12 @@ async function sendPart(
 ) {
 	for (let attempt = 1; ; attempt += 1) {
 		try {
+			// Another tab may switch the account: the upload goes on once this tab's account is back.
+			await untilSameAccount(signal);
 			return await putPart(await target(), chunk, onBytes, signal);
 		} catch (error) {
-			if (error instanceof UploadCancelled || attempt >= PART_RETRIES) throw error;
+			if (error instanceof UploadCancelled || signal.aborted || attempt >= PART_RETRIES) throw error;
+			await checkSessionUser();
 		}
 	}
 }
@@ -111,6 +116,7 @@ function directTargets(id: string, pending: number[], signal: AbortSignal) {
 			const partNumbers = pending.slice(start, start + URLS_PER_BATCH);
 			const response = await authFetch(uploadPath(id, "/part-urls"), {
 				method: "POST",
+				waitForAccount: true,
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ partNumbers }),
 				signal,
@@ -127,6 +133,7 @@ async function reportEtag(id: string, partNumber: number, etag: string | null, s
 	if (!etag) throw new Error("The store did not return the part's ETag; check its CORS rule");
 	const response = await authFetch(uploadPath(id, `/parts/${partNumber}`), {
 		method: "PUT",
+		waitForAccount: true,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ etag }),
 		signal,
@@ -171,10 +178,11 @@ export async function uploadDriveFile(
 			sent += chunk.size;
 			report(sent);
 		}
-		const finish = await authFetch(uploadPath(id, "/complete"), { method: "POST", signal });
+		const finish = await authFetch(uploadPath(id, "/complete"), { method: "POST", signal, waitForAccount: true });
 		if (!finish.ok) throw new Error(await driveError(finish, "Could not finish the upload"));
 	} catch (error) {
-		if (signal.aborted) await authFetch(uploadPath(id), { method: "DELETE" }).catch(() => undefined);
+		// Gives the reserved space back; with another account signed in now, once this tab's own is back.
+		if (signal.aborted) void authFetch(uploadPath(id), { method: "DELETE", waitForAccount: true }).catch(() => {});
 		throw signal.aborted ? new UploadCancelled() : error;
 	}
 }

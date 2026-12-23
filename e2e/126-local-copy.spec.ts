@@ -421,13 +421,12 @@ test.describe("with mail kept in this browser", () => {
 		const mine = await context.cookies();
 		const theirs = (await second.api!.storageState()).cookies;
 		await context.addCookies(theirs);
-		// Mail changes, so the page asks for its list and counts again, and gets the second user's.
-		const answered = page.waitForResponse(
-			(response) => new URL(response.url()).pathname === "/api/messages" && response.ok(),
-		);
+		// Mail changes, so the page asks for its list and counts again: the server refuses it the second user's, and the
+		// tab loads itself again as the second user, whose choice the setting is not.
 		await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
-		expect(await (await answered).text()).toContain(others);
-		expect(await stored(page, "kite-session-user")).toBe(first.id);
+		await expect(row(page, others)).toBeVisible({ timeout: 30_000 });
+		await expect(row(page, kept)).toHaveCount(0);
+		expect(await stored(page, "kite-session-user")).toBe(second.id);
 		// Longer than the copy waits before it writes.
 		await page.waitForTimeout(1500);
 		expect(JSON.stringify((await copyRows(page)) ?? [])).not.toContain(others);

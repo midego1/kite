@@ -2651,6 +2651,26 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// Another tab switched the account while a message is being written here.
+		name: "2026-12-23-account-switch-notice",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.goto("/inbox");
+			await page.getByRole("button", { name: "Compose new email", exact: true }).click();
+			await page.locator("[data-compose-sheet]").getByPlaceholder("Subject").fill("Agenda for Thursday");
+			// What this tab hears when another one signs in with a second account. The server knows of none, so it is not asked.
+			await page.route("**/api/auth/me*", (route) => route.abort());
+			await page.evaluate(() => {
+				localStorage.setItem("kite-session-user", "usr_another");
+				window.dispatchEvent(new StorageEvent("storage", { key: "kite-session-user" }));
+			});
+			await expect(page.getByRole("alertdialog")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return page;
+		},
+	},
 ];
 
 /** Opens a "Download all" demo mail and returns its attachments section. */

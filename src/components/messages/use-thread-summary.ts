@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { primaryLanguage } from "@/lib/agent/summaries/summary-utils";
 import type { SummaryScope, SummaryState } from "@/lib/agent/summaries/summary-types";
 import { useKeyChanged } from "@/hooks/use-synced-state";
+import { getAuthHeaders } from "@/lib/auth/client";
 import { MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
 import type { AiErrorBody } from "@/lib/agent/ai-error-utils";
 import type { ThreadSummaryBusy, ThreadSummaryController } from "./thread-summary-types";
@@ -105,7 +106,7 @@ export function useThreadSummary(messageId: string, defaultScope: SummaryScope):
 			try {
 				const response = await fetch(`/api/messages/${encodeURIComponent(messageId)}/summary`, {
 					method: "POST",
-					headers: { "Content-Type": "application/json" },
+					headers: getAuthHeaders({ "Content-Type": "application/json" }),
 					body: JSON.stringify({ language, ...body }),
 				});
 				if (!current()) return;

@@ -129,6 +129,7 @@ async function saveDraftSnapshot(
 ): Promise<string | null> {
 	const res = await authFetch(existingId ? `/api/drafts/${existingId}` : "/api/drafts", {
 		method: existingId ? "PATCH" : "POST",
+		waitForAccount: true,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(next.payload),
 	});
@@ -156,7 +157,11 @@ async function storeDraftAttachments(
 	for (const attachment of pending) form.append("attachments", attachment.file);
 	let retryable = true;
 	try {
-		const res = await authFetch(`/api/drafts/${draftId}/attachments`, { method: "POST", body: form });
+		const res = await authFetch(`/api/drafts/${draftId}/attachments`, {
+			method: "POST",
+			body: form,
+			waitForAccount: true,
+		});
 		retryable = res.status === 408 || res.status === 429 || res.status >= 500;
 		const result = (await res.json().catch(() => ({}))) as { attachments?: ComposeStoredAttachment[]; error?: string };
 		if (!res.ok) throw new Error(result.error || "the server refused them");

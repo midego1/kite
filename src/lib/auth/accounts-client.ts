@@ -24,6 +24,7 @@ export async function fetchBrowserAccounts(): Promise<BrowserAccount[]> {
 export async function switchBrowserAccount(userId: string): Promise<string | null> {
 	const res = await authFetch("/api/auth/switch", {
 		method: "POST",
+		anyAccount: true,
 		redirectOnUnauthorized: false,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ userId }),

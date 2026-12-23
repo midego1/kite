@@ -82,6 +82,7 @@ const {
 	clearMailboxClientState,
 	START_GLOBAL,
 	forgetStartRequest,
+	settleTabAccount,
 } = await bundleModules(
 	"kite-local-copy-",
 	[
@@ -98,6 +99,7 @@ const {
 		["fetchMailboxOptions, isFailedMailboxList, clearMailboxClientState", "src/components/mailbox-provider-utils.ts"],
 		["START_GLOBAL", "src/lib/start/start-request-utils.ts"],
 		["forgetStartRequest", "src/lib/start/start-request.ts"],
+		["settleTabAccount", "src/lib/auth/tab-account.ts"],
 	],
 	{ sourcemap: false },
 );
@@ -128,6 +130,8 @@ async function freshBrowser({ user = "user_a", on = true, page = "/inbox" } = {}
 	if (user) stored.set(SESSION_KEY, user);
 	// What an earlier test's session check said about this user is not this browser's.
 	confirmLocalCopyUser(user);
+	// Nor is the account an earlier test's tab showed: a new page has none until its first answer.
+	settleTabAccount(null);
 	if (on && user) stored.set(LOCAL_COPY_SETTING_KEY, user);
 }
 
@@ -849,6 +853,20 @@ test("a session of another user than this browser believes is signed in ends the
 	assert.equal(await rows(), null);
 });
 
+test("a page that starts over as the user the server names takes that session once, without asking again", async () => {
+	await freshBrowser();
+	save(SESSION, { user: { id: "user_a", name: "Ada" } });
+	await localCopySettled();
+	startPage();
+	assert.equal((await localAuthMe()).user.id, "user_a");
+	cookieUser = "user_b";
+	answers.set(SESSION, { user: { id: "user_b", name: "Bob" } });
+	await fetchAuthMe();
+	assert.equal((await localAuthMe())?.user.id, "user_b");
+	assert.equal(await localAuthMe(), null);
+	assert.deepEqual(fetched, [SESSION]);
+});
+
 test("an answer asked for as one user is never kept as another's, when another tab switched the account meanwhile", async () => {
 	await freshBrowser();
 	const params = new URLSearchParams(INBOX.split("?")[1]);
@@ -1163,6 +1181,8 @@ test("a read mark in a list asked for as one user stays theirs after the counts 
 	await localCopySettled();
 	stored.set(SESSION_KEY, "user_b");
 	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	// The tab took the other account itself: as user A's its requests would wait.
+	settleTabAccount("user_b");
 	await fetchMessageCounts("mb_1");
 	markMessagesReadInCaches(["a1"], true);
 	await localCopySettled();

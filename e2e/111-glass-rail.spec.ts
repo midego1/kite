@@ -7,7 +7,7 @@ import { openNavFolders, openNavMore, turnShortcutsOff, widenGlassRail } from ".
 
 // The glass design's rail at full width: smoked glass at the start edge, folders that mark the place and mailboxes that
 // filter it, and below 1024px a drawer that opens from the list's header. It starts as a narrow strip, which has its
-// tests in 127-mailbox-tabs.spec.ts; these pages are of someone who widened it.
+// tests in 129-mailbox-tabs.spec.ts; these pages are of someone who widened it.
 
 test.describe.configure({ mode: "serial" });
 

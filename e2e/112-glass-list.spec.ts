@@ -20,7 +20,7 @@ import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 // The glass design's list view: the opt-in switch, rows with their read marks and mailbox names, one Tab stop for the
 // list, the list keys, bulk actions, the pager, empty states and the phone list. The mailbox tabs over it and the lines
-// setting have a spec of their own (127-mailbox-tabs.spec.ts).
+// setting have a spec of their own (129-mailbox-tabs.spec.ts).
 
 test.describe.configure({ mode: "serial" });
 

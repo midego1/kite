@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import { createFolder } from "./drive-api";
 import type { DriveUploadEntry } from "./drive-types";
 import { UploadCancelled, uploadDriveFile } from "./drive-upload";
@@ -71,9 +72,14 @@ export function useDriveUploads(onUploaded: () => void) {
 				})),
 			]);
 			let arrived = false;
-			for (const entry of queued) {
-				if (cancelledIds.current.delete(entry.id)) continue;
-				arrived = (await runOne(entry)) || arrived;
+			const endWork = beginUnfinishedWork();
+			try {
+				for (const entry of queued) {
+					if (cancelledIds.current.delete(entry.id)) continue;
+					arrived = (await runOne(entry)) || arrived;
+				}
+			} finally {
+				endWork();
 			}
 			if (arrived) onUploaded();
 		},

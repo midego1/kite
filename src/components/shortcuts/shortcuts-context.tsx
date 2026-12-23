@@ -25,7 +25,10 @@ import { useGlass } from "@/components/glass/use-glass-inbox";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
 
 interface ShortcutsContextValue {
+	/** Whether the keys work now: never without a session answer. */
 	shortcutsEnabled: boolean;
+	/** Whether the user switched them off: what a page shows instead of the keys follows this, not a missing session. */
+	shortcutsTurnedOff: boolean;
 	shortcutsPreferenceError: string | null;
 	setShortcutsEnabled: (enabled: boolean) => Promise<void>;
 	/** Opens the command palette; the one way in for buttons. It works with keyboard shortcuts turned off too. */
@@ -65,6 +68,7 @@ export function ShortcutsProvider({
 	const { modules } = useModules();
 	const {
 		enabled: shortcutsEnabled,
+		turnedOff: shortcutsTurnedOff,
 		error: shortcutsPreferenceError,
 		setEnabled: setShortcutsEnabled,
 	} = useShortcutsEnabled();
@@ -192,6 +196,7 @@ export function ShortcutsProvider({
 		<ShortcutsContext.Provider
 			value={{
 				shortcutsEnabled,
+				shortcutsTurnedOff,
 				shortcutsPreferenceError,
 				setShortcutsEnabled,
 				openCommandPalette,

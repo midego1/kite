@@ -9,17 +9,19 @@ const { storedShortcutsPreference, withShortcutsEnabled } = await bundleModules(
 test("the session answer decides whether the keys are on", () => {
 	for (const enabled of [true, false]) {
 		const session = { user: { keyboardShortcutsEnabled: enabled } };
-		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, error: null });
+		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, turnedOff: !enabled, error: null });
 		// A failed refresh keeps the answer the page already has.
-		assert.deepEqual(storedShortcutsPreference(session, true), { enabled, error: null });
+		assert.deepEqual(storedShortcutsPreference(session, true), { enabled, turnedOff: !enabled, error: null });
 	}
 });
 
 test("without a session answer the keys are off, also while a failed check is tried again", () => {
-	assert.deepEqual(storedShortcutsPreference(undefined, false), { enabled: false, error: null });
-	assert.deepEqual(storedShortcutsPreference(null, false), { enabled: false, error: null });
+	assert.deepEqual(storedShortcutsPreference(undefined, false), { enabled: false, turnedOff: false, error: null });
+	assert.deepEqual(storedShortcutsPreference(null, false), { enabled: false, turnedOff: false, error: null });
 	const failed = storedShortcutsPreference(undefined, true);
 	assert.equal(failed.enabled, false);
+	// Nobody switched them off: the sidebar must not list what the palette's key reaches (it did during a sign-out).
+	assert.equal(failed.turnedOff, false);
 	assert.match(failed.error, /shortcut settings/);
 });
 
@@ -33,7 +35,7 @@ test("a choice made here wins over the session's value, but does not stand in fo
 test("the local copy's session decides only until a session check fails", () => {
 	for (const enabled of [true, false]) {
 		const session = { user: { keyboardShortcutsEnabled: enabled }, fromLocalCopy: true };
-		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, error: null });
+		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, turnedOff: !enabled, error: null });
 		assert.equal(storedShortcutsPreference(session, true).enabled, false);
 	}
 });

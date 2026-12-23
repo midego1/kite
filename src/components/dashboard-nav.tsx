@@ -89,8 +89,7 @@ export function DashboardNav({
 	const accountViews = useAccountViews();
 	// Calendar and Drive are always listed. The other module pages and the assistant are in the command palette;
 	// without its key (shortcuts off) "More" lists them too.
-	const { shortcutsEnabled } = useShortcuts();
-	const noPaletteKey = !shortcutsEnabled;
+	const { shortcutsTurnedOff: noPaletteKey } = useShortcuts();
 	const moduleLinks = useModuleSidebarLinks(noPaletteKey);
 	const { folders, addFolder } = useNavFolders(selectedMailbox?.id ?? null, allMailboxes);
 

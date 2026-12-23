@@ -14,11 +14,13 @@ export function storedShortcutsPreference(
 	session: AuthMeResponse | null | undefined,
 	failed: boolean,
 	chosen: boolean | null = null,
-): { enabled: boolean; error: string | null } {
+): { enabled: boolean; turnedOff: boolean; error: string | null } {
+	// Off by choice: only a session says so. No session (also during a sign-out) switches the keys off, not the choice.
+	const turnedOff = session ? !(chosen ?? session.user.keyboardShortcutsEnabled) : false;
 	if (session && !(session.fromLocalCopy && failed)) {
-		return { enabled: chosen ?? session.user.keyboardShortcutsEnabled, error: null };
+		return { enabled: !turnedOff, turnedOff, error: null };
 	}
-	return { enabled: false, error: failed ? "Failed to load shortcut settings" : null };
+	return { enabled: false, turnedOff, error: failed ? "Failed to load shortcut settings" : null };
 }
 
 /** `user`'s session with the preference replaced; no session, or another user's, stays as it is. */

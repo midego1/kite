@@ -23,6 +23,13 @@ test("without a session answer the keys are off, also while a failed check is tr
 	assert.match(failed.error, /shortcut settings/);
 });
 
+test("a choice made here wins over the session's value, but does not stand in for a session", () => {
+	const session = { user: { keyboardShortcutsEnabled: true } };
+	assert.equal(storedShortcutsPreference(session, false, false).enabled, false);
+	assert.equal(storedShortcutsPreference(undefined, true, true).enabled, false);
+	assert.equal(storedShortcutsPreference({ ...session, fromLocalCopy: true }, true, true).enabled, false);
+});
+
 test("the local copy's session decides only until a session check fails", () => {
 	for (const enabled of [true, false]) {
 		const session = { user: { keyboardShortcutsEnabled: enabled }, fromLocalCopy: true };
@@ -33,11 +40,13 @@ test("the local copy's session decides only until a session check fails", () => 
 
 test("a saved choice replaces the preference in the session and nothing else", () => {
 	const session = { user: { id: "usr_1", keyboardShortcutsEnabled: true }, modules: ["drive"] };
-	assert.deepEqual(withShortcutsEnabled(session, false), {
+	assert.deepEqual(withShortcutsEnabled(session, "usr_1", false), {
 		user: { id: "usr_1", keyboardShortcutsEnabled: false },
 		modules: ["drive"],
 	});
 	assert.equal(session.user.keyboardShortcutsEnabled, true);
-	assert.equal(withShortcutsEnabled(null, false), null);
-	assert.equal(withShortcutsEnabled(undefined, false), undefined);
+	// The save ended after another account signed in.
+	assert.equal(withShortcutsEnabled(session, "usr_2", false), session);
+	assert.equal(withShortcutsEnabled(null, "usr_1", false), null);
+	assert.equal(withShortcutsEnabled(undefined, "usr_1", false), undefined);
 });

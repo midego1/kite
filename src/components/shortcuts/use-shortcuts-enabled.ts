@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthMe } from "@/hooks/use-auth-me";
+import { getClientSessionKey } from "@/lib/auth/client";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/me-client";
 import type { AuthMeResponse } from "@/lib/auth/me-client-types";
 import { storedShortcutsPreference, updateShortcutsEnabled, withShortcutsEnabled } from "./use-shortcuts-enabled-utils";
@@ -15,35 +16,39 @@ export function useShortcutsEnabled() {
 	const queryClient = useQueryClient();
 	const { data: session, status, failureCount } = useAuthMe();
 	// A check that failed once counts as failed while it is tried again.
-	const stored = storedShortcutsPreference(session, status === "error" || failureCount > 0);
-	// What was chosen here holds over a session answer from before the change.
-	const [chosen, setChosen] = useState<boolean | null>(null);
+	const failed = status === "error" || failureCount > 0;
+	// This hook outlives an account switch, so a choice counts only for the account that made it.
+	const userId = session?.user.id ?? null;
+	const [choice, setChoice] = useState<{ user: string | null; enabled: boolean } | null>(null);
+	const chosen = choice && choice.user === userId ? choice.enabled : null;
+	const stored = storedShortcutsPreference(session, failed, chosen);
 	const [saveError, setSaveError] = useState<string | null>(null);
 
 	const setEnabled = useCallback(
 		async (next: boolean) => {
-			setChosen(next);
+			const user = userId ?? getClientSessionKey();
+			setChoice({ user, enabled: next });
 			setSaveError(null);
 			try {
 				const saved = await updateShortcutsEnabled(next);
-				setChosen(saved);
+				setChoice({ user, enabled: saved });
 				// The next page reads the session from the cache. Saving also asks for a fresh one (`changesCurrentAccount`),
 				// but that request may fail.
 				queryClient.setQueryData<AuthMeResponse | null>(AUTH_ME_QUERY_KEY, (current) =>
-					withShortcutsEnabled(current, saved),
+					withShortcutsEnabled(current, user, saved),
 				);
 			} catch (updateError) {
-				setChosen(chosen);
+				setChoice(choice);
 				const message = updateError instanceof Error ? updateError.message : "Failed to update shortcut settings";
 				setSaveError(message);
 				throw new Error(message);
 			}
 		},
-		[chosen, queryClient],
+		[choice, queryClient, userId],
 	);
 
 	return {
-		enabled: chosen ?? stored.enabled,
+		enabled: stored.enabled,
 		error: saveError ?? stored.error,
 		setEnabled,
 	};

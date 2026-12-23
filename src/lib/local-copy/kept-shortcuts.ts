@@ -31,10 +31,12 @@ function writeKept(kept: KeptShortcuts): void {
 	}
 }
 
-/** Keeps a value as it is saved: off before the request leaves, whatever was chosen, then what the server saved. */
-export function keepSavedShortcuts(enabled: boolean): void {
-	const user = localCopyUser();
-	if (user) writeKept({ user, enabled, savedAt: Date.now() });
+/**
+ * Keeps a value as it is saved: off before the request leaves, whatever was chosen, then what the server saved. `user`
+ * is `localCopyUser()` from when it left: a save that ends after an account switch is not the next user's.
+ */
+export function keepSavedShortcuts(user: string | null, enabled: boolean): void {
+	if (user && localCopyUser() === user) writeKept({ user, enabled, savedAt: Date.now() });
 }
 
 /** The server's session answered `enabled` for `user`: a value kept here follows it (it may be changed elsewhere). */

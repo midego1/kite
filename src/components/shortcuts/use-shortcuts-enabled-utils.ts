@@ -1,29 +1,35 @@
 import { authFetch } from "@/lib/auth/client";
 import type { AuthMeResponse } from "@/lib/auth/me-client-types";
 import { keepSavedShortcuts } from "@/lib/local-copy/kept-shortcuts";
+import { localCopyUser } from "@/lib/local-copy/local-copy";
 import type { ShortcutsSettingsResponse } from "./types";
 
 /**
  * The preference as the session names it. Keys act on mail, so they need an answer: without one (the user chose
  * "Continue anyway") they are off until a check succeeds, whatever the setting is. A session from the local copy starts
- * the page with its value, but once the check behind it `failed` that no longer counts either.
+ * the page with its value, but once the check behind it `failed` that no longer counts either. What was `chosen` on this
+ * page wins over an answer from before the change, but does not stand in for one.
  */
 export function storedShortcutsPreference(
 	session: AuthMeResponse | null | undefined,
 	failed: boolean,
+	chosen: boolean | null = null,
 ): { enabled: boolean; error: string | null } {
 	if (session && !(session.fromLocalCopy && failed)) {
-		return { enabled: session.user.keyboardShortcutsEnabled, error: null };
+		return { enabled: chosen ?? session.user.keyboardShortcutsEnabled, error: null };
 	}
 	return { enabled: false, error: failed ? "Failed to load shortcut settings" : null };
 }
 
-/** The session with the preference replaced; no session stays none. */
+/** `user`'s session with the preference replaced; no session, or another user's, stays as it is. */
 export function withShortcutsEnabled(
 	session: AuthMeResponse | null | undefined,
+	user: string | null,
 	enabled: boolean,
 ): AuthMeResponse | null | undefined {
-	return session ? { ...session, user: { ...session.user, keyboardShortcutsEnabled: enabled } } : session;
+	return session && session.user.id === user
+		? { ...session, user: { ...session.user, keyboardShortcutsEnabled: enabled } }
+		: session;
 }
 
 /**
@@ -31,7 +37,8 @@ export function withShortcutsEnabled(
  * closed before the answer never learns what was saved, and keys that are off by mistake do no harm.
  */
 export async function updateShortcutsEnabled(enabled: boolean): Promise<boolean> {
-	keepSavedShortcuts(false);
+	const user = localCopyUser();
+	keepSavedShortcuts(user, false);
 	const response = await authFetch("/api/settings/shortcuts", {
 		method: "PATCH",
 		headers: { "Content-Type": "application/json" },
@@ -41,6 +48,6 @@ export async function updateShortcutsEnabled(enabled: boolean): Promise<boolean>
 	if (!response.ok || typeof data.enabled !== "boolean") {
 		throw new Error(typeof data.error === "string" ? data.error : "Failed to update shortcut settings");
 	}
-	keepSavedShortcuts(data.enabled);
+	keepSavedShortcuts(user, data.enabled);
 	return data.enabled;
 }

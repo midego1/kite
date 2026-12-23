@@ -795,6 +795,18 @@ test("a saved shortcuts setting is what the next start from the copy has, also w
 	assert.equal(await startingKeys(), false);
 });
 
+test("a shortcuts save that ends after an account switch is not kept as the next user's", async () => {
+	await freshBrowser();
+	let answer;
+	globalThis.fetch = () => new Promise((resolve) => (answer = resolve));
+	const saving = updateShortcutsEnabled(true);
+	stored.set(SESSION_KEY, "user_b");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	answer(Response.json({ enabled: true }));
+	await saving;
+	assert.equal(JSON.parse(stored.get("kite-local-mail-shortcuts")).user, "user_a");
+});
+
 test("a session answer from before the save changes nothing; a later one is followed", async (t) => {
 	t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
 	await freshBrowser();

@@ -231,7 +231,7 @@ function forgetLeaving(): void {
 	if (leaveTimer !== null) clearTimeout(leaveTimer);
 	leaveTimer = null;
 	asked = false;
-	window.removeEventListener("beforeunload", noteQuestion);
+	window.removeEventListener?.("beforeunload", noteQuestion);
 	stayed = false;
 }
 

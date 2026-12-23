@@ -162,6 +162,22 @@
 	}
 }
 
+/* A wider reader whose words do not all fit (Dutch, mostly) drops them from the end of the row, tool by tool
+   (use-reader-toolbar-overflow.ts). */
+:root[data-inbox="glass"] .reader-toolbar [data-wordless] button[data-labelled] {
+	width: var(--control);
+	justify-content: center;
+	padding-inline: 0;
+}
+
+:root[data-inbox="glass"] .reader-toolbar [data-wordless] .glass-tool-label {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
 /* With a mouse in the tightest reader, previous and next close up so Snooze keeps its place beside the other three. */
 @media (pointer: fine) {
 	@container reader (max-width: 27rem) {

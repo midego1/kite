@@ -157,7 +157,8 @@ Tailwind `pointer-coarse:` variant (`@media (pointer: coarse)`) is how the app t
   overlap bug from the other side: an overlay with no reserved space of its own.
 - **The reader toolbar** (Reply, Archive, Delete, Snooze and More actions) is one row at every width: what does
   not fit moves into **More actions** (`use-reader-toolbar-overflow.ts`) instead of wrapping or being pushed off
-  screen. Not `overflow-x-auto` — that makes the row a clipping boundary Radix's Popper measures itself against,
+  screen. The new inbox design has **Forward** after Reply too, except on a phone, and drops the buttons' words,
+  last button first, before it moves any of them. Not `overflow-x-auto` — that makes the row a clipping boundary Radix's Popper measures itself against,
   which moves the Snooze menu to the wrong place the moment the row has less room than its content needs.
   Its buttons, and small icon buttons generally across the sidebar, the list header and the filter chips, grow
   to at least 44px on a coarse pointer (`pointer-coarse:h-11`/`w-11`, or the `.reader-toolbar` rule in

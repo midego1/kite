@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, Reply, Trash2 } from "lucide-react";
+import { Archive, Forward, Reply, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n/use-t";
@@ -9,7 +9,7 @@ import type { ReaderToolsProps } from "./reader-tools-types";
 
 const ICON = 16;
 
-/** The glass tools carry their word; a narrow reader keeps it for assistive technology (`glass-reader.css`). */
+/** The glass tools carry their word; without room for it, it stays for assistive technology (`glass-reader.css`). */
 function Label({ show, children }: { show: boolean; children: string }) {
 	return show ? <span className="glass-tool-label">{children}</span> : null;
 }
@@ -42,6 +42,27 @@ function ReplyTool(props: ReaderToolsProps) {
 	);
 }
 
+/** Forward, on the glass row only; the classic reader has it under the message. */
+function ForwardTool({ answerDisabled, canForward, onForward }: ReaderToolsProps) {
+	const t = useT();
+	return (
+		<Tooltip label={t("Forward")}>
+			<Button
+				type="button"
+				variant="ghost"
+				size="roundedSM"
+				data-labelled
+				aria-label={t("Forward")}
+				disabled={answerDisabled || !canForward}
+				onClick={onForward}
+			>
+				<Forward size={ICON} className="rtl:-scale-x-100" />
+				<Label show>{t("Forward")}</Label>
+			</Button>
+		</Tooltip>
+	);
+}
+
 /** Delete: to Trash, or for good from Trash and Spam. */
 function DeleteTool({ glass, shortcutsEnabled, manageDisabled, trash }: ReaderToolsProps) {
 	const t = useT();
@@ -68,9 +89,9 @@ function DeleteTool({ glass, shortcutsEnabled, manageDisabled, trash }: ReaderTo
 }
 
 /**
- * The reader's toolbar actions before "More actions", in both designs: Reply, Archive, Delete and Snooze. Everything
- * else is in that menu or on a key. The classic row names only Reply; the glass row, which is also the phone's bottom
- * bar, names all four.
+ * The reader's toolbar actions before "More actions", in both designs: Reply, Archive, Delete and Snooze, and in the
+ * glass row on a wide screen Forward after Reply. Everything else is in that menu or on a key. The classic row names
+ * only Reply; the glass row, which is also the phone's bottom bar, names them all.
  */
 export function ReaderTools(props: ReaderToolsProps) {
 	const t = useT();
@@ -80,6 +101,7 @@ export function ReaderTools(props: ReaderToolsProps) {
 		<>
 			{/* A draft is continued, never answered. */}
 			{!props.draft && slot("reply", <ReplyTool {...props} />)}
+			{props.forwardable && slot("forward", <ForwardTool {...props} />)}
 			{slot(
 				"archive",
 				<Tooltip label={archiveLabel}>
@@ -97,7 +119,7 @@ export function ReaderTools(props: ReaderToolsProps) {
 					</Button>
 				</Tooltip>,
 			)}
-			{fixedSlot(<DeleteTool {...props} />)}
+			{fixedSlot(<DeleteTool {...props} />, "trash")}
 			{props.snoozable &&
 				slot(
 					"snooze",

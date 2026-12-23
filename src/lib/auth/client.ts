@@ -22,6 +22,7 @@ import {
 	hasAccountMoved,
 	hasOpenMessageOrUpload,
 	isTabAccountDisproved,
+	leaveOldAddress,
 	LEGACY_SESSION_KEY,
 	SESSION_STORAGE_KEY,
 	settleTabAccount,
@@ -34,6 +35,11 @@ import type { AuthFetchOptions, AuthSessionChangedDetail, AuthSessionResponse } 
 // The session token lives only in the httpOnly ep_session cookie. The browser keeps
 // the active user id (not a secret) so tabs and caches can tell when the account changed.
 const LEGACY_TOKEN_STORAGE_KEY = "kite-session-token";
+/**
+ * localStorage: the session key is gone because the person signed out, which holds also when the server never heard of
+ * it. Without it a missing key is an accident the server's word puts right.
+ */
+const SIGNED_OUT_STORAGE_KEY = "kite-signed-out";
 export const AUTH_SESSION_CHANGED_EVENT = "kite:auth-session-changed";
 /** The cached `/api/auth/me` answer may be out of date after a successful account-related write. */
 export const AUTH_ME_STALE_EVENT = "kite:auth-me-stale";
@@ -58,10 +64,15 @@ export function getClientSessionKey(): string | null {
 	return localStorage.getItem(SESSION_STORAGE_KEY);
 }
 
+function writeSessionKey(userId: string): void {
+	localStorage.setItem(SESSION_STORAGE_KEY, userId);
+	localStorage.removeItem(SIGNED_OUT_STORAGE_KEY);
+}
+
 export function setClientSessionKey(userId: string): void {
 	const previous = getClientSessionKey();
 	const shown = tabAccount();
-	localStorage.setItem(SESSION_STORAGE_KEY, userId);
+	writeSessionKey(userId);
 	if (previous !== userId) {
 		clearUserTimeZonePreference();
 		forgetLoadedAvatars();
@@ -81,12 +92,18 @@ function announceSessionKey(userId: string): void {
 	window.dispatchEvent(new StorageEvent("storage", { key: SESSION_STORAGE_KEY, newValue: userId }));
 }
 
+/** Whether the key is missing although this tab's own user, whom the server just named, never signed out. */
+function isKeyLost(user: string): boolean {
+	if (tabAccount() !== user) return false;
+	return isTabAccountDisproved() || (hasAccountMoved() && localStorage.getItem(SIGNED_OUT_STORAGE_KEY) === null);
+}
+
 /**
  * The server answered for `user`; `believed` is the session key as it was when the request left. A switch whose tab
  * closed halfway changed the cookie and never the key: the key is put right here, unless it changed meanwhile (then
- * another tab knows better than this answer). A key that is not there says nothing wrong and stays away: a sign-out
- * the server never heard of removes it too. Only the key this tab removed itself, because the server knew no session,
- * comes back when the server names its user again.
+ * another tab knows better than this answer). A key that is not there says nothing wrong and stays away, except in a
+ * tab that is covered because it went missing: there it comes back when the server names the tab's own user, unless
+ * the person signed out and the server never heard of that (it does once the server itself knew no session since).
  *
  * A tab that shows another account is told. One that only just started, from mail kept in this browser, starts over
  * in place as `user`: nothing of the other account stays on screen, and the page is not loaded twice.
@@ -94,11 +111,10 @@ function announceSessionKey(userId: string): void {
 export function confirmSessionUser(user: string, believed: string | null): void {
 	const current = getClientSessionKey() === believed;
 	const startOver = tabAccount() !== null && tabAccount() !== user && canStartOver();
-	const cameBack = believed === null && tabAccount() === user && isTabAccountDisproved();
-	if (current && believed !== user && (believed !== null || cameBack)) {
+	if (current && believed !== user && (believed !== null || isKeyLost(user))) {
 		if (believed !== null) void endLocalCopyOf(believed);
 		try {
-			localStorage.setItem(SESSION_STORAGE_KEY, user);
+			writeSessionKey(user);
 		} catch {
 			// Without storage there is no key to correct.
 		}
@@ -111,8 +127,11 @@ export function confirmSessionUser(user: string, believed: string | null): void 
 		}
 		announceSessionKey(user);
 	}
-	if (startOver && tabAccount() === user) dispatchAuthSessionChanged(true, true);
-	else if (tabAccount() === null) settleTabAccount(user);
+	if (startOver && tabAccount() === user) {
+		// Before the page mounts again: it would ask for the other account's open message.
+		leaveOldAddress();
+		dispatchAuthSessionChanged(true, true);
+	} else if (tabAccount() === null) settleTabAccount(user);
 	else if (tabAccount() !== user) disproveTabAccount(user);
 	else if (current) agreeTabAccount();
 }
@@ -127,7 +146,9 @@ export function keepSignedOutTab(believed: string | null): void {
 	disproveTabAccount();
 }
 
-export function clearClientSessionKey(): void {
+/** `signedOut`: the person asked for it, so no later answer of the server brings the key back. */
+export function clearClientSessionKey(signedOut = false): void {
+	if (signedOut) localStorage.setItem(SIGNED_OUT_STORAGE_KEY, "1");
 	localStorage.removeItem(SESSION_STORAGE_KEY);
 	localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
 	clearUserTimeZonePreference();
@@ -203,8 +224,11 @@ function askSessionUser(): Promise<string | null | undefined> {
 	return sessionUserRequest;
 }
 
-/** 401 answers the server could not explain: they say nothing certain about the session, so it is not ended for them. */
-const unexplained = new WeakSet<Response>();
+/**
+ * 401 answers the session is not ended for: the server could not be asked about them (`unexplained`), or it named this
+ * tab's own user right after (`stray`, for instance when another tab switched away and back meanwhile).
+ */
+const spared = new WeakMap<Response, "unexplained" | "stray">();
 
 /**
  * Asks the server who is signed in and tells the tab: for requests sent without authFetch, and for a tab that waits
@@ -229,7 +253,8 @@ async function isForAnotherUser(response: Response, shown: string | null, believ
 	let named: string | null | undefined = response.headers.get(ANSWER_USER_HEADER);
 	if (!named && response.status === 401 && shown !== null) {
 		named = await askSessionUser();
-		if (named === undefined) unexplained.add(response);
+		if (named === undefined) spared.set(response, "unexplained");
+		else if (named !== null && named === tabAccount()) spared.set(response, "stray");
 		// Another request, or another tab, found out meanwhile.
 		if (!named) return hasAccountMoved();
 	}
@@ -314,16 +339,28 @@ export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions
 	}
 }
 
+/** Refused although the session is this tab's: what would have waited for the account is asked for once more. */
+function isAskedAgain(response: Response, input: RequestInfo | URL, init: AuthFetchOptions): boolean {
+	return spared.get(response) === "stray" && (!!init.waitForAccount || isRead(input, init.method));
+}
+
+/** Whether `response` says that the browser's session is over, with nothing to say otherwise. */
+function saysSessionEnded(response: Response): boolean {
+	return response.status === 401 && typeof window !== "undefined" && !spared.has(response);
+}
+
 async function request(
 	input: RequestInfo | URL,
 	init: AuthFetchOptions,
 	onRefused: () => void = () => {},
+	resent = false,
 ): Promise<Response> {
 	const { redirectOnUnauthorized = true, stepUp = true, waitForAccount: _waitForAccount, ...requestInit } = init;
 	const shown = tabAccount();
-	const believed = typeof window === "undefined" ? null : getClientSessionKey();
+	const believed = getClientSessionKey();
 	const response = await sendAsTabAccount(input, requestInit, onRefused);
 	if (!response) return forAnotherTime(input, init, shown);
+	if (!resent && isAskedAgain(response, input, init)) return request(input, init, onRefused, true);
 
 	// A sensitive change needs the person to confirm it is them first: ask once, then send the same request again.
 	if (stepUp && typeof window !== "undefined" && !(input instanceof Request) && canResend(requestInit.body)) {
@@ -331,14 +368,8 @@ async function request(
 		if (challenge && (await requestStepUp(challenge))) return authFetch(input, { ...init, stepUp: false });
 	}
 
-	if (
-		response.status === 401 &&
-		redirectOnUnauthorized &&
-		typeof window !== "undefined" &&
-		!unexplained.has(response)
-	) {
-		if (endSession(believed)) return forAnotherTime(input, init, shown);
-	}
+	if (redirectOnUnauthorized && saysSessionEnded(response) && endSession(believed))
+		return forAnotherTime(input, init, shown);
 	if (response.ok && typeof window !== "undefined" && changesCurrentAccount(input, requestInit.method)) {
 		window.dispatchEvent(new Event(AUTH_ME_STALE_EVENT));
 	}

@@ -91,10 +91,12 @@ Confirm that:
 
 All tabs of one browser share one sign-in. When you sign in with another account, switch account or sign out in one tab, the other open tabs follow: each loads itself again as the account that is signed in now, or goes to the sign-in page. A tab on a message, folder or other record of the old account opens the list it was in instead.
 
-A tab that still has something unfinished is not loaded again, so nothing you wrote is lost: an open composer, text typed in a field and not saved yet, a running upload or import, or a message you can still undo. A notice covers the whole page instead, so nobody can read the mail behind it, after a switch and after signing out:
+A tab that still has something unfinished is not loaded again, so nothing you wrote is lost: an open composer, text typed in a field and not saved yet, a running upload, import or database update, or a message you can still undo. A notice covers the whole page instead, so nobody can read the mail behind it, after a switch and after signing out:
 
 - **Go back to** *your address* switches the browser back to that account. The tab carries on where it was, draft saves, Drive uploads and an Undo that waited are finished, and the other tabs follow to that account.
 - **Sign in again** appears when nobody is signed in any more, because you signed out or your session ended. It opens the sign-in page in a new tab; once you are signed in there with the same account, this tab carries on.
 - **Discard and continue** gives up what was unfinished and loads the account that is signed in now.
 
 Until then nothing more from that tab is saved or sent, so a message written for one account can never leave from the other. A message you had already sent is the exception: it goes out when its undo time is over, unless you go back before that and undo it. If pressing **Undo** is what brought up the notice, it is done as soon as you are back, if that is in time. A draft keeps what was saved before the switch, and the last words are saved when you return.
+
+If your browser asks whether to leave the page and you stay, the notice offers its buttons again after a few seconds.

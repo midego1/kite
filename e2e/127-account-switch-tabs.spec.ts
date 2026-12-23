@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { DOMAIN, STORAGE_STATE } from "./support/constants";
+import { BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
 import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount } from "./support/auto-read";
 import { apiContext, deliverInbound, retireAccount, signIn, uniqueToken, waitForHydration } from "./support/helpers";
 
@@ -66,12 +66,12 @@ async function signInSecond(page: Page) {
 	await expect(row(page, theirs)).toBeVisible({ timeout: 30_000 });
 }
 
-/** Counts the page loads of a tab from now on. */
-function countLoads(page: Page) {
-	const loads = { count: 0 };
-	page.on("domcontentloaded", () => (loads.count += 1));
-	return loads;
-}
+/**
+ * How often the tab loaded itself again for another account (src/lib/auth/tab-account.ts keeps the times). Not the
+ * page's loads, because the dev server may load a page again for reasons of its own.
+ */
+const accountReloads = (page: Page) =>
+	page.evaluate(() => (JSON.parse(sessionStorage.getItem("kite-account-reloads") ?? "[]") as number[]).length);
 
 /** The tab shows the second user alone, in its list and its account menu. */
 async function showsSecond(page: Page) {
@@ -102,11 +102,9 @@ test("a completed switch in one tab makes the other tab the new account's", asyn
 	await reading.goto("/inbox");
 	await row(reading, mine).click();
 	await expect(reading).toHaveURL(/\/inbox\/msg_/);
-	const loads = countLoads(page);
 
 	const other = await context.newPage();
 	await signInSecond(other);
-	const otherLoads = countLoads(other);
 
 	await showsSecond(page);
 	await expect(reading).toHaveURL(/\/inbox$/, { timeout: 30_000 });
@@ -114,8 +112,9 @@ test("a completed switch in one tab makes the other tab the new account's", asyn
 	// Settled: neither tab loads itself again, whatever they announce to each other.
 	await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
 	await page.waitForTimeout(3_000);
-	expect(loads.count).toBe(1);
-	expect(otherLoads.count).toBe(0);
+	expect(await accountReloads(page)).toBe(1);
+	expect(await accountReloads(reading)).toBe(1);
+	expect(await accountReloads(other)).toBe(0);
 	await showsSecond(page);
 	await showsSecond(other);
 	expect(await sessionUser(page)).toBe(second.id);
@@ -131,14 +130,15 @@ test("a half-finished switch is noticed at the next request, and the session key
 	const idle = await context.newPage();
 	await idle.goto("/settings/inbox");
 	await expect(idle.getByRole("switch", { name: "Keep mail in this browser" })).toBeChecked();
-	const loads = countLoads(page);
+	let loadedAgain = false;
+	page.on("domcontentloaded", () => (loadedAgain = true));
 
 	// The switching tab got its new cookie and closed before it wrote the session key.
 	await context.addCookies((await second.api!.storageState()).cookies);
 	expect(await sessionUser(page)).toBe(first.id);
 	const answers: string[] = [];
 	page.on("response", async (response) => {
-		if (loads.count === 0 && new URL(response.url()).pathname === "/api/messages")
+		if (!loadedAgain && new URL(response.url()).pathname === "/api/messages")
 			answers.push(await response.text().catch(() => ""));
 	});
 	await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
@@ -150,7 +150,7 @@ test("a half-finished switch is noticed at the next request, and the session key
 	// The tab that asked for nothing heard of it through the corrected key.
 	await expect(idle.getByRole("switch", { name: "Keep mail in this browser" })).not.toBeChecked({ timeout: 30_000 });
 	await page.waitForTimeout(2_000);
-	expect(loads.count).toBe(1);
+	expect(await accountReloads(page)).toBe(1);
 });
 
 test("a page loaded after a half-finished switch corrects the session key without loading twice", async ({
@@ -161,14 +161,44 @@ test("a page loaded after a half-finished switch corrects the session key withou
 	await page.evaluate((id) => localStorage.setItem("kite-local-mail", id), first.id);
 	await page.goto("about:blank");
 	await context.addCookies((await second.api!.storageState()).cookies);
-	const loads = countLoads(page);
 	await page.goto("/settings/inbox");
 	const toggle = page.getByRole("switch", { name: "Keep mail in this browser" });
 	await expect(toggle).toBeVisible({ timeout: 30_000 });
 	await expect.poll(() => sessionUser(page)).toBe(second.id);
 	await expect(toggle).not.toBeChecked();
 	await page.waitForTimeout(1_500);
-	expect(loads.count).toBe(1);
+	expect(await accountReloads(page)).toBe(0);
+});
+
+test("the Inbox loaded after a half-finished switch shows the new account, also with mail kept in this browser", async ({
+	page,
+	context,
+}) => {
+	await signInFirst(page);
+	await page.goto("/settings/inbox");
+	await page.getByRole("switch", { name: "Keep mail in this browser" }).click();
+	await page.goto("/inbox");
+	await expect(row(page, mine)).toBeVisible({ timeout: 30_000 });
+	const firstMailbox = await page.evaluate(() => localStorage.getItem("selected-mailbox-id"));
+	expect(firstMailbox).toBeTruthy();
+	// Longer than the copy waits before it writes; then the page starts from it.
+	await page.waitForTimeout(1_500);
+	await page.goto("about:blank");
+	await context.addCookies((await second.api!.storageState()).cookies);
+
+	// The page never asks for the first user's mail in the second one's name.
+	const mixed: string[] = [];
+	page.on("request", (request) => {
+		if (request.headers()["x-kite-expected-user"] === second.id && request.url().includes(firstMailbox!))
+			mixed.push(request.url());
+	});
+	await page.goto("/inbox");
+	await showsSecond(page);
+	expect(await sessionUser(page)).toBe(second.id);
+	await page.waitForTimeout(1_500);
+	await showsSecond(page);
+	expect(mixed).toEqual([]);
+	expect(await accountReloads(page)).toBe(0);
 });
 
 test("an unsent draft survives a switch in another tab and is saved only for its own account", async ({
@@ -179,15 +209,19 @@ test("an unsent draft survives a switch in another tab and is saved only for its
 	await signInFirst(page);
 	const field = await writeDraft(page, subject);
 	await expect.poll(() => draftsOf(first.api!), { timeout: 15_000 }).toContain(subject);
-	const loads = countLoads(page);
 
-	const other = await context.newPage();
-	await signInSecond(other);
+	// The second user signs in, and no tab has heard of it when the last words are written: nothing of them reaches
+	// the server as the second user, nor is it sent.
+	const login = await context.request.post("/api/auth/login", {
+		headers: { Origin: BASE_URL },
+		data: { email: `${second.username}@${DOMAIN}`, password: AUTO_READ_ACCOUNT_PASSWORD },
+	});
+	expect(login.ok(), await login.text()).toBe(true);
+	await field.fill(`${subject} and more`);
 	await expect(notice(page)).toContainText("Another account is signed in now");
 	await expect(notice(page)).toContainText(first.username);
-
-	// Typing goes on, and nothing of it reaches the server as the second user, nor is it sent.
-	await field.fill(`${subject} and more`);
+	const other = await context.newPage();
+	await signInSecond(other);
 	await page.waitForTimeout(2_000);
 	await expect(field).toHaveValue(`${subject} and more`);
 	await expect(row(page, theirs)).toHaveCount(0);
@@ -201,7 +235,7 @@ test("an unsent draft survives a switch in another tab and is saved only for its
 	await expect(notice(page)).toHaveCount(0);
 	await expect(field).toHaveValue(`${subject} and more`);
 	await expect.poll(() => draftsOf(first.api!), { timeout: 15_000 }).toContain(`${subject} and more`);
-	expect(loads.count).toBe(0);
+	expect(await accountReloads(page)).toBe(0);
 	await expect(row(other, mine)).toBeVisible({ timeout: 30_000 });
 	await expect(row(other, theirs)).toHaveCount(0);
 });

@@ -16,6 +16,7 @@ const store = () => {
 };
 const listeners = new Map();
 const went = [];
+const dispatched = [];
 const page = { composer: false };
 globalThis.localStorage = store();
 globalThis.sessionStorage = store();
@@ -34,19 +35,30 @@ globalThis.window = {
 	},
 	addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
 	removeEventListener: () => {},
-	dispatchEvent: () => true,
+	dispatchEvent: (event) => {
+		dispatched.push(event);
+		for (const listener of listeners.get(event.type) ?? []) listener(event);
+		return true;
+	},
 	setTimeout,
 	clearTimeout,
+	localStorage: globalThis.localStorage,
 };
 
 const kite = await bundleModules("kite-tab-account-", [
-	["authFetch, clearClientSessionKey, confirmSessionUser, setClientSessionKey", "src/lib/auth/client.ts"],
-	["fetchAuthMe", "src/lib/auth/me-client.ts"],
 	[
-		"beginUnfinishedWork, checkTabAccount, hasAccountMoved, settleTabAccount, tabAccount, tabAccountState, trackWrite",
+		"authFetch, checkSessionUser, clearClientSessionKey, confirmSessionUser, setClientSessionKey",
+		"src/lib/auth/client.ts",
+	],
+	["fetchAuthMe", "src/lib/auth/me-client.ts"],
+	["requestUndoSend", "src/components/compose/undo-send-client.ts"],
+	["requestSendNow", "src/components/compose/send-now-client.ts"],
+	["flushLayoutSave, queueLayoutSave, startLayoutSync, stopLayoutSync", "src/components/layout-preferences-client.ts"],
+	[
+		"beginUnfinishedWork, checkTabAccount, hasAccountMoved, settleTabAccount, startAsKeptAccount, tabAccount, tabAccountState, tabAccountView, trackWrite, untilSameAccount",
 		"src/lib/auth/tab-account.ts",
 	],
-	["landingPathForOtherAccount, recentReloads", "src/lib/auth/tab-account-utils.ts"],
+	["landingPathForOtherAccount, recentReloads, savedTexts", "src/lib/auth/tab-account-utils.ts"],
 	["EXPECTED_USER_HEADER", "src/lib/auth/client-utils.ts"],
 	["isTimeZoneChange", "src/components/auth/auth-guard-utils.ts"],
 ]);
@@ -81,6 +93,7 @@ beforeEach(() => {
 	server.sessionCheck = null;
 	kite.settleTabAccount("a");
 	went.length = 0;
+	dispatched.length = 0;
 	server.requests.length = 0;
 });
 
@@ -201,13 +214,22 @@ test("a refusal nobody can explain (offline, or the page is being left) does not
 test("a session that ended does not take an open composer to sign-in; without one it goes there", async () => {
 	page.composer = true;
 	server.cookie = null;
-	assert.equal((await kite.authFetch("/api/messages")).status, 401);
+	// Everything asked for waits for the account, the very request that found out included.
+	const read = kite.authFetch("/api/messages");
+	const save = kite.authFetch("/api/drafts/d1", { method: "PATCH", body: "{}", waitForAccount: true });
+	await turn();
 	assert.deepEqual(went, []);
-	assert.equal(kite.tabAccountState(), "held");
+	assert.deepEqual(kite.tabAccountView(), { state: "held", signedOut: true, heldSend: false });
+	const send = await kite.authFetch("/api/send", { method: "POST", body: "{}" });
+	assert.equal((await send.json()).error, "Nothing was saved or sent: you are signed out.");
+
+	server.cookie = "a";
+	otherTabSets("a");
+	assert.equal((await (await read).json()).of, "a");
+	assert.equal((await (await save).json()).of, "a");
 
 	page.composer = false;
-	localStorage.setItem(KEY, "a");
-	kite.settleTabAccount("a");
+	server.cookie = null;
 	await kite.authFetch("/api/messages");
 	assert.deepEqual(went, ["assign /login"]);
 });
@@ -277,4 +299,206 @@ test("the address another account starts from keeps the page and drops what belo
 		"/": "/inbox",
 	};
 	for (const [from, to] of Object.entries(cases)) assert.equal(kite.landingPathForOtherAccount(from), to, from);
+});
+
+test("a save that finds the session ended keeps the tab by itself, also when the composer has closed", async () => {
+	page.composer = true;
+	server.cookie = null;
+	const save = kite.authFetch("/api/drafts/d1", { method: "PATCH", body: "{}", waitForAccount: true });
+	page.composer = false;
+	await turn();
+	assert.equal(kite.tabAccountState(), "held");
+	server.cookie = "a";
+	otherTabSets("a");
+	assert.equal((await (await save).json()).of, "a");
+	// Saved: nothing is unfinished any more.
+	otherTabSets("b");
+	assert.deepEqual(went, ["/inbox"]);
+});
+
+test("a session check that finds nobody says so, and one that finds this user again ends it", async () => {
+	page.composer = true;
+	server.cookie = null;
+	await assert.rejects(kite.fetchAuthMe());
+	assert.deepEqual(kite.tabAccountView(), { state: "held", signedOut: true, heldSend: false });
+	assert.equal(localStorage.getItem(KEY), null);
+	server.cookie = "a";
+	assert.equal((await kite.fetchAuthMe()).user.id, "a");
+	assert.equal(kite.tabAccountState(), "same");
+	assert.equal(localStorage.getItem(KEY), "a");
+});
+
+test("a sign-out in another tab is not undone by a cookie the server never heard was given up", async () => {
+	page.composer = true;
+	otherTabSets(null);
+	await kite.checkSessionUser();
+	assert.equal(kite.tabAccountState(), "held");
+	assert.equal(localStorage.getItem(KEY), null);
+	// Once the server agreed, its word that the user is back counts.
+	server.cookie = null;
+	await kite.checkSessionUser();
+	server.cookie = "a";
+	await kite.checkSessionUser();
+	assert.equal(kite.tabAccountState(), "same");
+});
+
+test("the notice changes from another account to signed out while the tab waits", () => {
+	page.composer = true;
+	otherTabSets("b");
+	assert.equal(kite.tabAccountView().signedOut, false);
+	otherTabSets(null);
+	assert.equal(kite.tabAccountView().signedOut, true);
+});
+
+test("a page drawn from mail kept in this browser starts over in place when the session is another user's", async () => {
+	kite.settleTabAccount(null);
+	kite.startAsKeptAccount("a");
+	server.cookie = "b";
+	let answered = false;
+	void kite.authFetch("/api/messages?mailboxId=of-a").then(() => (answered = true));
+	await turn();
+	await turn();
+	assert.equal(kite.tabAccount(), "b");
+	assert.equal(localStorage.getItem(KEY), "b");
+	assert.deepEqual(went, []);
+	const started = dispatched.filter((event) => event.type === "kite:auth-session-changed");
+	assert.deepEqual(
+		started.map((event) => event.detail),
+		[{ authenticated: true, startOver: true }],
+	);
+	// What the old page asked for is not asked again in the new user's name.
+	assert.equal(answered, false);
+	assert.deepEqual(
+		server.requests.filter(({ url }) => url.startsWith("/api/messages")).map(({ expected }) => expected),
+		["a"],
+	);
+});
+
+test("a kept page whose user the server confirmed is a running tab like any other", async () => {
+	kite.settleTabAccount(null);
+	kite.startAsKeptAccount("a");
+	await kite.fetchAuthMe();
+	server.cookie = "b";
+	void kite.authFetch("/api/messages");
+	await turn();
+	assert.deepEqual(went, ["/inbox"]);
+	assert.equal(kite.tabAccount(), "a");
+});
+
+test("a refusal of the account a tab left does not end the session it has now", async () => {
+	let refuse;
+	const real = globalThis.fetch;
+	globalThis.fetch = () => new Promise((resolve) => (refuse = () => resolve(new Response("{}", { status: 401 }))));
+	void kite.authFetch("/api/messages");
+	globalThis.fetch = real;
+	kite.setClientSessionKey("b");
+	refuse();
+	await turn();
+	assert.equal(localStorage.getItem(KEY), "b");
+	assert.deepEqual(went, []);
+});
+
+test("what waits for one account is dropped, not done, when the tab itself takes another", async () => {
+	page.composer = true;
+	otherTabSets("b");
+	const save = kite.authFetch("/api/drafts/d1", { method: "PATCH", body: "{}", waitForAccount: true });
+	const stop = new AbortController();
+	const waiting = kite.untilSameAccount(stop.signal, "a");
+	await turn();
+	server.cookie = "b";
+	kite.setClientSessionKey("b");
+	assert.equal(await Promise.race([save, turn()]), undefined);
+	assert.deepEqual(server.requests, []);
+	stop.abort(new Error("stopped"));
+	await assert.rejects(waiting, /stopped/);
+	page.composer = false;
+	otherTabSets("a");
+	assert.deepEqual(went, ["/inbox"]);
+});
+
+const heldFor = (ms) => ({ messageId: "msg_1", until: Date.now() + ms, snapshot: {} });
+
+test("Undo after a switch is done on the way back, and Send now says nothing that is no longer true", async () => {
+	const end = kite.beginUnfinishedWork(true);
+	server.cookie = "b";
+	assert.deepEqual(await kite.requestSendNow("msg_1"), { ok: false, error: null, failed: false });
+	assert.deepEqual(kite.tabAccountView(), { state: "held", signedOut: false, heldSend: true });
+	const undo = kite.requestUndoSend(heldFor(5_000));
+	await turn();
+	assert.deepEqual(
+		server.requests.filter(({ url, refused }) => !refused && url !== "/api/auth/me"),
+		[],
+	);
+	const answer = globalThis.fetch;
+	globalThis.fetch = async (input, init) =>
+		input === "/api/send/undo" ? Response.json({ draftId: "msg_1" }) : answer(input, init);
+	server.cookie = "a";
+	otherTabSets("a");
+	assert.deepEqual(await undo, { draftId: "msg_1" });
+	globalThis.fetch = answer;
+	end();
+	assert.deepEqual(went, []);
+});
+
+test("an Undo that waits past the message's time ends without a word, and a real refusal keeps its own", async () => {
+	const end = kite.beginUnfinishedWork(true);
+	otherTabSets("b");
+	assert.deepEqual(await kite.requestUndoSend(heldFor(30)), { error: null, gone: true });
+	otherTabSets("a");
+	end();
+	const answer = globalThis.fetch;
+	for (const [status, gone] of [
+		[409, true],
+		[404, true],
+		[503, false],
+	]) {
+		globalThis.fetch = async () => Response.json({ error: "No" }, { status });
+		assert.deepEqual(await kite.requestUndoSend(heldFor(5_000)), { error: "No", gone });
+	}
+	globalThis.fetch = answer;
+});
+
+test("a field whose text was saved is no unfinished work; one changed since is", async () => {
+	assert.deepEqual([...kite.savedTexts(JSON.stringify({ name: " Ann ", limits: [3, true, null] }))], ["Ann", "3"]);
+	const form = new FormData();
+	form.set("title", "Agenda");
+	assert.deepEqual([...kite.savedTexts(form)], ["Agenda"]);
+	assert.equal(kite.savedTexts("no json").size + kite.savedTexts(null).size, 0);
+});
+
+test("the layout is asked for and saved only as this tab's own account", async () => {
+	const answer = globalThis.fetch;
+	const layouts = { a: "de", b: "fr" };
+	const saves = [];
+	globalThis.fetch = async (input, init = {}) => {
+		if (input !== "/api/settings/layout") return answer(input, init);
+		const expected = new Headers(init.headers).get(kite.EXPECTED_USER_HEADER);
+		if (expected !== null && expected !== server.cookie) return new Response("{}", { status: 401 });
+		if (init.method === "PATCH") saves.push([server.cookie, JSON.parse(init.body).layout]);
+		return Response.json({ ready: true, layout: { translateNever: [layouts[server.cookie]] } });
+	};
+	const never = () => localStorage.getItem("kite-translate-never");
+	try {
+		page.composer = true;
+		await kite.startLayoutSync("a");
+		assert.equal(never(), "de");
+		// A half-finished switch, found out by the load itself.
+		server.cookie = "b";
+		await kite.startLayoutSync("a");
+		await turn();
+		assert.equal(never(), "de");
+		assert.equal(kite.tabAccountState(), "held");
+		kite.queueLayoutSave({ density: "compact" });
+		await kite.flushLayoutSave();
+		assert.deepEqual(saves, []);
+		localStorage.setItem("kite-translate-never", "fr");
+		server.cookie = "a";
+		otherTabSets("a");
+		await kite.startLayoutSync("a");
+		assert.equal(never(), "de");
+		assert.deepEqual(saves, [["a", { density: "compact" }]]);
+	} finally {
+		globalThis.fetch = answer;
+		kite.stopLayoutSync();
+	}
 });

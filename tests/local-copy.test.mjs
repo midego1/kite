@@ -81,6 +81,7 @@ const {
 	clearMailboxClientState,
 	START_GLOBAL,
 	forgetStartRequest,
+	settleTabAccount,
 } = await bundleModules(
 	"kite-local-copy-",
 	[
@@ -96,6 +97,7 @@ const {
 		["fetchMailboxOptions, isFailedMailboxList, clearMailboxClientState", "src/components/mailbox-provider-utils.ts"],
 		["START_GLOBAL", "src/lib/start/start-request-utils.ts"],
 		["forgetStartRequest", "src/lib/start/start-request.ts"],
+		["settleTabAccount", "src/lib/auth/tab-account.ts"],
 	],
 	{ sourcemap: false },
 );
@@ -126,6 +128,8 @@ async function freshBrowser({ user = "user_a", on = true, page = "/inbox" } = {}
 	if (user) stored.set(SESSION_KEY, user);
 	// What an earlier test's session check said about this user is not this browser's.
 	confirmLocalCopyUser(user);
+	// Nor is the account an earlier test's tab showed: a new page has none until its first answer.
+	settleTabAccount(null);
 	if (on && user) stored.set(LOCAL_COPY_SETTING_KEY, user);
 }
 
@@ -1080,6 +1084,8 @@ test("a read mark in a list asked for as one user stays theirs after the counts 
 	await localCopySettled();
 	stored.set(SESSION_KEY, "user_b");
 	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	// The tab took the other account itself: as user A's its requests would wait.
+	settleTabAccount("user_b");
 	await fetchMessageCounts("mb_1");
 	markMessagesReadInCaches(["a1"], true);
 	await localCopySettled();

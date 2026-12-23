@@ -1,4 +1,5 @@
-import { getAuthHeaders } from "@/lib/auth/client";
+import { checkSessionUser, getAuthHeaders } from "@/lib/auth/client";
+import { hasAccountMoved } from "@/lib/auth/tab-account";
 import type { LayoutPreferences, LayoutPreferencesResponse } from "@/lib/preferences/layout-types";
 import {
 	isRetryableLayoutLoad,
@@ -129,6 +130,8 @@ export function queueLayoutSave(layout: LayoutPreferences): void {
 export async function flushLayoutSave({ closing = false }: { closing?: boolean } = {}): Promise<void> {
 	clearTimeout(timer);
 	if (!session || (session.loading && !closing) || unavailable || !Object.keys(unsaved).length) return;
+	// Another account is signed in: the choices wait until this tab's own is back (LayoutPreferencesSync).
+	if (hasAccountMoved()) return;
 	const layout = unsaved;
 	const sentFor = generation;
 	const { userId } = session;
@@ -144,6 +147,11 @@ export async function flushLayoutSave({ closing = false }: { closing?: boolean }
 		// The table went missing (a restore from before 0080): stay with this browser's layout. An answer for the
 		// previous account says nothing about the next one, which asks the server again.
 		if (response.status === 409 && sentFor === generation) unavailable = true;
+		// Refused because the session is no longer this account's: kept for when it is.
+		if (response.status === 401 && sentFor === generation) {
+			unsaved = { ...layout, ...unsaved };
+			void checkSessionUser();
+		}
 	} catch {
 		// Offline: the choice is in this browser already and goes with the next one, for the same account.
 		if (sentFor === generation) unsaved = { ...layout, ...unsaved };
@@ -176,18 +184,26 @@ function wait(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** One load, retried with backoff while the session stays the same; null when every attempt failed. */
+/**
+ * One load, retried with backoff while the session stays the same; null when every attempt failed, and while another
+ * account is signed in, whose layout must not reach this one's nor the other way round.
+ */
 async function loadLayout(
 	current: NonNullable<typeof session>,
 ): Promise<{ data: LayoutPreferencesResponse; loadTick: number } | null> {
 	for (let attempt = 0; ; attempt += 1) {
+		if (hasAccountMoved()) return null;
 		tick += 1;
 		const loadTick = tick;
 		let status: number | null = null;
 		try {
-			const response = await fetch(LAYOUT_API, { cache: "no-store" });
-			if (response.ok) return { data: (await response.json()) as LayoutPreferencesResponse, loadTick };
+			const response = await fetch(LAYOUT_API, { cache: "no-store", headers: getAuthHeaders() });
+			if (response.ok) {
+				const data = (await response.json()) as LayoutPreferencesResponse;
+				return hasAccountMoved() ? null : { data, loadTick };
+			}
 			status = response.status;
+			if (status === 401) void checkSessionUser();
 		} catch {
 			// The network: tried again below.
 		}

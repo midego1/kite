@@ -1,7 +1,7 @@
 "use client";
 
 import { BOOT_STALLED_EVENT, markBootPhase } from "@/components/boot-trace-utils";
-import { authFetch, confirmSessionUser, getClientSessionKey } from "@/lib/auth/client";
+import { authFetch, confirmSessionUser, getClientSessionKey, keepSignedOutTab } from "@/lib/auth/client";
 import {
 	confirmLocalCopyUser,
 	endLocalCopyOf,
@@ -9,7 +9,7 @@ import {
 	takeLocalAnswer,
 	wipeLocalCopy,
 } from "@/lib/local-copy/local-copy";
-import { disproveTabAccount, hasOpenMessageOrUpload, tabAccount } from "@/lib/auth/tab-account";
+import { hasAccountMoved, hasOpenMessageOrUpload, startAsKeptAccount, tabAccount } from "@/lib/auth/tab-account";
 import { START_SESSION_URL } from "@/lib/start/start-request-utils";
 import type { AuthMeResponse } from "./me-client-types";
 import { AUTH_ME_TIMEOUT_MS } from "./me-client-utils";
@@ -59,9 +59,9 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 			signal,
 		});
 		if (response.status === 401) {
-			if (shown !== null && shown === tabAccount() && hasOpenMessageOrUpload()) {
+			if (shown !== null && shown === tabAccount() && (hasAccountMoved() || hasOpenMessageOrUpload())) {
 				// Going to sign-in would lose what is unfinished here: the tab keeps its page and says so.
-				disproveTabAccount();
+				keepSignedOutTab(asked);
 				throw new AuthMeRequestError(response.status);
 			}
 			// The session ended without a sign-out here: mail kept in this browser goes with it.
@@ -100,6 +100,8 @@ export function localAuthMe(): Promise<AuthMeResponse | null> | null {
 	if (!local) return null;
 	return local.then((session) => {
 		if (!session?.user?.id || session.user.id !== getClientSessionKey()) return null;
+		// Its requests name this user from here on, never the one a half-finished switch signed in.
+		startAsKeptAccount(session.user.id);
 		markBootPhase("auth-answered");
 		return session;
 	});

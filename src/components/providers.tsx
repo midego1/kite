@@ -1,7 +1,7 @@
 "use client";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useState, useSyncExternalStore } from "react";
 import { Toaster } from "react-hot-toast";
 import { clearMailboxClientState } from "@/components/mailbox-provider-utils";
 import { BrandingProvider } from "@/components/branding-provider";
@@ -52,8 +52,12 @@ export function Providers({ children, initialBranding }: { children: React.React
 			}),
 	);
 
+	// Raised when the page has to start over as another user (see confirmSessionUser): everything in it mounts again.
+	const [start, setStart] = useState(0);
+
 	useEffect(() => {
 		function resetUserScopedState(event: Event) {
+			const detail = (event as CustomEvent<AuthSessionChangedDetail>).detail;
 			client.clear();
 			clearMailboxClientState();
 			clearMessageClientState();
@@ -64,9 +68,11 @@ export function Providers({ children, initialBranding }: { children: React.React
 			// So does mail kept in this browser (the setting is off by default): it is removed whole.
 			void wipeLocalCopy();
 			// The dashboard layout outlives an account switch, so its all-mailbox counts (the app badge) would keep the old account's number.
-			if ((event as CustomEvent<AuthSessionChangedDetail>).detail?.authenticated) {
+			if (detail?.authenticated) {
 				void clearAppBadge(navigator);
-				window.dispatchEvent(new Event("kite:message-counts-changed"));
+				// Starting over, the counts mount again too: these would ask for the other account's mailbox.
+				if (detail.startOver) setStart((count) => count + 1);
+				else window.dispatchEvent(new Event("kite:message-counts-changed"));
 			}
 		}
 
@@ -89,7 +95,7 @@ export function Providers({ children, initialBranding }: { children: React.React
 				<BrandingProvider initialBranding={initialBranding}>
 					{/* One provider for every Tooltip: they open at once and share the skip-delay between neighbours. */}
 					<TooltipProvider delayDuration={0} skipDelayDuration={300}>
-						{children}
+						<Fragment key={start}>{children}</Fragment>
 					</TooltipProvider>
 					<ThemeSync />
 					<FoldPostureSync />

@@ -1,6 +1,6 @@
 import { isAppPath } from "@/components/inbox-design-utils";
-import { landingPathForOtherAccount, recentReloads, TOO_MANY_RELOADS } from "./tab-account-utils";
-import type { TabAccountState } from "./tab-account-types";
+import { landingPathForOtherAccount, recentReloads, savedTexts, TOO_MANY_RELOADS } from "./tab-account-utils";
+import type { TabAccountState, TabAccountView } from "./tab-account-types";
 
 /**
  * The account this tab shows. The session cookie belongs to the whole browser, so another tab can change it under a
@@ -8,9 +8,10 @@ import type { TabAccountState } from "./tab-account-types";
  * for, and once the browser's session is somebody else's it asks the server for nothing more and loads itself again,
  * so one account's mail is never drawn, or acted on, under the other's name.
  *
- * A tab with unfinished work (an open composer, text typed into a field, an upload, an Undo still offered) is not
- * reloaded: it stays as it is behind a notice (account-changed-notice.tsx), its requests wait or are refused, and it
- * goes on once its own account is signed in again, or loads the other account when the work is gone or given up.
+ * A tab with unfinished work (an open composer, text typed into a field and not saved, an upload, an Undo still
+ * offered) is not reloaded: it stays as it is under a cover (account-changed-notice.tsx), its requests wait or are
+ * refused, and it goes on once its own account is signed in again, or loads the other account when the work is gone
+ * or given up.
  *
  * What tells the tab: the session key another tab writes to localStorage (at once, also in the background), and any
  * answer in which the server names another user (client.ts), for a switch that never wrote the key.
@@ -31,14 +32,21 @@ let tabUser: string | null = null;
 let keyAgreed = false;
 /** The server said the session is another user's, whatever the key says. */
 let disproved = false;
-let state: TabAccountState = "same";
+/** The page was drawn from mail kept in this browser and the server has not confirmed yet whose session it is. */
+let provisional = false;
+let view: TabAccountView = { state: "same", signedOut: false, heldSend: false };
 let movedAt = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
 let writesInFlight = 0;
-let unfinished = 0;
+/** Uploads, waiting saves and offered Undos; true for a message that still goes out by itself. */
+const work = new Map<symbol, boolean>();
 const typedInto = new Set<HTMLElement>();
 const listeners = new Set<() => void>();
 let waiters: (() => void)[] = [];
+
+function state(): TabAccountState {
+	return view.state;
+}
 
 function sessionKey(): string | null | undefined {
 	try {
@@ -72,17 +80,50 @@ export function hasAccountMoved(): boolean {
 }
 
 function setState(next: TabAccountState): void {
-	if (state === next) return;
-	state = next;
+	const heldSend = next !== "same" && [...work.values()].includes(true);
+	const signedOut = next !== "same" && sessionKey() === null;
+	if (view.state === next && view.heldSend === heldSend && view.signedOut === signedOut) return;
+	view = { state: next, signedOut, heldSend };
 	for (const listener of listeners) listener();
 }
 
 /** This tab shows `user` from now on: it signed in or switched itself, or its first answer named them. */
 export function settleTabAccount(user: string | null): void {
+	if (tabUser !== null && tabUser !== user) {
+		// What still waits was asked for the account that is gone: it is never sent as this one.
+		waiters = [];
+		work.clear();
+	}
 	tabUser = user;
 	disproved = false;
+	provisional = false;
 	keyAgreed = user !== null && sessionKey() === user;
 	checkTabAccount();
+}
+
+/** This page starts from mail kept in this browser for `user`: it is theirs until the server's first word. */
+export function startAsKeptAccount(user: string): void {
+	if (tabUser !== null) return;
+	settleTabAccount(user);
+	provisional = true;
+}
+
+/** Whether a page that has only shown what this browser kept can start over in place, instead of loading again. */
+export function canStartOver(): boolean {
+	return provisional && isOnAppPage() && !hasUnfinishedWork();
+}
+
+/** The server named this tab's own user again. */
+export function agreeTabAccount(): void {
+	provisional = false;
+	if (!disproved) return;
+	disproved = false;
+	checkTabAccount();
+}
+
+/** Whether the server itself said that the session is no longer this tab's. */
+export function isTabAccountDisproved(): boolean {
+	return disproved;
 }
 
 /** The server answered for `named`, another user than this tab's, or for nobody. */
@@ -92,33 +133,41 @@ export function disproveTabAccount(named: string | null = null): void {
 	checkTabAccount();
 }
 
-function hasText(field: HTMLElement): boolean {
-	const text = "value" in field ? String(field.value) : (field.textContent ?? "");
-	return text.trim() !== "";
+function textOf(field: HTMLElement): string {
+	return ("value" in field ? String(field.value) : (field.textContent ?? "")).trim();
 }
 
-/** Whether a message is being written here or an upload runs: worth staying for even when the session has ended. */
+/** Whether a message is being written here, or an upload or a save is not done: worth staying for even when the session has ended. */
 export function hasOpenMessageOrUpload(): boolean {
-	return unfinished > 0 || (typeof document !== "undefined" && !!document.querySelector?.("[data-compose-sheet]"));
+	return work.size > 0 || (typeof document !== "undefined" && !!document.querySelector?.("[data-compose-sheet]"));
 }
 
-/** Whether a reload would lose something the person has not finished here, text typed into any field included. */
+/** Whether a reload would lose something the person has not finished here, unsaved text in any field included. */
 function hasUnfinishedWork(): boolean {
 	if (hasOpenMessageOrUpload()) return true;
 	for (const field of typedInto) {
 		if (!field.isConnected) typedInto.delete(field);
-		else if (hasText(field)) return true;
+		else if (textOf(field) !== "") return true;
 	}
 	return false;
 }
 
-/** Marks work a reload would cut off (an upload, an Undo still offered) until the returned function is called. */
-export function beginUnfinishedWork(): () => void {
-	unfinished += 1;
-	let open = true;
+/** A write with `body` succeeded: a field that still holds a text it saved is no unfinished work any more. */
+export function forgetSavedText(body: BodyInit | null | undefined): void {
+	if (typedInto.size === 0) return;
+	const saved = savedTexts(body);
+	for (const field of typedInto) if (saved.has(textOf(field))) typedInto.delete(field);
+}
+
+/**
+ * Marks work a reload would cut off (an upload, a save that waits) until the returned function is called.
+ * `goesOutByItself` is for a message in its undo window, which is sent whatever this tab does.
+ */
+export function beginUnfinishedWork(goesOutByItself = false): () => void {
+	const key = Symbol();
+	work.set(key, goesOutByItself);
 	return () => {
-		if (open) unfinished -= 1;
-		open = false;
+		work.delete(key);
 	};
 }
 
@@ -168,23 +217,28 @@ export function checkTabAccount(): void {
 		for (const resume of waiting) resume();
 		return;
 	}
-	if (state === "leaving") return;
-	if (state === "same") movedAt = Date.now();
+	if (state() === "leaving") return;
+	if (state() === "same") movedAt = Date.now();
 	timer ??= setInterval(checkTabAccount, RECHECK_MS);
 	if (hasUnfinishedWork()) return setState("held");
 	if (writesInFlight > 0 && Date.now() - movedAt < WRITES_WAIT_MS) return setState("waiting");
-	if (state !== "stuck" && mayReload()) loadSignedInAccount();
+	if (state() !== "stuck" && mayReload()) loadSignedInAccount();
 	else setState("stuck");
 }
 
-/** Resolves once this tab's account is the browser's (again); a tab that leaves for another account never gets there. */
-export function untilSameAccount(signal?: AbortSignal | null): Promise<void> {
-	if (!hasAccountMoved()) return Promise.resolve();
+/**
+ * Resolves once `user`, the account this tab shows, is the browser's (again). It never does in a tab that leaves for
+ * another account or took one itself: what was asked for one account is not done as another.
+ */
+export function untilSameAccount(signal?: AbortSignal | null, user = tabUser): Promise<void> {
+	const gone = user !== tabUser;
+	if (!gone && !hasAccountMoved()) return Promise.resolve();
 	checkTabAccount();
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) return reject(signal.reason);
 		const onAbort = () => reject(signal?.reason);
 		signal?.addEventListener("abort", onAbort, { once: true });
+		if (gone) return;
 		waiters.push(() => {
 			signal?.removeEventListener("abort", onAbort);
 			resolve();
@@ -199,7 +253,12 @@ export function subscribeToTabAccount(onChange: () => void): () => void {
 }
 
 export function tabAccountState(): TabAccountState {
-	return state;
+	return view.state;
+}
+
+/** What the notice says; the same object until something in it changes. */
+export function tabAccountView(): TabAccountView {
+	return view;
 }
 
 const TYPED_FIELD = "textarea, [contenteditable], input";
@@ -222,7 +281,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 		checkTabAccount();
 	});
 	// A page kept in the back-forward cache or frozen in the background may have missed the event.
-	window.addEventListener?.("pageshow", checkTabAccount);
+	window.addEventListener?.("pageshow", (event) => {
+		// Left for the other account and brought back as it was: it decides again.
+		if (event.persisted && state() === "leaving") setState("same");
+		checkTabAccount();
+	});
 	document.addEventListener?.("visibilitychange", checkTabAccount);
 	document.addEventListener?.("input", noteTyping, { capture: true, passive: true });
 }

@@ -15,6 +15,7 @@ import {
 	ALL_MAILBOXES_STORAGE_KEY,
 } from "./mailbox-provider-utils";
 import { AUTH_SESSION_CHANGED_EVENT, getClientSessionKey } from "@/lib/auth/client";
+import { tabAccount } from "@/lib/auth/tab-account";
 import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import { PROFILE_AVATAR_CHANGED_EVENT } from "@/lib/profile/avatar-client";
 import type { ProfileNameChangedDetail } from "@/lib/profile/types";
@@ -93,10 +94,17 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 
 	useEffect(() => {
 		let cancelled = false;
-		const sessionToken = getClientSessionKey();
+		// The account the lists are asked for. The first answer may name it only now, and correct the session key with
+		// it, so the key says nothing about whose list this is; an account this tab took since then does.
+		const askedAs = tabAccount();
+		const isCurrent = () => !cancelled && (askedAs === null || askedAs === tabAccount());
+		const cancel = () => {
+			cancelled = true;
+		};
+		window.addEventListener(AUTH_SESSION_CHANGED_EVENT, cancel);
 
 		function show(items: MailboxOption[]) {
-			if (cancelled || sessionToken !== getClientSessionKey()) return;
+			if (!isCurrent()) return;
 			setMailboxes(items);
 			setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
 			publishStartupStats({ mailboxes: items.length });
@@ -116,7 +124,7 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 			if (primary) localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, primary.id);
 		}
 		const loaded = () => {
-			if (!cancelled && sessionToken === getClientSessionKey()) setIsLoading(false);
+			if (isCurrent()) setIsLoading(false);
 		};
 		// A refresh that failed leaves the local copy's mailboxes, and with them the rows of their lists, on screen.
 		const ask = (showsLocalCopy = false) =>
@@ -142,7 +150,8 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 		}
 
 		return () => {
-			cancelled = true;
+			cancel();
+			window.removeEventListener(AUTH_SESSION_CHANGED_EVENT, cancel);
 		};
 	}, []);
 

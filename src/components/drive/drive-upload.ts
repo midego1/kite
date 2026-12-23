@@ -181,7 +181,8 @@ export async function uploadDriveFile(
 		const finish = await authFetch(uploadPath(id, "/complete"), { method: "POST", signal, waitForAccount: true });
 		if (!finish.ok) throw new Error(await driveError(finish, "Could not finish the upload"));
 	} catch (error) {
-		if (signal.aborted) await authFetch(uploadPath(id), { method: "DELETE" }).catch(() => undefined);
+		// Gives the reserved space back; with another account signed in now, once this tab's own is back.
+		if (signal.aborted) void authFetch(uploadPath(id), { method: "DELETE", waitForAccount: true }).catch(() => {});
 		throw signal.aborted ? new UploadCancelled() : error;
 	}
 }

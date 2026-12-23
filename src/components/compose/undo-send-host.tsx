@@ -2,10 +2,10 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
-import { authFetch } from "@/lib/auth/client";
 import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import { useCompose } from "./compose-context";
 import { UndoSendBar } from "./undo-send-bar";
+import { requestUndoSend } from "./undo-send-client";
 import type { PendingUndoSend } from "./undo-send-types";
 import { UNDO_SAFETY_MARGIN_MS } from "./undo-send-utils";
 import { useT } from "@/lib/i18n/use-t";
@@ -23,7 +23,7 @@ let endWork: (() => void) | null = null;
 
 function setPending(next: PendingUndoSend[]) {
 	pending = next;
-	if (next.length > 0) endWork ??= beginUnfinishedWork();
+	if (next.length > 0) endWork ??= beginUnfinishedWork(true);
 	else {
 		endWork?.();
 		endWork = null;
@@ -56,6 +56,8 @@ export function useUndoHandoff(held: PendingUndoSend | null) {
 	useEffect(() => {
 		latest.current = held;
 	});
+	const offered = held !== null;
+	useEffect(() => (offered ? beginUnfinishedWork(true) : undefined), [offered]);
 	useEffect(
 		() => () => {
 			const last = latest.current;
@@ -82,27 +84,17 @@ export function UndoSendHost() {
 	async function undo(target: PendingUndoSend) {
 		if (undoing.has(target.messageId)) return;
 		undoing.add(target.messageId);
-		try {
-			const res = await authFetch("/api/send/undo", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ messageId: target.messageId }),
-			});
-			const data = (await res.json()) as { draftId?: string; error?: string };
-			if (!res.ok || !data.draftId) {
-				if (res.status === 404 || res.status === 409) clear(target);
-				toast.error(data.error ?? t("Could not undo send"));
-				return;
-			}
-			clear(target);
-			openDraftComposer(data.draftId);
-			toast.success(t("Sending undone"));
-			window.dispatchEvent(new Event("kite:messages-changed"));
-		} catch {
-			toast.error(t("Could not undo send"));
-		} finally {
-			undoing.delete(target.messageId);
+		const outcome = await requestUndoSend(target);
+		undoing.delete(target.messageId);
+		if (!("draftId" in outcome)) {
+			if (outcome.gone) clear(target);
+			if (outcome.error) toast.error(outcome.error);
+			return;
 		}
+		clear(target);
+		openDraftComposer(outcome.draftId);
+		toast.success(t("Sending undone"));
+		window.dispatchEvent(new Event("kite:messages-changed"));
 	}
 
 	return held.map((item) => (

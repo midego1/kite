@@ -2640,7 +2640,8 @@ const SHOTS: Shot[] = [
 			await page.goto("/inbox");
 			await page.getByRole("button", { name: "Compose new email", exact: true }).click();
 			await page.locator("[data-compose-sheet]").getByPlaceholder("Subject").fill("Agenda for Thursday");
-			// What this tab hears when another one signs in with a second account.
+			// What this tab hears when another one signs in with a second account. The server knows of none, so it is not asked.
+			await page.route("**/api/auth/me*", (route) => route.abort());
 			await page.evaluate(() => {
 				localStorage.setItem("kite-session-user", "usr_another");
 				window.dispatchEvent(new StorageEvent("storage", { key: "kite-session-user" }));

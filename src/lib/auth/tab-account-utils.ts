@@ -24,3 +24,22 @@ export function landingPathForOtherAccount(pathname: string): string {
 	if (section === "folders" || section === "compose" || !isAppPath(`/${section}`)) return "/inbox";
 	return section === "settings" && page ? `/settings/${page}` : `/${section}`;
 }
+
+/** Every text and number in a request body (JSON or a form), trimmed: what a write that succeeded has saved. */
+export function savedTexts(body: BodyInit | null | undefined): Set<string> {
+	const texts = new Set<string>();
+	const add = (value: unknown) => {
+		if (typeof value === "string" || typeof value === "number") texts.add(String(value).trim());
+	};
+	if (body instanceof FormData) for (const value of body.values()) add(value);
+	if (typeof body !== "string") return texts;
+	try {
+		JSON.parse(body, (_key, value: unknown) => {
+			add(value);
+			return value;
+		});
+	} catch {
+		// Not JSON: nothing in it is known to be a field's text.
+	}
+	return texts;
+}

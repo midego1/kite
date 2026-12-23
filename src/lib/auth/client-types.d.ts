@@ -23,4 +23,6 @@ export type AuthSessionResponse = {
 
 export type AuthSessionChangedDetail = {
 	authenticated: boolean;
+	/** The page only showed what this browser kept of another account: everything on it is drawn anew. */
+	startOver?: boolean;
 };

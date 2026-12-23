@@ -76,6 +76,7 @@ const {
 	clearMessageClientState,
 	localAuthMe,
 	fetchAuthMe,
+	updateShortcutsEnabled,
 	fetchMailboxOptions,
 	isFailedMailboxList,
 	clearMailboxClientState,
@@ -93,6 +94,7 @@ const {
 			"src/hooks/utils.ts",
 		],
 		["localAuthMe, fetchAuthMe", "src/lib/auth/me-client.ts"],
+		["updateShortcutsEnabled", "src/components/shortcuts/use-shortcuts-enabled-utils.ts"],
 		["fetchMailboxOptions, isFailedMailboxList, clearMailboxClientState", "src/components/mailbox-provider-utils.ts"],
 		["START_GLOBAL", "src/lib/start/start-request-utils.ts"],
 		["forgetStartRequest", "src/lib/start/start-request.ts"],
@@ -744,7 +746,9 @@ test("the session starts from the copy only for its own user; the server's answe
 	stored.set(LOCAL_COPY_SETTING_KEY, "user_a");
 
 	startPage();
-	assert.deepEqual(await localAuthMe(), session);
+	const { fromLocalCopy, ...started } = await localAuthMe();
+	assert.deepEqual(started, { ...session, user: { ...session.user, keyboardShortcutsEnabled: undefined } });
+	assert.equal(fromLocalCopy, true);
 	assert.equal(startedFromLocalCopy(), true);
 
 	// The server knows no session any more: the copy goes.
@@ -753,6 +757,85 @@ test("the session starts from the copy only for its own user; the server's answe
 	assert.equal(await fetchAuthMe(), null);
 	await localCopySettled();
 	assert.equal(await rows(), null);
+});
+
+/** The shortcuts setting a page would start with from the copy right now. */
+async function startingKeys() {
+	forgetLocalAnswers();
+	startPage();
+	return (await localAuthMe()).user.keyboardShortcutsEnabled;
+}
+
+const keysSession = (enabled) => ({ user: { id: "user_a", keyboardShortcutsEnabled: enabled } });
+const SHORTCUTS = "/api/settings/shortcuts";
+
+test("a saved shortcuts setting is what the next start from the copy has, also when the page closes at once", async () => {
+	await freshBrowser();
+	answers.set(SESSION, keysSession(true));
+	await fetchAuthMe();
+	await localCopySettled();
+	assert.equal(await startingKeys(), true);
+
+	// While the request is out nobody knows what the server saved: off, whatever was chosen.
+	for (const next of [false, true]) {
+		let answer;
+		globalThis.fetch = () => new Promise((resolve) => (answer = resolve));
+		const saving = updateShortcutsEnabled(next);
+		assert.equal(await startingKeys(), false);
+		answer(Response.json({ enabled: next }));
+		await saving;
+		// Nothing else ran: the session row in IndexedDB still says on.
+		assert.equal((await rows())[0].body.user.keyboardShortcutsEnabled, true);
+		assert.equal(await startingKeys(), next);
+	}
+
+	// A save that failed may have reached the server.
+	globalThis.fetch = async () => Response.json({ error: "no" }, { status: 500 });
+	await assert.rejects(updateShortcutsEnabled(true));
+	assert.equal(await startingKeys(), false);
+});
+
+test("a shortcuts save that ends after an account switch is not kept as the next user's", async () => {
+	await freshBrowser();
+	let answer;
+	globalThis.fetch = () => new Promise((resolve) => (answer = resolve));
+	const saving = updateShortcutsEnabled(true);
+	stored.set(SESSION_KEY, "user_b");
+	stored.set(LOCAL_COPY_SETTING_KEY, "user_b");
+	answer(Response.json({ enabled: true }));
+	await saving;
+	assert.equal(JSON.parse(stored.get("kite-local-mail-shortcuts")).user, "user_a");
+});
+
+test("a session answer from before the save changes nothing; a later one is followed", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+	await freshBrowser();
+	answers.set(SHORTCUTS, { enabled: false });
+	await updateShortcutsEnabled(false);
+	answers.set(SESSION, keysSession(true));
+	await fetchAuthMe();
+	await localCopySettled();
+	assert.equal(await startingKeys(), false);
+
+	// Turned on again on another device, and the server says so a while later.
+	t.mock.timers.setTime(1_800_000_061_000);
+	await fetchAuthMe();
+	assert.equal(await startingKeys(), true);
+});
+
+test("without the copy a saved shortcuts setting keeps nothing, and a wipe removes what was kept", async () => {
+	await freshBrowser({ on: false });
+	answers.set(SHORTCUTS, { enabled: false });
+	await updateShortcutsEnabled(false);
+	assert.deepEqual([...stored.keys()], [SESSION_KEY]);
+
+	await freshBrowser();
+	answers.set(SHORTCUTS, { enabled: false });
+	await updateShortcutsEnabled(false);
+	assert.equal(stored.has("kite-local-mail-shortcuts"), true);
+	setLocalCopy(false);
+	assert.equal(stored.has("kite-local-mail-shortcuts"), false);
+	await localCopySettled();
 });
 
 test("a session of another user than this browser believes is signed in ends the copy", async () => {

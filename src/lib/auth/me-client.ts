@@ -9,6 +9,7 @@ import {
 	takeLocalAnswer,
 	wipeLocalCopy,
 } from "@/lib/local-copy/local-copy";
+import { followShortcuts, startingShortcuts } from "@/lib/local-copy/kept-shortcuts";
 import { START_SESSION_URL } from "@/lib/start/start-request-utils";
 import type { AuthMeResponse } from "./me-client-types";
 import { AUTH_ME_TIMEOUT_MS } from "./me-client-utils";
@@ -66,6 +67,7 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 		if (session.user.id === believed) {
 			confirmLocalCopyUser(believed);
 			saveLocalAnswer(START_SESSION_URL, session, believed);
+			followShortcuts(believed, session.user.keyboardShortcutsEnabled);
 		} else void endLocalCopyOf(believed);
 		return session;
 	} finally {
@@ -75,7 +77,8 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 
 /**
  * The session as the local copy holds it (local-copy.ts), for a page that starts from the copy; a plain null without
- * one. It is the signed-in user's own or nothing, and the caller asks the server right after showing it.
+ * one. It is the signed-in user's own or nothing, and the caller asks the server right after showing it. It says that
+ * it is the copy's (`fromLocalCopy`), and names the shortcuts setting as last saved in this browser.
  */
 export function localAuthMe(): Promise<AuthMeResponse | null> | null {
 	const local = takeLocalAnswer<AuthMeResponse>(START_SESSION_URL);
@@ -83,6 +86,8 @@ export function localAuthMe(): Promise<AuthMeResponse | null> | null {
 	return local.then((session) => {
 		if (!session?.user?.id || session.user.id !== getClientSessionKey()) return null;
 		markBootPhase("auth-answered");
-		return session;
+		const { user } = session;
+		const keyboardShortcutsEnabled = startingShortcuts(user.id, user.keyboardShortcutsEnabled);
+		return { ...session, user: { ...user, keyboardShortcutsEnabled }, fromLocalCopy: true };
 	});
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { ShortcutDefinition } from "./types";
 import {
 	createSequenceTracker,
@@ -97,11 +97,13 @@ function finishesAnotherSequence(
 export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysOptions = { enabled: true }) {
 	const shortcutsRef = useRef<ShortcutDefinition[]>(shortcuts);
 
-	useEffect(() => {
+	// Layout effects: the keys work from the moment what they act on is on screen. A passive effect may run after the
+	// browser has painted the messages, and a key pressed in between would be lost.
+	useLayoutEffect(() => {
 		shortcutsRef.current = shortcuts;
 	}, [shortcuts]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (options.enabled === false) return;
 		listening.add(shortcutsRef);
 

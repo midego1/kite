@@ -266,6 +266,79 @@ test.describe("with mail kept in this browser", () => {
 		expect(errors).toEqual([]);
 	});
 
+	test("the keys work on the copied list until a session check fails, and a saved setting holds at the next start", async ({
+		page,
+	}) => {
+		test.setTimeout(150_000);
+		const isApi = (url: URL) => url.pathname.startsWith("/api/");
+		await signInFirst(page);
+		await turnOn(page);
+		await page.goto("/inbox");
+		await expect(row(page, kept)).toBeVisible({ timeout: 30_000 });
+		await copyHolds(page, kept);
+		await page.goto("about:blank");
+
+		/** Opens the inbox with every request held, so all it shows and knows is the copy's. */
+		const startHeld = async (session: "fails" | "answers") => {
+			let release = () => {};
+			const gate = new Promise<void>((resolve) => (release = resolve));
+			await page.route(isApi, async (route) => {
+				await gate;
+				const { pathname } = new URL(route.request().url());
+				if (session === "fails" && pathname === "/api/start") await route.fulfill({ json: { parts: [] } });
+				else if (session === "fails" && pathname === "/api/auth/me") await route.fulfill({ status: 503, body: "{}" });
+				else await route.continue().catch(() => {});
+			});
+			await page.goto("/inbox");
+			await expect(page.getByRole("button", { name: "Compose new email", exact: true })).toBeVisible({
+				timeout: 30_000,
+			});
+			await waitForStartupScreen(page);
+			return release;
+		};
+
+		// Keys on in the copy: they work before any answer, and no longer once the check behind it has failed.
+		const fail = await startHeld("fails");
+		await expect(row(page, kept)).toBeVisible();
+		await page.keyboard.press("j");
+		await expect(page.locator("[data-message-row] a:focus")).toHaveCount(1);
+		await page.keyboard.press("?");
+		await expect(page.getByRole("dialog")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		const failed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/me");
+		fail();
+		expect((await failed).status()).toBe(503);
+		await page.waitForTimeout(500);
+		await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+		await page.keyboard.press("j");
+		await page.waitForTimeout(500);
+		await expect(page.locator("[data-message-row] a:focus")).toHaveCount(0);
+		await page.unrouteAll({ behavior: "ignoreErrors" });
+
+		// Turned off in Settings, and the page closes before any later session answer could reach the copy.
+		await page.goto("/settings/inbox");
+		const toggle = page.getByRole("switch", { name: "Enable keyboard shortcuts" });
+		await expect(toggle).toBeChecked();
+		await page.route("**/api/auth/me", () => undefined);
+		const saved = page.waitForResponse((response) => response.url().endsWith("/api/settings/shortcuts"));
+		await toggle.click();
+		expect((await saved).ok()).toBe(true);
+		await page.goto("about:blank");
+		await page.unrouteAll({ behavior: "ignoreErrors" });
+		const answer = await startHeld("answers");
+		// The session row still says on. (The list may be gone: a change to mail drops it on pages that show none.)
+		const session = ((await copyRows(page)) ?? []).find((item) => item.url === "/api/auth/me");
+		expect(JSON.stringify(session?.body)).toContain('"keyboardShortcutsEnabled":true');
+		await page.keyboard.press("?");
+		await page.waitForTimeout(500);
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		answer();
+		await page.unrouteAll({ behavior: "ignoreErrors" });
+		const restored = await first.api!.patch("/api/settings/shortcuts", { data: { enabled: true } });
+		expect(restored.ok()).toBe(true);
+	});
+
 	test("a start-up answer that waited while another tab switched the account is not kept or shown as the other user's", async ({
 		page,
 		context,

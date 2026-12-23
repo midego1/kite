@@ -1,8 +1,24 @@
 import { BUILD_TIME, BUILD_VERSION_LABEL } from "@/lib/build-version";
 import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
+import { hasAccountMoved, tabAccount } from "@/lib/auth/tab-account";
+import type { ConversationChange, ForgetChange, KeptConversation, KeptMessagePatch } from "./conversation-copy-types";
 import {
+	changesConversations,
+	forgottenFrom,
+	forgottenText,
+	goneFromLists,
+	listsNotIn,
+	isUsableConversation,
+	nextConversationRecords,
+	parsedConversation,
+	rowMessageIds,
+	withLaterChanges,
+} from "./conversation-copy-utils";
+import {
+	LOCAL_COPY_CONVERSATIONS,
 	LOCAL_COPY_DB,
 	LOCAL_COPY_DB_VERSION,
+	LOCAL_COPY_FORGOTTEN_KEY,
 	LOCAL_COPY_GLOBAL,
 	LOCAL_COPY_HAND_OUT_MS,
 	LOCAL_COPY_KEPT_KEY,
@@ -12,6 +28,8 @@ import {
 	LOCAL_COPY_STORE,
 	LOCAL_COPY_WAIT_MS,
 	LOCAL_COPY_WIPING,
+	changesAnswers,
+	localCopyKey,
 	localCopyKind,
 	nextLocalCopyRecords,
 	type LocalCopyChange,
@@ -39,6 +57,13 @@ const WRITE_DELAY_MS = 400;
  * answer has come: a reload in between still starts from the copy (one change behind, which the server corrects).
  */
 const DROP_DELAY_MS = 3_000;
+
+/**
+ * What `kite:messages-changed` says of a change: a realtime notice, messages only marked read, or the messages
+ * whose kept conversations may no longer be true (none for a change that touches no received or sent mail). Without
+ * any of them every kept conversation goes.
+ */
+type MessagesChangedDetail = { realtime?: boolean; readIds?: string[]; changedIds?: string[] };
 
 type LocalWindow = Window & { [LOCAL_COPY_GLOBAL]?: LocalCopyHandle | null };
 
@@ -226,6 +251,7 @@ function openDatabase(): Promise<IDBDatabase | null> {
 				const db = open.result;
 				for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name);
 				db.createObjectStore(LOCAL_COPY_STORE, { keyPath: "key" });
+				db.createObjectStore(LOCAL_COPY_CONVERSATIONS, { keyPath: "key" });
 			};
 			open.onblocked = () => resolve(null);
 			open.onerror = (event) => {
@@ -276,11 +302,66 @@ function isWiping(): boolean {
 	return readItem(LOCAL_COPY_KEPT_KEY) === LOCAL_COPY_WIPING;
 }
 
+/** The removals noted for `user` and perhaps not made yet, by this tab, another one or one that closed. */
+function forgotten(user: string): (LocalCopyChange & ForgetChange)[] {
+	return forgottenFrom(readItem(LOCAL_COPY_FORGOTTEN_KEY), user);
+}
+
+function noteForgotten(entries: readonly (LocalCopyChange & ForgetChange)[]): void {
+	const text = forgottenText(entries);
+	if (text === null) return removeItem(LOCAL_COPY_FORGOTTEN_KEY);
+	try {
+		localStorage.setItem(LOCAL_COPY_FORGOTTEN_KEY, text);
+	} catch {
+		// Without room for the note the removal itself still runs.
+	}
+}
+
+/**
+ * Lists this tab dropped, in its memory only: on a slow connection a list is dropped before the server's next one
+ * arrives, which is still compared with what the list had.
+ */
+let droppedLists: unknown[] = [];
+
+/** Replaces the kept answers with what they are after `batch`; a message that left its list takes its conversation along. */
+function writeAnswers(transaction: IDBTransaction, batch: LocalCopyChange[], user: string): void {
+	const store = transaction.objectStore(LOCAL_COPY_STORE);
+	const all = store.getAll();
+	all.onsuccess = () => {
+		const rows = nextLocalCopyRecords(all.result as unknown[], batch, user, LOCAL_COPY_BUILD, Date.now());
+		store.clear();
+		for (const row of rows) store.put(row);
+		const before = [...droppedLists, ...(all.result as unknown[])];
+		droppedLists = listsNotIn(before, rows, user, LOCAL_COPY_BUILD, Date.now());
+		const gone = goneFromLists(before, batch, user, LOCAL_COPY_BUILD, Date.now());
+		if (gone.length > 0) writeConversations(transaction, gone, user);
+	};
+}
+
+/** The same for the kept conversations, which are larger: only the ones that changed are written. */
+function writeConversations(transaction: IDBTransaction, batch: LocalCopyChange[], user: string): void {
+	const store = transaction.objectStore(LOCAL_COPY_CONVERSATIONS);
+	const all = store.getAll();
+	all.onsuccess = () => {
+		const stored = all.result as { key: string }[];
+		const rows = nextConversationRecords(stored, batch, user, LOCAL_COPY_BUILD, Date.now());
+		const kept = new Set<unknown>(rows);
+		const keys = new Set(rows.map((row) => row.key));
+		for (const { key } of stored) if (!keys.has(key)) store.delete(key);
+		for (const row of stored) kept.delete(row);
+		for (const row of rows) if (kept.has(row)) store.put(row);
+	};
+}
+
 /** Applies `batch` in one transaction; false when the copy could not be written (it is then wiped). */
-async function applyChanges(batch: LocalCopyChange[]): Promise<boolean> {
+async function applyChanges(asked: LocalCopyChange[]): Promise<boolean> {
 	const owner = copyWriter();
+	if (!owner) return true;
+	const removals = forgotten(owner);
+	// The removals last, so that an answer another tab was slow to write never brings back what one of them ended.
+	const batch = [...asked, ...removals];
 	// A change for anyone else was asked for before another tab changed the account: it is never written.
-	if (!owner || !batch.some((next) => next.user === owner)) return true;
+	if (!batch.some((next) => next.user === owner)) return true;
 	// A tab that closed mid-wipe left rows behind: they go first, so this write never makes them readable again.
 	if (isWiping()) await deleteDatabase();
 	if (isWiping()) return true;
@@ -300,16 +381,17 @@ async function applyChanges(batch: LocalCopyChange[]): Promise<boolean> {
 			return;
 		}
 		try {
-			const transaction = db.transaction(LOCAL_COPY_STORE, "readwrite");
-			const store = transaction.objectStore(LOCAL_COPY_STORE);
-			const all = store.getAll();
-			all.onsuccess = () => {
-				const rows = nextLocalCopyRecords(all.result as unknown[], batch, user, LOCAL_COPY_BUILD, Date.now());
-				store.clear();
-				for (const row of rows) store.put(row);
-			};
+			const answers = batch.some(changesAnswers);
+			const stores = answers ? [LOCAL_COPY_STORE, LOCAL_COPY_CONVERSATIONS] : [LOCAL_COPY_CONVERSATIONS];
+			const transaction = db.transaction(stores, "readwrite");
+			if (answers) writeAnswers(transaction, batch, user);
+			if (batch.some(changesConversations)) writeConversations(transaction, batch, user);
 			transaction.oncomplete = () => {
 				db.close();
+				// Made now. The latest stay noted for a moment: another tab may still hold an answer from before them.
+				const made = new Set(removals.map(({ at }) => at));
+				if (made.size > 0)
+					noteForgotten(forgotten(user).filter(({ at }) => !made.has(at) || Date.now() - at < LATER_CHANGES_MS));
 				resolve(true);
 			};
 			const failed = (event: Event) => {
@@ -330,7 +412,10 @@ function flush(): void {
 	writeTimer = null;
 	const batch = changes;
 	changes = [];
-	if (batch.length === 0) return;
+	if (batch.length > 0) write(batch);
+}
+
+function write(batch: LocalCopyChange[]): void {
 	queue = queue
 		.then(() => applyChanges(batch))
 		// A copy that cannot be written (no room, a newer version, a damaged store) is removed, never left half written.
@@ -340,9 +425,9 @@ function flush(): void {
 
 type ChangeKind = LocalCopyChange extends infer C ? (C extends unknown ? Omit<C, "user" | "at"> : never) : never;
 
-function change(next: ChangeKind, user: string | null, delayMs = WRITE_DELAY_MS): void {
+function change(next: ChangeKind, user: string | null, delayMs = WRITE_DELAY_MS, askedAt = Date.now()): void {
 	if (typeof indexedDB === "undefined" || !user || copyWriter() !== user) return;
-	changes.push({ ...next, user, at: Date.now() });
+	changes.push({ ...next, user, at: askedAt });
 	// The earliest deadline asked for wins: an answer that arrives while a drop waits writes both.
 	const at = Date.now() + delayMs;
 	if (writeTimer !== null && writeAt <= at) return;
@@ -377,6 +462,116 @@ export function rewriteLocalAnswers(
 	change({ type: "rewrite", kind, rewrite }, user);
 }
 
+// ---- Conversations: written when the reader's answer arrives, read when a message is opened.
+
+/** An answer asked for longer ago than this has arrived or never will. */
+const LATER_CHANGES_MS = 60_000;
+/** What this tab did to messages lately: applied to an answer, or a kept conversation, from before it. */
+let laterChanges: ({ at: number } & ConversationChange)[] = [];
+
+function changeKeptMessages(next: Exclude<ConversationChange, { type: "keep" }>): void {
+	const user = copyWriter();
+	if (!user || next.messageIds?.length === 0) return;
+	const at = Date.now();
+	laterChanges = laterChanges.filter((change) => at - change.at < LATER_CHANGES_MS);
+	laterChanges.push({ ...next, at });
+	if (next.type === "patch") {
+		// As late as a drop, which it must not hurry; until then `laterChanges` holds in this tab.
+		change(next, user, DROP_DELAY_MS);
+		return;
+	}
+	if (typeof indexedDB === "undefined") return;
+	// Never waits: mail that was deleted or reported must not stay on this computer because the tab closed.
+	// Asked for before the request and again after its answer: one note, the later one.
+	const same = String(next.messageIds);
+	const others = forgotten(user).filter(({ messageIds }) => String(messageIds) !== same);
+	const removal = { ...next, user, at };
+	noteForgotten([...others, removal]);
+	// Handed on as well, for a browser without room for the note; also to an answer that still waits to be written.
+	if (changes.length > 0) changes.push(removal);
+	if (readItem(LOCAL_COPY_KEPT_KEY) !== null) write([removal]);
+}
+
+/**
+ * Keeps the conversation the server answered for an opened message. `user` is `answerCopyUser`'s word on whose it is
+ * and `askedAt` when it was asked for: what this tab did to its messages since then holds.
+ */
+export function keepConversation(
+	messageId: string,
+	conversation: KeptConversation,
+	user: string | null,
+	askedAt: number,
+): void {
+	const current = user && withLaterChanges(conversation, askedAt, laterChanges);
+	if (current) change({ type: "keep", messageId, conversation: current }, user, WRITE_DELAY_MS, askedAt);
+}
+
+/** Removes every kept conversation holding one of these messages, or all of them: something else may be true now. */
+export function forgetConversations(messageIds: readonly string[] | null): void {
+	changeKeptMessages({ type: "forget", messageIds });
+}
+
+/** Statuses of mail that is never kept. */
+const PUT_ASIDE = new Set(["spam", "trash", "screening"]);
+
+/**
+ * A list the server just answered: what it shows in Spam, Trash or the Screener goes from the kept conversations, in
+ * the write that keeps the list. Not noted as a removal made here is: the next such list says it again.
+ */
+export function forgetPutAside(rows: readonly { id: string; status: string; screenerPending?: boolean }[]): void {
+	const aside = rows.filter((row) => PUT_ASIDE.has(row.status) || row.screenerPending);
+	if (aside.length > 0) change({ type: "forget", messageIds: aside.flatMap(rowMessageIds) }, copyWriter());
+}
+
+/** Mirrors a read mark, a star or a snooze into the kept conversations. */
+export function patchKeptMessages(messageIds: readonly string[], patch: KeptMessagePatch): void {
+	changeKeptMessages({ type: "patch", messageIds, patch });
+}
+
+/** Whose kept conversations this tab may show: the copy's owner, while that is the account the tab shows. */
+function copyReader(): string | null {
+	const user = copyWriter();
+	return user && user === tabAccount() && !hasAccountMoved() && readItem(LOCAL_COPY_KEPT_KEY) === "1" ? user : null;
+}
+
+function readConversation(key: string): Promise<unknown> {
+	return openDatabase().then(
+		(db) =>
+			new Promise((resolve) => {
+				if (!db) return resolve(null);
+				const done = (row: unknown) => {
+					db.close();
+					resolve(row);
+				};
+				try {
+					const get = db.transaction(LOCAL_COPY_CONVERSATIONS).objectStore(LOCAL_COPY_CONVERSATIONS).get(key);
+					get.onsuccess = () => done(get.result);
+					get.onerror = (event) => {
+						event.preventDefault();
+						done(null);
+					};
+				} catch {
+					done(null);
+				}
+			}),
+	);
+}
+
+/**
+ * The kept conversation of a message being opened, or null; a plain null (no promise, IndexedDB untouched) while the
+ * copy is off or holds nothing. The caller has asked the server too and never waits for this.
+ */
+export function readKeptConversation(messageId: string): Promise<KeptConversation | null> | null {
+	const user = copyReader();
+	if (!user || typeof indexedDB === "undefined") return null;
+	return readConversation(localCopyKey(user, messageId)).then((row) => {
+		// Again now: the account, the setting or the copy itself may have gone while the row was read.
+		if (copyReader() !== user || !isUsableConversation(row, user, LOCAL_COPY_BUILD, Date.now())) return null;
+		const conversation = parsedConversation(row.body);
+		return conversation && withLaterChanges(conversation, row.at, [...laterChanges, ...forgotten(user)]);
+	});
+}
+
 /**
  * Removes the copy: the setting was turned off, the user signed out, the account changed or the session ended.
  * A browser that never kept anything does not touch IndexedDB. `keepShortcuts` leaves the kept shortcuts setting
@@ -386,10 +581,13 @@ export function wipeLocalCopy(always = false, keepShortcuts = false): Promise<vo
 	forgetLocalAnswers();
 	sessionFromCopy = false;
 	changes = [];
+	laterChanges = [];
+	droppedLists = [];
 	if (writeTimer !== null) clearTimeout(writeTimer);
 	writeTimer = null;
 	if (typeof window === "undefined") return Promise.resolve();
 	if (!keepShortcuts) removeItem(LOCAL_COPY_SHORTCUTS_KEY);
+	removeItem(LOCAL_COPY_FORGOTTEN_KEY);
 	if (typeof indexedDB === "undefined") return Promise.resolve();
 	if (!always && readItem(LOCAL_COPY_KEPT_KEY) === null && readItem(LOCAL_COPY_SETTING_KEY) === null)
 		return Promise.resolve();
@@ -417,9 +615,16 @@ if (typeof window !== "undefined") {
 	// A realtime notice ends nothing: one comes each time the socket opens, often before the list was asked for, and
 	// whatever is drawn from the copy is asked for again at once, so the change it announces follows by itself.
 	window.addEventListener?.("kite:messages-changed", (event) => {
-		if (!(event as CustomEvent<{ realtime?: boolean }>).detail?.realtime) forgetLocalAnswers();
+		const detail = (event as CustomEvent<MessagesChangedDetail | null>).detail;
+		if (detail?.realtime) return;
+		forgetLocalAnswers();
+		// A change made here that does not say which messages it concerns may concern any of them.
+		if (!detail?.readIds) forgetConversations(detail?.changedIds ?? null);
 	});
 	// A wipe a navigation or a closed tab cut short is finished by the next page.
 	const kept = readItem(LOCAL_COPY_KEPT_KEY);
-	if (isWiping() || (kept !== null && !copyOwner())) void wipeLocalCopy();
+	const owner = copyOwner();
+	if (isWiping() || (kept !== null && !owner)) void wipeLocalCopy();
+	// So are the removals of a tab that closed before they were made.
+	else if (kept !== null && owner && forgotten(owner).length > 0) write([]);
 }

@@ -202,8 +202,12 @@ export async function runBulkMessageAction(messageIds: string[], action: string,
 
 	const data = mergeBulkResponses(responses);
 	if (completedIds.length > 0) {
-		if (action === "read" || action === "unread") markMessagesReadInCaches(completedIds, action === "read");
-		if (notify) window.dispatchEvent(new Event("kite:messages-changed"));
+		const marksRead = action === "read" || action === "unread";
+		if (marksRead) markMessagesReadInCaches(completedIds, action === "read");
+		if (notify)
+			window.dispatchEvent(
+				new CustomEvent("kite:messages-changed", { detail: { changedIds: marksRead ? [] : completedIds } }),
+			);
 		offerUndoForMove(action, data);
 		announceMessagesLeftView(bulkActionLeftView(action, completedIds, data));
 		if (action === "phishing") announcePhishingReports(data);
@@ -261,7 +265,7 @@ export async function runDraftListAction(draftIds: string[], action: string) {
 		}
 		progress?.succeed(t("{count, plural, one {# draft deleted} other {# drafts deleted}}", { count: done }));
 	} finally {
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	}
 	return null;
 }
@@ -290,7 +294,7 @@ export async function deleteMessagesForever(
 			onProgress?.(done, messageIds.length, batch);
 		}
 	} finally {
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: messageIds } }));
 	}
 	return { deleted, skipped };
 }

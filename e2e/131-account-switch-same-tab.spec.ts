@@ -447,3 +447,131 @@ test("the mailbox tabs over the list are the new account's, whichever tab was ch
 	await expect(row(page, into.subject)).toBeVisible();
 	await nothingOfOldAccount(page);
 });
+
+/** The users whose conversations mail kept in this browser holds, or null while there is no such database. */
+function keptFor(page: Page): Promise<string[] | null> {
+	return page.evaluate(async () => {
+		const databases = await indexedDB.databases();
+		if (!databases.some(({ name }) => name === "kite-local-mail")) return null;
+		return new Promise<string[]>((resolve, reject) => {
+			const open = indexedDB.open("kite-local-mail");
+			open.onerror = () => reject(open.error);
+			open.onsuccess = () => {
+				const all = open.result.transaction("conversations").objectStore("conversations").getAllKeys();
+				all.onsuccess = () => {
+					open.result.close();
+					resolve(all.result.map((key) => String(key).split("\n")[0]!));
+				};
+			};
+		});
+	});
+}
+
+/** `from` with mail kept in this browser and one conversation in it; the address of that conversation. */
+async function keepOne(page: Page) {
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	// Signing in on the page leaves this key, which the copy belongs to; `openBoth` signs in without a page.
+	await page.evaluate((id) => localStorage.setItem("kite-session-user", id), from.account.id);
+	await page.goto("/settings/inbox");
+	const setting = page.getByRole("switch", { name: "Keep mail in this browser" });
+	await setting.click();
+	await expect(setting).toBeChecked();
+	await page.goto("/inbox");
+	await openMessage(page, from.subject);
+	await expect(wordsOfOld(page)).toBeVisible({ timeout: 30_000 });
+	await expect.poll(() => keptFor(page), { timeout: 20_000 }).toEqual([from.account.id]);
+	return new URL(page.url()).pathname;
+}
+
+const wordsOfOld = (page: Page) => page.locator("[data-reader-scroll]").getByText("Words of Leaving.");
+
+test("conversations kept in this browser go with the account, also when its answer comes after the switch", async ({
+	page,
+}) => {
+	const opened = await keepOne(page);
+	const words = wordsOfOld(page);
+
+	// Opened again it comes from the copy, while the server's answer (and those fetched ahead) waits.
+	let release = () => {};
+	let held = new Promise<void>((resolve) => (release = resolve));
+	const asked: (string | undefined)[] = [];
+	let late = 0;
+	await page.route(
+		(url) => /^\/api\/messages\/[^/]+\/thread$/.test(url.pathname),
+		async (route) => {
+			asked.push(sentAs(route));
+			const response = await route.fetch();
+			await held;
+			await route.fulfill({ response }).catch(() => {});
+			late += 1;
+		},
+	);
+	await page.goto(opened);
+	await expect(words).toBeVisible({ timeout: 30_000 });
+	expect(late).toBe(0);
+	await chooseOther(page);
+	await showsOnlyNewAccount(page);
+	await expect.poll(() => keptFor(page)).toBeNull();
+	release();
+	await expect.poll(() => late).toBe(asked.length);
+	// Longer than the copy waits before it writes (three seconds at most).
+	await page.waitForTimeout(3_500);
+	expect(await keptFor(page)).toBeNull();
+	await showsOnlyNewAccount(page);
+	expect(new Set(asked)).toEqual(new Set([from.account.id]));
+
+	// By its address the new account is shown nothing of it, before the server answers nor after.
+	held = new Promise<void>((resolve) => (release = resolve));
+	asked.length = 0;
+	await page.goto(opened);
+	await expect.poll(() => asked, { timeout: 30_000 }).toContain(into.account.id);
+	await page.waitForTimeout(500);
+	await nothingOfOldAccount(page);
+	release();
+	await expect(page.getByText("Not found")).toBeVisible();
+	await nothingOfOldAccount(page);
+	expect(await keptFor(page)).toBeNull();
+
+	// Back in the first account the copy starts empty: its own mail waits for the server, and is then kept again.
+	await page.goto("/inbox");
+	await expect(row(page, into.subject)).toBeVisible({ timeout: 30_000 });
+	await chooseOther(page, from.account.address);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	held = new Promise<void>((resolve) => (release = resolve));
+	asked.length = 0;
+	await openMessage(page, from.subject);
+	await expect.poll(() => asked.length).toBeGreaterThan(0);
+	await page.waitForTimeout(500);
+	await expect(words).toHaveCount(0);
+	release();
+	await expect(words).toBeVisible({ timeout: 30_000 });
+	await expect.poll(() => keptFor(page), { timeout: 20_000 }).toEqual([from.account.id]);
+
+	// Signing out takes it along too, although the other account is still signed in here.
+	await accountMenu(page).click();
+	await page.getByRole("button", { name: "Sign out" }).click();
+	await expect.poll(() => keptFor(page), { timeout: 30_000 }).toBeNull();
+	await expect(words).toHaveCount(0);
+	await page.waitForTimeout(3_500);
+	expect(await keptFor(page)).toBeNull();
+	await nothingOfOldAccount(page);
+});
+
+test("a kept conversation gives way when the server says that another account is signed in", async ({ page }) => {
+	const opened = await keepOne(page);
+	// Another tab changed the cookie and closed before it could say so here.
+	await page.goto("about:blank");
+	await okJson(
+		await page.request.post("/api/auth/login", {
+			headers: { Origin: BASE_URL },
+			data: { email: into.account.address, password: AUTO_READ_ACCOUNT_PASSWORD },
+		}),
+	);
+	await page.goto(opened);
+	await showsOnlyNewAccount(page);
+	await expect.poll(() => keptFor(page)).toBeNull();
+	await page.waitForTimeout(3_500);
+	expect(await keptFor(page)).toBeNull();
+	await showsOnlyNewAccount(page);
+});

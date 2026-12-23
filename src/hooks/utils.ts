@@ -12,6 +12,7 @@ import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
 import {
 	answerCopyUser,
 	dropLocalAnswers,
+	forgetPutAside,
 	localCopyUser,
 	rewriteLocalAnswers,
 	saveLocalAnswer,
@@ -356,7 +357,10 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);
 				listCopyUsers.set(response, copyUser);
-				if (ok && Array.isArray(response.messages)) saveLocalAnswer(url, response, copyUser);
+				if (ok && Array.isArray(response.messages)) {
+					saveLocalAnswer(url, response, copyUser);
+					if (copyUser !== null) forgetPutAside(response.messages);
+				}
 			}
 			return response;
 		})

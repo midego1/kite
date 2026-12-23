@@ -2,6 +2,17 @@ import type { ShortcutDefinition } from "./types";
 
 const MODIFIER_KEYS = new Set(["shift", "control", "alt", "meta", "altgraph", "capslock", "os"]);
 
+export function isTypingInInput(target: EventTarget | null): boolean {
+	if (!target || !(target instanceof HTMLElement)) return false;
+	const tagName = target.tagName.toUpperCase();
+	const isInputOrTextarea = tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
+	const isContentEditable = target.isContentEditable || target.getAttribute("contenteditable") === "true";
+	// A Select trigger is a button with role="combobox" that types ahead through its options, as a native
+	// select does, so its keys belong to it.
+	const isCombobox = target.getAttribute("role") === "combobox";
+	return isInputOrTextarea || isContentEditable || isCombobox;
+}
+
 /**
  * Whether a key press is not for page shortcuts at all: a modifier on its own (Shift before `!`, for example), which
  * is not a step of a key sequence, or an Escape that a popup has already taken to close itself. Several shortcut

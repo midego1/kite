@@ -1,11 +1,12 @@
-import { localCopyUser } from "./local-copy";
+import { localCopyUser, wipeLocalCopy } from "./local-copy";
 import { LOCAL_COPY_SHORTCUTS_KEY } from "./local-copy-utils";
 
 /**
  * The local copy's word on the "Keyboard shortcuts" setting. The session in IndexedDB is written a moment after its
  * answer, so a page closed right after a save would leave the old value there; this one is written at once, to
  * localStorage, and wins over the session a page starts from. It exists only once the setting was saved in this
- * browser with the copy on, and goes with the copy (`wipeLocalCopy`).
+ * browser with the copy on, and goes with the copy (`wipeLocalCopy`). A browser that refuses to write it loses the
+ * copy instead.
  */
 
 /** Session answers this soon after a save may have been asked for before it: they do not change the kept value. */
@@ -27,7 +28,11 @@ function writeKept(kept: KeptShortcuts): void {
 	try {
 		localStorage.setItem(LOCAL_COPY_SHORTCUTS_KEY, JSON.stringify(kept));
 	} catch {
-		// Without storage there is no copy to start from either.
+		// Storage can refuse a write and still be read: an older value here, or the copied session, would then count
+		// at the next start until its session check answers. The whole copy goes, so that start asks the server.
+		// An "off" already kept stays: it turns nothing on, and it holds off a session another tab has already read
+		// from the copy, or one asked for before this save and copied after the wipe.
+		void wipeLocalCopy(false, readKept(kept.user)?.enabled === false);
 	}
 }
 

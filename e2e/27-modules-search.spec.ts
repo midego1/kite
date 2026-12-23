@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { confirmIdentity, uniqueToken } from "./support/helpers";
+import { confirmIdentity, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { restoreModules, setModuleState } from "./support/modules";
 import {
 	createEvent,
@@ -255,6 +255,8 @@ test("the dropdown is keyboard driven and gone with Calendar off", async ({ page
 		const word = uniqueToken("keyword");
 		id = await createEvent(api, `Keys ${word}`);
 		await page.goto("/inbox");
+		// The field can be filled under the startup screen, where Escape does nothing.
+		await waitForStartupScreen(page);
 		const field = page.getByRole("textbox", { name: /Search mail/ });
 		await field.fill(word);
 		await expect(page.getByRole("option", { name: new RegExp(`Keys ${word}`) })).toBeVisible();

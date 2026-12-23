@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // Dark mode adapts mail that brings its own colours, depending on the colours:
 //  - a background, or a text colour that stays unreadable on dark (grey #555, a #1F497D signature): rendered light
@@ -61,6 +61,8 @@ async function open(page: Page, theme: "dark" | "light", pane: "none" | "right" 
 	);
 	await page.goto(`/inbox/${id}`);
 	await expect(page.getByTitle("Message body")).toBeVisible();
+	// The message is drawn under the startup screen too, where keys do nothing.
+	await waitForStartupScreen(page);
 }
 
 function html(page: Page) {

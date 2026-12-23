@@ -7,6 +7,7 @@ import {
 	signInFromOwnAddress,
 	suppressMailboxTour,
 	uniqueToken,
+	waitForStartupScreen,
 } from "./support/helpers";
 import { chooseListAction, selectAllCheckbox } from "./support/list-header";
 
@@ -32,6 +33,8 @@ async function deliver(label: string) {
 
 test("the skip link is the first tab stop and moves focus to the main content", async ({ page }) => {
 	await page.goto("/inbox");
+	// Under the startup screen Enter does not press what it hides.
+	await waitForStartupScreen(page);
 	await expect(page.getByRole("list", { name: "Inbox" })).toBeVisible();
 	await page.keyboard.press("Tab");
 	const skip = page.getByRole("link", { name: "Skip to main content" });
@@ -44,6 +47,8 @@ test("the skip link is the first tab stop and moves focus to the main content", 
 test("a message row is reachable by keyboard and Enter opens the message", async ({ page }) => {
 	const { subject, message } = await deliver("Keyboard row");
 	await page.goto("/inbox");
+	// Under the startup screen Enter does not press what it hides.
+	await waitForStartupScreen(page);
 	const row = page.getByRole("list", { name: "Inbox" }).getByRole("listitem").filter({ hasText: subject });
 	await expect(row).toHaveCount(1);
 	await expect(row.getByRole("checkbox", { name: "Select message from Access Sender" })).toBeVisible();
@@ -355,6 +360,8 @@ async function openGlass(page: Page, path: string) {
 	await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
 	await page.goto(path);
 	await expect(page.locator("html")).toHaveAttribute("data-inbox", "glass");
+	// Under the startup screen Enter does not press what it hides.
+	await waitForStartupScreen(page);
 }
 
 /** The parts of the page Tab goes through, in order and each named once per visit. */

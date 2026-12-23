@@ -1,9 +1,31 @@
 import { AUTH_SESSION_CHANGED_EVENT, authFetch, getClientSessionKey } from "@/lib/auth/client";
-import { getCachedMessageDetail, rememberConversation, rememberMessageDetail } from "@/lib/messages/detail-cache";
+import {
+	getCachedConversation,
+	getCachedMessageDetail,
+	rememberConversation,
+	rememberMessageDetail,
+} from "@/lib/messages/detail-cache";
+import {
+	answerCopyUser,
+	forgetConversations,
+	keepConversation,
+	localCopyUser,
+	readKeptConversation,
+} from "@/lib/local-copy/local-copy";
+import { isMarkedNoStore, keptConversation, noLongerSettled } from "./reader-thread-copy-utils";
 import type { ReaderThreadResponse } from "./reader-thread-types";
 import { conversationOf, detailFromThread } from "./reader-thread-utils";
 
-type ReaderThreadResult = { ok: boolean; data: ReaderThreadResponse & { error?: string } };
+type ReaderThreadResult = {
+	ok: boolean;
+	/** The server says that there is no such message for this user: gone, or no longer theirs to read. */
+	refused: boolean;
+	data: ReaderThreadResponse & { error?: string };
+	/** Keeps the answer in the local copy, when there is one and the answer may be kept. */
+	keep: () => void;
+};
+
+const isRefusal = (status: number) => status === 403 || status === 404 || status === 410;
 
 /** How long a request started by the click waits for the reader that asked for it. */
 const WARM_FOR_MS = 10_000;
@@ -15,10 +37,51 @@ const warmed = new Map<string, { at: number; request: Promise<ReaderThreadResult
 const requestKey = (messageId: string) => `${getClientSessionKey()}:${messageId}`;
 
 function load(messageId: string): Promise<ReaderThreadResult> {
-	return authFetch(`/api/messages/${encodeURIComponent(messageId)}/thread?detail=1`).then(async (response) => ({
-		ok: response.ok,
-		data: (await response.json()) as ReaderThreadResult["data"],
-	}));
+	const askedFor = localCopyUser();
+	const askedAt = Date.now();
+	return authFetch(`/api/messages/${encodeURIComponent(messageId)}/thread?detail=1`).then(async (response) => {
+		const copyUser = answerCopyUser(askedFor, response);
+		const storable = response.ok && !isMarkedNoStore(response.headers.get("Cache-Control"));
+		const data = (await response.json()) as ReaderThreadResult["data"];
+		const refused = isRefusal(response.status);
+		if (refused) forgetConversations([messageId]);
+		const keep = () => {
+			if (copyUser === null) return;
+			const kept = storable ? keptConversation(messageId, data) : null;
+			if (kept) keepConversation(messageId, kept, copyUser, askedAt);
+			// Nor may the same conversation stay under another of its messages.
+			else forgetConversations([messageId, ...(data.messages ?? []).map(({ id }) => id)]);
+		};
+		return { ok: response.ok, refused, data, keep };
+	});
+}
+
+/** The conversation asked for again while its message is open: the reader has the rest. */
+export async function refetchConversation(messageId: string): Promise<Pick<ReaderThreadResult, "ok" | "data">> {
+	const response = await authFetch(`/api/messages/${messageId}/thread`);
+	if (isRefusal(response.status)) forgetConversations([messageId]);
+	const data = (await response.json()) as ReaderThreadResult["data"];
+	// A message that left the conversation, to Spam or for good, takes the kept copies holding it along.
+	if (response.ok) forgetConversations(noLongerSettled(getCachedConversation(messageId) ?? [], data));
+	return { ok: response.ok, data };
+}
+
+const keptReads = new Map<string, Promise<ReaderThreadResponse | null>>();
+
+/**
+ * The message's conversation from the local copy, for the reader to show while it asks the server; null when no copy
+ * can hold it. The reader and its conversation hook ask in the same render and share one read. Never put in the
+ * tab's own caches: only the server's answer goes there.
+ */
+export function keptReaderThread(messageId: string): Promise<ReaderThreadResponse | null> | null {
+	const key = requestKey(messageId);
+	const pending = keptReads.get(key);
+	if (pending) return pending;
+	const read = readKeptConversation(messageId) as Promise<ReaderThreadResponse | null> | null;
+	if (!read) return null;
+	const settled = read.catch(() => null).finally(() => keptReads.delete(key));
+	keptReads.set(key, settled);
+	return settled;
 }
 
 /**
@@ -100,5 +163,7 @@ export function fetchReaderThread(messageId: string): Promise<ReaderThreadResult
 	requests.set(key, request);
 	const done = () => requests.delete(key);
 	request.then(done, done);
+	// Only what is opened is kept, not what was fetched ahead and never looked at.
+	request.then(({ keep }) => keep()).catch(() => undefined);
 	return request;
 }

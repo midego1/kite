@@ -100,7 +100,7 @@ export function UndoSendHost() {
 		endUndoSend(target);
 		openDraftComposer(outcome.draftId);
 		toast.success(t("Sending undone"));
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	}
 
 	return held.map((item) => (

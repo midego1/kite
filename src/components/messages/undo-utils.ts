@@ -45,7 +45,9 @@ export async function restoreMessages(states: MessageRestoreState[]): Promise<vo
 			done += batch.length;
 		}
 	} finally {
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(
+			new CustomEvent("kite:messages-changed", { detail: { changedIds: states.map(({ id }) => id) } }),
+		);
 	}
 	if (superseded) toast(SUPERSEDED_NOTICE);
 }

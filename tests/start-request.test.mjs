@@ -51,6 +51,7 @@ const {
 	clearStartPlan,
 	forgetStartRequest,
 	noteStartUrl,
+	startAnswersTaken,
 	takeStartPart,
 	getMessageQueryParams,
 	d1SessionMode,
@@ -59,7 +60,10 @@ const {
 		"START_AUTO_MAILBOX, START_GLOBAL, START_HAND_OUT_MS, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, SESSION_USER_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startAnswerUser, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, withinBudget, writeStartPlan",
 		"src/lib/start/start-request-utils.ts",
 	],
-	["clearStartPlan, forgetStartRequest, noteStartUrl, takeStartPart", "src/lib/start/start-request.ts"],
+	[
+		"clearStartPlan, forgetStartRequest, noteStartUrl, startAnswersTaken, takeStartPart",
+		"src/lib/start/start-request.ts",
+	],
 	["getMessageQueryParams", "src/hooks/utils.ts"],
 	["d1SessionMode", "src/lib/d1-session-utils.ts"],
 ]);
@@ -407,6 +411,66 @@ test("a part nobody took yet is not handed out after the mail changed", async ()
 	announceMailChanged();
 	answer({ parts: [{ url: unread, status: 200, body: {} }] });
 	assert.equal(await waiting, null);
+});
+
+test("a refresh without a change of its own waits until the start-up answer is used, a change never does", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(window, "setTimeout", (run, ms) => setTimeout(run, ms));
+	t.mock.method(window, "clearTimeout", (id) => clearTimeout(id));
+	const flush = () => new Promise((resolve) => setImmediate(resolve));
+	/** Whether the refresh may go out yet. */
+	const wait = () => {
+		const state = { over: false };
+		startAnswersTaken().then(() => (state.over = true));
+		return state;
+	};
+	const INBOX_PART = { url: INBOX, status: 200, body: { messages: [] } };
+
+	assert.equal(startAnswersTaken(), null, "no start-up request: the refresh goes out at once");
+
+	// The socket opens before the page asked for its list: the list still comes from the start-up answer.
+	startWith([INBOX_PART], ["/api/auth/me", INBOX, COUNTS]);
+	let refresh = wait();
+	assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	// A part the server left out: its caller asks the server, and nobody waits for it.
+	assert.equal(await takeStartPart("/api/auth/me", {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, false, "the counts are still to come");
+	assert.equal(await takeStartPart(COUNTS, {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, true);
+	assert.equal(startAnswersTaken(), null, "nothing is left to wait for");
+	forgetStartRequest();
+
+	// A change drops the answer, whoever waits, and the refresh follows.
+	startWith([INBOX_PART]);
+	refresh = wait();
+	announceMailChanged();
+	assert.equal(takeStartPart(INBOX, {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, true);
+
+	// A failed start-up request holds nothing up.
+	startWith([], ["/api/auth/me", INBOX], Promise.resolve(null));
+	refresh = wait();
+	assert.equal(await takeStartPart("/api/auth/me", {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, true);
+
+	// A part the page never asks for holds it up for a few seconds at most.
+	startWith([INBOX_PART]);
+	refresh = wait();
+	t.mock.timers.tick(START_HAND_OUT_MS - 1);
+	await flush();
+	assert.equal(refresh.over, false);
+	t.mock.timers.tick(1);
+	await flush();
+	assert.equal(refresh.over, true);
+	forgetStartRequest();
 });
 
 test("after the first hand-out the other parts wait only a few seconds", async (t) => {

@@ -58,7 +58,7 @@ export function useConversationNotes(messageId: string): ConversationNotesContro
 		shown.current = messageId;
 		let live = true;
 		const writesAtStart = writes.current;
-		void fetch(notesUrl(messageId), { cache: "no-store" })
+		void fetch(notesUrl(messageId), { cache: "no-store", headers: getAuthHeaders() })
 			.then((response) => (response.ok ? (response.json() as Promise<ConversationNotesAnswer>) : null))
 			.then((answer) => {
 				if (!live) return;

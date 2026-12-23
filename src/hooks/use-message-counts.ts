@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
+import { loadWithRetries } from "./retry-utils";
 import type { MessageCounts, MessageCountsDelta, MessageFolder } from "./types";
 import { clearMessageCountsCache, fetchMessageCounts, isLocalAnswer, wantCountsBreakdown } from "./utils";
 import { createEmptyFolderCounts } from "@/app/api/messages/counts/utils";
@@ -45,7 +46,8 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 			const currentRequest = ++requestNumber;
 			setIsLoading(true);
 			try {
-				const nextCounts = await fetchMessageCounts(mailboxId, force);
+				const isWanted = () => !cancelled && currentRequest === requestNumber;
+				const nextCounts = await loadWithRetries(() => fetchMessageCounts(mailboxId, force), isWanted);
 				if (!cancelled && currentRequest === requestNumber) {
 					setCounts(nextCounts ?? emptyCounts);
 					setAnsweredKey(key);

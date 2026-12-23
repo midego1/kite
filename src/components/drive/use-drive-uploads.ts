@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { beginUnfinishedWork } from "@/lib/auth/tab-account";
+import { beginUnfinishedWork, hasLeftAccount, tabAccount } from "@/lib/auth/tab-account";
 import { createFolder } from "./drive-api";
 import type { DriveUploadEntry } from "./drive-types";
 import { UploadCancelled, uploadDriveFile } from "./drive-upload";
@@ -72,9 +72,12 @@ export function useDriveUploads(onUploaded: () => void) {
 				})),
 			]);
 			let arrived = false;
+			const account = tabAccount();
 			const endWork = beginUnfinishedWork();
 			try {
 				for (const entry of queued) {
+					// The files are this account's: after a switch in this tab they never go to the next one's Drive.
+					if (hasLeftAccount(account)) return;
 					if (cancelledIds.current.delete(entry.id)) continue;
 					arrived = (await runOne(entry)) || arrived;
 				}

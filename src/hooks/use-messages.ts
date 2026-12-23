@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { loadWithRetries } from "./retry-utils";
 import type { Message, MessageFilterOptions, MessageFolder, MessageListResponse } from "./types";
 import {
 	clearMessageCountsCache,
@@ -61,7 +62,8 @@ export function useMessages(
 			if (showLoading) setIsLoading(true);
 			try {
 				const params = getMessageQueryParams(folder, mailboxId, filters, folderId);
-				const data = await fetchMessageList(params, force);
+				const isWanted = () => !cancelled && currentRequest === requestNumber;
+				const data = await loadWithRetries(() => fetchMessageList(params, force), isWanted);
 				if (!cancelled && currentRequest === requestNumber) {
 					// A refresh that failed (no list in the answer) leaves the local copy's rows on screen.
 					if (showsLocalCopy && !Array.isArray(data.messages)) return;

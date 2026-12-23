@@ -1,5 +1,6 @@
 import { authFetch, getClientSessionKey } from "@/lib/auth/client";
 import type { MailboxOption } from "./mailbox-provider";
+import { isPassingFailure, markPassingFailure } from "@/hooks/retry-utils";
 import { clearStoredState } from "@/hooks/use-stored-state";
 import { MAILING_LIST_NOTICE_STORAGE_KEY } from "@/components/messages/mailing-list-notice-utils";
 import { answerCopyUser, localCopyUser, saveLocalAnswer, takeLocalAnswer } from "@/lib/local-copy/local-copy";
@@ -117,13 +118,16 @@ export async function fetchMailboxOptions(force = false): Promise<MailboxOption[
 	mailboxesRequest = authFetch(START_MAILBOXES_URL)
 		.then(async (res) => ({
 			ok: res.ok,
+			passing: isPassingFailure(res.status),
 			copyUser: answerCopyUser(askedFor, res),
 			data: (await res.json()) as MailboxesAnswer,
 		}))
-		.then(({ ok, copyUser, data }) => {
+		.then(({ ok, passing, copyUser, data }) => {
 			semanticSearchAvailableCache = data.semanticSearchAvailable !== false;
 			const items = toMailboxOptions(data);
 			if (!ok) failedMailboxLists.add(items);
+			// Never kept as "no mailboxes": the provider asks again.
+			if (passing) return markPassingFailure(items);
 			if (requestGeneration === cacheGeneration) {
 				mailboxesCache = items;
 				mailboxesCacheSessionToken = sessionToken;

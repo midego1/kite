@@ -1,7 +1,9 @@
 import { authFetch, clearClientSessionKey, setClientSessionKey } from "@/lib/auth/client";
+import { finishLastSaves } from "@/lib/auth/tab-account";
 
 /** Returns true when another signed-in account on this browser took over. */
 export async function logoutClientSession(): Promise<boolean> {
+	await finishLastSaves();
 	let nextUserId: string | undefined;
 	try {
 		const response = await authFetch("/api/auth/logout", {

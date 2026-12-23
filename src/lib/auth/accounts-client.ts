@@ -1,6 +1,7 @@
 "use client";
 
 import { authFetch, setClientSessionKey } from "@/lib/auth/client";
+import { finishLastSaves } from "@/lib/auth/tab-account";
 
 export type BrowserAccount = {
 	userId: string;
@@ -22,6 +23,7 @@ export async function fetchBrowserAccounts(): Promise<BrowserAccount[]> {
 
 /** Returns an error message, or null once the switch succeeded. */
 export async function switchBrowserAccount(userId: string): Promise<string | null> {
+	await finishLastSaves();
 	const res = await authFetch("/api/auth/switch", {
 		method: "POST",
 		anyAccount: true,

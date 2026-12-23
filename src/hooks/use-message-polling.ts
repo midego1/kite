@@ -84,7 +84,8 @@ export function useMessagePolling(): MessageRealtimeState {
 		}
 
 		function relayToOtherTabs(payload: string, fromSocket: boolean) {
-			if (fromSocket) channel?.postMessage({ type: "notification", payload } satisfies RealtimeChannelMessage);
+			if (fromSocket)
+				channel?.postMessage({ type: "notification", payload, user: sessionToken } satisfies RealtimeChannelMessage);
 		}
 
 		function handleNotification(payload: string, fromSocket: boolean) {
@@ -140,7 +141,7 @@ export function useMessagePolling(): MessageRealtimeState {
 			setNotification(event);
 			if (fromSocket) {
 				void showBrowserNewMessageNotification(event);
-				channel?.postMessage({ type: "notification", payload } satisfies RealtimeChannelMessage);
+				channel?.postMessage({ type: "notification", payload, user: sessionToken } satisfies RealtimeChannelMessage);
 			}
 		}
 
@@ -239,6 +240,8 @@ export function useMessagePolling(): MessageRealtimeState {
 				setConnected(message.connected);
 				if (message.connected) catchUp();
 			} else if (message?.type === "notification" && !leader) {
+				// Sent a moment before this browser changed account: it names the old account's mail.
+				if (message.user !== getClientSessionKey()) return;
 				handleNotification(message.payload, false);
 			} else if (message?.type === "refresh") {
 				dispatchMessagesChanged();

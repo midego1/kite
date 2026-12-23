@@ -67,7 +67,7 @@ export function tabAccount(): string | null {
 }
 
 /** Public and sign-in pages show no account's mail, so a change of account means nothing to them. */
-function isOnAppPage(): boolean {
+export function isOnAppPage(): boolean {
 	return typeof window !== "undefined" && isAppPath(window.location?.pathname ?? "");
 }
 
@@ -216,6 +216,35 @@ export function loadSignedInAccount(): void {
 	const target = sessionKey() ? landingPathForOtherAccount(pathname) : pathname + search;
 	if (target === pathname + search) window.location.reload();
 	else window.location.replace(target);
+}
+
+/** Saves that wait a moment before they go out, such as the last words typed in a message. */
+const lastSaves = new Set<() => Promise<unknown>>();
+/** A switch waits this long at most for them. */
+const LAST_SAVES_WAIT_MS = 3_000;
+
+/** `save` is called, and waited for, before this tab takes another account itself; until the returned function is. */
+export function saveBeforeSwitch(save: () => Promise<unknown>): () => void {
+	lastSaves.add(save);
+	return () => {
+		lastSaves.delete(save);
+	};
+}
+
+/** Sends what was waiting while the browser's session is still this tab's: afterwards it could only go out as the other account. */
+export async function finishLastSaves(): Promise<void> {
+	if (lastSaves.size === 0 || hasAccountMoved()) return;
+	let limit: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([
+		Promise.allSettled([...lastSaves].map((save) => save())),
+		new Promise((resolve) => (limit = setTimeout(resolve, LAST_SAVES_WAIT_MS))),
+	]);
+	clearTimeout(limit);
+}
+
+/** Whether this tab took another account than `account`, the one it showed when a piece of work began. */
+export function hasLeftAccount(account: string | null): boolean {
+	return account !== null && account !== tabUser;
 }
 
 /** The page did not go, or came back as it was: it decides afresh. */

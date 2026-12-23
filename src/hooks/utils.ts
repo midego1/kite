@@ -7,6 +7,7 @@ import { SENT_FOLDER_STATUS_PARAM } from "@/lib/messages/send-state-utils";
 import { withReadState } from "@/lib/messages/thread-unread-utils";
 import type { MessageFilterOptions, MessageFolder } from "./types";
 import type { MessageCounts, MessageCountsDelta, MessageListResponse } from "./types";
+import { isPassingFailure, markPassingFailure } from "./retry-utils";
 import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
 import {
 	answerCopyUser,
@@ -276,6 +277,8 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 			headers: freshReadHeaders(),
 		});
 		const copyUser = answerCopyUser(askedFor, res);
+		// The caller asks again; without this the counts would stay at nothing until the next change.
+		if (isPassingFailure(res.status)) throw new Error(`The counts failed with ${res.status}`);
 		const data = (await res.json()) as { counts?: MessageCounts };
 		const counts = data.counts;
 		if (
@@ -332,11 +335,14 @@ export async function fetchMessageList(params: URLSearchParams, force = false): 
 	const request = authFetch(url, { headers: freshReadHeaders() })
 		.then(async (res) => ({
 			ok: res.ok,
+			passing: isPassingFailure(res.status),
 			copyUser: answerCopyUser(askedFor, res),
 			data: (await res.json()) as unknown,
 		}))
-		.then(({ ok, copyUser, data }) => {
+		.then(({ ok, passing, copyUser, data }) => {
 			const response = data as MessageListResponse;
+			// Not kept: it is no list, and the next view that wants this one asks again.
+			if (passing) return markPassingFailure(response);
 			messageListFetchedAt.set(response, Date.now());
 			if (requestGeneration === messageCacheGeneration) {
 				messageListCache.set(key, response);

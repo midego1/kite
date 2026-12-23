@@ -1,5 +1,5 @@
 import { authFetch, checkSessionUser, getAuthHeaders } from "@/lib/auth/client";
-import { untilSameAccount } from "@/lib/auth/tab-account";
+import { tabAccount, untilSameAccount } from "@/lib/auth/tab-account";
 import type { DriveItemDto } from "@/lib/drive/types";
 import { driveError } from "./drive-api";
 import { uploadFingerprint } from "./drive-utils";
@@ -92,11 +92,12 @@ async function sendPart(
 	chunk: Blob,
 	onBytes: (loaded: number) => void,
 	signal: AbortSignal,
+	account: string | null,
 ) {
 	for (let attempt = 1; ; attempt += 1) {
 		try {
 			// Another tab may switch the account: the upload goes on once this tab's account is back.
-			await untilSameAccount(signal);
+			await untilSameAccount(signal, account);
 			return await putPart(await target(), chunk, onBytes, signal);
 		} catch (error) {
 			if (error instanceof UploadCancelled || signal.aborted || attempt >= PART_RETRIES) throw error;
@@ -153,6 +154,7 @@ export async function uploadDriveFile(
 	onProgress: (percent: number, resumed: boolean) => void,
 	signal: AbortSignal,
 ): Promise<void> {
+	const account = tabAccount();
 	const session = await startSession(file, parentId);
 	if (session.complete) return;
 	const { id, partSize, parts } = session as { id: string; partSize: number; parts: number };
@@ -173,7 +175,7 @@ export async function uploadDriveFile(
 			let attempt = 0;
 			const target = async () =>
 				signed ? signed(partNumber, attempt++ > 0) : { url: uploadPath(id, `/parts/${partNumber}`), direct: false };
-			const etag = await sendPart(target, chunk, (loaded) => report(sent + loaded), signal);
+			const etag = await sendPart(target, chunk, (loaded) => report(sent + loaded), signal, account);
 			if (direct) await reportEtag(id, partNumber, etag, signal);
 			sent += chunk.size;
 			report(sent);

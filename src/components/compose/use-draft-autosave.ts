@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { authFetch } from "@/lib/auth/client";
+import { hasLeftAccount, saveBeforeSwitch, tabAccount } from "@/lib/auth/tab-account";
 import { createDraftSaveQueue, createRequestedDraftKey, withoutAttachmentIds } from "./draft-autosave-utils";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 import { t } from "@/lib/i18n/translator";
@@ -42,11 +43,14 @@ export function useDraftAutosave(
 		const created: DraftUploads = { tried: new Set(), stored: new Set() };
 		// The draft and content the saves asked for so far leave on the server.
 		const requested = createRequestedDraftKey<ComposeDraftSnapshot>();
+		// Whose message this is: once the tab switched to another account, nothing of it is saved as theirs.
+		const account = tabAccount();
 		return {
 			uploads: created,
 			requested,
 			draftSaves: createDraftSaveQueue<ComposeDraftSnapshot>({
 				save: async (next, existingId, stale) => {
+					if (hasLeftAccount(account)) return null;
 					let saved: string | null = null;
 					try {
 						saved = await saveDraftSnapshot(next, existingId, stale, created, setters);
@@ -85,6 +89,17 @@ export function useDraftAutosave(
 		return () => clearTimeout(timer);
 	}, [draftSaves, enqueueSave, paused, requested, snapshot]);
 
+	/** Saves what is still waiting for the debounce now and resolves once every save has finished. */
+	const flush = useCallback((): Promise<void> => {
+		if (saveTimer.current) clearTimeout(saveTimer.current);
+		const last = pendingSave.current;
+		pendingSave.current = null;
+		return last ? enqueueSave(last) : draftSaves.idle();
+	}, [draftSaves, enqueueSave]);
+
+	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
+	useEffect(() => saveBeforeSwitch(flush), [flush]);
+
 	// Closing the composer (or opening another draft) unmounts it; save what was typed in the last moment.
 	useEffect(() => {
 		const pending = pendingSave;
@@ -99,13 +114,7 @@ export function useDraftAutosave(
 		draftSaves,
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
-		/** Saves what is still waiting for the debounce now and resolves once every save has finished. */
-		flush(): Promise<void> {
-			if (saveTimer.current) clearTimeout(saveTimer.current);
-			const last = pendingSave.current;
-			pendingSave.current = null;
-			return last ? enqueueSave(last) : draftSaves.idle();
-		},
+		flush,
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
 		cancelPendingSave() {
 			if (saveTimer.current) clearTimeout(saveTimer.current);

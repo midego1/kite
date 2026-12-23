@@ -34,6 +34,6 @@ export interface MessageRealtimeState {
 export type RealtimeChannelMessage =
 	| { type: "status"; connected: boolean }
 	| { type: "status_request" }
-	| { type: "notification"; payload: string }
+	| { type: "notification"; payload: string; user: string | null }
 	| { type: "refresh" }
 	| { type: "revision_check" };

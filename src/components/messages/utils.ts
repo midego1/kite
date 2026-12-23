@@ -326,7 +326,11 @@ export async function planEmptyFolderInView(mailboxes: MailboxOption[], folder: 
 	const counts = new Map(
 		await Promise.all(
 			mailboxes.map(
-				async (mailbox) => [mailbox.id, (await fetchMessageCounts(mailbox.id))?.folders[folder]?.total ?? 0] as const,
+				async (mailbox) =>
+					[
+						mailbox.id,
+						(await fetchMessageCounts(mailbox.id).catch(() => undefined))?.folders[folder]?.total ?? 0,
+					] as const,
 			),
 		),
 	);

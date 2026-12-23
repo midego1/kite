@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { beforeEach } from "node:test";
+import { bundleModules, root } from "./support/modules-bundle.mjs";
+
+// This tab takes another account itself (the account menu, or signing out with a second account): the page starts over,
+// and nothing asked for the account it left comes back to it.
+
+const KEY = "kite-session-user";
+const storage = () => {
+	const items = new Map();
+	return {
+		items,
+		getItem: (key) => items.get(key) ?? null,
+		setItem: (key, value) => items.set(key, String(value)),
+		removeItem: (key) => items.delete(key),
+	};
+};
+const listeners = new Map();
+const changes = [];
+const addresses = [];
+globalThis.localStorage = storage();
+globalThis.sessionStorage = storage();
+globalThis.document = {
+	querySelector: () => null,
+	addEventListener: () => {},
+	documentElement: { classList: { remove() {} } },
+};
+globalThis.window = {
+	history: { replaceState: (_state, _title, url) => addresses.push(url) },
+	location: { pathname: "/inbox/msg_1", search: "", reload() {}, replace() {}, assign() {} },
+	addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+	removeEventListener: () => {},
+	dispatchEvent: (event) => {
+		if (event.type === "kite:auth-session-changed") changes.push(event.detail);
+		for (const listener of listeners.get(event.type) ?? []) listener(event);
+		return true;
+	},
+	setTimeout,
+	clearTimeout,
+	localStorage: globalThis.localStorage,
+};
+
+const kite = await bundleModules("kite-switch-here-", [
+	["authFetch, setClientSessionKey", "src/lib/auth/client.ts"],
+	["switchBrowserAccount", "src/lib/auth/accounts-client.ts"],
+	["logoutClientSession", "src/lib/auth/logout.ts"],
+	["saveBeforeSwitch, hasLeftAccount, settleTabAccount, tabAccount", "src/lib/auth/tab-account.ts"],
+	["settleStepUp, subscribeToStepUp", "src/lib/auth/step-up-client.ts"],
+	["fetchReaderThread", "src/components/messages/reader-thread.ts"],
+	["loadShowFullRecipientAddresses", "src/components/messages/use-show-full-recipient-addresses-utils.ts"],
+	["fetchMailboxOptions", "src/components/mailbox-provider-utils.ts"],
+	["fetchMessageCounts, fetchMessageList, getCachedMessageList", "src/hooks/utils.ts"],
+	["isMarkedFailure, isPassingFailure, loadWithRetries", "src/hooks/retry-utils.ts"],
+]);
+
+/** Requests as they left, each answered by the test. */
+let sent = [];
+globalThis.fetch = (input, init = {}) =>
+	new Promise((resolve, reject) => {
+		const expected = new Headers(init.headers).get("X-Kite-Expected-User");
+		sent.push({ url: String(input), method: init.method ?? "GET", expected, answer: resolve, fail: reject });
+		init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+	});
+const turn = () => new Promise((resolve) => setTimeout(resolve, 10));
+/** What became of a promise after a while: "never" is what a left account's requests get. */
+async function outcome(promise) {
+	return Promise.race([
+		promise.then(
+			(value) => ({ value }),
+			(error) => ({ error }),
+		),
+		new Promise((resolve) => setTimeout(resolve, 50, "never")),
+	]);
+}
+
+beforeEach(() => {
+	sent = [];
+	window.location.pathname = "/inbox/msg_1";
+	localStorage.items.clear();
+	localStorage.setItem(KEY, "a");
+	kite.settleTabAccount("a");
+	changes.length = 0;
+	addresses.length = 0;
+});
+
+test("a switch in a page of the app draws it anew, at an address without the old account's message", () => {
+	kite.setClientSessionKey("b");
+	assert.deepEqual(changes, [{ authenticated: true, startOver: true }]);
+	assert.deepEqual(addresses, ["/inbox"]);
+	assert.equal(kite.tabAccount(), "b");
+	assert.equal(kite.hasLeftAccount("a"), true);
+	assert.equal(kite.hasLeftAccount("b"), false);
+	assert.equal(kite.hasLeftAccount(null), false);
+});
+
+test("signing in on a page without an account's mail draws nothing anew", () => {
+	window.location.pathname = "/login";
+	kite.setClientSessionKey("b");
+	assert.deepEqual(changes, [{ authenticated: true, startOver: false }]);
+	assert.deepEqual(addresses, []);
+});
+
+test("signing out with a second account signed in starts over as that account", async () => {
+	const done = kite.logoutClientSession();
+	await turn();
+	sent[0].answer(Response.json({ userId: "b" }));
+	assert.equal(await done, true);
+	assert.deepEqual(changes.at(-1), { authenticated: true, startOver: true });
+	assert.equal(kite.tabAccount(), "b");
+});
+
+test("no answer for the account the tab left reaches anyone: read or write, done, refused or failed", async () => {
+	const asked = [
+		kite.authFetch("/api/messages"),
+		kite.authFetch("/api/messages/bulk", { method: "POST", body: "{}" }),
+		kite.authFetch("/api/drafts", { method: "POST", body: "{}", waitForAccount: true }),
+		kite.authFetch("/api/folders"),
+		kite.authFetch("/api/send", { method: "POST", body: "{}" }),
+		kite.authFetch("/api/messages/counts"),
+	];
+	assert.deepEqual(
+		sent.map(({ expected }) => expected),
+		Array(6).fill("a"),
+	);
+	kite.setClientSessionKey("b");
+	sent[0].answer(Response.json({ messages: [{ subject: "a's" }] }));
+	sent[1].answer(Response.json({ ok: true }));
+	sent[2].answer(Response.json({ error: "Unauthorized" }, { status: 401 }));
+	sent[3].fail(new TypeError("Failed to fetch"));
+	sent[4].fail(new TypeError("Failed to fetch"));
+	sent[5].answer(Response.json({}, { status: 503 }));
+	assert.deepEqual(await Promise.all(asked.map(outcome)), Array(6).fill("never"));
+	assert.equal(sent.length, 6, "and nothing of it is asked for again as the new account");
+});
+
+test("a request the page gave up itself still ends, and the switch's own answer always arrives", async () => {
+	const controller = new AbortController();
+	const read = kite.authFetch("/api/messages", { signal: controller.signal });
+	const own = kite.authFetch("/api/auth/me", { anyAccount: true });
+	kite.setClientSessionKey("b");
+	controller.abort();
+	assert.equal((await outcome(read)).error?.name, "AbortError");
+	sent[1].answer(Response.json({ user: { id: "b" } }));
+	assert.equal((await outcome(own)).value.status, 200);
+});
+
+test("what one account waits for is not handed to it later: back again, it asks anew", async () => {
+	void kite.fetchReaderThread("msg_1");
+	void kite.loadShowFullRecipientAddresses();
+	kite.setClientSessionKey("b");
+	for (const request of sent) request.answer(Response.json({}));
+	await turn();
+	kite.setClientSessionKey("a");
+	sent = [];
+	const thread = kite.fetchReaderThread("msg_1");
+	const setting = kite.loadShowFullRecipientAddresses();
+	assert.equal(sent.length, 2);
+	sent[0].answer(Response.json({ messages: [] }));
+	sent[1].answer(Response.json({ enabled: true }));
+	assert.equal((await outcome(thread)).value.ok, true);
+	assert.equal((await outcome(setting)).value, true);
+});
+
+test("a question whether it is really you, asked for the old account, sends nothing as the new one", async () => {
+	let question = null;
+	const stop = kite.subscribeToStepUp((pending) => (question = pending));
+	const change = kite.authFetch("/api/keys", { method: "POST", body: "{}" });
+	sent[0].answer(
+		Response.json(
+			{ error: "Confirm", code: "STEP_UP_REQUIRED", stepUp: { methods: ["password"], secondFactor: false } },
+			{ status: 403 },
+		),
+	);
+	await turn();
+	assert.ok(question);
+	kite.setClientSessionKey("b");
+	kite.settleStepUp(question.id, true);
+	assert.equal(await outcome(change), "never");
+	assert.equal(sent.length, 1);
+	stop();
+});
+
+test("what was typed last is saved as its own account before the session changes hands", async () => {
+	const forget = kite.saveBeforeSwitch(() => kite.authFetch("/api/drafts", { method: "POST", body: "{}" }));
+	const switching = kite.switchBrowserAccount("b");
+	await turn();
+	assert.deepEqual(
+		sent.map(({ url, expected }) => [url, expected]),
+		[["/api/drafts", "a"]],
+	);
+	sent[0].answer(Response.json({ draft: { id: "d" } }));
+	await turn();
+	assert.equal(sent[1].url, "/api/auth/switch");
+	sent[1].answer(Response.json({ userId: "b" }));
+	assert.equal(await switching, null);
+	forget();
+
+	// Going back from the cover: the session is already the other account's, so nothing is saved as theirs.
+	sent = [];
+	const forgetAgain = kite.saveBeforeSwitch(() => kite.authFetch("/api/drafts", { method: "POST", body: "{}" }));
+	localStorage.setItem(KEY, "a");
+	void kite.switchBrowserAccount("b");
+	await turn();
+	assert.deepEqual(
+		sent.map(({ url }) => url),
+		["/api/auth/switch"],
+	);
+	forgetAgain();
+	localStorage.setItem(KEY, "b");
+});
+
+test("a save that hangs does not hold the switch for good", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const forget = kite.saveBeforeSwitch(() => new Promise(() => {}));
+	void kite.switchBrowserAccount("b");
+	await Promise.resolve();
+	assert.equal(sent.length, 0);
+	t.mock.timers.tick(3_000);
+	for (let i = 0; i < 10; i += 1) await Promise.resolve();
+	assert.equal(sent[0]?.url, "/api/auth/switch");
+	forget();
+});
+
+test("a passing failure is no list: it is asked for again, and never kept", async () => {
+	for (const status of [408, 429, 500, 503]) assert.equal(kite.isPassingFailure(status), true);
+	for (const status of [200, 401, 404, 409]) assert.equal(kite.isPassingFailure(status), false);
+	const params = new URLSearchParams({ status: "received" });
+	const list = kite.loadWithRetries(
+		() => kite.fetchMessageList(params),
+		() => true,
+		[1, 1],
+	);
+	sent[0].answer(Response.json({ error: "Not now" }, { status: 503 }));
+	await turn();
+	assert.equal(kite.getCachedMessageList(params), undefined);
+	sent[1].fail(new TypeError("Failed to fetch"));
+	await turn();
+	sent[2].answer(Response.json({ messages: [{ id: "m" }] }));
+	assert.deepEqual(await list, { messages: [{ id: "m" }] });
+
+	sent = [];
+	const mailboxes = kite.fetchMailboxOptions();
+	sent[0].answer(Response.json({}, { status: 500 }));
+	assert.equal(kite.isMarkedFailure(await mailboxes), true);
+	void kite.fetchMailboxOptions();
+	assert.equal(sent.length, 2, "not kept as no mailboxes");
+
+	const counts = kite.fetchMessageCounts("mb");
+	sent[2].answer(Response.json({}, { status: 503 }));
+	await assert.rejects(counts);
+});
+
+test("retries end with the last outcome, or as soon as nobody wants the answer", async () => {
+	let attempts = 0;
+	const failing = async () => {
+		attempts += 1;
+		throw new Error(`failed ${attempts}`);
+	};
+	await assert.rejects(
+		kite.loadWithRetries(failing, () => true, [1, 1]),
+		/failed 3/,
+	);
+	attempts = 0;
+	await assert.rejects(
+		kite.loadWithRetries(failing, () => false, [1, 1]),
+		/failed 1/,
+	);
+});
+
+/** Requests sent without authFetch that are about nobody's mail, or about whoever the cookie names. */
+const WITHOUT_ACCOUNT = [
+	"src/app/(auth)/",
+	"src/app/book/",
+	"src/app/d/",
+	"src/components/admin-backup-health-query.ts",
+	"src/components/admin-database-size-query.ts",
+	"src/components/admin-update-card-utils.ts",
+	"src/components/branding-provider-utils.ts",
+	"src/components/changelog-dialog.tsx",
+	"src/components/migration-apply.ts",
+	"src/components/settings/import-size-utils.ts",
+	"src/components/update-available-host.tsx",
+	"src/components/use-migrations-notice.ts",
+];
+
+test("every request of the browser says for which account it is meant", () => {
+	const offenders = [];
+	for (const directory of ["src/app", "src/components", "src/hooks"]) {
+		for (const file of readdirSync(join(root, directory), { recursive: true })) {
+			const path = `${directory}/${file}`;
+			if (!/\.tsx?$/.test(path) || path.startsWith("src/app/api/")) continue;
+			if (WITHOUT_ACCOUNT.some((known) => path.startsWith(known))) continue;
+			const source = readFileSync(join(root, path), "utf8");
+			for (const { index } of source.matchAll(/(?<![\w.])fetch\(|new XMLHttpRequest/g))
+				if (!source.slice(index, index + 700).includes("getAuthHeaders(")) offenders.push(`${path}:${index}`);
+		}
+	}
+	assert.deepEqual(offenders, []);
+});

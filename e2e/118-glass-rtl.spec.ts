@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext, type Browser, type Locator, type 
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { openMailSearch } from "./support/list-header";
 import { turnScreenerOff } from "./support/screener";
 
 // The glass shell in Arabic: rail, list, lanes, reader, composer, toasts and the shortcuts sheet mirrored, English mail
@@ -20,6 +21,7 @@ function ar(key: string): string {
 let user: Awaited<ReturnType<typeof createSignedInAccount>>;
 let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
 let addresses: string[];
+let names: string[];
 let token: string;
 /** Far longer than a row, so it is always cut off. */
 const LONG = "Opening words of a very long English subject that goes on well past the width of any list row on screen";
@@ -38,8 +40,9 @@ test.beforeAll(async () => {
 	expect(created.ok(), await created.text()).toBe(true);
 	await admin.dispose();
 	const { mailboxes } = (await (await user.api.get("/api/mailboxes")).json()) as {
-		mailboxes: { id: string; localPart: string; hostname: string }[];
+		mailboxes: { id: string; localPart: string; hostname: string; displayName: string | null }[];
 	};
+	names = mailboxes.map((mailbox) => mailbox.displayName ?? mailbox.localPart);
 	addresses = mailboxes.map((mailbox) => `${mailbox.localPart}@${mailbox.hostname}`);
 	for (const mailbox of mailboxes) await turnScreenerOff(user.api, mailbox.id);
 	for (const [index, subject] of [
@@ -125,7 +128,8 @@ test("the rail, the list and the reader mirror, and English mail keeps its own o
 	expect(shown).toEqual({ cut: true, firstInside: true });
 
 	// The magnifier sits before the placeholder, not on it.
-	const field = page.getByRole("textbox", { name: ar("Search mail") });
+	const field = await openMailSearch(page);
+	await expect(field).toHaveAccessibleName(ar("Search mail"));
 	const typingArea = await field.evaluate((element) => {
 		const own = element.getBoundingClientRect();
 		const style = getComputedStyle(element);
@@ -143,8 +147,8 @@ test("the lanes run from right to left, and the arrow keys with them", async ({ 
 	const { page, errors } = await openPage(browser);
 	await open(page, "lanes");
 	const lanes = page.getByRole("group", { name: ar("Mailboxes side by side") });
-	const first = lanes.getByRole("region", { name: addresses[0], exact: true });
-	const second = lanes.getByRole("region", { name: addresses[1], exact: true });
+	const first = lanes.getByRole("region", { name: names[0], exact: true });
+	const second = lanes.getByRole("region", { name: names[1], exact: true });
 	await expect(row(page, `${token} second mailbox`)).toBeVisible();
 	expect((await box(first)).x).toBeGreaterThan((await box(second)).x);
 

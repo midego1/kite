@@ -60,6 +60,7 @@ export function MessageListRowActions({
 						variant="ghost"
 						size="sm"
 						className={buttonClassName}
+						data-row-star=""
 						onClick={star.onToggle}
 						aria-label={t("Star")}
 						aria-pressed={star.starred}

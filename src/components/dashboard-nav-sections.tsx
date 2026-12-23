@@ -37,21 +37,40 @@ export function navFooter(rail: boolean, notices: ReactNode) {
 /** The saved order of the main and "More" links. The rail and the classic sidebar each keep their own. */
 export const navLayoutKey = (glass: boolean) => (glass ? "kite:nav:layout:rail:2" : "kite:nav:layout:2");
 
-/** What comes before the folder links. */
-export function NavIntro({ minimal, compose }: { minimal: boolean; compose: NavLink | undefined }) {
+/** What comes before the folder links. The strip needs no rule under its one bright button. */
+export function NavIntro({
+	minimal,
+	glass,
+	compose,
+}: {
+	minimal: boolean;
+	glass: boolean;
+	compose: NavLink | undefined;
+}) {
 	return (
 		<>
 			{compose && <NavItem link={compose} />}
-			{minimal && <hr className="mx-6 my-2 border-neutral-200/70" />}
+			{minimal && !glass && <hr className="mx-6 my-2 border-neutral-200/70" />}
 		</>
 	);
 }
 
 /**
  * The module pages that are always listed (Calendar, Drive), a group of their own between the mail folders and what
- * follows them (`children`, the "More" heading). The icon rail has no heading, so rules set the group apart there.
+ * follows them (`children`, the "More" heading). The icon rail has no heading, so rules set the group apart there; in
+ * the strip one before it is enough, as its own More follows.
  */
-export function NavPinned({ minimal, links, children }: { minimal: boolean; links: NavLink[]; children: ReactNode }) {
+export function NavPinned({
+	minimal,
+	glass,
+	links,
+	children,
+}: {
+	minimal: boolean;
+	glass: boolean;
+	links: NavLink[];
+	children: ReactNode;
+}) {
 	const pathname = usePathname();
 	if (links.length === 0) return <>{children}</>;
 	const rule = minimal && <hr className="mx-6 my-2 border-neutral-200/70" />;
@@ -70,7 +89,7 @@ export function NavPinned({ minimal, links, children }: { minimal: boolean; link
 						}}
 					/>
 				))}
-				{rule}
+				{!glass && rule}
 			</div>
 			{children}
 		</>

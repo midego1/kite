@@ -21,6 +21,7 @@ import { useClearSelection } from "./use-clear-selection";
 import { useOpenRowBridge } from "./use-open-row-bridge";
 import type { MessageListHeaderProps } from "./message-list-header-types";
 import { GlassMailboxTag } from "./glass-mailbox-tag";
+import { MailboxTabs, useMailboxPanel } from "./mailbox-tabs";
 import { FolderListHeader, FolderListState } from "./folder-list-parts";
 import { useListDesign } from "./use-list-design";
 import { buildListPager, isPagerShown } from "./message-list-pager-utils";
@@ -145,8 +146,15 @@ export function MessageFolderPage({
 		);
 	const semanticUnavailable = semanticUnavailableNote(query, semantic);
 	const { counts } = useMessageCounts(mailboxScope, !mailboxesLoading);
+	const listRef = useRef<HTMLDivElement>(null);
+	const { glass, skeleton, pageClassName, listProps } = useListDesign(listRef, {
+		loading: mailboxesLoading || isLoading,
+		count: messages.length,
+		compact: compact || isMobile,
+	});
 	// The Inbox list beside the reader groups starred mail under "Pinned" first, as Zero does.
-	const sections = groupListSections(messages, config.folder === "inbox" && !config.folderId && (compact || isMobile));
+	const pinsStars = config.folder === "inbox" && !config.folderId && (compact || isMobile);
+	const sections = groupListSections(messages, pinsStars, glass);
 	const orderedMessages = sections.flatMap((section) => section.messages);
 	usePageLoading(mailboxesLoading || isLoading);
 	const hasActiveFilters = !!query.trim();
@@ -465,13 +473,8 @@ export function MessageFolderPage({
 		}
 	}
 
-	const listRef = useRef<HTMLDivElement>(null);
-	const { glass, skeleton, pageClassName, listProps } = useListDesign(listRef, {
-		loading: mailboxesLoading || isLoading,
-		count: messages.length,
-		compact: compact || isMobile,
-	});
 	const sideBySide = useSideBySide(config);
+	const panel = useMailboxPanel(glass);
 	// While this list is on screen the "Kite was updated" notice is its first row instead of a toast.
 	useRegisterUpdateList(listVisible);
 	useMessageListKeyboard({
@@ -600,6 +603,7 @@ export function MessageFolderPage({
 					? `${selectedIds.length} ${selectedIds.length === 1 ? "email" : "emails"} selected`
 					: ""}
 			</p>
+			{glass && <MailboxTabs folder={config.folder} listLoading={mailboxesLoading || isLoading} />}
 			<FolderListHeader
 				glass={glass}
 				header={headerProps}
@@ -626,6 +630,7 @@ export function MessageFolderPage({
 				)}
 				data-density={density}
 				data-paged={paged || undefined}
+				{...panel}
 			>
 				<div
 					ref={listRef}

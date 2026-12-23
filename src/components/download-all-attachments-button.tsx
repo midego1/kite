@@ -102,10 +102,11 @@ export function DownloadAllAttachmentsButton({ messageId }: { messageId: string 
 			onClick={() => void downloadAll()}
 			disabled={busy}
 			aria-busy={busy || undefined}
+			data-download-all=""
 			className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50"
 		>
 			<ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
-			{t("Download all")}
+			<span>{t("Download all")}</span>
 		</button>
 	);
 }

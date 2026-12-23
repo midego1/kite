@@ -9,11 +9,18 @@ import {
 	uniqueToken,
 	waitForStartupScreen,
 } from "./support/helpers";
-import { chooseListAction, listActionsButton, selectAllVisible } from "./support/list-header";
+import {
+	chooseListAction,
+	countsNote,
+	listActionsButton,
+	openMailSearch,
+	selectAllVisible,
+} from "./support/list-header";
 import { openNavMore, turnShortcutsOff } from "./support/nav";
 
-// The glass design's list view: the opt-in switch, two-line and one-line rows with their read marks and mailbox tags,
-// one Tab stop for the list, the list keys, bulk actions, the pager, empty states and the phone list.
+// The glass design's list view: the opt-in switch, rows with their read marks and mailbox names, one Tab stop for the
+// list, the list keys, bulk actions, the pager, empty states and the phone list. The mailbox tabs over it and the lines
+// setting have a spec of their own (127-mailbox-tabs.spec.ts).
 
 test.describe.configure({ mode: "serial" });
 
@@ -129,7 +136,10 @@ test("the design is off until switched on in Settings, and follows the account",
 test("rows say what is read, name their mailbox, and the header counts them", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await openInbox(page);
-	await expect(countsLine(page)).toHaveText(/^4 conversations, 4 unread\. Checked .+\.$/);
+	const unread = page.getByRole("group", { name: "Show" }).getByRole("button", { name: /unread/i });
+	await expect(unread).toHaveText(/^4 unread/);
+	// The rest of what the header used to say is at the top of its menu.
+	expect(await countsNote(page)).toMatch(/^4 conversations, 4 unread\. Checked .+\.$/);
 	for (const name of ["alpha", "bravo", "charlie", "delta"]) {
 		await expect(row(page, name).getByTestId("message-mailbox-label")).toContainText("Mailbox:");
 		await expect(row(page, name).locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "8");
@@ -141,66 +151,80 @@ test("rows say what is read, name their mailbox, and the header counts them", as
 	await expect(views.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-pressed", "false");
 	// Every chip shows its whole word.
 	for (const chip of await page.getByRole("group", { name: "Show" }).getByRole("button").all()) {
-		await expect(chip).toHaveAccessibleName(/^(Unread|Starred)$/);
+		await expect(chip).toHaveAccessibleName(/^(4 unread|Starred)$/);
 		expect(await chip.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 	}
 	await chooseListAction(page, "Refresh");
-	await expect(countsLine(page)).toHaveText(/^4 conversations/);
+	expect(await countsNote(page)).toMatch(/^4 conversations/);
+	// The count is the filter too.
+	await unread.click();
+	await expect(unread).toHaveAttribute("aria-pressed", "true");
+	await expect(rowLink(page, "delta")).toBeVisible();
+	await unread.click();
+	await expect(unread).toHaveAttribute("aria-pressed", "false");
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
 
-test("a narrow list marks the mailbox with its swatch, and a wide one with its name", async ({ browser }) => {
-	const { page, errors } = await openPage(browser);
-	await openInbox(page);
-	const first = row(page, "delta");
-	const tag = first.getByTestId("message-mailbox-label");
-	const name = tag.locator(".glass-row-box-name");
-	const width = async (locator: Locator) => (await locator.boundingBox())!.width;
-	// The default list width: the name is only for assistive technology and the title.
-	expect(await width(name)).toBeLessThanOrEqual(1);
-	await expect(tag).toContainText("Mailbox:");
-	await expect(tag).toHaveAttribute("title", /\S+@\S+/);
-	await expect(tag.locator("[data-label-dot]")).toBeVisible();
-	// The subject's line runs under the time.
-	const text = (await first.locator(".glass-row-text").boundingBox())!;
-	const when = (await first.locator("time").boundingBox())!;
-	expect(text.x + text.width).toBeGreaterThan(when.x + when.width / 2);
-
-	const handle = page.getByRole("separator", { name: "Resize message list" });
-	await handle.focus();
-	await expect(async () => {
-		await page.keyboard.press("ArrowRight");
-		expect(await width(name)).toBeGreaterThan(10);
-	}).toPass();
-	expect(errors).toEqual([]);
-	await page.context().close();
+test("a row names its mailbox in words under the time, in a wide and a narrow list", async ({ browser }) => {
+	for (const width of [1400, 1030]) {
+		const { page, errors } = await openPage(browser, { width });
+		await openInbox(page);
+		const first = row(page, "delta");
+		const tag = first.getByTestId("message-mailbox-label");
+		await expect(tag).toContainText("Mailbox:");
+		await expect(tag).toHaveAttribute("title", /\S+@\S+/);
+		await expect(tag.locator("[data-label-dot]")).toBeVisible();
+		const box = async (locator: Locator) => (await locator.boundingBox())!;
+		const name = await box(tag.locator(".glass-row-box-name"));
+		const when = await box(first.locator("time"));
+		const subjectBox = await box(first.locator(".glass-row-subject"));
+		expect(name.width).toBeGreaterThan(20);
+		expect(name.y).toBeGreaterThanOrEqual(when.y + when.height - 2);
+		expect(Math.abs(name.x + name.width - (when.x + when.width))).toBeLessThanOrEqual(2);
+		// Beside the subject, never over it.
+		expect(subjectBox.x + subjectBox.width).toBeLessThanOrEqual(name.x);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	}
 });
 
 test("search keeps to its field: results are named, Enter goes to them, Escape clears", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await openInbox(page);
-	const field = page.getByTestId("mail-search-panel").getByRole("textbox", { name: "Search mail" });
+	const opener = page.getByRole("button", { name: "Search mail", exact: true });
 	const title = page.locator(".glass-head-title");
+	await expect(opener).toBeVisible();
+	// `/` opens the field as its button does, and Escape puts the title back.
+	await page.keyboard.press("/");
+	const field = page.getByTestId("mail-search-panel").getByRole("textbox", { name: "Search mail" });
+	await expect(field).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(field).toHaveCount(0);
+	await expect(title).toHaveText("Inbox");
+	await openMailSearch(page);
 	await field.fill(subject("bravo"));
 	await expect(title).toHaveText(`Results for “${subject("bravo")}”`);
 	await expect(countsLine(page)).toHaveText("1 conversation in Inbox");
 	await field.press("Enter");
 	await expect(rowLink(page, "bravo")).toBeFocused();
 
+	// With words in it the field stays, wherever the focus is.
 	await field.focus();
-	// The first Escape may close the suggestions; the next one empties the field.
+	// The first Escape may close the suggestions; the next one empties the field, and the one after leaves it.
 	await expect(async () => {
 		await page.keyboard.press("Escape");
-		await expect(field).toHaveValue("", { timeout: 1_000 });
+		await expect(field).toHaveCount(0, { timeout: 1_000 });
 	}).toPass();
 	await expect(title).toHaveText("Inbox");
+	await expect(rowLink(page, "delta")).toBeVisible();
 
+	await openMailSearch(page);
 	await field.fill(`${token} nothing-like-this`);
 	await expect(page.getByRole("heading", { name: `No mail matches “${token} nothing-like-this”` })).toBeVisible();
 	await page.locator(".glass-empty").getByRole("button", { name: "Clear search" }).click();
 	await expect(rowLink(page, "delta")).toBeVisible();
-	await expect(field).toHaveValue("");
+	await expect(page.getByText(/^Results for/)).toHaveCount(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -224,10 +248,10 @@ test("the list is one Tab stop; the arrow keys move between rows and a row's con
 	await page.keyboard.press("ArrowDown");
 	await expect(rowLink(page, "charlie")).toBeFocused();
 	await expect(tabbable).toHaveCount(1);
-	await page.keyboard.press("ArrowRight");
-	await page.keyboard.press("ArrowRight");
-	await page.keyboard.press("ArrowRight");
-	await page.keyboard.press("ArrowRight");
+	// The star is the first of the row's buttons, and shows once the keyboard is in the row.
+	const tools = row(page, "charlie").locator(".glass-row-pill");
+	await expect(tools).toHaveCSS("opacity", "1");
+	await expect(row(page, "bravo").locator(".glass-row-pill")).toHaveCSS("opacity", "0");
 	await page.keyboard.press("ArrowRight");
 	await expect(star(page, "charlie")).toBeFocused();
 	await rowLink(page, "charlie").focus();
@@ -259,7 +283,7 @@ test("j, k, x, s, Shift+I, Shift+U, e and # work on the rows, and g s only goes 
 
 	await page.keyboard.press("Shift+I");
 	await expect(row(page, "delta").locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "0");
-	await expect(countsLine(page)).toHaveText(/^4 conversations, 3 unread\./);
+	await expect(page.getByRole("group", { name: "Show" }).getByText(/^3 unread/)).toBeVisible();
 	await rowLink(page, "delta").focus();
 	await page.keyboard.press("Shift+U");
 	await expect(row(page, "delta").locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "8");
@@ -339,8 +363,15 @@ test("the star, the bulk actions and the pager work by pointer", async ({ browse
 	const rows = list(page).locator("[data-message-row]");
 	await expect(rows).toHaveCount(25);
 	const first = rows.first();
+	// At rest a row shows no star; pointing at it offers one, and a set star stays after the pointer has left.
+	const set = first.locator(".glass-row-starred");
+	await expect(set).toHaveCount(0);
+	await first.hover();
 	await first.getByRole("button", { name: "Star", exact: true }).click();
 	await expect(first.getByRole("button", { name: "Star", exact: true })).toHaveAttribute("aria-pressed", "true");
+	await page.mouse.move(5, 5);
+	await expect(set).toBeVisible();
+	await expect(first.locator(".glass-row-pill")).toHaveCSS("opacity", "0");
 	await first.hover();
 	await first.getByRole("button", { name: "Mark as read", exact: true }).click();
 	await expect(first.locator("[data-read-mark]")).toHaveAttribute("data-read-mark", "0");
@@ -357,7 +388,6 @@ test("the star, the bulk actions and the pager work by pointer", async ({ browse
 	const toolbar = page.getByTestId("bulk-toolbar");
 	await toolbar.getByRole("button", { name: "Mark as read", exact: true }).click();
 	await expect(list(page).locator('[data-read-mark="8"]')).toHaveCount(0);
-	await expect(countsLine(page)).toHaveText(/Checked .+\.$/);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -375,18 +405,23 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 	await expect(rows).toHaveCount(25);
 	const first = rows.first();
 	await expect(first.getByTestId("message-mailbox-label")).toBeVisible();
-	await expect(first.getByRole("button", { name: /^More actions for/ })).toBeVisible();
-	const starBox = await first.getByRole("button", { name: "Star", exact: true }).boundingBox();
-	expect(starBox!.width).toBeGreaterThanOrEqual(44);
-	expect(starBox!.height).toBeGreaterThanOrEqual(44);
+	const more = first.getByRole("button", { name: /^More actions for/ });
+	await expect(more).toBeVisible();
+	const moreBox = await more.boundingBox();
+	expect(moreBox!.width).toBeGreaterThanOrEqual(44);
+	expect(moreBox!.height).toBeGreaterThanOrEqual(44);
+	for (const name of [/^\d+ unread/, /^Starred$/, /^Search mail$/, /^List actions$/]) {
+		const box = (await page.getByRole("main").getByRole("button", { name }).first().boundingBox())!;
+		expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40);
+	}
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 	await expect(listActionsButton(page)).toBeVisible();
-	// A finger has no title to point at: the narrow tag's mailbox is in words in the ⋯ sheet and on a checked row.
-	const name = first.getByTestId("message-mailbox-label").locator(".glass-row-box-name");
 	const nameWidth = async (locator: Locator) => (await locator.boundingBox())!.width;
-	expect(await nameWidth(name)).toBeLessThanOrEqual(1);
-	// The ⋯ sheet lists every row action, the star among them.
-	await first.getByRole("button", { name: /^More actions for/ }).click();
+	expect(await nameWidth(first.getByTestId("message-mailbox-label").locator(".glass-row-box-name"))).toBeGreaterThan(
+		20,
+	);
+	// The ⋯ sheet lists every row action, the star among them, and has the mailbox's whole name.
+	await more.click();
 	await expect(page.getByRole("dialog").getByRole("button", { name: /^(Star|Unstar)$/ })).toBeVisible();
 	// The row's tag alone carries the test id; the sheet's copy of it must not answer to it too.
 	await expect(page.getByRole("dialog").getByTestId("message-mailbox-label")).toHaveCount(0);
@@ -398,10 +433,7 @@ test("an empty folder says so in a heading, and the phone list fits with 44px co
 	// Every folder's rows can be checked, by long press or "Select messages", with or without a ⋯ sheet.
 	await chooseListAction(page, "Select messages");
 	await first.getByRole("checkbox").click();
-	await expect.poll(() => nameWidth(name)).toBeGreaterThan(10);
-	expect(
-		await nameWidth(rows.nth(1).getByTestId("message-mailbox-label").locator(".glass-row-box-name")),
-	).toBeLessThanOrEqual(1);
+	await expect(first).toHaveAttribute("data-selected", "");
 	expect(errors).toEqual([]);
 	await page.context().close();
 });
@@ -444,9 +476,9 @@ test("an action waiting for the drawer is dropped when the window leaves the dra
 test("a conversation of two messages counts once in the header", async ({ browser }) => {
 	const { page, errors } = await openPage(browser);
 	await page.goto("/inbox");
-	const line = countsLine(page);
-	await expect(line).toHaveText(/^\d+ conversations?[,.]/, { timeout: 60_000 });
-	const before = Number.parseInt((await line.textContent())!, 10);
+	await expect(list(page).locator("[data-message-row]").first()).toBeVisible({ timeout: 60_000 });
+	await expect.poll(() => countsNote(page)).toMatch(/^\d+ conversations?[,.]/);
+	const before = Number.parseInt(await countsNote(page), 10);
 
 	const root = `<${token}-root@outside.test>`;
 	const from = `"List Sender" <list@outside.test>`;
@@ -454,7 +486,8 @@ test("a conversation of two messages counts once in the header", async ({ browse
 	await deliverInbound(user.api, { from, to: address, subject: thread, text: "First.", messageId: root });
 	await deliverInbound(user.api, { from, to: address, subject: `Re: ${thread}`, text: "Second.", inReplyTo: root });
 	await page.reload();
-	await expect(line).toHaveText(new RegExp(`^${before + 1} conversations`), { timeout: 60_000 });
+	await expect(list(page).locator("[data-message-row]").first()).toBeVisible({ timeout: 60_000 });
+	await expect.poll(() => countsNote(page)).toMatch(new RegExp(`^${before + 1} conversations`));
 	// Both messages are the one newest row.
 	await expect(list(page).locator("[data-message-row]").filter({ hasText: thread })).toHaveCount(1);
 	expect(errors).toEqual([]);

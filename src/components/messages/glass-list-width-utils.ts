@@ -1,18 +1,17 @@
-/** What the reader beside the list needs to keep Reply, Archive, Snooze, Trash and Mark in its toolbar. */
-const READER_TOOLS_ROOM = 780;
-/** The design's 21rem, for windows under 1200px. */
-const COMPACT_LIST_WIDTH = 336;
+/** What the reader beside the list needs to keep Reply, Archive, Trash and Snooze in words in its toolbar. */
+const READER_TOOLS_ROOM = 640;
+const LIST_MIN_WIDTH = 336;
+const LIST_MAX_WIDTH = 536;
 
 /**
- * The list's width in the glass design on a wide window, for panes (list, gap and reader) this wide: the design's share
- * (0.8 against the reader's 1, at most 35rem) as far as the reader keeps room for its tools, of which it has more than
- * the design; otherwise the classic 360px.
+ * The list's width in the glass design for panes (list, gap and reader) this wide: the design's share (0.8 against the
+ * reader's 1, between 21rem and 33.5rem) as far as the reader keeps room for its tools.
  */
 export function glassListWidth(panes: number): number {
 	// The gap between the two sheets.
 	const room = panes - 12;
 	const share = Math.round((room * 0.8) / 1.8);
-	return Math.min(560, Math.max(360, Math.min(share, room - READER_TOOLS_ROOM)));
+	return Math.min(LIST_MAX_WIDTH, Math.max(LIST_MIN_WIDTH, Math.min(share, room - READER_TOOLS_ROOM)));
 }
 
 /**
@@ -25,12 +24,9 @@ export function shownListWidth(options: {
 	hinged: boolean;
 	chosen: boolean;
 	saved: number;
-	/** The window is under 1200px. */
-	compact: boolean;
 	/** `glassListWidth` of the panes as measured. */
 	roomWidth: number;
 }): number {
-	const { glass, below, hinged, chosen, saved, compact, roomWidth } = options;
-	if (!glass || below || hinged || chosen) return saved;
-	return compact ? COMPACT_LIST_WIDTH : roomWidth;
+	const { glass, below, hinged, chosen, saved, roomWidth } = options;
+	return !glass || below || hinged || chosen ? saved : roomWidth;
 }

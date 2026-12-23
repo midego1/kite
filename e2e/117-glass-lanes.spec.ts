@@ -2,10 +2,13 @@ import { expect, test, type APIRequestContext, type Browser, type Page } from "@
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { openMailSearch } from "./support/list-header";
+import { widenGlassRail } from "./support/nav";
 import { turnScreenerOff } from "./support/screener";
 
-// Side by side in the glass design: one lane per mailbox with its own list, count, search line and keys, the reader
-// beside them from 1200px and in their place below it, and lanes swiped one at a time on a phone.
+// Side by side in the glass design: one lane per mailbox with its own list, count, search line and keys, the whole width
+// theirs until a message opens beside them (from 1200px) or in their place (below it), and lanes swiped one at a time on
+// a phone.
 
 test.describe.configure({ mode: "serial" });
 
@@ -14,6 +17,8 @@ let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
 let token: string;
 /** The four mailboxes in the sidebar's order, by address. */
 let addresses: string[];
+/** What each one's tab says: its display name, else the part of the address before the @. */
+let names: string[];
 let ids: string[];
 
 test.beforeAll(async () => {
@@ -30,10 +35,11 @@ test.beforeAll(async () => {
 	}
 	await admin.dispose();
 	const { mailboxes } = (await (await user.api.get("/api/mailboxes")).json()) as {
-		mailboxes: { id: string; localPart: string; hostname: string }[];
+		mailboxes: { id: string; localPart: string; hostname: string; displayName: string | null }[];
 	};
 	ids = mailboxes.map((mailbox) => mailbox.id);
 	addresses = mailboxes.map((mailbox) => `${mailbox.localPart}@${mailbox.hostname}`);
+	names = mailboxes.map((mailbox) => mailbox.displayName ?? mailbox.localPart);
 	for (const id of ids) await turnScreenerOff(user.api, id);
 	const design = await user.api.patch("/api/settings/layout", { data: { layout: { inboxDesign: "glass" } } });
 	expect(design.ok(), await design.text()).toBe(true);
@@ -87,10 +93,19 @@ async function openPage(
 }
 
 const lanes = (page: Page) => page.getByRole("group", { name: "Mailboxes side by side" });
-const lane = (page: Page, index: number) => lanes(page).getByRole("region", { name: addresses[index], exact: true });
+const lane = (page: Page, index: number) => lanes(page).getByRole("region", { name: names[index], exact: true });
 const laneCount = (page: Page, index: number) => lane(page, index).locator("[data-lane-count]");
 const viewSwitch = (page: Page) => page.getByRole("group", { name: "View", exact: true });
 const row = (page: Page, subject: string) => page.locator("[data-message-row]", { hasText: subject });
+
+/** Chooses a mailbox in the panel of the strip's "More", which lists them with everything the strip has no room for. */
+async function chooseInMore(page: Page, index: number) {
+	await page.locator('[data-glass-sheet="far"]').getByRole("button", { name: "More", exact: true }).click();
+	await page
+		.getByRole("dialog", { name: "More" })
+		.getByRole("button", { name: new RegExp(names[index]!) })
+		.click();
+}
 
 async function openLanes(page: Page, query = "?inbox=glass&view=lanes") {
 	await page.goto(`/inbox${query}`);
@@ -145,11 +160,13 @@ test("each lane has its own list and count, in the sidebar's order", async ({ br
 	await expect(lanes(page).getByRole("region")).toHaveCount(4);
 	const order = await lanes(page)
 		.getByRole("region")
-		// Each lane is named by its heading (aria-labelledby), which is the mailbox's address.
+		// Each lane is named by its heading (aria-labelledby), which is the mailbox's name.
 		.evaluateAll((regions) =>
 			regions.map((region) => document.getElementById(region.getAttribute("aria-labelledby") ?? "")?.textContent),
 		);
-	expect(order).toEqual(addresses);
+	expect(order).toEqual(names);
+	// The address its name stands for is said with it.
+	await expect(lane(page, 1)).toHaveAccessibleDescription(`${addresses[1]} 2 unread`);
 	await expect(laneCount(page, 0)).toHaveText("1 unread");
 	await expect(laneCount(page, 1)).toHaveText("2 unread");
 	await expect(laneCount(page, 2)).toHaveText("All read");
@@ -165,7 +182,7 @@ test("each lane has its own list and count, in the sidebar's order", async ({ br
 test("a search runs in every lane, each with its own matches", async ({ browser }) => {
 	const { page } = await openPage(browser);
 	await openLanes(page);
-	await page.locator("[data-search-field]").fill(`${token} desk`);
+	await (await openMailSearch(page)).fill(`${token} desk`);
 	await expect(laneCount(page, 1)).toHaveText("2 matches");
 	await expect(lane(page, 0).getByText("No mail matches")).toBeVisible();
 	await expect(row(page, `${token} first home`)).toHaveCount(0);
@@ -217,7 +234,7 @@ test("Right into a lane still loading that turns out empty goes on to the next o
 });
 
 test("four lanes scroll sideways, and a lane out of sight asks for nothing until it is shown", async ({ browser }) => {
-	const { page } = await openPage(browser, { width: 1200 });
+	const { page } = await openPage(browser, { width: 800 });
 	const asked: string[] = [];
 	page.on("request", (request) => {
 		const url = new URL(request.url());
@@ -238,7 +255,7 @@ test("four lanes scroll sideways, and a lane out of sight asks for nothing until
 test("Right into a lane that has not loaded shows it, and the focus lands there once its rows arrive", async ({
 	browser,
 }) => {
-	const { page } = await openPage(browser, { width: 1200 });
+	const { page } = await openPage(browser, { width: 800 });
 	await openLanes(page);
 	await expect(lane(page, 3)).not.toBeInViewport({ ratio: 0.9 });
 	await row(page, `${token} desk two`).locator("a[href]").focus();
@@ -273,7 +290,7 @@ test("below 1200px an open message takes the lanes' place, and Back returns to t
 	await page.getByRole("button", { name: "Back to Inbox" }).first().click();
 	await expect(lanes(page)).toBeVisible();
 
-	// With a message in their place, v still switches the view, and one mailbox chosen in the rail is its list.
+	// With a message in their place, v still switches the view, and one mailbox chosen in the strip's More is its list.
 	const html = page.locator("html");
 	await row(page, `${token} desk one`).locator("a[href]").click();
 	await expect(page.getByRole("heading", { name: `${token} desk one` })).toBeVisible();
@@ -281,10 +298,7 @@ test("below 1200px an open message takes the lanes' place, and Back returns to t
 	await expect(html).toHaveAttribute("data-inbox-view", "list");
 	await page.locator("body").press("v");
 	await expect(html).toHaveAttribute("data-inbox-view", "lanes");
-	await page
-		.locator('[data-glass-sheet="far"]')
-		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
-		.click();
+	await chooseInMore(page, 1);
 	await expect(html).toHaveAttribute("data-inbox-view", "list");
 	await expect(page.locator("[data-glass-collection][role='list']")).toBeVisible();
 	await expect(lanes(page)).toHaveCount(0);
@@ -292,12 +306,13 @@ test("below 1200px an open message takes the lanes' place, and Back returns to t
 	await page.context().close();
 });
 
-test("choosing one mailbox in the rail returns to its list", async ({ browser }) => {
+test("choosing one mailbox in the wide rail returns to its list", async ({ browser }) => {
 	const { page } = await openPage(browser);
+	await widenGlassRail(page);
 	await openLanes(page);
 	await page
 		.locator('[data-glass-sheet="far"]')
-		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
+		.getByRole("button", { name: new RegExp(names[1]!) })
 		.click();
 	await expect(lanes(page)).toHaveCount(0);
 	await expect(viewSwitch(page).getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
@@ -328,13 +343,10 @@ async function expectOneMailboxList(page: Page) {
 	await expect(page.locator("html")).toHaveAttribute("data-inbox-view", "list");
 }
 
-test("choosing a mailbox in the rail from a user folder opens its list", async ({ browser }) => {
+test("choosing a mailbox in the strip's More from a user folder opens its list", async ({ browser }) => {
 	const { page } = await openPage(browser);
 	await openFolderWithLanesStored(page, "Lane folder");
-	await page
-		.locator('[data-glass-sheet="far"]')
-		.getByRole("button", { name: new RegExp(addresses[1]!.split("@")[0]!) })
-		.click();
+	await chooseInMore(page, 1);
 	await expectOneMailboxList(page);
 	await expect(row(page, `${token} desk one`)).toBeVisible();
 	await page.context().close();
@@ -391,7 +403,7 @@ test("on a phone the lanes are swiped one at a time", async ({ browser }) => {
 	};
 	const settledOnSecond = () =>
 		page.evaluate(() => {
-			const scroller = document.querySelector<HTMLElement>("[data-lanes]")!;
+			const scroller = document.querySelector<HTMLElement>(".glass-lanes")!;
 			const second = scroller.querySelectorAll<HTMLElement>("[data-lane]")[1]!;
 			return Math.abs(second.getBoundingClientRect().left - scroller.getBoundingClientRect().left) < 2;
 		});
@@ -421,38 +433,40 @@ test("archiving from the reader goes on to the next message of the same lane", a
 	await page.context().close();
 });
 
-test("the sky's kite flies in the reader's column beside the lanes, not behind one", async ({ browser }) => {
+test("the lanes have the page to themselves until a message opens, and no kite flies behind them", async ({
+	browser,
+}) => {
 	const { page, errors } = await openPage(browser);
 	await openLanes(page);
-	/** The first and last CSS pixel across holding an opaque cell: only the kite, its tail and bows are opaque. */
-	const kite = () =>
+	/** The last CSS pixel across holding an opaque cell, 0 without one: only the kite, its tail and bows are opaque. */
+	const kiteEnd = () =>
 		page.locator(".glass-sky canvas.pixel-sky").evaluate((element: HTMLCanvasElement) => {
 			const { data } = element.getContext("2d")!.getImageData(0, 0, element.width, element.height);
-			let first = element.width;
 			let last = -1;
-			for (let i = 3; i < data.length; i += 4)
-				if (data[i] === 255) {
-					first = Math.min(first, (i >> 2) % element.width);
-					last = Math.max(last, (i >> 2) % element.width);
-				}
-			const scale = element.getBoundingClientRect().width / element.width;
-			return { first: first * scale, last: (last + 1) * scale };
+			for (let i = 3; i < data.length; i += 4) if (data[i] === 255) last = Math.max(last, (i >> 2) % element.width);
+			return ((last + 1) * element.getBoundingClientRect().width) / element.width;
 		});
+	const endOf = async (index: number) => {
+		const box = (await lane(page, index).boundingBox())!;
+		return box.x + box.width;
+	};
+	await expect(page.locator("[data-glass-reader]")).toHaveCount(0);
+	expect(await endOf(3)).toBeGreaterThan(1440 - 24);
+	await expect.poll(kiteEnd).toBe(0);
+
+	// Opening a message makes room for it beside the lanes, and its own lane stays in view.
+	await row(page, `${token} bills paid`).locator("a[href]").click();
+	await expect(page.getByRole("heading", { name: `${token} bills paid` })).toBeVisible();
 	const reader = (await page.locator("[data-glass-reader]").boundingBox())!;
-	await expect.poll(async () => (await kite()).first).toBeGreaterThanOrEqual(reader.x);
-	expect((await kite()).last).toBeLessThanOrEqual(reader.x + reader.width);
+	expect(reader.x + reader.width).toBeGreaterThan(1440 - 24);
+	await expect.poll(() => endOf(3)).toBeLessThanOrEqual(reader.x);
+	await expect(lane(page, 3)).toBeInViewport({ ratio: 0.9 });
+	expect(await kiteEnd()).toBe(0);
 
-	// Below 1200px there is no reader column, so the lanes' sky has no kite at all.
-	const wide = page.viewportSize()!;
-	await page.setViewportSize({ width: 1100, height: wide.height });
-	await expect.poll(async () => (await kite()).last).toBe(0);
-	await page.setViewportSize(wide);
-	await expect.poll(async () => (await kite()).first).toBeGreaterThanOrEqual(reader.x);
-
-	// The list view keeps the sky's own place for it, further from the end edge.
+	// The list view keeps the sky's own place for it.
 	await page.locator("body").press("v");
 	await expect(lanes(page)).toHaveCount(0);
-	await expect.poll(async () => (await kite()).first).toBeLessThan(reader.x);
+	await expect.poll(kiteEnd).toBeGreaterThan(0);
 	expect(errors).toEqual([]);
 	await page.context().close();
 });

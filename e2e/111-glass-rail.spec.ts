@@ -3,10 +3,11 @@ import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
 import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
-import { openNavFolders, openNavMore, turnShortcutsOff } from "./support/nav";
+import { openNavFolders, openNavMore, turnShortcutsOff, widenGlassRail } from "./support/nav";
 
-// The glass design's rail: smoked glass at the start edge, folders that mark the place and mailboxes that filter it,
-// and below 1024px a drawer that opens from the list's header.
+// The glass design's rail at full width: smoked glass at the start edge, folders that mark the place and mailboxes that
+// filter it, and below 1024px a drawer that opens from the list's header. It starts as a narrow strip, which has its
+// tests in 127-mailbox-tabs.spec.ts; these pages are of someone who widened it.
 
 test.describe.configure({ mode: "serial" });
 
@@ -79,6 +80,7 @@ async function openPage(
 	});
 	await context.addInitScript((value) => localStorage.setItem("kite-theme", value), theme);
 	const page = await context.newPage();
+	await widenGlassRail(page);
 	await suppressMailboxTour(page);
 	const errors: string[] = [];
 	page.on("pageerror", (error) => errors.push(error.message));
@@ -429,19 +431,26 @@ test("what the rail opens lies above its drawer, or takes its place", async ({ b
 	}
 });
 
-test("a count on the collapsed rail keeps white digits in the dark theme", async ({ browser }) => {
+test("the menu collapses to its strip, where every item keeps its word and its count", async ({ browser }) => {
 	// The tests above read what was delivered, so one more makes sure the Inbox has a count.
 	await deliverInbound(user.api, { from: "sender@outside.test", to: homeAddress, subject: `${subjects.home} again` });
-	const { page } = await openPage(browser, { theme: "dark" });
-	await openInbox(page);
-	await expect(page.locator("html")).toHaveAttribute("data-style", "kite");
-	await page.getByRole("button", { name: "Collapse menu", exact: true }).click();
-	const badge = rail(page).locator("span.bg-blue-600.text-white").first();
-	await expect(badge).toBeVisible();
-	await expect(badge).toHaveCSS("color", "rgb(255, 255, 255)");
-	await expect(badge).toHaveCSS("background-color", "rgb(66, 99, 235)");
-	await page.getByRole("button", { name: "Expand menu", exact: true }).click();
-	await page.context().close();
+	for (const theme of ["light", "dark"]) {
+		const { page, errors } = await openPage(browser, { theme });
+		await openInbox(page);
+		await page.getByRole("button", { name: "Collapse menu", exact: true }).click();
+		await expect.poll(async () => Math.round((await rail(page).boundingBox())!.width)).toBeLessThanOrEqual(80);
+		for (const name of ["Inbox", "Starred", "Snoozed", "Sent", "Drafts", "Calendar", "Drive", "Settings"]) {
+			const word = rail(page).locator(".rail-strip-label").getByText(name, { exact: true });
+			await expect(word).toBeVisible();
+			expect(await word.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+		}
+		await expect(folderLink(page, "Inbox").locator(".rail-strip-count")).toHaveText(/^\d+$/);
+		expect((await strayInks(page)).stray).toEqual([]);
+		await page.getByRole("button", { name: "Expand menu", exact: true }).click();
+		await expect(mailbox(page, /Work desk/)).toBeVisible();
+		expect(errors).toEqual([]);
+		await page.context().close();
+	}
 });
 
 test("below 1024px the rail is a drawer that opens and closes by keyboard", async ({ browser }) => {

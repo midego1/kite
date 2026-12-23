@@ -12,13 +12,14 @@ export type ListSection = {
 
 /**
  * Zero's "Pinned" and "Primary" groups for the Inbox: Kite has no pins, so starred mail on the page is pinned.
- * Without grouping, or with nothing starred on the page, the list is one unlabelled section in its own order.
+ * Without grouping the list is one unlabelled section in its own order; so it is in the glass design (`glass`) with
+ * nothing starred on the page, where the classic list says "Primary".
  */
-export function groupListSections(messages: Message[], grouped: boolean): ListSection[] {
+export function groupListSections(messages: Message[], grouped: boolean, glass = false): ListSection[] {
 	if (!grouped) return [{ key: "all", label: null, messages, count: null }];
 	const pinned = messages.filter((message) => message.starred);
 	const rest = messages.filter((message) => !message.starred);
-	if (pinned.length === 0) return [{ key: "primary", label: t("Primary"), messages: rest, count: null }];
+	if (pinned.length === 0) return [{ key: "primary", label: glass ? null : t("Primary"), messages: rest, count: null }];
 	return [
 		{ key: "pinned", label: t("Pinned"), messages: pinned, count: pinned.length },
 		{ key: "primary", label: t("Primary"), messages: rest, count: null },

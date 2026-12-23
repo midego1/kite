@@ -57,6 +57,14 @@ export function clearMailboxClientState() {
 	}
 }
 
+/**
+ * How many mailboxes the list this tab already has holds, 0 without one: a page that mounts again (from Settings to the
+ * Inbox) can keep the room of what depends on it while the provider hands the list out.
+ */
+export function cachedMailboxCount(): number {
+	return mailboxesCache && mailboxesCacheSessionToken === getClientSessionKey() ? mailboxesCache.length : 0;
+}
+
 type MailboxesAnswer = { mailboxes?: MailboxOption[]; semanticSearchAvailable?: boolean };
 
 /** The fields of `/api/mailboxes` the app keeps of each mailbox. */

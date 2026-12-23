@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import { GlassSheet } from "@/components/glass/glass-sheet";
-import { GlassToolbar } from "@/components/glass/kit/glass-toolbar";
 import { logicalArrowKey } from "@/components/interface-direction-utils";
 import { useMailSearch } from "@/components/mail-search/mail-search-context";
 import { MailSearchInput } from "@/components/mail-search/mail-search-input";
@@ -11,11 +10,12 @@ import { useSelectedMailbox } from "@/components/mailbox-provider";
 import type { Message } from "@/hooks/types";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { usePageLoading } from "@/components/page-loading";
+import { useSidebar } from "@/components/sidebar-state";
 import { useT } from "@/lib/i18n/use-t";
 import { mailboxFolderCount } from "@/lib/mailboxes/mailbox-counts-utils";
 import { FolderHeading } from "./folder-heading";
 import { countsLine } from "./glass-list-header-utils";
-import { DrawerMenu } from "./glass-list-header";
+import { DrawerMenu, SearchOpener, useSearchField, useTitleInShell } from "./glass-list-header";
 import { ListActionsMenu } from "./list-actions-menu";
 import { GlassViewSwitch } from "./glass-view-switch";
 import { reportListActionError, reportReadOnlySkipped } from "./list-action-toast";
@@ -165,29 +165,60 @@ function useLaneArrows(lanesRef: RefObject<HTMLElement | null>) {
 	}, [lanesRef]);
 }
 
-/** The strip over the lanes: the title and its counts line, the search, refresh and the switch. */
+/**
+ * What the lanes share: the view switch, the search and the list's menu on a small dark sheet. Where every lane is on
+ * screen and wide enough it lies in the open sky beside the last one's tab; otherwise, and while searching, it is a
+ * strip over the lanes with the title and the counts (`glass-lanes.css` decides from the room there is).
+ */
 function LanesHeader({ config, nested, line }: { config: MessageFolderConfig; nested: boolean; line: string }) {
 	const title = folderTitle(config);
+	const { drawer } = useSidebar();
+	const search = useSearchField();
+	const sideBySide = useSideBySide(config);
+	const inShell = useTitleInShell(title);
 	return (
-		<GlassSheet as="header" depth="middle" className="glass-lanes-strip @container">
+		<GlassSheet as="header" depth="far" className="glass-lanes-strip" data-strip={search.shown || drawer || undefined}>
 			<FolderHeading title={title} nested={nested} />
 			<DrawerMenu />
+			{search.shown && <MailSearchInput variant="panel" autoFocus={search.open} onOpenChange={search.setOpen} />}
 			<div className="glass-lanes-titles">
-				<p aria-hidden="true" className="glass-head-title">
-					{title}
-				</p>
-				<p className="glass-head-meta" data-counts-line="">
+				{!inShell && !search.shown && (
+					<p aria-hidden="true" className="glass-lanes-title">
+						{title}
+					</p>
+				)}
+				<p className="glass-lanes-meta" data-counts-line="">
 					{line}
 				</p>
 			</div>
-			<GlassToolbar className="glass-lanes-tools">
-				<MailSearchInput variant="panel" />
-				<ListActionsMenu glass selecting={null} emptyFolder={null} />
-				<DrawerComposeButton />
-				<GlassViewSwitch config={config} />
-			</GlassToolbar>
+			{!search.shown && (
+				<>
+					<GlassViewSwitch config={config} />
+					<SearchOpener onOpen={() => search.setOpen(true)} />
+				</>
+			)}
+			<ListActionsMenu glass note={line} sideBySide={sideBySide} selecting={null} emptyFolder={null} />
+			<DrawerComposeButton />
 		</GlassSheet>
 	);
+}
+
+/** Opening a message narrows the lanes, which could push its own lane out of sight: it is brought back into view. */
+function useOpenLaneInView(lanesRef: RefObject<HTMLElement | null>, selectedMessageId: string | undefined) {
+	useEffect(() => {
+		const container = lanesRef.current;
+		if (!container || !selectedMessageId || typeof ResizeObserver === "undefined") return;
+		// The observer answers once with the size the lanes got, after layout, so nothing is measured here.
+		const observer = new ResizeObserver(() => {
+			observer.disconnect();
+			container
+				.querySelector('[data-message-row] [aria-current="true"]')
+				?.closest("[data-lane]")
+				?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+		});
+		observer.observe(container);
+		return () => observer.disconnect();
+	}, [lanesRef, selectedMessageId]);
 }
 
 /**
@@ -253,6 +284,7 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 		[],
 	);
 	useLaneArrows(lanesRef);
+	useOpenLaneInView(lanesRef, selectedMessageId);
 	useMessageListKeyboard({
 		listRef: activeLane,
 		folder: config.folder,
@@ -290,7 +322,7 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 			});
 
 	return (
-		<div className="glass-lanes-area" data-selection-scope="" hidden={hidden}>
+		<div className="glass-lanes-area" data-selection-scope="" data-lanes={viewMailboxes.length} hidden={hidden}>
 			<LanesHeader config={config} nested={nested} line={line} />
 			<div
 				ref={lanesRef}
@@ -300,7 +332,6 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 				// The skip link's target (`SkipToContent`), and where focus goes when the open message leaves.
 				tabIndex={-1}
 				data-glass-collection=""
-				data-lanes={viewMailboxes.length}
 			>
 				{viewMailboxes.map((mailbox) => (
 					<MailboxLane

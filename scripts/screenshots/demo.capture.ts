@@ -93,7 +93,7 @@ async function warmUp(browser: Browser, theme: Theme) {
 	}
 	await mailRow(page, OPENED.subject).click();
 	await expect(page.getByTestId("reader-mailbox")).toBeVisible({ timeout: 120_000 });
-	await page.getByRole("button", { name: /^Reply to / }).click();
+	await page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ }).click();
 	await expect(page.getByRole("textbox", { name: "Message body" })).toBeVisible({ timeout: 120_000 });
 	await context.close();
 	await resetDemoState();
@@ -248,7 +248,7 @@ async function scenes(d: Director, theme: Theme) {
 	await d.pause(300);
 	await d.caption("Every mailbox on your domains, in one inbox");
 	film.clip();
-	await d.glide(page.getByRole("group", { name: "Mailboxes", exact: true }), 800, { x: 0.5, y: 0.6 });
+	await d.glide(page.getByRole("tablist", { name: "Mailboxes", exact: true }), 800, { x: 0.5, y: 0.6 });
 	await d.pause(600);
 	await d.click(mailRow(page, THREAD_ROW), 700);
 	await offCamera(async () => {
@@ -280,7 +280,7 @@ async function scenes(d: Director, theme: Theme) {
 	await d.pause(1500);
 	film.clipEnd();
 	await d.pause(500);
-	await d.click(page.getByRole("button", { name: /^Reply to Sofia/ }), 650);
+	await d.click(page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ }), 650);
 	const body = page.getByRole("textbox", { name: "Message body" });
 	await offCamera(() => expect(body).toHaveAttribute("contenteditable", "true"));
 	await d.caption("AI drafts a reply. Only you send it.", "top");

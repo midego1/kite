@@ -51,7 +51,7 @@ them, and mark nothing that only needs their glass look.
 | `GlassIcon` | One line icon of the design | `name`, `size` in rem |
 | `GlassKey` | A key cap | children |
 | `GlassSearchField` | Search box with key cap and clear button | `value`, `onClear`, `clearLabel`, `shortcutKey`, `extra`, `children` (results), input attributes |
-| `GlassSegmented` | A row of choices with one on | `label`, `value`, `options` (`value`, `label`, `icon`, `disabled`, `wrap`), `onChange` |
+| `GlassSegmented` | A row of choices with one on | `label`, `value`, `options` (`value`, `label`, `icon`, `disabled`, `wrap`), `onChange`, `iconOnly` (the icons alone, the words read aloud) |
 | `GlassToolbar` | The 3.5rem bar at the top of a sheet | `divided` |
 | `GlassListRow` | A two-line row | `lead`, `title`, `text`, `meta`, `aside`, `trailing`, `selected`, `open`, `href` or `onClick` |
 | `GlassSwatch`, `GlassTag` | A picked colour, alone or with a name | `color`, `prefix` (read aloud only) |

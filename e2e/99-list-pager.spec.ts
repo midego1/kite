@@ -143,8 +143,8 @@ test("in a short glass window a row reached by keyboard lands below the pager, n
 	await expect.poll(async () => (await links.nth(8).boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
 });
 
-// The glass list: the label and the pager are one header line on the sheet, not a lighter box laid over the first row.
-test("in the glass list the label and the pager are one transparent line that never covers a row", async ({ page }) => {
+// The glass list: the pager is a header line on the sheet, not a lighter box laid over the first row.
+test("in the glass list the pager is a transparent line that never covers a row", async ({ page }) => {
 	const api = await apiContext(STORAGE_STATE);
 	await deliverMany(api, `Glass pager ${uniqueToken()}`, 28);
 	await api.dispose();
@@ -160,8 +160,8 @@ test("in the glass list the label and the pager are one transparent line that ne
 	const bar = column.locator("[data-list-bar]");
 	const row = column.locator("[data-message-row]").first();
 	await expect(row).toBeVisible();
-	// The header line holds the label and the arrows; it has no ground of its own at rest.
-	await expect(bar.getByText("Primary", { exact: true })).toBeVisible();
+	// The line holds the arrows alone, since a list of one section needs no name; it has no ground of its own at rest.
+	await expect(bar.getByText(/Pinned|Primary/)).toHaveCount(0);
 	const fills = await bar.evaluate((el) => [
 		getComputedStyle(el).backgroundColor,
 		getComputedStyle(el.querySelector("[data-list-bar-surface]")!).backgroundColor,
@@ -249,8 +249,11 @@ for (const design of ["glass", "classic"] as const) {
 	});
 }
 
-// One page, one section: no pager, so the section label stands on its own row instead of being lost with it.
-test("a grouped list on one page, with no pager, still shows its Primary label", async ({ page }) => {
+// One page, one section: no pager, so the classic section label stands on its own row instead of being lost with it.
+// The glass list names a section only beside another.
+test("a grouped list on one page, with no pager, still shows its Primary label in the classic design", async ({
+	page,
+}) => {
 	const api = await apiContext(STORAGE_STATE);
 	const token = uniqueToken();
 	await deliverMany(api, `Single page ${token}`, 3);
@@ -264,6 +267,6 @@ test("a grouped list on one page, with no pager, still shows its Primary label",
 		await expect(list.locator("[data-message-row]")).toHaveCount(3, { timeout: 60_000 });
 		await settled(page);
 		await expect(next(page)).toHaveCount(0);
-		await expect(list.getByText("Primary", { exact: true })).toBeVisible();
+		await expect(list.getByText("Primary", { exact: true })).toHaveCount(design === "classic" ? 1 : 0);
 	}
 });

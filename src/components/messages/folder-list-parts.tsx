@@ -35,6 +35,7 @@ export function FolderListHeader({
 	return (
 		<GlassListHeader
 			{...header}
+			folderUnread={folderUnread}
 			counts={{
 				unit: grouped ? "conversations" : "messages",
 				total: countedTotal({ grouped, filtered, total, folderTotal }),

@@ -4,10 +4,10 @@ import { driveAccount, type DriveAccount } from "./support/drive";
 import { apiContext, suppressMailboxTour } from "./support/helpers";
 import { expectEveryModuleOn } from "./support/module-spec";
 import { restoreModules, setModuleState } from "./support/modules";
-import { openNavMore, turnShortcutsOff } from "./support/nav";
+import { openNavMore, turnShortcutsOff, widenGlassRail } from "./support/nav";
 
 // Calendar and Drive are rows of their own in the mail menu: in both designs, with keyboard shortcuts on and off, in
-// the sidebar, the icon rail and the drawer, and gone while their module is off. The other module pages are not.
+// the sidebar, the narrow rail and the drawer, and gone while their module is off. The other module pages are not.
 
 test.describe.configure({ mode: "serial" });
 
@@ -103,6 +103,7 @@ for (const design of DESIGNS) {
 	}) => {
 		const { page } = await openPage(browser, design, { shortcuts: false });
 		await openNavMore(page);
+		await widenGlassRail(page);
 		// A saved order from when "More" listed Drive and Calendar does not put them back there.
 		await page.addInitScript(() => {
 			for (const key of ["kite:nav:layout:2", "kite:nav:layout:rail:2"])
@@ -123,14 +124,16 @@ for (const design of DESIGNS) {
 		await page.context().close();
 	});
 
-	test(`${design}: the icon rail and the phone drawer have them too`, async ({ browser }) => {
+	test(`${design}: the narrow rail and the phone drawer have them too`, async ({ browser }) => {
 		const { page } = await openPage(browser, design);
 		await page.addInitScript(() => localStorage.setItem("kite-sidebar-minimal", "true"));
 		await page.goto("/inbox");
 		for (const name of ["Calendar", "Drive"] as const) {
-			// Icons alone, named for assistive technology, in the rail's 40px squares.
-			await expect(row(page, name)).toHaveText("");
-			expect((await row(page, name).boundingBox())!.width).toBeCloseTo(40, 0);
+			// The glass strip has the name under each icon; the classic rail has icons alone, named for assistive
+			// technology, in 40px squares.
+			await expect(row(page, name)).toHaveText(design === "glass" ? name : "");
+			if (design === "glass") await expect(row(page, name).getByText(name, { exact: true })).toBeVisible();
+			else expect((await row(page, name).boundingBox())!.width).toBeCloseTo(40, 0);
 		}
 		await page.context().close();
 

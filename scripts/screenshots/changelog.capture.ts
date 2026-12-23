@@ -16,6 +16,7 @@ import {
 	waitForMessage,
 	waitForStartupScreen,
 } from "../../e2e/support/helpers";
+import { widenGlassRail } from "../../e2e/support/nav";
 import { turnScreenerOff } from "../../e2e/support/screener";
 import { chooseOption } from "../../e2e/support/select";
 import { addVirtualAuthenticator } from "../../e2e/support/passkeys";
@@ -2284,7 +2285,7 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
-		// The new design's Side by side: one lane per mailbox, each with its own count, the reader beside them.
+		// The new design's Side by side: one lane per mailbox, each with its own count.
 		name: "2026-12-08-side-by-side-mailboxes",
 		theme: "light",
 		viewport: { width: 1440, height: 900 },
@@ -2296,11 +2297,11 @@ const SHOTS: Shot[] = [
 			await expect(lanes.locator("[data-lane-count]").first()).toBeVisible();
 			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.mouse.move(0, 0);
-			return page.locator("[data-reading-pane]");
+			return page.locator(".glass-lanes-layout");
 		},
 	},
 	{
-		// Side by side below 1200px has no reader column, so its sky has clouds and no kite behind a lane.
+		// Side by side's sky has clouds and no kite, which would only fly behind a lane.
 		name: "2026-12-08-side-by-side-narrow-sky",
 		theme: "light",
 		viewport: { width: 1100, height: 760 },
@@ -2323,6 +2324,7 @@ const SHOTS: Shot[] = [
 		viewport: { width: 1440, height: 900 },
 		open: async (page) => {
 			await deliverRailCountsMail();
+			await widenGlassRail(page);
 			await page.goto("/inbox?inbox=glass");
 			await expect(page.locator("[data-message-row]").first()).toBeVisible();
 			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
@@ -2330,6 +2332,24 @@ const SHOTS: Shot[] = [
 			await expect(mailboxes.getByRole("button", { name: /^Hello\b.*unread in Inbox/ })).toBeVisible();
 			await page.mouse.move(0, 0);
 			return page.locator('[data-glass-sheet="far"]');
+		},
+	},
+	{
+		// The new design with the mailboxes as tabs over the list, an open message and the narrow strip.
+		name: "2026-12-23-mailbox-tabs-light",
+		theme: "light",
+		viewport: { width: 1440, height: 860 },
+		open: async (page) => {
+			await deliverRailCountsMail();
+			await page.goto("/inbox?inbox=glass&view=list");
+			await page.getByRole("tab", { name: /^All mailboxes/ }).click();
+			await expect(page.getByRole("tab", { name: /^All mailboxes/, selected: true })).toBeVisible();
+			await page.getByRole("main").getByText(OPENED.subject).first().click();
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(page.getByRole("tab", { name: /^Hello\b.*unread$/ })).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page;
 		},
 	},
 	{
@@ -2347,7 +2367,7 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
-		// The new design's list at its default width: each row's mailbox is a colour mark beside the subject.
+		// The new design's list at its default width: each row names its mailbox under the time.
 		name: "2026-12-07-narrow-list-mailbox-marks",
 		theme: "light",
 		viewport: { width: 1280, height: 620 },
@@ -2377,7 +2397,7 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
-		// The new design's reader: a conversation with its mailing-list notice, the labelled tools and the reply row.
+		// The new design's reader: a conversation with its mailing-list notice and the labelled tools.
 		name: "2026-12-07-new-inbox-reader-light",
 		theme: "light",
 		viewport: { width: 1440, height: 860 },
@@ -2385,7 +2405,7 @@ const SHOTS: Shot[] = [
 			const message = await deliverDigest();
 			await page.goto(`/inbox/${message}?inbox=glass`);
 			await expect(page.getByRole("region", { name: "Mailing list" })).toBeVisible();
-			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ })).toBeVisible();
 			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.mouse.move(0, 0);
 			return page;
@@ -2400,7 +2420,7 @@ const SHOTS: Shot[] = [
 			await page.goto("/inbox?inbox=glass");
 			await page.locator("[data-message-row]").nth(2).click();
 			await expect(page.getByTestId("reader-position")).toContainText(/\d+ of \d+/);
-			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ })).toBeVisible();
 			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.mouse.move(0, 0);
 			return page;
@@ -2430,7 +2450,7 @@ const SHOTS: Shot[] = [
 		open: async (page) => {
 			await page.goto("/inbox?inbox=glass");
 			await page.getByRole("main").getByText(OPENED.subject).first().click();
-			await expect(page.getByRole("button", { name: /^Reply to / })).toBeVisible();
+			await expect(page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ })).toBeVisible();
 			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
 			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
 			await page.mouse.move(0, 0);

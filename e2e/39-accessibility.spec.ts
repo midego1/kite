@@ -8,7 +8,7 @@ import {
 	suppressMailboxTour,
 	uniqueToken,
 } from "./support/helpers";
-import { chooseListAction, selectAllCheckbox } from "./support/list-header";
+import { chooseListAction, openMailSearch, selectAllCheckbox } from "./support/list-header";
 
 let api: APIRequestContext;
 
@@ -368,9 +368,10 @@ async function tabZones(page: Page, until: string) {
 			if (element.getAttribute("href") === "#main-content") return "skip";
 			// The two resize handles sit between the panes.
 			if (element.getAttribute("role") === "separator") return null;
+			// The lanes' tools are on smoked glass as the rail is.
+			if (element.closest(".glass-lanes-strip")) return "strip";
 			if (element.closest('[data-glass-sheet="far"]')) return "rail";
 			if (element.closest("[data-glass-reader]")) return "reader";
-			if (element.closest(".glass-lanes-strip")) return "strip";
 			if (element.closest(".glass-lanes")) return "lanes";
 			if (element.closest(".glass-list")) return "list";
 			return "other";
@@ -398,15 +399,17 @@ for (const view of ["list", "lanes"] as const) {
 		const main = page.getByRole("main");
 		await expect(main).toHaveCount(1);
 		await expect(page.getByRole("navigation", { name: "Kite" })).toHaveCount(1);
-		await expect(main.getByRole("region", { name: "Reading pane" })).toHaveCount(1);
+		// Side by side has a reading pane only while there is something to read.
+		await expect(main.getByRole("region", { name: "Reading pane" })).toHaveCount(view === "list" ? 1 : 0);
 		await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toHaveCount(1);
 		if (view === "list") {
 			await expect(main.getByRole("region", { name: "Message list" })).toHaveCount(1);
 		} else {
-			const lane = main.getByRole("region", { name: SUPPORT_ADDRESS, exact: true });
-			await expect(lane.getByRole("heading", { level: 2, name: SUPPORT_ADDRESS })).toHaveCount(1);
-			// The count in the lane's head is part of what the lane is announced as.
-			await expect(lane).toHaveAccessibleDescription(/unread/);
+			// A lane goes by its mailbox's name, and is described by its address and its count.
+			const lane = main.getByRole("region").filter({ has: page.locator("[data-lane-list]"), hasText: subject });
+			await expect(lane.getByRole("heading", { level: 2 })).toHaveCount(1);
+			await expect(lane).toHaveAccessibleName((await lane.getByRole("heading", { level: 2 }).textContent())!);
+			await expect(lane).toHaveAccessibleDescription(new RegExp(`^${SUPPORT_ADDRESS} .*unread$`));
 			// And only of the lane: described again, its list would repeat it.
 			await expect(lane.getByRole("list")).toHaveAccessibleDescription("");
 		}
@@ -415,6 +418,7 @@ for (const view of ["list", "lanes"] as const) {
 		await page.goto(`/inbox/${message.id}?inbox=glass&view=${view}`);
 		await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible({ timeout: 60_000 });
 		await expect(row).toBeVisible();
+		await expect(main.getByRole("region", { name: "Reading pane" })).toHaveCount(1);
 		await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 		const expected =
 			view === "list" ? ["skip", "rail", "list", "reader"] : ["skip", "rail", "strip", "lanes", "reader"];
@@ -433,8 +437,7 @@ for (const view of ["list", "lanes"] as const) {
 		// heights are fractions of a pixel.
 		await expect(rows.nth(2)).toBeInViewport({ ratio: 0.95 });
 		expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-		const search = page.getByRole("textbox", { name: "Search mail" });
-		await search.scrollIntoViewIfNeeded();
-		await expect(search).toBeInViewport();
+		await page.locator("[data-search-opener]").scrollIntoViewIfNeeded();
+		await expect(await openMailSearch(page)).toBeInViewport();
 	});
 }

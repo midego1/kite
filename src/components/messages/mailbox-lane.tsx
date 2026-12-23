@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { GlassBone } from "@/components/glass/kit/glass-bone";
 import { GlassButton } from "@/components/glass/kit/glass-button";
@@ -12,7 +12,7 @@ import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useMessages } from "@/hooks/use-messages";
 import { useT } from "@/lib/i18n/use-t";
 import { emptyCopy } from "./glass-list-states-utils";
-import { laneHasMore, laneHeadCount, LANE_PAGE, nextLaneLimit } from "./mailbox-lanes-utils";
+import { laneHasMore, laneHeadCount, LANE_PAGE, laneTabWidth, nextLaneLimit } from "./mailbox-lanes-utils";
 import { MessageListRow } from "./message-list-row";
 import type { MessageFolderConfig } from "./types";
 import { useListOpenedRead } from "./use-list-opened-read";
@@ -68,6 +68,7 @@ function LaneSkeleton() {
 					<GlassBone className="glass-bone-dot" />
 					<GlassBone style={{ width: `${55 + ((index * 37) % 35)}%` }} />
 					<GlassBone style={{ width: `${70 + ((index * 53) % 25)}%` }} />
+					<GlassBone style={{ width: `${80 + ((index * 29) % 18)}%` }} />
 				</div>
 			))}
 		</div>
@@ -75,20 +76,21 @@ function LaneSkeleton() {
 }
 
 /**
- * The lane's head: the mailbox's swatch and address, and its one count. The address names the lane; its mailbox's own
- * name and the count describe it (`descriptionIds`), so a screen reader hears what the head shows on entering it.
+ * The lane's head, which is the mailbox's tab of the list view opened out into a column: its swatch and name over its
+ * one count. The name names the lane; its address and the count describe it, so a screen reader hears which mailbox it
+ * is on entering it. The count's line keeps its height until the number is there.
  */
 function LaneHead({
 	mailbox,
 	headCount,
 	titleId,
-	nameId,
+	addressId,
 	countId,
 }: {
 	mailbox: MailboxOption;
 	headCount: string | null;
 	titleId: string;
-	nameId: string;
+	addressId: string;
 	countId: string;
 }) {
 	const colorOf = useMailboxLabelColor();
@@ -96,20 +98,29 @@ function LaneHead({
 	const name = getMailboxName(mailbox);
 	return (
 		<div className="glass-lane-head">
-			<GlassSwatch color={colorOf(mailbox.id).value} />
-			<h2 id={titleId} className="glass-lane-title" title={name === address ? address : `${name} (${address})`}>
-				{address}
-			</h2>
-			{name !== address && (
-				<span id={nameId} className="sr-only">
+			<div className="glass-lane-name">
+				<GlassSwatch color={colorOf(mailbox.id).value} />
+				<h2
+					id={titleId}
+					dir="auto"
+					className="glass-lane-title"
+					title={name === address ? address : `${name} (${address})`}
+				>
 					{name}
+				</h2>
+			</div>
+			{name !== address && (
+				<span id={addressId} className="sr-only">
+					{address}
 				</span>
 			)}
-			{headCount && (
-				<span id={countId} className="glass-lane-count" data-lane-count="">
-					{headCount}
-				</span>
-			)}
+			<div className="glass-lane-counts">
+				{headCount && (
+					<span id={countId} data-lane-count="">
+						{headCount}
+					</span>
+				)}
+			</div>
 		</div>
 	);
 }
@@ -123,7 +134,7 @@ export function MailboxLane(props: MailboxLaneProps) {
 	const { mailbox, config, query, grouped, semantic, selectedMessageId, onRows } = props;
 	const t = useT();
 	const titleId = useId();
-	const nameId = useId();
+	const addressId = useId();
 	const countId = useId();
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
@@ -147,9 +158,9 @@ export function MailboxLane(props: MailboxLaneProps) {
 			: t("{count, plural, one {# match} other {# matches}}", { count: total })
 		: laneHeadCount(config.folder, props.count);
 	const empty = !loading && messages.length === 0;
-	// Only ids that are on screen: the name when it says more than the address, the count once it is known.
+	// Only ids that are on screen: the address when it says more than the name, the count once it is known.
 	const describedBy =
-		[getMailboxName(mailbox) !== getMailboxAddress(mailbox) && nameId, headCount && countId]
+		[getMailboxName(mailbox) !== getMailboxAddress(mailbox) && addressId, headCount && countId]
 			.filter(Boolean)
 			.join(" ") || undefined;
 	const copy = emptyCopy(config.folder, false, props.searching);
@@ -159,13 +170,14 @@ export function MailboxLane(props: MailboxLaneProps) {
 			depth="middle"
 			className="glass-lane glass-list"
 			data-lane={mailbox.id}
-			// The head names the lane and its list, so the address is said once. Only the lane is described by the name
-			// and the count: on the list too they would be announced twice.
+			// The head names the lane and its list. Only the lane is described by the address and the count: on the list
+			// too they would be announced twice.
 			aria-labelledby={titleId}
 			aria-describedby={describedBy}
 			aria-busy={loading || undefined}
+			style={{ "--lane-tab": `${laneTabWidth(getMailboxName(mailbox))}rem` } as CSSProperties}
 		>
-			<LaneHead mailbox={mailbox} headCount={headCount} titleId={titleId} nameId={nameId} countId={countId} />
+			<LaneHead mailbox={mailbox} headCount={headCount} titleId={titleId} addressId={addressId} countId={countId} />
 			<div ref={scrollRef} className="glass-lane-scroll" data-density={density}>
 				<div ref={listRef} role="list" data-lane-list="" aria-labelledby={titleId} className="outline-none">
 					{messages.map((message) => (

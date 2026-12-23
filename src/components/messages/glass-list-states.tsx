@@ -11,16 +11,16 @@ import { withoutChipTerms } from "./message-list-chips-utils";
 
 const SKELETON_ROWS = 12;
 
-/** Twelve placeholder rows while the first page loads. Decorative: the list itself says it is busy. */
+/** Twelve placeholder rows, as high as the rows to come. Decorative: the list itself says it is busy. */
 export function GlassListSkeleton() {
 	return (
 		<div aria-hidden="true" data-glass-skeleton="">
 			{Array.from({ length: SKELETON_ROWS }, (_, index) => (
 				<div key={index} className="glass-skeleton-row">
 					<GlassBone className="glass-bone-dot" />
-					<GlassBone style={{ width: `${50 + ((index * 37) % 40)}%` }} />
-					<GlassBone style={{ width: `${45 + ((index * 53) % 50)}%` }} />
-					<GlassBone className="w-8 justify-self-end" />
+					<GlassBone style={{ width: `${25 + ((index * 37) % 25)}%` }} />
+					<GlassBone className="w-8" />
+					<GlassBone style={{ width: `${55 + ((index * 53) % 40)}%` }} />
 				</div>
 			))}
 		</div>

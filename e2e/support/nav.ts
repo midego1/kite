@@ -10,6 +10,11 @@ export async function openNavFolders(page: Page): Promise<void> {
 	await page.addInitScript(() => localStorage.setItem("kite:nav:folders-section-open", "true"));
 }
 
+/** The glass design's menu at full width, as someone left it who widened it from its strip, before the page loads. */
+export async function widenGlassRail(page: Page): Promise<void> {
+	await page.addInitScript(() => localStorage.setItem("kite-glass-rail-minimal", "false"));
+}
+
 /**
  * Keyboard shortcuts off for this page: the palette has no key and "More" lists the assistant and the module pages that
  * have no row of their own (Booking, Money Watch).

@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { AuthGuardProps } from "./auth-guard-types";
-import { getAuthGuardDecision } from "./auth-guard-utils";
+import { getAuthGuardDecision, isTimeZoneChange } from "./auth-guard-utils";
 import { LoadingTransition } from "@/components/loading-transition";
 import { endReloadReturn } from "@/components/reload-return-utils";
 import { StartupFailure } from "@/components/startup-failure";
@@ -83,7 +83,9 @@ export function AuthGuard({
 
 	useEffect(() => {
 		const refreshTimeZone = (event: StorageEvent) => {
-			if (event.key === "kite-user-time-zone") window.location.reload();
+			// Signing in and switching clear and rewrite the key as well: tab-account.ts decides about the page then.
+			if (event.key === "kite-user-time-zone" && isTimeZoneChange(event.oldValue, event.newValue))
+				window.location.reload();
 		};
 		window.addEventListener("storage", refreshTimeZone);
 		return () => window.removeEventListener("storage", refreshTimeZone);

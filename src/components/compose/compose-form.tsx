@@ -38,6 +38,7 @@ import type { ComposeProblem } from "./compose-validation-types";
 import { ComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar, UndoSendBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
+import { requestUndoSend } from "./undo-send-client";
 import { heldSend } from "./undo-send-utils";
 import type { PendingUndoSend, PendingUndoSnapshot, SentAnswer } from "./undo-send-types";
 import { SubjectField } from "./subject-field";
@@ -147,6 +148,7 @@ export function ComposeForm({
 	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
+	const undoingSend = useRef(false);
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
@@ -554,35 +556,36 @@ export function ComposeForm({
 		setQuotedHtml(snapshot.quotedHtml);
 	}
 
+	/** The bar stays up while the request runs or waits, as in UndoSendHost, so a message still held keeps its Undo. */
 	async function undoSend(pending: PendingUndoSend) {
+		if (undoingSend.current) return;
+		undoingSend.current = true;
 		setUndoing(true);
-		setPendingUndo(null);
+		setPendingUndo(pending);
 		try {
 			await undoHeldSend(pending);
 		} finally {
+			undoingSend.current = false;
 			setUndoing(false);
 		}
 	}
 
 	async function undoHeldSend(pending: PendingUndoSend) {
-		const res = await authFetch("/api/send/undo", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ messageId: pending.messageId }),
-		});
-		const data = (await res.json()) as { draftId?: string; error?: string };
-		if (!res.ok || !data.draftId) {
-			setToast({ type: "error", message: data.error ?? t("Could not undo send") });
+		const outcome = await requestUndoSend(pending);
+		if (!("draftId" in outcome)) {
+			if (outcome.gone) setPendingUndo(null);
+			if (outcome.error) setToast({ type: "error", message: outcome.error });
 			return;
 		}
+		setPendingUndo(null);
 
 		// The held message is a draft again; restore the composer onto it so
 		// further edits and a later send use its stored attachments.
-		restoreComposer(pending.snapshot, data.draftId);
+		restoreComposer(pending.snapshot, outcome.draftId);
 		setSentInline(false);
-		inline?.undone(data.draftId);
+		inline?.undone(outcome.draftId);
 		setAttachments([]);
-		await loadStoredAttachments(data.draftId);
+		await loadStoredAttachments(outcome.draftId);
 		setToast({ type: "success", message: t("Sending undone") });
 		window.dispatchEvent(new Event("kite:messages-changed"));
 	}

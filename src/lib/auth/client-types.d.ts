@@ -5,6 +5,13 @@ export type AuthFetchOptions = RequestInit & {
 	 * dialog and send the request once more after the person confirmed it is them.
 	 */
 	stepUp?: boolean;
+	/** For the session check and the switch itself, which are about whoever the cookie names, not this tab's account. */
+	anyAccount?: boolean;
+	/**
+	 * A write asked for while another account is signed in is refused (409); with this it waits, as a read does, until
+	 * this tab's account is back.
+	 */
+	waitForAccount?: boolean;
 };
 
 export type AuthSessionResponse = {
@@ -16,4 +23,6 @@ export type AuthSessionResponse = {
 
 export type AuthSessionChangedDetail = {
 	authenticated: boolean;
+	/** The page only showed what this browser kept of another account: everything on it is drawn anew. */
+	startOver?: boolean;
 };

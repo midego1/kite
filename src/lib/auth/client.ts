@@ -5,26 +5,44 @@ import { clearUserTimeZonePreference } from "@/lib/time/client";
 import { endReloadReturn } from "@/components/reload-return-utils";
 import { forgetLoadedAvatars } from "@/components/progressive-avatar-image-utils";
 import { clearAppBadge } from "@/lib/app-badge-utils";
-import { changesCurrentAccount } from "./client-utils";
+import { changesCurrentAccount, EXPECTED_USER_HEADER } from "./client-utils";
 import { canResend, requestStepUp } from "./step-up-client";
 import { isStepUpRequired } from "./step-up-utils";
-import { startAnswer } from "@/lib/start/start-request";
+import { clearStartPlan, startAnswer } from "@/lib/start/start-request";
+import { ANSWER_USER_HEADER, START_SESSION_URL } from "@/lib/start/start-request-utils";
+import { endLocalCopyOf, wipeLocalCopy } from "@/lib/local-copy/local-copy";
+import { t } from "@/lib/i18n/translator";
+import {
+	agreeTabAccount,
+	beginUnfinishedWork,
+	canStartOver,
+	checkTabAccount,
+	disproveTabAccount,
+	forgetSavedText,
+	hasAccountMoved,
+	hasOpenMessageOrUpload,
+	isTabAccountDisproved,
+	LEGACY_SESSION_KEY,
+	SESSION_STORAGE_KEY,
+	settleTabAccount,
+	tabAccount,
+	trackWrite,
+	untilSameAccount,
+} from "./tab-account";
 import type { AuthFetchOptions, AuthSessionChangedDetail, AuthSessionResponse } from "./client-types";
 
 // The session token lives only in the httpOnly ep_session cookie. The browser keeps
 // the active user id (not a secret) so tabs and caches can tell when the account changed.
-const SESSION_STORAGE_KEY = "kite-session-user";
 const LEGACY_TOKEN_STORAGE_KEY = "kite-session-token";
-const LEGACY_SESSION_KEY = "legacy-session";
 export const AUTH_SESSION_CHANGED_EVENT = "kite:auth-session-changed";
 /** The cached `/api/auth/me` answer may be out of date after a successful account-related write. */
 export const AUTH_ME_STALE_EVENT = "kite:auth-me-stale";
 
-function dispatchAuthSessionChanged(authenticated: boolean): void {
+function dispatchAuthSessionChanged(authenticated: boolean, startOver = false): void {
 	if (typeof window === "undefined") return;
 	window.dispatchEvent(
 		new CustomEvent<AuthSessionChangedDetail>(AUTH_SESSION_CHANGED_EVENT, {
-			detail: { authenticated },
+			detail: { authenticated, startOver },
 		}),
 	);
 }
@@ -42,12 +60,71 @@ export function getClientSessionKey(): string | null {
 
 export function setClientSessionKey(userId: string): void {
 	const previous = getClientSessionKey();
+	const shown = tabAccount();
 	localStorage.setItem(SESSION_STORAGE_KEY, userId);
 	if (previous !== userId) {
 		clearUserTimeZonePreference();
 		forgetLoadedAvatars();
 	}
-	if (previous !== userId) dispatchAuthSessionChanged(true);
+	settleTabAccount(userId);
+	if (shown === userId) {
+		// Back to the account this tab showed all along: what it holds is that account's own, so nothing is reset.
+		if (previous !== userId) announceSessionKey(userId);
+		return;
+	}
+	if (previous !== userId || shown !== null) dispatchAuthSessionChanged(true);
+}
+
+/** A change of the key made here without a reset: what listens for another tab's change (realtime, settings) hears it. */
+function announceSessionKey(userId: string): void {
+	if (typeof StorageEvent === "undefined") return;
+	window.dispatchEvent(new StorageEvent("storage", { key: SESSION_STORAGE_KEY, newValue: userId }));
+}
+
+/**
+ * The server answered for `user`; `believed` is the session key as it was when the request left. A switch whose tab
+ * closed halfway changed the cookie and never the key: the key is put right here, unless it changed meanwhile (then
+ * another tab knows better than this answer). A key that is not there says nothing wrong and stays away: a sign-out
+ * the server never heard of removes it too. Only the key this tab removed itself, because the server knew no session,
+ * comes back when the server names its user again.
+ *
+ * A tab that shows another account is told. One that only just started, from mail kept in this browser, starts over
+ * in place as `user`: nothing of the other account stays on screen, and the page is not loaded twice.
+ */
+export function confirmSessionUser(user: string, believed: string | null): void {
+	const current = getClientSessionKey() === believed;
+	const startOver = tabAccount() !== null && tabAccount() !== user && canStartOver();
+	const cameBack = believed === null && tabAccount() === user && isTabAccountDisproved();
+	if (current && believed !== user && (believed !== null || cameBack)) {
+		if (believed !== null) void endLocalCopyOf(believed);
+		try {
+			localStorage.setItem(SESSION_STORAGE_KEY, user);
+		} catch {
+			// Without storage there is no key to correct.
+		}
+		// Before anyone hears of it: this page is `user`'s from here on.
+		if (startOver) settleTabAccount(user);
+		if (believed !== null && believed !== LEGACY_SESSION_KEY) {
+			clearUserTimeZonePreference();
+			forgetLoadedAvatars();
+			clearStartPlan();
+		}
+		announceSessionKey(user);
+	}
+	if (startOver && tabAccount() === user) dispatchAuthSessionChanged(true, true);
+	else if (tabAccount() === null) settleTabAccount(user);
+	else if (tabAccount() !== user) disproveTabAccount(user);
+	else if (current) agreeTabAccount();
+}
+
+/**
+ * The server knows no session any more, and this tab has unfinished work: it stays as it is, and the other tabs hear
+ * that nobody is signed in. `believed` is the session key the answer was asked with.
+ */
+export function keepSignedOutTab(believed: string | null): void {
+	void wipeLocalCopy();
+	if (getClientSessionKey() === believed) localStorage.removeItem(SESSION_STORAGE_KEY);
+	disproveTabAccount();
 }
 
 export function clearClientSessionKey(): void {
@@ -55,6 +132,7 @@ export function clearClientSessionKey(): void {
 	localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
 	clearUserTimeZonePreference();
 	forgetLoadedAvatars();
+	settleTabAccount(null);
 	void clearAppBadge(navigator);
 	dispatchAuthSessionChanged(false);
 }
@@ -64,6 +142,8 @@ export function getAuthHeaders(headers?: HeadersInit): Headers {
 	if (typeof window !== "undefined" && !nextHeaders.has("X-Time-Zone")) {
 		nextHeaders.set("X-Time-Zone", getUserTimeZone());
 	}
+	const shown = tabAccount();
+	if (shown !== null) nextHeaders.set(EXPECTED_USER_HEADER, shown);
 	return nextHeaders;
 }
 
@@ -81,15 +161,169 @@ async function stepUpChallengeOf(response: Response) {
  * The request itself, or, for a plain GET the start-up request already asked for, its answer from there (once).
  * Without such an answer the request leaves in the same tick, as it always did.
  */
-function send(input: RequestInfo | URL, headers: HeadersInit | undefined, init: RequestInit): Promise<Response> {
-	const request = () => fetch(input, { ...init, headers: getAuthHeaders(headers) });
+function send(
+	input: RequestInfo | URL,
+	headers: HeadersInit | undefined,
+	init: RequestInit,
+	anyAccount: boolean,
+): Promise<Response> {
+	const request = () => {
+		const sent = getAuthHeaders(headers);
+		if (anyAccount) sent.delete(EXPECTED_USER_HEADER);
+		return fetch(input, { ...init, headers: sent });
+	};
 	const started = startAnswer(input, headers, init);
 	return started ? started.then((response) => response ?? request()) : request();
 }
 
+function isRead(input: RequestInfo | URL, method: string | undefined): boolean {
+	const verb = method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET");
+	return /^(GET|HEAD)$/i.test(verb);
+}
+
+let sessionUserRequest: Promise<string | null | undefined> | null = null;
+
+/**
+ * Whose session the cookie is, asked after a 401: null for nobody, undefined when no answer came (offline, or the page
+ * is being left). Requests refused together share one question.
+ */
+function askSessionUser(): Promise<string | null | undefined> {
+	sessionUserRequest ??= (async () => {
+		try {
+			const response = await fetch(START_SESSION_URL, { cache: "no-store", signal: AbortSignal.timeout(6_000) });
+			if (response.status === 401) return null;
+			if (!response.ok) return undefined;
+			return ((await response.json()) as { user?: { id?: string } }).user?.id;
+		} catch {
+			return undefined;
+		}
+	})().finally(() => {
+		sessionUserRequest = null;
+	});
+	return sessionUserRequest;
+}
+
+/** 401 answers the server could not explain: they say nothing certain about the session, so it is not ended for them. */
+const unexplained = new WeakSet<Response>();
+
+/**
+ * Asks the server who is signed in and tells the tab: for requests sent without authFetch, and for a tab that waits
+ * for its account.
+ */
+export async function checkSessionUser(): Promise<void> {
+	if (tabAccount() === null) return;
+	const believed = getClientSessionKey();
+	const user = await askSessionUser();
+	if (user) confirmSessionUser(user, believed);
+	else if (user === null && (hasAccountMoved() || hasOpenMessageOrUpload())) keepSignedOutTab(believed);
+}
+
+/**
+ * Whether `response` was meant for another user than `shown`, the account the tab showed when it asked. The server
+ * names the user of mail answers, and refuses a request that expected another user as if nobody were signed in.
+ */
+async function isForAnotherUser(response: Response, shown: string | null, believed: string | null): Promise<boolean> {
+	// This tab took another account meanwhile: its own reset deals with what was asked before, and a refusal of the
+	// account it left says nothing about the session it has now.
+	if (tabAccount() !== shown && shown !== null) return response.status === 401;
+	let named: string | null | undefined = response.headers.get(ANSWER_USER_HEADER);
+	if (!named && response.status === 401 && shown !== null) {
+		named = await askSessionUser();
+		if (named === undefined) unexplained.add(response);
+		// Another request, or another tab, found out meanwhile.
+		if (!named) return hasAccountMoved();
+	}
+	if (!named) return false;
+	if (named !== tabAccount()) confirmSessionUser(named, believed);
+	// Also when the tab started over as `named` just now: the answer was the other account's.
+	return named !== tabAccount() || (shown !== null && shown !== named);
+}
+
+/** The code of a write that was refused here because this tab's account is not signed in now. */
+const ACCOUNT_CHANGED = "ACCOUNT_CHANGED";
+
+/** Whether `body` says that the write never left: it says nothing about what it was asked to change. */
+export function isAccountChanged(body: { code?: unknown }): boolean {
+	return body.code === ACCOUNT_CHANGED;
+}
+
+/** A request this tab cannot make while another account is signed in: a read waits for its account, a write is refused. */
+async function forAnotherTime(
+	input: RequestInfo | URL,
+	init: AuthFetchOptions,
+	shown: string | null,
+): Promise<Response> {
+	if (init.waitForAccount || isRead(input, init.method)) {
+		await untilSameAccount(init.signal, shown ?? undefined);
+		return authFetch(input, init);
+	}
+	checkTabAccount();
+	const error =
+		getClientSessionKey() === null
+			? t("Nothing was saved or sent: you are signed out.")
+			: t("Nothing was saved or sent: another account is signed in now.");
+	return Response.json({ error, code: ACCOUNT_CHANGED }, { status: 409 });
+}
+
+/** The server knows no session any more: on to sign-in, unless that would take unfinished work with it (then true). */
+function endSession(believed: string | null): boolean {
+	if (tabAccount() !== null && hasOpenMessageOrUpload()) {
+		// The notice offers sign-in instead (account-changed-notice.tsx).
+		keepSignedOutTab(believed);
+		return true;
+	}
+	clearClientSessionKey();
+	// This full navigation can beat AuthGuard's own redirect (which ends the kite's return), so the marker is
+	// cleared here too; otherwise the sign-in page would start with the scene.
+	endReloadReturn();
+	window.location.assign("/login");
+	return false;
+}
+
+/** Sends the request as this tab's account; null when it met another account's session instead (`forAnotherTime`). */
+async function sendAsTabAccount(
+	input: RequestInfo | URL,
+	{ anyAccount = false, headers, ...init }: Omit<AuthFetchOptions, "redirectOnUnauthorized" | "stepUp">,
+	onRefused: () => void,
+): Promise<Response | null> {
+	if (!anyAccount && hasAccountMoved()) {
+		onRefused();
+		return null;
+	}
+	const shown = tabAccount();
+	const believed = typeof window === "undefined" ? null : getClientSessionKey();
+	const sent = send(input, headers, init, anyAccount);
+	const response = await (isRead(input, init.method) ? sent : trackWrite(sent));
+	if (response.ok && !isRead(input, init.method)) forgetSavedText(init.body);
+	if (anyAccount || typeof window === "undefined") return response;
+	// Before the tab hears of it, so it does not leave while this write still has to be done.
+	if (response.status === 401) onRefused();
+	return (await isForAnotherUser(response, shown, believed)) ? null : response;
+}
+
 export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions = {}): Promise<Response> {
-	const { redirectOnUnauthorized = true, stepUp = true, headers, ...requestInit } = init;
-	const response = await send(input, headers, requestInit);
+	if (!init.waitForAccount) return request(input, init);
+	// Once refused, a write that waits is unfinished work by itself, also after the composer it came from closed.
+	let endWork: (() => void) | null = null;
+	try {
+		return await request(input, init, () => {
+			endWork ??= beginUnfinishedWork();
+		});
+	} finally {
+		(endWork as (() => void) | null)?.();
+	}
+}
+
+async function request(
+	input: RequestInfo | URL,
+	init: AuthFetchOptions,
+	onRefused: () => void = () => {},
+): Promise<Response> {
+	const { redirectOnUnauthorized = true, stepUp = true, waitForAccount: _waitForAccount, ...requestInit } = init;
+	const shown = tabAccount();
+	const believed = typeof window === "undefined" ? null : getClientSessionKey();
+	const response = await sendAsTabAccount(input, requestInit, onRefused);
+	if (!response) return forAnotherTime(input, init, shown);
 
 	// A sensitive change needs the person to confirm it is them first: ask once, then send the same request again.
 	if (stepUp && typeof window !== "undefined" && !(input instanceof Request) && canResend(requestInit.body)) {
@@ -97,12 +331,13 @@ export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions
 		if (challenge && (await requestStepUp(challenge))) return authFetch(input, { ...init, stepUp: false });
 	}
 
-	if (response.status === 401 && redirectOnUnauthorized && typeof window !== "undefined") {
-		clearClientSessionKey();
-		// This full navigation can beat AuthGuard's own redirect (which ends the kite's return), so the marker is
-		// cleared here too; otherwise the sign-in page would start with the scene.
-		endReloadReturn();
-		window.location.assign("/login");
+	if (
+		response.status === 401 &&
+		redirectOnUnauthorized &&
+		typeof window !== "undefined" &&
+		!unexplained.has(response)
+	) {
+		if (endSession(believed)) return forAnotherTime(input, init, shown);
 	}
 	if (response.ok && typeof window !== "undefined" && changesCurrentAccount(input, requestInit.method)) {
 		window.dispatchEvent(new Event(AUTH_ME_STALE_EVENT));

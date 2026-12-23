@@ -1003,5 +1003,18 @@
 	"Compose message": "إنشاء رسالة",
 	"Close menu": "إغلاق القائمة",
 	"{count, plural, one {# open suggestion} other {# open suggestions}}": "{count, plural, zero {# اقتراحات مفتوحة} one {اقتراح مفتوح واحد} two {اقتراحان مفتوحان} few {# اقتراحات مفتوحة} many {# اقتراحًا مفتوحًا} other {# اقتراح مفتوح}}",
-	"Message list": "قائمة الرسائل"
+	"Message list": "قائمة الرسائل",
+	"your account": "حسابك",
+	"You are signed out": "تم تسجيل خروجك",
+	"Another account is signed in now": "حساب آخر مسجَّل الدخول الآن",
+	"Sign in again": "تسجيل الدخول من جديد",
+	"Go back to {email}": "العودة إلى {email}",
+	"Discard and continue": "تجاهل ومتابعة",
+	"This tab loaded itself several times just now for another account, so it waits for you.": "أعادت علامة التبويب هذه تحميل نفسها عدة مرات للتو من أجل حساب آخر، لذلك تنتظر قرارك.",
+	"One moment…": "لحظة من فضلك…",
+	"This tab still has something unfinished for {email}. It is kept, and nothing more is saved or sent until that account is signed in again.": "ما زال في علامة التبويب هذه شيء غير مكتمل يخص {email}. سيبقى محفوظًا هنا، ولن يُحفظ أو يُرسل أي شيء آخر حتى يُسجَّل الدخول إلى ذلك الحساب من جديد.",
+	"A message sent here just now still goes out unless you go back in time to undo it.": "الرسالة التي أُرسلت من هنا للتو ستخرج رغم ذلك، ما لم تعد في الوقت المناسب للتراجع عنها.",
+	"Nothing was saved or sent: you are signed out.": "لم يُحفظ أو يُرسل أي شيء: تم تسجيل خروجك.",
+	"Nothing was saved or sent: another account is signed in now.": "لم يُحفظ أو يُرسل أي شيء: حساب آخر مسجَّل الدخول الآن.",
+	"Continue": "متابعة"
 }

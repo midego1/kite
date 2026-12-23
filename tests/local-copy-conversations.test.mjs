@@ -242,6 +242,17 @@ test("a bounded number, length, total size and age, the oldest first out", () =>
 	assert.equal(next([row], [keep("m2", NOW, {}, "user_b")]).length, 1);
 });
 
+test("a change another tab was slow to write does not go over a newer answer", () => {
+	const next = (rows, changes) => nextConversationRecords(rows, changes, "user_a", "b1", NOW + 10);
+	const newer = next([], [keep("m1", NOW, { read: true })]);
+	const patch = (at) => ({ type: "patch", messageIds: ["m1"], patch: { read: false }, user: "user_a", at });
+	assert.equal(next(newer, [patch(NOW - 5)])[0], newer[0]);
+	assert.equal(JSON.parse(next(newer, [patch(NOW + 5)])[0].body).messages[0].read, false);
+	assert.equal(next(newer, [keep("m1", NOW - 5, { read: false })])[0], newer[0]);
+	assert.equal(next(newer, [{ type: "forget", messageIds: ["m1"], user: "user_a", at: NOW - 5 }])[0], newer[0]);
+	assert.deepEqual(next(newer, [{ type: "forget", messageIds: ["m1"], user: "user_a", at: NOW + 5 }]), []);
+});
+
 test("a mailbox the user may no longer open takes its conversations along", () => {
 	const rows = nextConversationRecords([], [keep("m1"), keep("m2", NOW, { mailboxId: "mb_2" })], "user_a", "b1", NOW);
 	assert.equal(rows.length, 2);

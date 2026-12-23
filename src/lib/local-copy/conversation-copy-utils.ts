@@ -140,6 +140,8 @@ export function nextConversationRecords(
 		if (change.user !== user) continue;
 		if (change.type === "keep") {
 			const key = localCopyKey(user, change.messageId);
+			// Another tab may have kept a newer answer while this one waited to be written.
+			if ((rows.get(key)?.at ?? 0) > change.at) continue;
 			const body = JSON.stringify(change.conversation);
 			// The older answer is no longer what the server says, also when the new one is too long to keep.
 			rows.delete(key);
@@ -153,7 +155,8 @@ export function nextConversationRecords(
 			remove((row) => row.at <= change.at && (ids === null || ids.some((id) => row.messageIds.includes(id))));
 		} else if (change.type === "patch") {
 			for (const [key, row] of rows) {
-				if (!change.messageIds.some((id) => row.messageIds.includes(id))) continue;
+				// A newer answer already says so, or the opposite: it holds.
+				if (row.at > change.at || !change.messageIds.some((id) => row.messageIds.includes(id))) continue;
 				const conversation = JSON.parse(row.body) as KeptConversation;
 				const body = JSON.stringify(patchedConversation(conversation, change.messageIds, change.patch));
 				if (body !== row.body) rows.set(key, { ...row, body });

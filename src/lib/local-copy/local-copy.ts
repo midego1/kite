@@ -485,8 +485,11 @@ function changeKeptMessages(next: Exclude<ConversationChange, { type: "keep" }>)
 	// Asked for before the request and again after its answer: one note, the later one.
 	const same = String(next.messageIds);
 	const others = forgotten(user).filter(({ messageIds }) => String(messageIds) !== same);
-	noteForgotten([...others, { ...next, user, at }]);
-	if (readItem(LOCAL_COPY_KEPT_KEY) !== null) write([]);
+	const removal = { ...next, user, at };
+	noteForgotten([...others, removal]);
+	// Handed on as well, for a browser without room for the note; also to an answer that still waits to be written.
+	if (changes.length > 0) changes.push(removal);
+	if (readItem(LOCAL_COPY_KEPT_KEY) !== null) write([removal]);
 }
 
 /**

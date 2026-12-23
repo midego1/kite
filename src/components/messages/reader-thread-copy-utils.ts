@@ -11,10 +11,22 @@ const SETTLED_STATUSES = new Set(["received", "sent", "archived"]);
 const KEPT_FIELDS = [...LOCAL_COPY_ROW_FIELDS, "textBody", "htmlBody", "attachments"] as const;
 
 /**
- * A picture written into the HTML itself (`data:image/png;base64,…`, also with its colon as an entity): it is the
- * picture, not a link to one, and no file is ever kept.
+ * A picture written into the HTML itself (`data:image/png;base64,…`): it is the picture, not a link to one, and no
+ * file is ever kept. Anything that may be such an address counts; words such as "Your data: name" do not.
  */
-const WRITTEN_IN_PICTURE = /data\s*(?::|&colon;|&#0*58;?|&#x0*3a;?)[^"'<>,]{0,300}(?:image|base64)/i;
+const WRITTEN_IN_PICTURE = /data\s*:(?:(?!\s|<|$)|[^"'<>,]{0,300}(?:image|base64))/i;
+
+/** The HTML as a browser reads an address in it: entities and CSS escapes resolved, tabs and line breaks left out. */
+function readAsAddress(html: string): string {
+	return html
+		.replace(/&#(?:x([\da-f]+)|(\d+));?/gi, (_, hex, decimal) =>
+			String.fromCharCode(hex ? parseInt(hex, 16) : Number(decimal)),
+		)
+		.replace(/&bsol;/gi, "\\")
+		.replace(/\\([\da-f]{1,6})\s?/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+		.replace(/&colon;/gi, ":")
+		.replace(/[\t\n\r\f\\]|&tab;|&newline;/gi, "");
+}
 
 function keptMessage(message: ThreadMessage): KeptMessage {
 	const kept: Record<string, unknown> = {};
@@ -33,7 +45,7 @@ function isKeepable(message: ThreadMessage): boolean {
 		!message.sendState &&
 		!message.bccAddr &&
 		!message.screenerPending &&
-		!WRITTEN_IN_PICTURE.test(message.htmlBody ?? "") &&
+		!WRITTEN_IN_PICTURE.test(readAsAddress(message.htmlBody ?? "")) &&
 		deriveSenderAuthWarning(message.spamSignals, message.spoofedContact) === null
 	);
 }

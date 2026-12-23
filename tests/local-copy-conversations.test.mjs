@@ -215,12 +215,20 @@ test("only settled mail is kept, without the fields that would be missed, and ne
 		'<img src="data&#58;image/gif;base64,R0lGOD">',
 		"<div style=\"background:url('DATA:image/svg+xml,%3Csvg%3E')\">",
 		'<img src="data:;base64,iVBORw0KGgo=">',
+		'<img src="da\nta:image/png;base64,iVBORw0KGgo=">',
+		'<img src="data:im\tage/png;ba\tse64,iVBORw0KGgo=">',
+		'<img src="d&#97;&Tab;t&#x61;&colon;im&NewLine;age/png,iVBORw0KGgo=">',
+		'<img src="data:application/octet-stream,GIF89a">',
+		'<div style="background:url(\\64 ata:image/png;base64,iVBORw0KGgo=)">',
+		"<style>p{background:url('\\000064\\61\\t\\61\\3a image/gif,GIF89a')}</style>",
+		'<div style="background:url(&bsol;64 ata:image/png,iVBORw0KGgo=)">',
 	])
 		assert.equal(keptConversation("m1", answerOf([message("m1", { htmlBody: html })])), null, html);
 	for (const html of [
 		'<img src="cid:logo">',
 		'<img src="https://images.example/a.png">',
 		"<p>Your data: name, address</p>",
+		"<p>In C:\\data\\images</p>",
 	])
 		assert.ok(keptConversation("m1", answerOf([message("m1", { htmlBody: html })])), html);
 	// An answer without the opened message.
@@ -608,6 +616,29 @@ test("a removal is made at once, not with the lists, and one a closing tab cut s
 	stored.set(LOCAL_COPY_FORGOTTEN_KEY, note);
 	await wipeLocalCopy();
 	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), false);
+});
+
+test("a removal is made at once also when the browser has no room to note it", async (t) => {
+	await freshBrowser();
+	await open("m1");
+	await open("m2");
+	const { setItem } = localStorage;
+	t.after(() => (localStorage.setItem = setItem));
+	localStorage.setItem = (key, value) => {
+		if (key === LOCAL_COPY_FORGOTTEN_KEY) throw new Error("QuotaExceededError");
+		setItem.call(localStorage, key, value);
+	};
+	announce({ changedIds: ["m1"] });
+	await untilKept(["m2"]);
+	assert.equal(stored.has(LOCAL_COPY_FORGOTTEN_KEY), false);
+
+	// The answer of a message opened just before still waits to be written: it does not bring the text back.
+	server.body = answerOf([message("m3")]);
+	await fetchReaderThread("m3");
+	await new Promise((resolve) => setImmediate(resolve));
+	announce({ changedIds: ["m3"] });
+	await localCopySettled();
+	assert.deepEqual(await ids(), ["m2"]);
 });
 
 test("removals are noted for one user, and too many of them become one that names none", () => {

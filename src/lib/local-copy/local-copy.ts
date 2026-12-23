@@ -379,16 +379,17 @@ export function rewriteLocalAnswers(
 
 /**
  * Removes the copy: the setting was turned off, the user signed out, the account changed or the session ended.
- * A browser that never kept anything does not touch IndexedDB.
+ * A browser that never kept anything does not touch IndexedDB. `keepShortcuts` leaves the kept shortcuts setting
+ * (kept-shortcuts.ts).
  */
-export function wipeLocalCopy(always = false): Promise<void> {
+export function wipeLocalCopy(always = false, keepShortcuts = false): Promise<void> {
 	forgetLocalAnswers();
 	sessionFromCopy = false;
 	changes = [];
 	if (writeTimer !== null) clearTimeout(writeTimer);
 	writeTimer = null;
 	if (typeof window === "undefined") return Promise.resolve();
-	removeItem(LOCAL_COPY_SHORTCUTS_KEY);
+	if (!keepShortcuts) removeItem(LOCAL_COPY_SHORTCUTS_KEY);
 	if (typeof indexedDB === "undefined") return Promise.resolve();
 	if (!always && readItem(LOCAL_COPY_KEPT_KEY) === null && readItem(LOCAL_COPY_SETTING_KEY) === null)
 		return Promise.resolve();

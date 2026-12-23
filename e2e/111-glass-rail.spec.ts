@@ -99,6 +99,8 @@ const listed = (page: Page, subject: string) => page.getByRole("main").getByText
 async function openInbox(page: Page, query = "?inbox=glass") {
 	await page.goto(`/inbox${query}`);
 	await expect(listed(page, subjects.home)).toBeVisible({ timeout: 60_000 });
+	// A row under the startup screen already counts as visible, and keys do nothing there.
+	await waitForStartupScreen(page);
 }
 
 /**

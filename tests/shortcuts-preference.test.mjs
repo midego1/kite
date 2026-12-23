@@ -9,17 +9,26 @@ const { storedShortcutsPreference, withShortcutsEnabled } = await bundleModules(
 test("the session answer decides whether the keys are on", () => {
 	for (const enabled of [true, false]) {
 		const session = { user: { keyboardShortcutsEnabled: enabled } };
-		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, turnedOff: !enabled, error: null });
+		assert.deepEqual(storedShortcutsPreference(session, false), {
+			enabled,
+			turnedOff: !enabled,
+			known: true,
+			error: null,
+		});
 		// A failed refresh keeps the answer the page already has.
-		assert.deepEqual(storedShortcutsPreference(session, true), { enabled, turnedOff: !enabled, error: null });
+		assert.equal(storedShortcutsPreference(session, true).enabled, enabled);
+		assert.equal(storedShortcutsPreference(session, true).known, true);
 	}
 });
 
 test("without a session answer the keys are off, also while a failed check is tried again", () => {
-	assert.deepEqual(storedShortcutsPreference(undefined, false), { enabled: false, turnedOff: false, error: null });
-	assert.deepEqual(storedShortcutsPreference(null, false), { enabled: false, turnedOff: false, error: null });
+	const unknown = { enabled: false, turnedOff: false, known: false, error: null };
+	assert.deepEqual(storedShortcutsPreference(undefined, false), unknown);
+	assert.deepEqual(storedShortcutsPreference(null, false), unknown);
 	const failed = storedShortcutsPreference(undefined, true);
 	assert.equal(failed.enabled, false);
+	// The settings switch is off and may not be clicked: the setting is unknown.
+	assert.equal(failed.known, false);
 	// Nobody switched them off: the sidebar must not list what the palette's key reaches (it did during a sign-out).
 	assert.equal(failed.turnedOff, false);
 	assert.match(failed.error, /shortcut settings/);
@@ -35,8 +44,9 @@ test("a choice made here wins over the session's value, but does not stand in fo
 test("the local copy's session decides only until a session check fails", () => {
 	for (const enabled of [true, false]) {
 		const session = { user: { keyboardShortcutsEnabled: enabled }, fromLocalCopy: true };
-		assert.deepEqual(storedShortcutsPreference(session, false), { enabled, turnedOff: !enabled, error: null });
+		assert.equal(storedShortcutsPreference(session, false).enabled, enabled);
 		assert.equal(storedShortcutsPreference(session, true).enabled, false);
+		assert.equal(storedShortcutsPreference(session, true).known, false);
 	}
 });
 

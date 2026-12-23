@@ -50,6 +50,7 @@ export function useShortcutsEnabled() {
 	return {
 		enabled: stored.enabled,
 		turnedOff: stored.turnedOff,
+		known: stored.known,
 		error: saveError ?? stored.error,
 		setEnabled,
 	};

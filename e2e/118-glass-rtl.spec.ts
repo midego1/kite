@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { openMailSearch } from "./support/list-header";
 import { turnScreenerOff } from "./support/screener";
 
@@ -86,6 +86,8 @@ async function open(page: Page, view: "list" | "lanes" = "list") {
 	await page.goto(`/inbox?inbox=glass&view=${view}`);
 	await expect(page.locator("html")).toHaveAttribute("dir", "rtl", { timeout: 60_000 });
 	await expect(row(page, long)).toBeVisible({ timeout: 60_000 });
+	// A row under the startup screen already counts as visible, and keys do nothing there.
+	await waitForStartupScreen(page);
 }
 
 async function box(target: Locator) {

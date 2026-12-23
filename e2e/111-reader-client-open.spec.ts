@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, openMessage, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, openMessage, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 // Opening a message is only a new address: the folder layout draws the reader for it, with one request for the
 // message and its conversation, and no server navigation (no RSC payload). Deep links, reloads, Back and Forward,
@@ -119,6 +119,7 @@ test("the keyboard moves between emails without a server navigation", async ({ p
 	await page.goto("/inbox");
 	await expect(row(page, c.subject)).toBeVisible();
 	await page.waitForLoadState("networkidle");
+	await waitForStartupScreen(page);
 	const watched = watchRequests(page);
 
 	await row(page, b.subject).focus();

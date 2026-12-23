@@ -9,6 +9,7 @@ import {
 	postInbound,
 	suppressMailboxTour,
 	uniqueToken,
+	waitForStartupScreen,
 } from "./support/helpers";
 import { openNavFolders } from "./support/nav";
 import { turnScreenerOff } from "./support/screener";
@@ -134,6 +135,8 @@ async function openInbox(page: Page, shown = "home") {
 	await page.goto("/inbox");
 	await expect(row(page, shown)).toBeVisible({ timeout: 60_000 });
 	await expect(tabs(page)).toBeVisible();
+	// Under the startup screen the keys do nothing.
+	await waitForStartupScreen(page);
 }
 
 test("each mailbox is a tab with its count, and choosing one lists its mail", async ({ browser }) => {
@@ -454,6 +457,7 @@ test("an attachment's menu shows under the pointer, with the focus in it, and al
 	const { page, errors } = await openPage(browser);
 	const menu = (on: Page) => on.getByRole("button", { name: "More actions for quote.pdf" });
 	await page.goto(`/inbox/${ids.get("quote")}`);
+	await waitForStartupScreen(page);
 	await expect(menu(page)).toBeAttached({ timeout: 60_000 });
 	await expect(menu(page)).toHaveCSS("opacity", "0");
 	await page.locator("[data-attachment-chip]").hover();
@@ -648,7 +652,7 @@ test("with several pages and a starred email the first email starts as high as i
 		const rows = list(page).locator("[data-message-row]");
 		await expect(rows).toHaveCount(25, { timeout: 60_000 });
 		// The startup screen lies over the page until its last step, and this test asks what the pointer reaches.
-		await expect(page.locator("[data-loading-overlay]")).toHaveCSS("pointer-events", "none", { timeout: 30_000 });
+		await waitForStartupScreen(page);
 		// The starred email is still first, with its star, and the others follow under their own name.
 		await expect(rows.first()).toHaveAttribute("data-message-row", starred);
 		await expect(rows.first().locator(".glass-row-starred")).toBeVisible();

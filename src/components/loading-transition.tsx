@@ -19,6 +19,7 @@ import type { LoadingTransitionProps } from "./loading-transition-types";
 import { LoadingRecovery } from "./loading-recovery";
 import { StartupSteps } from "./startup-steps";
 import { useStartupSteps, useVisibleStartupTime } from "./use-startup-steps";
+import { holdStartupKeys } from "./startup-keys-utils";
 import { startedFromLocalCopy } from "@/lib/local-copy/local-copy";
 
 const MINIMUM_LOADING_TIME = 600;
@@ -178,6 +179,14 @@ export function LoadingTransition({ children, ready, failure }: LoadingTransitio
 	// runs in the same task as the hydration commit, so the watchdog never sees a committed screen as the server's;
 	// a render alone could still be thrown away, so it is not enough.
 	useLayoutEffect(() => markLoaderMounted(), []);
+
+	// While the screen covers the page no key reaches it: a "#" must not trash a message nobody has seen. They are
+	// let through in the commit that starts the fade, when the page starts to show and takes the pointer, not after
+	// it: the first key a person presses at what they see then works. It follows the screen's state, so no timer of
+	// its own or transition event (none in a background tab) can leave the keys held.
+	useLayoutEffect(() => {
+		if (overlayVisible) return holdStartupKeys(window);
+	}, [overlayVisible]);
 
 	// A failed startup ends the kite's return (reload-return-scene.tsx) before the failure paints: the plain light
 	// screen carries the failure's own colours, and a later ordinary reload must not replay the return.

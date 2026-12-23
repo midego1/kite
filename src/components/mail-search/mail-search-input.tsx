@@ -55,8 +55,8 @@ export function MailSearchInput({ variant = "header" }: { variant?: "header" | "
 	const t = useT();
 	const panel = variant === "panel";
 	const { input: query, setQuery } = useMailSearch();
-	const { openCommandPalette, shortcutsEnabled, shortcutsPreferenceLoading } = useShortcuts();
-	const showShortcutHints = shortcutsEnabled && !shortcutsPreferenceLoading;
+	const { openCommandPalette, shortcutsEnabled } = useShortcuts();
+	const showShortcutHints = shortcutsEnabled;
 	// On phones the field is an icon until tapped, then covers the header at full width.
 	const [expanded, setExpanded] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);

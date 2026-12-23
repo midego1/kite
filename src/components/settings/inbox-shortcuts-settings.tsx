@@ -6,8 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { FormError, SettingRow } from "@/components/ui/page";
 
 export function InboxShortcutsSettings() {
-	const { shortcutsEnabled, shortcutsPreferenceLoading, shortcutsPreferenceError, setShortcutsEnabled } =
-		useShortcuts();
+	const { shortcutsEnabled, shortcutsPreferenceError, setShortcutsEnabled } = useShortcuts();
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -18,7 +17,7 @@ export function InboxShortcutsSettings() {
 			control={
 				<Switch
 					checked={shortcutsEnabled}
-					disabled={shortcutsPreferenceLoading || saving}
+					disabled={saving}
 					onCheckedChange={(enabled) => {
 						setSaving(true);
 						setSaveError(null);

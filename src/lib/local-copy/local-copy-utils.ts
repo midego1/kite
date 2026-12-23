@@ -32,6 +32,8 @@ export const LOCAL_COPY_SETTING_KEY = "kite-local-mail";
  */
 export const LOCAL_COPY_KEPT_KEY = "kite-local-mail-kept";
 export const LOCAL_COPY_WIPING = "wipe";
+/** localStorage: the keyboard shortcuts setting as last saved in this browser (kept-shortcuts.ts). */
+export const LOCAL_COPY_SHORTCUTS_KEY = "kite-local-mail-shortcuts";
 /** localStorage: the signed-in user's id. */
 export const LOCAL_COPY_SESSION_KEY = SESSION_USER_STORAGE_KEY;
 export const LOCAL_COPY_DB = "kite-local-mail";

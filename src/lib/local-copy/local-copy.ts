@@ -8,6 +8,7 @@ import {
 	LOCAL_COPY_KEPT_KEY,
 	LOCAL_COPY_SESSION_KEY,
 	LOCAL_COPY_SETTING_KEY,
+	LOCAL_COPY_SHORTCUTS_KEY,
 	LOCAL_COPY_STORE,
 	LOCAL_COPY_WAIT_MS,
 	LOCAL_COPY_WIPING,
@@ -386,7 +387,9 @@ export function wipeLocalCopy(always = false): Promise<void> {
 	changes = [];
 	if (writeTimer !== null) clearTimeout(writeTimer);
 	writeTimer = null;
-	if (typeof window === "undefined" || typeof indexedDB === "undefined") return Promise.resolve();
+	if (typeof window === "undefined") return Promise.resolve();
+	removeItem(LOCAL_COPY_SHORTCUTS_KEY);
+	if (typeof indexedDB === "undefined") return Promise.resolve();
 	if (!always && readItem(LOCAL_COPY_KEPT_KEY) === null && readItem(LOCAL_COPY_SETTING_KEY) === null)
 		return Promise.resolve();
 	try {

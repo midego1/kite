@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { waitForStartupScreen } from "./helpers";
 
 // By role: a closed docked panel stays in the page, inert and hidden from assistive technology, which a CSS locator
 // would still call visible.
@@ -10,7 +11,11 @@ const assistantPanel = (page: Page) => page.getByRole("region", { name: "Email a
  */
 export async function openAssistant(page: Page): Promise<Locator> {
 	const panel = assistantPanel(page);
-	// The key is bound once the shortcut preference and the assistant's availability have loaded.
+	// The key already works under the startup screen. A panel that opens there, while the page is still being laid out,
+	// can raise "ResizeObserver loop completed with undelivered notifications", and the dev server's error overlay then
+	// covers the page for the rest of the test. Once the page is up this returns at once: the faded screen stays in it.
+	await waitForStartupScreen(page);
+	// The key opens nothing until the assistant's availability has loaded, so it is pressed again.
 	await expect(async () => {
 		if (!(await panel.isVisible())) await page.keyboard.press(".");
 		await expect(panel).toBeVisible({ timeout: 5_000 });

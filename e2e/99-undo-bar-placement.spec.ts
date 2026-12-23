@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { STORAGE_STATE } from "./support/constants";
-import { apiContext, setSendingSettings, uniqueToken } from "./support/helpers";
-import { chooseWindowOption } from "./support/composer";
+import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
+import { apiContext, deliverInbound, setSendingSettings, uniqueToken, waitForMessage } from "./support/helpers";
+import { chooseWindowOption, dockedComposer } from "./support/composer";
 import { openNavMore, turnShortcutsOff } from "./support/nav";
 
 // Sending closes the composer; the undo-send bar outlives it and Undo opens the held message again. While a composer
@@ -36,7 +36,7 @@ async function openComposer(page: Page) {
 	const phone = (page.viewportSize()?.width ?? 0) < 768;
 	// Below md the sidebar is a sheet that slides over the page from the menu button.
 	if (phone) await page.getByRole("button", { name: "Open menu" }).click();
-	await page.getByRole("button", { name: "Compose" }).click();
+	await page.getByRole("button", { name: "Compose new email" }).click();
 	await expect(popup(page).getByLabel("To", { exact: true })).toBeAttached();
 	await expect(page.getByRole("button", { name: "Close menu" })).toBeHidden();
 	await expect(popup(page).getByLabel("To", { exact: true })).toBeVisible();
@@ -88,6 +88,62 @@ async function expectBarClear(page: Page, others: Locator[]) {
 		{ x: undoBox.x + undoBox.width / 2, y: undoBox.y + undoBox.height / 2 },
 	);
 	expect(topmostIsUndo, "Undo is covered").toBe(true);
+}
+
+/** The reader toolbar's Reply, which both designs have. */
+async function pressReply(page: Page) {
+	await page.locator(".reader-toolbar").getByRole("button", { name: "Reply (r)", exact: true }).click();
+}
+
+/** Reply on the open message starts an empty reply, instead of asking for the draft that was sent. */
+async function expectNewReply(page: Page) {
+	await pressReply(page);
+	const body = dockedComposer(page).getByRole("textbox", { name: "Message body" });
+	await expect(body).toHaveAttribute("contenteditable", "true");
+	await expect(body).not.toContainText("A docked answer");
+	await expect(page.getByText("This draft is on its way.")).toHaveCount(0);
+}
+
+async function deleteDraft(page: Page) {
+	await popup(page).getByRole("button", { name: "Delete draft" }).click();
+	await expect(popup(page)).toHaveCount(0);
+}
+
+/** Sends a docked reply to a new message; the reply's subject. Its bar is up when this returns. */
+async function sendDockedReply(page: Page, design: "classic" | "glass" = "classic") {
+	const api = await apiContext(STORAGE_STATE);
+	const subject = `Docked ${uniqueToken()}`;
+	await deliverInbound(api, {
+		from: `"Undo Sender" <undo@outside.test>`,
+		to: SUPPORT_ADDRESS,
+		subject,
+		text: "Please reply.",
+	});
+	await api.dispose();
+	await page.goto(design === "glass" ? "/inbox?inbox=glass" : "/inbox");
+	await page.locator("[data-message-row]").filter({ hasText: subject }).getByRole("link").click();
+	await pressReply(page);
+	const body = dockedComposer(page).getByRole("textbox", { name: "Message body" });
+	await expect(body).toBeFocused();
+	await body.pressSequentially("A docked answer");
+	await dockedComposer(page).getByRole("button", { name: "Send", exact: true }).click();
+	await expect(undoBar(page)).toBeVisible();
+	return `Re: ${subject}`;
+}
+
+/** Holds the answer to a request until `release`; the server has handled it by the time `asked` resolves. */
+async function holdAnswer(page: Page, url: string) {
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let handled = () => {};
+	const asked = new Promise<void>((resolve) => (handled = resolve));
+	await page.route(url, async (route) => {
+		const response = await route.fetch();
+		handled();
+		await held;
+		await route.fulfill({ response });
+	});
+	return { asked, release };
 }
 
 const SIZES = [
@@ -175,6 +231,146 @@ test.describe("the undo-send bar", () => {
 		await bar.getByRole("button", { name: "Send now" }).click();
 		await expect(bar).toBeHidden();
 		await expect(popup(page)).toHaveCount(0);
+	});
+
+	test("after an Undo that came before the answer and failed, the composer opens again for a new message", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1700, height: 900 });
+		await page.goto("/inbox");
+		await openComposer(page);
+		const answer = await holdAnswer(page, "**/api/send");
+		await page.route("**/api/send/undo", (route) => route.fulfill({ status: 500, json: { error: "Try again" } }));
+		const composer = popup(page);
+		await composer.getByLabel("To", { exact: true }).fill(RECIPIENT);
+		await composer.getByLabel("To", { exact: true }).press("Enter");
+		await composer.getByLabel("Subject").fill(`Placement ${uniqueToken()}`);
+		await composer.getByRole("textbox", { name: "Message body" }).fill("Undone too early");
+		await composer.getByRole("button", { name: "Send", exact: true }).click();
+		await page.getByRole("status").filter({ hasText: "Sending…" }).getByRole("button", { name: "Undo" }).click();
+		await answer.asked;
+		answer.release();
+		await expect(page.getByText("Try again")).toBeVisible();
+		await undoBar(page).getByRole("button", { name: "Send now" }).click();
+		await expect(page.getByText("Message sent", { exact: true })).toBeVisible();
+		expect(await undoBar(page).count()).toBe(0);
+		await openComposer(page);
+		await expect(popup(page).getByLabel("Subject")).toHaveValue("");
+	});
+
+	test("says nothing was sent while an Undo pressed in time is still under way", async ({ page }) => {
+		const api = await apiContext(STORAGE_STATE);
+		await setSendingSettings(api, { undoSeconds: 5 });
+		try {
+			await page.setViewportSize({ width: 1700, height: 900 });
+			await page.goto("/inbox");
+			await openComposer(page);
+			const subject = await fillAndSend(page);
+			const answer = await holdAnswer(page, "**/api/send/undo");
+			await undoBar(page).getByRole("button", { name: "Undo" }).click();
+			await answer.asked;
+			// Its time runs out before the answer arrives.
+			await expect(undoBar(page)).toHaveCount(0, { timeout: 8_000 });
+			await expect(page.getByText("Message sent", { exact: true })).toHaveCount(0);
+			answer.release();
+			await expect(popup(page).getByLabel("Subject")).toHaveValue(subject);
+			await expect(page.getByText("Sending undone")).toBeVisible();
+			await expect(page.getByText("Message sent", { exact: true })).toHaveCount(0);
+		} finally {
+			await setSendingSettings(api, { undoSeconds: 30 });
+			await api.dispose();
+		}
+	});
+
+	// The counts below are asked for once, without waiting: a bar that stayed behind leaves by itself in the end.
+	test.describe("of a docked reply that another composer replaced", () => {
+		test.use({ viewport: { width: 1700, height: 900 } });
+
+		test("goes when the answer to its Undo arrives after that", async ({ page }) => {
+			const subject = await sendDockedReply(page);
+			const answer = await holdAnswer(page, "**/api/send/undo");
+			await undoBar(page).getByRole("button", { name: "Undo" }).click();
+			await answer.asked;
+			await openComposer(page);
+			await expect(undoBar(page)).toHaveCount(1);
+			answer.release();
+			await expect(popup(page).getByLabel("Subject")).toHaveValue(subject);
+			await expect(popup(page).getByRole("textbox", { name: "Message body" })).toContainText("A docked answer");
+			expect(await undoBar(page).count()).toBe(0);
+		});
+
+		test("goes when the answer to its Send now arrives after that", async ({ page }) => {
+			const subject = await sendDockedReply(page);
+			const answer = await holdAnswer(page, "**/api/messages/*/send-now");
+			await undoBar(page).getByRole("button", { name: "Send now" }).click();
+			await answer.asked;
+			await openComposer(page);
+			await expect(undoBar(page)).toHaveCount(1);
+			answer.release();
+			await expect(page.getByText("Message sent", { exact: true })).toBeVisible();
+			expect(await undoBar(page).count()).toBe(0);
+			const api = await apiContext(STORAGE_STATE);
+			await waitForMessage(api, subject, { status: "sent" });
+			await api.dispose();
+		});
+
+		test("still says that sending failed", async ({ page }) => {
+			await sendDockedReply(page);
+			await page.route("**/api/messages/*/send-now", (route) =>
+				route.fulfill({ status: 502, json: { error: "The provider refused it", failed: true } }),
+			);
+			await undoBar(page).getByRole("button", { name: "Send now" }).click();
+			const failed = page.getByRole("status").filter({ hasText: "Sending failed:" });
+			await expect(failed).toBeVisible();
+			await openComposer(page);
+			await expect(failed).toBeVisible();
+			expect(await undoBar(page).count()).toBe(0);
+			await failed.getByRole("button", { name: "Dismiss" }).click();
+			await expect(failed).toHaveCount(0);
+		});
+
+		for (const design of ["classic", "glass"] as const) {
+			test(`leaves Reply working once the undone reply is deleted (${design})`, async ({ page }) => {
+				const subject = await sendDockedReply(page, design);
+				const answer = await holdAnswer(page, "**/api/send/undo");
+				await undoBar(page).getByRole("button", { name: "Undo" }).click();
+				await answer.asked;
+				await openComposer(page);
+				answer.release();
+				await expect(popup(page).getByLabel("Subject")).toHaveValue(subject);
+				await deleteDraft(page);
+				await expectNewReply(page);
+			});
+
+			test(`leaves Reply working while the reply is still held (${design})`, async ({ page }) => {
+				await sendDockedReply(page, design);
+				await openComposer(page);
+				await popup(page).getByRole("button", { name: "Close composer" }).click();
+				await expect(popup(page)).toHaveCount(0);
+				await expect(undoBar(page)).toHaveCount(1);
+				await expectNewReply(page);
+			});
+		}
+
+		test("does not lose an undone reply that was docked again (glass)", async ({ page }) => {
+			await sendDockedReply(page, "glass");
+			await undoBar(page).getByRole("button", { name: "Undo" }).click();
+			const body = dockedComposer(page).getByRole("textbox", { name: "Message body" });
+			await expect(body).toContainText("A docked answer");
+			await openComposer(page);
+			await popup(page).getByRole("button", { name: "Close composer" }).click();
+			await pressReply(page);
+			await expect(body).toContainText("A docked answer");
+		});
+
+		test("stays when its Undo failed", async ({ page }) => {
+			await sendDockedReply(page);
+			await page.route("**/api/send/undo", (route) => route.fulfill({ status: 500, json: { error: "Try again" } }));
+			await undoBar(page).getByRole("button", { name: "Undo" }).click();
+			await expect(page.getByText("Try again")).toBeVisible();
+			await openComposer(page);
+			await expect(undoBar(page)).toHaveCount(1);
+		});
 	});
 
 	for (const size of SIZES) {

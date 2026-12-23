@@ -59,7 +59,7 @@ const kite = await bundleModules("kite-tab-account-", [
 	["fetchAuthMe", "src/lib/auth/me-client.ts"],
 	["logoutClientSession", "src/lib/auth/logout.ts"],
 	["applyMigrations", "src/components/migration-apply.ts"],
-	["isUndoing, requestUndoSend, settledSendStatus", "src/components/compose/undo-send-client.ts"],
+	["requestUndoSend, settledSendStatus", "src/components/compose/undo-send-client.ts"],
 	["requestSendNow", "src/components/compose/send-now-client.ts"],
 	["flushLayoutSave, queueLayoutSave, startLayoutSync, stopLayoutSync", "src/components/layout-preferences-client.ts"],
 	[
@@ -536,9 +536,7 @@ test("an Undo whose answer was lost asks what became of the message", async () =
 	])
 		await withMail(undo, status, async () => {
 			const answer = kite.requestUndoSend(heldFor(5_000));
-			assert.equal(kite.isUndoing("msg_1"), true);
 			assert.deepEqual(await answer, outcome);
-			assert.equal(kite.isUndoing("msg_1"), false);
 		});
 });
 

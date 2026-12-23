@@ -216,6 +216,99 @@ test("Undo of a docked reply pressed after a switch is done on the way back", as
 	await expect(undoBar(page)).toHaveCount(0);
 });
 
+test("an undone docked reply keeps no bar, and the tab follows the next switch", async ({ page, context }) => {
+	await signInFirst(page);
+	await row(page).click();
+	await page
+		.getByRole("button", { name: /^Reply to / })
+		.first()
+		.click();
+	const body = page.locator('[data-compose-sheet="inline"]').getByRole("textbox", { name: "Message body" });
+	await expect(body).toHaveAttribute("contenteditable", "true");
+	await body.fill(`Taken back ${token}`);
+	await page.locator('[data-compose-sheet="inline"]').getByRole("button", { name: "Send", exact: true }).click();
+	await expect(undoBar(page)).toBeVisible();
+
+	// Its reader has gone, so the reply comes back in the floating composer.
+	await page
+		.getByRole("navigation", { name: "Kite" })
+		.getByRole("link", { name: /^Starred\b/ })
+		.click();
+	await expect(page).toHaveURL(/\/starred$/);
+	await undoBar(page).getByRole("button", { name: "Undo" }).click();
+	const composer = page.locator('[data-compose-sheet="popup"]');
+	await expect(composer.getByRole("textbox", { name: "Message body" })).toContainText(`Taken back ${token}`);
+	// Asked once, without waiting: a bar that stayed behind would leave by itself after 30 seconds.
+	expect(await undoBar(page).count()).toBe(0);
+	await composer.getByRole("button", { name: "Delete draft" }).click();
+	await expect(composer).toHaveCount(0);
+
+	// Nothing unfinished is left here, so the tab is not kept back under the notice.
+	const loaded = page.waitForEvent("load", { timeout: 10_000 });
+	await halfFinishedSwitch(context);
+	await page.evaluate(() => window.dispatchEvent(new Event("kite:auth-me-stale")));
+	await loaded;
+	await expect(page.getByRole("button", { name: "Open account menu" })).toContainText(second.username);
+});
+
+/** Signs the second account in as well, then uses the first one again. */
+async function signInBoth(page: Page, context: BrowserContext) {
+	await signInFirst(page);
+	// Both accounts are signed in on this browser, the first one in use.
+	await halfFinishedSwitch(context);
+	const back = await context.request.post("/api/auth/switch", {
+		headers: { Origin: BASE_URL },
+		data: { userId: first.id },
+	});
+	expect(back.ok(), await back.text()).toBe(true);
+	await page.reload();
+	await expect(row(page)).toBeVisible({ timeout: 30_000 });
+}
+
+async function switchInMenu(page: Page) {
+	await page.getByRole("button", { name: "Open account menu" }).click();
+	await page.getByRole("button", { name: `${second.username}@${DOMAIN}` }).click();
+	await expect.poll(() => page.evaluate((name) => localStorage.getItem(name), SESSION_KEY)).toBe(second.id);
+}
+
+test("a switch in the account menu leaves no bar of the account before it", async ({ page, context }) => {
+	const subject = `Left behind ${token}`;
+	await signInBoth(page, context);
+	await openDraft(page, subject);
+	await sendDraft(page);
+	await expect(undoBar(page)).toContainText(subject);
+	await switchInMenu(page);
+	// Shorter than its undo window, which would hide a bar left behind.
+	await expect(undoBar(page)).toHaveCount(0, { timeout: 3_000 });
+});
+
+test("a send answered after a switch in the account menu shows the new account no bar", async ({ page, context }) => {
+	const subject = `Answered late ${token}`;
+	await signInBoth(page, context);
+	await openDraft(page, subject);
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let accepted = () => {};
+	const asked = new Promise<void>((resolve) => (accepted = resolve));
+	await page.route("**/api/send", async (route) => {
+		const response = await route.fetch();
+		expect(response.ok()).toBe(true);
+		accepted();
+		await held;
+		await route.fulfill({ response });
+	});
+	await sendDraft(page);
+	await asked;
+	await switchInMenu(page);
+	const answered = page.waitForResponse("**/api/send");
+	release();
+	await answered;
+	// Long enough for the bar to be drawn, and far shorter than its undo window, which would hide it again.
+	await page.waitForTimeout(2_000);
+	expect(await page.getByText(subject).count()).toBe(0);
+	expect(await undoBar(page).count()).toBe(0);
+});
+
 test("a held message goes out when its time is up, and the tab then follows the switch", async ({ page, context }) => {
 	await setSendingSettings(first.api!, { undoSeconds: 10 });
 	try {

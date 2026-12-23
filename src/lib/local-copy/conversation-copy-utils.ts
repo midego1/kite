@@ -8,10 +8,12 @@ import type {
 } from "./conversation-copy-types";
 import {
 	LOCAL_COPY_MAX_AGE_MS,
+	LOCAL_COPY_MAX_LISTS,
 	isUsableRecord,
 	localCopyKey,
 	localCopyKind,
 	type LocalCopyChange,
+	type LocalCopyRecord,
 } from "./local-copy-utils";
 import { START_MAILBOXES_URL } from "@/lib/start/start-request-utils";
 
@@ -184,6 +186,24 @@ function goneIds(before: unknown, after: unknown): string[] {
 		const covered = complete || String(row.createdAt) > end || rowMessageIds(row).some((id) => present.has(id));
 		return covered ? rowMessageIds(row).filter((id) => !present.has(id)) : [];
 	});
+}
+
+/** The lists of `before` that `after` no longer keeps: one per address, the latest, and no more than the copy holds. */
+export function listsNotIn(
+	before: readonly unknown[],
+	after: readonly LocalCopyRecord[],
+	user: string,
+	build: string,
+	now: number,
+): LocalCopyRecord[] {
+	const lists = new Map<string, LocalCopyRecord>();
+	for (const record of before) {
+		if (!isUsableRecord(record, user, build, now) || localCopyKind(record.url) !== "list") continue;
+		lists.delete(record.url);
+		lists.set(record.url, record);
+	}
+	for (const { url } of after) lists.delete(url);
+	return [...lists.values()].slice(-LOCAL_COPY_MAX_LISTS);
 }
 
 /** Leaving such a view says nothing: a message leaves Unread by being read. */

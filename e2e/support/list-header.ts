@@ -25,3 +25,22 @@ export async function selectAllVisible(page: Page): Promise<void> {
 	if (!(await all.isVisible())) await chooseListAction(page, "Select messages");
 	await all.check();
 }
+
+/** How much the folder holds and when it was checked, which the glass list says at the top of that menu. */
+export async function countsNote(page: Page): Promise<string> {
+	const menu = await openListActions(page);
+	const note = await menu.locator("[data-counts-line]").textContent();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	return note ?? "";
+}
+
+/** The mail search field, which the glass list keeps behind its search button until it is wanted. */
+export async function openMailSearch(page: Page): Promise<Locator> {
+	const field = page.locator("[data-search-field]");
+	const opener = page.locator("[data-search-opener]");
+	await expect(field.or(opener).first()).toBeVisible();
+	if (!(await field.isVisible())) await opener.click();
+	await expect(field).toBeFocused();
+	return field;
+}

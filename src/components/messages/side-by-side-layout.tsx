@@ -18,8 +18,9 @@ import { openIdFromPath } from "./message-range-selection-utils";
 
 /**
  * The mailboxes side by side, a chunk of its own with its stylesheet (`MessageSplitLayout` loads it the first time
- * Side by side is on, so the list view never downloads either): from 1200px the lanes with the reader as a narrower right column, which the reader's own
- * button can widen over the lanes; below that an open message takes the lanes' place, with a Back button.
+ * Side by side is on, so the list view never downloads either). With nothing open the lanes have the page to
+ * themselves. From 1200px an open message is a column beside them, which the reader's own button can widen over the
+ * lanes; below that it takes the lanes' place, with a Back button.
  */
 export function SideBySideLayout({ config }: MessageSplitLayoutProps) {
 	const pathname = usePathname();
@@ -34,7 +35,7 @@ export function SideBySideLayout({ config }: MessageSplitLayoutProps) {
 	const [lanesHidden, setLanesHidden] = useState(false);
 	const open = !!visibleMessageId || updateReaderOpen;
 	const lanesShown = narrow ? !open : !(open && lanesHidden);
-	const readerShown = !narrow || open;
+	const readerShown = open;
 	const visibility: MessageListVisibility = {
 		visible: lanesShown,
 		toggle: () => setLanesHidden(lanesShown),

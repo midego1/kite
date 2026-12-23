@@ -27,6 +27,10 @@ function ReplyTool(props: ReaderToolsProps) {
 				variant="ghost"
 				size="roundedSM"
 				data-labelled={named || undefined}
+				// The one button the glass row outlines, and where the focus returns when a docked reply closes
+				// (compose-context.tsx).
+				data-main={glass || undefined}
+				data-reply-box={glass ? "" : undefined}
 				aria-label={label}
 				disabled={props.answerDisabled}
 				onClick={() => props.onReply("reply")}

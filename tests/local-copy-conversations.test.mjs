@@ -35,6 +35,7 @@ const {
 	forgottenFrom,
 	forgottenText,
 	goneFromLists,
+	listsNotIn,
 	isUsableConversation,
 	nextConversationRecords,
 	parsedConversation,
@@ -49,7 +50,7 @@ const {
 	keptConversation,
 } = await bundleModules("kite-conversation-copy-utils-", [
 	[
-		"CONVERSATION_COPY_MAX, CONVERSATION_COPY_MAX_LENGTH, CONVERSATION_COPY_MAX_TOTAL, forgottenFrom, forgottenText, goneFromLists, isUsableConversation, nextConversationRecords, parsedConversation",
+		"CONVERSATION_COPY_MAX, CONVERSATION_COPY_MAX_LENGTH, CONVERSATION_COPY_MAX_TOTAL, forgottenFrom, forgottenText, goneFromLists, listsNotIn, isUsableConversation, nextConversationRecords, parsedConversation",
 		"src/lib/local-copy/conversation-copy-utils.ts",
 	],
 	[
@@ -60,6 +61,7 @@ const {
 ]);
 const {
 	confirmLocalCopyUser,
+	dropLocalAnswers,
 	forgetConversations,
 	localCopySettled,
 	patchKeptMessages,
@@ -78,13 +80,16 @@ const {
 	clearClientSessionKey,
 	fetchAuthMe,
 	fetchMessageList,
+	isRefusedList,
 	clearMessageListCache,
+	fetchMailboxOptions,
+	isFailedMailboxList,
 	postBulkMessageBatch,
 } = await bundleModules(
 	"kite-conversation-copy-",
 	[
 		[
-			"confirmLocalCopyUser, forgetConversations, localCopySettled, patchKeptMessages, readKeptConversation, saveLocalAnswer, setLocalCopy, wipeLocalCopy",
+			"confirmLocalCopyUser, dropLocalAnswers, forgetConversations, localCopySettled, patchKeptMessages, readKeptConversation, saveLocalAnswer, setLocalCopy, wipeLocalCopy",
 			"src/lib/local-copy/local-copy.ts",
 		],
 		[
@@ -95,7 +100,8 @@ const {
 		["settleTabAccount", "src/lib/auth/tab-account.ts"],
 		["clearClientSessionKey", "src/lib/auth/client.ts"],
 		["fetchAuthMe", "src/lib/auth/me-client.ts"],
-		["fetchMessageList, clearMessageListCache", "src/hooks/utils.ts"],
+		["fetchMessageList, isRefusedList, clearMessageListCache", "src/hooks/utils.ts"],
+		["fetchMailboxOptions, isFailedMailboxList", "src/components/mailbox-provider-utils.ts"],
 		["postBulkMessageBatch", "src/components/messages/bulk-request.ts"],
 	],
 	{ sourcemap: false },
@@ -701,6 +707,74 @@ test("a list this tab gets anyway removes what it shows was moved or deleted els
 	await list("q=plan&limit=50", [row("m4", 13, { status: "spam" })]);
 	await list("starred=true&limit=50", [row("m5", 13, { screenerPending: true })]);
 	assert.deepEqual(await ids(), ["m1"]);
+});
+
+test("a mailbox that is gone takes only its own conversations along, and a refused list none", async () => {
+	await freshBrowser();
+	await open("m1");
+	await open("m2", answerOf([message("m2", { mailboxId: "mb_2" })]));
+	const both = "status=received&direction=inbound&mailboxIds=mb_1%2Cmb_2&limit=50";
+	const ask = async (query, status, body) => {
+		server = { ...server, status, body };
+		clearMessageListCache();
+		const answer = await fetchMessageList(new URLSearchParams(query));
+		await localCopySettled();
+		return answer;
+	};
+	const rows = [row("m1", 11, { mailboxId: "mb_1" }), row("m2", 12, { mailboxId: "mb_2" })];
+	await ask(LIST, 200, { messages: [rows[0]], nextCursor: null });
+	await ask(both, 200, { messages: rows, nextCursor: null });
+
+	// Asked with a mailbox that is gone, the server refuses the whole list: that says nothing about any message in it.
+	for (const query of [LIST, both]) {
+		assert.equal(isRefusedList(await ask(query, 404, { error: "Mailbox not found" })), true);
+		assert.deepEqual(await ids(), ["m1", "m2"]);
+	}
+	// A mailbox list that failed says nothing either; the new one says which mailboxes are left.
+	const askMailboxes = async (status, body) => {
+		server = { ...server, status, body };
+		const mailboxes = await fetchMailboxOptions(true);
+		await localCopySettled();
+		return mailboxes;
+	};
+	assert.equal(isFailedMailboxList(await askMailboxes(503, { error: "Try again" })), true);
+	assert.deepEqual(await ids(), ["m1", "m2"]);
+	await askMailboxes(200, { mailboxes: [{ id: "mb_2" }] });
+	assert.deepEqual(await ids(), ["m2"]);
+	assert.equal(await keptReaderThread("m1"), null);
+	assert.ok(await keptReaderThread("m2"));
+});
+
+test("a list dropped before the server's slow answer arrives is still what that answer is compared with", async () => {
+	await freshBrowser();
+	await open("m1");
+	await open("m2");
+	const url = `/api/messages?${LIST}`;
+	saveLocalAnswer(url, { messages: [row("m1", 11), row("m2", 12)], nextCursor: null }, "user_a");
+	await localCopySettled();
+	// The realtime socket opened: the lists are dropped three seconds later, with no answer yet.
+	dropLocalAnswers(["list"]);
+	await localCopySettled();
+	assert.deepEqual(await ids(), ["m1", "m2"]);
+	saveLocalAnswer(url, { messages: [row("m1", 11)], nextCursor: null }, "user_a");
+	await localCopySettled();
+	assert.deepEqual(await ids(), ["m1"]);
+
+	const url2 = `/api/messages?${LIST}&offset=0`;
+	const record = (address, at) => ({
+		key: localCopyKey("user_a", address),
+		user: "user_a",
+		url: address,
+		build: "b1",
+		at,
+		body: {},
+	});
+	const [older, newer, other] = [record(url, NOW - 2), record(url, NOW - 1), record("/api/mailboxes", NOW)];
+	const left = (before, after) => listsNotIn(before, after, "user_a", "b1", NOW);
+	assert.deepEqual(left([older, newer, other, null], []), [newer]);
+	assert.deepEqual(left([older, newer], [record(url, NOW)]), []);
+	assert.deepEqual(left([older], [record(url2, NOW)]), [older]);
+	assert.deepEqual(listsNotIn([older], [], "user_b", "b1", NOW), []);
 });
 
 test("a damaged row is not shown, and goes with the next change to it", async () => {

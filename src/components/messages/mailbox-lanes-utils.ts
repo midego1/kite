@@ -21,6 +21,15 @@ export function laneHeadCount(folder: MessageFolder, count: FolderCount | null):
 	return count.unread > 0 ? t("{count} unread", { count: count.unread }) : t("All read");
 }
 
+/**
+ * How wide the tab on top of a lane is, in rem: as wide as in the picture for a short name and wider for a longer one,
+ * worked out from its length, so nothing is measured while the lanes are drawn. The stylesheet keeps it inside a
+ * narrow lane, where the name is cut short.
+ */
+export function laneTabWidth(name: string): number {
+	return Math.min(15, Math.max(9.5, 3 + Array.from(name).length * 0.5));
+}
+
 /** How many rows the lane asks for after one more "Load more". */
 export function nextLaneLimit(limit: number): number {
 	return Math.min(LANE_MAX, limit + LANE_PAGE);

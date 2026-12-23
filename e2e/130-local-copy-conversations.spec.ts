@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { DOMAIN, STORAGE_STATE } from "./support/constants";
 import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount } from "./support/auto-read";
+import { turnScreenerOff } from "./support/screener";
 import { apiContext, deliverInbound, retireAccount, signIn, uniqueToken, waitForHydration } from "./support/helpers";
 
 /**
@@ -338,4 +339,41 @@ test("an old copy marks nothing as read: only the server's answer does", async (
 	expect(writes).toEqual([]);
 	held.release();
 	await expect.poll(() => writes).toContain(`POST /api/messages/${readElsewhereId}/read`);
+});
+
+test("a chosen mailbox that is gone takes its conversations along, and the others stay", async ({ page }) => {
+	const { domains } = (await (await admin.get("/api/domains")).json()) as { domains: { id: string }[] };
+	const localPart = `lost-${token}`;
+	const created = await admin.post("/api/mailboxes", {
+		data: { domainId: domains[0]!.id, localPart, displayName: "Visitors", ownerUserId: first.id },
+	});
+	expect(created.ok(), await created.text()).toBe(true);
+	const lost = ((await created.json()) as { id: string }).id;
+	await turnScreenerOff(first.api!, lost);
+	const mail = { from: FROM, to: `${localPart}@${DOMAIN}`, subject: `Visit ${token}`, text: "Only for visitors." };
+	const lostId = (await deliverInbound(first.api!, mail)).id;
+
+	await start(page);
+	await openAndKeep(page, openedId, "");
+	await openAndKeep(page, lostId, "Only for visitors.");
+	// Chosen, on its own list, when it goes.
+	await page.evaluate((id) => {
+		localStorage.setItem("selected-mailbox-id", id);
+		localStorage.setItem("kite-all-mailboxes", "false");
+	}, lost);
+	await page.goto("/inbox");
+	await expect(page.getByText(`Visit ${token}`).first()).toBeVisible({ timeout: 30_000 });
+	const removed = await admin.delete(`/api/mailboxes/${lost}`);
+	expect(removed.ok(), await removed.text()).toBe(true);
+	// Its list is refused, which is what makes the page ask which mailboxes there are.
+	await page.evaluate(() =>
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })),
+	);
+	await expect.poll(() => keptIds(page), { timeout: 20_000 }).toEqual([openedId]);
+	await expect(page.getByText(subject).first()).toBeVisible();
+	await expect(page.getByText(`Visit ${token}`)).toHaveCount(0);
+
+	await page.goto(`/inbox/${lostId}`);
+	await expect(page.getByText("Not found")).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("Only for visitors.")).toHaveCount(0);
 });

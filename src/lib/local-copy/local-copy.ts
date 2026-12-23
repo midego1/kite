@@ -7,6 +7,7 @@ import {
 	forgottenFrom,
 	forgottenText,
 	goneFromLists,
+	listsNotIn,
 	isUsableConversation,
 	nextConversationRecords,
 	parsedConversation,
@@ -316,6 +317,12 @@ function noteForgotten(entries: readonly (LocalCopyChange & ForgetChange)[]): vo
 	}
 }
 
+/**
+ * Lists this tab dropped, in its memory only: on a slow connection a list is dropped before the server's next one
+ * arrives, which is still compared with what the list had.
+ */
+let droppedLists: unknown[] = [];
+
 /** Replaces the kept answers with what they are after `batch`; a message that left its list takes its conversation along. */
 function writeAnswers(transaction: IDBTransaction, batch: LocalCopyChange[], user: string): void {
 	const store = transaction.objectStore(LOCAL_COPY_STORE);
@@ -324,7 +331,9 @@ function writeAnswers(transaction: IDBTransaction, batch: LocalCopyChange[], use
 		const rows = nextLocalCopyRecords(all.result as unknown[], batch, user, LOCAL_COPY_BUILD, Date.now());
 		store.clear();
 		for (const row of rows) store.put(row);
-		const gone = goneFromLists(all.result as unknown[], batch, user, LOCAL_COPY_BUILD, Date.now());
+		const before = [...droppedLists, ...(all.result as unknown[])];
+		droppedLists = listsNotIn(before, rows, user, LOCAL_COPY_BUILD, Date.now());
+		const gone = goneFromLists(before, batch, user, LOCAL_COPY_BUILD, Date.now());
 		if (gone.length > 0) writeConversations(transaction, gone, user);
 	};
 }
@@ -570,6 +579,7 @@ export function wipeLocalCopy(always = false, keepShortcuts = false): Promise<vo
 	sessionFromCopy = false;
 	changes = [];
 	laterChanges = [];
+	droppedLists = [];
 	if (writeTimer !== null) clearTimeout(writeTimer);
 	writeTimer = null;
 	if (typeof window === "undefined") return Promise.resolve();

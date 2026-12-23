@@ -55,7 +55,7 @@ export function QuickReply({ name, message, body, ownAddress, ownAddresses }: Qu
 			</p>
 		);
 	}
-	// The glass reader has its reply row under the message instead (message-reply-buttons.tsx).
+	// The glass reader has one Reply, in its toolbar.
 	if (glass) return null;
 	return (
 		<div className="shrink-0 border-t border-neutral-200 bg-white px-3 py-3 sm:px-6">

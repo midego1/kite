@@ -4,13 +4,23 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import clsx from "clsx";
 import Link from "next/link";
 import { useRef } from "react";
-import { Check, Command, ListChecks, MoreHorizontal, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
+import {
+	Check,
+	Columns3,
+	Command,
+	ListChecks,
+	MoreHorizontal,
+	RefreshCw,
+	SlidersHorizontal,
+	Trash2,
+} from "lucide-react";
 import { GlassIconButton } from "@/components/glass/kit/glass-button";
 import { useShortcuts } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n/use-t";
 import { getEmptyFolderLabel } from "@/lib/messages/permanent-delete-utils";
+import { AllMailboxesMenuFilter } from "./all-mailboxes-menu-filter";
 import type { MessageListHeaderProps } from "./message-list-header-types";
 
 const ITEM_CLASS =
@@ -27,13 +37,20 @@ function refreshList() {
  * emptying the folder.
  * `selecting` is left out while rows are selected, which already is select mode and keeps the folder from being
  * emptied by mistake.
+ * The glass list also keeps here what its one-line header has no room for: `note` (how much the folder holds and when
+ * it was checked), Side by side and which mailboxes All mailboxes takes in.
  */
 export function ListActionsMenu({
 	glass,
 	selecting,
 	emptyFolder,
+	note,
+	sideBySide,
 }: {
 	glass?: boolean;
+	note?: string;
+	/** Left out where the view does not apply (the classic design, a user folder). */
+	sideBySide?: { active: boolean; toggle: () => void } | null;
 	selecting: MessageListHeaderProps["selecting"] | null;
 	emptyFolder: MessageListHeaderProps["emptyFolder"];
 }) {
@@ -77,6 +94,11 @@ export function ListActionsMenu({
 						window.setTimeout(openCommandPalette, 0);
 					}}
 				>
+					{note && (
+						<DropdownMenu.Label className="px-3 pb-2 pt-1.5 text-xs text-neutral-500" data-counts-line="">
+							{note}
+						</DropdownMenu.Label>
+					)}
 					{selecting && (
 						<DropdownMenu.CheckboxItem
 							checked={selecting.value}
@@ -94,6 +116,20 @@ export function ListActionsMenu({
 						<RefreshCw className="h-4 w-4" aria-hidden="true" />
 						{t("Refresh")}
 					</DropdownMenu.Item>
+					{sideBySide && (
+						<DropdownMenu.CheckboxItem
+							checked={sideBySide.active}
+							onCheckedChange={sideBySide.toggle}
+							className={ITEM_CLASS}
+						>
+							<Columns3 className="h-4 w-4" aria-hidden="true" />
+							<span className="flex-1">{t("Side by side")}</span>
+							<DropdownMenu.ItemIndicator>
+								<Check className="h-4 w-4" aria-hidden="true" />
+							</DropdownMenu.ItemIndicator>
+						</DropdownMenu.CheckboxItem>
+					)}
+					{glass && <AllMailboxesMenuFilter itemClassName={ITEM_CLASS} />}
 					<DropdownMenu.Item className={ITEM_CLASS} asChild>
 						<Link href="/settings/inbox" prefetch={false}>
 							<SlidersHorizontal className="h-4 w-4" aria-hidden="true" />

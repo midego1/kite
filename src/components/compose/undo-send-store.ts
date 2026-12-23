@@ -16,8 +16,8 @@ let held = NONE;
 const listeners = new Set<() => void>();
 /** While an Undo is offered, a switch of account in another tab does not reload this one. */
 let endWork: (() => void) | null = null;
-/** One Undo request per message at a time, so a double click cannot ask twice. */
-const undoing = new Set<string>();
+/** The Undo under way per message: one at a time, so a double click cannot ask twice. */
+const undoing = new Map<string, HeldSend>();
 /** What a bar said whose time ran out while its Undo was under way: the answer to that Undo decides instead. */
 const overdue = new Map<string, ComposeToastState>();
 /** Opens a draft as the page is when it is called: never the opener of a page or composer that is gone by then. */
@@ -31,13 +31,18 @@ export function openUndoneWith(open: (draftId: string) => void) {
 	};
 }
 
-function setHeld(next: HeldSend[]) {
-	held = next;
-	if (next.length > 0) endWork ??= beginUnfinishedWork(true);
+/** A message whose time ran out is no work to stay for: the tab waits for its Undo only as for any other write. */
+function noteWork() {
+	if (held.some((item) => !overdue.has(item.messageId))) endWork ??= beginUnfinishedWork(true);
 	else {
 		endWork?.();
 		endWork = null;
 	}
+}
+
+function setHeld(next: HeldSend[]) {
+	held = next;
+	noteWork();
 	for (const listener of listeners) listener();
 }
 
@@ -82,8 +87,9 @@ function finish(messageId: string, message: ComposeToastState) {
 
 /** The message went out, is gone or was dismissed: its bar leaves for good, and `message` is said once. */
 export function endHeldSend(messageId: string, message: ComposeToastState) {
-	if (undoing.has(messageId)) overdue.set(messageId, message);
-	else finish(messageId, message);
+	if (!undoing.has(messageId)) return finish(messageId, message);
+	overdue.set(messageId, message);
+	noteWork();
 }
 
 /**
@@ -94,14 +100,13 @@ export function endHeldSend(messageId: string, message: ComposeToastState) {
 export async function undoHeldSend(messageId: string) {
 	const item = held.find((candidate) => candidate.messageId === messageId);
 	if (!item || undoing.has(messageId)) return;
-	undoing.add(messageId);
-	const user = tabAccount();
+	undoing.set(messageId, item);
 	const outcome = await requestUndoSend(item);
+	// The tab itself took another account meanwhile, which cannot open this draft.
+	if (undoing.get(messageId) !== item) return;
 	undoing.delete(messageId);
 	const late = overdue.get(messageId);
 	overdue.delete(messageId);
-	// The tab itself took another account meanwhile, which cannot open this draft.
-	if (tabAccount() !== user) return;
 	if (!("draftId" in outcome)) {
 		const problem = outcome.error ? { type: "error" as const, message: outcome.error } : null;
 		if (outcome.gone) return finish(messageId, problem ?? late ?? null);
@@ -119,6 +124,10 @@ export async function undoHeldSend(messageId: string) {
 // Another account in this tab can neither undo nor hurry these messages, and must not read their subjects.
 if (typeof window !== "undefined") {
 	window.addEventListener?.(AUTH_SESSION_CHANGED_EVENT, () => {
+		// An Undo under way is never answered then (authFetch). Kept, it would refuse the Undo of the same message sent again
+		// once the first account is back.
+		undoing.clear();
+		overdue.clear();
 		for (const item of held) finish(item.messageId, null);
 	});
 }

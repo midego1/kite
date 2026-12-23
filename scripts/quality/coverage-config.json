@@ -10,6 +10,7 @@
 		"src/components/messages/reader-thread-utils.ts",
 		"src/lib/auth/passkey-utils.ts",
 		"src/lib/auth/step-up-utils.ts",
+		"src/lib/auth/tab-account-utils.ts",
 		"src/lib/auth/webauthn/base64url-utils.ts",
 		"src/lib/auth/webauthn/cbor-utils.ts",
 		"src/lib/auth/webauthn/cose-utils.ts",

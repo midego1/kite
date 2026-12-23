@@ -1,4 +1,5 @@
 import {
+	ANSWER_USER_HEADER,
 	START_AUTO_MAILBOX,
 	START_GLOBAL,
 	START_HAND_OUT_MS,
@@ -123,10 +124,11 @@ export function takeStartPart(url: string, init: RequestInit): Promise<Response 
 			if (!part || taken.has(url)) return null;
 			taken.add(url);
 			firstTakenAt ??= performance.now();
-			return new Response(JSON.stringify(part.body), {
-				status: part.status,
-				headers: { "Content-Type": "application/json" },
-			});
+			const headers = new Headers({ "Content-Type": "application/json" });
+			// Every part was answered for the same cookie, so the session part names the user of them all.
+			const user = startAnswerUser(answer);
+			if (user) headers.set(ANSWER_USER_HEADER, user);
+			return new Response(JSON.stringify(part.body), { status: part.status, headers });
 		},
 		(reason: unknown) => {
 			// The caller stopped waiting (a timeout, the boot watchdog): its retry must reach the server itself.

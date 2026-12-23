@@ -1,4 +1,5 @@
 import { BUILD_TIME, BUILD_VERSION_LABEL } from "@/lib/build-version";
+import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 import {
 	LOCAL_COPY_DB,
 	LOCAL_COPY_DB_VERSION,
@@ -83,7 +84,7 @@ export function isLocalCopyOn(): boolean {
 
 /**
  * The user an answer asked for now may be kept for, or null while the copy is off. Read when the request is sent and
- * handed to `saveLocalAnswer` with its answer: by then another tab may have switched this browser to another account.
+ * handed to `answerCopyUser` with its answer: by then another tab may have switched this browser to another account.
  */
 export function localCopyUser(): string | null {
 	return copyWriter();
@@ -101,6 +102,21 @@ export function confirmLocalCopyUser(user: string): void {
 export function endLocalCopyOf(believed: string | null): Promise<void> {
 	disprovedUser = believed;
 	return wipeLocalCopy();
+}
+
+/**
+ * The user `response` may be kept for: `askedFor` (`localCopyUser()` when the request was sent), and only when the
+ * server says that it answered for them (`ANSWER_USER_HEADER`). Another tab may have changed the session cookie and
+ * closed before it changed the session key, so what this browser believes proves nothing. An answer that names nobody
+ * is not kept; one that names somebody else also ends the copy, as a session check that does.
+ */
+export function answerCopyUser(askedFor: string | null, response: Response): string | null {
+	if (askedFor === null) return null;
+	const answered = response.headers.get(ANSWER_USER_HEADER);
+	if (answered === askedFor) return askedFor;
+	// Only while the browser still believes it: after a finished switch the copy is the new user's, or already gone.
+	if (answered && copyOwner() === askedFor) void endLocalCopyOf(askedFor);
+	return null;
 }
 
 /** For `useSyncExternalStore`: the setting changed here or in another tab. */
@@ -335,8 +351,8 @@ function change(next: ChangeKind, user: string | null, delayMs = WRITE_DELAY_MS)
 }
 
 /**
- * Keeps the server's answer for `url`, when `url` is one the copy keeps and `user` (`localCopyUser()` when the
- * request was sent, or the user the answer itself names) still owns the copy.
+ * Keeps the server's answer for `url`, when `url` is one the copy keeps and `user` (the user the answer
+ * itself names: `answerCopyUser`, or the session's own) still owns the copy.
  */
 export function saveLocalAnswer(url: string, body: unknown, user: string | null): void {
 	if (localCopyKind(url) !== null) change({ type: "put", url, body }, user);

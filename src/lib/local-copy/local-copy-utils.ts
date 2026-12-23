@@ -16,8 +16,8 @@ import {
  * `LOCAL_COPY_ROW_FIELDS` only) and the counts (the addresses a start may remember, see `isRememberedStartUrl`: never
  * a search, a later page or a list by meaning). No message bodies, no attachments.
  *
- * An answer belongs to the user it was asked for, never to whoever is signed in when it is written: every change
- * names its user, and a change of anyone but the copy's owner at the time of the write is left out.
+ * An answer belongs to the user it was asked for, and only when the server names the same one (`ANSWER_USER_HEADER`),
+ * never to whoever is signed in when it is written: every change names its user, and a change of anyone but the copy's owner at the time of the write is left out.
  *
  * This file is the pure half (what may be kept, what is still usable, what is evicted, the inline reader); the
  * browser half is local-copy.ts.

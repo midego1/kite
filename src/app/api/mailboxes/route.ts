@@ -7,6 +7,7 @@ import { selectRow } from "@/lib/db/pending-columns";
 import { requireSessionUser } from "@/lib/api/auth";
 import { newId } from "@/lib/ids";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
+import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 import { mailboxSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { ensureMailboxDomainRouting, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { isAddressDelivered, isAssistantAddressTaken } from "@/lib/email/routing";
@@ -63,20 +64,23 @@ export async function GET(request: Request) {
 		getAgentEnabled(env),
 		getMailboxesDomainAddresses(db, rows),
 	]);
-	return NextResponse.json({
-		mailboxes: rows.map((mailbox) => ({
-			...mailbox,
-			...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
-				? { displayName: user.name, hasAvatar: !!user.avatarKey }
-				: {}),
-			senderAddresses: senderAddresses.get(mailbox.id) ?? [],
-			externalIdentities: identities.get(mailbox.id) ?? [],
-			screener: screener.get(mailbox.id) ?? null,
-			aiDisabled: aiOff.has(mailbox.id),
-		})),
-		canCreateShared: user.role === "admin",
-		semanticSearchAvailable: semanticSettings.enabled && assistantEnabled,
-	});
+	return NextResponse.json(
+		{
+			mailboxes: rows.map((mailbox) => ({
+				...mailbox,
+				...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
+					? { displayName: user.name, hasAvatar: !!user.avatarKey }
+					: {}),
+				senderAddresses: senderAddresses.get(mailbox.id) ?? [],
+				externalIdentities: identities.get(mailbox.id) ?? [],
+				screener: screener.get(mailbox.id) ?? null,
+				aiDisabled: aiOff.has(mailbox.id),
+			})),
+			canCreateShared: user.role === "admin",
+			semanticSearchAvailable: semanticSettings.enabled && assistantEnabled,
+		},
+		{ headers: { [ANSWER_USER_HEADER]: user.id } },
+	);
 }
 
 export async function POST(request: Request) {

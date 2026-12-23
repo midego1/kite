@@ -15,12 +15,17 @@ globalThis.location = { pathname: "/inbox" };
 globalThis.indexedDB = new IDBFactory();
 const fetched = [];
 let answers = new Map();
+/** Whose session cookie the server sees; null for whoever this browser says is signed in. */
+let cookieUser = null;
 const answerFetch = async (url) => {
 	fetched.push(String(url));
 	const body = answers.get(String(url));
 	return new Response(JSON.stringify(body ?? { error: "not found" }), {
 		status: body ? 200 : 404,
-		headers: { "Content-Type": "application/json" },
+		headers: {
+			"Content-Type": "application/json",
+			...(body ? { "X-Kite-User": cookieUser ?? stored.get("kite-session-user") ?? "" } : {}),
+		},
 	});
 };
 globalThis.fetch = answerFetch;
@@ -117,6 +122,7 @@ async function freshBrowser({ user = "user_a", on = true, page = "/inbox" } = {}
 	globalThis.fetch = answerFetch;
 	fetched.length = 0;
 	answers = new Map();
+	cookieUser = null;
 	if (user) stored.set(SESSION_KEY, user);
 	// What an earlier test's session check said about this user is not this browser's.
 	confirmLocalCopyUser(user);
@@ -774,7 +780,9 @@ test("an answer asked for as one user is never kept as another's, when another t
 	};
 	globalThis.fetch = async (url) => {
 		await held;
-		return new Response(JSON.stringify(mine[String(url)]), { headers: { "Content-Type": "application/json" } });
+		return new Response(JSON.stringify(mine[String(url)]), {
+			headers: { "Content-Type": "application/json", "X-Kite-User": "user_a" },
+		});
 	};
 	// A write of A's that is already waiting, too.
 	save(SESSION, { user: { id: "user_a", name: "Ada" } });
@@ -946,6 +954,7 @@ async function startApp(sessionFirst) {
 
 /** The server as user B's session sees it. */
 function answerAsUserB() {
+	cookieUser = "user_b";
 	answers.set(SESSION, { user: { id: "user_b", name: "Bo" }, modules: [] });
 	answers.set(MAILBOXES, { mailboxes: [{ id: "mb_b", localPart: "bo" }] });
 	answers.set(INBOX, list(["b1"]));
@@ -987,6 +996,7 @@ for (const sessionFirst of [true, false]) {
 		saveLocalAnswer(COUNTS, counts(9), localCopyUser());
 		await localCopySettled();
 		assert.deepEqual((await rows()) ?? [], []);
+		cookieUser = "user_a";
 		answers.set(SESSION, { user: { id: "user_a", name: "Ada" }, modules: [] });
 		await fetchAuthMe();
 		save(INBOX, list(["a1"]));
@@ -994,6 +1004,59 @@ for (const sessionFirst of [true, false]) {
 		assert.deepEqual((await rows()).map((r) => r.url).sort(), [SESSION, INBOX].sort());
 	});
 }
+
+const ALL_INBOX = INBOX.replace("&mailboxId=mb_1", "");
+const ALL_COUNTS = "/api/messages/counts";
+/** Every request besides the session check whose answer is kept, as a running page sends it. */
+const RUNNING_REQUESTS = {
+	"the All mailboxes list": () => fetchMessageList(new URLSearchParams(ALL_INBOX.split("?")[1])),
+	"one mailbox's list": () => fetchMessageList(new URLSearchParams(INBOX.split("?")[1])),
+	"the All mailboxes counts": () => fetchMessageCounts(null),
+	"one mailbox's counts": () => fetchMessageCounts("mb_1"),
+	"the mailboxes": () => fetchMailboxOptions(true),
+};
+
+for (const [name, ask] of Object.entries(RUNNING_REQUESTS)) {
+	test(`a running page never keeps ${name} of another user, when the tab that switched the account closed halfway`, async () => {
+		await freshBrowser();
+		save(SESSION, { user: { id: "user_a", name: "Ada" } });
+		save(INBOX, list(["a1"]));
+		await localCopySettled();
+		assert.equal((await rows()).length, 2);
+		// The other tab changed the cookie and closed before it changed the session key; no session check follows.
+		answerAsUserB();
+		answers.set(ALL_INBOX, list(["b1", "b2"]));
+		answers.set(ALL_COUNTS, counts(2));
+		await ask();
+		// What the page then does with the mail on screen is not kept either.
+		markMessagesReadInCaches(["b1"], true);
+		window.dispatchEvent(
+			new CustomEvent("kite:message-counts-delta", {
+				detail: { inboxUnreadDelta: -1, mailboxInboxUnreadDeltas: { mb_1: -1 } },
+			}),
+		);
+		await localCopySettled();
+		// The copy ended with the first answer that named the other user, so the next start has nothing to show.
+		assert.deepEqual((await rows()) ?? [], []);
+		startPage();
+		assert.equal(await takeLocalAnswer(ALL_INBOX), null);
+		assert.equal(await takeLocalAnswer(INBOX), null);
+	});
+}
+
+test("an answer that does not name its user is not kept, and leaves what is kept", async () => {
+	await freshBrowser();
+	save(COUNTS, counts(1));
+	await localCopySettled();
+	globalThis.fetch = async () =>
+		new Response(JSON.stringify(list(["m1"])), { headers: { "Content-Type": "application/json" } });
+	await fetchMessageList(new URLSearchParams(INBOX.split("?")[1]));
+	await localCopySettled();
+	assert.deepEqual(
+		(await rows()).map((r) => r.url),
+		[COUNTS],
+	);
+});
 
 test("a write that finds a wipe another tab never finished removes the old rows before it writes", async () => {
 	await freshBrowser();

@@ -164,7 +164,7 @@ export const costLinks: HomeLink[] = [
 
 /** The short list from the landing brief. The README's known-limitations section is the full one. */
 export const limitations = [
-	"The interface is in English and Dutch, with Arabic as a draft. Settings, Admin and module pages are still English.",
+	"The interface is in English, Dutch and Japanese, with Arabic as a draft. Settings, Admin and module pages are still English.",
 	"Cloudflare DNS is required for the default install.",
 	"No IMAP or SMTP server for desktop clients.",
 	"No native mobile app. The web app has a mobile layout.",

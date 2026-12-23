@@ -11,7 +11,7 @@ export type LayoutFontScope = "text" | "everywhere";
 /** Which way the interface reads: `auto` follows the browser language (`interface-direction-utils.ts`). */
 export type LayoutInterfaceDirection = "auto" | "ltr" | "rtl";
 /** The interface language: `auto` follows the browser language (`src/lib/i18n/language-utils.ts`). */
-export type LayoutInterfaceLanguage = "auto" | "en" | "nl" | "ar";
+export type LayoutInterfaceLanguage = "auto" | "en" | "nl" | "ar" | "ja";
 /** The look of the mail views (`inbox-design-utils.ts`): `classic` unless the glass design was chosen. */
 export type LayoutInboxDesign = "classic" | "glass";
 /** In the glass design: one list of conversations, or the mailboxes side by side. */

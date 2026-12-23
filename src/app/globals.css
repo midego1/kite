@@ -46,27 +46,42 @@
 	--no-font-mono: var(--font-geist-mono);
 }
 
+/* The bundled fonts cover Latin only, so Japanese text falls back to a named system font
+   instead of whatever system-ui happens to pick on each platform. The unicode-range keeps
+   the named fonts to Japanese characters, so other languages keep their own glyph forms. */
+@font-face {
+	font-family: "Kite Japanese";
+	src:
+		local("Hiragino Kaku Gothic ProN"), local("Hiragino Sans"), local("Yu Gothic UI"), local("Yu Gothic"),
+		local("Noto Sans JP");
+	font-weight: 100 900;
+	unicode-range: U+3000-30FF, U+31F0-31FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+1F200-1F2FF, U+20000-2FA1F;
+}
+:root {
+	--font-japanese: "Kite Japanese";
+}
+
 /* The next/font variables live on <html>, so --font-ui must be declared there too to resolve. */
 :root {
-	--font-ui: var(--font-geist-sans), system-ui, sans-serif;
+	--font-ui: var(--font-geist-sans), var(--font-japanese), system-ui, sans-serif;
 }
 
 :root[data-style="lavender"] {
-	--font-ui: var(--font-manrope), system-ui, sans-serif;
+	--font-ui: var(--font-manrope), var(--font-japanese), system-ui, sans-serif;
 }
 
 /* A chosen font wins over the style's font; these come after the style rules at equal specificity. */
 :root[data-font="manrope"] {
-	--font-ui: var(--font-manrope), system-ui, sans-serif;
+	--font-ui: var(--font-manrope), var(--font-japanese), system-ui, sans-serif;
 }
 :root[data-font="geist"] {
-	--font-ui: var(--font-geist-sans), system-ui, sans-serif;
+	--font-ui: var(--font-geist-sans), var(--font-japanese), system-ui, sans-serif;
 }
 :root[data-font="inter"] {
-	--font-ui: var(--font-inter), system-ui, sans-serif;
+	--font-ui: var(--font-inter), var(--font-japanese), system-ui, sans-serif;
 }
 :root[data-font="system"] {
-	--font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+	--font-ui: system-ui, -apple-system, "Segoe UI", Roboto, var(--font-japanese), sans-serif;
 }
 /* The dyslexia-friendly font (SIL OFL 1.1, public/fonts/opendyslexic/, see NOTICE). The faces are declared
    here so the first paint of a page that has it chosen is already set in it (the bootstrap script in
@@ -102,7 +117,7 @@
 	src: url("/fonts/opendyslexic/opendyslexic-latin-700-italic.woff2") format("woff2");
 }
 :root[data-font="opendyslexic"] {
-	--font-reading: "OpenDyslexic", var(--font-geist-sans), system-ui, sans-serif;
+	--font-reading: "OpenDyslexic", var(--font-geist-sans), var(--font-japanese), system-ui, sans-serif;
 }
 /* "Use it for: Everywhere" (data-font-scope) makes it the interface font too. The default, Text only, leaves
    --font-ui as the style or Font choice set it, so menus, buttons, labels and headers keep their usual look. */

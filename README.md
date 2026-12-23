@@ -127,7 +127,7 @@ Kite is for developers, indie founders and small teams who already keep domains 
 - **No server to run.** It deploys with one button to Cloudflare Workers. Receiving through Email Routing is free, and sending uses the free tiers of Resend or Amazon SES, or Cloudflare's own sending on a paid Workers plan. A Docker and SQLite path exists if you would rather run it on a box ([Self-host with Docker](#self-host-with-docker)).
 - **A real inbox, not just forwarding.** Shared mailboxes, search, folders, snooze, undo send, routing rules, a calendar with booking pages, Drive for files, JMAP, an API, webhooks and MCP.
 
-**Not for you (yet) if** you need a native mobile app, an interface in a language other than English, Dutch or draft Arabic, a standard IMAP/SMTP server for desktop mail clients, or a setup with no manual steps. Teams with strict compliance needs should evaluate Kite carefully first.
+**Not for you (yet) if** you need a native mobile app, an interface in a language other than English, Dutch, Japanese or draft Arabic, a standard IMAP/SMTP server for desktop mail clients, or a setup with no manual steps. Teams with strict compliance needs should evaluate Kite carefully first.
 
 ### Kite compared with the alternatives
 
@@ -143,7 +143,7 @@ Kite builds on Email Routing rather than replacing it: Cloudflare still delivers
 | Sending as your domain | Cloudflare, Resend or Amazon SES, per domain | Cloudflare, Resend or Amazon SES | No sending inbox | Yes |
 | Where your mail lives | Your D1 database and R2 bucket, or an S3-compatible store for files (SQLite and local files with Docker) | Your Cloudflare account | Passes through, then lives wherever you forward it | The provider's servers |
 | Price model | Free software, every feature included. You pay your own Cloudflare and provider usage | AGPL-3.0 core, with Pro and Team features behind a paid license key | Free | Per user per month |
-| Interface languages | English and Dutch, with Arabic as a draft; not every page yet ([translations](docs/translations.md)) | Lists 33 languages in its README | Not applicable | Usually many |
+| Interface languages | English, Dutch and Japanese, with Arabic as a draft; not every page yet ([translations](docs/translations.md)) | Lists 33 languages in its README | Not applicable | Usually many |
 | Community and maturity | Young project, small community | The original, with a much larger community and its own project site | A Cloudflare product | Established products with support teams |
 | You run it | Yes: you deploy, update and back it up | Yes | Nothing to run | Nothing to run |
 | Deliverability help | Documentation only ([guide](docs/sending-and-deliverability.md)) | Documentation | Not applicable | The strongest of these: support, reputation management and spam filtering at scale |
@@ -257,7 +257,7 @@ You choose the provider per domain and can switch anytime (see [Sending and rece
 
 Kite is **early beta**. It is tested, but it has not had the time in the field that older mail software has, and you run it, so you are responsible for updates, backups and your domains' reputation. What the code does and does not do today:
 
-- **Few interface languages.** English and Dutch, with Arabic as an opt-in draft; Settings, Admin, module pages and public pages are still English ([translations](docs/translations.md)). Mailflare ships many more languages.
+- **Few interface languages.** English, Dutch and Japanese, with Arabic as an opt-in draft; Settings, Admin, module pages and public pages are still English ([translations](docs/translations.md)). Mailflare ships many more languages.
 - **Cloudflare is required for the default install.** Kite manages DNS only on Cloudflare, even when you send or receive through Resend or Amazon SES, so the domain's DNS should be there. You need an API token with several permissions, and the Worker must be named `kite`. For a domain whose DNS is elsewhere, **Skip DNS setup** adds it without checking or changing any record: you create the records yourself and mail does not arrive until you do. The Docker build can run without Cloudflare credentials, but then you add DNS records by hand.
 - **Cloudflare's own sending has limits.** It needs a paid Workers plan; messages are capped at 5 MiB including attachments (Kite sends larger files as download links), 50 recipients, with daily quotas that start low on new accounts, and Cloudflare describes it as intended for transactional mail. See [sending and deliverability](docs/sending-and-deliverability.md#provider-limits). Use Resend or Amazon SES for heavier sending. New Amazon SES accounts start in a sandbox that only delivers to verified addresses.
 - **A per-user sending allowance.** By default 100 messages an hour and 500 a day per user, so a stolen session or key cannot send unlimited mail. It is configurable with `SEND_LIMIT_PER_HOUR` and `SEND_LIMIT_PER_DAY`.

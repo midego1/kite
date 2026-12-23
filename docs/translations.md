@@ -1,8 +1,8 @@
 # Translations
 
-Kite's interface is available in English and Dutch, with Arabic as an opt-in draft. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
+Kite's interface is available in English, Dutch and Japanese, with Arabic as an opt-in draft. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
 
-**Automatic** takes Dutch from a browser set to Dutch and uses English otherwise. Arabic has not been reviewed by a native speaker yet, so Automatic never picks it: you get it only by choosing العربية. Once it has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
+**Automatic** takes Dutch or Japanese from a browser set to either and uses English otherwise. Arabic has not been reviewed by a native speaker yet, so Automatic never picks it: you get it only by choosing العربية. Once a language has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
 
 **Direction** on Automatic follows the interface language: right to left when Arabic is the chosen language, left to right otherwise. An explicit Left to right or Right to left always wins.
 
@@ -33,7 +33,7 @@ Translate what people read, not what goes into mail or what the server stores: s
 ## Add a string
 
 1. Wrap it: `t("Save changes")`.
-2. Add it to `src/locales/nl.json` and `src/locales/ar.json`, and to the [glossary](../src/locales/GLOSSARY.md) if it is a new term.
+2. Add it to `src/locales/nl.json`, `src/locales/ar.json` and `src/locales/ja.json`, and to the [glossary](../src/locales/GLOSSARY.md) if it is a new term.
 3. `node --test tests/i18n.test.mjs`.
 
 ## Add a language

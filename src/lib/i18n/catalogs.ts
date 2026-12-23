@@ -6,6 +6,7 @@ type TranslatedLanguage = Exclude<InterfaceLanguage, "en">;
 const CATALOG_LOADERS: Record<TranslatedLanguage, () => Promise<{ default: MessageCatalog }>> = {
 	nl: () => import("@/locales/nl.json"),
 	ar: () => import("@/locales/ar.json"),
+	ja: () => import("@/locales/ja.json"),
 };
 
 export async function loadCatalog(language: TranslatedLanguage): Promise<MessageCatalog> {

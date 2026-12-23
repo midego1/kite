@@ -44,6 +44,9 @@ function sessionCheckSignal(timeoutMs: number): { signal: AbortSignal; release: 
 	return { signal: controller.signal, release };
 }
 
+/** The session whose check made this page start over as its user: the page that mounts again takes it, once. */
+let startedOverAs: AuthMeResponse | null = null;
+
 /** Resolves to null when there is no valid session; throws for any other failure. */
 export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthMeResponse | null> {
 	const { signal, release } = sessionCheckSignal(timeoutMs);
@@ -76,6 +79,7 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
 		// The server's word on who is signed in: it corrects what a half-finished switch in another tab left behind.
 		// An answer from before this tab changed the account itself says nothing any more.
 		if (shown === tabAccount()) confirmSessionUser(session.user.id, asked);
+		if (shown !== null && shown !== session.user.id && session.user.id === tabAccount()) startedOverAs = session;
 		// Never this tab's session: the page keeps showing its own account until it is loaded again.
 		if (session.user.id !== tabAccount()) throw new AuthMeRequestError(409);
 		// The copy belongs to the user this browser believes is signed in; a session of anyone else ends it.
@@ -96,6 +100,9 @@ export async function fetchAuthMe(timeoutMs = AUTH_ME_TIMEOUT_MS): Promise<AuthM
  * one. It is the signed-in user's own or nothing, and the caller asks the server right after showing it.
  */
 export function localAuthMe(): Promise<AuthMeResponse | null> | null {
+	const answered = startedOverAs;
+	startedOverAs = null;
+	if (answered && answered.user.id === tabAccount()) return Promise.resolve(answered);
 	const local = takeLocalAnswer<AuthMeResponse>(START_SESSION_URL);
 	if (!local) return null;
 	return local.then((session) => {

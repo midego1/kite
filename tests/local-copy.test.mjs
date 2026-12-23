@@ -770,6 +770,20 @@ test("a session of another user than this browser believes is signed in ends the
 	assert.equal(await rows(), null);
 });
 
+test("a page that starts over as the user the server names takes that session once, without asking again", async () => {
+	await freshBrowser();
+	save(SESSION, { user: { id: "user_a", name: "Ada" } });
+	await localCopySettled();
+	startPage();
+	assert.equal((await localAuthMe()).user.id, "user_a");
+	cookieUser = "user_b";
+	answers.set(SESSION, { user: { id: "user_b", name: "Bob" } });
+	await fetchAuthMe();
+	assert.equal((await localAuthMe())?.user.id, "user_b");
+	assert.equal(await localAuthMe(), null);
+	assert.deepEqual(fetched, [SESSION]);
+});
+
 test("an answer asked for as one user is never kept as another's, when another tab switched the account meanwhile", async () => {
 	await freshBrowser();
 	const params = new URLSearchParams(INBOX.split("?")[1]);

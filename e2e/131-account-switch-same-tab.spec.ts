@@ -6,7 +6,7 @@ import {
 	okJson,
 	restoreAutoReadSnapshot,
 } from "./support/auto-read";
-import { BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
+import { BASE_URL, STORAGE_STATE } from "./support/constants";
 import { createFolder } from "./support/drive";
 import { startFakeModel } from "./support/fake-model";
 import type { FakeModel } from "./support/fake-model-types";
@@ -202,13 +202,15 @@ test("answers of the old account that arrive after the switch, and its notices, 
 	await expect(page.locator(".kite-toast").first()).toBeVisible();
 	let release = () => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
+	let asked = 0;
 	let late = 0;
 	await page.route("**/api/messages**", async (route) => {
 		if (sentAs(route) !== from.account.id) return route.continue();
+		asked += 1;
 		const response = await route.fetch();
 		await held;
-		late += 1;
 		await route.fulfill({ response }).catch(() => {});
+		late += 1;
 	});
 	await page
 		.getByRole("link", { name: /^Starred/ })
@@ -218,14 +220,15 @@ test("answers of the old account that arrive after the switch, and its notices, 
 		.getByRole("link", { name: /^Drafts/ })
 		.first()
 		.click();
-	await page.waitForTimeout(500);
+	await expect.poll(() => asked).toBeGreaterThan(0);
 
 	await chooseOther(page);
 	await showsOnlyNewAccount(page);
 	await expect(page.locator(".kite-toast")).toHaveCount(0);
 	release();
-	await expect.poll(() => late).toBeGreaterThan(0);
-	await page.waitForTimeout(1_000);
+	await expect.poll(() => late).toBe(asked);
+	// The page has had the answers, and two frames to draw what it would make of them.
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 	await showsOnlyNewAccount(page);
 	await expect(page.locator(".kite-toast")).toHaveCount(0);
 
@@ -244,8 +247,7 @@ test("an open message is closed, and going back does not open it again", async (
 	const direct = await page.request.get(`/api/messages/${opened.split("/").pop()}`);
 	expect(direct.status()).toBe(404);
 	await page.goBack();
-	await page.waitForTimeout(2_000);
-	await nothingOfOldAccount(page);
+	await showsOnlyNewAccount(page);
 });
 
 test("the last words of a message being written are saved for the old account, never as the new one", async ({
@@ -272,10 +274,36 @@ test("the last words of a message being written are saved for the old account, n
 	const drafts = async (each: Person) =>
 		JSON.stringify(await okJson(await each.account.api.get("/api/messages?status=draft&direction=outbound")));
 	await expect.poll(() => drafts(from)).toContain(subject);
+	// Longer than the 900 ms after which the composer would have saved by itself.
 	await page.waitForTimeout(1_500);
 	expect(await drafts(into)).not.toContain(subject);
 	expect(writes.length).toBeGreaterThan(0);
 	expect(writes.filter(({ user }) => user !== from.account.id)).toEqual([]);
+});
+
+test("a message that cannot be saved keeps the account until it is closed", async ({ page }) => {
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	await page.route("**/api/drafts**", (route) =>
+		route.request().method() === "GET" ? route.continue() : route.fulfill({ status: 503, json: { error: "Not now" } }),
+	);
+	await page.getByRole("button", { name: "Compose new email", exact: true }).click();
+	const subject = page.locator("[data-compose-sheet]").getByPlaceholder("Subject");
+	await subject.fill("Words that must stay");
+	await chooseOther(page);
+	await expect(page.getByText("Your message could not be saved, so the account was not changed.")).toBeVisible();
+	await expect(row(page, from.subject)).toBeVisible();
+	await expect(subject).toHaveValue("Words that must stay");
+	// The page takes input again, and the switch works once the message can be saved.
+	await subject.fill("Words that were kept");
+	await page.unroute("**/api/drafts**");
+	await chooseOther(page);
+	await showsOnlyNewAccount(page);
+	await expect
+		.poll(async () =>
+			JSON.stringify(await okJson(await from.account.api.get("/api/messages?status=draft&direction=outbound"))),
+		)
+		.toContain("Words that were kept");
 });
 
 for (const { name, path, of } of [

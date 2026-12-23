@@ -39,6 +39,8 @@ export function useDraftAutosave(
 	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// The debounced save not started yet; it still runs if the composer closes first.
 	const pendingSave = useRef<ComposeDraftSnapshot | null>(null);
+	// What the composer holds now, saved or not.
+	const latest = useRef(snapshot);
 	const [{ draftSaves, uploads, requested }] = useState(() => {
 		const created: DraftUploads = { tried: new Set(), stored: new Set() };
 		// The draft and content the saves asked for so far leave on the server.
@@ -76,6 +78,7 @@ export function useDraftAutosave(
 	);
 
 	useEffect(() => {
+		latest.current = snapshot;
 		// A save while a send review is open would change the draft under the review and void it.
 		const next =
 			snapshot && !paused && requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)) ? snapshot : null;
@@ -97,8 +100,17 @@ export function useDraftAutosave(
 		return last ? enqueueSave(last) : draftSaves.idle();
 	}, [draftSaves, enqueueSave]);
 
+	/** Whether the draft holds everything the composer does, its files included, once the last save is done. */
+	const saveAll = useCallback(async (): Promise<boolean> => {
+		await flush();
+		const last = latest.current;
+		if (!last) return true;
+		if (withoutAttachmentIds(last.attachments, uploads.stored).length > 0) return false;
+		return !requested.needsSave(autosaveKey(draftSaves.draftId, last));
+	}, [draftSaves, flush, requested, uploads]);
+
 	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
-	useEffect(() => saveBeforeSwitch(flush), [flush]);
+	useEffect(() => saveBeforeSwitch(saveAll), [saveAll]);
 
 	// Closing the composer (or opening another draft) unmounts it; save what was typed in the last moment.
 	useEffect(() => {

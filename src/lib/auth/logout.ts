@@ -1,9 +1,18 @@
 import { authFetch, clearClientSessionKey, setClientSessionKey } from "@/lib/auth/client";
-import { finishLastSaves } from "@/lib/auth/tab-account";
+import { hasLeftAccount, leaveAccount, tabAccount } from "@/lib/auth/tab-account";
 
 /** Returns true when another signed-in account on this browser took over. */
 export async function logoutClientSession(): Promise<boolean> {
-	await finishLastSaves();
+	const account = tabAccount();
+	// Signing out always goes through, also when the last words of a message could not be saved.
+	return leaveAccount(async () => {
+		// A switch finished while the last words were saved: this was meant for the account that is gone already.
+		if (hasLeftAccount(account)) return true;
+		return endSession();
+	});
+}
+
+async function endSession(): Promise<boolean> {
 	let nextUserId: string | undefined;
 	try {
 		const response = await authFetch("/api/auth/logout", {

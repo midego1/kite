@@ -1,5 +1,5 @@
 import { authFetch, checkSessionUser, getAuthHeaders } from "@/lib/auth/client";
-import { tabAccount, untilSameAccount } from "@/lib/auth/tab-account";
+import { hasLeftAccount, tabAccount, untilSameAccount } from "@/lib/auth/tab-account";
 import type { DriveItemDto } from "@/lib/drive/types";
 import { driveError } from "./drive-api";
 import { uploadFingerprint } from "./drive-utils";
@@ -183,8 +183,10 @@ export async function uploadDriveFile(
 		const finish = await authFetch(uploadPath(id, "/complete"), { method: "POST", signal, waitForAccount: true });
 		if (!finish.ok) throw new Error(await driveError(finish, "Could not finish the upload"));
 	} catch (error) {
-		// Gives the reserved space back; with another account signed in now, once this tab's own is back.
-		if (signal.aborted) void authFetch(uploadPath(id), { method: "DELETE", waitForAccount: true }).catch(() => {});
+		// Gives the reserved space back; with another account signed in now, once this tab's own is back. After a switch
+		// in this tab it could only go out as the other account: the server clears the upload itself after three days.
+		if (signal.aborted && !hasLeftAccount(account))
+			void authFetch(uploadPath(id), { method: "DELETE", waitForAccount: true }).catch(() => {});
 		throw signal.aborted ? new UploadCancelled() : error;
 	}
 }

@@ -200,8 +200,10 @@ export function useMessagePolling(): MessageRealtimeState {
 				return;
 			}
 			lockAbort = new AbortController();
+			// The number goes up when followers need something new of a notice: a tab still on an older build, which does
+			// not say whose its notices are, would otherwise lead tabs that drop them.
 			void navigator.locks
-				.request("kite:realtime", { signal: lockAbort.signal }, async () => {
+				.request("kite:realtime:2", { signal: lockAbort.signal }, async () => {
 					if (stopped || !getClientSessionKey()) return;
 					await new Promise<void>((resolve) => {
 						releaseLeader = resolve;

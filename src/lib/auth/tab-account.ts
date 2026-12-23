@@ -218,28 +218,53 @@ export function loadSignedInAccount(): void {
 	else window.location.replace(target);
 }
 
-/** Saves that wait a moment before they go out, such as the last words typed in a message. */
-const lastSaves = new Set<() => Promise<unknown>>();
+/** Saves that wait a moment before they go out, such as the last words typed in a message; each says whether it is safe. */
+const lastSaves = new Set<() => Promise<boolean>>();
 /** A switch waits this long at most for them. */
 const LAST_SAVES_WAIT_MS = 3_000;
 
 /** `save` is called, and waited for, before this tab takes another account itself; until the returned function is. */
-export function saveBeforeSwitch(save: () => Promise<unknown>): () => void {
+export function saveBeforeSwitch(save: () => Promise<boolean>): () => void {
 	lastSaves.add(save);
 	return () => {
 		lastSaves.delete(save);
 	};
 }
 
-/** Sends what was waiting while the browser's session is still this tab's: afterwards it could only go out as the other account. */
-export async function finishLastSaves(): Promise<void> {
-	if (lastSaves.size === 0 || hasAccountMoved()) return;
+/**
+ * Sends what was waiting while the browser's session is still this tab's: afterwards it could only go out as the other
+ * account. False when something is not known to be saved in time.
+ */
+async function finishLastSaves(): Promise<boolean> {
+	if (lastSaves.size === 0 || hasAccountMoved()) return true;
 	let limit: ReturnType<typeof setTimeout> | undefined;
-	await Promise.race([
-		Promise.allSettled([...lastSaves].map((save) => save())),
-		new Promise((resolve) => (limit = setTimeout(resolve, LAST_SAVES_WAIT_MS))),
+	const saved = await Promise.race([
+		Promise.all([...lastSaves].map((save) => save().catch(() => false))).then((all) => all.every(Boolean)),
+		new Promise<boolean>((resolve) => (limit = setTimeout(() => resolve(false), LAST_SAVES_WAIT_MS))),
 	]);
 	clearTimeout(limit);
+	return saved;
+}
+
+/** Takes no input until the returned function is called, so nothing is typed after it was saved for the last time. */
+function holdPage(): () => void {
+	if (lastSaves.size === 0) return () => {};
+	const focused = document.activeElement;
+	document.body.inert = true;
+	return () => {
+		document.body.inert = false;
+		if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+	};
+}
+
+/** Changes the browser's account with `leave`, which is told whether what was still being written is saved. */
+export async function leaveAccount<T>(leave: (saved: boolean) => Promise<T>): Promise<T> {
+	const release = holdPage();
+	try {
+		return await leave(await finishLastSaves());
+	} finally {
+		release();
+	}
 }
 
 /** Whether this tab took another account than `account`, the one it showed when a piece of work began. */

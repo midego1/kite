@@ -203,7 +203,11 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 	const [semanticOn] = useSemanticSearchChip();
 	const [conversationView] = useConversationView();
 	const grouped = conversationView && config.folder !== "drafts";
-	const { counts, answered: countsAnswered } = useMessageCounts(mailboxScope, !mailboxesLoading, config.folder);
+	const {
+		counts,
+		answered: countsAnswered,
+		isLoading: countsLoading,
+	} = useMessageCounts(mailboxScope, !mailboxesLoading, config.folder);
 	const sideBySide = useSideBySide(config);
 	useLanesShowAllMailboxes();
 	// A chip's own term (is:starred) filters the lanes as a search does, but has no words to name in the strip.
@@ -278,16 +282,20 @@ export function MailboxLanes({ config, selectedMessageId, nested, hidden, regist
 	// Only an answer for this scope counts: a mailbox shown from the filter has no entry in the previous one, which
 	// would read as "All read". A refresh of the same scope keeps the heads as they are until the next one lands.
 	const countsPending = !countsAnswered;
+	// Every attempt failed: nothing is known, so nothing is said.
+	const countsFailed = countsPending && !countsLoading;
 	const line = searched
 		? t("Results for “{query}” in each mailbox", { query: searched })
-		: countsLine({
-				// The counts are of messages, whatever the lanes group.
-				unit: "messages",
-				total: folderCount.total,
-				unread: folderCount.unread,
-				loading: countsPending,
-				checkedAt: null,
-			});
+		: countsFailed
+			? ""
+			: countsLine({
+					// The counts are of messages, whatever the lanes group.
+					unit: "messages",
+					total: folderCount.total,
+					unread: folderCount.unread,
+					loading: countsPending,
+					checkedAt: null,
+				});
 
 	return (
 		<div className="glass-lanes-area" data-selection-scope="" hidden={hidden}>

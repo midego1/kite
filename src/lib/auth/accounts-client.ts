@@ -1,7 +1,7 @@
 "use client";
 
 import { authFetch, setClientSessionKey } from "@/lib/auth/client";
-import { finishLastSaves } from "@/lib/auth/tab-account";
+import { leaveAccount } from "@/lib/auth/tab-account";
 
 export type BrowserAccount = {
 	userId: string;
@@ -21,9 +21,15 @@ export async function fetchBrowserAccounts(): Promise<BrowserAccount[]> {
 	}
 }
 
-/** Returns an error message, or null once the switch succeeded. */
+/** What `switchBrowserAccount` answers when it did not switch, because a message being written is not saved. */
+export const UNSAVED_WORK = "UNSAVED_WORK";
+
+/** Returns an error message (or `UNSAVED_WORK`), or null once the switch succeeded. */
 export async function switchBrowserAccount(userId: string): Promise<string | null> {
-	await finishLastSaves();
+	return leaveAccount(async (saved) => (saved ? postSwitch(userId) : UNSAVED_WORK));
+}
+
+async function postSwitch(userId: string): Promise<string | null> {
 	const res = await authFetch("/api/auth/switch", {
 		method: "POST",
 		anyAccount: true,

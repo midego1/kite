@@ -313,8 +313,8 @@ export function MessageFolderPage({
 	async function emptyFolder() {
 		if (!permanentDeleteFolder) return;
 		// In All mailboxes this empties every listed mailbox the user may manage, never a read-only one.
-		const plan = await planEmptyFolderInView(viewMailboxes, permanentDeleteFolder);
-		if (plan.targets.length === 0) return;
+		const plan = await planEmptyFolderInView(viewMailboxes, permanentDeleteFolder).catch(reportListActionError);
+		if (!plan?.targets.length) return;
 		if (
 			!(await requestConfirmation({
 				title: permanentDeleteFolder === "trash" ? t("Empty Trash?") : t("Empty Spam?"),

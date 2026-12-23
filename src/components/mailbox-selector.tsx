@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Check, ChevronDown, ChevronUp, LogOut, Settings, ShieldCheck, UserPlus, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import toast from "react-hot-toast";
 import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
 import { useDismissible } from "@/components/use-dismissible";
 import { useMenuAnchor } from "@/components/use-menu-anchor";
@@ -17,7 +18,12 @@ import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useAuthMe } from "@/hooks/use-auth-me";
 import { getAvatarColorStyle } from "@/lib/avatar-colors";
 import { logoutClientSession } from "@/lib/auth/logout";
-import { fetchBrowserAccounts, switchBrowserAccount, type BrowserAccount } from "@/lib/auth/accounts-client";
+import {
+	fetchBrowserAccounts,
+	switchBrowserAccount,
+	UNSAVED_WORK,
+	type BrowserAccount,
+} from "@/lib/auth/accounts-client";
 import { PROFILE_AVATAR_CHANGED_EVENT, getProfileAvatarUrl } from "@/lib/profile/avatar-client";
 import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import type { ProfileAvatarChangedDetail, ProfileNameChangedDetail } from "@/lib/profile/types";
@@ -365,6 +371,10 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 	async function switchAccount(userId: string) {
 		const error = await switchBrowserAccount(userId);
 		setOpen(false);
+		if (error === UNSAVED_WORK) {
+			toast.error(t("Your message could not be saved, so the account was not changed. Try again, or close it first."));
+			return;
+		}
 		if (error) {
 			router.push("/login?add=1");
 			return;

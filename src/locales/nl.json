@@ -141,6 +141,7 @@
 	"Could not review draft": "Concept kon niet worden gecontroleerd",
 	"Could not save the attachments with the draft ({reason}). They will still be sent.": "De bijlagen konden niet bij het concept worden opgeslagen ({reason}). Ze worden wel meegestuurd.",
 	"Could not save the draft": "Concept kon niet worden opgeslagen",
+	"Your message could not be saved, so the account was not changed. Try again, or close it first.": "Je bericht kon niet worden opgeslagen, dus het account is niet gewisseld. Probeer het opnieuw of sluit het bericht eerst.",
 	"Could not save the payment": "Kon de betaling niet opslaan",
 	"Could not save the setting": "Kon de instelling niet opslaan",
 	"Could not send now": "Kon niet nu verzenden",

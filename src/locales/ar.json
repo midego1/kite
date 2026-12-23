@@ -141,6 +141,7 @@
 	"Could not review draft": "تعذّرت مراجعة المسودة",
 	"Could not save the attachments with the draft ({reason}). They will still be sent.": "تعذّر حفظ المرفقات مع المسودة ({reason}). سيتم إرسالها على أي حال.",
 	"Could not save the draft": "تعذّر حفظ المسودة",
+	"Your message could not be saved, so the account was not changed. Try again, or close it first.": "تعذّر حفظ رسالتك، لذلك لم يتغيّر الحساب. حاول مرة أخرى، أو أغلق الرسالة أولًا.",
 	"Could not save the payment": "تعذّر حفظ الدفعة",
 	"Could not save the setting": "تعذّر حفظ الإعداد",
 	"Could not send now": "تعذّر الإرسال الآن",

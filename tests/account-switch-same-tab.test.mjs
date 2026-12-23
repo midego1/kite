@@ -20,11 +20,14 @@ const storage = () => {
 const listeners = new Map();
 const changes = [];
 const addresses = [];
+globalThis.HTMLElement ??= class {};
 globalThis.localStorage = storage();
 globalThis.sessionStorage = storage();
 globalThis.document = {
 	querySelector: () => null,
 	addEventListener: () => {},
+	activeElement: null,
+	body: { inert: false },
 	documentElement: { classList: { remove() {} } },
 };
 globalThis.window = {
@@ -44,7 +47,7 @@ globalThis.window = {
 
 const kite = await bundleModules("kite-switch-here-", [
 	["authFetch, setClientSessionKey", "src/lib/auth/client.ts"],
-	["switchBrowserAccount", "src/lib/auth/accounts-client.ts"],
+	["switchBrowserAccount, UNSAVED_WORK", "src/lib/auth/accounts-client.ts"],
 	["logoutClientSession", "src/lib/auth/logout.ts"],
 	["saveBeforeSwitch, hasLeftAccount, settleTabAccount, tabAccount", "src/lib/auth/tab-account.ts"],
 	["settleStepUp, subscribeToStepUp", "src/lib/auth/step-up-client.ts"],
@@ -183,9 +186,11 @@ test("a question whether it is really you, asked for the old account, sends noth
 });
 
 test("what was typed last is saved as its own account before the session changes hands", async () => {
-	const forget = kite.saveBeforeSwitch(() => kite.authFetch("/api/drafts", { method: "POST", body: "{}" }));
+	const save = async () => (await kite.authFetch("/api/drafts", { method: "POST", body: "{}" })).ok;
+	const forget = kite.saveBeforeSwitch(save);
 	const switching = kite.switchBrowserAccount("b");
 	await turn();
+	assert.equal(document.body.inert, true, "nothing can be typed after the last save");
 	assert.deepEqual(
 		sent.map(({ url, expected }) => [url, expected]),
 		[["/api/drafts", "a"]],
@@ -195,11 +200,12 @@ test("what was typed last is saved as its own account before the session changes
 	assert.equal(sent[1].url, "/api/auth/switch");
 	sent[1].answer(Response.json({ userId: "b" }));
 	assert.equal(await switching, null);
+	assert.equal(document.body.inert, false);
 	forget();
 
 	// Going back from the cover: the session is already the other account's, so nothing is saved as theirs.
 	sent = [];
-	const forgetAgain = kite.saveBeforeSwitch(() => kite.authFetch("/api/drafts", { method: "POST", body: "{}" }));
+	const forgetAgain = kite.saveBeforeSwitch(save);
 	localStorage.setItem(KEY, "a");
 	void kite.switchBrowserAccount("b");
 	await turn();
@@ -211,15 +217,44 @@ test("what was typed last is saved as its own account before the session changes
 	localStorage.setItem(KEY, "b");
 });
 
-test("a save that hangs does not hold the switch for good", async (t) => {
+test("a message that cannot be saved stops the switch, and never a sign-out", async (t) => {
+	const refused = kite.saveBeforeSwitch(async () => false);
+	assert.equal(await kite.switchBrowserAccount("b"), kite.UNSAVED_WORK);
+	refused();
+	const broken = kite.saveBeforeSwitch(() => Promise.reject(new Error("offline")));
+	assert.equal(await kite.switchBrowserAccount("b"), kite.UNSAVED_WORK);
+	broken();
+	assert.equal(sent.length, 0);
+	assert.equal(kite.tabAccount(), "a");
+	assert.equal(document.body.inert, false);
+
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const forget = kite.saveBeforeSwitch(() => new Promise(() => {}));
-	void kite.switchBrowserAccount("b");
+	const switching = kite.switchBrowserAccount("b");
 	await Promise.resolve();
+	t.mock.timers.tick(3_000);
+	assert.equal(await switching, kite.UNSAVED_WORK);
 	assert.equal(sent.length, 0);
+
+	void kite.logoutClientSession();
+	await Promise.resolve();
 	t.mock.timers.tick(3_000);
 	for (let i = 0; i < 10; i += 1) await Promise.resolve();
-	assert.equal(sent[0]?.url, "/api/auth/switch");
+	assert.equal(sent[0]?.url, "/api/auth/logout");
+	assert.equal(sent[0].expected, "a");
+	forget();
+});
+
+test("a sign-out that waited while the tab took another account does not sign that one out", async () => {
+	let saved = () => {};
+	const forget = kite.saveBeforeSwitch(() => new Promise((resolve) => (saved = () => resolve(true))));
+	const leaving = kite.logoutClientSession();
+	await turn();
+	kite.setClientSessionKey("b");
+	saved();
+	assert.equal(await leaving, true);
+	assert.equal(kite.tabAccount(), "b");
+	assert.equal(sent.filter(({ url }) => url === "/api/auth/logout").length, 0);
 	forget();
 });
 

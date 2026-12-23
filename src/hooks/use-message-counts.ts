@@ -56,6 +56,8 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 					// Counts from the local copy are on screen: the server is asked at once and its answer replaces them.
 					if (isLocalAnswer(nextCounts)) void loadCounts();
 				}
+			} catch {
+				// Every attempt failed: the counts there were stay, and `answered` keeps saying whose they are.
 			} finally {
 				if (!cancelled && currentRequest === requestNumber) setIsLoading(false);
 			}

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { TOAST_ACTION_CLASS, TOAST_SURFACE_CLASS } from "@/components/ui/toast-styles";
 import type { ComposeToastState } from "./compose-toast";
 import { InSendStack } from "./send-stack";
@@ -9,6 +9,7 @@ import { requestSendNow } from "./send-now-client";
 import { isUndoing, settledSendStatus, subscribeToUndoing } from "./undo-send-client";
 import { UNDO_SAFETY_MARGIN_MS, sentMessageHref, undoCountdownSeconds } from "./undo-send-utils";
 import type { SendingBarProps, UndoSendBarProps } from "./undo-send-types";
+import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import { useT } from "@/lib/i18n/use-t";
 
 // The stack's corner caps the width, so the subject link truncates before the bar runs off a phone.
@@ -30,7 +31,7 @@ export function SendingBar({ onUndo, undoRequested }: SendingBarProps) {
 	);
 }
 
-export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
+export function UndoSendBar({ pending, onUndo, onExpire, onEnded }: UndoSendBarProps) {
 	const t = useT();
 	const { until, messageId, snapshot } = pending;
 	const [now, setNow] = useState(() => Date.now());
@@ -50,8 +51,10 @@ export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
 
 	// The composer around the bar draws often, which must not start the check below over again.
 	const expire = useRef(onExpire);
+	const handOver = useRef(onEnded);
 	useEffect(() => {
 		expire.current = onExpire;
+		handOver.current = onEnded;
 	});
 	const settle = useCallback(
 		(toast: ComposeToastState) => {
@@ -68,10 +71,21 @@ export function UndoSendBar({ pending, onUndo, onExpire }: UndoSendBarProps) {
 		return () => clearTimeout(timer);
 	}, [failed, ended, remainingMs]);
 
+	// While this can still change something, a switch of account in another tab does not reload this one. Only a message
+	// that still counts down goes out by itself.
+	const work = failed || (ended && undoing) ? "unfinished" : ended ? null : "held";
+	// Before anything else runs, so there is no moment without it between the composer and this bar.
+	useLayoutEffect(() => (work ? beginUnfinishedWork(work === "held") : undefined), [work]);
+
 	// The queue releases the message just after the bar hides, and an Undo may still be on its way: what the bar says
 	// last is what the server has.
 	useEffect(() => {
 		if (failed || !ended || undoing) return;
+		if (handOver.current) {
+			settledFor.current = messageId;
+			handOver.current();
+			return;
+		}
 		const stop = new AbortController();
 		void settledSendStatus(messageId, stop.signal).then((status) => {
 			if (stop.signal.aborted) return;

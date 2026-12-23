@@ -35,7 +35,7 @@ import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
-import { ComposeToast, type ComposeToastState } from "./compose-toast";
+import { COMPOSE_TOAST_MS, ComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar, UndoSendBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { requestUndoSend } from "./undo-send-client";
@@ -249,7 +249,7 @@ export function ComposeForm({
 
 	useEffect(() => {
 		if (!toast) return;
-		const timer = setTimeout(() => setToast(null), 3200);
+		const timer = setTimeout(() => setToast(null), COMPOSE_TOAST_MS);
 		return () => clearTimeout(timer);
 	}, [toast]);
 
@@ -578,6 +578,12 @@ export function ComposeForm({
 
 	async function undoHeldSend(pending: PendingUndoSend) {
 		const outcome = await requestUndoSend(pending);
+		if ("sent" in outcome) {
+			finishUndo(pending);
+			setToast({ type: "success", message: t("Message sent") });
+			window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
+			return;
+		}
 		if (!("draftId" in outcome)) {
 			if (outcome.gone) finishUndo(pending);
 			if (outcome.error) setToast({ type: "error", message: outcome.error });
@@ -769,6 +775,10 @@ export function ComposeForm({
 					onExpire={(toast) => {
 						finishUndo(pendingUndo);
 						setToast(toast);
+					}}
+					onEnded={() => {
+						beginUndoSend({ ...pendingUndo, fromComposer: true });
+						setPendingUndo(null);
 					}}
 				/>
 			)}

@@ -18,6 +18,8 @@ export type PendingUndoSend = {
 	/** Epoch milliseconds when the outbound queue releases the message. */
 	until: number;
 	snapshot: PendingUndoSnapshot;
+	/** The composer that sent it showed the bar until the countdown ended, so the last word looks as if it said it. */
+	fromComposer?: boolean;
 };
 
 export type SendingBarProps = {
@@ -34,6 +36,8 @@ export type UndoSendBarProps = {
 	 * there is nothing to say (it still waits to go out, or another account is signed in).
 	 */
 	onExpire: (toast: ComposeToastState) => void;
+	/** Takes the message over once the countdown ended without an Undo on its way; without it the bar follows it. */
+	onEnded?: () => void;
 };
 
 /** What `/api/send` answers for a message that went out, was scheduled or is held by the undo window. */

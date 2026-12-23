@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
-import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import { useCompose } from "./compose-context";
+import { COMPOSE_TOAST_MS, ComposeToast, type ComposeToastState } from "./compose-toast";
 import { UndoSendBar } from "./undo-send-bar";
 import { isUndoing, requestUndoSend } from "./undo-send-client";
 import type { PendingUndoSend } from "./undo-send-types";
@@ -17,16 +17,9 @@ import { useT } from "@/lib/i18n/use-t";
 let pending: PendingUndoSend[] = [];
 const NONE: PendingUndoSend[] = [];
 const listeners = new Set<() => void>();
-/** While an Undo is offered, a switch of account in another tab does not reload this one. */
-let endWork: (() => void) | null = null;
 
 function setPending(next: PendingUndoSend[]) {
 	pending = next;
-	if (next.length > 0) endWork ??= beginUnfinishedWork(true);
-	else {
-		endWork?.();
-		endWork = null;
-	}
 	for (const listener of listeners) listener();
 }
 
@@ -53,16 +46,14 @@ export function endUndoSend(target: PendingUndoSend) {
 }
 
 /**
- * A docked reply shows its own bar. If it is replaced before the bar is done (another reply, a new message), the bar
- * moves to the host instead of going away with it.
+ * A docked reply shows its own bar until the countdown ends, and then hands the message over, so it can close while
+ * the host follows it. If it is replaced before that (another reply, a new message), the bar moves to the host too.
  */
 export function useUndoHandoff(held: PendingUndoSend | null) {
 	const latest = useRef(held);
 	useEffect(() => {
 		latest.current = held;
 	});
-	const offered = held !== null;
-	useEffect(() => (offered ? beginUnfinishedWork(true) : undefined), [offered]);
 	useEffect(
 		() => () => {
 			const last = latest.current;
@@ -81,11 +72,24 @@ export function UndoSendHost() {
 		() => NONE,
 	);
 
+	const [said, setSaid] = useState<ComposeToastState>(null);
+	useEffect(() => {
+		if (!said) return;
+		const timer = setTimeout(() => setSaid(null), COMPOSE_TOAST_MS);
+		return () => clearTimeout(timer);
+	}, [said]);
+
 	// The bar stays up while the request runs, so a failure that leaves the message held keeps its Undo, Send now and
 	// whatever state the bar was in; only an answer that says the message is gone or already out removes it.
 	async function undo(target: PendingUndoSend) {
 		if (isUndoing(target.messageId)) return;
 		const outcome = await requestUndoSend(target);
+		if ("sent" in outcome) {
+			endUndoSend(target);
+			toast.success(t("Message sent"));
+			window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
+			return;
+		}
 		if (!("draftId" in outcome)) {
 			if (outcome.gone) endUndoSend(target);
 			if (outcome.error) toast.error(outcome.error);
@@ -97,15 +101,22 @@ export function UndoSendHost() {
 		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	}
 
-	return held.map((item) => (
-		<UndoSendBar
-			key={item.messageId}
-			pending={item}
-			onUndo={() => void undo(item)}
-			onExpire={(result) => {
-				endUndoSend(item);
-				if (result) (result.type === "error" ? toast.error : toast.success)(result.message);
-			}}
-		/>
-	));
+	return (
+		<>
+			{held.map((item) => (
+				<UndoSendBar
+					key={item.messageId}
+					pending={item}
+					onUndo={() => void undo(item)}
+					onExpire={(result) => {
+						endUndoSend(item);
+						if (!result) return;
+						if (item.fromComposer) setSaid(result);
+						else (result.type === "error" ? toast.error : toast.success)(result.message);
+					}}
+				/>
+			))}
+			<ComposeToast toast={said} />
+		</>
+	);
 }

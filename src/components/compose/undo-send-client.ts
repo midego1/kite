@@ -4,8 +4,11 @@ import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import { t } from "@/lib/i18n/translator";
 import type { PendingUndoSend } from "./undo-send-types";
 
-/** `gone`: the message can no longer be taken back; without an error its time simply ran out. */
-export type UndoSendOutcome = { draftId: string } | { error: string | null; gone: boolean };
+/**
+ * `sent`: the Undo came too late. `gone`: the message can no longer be taken back; without an error its time simply
+ * ran out.
+ */
+export type UndoSendOutcome = { draftId: string } | { sent: true } | { error: string | null; gone: boolean };
 
 /** One Undo request per message at a time, whichever bar it was pressed on. */
 const undoing = new Set<string>();
@@ -29,20 +32,20 @@ function setUndoing(messageId: string, on: boolean) {
 	for (const listener of listeners) listener();
 }
 
-const STATUS_TIMEOUT_MS = 10_000;
+/** For an Undo and for a status: an answer that takes longer counts as lost. */
+const ANSWER_TIMEOUT_MS = 10_000;
 
 /** What the server has the message as now: `queued`, `sent`, `failed`, `draft`, or `gone`; null when it cannot be asked. */
 async function sendStatus(messageId: string): Promise<string | null> {
 	try {
-		const response = await authFetch(`/api/messages/${encodeURIComponent(messageId)}`, {
+		const response = await authFetch(`/api/messages/${encodeURIComponent(messageId)}/status`, {
 			// The queue sent it, or an Undo whose answer never came took it back: no replica has to know yet.
 			headers: { [D1_PRIMARY_READ_HEADER]: "1" },
-			signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+			signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS),
 		});
 		if (response.status === 404) return "gone";
 		if (!response.ok) return null;
-		const data = (await response.json()) as { message?: { status?: string } };
-		return data.message?.status ?? null;
+		return ((await response.json()) as { status?: string }).status ?? null;
 	} catch {
 		return null;
 	}
@@ -50,22 +53,23 @@ async function sendStatus(messageId: string): Promise<string | null> {
 
 const FIRST_CHECK_MS = 1_000;
 const LONGEST_CHECK_MS = 10_000;
-/** The provider may ask Kite to try again later: after this many answers (some 40 seconds) Sent tells the rest. */
-const QUEUED_ANSWERS = 8;
+/** After this many times without an outcome (some 40 seconds, longer when answers stay away) Sent tells the rest. */
+const MOST_CHECKS = 8;
 
 /**
- * What became of a message whose undo window ended: asked until it is no longer waiting to go out, and for as long as
- * the server cannot be reached. Null when it still waits after a while, or another account is signed in by now.
+ * What became of a message whose undo window ended: asked until it is no longer waiting to go out. Null when that is
+ * not known after a while (the provider may ask Kite to try again later, or the server does not answer), or another
+ * account is signed in by now. Checks made while the browser is offline do not count: it goes on once it is back.
  */
 export async function settledSendStatus(messageId: string, signal: AbortSignal): Promise<string | null> {
-	let queued = 0;
-	for (let wait = FIRST_CHECK_MS; queued < QUEUED_ANSWERS; wait = Math.min(wait * 1.5, LONGEST_CHECK_MS)) {
+	let checks = 0;
+	for (let wait = FIRST_CHECK_MS; checks < MOST_CHECKS; wait = Math.min(wait * 1.5, LONGEST_CHECK_MS)) {
 		if (hasAccountMoved()) return null;
 		await new Promise((resolve) => setTimeout(resolve, wait));
 		if (signal.aborted) return null;
 		const status = await sendStatus(messageId);
-		if (status === "queued") queued += 1;
-		else if (status !== null) return status;
+		if (status !== null && status !== "queued") return status;
+		if (status !== null || navigator.onLine !== false) checks += 1;
 	}
 	return null;
 }
@@ -98,6 +102,7 @@ async function takeBack({ messageId, until }: PendingUndoSend): Promise<UndoSend
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ messageId }),
+				signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS),
 			});
 			const data = (await response.json()) as { draftId?: string; error?: string; code?: string };
 			if (isAccountChanged(data)) continue;
@@ -114,8 +119,9 @@ async function takeBack({ messageId, until }: PendingUndoSend): Promise<UndoSend
 	// An Undo whose answer was lost may have been done, also when a second one is then refused.
 	const status = await sendStatus(messageId);
 	if (status === "draft") return { draftId: messageId };
-	// Refused because it is on its way out, which can still fail: the bar follows it.
-	if (refusal.gone && (status === "queued" || status === "failed"))
+	if (status === "sent") return { sent: true };
+	// Refused, and it may still go out or fail, or that is not known: the bar follows it.
+	if (refusal.gone && (status === null || status === "queued" || status === "failed"))
 		return { error: t("Could not undo send"), gone: false };
 	return refusal;
 }

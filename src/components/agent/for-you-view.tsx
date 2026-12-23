@@ -34,20 +34,29 @@ const rowsIn = (root: HTMLElement | null) =>
 	Array.from(root?.querySelectorAll<HTMLElement>("[data-for-you-entry]") ?? []);
 
 /** A row's message link, or its checkbox when it has none. */
-function focusRow(row: HTMLElement) {
-	(row.querySelector<HTMLElement>("a[href]") ?? row.querySelector<HTMLElement>("button, input"))?.focus();
+function focusRow(row: HTMLElement, options?: FocusOptions) {
+	(row.querySelector<HTMLElement>("a[href]") ?? row.querySelector<HTMLElement>("button, input"))?.focus(options);
 }
 
 /**
  * A row that leaves the list with the focus in it hands it to the row after it, else the one before it, else to what
- * the empty page says.
+ * the empty page says. A row that Undo brings back takes a focus nothing else has.
  */
 function useFocusAfterLeaving() {
 	const root = useRef<HTMLDivElement>(null);
 	const empty = useRef<HTMLDivElement>(null);
 	/** The rows to try, nearest first, from the moment the focused one is taken out until the list is drawn again. */
 	const next = useRef<HTMLElement[] | null>(null);
+	const left = useRef<string | null>(null);
 	useLayoutEffect(() => {
+		// The notice whose Undo was pressed takes the focus with it when it goes, a moment later.
+		if (left.current && document.activeElement?.matches("body, .kite-toast *")) {
+			const back = rowsIn(root.current).find((row) => row.dataset.forYouEntry === left.current);
+			if (back) {
+				left.current = null;
+				focusRow(back);
+			}
+		}
 		if (!next.current) return;
 		const row = next.current.find((candidate) => candidate.isConnected);
 		next.current = null;
@@ -58,6 +67,7 @@ function useFocusAfterLeaving() {
 		const rows = rowsIn(root.current);
 		const index = rows.findIndex((row) => row.dataset.forYouEntry === id);
 		if (!rows[index]?.contains(document.activeElement)) return;
+		left.current = id;
 		next.current = [...rows.slice(index + 1), ...rows.slice(0, index).reverse()];
 	}
 	return { root, empty, leaving };
@@ -148,12 +158,11 @@ export function ForYouView() {
 
 	async function dismissSelected(button: HTMLElement) {
 		const ids = [...listed];
-		// The button is about to be disabled, which would drop the keyboard's place: it goes to the first row that stays.
-		if (button.matches(":focus-visible")) {
-			const rows = rowsIn(root.current);
-			const row = rows.find(({ dataset }) => !listed.has(dataset.forYouEntry!)) ?? rows[0];
-			if (row) focusRow(row);
-		}
+		// The button is about to be disabled, which would drop the focus: it goes to the first row that stays, and
+		// only the keyboard scrolls there.
+		const rows = rowsIn(root.current);
+		const row = rows.find(({ dataset }) => !listed.has(dataset.forYouEntry!)) ?? rows[0];
+		if (row) focusRow(row, { preventScroll: !button.matches(":focus-visible") });
 		setDismissing(true);
 		setError(null);
 		const failed = await dismissAll(ids);

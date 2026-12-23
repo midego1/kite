@@ -483,13 +483,18 @@ test("an Undo that waits past the message's time ends without a word, and a real
 	otherTabSets("a");
 	end();
 	const answer = globalThis.fetch;
-	for (const [status, gone] of [
-		[409, true],
-		[404, true],
-		[503, false],
+	for (const [status, has, outcome] of [
+		[409, "trash", { error: "No", gone: true }],
+		[404, "trash", { error: "No", gone: true }],
+		[503, "trash", { error: "No", gone: false }],
+		// What became of it is not known, so the bar goes on asking.
+		[404, null, { error: "Could not undo send", gone: false }],
 	]) {
-		globalThis.fetch = async () => Response.json({ error: "No" }, { status });
-		assert.deepEqual(await kite.requestUndoSend(heldFor(5_000)), { error: "No", gone });
+		globalThis.fetch = async (input) =>
+			input === "/api/send/undo"
+				? Response.json({ error: "No" }, { status })
+				: Response.json({ status: has }, { status: has ? 200 : 500 });
+		assert.deepEqual(await kite.requestUndoSend(heldFor(5_000)), outcome);
 	}
 	globalThis.fetch = answer;
 });
@@ -500,8 +505,8 @@ async function withMail(undo, status, run) {
 	const asked = [];
 	globalThis.fetch = async (input, init) => {
 		asked.push(String(input));
-		if (input === "/api/send/undo") return undo();
-		if (input === "/api/messages/msg_1") return status();
+		if (input === "/api/send/undo") return undo(init);
+		if (input === "/api/messages/msg_1/status") return status();
 		return answer(input, init);
 	};
 	try {
@@ -511,7 +516,7 @@ async function withMail(undo, status, run) {
 	}
 }
 const lost = () => Promise.reject(new TypeError("Failed to fetch"));
-const has = (status) => () => Response.json({ message: { status } });
+const has = (status) => () => Response.json({ status });
 
 test("an Undo whose answer was lost asks what became of the message", async () => {
 	const notUndone = { error: "Could not undo send", gone: false };
@@ -525,13 +530,43 @@ test("an Undo whose answer was lost asks what became of the message", async () =
 		[refused, has("draft"), { draftId: "msg_1" }],
 		// On its way out, which can still fail.
 		[tooLate, has("queued"), notUndone],
-		[tooLate, has("sent"), { error: "Already sent", gone: true }],
+		[tooLate, has("sent"), { sent: true }],
+		[refused, has("sent"), { sent: true }],
+		[lost, has("sent"), { sent: true }],
 	])
 		await withMail(undo, status, async () => {
 			const answer = kite.requestUndoSend(heldFor(5_000));
 			assert.equal(kite.isUndoing("msg_1"), true);
 			assert.deepEqual(await answer, outcome);
 			assert.equal(kite.isUndoing("msg_1"), false);
+		});
+});
+
+test("an Undo without an answer gives up after a while, and then finds out what is true", async (t) => {
+	const limits = [];
+	const stops = [];
+	t.mock.method(AbortSignal, "timeout", (ms) => {
+		const stop = new AbortController();
+		limits.push(ms);
+		stops.push(() => stop.abort(new DOMException("Too late", "TimeoutError")));
+		return stop.signal;
+	});
+	const never = (init) =>
+		new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+	for (const [status, outcome] of [
+		["draft", { draftId: "msg_1" }],
+		["sent", { sent: true }],
+		["queued", { error: "Could not undo send", gone: false }],
+	])
+		await withMail(never, has(status), async (asked) => {
+			const answer = kite.requestUndoSend(heldFor(5_000));
+			await new Promise((resolve) => setImmediate(resolve));
+			// The first limit is how long the message is held; the second is the request's own.
+			assert.equal(limits.at(-1), 10_000);
+			stops.at(-1)();
+			assert.deepEqual(await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 500))]), outcome);
+			// Asked to take it back once: only the person asks again.
+			assert.deepEqual(asked, ["/api/send/undo", "/api/messages/msg_1/status"]);
 		});
 });
 
@@ -560,9 +595,20 @@ test("what became of a message is only said once the server has it as sent, take
 	};
 	assert.deepEqual(await follow([has("queued"), lost, has("sent")]), ["sent", 3]);
 	assert.deepEqual(await follow([has("draft")]), ["draft", 1]);
-	// Still waiting after a while: nothing is claimed. Out of reach: asked on.
+	// Still not known after a while: nothing is claimed, and nothing more is asked.
+	const refused = () => Response.json({ error: "Broken" }, { status: 500 });
 	assert.deepEqual(await follow([has("queued")]), [null, 8]);
-	assert.deepEqual(await follow([lost]), ["waits", 12]);
+	assert.deepEqual(await follow([lost]), [null, 8]);
+	assert.deepEqual(await follow([refused]), [null, 8]);
+	// Offline is another matter: asked on until the connection is back.
+	const online = Object.getOwnPropertyDescriptor(navigator, "onLine");
+	Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+	try {
+		assert.deepEqual(await follow([lost]), ["waits", 12]);
+	} finally {
+		if (online) Object.defineProperty(navigator, "onLine", online);
+		else delete navigator.onLine;
+	}
 });
 
 test("a field whose text was saved is no unfinished work; one changed since is", async () => {

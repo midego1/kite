@@ -376,3 +376,33 @@ test("dismissing the ticked suggestions with the keyboard keeps the focus on the
 		await closeAll(account, restore, context);
 	}
 });
+
+test("Undo on the Dismiss notice, and Dismiss of ticked suggestions with the mouse, leave the focus in the list", async ({
+	browser,
+}) => {
+	const restore = await useFakeProvider(api, fake);
+	const { account, phishing } = await setUp();
+	const { context, page } = await openAs(browser, account, account.mailboxId);
+	try {
+		await page.goto("/for-you");
+		const entries = page.locator("[data-for-you-entry]");
+		await expect(entries).toHaveCount(3);
+		await pageEntry(page, phishing.subject!).hover({ position: START });
+		await popover(page).getByRole("button", { name: "Dismiss" }).click();
+		await expect(entries).toHaveCount(2);
+		await page.getByRole("button", { name: "Undo" }).click();
+		await expect(entries).toHaveCount(3);
+		const back = pageEntry(page, phishing.subject!).getByRole("link").first();
+		await expect(back).toBeFocused();
+		// Also once the notice is gone.
+		await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+		await expect(back).toBeFocused();
+
+		await entries.first().getByRole("checkbox").click();
+		await page.getByRole("button", { name: "Dismiss (1)" }).click();
+		await expect(entries).toHaveCount(2);
+		await expect(entries.first().getByRole("link").first()).toBeFocused();
+	} finally {
+		await closeAll(account, restore, context);
+	}
+});

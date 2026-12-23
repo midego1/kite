@@ -9,6 +9,7 @@ import { apiContext, deliverInbound, setSendingSettings, uniqueToken, waitForMes
 
 const RECIPIENT = "receiver@e2e.test";
 const WINDOW_SECONDS = 5;
+const STATUS = /\/api\/messages\/msg_[^/]+\/status$/;
 
 const undoBar = (page: Page) => page.getByRole("status").filter({ hasText: /Sending in \d+s/ });
 const composer = (page: Page) => page.locator("[data-compose-sheet]");
@@ -128,9 +129,7 @@ test("with the connection gone nothing is claimed until the server can be asked"
 	await recordNotices(page);
 	await undoAnswer(page, (route) => route.abort("connectionreset"));
 	let offline = true;
-	await page.route(/\/api\/messages\/msg_[^/]+$/, (route) =>
-		offline ? route.abort("internetdisconnected") : route.fallback(),
-	);
+	await page.route(STATUS, (route) => (offline ? route.abort("internetdisconnected") : route.fallback()));
 	const subject = await sendFromPopup(page);
 	await undoBar(page).getByRole("button", { name: "Undo" }).click();
 	await expect(page.getByText("Could not undo send")).toBeVisible();
@@ -146,10 +145,8 @@ test("with the connection gone nothing is claimed until the server can be asked"
 test("a send that fails after the countdown is not called sent", async ({ page }) => {
 	await recordNotices(page);
 	// Only what the page is told: the fake answers for a provider that refused the message.
-	await page.route(/\/api\/messages\/msg_[^/]+$/, async (route) => {
-		const response = await route.fetch();
-		const data = (await response.json()) as { message: object };
-		await route.fulfill({ response, json: { ...data, message: { ...data.message, status: "failed" } } });
+	await page.route(STATUS, async (route) => {
+		await route.fulfill({ json: { status: "failed" } });
 	});
 	await sendFromPopup(page);
 	const bar = page.getByRole("status").filter({ hasText: "Sending failed:" });
@@ -170,4 +167,57 @@ test("an Undo that never reached the server ends with the message sent, once it 
 	const listed = await (await api.get("/api/messages?status=sent&direction=outbound")).text();
 	expect(listed).toContain(subject);
 	await api.dispose();
+});
+
+test("an Undo that never gets an answer ends with what is true", async ({ page }) => {
+	let undos = 0;
+	await page.route("**/api/send/undo", () => {
+		undos += 1;
+		return new Promise(() => {});
+	});
+	const subject = await sendFromPopup(page);
+	await undoBar(page).getByRole("button", { name: "Undo" }).click();
+	await expect(page.getByText("Undoing…")).toBeVisible();
+	await expect(page.getByText("Message sent")).toBeVisible({ timeout: 25_000 });
+	await expect(page.getByText("Undoing…")).toHaveCount(0);
+	expect(undos).toBe(1);
+	const api = await apiContext(STORAGE_STATE);
+	const listed = await (await api.get("/api/messages?status=sent&direction=outbound")).text();
+	expect(listed.split(`"subject":"${subject}"`)).toHaveLength(2);
+	await api.dispose();
+});
+
+for (const [name, send] of [
+	["popup", sendFromPopup],
+	["docked reply", sendDockedReply],
+] as const)
+	test(`an Undo that comes too late says that the message was sent (${name})`, async ({ page }) => {
+		await recordNotices(page);
+		await page.route("**/api/send/undo", async (route) => {
+			await new Promise((resolve) => setTimeout(resolve, (WINDOW_SECONDS + 3) * 1000));
+			await route.fallback();
+		});
+		await send(page);
+		await undoBar(page).getByRole("button", { name: "Undo" }).click();
+		await expect(page.getByText("Message sent")).toBeVisible({ timeout: 20_000 });
+		expect(await notices(page)).not.toMatch(/Message not found|Could not undo send|Sending undone/);
+	});
+
+test("a docked reply is done when the countdown ends, also while its status cannot be read", async ({ page }) => {
+	await recordNotices(page);
+	let broken = true;
+	await page.route(STATUS, (route) => (broken ? route.fulfill({ status: 500, json: {} }) : route.fallback()));
+	await sendDockedReply(page);
+	const reply = page.getByRole("button", { name: /^Reply to / }).first();
+	await expect(reply).toHaveCount(0);
+	await expect(undoBar(page)).toHaveCount(0, { timeout: 10_000 });
+	await expect(reply).toBeVisible({ timeout: 2_000 });
+	await page.waitForTimeout(3_000);
+	expect(await notices(page)).not.toContain("Message sent");
+	// The next reply can be written while the first one is still followed.
+	await reply.click();
+	await expect(page.locator('[data-compose-sheet="inline"]')).toBeVisible();
+	broken = false;
+	await expect(page.getByText("Message sent")).toBeVisible({ timeout: 20_000 });
+	await expect(page.locator('[data-compose-sheet="inline"]')).toBeVisible();
 });

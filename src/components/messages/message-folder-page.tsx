@@ -3,7 +3,6 @@
 import clsx from "clsx";
 import { isSendPending } from "@/lib/messages/send-state-utils";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useMailSearch } from "@/components/mail-search/mail-search-context";
 import { useSemanticSearchChip } from "@/components/mail-search/use-semantic-search-chip";
@@ -17,6 +16,7 @@ import type { Message } from "@/hooks/types";
 import { UpdateNoticeBar } from "@/components/update-notice-bar";
 import { useRegisterUpdateList } from "@/components/update-notice-store";
 import { PartialBulkActionError } from "./bulk-action-batch-utils";
+import { useOpenMessageId } from "./use-open-message-id";
 import { useClearSelection } from "./use-clear-selection";
 import { useOpenRowBridge } from "./use-open-row-bridge";
 import type { MessageListHeaderProps } from "./message-list-header-types";
@@ -30,7 +30,6 @@ import { MessageListRow } from "./message-list-row";
 import {
 	applySelection,
 	expandSelectedThreadIds,
-	openIdFromPath,
 	planRowSelection,
 	replaceSelection,
 	resolveSelectedRows,
@@ -208,8 +207,8 @@ export function MessageFolderPage({
 	// is discarded instead of silently repopulating a selection the user already left or cleared.
 	const selectAllGeneration = useRef(0);
 	// The open message (or draft) is the anchor of the next range, whether a click, a key or a link opened it.
-	const pathname = usePathname();
-	const openMessageId = selectedMessageId ?? openIdFromPath(pathname, config.hrefPrefix);
+	const addressedId = useOpenMessageId(config.hrefPrefix);
+	const openMessageId = selectedMessageId ?? addressedId;
 	useEffect(() => {
 		if (openMessageId) selectionAnchor.current = openMessageId;
 	}, [openMessageId]);
@@ -332,8 +331,8 @@ export function MessageFolderPage({
 	async function emptyFolder() {
 		if (!permanentDeleteFolder) return;
 		// In All mailboxes this empties every listed mailbox the user may manage, never a read-only one.
-		const plan = await planEmptyFolderInView(viewMailboxes, permanentDeleteFolder);
-		if (plan.targets.length === 0) return;
+		const plan = await planEmptyFolderInView(viewMailboxes, permanentDeleteFolder).catch(reportListActionError);
+		if (!plan?.targets.length) return;
 		if (
 			!(await requestConfirmation({
 				title: permanentDeleteFolder === "trash" ? t("Empty Trash?") : t("Empty Spam?"),

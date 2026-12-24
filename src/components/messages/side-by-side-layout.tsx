@@ -1,6 +1,5 @@
 "use client";
 
-import { usePathname } from "next/navigation";
 import { useState } from "react";
 import "@/app/glass-lanes.css";
 import { BootStep } from "@/components/boot-step";
@@ -14,7 +13,7 @@ import { ReaderPane, useUpdateReader } from "./reader-pane";
 import type { MessageListVisibility, MessageSplitLayoutProps } from "./types";
 import { useLeaveOpenMessage } from "./use-leave-open-message";
 import { folderTitle } from "./utils";
-import { openIdFromPath } from "./message-range-selection-utils";
+import { useOpenMessageId } from "./use-open-message-id";
 
 /**
  * The mailboxes side by side, a chunk of its own with its stylesheet (`MessageSplitLayout` loads it the first time
@@ -23,8 +22,7 @@ import { openIdFromPath } from "./message-range-selection-utils";
  * lanes; below that it takes the lanes' place, with a Back button.
  */
 export function SideBySideLayout({ config }: MessageSplitLayoutProps) {
-	const pathname = usePathname();
-	const selectedMessageId = openIdFromPath(pathname, config.hrefPrefix);
+	const selectedMessageId = useOpenMessageId(config.hrefPrefix);
 	const { visibleMessageId, leaveOpenMessage } = useLeaveOpenMessage(selectedMessageId, config);
 	const updateReaderOpen = useUpdateReader(selectedMessageId, visibleMessageId, {
 		leaveOpenMessage,

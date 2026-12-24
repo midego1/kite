@@ -1,4 +1,4 @@
-import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch, getClientSessionKey } from "@/lib/auth/client";
 
 type RecipientAddressSettingsResponse = {
 	enabled?: boolean;
@@ -19,6 +19,13 @@ async function readEnabled(response: Response, fallback: string): Promise<boolea
  * in this tab is kept here too; one made elsewhere shows after a reload.
  */
 let stored: { sessionKey: string | null; request: Promise<boolean>; enabled?: boolean } | null = null;
+
+// A request of an account this tab leaves is never answered (authFetch), so nobody may join it later.
+if (typeof window !== "undefined") {
+	window.addEventListener?.(AUTH_SESSION_CHANGED_EVENT, () => {
+		stored = null;
+	});
+}
 
 /** The setting when this tab already knows it for the signed-in account, so a new reader starts with it. */
 export function knownShowFullRecipientAddresses(): boolean | undefined {

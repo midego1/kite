@@ -2,7 +2,6 @@
 
 import clsx from "clsx";
 import dynamic from "next/dynamic";
-import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebar } from "@/components/sidebar-state";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
@@ -41,7 +40,7 @@ import { folderTitle } from "./utils";
 import type { MessageListVisibility, MessageSplitLayoutProps, SelectedMessage } from "./types";
 import { PANEL_CLASS, ReaderPane, useCloseUpdateReaderOnLeave, useUpdateReader } from "./reader-pane";
 import { useSideBySideActive } from "./use-side-by-side";
-import { openIdFromPath } from "./message-range-selection-utils";
+import { useOpenMessageId } from "./use-open-message-id";
 import { useSurvivingSelection } from "./use-surviving-selection";
 import { BootStep } from "@/components/boot-step";
 import { useT } from "@/lib/i18n/use-t";
@@ -134,7 +133,6 @@ function LanesCountsBreakdown({ folder }: { folder: MessageSplitLayoutProps["con
 function ListSplitLayout({ config }: MessageSplitLayoutProps) {
 	const t = useT();
 	const glass = useGlassInbox();
-	const pathname = usePathname();
 	const [selectedMessages, setSelectedMessages] = useState<SelectedMessage[]>([]);
 	const selectionListIdentity = useRef<string | null>(null);
 	useSurvivingSelection(selectedMessages, setSelectedMessages, selectionListIdentity);
@@ -153,7 +151,7 @@ function ListSplitLayout({ config }: MessageSplitLayoutProps) {
 	const listPanelRef = usePanelRef();
 	const { userId } = useSidebar();
 	const assistantOpen = useAssistantOpen();
-	const selectedMessageId = openIdFromPath(pathname, config.hrefPrefix);
+	const selectedMessageId = useOpenMessageId(config.hrefPrefix);
 	const { visibleMessageId, leaveOpenMessage } = useLeaveOpenMessage(selectedMessageId, config);
 	// The list's lookup of the ids each row stands for, read by the reader when it moves the open message.
 	const rowLookup = useRowLookupHolder();

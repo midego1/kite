@@ -29,7 +29,7 @@ function browserLanguages(): string[] {
 
 /** A translation kept for this message, so opening it again costs nothing and counts toward no limit. */
 async function keptTranslation(messageId: string, target: string): Promise<MessageTranslation | null> {
-	const response = await fetch(translationUrl(messageId, target), { cache: "no-store" });
+	const response = await fetch(translationUrl(messageId, target), { cache: "no-store", headers: getAuthHeaders() });
 	return response.ok ? ((await response.json()) as TranslationState).translation : null;
 }
 

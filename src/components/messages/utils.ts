@@ -329,9 +329,12 @@ export async function emptyMessageFolder(
 export async function planEmptyFolderInView(mailboxes: MailboxOption[], folder: PermanentDeleteFolder) {
 	const counts = new Map(
 		await Promise.all(
-			mailboxes.map(
-				async (mailbox) => [mailbox.id, (await fetchMessageCounts(mailbox.id))?.folders[folder]?.total ?? 0] as const,
-			),
+			mailboxes.map(async (mailbox) => {
+				const answer = await fetchMessageCounts(mailbox.id);
+				// Not known is not empty: nothing is emptied then, rather than some mailboxes without a word on the rest.
+				if (!answer) throw new Error(t("Unable to empty folder"));
+				return [mailbox.id, answer.folders[folder]?.total ?? 0] as const;
+			}),
 		),
 	);
 	return planEmptyFolder(

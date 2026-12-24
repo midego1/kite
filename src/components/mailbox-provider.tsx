@@ -20,6 +20,7 @@ import { tabAccount } from "@/lib/auth/tab-account";
 import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import { PROFILE_AVATAR_CHANGED_EVENT } from "@/lib/profile/avatar-client";
 import type { ProfileNameChangedDetail } from "@/lib/profile/types";
+import { loadWithRetries } from "@/hooks/retry-utils";
 import { useStoredState } from "@/hooks/use-stored-state";
 import type { SendIdentity } from "@/lib/external-accounts/types";
 import { mailboxIdsParam, visibleMailboxIds } from "@/lib/mailboxes/scope-utils";
@@ -120,7 +121,7 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 		};
 		// A refresh that failed leaves the local copy's mailboxes, and with them the rows of their lists, on screen.
 		const ask = (showsLocalCopy = false) =>
-			fetchMailboxOptions()
+			loadWithRetries(() => fetchMailboxOptions(), isCurrent)
 				.then((items) => {
 					if (!showsLocalCopy || !isFailedMailboxList(items)) show(items);
 				})

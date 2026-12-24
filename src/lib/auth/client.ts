@@ -327,8 +327,12 @@ async function isProvenNow(response: Response): Promise<boolean | null> {
  * Also true, and nothing done, when the tab signed out itself, another refusal said the same or somebody signed in
  * since: going to sign-in again would load that page twice, with what was typed in it.
  */
-async function endSession(believed: string | null, shown: string | null): Promise<boolean> {
-	await signOutDone();
+async function endSession(
+	believed: string | null,
+	shown: string | null,
+	signal?: AbortSignal | null,
+): Promise<boolean> {
+	await signOutDone(signal);
 	if (shown !== tabAccount() || hasSignedOut()) return true;
 	if (tabAccount() !== null && hasOpenMessageOrUpload()) {
 		// The notice offers sign-in instead (account-changed-notice.tsx).
@@ -415,7 +419,7 @@ async function request(
 		if (proven) return authFetch(input, { ...init, stepUp: false });
 	}
 
-	if (redirectOnUnauthorized && saysSessionEnded(response) && (await endSession(believed, shown)))
+	if (redirectOnUnauthorized && saysSessionEnded(response) && (await endSession(believed, shown, init.signal)))
 		return forAnotherTime(input, init, shown);
 	if (response.ok && typeof window !== "undefined" && changesCurrentAccount(input, requestInit.method)) {
 		window.dispatchEvent(new Event(AUTH_ME_STALE_EVENT));

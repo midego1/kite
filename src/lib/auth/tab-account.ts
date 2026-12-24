@@ -32,8 +32,8 @@ const LEAVE_WAIT_MS = 5_000;
 let tabUser: string | null = null;
 /** This tab signed out, or found its session ended, and nobody signed in here since. */
 let signedOutHere = false;
-/** The sign-out this tab is doing now. */
-let signOut: Promise<unknown> | null = null;
+/** The sign-outs this tab is doing now: a second press can start one while the first is still out. */
+const signOuts = new Set<Promise<unknown>>();
 /** The key has named this tab's user, so a key that is gone means a sign-out and not a browser without storage. */
 let keyAgreed = false;
 /** The server said the session is another user's, whatever the key says. */
@@ -303,17 +303,30 @@ export function hasSignedOut(): boolean {
 
 /** Marks `work` as this tab's sign-out until it is done, whatever comes of it. */
 export async function trackSignOut<T>(work: Promise<T>): Promise<T> {
-	signOut = work;
+	signOuts.add(work);
 	try {
 		return await work;
 	} finally {
-		if (signOut === work) signOut = null;
+		signOuts.delete(work);
 	}
 }
 
-/** Resolves once a sign-out on its way is done: the server may refuse everything else before it answers that. */
-export async function signOutDone(): Promise<void> {
-	await signOut?.catch(() => {});
+/**
+ * Resolves once every sign-out on its way is done: the server may refuse everything else before it answers that.
+ * Rejects when `signal`, of the request that waits, is aborted first; the sign-out itself goes on.
+ */
+export async function signOutDone(signal?: AbortSignal | null): Promise<void> {
+	while (signOuts.size > 0) {
+		await new Promise<void>((resolve, reject) => {
+			if (signal?.aborted) return reject(signal.reason);
+			const onAbort = () => reject(signal?.reason);
+			signal?.addEventListener("abort", onAbort, { once: true });
+			void Promise.allSettled(signOuts).then(() => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			});
+		});
+	}
 }
 
 /** Whether this tab took another account than `account`, the one it showed when a piece of work began. */

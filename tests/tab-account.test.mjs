@@ -349,6 +349,55 @@ test("a session that ended does not take a running upload to sign-in either", as
 	end();
 });
 
+/** Holds back every sign-out and read of the mail list; `outs` and `reads` answer them, in the order they left. */
+function holdAnswers(t) {
+	const answer = globalThis.fetch;
+	const held = { outs: [], reads: [] };
+	globalThis.fetch = (url, init) => {
+		const list = { "/api/auth/logout": held.outs, "/api/messages": held.reads }[url];
+		if (!list) return answer(url, init);
+		return new Promise((resolve, reject) => list.push({ resolve, reject }));
+	};
+	t.after(() => (globalThis.fetch = answer));
+	return held;
+}
+const unauthorized = () => Response.json({}, { status: 401 });
+
+test("a refused request that waits for the sign-out can still be stopped, and the sign-out goes on", async (t) => {
+	const { outs, reads } = holdAnswers(t);
+	const stop = new AbortController();
+	const read = kite.authFetch("/api/messages", { signal: stop.signal });
+	const leaving = kite.logoutClientSession();
+	await turn();
+	server.cookie = null;
+	reads[0].resolve(unauthorized());
+	assert.equal(await outcome(read), "never");
+	stop.abort(new Error("stopped"));
+	assert.equal((await outcome(read)).message, "stopped");
+	assert.deepEqual(went, []);
+	outs[0].resolve(Response.json({ ok: true }));
+	assert.equal(await leaving, "signed-out");
+	assert.deepEqual(went, []);
+});
+
+test("a second sign-out that fails first does not hide the one still on its way", async (t) => {
+	const { outs, reads } = holdAnswers(t);
+	const read = kite.authFetch("/api/messages");
+	const first = kite.logoutClientSession();
+	const second = kite.logoutClientSession();
+	await turn();
+	outs[1].reject(new TypeError("Failed to fetch"));
+	assert.equal(await second, "signed-in");
+	server.cookie = null;
+	reads[0].resolve(unauthorized());
+	assert.equal(await outcome(read), "never");
+	assert.deepEqual(went, []);
+	outs[0].resolve(Response.json({ ok: true }));
+	assert.equal(await first, "signed-out");
+	assert.equal(await outcome(read), "never");
+	assert.deepEqual(went, []);
+});
+
 for (const { name, remaining, result } of [
 	{ name: "nobody", remaining: null, result: "signed-out" },
 	{ name: "the next account", remaining: "b", result: "switched" },

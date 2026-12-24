@@ -138,24 +138,26 @@ jobs:
           retention-days: 14
 
   e2e:
-    # The suite runs one test at a time against a shared database, so a single
-    # runner needs about 20 minutes. Each job runs two slices of 20 side by side
+    # The suite runs one test at a time against a shared database, about three hours
+    # of tests in all. Each job runs two slices of 24 side by side
     # (scripts/quality/e2e-pair.mjs), because a slice mostly waits on the app, not
     # the CPU; each slice starts its own dev server and database and is planned from
     # e2e/timings.json so every slice takes about as long (scripts/quality/e2e-shard.mjs).
     # Public repositories get standard runners for free; the job count is the only
     # knob, kept low enough that a pull request's jobs fit the account's concurrent-job limit.
-    name: E2E (shard ${{ matrix.shard }} of 10)
+    # The count is in the job name, the matrix and E2E_PAIR below; change all three together.
+    name: E2E (shard ${{ matrix.shard }} of 12)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Stays on ubuntu-latest: measured on boat-large the shards took 718-896 s against
     # 586-804 s here, because a slice mostly waits and does not use the CPU. Do not retry.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Hosted runners differ: the same tests take from 0.8 to 1.25 times their usual time, setup included.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -195,7 +197,7 @@ jobs:
       - name: Run two end-to-end slices side by side
         run: npm run quality:timings -- test:e2e:pair
         env:
-          E2E_PAIR: ${{ matrix.shard }}/10
+          E2E_PAIR: ${{ matrix.shard }}/12
       - name: Summarize timings and flaky tests
         if: always()
         run: node scripts/quality/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
@@ -210,7 +212,7 @@ jobs:
           retention-days: 14
 
   e2e-gate:
-    # The ten shards are not required checks one by one (a matrix has no stable single name);
+    # The twelve shards are not required checks one by one (a matrix has no stable single name);
     # this one job is. `if: always()` makes it run when a shard fails or is cancelled instead of
     # being skipped, and a skipped required check counts as passing, so every result other than
     # success fails it. The one exception: the changes job found that only the Mac app changed,

@@ -14,6 +14,9 @@ import {
 	FAKE_R2_S3_PORT,
 	STORAGE_STATE,
 } from "./e2e/support/constants";
+import { ignoreResizeObserverNotice } from "./e2e/support/resize-observer-notice";
+
+ignoreResizeObserverNotice();
 
 export default defineConfig({
 	testDir: "./e2e",

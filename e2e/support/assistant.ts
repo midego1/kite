@@ -11,9 +11,8 @@ const assistantPanel = (page: Page) => page.getByRole("region", { name: "Email a
  */
 export async function openAssistant(page: Page): Promise<Locator> {
 	const panel = assistantPanel(page);
-	// The key already works under the startup screen. A panel that opens there, while the page is still being laid out,
-	// can raise "ResizeObserver loop completed with undelivered notifications", and the dev server's error overlay then
-	// covers the page for the rest of the test. Once the page is up this returns at once: the faded screen stays in it.
+	// No key reaches the page under the startup screen. Once the page is up this returns at once: the faded screen stays
+	// in it.
 	await waitForStartupScreen(page);
 	// The key opens nothing until the assistant's availability has loaded, so it is pressed again.
 	await expect(async () => {

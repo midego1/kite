@@ -219,7 +219,10 @@ test("a tab that follows a sign-out in another tab is not loaded again by an ans
 	await following.waitForLoadState("networkidle");
 	// The tab loads itself again, and that page asks for the counts before it knows that nobody is signed in.
 	const late: Route[] = [];
-	await following.route(/\/api\/messages\/counts/, (route) => void late.push(route));
+	await following.route(
+		(url) => url.pathname === "/api/messages/counts",
+		(route) => void late.push(route),
+	);
 	await pressSignOut(page);
 
 	await expect(page).toHaveURL(/\/login$/);
@@ -230,7 +233,7 @@ test("a tab that follows a sign-out in another tab is not loaded again by an ans
 	following.on("request", (request) => {
 		if (request.resourceType() === "document" && request.frame() === following.mainFrame()) documents += 1;
 	});
-	const refused = following.waitForResponse((response) => response.url().includes("/api/messages/counts"));
+	const refused = following.waitForResponse((response) => new URL(response.url()).pathname === "/api/messages/counts");
 	expect(late.length).toBeGreaterThan(0);
 	// Requests of the page before the reload are gone.
 	for (const route of late) await route.continue().catch(() => {});

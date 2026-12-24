@@ -124,12 +124,14 @@ export function useDraftAutosave(
 		// Nothing waits to be saved, so what the draft lacks after this is a save that failed: it is tried again.
 		const again = !pendingSave.current;
 		await flush();
+		// Another try that waited for the same save may have queued its retry by now, which `holds` would count.
+		while (draftSaves.busy) await draftSaves.idle();
 		const last = latest.current;
 		if (!last || holds(last)) return true;
 		if (!again || pausedNow.current || last === givenUp.current) return false;
 		await enqueueSave(last);
 		return holds(last);
-	}, [enqueueSave, flush, holds]);
+	}, [draftSaves, enqueueSave, flush, holds]);
 
 	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
 	useEffect(() => saveBeforeSwitch(saveAll), [saveAll]);

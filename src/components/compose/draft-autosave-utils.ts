@@ -61,6 +61,9 @@ export function createDraftSaveQueue<T>(options: {
 		get draftId() {
 			return draftId;
 		},
+		get busy() {
+			return running !== null;
+		},
 		enqueue(snapshot) {
 			pending = { snapshot };
 			running ??= drain();

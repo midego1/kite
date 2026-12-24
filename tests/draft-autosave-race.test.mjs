@@ -229,3 +229,16 @@ test("a switch does not save a message again that was given up, sent or deleted"
 	assert.equal(await (await composer.switchAccount()).saved, false);
 	assert.deepEqual(composer.sent(), ["A"]);
 });
+
+test("two tries that wait for the same failing save do not pass while its retry is out", async (t) => {
+	const composer = mountAutosave(t);
+	await composer.type("A");
+	const first = await composer.switchAccount();
+	const second = await composer.switchAccount();
+	await composer.answer(0, 500);
+	await composer.answer(1, 500);
+	assert.deepEqual(composer.sent(), ["A", "A", "A"], "the second try waited for the first's retry, then tried itself");
+	await composer.answer(2, 500);
+	assert.equal(await first.saved, false);
+	assert.equal(await second.saved, false);
+});

@@ -22,6 +22,8 @@ export type PendingUndoSend = {
 
 /** A composer that stays on screen behind the bar of its own message, told how that message ended. */
 export type DockedSend = {
+	/** A docked reply shows the last word in the bars' own column; what is said after it closed looks the same. */
+	inline?: boolean;
 	/** Only a mounted composer is told; otherwise the draft opens in, and the notice goes to, the page. */
 	mounted: boolean;
 	/** The message is a draft again. */
@@ -30,8 +32,17 @@ export type DockedSend = {
 	over: (toast: ComposeToastState) => void;
 };
 
-/** A message whose bar is up (undo-send-store.ts). `failed`: why the provider refused it. */
-export type HeldSend = PendingUndoSend & { docked?: DockedSend; failed?: string };
+/**
+ * A message in the undo-send store. `failed`: why the provider refused it. `undoing`: an Undo is on its way. `ended`:
+ * the countdown is over, and only its outcome is awaited. `inline`: a docked reply let go of it then.
+ */
+export type HeldSend = PendingUndoSend & {
+	docked?: DockedSend;
+	failed?: string;
+	undoing?: boolean;
+	ended?: boolean;
+	inline?: boolean;
+};
 
 export type SendingBarProps = {
 	/** Present when the undo window is on, so Undo can be pressed before the server answers. */
@@ -44,7 +55,12 @@ export type UndoSendBarProps = {
 	onUndo: () => void;
 	/** Send now was refused for good: the message is no longer held. */
 	onFailed: (error: string) => void;
-	/** The bar is done, once: the message went out (Send now answered, or the window ended), or the user dismissed a failure. */
+	/** The countdown is over; the bar goes on to find out what became of the message. */
+	onEnded: () => void;
+	/**
+	 * The bar is done, once: the server said what became of the message, or the user dismissed a failure. Null when
+	 * there is nothing to say (that is not known after a while, or another account is signed in).
+	 */
 	onExpire: (toast: ComposeToastState) => void;
 };
 

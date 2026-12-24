@@ -45,7 +45,7 @@ function AccountCover({ view, email }: { view: TabAccountView; email: string | u
 	const t = useT();
 	const dialog = useRef<HTMLDialogElement>(null);
 	const title = useRef<HTMLHeadingElement>(null);
-	const waits = view.state === "held" || view.state === "stuck";
+	const waits = view.state === "held" || view.state === "slow" || view.state === "stuck";
 
 	useLayoutEffect(() => {
 		const node = dialog.current;
@@ -161,7 +161,7 @@ function NoticeActions({ view, email }: { view: TabAccountView; email: string })
 				</Button>
 			)}
 			<Button size="sm" variant="outline" onClick={loadSignedInAccount}>
-				{view.state === "stuck" ? t("Continue") : t("Discard and continue")}
+				{view.state === "held" ? t("Discard and continue") : t("Continue")}
 			</Button>
 		</div>
 	);

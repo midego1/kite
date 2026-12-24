@@ -25,7 +25,7 @@ const kite = await bundleModules(
 	"kite-undo-send-",
 	[
 		[
-			"endHeldSend, failHeldSend, heldSends, offerUndoSend, openUndoneWith, undoHeldSend",
+			"endHeldSend, endUndoWindow, failHeldSend, heldSends, offerUndoSend, openUndoneWith, undoHeldSend",
 			"src/components/compose/undo-send-store.ts",
 		],
 		["useDockedSend", "src/components/compose/use-docked-send.ts"],
@@ -42,6 +42,8 @@ const bars = () => kite.heldSends().map((item) => item.messageId);
 /** What `/api/send/undo` answers, held until the test lets it go. */
 let answer;
 let asked;
+/** What the server has the message as when it is asked after the Undo. */
+let status;
 beforeEach(() => {
 	kite.settleTabAccount(null);
 	localStorage.clear();
@@ -49,7 +51,9 @@ beforeEach(() => {
 	kite.openUndoneWith(assert.fail);
 	assert.deepEqual(bars(), []);
 	asked = 0;
-	globalThis.fetch = async () => {
+	status = "trash";
+	globalThis.fetch = async (input) => {
+		if (String(input).endsWith("/status")) return Response.json({ status });
 		asked += 1;
 		return new Promise((resolve) => {
 			answer = (body, status = 200) => resolve(Response.json(body, { status }));
@@ -130,7 +134,7 @@ test("a message sent now or whose time ran out loses its bar, before and after i
 
 test("a failed undo keeps the bar and can be tried again; an answer that it is gone removes it", async () => {
 	kite.offerUndoSend(message("m1"), "user_a");
-	for (const [status, left] of [
+	for (const [code, left] of [
 		[500, ["m1"]],
 		[409, []],
 	]) {
@@ -139,7 +143,7 @@ test("a failed undo keeps the bar and can be tried again; an answer that it is g
 		void kite.undoHeldSend("m1");
 		await requested();
 		assert.equal(asked, 1, "a double click asks once");
-		answer({ error: "No" }, status);
+		answer({ error: "No" }, code);
 		await undo;
 		assert.deepEqual(bars(), left);
 	}
@@ -147,7 +151,7 @@ test("a failed undo keeps the bar and can be tried again; an answer that it is g
 
 test("a time that runs out while the Undo is under way leaves the word to its answer", async () => {
 	const sent = { type: "success", message: "Message sent" };
-	for (const [body, status, told] of [
+	for (const [body, code, told] of [
 		[{ draftId: "m1" }, 200, ["undone", "m1"]],
 		[{ error: "Too late" }, 409, ["over", { type: "error", message: "Too late" }]],
 		[{ error: "Try again" }, 500, ["over", sent]],
@@ -159,7 +163,7 @@ test("a time that runs out while the Undo is under way leaves the word to its an
 		await requested();
 		kite.endHeldSend("m1", sent);
 		assert.deepEqual(reply.told, [], "nothing is said before the answer");
-		answer(body, status);
+		answer(body, code);
 		await undo;
 		assert.deepEqual([reply.told, bars()], [[told], []]);
 		await reply.unmount();
@@ -202,4 +206,40 @@ test("another account in this tab sees no bar of the old one, and an undo under 
 	assert.equal(kite.hasOpenMessageOrUpload(), true, "the new account's own message is kept");
 	kite.endHeldSend("m3", null);
 	await reply.unmount();
+});
+
+test("an undo that comes too late says that the message was sent", async () => {
+	const reply = await dock();
+	status = "sent";
+	kite.offerUndoSend(message("m1"), "user_a", reply.docked);
+	const undo = kite.undoHeldSend("m1");
+	await requested();
+	answer({ error: "Message not found" }, 404);
+	await undo;
+	assert.deepEqual([reply.told, bars()], [[["over", { type: "success", message: "Message sent" }]], []]);
+	await reply.unmount();
+});
+
+test("a docked reply is done when the countdown ends, or once an Undo that was still on its way failed", async () => {
+	for (const undone of [false, true]) {
+		asked = 0;
+		const reply = await dock();
+		kite.offerUndoSend(message("m1"), "user_a", reply.docked);
+		assert.equal(kite.hasOpenMessageOrUpload(), true);
+		const undo = undone ? kite.undoHeldSend("m1") : null;
+		if (undone) await requested();
+		kite.endUndoWindow("m1");
+		if (undone) {
+			assert.deepEqual(reply.told, [], "the Undo may still bring it back");
+			assert.equal(kite.hasOpenMessageOrUpload(), true, "and keeps the tab");
+			answer({ error: "Try again" }, 500);
+			await undo;
+		}
+		assert.deepEqual(reply.told, [["over", null]]);
+		// What became of the message is still asked for, which is nothing unfinished.
+		assert.deepEqual(bars(), ["m1"]);
+		assert.equal(kite.hasOpenMessageOrUpload(), false);
+		await reply.unmount();
+		kite.endHeldSend("m1", null);
+	}
 });

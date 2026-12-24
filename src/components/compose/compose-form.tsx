@@ -37,7 +37,7 @@ import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
-import { ComposeToast, type ComposeToastState } from "./compose-toast";
+import { COMPOSE_TOAST_MS, ComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { heldSend } from "./undo-send-utils";
@@ -245,12 +245,12 @@ export function ComposeForm({
 	});
 	useComposerZone(sentInline ? null : composerZone({ mode, minimized, modalMode }, besideAssistant));
 
-	const docked = useDockedSend({ undone: takeBack, over: endUndoWindow });
+	const docked = useDockedSend({ inline: mode === "inline", undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
 
 	useEffect(() => {
 		if (!toast) return;
-		const timer = setTimeout(() => setToast(null), 3200);
+		const timer = setTimeout(() => setToast(null), COMPOSE_TOAST_MS);
 		return () => clearTimeout(timer);
 	}, [toast]);
 

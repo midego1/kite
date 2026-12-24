@@ -4,6 +4,9 @@ import { InSendStack } from "./send-stack";
 
 export type ComposeToastState = { type: "success" | "error"; message: string } | null;
 
+/** How long whoever shows one keeps it. */
+export const COMPOSE_TOAST_MS = 3_200;
+
 export function ComposeToast({ toast }: { toast: ComposeToastState }) {
 	if (!toast) return null;
 	return (

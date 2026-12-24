@@ -15,6 +15,7 @@ export function useDockedSend(handlers: Omit<DockedSend, "mounted">): DockedSend
 	});
 	const [docked] = useState<DockedSend>(() => ({
 		mounted: false,
+		inline: handlers.inline,
 		undone: (draftId, snapshot) => latest.current.undone(draftId, snapshot),
 		over: (toast) => latest.current.over(toast),
 	}));

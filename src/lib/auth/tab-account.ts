@@ -102,6 +102,7 @@ export function settleTabAccount(user: string | null): void {
 		// What still waits was asked for the account that is gone: it is never sent as this one.
 		waiters = [];
 		work.clear();
+		lastSaves.clear();
 	}
 	tabUser = user;
 	disproved = false;
@@ -267,9 +268,13 @@ function holdPage(): () => void {
 	};
 }
 
-/** Changes the browser's account with `leave`, which is told whether what was still being written is saved. */
+/**
+ * Changes the browser's account with `leave`, which is told whether what was still being written is saved. The page
+ * takes no input until `leave` is done, so whatever `leave` asks the server needs a time limit (ACCOUNT_REQUEST_LIMIT_MS).
+ * A page under the notice takes none anyway, and holding it would hold the notice's own buttons.
+ */
 export async function leaveAccount<T>(leave: (saved: boolean) => Promise<T>): Promise<T> {
-	const release = holdPage();
+	const release = hasAccountMoved() ? () => {} : holdPage();
 	try {
 		return await leave(await finishLastSaves());
 	} finally {

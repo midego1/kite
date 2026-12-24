@@ -18,9 +18,11 @@ import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useAuthMe } from "@/hooks/use-auth-me";
 import { getAvatarColorStyle } from "@/lib/avatar-colors";
 import { logoutClientSession } from "@/lib/auth/logout";
+import { reportSignOut } from "./sign-out-notice";
 import {
 	fetchBrowserAccounts,
 	switchBrowserAccount,
+	UNANSWERED,
 	UNSAVED_WORK,
 	type BrowserAccount,
 } from "@/lib/auth/accounts-client";
@@ -362,9 +364,11 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 	const adminActive = isAdminPath(pathname);
 
 	async function logout() {
-		const switched = await logoutClientSession();
+		const result = await logoutClientSession();
 		setOpen(false);
-		router.replace(switched ? "/inbox" : "/login");
+		reportSignOut(result);
+		if (result === "signed-in") return;
+		router.replace(result === "switched" ? "/inbox" : "/login");
 		router.refresh();
 	}
 
@@ -372,7 +376,13 @@ export function MailboxSelector({ initialUser, placement }: MailboxSelectorProps
 		const error = await switchBrowserAccount(userId);
 		setOpen(false);
 		if (error === UNSAVED_WORK) {
-			toast.error(t("Your message could not be saved, so the account was not changed. Try again, or close it first."));
+			toast.error(
+				t("Your message is not sent or saved yet, so the account was not changed. Try again, or close it first."),
+			);
+			return;
+		}
+		if (error === UNANSWERED) {
+			toast.error(t("The server did not answer, so this page stays in the same account. Try again."));
 			return;
 		}
 		if (error) {

@@ -47,9 +47,11 @@ globalThis.window = {
 
 const kite = await bundleModules("kite-switch-here-", [
 	["authFetch, setClientSessionKey", "src/lib/auth/client.ts"],
-	["switchBrowserAccount, UNSAVED_WORK", "src/lib/auth/accounts-client.ts"],
+	["switchBrowserAccount, UNANSWERED, UNSAVED_WORK", "src/lib/auth/accounts-client.ts"],
 	["logoutClientSession", "src/lib/auth/logout.ts"],
 	["isLeftAddress, saveBeforeSwitch, hasLeftAccount, settleTabAccount, tabAccount", "src/lib/auth/tab-account.ts"],
+	["lookAfterMessage", "src/components/compose/outgoing-message.ts"],
+	["createDraftSaveQueue", "src/components/compose/draft-autosave-utils.ts"],
 	["settleStepUp, subscribeToStepUp", "src/lib/auth/step-up-client.ts"],
 	["fetchReaderThread", "src/components/messages/reader-thread.ts"],
 	["loadShowFullRecipientAddresses", "src/components/messages/use-show-full-recipient-addresses-utils.ts"],
@@ -109,7 +111,7 @@ test("signing out with a second account signed in starts over as that account", 
 	const done = kite.logoutClientSession();
 	await turn();
 	sent[0].answer(Response.json({ userId: "b" }));
-	assert.equal(await done, true);
+	assert.equal(await done, "switched");
 	assert.deepEqual(changes.at(-1), { authenticated: true, startOver: true });
 	assert.equal(kite.tabAccount(), "b");
 });
@@ -252,10 +254,168 @@ test("a sign-out that waited while the tab took another account does not sign th
 	await turn();
 	kite.setClientSessionKey("b");
 	saved();
-	assert.equal(await leaving, true);
+	assert.equal(await leaving, "switched");
 	assert.equal(kite.tabAccount(), "b");
 	assert.equal(sent.filter(({ url }) => url === "/api/auth/logout").length, 0);
 	forget();
+});
+
+/** Requests with a time limit are given up when the test says so. */
+function controlTimeLimits(t) {
+	const limits = [];
+	t.mock.method(AbortSignal, "timeout", (ms) => {
+		const controller = new AbortController();
+		limits.push({ ms, pass: () => controller.abort(new DOMException("Timed out", "TimeoutError")) });
+		return controller.signal;
+	});
+	return limits;
+}
+
+for (const { name, cookie, result, account } of [
+	{ name: "never arrived", cookie: "a", result: "UNANSWERED", account: "a" },
+	{ name: "did arrive", cookie: "b", result: null, account: "b" },
+	{ name: "nothing is known of", cookie: null, result: "UNANSWERED", account: "a" },
+]) {
+	test(`a switch without an answer gives the page back, as whoever is signed in: one that ${name}`, async (t) => {
+		const limits = controlTimeLimits(t);
+		const forget = kite.saveBeforeSwitch(async () => true);
+		const switching = kite.switchBrowserAccount("b");
+		await turn();
+		assert.equal(document.body.inert, true);
+		assert.ok(limits[0].ms <= 10_000);
+		limits[0].pass();
+		await turn();
+		assert.equal(sent[1].url, "/api/auth/me");
+		if (cookie) sent[1].answer(Response.json({ user: { id: cookie } }));
+		else limits[1].pass();
+		assert.equal(await switching, result);
+		assert.equal(document.body.inert, false);
+		assert.equal(kite.tabAccount(), account);
+		assert.equal(localStorage.getItem(KEY), account);
+		forget();
+	});
+}
+
+test("an answer that stops halfway is no answer either", async (t) => {
+	const limits = controlTimeLimits(t);
+	const switching = kite.switchBrowserAccount("b");
+	await turn();
+	let body;
+	sent[0].answer(new Response(new ReadableStream({ start: (controller) => (body = controller) })));
+	await turn();
+	limits[0].pass();
+	body.error(new Error("aborted"));
+	await turn();
+	sent[1].answer(Response.json({ user: { id: "b" } }));
+	assert.equal(await switching, null);
+	assert.equal(kite.tabAccount(), "b");
+});
+
+for (const { name, answer, result, account } of [
+	{ name: "still signed in", answer: { user: { id: "a" } }, result: "signed-in", account: "a" },
+	{ name: "the next account's", answer: { user: { id: "b" } }, result: "switched", account: "b" },
+	{ name: "nobody's any more", answer: 401, result: "signed-out", account: null },
+	{ name: "unknown", answer: null, result: "unconfirmed", account: null },
+]) {
+	test(`a sign-out without an answer asks whose the session is: ${name}`, async (t) => {
+		const limits = controlTimeLimits(t);
+		const forget = kite.saveBeforeSwitch(async () => true);
+		const leaving = kite.logoutClientSession();
+		await turn();
+		assert.equal(sent[0].url, "/api/auth/logout");
+		limits[0].pass();
+		await turn();
+		if (answer === null) limits[1].pass();
+		else sent[1].answer(answer === 401 ? Response.json({}, { status: 401 }) : Response.json(answer));
+		assert.equal(await leaving, result);
+		assert.equal(document.body.inert, false);
+		assert.equal(kite.tabAccount(), account);
+		forget();
+	});
+}
+
+test("the notice over the page keeps its buttons while it goes back", async () => {
+	const forget = kite.saveBeforeSwitch(async () => true);
+	localStorage.setItem(KEY, "b");
+	void kite.switchBrowserAccount("a");
+	await turn();
+	assert.equal(sent[0].url, "/api/auth/switch");
+	assert.equal(document.body.inert, false);
+	localStorage.setItem(KEY, "a");
+	forget();
+});
+
+/** A message sent from the composer, whose draft (or none) is older than its last words. */
+function outgoing(draftId) {
+	const saved = [];
+	const discarded = [];
+	const queue = kite.createDraftSaveQueue({
+		save: (snapshot, id) => new Promise((resolve) => saved.push({ snapshot, id, answer: resolve })),
+		discard: (id) => discarded.push(id),
+	});
+	const message = kite.lookAfterMessage(queue, (snapshot) => queue.enqueue(snapshot), "all words");
+	message.leaves(draftId);
+	return { saved, discarded, queue, message };
+}
+
+test("a switch waits for a message on its way: taken, it goes on", async () => {
+	const { saved, message } = outgoing("d1");
+	const switching = kite.switchBrowserAccount("b");
+	await turn();
+	assert.equal(sent.length, 0);
+	assert.equal(message.accepted(), "d1");
+	await turn();
+	assert.equal(sent[0].url, "/api/auth/switch");
+	assert.equal(saved.length, 0);
+	sent[0].answer(Response.json({ userId: "b" }));
+	assert.equal(await switching, null);
+});
+
+test("a message refused during a switch is a draft again, and the account stays", async () => {
+	const { saved, queue, message } = outgoing("d1");
+	const switching = kite.switchBrowserAccount("b");
+	await turn();
+	assert.deepEqual(message.refused(), { draftId: "d1", kept: false });
+	queue.reset("d1");
+	await turn();
+	assert.deepEqual([saved[0].snapshot, saved[0].id], ["all words", "d1"]);
+	saved[0].answer("d1");
+	assert.equal(await switching, kite.UNSAVED_WORK);
+	assert.equal(sent.length, 0);
+});
+
+test("a message without an answer is kept as a draft before the sign-out, once, and goes when it was sent", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const settle = async () => {
+		for (let i = 0; i < 20; i += 1) await Promise.resolve();
+	};
+	for (const accepted of [true, false]) {
+		sent = [];
+		const { saved, discarded, queue, message } = outgoing(null);
+		const leaving = kite.switchBrowserAccount("b");
+		await settle();
+		t.mock.timers.tick(1_000);
+		await settle();
+		assert.deepEqual([saved[0].snapshot, saved[0].id], ["all words", null]);
+		saved[0].answer("d2");
+		assert.equal(await leaving, kite.UNSAVED_WORK);
+		if (accepted) {
+			assert.equal(message.accepted(), "d2", "the draft to delete");
+			assert.equal(queue.draftId, null);
+		} else assert.deepEqual(message.refused(), { draftId: "d2", kept: true });
+		assert.deepEqual(discarded, []);
+	}
+
+	// The answer comes while that draft is still being made: the queue removes it.
+	const { saved, discarded, message } = outgoing(null);
+	void kite.logoutClientSession();
+	await settle();
+	t.mock.timers.tick(1_000);
+	await settle();
+	assert.equal(message.accepted(), null);
+	saved[0].answer("d3");
+	await settle();
+	assert.deepEqual(discarded, ["d3"]);
 });
 
 test("a passing failure is no list: it is asked for again, and never kept", async () => {

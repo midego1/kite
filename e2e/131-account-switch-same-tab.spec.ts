@@ -299,7 +299,7 @@ test("a message that cannot be saved keeps the account until it is closed", asyn
 	const subject = page.locator("[data-compose-sheet]").getByPlaceholder("Subject");
 	await subject.fill("Words that must stay");
 	await chooseOther(page);
-	await expect(page.getByText("Your message could not be saved, so the account was not changed.")).toBeVisible();
+	await expect(page.getByText("Your message is not sent or saved yet, so the account was not changed.")).toBeVisible();
 	await expect(row(page, from.subject)).toBeVisible();
 	await expect(subject).toHaveValue("Words that must stay");
 	// The page takes input again, and the switch works once the message can be saved.
@@ -314,11 +314,127 @@ test("a message that cannot be saved keeps the account until it is closed", asyn
 		.toContain("Words that were kept");
 });
 
+const isInert = (page: Page) => page.evaluate(() => document.body.inert);
+
+test("a switch or sign-out the server does not answer gives the page back and says so", async ({ page }) => {
+	test.setTimeout(120_000);
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	// With a message open the page takes no input while it changes account.
+	await page.getByRole("button", { name: "Compose new email", exact: true }).click();
+	const subject = page.locator("[data-compose-sheet]").getByPlaceholder("Subject");
+	await subject.fill("Words that must stay");
+	let reached = false;
+	let asked = 0;
+	await page.route(/\/api\/auth\/(switch|logout)$/, async (route) => {
+		asked += 1;
+		// Once the server does what was asked, and only its answer is lost.
+		if (reached) await route.fetch();
+	});
+
+	await chooseOther(page);
+	await expect.poll(() => asked).toBe(1);
+	expect(await isInert(page)).toBe(true);
+	await expect(page.getByText("The server did not answer, so this page stays in the same account.")).toBeVisible({
+		timeout: 15_000,
+	});
+	expect(await isInert(page)).toBe(false);
+	await expect(row(page, from.subject)).toBeVisible();
+	await subject.fill("Words typed after it");
+
+	await accountMenu(page).click();
+	await page.getByRole("button", { name: "Sign out" }).click();
+	await expect(page.getByText("The server did not answer, so you are still signed in.")).toBeVisible({
+		timeout: 15_000,
+	});
+	expect(await isInert(page)).toBe(false);
+	await expect(subject).toHaveValue("Words typed after it");
+	await expect(page).toHaveURL(/\/inbox$/);
+
+	reached = true;
+	await chooseOther(page);
+	await expect.poll(() => asked).toBe(3);
+	await showsOnlyNewAccount(page);
+	expect(await isInert(page)).toBe(false);
+	await expect(page.locator("[data-compose-sheet]")).toHaveCount(0);
+});
+
+const draftsOf = async (each: Person) =>
+	JSON.stringify(await okJson(await each.account.api.get("/api/messages?status=draft&direction=outbound")));
+
+test("a message the server refuses during a switch stays with the old account", async ({ page }) => {
+	await setSendingSettings(from.account.api, { previewEnabled: false, undoSeconds: 0 });
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	let answer = () => {};
+	let held = new Promise<void>((resolve) => (answer = resolve));
+	let asked = 0;
+	await page.route("**/api/send", async (route) => {
+		asked += 1;
+		await held;
+		await route.fulfill({ status: 409, json: { error: "This message was refused" } }).catch(() => {});
+	});
+
+	// Refused while the switch waits for it: the account stays, and the message is back on screen.
+	const refused = `Refused ${uniqueToken("send")}`;
+	await pressSendAsOld(page, refused);
+	await expect.poll(() => asked).toBe(1);
+	await chooseOther(page);
+	await expect.poll(() => isInert(page)).toBe(true);
+	answer();
+	await expect(page.getByText("so the account was not changed")).toBeVisible();
+	const composer = page.locator("[data-compose-sheet]");
+	await expect(composer.getByPlaceholder("Subject")).toHaveValue(refused);
+	await expect(row(page, from.subject)).toBeVisible();
+	await expect.poll(() => draftsOf(from)).toContain(refused);
+
+	// Signing out goes on without the answer: the message is a draft before the account is gone.
+	held = new Promise<void>((resolve) => (answer = resolve));
+	const last = `Last words ${uniqueToken("send")}`;
+	await composer.getByPlaceholder("Subject").fill(last);
+	await composer.getByRole("button", { name: "Send", exact: true }).click();
+	await expect.poll(() => asked).toBe(2);
+	await accountMenu(page).click();
+	await page.getByRole("button", { name: "Sign out" }).click();
+	await showsOnlyNewAccount(page);
+	answer();
+	await expect.poll(() => draftsOf(from)).toContain(last);
+	expect(await draftsOf(into)).not.toMatch(new RegExp(`${refused}|${last}`));
+	await expect(composer).toHaveCount(0);
+});
+
+test("the last words of a message closed just before the switch are saved too", async ({ page }) => {
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let saves = 0;
+	await page.route("**/api/drafts**", async (route) => {
+		if (route.request().method() === "GET") return route.continue();
+		saves += 1;
+		if (saves === 1) await held;
+		await route.continue().catch(() => {});
+	});
+	await page.getByRole("button", { name: "Compose new email", exact: true }).click();
+	const composer = page.locator("[data-compose-sheet]");
+	await composer.getByPlaceholder("Subject").fill("First words");
+	await expect.poll(() => saves).toBe(1);
+	const words = `Closed ${uniqueToken("words")}`;
+	await composer.getByPlaceholder("Subject").fill(words);
+	await composer.getByRole("button", { name: "Close composer" }).click();
+	await expect(composer).toHaveCount(0);
+	await chooseOther(page);
+	await expect.poll(() => isInert(page)).toBe(true);
+	release();
+	await showsOnlyNewAccount(page);
+	await expect.poll(() => draftsOf(from)).toContain(words);
+});
+
 /** By its words: a bar left behind may be under something, or without a role. */
 const undoBar = (page: Page) => page.locator('[role="status"]').filter({ hasText: /Sending in \d+s/ });
 
-/** Writes and sends a message as `from`, up to its undo bar. */
-async function sendAsOld(page: Page, subject: string) {
+/** Writes a message as `from` and presses Send. */
+async function pressSendAsOld(page: Page, subject: string) {
 	await page.getByRole("button", { name: "Compose new email", exact: true }).click();
 	const composer = page.locator("[data-compose-sheet]");
 	await composer.getByPlaceholder("Subject").fill(subject);
@@ -327,6 +443,11 @@ async function sendAsOld(page: Page, subject: string) {
 	await to.press("Enter");
 	await composer.getByRole("textbox", { name: "Message body" }).fill("Held for a moment.");
 	await composer.getByRole("button", { name: "Send", exact: true }).click();
+}
+
+/** The same, up to its undo bar. */
+async function sendAsOld(page: Page, subject: string) {
+	await pressSendAsOld(page, subject);
 	await expect(undoBar(page)).toContainText(subject);
 }
 

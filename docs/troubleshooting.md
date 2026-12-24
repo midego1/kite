@@ -89,7 +89,7 @@ Confirm that:
 
 ## "Another account is signed in now"
 
-In the tab where you choose another account yourself, the page starts over as that account: an open message, a search and notices are closed, and a running upload stops. The last words of a message you were writing are first saved as a draft of the account you wrote them in; when that does not work within three seconds, Kite says so and does not switch. Try again then, or close the message. Signing out does not wait for it: what could not be saved by then is lost.
+In the tab where you choose another account yourself, the page starts over as that account: an open message, a search and notices are closed, and a running upload stops. The last words of a message you were writing are first saved as a draft of the account you wrote them in; when that does not work within three seconds, Kite says so and does not switch. Try again then, or close the message. A message you have just sent counts too: Kite waits a moment for the server to accept it, and otherwise keeps it as a draft and does not switch. Signing out does not wait longer than that: what could not be saved by then is lost. When the server does not answer the switch or the sign-out itself, the page works again after some seconds and says that it did not work.
 
 All tabs of one browser share one sign-in. When you sign in with another account, switch account or sign out in one tab, the other open tabs follow: each loads itself again as the account that is signed in now, or goes to the sign-in page. A tab on a message, folder or other record of the old account opens the list it was in instead.
 

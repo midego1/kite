@@ -213,13 +213,16 @@ function isRead(input: RequestInfo | URL, method: string | undefined): boolean {
 	return /^(GET|HEAD)$/i.test(verb);
 }
 
+/** A switch or a sign-out holds the page until it is answered: after this long it is given up. */
+export const ACCOUNT_REQUEST_LIMIT_MS = 6_000;
+
 let sessionUserRequest: Promise<string | null | undefined> | null = null;
 
 /**
  * Whose session the cookie is, asked after a 401: null for nobody, undefined when no answer came (offline, or the page
  * is being left). Requests refused together share one question.
  */
-function askSessionUser(): Promise<string | null | undefined> {
+export function askSessionUser(): Promise<string | null | undefined> {
 	sessionUserRequest ??= (async () => {
 		try {
 			const response = await fetch(START_SESSION_URL, { cache: "no-store", signal: AbortSignal.timeout(6_000) });
@@ -243,14 +246,16 @@ const spared = new WeakMap<Response, "unexplained" | "stray">();
 
 /**
  * Asks the server who is signed in and tells the tab: for requests sent without authFetch, and for a tab that waits
- * for its account.
+ * for its account. True, and nothing told, when the session is `expected`'s: the caller changes the account itself.
  */
-export async function checkSessionUser(): Promise<void> {
-	if (tabAccount() === null) return;
+export async function checkSessionUser(expected?: string): Promise<boolean> {
+	if (tabAccount() === null) return false;
 	const believed = getClientSessionKey();
 	const user = await askSessionUser();
+	if (user && user === expected) return true;
 	if (user) confirmSessionUser(user, believed);
 	else if (user === null && (hasAccountMoved() || hasOpenMessageOrUpload())) keepSignedOutTab(believed);
+	return false;
 }
 
 /**

@@ -41,13 +41,14 @@ export function useDraftAutosave(
 	const pendingSave = useRef<ComposeDraftSnapshot | null>(null);
 	// What the composer holds now, saved or not.
 	const latest = useRef(snapshot);
-	const [{ draftSaves, uploads, requested }] = useState(() => {
+	const [{ account, draftSaves, uploads, requested }] = useState(() => {
 		const created: DraftUploads = { tried: new Set(), stored: new Set() };
 		// The draft and content the saves asked for so far leave on the server.
 		const requested = createRequestedDraftKey<ComposeDraftSnapshot>();
 		// Whose message this is: once the tab switched to another account, nothing of it is saved as theirs.
 		const account = tabAccount();
 		return {
+			account,
 			uploads: created,
 			requested,
 			draftSaves: createDraftSaveQueue<ComposeDraftSnapshot>({
@@ -114,19 +115,20 @@ export function useDraftAutosave(
 
 	// Closing the composer (or opening another draft) unmounts it; save what was typed in the last moment.
 	useEffect(() => {
-		const pending = pendingSave;
 		return () => {
-			const last = pending.current;
-			pending.current = null;
-			if (last) void enqueueSave(last);
+			// Closed or not, a switch right after still waits for it.
+			const forget = hasLeftAccount(account) ? () => {} : saveBeforeSwitch(saveAll);
+			void flush().finally(forget);
 		};
-	}, [enqueueSave]);
+	}, [account, flush, saveAll]);
 
 	return {
 		draftSaves,
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
 		flush,
+		/** Saves `snapshot` now, whatever the composer shows. */
+		save: enqueueSave,
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
 		cancelPendingSave() {
 			if (saveTimer.current) clearTimeout(saveTimer.current);

@@ -252,6 +252,12 @@
 	--glass-text-neutral-500: var(--on-dark-2);
 }
 
+/* The fill under the pointer of the X in "Kite was updated". In light the classic one is near white, and so is the X on
+   this dark surface; the dark theme's own fill already goes with it. */
+:root:not(.dark)[data-design="glass"] .kite-toast {
+	--color-neutral-100: rgb(255 255 255 / 0.16);
+}
+
 :root[data-design="glass"] .kite-toast[role="alert"] {
 	border-color: oklch(0.74 0.15 27) !important;
 }

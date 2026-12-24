@@ -1,8 +1,9 @@
 import { expect, type Locator } from "@playwright/test";
 
 /**
- * How well a button's label reads (WCAG), as the browser draws it: its fill and those of everything it lies in, down
- * to the nearest opaque one or, for glass, over both black and white, whichever is worse.
+ * How well a button's label reads (WCAG), as the browser draws it: its fill and those of everything it lies in, over
+ * both black and white, whichever is worse. The page's own background is left out: a glass notice floats over the
+ * page's sheets, which are not its parents and may be near white where the sky behind them is dark.
  */
 function labelContrast(button: Locator): Promise<number> {
 	return button.evaluate((element) => {
@@ -10,7 +11,7 @@ function labelContrast(button: Locator): Promise<number> {
 			willReadFrequently: true,
 		})!;
 		const fills: string[] = [];
-		for (let node: Element | null = element; node; node = node.parentElement)
+		for (let node: Element | null = element; node && node !== document.body; node = node.parentElement)
 			fills.unshift(getComputedStyle(node).backgroundColor);
 		const luminance = (layers: string[]) => {
 			for (const layer of layers) {

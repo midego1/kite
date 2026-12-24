@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
+import { loadWithRetries } from "./retry-utils";
 import type { MessageCounts, MessageCountsDelta, MessageFolder } from "./types";
 import { clearMessageCountsCache, fetchMessageCounts, isLocalAnswer, wantCountsBreakdown } from "./utils";
 import { createEmptyFolderCounts } from "@/app/api/messages/counts/utils";
@@ -45,7 +46,8 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 			const currentRequest = ++requestNumber;
 			setIsLoading(true);
 			try {
-				const nextCounts = await fetchMessageCounts(mailboxId, force);
+				const isWanted = () => !cancelled && currentRequest === requestNumber;
+				const nextCounts = await loadWithRetries(() => fetchMessageCounts(mailboxId, force), isWanted);
 				if (!cancelled && currentRequest === requestNumber) {
 					setCounts(nextCounts ?? emptyCounts);
 					setAnsweredKey(key);
@@ -54,6 +56,8 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 					// Counts from the local copy are on screen: the server is asked at once and its answer replaces them.
 					if (isLocalAnswer(nextCounts)) void loadCounts();
 				}
+			} catch {
+				// Every attempt failed: the counts there were stay, and `answered` keeps saying whose they are.
 			} finally {
 				if (!cancelled && currentRequest === requestNumber) setIsLoading(false);
 			}

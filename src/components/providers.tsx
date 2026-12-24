@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, useSyncExternalStore } from "react";
-import { Toaster } from "react-hot-toast";
+import toast, { Toaster } from "react-hot-toast";
 import { clearMailboxClientState } from "@/components/mailbox-provider-utils";
 import { BrandingProvider } from "@/components/branding-provider";
 import type { Branding } from "@/lib/branding/types";
@@ -17,7 +17,9 @@ import { FoldPostureSync } from "@/components/fold-posture-sync";
 import { InterfaceDirectionProvider } from "@/components/interface-direction-provider";
 import { InterfaceLanguageSync } from "@/components/interface-language-sync";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
+import { cancelConfirmations } from "@/components/ui/confirm-dialog-utils";
 import { StepUpDialogHost } from "@/components/step-up/step-up-dialog-host";
+import { resetStartupStats } from "@/components/startup-stats";
 import { toasterProps } from "@/components/ui/toast-styles";
 import { useToastsAtTop } from "@/components/ui/toast-zone";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -29,8 +31,25 @@ import { wipeLocalCopy } from "@/lib/local-copy/local-copy";
 import { AUTH_ME_STALE_EVENT, AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
 import { subscribeToTabAccount, tabAccountState } from "@/lib/auth/tab-account";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/me-client";
+import { cancelStepUp } from "@/lib/auth/step-up-client";
 import type { AuthSessionChangedDetail } from "@/lib/auth/client-types";
 import { clearAppBadge } from "@/lib/app-badge-utils";
+
+/** What one view leaves in this tab for the next to pick up: a search, a question or conversation for the assistant. */
+const HAND_OFF_KEYS = [
+	"kite:mail-search-handoff",
+	"kite:assistant-prompt",
+	"kite:assistant-conversation",
+	"kite-navigation-opened-unread",
+];
+
+function clearHandOffs() {
+	try {
+		for (const key of HAND_OFF_KEYS) sessionStorage.removeItem(key);
+	} catch {
+		// Without storage nothing was left.
+	}
+}
 
 export function Providers({ children, initialBranding }: { children: React.ReactNode; initialBranding?: Branding }) {
 	const realtime = useMessagePolling();
@@ -52,7 +71,8 @@ export function Providers({ children, initialBranding }: { children: React.React
 			}),
 	);
 
-	// Raised when the page has to start over as another user (see confirmSessionUser): everything in it mounts again.
+	// Raised when the page has to start over as another user (setClientSessionKey, confirmSessionUser): everything in it
+	// mounts again.
 	const [start, setStart] = useState(0);
 
 	useEffect(() => {
@@ -67,6 +87,12 @@ export function Providers({ children, initialBranding }: { children: React.React
 			clearStartPlan();
 			// So does mail kept in this browser (the setting is off by default): it is removed whole.
 			void wipeLocalCopy();
+			// Notices, open questions and the startup screen's facts live outside the page, so they do not go with it.
+			toast.remove();
+			cancelConfirmations();
+			cancelStepUp();
+			resetStartupStats();
+			clearHandOffs();
 			// The dashboard layout outlives an account switch, so its all-mailbox counts (the app badge) would keep the old account's number.
 			if (detail?.authenticated) {
 				void clearAppBadge(navigator);
@@ -102,7 +128,7 @@ export function Providers({ children, initialBranding }: { children: React.React
 					<AccountChangedNotice />
 					<ConfirmDialogHost />
 					<StepUpDialogHost />
-					<CopyCodeHost />
+					<CopyCodeHost key={`codes-${start}`} />
 					<Toaster {...toasterProps(toastsAtTop)} />
 					<ModuleNoticeHost />
 					<UpdateAvailableHost />

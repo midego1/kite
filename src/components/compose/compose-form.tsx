@@ -9,7 +9,7 @@ import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Label } from "@/components/ui/label";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
-import { tabAccount } from "@/lib/auth/tab-account";
+import { hasLeftAccount, tabAccount } from "@/lib/auth/tab-account";
 import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
 import { cn } from "@/lib/utils";
 import { SendReview } from "@/components/agent/send-review";
@@ -33,6 +33,7 @@ import { ComposeFromRow } from "./compose-from-row";
 import { ComposeRecipients } from "./compose-recipients";
 import { ComposeAttachButton, ComposeSendButtons, ComposeToolbarEnd, ComposeUndoHint } from "./compose-toolbar";
 import { useComposerRecall } from "./use-composer-recall";
+import { lookAfterMessage } from "./outgoing-message";
 import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
@@ -55,7 +56,7 @@ import {
 } from "./rich-text-utils";
 import { headerToRecipients, recipientsToHeader } from "./recipient-utils";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
-import { buildDraftSnapshot } from "./draft-snapshot-utils";
+import { buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
 import { useDraftAutosave } from "./use-draft-autosave";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
 import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
@@ -231,7 +232,7 @@ export function ComposeForm({
 			to,
 		],
 	);
-	const { draftSaves, storedUploads, cancelPendingSave, flush } = useDraftAutosave(
+	const { draftSaves, storedUploads, cancelPendingSave, flush, save } = useDraftAutosave(
 		draftSnapshot,
 		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast },
 		// Preparing or showing an assistant draft's send review: a save now would void the review.
@@ -348,79 +349,26 @@ export function ComposeForm({
 		// An assistant draft goes to its review instead; anything else keeps the composer slot until the server answers.
 		const hold = isAgentDraft ? null : takeHold();
 		hold?.draft(draftSaves.draftId ?? draftId);
+		const sender = tabAccount();
+		const outgoing = isAgentDraft ? null : lookAfterMessage(draftSaves, save, draftSnapshot);
 		setLoading(true);
 		// A save still running may be the POST that creates the draft, or may be storing its files.
 		cancelPendingSave();
 		draftSaves.skip();
 		await draftSaves.idle();
+		// Signed out meanwhile: the draft was saved, and this must not go out as anyone else.
+		if (hasLeftAccount(sender)) return;
 		const currentDraftId = draftSaves.draftId;
 		hold?.draft(currentDraftId);
 		const unsent = withoutAttachmentIds(attachments, storedUploads);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
 		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(html), quotedHtml));
-		if (draftId && agentRevision !== null) {
-			try {
-				if (attachments.length > 0) {
-					const form = new FormData();
-					for (const attachment of attachments) form.append("attachments", attachment.file);
-					const uploaded = await authFetch(`/api/drafts/${draftId}/attachments`, { method: "POST", body: form });
-					const result = (await uploaded.json()) as { attachments?: ComposeStoredAttachment[]; error?: string };
-					if (!uploaded.ok) throw new Error(result.error || t("Could not add attachments to the draft"));
-					setStoredAttachments((current) => [...current, ...(result.attachments ?? [])]);
-					setAttachments([]);
-				}
-				const updated = await authFetch(`/api/drafts/${draftId}`, {
-					method: "PATCH",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						mailboxId: selectedMailbox?.id,
-						from: fromAddr,
-						to: recipientsToHeader(to),
-						cc: recipientsToHeader(cc),
-						bcc: recipientsToHeader(bcc),
-						subject,
-						html: fullHtml,
-						text: htmlToPlainText(fullHtml),
-						inReplyTo: threading?.inReplyTo ?? null,
-						references: threading?.references ?? null,
-						threadId: threading?.threadId ?? null,
-						scheduledAt: scheduledAt?.toISOString() ?? null,
-					}),
-				});
-				if (!updated.ok) throw new Error(await responseError(updated, "Could not save the draft for review"));
-				const current = await fetchDraft(draftId);
-				if (!current.agent) throw new Error("AI draft metadata is missing");
-				setAgentRevision(current.agent.revision);
-				const response = await authFetch("/api/agent/approvals", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ draftId, expectedRevision: current.agent.revision }),
-				});
-				const result = (await response.json()) as {
-					approvalId?: string;
-					snapshot?: ReviewSnapshot;
-					unfamiliarRecipients?: string[];
-					error?: string;
-				};
-				if (!response.ok || !result.approvalId || !result.snapshot)
-					throw new Error(result.error || t("Could not create review"));
-				setAgentReview({
-					approvalId: result.approvalId,
-					snapshot: result.snapshot,
-					unfamiliarRecipients: result.unfamiliarRecipients ?? [],
-				});
-			} catch (cause) {
-				setToast({ type: "error", message: cause instanceof Error ? cause.message : t("Could not review draft") });
-			} finally {
-				setLoading(false);
-			}
-			return;
-		}
+		if (draftId && agentRevision !== null) return openAgentReview(draftId, fullHtml);
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
 		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, html, quotedHtml };
-		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender: tabAccount() };
+		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender };
 		const body = buildSendFormData({
 			attachments: unsent,
 			from: fromAddr,
@@ -444,6 +392,7 @@ export function ComposeForm({
 		setSentInline(mode !== "page");
 		sentDraftIdRef.current = currentDraftId;
 		resetComposer();
+		outgoing?.leaves(currentDraftId);
 
 		let data: SentAnswer & { error?: string; code?: string; addresses?: unknown };
 		let ok = false;
@@ -461,9 +410,10 @@ export function ComposeForm({
 
 		if (!ok) {
 			setSentInline(false);
-			restoreComposer(snapshot, sent.draftId);
-			setAttachments(sent.attachments);
-			void loadStoredAttachments(sent.draftId);
+			const left = outgoing?.refused() ?? { draftId: sent.draftId, kept: false };
+			restoreComposer(snapshot, left.draftId, left.kept);
+			setAttachments(withoutAttachmentIds(sent.attachments, storedUploads));
+			void loadStoredAttachments(left.draftId);
 			setScheduledAt(sent.scheduledAt);
 			// An address that bounced or complained before: asked once, then sent again with it confirmed.
 			const listed = suppressedAddresses(status, data);
@@ -478,9 +428,10 @@ export function ComposeForm({
 			return;
 		}
 		rememberFrom(selectedMailbox, selectedFrom);
-		if (sent.draftId) {
-			announceDraftRemoved(sent.draftId);
-			void authFetch(`/api/drafts/${sent.draftId}`, { method: "DELETE" }).finally(() => {
+		const sentDraftId = outgoing?.accepted() ?? null;
+		if (sentDraftId) {
+			announceDraftRemoved(sentDraftId);
+			void authFetch(`/api/drafts/${sentDraftId}`, { method: "DELETE" }).finally(() => {
 				window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 			});
 		}
@@ -490,6 +441,63 @@ export function ComposeForm({
 		const takingBack = undoRequested.current;
 		finishSend(data, snapshot, sent.sender);
 		hold?.done(!takingBack, true);
+	}
+
+	/** An assistant draft is not sent from here: it is saved as it stands and its send review opens. */
+	async function openAgentReview(draftId: string, fullHtml: string) {
+		try {
+			if (attachments.length > 0) {
+				const form = new FormData();
+				for (const attachment of attachments) form.append("attachments", attachment.file);
+				const uploaded = await authFetch(`/api/drafts/${draftId}/attachments`, { method: "POST", body: form });
+				const result = (await uploaded.json()) as { attachments?: ComposeStoredAttachment[]; error?: string };
+				if (!uploaded.ok) throw new Error(result.error || t("Could not add attachments to the draft"));
+				setStoredAttachments((current) => [...current, ...(result.attachments ?? [])]);
+				setAttachments([]);
+			}
+			const updated = await authFetch(`/api/drafts/${draftId}`, {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					mailboxId: selectedMailbox?.id,
+					from: fromAddr,
+					to: recipientsToHeader(to),
+					cc: recipientsToHeader(cc),
+					bcc: recipientsToHeader(bcc),
+					subject,
+					html: fullHtml,
+					text: htmlToPlainText(fullHtml),
+					...threadingFields(threading),
+					scheduledAt: scheduledAt?.toISOString() ?? null,
+				}),
+			});
+			if (!updated.ok) throw new Error(await responseError(updated, "Could not save the draft for review"));
+			const current = await fetchDraft(draftId);
+			if (!current.agent) throw new Error("AI draft metadata is missing");
+			setAgentRevision(current.agent.revision);
+			const response = await authFetch("/api/agent/approvals", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ draftId, expectedRevision: current.agent.revision }),
+			});
+			const result = (await response.json()) as {
+				approvalId?: string;
+				snapshot?: ReviewSnapshot;
+				unfamiliarRecipients?: string[];
+				error?: string;
+			};
+			if (!response.ok || !result.approvalId || !result.snapshot)
+				throw new Error(result.error || t("Could not create review"));
+			setAgentReview({
+				approvalId: result.approvalId,
+				snapshot: result.snapshot,
+				unfamiliarRecipients: result.unfamiliarRecipients ?? [],
+			});
+		} catch (cause) {
+			setToast({ type: "error", message: cause instanceof Error ? cause.message : t("Could not review draft") });
+		} finally {
+			setLoading(false);
+		}
 	}
 
 	function showProblem(found: ComposeProblem) {
@@ -546,9 +554,10 @@ export function ComposeForm({
 		setScheduleInvalid(false);
 	}
 
-	function restoreComposer(snapshot: PendingUndoSnapshot, nextDraftId: string | null) {
+	/** `kept`: the draft queue is already saving this message, to a draft whose id may still be on its way. */
+	function restoreComposer(snapshot: PendingUndoSnapshot, nextDraftId: string | null, kept = false) {
 		cancelPendingSave();
-		draftSaves.reset(nextDraftId);
+		if (!kept) draftSaves.reset(nextDraftId);
 		setDraftId(nextDraftId);
 		setTo(snapshot.to);
 		setCc(snapshot.cc);

@@ -30,6 +30,12 @@ export function settleConfirmation(id: number, confirmed: boolean) {
 	publish();
 }
 
+/** Answers every question still open with no: they are about an account this tab no longer shows. */
+export function cancelConfirmations() {
+	for (const pending of queue.splice(0)) pending.resolve(false);
+	publish();
+}
+
 export function subscribeToConfirmations(listener: Listener): () => void {
 	listeners.add(listener);
 	listener(queue[0] ?? null);

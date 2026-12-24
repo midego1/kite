@@ -23,6 +23,6 @@ export type AuthSessionResponse = {
 
 export type AuthSessionChangedDetail = {
 	authenticated: boolean;
-	/** The page only showed what this browser kept of another account: everything on it is drawn anew. */
+	/** The page on screen is another account's (its mail, its open message): everything on it is drawn anew. */
 	startOver?: boolean;
 };

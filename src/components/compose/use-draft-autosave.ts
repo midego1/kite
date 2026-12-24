@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { authFetch } from "@/lib/auth/client";
+import { hasLeftAccount, saveBeforeSwitch, tabAccount } from "@/lib/auth/tab-account";
 import { createDraftSaveQueue, createRequestedDraftKey, withoutAttachmentIds } from "./draft-autosave-utils";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 import { t } from "@/lib/i18n/translator";
@@ -38,15 +39,21 @@ export function useDraftAutosave(
 	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// The debounced save not started yet; it still runs if the composer closes first.
 	const pendingSave = useRef<ComposeDraftSnapshot | null>(null);
-	const [{ draftSaves, uploads, requested }] = useState(() => {
+	// What the composer holds now, saved or not.
+	const latest = useRef(snapshot);
+	const [{ account, draftSaves, uploads, requested }] = useState(() => {
 		const created: DraftUploads = { tried: new Set(), stored: new Set() };
 		// The draft and content the saves asked for so far leave on the server.
 		const requested = createRequestedDraftKey<ComposeDraftSnapshot>();
+		// Whose message this is: once the tab switched to another account, nothing of it is saved as theirs.
+		const account = tabAccount();
 		return {
+			account,
 			uploads: created,
 			requested,
 			draftSaves: createDraftSaveQueue<ComposeDraftSnapshot>({
 				save: async (next, existingId, stale) => {
+					if (hasLeftAccount(account)) return null;
 					let saved: string | null = null;
 					try {
 						saved = await saveDraftSnapshot(next, existingId, stale, created, setters);
@@ -72,6 +79,7 @@ export function useDraftAutosave(
 	);
 
 	useEffect(() => {
+		latest.current = snapshot;
 		// A save while a send review is open would change the draft under the review and void it.
 		const next =
 			snapshot && !paused && requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)) ? snapshot : null;
@@ -85,27 +93,48 @@ export function useDraftAutosave(
 		return () => clearTimeout(timer);
 	}, [draftSaves, enqueueSave, paused, requested, snapshot]);
 
+	/** Saves what is still waiting for the debounce now and resolves once every save has finished. */
+	const flush = useCallback((): Promise<void> => {
+		if (saveTimer.current) clearTimeout(saveTimer.current);
+		const last = pendingSave.current;
+		pendingSave.current = null;
+		return last ? enqueueSave(last) : draftSaves.idle();
+	}, [draftSaves, enqueueSave]);
+
+	/** Whether the draft holds all of `snapshot`, its files included. An id alone says nothing: a failed save keeps it. */
+	const isStored = useCallback(
+		(snapshot: ComposeDraftSnapshot): boolean =>
+			withoutAttachmentIds(snapshot.attachments, uploads.stored).length === 0 &&
+			!requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)),
+		[draftSaves, requested, uploads],
+	);
+
+	/** Whether the draft holds everything the composer does once the last save is done. */
+	const saveAll = useCallback(async (): Promise<boolean> => {
+		await flush();
+		const last = latest.current;
+		return !last || isStored(last);
+	}, [flush, isStored]);
+
+	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
+	useEffect(() => saveBeforeSwitch(saveAll), [saveAll]);
+
 	// Closing the composer (or opening another draft) unmounts it; save what was typed in the last moment.
 	useEffect(() => {
-		const pending = pendingSave;
 		return () => {
-			const last = pending.current;
-			pending.current = null;
-			if (last) void enqueueSave(last);
+			// Closed or not, a switch right after still waits for it.
+			const forget = hasLeftAccount(account) ? () => {} : saveBeforeSwitch(saveAll);
+			void flush().finally(forget);
 		};
-	}, [enqueueSave]);
+	}, [account, flush, saveAll]);
 
 	return {
 		draftSaves,
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
-		/** Saves what is still waiting for the debounce now and resolves once every save has finished. */
-		flush(): Promise<void> {
-			if (saveTimer.current) clearTimeout(saveTimer.current);
-			const last = pendingSave.current;
-			pendingSave.current = null;
-			return last ? enqueueSave(last) : draftSaves.idle();
-		},
+		flush,
+		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
+		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => isStored(next)),
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
 		cancelPendingSave() {
 			if (saveTimer.current) clearTimeout(saveTimer.current);

@@ -39,6 +39,8 @@ let provisional = false;
 let view: TabAccountView = { state: "same", signedOut: false, heldSend: false };
 let movedAt = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
+/** The address the tab gave up for another account. */
+let leftPath: string | null = null;
 let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** The page asked "Leave site?" and is still here, so something in it is unfinished and only the person can give it up. */
 let stayed = false;
@@ -69,7 +71,7 @@ export function tabAccount(): string | null {
 }
 
 /** Public and sign-in pages show no account's mail, so a change of account means nothing to them. */
-function isOnAppPage(): boolean {
+export function isOnAppPage(): boolean {
 	return typeof window !== "undefined" && isAppPath(window.location?.pathname ?? "");
 }
 
@@ -100,6 +102,7 @@ export function settleTabAccount(user: string | null): void {
 		// What still waits was asked for the account that is gone: it is never sent as this one.
 		waiters = [];
 		work.clear();
+		lastSaves.clear();
 	}
 	tabUser = user;
 	disproved = false;
@@ -226,6 +229,64 @@ function noteQuestion(event: Event): void {
 	asked = event.defaultPrevented;
 }
 
+/** Saves that wait a moment before they go out, such as the last words typed in a message; each says whether it is safe. */
+const lastSaves = new Set<() => Promise<boolean>>();
+/** A switch waits this long at most for them. */
+const LAST_SAVES_WAIT_MS = 3_000;
+
+/** `save` is called, and waited for, before this tab takes another account itself; until the returned function is. */
+export function saveBeforeSwitch(save: () => Promise<boolean>): () => void {
+	lastSaves.add(save);
+	return () => {
+		lastSaves.delete(save);
+	};
+}
+
+/**
+ * Sends what was waiting while the browser's session is still this tab's: afterwards it could only go out as the other
+ * account. False when something is not known to be saved in time.
+ */
+async function finishLastSaves(): Promise<boolean> {
+	if (lastSaves.size === 0 || hasAccountMoved()) return true;
+	let limit: ReturnType<typeof setTimeout> | undefined;
+	const saved = await Promise.race([
+		Promise.all([...lastSaves].map((save) => save().catch(() => false))).then((all) => all.every(Boolean)),
+		new Promise<boolean>((resolve) => (limit = setTimeout(() => resolve(false), LAST_SAVES_WAIT_MS))),
+	]);
+	clearTimeout(limit);
+	return saved;
+}
+
+/** Takes no input until the returned function is called, so nothing is typed after it was saved for the last time. */
+function holdPage(): () => void {
+	if (lastSaves.size === 0) return () => {};
+	const focused = document.activeElement;
+	document.body.inert = true;
+	return () => {
+		document.body.inert = false;
+		if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+	};
+}
+
+/**
+ * Changes the browser's account with `leave`, which is told whether what was still being written is saved. The page
+ * takes no input until `leave` is done, so whatever `leave` asks the server needs a time limit (ACCOUNT_REQUEST_LIMIT_MS).
+ * A page under the notice takes none anyway, and holding it would hold the notice's own buttons.
+ */
+export async function leaveAccount<T>(leave: (saved: boolean) => Promise<T>): Promise<T> {
+	const release = hasAccountMoved() ? () => {} : holdPage();
+	try {
+		return await leave(await finishLastSaves());
+	} finally {
+		release();
+	}
+}
+
+/** Whether this tab took another account than `account`, the one it showed when a piece of work began. */
+export function hasLeftAccount(account: string | null): boolean {
+	return account !== null && account !== tabUser;
+}
+
 /** The page did not go, or came back as it was: it decides afresh. */
 function forgetLeaving(): void {
 	if (leaveTimer !== null) clearTimeout(leaveTimer);
@@ -239,7 +300,17 @@ function forgetLeaving(): void {
 export function leaveOldAddress(): void {
 	const { pathname, search } = window.location;
 	const target = landingPathForOtherAccount(pathname);
-	if (target !== pathname + search) window.history.replaceState(null, "", target);
+	if (target === pathname + search) return;
+	leftPath = pathname;
+	window.history.replaceState(null, "", target);
+}
+
+/**
+ * Whether `pathname`, as the router tells it, is the address `leaveOldAddress` gave up: right after a page load the
+ * router goes on naming the old one for a moment, and a page mounted meanwhile would ask for the old account's message.
+ */
+export function isLeftAddress(pathname: string): boolean {
+	return pathname === leftPath && window.location.pathname !== pathname;
 }
 
 /** Compares this tab with the browser's session and does what follows from it. */

@@ -3,6 +3,15 @@ import { recipientsToHeader } from "./recipient-utils";
 import { htmlToPlainText, joinQuotedHtml } from "./rich-text-utils";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeThreading } from "./types";
 
+/** What a draft stores of the conversation it answers. */
+export function threadingFields(threading: ComposeThreading | null) {
+	return {
+		inReplyTo: threading?.inReplyTo ?? null,
+		references: threading?.references ?? null,
+		threadId: threading?.threadId ?? null,
+	};
+}
+
 /** What the autosave stores for the composer's current state, or null while there is nothing to save. */
 export function buildDraftSnapshot(input: {
 	mailboxId: string | undefined;
@@ -41,9 +50,7 @@ export function buildDraftSnapshot(input: {
 			subject,
 			html: fullHtml,
 			text: htmlToPlainText(fullHtml),
-			inReplyTo: threading?.inReplyTo ?? null,
-			references: threading?.references ?? null,
-			threadId: threading?.threadId ?? null,
+			...threadingFields(threading),
 			aiAssisted: input.aiAssisted,
 		},
 		attachments,

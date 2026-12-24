@@ -83,7 +83,7 @@ export function useThreadSummary(messageId: string, defaultScope: SummaryScope):
 	useEffect(() => {
 		shownKey.current = `${messageId}:${scope}`;
 		let live = true;
-		void fetch(summaryUrl(messageId, scope, language), { cache: "no-store" })
+		void fetch(summaryUrl(messageId, scope, language), { cache: "no-store", headers: getAuthHeaders() })
 			.then((response) => (response.ok ? (response.json() as Promise<SummaryState>) : null))
 			.then((next) => {
 				if (live && next) setState(next);

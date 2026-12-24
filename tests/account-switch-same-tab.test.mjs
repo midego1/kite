@@ -349,11 +349,20 @@ test("the notice over the page keeps its buttons while it goes back", async () =
 function outgoing(draftId) {
 	const saved = [];
 	const discarded = [];
+	// As the composer's own save: whether the draft holds the words, not whether there is a draft.
+	let stored = false;
 	const queue = kite.createDraftSaveQueue({
-		save: (snapshot, id) => new Promise((resolve) => saved.push({ snapshot, id, answer: resolve })),
+		save: (snapshot, id) =>
+			new Promise((resolve) => {
+				const answer = (savedId) => {
+					stored = savedId !== null;
+					resolve(savedId);
+				};
+				saved.push({ snapshot, id, answer });
+			}),
 		discard: (id) => discarded.push(id),
 	});
-	const message = kite.lookAfterMessage(queue, (snapshot) => queue.enqueue(snapshot), "all words");
+	const message = kite.lookAfterMessage(queue, (snapshot) => queue.enqueue(snapshot).then(() => stored), "all words");
 	message.leaves(draftId);
 	return { saved, discarded, queue, message };
 }
@@ -384,11 +393,59 @@ test("a message refused during a switch is a draft again, and the account stays"
 	assert.equal(sent.length, 0);
 });
 
-test("a message without an answer is kept as a draft before the sign-out, once, and goes when it was sent", async (t) => {
+/** Lets what is on its way finish while the timers are mocked. */
+async function settle() {
+	for (let i = 0; i < 40; i += 1) await Promise.resolve();
+}
+
+test("a message without an answer is kept as a draft, and the switch goes on once that is stored", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const settle = async () => {
-		for (let i = 0; i < 20; i += 1) await Promise.resolve();
-	};
+	const { saved, message } = outgoing("d1");
+	const switching = kite.switchBrowserAccount("b");
+	await settle();
+	t.mock.timers.tick(1_000);
+	await settle();
+	assert.deepEqual([saved[0].snapshot, saved[0].id], ["all words", "d1"]);
+	assert.equal(sent.length, 0, "not before the draft is stored");
+	saved[0].answer("d1");
+	await settle();
+	assert.equal(sent[0].url, "/api/auth/switch");
+	sent[0].answer(Response.json({ userId: "b" }));
+	assert.equal(await switching, null);
+	message.forget();
+});
+
+test("a message without an answer whose draft could not be stored keeps the account", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { saved, queue, message } = outgoing("d1");
+	const switching = kite.switchBrowserAccount("b");
+	await settle();
+	t.mock.timers.tick(1_000);
+	await settle();
+	saved[0].answer(null);
+	assert.equal(await switching, kite.UNSAVED_WORK);
+	assert.equal(queue.draftId, "d1", "a failed save keeps the id, which proves nothing");
+	assert.equal(sent.length, 0);
+	message.forget();
+});
+
+test("a message taken while its draft is being stored does not hold up the switch", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { saved, message } = outgoing("d1");
+	const switching = kite.switchBrowserAccount("b");
+	await settle();
+	t.mock.timers.tick(1_000);
+	await settle();
+	message.accepted();
+	saved[0].answer(null);
+	await settle();
+	assert.equal(sent[0].url, "/api/auth/switch");
+	sent[0].answer(Response.json({ userId: "b" }));
+	assert.equal(await switching, null);
+});
+
+test("the draft kept for a message is made once, and goes when the message was sent after all", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	for (const accepted of [true, false]) {
 		sent = [];
 		const { saved, discarded, queue, message } = outgoing(null);
@@ -398,7 +455,10 @@ test("a message without an answer is kept as a draft before the sign-out, once, 
 		await settle();
 		assert.deepEqual([saved[0].snapshot, saved[0].id], ["all words", null]);
 		saved[0].answer("d2");
-		assert.equal(await leaving, kite.UNSAVED_WORK);
+		await settle();
+		// The server refuses the switch, so the account is still the old one when the message is answered.
+		sent[0].answer(Response.json({ error: "No" }, { status: 403 }));
+		assert.notEqual(await leaving, null);
 		if (accepted) {
 			assert.equal(message.accepted(), "d2", "the draft to delete");
 			assert.equal(queue.draftId, null);

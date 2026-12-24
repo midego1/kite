@@ -101,14 +101,20 @@ export function useDraftAutosave(
 		return last ? enqueueSave(last) : draftSaves.idle();
 	}, [draftSaves, enqueueSave]);
 
-	/** Whether the draft holds everything the composer does, its files included, once the last save is done. */
+	/** Whether the draft holds all of `snapshot`, its files included. An id alone says nothing: a failed save keeps it. */
+	const isStored = useCallback(
+		(snapshot: ComposeDraftSnapshot): boolean =>
+			withoutAttachmentIds(snapshot.attachments, uploads.stored).length === 0 &&
+			!requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)),
+		[draftSaves, requested, uploads],
+	);
+
+	/** Whether the draft holds everything the composer does once the last save is done. */
 	const saveAll = useCallback(async (): Promise<boolean> => {
 		await flush();
 		const last = latest.current;
-		if (!last) return true;
-		if (withoutAttachmentIds(last.attachments, uploads.stored).length > 0) return false;
-		return !requested.needsSave(autosaveKey(draftSaves.draftId, last));
-	}, [draftSaves, flush, requested, uploads]);
+		return !last || isStored(last);
+	}, [flush, isStored]);
 
 	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
 	useEffect(() => saveBeforeSwitch(saveAll), [saveAll]);
@@ -127,8 +133,8 @@ export function useDraftAutosave(
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
 		flush,
-		/** Saves `snapshot` now, whatever the composer shows. */
-		save: enqueueSave,
+		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
+		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => isStored(next)),
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
 		cancelPendingSave() {
 			if (saveTimer.current) clearTimeout(saveTimer.current);

@@ -362,6 +362,39 @@ test("a switch or sign-out the server does not answer gives the page back and sa
 const draftsOf = async (each: Person) =>
 	JSON.stringify(await okJson(await each.account.api.get("/api/messages?status=draft&direction=outbound")));
 
+test("a switch goes on without the answer to a message, which is the old account's draft when it is refused", async ({
+	page,
+}) => {
+	await setSendingSettings(from.account.api, { previewEnabled: false, undoSeconds: 0 });
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	let answer = () => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	let asked = 0;
+	await page.route("**/api/send", async (route) => {
+		asked += 1;
+		await held;
+		await route.fulfill({ status: 409, json: { error: "This message was refused" } });
+	});
+	const slow = `Slow ${uniqueToken("send")}`;
+	await pressSendAsOld(page, slow);
+	await expect.poll(() => asked).toBe(1);
+	await chooseOther(page);
+	await showsOnlyNewAccount(page);
+	expect(await draftsOf(from), "stored before the account changed").toContain(slow);
+
+	const refused = page.waitForResponse("**/api/send");
+	answer();
+	await refused;
+	// Long enough for a notice, a composer or a save to follow the refusal.
+	await page.waitForTimeout(2_000);
+	await showsOnlyNewAccount(page);
+	await expect(page.locator("[data-compose-sheet]")).toHaveCount(0);
+	await expect(page.getByText("This message was refused")).toHaveCount(0);
+	expect(await draftsOf(from)).toContain(slow);
+	expect(await draftsOf(into)).not.toContain(slow);
+});
+
 test("a message the server refuses during a switch stays with the old account", async ({ page }) => {
 	await setSendingSettings(from.account.api, { previewEnabled: false, undoSeconds: 0 });
 	await openBoth(page);

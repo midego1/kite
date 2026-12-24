@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
+import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
+import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
 import { RESIZE_OBSERVER_NOTICE } from "./support/resize-observer-notice";
 
 // The dev server covers the page with an overlay for every script error. The browser's harmless ResizeObserver notice
-// is kept from it (support/resize-observer-notice.ts) in every page a spec can open; a real error still raises it.
+// is kept from it (e2e/vite.config.ts) in every page a spec can open; a real error still raises it.
 
 const overlay = (page: Page) => page.getByRole("dialog", { name: /^Unhandled/ });
 
@@ -77,4 +79,44 @@ test("a rejection, and an error that only quotes the notice, raise the overlay",
 		});
 	}, RESIZE_OBSERVER_NOTICE);
 	await expect(overlay(page)).toContainText(RESIZE_OBSERVER_NOTICE);
+});
+
+test("the sandboxed mail frame gets no listener, so an error event in it leaves the console clean", async ({
+	page,
+}) => {
+	const api = await apiContext(STORAGE_STATE);
+	const subject = `Sandboxed ${uniqueToken()}`;
+	const { id } = await deliverInbound(api, {
+		from: "frame@outside.test",
+		to: SUPPORT_ADDRESS,
+		subject,
+		html: "<p>A mail with markup.</p>",
+	});
+	await api.dispose();
+
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	page.on("console", (message) => {
+		if (message.type() === "error") errors.push(message.text());
+	});
+	await page.goto(`/inbox/${id}`);
+	const frame = page.locator('iframe[title="Message body"]');
+	await expect(frame.contentFrame().getByText("A mail with markup.")).toBeVisible({ timeout: 60_000 });
+	await expect(frame).not.toHaveAttribute("sandbox", /allow-scripts/);
+
+	// The browser logs "Blocked script execution" when an error event finds a listener it may not run in there.
+	const failed = await frame.evaluate((element: HTMLIFrameElement) => {
+		const mail = element.contentDocument!;
+		const picture = mail.createElement("img");
+		const done = new Promise<string>((resolve) => {
+			picture.addEventListener("error", (event) => resolve(event.type));
+		});
+		picture.src = "data:image/png;base64,AAAA";
+		mail.body.appendChild(picture);
+		return done;
+	});
+	expect(failed).toBe("error");
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	expect(errors).toEqual([]);
+	await expect(overlay(page)).toHaveCount(0);
 });

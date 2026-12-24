@@ -4,7 +4,7 @@ import { expect, type Locator } from "@playwright/test";
  * How well a button's label reads (WCAG), as the browser draws it: its fill and those of everything it lies in, down
  * to the nearest opaque one or, for glass, over both black and white, whichever is worse.
  */
-export function labelContrast(button: Locator): Promise<number> {
+function labelContrast(button: Locator): Promise<number> {
 	return button.evaluate((element) => {
 		const context = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", {
 			willReadFrequently: true,

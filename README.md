@@ -61,56 +61,65 @@ Kite receives mail through Cloudflare Email Routing and sends through Cloudflare
 	A suggested reply opens as a draft: nothing is sent until you send it. See <a href="docs/assistant.md">Assistant</a>.
 </p>
 
-<table>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/conversation-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/conversation-dark.webp"><img src="docs/assets/readme/conversation-light.webp" width="440" alt="A conversation open across the page, with an internal note above the newest message"></picture></a><br>
-			<b>Conversations and notes</b><br>
-			A conversation reads as one page, with Reply, Forward, Archive, Trash and Snooze above it.<br>Leave <a href="docs/conversation-notes.md">internal notes</a> for everyone who can open the mailbox.
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/side-by-side-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/side-by-side-dark.webp"><img src="docs/assets/readme/side-by-side-light.webp" width="440" alt="Side by side: one column of mail for each mailbox"></picture></a><br>
-			<b>Side by side</b><br>
-			Or give every mailbox a column of its own.<br>Press <kbd>v</kbd> to switch between the list and the columns.
-		</td>
-	</tr>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/warning-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/warning-dark.webp"><img src="docs/assets/readme/warning-light.webp" width="440" alt="A message with a notice saying the sender could not be verified, listing the failed DMARC, SPF and DKIM checks"></picture></a><br>
-			<b>Warnings in plain words</b><br>
-			One notice above a message says what is wrong with it, such as failed sender checks.<br>A local spam filter learns from you, and the <a href="docs/screener.md">Screener</a> can hold first-time senders until you decide.
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/assistant-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/assistant-dark.webp"><img src="docs/assets/readme/assistant-light.webp" width="440" alt="The Kite AI panel beside an email, with a draft reply waiting for approval"></picture></a><br>
-			<b>AI that asks before it sends</b><br>
-			Ask about your mail, get a draft reply, a summary or a translation, with Workers AI or your own provider.<br>Nothing is sent until you approve it, and any mailbox can be set to <a href="docs/assistant.md#no-ai-for-this-mailbox">No AI</a>.
-		</td>
-	</tr>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/calendar-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/calendar-dark.webp"><img src="docs/assets/readme/calendar-light.webp" width="440" alt="The week view of the calendar"></picture></a><br>
-			<b>Calendar and booking pages</b><br>
-			Day, week and month views, repeating events and email invitations.<br>Share a booking link, or subscribe to your calendar from another app.
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/drive-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/drive-dark.webp"><img src="docs/assets/readme/drive-light.webp" width="440" alt="Folders and files in Drive"></picture></a><br>
-			<b>Drive</b><br>
-			Files and folders next to your mail, with large uploads and <b>Save to Drive</b> on attachments.<br>Share with people on your install, or by a public link with a password and expiry (<a href="docs/drive.md">Drive</a>).
-		</td>
-	</tr>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/accounts-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/accounts-dark.webp"><img src="docs/assets/readme/accounts-light.webp" width="440" alt="The Connected accounts settings with a Gmail and an iCloud account"></picture></a><br>
-			<b>Bring your other accounts</b><br>
-			Connect Gmail, iCloud, Outlook or an IMAP account: new mail arrives in Kite and you can answer as that address.<br>Import the old mail too (<a href="docs/external-accounts.md">Connected accounts</a>; some providers need setup).
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/phone-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/phone-dark.webp"><img src="docs/assets/readme/phone-light.webp" width="440" alt="Two phone screens: the inbox, and an open email with its actions at the bottom"></picture></a><br>
-			<b>On your phone</b><br>
-			The same mail in the phone’s browser, with the main actions within reach of your thumb.<br>There is no native app.
-		</td>
-	</tr>
-</table>
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/conversation-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/conversation-dark.webp"><img src="docs/assets/readme/conversation-light.webp" width="380" alt="A conversation open across the page, with an internal note above the newest message"></picture></a><br>
+<b>Conversations and notes</b><br>
+A conversation reads as one page, with Reply, Forward, Archive, Trash and Snooze above it.<br>
+Leave <a href="docs/conversation-notes.md">internal notes</a> for everyone who can open the mailbox.
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/side-by-side-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/side-by-side-dark.webp"><img src="docs/assets/readme/side-by-side-light.webp" width="380" alt="Side by side: one column of mail for each mailbox"></picture></a><br>
+<b>Side by side</b><br>
+Or give every mailbox a column of its own.<br>
+Press <kbd>v</kbd> to switch between the list and the columns.
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/warning-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/warning-dark.webp"><img src="docs/assets/readme/warning-light.webp" width="380" alt="A message with a notice saying the sender could not be verified, listing the failed DMARC, SPF and DKIM checks"></picture></a><br>
+<b>Warnings in plain words</b><br>
+One notice above a message says what is wrong with it, such as failed sender checks.<br>
+A local spam filter learns from you, and the <a href="docs/screener.md">Screener</a> can hold first-time senders until you decide.
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/assistant-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/assistant-dark.webp"><img src="docs/assets/readme/assistant-light.webp" width="380" alt="The Kite AI panel beside an email, with a draft reply waiting for approval"></picture></a><br>
+<b>AI that asks before it sends</b><br>
+Ask about your mail, get a draft reply, a summary or a translation, with Workers AI or your own provider.<br>
+Nothing is sent until you approve it, and any mailbox can be set to <a href="docs/assistant.md#no-ai-for-this-mailbox">No AI</a>.
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/calendar-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/calendar-dark.webp"><img src="docs/assets/readme/calendar-light.webp" width="380" alt="The week view of the calendar"></picture></a><br>
+<b>Calendar and booking pages</b><br>
+Day, week and month views, repeating events and email invitations.<br>
+Share a booking link, or subscribe to your calendar from another app.
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/drive-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/drive-dark.webp"><img src="docs/assets/readme/drive-light.webp" width="380" alt="Folders and files in Drive"></picture></a><br>
+<b>Drive</b><br>
+Files and folders next to your mail, with large uploads and <b>Save to Drive</b> on attachments.<br>
+Share with people on your install, or by a public link with a password and expiry (<a href="docs/drive.md">Drive</a>).
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/accounts-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/accounts-dark.webp"><img src="docs/assets/readme/accounts-light.webp" width="380" alt="The Connected accounts settings with a Gmail and an iCloud account"></picture></a><br>
+<b>Bring your other accounts</b><br>
+Connect Gmail, iCloud, Outlook or an IMAP account: new mail arrives in Kite and you can answer as that address.<br>
+Import the old mail too (<a href="docs/external-accounts.md">Connected accounts</a>; some providers need setup).
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/phone-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/phone-dark.webp"><img src="docs/assets/readme/phone-light.webp" width="380" alt="Two phone screens: the inbox, and an open email with its actions at the bottom"></picture></a><br>
+<b>On your phone</b><br>
+The same mail in the phone’s browser, with the main actions within reach of your thumb.<br>
+There is no native app.
+</td></tr></table>
+
+<br clear="all">
 
 <p align="center"><sub>All screenshots, clips and the tour show invented demo data; the AI answers and connected accounts are stand-ins.</sub></p>
 
@@ -378,10 +387,10 @@ The Node/Docker runtime still uses Next.js with `build:node`, `start:node`, and 
 The images in this README are in `docs/assets/readme/` and are made by scripts, against the same isolated, seeded server the browser tests use, with invented demo data (`scripts/screenshots/demo-data.ts` and `demo-hero-data.ts`):
 
 - `npm run screenshots -- readme.capture` takes the screenshots in light and dark (`scripts/screenshots/readme.capture.ts`), in a 1440x900 window at 2x (phone screens at 3x), saved as WebP 1600 px wide. The assistant's chat and the connected accounts come from fixed demo data (`demo-mocks.ts`, `demo-hero-data.ts`).
-- `npm run demo:clips` records the short clips (`scripts/screenshots/clips.capture.ts`), each in light and in dark. They are animated WebP because GitHub does not play a video file from the repository in a README; each has a still for readers who ask for reduced motion.
+- `npm run demo:clips` records the short clips (`scripts/screenshots/clips.capture.ts`), each in light and in dark. They are animated WebP because GitHub does not play a video file from the repository in a README; each has a still for readers who ask for reduced motion. `npm run demo:clips -- undo-send` records only the named clip; the demo data is the same on every new server, so it matches the others.
 - `npm run demo:record` records the full tour, `tour.mp4` (`scripts/screenshots/demo.capture.ts`).
 
-The clips and the tour share `demo-director.ts` (pointer, typing, captions) and `screencast.ts`, which captures sharp frames and leaves out the waits for the app; `encode-demo.mjs` writes the files and refuses a clip over 3 MB. Recording needs ffmpeg 5 or newer on the path or in `FFMPEG_PATH` (for example the binary of the `ffmpeg-static` npm package).
+The clips and the tour share `demo-director.ts` (pointer, typing, captions) and `screencast.ts`, which captures sharp frames and leaves out the waits for the app; `encode-demo.mjs` writes the files. It refuses a clip over 3 MB, and a recording in which an opened email or preview still changes after it appears (an empty reader, or a font that arrives late). Recording needs ffmpeg 5 or newer on the path or in `FFMPEG_PATH` (for example the binary of the `ffmpeg-static` npm package).
 
 - `npm run social:preview` renders the 1280x640 repository social preview (`docs/assets/social-preview.png`) and the smaller copy the app serves for link previews (`public/social-preview.jpg`). The card's inbox picture is `docs/assets/readme/inbox-light.webp`, so run it after the screenshots.
 

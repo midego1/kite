@@ -3,7 +3,7 @@ import sharp, { type Sharp } from "sharp";
 import { STORAGE_STATE } from "../../e2e/support/constants";
 import { apiContext, openMessage } from "../../e2e/support/helpers";
 import { OPENED, THREAD } from "./demo-data";
-import { DEMO_NOW, WARNING_MAIL, mockConnectedAccounts, resetDemoState, seedHeroData } from "./demo-hero-data";
+import { DEMO_NOW, WARNING_MAIL, dateNotes, mockConnectedAccounts, resetDemoState, seedHeroData } from "./demo-hero-data";
 import { mockAssistant } from "./demo-mocks";
 
 // The README screenshots: one per feature, in light and in dark, as docs/assets/readme/<name>-<theme>.webp (the
@@ -141,6 +141,7 @@ for (const theme of THEMES) {
 		try {
 			const added = await api.post(notes, { data: { body: NOTE } });
 			expect(added.ok(), await added.text()).toBe(true);
+			dateNotes();
 			const first = page.getByRole("button", { name: /Here is the first cut/ });
 			await page.reload();
 			await bodyShown(page, /the tour is in/);

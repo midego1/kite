@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Browser } from "@playwright/test";
 import { OPENED, THREAD } from "./demo-data";
-import { mailRow, newStage, openFilm, settled, type Director } from "./demo-director";
+import { emailShown, mailRow, newStage, openFilm, settled, type Director } from "./demo-director";
 import {
 	DRIVE_UPLOAD,
 	DEMO_NOW,
@@ -90,62 +90,63 @@ async function scenes(d: Director) {
 	await d.caption("Every mailbox on your domains, in one inbox");
 	await d.glide(page.getByRole("tablist", { name: "Mailboxes", exact: true }), 800, { x: 0.5, y: 0.6 });
 	await d.pause(600);
-	await d.click(mailRow(page, THREAD_ROW), 700);
-	await offCamera(async () => {
-		await expect(page.getByTestId("reader-mailbox")).toBeVisible();
-		await expect(page.getByTitle("Message body").first().contentFrame().getByText(/the tour is in/)).toBeVisible();
-	});
-	await d.pause(1300);
-	await d.pause(600);
+	await d.aim(mailRow(page, THREAD_ROW), 700);
+	await d.openEmail(() => page.mouse.up(), { subject: THREAD_ROW, words: /the tour is in/ }, 1900);
 
 	// 2. The command palette.
 	await d.caption("Every action is a Ctrl+K away");
 	const search = page.getByRole("combobox", { name: "Search commands" });
-	await page.keyboard.press("Control+k");
-	await offCamera(() => expect(search).toBeVisible());
+	await offCamera(async () => {
+		await page.keyboard.press("Control+k");
+		await expect(search).toBeVisible();
+		await settled(page);
+	});
 	await d.pause(1100);
 	await d.type(search, "summ", 9);
 	await d.pause(700);
 
 	// 3. AI that helps when asked, and sends nothing by itself.
-	await d.click(page.getByRole("option", { name: /^Summarize conversation/ }), 450);
+	await d.click(page.getByRole("option", { name: /^Summarize conversation/ }), 450, () =>
+		expect(page.getByRole("region", { name: "AI summary" })).toContainText("Next steps"),
+	);
 	const summary = page.getByRole("region", { name: "AI summary" });
-	await offCamera(() => expect(summary).toContainText("Next steps"));
 	await d.caption("Summaries when you ask for them");
 	await d.glide(summary, 600, { x: 0.45, y: 0.6 });
 	await d.pause(1500);
 	await d.pause(500);
-	await d.click(page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ }), 650);
 	const body = page.getByRole("textbox", { name: "Message body" });
-	await offCamera(() => expect(body).toHaveAttribute("contenteditable", "true"));
+	await d.click(page.locator(".glass-reader-bar").getByRole("button", { name: /^Reply/ }), 650, () =>
+		expect(body).toHaveAttribute("contenteditable", "true"),
+	);
 	await d.caption("AI drafts a reply. Only you send it.", "top");
-	await d.click(page.getByRole("button", { name: "Write with Kite" }), 550);
 	const panel = page.getByRole("dialog", { name: "Write with Kite" });
 	const request = panel.getByLabel("What should this email say?");
-	await offCamera(() => expect(request).toBeEditable());
+	await d.click(page.getByRole("button", { name: "Write with Kite" }), 550, () => expect(request).toBeEditable());
 	await d.type(request, WRITE_REQUEST);
-	await d.click(panel.getByRole("button", { name: "Write", exact: true }), 400);
-	await offCamera(() => expect(panel.getByRole("button", { name: "Insert", exact: true })).toBeVisible());
+	const insert = panel.getByRole("button", { name: "Insert", exact: true });
+	await d.click(panel.getByRole("button", { name: "Write", exact: true }), 400, () => expect(insert).toBeVisible());
 	await d.pause(1200);
-	await d.click(panel.getByRole("button", { name: "Insert", exact: true }), 450);
-	await offCamera(() => expect(body).toContainText("FAQ"));
+	await d.click(insert, 450, () => expect(body).toContainText("FAQ"));
 	await d.pause(1500);
 	// Closing keeps the reply as a draft.
-	await d.click(page.getByRole("button", { name: "Close composer" }).filter({ visible: true }).first(), 450);
-	await offCamera(() => expect(body).toHaveCount(0));
+	await d.click(page.getByRole("button", { name: "Close composer" }).filter({ visible: true }).first(), 450, async () => {
+		await expect(body).toHaveCount(0);
+		await settled(page);
+	});
 
 	// 4. A warning in plain words, and on to the next message.
 	await d.caption("Risky mail says so, in plain words");
-	await d.click(mailRow(page, WARNING_MAIL.subject), 600);
-	const why = reader.getByRole("button", { name: "Why?" });
-	await offCamera(() => expect(why).toBeVisible());
-	await d.pause(700);
-	await d.click(why, 600);
-	await d.pause(1800);
-	await d.pause(400);
-	await d.click(page.locator(".reader-toolbar").getByRole("button", { name: /^Move to trash/ }), 600);
-	await offCamera(() => expect(reader.getByRole("heading", { level: 1, name: WARNING_MAIL.subject })).toHaveCount(0));
-	await d.pause(900);
+	await d.aim(mailRow(page, WARNING_MAIL.subject), 600);
+	await d.openEmail(() => page.mouse.up(), { subject: WARNING_MAIL.subject, words: /payroll records/ }, 700);
+	await d.click(reader.getByRole("button", { name: "Why?" }), 600);
+	await d.pause(2200);
+	await d.aim(page.locator(".reader-toolbar").getByRole("button", { name: /^Move to trash/ }), 600);
+	await d.openEmail(
+		() => page.mouse.up(),
+		{ subject: "Signed pilot agreement", words: /countersigned pilot/ },
+		1300,
+		() => expect(mailRow(page, WARNING_MAIL.subject)).toHaveCount(0),
+	);
 
 	// 5. Calendar.
 	await offCamera(async () => {
@@ -195,8 +196,7 @@ async function scenes(d: Director) {
 		await expect(mailRow(page, OPENED.subject)).toBeVisible({ timeout: 120_000 });
 		await settled(page);
 		await mailRow(page, OPENED.subject).click();
-		await expect(page.getByTitle("Message body").contentFrame().getByText(/Happy to pair/)).toBeVisible();
-		await settled(page);
+		await emailShown(page, { subject: OPENED.subject, words: /Happy to pair/ });
 	});
 	await d.caption("Light or dark, as you like");
 	await d.pause(800);

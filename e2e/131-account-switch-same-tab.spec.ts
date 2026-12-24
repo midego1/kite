@@ -314,6 +314,37 @@ test("a message that cannot be saved keeps the account until it is closed", asyn
 		.toContain("Words that were kept");
 });
 
+test("a new try to switch saves a message whose save failed, with nothing new typed", async ({ page }) => {
+	await openBoth(page);
+	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
+	let writes = 0;
+	await page.route("**/api/drafts**", (route) => {
+		if (route.request().method() === "GET") return route.continue();
+		writes += 1;
+		return route.fulfill({ status: 503, json: { error: "Not now" } });
+	});
+	await page.getByRole("button", { name: "Compose new email", exact: true }).click();
+	const words = "Words the second try saves";
+	await page.locator("[data-compose-sheet]").getByPlaceholder("Subject").fill(words);
+	// The composer's own save, which fails.
+	await expect.poll(() => writes).toBe(1);
+
+	// A try saves again, and the account stays while that fails too.
+	await chooseOther(page);
+	await expect(page.getByText("Your message is not sent or saved yet, so the account was not changed.")).toBeVisible();
+	await expect.poll(() => writes).toBe(2);
+	await expect(row(page, from.subject)).toBeVisible();
+
+	await page.unroute("**/api/drafts**");
+	await chooseOther(page);
+	await showsOnlyNewAccount(page);
+	await expect
+		.poll(async () =>
+			JSON.stringify(await okJson(await from.account.api.get("/api/messages?status=draft&direction=outbound"))),
+		)
+		.toContain(words);
+});
+
 const isInert = (page: Page) => page.evaluate(() => document.body.inert);
 
 test("a switch or sign-out the server does not answer gives the page back and says so", async ({ page }) => {

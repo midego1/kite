@@ -36,6 +36,7 @@ await build({
 		resolveDir: root,
 		sourcefile: "draft-autosave-race-entry.js",
 	},
+	absWorkingDir: root,
 	outfile: join(outDir, "autosave.mjs"),
 	bundle: true,
 	platform: "browser",

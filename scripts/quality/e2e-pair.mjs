@@ -1,5 +1,5 @@
 // Runs two duration-balanced e2e slices side by side, each with its own server and database:
-// `E2E_PAIR=2/10 npm run test:e2e:pair` runs slices 3 and 4 of 20 (`-- --plan` plans both without running anything).
+// `E2E_PAIR=2/12 npm run test:e2e:pair` runs slices 3 and 4 of 24 (`-- --plan` plans both without running anything).
 // Both always finish, and the exit code fails if either did. Results go to test-results/slice-K and
 // playwright-report/slice-K. The slices wait on the app rather than the CPU, which is why two fit one runner.
 import { execFileSync, spawn } from "node:child_process";

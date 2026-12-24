@@ -351,7 +351,7 @@ The images in this README are in `docs/assets/readme/` and are made by scripts, 
 
 Use the development container or `npm run setup:mission` to prepare a development machine, and `npm run check:mission` to run everything CI runs: type checks, lint, unit and coverage gates, quality and docs checks, the relay integration test and the Playwright browser tests, including a security spec that checks every API route answers 401 or 403 without a session. See [Mission readiness](docs/mission-readiness.md) and [Contributing](CONTRIBUTING.md).
 
-CI runs on every pull request and on pushes to `main`, with the browser tests split across 10 parallel jobs. GitHub workflows also run the security scans, record Workers Builds results as deployments, publish a GitHub release after each successful production deploy (a draft release can still be made by hand from a `v*` tag), run a weekly report-only ZAP scan and post an advisory report on every pull request.
+CI runs on every pull request and on pushes to `main`, with the browser tests split across 12 parallel jobs. GitHub workflows also run the security scans, record Workers Builds results as deployments, publish a GitHub release after each successful production deploy (a draft release can still be made by hand from a `v*` tag), run a weekly report-only ZAP scan and post an advisory report on every pull request.
 
 ## Built with
 

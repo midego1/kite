@@ -133,6 +133,10 @@ test("an unfolded tablet's stacked row actions work without hovering, via the â‹
 	await expect(sheet.getByRole("button", { name: "Trash" })).toBeVisible();
 	await sheet.getByRole("button", { name: "Mark as read" }).click();
 	await expect(sheet).toHaveCount(0);
+
+	// The specs share this Inbox, and a starred email stays pinned above everything the next one delivers.
+	await star.click();
+	await expect(star).toHaveAttribute("aria-pressed", "false");
 });
 
 // "No split" forces the wide (single-line, desktop-style) row even beside a reader (reading-layout-utils.ts).

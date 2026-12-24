@@ -14,7 +14,7 @@ export function parseShard(value) {
 }
 
 /**
- * `E2E_PAIR=2/10` → slices 3 and 4 of 20: each of the ten jobs runs two slices side by side, on ports far enough
+ * `E2E_PAIR=2/12` → slices 3 and 4 of 24: each of the twelve jobs runs two slices side by side, on ports far enough
  * apart that the fakes derived from them (E2E_PORT + 94 to 97) stay clear of the other slice.
  */
 export function pairSlices(value, basePort = 3200) {
@@ -36,6 +36,17 @@ function assertUsableTitle(title, file) {
 		throw new Error(`Test title cannot be sharded (contains "›" or surrounding spaces): ${file}: "${title}"`);
 }
 
+/**
+ * How long a test takes, from a run that says so: one attempt that passed, or a test that is always skipped. A failed
+ * attempt is cut short or waits for a timeout, a retry starts on a fresh page, and a test left out after a failure
+ * reports no time at all.
+ */
+function measuredDuration({ results = [], expectedStatus }) {
+	const [result] = results;
+	if (results.length !== 1) return undefined;
+	return result.status === "passed" || expectedStatus === "skipped" ? result.duration : undefined;
+}
+
 /** Flattens a Playwright JSON report (from `--list` or a real run) into one entry per test and project. */
 export function collectTests(report) {
 	const tests = [];
@@ -44,13 +55,12 @@ export function collectTests(report) {
 			assertUsableTitle(spec.title, file);
 			const titlePath = [...titles, spec.title];
 			for (const test of spec.tests ?? []) {
-				const results = test.results ?? [];
 				tests.push({
 					project: test.projectName,
 					file,
 					titlePath,
 					key: [file, ...titlePath].join(SEPARATOR),
-					durationMs: results.length ? results.at(-1).duration : undefined,
+					durationMs: measuredDuration(test),
 				});
 			}
 		}
@@ -63,13 +73,20 @@ export function collectTests(report) {
 	return tests;
 }
 
-/** Recorded durations keyed by test, rounded to 100 ms so a refresh only shows real changes. */
+/**
+ * Recorded durations keyed by test, rounded to 100 ms so a refresh only shows real changes. A test in several
+ * reports gets its median: runners differ in speed, and one run would record a slow runner's tests as slow tests.
+ */
 export function timingsFromReports(reports) {
-	const timings = {};
+	const durations = {};
 	for (const report of reports)
 		for (const test of collectTests(report))
-			if (test.durationMs !== undefined) timings[test.key] = Math.round(test.durationMs / 100) * 100;
-	return Object.fromEntries(Object.entries(timings).sort(([a], [b]) => a.localeCompare(b)));
+			if (test.durationMs !== undefined) (durations[test.key] ??= []).push(test.durationMs);
+	return Object.fromEntries(
+		Object.entries(durations)
+			.map(([key, values]) => [key, Math.round(median(values) / 100) * 100])
+			.sort(([a], [b]) => a.localeCompare(b)),
+	);
 }
 
 function median(values) {

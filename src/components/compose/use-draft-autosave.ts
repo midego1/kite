@@ -4,7 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { authFetch } from "@/lib/auth/client";
 import { hasLeftAccount, saveBeforeSwitch, tabAccount } from "@/lib/auth/tab-account";
-import { createDraftSaveQueue, createRequestedDraftKey, withoutAttachmentIds } from "./draft-autosave-utils";
+import {
+	autosaveKey,
+	createDraftSaveQueue,
+	createRequestedDraftKey,
+	isStored,
+	withoutAttachmentIds,
+} from "./draft-autosave-utils";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 import { t } from "@/lib/i18n/translator";
 
@@ -28,6 +34,9 @@ type DraftUploads = { tried: Set<string>; stored: Set<string> };
  * is not saved again, so a revert made while a save is in flight is saved like
  * any other edit, and nothing is saved while `paused` (a send review is open).
  *
+ * A switch or a sign-out asks whether the draft holds everything (`saveAll`); after a failed save it saves once more
+ * on the next try, unless a send review is open or the composer gave the message up (`cancelPendingSave`).
+ *
  * The setters must be stable (React state setters): the save queue keeps the
  * ones from the first render.
  */
@@ -41,6 +50,9 @@ export function useDraftAutosave(
 	const pendingSave = useRef<ComposeDraftSnapshot | null>(null);
 	// What the composer holds now, saved or not.
 	const latest = useRef(snapshot);
+	const pausedNow = useRef(paused);
+	// What the composer held when it was sent or deleted: saving it again could bring the draft back.
+	const givenUp = useRef<ComposeDraftSnapshot | null>(null);
 	const [{ account, draftSaves, uploads, requested }] = useState(() => {
 		const created: DraftUploads = { tried: new Set(), stored: new Set() };
 		// The draft and content the saves asked for so far leave on the server.
@@ -80,6 +92,7 @@ export function useDraftAutosave(
 
 	useEffect(() => {
 		latest.current = snapshot;
+		pausedNow.current = paused;
 		// A save while a send review is open would change the draft under the review and void it.
 		const next =
 			snapshot && !paused && requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)) ? snapshot : null;
@@ -101,20 +114,22 @@ export function useDraftAutosave(
 		return last ? enqueueSave(last) : draftSaves.idle();
 	}, [draftSaves, enqueueSave]);
 
-	/** Whether the draft holds all of `snapshot`, its files included. An id alone says nothing: a failed save keeps it. */
-	const isStored = useCallback(
-		(snapshot: ComposeDraftSnapshot): boolean =>
-			withoutAttachmentIds(snapshot.attachments, uploads.stored).length === 0 &&
-			!requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)),
+	const holds = useCallback(
+		(snapshot: ComposeDraftSnapshot) => isStored(snapshot, draftSaves.draftId, uploads.stored, requested),
 		[draftSaves, requested, uploads],
 	);
 
 	/** Whether the draft holds everything the composer does once the last save is done. */
 	const saveAll = useCallback(async (): Promise<boolean> => {
+		// Nothing waits to be saved, so what the draft lacks after this is a save that failed: it is tried again.
+		const again = !pendingSave.current;
 		await flush();
 		const last = latest.current;
-		return !last || isStored(last);
-	}, [flush, isStored]);
+		if (!last || holds(last)) return true;
+		if (!again || pausedNow.current || last === givenUp.current) return false;
+		await enqueueSave(last);
+		return holds(last);
+	}, [enqueueSave, flush, holds]);
 
 	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
 	useEffect(() => saveBeforeSwitch(saveAll), [saveAll]);
@@ -134,19 +149,14 @@ export function useDraftAutosave(
 		storedUploads: uploads.stored as ReadonlySet<string>,
 		flush,
 		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
-		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => isStored(next)),
+		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => holds(next)),
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
 		cancelPendingSave() {
 			if (saveTimer.current) clearTimeout(saveTimer.current);
 			pendingSave.current = null;
+			givenUp.current = latest.current;
 		},
 	};
-}
-
-/** What a save of `snapshot` to `draftId` would store: the payload, and the files only when it stores them. */
-function autosaveKey(draftId: string | null, snapshot: ComposeDraftSnapshot): string {
-	const files = snapshot.storeAttachments ? snapshot.attachments.map((attachment) => attachment.id) : [];
-	return JSON.stringify([draftId, snapshot.payload, files]);
 }
 
 async function saveDraftSnapshot(

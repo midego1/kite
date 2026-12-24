@@ -59,6 +59,7 @@ import {
 	supportsUnreadFilter,
 	semanticUnavailableNote,
 	LIST_ACTION_CANCELLED,
+	ownFolderCount,
 } from "./utils";
 import {
 	describePermanentDeleteResult,
@@ -154,7 +155,7 @@ export function MessageFolderPage({
 		config.folderId,
 	);
 	const semanticUnavailable = semanticUnavailableNote(query, semantic);
-	const { counts } = useMessageCounts(mailboxScope, !mailboxesLoading);
+	const { counts, answered } = useMessageCounts(mailboxScope, !mailboxesLoading);
 	const listRef = useRef<HTMLDivElement>(null);
 	const { glass, skeleton, pageClassName, listProps } = useListDesign(listRef, {
 		loading: mailboxesLoading || isLoading,
@@ -168,7 +169,7 @@ export function MessageFolderPage({
 	const orderedMessages = sections.flatMap((section) => section.messages);
 	usePageLoading(mailboxesLoading || isLoading);
 	const hasActiveFilters = !!query.trim();
-	const folderCount = config.folderId ? counts.customFolders[config.folderId] : counts.folders[config.folder];
+	const folderCount = ownFolderCount(counts, config, answered);
 	const titleTotal = folderCount?.total ?? total;
 	const titleUnread = folderCount?.unread ?? 0;
 	const mailboxAddress = allMailboxes ? t(ALL_MAILBOXES_LABEL) : getMailboxAddress(selectedMailbox);

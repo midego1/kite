@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { AuthGuardProps } from "./auth-guard-types";
-import { getAuthGuardDecision, isTimeZoneChange } from "./auth-guard-utils";
+import { getAuthGuardDecision, isTimeZoneChange, shouldRetrySessionCheck } from "./auth-guard-utils";
 import { LoadingTransition } from "@/components/loading-transition";
 import { endReloadReturn } from "@/components/reload-return-utils";
 import { StartupFailure } from "@/components/startup-failure";
@@ -45,12 +45,11 @@ export function AuthGuard({
 	const { refetch } = session;
 	// Joins an attempt already running instead of restarting it.
 	const retry = useCallback(() => void refetch({ cancelRefetch: false }), [refetch]);
-	const failed = session.status === "error" && session.data === undefined;
+	const retries = shouldRetrySessionCheck({ status: session.status, session: session.data, continued });
 
-	// Without an answer, coming back to the tab or online tries again: the error state ends by itself, and a page
-	// opened with "Continue anyway" gets its account menus once the server answers.
+	// Coming back to the tab or online tries again while the server's answer is still missing.
 	useEffect(() => {
-		if (!failed && !(continued && session.data === undefined)) return;
+		if (!retries) return;
 		const retryWhenVisible = () => {
 			if (document.visibilityState !== "hidden") retry();
 		};
@@ -62,7 +61,7 @@ export function AuthGuard({
 			window.removeEventListener("focus", retryWhenVisible);
 			document.removeEventListener("visibilitychange", retryWhenVisible);
 		};
-	}, [failed, continued, session.data, retry]);
+	}, [retries, retry]);
 
 	useEffect(() => {
 		if (user?.id) saveUserTimeZonePreference(user.id, user.timeZone ?? null);

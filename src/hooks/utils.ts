@@ -7,8 +7,9 @@ import { SENT_FOLDER_STATUS_PARAM } from "@/lib/messages/send-state-utils";
 import { withReadState } from "@/lib/messages/thread-unread-utils";
 import type { MessageFilterOptions, MessageFolder } from "./types";
 import type { MessageCounts, MessageCountsDelta, MessageListResponse } from "./types";
+import { countsChangeNumber, countsChangesLanded, forgetCountsChanges } from "./counts-changes";
 import { isPassingFailure, markPassingFailure } from "./retry-utils";
-import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
+import { applyMessageCountsDelta, countsDeltaInScope } from "@/lib/mailboxes/mailbox-counts-utils";
 import {
 	answerCopyUser,
 	dropLocalAnswers,
@@ -96,6 +97,8 @@ const messageListFetchedAt = new WeakMap<MessageListResponse, number>();
 const messageListRequests = new Map<string, Promise<MessageListResponse>>();
 let messageCacheGeneration = 0;
 let messageCountsGeneration = 0;
+/** Goes up when the tab changes account. */
+let accountNumber = 0;
 
 export function clearMessageCountsCache() {
 	messageCountsGeneration += 1;
@@ -147,15 +150,21 @@ if (typeof window !== "undefined") {
 			primaryReadsUntil = Date.now() + PRIMARY_READ_MS;
 	});
 	window.addEventListener("kite:message-counts-changed", () => dropLocalAnswers(["counts"]));
-	// A read or unread in the Inbox moves the counts on screen at once; the kept counts move with them.
+	// A read or unread moves the counts on screen at once. What is kept for the next view moves with them, or a view
+	// opened later would start from the number before.
 	window.addEventListener("kite:message-counts-delta", (event) => {
 		const delta = (event as CustomEvent<MessageCountsDelta>).detail;
 		if (!delta) return;
+		for (const [key, counts] of messageCountsCache)
+			messageCountsCache.set(key, applyMessageCountsDelta(counts, countsDeltaInScope(delta, countsScope(key))));
 		rewriteLocalAnswers(
 			"counts",
-			(body) => {
+			(body, url) => {
 				const counts = (body as { counts?: MessageCounts } | null)?.counts;
-				return counts ? { counts: applyMessageCountsDelta(counts, delta) } : body;
+				if (!counts) return body;
+				const params = new URLSearchParams(url.split("?")[1]);
+				const scope = params.get("mailboxId") ?? params.get("mailboxIds");
+				return { counts: applyMessageCountsDelta(counts, countsDeltaInScope(delta, scope)) };
 			},
 			countsCopyUser,
 		);
@@ -206,6 +215,8 @@ export function clearMessageClientState() {
 	messageCountsRequests.clear();
 	messageListCache.clear();
 	messageListRequests.clear();
+	accountNumber += 1;
+	forgetCountsChanges();
 }
 
 /**
@@ -221,6 +232,10 @@ const requestedCountsBreakdown = new Map<string, string>();
 
 function countsKey(mailboxId?: string | null) {
 	return mailboxId ?? "all";
+}
+
+function countsScope(key: string): string | null {
+	return key === "all" ? null : key;
 }
 
 function wantedBreakdown(key: string): string {
@@ -250,6 +265,31 @@ export function wantCountsBreakdown(mailboxId: string | null | undefined, folder
 	};
 }
 
+/** How often an answer that a read mark crossed is asked for again before it is taken as it is. */
+const CROSSED_ANSWERS = 2;
+
+/**
+ * The server's counts, with every read mark of this tab in them. A mark on its way is waited for, and an answer that
+ * one crossed is asked for again: it may be from before the mark or after it, so moving it by the mark could count
+ * twice and leaving it could show the old number. Null once the tab has changed account.
+ */
+async function askCounts(url: string): Promise<{ res: Response; askedFor: string | null } | null> {
+	const account = accountNumber;
+	for (let crossed = 0; ; crossed += 1) {
+		// Awaited only when there is one, so that a request normally leaves at once.
+		const landed = countsChangesLanded();
+		if (landed) await landed;
+		if (account !== accountNumber) return null;
+		const before = countsChangeNumber();
+		const generation = messageCountsGeneration;
+		const askedFor = localCopyUser();
+		const res = await authFetch(url, { headers: freshReadHeaders() });
+		// Counts dropped meanwhile (mail changed) are asked for again by whoever shows them.
+		if (before === countsChangeNumber() || generation !== messageCountsGeneration || crossed >= CROSSED_ANSWERS)
+			return { res, askedFor };
+	}
+}
+
 export async function fetchMessageCounts(mailboxId?: string | null, force = false): Promise<MessageCounts | undefined> {
 	const key = countsKey(mailboxId);
 	const breakdown = wantedBreakdown(key);
@@ -263,8 +303,9 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	if (breakdown) params.set("breakdown", breakdown);
 	const query = params.toString();
 	const url = `${COUNTS_URL}${query ? `?${query}` : ""}`;
-	// The local copy's counts first, when this page starts from it; the caller then asks again and reaches the server.
-	const local = force ? null : takeLocalAnswer<{ counts?: MessageCounts }>(url);
+	// The local copy's counts first, when this page starts from it; the caller then asks again and reaches
+	// the server. Not after a read mark: the copy's answer was read when the page loaded.
+	const local = force || countsChangeNumber() > 0 ? null : takeLocalAnswer<{ counts?: MessageCounts }>(url);
 	if (local) {
 		const kept = (await local)?.counts;
 		if (kept?.folders?.inbox && Array.isArray(kept.mailboxes)) {
@@ -279,11 +320,10 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	// A newer request for the scope (one that asks for more) replaces this one's answer in the cache.
 	const sent = {};
 	latestCountsRequest.set(key, sent);
-	const askedFor = localCopyUser();
 	const request = (async () => {
-		const res = await authFetch(url, {
-			headers: freshReadHeaders(),
-		});
+		const answer = await askCounts(url);
+		if (!answer) return undefined;
+		const { res, askedFor } = answer;
 		const copyUser = answerCopyUser(askedFor, res);
 		// The caller asks again; without this the counts would stay at nothing until the next change.
 		if (isPassingFailure(res.status)) throw new Error(`The counts failed with ${res.status}`);

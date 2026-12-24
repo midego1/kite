@@ -413,6 +413,22 @@ test("a part nobody took yet is not handed out after the mail changed", async ()
 	assert.equal(await waiting, null);
 });
 
+test("after a read mark the counts nobody took yet are asked for again, the list is not", async () => {
+	startWith(
+		[
+			{ url: INBOX, status: 200, body: { messages: [] } },
+			{ url: COUNTS, status: 200, body: { counts: {} } },
+		],
+		[INBOX, COUNTS],
+	);
+	for (const [type, listener] of listeners)
+		if (type === "kite:message-counts-delta") listener(new CustomEvent(type, { detail: { inboxUnreadDelta: -1 } }));
+	assert.equal(takeStartPart(COUNTS, {}), null);
+	assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	assert.equal(startAnswersTaken(), null, "a refused part is no longer waited for");
+	forgetStartRequest();
+});
+
 test("a refresh without a change of its own waits until the start-up answer is used, a change never does", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	t.mock.method(window, "setTimeout", (run, ms) => setTimeout(run, ms));

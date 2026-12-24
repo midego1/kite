@@ -151,4 +151,17 @@ export type MessageCountsDelta = {
 	inboxUnreadDelta?: number;
 	/** The same change split by mailbox, for the per-mailbox Inbox counts. */
 	mailboxInboxUnreadDeltas?: Record<string, number>;
+	/** One message's change where the Inbox numbers above do not count it: Starred, a folder, Spam and the like. */
+	elsewhere?: MessageUnreadDelta;
+};
+
+export type MessageUnreadDelta = {
+	mailboxId: string;
+	/** The folders that count the message besides the Inbox. */
+	folders: MessageFolder[];
+	/** The user's own folder it is in. */
+	folderId: string | null;
+	/** Whether the Inbox numbers of the same delta already move the mailbox's unread. */
+	inInbox: boolean;
+	unreadDelta: number;
 };

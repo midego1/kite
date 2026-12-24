@@ -269,6 +269,20 @@
 	background: oklch(1 0 0 / 0.24);
 }
 
+:root[data-design="glass"] .kite-toast .kite-toast-action:active:not(:disabled) {
+	background: oklch(1 0 0 / 0.06);
+}
+
+/* The dark Kite style makes a primary white with a dark label (globals.css), here too, so under the pointer this one
+   dims to the design's own soft white: on smoke that dark label could not be read. */
+:root.dark[data-design="glass"][data-style="kite"] .kite-toast .kite-toast-action:hover:not(:disabled) {
+	background: var(--on-dark-2);
+}
+
+:root.dark[data-design="glass"][data-style="kite"] .kite-toast .kite-toast-action:active:not(:disabled) {
+	background: oklch(0.76 0.04 268);
+}
+
 :root[data-design="glass"] .kite-toast :focus-visible {
 	outline: 2px solid var(--on-dark);
 	outline-offset: 2px;

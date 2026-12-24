@@ -756,3 +756,56 @@ test("with a dozen mailboxes the tabs scroll, and every one is in the menu besid
 		await page.context().close();
 	}
 });
+
+test("the counts a view starts from already leave out the email just opened", async ({ browser }) => {
+	const sales = byName("Sales");
+	for (const name of ["fresh one", "fresh two"])
+		await deliverInbound(user.api, {
+			from: `"Outside Sender" <sender@outside.test>`,
+			to: addressOf(sales),
+			subject: subject(name),
+			text: "Invented mail, unread until it is opened.",
+		});
+	const counted = await user.api.get(`/api/messages/counts?mailboxId=${sales.id}`);
+	const { counts } = (await counted.json()) as { counts: { folders: { inbox: { unread: number } } } };
+	const before = counts.folders.inbox.unread;
+	const { page, errors } = await openPage(browser);
+	// No live updates: what the next view shows comes from this tab alone.
+	await page.routeWebSocket("**/api/realtime", () => {});
+	await openInbox(page, "fresh one");
+	await tab(page, "Sales").click();
+	const unread = (count: number) => new RegExp(`, ${count} unread$`);
+	await expect(tab(page, "Sales")).toHaveAccessibleName(unread(before));
+	const asked: string[] = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname === "/api/messages/counts") asked.push(request.url());
+	});
+	// Every number the menu's Inbox and the Sales tab ever show from here on.
+	await page.evaluate(() => {
+		const shown = new Set<string>();
+		const note = () => {
+			const link = document.querySelector('[data-glass-sheet="far"] a[href="/inbox"]');
+			const count = link?.textContent?.match(/\d+/)?.[0];
+			if (count) shown.add(count);
+		};
+		new MutationObserver(note).observe(document.body, { subtree: true, childList: true, characterData: true });
+		Object.assign(window, { e2eShown: shown });
+	});
+	const read = page.waitForResponse((response) => response.url().endsWith("/api/messages/bulk"));
+	await row(page, "fresh one").click();
+	expect((await read).ok()).toBe(true);
+	await expect(tab(page, "Sales")).toHaveAccessibleName(unread(before - 1));
+	await page.evaluate(() => (window as unknown as { e2eShown: Set<string> }).e2eShown.clear());
+
+	await strip(page).getByRole("link", { name: "Calendar" }).click();
+	await expect(page).toHaveURL(/\/calendar$/);
+	const inbox = strip(page).getByRole("link", { name: /^Inbox/ });
+	await expect(inbox).toContainText(String(before - 1));
+	await inbox.click();
+	await expect(tab(page, "Sales")).toHaveAccessibleName(unread(before - 1));
+	const shown = await page.evaluate(() => [...(window as unknown as { e2eShown: Set<string> }).e2eShown]);
+	expect(shown).not.toContain(String(before));
+	expect(asked).toEqual([]);
+	expect(errors).toEqual([]);
+	await page.context().close();
+});

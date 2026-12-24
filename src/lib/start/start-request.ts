@@ -34,6 +34,11 @@ type StartWindow = Window & { [START_GLOBAL]?: StartRequestHandle | null };
 const taken = new Set<string>();
 /** `performance.now()` when the first part was handed out. */
 let firstTakenAt: number | null = null;
+/**
+ * A read mark moved the counts on screen, so the counts in the start-up answer are from before it. Only the counts: a
+ * read mark announces no change to the lists.
+ */
+let countsMoved = false;
 /** Resolves whoever waits for the start-up answer to be used up (`startAnswersTaken`). */
 let waiting: (() => void)[] = [];
 
@@ -79,6 +84,7 @@ function pending(): StartRequestHandle | null {
  */
 export function forgetStartRequest(): void {
 	taken.clear();
+	countsMoved = false;
 	firstTakenAt = null;
 	if (typeof window !== "undefined") (window as StartWindow)[START_GLOBAL] = null;
 	endWait();
@@ -105,6 +111,11 @@ export function startAnswersTaken(): Promise<void> | null {
 // The answer shows mail as it was when the page loaded. After any change (an action here, new mail, another tab) a
 // part nobody took yet would be out of date, so every address is fetched from then on.
 if (typeof window !== "undefined") window.addEventListener?.("kite:messages-changed", forgetStartRequest);
+
+if (typeof window !== "undefined")
+	window.addEventListener?.("kite:message-counts-delta", () => {
+		if ((window as StartWindow)[START_GLOBAL]) countsMoved = true;
+	});
 
 /** Whether the start-up request asked for `url`, as sent or with its mailbox left to the server. */
 function asked(start: StartRequestHandle, url: string): boolean {
@@ -143,6 +154,11 @@ export function takeStartPart(url: string, init: RequestInit): Promise<Response 
 	const start = pending();
 	if (!start || (init.method && init.method.toUpperCase() !== "GET") || init.body != null) return null;
 	if (taken.has(url) || !asked(start, url)) return null;
+	if (countsMoved && isRememberedStartUrl(url) && !isStartListUrl(url)) {
+		taken.add(url);
+		if (taken.size >= start.urls.length) endWait();
+		return null;
+	}
 	return untilAborted(start.response, init.signal).then(
 		(answer) => {
 			if (pending() !== start) return null;

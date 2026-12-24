@@ -1,7 +1,6 @@
 import { showActionToast } from "@/components/ui/undo-toast";
 import { authFetch } from "@/lib/auth/client";
 import { announceMessagesLeftView } from "./left-view-utils";
-import type { MessageCountsDelta } from "@/hooks/types";
 import {
 	dateFromZonedFields,
 	formatUserDate,
@@ -107,8 +106,4 @@ export async function toggleMessageStar(messageId: string) {
 	patchKeptMessages([messageId], { starred: result.starred });
 	window.dispatchEvent(new Event("kite:message-counts-changed"));
 	return result;
-}
-
-export function dispatchMessageCountsDelta(detail: MessageCountsDelta) {
-	window.dispatchEvent(new CustomEvent<MessageCountsDelta>("kite:message-counts-delta", { detail }));
 }

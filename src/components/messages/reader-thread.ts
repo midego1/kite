@@ -145,7 +145,11 @@ if (typeof window !== "undefined") {
 		const readIds = (event as CustomEvent<{ readIds?: string[] } | null>).detail?.readIds;
 		if (!readIds?.length) warmed.clear();
 	});
-	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => warmed.clear());
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => {
+		warmed.clear();
+		// Those on their way are never answered (authFetch), so nobody may join them when this account comes back.
+		requests.clear();
+	});
 }
 
 /**
@@ -161,7 +165,9 @@ export function fetchReaderThread(messageId: string): Promise<ReaderThreadResult
 	warmed.delete(key);
 	const request = warm && Date.now() - warm.at < WARM_FOR_MS ? warm.request : load(messageId);
 	requests.set(key, request);
-	const done = () => requests.delete(key);
+	const done = () => {
+		if (requests.get(key) === request) requests.delete(key);
+	};
 	request.then(done, done);
 	// Only what is opened is kept, not what was fetched ahead and never looked at.
 	request.then(({ keep }) => keep()).catch(() => undefined);

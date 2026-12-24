@@ -3,7 +3,7 @@
 import toast from "react-hot-toast";
 import { showUndoToast } from "@/components/ui/undo-toast";
 import { dispatchAgentSuggestionChanged } from "@/hooks/message-realtime-utils";
-import { authFetch } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch } from "@/lib/auth/client";
 import { dispatchAgentSettingsChanged, loadAutoReadSettings } from "./auto-read-settings-utils";
 import type { CardSuggestion } from "./suggestion-card-types";
 import { notPhishingToast, pauseEnd, pauseUndoValue } from "./suggestion-card-utils";
@@ -18,6 +18,8 @@ type DecisionResponse = {
 
 /** Suggestions with a decision on its way; a second click while one is in flight does nothing. */
 const inFlight = new Set<string>();
+// Those of an account this tab leaves are never answered (authFetch).
+if (typeof window !== "undefined") window.addEventListener?.(AUTH_SESSION_CHANGED_EVENT, () => inFlight.clear());
 
 async function readJson<T extends { error?: string }>(response: Response, fallback: string): Promise<T> {
 	const data = (await response.json().catch(() => ({}))) as T;

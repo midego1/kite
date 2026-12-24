@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
-import { switchBrowserAccount } from "@/lib/auth/accounts-client";
+import { switchBrowserAccount, UNANSWERED } from "@/lib/auth/accounts-client";
 import { checkSessionUser } from "@/lib/auth/client";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/me-client";
 import type { AuthMeResponse } from "@/lib/auth/me-client-types";
@@ -136,20 +136,27 @@ function NoticeText({ view, email }: { view: TabAccountView; email: string }) {
 function NoticeActions({ view, email }: { view: TabAccountView; email: string }) {
 	const t = useT();
 	const [busy, setBusy] = useState(false);
-	const [failed, setFailed] = useState(false);
+	const [failure, setFailure] = useState<string | null>(null);
+	const refused = failure !== null && failure !== UNANSWERED;
 
 	async function goBack() {
 		const user = tabAccount();
 		if (!user) return;
 		setBusy(true);
+		setFailure(null);
 		const error = await switchBrowserAccount(user).catch(() => "failed");
 		setBusy(false);
-		setFailed(error !== null);
+		setFailure(error);
 	}
 
 	return (
 		<div className="mt-6 flex flex-wrap gap-2">
-			{view.signedOut || failed ? (
+			{failure === UNANSWERED && (
+				<p role="alert" className="w-full">
+					{t("The server did not answer. Try again.")}
+				</p>
+			)}
+			{view.signedOut || refused ? (
 				<Button asChild size="sm">
 					<a href="/login?add=1" target="_blank" rel="noopener">
 						{t("Sign in again")}

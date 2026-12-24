@@ -18,6 +18,13 @@ import {
 	showBrowserNewMessageNotification,
 } from "./message-realtime-utils";
 
+/**
+ * The lock and the channel with which tabs share one connection. The number goes up when a tab needs something new of
+ * another's messages: a tab still on an older build does not say whose its notices are, so tabs that drop those neither
+ * wait for its lock nor believe it that they are connected.
+ */
+const SHARED_CONNECTION = "kite:realtime:2";
+
 export function useMessagePolling(): MessageRealtimeState {
 	const [notification, setNotification] = useState<NewMessageEvent | null>(null);
 	const dismissNotification = useCallback(() => setNotification(null), []);
@@ -84,7 +91,8 @@ export function useMessagePolling(): MessageRealtimeState {
 		}
 
 		function relayToOtherTabs(payload: string, fromSocket: boolean) {
-			if (fromSocket) channel?.postMessage({ type: "notification", payload } satisfies RealtimeChannelMessage);
+			if (fromSocket)
+				channel?.postMessage({ type: "notification", payload, user: sessionToken } satisfies RealtimeChannelMessage);
 		}
 
 		function handleNotification(payload: string, fromSocket: boolean) {
@@ -140,7 +148,7 @@ export function useMessagePolling(): MessageRealtimeState {
 			setNotification(event);
 			if (fromSocket) {
 				void showBrowserNewMessageNotification(event);
-				channel?.postMessage({ type: "notification", payload } satisfies RealtimeChannelMessage);
+				channel?.postMessage({ type: "notification", payload, user: sessionToken } satisfies RealtimeChannelMessage);
 			}
 		}
 
@@ -200,7 +208,7 @@ export function useMessagePolling(): MessageRealtimeState {
 			}
 			lockAbort = new AbortController();
 			void navigator.locks
-				.request("kite:realtime", { signal: lockAbort.signal }, async () => {
+				.request(SHARED_CONNECTION, { signal: lockAbort.signal }, async () => {
 					if (stopped || !getClientSessionKey()) return;
 					await new Promise<void>((resolve) => {
 						releaseLeader = resolve;
@@ -239,6 +247,8 @@ export function useMessagePolling(): MessageRealtimeState {
 				setConnected(message.connected);
 				if (message.connected) catchUp();
 			} else if (message?.type === "notification" && !leader) {
+				// Sent a moment before this browser changed account: it names the old account's mail.
+				if (message.user !== getClientSessionKey()) return;
 				handleNotification(message.payload, false);
 			} else if (message?.type === "refresh") {
 				dispatchMessagesChanged();
@@ -274,7 +284,7 @@ export function useMessagePolling(): MessageRealtimeState {
 		}
 
 		if (typeof BroadcastChannel !== "undefined") {
-			channel = new BroadcastChannel("kite:realtime");
+			channel = new BroadcastChannel(SHARED_CONNECTION);
 			channel.onmessage = onChannelMessage;
 			channel.postMessage({ type: "status_request" } satisfies RealtimeChannelMessage);
 		}

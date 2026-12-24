@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { beforeEach } from "node:test";
+import test, { after, beforeEach } from "node:test";
 import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -42,8 +42,12 @@ const bars = () => kite.heldSends().map((item) => item.messageId);
 /** What `/api/send/undo` answers, held until the test lets it go. */
 let answer;
 let asked;
-/** What the server has the message as when it is asked after the Undo. */
+/** What the server has the message as when it is asked after the Undo, and the account each time asked as. */
 let status;
+let statusAskedAs;
+/** Ends the time every request made so far has for its answer. */
+let timeOut;
+const { timeout } = AbortSignal;
 beforeEach(() => {
 	kite.settleTabAccount(null);
 	localStorage.clear();
@@ -52,13 +56,27 @@ beforeEach(() => {
 	assert.deepEqual(bars(), []);
 	asked = 0;
 	status = "trash";
-	globalThis.fetch = async (input) => {
-		if (String(input).endsWith("/status")) return Response.json({ status });
+	statusAskedAs = [];
+	const limits = [];
+	AbortSignal.timeout = () => {
+		const limit = new AbortController();
+		limits.push(limit);
+		return limit.signal;
+	};
+	timeOut = () => limits.forEach((limit) => limit.abort());
+	globalThis.fetch = async (input, init) => {
+		if (String(input).endsWith("/status")) {
+			statusAskedAs.push(new Headers(init.headers).get("X-Kite-Expected-User"));
+			return Response.json({ status });
+		}
 		asked += 1;
 		return new Promise((resolve) => {
 			answer = (body, status = 200) => resolve(Response.json(body, { status }));
 		});
 	};
+});
+after(() => {
+	AbortSignal.timeout = timeout;
 });
 const requested = async () => {
 	while (!asked) await new Promise((resolve) => setImmediate(resolve));
@@ -194,8 +212,13 @@ test("another account in this tab sees no bar of the old one, and an undo under 
 	await requested();
 	kite.setClientSessionKey("user_b");
 	assert.deepEqual([bars(), reply.told], [[], [["over", null]]]);
+	// What was asked as the old account is never answered, only given up; nothing is asked as the new one after that.
+	status = "draft";
 	answer({ draftId: "m1" });
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	timeOut();
 	await undo;
+	assert.deepEqual(statusAskedAs, []);
 	assert.deepEqual(reply.told, [["over", null]]);
 	// Sent as the old account and answered only now.
 	const told = reply.told.length;
@@ -206,6 +229,21 @@ test("another account in this tab sees no bar of the old one, and an undo under 
 	assert.equal(kite.hasOpenMessageOrUpload(), true, "the new account's own message is kept");
 	kite.endHeldSend("m3", null);
 	await reply.unmount();
+});
+
+test("an undo given up after the tab went to another account and back opens nothing by itself", async () => {
+	kite.offerUndoSend(message("m1"), "user_a");
+	const undo = kite.undoHeldSend("m1");
+	await requested();
+	kite.setClientSessionKey("user_b");
+	kite.setClientSessionKey("user_a");
+	const opened = [];
+	kite.openUndoneWith((id) => opened.push(id));
+	status = "draft";
+	timeOut();
+	answer({ draftId: "m1" });
+	await undo;
+	assert.deepEqual([opened, bars()], [[], []]);
 });
 
 test("an undo that comes too late says that the message was sent", async () => {

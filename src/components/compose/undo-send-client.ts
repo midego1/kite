@@ -1,5 +1,5 @@
 import { authFetch, isAccountChanged } from "@/lib/auth/client";
-import { hasAccountMoved, untilSameAccount } from "@/lib/auth/tab-account";
+import { hasAccountMoved, hasLeftAccount, tabAccount, untilSameAccount } from "@/lib/auth/tab-account";
 import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import { t } from "@/lib/i18n/translator";
 import type { PendingUndoSend } from "./undo-send-types";
@@ -57,11 +57,12 @@ export async function settledSendStatus(messageId: string, signal: AbortSignal):
  * account, for as long as the message is held: an Undo pressed after a switch is done as soon as the person is back.
  */
 export async function requestUndoSend({ messageId, until }: PendingUndoSend): Promise<UndoSendOutcome> {
+	const user = tabAccount();
 	let refusal: UndoSendOutcome = { error: t("Could not undo send"), gone: false };
 	try {
 		for (;;) {
 			const left = AbortSignal.timeout(Math.max(0, until - Date.now()));
-			const waited = await untilSameAccount(left).then(
+			const waited = await untilSameAccount(left, user).then(
 				() => true,
 				() => false,
 			);
@@ -85,6 +86,8 @@ export async function requestUndoSend({ messageId, until }: PendingUndoSend): Pr
 	} catch {
 		// The answer was lost, which says nothing about the message.
 	}
+	// The tab took another account itself: that one is not asked about this message.
+	if (hasLeftAccount(user)) return { error: null, gone: true };
 	// An Undo whose answer was lost may have been done, also when a second one is then refused.
 	const status = await sendStatus(messageId);
 	if (status === "draft") return { draftId: messageId };

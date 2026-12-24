@@ -2,7 +2,8 @@
 
 import { useCallback, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { beginUnfinishedWork } from "@/lib/auth/tab-account";
+import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
+import { beginUnfinishedWork, hasLeftAccount, tabAccount } from "@/lib/auth/tab-account";
 import { createFolder } from "./drive-api";
 import type { DriveUploadEntry } from "./drive-types";
 import { UploadCancelled, uploadDriveFile } from "./drive-upload";
@@ -43,6 +44,12 @@ export function useDriveUploads(onUploaded: () => void) {
 		async ({ id, file, parentId }: Queued): Promise<boolean> => {
 			const controller = new AbortController();
 			controllers.current.set(id, controller);
+			const account = tabAccount();
+			// Its progress and Cancel go with the page when this tab takes another account, so the part on its way stops too.
+			const stopWhenLeft = () => {
+				if (hasLeftAccount(account)) controller.abort();
+			};
+			window.addEventListener(AUTH_SESSION_CHANGED_EVENT, stopWhenLeft);
 			patch(id, { status: "uploading" });
 			try {
 				await uploadDriveFile(file, parentId, (percent, resumed) => patch(id, { percent, resumed }), controller.signal);
@@ -53,6 +60,7 @@ export function useDriveUploads(onUploaded: () => void) {
 				else patch(id, { status: "failed", error: error instanceof Error ? error.message : "Upload failed" });
 				return false;
 			} finally {
+				window.removeEventListener(AUTH_SESSION_CHANGED_EVENT, stopWhenLeft);
 				controllers.current.delete(id);
 			}
 		},
@@ -72,9 +80,12 @@ export function useDriveUploads(onUploaded: () => void) {
 				})),
 			]);
 			let arrived = false;
+			const account = tabAccount();
 			const endWork = beginUnfinishedWork();
 			try {
 				for (const entry of queued) {
+					// The files are this account's: after a switch in this tab they never go to the next one's Drive.
+					if (hasLeftAccount(account)) return;
 					if (cancelledIds.current.delete(entry.id)) continue;
 					arrived = (await runOne(entry)) || arrived;
 				}

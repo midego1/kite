@@ -121,12 +121,12 @@ export async function undoHeldSend(messageId: string) {
 	// One request at a time, so a double click cannot ask twice.
 	if (!item || item.undoing) return;
 	change(messageId, { undoing: true });
-	const user = tabAccount();
 	const outcome = await requestUndoSend(item);
 	const late = overdue.get(messageId);
 	overdue.delete(messageId);
-	// The tab itself took another account meanwhile, which cannot open this draft.
-	if (tabAccount() !== user) return;
+	// The tab itself took another account meanwhile, which cannot open this draft; back in the first one the page has
+	// started over, and the draft is in Drafts.
+	if (!find(messageId)) return;
 	if ("sent" in outcome) {
 		finish(messageId, { type: "success", message: t("Message sent") });
 		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));

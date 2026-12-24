@@ -190,8 +190,11 @@ test("the reader, the composer and a toast mirror too", async ({ browser }) => {
 	await expect(page.getByRole("heading", { level: 1, name: `${token} snooze me` })).toBeVisible();
 	// The tools start at the reader's right edge.
 	const reader = await box(page.getByRole("region", { name: ar("Reading pane") }));
-	const snooze = page.locator(".glass-reader-bar").getByRole("button", { name: new RegExp(`^${ar("Snooze")}`) });
-	expect((await box(snooze)).x + (await box(snooze)).width / 2).toBeGreaterThan(reader.x + reader.width / 2);
+	const tools = page.locator(".glass-reader-bar .reader-toolbar");
+	const reply = await box(tools.getByRole("button", { name: new RegExp(`^${ar("Reply")}`) }));
+	expect(reply.x + reply.width).toBeGreaterThan(reader.x + reader.width - 100);
+	const snooze = tools.getByRole("button", { name: new RegExp(`^${ar("Snooze")}`) });
+	expect((await box(snooze)).x).toBeLessThan(reply.x);
 	await snooze.click();
 	await page
 		.getByRole("group", { name: ar("Snooze until") })

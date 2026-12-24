@@ -2353,6 +2353,23 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// Forward beside Reply above an open email in the new design.
+		name: "2026-12-23-glass-forward-button",
+		theme: "light",
+		viewport: { width: 1440, height: 560 },
+		open: async (page) => {
+			await page.goto("/inbox?inbox=glass&view=list");
+			await page.getByRole("main").getByText(OPENED.subject).first().click();
+			await expect(page.locator("iframe").first().contentFrame().locator("body")).not.toBeEmpty();
+			await expect(
+				page.locator(".glass-reader-bar").getByRole("button", { name: "Forward", exact: true }),
+			).toBeVisible();
+			await expect(page.getByText(/^STEP \d/i)).toHaveCount(0);
+			await page.mouse.move(0, 0);
+			return page.locator("[data-glass-reader]");
+		},
+	},
+	{
 		// More than one page in the new design: a starred email first, the page count and its arrows under the rows.
 		name: "glass-list-pager-header",
 		theme: "light",

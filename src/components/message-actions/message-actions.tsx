@@ -262,19 +262,25 @@ export function MessageActions(props: MessageActionsProps) {
 	);
 	const isDraft = status === "draft";
 	// Priority order: what is dropped first is last. Whatever does not fit moves into "More actions".
-	const inlineIds = readerInlineActionIds({ snoozable, draft: isDraft });
-	const { rootRef, visibleIds } = useReaderToolbarOverflow(
+	// The phone's bar at the bottom has room for five, so Forward stays in the menu there.
+	const forwardable = glass && !isMobile && !isDraft;
+	const inlineIds = readerInlineActionIds({ snoozable, draft: isDraft, forward: forwardable });
+	const { rootRef, visibleIds, wordless } = useReaderToolbarOverflow(
 		inlineIds,
 		// `t("Reply")` stands in for a language switch, which changes every label's width.
 		[isMobile, glass, inlineIds.join(), t("Reply"), shownError ?? ""].join("|"),
 	);
 	const overflowed = (id: string) => inlineIds.includes(id) && !visibleIds.has(id);
 	const slot = (id: string, node: ReactNode) => (
-		<ToolbarSlot id={id} visible={visibleIds.has(id)}>
+		<ToolbarSlot id={id} visible={visibleIds.has(id)} wordless={wordless.has(id)}>
 			{node}
 		</ToolbarSlot>
 	);
-	const fixedSlot = (node: ReactNode) => <ToolbarSlot fixed>{node}</ToolbarSlot>;
+	const fixedSlot = (node: ReactNode, id?: string) => (
+		<ToolbarSlot fixed id={id} wordless={!!id && wordless.has(id)}>
+			{node}
+		</ToolbarSlot>
+	);
 	const closeMore = () => setMoreOpen(false);
 	const { triggerRef: moreTriggerRef, open: openAllCommands, onMenuCloseAutoFocus } = usePaletteOpener(closeMore);
 
@@ -311,6 +317,9 @@ export function MessageActions(props: MessageActionsProps) {
 				draft={isDraft}
 				answerDisabled={answerDisabled}
 				onReply={(mode) => void handleReply(mode)}
+				forwardable={forwardable}
+				canForward={canForward}
+				onForward={() => void handleForward()}
 				messageId={messageId}
 				status={status}
 				manageDisabled={manageDisabled}
@@ -357,7 +366,7 @@ export function MessageActions(props: MessageActionsProps) {
 							archiveDisabled={archiveDisabled}
 							manageDisabled={manageDisabled}
 							canReplyAll={canReplyAll && !isDraft}
-							canForward={canForward && !isDraft}
+							canForward={canForward && !isDraft && !visibleIds.has("forward")}
 							hasUnsubscribeUrl={!!unsubscribeUrl}
 							moveActions={moveActions}
 							onReply={(mode) => {

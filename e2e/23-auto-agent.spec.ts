@@ -2359,7 +2359,17 @@ test.describe("reply suggestions", () => {
 
 			await page.getByRole("link", { name: new RegExp(secondReply.message.subject!) }).click();
 			await expect(page).toHaveURL(new RegExp(`/inbox/${secondReply.message.id}$`));
+			// The realtime socket opening makes the page fetch its list once more. That refresh is over before the tab is
+			// hidden below: one still waiting then would run in the hidden tab and bring the later dismissal along.
+			let socketOpened = false;
+			page.on("websocket", (socket) => {
+				if (socket.url().endsWith("/api/realtime")) socket.once("framesent", () => (socketOpened = true));
+			});
+			const catchUp = page.waitForRequest(
+				(request) => socketOpened && new URL(request.url()).pathname === "/api/messages",
+			);
 			await page.goto("/inbox");
+			expect((await (await catchUp).response())?.ok()).toBe(true);
 			await expect(rowBadge(page, firstReply.message.subject!)).toHaveCount(0);
 			await expect(rowBadge(page, firstPhish.subject!)).toHaveCount(0);
 			await expect(rowBadge(page, secondReply.message.subject!)).toHaveText("Reply");

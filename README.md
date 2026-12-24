@@ -14,13 +14,11 @@ Shared mailboxes, calendar, Drive and an AI assistant that asks first. Open sour
 
 [Features](#features) · [Deploy](#deploy) · [Privacy and security](#privacy-and-security) · [Known limitations](#known-limitations) · [Documentation](#documentation)
 
-The tour and the mail screenshots below show the new inbox design, a preview you switch on under **Settings → Appearance**; the classic design is still the default.
+The pictures and clips below show the new inbox design, a preview you switch on under **Settings → Appearance**; the classic design is still the default.
 
-<a href="docs/assets/readme/tour.mp4"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tour-preview-dark.webp"><img src="docs/assets/readme/tour-preview-light.webp" width="900" alt="Kite in motion: opening a conversation in the inbox, the command palette, an AI summary, a warning on a suspicious email, the calendar, an upload to Drive and the switch between light and dark"></picture></a>
+<a href="docs/assets/readme/clip-tabs-light.webp"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-tabs-dark-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/clip-tabs-light-still.webp"><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-tabs-dark.webp"><img src="docs/assets/readme/clip-tabs-light.webp" width="900" alt="Clip: choosing a mailbox tab above the inbox shows only that mailbox, and opening an email shows it beside the list"></picture></a>
 
-<!-- Inline video: to play the tour on this page, drag docs/assets/readme/tour.mp4 onto the empty line below in the github.com editor. -->
-
-[Download the full tour (MP4, 1.8 MB)](docs/assets/readme/tour.mp4?raw=true)
+[Download the full tour (MP4, 1.9 MB)](docs/assets/readme/tour.mp4?raw=true)
 
 </div>
 
@@ -33,53 +31,97 @@ Kite receives mail through Cloudflare Email Routing and sends through Cloudflare
 ## Features
 
 <p align="center">
-	<a href="docs/assets/readme/inbox-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/inbox-dark.webp"><img src="docs/assets/readme/inbox-light.webp" width="900" alt="The inbox with all mailboxes in one list and a conversation open in the reader"></picture></a>
+	<a href="docs/assets/readme/inbox-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/inbox-dark.webp"><img src="docs/assets/readme/inbox-light.webp" width="900" alt="The inbox with a tab for every mailbox above the list and a conversation open in the reader"></picture></a>
 	<br>
 	<b>One inbox for every mailbox</b><br>
-	Personal and shared mailboxes on all your domains in one list, each reply sent from the mailbox the mail arrived in.<br>
+	Personal and shared mailboxes on all your domains in one list, with a tab for each and every reply sent from the mailbox the mail arrived in.<br>
 	Mail to <code>name+anything@</code> reaches <code>name@</code>. See <a href="docs/all-mailboxes.md">All mailboxes</a>.
 </p>
 
-<table>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/warning-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/warning-dark.webp"><img src="docs/assets/readme/warning-light.webp" width="440" alt="A message with a notice saying the sender could not be verified, listing the failed DMARC, SPF and DKIM checks"></picture></a><br>
-			<b>Warnings in plain words</b><br>
-			One notice above a message says what is wrong with it, such as failed sender checks.<br>A local spam filter learns from you, and the <a href="docs/screener.md">Screener</a> can hold first-time senders until you decide.
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/palette-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/palette-dark.webp"><img src="docs/assets/readme/palette-light.webp" width="440" alt="The command palette listing the actions for the open email"></picture></a><br>
-			<b>Everything on a keystroke</b><br>
-			Ctrl or Cmd+K finds mail, contacts, pages, settings and the actions for the open email.<br>Gmail-style keys, undo send, and the next message opens when you archive or trash one.
-		</td>
-	</tr>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/assistant-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/assistant-dark.webp"><img src="docs/assets/readme/assistant-light.webp" width="440" alt="The Kite AI panel beside an email, with a draft reply waiting for approval"></picture></a><br>
-			<b>AI that asks before it sends</b><br>
-			Ask about your mail, get a draft reply, a summary or a translation, with Workers AI or your own provider.<br>Nothing is sent until you approve it, and any mailbox can be set to <a href="docs/assistant.md#no-ai-for-this-mailbox">No AI</a>.
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/calendar-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/calendar-dark.webp"><img src="docs/assets/readme/calendar-light.webp" width="440" alt="The week view of the calendar"></picture></a><br>
-			<b>Calendar and booking pages</b><br>
-			Day, week and month views, repeating events and email invitations.<br>Share a booking link, or subscribe to your calendar from another app.
-		</td>
-	</tr>
-	<tr>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/drive-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/drive-dark.webp"><img src="docs/assets/readme/drive-light.webp" width="440" alt="Folders and files in Drive"></picture></a><br>
-			<b>Drive</b><br>
-			Files and folders next to your mail, with large uploads and <b>Save to Drive</b> on attachments.<br>Share with people on your install, or by a public link with a password and expiry (<a href="docs/drive.md">Drive</a>).
-		</td>
-		<td valign="top" width="50%">
-			<a href="docs/assets/readme/accounts-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/accounts-dark.webp"><img src="docs/assets/readme/accounts-light.webp" width="440" alt="The Connected accounts settings with a Gmail and an iCloud account"></picture></a><br>
-			<b>Bring your other accounts</b><br>
-			Connect Gmail, iCloud, Outlook or an IMAP account: new mail arrives in Kite and you can answer as that address.<br>Import the old mail too (<a href="docs/external-accounts.md">Connected accounts</a>; some providers need setup).
-		</td>
-	</tr>
-</table>
+<p align="center">
+	<a href="docs/assets/readme/clip-undo-send-light.webp"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-undo-send-dark-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/clip-undo-send-light-still.webp"><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-undo-send-dark.webp"><img src="docs/assets/readme/clip-undo-send-light.webp" width="900" alt="Clip: writing a reply under an email, sending it, and taking it back with Undo while the bar counts down"></picture></a>
+	<br>
+	<b>Reply, and change your mind</b><br>
+	Answer under the email you are reading. Choose 5 to 30 seconds under <b>Settings → Composing</b> and every send can be undone for that long.
+</p>
 
-<p align="center"><sub>All screenshots and the tour show invented demo data; the AI answers and connected accounts are stand-ins.</sub></p>
+<p align="center">
+	<a href="docs/assets/readme/clip-keyboard-light.webp"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-keyboard-dark-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/clip-keyboard-light-still.webp"><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-keyboard-dark.webp"><img src="docs/assets/readme/clip-keyboard-light.webp" width="900" alt="Clip: moving through the inbox with the keyboard, searching for a sender, and opening the calendar from the command palette"></picture></a>
+	<br>
+	<b>Everything on a keystroke</b><br>
+	Gmail-style keys and search, and the next message opens when you archive or trash one.<br>
+	Ctrl or Cmd+K finds mail, contacts, pages, settings and the actions for the open email.
+</p>
+
+<p align="center">
+	<a href="docs/assets/readme/clip-for-you-light.webp"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-for-you-dark-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/clip-for-you-light-still.webp"><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/clip-for-you-dark.webp"><img src="docs/assets/readme/clip-for-you-light.webp" width="900" alt="Clip: the For you card listing suggestions, a preview of one opening beside it, and a suggested reply opening as a draft"></picture></a>
+	<br>
+	<b>Suggestions, not surprises</b><br>
+	With automatic reading on (it is off by default), <b>For you</b> collects drafted replies, invitations to answer and phishing warnings.<br>
+	A suggested reply opens as a draft: nothing is sent until you send it. See <a href="docs/assistant.md">Assistant</a>.
+</p>
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/conversation-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/conversation-dark.webp"><img src="docs/assets/readme/conversation-light.webp" width="380" alt="A conversation open across the page, with an internal note above the newest message"></picture></a><br>
+<b>Conversations and notes</b><br>
+A conversation reads as one page, with Reply, Forward, Archive, Trash and Snooze above it.<br>
+Leave <a href="docs/conversation-notes.md">internal notes</a> for everyone who can open the mailbox.
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/side-by-side-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/side-by-side-dark.webp"><img src="docs/assets/readme/side-by-side-light.webp" width="380" alt="Side by side: one column of mail for each mailbox"></picture></a><br>
+<b>Side by side</b><br>
+Or give every mailbox a column of its own.<br>
+Press <kbd>v</kbd> to switch between the list and the columns.
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/warning-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/warning-dark.webp"><img src="docs/assets/readme/warning-light.webp" width="380" alt="A message with a notice saying the sender could not be verified, listing the failed DMARC, SPF and DKIM checks"></picture></a><br>
+<b>Warnings in plain words</b><br>
+One notice above a message says what is wrong with it, such as failed sender checks.<br>
+A local spam filter learns from you, and the <a href="docs/screener.md">Screener</a> can hold first-time senders until you decide.
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/assistant-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/assistant-dark.webp"><img src="docs/assets/readme/assistant-light.webp" width="380" alt="The Kite AI panel beside an email, with a draft reply waiting for approval"></picture></a><br>
+<b>AI that asks before it sends</b><br>
+Ask about your mail, get a draft reply, a summary or a translation, with Workers AI or your own provider.<br>
+Nothing is sent until you approve it, and any mailbox can be set to <a href="docs/assistant.md#no-ai-for-this-mailbox">No AI</a>.
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/calendar-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/calendar-dark.webp"><img src="docs/assets/readme/calendar-light.webp" width="380" alt="The week view of the calendar"></picture></a><br>
+<b>Calendar and booking pages</b><br>
+Day, week and month views, repeating events and email invitations.<br>
+Share a booking link, or subscribe to your calendar from another app.
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/drive-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/drive-dark.webp"><img src="docs/assets/readme/drive-light.webp" width="380" alt="Folders and files in Drive"></picture></a><br>
+<b>Drive</b><br>
+Files and folders next to your mail, with large uploads and <b>Save to Drive</b> on attachments.<br>
+Share with people on your install, or by a public link with a password and expiry (<a href="docs/drive.md">Drive</a>).
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td width="408">
+<a href="docs/assets/readme/accounts-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/accounts-dark.webp"><img src="docs/assets/readme/accounts-light.webp" width="380" alt="The Connected accounts settings with a Gmail and an iCloud account"></picture></a><br>
+<b>Bring your other accounts</b><br>
+Connect Gmail, iCloud, Outlook or an IMAP account: new mail arrives in Kite and you can answer as that address.<br>
+Import the old mail too (<a href="docs/external-accounts.md">Connected accounts</a>; some providers need setup).
+</td></tr></table>
+<table align="right"><tr><td width="408">
+<a href="docs/assets/readme/phone-light.webp"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/phone-dark.webp"><img src="docs/assets/readme/phone-light.webp" width="380" alt="Two phone screens: the inbox, and an open email with its actions at the bottom"></picture></a><br>
+<b>On your phone</b><br>
+The same mail in the phone’s browser, with the main actions within reach of your thumb.<br>
+There is no native app.
+</td></tr></table>
+
+<br clear="all">
+
+<p align="center"><sub>All screenshots, clips and the tour show invented demo data; the AI answers and connected accounts are stand-ins.</sub></p>
 
 ### Everything else
 
@@ -94,12 +136,13 @@ Kite receives mail through Cloudflare Email Routing and sends through Cloudflare
 - **Connected accounts**: Connect a mail account you keep elsewhere so that its new Inbox mail arrives in Kite, and answer from that address. See [Connected accounts](docs/external-accounts.md).
 - **Conversation notes**: Leave internal notes on a conversation for everyone who can open the mailbox. They are never sent. See [Notes on conversations](docs/conversation-notes.md).
 - **Passkeys**: Sign in with your device or a security key instead of your password. See [Passkeys](docs/passkeys.md).
-- **New inbox design (preview)**: A glass look for the mail views, in light and dark, with your mailboxes as tabs over the list and two or three lines per email, that you switch on under Settings → Appearance. The classic look stays the default; the owner can have new accounts start with the new one under Admin → General.
+- **New inbox design (preview)**: A glass look for the mail views, in light and dark, with your mailboxes as tabs over the list or side by side in columns, and two or three lines per email, that you switch on under Settings → Appearance. The classic look stays the default; the owner can have new accounts start with the new one under Admin → General.
 - **Calendar**: Day, week and month views. Schedule repeating events with time zones and attendees, who receive email invitations. Subscribe to it from Google Calendar, Outlook or a phone with a private, read-only link; see [Subscribing from another calendar app](docs/api.md#subscribing-from-another-calendar-app).
 - **Booking pages**: Share a public link so anyone can book a free time on your calendar.
 - **Reading layout**: Read with the list beside or above the open email, or full width, in default, comfortable or compact density. The layout follows your account to your other devices, unless a browser keeps its own.
 - **Dyslexia-friendly font**: Under Settings → Appearance, choose **Dyslexia-friendly (OpenDyslexic)** as the font for the whole app, the composer and plain-text emails, with a little more room between letters and words, and optionally for HTML emails too. The font is bundled with Kite and loaded only while chosen.
-- **Safer sending**: Preview an email before it goes out and undo a send for a few seconds afterwards.
+- **Safer sending**: Preview an email before it goes out, and undo a send for 5 to 30 seconds afterwards. Both are optional and off at first; turn them on under Settings → Composing.
+- **Faster start (optional)**: Under Settings → Inbox, **Keep mail in this browser** stores your recent lists and opened conversations in that browser, so Kite shows them at once and then checks with the server. Off by default; see [what is kept](docs/privacy.md#mail-kept-in-the-browser-optional).
 - **Print and PDF**: Print an email, or a whole conversation, from the command palette (Ctrl/Cmd+K, or **All commands** in the reader's ⋯ menu) or with Ctrl/Cmd+P, as a clean page with its headers, attachment names and body, in light colours and with remote images still hidden unless you showed them. **Download PDF** saves the same as a text PDF named after the subject; Print → Save as PDF keeps the layout and images.
 - **Organization**: Keep your inbox tidy with search, folders (rename or delete one from its **⋯** menu in the sidebar; its messages move to Archive or the Inbox, never get lost), stars, snooze, archive, spam, and trash, with undo for archive and trash. After a bulk action you return to the message list with the selection cleared.
 - **Spam and phishing protection**: A local spam filter that learns from you, plus phishing warnings for misleading links, failed sender checks and risky attachments. Mark a warning **Not phishing** to trust that sender, and manage trusted and muted senders in Settings. With a free abuse.ch key, risky mail is also checked against URLhaus and ThreatFox, and a **Test key** button on Admin → General shows whether the key works. See [Spam protection](docs/spam-protection.md).
@@ -281,12 +324,12 @@ This version started from [Mailflare by hieunc229](https://github.com/hieunc229/
 | **Email display** | Email HTML inserted directly into the page | Sandboxed frame with no scripts; remote images blocked until you allow them |
 | **Sessions and requests** | Session token also kept in `localStorage`; CSP allows inline scripts | Session only in an `HttpOnly` cookie, central CSRF checks, nonce-based CSP |
 | **Stored secrets** | Provider keys stored as plain text | Provider keys and IMAP passwords encrypted with AES-GCM (`APP_ENCRYPTION_KEY`) |
-| **Sending** | Sends immediately | Optional preview before sending and undo send |
+| **Sending** | Sends immediately | Optional preview before sending and optional undo send |
 | **Reading** | Optional two-column view | Sidebar, list and reading pane as resizable panes that remember their sizes; reading pane beside or below the list, or full width; density options; a right-to-left interface, chosen in Settings or the command palette; Gmail-style keys (`j`/`k`, `e`, `#`, `r`/`a`/`f`), Shift-click and Cmd/Ctrl-click to select a range or single emails (middle-click opens a new tab), and a Cmd+K palette that searches mail, contacts, pages, actions and settings by category; one pane at a time on phones |
 | **Backups** | Whole database built in memory as one JSON document | Streamed to object storage in parts, so large mailboxes back up within Worker limits; automatic backup before every migration and restore |
 | **Restore** | Deletes the current data, then inserts the backup | Validated first, then read from storage in pages and written in batches, so backups larger than Worker memory restore; a failed restore rolls back to the automatic safety backup |
 | **MCP** | Every tool listed for every key, fixed version `0.1.0` | Only the tools a key's scopes allow; reports the real app version |
-| **Quality** | Unit tests, no CI or browser tests | Strict TypeScript, lint, over 2,000 unit tests and over 400 browser tests on every pull request and push to `main` |
+| **Quality** | Unit tests, no CI or browser tests | Strict TypeScript, lint, over 5,000 unit tests and over 1,400 browser tests on every pull request and push to `main` |
 
 ### Performance
 
@@ -343,8 +386,12 @@ The Node/Docker runtime still uses Next.js with `build:node`, `start:node`, and 
 
 The images in this README are in `docs/assets/readme/` and are made by scripts, against the same isolated, seeded server the browser tests use, with invented demo data (`scripts/screenshots/demo-data.ts` and `demo-hero-data.ts`):
 
-- `npm run screenshots -- readme.capture` takes the screenshots in light and dark (`scripts/screenshots/readme.capture.ts`), in a 1440x900 window at 2x, saved as WebP 1600 px wide. The assistant's chat and the connected accounts come from fixed demo data (`demo-mocks.ts`, `demo-hero-data.ts`).
-- `npm run demo:record` records the tour at the top: `scripts/screenshots/demo.capture.ts` plays the scenes once in light and once in dark, `screencast.ts` captures sharp frames and leaves out the waits for the app, and `encode-demo.mjs` writes `tour.mp4` and the two animated previews. It needs ffmpeg 5 or newer on the path or in `FFMPEG_PATH` (for example the binary of the `ffmpeg-static` npm package). Change a scene in `demo.capture.ts`, run the command and check the printed timeline.
+- `npm run screenshots -- readme.capture` takes the screenshots in light and dark (`scripts/screenshots/readme.capture.ts`), in a 1440x900 window at 2x (phone screens at 3x), saved as WebP 1600 px wide. The assistant's chat and the connected accounts come from fixed demo data (`demo-mocks.ts`, `demo-hero-data.ts`).
+- `npm run demo:clips` records the short clips (`scripts/screenshots/clips.capture.ts`), each in light and in dark. They are animated WebP because GitHub does not play a video file from the repository in a README; each has a still for readers who ask for reduced motion. `npm run demo:clips -- undo-send` records only the named clip; the demo data is the same on every new server, so it matches the others.
+- `npm run demo:record` records the full tour, `tour.mp4` (`scripts/screenshots/demo.capture.ts`).
+
+The clips and the tour share `demo-director.ts` (pointer, typing, captions) and `screencast.ts`, which captures sharp frames and leaves out the waits for the app; `encode-demo.mjs` writes the files. It refuses a clip over 3 MB, and a recording in which an opened email or preview still changes after it appears (an empty reader, or a font that arrives late). Recording needs ffmpeg 5 or newer on the path or in `FFMPEG_PATH` (for example the binary of the `ffmpeg-static` npm package).
+
 - `npm run social:preview` renders the 1280x640 repository social preview (`docs/assets/social-preview.png`) and the smaller copy the app serves for link previews (`public/social-preview.jpg`). The card's inbox picture is `docs/assets/readme/inbox-light.webp`, so run it after the screenshots.
 
 ### Checks and CI
@@ -364,6 +411,9 @@ CI runs on every pull request and on pushes to `main`, with the browser tests sp
 
 - [Deployment and configuration](docs/deployment.md)
 - [Privacy and data handling](docs/privacy.md)
+- [Self-hosting with Docker](docs/self-hosting.md)
+- [All mailboxes: one inbox for every mailbox](docs/all-mailboxes.md)
+- [Connected accounts: Gmail, Outlook, iCloud and IMAP](docs/external-accounts.md)
 - [Sending and receiving providers (Cloudflare, Resend, Amazon SES)](docs/providers.md)
 - [Sending and deliverability: who can send, abuse protection, SPF, DKIM and DMARC](docs/sending-and-deliverability.md)
 - [Spam protection for incoming mail](docs/spam-protection.md)

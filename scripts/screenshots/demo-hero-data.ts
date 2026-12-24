@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 // Renamed: called from a plain function, the `use` prefix would read as a React hook to the linter.
 import { fakeProviderSettings, useFakeProvider as switchToFakeProvider } from "../../e2e/support/agent";
@@ -5,10 +6,12 @@ import { STORAGE_STATE, SUPPORT_ADDRESS } from "../../e2e/support/constants";
 import { sql } from "../../e2e/support/drive";
 import { startFakeModel } from "../../e2e/support/fake-model";
 import { FAKE_SCENARIOS } from "../../e2e/support/fake-model-scenarios";
-import type { FakeModel } from "../../e2e/support/fake-model-types";
+import type { FakeModel, FakeModelReply } from "../../e2e/support/fake-model-types";
 import { apiContext, postInbound, waitForMessage } from "../../e2e/support/helpers";
+import { futureAt, inviteAttachment } from "../../e2e/support/invites";
 import { turnScreenerOff } from "../../e2e/support/screener";
-import { THREAD, seedDemoDataWith } from "./demo-data";
+import { readSuggestions, waitForFinishedJob } from "../../e2e/support/triage";
+import { OPENED, THREAD, seedDemoDataWith } from "./demo-data";
 
 // What the README screenshots and the tour add to the shared demo data: a fuller inbox with attachments, mail in
 // the shared mailboxes, one message that fails its sender checks, model answers for the summary and Write with
@@ -90,15 +93,23 @@ export const WARNING_MAIL = {
 	},
 };
 
-/** The older mail that shows as already read, so the list has both kinds of row. */
-const READ_SUBJECTS = [
-	"Your order #4821 has shipped",
-	"Your October invoice is ready",
-	"Scheduled maintenance this Saturday",
-	"Partnership idea for spring",
-	"Photos from the Lisbon offsite",
-	NEWSLETTER.subject,
+/** The conversations that show as unread. All other mail is read, so the counts are the same on every server. */
+const UNREAD_SUBJECTS = [
+	THREAD[0]!.subject,
+	THREAD[1]!.subject,
+	WARNING_MAIL.subject,
+	"Signed pilot agreement",
+	"Standup notes and who is on call",
+	"Is there a plan for small teams?",
+	"Quick question about API rate limits",
+	OPENED.subject,
+	"Offsite agenda and travel details",
+	"Quarterly support metrics",
+	"Invoice address update",
 ];
+
+/** Without a choice a mailbox's colour comes from its id, which is another one on every new server. */
+const MAILBOX_COLORS: Record<string, string> = { support: "blue", billing: "pink", hello: "teal", team: "orange" };
 
 /**
  * What the shots and the tour take as now: lunchtime today, in the one hour no demo event covers, so the calendar's
@@ -195,10 +206,40 @@ export async function seedHeroData(): Promise<void> {
 	});
 	spreadArrivalTimes();
 	spreadDriveDates();
+	await chooseMailboxColors();
+}
+
+/** Kept in the browser storage every capture starts from, because the test login does not load the account's layout. */
+async function chooseMailboxColors(): Promise<void> {
+	const api = await apiContext(STORAGE_STATE);
+	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string }[];
+	};
+	await api.dispose();
+	const colors = Object.fromEntries(
+		mailboxes.flatMap(({ id, localPart }) => (MAILBOX_COLORS[localPart] ? [[id, MAILBOX_COLORS[localPart]]] : [])),
+	);
+	expect(Object.keys(colors)).toHaveLength(Object.keys(MAILBOX_COLORS).length);
+	const state = JSON.parse(readFileSync(STORAGE_STATE, "utf8")) as {
+		origins: { localStorage: { name: string; value: string }[] }[];
+	};
+	const name = "kite-label-colors";
+	for (const origin of state.origins)
+		origin.localStorage = [
+			...origin.localStorage.filter((entry) => entry.name !== name),
+			{ name, value: JSON.stringify({ mailboxes: colors }) },
+		];
+	writeFileSync(STORAGE_STATE, JSON.stringify(state));
+}
+
+/** Dates the notes on a conversation to just before `DEMO_NOW`, after the mail they are about. */
+export function dateNotes(): void {
+	const at = Math.floor(DEMO_NOW.getTime() / 1000) - 8 * 60;
+	sql(`UPDATE conversation_notes SET created_at = ${at}, updated_at = ${at}`);
 }
 
 /**
- * Every shot and every recording starts from the same state: the Inbox full, the older mail read and the rest
+ * Every shot and every recording starts from the same state: the Inbox full, the same mail
  * unread, no stored summary, no draft and no upload from an earlier run. Opening, archiving, trashing and replying
  * during a run would otherwise carry over to the next one.
  */
@@ -223,17 +264,117 @@ export async function resetDemoState(): Promise<void> {
 	await bulk(conversation, "trash");
 	await bulk(conversation, "inbox");
 	const inbox = await list("received");
-	const read = inbox.filter(({ subject }) => READ_SUBJECTS.includes(subject));
+	const unread = inbox.filter(({ subject }) => UNREAD_SUBJECTS.includes(subject));
+	await bulk(unread, "unread");
 	await bulk(
-		inbox.filter((message) => !read.includes(message)),
-		"unread",
+		inbox.filter((message) => !unread.includes(message)),
+		"read",
 	);
-	await bulk(read, "read");
+	const extra = (await list("received")).filter(({ subject }) => FOR_YOU_MAIL.some((mail) => mail.subject === subject));
+	for (const action of ["trash", "delete"]) await bulk(extra, action);
+	if (extra.length) await setSupportAutonomy(api, "off");
 	const drive = (await (await api.get("/api/drive/items")).json()) as { items: { id: string; name: string }[] };
 	const uploads = drive.items.filter(({ name }) => name === DRIVE_UPLOAD).map(({ id }) => id);
 	for (const action of ["trash", "delete"])
 		if (uploads.length) await api.post("/api/drive/items/bulk", { data: { action, ids: uploads } });
 	await api.dispose();
+}
+
+const FOR_YOU_REPLY = "Can we move the kickoff to Wednesday?";
+/**
+ * Mail for the For you clip, one per kind of suggestion; resetDemoState takes it away again. Short, because each has to
+ * fit in its preview without scrolling.
+ */
+const FOR_YOU_MAIL = [
+	{
+		from: `"Wingtip Security" <no-reply@wingtip-verify.test>`,
+		subject: "Verify your Wingtip account",
+		html: `<p>Your account closes today.</p><p><a href="https://wingtip-verify.example/login">https://wingtip.test/login</a></p>`,
+	},
+	{
+		from: `"Tom Okafor" <tom@adventure-works.test>`,
+		subject: "Invitation: Offsite planning",
+		html: `<p>An hour to settle the agenda and the workshop. Please confirm.</p><p>Tom</p>`,
+	},
+	{
+		from: `"Ingrid Halvorsen" <ingrid@fabrikam.test>`,
+		subject: FOR_YOU_REPLY,
+		html: `<p>Could we move the kickoff to Wednesday at 10:00?</p><p>Ingrid</p>`,
+	},
+];
+const FOR_YOU_DRAFT = "Hi Ingrid,\n\nWednesday at 10:00 works for us. See you then!\n\nDemo";
+
+let demoModel: FakeModel | undefined;
+
+const triageAnswer = (needsReply: boolean): FakeModelReply => ({
+	content: JSON.stringify({
+		category: needsReply ? "needs_reply" : "fyi",
+		needsReply,
+		urgency: needsReply ? "low" : "none",
+		summary: needsReply ? "Ingrid asks to move the kickoff to Wednesday at 10:00." : "No action needed.",
+		tasks: [],
+		suspicious: { flagged: false, reasons: [] },
+	}),
+});
+
+/**
+ * Turns automatic reading on for the support mailbox and delivers one message per kind of suggestion, so the For you
+ * page holds what the app itself found (call `startDemoModel` first): a warning and an invitation it works out alone,
+ * and a reply the model wrote.
+ */
+export async function seedForYou(): Promise<void> {
+	const api = await apiContext(STORAGE_STATE);
+	const mailboxId = await setSupportAutonomy(api, "suggest");
+	for (const mail of FOR_YOU_MAIL) {
+		const invite = mail.subject.startsWith("Invitation")
+			? [
+					inviteAttachment({
+						uid: `offsite-${Date.now()}@adventure-works.test`,
+						start: futureAt(6, 10),
+						summary: "Offsite planning",
+						organizer: "tom@adventure-works.test",
+					}),
+				]
+			: undefined;
+		const domain = /@([^>]+)>/.exec(mail.from)![1]!;
+		const result = mail.subject.startsWith("Verify") ? "fail" : "pass";
+		// Reading the message, then writing the reply.
+		if (mail.subject === FOR_YOU_REPLY) demoModel?.enqueueScenario("kite-demo-reply", "kite-demo-reply");
+		await postInbound(api, {
+			...mail,
+			to: SUPPORT_TO,
+			text: plain(mail.html),
+			attachments: invite,
+			headers: {
+				"Authentication-Results": `mx.cloudflare.net; spf=${result} smtp.mailfrom=${domain}; dkim=${result} header.d=${domain}; dmarc=${result} header.from=${domain} policy.dmarc=none`,
+			},
+		});
+		const { id } = await waitForMessage(api, mail.subject, { status: "received" });
+		expect((await waitForFinishedJob(api, mailboxId, id, "triage")).status).toBe("completed");
+	}
+	await expect.poll(async () => (await readSuggestions(api, { status: "open" })).total).toBeGreaterThanOrEqual(3);
+	await api.dispose();
+	// As if they came in over the morning, instead of all in this minute. The warning is the newest: its preview is the
+	// tallest and needs the room below the first row. Read, so the Inbox counts stay what every other film shows.
+	const midnight = Math.floor(DEMO_NOW.getTime() / 86_400_000) * 86_400;
+	const updates = FOR_YOU_MAIL.map(({ subject }, index) => {
+		const at = midnight + 11 * 3600 + 36 * 60 - index * 37 * 60;
+		return [
+			`UPDATE messages SET created_at = ${at}, read = 1 WHERE subject = '${subject}'`,
+			`UPDATE agent_suggestions SET created_at = ${at} WHERE message_id IN (SELECT id FROM messages WHERE subject = '${subject}')`,
+		];
+	});
+	sql(updates.flat().join("; "));
+}
+
+async function setSupportAutonomy(api: APIRequestContext, autonomy: "off" | "suggest"): Promise<string> {
+	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string }[];
+	};
+	const { id } = mailboxes.find(({ localPart }) => localPart === "support")!;
+	const response = await api.put("/api/agent/settings", { data: { mailboxId: id, autonomy } });
+	expect(response.ok(), await response.text()).toBe(true);
+	return id;
 }
 
 /** The file the tour uploads to Drive. */
@@ -260,11 +401,13 @@ const SUMMARY = {
  */
 export async function startDemoModel(): Promise<() => Promise<void>> {
 	FAKE_SCENARIOS["kite-demo"] = {
-		triage: () => ({ content: JSON.stringify({ category: "fyi", priority: "normal" }) }),
+		triage: () => triageAnswer(false),
 		compose: () => ({ content: WRITE_ANSWER }),
 		summary: () => ({ content: JSON.stringify(SUMMARY) }),
 	};
-	const fake: FakeModel = await startFakeModel();
+	FAKE_SCENARIOS["kite-demo-reply"] = { triage: () => triageAnswer(true), draft: () => ({ content: FOR_YOU_DRAFT }) };
+	const fake = await startFakeModel();
+	demoModel = fake;
 	fake.setDefaultScenario("kite-demo");
 	const api = await apiContext(STORAGE_STATE);
 	const restore = await switchToFakeProvider(api, fake);

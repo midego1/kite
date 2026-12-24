@@ -1,14 +1,15 @@
-import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
-import sharp from "sharp";
+import { expect, test, type Browser, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
+import sharp, { type Sharp } from "sharp";
 import { STORAGE_STATE } from "../../e2e/support/constants";
-import { openMessage } from "../../e2e/support/helpers";
+import { apiContext, openMessage } from "../../e2e/support/helpers";
 import { OPENED, THREAD } from "./demo-data";
-import { DEMO_NOW, WARNING_MAIL, mockConnectedAccounts, resetDemoState, seedHeroData } from "./demo-hero-data";
+import { DEMO_NOW, WARNING_MAIL, dateNotes, mockConnectedAccounts, resetDemoState, seedHeroData } from "./demo-hero-data";
 import { mockAssistant } from "./demo-mocks";
 
 // The README screenshots: one per feature, in light and in dark, as docs/assets/readme/<name>-<theme>.webp (the
-// README picks one per reader with <picture>). The mail views are shot in the new inbox design with All mailboxes;
-// the other pages have one design. Every shot is the same 1440x900 window, taken at 2x and saved 1600 px wide.
+// README picks one per reader with <picture>). All in the new inbox design, the mail views with All mailboxes. Every
+// shot is the same 1440x900 window, taken at 2x and saved 1600 px wide; the phone picture is two screens side by side on
+// a see-through canvas of that same size.
 const OUT_DIR = "docs/assets/readme";
 const WIDTH = 1600;
 
@@ -18,7 +19,7 @@ test.beforeEach(resetDemoState);
 type Theme = "light" | "dark";
 const THEMES: Theme[] = ["light", "dark"];
 
-async function open(browser: Browser, theme: Theme) {
+async function open(browser: Browser, theme: Theme, device: BrowserContextOptions = {}) {
 	const context = await browser.newContext({
 		storageState: STORAGE_STATE,
 		viewport: { width: 1440, height: 900 },
@@ -27,6 +28,7 @@ async function open(browser: Browser, theme: Theme) {
 		// The glass design's sky drifts; a still sky makes the shot the same every time.
 		reducedMotion: "reduce",
 		timezoneId: "UTC",
+		...device,
 	});
 	await context.clock.setFixedTime(DEMO_NOW);
 	await context.addInitScript((appearance) => {
@@ -63,8 +65,8 @@ async function openInboxMessage(page: Page, subject: string | RegExp) {
 	await openMessage(page, subject);
 }
 
-/** Takes the shot once the page has its data and fonts and nothing is still loading. */
-async function capture(page: Page, name: string, theme: Theme) {
+/** Takes a shot once the page has its data and fonts and nothing is still loading. */
+async function takeShot(page: Page, theme: Theme) {
 	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
 	await expect(page.getByRole("progressbar", { name: "Loading page" })).toHaveCount(0);
 	await page.waitForLoadState("networkidle");
@@ -75,16 +77,42 @@ async function capture(page: Page, name: string, theme: Theme) {
 		for (const list of document.querySelectorAll("[data-density]")) list.scrollTop = 0;
 	});
 	// Whatever the pointer rests on would show its hover state.
-	await page.mouse.move(1439, 899);
+	const { width, height } = page.viewportSize()!;
+	await page.mouse.move(width - 1, height - 1);
 	await page.waitForTimeout(500);
 	const png = await page.screenshot({ animations: "disabled", caret: "hide", type: "png" });
-	await sharp(png)
-		.resize({ width: WIDTH })
-		.webp({ quality: 80, effort: 6, smartSubsample: true })
-		.toFile(`${OUT_DIR}/${name}-${theme}.webp`);
 	await page.context().close();
+	return png;
 }
 
+const save = (image: Sharp, name: string, theme: Theme) =>
+	image.webp({ quality: 80, effort: 6, smartSubsample: true }).toFile(`${OUT_DIR}/${name}-${theme}.webp`);
+
+async function capture(page: Page, name: string, theme: Theme) {
+	await save(sharp(await takeShot(page, theme)).resize({ width: WIDTH }), name, theme);
+}
+
+const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
+/** A phone's screen on the canvas: as tall as fits, with round corners and a thin edge. */
+const SCREEN = { width: 453, height: 980, radius: 46 };
+
+async function phoneScreen(png: Buffer) {
+	const { width, height, radius } = SCREEN;
+	const frame = (style: string, inset = 0) =>
+		Buffer.from(
+			`<svg width="${width}" height="${height}"><rect x="${inset}" y="${inset}" width="${width - 2 * inset}" height="${height - 2 * inset}" rx="${radius - inset}" ${style}/></svg>`,
+		);
+	return sharp(png)
+		.resize({ width, height, fit: "cover", position: "top" })
+		.composite([
+			{ input: frame('fill="none" stroke="#7d8597" stroke-width="4"', 2) },
+			{ input: frame('fill="#fff"'), blend: "dest-in" },
+		])
+		.png()
+		.toBuffer();
+}
+
+const NOTE = "Told support the beta opens on Monday, so they know who is coming.";
 const visible = (locator: Locator) => expect(locator.first()).toBeVisible();
 
 for (const theme of THEMES) {
@@ -104,17 +132,55 @@ for (const theme of THEMES) {
 		await capture(page, "warning", theme);
 	});
 
-	test(`command palette (${theme})`, async ({ browser }) => {
+	test(`conversation (${theme})`, async ({ browser }) => {
 		const page = await open(browser, theme);
-		await openInboxMessage(page, OPENED.subject);
-		await bodyShown(page, /Happy to pair/);
-		const search = page.getByRole("combobox", { name: "Search commands" });
-		await expect(async () => {
-			if (!(await search.isVisible())) await page.keyboard.press("Control+k");
-			await expect(search).toBeVisible({ timeout: 2_000 });
-		}).toPass();
-		await visible(page.getByRole("tab", { name: /^This message\b/ }));
-		await capture(page, "palette", theme);
+		await openInboxMessage(page, `Re: ${THREAD[0]!.subject}`);
+		await bodyShown(page, /the tour is in/);
+		const notes = `/api/messages/${new URL(page.url()).pathname.split("/").pop()}/notes`;
+		const api = await apiContext(STORAGE_STATE);
+		try {
+			const added = await api.post(notes, { data: { body: NOTE } });
+			expect(added.ok(), await added.text()).toBe(true);
+			dateNotes();
+			const first = page.getByRole("button", { name: /Here is the first cut/ });
+			await page.reload();
+			await bodyShown(page, /the tour is in/);
+			await visible(page.getByText(NOTE));
+			await visible(first);
+			await page.getByRole("button", { name: "Hide email list" }).click();
+			await capture(page, "conversation", theme);
+		} finally {
+			const listed = (await (await api.get(notes)).json()) as { notes: { id: string }[] };
+			for (const { id } of listed.notes) await api.delete(`${notes}/${id}`);
+			await api.dispose();
+		}
+	});
+
+	test(`side by side (${theme})`, async ({ browser }) => {
+		const page = await open(browser, theme);
+		await page.goto("/inbox?view=lanes");
+		const lanes = page.getByRole("group", { name: "Mailboxes side by side" });
+		await visible(lanes.getByText("Is there a plan for small teams?"));
+		await visible(lanes.getByText("Signed pilot agreement"));
+		await capture(page, "side-by-side", theme);
+	});
+
+	test(`phone (${theme})`, async ({ browser }) => {
+		const list = await open(browser, theme, PHONE);
+		await list.goto("/inbox");
+		await visible(list.getByText(THREAD[0]!.subject));
+		const listShot = await takeShot(list, theme);
+		const reader = await open(browser, theme, PHONE);
+		await openInboxMessage(reader, OPENED.subject);
+		await bodyShown(reader, /Happy to pair/);
+		const readerShot = await takeShot(reader, theme);
+		const canvas = sharp({
+			create: { width: WIDTH, height: 1000, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+		}).composite([
+			{ input: await phoneScreen(listShot), left: 270, top: 10 },
+			{ input: await phoneScreen(readerShot), left: 877, top: 10 },
+		]);
+		await save(canvas, "phone", theme);
 	});
 
 	test(`assistant (${theme})`, async ({ browser }) => {

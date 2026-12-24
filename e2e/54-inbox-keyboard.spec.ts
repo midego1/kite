@@ -129,6 +129,64 @@ test("under the startup screen keys do nothing to a reloaded message, and the fi
 	await expect(rowLink(page, subject)).toHaveCount(0);
 });
 
+/** Holds the status request every signed-in page starts with, so the startup screen stays up until `release`. */
+async function holdStartupScreen(page: Page): Promise<() => void> {
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/migrations/pending", async (route) => {
+		await held;
+		await route.continue();
+	});
+	return release;
+}
+
+test("a key held down from under the startup screen does nothing until it is let go", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys held down"]);
+	await openInbox(page, subject);
+	await openMessage(page, subject);
+	const heading = page.getByRole("heading", { level: 1, name: subject });
+	await expect(heading).toBeVisible();
+
+	const release = await holdStartupScreen(page);
+	await page.reload();
+	await expect(heading).toBeVisible();
+	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "1");
+	await page.keyboard.down("e");
+	release();
+	await waitForStartupScreen(page);
+	// A second `down` of a key that is still down is the keyboard's own repeat.
+	await page.keyboard.down("e");
+	await page.keyboard.down("e");
+	// A wrongly fired key would archive; give it time to.
+	await page.waitForTimeout(1000);
+	await expect(heading).toBeVisible();
+	await expect(rowLink(page, subject)).toBeVisible();
+
+	await page.keyboard.up("e");
+	await page.keyboard.press("e");
+	await expect(rowLink(page, subject)).toHaveCount(0);
+});
+
+test("Space and Enter do not open or tick a focused control the startup screen hides", async ({ page }) => {
+	const release = await holdStartupScreen(page);
+	await page.goto("/settings/appearance");
+	const screen = page.locator("[data-loading-overlay]");
+	const style = page.getByRole("combobox", { name: "Style" });
+	await expect(style).toBeAttached();
+	await expect(screen).toHaveCSS("opacity", "1");
+	for (const key of ["Enter", "Space", "ArrowDown"]) {
+		await style.focus();
+		await page.keyboard.press(key);
+		await page.waitForTimeout(300);
+		await expect(page.getByRole("listbox"), key).toHaveCount(0);
+	}
+	release();
+	await waitForStartupScreen(page);
+	await style.focus();
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("listbox")).toBeVisible();
+});
+
 test("Settings shows no switch to click while a failed session check leaves the setting unknown", async ({ page }) => {
 	const toggle = page.getByRole("switch", { name: "Enable keyboard shortcuts" });
 	await askOneByOne(page);
@@ -137,6 +195,8 @@ test("Settings shows no switch to click while a failed session check leaves the 
 	await page.getByRole("button", { name: "Continue anyway" }).click();
 	await expect(toggle).toBeDisabled();
 	await expect(page.getByText("Failed to load shortcut settings")).toBeVisible();
+	// Said, and tied to the switch for screen readers.
+	await expect(toggle).toHaveAccessibleDescription(/Failed to load shortcut settings.*comes back by itself/);
 
 	// The next check succeeds and names the setting.
 	await page.unroute("**/api/auth/me");

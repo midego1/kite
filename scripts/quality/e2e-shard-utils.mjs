@@ -47,6 +47,12 @@ function measuredDuration({ results = [], expectedStatus }) {
 	return result.status === "passed" || expectedStatus === "skipped" ? result.duration : undefined;
 }
 
+/** What a test that only passed on a retry cost its slice: every attempt. */
+function retriedDuration({ results = [] }) {
+	if (results.length < 2 || results.at(-1).status !== "passed") return undefined;
+	return results.reduce((sum, result) => sum + result.duration, 0);
+}
+
 /** Flattens a Playwright JSON report (from `--list` or a real run) into one entry per test and project. */
 export function collectTests(report) {
 	const tests = [];
@@ -61,6 +67,7 @@ export function collectTests(report) {
 					titlePath,
 					key: [file, ...titlePath].join(SEPARATOR),
 					durationMs: measuredDuration(test),
+					retriedMs: retriedDuration(test),
 				});
 			}
 		}
@@ -77,11 +84,11 @@ export function collectTests(report) {
  * Recorded durations keyed by test, rounded to 100 ms so a refresh only shows real changes. A test in several
  * reports gets its median: runners differ in speed, and one run would record a slow runner's tests as slow tests.
  */
-export function timingsFromReports(reports) {
+export function timingsFromReports(reports, measure = "durationMs") {
 	const durations = {};
 	for (const report of reports)
 		for (const test of collectTests(report))
-			if (test.durationMs !== undefined) (durations[test.key] ??= []).push(test.durationMs);
+			if (test[measure] !== undefined) (durations[test.key] ??= []).push(test[measure]);
 	return Object.fromEntries(
 		Object.entries(durations)
 			.map(([key, values]) => [key, Math.round(median(values) / 100) * 100])
@@ -89,10 +96,26 @@ export function timingsFromReports(reports) {
 	);
 }
 
+/**
+ * The timings to write: what the reports measured over what was recorded before, for the `listed` tests only, so a
+ * removed or renamed test leaves the file. A test that has no timing yet and passed only on a retry, as one that
+ * always needs a second try does, takes what those attempts cost.
+ */
+export function mergeTimings(existing, reports, listed) {
+	const merged = { ...timingsFromReports(reports, "retriedMs"), ...existing, ...timingsFromReports(reports) };
+	const known = new Set(listed);
+	return Object.fromEntries(
+		Object.entries(merged)
+			.filter(([key]) => known.has(key))
+			.sort(([a], [b]) => a.localeCompare(b)),
+	);
+}
+
 function median(values) {
 	if (!values.length) return 1000;
 	const sorted = [...values].sort((a, b) => a - b);
-	return sorted[Math.floor(sorted.length / 2)];
+	const middle = Math.floor(sorted.length / 2);
+	return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 /**

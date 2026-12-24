@@ -2,30 +2,14 @@
 // (`-- --plan` prints the split and checks the list without running anything).
 // The plan comes from `playwright test --list` and the recorded durations in e2e/timings.json
 // (refresh with `npm run e2e:timings -- <playwright-results.json>...`).
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
-import {
-	assignShards,
-	buildGroups,
-	collectTests,
-	formatTestList,
-	isParallelFile,
-	parseShard,
-} from "./e2e-shard-utils.mjs";
+import { listTests, PLAYWRIGHT } from "./e2e-list.mjs";
+import { assignShards, buildGroups, formatTestList, isParallelFile, parseShard } from "./e2e-shard-utils.mjs";
 
-const run = promisify(execFile);
-const PLAYWRIGHT = path.join("node_modules", ".bin", process.platform === "win32" ? "playwright.cmd" : "playwright");
 // E2E_SLICE: see e2e/support/constants.ts.
 const LIST_FILE = `${process.env.E2E_SLICE ? `test-results/slice-${process.env.E2E_SLICE}` : "test-results"}/e2e-shard-list.txt`;
-
-async function listTests(extraArgs = []) {
-	const { stdout } = await run(PLAYWRIGHT, ["test", "--list", "--reporter=json", ...extraArgs], {
-		maxBuffer: 64 * 1024 * 1024,
-	});
-	return collectTests(JSON.parse(stdout));
-}
 
 const shard = parseShard(process.env.E2E_SHARD);
 const tests = await listTests();

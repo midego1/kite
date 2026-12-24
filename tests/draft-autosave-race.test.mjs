@@ -27,7 +27,15 @@ for (const key of [
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 await build({
-	entryPoints: [join(root, "src/components/compose/use-draft-autosave.ts")],
+	// One bundle, so a switch of account asks the very composer the hook registered with.
+	stdin: {
+		contents: [
+			`export { useDraftAutosave } from "./src/components/compose/use-draft-autosave.ts";`,
+			`export { leaveAccount } from "./src/lib/auth/tab-account.ts";`,
+		].join("\n"),
+		resolveDir: root,
+		sourcefile: "draft-autosave-race-entry.js",
+	},
 	outfile: join(outDir, "autosave.mjs"),
 	bundle: true,
 	platform: "browser",
@@ -39,7 +47,7 @@ await build({
 
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { useDraftAutosave } = await import(pathToFileURL(join(outDir, "autosave.mjs")).href);
+const { useDraftAutosave, leaveAccount } = await import(pathToFileURL(join(outDir, "autosave.mjs")).href);
 
 /** Mounts the hook against a fetch whose requests stay open until the test answers them. */
 function mountAutosave(t) {
@@ -51,6 +59,12 @@ function mountAutosave(t) {
 	let mounted = true;
 	t.after(async () => {
 		if (mounted) await act(async () => reactRoot.unmount());
+		// A save left without an answer would keep this composer among those a later test's switch waits for.
+		for (let index = 0; index < requests.length; index++)
+			await act(async () => {
+				requests[index].resolve(Response.json({}, { status: 500 }));
+				await settle();
+			});
 		globalThis.fetch = fetchBefore;
 		container.remove();
 	});
@@ -62,8 +76,10 @@ function mountAutosave(t) {
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
 	const setters = { setDraftId() {}, setAttachments() {}, setStoredAttachments() {}, reportError() {} };
 	let autosave;
+	let paused = false;
 	function Harness({ subject }) {
-		autosave = useDraftAutosave({ payload: { subject }, attachments: [], storeAttachments: false }, setters);
+		const snapshot = { payload: { subject }, attachments: [], storeAttachments: false };
+		autosave = useDraftAutosave(snapshot, setters, { paused });
 		return null;
 	}
 	return {
@@ -85,6 +101,20 @@ function mountAutosave(t) {
 				await settle();
 			});
 		},
+		/** Tries to switch account; `saved` resolves to whether the draft holds everything. */
+		async switchAccount() {
+			const tried = {};
+			await act(async () => {
+				tried.saved = leaveAccount(async (saved) => saved);
+				await settle();
+			});
+			return tried;
+		},
+		async review(subject) {
+			paused = true;
+			await this.show(subject);
+		},
+		cancelPendingSave: () => act(async () => autosave.cancelPendingSave()),
 		async idle() {
 			await act(async () => {
 				t.mock.timers.tick(900);
@@ -151,4 +181,51 @@ test("the same content shown again while its save is in flight is not queued twi
 	await composer.answer(1);
 	await composer.idle();
 	assert.deepEqual(composer.sent(), ["A", "B"]);
+});
+
+/** Types A, whose save the server fails. */
+async function failedSave(t) {
+	const composer = mountAutosave(t);
+	await composer.type("A");
+	await composer.answer(0, 500);
+	return composer;
+}
+
+test("a new try to switch saves a draft again whose save failed", async (t) => {
+	const composer = await failedSave(t);
+	const first = await composer.switchAccount();
+	assert.deepEqual(composer.sent(), ["A", "A"]);
+	await composer.answer(1, 500);
+	assert.equal(await first.saved, false);
+
+	const second = await composer.switchAccount();
+	await composer.answer(2);
+	assert.equal(await second.saved, true);
+	assert.deepEqual(composer.sent(), ["A", "A", "A"]);
+	// Nothing to save any more.
+	assert.equal(await (await composer.switchAccount()).saved, true);
+	assert.equal(composer.sent().length, 3);
+});
+
+test("a switch saves what still waited once, not twice", async (t) => {
+	const composer = mountAutosave(t);
+	await composer.show("A");
+	const tried = await composer.switchAccount();
+	await composer.answer(0, 500);
+	assert.equal(await tried.saved, false);
+	assert.deepEqual(composer.sent(), ["A"]);
+});
+
+test("a switch saves nothing again while a send review is open", async (t) => {
+	const composer = await failedSave(t);
+	await composer.review("A");
+	assert.equal(await (await composer.switchAccount()).saved, false);
+	assert.deepEqual(composer.sent(), ["A"]);
+});
+
+test("a switch does not save a message again that was given up, sent or deleted", async (t) => {
+	const composer = await failedSave(t);
+	await composer.cancelPendingSave();
+	assert.equal(await (await composer.switchAccount()).saved, false);
+	assert.deepEqual(composer.sent(), ["A"]);
 });

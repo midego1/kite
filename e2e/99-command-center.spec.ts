@@ -3,6 +3,7 @@ import { createSignedInAccount, okJson } from "./support/auto-read";
 import { ADMIN, BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
 import { contrastBetween } from "./support/contrast";
 import { apiContext, askOneByOne, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { turnScreenerOff } from "./support/screener";
 import { restoreModules, setModuleState } from "./support/modules";
 
 // The empty reading pane's command center (src/components/command-center/): a greeting with the date, the
@@ -394,6 +395,62 @@ test("Calendar and Money Watch add their cards, which leave when the module is o
 		await showsNeither();
 	} finally {
 		await restoreModules(owner, [member.id]);
+		await context.close();
+		await member.api.dispose();
+		await owner.dispose();
+	}
+});
+
+test("counts that cannot be fetched for another mailbox are not the previous mailbox's", async ({ browser }) => {
+	const owner = await apiContext(STORAGE_STATE);
+	const token = uniqueToken("cnt")
+		.replace(/[^a-z0-9]/gi, "")
+		.slice(-10)
+		.toLowerCase();
+	const member = await createSignedInAccount(owner, `cnt${token}`);
+	const { domains } = await okJson<{ domains: { id: string; hostname: string }[] }>(await owner.get("/api/domains"));
+	const domainId = domains.find((domain) => domain.hostname === DOMAIN)!.id;
+	const { id: otherId } = await okJson<{ id: string }>(
+		await owner.post("/api/mailboxes", { data: { domainId, localPart: `other${token}`, ownerUserId: member.id } }),
+	);
+	// The other mailbox keeps the Screener new mailboxes start with, so it has both tiles.
+	await deliverInbound(member.api, {
+		from: "counted@outside.test",
+		to: `cnt${token}@${DOMAIN}`,
+		subject: `Counted ${token}`,
+	});
+	const context = await browser.newContext({ storageState: await member.api.storageState(), baseURL: BASE_URL });
+	try {
+		const page = await context.newPage();
+		await suppressMailboxTour(page);
+		await openInbox(page);
+		const choose = async (localPart: string) => {
+			await page.getByRole("button", { name: /^Switch mailbox, current:/ }).click();
+			const switcher = page.getByRole("dialog", { name: "Switch mailbox" });
+			await switcher.getByRole("option", { name: new RegExp(`${localPart}@`) }).click();
+		};
+		await choose(`cnt${token}`);
+		const chip = pane(page).locator("[data-chip=unread]");
+		await expect(chip).toHaveText("1 unread in Inbox");
+		await expect(page).toHaveTitle("Inbox (1)");
+
+		let refused = 0;
+		await page.route("**/api/messages/counts?*", (route) => {
+			if (!route.request().url().includes(otherId)) return route.continue();
+			refused += 1;
+			return route.fulfill({ status: 503, body: "{}" });
+		});
+		await choose(`other${token}`);
+		// The first try and its three retries: after those the page gives up.
+		await expect.poll(() => refused, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
+		await page.waitForTimeout(1000);
+		await expect(chip).toBeHidden();
+		const held = pane(page).locator("[data-chip=screener]");
+		await expect(held).toHaveCount(1);
+		await expect(held).toBeHidden();
+		await expect(pane(page).getByText(/Select a message to read/)).toBeHidden();
+		await expect(page).toHaveTitle("Inbox");
+	} finally {
 		await context.close();
 		await member.api.dispose();
 		await owner.dispose();

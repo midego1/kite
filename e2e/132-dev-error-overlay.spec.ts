@@ -60,7 +60,8 @@ for (const [name, open] of Object.entries(PAGES)) {
 		});
 		await expect(overlay(page)).toBeVisible();
 		await expect(overlay(page)).toContainText("a real error");
-		if (page !== own) await page.close();
+		// The overlay goes with its page; the context opened for it stays behind unless it is closed too.
+		if (page !== own) await page.context().close();
 	});
 }
 

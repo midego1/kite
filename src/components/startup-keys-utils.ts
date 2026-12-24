@@ -22,7 +22,8 @@ export function isHeldKey(event: StartupKey, typing: boolean): boolean {
 
 /**
  * A field that takes text, where what is typed stays. A check box, a select list or a dropdown's trigger counts as
- * typing for page shortcuts (isTypingInInput), but under the screen a key only presses or changes it unseen.
+ * typing for page shortcuts (isTypingInInput) but is a control here: Enter and Space, which would press or open it
+ * unseen, are stopped. The browser keeps the other keys, so arrows still move a native select list or radio.
  */
 function takesText(target: EventTarget | null): boolean {
 	if (!isTypingInInput(target)) return false;

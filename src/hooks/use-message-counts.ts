@@ -20,7 +20,8 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
  * The counts of a mailbox scope. `breakdown` asks for that folder's numbers per mailbox as well (`mailboxes[].folders`,
  * read with `mailboxFolderCount`); every hook on the same scope shares one request, which carries what they all want.
  * `answered` says the counts are of this scope and breakdown: after a change of scope the previous answer stays on
- * screen until the next lands, and a refresh of the same scope keeps it true.
+ * screen until the next lands, and a refresh of the same scope keeps it true. `ownCounts` is empty until then, for a
+ * place that would show the previous mailbox's numbers as this one's.
  */
 export function useMessageCounts(mailboxId?: string | null, enabled = true, breakdown?: MessageFolder) {
 	const [counts, setCounts] = useState<MessageCounts>(emptyCounts);
@@ -109,5 +110,6 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 		};
 	}, [breakdown, enabled, key, mailboxId]);
 
-	return { counts, isLoading: enabled && isLoading, answered: answeredKey === key };
+	const answered = answeredKey === key;
+	return { counts, ownCounts: answered ? counts : emptyCounts, isLoading: enabled && isLoading, answered };
 }

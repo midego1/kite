@@ -1,9 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 import { createSignedInAccount, okJson } from "./support/auto-read";
 import { ADMIN, BASE_URL, DOMAIN, STORAGE_STATE } from "./support/constants";
 import { contrastBetween } from "./support/contrast";
 import { apiContext, askOneByOne, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
-import { turnScreenerOff } from "./support/screener";
 import { restoreModules, setModuleState } from "./support/modules";
 
 // The empty reading pane's command center (src/components/command-center/): a greeting with the date, the
@@ -401,7 +400,11 @@ test("Calendar and Money Watch add their cards, which leave when the module is o
 	}
 });
 
-test("counts that cannot be fetched for another mailbox are not the previous mailbox's", async ({ browser }) => {
+/**
+ * A new member with two mailboxes, one unread email in the first and none in the other, on the first one's Inbox.
+ * `refuseOther` makes every counts request for the other mailbox fail from then on.
+ */
+async function twoMailboxes(browser: Browser, viewport?: { width: number; height: number }) {
 	const owner = await apiContext(STORAGE_STATE);
 	const token = uniqueToken("cnt")
 		.replace(/[^a-z0-9]/gi, "")
@@ -419,40 +422,113 @@ test("counts that cannot be fetched for another mailbox are not the previous mai
 		to: `cnt${token}@${DOMAIN}`,
 		subject: `Counted ${token}`,
 	});
-	const context = await browser.newContext({ storageState: await member.api.storageState(), baseURL: BASE_URL });
+	const context = await browser.newContext({
+		storageState: await member.api.storageState(),
+		baseURL: BASE_URL,
+		viewport,
+	});
+	const page = await context.newPage();
+	await suppressMailboxTour(page);
+	const choose = async (localPart: string) => {
+		await page.getByRole("button", { name: /^Switch mailbox, current:/ }).click();
+		const switcher = page.getByRole("dialog", { name: "Switch mailbox" });
+		await switcher.getByRole("option", { name: new RegExp(`${localPart}@`) }).click();
+	};
+	return {
+		page,
+		chooseFirst: () => choose(`cnt${token}`),
+		chooseOther: () => choose(`other${token}`),
+		async refuseOther() {
+			const refused = { count: 0 };
+			await page.route("**/api/messages/counts?*", (route) => {
+				if (!route.request().url().includes(otherId)) return route.continue();
+				refused.count += 1;
+				return route.fulfill({ status: 503, body: "{}" });
+			});
+			return refused;
+		},
+		async close() {
+			await context.close();
+			await member.api.dispose();
+			await owner.dispose();
+		},
+	};
+}
+
+/** The first try and its three retries: after those the page gives up. */
+async function givenUp(page: Page, refused: { count: number }) {
+	await expect.poll(() => refused.count, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
+	await page.waitForTimeout(1000);
+}
+
+test("a refresh of the counts keeps the tiles; another mailbox's that fail show nothing of the one before", async ({
+	browser,
+}) => {
+	const account = await twoMailboxes(browser);
+	const { page } = account;
 	try {
-		const page = await context.newPage();
-		await suppressMailboxTour(page);
 		await openInbox(page);
-		const choose = async (localPart: string) => {
-			await page.getByRole("button", { name: /^Switch mailbox, current:/ }).click();
-			const switcher = page.getByRole("dialog", { name: "Switch mailbox" });
-			await switcher.getByRole("option", { name: new RegExp(`${localPart}@`) }).click();
-		};
-		await choose(`cnt${token}`);
+		await account.chooseFirst();
 		const chip = pane(page).locator("[data-chip=unread]");
+		const inboxLink = page
+			.locator("aside")
+			.first()
+			.getByRole("link", { name: /^Inbox\b/ });
 		await expect(chip).toHaveText("1 unread in Inbox");
+		await expect(inboxLink).toHaveText(/^Inbox\s*1$/);
 		await expect(page).toHaveTitle("Inbox (1)");
 
-		let refused = 0;
-		await page.route("**/api/messages/counts?*", (route) => {
-			if (!route.request().url().includes(otherId)) return route.continue();
-			refused += 1;
-			return route.fulfill({ status: 503, body: "{}" });
+		// The same mailbox asked again: its tiles and line stay while the answer is out.
+		let held = 0;
+		let release!: () => void;
+		const answered = new Promise<void>((resolve) => (release = resolve));
+		await page.route("**/api/messages/counts?*", async (route) => {
+			held += 1;
+			await answered;
+			await route.continue();
 		});
-		await choose(`other${token}`);
-		// The first try and its three retries: after those the page gives up.
-		await expect.poll(() => refused, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
-		await page.waitForTimeout(1000);
+		await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+		await expect.poll(() => held).toBeGreaterThan(0);
+		await expect(chip).toBeVisible();
+		await expect(pane(page).getByText(/Select a message to read/)).toBeVisible();
+		release();
+		await page.unrouteAll({ behavior: "wait" });
+
+		const refused = await account.refuseOther();
+		await account.chooseOther();
+		await givenUp(page, refused);
 		await expect(chip).toBeHidden();
-		const held = pane(page).locator("[data-chip=screener]");
-		await expect(held).toHaveCount(1);
-		await expect(held).toBeHidden();
+		const screener = pane(page).locator("[data-chip=screener]");
+		await expect(screener).toHaveCount(1);
+		await expect(screener).toBeHidden();
 		await expect(pane(page).getByText(/Select a message to read/)).toBeHidden();
+		await expect(inboxLink).toHaveText("Inbox");
 		await expect(page).toHaveTitle("Inbox");
 	} finally {
-		await context.close();
-		await member.api.dispose();
-		await owner.dispose();
+		await account.close();
+	}
+});
+
+test("on a phone the Mail tab does not keep the count of the mailbox before", async ({ browser }) => {
+	const account = await twoMailboxes(browser, { width: 390, height: 844 });
+	const { page } = account;
+	try {
+		await page.goto("/inbox");
+		const bar = page.getByRole("navigation", { name: "Primary" });
+		const mail = bar.getByRole("link", { name: /^Mail/ });
+		const openMenu = () => bar.getByRole("button", { name: "More navigation" }).click();
+		await openMenu();
+		await account.chooseFirst();
+		await page.keyboard.press("Escape");
+		await expect(mail).toHaveAccessibleName(/1 unread/);
+
+		const refused = await account.refuseOther();
+		await openMenu();
+		await account.chooseOther();
+		await page.keyboard.press("Escape");
+		await givenUp(page, refused);
+		await expect(mail).toHaveAccessibleName("Mail");
+	} finally {
+		await account.close();
 	}
 });

@@ -21,7 +21,7 @@ import { folderTitle, ownFolderCount } from "@/components/messages/utils";
 export function useCommandCenterData(config: MessageFolderConfig) {
 	const user = useCurrentUser();
 	const { selectedMailbox, mailboxScope, isLoading: mailboxesLoading } = useSelectedMailbox();
-	const { counts, isLoading: countsLoading, answered } = useMessageCounts(mailboxScope, !mailboxesLoading);
+	const { counts, answered } = useMessageCounts(mailboxScope, !mailboxesLoading);
 	const folderCount = ownFolderCount(counts, config, answered);
 
 	const connected = useQuery({
@@ -48,8 +48,11 @@ export function useCommandCenterData(config: MessageFolderConfig) {
 	return {
 		user,
 		chips,
-		/** No count to show yet: the tile and the line keep their room without claiming zero. */
-		countsLoading: countsLoading || mailboxesLoading || !answered,
+		/**
+		 * No count of this mailbox to show yet: the tiles and the line keep their room without claiming zero. A refresh
+		 * of the same mailbox leaves them in place.
+		 */
+		countsLoading: !answered,
 		unread: chips.unread,
 		accounts,
 		/** The mailbox selected, null for all mailboxes; the module cards get it. */

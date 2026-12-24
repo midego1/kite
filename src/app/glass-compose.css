@@ -254,7 +254,7 @@
 
 /* The fill under the pointer of the X in "Kite was updated". In light the classic one is near white, and so is the X on
    this dark surface; the dark theme's own fill already goes with it. */
-:root:not(.dark)[data-design="glass"] .kite-toast {
+:root[data-design="glass"]:not(.dark) .kite-toast {
 	--color-neutral-100: rgb(255 255 255 / 0.16);
 }
 

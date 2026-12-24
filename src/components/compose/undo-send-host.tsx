@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useCompose } from "./compose-context";
+import { COMPOSE_TOAST_MS, ComposeToast, type ComposeToastState } from "./compose-toast";
 import { UndoSendBar } from "./undo-send-bar";
 import {
 	endHeldSend,
+	endUndoWindow,
 	failHeldSend,
 	heldSends,
 	noHeldSends,
@@ -23,13 +25,30 @@ export function UndoSendHost() {
 	// After every render, because the opener acts on the composer as it was when it was made.
 	useEffect(() => openUndoneWith(openDraftComposer));
 
-	return held.map((item) => (
-		<UndoSendBar
-			key={item.messageId}
-			pending={item}
-			onUndo={() => void undoHeldSend(item.messageId)}
-			onFailed={(error) => failHeldSend(item.messageId, error)}
-			onExpire={(toast) => endHeldSend(item.messageId, toast)}
-		/>
-	));
+	// The last word on a docked reply that closed when its countdown ended.
+	const [said, setSaid] = useState<ComposeToastState>(null);
+	useEffect(() => {
+		if (!said) return;
+		const timer = setTimeout(() => setSaid(null), COMPOSE_TOAST_MS);
+		return () => clearTimeout(timer);
+	}, [said]);
+
+	return (
+		<>
+			{held.map((item) => (
+				<UndoSendBar
+					key={item.messageId}
+					pending={item}
+					onUndo={() => void undoHeldSend(item.messageId)}
+					onFailed={(error) => failHeldSend(item.messageId, error)}
+					onEnded={() => endUndoWindow(item.messageId)}
+					onExpire={(toast) => {
+						if (item.inline) setSaid(toast);
+						endHeldSend(item.messageId, item.inline ? null : toast);
+					}}
+				/>
+			))}
+			<ComposeToast toast={said} />
+		</>
+	);
 }

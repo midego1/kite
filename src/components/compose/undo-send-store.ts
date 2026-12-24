@@ -14,11 +14,9 @@ import type { DockedSend, HeldSend, PendingUndoSend } from "./undo-send-types";
 const NONE: HeldSend[] = [];
 let held = NONE;
 const listeners = new Set<() => void>();
-/** While an Undo is offered, a switch of account in another tab does not reload this one. */
-let endWork: (() => void) | null = null;
-/** The Undo under way per message: one at a time, so a double click cannot ask twice. */
-const undoing = new Map<string, HeldSend>();
-/** What a bar said whose time ran out while its Undo was under way: the answer to that Undo decides instead. */
+/** While something here can still change, a switch of account in another tab does not reload this one. */
+let work: { goesOut: boolean; end: () => void } | null = null;
+/** What a bar said (Send now) while its Undo was under way: the answer to that Undo decides instead. */
 const overdue = new Map<string, ComposeToastState>();
 /** Opens a draft as the page is when it is called: never the opener of a page or composer that is gone by then. */
 let openDraft: ((draftId: string) => void) | null = null;
@@ -31,19 +29,24 @@ export function openUndoneWith(open: (draftId: string) => void) {
 	};
 }
 
-/** A message whose time ran out is no work to stay for: the tab waits for its Undo only as for any other write. */
-function noteWork() {
-	if (held.some((item) => !overdue.has(item.messageId))) endWork ??= beginUnfinishedWork(true);
-	else {
-		endWork?.();
-		endWork = null;
-	}
-}
-
 function setHeld(next: HeldSend[]) {
 	held = next;
-	noteWork();
+	// Only a message that still counts down goes out by itself. After that its Undo or its failure is unfinished, and
+	// a message whose outcome is merely awaited is not.
+	const goesOut = next.some((item) => !item.ended && item.failed === undefined);
+	const unfinished = goesOut || next.some((item) => item.undoing || item.failed !== undefined);
+	if (work?.goesOut !== (unfinished ? goesOut : undefined)) {
+		const before = work;
+		work = unfinished ? { goesOut, end: beginUnfinishedWork(goesOut) } : null;
+		before?.end();
+	}
 	for (const listener of listeners) listener();
+}
+
+const find = (messageId: string) => held.find((item) => item.messageId === messageId);
+
+function change(messageId: string, changes: Partial<HeldSend>) {
+	setHeld(held.map((item) => (item.messageId === messageId ? { ...item, ...changes } : item)));
 }
 
 export function subscribeToHeldSends(listener: () => void) {
@@ -70,7 +73,24 @@ export function offerUndoSend(message: PendingUndoSend, sender: string | null, d
 
 /** The provider refused the message (Send now): its bar says so until it is edited or dismissed. */
 export function failHeldSend(messageId: string, error: string) {
-	setHeld(held.map((item) => (item.messageId === messageId ? { ...item, failed: error } : item)));
+	change(messageId, { failed: error });
+}
+
+/**
+ * The countdown is over. A docked reply is done then: what became of its message is found out without it, unless an
+ * Undo is still on its way, which would bring the reply back.
+ */
+export function endUndoWindow(messageId: string) {
+	if (!find(messageId)?.ended) change(messageId, { ended: true });
+	release(messageId);
+}
+
+function release(messageId: string) {
+	const item = find(messageId);
+	if (!item?.ended || item.undoing || !item.docked) return;
+	const { docked } = item;
+	change(messageId, { docked: undefined, inline: docked.mounted && docked.inline });
+	if (docked.mounted) docked.over(null);
 }
 
 function say(message: ComposeToastState) {
@@ -78,7 +98,7 @@ function say(message: ComposeToastState) {
 }
 
 function finish(messageId: string, message: ComposeToastState) {
-	const item = held.find((candidate) => candidate.messageId === messageId);
+	const item = find(messageId);
 	if (!item) return;
 	setHeld(held.filter((candidate) => candidate !== item));
 	if (item.docked?.mounted) item.docked.over(message);
@@ -87,9 +107,8 @@ function finish(messageId: string, message: ComposeToastState) {
 
 /** The message went out, is gone or was dismissed: its bar leaves for good, and `message` is said once. */
 export function endHeldSend(messageId: string, message: ComposeToastState) {
-	if (!undoing.has(messageId)) return finish(messageId, message);
-	overdue.set(messageId, message);
-	noteWork();
+	if (find(messageId)?.undoing) overdue.set(messageId, message);
+	else finish(messageId, message);
 }
 
 /**
@@ -98,20 +117,28 @@ export function endHeldSend(messageId: string, message: ComposeToastState) {
  * message is a draft again, gone or already out removes it.
  */
 export async function undoHeldSend(messageId: string) {
-	const item = held.find((candidate) => candidate.messageId === messageId);
-	if (!item || undoing.has(messageId)) return;
-	undoing.set(messageId, item);
+	const item = find(messageId);
+	// One request at a time, so a double click cannot ask twice.
+	if (!item || item.undoing) return;
+	change(messageId, { undoing: true });
 	const outcome = await requestUndoSend(item);
-	// The tab itself took another account meanwhile, which cannot open this draft.
-	if (undoing.get(messageId) !== item) return;
-	undoing.delete(messageId);
 	const late = overdue.get(messageId);
 	overdue.delete(messageId);
+	// The tab itself took another account meanwhile, which cannot open this draft; back in the first one the page has
+	// started over, and the draft is in Drafts.
+	if (!find(messageId)) return;
+	if ("sent" in outcome) {
+		finish(messageId, { type: "success", message: t("Message sent") });
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
+		return;
+	}
 	if (!("draftId" in outcome)) {
 		const problem = outcome.error ? { type: "error" as const, message: outcome.error } : null;
 		if (outcome.gone) return finish(messageId, problem ?? late ?? null);
 		say(problem);
+		change(messageId, { undoing: false });
 		if (late !== undefined) finish(messageId, late);
+		else release(messageId);
 		return;
 	}
 	setHeld(held.filter((candidate) => candidate.messageId !== messageId));
@@ -124,10 +151,6 @@ export async function undoHeldSend(messageId: string) {
 // Another account in this tab can neither undo nor hurry these messages, and must not read their subjects.
 if (typeof window !== "undefined") {
 	window.addEventListener?.(AUTH_SESSION_CHANGED_EVENT, () => {
-		// An Undo under way is never answered then (authFetch). Kept, it would refuse the Undo of the same message sent again
-		// once the first account is back.
-		undoing.clear();
-		overdue.clear();
 		for (const item of held) finish(item.messageId, null);
 	});
 }

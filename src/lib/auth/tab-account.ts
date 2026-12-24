@@ -26,7 +26,7 @@ const RELOADS_KEY = "kite-account-reloads";
 const RECHECK_MS = 500;
 /** A write still on its way for the old account gets this long before the page goes. */
 const WRITES_WAIT_MS = 15_000;
-/** A page still here this long after it was told to load again was kept: the person answered "Leave site?" with no. */
+/** A page still here this long after it was told to load again offers its way out: it was kept, stopped, or loads slowly. */
 const LEAVE_WAIT_MS = 5_000;
 
 let tabUser: string | null = null;
@@ -42,8 +42,10 @@ let timer: ReturnType<typeof setInterval> | null = null;
 /** The address the tab gave up for another account. */
 let leftPath: string | null = null;
 let leaveTimer: ReturnType<typeof setTimeout> | null = null;
-/** The page would not go when it was told to, so something in it is unfinished and only the person can give it up. */
+/** The page asked "Leave site?" and is still here, so something in it is unfinished and only the person can give it up. */
 let stayed = false;
+/** Something in the page asked the browser to put that question. */
+let asked = false;
 let writesInFlight = 0;
 /** Uploads, waiting saves and offered Undos; true for a message that still goes out by itself. */
 const work = new Map<symbol, boolean>();
@@ -209,15 +211,21 @@ export function loadSignedInAccount(): void {
 	leaveTimer = setTimeout(() => {
 		leaveTimer = null;
 		if (state() !== "leaving") return;
+		if (!asked) return setState("slow");
 		stayed = true;
 		setState("held");
 		checkTabAccount();
 	}, LEAVE_WAIT_MS);
+	window.addEventListener("beforeunload", noteQuestion);
 	const { pathname, search } = window.location;
 	// Signed out: the same address, whose guard goes to sign-in. Another account cannot open this one's messages.
 	const target = sessionKey() ? landingPathForOtherAccount(pathname) : pathname + search;
 	if (target === pathname + search) window.location.reload();
 	else window.location.replace(target);
+}
+
+function noteQuestion(event: Event): void {
+	asked = event.defaultPrevented;
 }
 
 /** Saves that wait a moment before they go out, such as the last words typed in a message; each says whether it is safe. */
@@ -278,6 +286,8 @@ export function hasLeftAccount(account: string | null): boolean {
 function forgetLeaving(): void {
 	if (leaveTimer !== null) clearTimeout(leaveTimer);
 	leaveTimer = null;
+	asked = false;
+	window.removeEventListener?.("beforeunload", noteQuestion);
 	stayed = false;
 }
 
@@ -310,7 +320,7 @@ export function checkTabAccount(): void {
 		for (const resume of waiting) resume();
 		return;
 	}
-	if (state() === "leaving") return;
+	if (state() === "leaving" || state() === "slow") return;
 	if (state() === "same") movedAt = Date.now();
 	timer ??= setInterval(checkTabAccount, RECHECK_MS);
 	if (hasUnfinishedWork()) return setState("held");
@@ -378,7 +388,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 		// Left for the other account and brought back as it was: it decides again.
 		if (event.persisted) {
 			forgetLeaving();
-			if (state() === "leaving") setState("same");
+			if (state() === "leaving" || state() === "slow") setState("same");
 		}
 		checkTabAccount();
 	});

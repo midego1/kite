@@ -36,7 +36,11 @@ globalThis.window = {
 		assign: (url) => went.push(`assign ${url}`),
 	},
 	addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
-	removeEventListener: () => {},
+	removeEventListener: (type, listener) =>
+		listeners.set(
+			type,
+			(listeners.get(type) ?? []).filter((known) => known !== listener),
+		),
 	dispatchEvent: (event) => {
 		dispatched.push(event);
 		for (const listener of listeners.get(event.type) ?? []) listener(event);
@@ -55,7 +59,7 @@ const kite = await bundleModules("kite-tab-account-", [
 	["fetchAuthMe", "src/lib/auth/me-client.ts"],
 	["logoutClientSession", "src/lib/auth/logout.ts"],
 	["applyMigrations", "src/components/migration-apply.ts"],
-	["requestUndoSend", "src/components/compose/undo-send-client.ts"],
+	["requestUndoSend, settledSendStatus", "src/components/compose/undo-send-client.ts"],
 	["requestSendNow", "src/components/compose/send-now-client.ts"],
 	["flushLayoutSave, queueLayoutSave, startLayoutSync, stopLayoutSync", "src/components/layout-preferences-client.ts"],
 	[
@@ -479,15 +483,130 @@ test("an Undo that waits past the message's time ends without a word, and a real
 	otherTabSets("a");
 	end();
 	const answer = globalThis.fetch;
-	for (const [status, gone] of [
-		[409, true],
-		[404, true],
-		[503, false],
+	for (const [status, has, outcome] of [
+		[409, "trash", { error: "No", gone: true }],
+		[404, "trash", { error: "No", gone: true }],
+		[503, "trash", { error: "No", gone: false }],
+		// What became of it is not known, so the bar goes on asking.
+		[404, null, { error: "Could not undo send", gone: false }],
 	]) {
-		globalThis.fetch = async () => Response.json({ error: "No" }, { status });
-		assert.deepEqual(await kite.requestUndoSend(heldFor(5_000)), { error: "No", gone });
+		globalThis.fetch = async (input) =>
+			input === "/api/send/undo"
+				? Response.json({ error: "No" }, { status })
+				: Response.json({ status: has }, { status: has ? 200 : 500 });
+		assert.deepEqual(await kite.requestUndoSend(heldFor(5_000)), outcome);
 	}
 	globalThis.fetch = answer;
+});
+
+/** The server answers an Undo with `undo` and has the message as `status`; both may throw for a lost connection. */
+async function withMail(undo, status, run) {
+	const answer = globalThis.fetch;
+	const asked = [];
+	globalThis.fetch = async (input, init) => {
+		asked.push(String(input));
+		if (input === "/api/send/undo") return undo(init);
+		if (input === "/api/messages/msg_1/status") return status();
+		return answer(input, init);
+	};
+	try {
+		await run(asked);
+	} finally {
+		globalThis.fetch = answer;
+	}
+}
+const lost = () => Promise.reject(new TypeError("Failed to fetch"));
+const has = (status) => () => Response.json({ status });
+
+test("an Undo whose answer was lost asks what became of the message", async () => {
+	const notUndone = { error: "Could not undo send", gone: false };
+	const refused = () => Response.json({ error: "Message not found" }, { status: 404 });
+	const tooLate = () => Response.json({ error: "Already sent" }, { status: 409 });
+	for (const [undo, status, outcome] of [
+		[lost, has("draft"), { draftId: "msg_1" }],
+		[lost, has("queued"), notUndone],
+		[lost, lost, notUndone],
+		// Pressed again after an answer that was lost: the first one took it back.
+		[refused, has("draft"), { draftId: "msg_1" }],
+		// On its way out, which can still fail.
+		[tooLate, has("queued"), notUndone],
+		[tooLate, has("sent"), { sent: true }],
+		[refused, has("sent"), { sent: true }],
+		[lost, has("sent"), { sent: true }],
+	])
+		await withMail(undo, status, async () => {
+			const answer = kite.requestUndoSend(heldFor(5_000));
+			assert.deepEqual(await answer, outcome);
+		});
+});
+
+test("an Undo without an answer gives up after a while, and then finds out what is true", async (t) => {
+	const limits = [];
+	const stops = [];
+	t.mock.method(AbortSignal, "timeout", (ms) => {
+		const stop = new AbortController();
+		limits.push(ms);
+		stops.push(() => stop.abort(new DOMException("Too late", "TimeoutError")));
+		return stop.signal;
+	});
+	const never = (init) =>
+		new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+	for (const [status, outcome] of [
+		["draft", { draftId: "msg_1" }],
+		["sent", { sent: true }],
+		["queued", { error: "Could not undo send", gone: false }],
+	])
+		await withMail(never, has(status), async (asked) => {
+			const answer = kite.requestUndoSend(heldFor(5_000));
+			await new Promise((resolve) => setImmediate(resolve));
+			// The first limit is how long the message is held; the second is the request's own.
+			assert.equal(limits.at(-1), 10_000);
+			stops.at(-1)();
+			assert.deepEqual(await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 500))]), outcome);
+			// Asked to take it back once: only the person asks again.
+			assert.deepEqual(asked, ["/api/send/undo", "/api/messages/msg_1/status"]);
+		});
+});
+
+test("what became of a message is only said once the server has it as sent, taken back or failed", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { signal } = new AbortController();
+	const follow = async (answers) => {
+		let result = "waits";
+		const waiting = [...answers];
+		let asked = 0;
+		await withMail(
+			lost,
+			() => {
+				asked += 1;
+				return (waiting.length > 1 ? waiting.shift() : waiting[0])();
+			},
+			async () => {
+				void kite.settledSendStatus("msg_1", signal).then((status) => (result = status));
+				for (let round = 0; round < 12 && result === "waits"; round++) {
+					t.mock.timers.tick(10_000);
+					await new Promise((resolve) => setImmediate(resolve));
+				}
+			},
+		);
+		return [result, asked];
+	};
+	assert.deepEqual(await follow([has("queued"), lost, has("sent")]), ["sent", 3]);
+	assert.deepEqual(await follow([has("draft")]), ["draft", 1]);
+	// Still not known after a while: nothing is claimed, and nothing more is asked.
+	const refused = () => Response.json({ error: "Broken" }, { status: 500 });
+	assert.deepEqual(await follow([has("queued")]), [null, 8]);
+	assert.deepEqual(await follow([lost]), [null, 8]);
+	assert.deepEqual(await follow([refused]), [null, 8]);
+	// Offline is another matter: asked on until the connection is back.
+	const online = Object.getOwnPropertyDescriptor(navigator, "onLine");
+	Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+	try {
+		assert.deepEqual(await follow([lost]), ["waits", 12]);
+	} finally {
+		if (online) Object.defineProperty(navigator, "onLine", online);
+		else delete navigator.onLine;
+	}
 });
 
 test("a field whose text was saved is no unfinished work; one changed since is", async () => {
@@ -588,7 +707,9 @@ test("signing in again forgets an earlier sign-out", async () => {
 test("a page the person chose not to leave offers its way out again, and goes only when asked to", (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
 	// beforeEach settled the tab with the real clock; "Leave site?" answered with no is a reload that does nothing.
+	const askToLeave = () => window.dispatchEvent({ type: "beforeunload", defaultPrevented: true });
 	otherTabSets("b");
+	askToLeave();
 	assert.equal(kite.tabAccountState(), "leaving");
 	t.mock.timers.tick(4_000);
 	assert.equal(kite.tabAccountState(), "leaving");
@@ -599,6 +720,7 @@ test("a page the person chose not to leave offers its way out again, and goes on
 	assert.deepEqual(went, ["/inbox"]);
 	kite.loadSignedInAccount();
 	assert.deepEqual(went, ["/inbox", "/inbox"]);
+	askToLeave();
 	assert.equal(kite.tabAccountState(), "leaving");
 	t.mock.timers.tick(6_000);
 	assert.equal(kite.tabAccountState(), "held");
@@ -609,6 +731,20 @@ test("a page the person chose not to leave offers its way out again, and goes on
 	otherTabSets("b");
 	assert.equal(went.length, 3);
 	otherTabSets("a");
+});
+
+test("a reload that is only slow offers a way out and claims nothing unfinished", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+	otherTabSets("b");
+	window.dispatchEvent({ type: "beforeunload", defaultPrevented: false });
+	t.mock.timers.tick(6_000);
+	assert.equal(kite.tabAccountState(), "slow");
+	// The page is still on its way: nothing loads it a second time.
+	t.mock.timers.tick(20_000);
+	kite.checkTabAccount();
+	assert.deepEqual(went, ["/inbox"]);
+	otherTabSets("a");
+	assert.equal(kite.tabAccountState(), "same");
 });
 
 test("a database update that runs keeps the tab, which goes once it is done", async () => {

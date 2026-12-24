@@ -118,6 +118,19 @@ async function heldUnderCover(page: Page) {
 	await expect(notice(page)).toContainText("still goes out unless you go back");
 }
 
+/** Every text the notice ever shows, also one that was up for a moment. */
+async function recordCover(page: Page) {
+	const said: string[] = [];
+	await page.exposeFunction("noteCover", (text: string) => void said.push(text));
+	await page.evaluate(() =>
+		new MutationObserver(() => {
+			const cover = document.querySelector('[role="alertdialog"]');
+			if (cover) (window as unknown as { noteCover: (text: string) => void }).noteCover(cover.textContent ?? "");
+		}).observe(document.body, { childList: true, subtree: true, characterData: true }),
+	);
+	return said;
+}
+
 /** Nothing of the page can be seen, clicked or reached with the keyboard; the notice's buttons can. */
 async function isCovered(page: Page) {
 	const seen = await page.evaluate(() => {
@@ -315,6 +328,65 @@ test("a held message goes out when its time is up, and the tab then follows the 
 	}
 });
 
+/** What became of a message is never known, and an Undo is answered only once `answer` is called. */
+async function withoutAnswers(page: Page) {
+	await page.route(/\/api\/messages\/msg_[^/]+\/status$/, () => new Promise(() => {}));
+	const undo = { answer: () => {} };
+	await page.route("**/api/send/undo", async (route) => {
+		const response = await route.fetch();
+		await new Promise<void>((resolve) => (undo.answer = resolve));
+		await route.fulfill({ response });
+	});
+	return undo;
+}
+const mailChanged = (page: Page) => page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+
+test("after the countdown the notice claims nothing about the message", async ({ page, context }) => {
+	await setSendingSettings(first.api!, { undoSeconds: 5 });
+	try {
+		await signInFirst(page);
+		await withoutAnswers(page);
+		const said = await recordCover(page);
+		await openDraft(page, `Counted down ${token}`);
+		await sendDraft(page);
+		await expect(undoBar(page)).toBeVisible();
+		await expect(undoBar(page)).toHaveCount(0, { timeout: 10_000 });
+		await halfFinishedSwitch(context);
+		await mailChanged(page);
+		await expect(page.getByRole("button", { name: "Open account menu" })).toContainText(second.username, {
+			timeout: 30_000,
+		});
+		expect(said.join()).not.toMatch(/unfinished|still goes out/);
+	} finally {
+		await setSendingSettings(first.api!, { undoSeconds: 30 });
+	}
+});
+
+test("an Undo still on its way after the countdown keeps the tab, without saying that the message goes out", async ({
+	page,
+	context,
+}) => {
+	await setSendingSettings(first.api!, { undoSeconds: 5 });
+	try {
+		await signInFirst(page);
+		const undo = await withoutAnswers(page);
+		await openDraft(page, `Under way ${token}`);
+		await sendDraft(page);
+		await undoBar(page).getByRole("button", { name: "Undo" }).click();
+		await expect(page.getByText("Undoing…")).toBeVisible({ timeout: 10_000 });
+		await halfFinishedSwitch(context);
+		await mailChanged(page);
+		await expect(notice(page)).toContainText("something unfinished");
+		await expect(notice(page)).not.toContainText("still goes out");
+		await goBack(page);
+		await expect(notice(page)).toHaveCount(0);
+		undo.answer();
+		await expect(page.getByText("Sending undone")).toBeVisible();
+	} finally {
+		await setSendingSettings(first.api!, { undoSeconds: 30 });
+	}
+});
+
 test("the save that finds the session ended is done after signing in again, without typing again", async ({
 	page,
 	context,
@@ -498,4 +570,29 @@ test("a page the person chose not to leave offers the notice's buttons again", a
 	expect(asked).toEqual(["beforeunload"]);
 	page.removeAllListeners("dialog");
 	page.on("dialog", (dialog) => void dialog.accept());
+});
+
+test("an idle tab whose reload is slow never says that something is unfinished", async ({ page, context }) => {
+	await signInFirst(page);
+	const said = await recordCover(page);
+	let load: () => void = () => {};
+	const held = new Promise<void>((resolve) => (load = resolve));
+	await page.route(
+		() => true,
+		async (route) => {
+			if (route.request().isNavigationRequest()) await held;
+			await route.fallback();
+		},
+	);
+	await halfFinishedSwitch(context);
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent("kite:messages-changed")));
+	await expect.poll(() => said.join()).toContain("One moment…");
+	// After five seconds the way out is offered, for a page that was stopped, without a word about unfinished work.
+	await expect.poll(() => said.join()).toContain("Go back to");
+	expect(said.join()).not.toContain("unfinished");
+	load();
+	await expect(page.getByRole("button", { name: "Open account menu" })).toContainText(second.username, {
+		timeout: 30_000,
+	});
+	expect(said.join()).not.toContain("unfinished");
 });

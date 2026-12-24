@@ -330,9 +330,28 @@ async function sendAsOld(page: Page, subject: string) {
 	await expect(undoBar(page)).toContainText(subject);
 }
 
+/** What the page asks about a sent message, as `into`: nothing of `from`'s may be asked with its name. */
+function askedAsNew(page: Page) {
+	const asked: string[] = [];
+	page.on("request", (request) => {
+		const { pathname } = new URL(request.url());
+		if (!/^\/api\/(send\b|messages\/[^/]+\/(status|send-now)$)/.test(pathname)) return;
+		if (request.headers()["x-kite-expected-user"] !== from.account.id) asked.push(pathname);
+	});
+	return asked;
+}
+
+async function nothingOfMessage(page: Page, subject: string) {
+	await expect(page.locator("[data-compose-sheet]")).toHaveCount(0);
+	await expect(page.locator(".kite-toast")).toHaveCount(0);
+	expect(await undoBar(page).count()).toBe(0);
+	expect(await page.locator("body").innerHTML()).not.toContain(subject);
+}
+
 test("a held message goes out for the old account, and the new one sees nothing of it", async ({ page }) => {
 	await setSendingSettings(from.account.api, { previewEnabled: false, undoSeconds: 10 });
 	const subject = `Goes out ${uniqueToken("held")}`;
+	const asked = askedAsNew(page);
 	await openBoth(page);
 	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
 	await sendAsOld(page, subject);
@@ -341,59 +360,42 @@ test("a held message goes out for the old account, and the new one sees nothing 
 	await expect(undoBar(page)).toHaveCount(0, { timeout: 3_000 });
 	await showsOnlyNewAccount(page);
 	await waitForMessage(from.account.api, subject, { status: "sent" });
-	await expect(page.getByText("Message sent")).toHaveCount(0);
-	expect(await page.locator("body").innerHTML()).not.toContain(subject);
+	// The bar would ask what became of the message about now.
+	await page.waitForTimeout(3_000);
+	await nothingOfMessage(page, subject);
+	expect(asked).toEqual([]);
 });
 
-test("an Undo under way at the switch shows the new account nothing, and works again on the way back", async ({
-	page,
-}) => {
+test("an Undo without an answer at the switch asks and opens nothing as the new account", async ({ page }) => {
 	await setSendingSettings(from.account.api, { previewEnabled: false, undoSeconds: 30 });
 	const subject = `Taken back ${uniqueToken("undo")}`;
+	const asked = askedAsNew(page);
 	await openBoth(page);
 	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
 	await sendAsOld(page, subject);
-	let release = () => {};
-	const held = new Promise<void>((resolve) => (release = resolve));
 	let undone = false;
-	let late = false;
 	await page.route("**/api/send/undo", async (route) => {
-		const response = await route.fetch();
-		expect(response.ok()).toBe(true);
+		// The server takes the message back; its answer never comes.
+		expect((await route.fetch()).ok()).toBe(true);
 		undone = true;
-		await held;
-		await route.fulfill({ response }).catch(() => {});
-		late = true;
 	});
 	await undoBar(page).getByRole("button", { name: "Undo" }).click();
 	await expect.poll(() => undone).toBe(true);
 	await chooseOther(page);
 	await showsOnlyNewAccount(page);
-	release();
-	await expect.poll(() => late).toBe(true);
-	await page.waitForTimeout(1_000);
-	await expect(page.locator("[data-compose-sheet]")).toHaveCount(0);
-	await expect(page.locator(".kite-toast")).toHaveCount(0);
-	await expect(undoBar(page)).toHaveCount(0);
-	expect(await page.locator("body").innerHTML()).not.toContain(subject);
-	await page.unroute("**/api/send/undo");
+	// Longer than the ten seconds after which an Undo is given up and the message's status is asked for.
+	await page.waitForTimeout(12_000);
+	await nothingOfMessage(page, subject);
+	expect(asked).toEqual([]);
 
-	// The first account finds its message as a draft; sent again it is the same message, and its Undo is a new one.
+	// The first account finds its message as a draft.
 	await chooseOther(page, from.account.address);
 	await expect(row(page, from.subject)).toBeVisible({ timeout: 30_000 });
 	await page
 		.getByRole("link", { name: /^Drafts/ })
 		.first()
 		.click();
-	await row(page, subject).click();
-	const composer = page.locator("[data-compose-sheet]");
-	await expect(composer.getByPlaceholder("Subject")).toHaveValue(subject);
-	await composer.getByRole("button", { name: "Send", exact: true }).click();
-	await expect(undoBar(page)).toContainText(subject);
-	await undoBar(page).getByRole("button", { name: "Undo" }).click();
-	await expect(page.getByText("Sending undone")).toBeVisible();
-	await expect(composer.getByPlaceholder("Subject")).toHaveValue(subject);
-	await expect(undoBar(page)).toHaveCount(0);
+	await expect(row(page, subject)).toBeVisible();
 });
 
 for (const { name, path, of } of [

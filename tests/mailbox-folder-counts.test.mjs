@@ -399,3 +399,54 @@ test("the breakdown adds no query: the mail is still grouped straight off messag
 		assert.ok(!/TEMP B-TREE FOR GROUP BY/.test(steps), `grouped off the index, no sort: ${steps}`);
 	}
 });
+
+test("a scope takes only its own mailboxes' part of a change", () => {
+	const delta = {
+		inboxUnreadDelta: -3,
+		mailboxInboxUnreadDeltas: { a: -1, b: -2 },
+		elsewhere: { mailboxId: "b", folders: ["starred"], inInbox: true, unreadDelta: -1 },
+	};
+	assert.equal(m.countsDeltaInScope(delta, null), delta);
+	assert.deepEqual(m.countsDeltaInScope(delta, "a"), {
+		inboxUnreadDelta: -1,
+		mailboxInboxUnreadDeltas: { a: -1 },
+		elsewhere: undefined,
+	});
+	assert.deepEqual(m.countsDeltaInScope(delta, "a,b"), delta);
+	assert.equal(m.countsDeltaInScope(delta, "c").inboxUnreadDelta, 0);
+	// Without the numbers per mailbox the change counts whole.
+	assert.equal(m.countsDeltaInScope({ inboxUnreadDelta: -1 }, "a").inboxUnreadDelta, -1);
+});
+
+test("a read email leaves Starred, its own folder and its mailbox's unread too, and nothing else", () => {
+	const count = (unread) => ({ total: 9, unread });
+	const counts = {
+		folders: { inbox: count(4), starred: count(2) },
+		customFolders: { f1: count(3), f2: count(5) },
+		mailboxes: [
+			{ mailboxId: "a", total: 9, unread: 6, folders: { starred: count(2) } },
+			{ mailboxId: "b", total: 9, unread: 7 },
+		],
+	};
+	const elsewhere = {
+		mailboxId: "a",
+		folders: ["starred", "snoozed"],
+		folderId: "f1",
+		inInbox: false,
+		unreadDelta: -1,
+	};
+	const next = m.applyMessageCountsDelta(counts, { elsewhere });
+	assert.deepEqual(next.folders, { inbox: count(4), starred: count(1) }, "a folder the answer left out stays out");
+	assert.deepEqual(next.customFolders, { f1: count(2), f2: count(5) });
+	assert.deepEqual(next.mailboxes[0], { mailboxId: "a", total: 9, unread: 5, folders: { starred: count(1) } });
+	assert.equal(next.mailboxes[1], counts.mailboxes[1]);
+	// The Inbox part already moved the mailbox's unread, so an email in the Inbox does not count there twice.
+	const both = m.applyMessageCountsDelta(counts, {
+		inboxUnreadDelta: -1,
+		mailboxInboxUnreadDeltas: { a: -1 },
+		elsewhere: { ...elsewhere, folderId: undefined, inInbox: true },
+	});
+	assert.equal(both.folders.inbox.unread, 3);
+	assert.equal(both.mailboxes[0].unread, 5);
+	assert.equal(both.customFolders, counts.customFolders);
+});

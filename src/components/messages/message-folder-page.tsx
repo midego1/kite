@@ -9,6 +9,7 @@ import { useSemanticSearchChip } from "@/components/mail-search/use-semantic-sea
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { usePageLoading } from "@/components/page-loading";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
+import { startCountsChange } from "@/hooks/counts-changes";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useMessages } from "@/hooks/use-messages";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
@@ -38,7 +39,6 @@ import {
 	hasUnreadSelected,
 	type RowClickModifiers,
 } from "./message-range-selection-utils";
-import { dispatchMessageCountsDelta } from "./message-list-row-actions-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useMessageListDensity, useMessageListLabels } from "./use-reading-layout";
 import { useMessageListKeyboard } from "./use-message-list-keyboard";
@@ -436,12 +436,12 @@ export function MessageFolderPage({
 		// page, so a folder-wide mark read/unread still moves the sidebar Inbox count by the right amount.
 		const selectedRows = resolveSelectedRows(actionIds, messages, selectedMessages);
 		const inboxUnreadChange = getInboxUnreadChange(selectedRows, readValue, affectsInboxUnreadCount(config));
+		const countsLanded = startCountsChange(inboxUnreadChange);
 		if (readValue !== null) {
 			updateMessages((current) =>
 				current.map((message) => (actionIds.includes(message.id) ? withReadState(message, readValue) : message)),
 			);
 			setSelectedMessages((current) => current.map((message) => ({ ...message, read: readValue })));
-			if (inboxUnreadChange) dispatchMessageCountsDelta(inboxUnreadChange);
 		}
 		/**
 		 * Only the rows a later batch did not reach are rolled back and kept selected: a row whose action
@@ -462,7 +462,7 @@ export function MessageFolderPage({
 					readValue,
 					affectsInboxUnreadCount(config),
 				);
-				if (reverted) dispatchMessageCountsDelta(reverseCountsDelta(reverted));
+				countsLanded(reverted && reverseCountsDelta(reverted));
 			}
 			setSelectedMessages((current) => current.filter((message) => notDoneIds.has(message.id)));
 		}
@@ -476,10 +476,11 @@ export function MessageFolderPage({
 				rollBackUnfinishedRows(error);
 			} else if (readValue !== null) {
 				updateMessages(previousMessages);
-				if (inboxUnreadChange) dispatchMessageCountsDelta(reverseCountsDelta(inboxUnreadChange));
+				countsLanded(inboxUnreadChange && reverseCountsDelta(inboxUnreadChange));
 			}
 			reportListActionError(error);
 		} finally {
+			countsLanded();
 			setPendingBulkAction(false);
 		}
 	}

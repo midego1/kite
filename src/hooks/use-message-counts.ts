@@ -4,7 +4,7 @@ import type { MessageCounts, MessageCountsDelta, MessageFolder } from "./types";
 import { clearMessageCountsCache, fetchMessageCounts, isLocalAnswer, wantCountsBreakdown } from "./utils";
 import { createEmptyFolderCounts } from "@/app/api/messages/counts/utils";
 import { publishStartupStats } from "@/components/startup-stats";
-import { applyMessageCountsDelta } from "@/lib/mailboxes/mailbox-counts-utils";
+import { applyMessageCountsDelta, countsDeltaInScope } from "@/lib/mailboxes/mailbox-counts-utils";
 
 const REFRESH_DEBOUNCE_MS = 150;
 
@@ -92,7 +92,7 @@ export function useMessageCounts(mailboxId?: string | null, enabled = true, brea
 		function onMessageCountsDelta(event: Event) {
 			const detail = (event as CustomEvent<MessageCountsDelta>).detail;
 			if (!detail) return;
-			setCounts((current) => applyMessageCountsDelta(current, detail));
+			setCounts((current) => applyMessageCountsDelta(current, countsDeltaInScope(detail, mailboxId)));
 		}
 		window.addEventListener("kite:messages-changed", onMessagesChanged);
 		window.addEventListener("kite:message-counts-changed", onMessagesChanged);

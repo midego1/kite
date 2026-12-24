@@ -204,7 +204,7 @@ export type LocalCopyChange = {
 	/** Forgets every answer of these kinds kept up to `at`; one kept later (by another tab) stays. */
 	| { type: "drop"; kinds: readonly LocalCopyKind[] }
 	/** Replaces the body of every answer of a kind; `rewrite` returns the body unchanged to leave one alone. */
-	| { type: "rewrite"; kind: LocalCopyKind; rewrite: (body: unknown) => unknown }
+	| { type: "rewrite"; kind: LocalCopyKind; rewrite: (body: unknown, url: string) => unknown }
 	| ConversationChange
 );
 
@@ -248,7 +248,7 @@ export function nextLocalCopyRecords(
 		} else if (change.type === "rewrite") {
 			for (const [url, row] of rows) {
 				if (localCopyKind(url) !== change.kind) continue;
-				const body = change.rewrite(row.body);
+				const body = change.rewrite(row.body, url);
 				if (body !== row.body) rows.set(url, { ...row, body });
 			}
 		}

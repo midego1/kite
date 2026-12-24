@@ -456,7 +456,7 @@ export function dropLocalAnswers(kinds: readonly LocalCopyKind[]): void {
 /** Changes every kept answer of a kind the way the tab's own caches, filled for `user`, were just changed. */
 export function rewriteLocalAnswers(
 	kind: LocalCopyKind,
-	rewrite: (body: unknown) => unknown,
+	rewrite: (body: unknown, url: string) => unknown,
 	user: string | null,
 ): void {
 	change({ type: "rewrite", kind, rewrite }, user);

@@ -114,6 +114,47 @@ test("a view opened after an email was read starts from the new count, without a
 	assert.deepEqual(server.asked, ["all"]);
 });
 
+test("after a change of scope its own counts are empty until they arrive; a refresh keeps them", async (t) => {
+	const node = document.createElement("div");
+	const root = createRoot(node);
+	t.after(() => act(() => root.unmount()));
+	// A refresh waits while the tab is hidden, which jsdom's page says it is.
+	Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+	t.after(() => delete document.visibilityState);
+	let shown;
+	function View({ scope }) {
+		const { counts, ownCounts } = m.useMessageCounts(scope);
+		shown = [counts.folders.inbox.unread, ownCounts.folders.inbox.unread];
+		return null;
+	}
+	const show = (scope) =>
+		act(async () => {
+			root.render(createElement(View, { scope }));
+			await tick();
+		});
+	await show("mb_1");
+	assert.deepEqual(shown, [12, 12]);
+	let release = hold();
+	await show("mb_2");
+	assert.deepEqual(shown, [12, 0], "the previous mailbox's are not the new one's own");
+	await act(async () => {
+		release();
+		await tick();
+	});
+	assert.deepEqual(shown, [5, 5]);
+	release = hold();
+	await act(async () => {
+		window.dispatchEvent(new window.CustomEvent("kite:messages-changed"));
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	});
+	assert.deepEqual(server.asked, ["mb_1", "mb_2", "mb_2"]);
+	assert.deepEqual(shown, [5, 5]);
+	await act(async () => {
+		release();
+		await tick();
+	});
+});
+
 test("every kept scope with the mailbox moves, the others do not", async () => {
 	for (const scope of [null, "mb_1", "mb_2", "mb_1,mb_2"]) await inbox(scope);
 	m.startCountsChange(readOne)();

@@ -10,6 +10,8 @@ export type DraftSaveQueue<T> = {
 	readonly draftId: string | null;
 	/** Saves `snapshot` after any save in flight, replacing a snapshot still waiting. */
 	enqueue(snapshot: T): Promise<void>;
+	/** Whether a save is running or waiting. */
+	readonly busy: boolean;
 	/** Resolves once no save is running or waiting. */
 	idle(): Promise<void>;
 	/** Drops a waiting snapshot; a save in flight still finishes and keeps its id. */

@@ -1,4 +1,5 @@
 import type { DraftSave, DraftSaveQueue, RequestedDraftKey } from "./draft-autosave-types";
+import type { ComposeDraftSnapshot } from "./types";
 
 /**
  * Runs draft autosaves one at a time. The first save of a new draft is a POST
@@ -60,6 +61,9 @@ export function createDraftSaveQueue<T>(options: {
 		get draftId() {
 			return draftId;
 		},
+		get busy() {
+			return running !== null;
+		},
 		enqueue(snapshot) {
 			pending = { snapshot };
 			running ??= drain();
@@ -115,6 +119,25 @@ export function createRequestedDraftKey<T>(): RequestedDraftKey<T> {
 			key = null;
 		},
 	};
+}
+
+/** What a save of `snapshot` to `draftId` would store: the payload, and the files only when it stores them. */
+export function autosaveKey(draftId: string | null, snapshot: ComposeDraftSnapshot): string {
+	const files = snapshot.storeAttachments ? snapshot.attachments.map((attachment) => attachment.id) : [];
+	return JSON.stringify([draftId, snapshot.payload, files]);
+}
+
+/** Whether the draft holds all of `snapshot`, its files included. An id alone says nothing: a failed save keeps it. */
+export function isStored(
+	snapshot: ComposeDraftSnapshot,
+	draftId: string | null,
+	storedFiles: ReadonlySet<string>,
+	requested: Pick<RequestedDraftKey<ComposeDraftSnapshot>, "needsSave">,
+): boolean {
+	return (
+		withoutAttachmentIds(snapshot.attachments, storedFiles).length === 0 &&
+		!requested.needsSave(autosaveKey(draftId, snapshot))
+	);
 }
 
 /** Whether the composer holds anything worth a draft; a body that is only the signature is not. */

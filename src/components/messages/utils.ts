@@ -1,4 +1,4 @@
-import type { Message, MessageListResponse } from "@/hooks/types";
+import type { Message, MessageCounts, MessageListResponse } from "@/hooks/types";
 import { authFetch } from "@/lib/auth/client";
 import { fetchMessageCounts, markMessagesReadInCaches } from "@/hooks/utils";
 import { planEmptyFolder } from "@/lib/mailboxes/scope-utils";
@@ -98,6 +98,12 @@ export function getMailboxAddress(
 /** A folder's name on screen; a custom folder's is the name its owner typed, which is never translated. */
 export function folderTitle(config: MessageFolderName): string {
 	return config.folderId === undefined ? t(config.title) : config.title;
+}
+
+/** The counts of the folder on screen. Until they answer (`answered`), those on hand are the previous mailbox's. */
+export function ownFolderCount(counts: MessageCounts, config: MessageFolderConfig, answered: boolean) {
+	if (!answered) return undefined;
+	return config.folderId ? counts.customFolders[config.folderId] : counts.folders[config.folder];
 }
 
 export function getEmailPageTitleCount(total: number, unread: number): number {

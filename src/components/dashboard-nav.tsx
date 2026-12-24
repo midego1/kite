@@ -83,7 +83,7 @@ export function DashboardNav({
 	const [moreOpen, toggleMore, peekMore] = useSectionOpen(MORE_OPEN_KEY, false);
 	const [foldersOpen, toggleFolders, peekFolders] = useSectionOpen(FOLDERS_OPEN_KEY, false);
 	const { selectedMailbox, isLoading, allMailboxes, mailboxScope } = useSelectedMailbox();
-	const { counts } = useMessageCounts(mailboxScope, !isLoading);
+	const { ownCounts: counts } = useMessageCounts(mailboxScope, !isLoading);
 	const forYou = useForYouNav();
 	const { screenerMailbox, folderTarget } = useAllMailboxesNav();
 	const screener = useScreenerNav(screenerMailbox, counts.folders);

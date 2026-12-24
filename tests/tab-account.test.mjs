@@ -442,6 +442,21 @@ test("a session that ended takes the page to sign-in once, however much is refus
 	assert.equal(kite.tabAccount(), null);
 });
 
+test("a late refusal in a tab that knows no account leaves the key another tab wrote meanwhile", async () => {
+	kite.settleTabAccount(null);
+	const answer = globalThis.fetch;
+	let refuse;
+	globalThis.fetch = () => new Promise((resolve) => (refuse = resolve));
+	void kite.authFetch("/api/messages");
+	// Another tab signs in while that request is out.
+	localStorage.setItem(KEY, "b");
+	refuse(Response.json({ error: "Unauthorized" }, { status: 401 }));
+	await turn();
+	globalThis.fetch = answer;
+	assert.equal(localStorage.getItem(KEY), "b");
+	assert.deepEqual(went, ["assign /login"]);
+});
+
 test("the session check corrects a stale key at the start, and never answers a running tab with another account", async () => {
 	localStorage.setItem(KEY, "a");
 	kite.settleTabAccount(null);

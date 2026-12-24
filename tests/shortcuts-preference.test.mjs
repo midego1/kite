@@ -16,8 +16,12 @@ test("the session answer decides whether the keys are on", () => {
 			error: null,
 		});
 		// A failed refresh keeps the answer the page already has.
-		assert.equal(storedShortcutsPreference(session, true).enabled, enabled);
-		assert.equal(storedShortcutsPreference(session, true).known, true);
+		assert.deepEqual(storedShortcutsPreference(session, true), {
+			enabled,
+			turnedOff: !enabled,
+			known: true,
+			error: null,
+		});
 	}
 });
 
@@ -44,9 +48,18 @@ test("a choice made here wins over the session's value, but does not stand in fo
 test("the local copy's session decides only until a session check fails", () => {
 	for (const enabled of [true, false]) {
 		const session = { user: { keyboardShortcutsEnabled: enabled }, fromLocalCopy: true };
-		assert.equal(storedShortcutsPreference(session, false).enabled, enabled);
-		assert.equal(storedShortcutsPreference(session, true).enabled, false);
-		assert.equal(storedShortcutsPreference(session, true).known, false);
+		assert.deepEqual(storedShortcutsPreference(session, false), {
+			enabled,
+			turnedOff: !enabled,
+			known: true,
+			error: null,
+		});
+		assert.deepEqual(storedShortcutsPreference(session, true), {
+			enabled: false,
+			turnedOff: !enabled,
+			known: false,
+			error: "Failed to load shortcut settings",
+		});
 	}
 });
 

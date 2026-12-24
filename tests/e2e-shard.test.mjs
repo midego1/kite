@@ -7,6 +7,7 @@ import {
 	collectTests,
 	formatTestList,
 	isParallelFile,
+	mergeTimings,
 	pairSlices,
 	parseShard,
 	timingsFromReports,
@@ -66,6 +67,38 @@ test("a test in several reports gets its median duration, whatever the order of 
 	const reports = [run(9000), run(1000), run(2040)];
 	assert.deepEqual(timingsFromReports(reports), { "x.spec.ts › same": 2000 });
 	assert.deepEqual(timingsFromReports(reports.reverse()), { "x.spec.ts › same": 2000 });
+});
+
+test("a median of an even number of timings lies between the two middle ones", () => {
+	const run = (duration) => ({ suites: [{ file: "x.spec.ts", specs: [spec("same", duration)], suites: [] }] });
+	assert.deepEqual(timingsFromReports([run(9000), run(1000)]), { "x.spec.ts › same": 5000 });
+	assert.deepEqual(timingsFromReports([run(1000), run(8000), run(2000), run(3000)]), { "x.spec.ts › same": 2500 });
+	// A new test counts as that median too.
+	const groups = buildGroups(collectTests(run(1)), new Set(), { a: 1000, b: 9000 });
+	assert.equal(groups[0].durationMs, 5000);
+});
+
+test("written timings drop tests that are gone and give one that always needs a retry its cost", () => {
+	const retried = (title, ...statuses) => ({
+		title,
+		tests: [{ results: statuses.map((status) => ({ status, duration: 2000 })) }],
+	});
+	const specs = [
+		spec("measured", 3000),
+		retried("flaky", "failed", "passed"),
+		retried("timed before", "failed", "passed"),
+		retried("broken", "failed", "failed"),
+	];
+	const reports = [{ suites: [{ file: "x.spec.ts", specs, suites: [] }] }];
+	const key = (title) => `x.spec.ts › ${title}`;
+	const existing = { [key("measured")]: 1000, [key("timed before")]: 500, [key("removed")]: 700, [key("kept")]: 800 };
+	const listed = ["measured", "flaky", "timed before", "broken", "kept"].map(key);
+	assert.deepEqual(mergeTimings(existing, reports, listed), {
+		[key("flaky")]: 4000,
+		[key("kept")]: 800,
+		[key("measured")]: 3000,
+		[key("timed before")]: 500,
+	});
 });
 
 test("failed, retried and left-out tests give no duration, a test that is always skipped does", () => {

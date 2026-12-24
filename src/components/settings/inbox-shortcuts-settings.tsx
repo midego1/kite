@@ -1,14 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useShortcuts } from "@/components/shortcuts";
 import { Switch } from "@/components/ui/switch";
-import { FormError, SettingRow } from "@/components/ui/page";
+import { FieldHint, FormError, SettingRow } from "@/components/ui/page";
 
 export function InboxShortcutsSettings() {
 	const { shortcutsEnabled, shortcutsKnown, shortcutsPreferenceError, setShortcutsEnabled } = useShortcuts();
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
+	const error = saveError || shortcutsPreferenceError;
+	const explanationId = useId();
 
 	return (
 		<SettingRow
@@ -28,11 +30,20 @@ export function InboxShortcutsSettings() {
 							.finally(() => setSaving(false));
 					}}
 					aria-label="Enable keyboard shortcuts"
+					aria-describedby={error ? explanationId : undefined}
 				/>
 			}
 		>
-			{(saveError || shortcutsPreferenceError) && (
-				<FormError className="mt-2 px-4">{saveError || shortcutsPreferenceError}</FormError>
+			{error && (
+				<div id={explanationId} className="mt-2 px-4">
+					<FormError>{error}</FormError>
+					{!shortcutsKnown && (
+						<FieldHint>
+							The switch comes back by itself once Kite can check your sign-in. It tries again when you return to this
+							tab or your connection returns.
+						</FieldHint>
+					)}
+				</div>
 			)}
 		</SettingRow>
 	);

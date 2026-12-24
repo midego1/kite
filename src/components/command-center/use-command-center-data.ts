@@ -11,7 +11,7 @@ import { useMessageCounts } from "@/hooks/use-message-counts";
 import type { ExternalAccountView } from "@/lib/external-accounts/types";
 import type { MessageFolderConfig } from "@/components/messages/types";
 import { canConnectAccounts, statusChipsInput } from "./command-center-utils";
-import { folderTitle } from "@/components/messages/utils";
+import { folderTitle, ownFolderCount } from "@/components/messages/utils";
 
 /**
  * Everything the command center shows, from data the mailbox loads anyway where it can: the session, the
@@ -21,8 +21,8 @@ import { folderTitle } from "@/components/messages/utils";
 export function useCommandCenterData(config: MessageFolderConfig) {
 	const user = useCurrentUser();
 	const { selectedMailbox, mailboxScope, isLoading: mailboxesLoading } = useSelectedMailbox();
-	const { counts, isLoading: countsLoading } = useMessageCounts(mailboxScope, !mailboxesLoading);
-	const folderCount = config.folderId ? counts.customFolders[config.folderId] : counts.folders[config.folder];
+	const { counts, answered } = useMessageCounts(mailboxScope, !mailboxesLoading);
+	const folderCount = ownFolderCount(counts, config, answered);
 
 	const connected = useQuery({
 		queryKey: CONNECTED_ACCOUNTS_QUERY_KEY,
@@ -39,7 +39,7 @@ export function useCommandCenterData(config: MessageFolderConfig) {
 		unread: folderCount?.unread,
 		folderTitle: folderTitle(config),
 		folderHref: config.hrefPrefix,
-		held: counts.folders.screener?.total,
+		held: answered ? counts.folders.screener?.total : undefined,
 		screener: selectedMailbox?.screener,
 	});
 
@@ -48,7 +48,11 @@ export function useCommandCenterData(config: MessageFolderConfig) {
 	return {
 		user,
 		chips,
-		countsLoading: countsLoading || mailboxesLoading,
+		/**
+		 * No count of this mailbox to show yet: the tiles and the line keep their room without claiming zero. A refresh
+		 * of the same mailbox leaves them in place.
+		 */
+		countsLoading: !answered,
 		unread: chips.unread,
 		accounts,
 		/** The mailbox selected, null for all mailboxes; the module cards get it. */

@@ -53,7 +53,7 @@ export function MobileTabBar() {
 	const { mobile, mobileOpen, toggle } = useSidebar();
 	const { modules } = useModules();
 	const { mailboxScope } = useSelectedMailbox();
-	const { counts } = useMessageCounts(mailboxScope, mobile);
+	const { ownCounts: counts } = useMessageCounts(mailboxScope, mobile);
 	const { loaded: suggestionsLoaded, total: suggestions } = useOpenSuggestions();
 	const { open: composerOpen, placement: composerPlacement } = useCompose();
 	const listBesideReader = useListBesideReader();

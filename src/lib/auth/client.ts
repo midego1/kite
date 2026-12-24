@@ -160,10 +160,13 @@ export function keepSignedOutTab(believed: string | null): void {
 	disproveTabAccount();
 }
 
-/** `signedOut`: the person asked for it, so no later answer of the server brings the key back. */
-export function clearClientSessionKey(signedOut = false): void {
+/**
+ * `signedOut`: the person asked for it, so no later answer of the server brings the key back. `believed` is the key as
+ * a refused request was sent with: one written since is another tab's sign-in and stays.
+ */
+export function clearClientSessionKey(signedOut = false, believed?: string | null): void {
 	if (signedOut) localStorage.setItem(SIGNED_OUT_STORAGE_KEY, "1");
-	localStorage.removeItem(SESSION_STORAGE_KEY);
+	if (believed === undefined || getClientSessionKey() === believed) localStorage.removeItem(SESSION_STORAGE_KEY);
 	localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
 	clearUserTimeZonePreference();
 	forgetLoadedAvatars();
@@ -339,7 +342,7 @@ async function endSession(
 		keepSignedOutTab(believed);
 		return true;
 	}
-	clearClientSessionKey();
+	clearClientSessionKey(false, believed);
 	// This full navigation can beat AuthGuard's own redirect (which ends the kite's return), so the marker is
 	// cleared here too; otherwise the sign-in page would start with the scene.
 	endReloadReturn();

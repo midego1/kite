@@ -16,7 +16,7 @@ const CHIP_ICON: Record<StatusChip["id"], LucideIcon> = {
 /**
  * The numbers that matter, as tiles that open their page: the folder's unread mail and what the Screener holds,
  * side by side at the width of a tile, however few there are (what For you suggests is counted in its own card). The number is large; the
- * icon and a small arrow say the tile can be clicked. The unread tile keeps its place while the counts load so the row never jumps.
+ * icon and a small arrow say the tile can be clicked. A tile keeps its place while the counts load so the row never jumps.
  */
 export function CommandCenterStats({ chips, countsLoading }: { chips: StatusChip[]; countsLoading: boolean }) {
 	const t = useT();
@@ -36,7 +36,7 @@ export function CommandCenterStats({ chips, countsLoading }: { chips: StatusChip
 						data-chip={chip.id}
 						className={cn(
 							"cc-stat group flex min-w-0 flex-col rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-neutral-900 transition-colors hover:border-neutral-300 hover:bg-neutral-100",
-							countsLoading && chip.id === "unread" && "invisible",
+							countsLoading && "invisible",
 						)}
 					>
 						<span className="flex items-center justify-between">

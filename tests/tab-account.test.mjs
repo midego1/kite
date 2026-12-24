@@ -268,6 +268,131 @@ test("a session that ended does not take an open composer to sign-in; without on
 	assert.deepEqual(went, ["assign /login"]);
 });
 
+/** What became of a promise after a while: "never" is what is asked for an account this tab signed out of. */
+const outcome = (promise) => Promise.race([promise.catch((error) => error), turn().then(() => "never")]);
+
+test("after a sign-out here nothing is asked for without an account, and nothing loads sign-in again", async () => {
+	const answer = globalThis.fetch;
+	globalThis.fetch = (url, init) => {
+		if (url === "/api/auth/logout") server.cookie = null;
+		return url === "/api/auth/logout" ? Promise.resolve(Response.json({ ok: true })) : answer(url, init);
+	};
+	assert.equal(await kite.logoutClientSession(), "signed-out");
+	globalThis.fetch = answer;
+	server.requests.length = 0;
+	const stop = new AbortController();
+	const asked = [
+		kite.authFetch("/api/external-accounts"),
+		kite.authFetch("/api/messages/bulk", { method: "POST", body: "{}" }),
+		kite.authFetch("/api/drafts/d1", { method: "PATCH", body: "{}", waitForAccount: true }),
+	];
+	const stopped = kite.authFetch("/api/messages", { signal: stop.signal });
+	assert.deepEqual(await Promise.all(asked.map(outcome)), ["never", "never", "never"]);
+	stop.abort(new Error("stopped"));
+	await assert.rejects(stopped, /stopped/);
+	assert.deepEqual(server.requests, []);
+	// Who only wants to know whether anyone is signed in is answered, and that takes the page nowhere.
+	assert.equal(await kite.fetchAuthMe(), null);
+	assert.equal((await kite.authFetch("/api/agent/availability", { redirectOnUnauthorized: false })).status, 401);
+	assert.deepEqual(went, []);
+
+	// Signed in again, as somebody else: a clean start, which what was asked for before has no part in.
+	server.cookie = "b";
+	kite.setClientSessionKey("b");
+	assert.equal((await (await kite.authFetch("/api/messages")).json()).of, "b");
+	assert.deepEqual(await Promise.all(asked.map(outcome)), ["never", "never", "never"]);
+	assert.deepEqual(
+		server.requests.filter(({ expected }) => expected).map(({ url, expected }) => `${url} ${expected}`),
+		["/api/messages b"],
+	);
+	// And its session can end like any other.
+	server.cookie = null;
+	await kite.authFetch("/api/messages");
+	assert.deepEqual(went, ["assign /login"]);
+});
+
+test("a refusal from before the page knew its account reloads no sign-in page, and ends no session begun since", async () => {
+	kite.settleTabAccount(null);
+	const answer = globalThis.fetch;
+	const refuse = [];
+	globalThis.fetch = (url, init) =>
+		refuse.length < 2
+			? new Promise((resolve) => refuse.push(() => resolve(Response.json({}, { status: 401 }))))
+			: answer(url, init);
+	void kite.authFetch("/api/messages/counts");
+	const read = kite.authFetch("/api/messages");
+	// The guard found nobody signed in and went to sign-in by itself.
+	window.location.pathname = "/login";
+	refuse[0]();
+	await turn();
+	assert.deepEqual(went, []);
+	assert.equal(localStorage.getItem(KEY), null);
+
+	server.cookie = "b";
+	kite.setClientSessionKey("b");
+	window.location.pathname = "/inbox";
+	refuse[1]();
+	assert.equal((await (await read).json()).of, "b");
+	globalThis.fetch = answer;
+	assert.equal(localStorage.getItem(KEY), "b");
+	assert.deepEqual(went, []);
+});
+
+test("a session that ended does not take a running upload to sign-in either", async () => {
+	const end = kite.beginUnfinishedWork();
+	server.cookie = null;
+	void kite.authFetch("/api/messages");
+	await turn();
+	assert.deepEqual(went, []);
+	assert.equal(kite.tabAccount(), "a");
+	assert.deepEqual(kite.tabAccountView(), { state: "held", signedOut: true, heldSend: false });
+	end();
+});
+
+for (const { name, remaining, result } of [
+	{ name: "nobody", remaining: null, result: "signed-out" },
+	{ name: "the next account", remaining: "b", result: "switched" },
+]) {
+	test(`mail refused before the sign-out is answered loads nothing: then ${name} is signed in`, async () => {
+		const answer = globalThis.fetch;
+		let signedOut;
+		let refuse;
+		globalThis.fetch = (url, init) => {
+			if (url === "/api/auth/logout") return new Promise((resolve) => (signedOut = resolve));
+			if (url !== "/api/messages") return answer(url, init);
+			return new Promise((resolve) => (refuse = () => resolve(Response.json({}, { status: 401 }))));
+		};
+		const read = kite.authFetch("/api/messages");
+		const leaving = kite.logoutClientSession();
+		await turn();
+		server.cookie = remaining;
+		refuse();
+		await turn();
+		assert.deepEqual(went, []);
+		signedOut(Response.json({ ok: true, ...(remaining ? { userId: remaining } : {}) }));
+		assert.equal(await leaving, result);
+		globalThis.fetch = answer;
+		assert.equal(await outcome(read), "never");
+		assert.equal(kite.tabAccount(), remaining);
+		assert.equal(localStorage.getItem(KEY), remaining);
+		assert.deepEqual(went, []);
+	});
+}
+
+test("a session that ended takes the page to sign-in once, however much is refused, and ends the kite's return", async () => {
+	sessionStorage.setItem("kite-reload-flight", String(Date.now()));
+	server.cookie = null;
+	void kite.authFetch("/api/messages");
+	void kite.authFetch("/api/messages/counts");
+	await turn();
+	void kite.authFetch("/api/folders");
+	await turn();
+	assert.deepEqual(went, ["assign /login"]);
+	assert.equal(sessionStorage.getItem("kite-reload-flight"), null);
+	assert.equal(localStorage.getItem(KEY), null);
+	assert.equal(kite.tabAccount(), null);
+});
+
 test("the session check corrects a stale key at the start, and never answers a running tab with another account", async () => {
 	localStorage.setItem(KEY, "a");
 	kite.settleTabAccount(null);

@@ -5,7 +5,7 @@ import {
 	clearClientSessionKey,
 	setClientSessionKey,
 } from "@/lib/auth/client";
-import { hasLeftAccount, leaveAccount, tabAccount } from "@/lib/auth/tab-account";
+import { hasLeftAccount, leaveAccount, tabAccount, trackSignOut } from "@/lib/auth/tab-account";
 import type { SignOutResult } from "./logout-types";
 
 export async function logoutClientSession(): Promise<SignOutResult> {
@@ -14,7 +14,7 @@ export async function logoutClientSession(): Promise<SignOutResult> {
 	return leaveAccount(async () => {
 		// A switch finished while the last words were saved: this was meant for the account that is gone already.
 		if (hasLeftAccount(account)) return "switched";
-		return endSession(account);
+		return trackSignOut(endSession(account));
 	});
 }
 

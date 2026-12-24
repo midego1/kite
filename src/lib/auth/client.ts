@@ -22,12 +22,15 @@ import {
 	hasAccountMoved,
 	hasLeftAccount,
 	hasOpenMessageOrUpload,
+	hasSignedOut,
 	isOnAppPage,
 	isTabAccountDisproved,
 	leaveOldAddress,
 	LEGACY_SESSION_KEY,
 	SESSION_STORAGE_KEY,
 	settleTabAccount,
+	signOutDone,
+	signOutTabAccount,
 	tabAccount,
 	trackWrite,
 	untilSameAccount,
@@ -164,7 +167,7 @@ export function clearClientSessionKey(signedOut = false): void {
 	localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
 	clearUserTimeZonePreference();
 	forgetLoadedAvatars();
-	settleTabAccount(null);
+	signOutTabAccount();
 	void clearAppBadge(navigator);
 	dispatchAuthSessionChanged(false);
 }
@@ -289,15 +292,15 @@ export function isAccountChanged(body: { code?: unknown }): boolean {
 
 /**
  * A request this tab cannot make while another account is signed in: a read waits for its account, a write is refused.
- * One of an account this tab has left is never answered, reads and writes alike: what would follow from the answer (a
- * list, a notice, a next request) would be the old account's under the new one's name.
+ * One of an account this tab has left or signed out of is never answered, reads and writes alike: what would follow
+ * from the answer (a list, a notice, a next request) would be the old account's under the new one's name.
  */
 async function forAnotherTime(
 	input: RequestInfo | URL,
 	init: AuthFetchOptions,
 	shown: string | null,
 ): Promise<Response> {
-	if (init.waitForAccount || isRead(input, init.method) || hasLeftAccount(shown)) {
+	if (init.waitForAccount || isRead(input, init.method) || hasLeftAccount(shown) || hasSignedOut()) {
 		await untilSameAccount(init.signal, shown ?? undefined);
 		return authFetch(input, init);
 	}
@@ -319,8 +322,14 @@ async function isProvenNow(response: Response): Promise<boolean | null> {
 	return hasLeftAccount(shown) ? null : proved;
 }
 
-/** The server knows no session any more: on to sign-in, unless that would take unfinished work with it (then true). */
-function endSession(believed: string | null): boolean {
+/**
+ * The server knows no session any more: on to sign-in, unless that would take unfinished work with it (then true).
+ * Also true, and nothing done, when the tab signed out itself, another refusal said the same or somebody signed in
+ * since: going to sign-in again would load that page twice, with what was typed in it.
+ */
+async function endSession(believed: string | null, shown: string | null): Promise<boolean> {
+	await signOutDone();
+	if (shown !== tabAccount() || hasSignedOut()) return true;
 	if (tabAccount() !== null && hasOpenMessageOrUpload()) {
 		// The notice offers sign-in instead (account-changed-notice.tsx).
 		keepSignedOutTab(believed);
@@ -330,7 +339,8 @@ function endSession(believed: string | null): boolean {
 	// This full navigation can beat AuthGuard's own redirect (which ends the kite's return), so the marker is
 	// cleared here too; otherwise the sign-in page would start with the scene.
 	endReloadReturn();
-	window.location.assign("/login");
+	// A page opened without a session was brought there by its guard, maybe long before this answer came.
+	if (window.location.pathname !== "/login") window.location.assign("/login");
 	return false;
 }
 
@@ -361,6 +371,8 @@ async function sendAsTabAccount(
 }
 
 export async function authFetch(input: RequestInfo | URL, init: AuthFetchOptions = {}): Promise<Response> {
+	// Without an account it could only be refused. The page is about to go, but what is still on it can ask once more.
+	if (init.redirectOnUnauthorized !== false && hasSignedOut()) return forAnotherTime(input, init, null);
 	if (!init.waitForAccount) return request(input, init);
 	// Once refused, a write that waits is unfinished work by itself, also after the composer it came from closed.
 	let endWork: (() => void) | null = null;
@@ -403,7 +415,7 @@ async function request(
 		if (proven) return authFetch(input, { ...init, stepUp: false });
 	}
 
-	if (redirectOnUnauthorized && saysSessionEnded(response) && endSession(believed))
+	if (redirectOnUnauthorized && saysSessionEnded(response) && (await endSession(believed, shown)))
 		return forAnotherTime(input, init, shown);
 	if (response.ok && typeof window !== "undefined" && changesCurrentAccount(input, requestInit.method)) {
 		window.dispatchEvent(new Event(AUTH_ME_STALE_EVENT));

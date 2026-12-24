@@ -18,6 +18,13 @@ import {
 	showBrowserNewMessageNotification,
 } from "./message-realtime-utils";
 
+/**
+ * The lock and the channel with which tabs share one connection. The number goes up when a tab needs something new of
+ * another's messages: a tab still on an older build does not say whose its notices are, so tabs that drop those neither
+ * wait for its lock nor believe it that they are connected.
+ */
+const SHARED_CONNECTION = "kite:realtime:2";
+
 export function useMessagePolling(): MessageRealtimeState {
 	const [notification, setNotification] = useState<NewMessageEvent | null>(null);
 	const dismissNotification = useCallback(() => setNotification(null), []);
@@ -200,10 +207,8 @@ export function useMessagePolling(): MessageRealtimeState {
 				return;
 			}
 			lockAbort = new AbortController();
-			// The number goes up when followers need something new of a notice: a tab still on an older build, which does
-			// not say whose its notices are, would otherwise lead tabs that drop them.
 			void navigator.locks
-				.request("kite:realtime:2", { signal: lockAbort.signal }, async () => {
+				.request(SHARED_CONNECTION, { signal: lockAbort.signal }, async () => {
 					if (stopped || !getClientSessionKey()) return;
 					await new Promise<void>((resolve) => {
 						releaseLeader = resolve;
@@ -279,7 +284,7 @@ export function useMessagePolling(): MessageRealtimeState {
 		}
 
 		if (typeof BroadcastChannel !== "undefined") {
-			channel = new BroadcastChannel("kite:realtime");
+			channel = new BroadcastChannel(SHARED_CONNECTION);
 			channel.onmessage = onChannelMessage;
 			channel.postMessage({ type: "status_request" } satisfies RealtimeChannelMessage);
 		}

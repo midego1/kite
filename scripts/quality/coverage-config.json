@@ -294,6 +294,7 @@
 		"src/lib/net/host-guard-utils.ts",
 		"src/lib/jmap/email-import-utils.ts",
 		"src/lib/jmap/compose-utils.ts",
+		"src/lib/jmap/draft-body-utils.ts",
 		"src/lib/jmap/email-scope-utils.ts",
 		"src/lib/jmap/app-scope-utils.ts",
 		"src/lib/jmap/module-utils.ts",

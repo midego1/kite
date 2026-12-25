@@ -13,6 +13,7 @@
  *     htmlRelated = multipart/related [ text/html, file* ]
  */
 import { MAX_ATTACHMENT_COUNT } from "@/lib/email/attachment-limits-utils";
+import { shownContentIds } from "@/lib/email/cid-reference-utils";
 import type { DraftContent, DraftFile, JmapSetError } from "./types";
 
 type Part = Record<string, unknown>;
@@ -135,14 +136,15 @@ function readContent(part: Part, reading: Reading, bodies: Bodies): void {
 }
 
 /**
- * A file the HTML shows by `cid:` is stored inline, whatever the client said: only inline files keep their Content-ID
- * when the message is sent. So is one in a multipart/related with a cid and no disposition. Others stay as given.
+ * Only a file with a Content-ID can be inline: nothing shows one without it in place, and Kite hides inline files.
+ * One the HTML shows is inline whatever the client said, because only inline files keep their Content-ID when the
+ * message is sent. Otherwise it is inline when the client said so, or when it sits in a multipart/related and the
+ * client said nothing.
  */
-function placeFile({ related, ...file }: Placed, html: string | undefined): DraftFile {
-	const cid = file.cid?.replace(/^<|>$/g, "");
-	const shown = !!cid && !!html?.includes(`cid:${cid}`);
-	const inline = shown || file.disposition === "inline" || (related && !!cid && !file.disposition);
-	return { ...file, disposition: inline ? "inline" : "attachment" };
+function placeFile({ related, ...file }: Placed, shown: Set<string>): DraftFile {
+	const cid = file.cid?.replace(/^<|>$/g, "") || undefined;
+	const inline = !!cid && (shown.has(cid) || file.disposition === "inline" || (related && !file.disposition));
+	return { ...file, cid, disposition: inline ? "inline" : "attachment" };
 }
 
 function readStructure(value: Record<string, unknown>): DraftContent {
@@ -163,18 +165,34 @@ function readStructure(value: Record<string, unknown>): DraftContent {
 	} else {
 		readContent(root, reading, bodies);
 	}
+	const shown = shownContentIds(bodies.html ?? "");
 	return {
 		text: bodies.text || null,
 		html: bodies.html || null,
-		files: reading.files.map((file) => placeFile(file, bodies.html)),
+		files: reading.files.map((file) => placeFile(file, shown)),
 		structured: true,
 	};
+}
+
+/** A `textBody` or `htmlBody` that names no part. */
+const namesNothing = (list: unknown) => !given(list) || (Array.isArray(list) && list.length === 0);
+
+/** Text in `bodyValues` while no property names a part for it: a create that would lose it. */
+function refuseUnnamedText(value: Record<string, unknown>): void {
+	if (!namesNothing(value.textBody) || !namesNothing(value.htmlBody)) return;
+	const entries = value.bodyValues && typeof value.bodyValues === "object" ? Object.values(value.bodyValues) : [];
+	if (entries.map((entry) => asPart(entry)?.value ?? entry).some((text) => typeof text === "string" && text))
+		throw new Refusal({
+			type: "invalidProperties",
+			properties: ["bodyValues"],
+			description: "No textBody, htmlBody or bodyStructure names the text in bodyValues",
+		});
 }
 
 /** `textBody` or `htmlBody`: nothing, or one part whose value is in `bodyValues`. */
 function flatBody(value: Record<string, unknown>, property: "textBody" | "htmlBody"): string | null {
 	const list = value[property];
-	if (!given(list) || (Array.isArray(list) && list.length === 0)) return null;
+	if (namesNothing(list)) return null;
 	const part = Array.isArray(list) && list.length === 1 ? asPart(list[0]) : null;
 	const body = part ? bodyValue(part, asPart(value.bodyValues) ?? {}) : undefined;
 	if (!body)
@@ -189,6 +207,7 @@ function flatBody(value: Record<string, unknown>, property: "textBody" | "htmlBo
 export function draftContent(value: Record<string, unknown>): DraftContent | { error: JmapSetError } {
 	try {
 		if (given(value.bodyStructure)) return readStructure(value);
+		refuseUnnamedText(value);
 		return {
 			text: flatBody(value, "textBody"),
 			html: flatBody(value, "htmlBody"),

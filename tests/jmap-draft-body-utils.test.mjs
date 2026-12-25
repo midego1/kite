@@ -72,10 +72,12 @@ test("a file keeps its cid and disposition, and one the HTML shows is inline so 
 	const image = (extra) => ({ type: "image/png", blobId: "up~upl_image", name: "i.png", ...extra });
 	for (const [name, structure, expected] of [
 		["mixed keeps a cid on a file the HTML does not show", mixed(HTML, image({ cid: "other" })), "attachment:other"],
-		["mixed keeps an inline disposition", mixed(PLAIN, image({ disposition: "inline" })), "inline:"],
+		["inline without a cid is a file", mixed(PLAIN, image({ disposition: "inline" })), "attachment:"],
+		["inline without a cid in a related", related(HTML, image({ disposition: "inline" })), "attachment:"],
+		["a cid that is only brackets", mixed(PLAIN, image({ disposition: "inline", cid: "<>" })), "attachment:"],
 		["mixed keeps inline with a cid", mixed(PLAIN, image({ disposition: "Inline", cid: "x" })), "inline:x"],
 		["mixed, shown by the HTML", mixed(HTML, image({ cid: "logo" })), "inline:logo"],
-		["a cid in angle brackets", mixed(HTML, image({ cid: "<logo>" })), "inline:<logo>"],
+		["a cid in angle brackets", mixed(HTML, image({ cid: "<logo>" })), "inline:logo"],
 		[
 			"shown, though called an attachment",
 			related(HTML, image({ cid: "logo", disposition: "attachment" })),
@@ -95,6 +97,44 @@ test("a file keeps its cid and disposition, and one the HTML shows is inline so 
 	}
 	const [bare] = read(mixed(PLAIN, { blobId: "up~upl_file", type: "", name: "", cid: "" })).files;
 	assert.deepEqual([bare.type, bare.name, bare.cid], [undefined, undefined, undefined]);
+});
+
+test("only an HTML that shows the whole cid makes a file marked as an attachment inline", () => {
+	for (const [name, html, cid, disposition] of [
+		["a cid that starts another one", '<img src="cid:12">', "1", "attachment"],
+		["the other one", '<img src="cid:12">', "12", "inline"],
+		["percent-encoded", '<img src="cid:logo%40kite">', "logo@kite", "inline"],
+		["a bad percent sign", '<img src="cid:50%">', "50%", "inline"],
+		["a bad percent sign elsewhere", '<img src="cid:50%"><img src="cid:logo">', "logo", "inline"],
+		["the scheme in capitals", '<img src="CID:logo">', "logo", "inline"],
+		["the cid in another case", '<img src="cid:LOGO">', "logo", "attachment"],
+		["an entity", '<img src="cid:a&amp;b">', "a&b", "inline"],
+		["a CSS background", '<div style="background-image: url(cid:bg)"></div>', "bg", "inline"],
+		["a link", '<a href="cid:doc">report</a>', "doc", "attachment"],
+		["text", "cid:doc", "doc", "attachment"],
+	]) {
+		const [file] = draftContent({
+			bodyStructure: mixed(HTML, { blobId: "up~upl_file", disposition: "attachment", cid }),
+			bodyValues: { h: { value: html } },
+		}).files;
+		assert.deepEqual([file.disposition, file.cid], [disposition, cid], name);
+	}
+});
+
+test("text that no body property names is refused on bodyValues", () => {
+	for (const [name, value] of [
+		["bodyValues alone", { bodyValues: VALUES }],
+		["empty lists", { textBody: [], htmlBody: [], bodyValues: VALUES }],
+		["null everywhere", { textBody: null, htmlBody: null, bodyStructure: null, bodyValues: VALUES }],
+		["files do not name it", { attachments: [{ blobId: "up~upl_file" }], bodyValues: VALUES }],
+		["one value with text among empty ones", { bodyValues: { a: { value: "" }, b: { value: " " } } }],
+		["an entry that is the string itself", { bodyValues: { t: "Hello" } }],
+	]) {
+		const { error } = draftContent(value);
+		assert.equal(error?.type, "invalidProperties", name);
+		assert.deepEqual(error.properties, ["bodyValues"], name);
+		assert.ok(error.description, name);
+	}
 });
 
 test("a layout a draft cannot keep as sent is refused on bodyStructure", () => {
@@ -190,7 +230,10 @@ test("the flat form keeps an empty draft and its files as before", () => {
 		{ textBody: null, htmlBody: null },
 		{ textBody: [], htmlBody: [] },
 		{ textBody: [PLAIN], bodyValues: { t: { value: "" } } },
-		{ bodyValues: VALUES },
+		{ bodyValues: null },
+		{ bodyValues: "text" },
+		{ bodyValues: {} },
+		{ bodyValues: { t: { value: "" }, h: { value: "" }, x: {}, y: null, z: { value: 1 } } },
 		{ bodyStructure: null },
 	]) {
 		assert.deepEqual(

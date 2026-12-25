@@ -135,6 +135,16 @@ test("a draft created with bodyStructure keeps its text, HTML and files in every
 			{ text: TEXT, html: HTML, files: [LOGO_ROW] },
 		],
 		[
+			"a cid in angle brackets, stored without them",
+			multipart("related", HTML_PART, { ...logo, cid: "<logo@kite>" }),
+			{ text: null, html: HTML, files: [LOGO_ROW] },
+		],
+		[
+			"inline without a cid",
+			multipart("mixed", PLAIN_PART, { ...report, disposition: "inline" }),
+			{ text: TEXT, html: null, files: [REPORT_ROW] },
+		],
+		[
 			"a file in mixed that has a cid and no disposition",
 			multipart("mixed", PLAIN_PART, { type: "application/pdf", blobId: report.blobId, cid: "ref@kite" }),
 			{ text: TEXT, html: null, files: [["report.pdf", "application/pdf", "attachment", "ref@kite"]] },
@@ -154,8 +164,9 @@ test("a refused create leaves no draft and no stored object behind", async (t) =
 	const { env, database, upload, create, count, objectKeys } = await fixture(t);
 	const { logo, report } = await files(upload);
 	const theirs = await upload("theirs", "text/plain", "theirs.txt", "other");
-	// An attachment of a message the account can read is no upload of it either.
-	const kept = await create({ bodyStructure: multipart("mixed", PLAIN_PART, report), bodyValues });
+	// An attachment of a message the account can read is no upload of it either. Written in the flat form, so the
+	// setup does not depend on what is under test.
+	const kept = await create({ textBody: [PLAIN_PART], bodyValues, attachments: [report] });
 	const { id } = database.db.prepare("SELECT id FROM message_attachments WHERE message_id = ?").get(kept.created.d.id);
 	const before = { messages: count("messages"), files: count("message_attachments"), objects: await objectKeys() };
 	const untouched = async (name) =>
@@ -204,6 +215,18 @@ test("a refused create leaves no draft and no stored object behind", async (t) =
 		await untouched(name);
 	}
 
+	// Text that no body property names would be lost.
+	for (const [name, body] of [
+		["bodyValues alone", {}],
+		["empty lists and null", { textBody: [], htmlBody: null, bodyStructure: null }],
+		["files only", { attachments: [report] }],
+	]) {
+		const result = await create({ bodyValues, ...body });
+		assert.equal(result.notCreated.d?.type, "invalidProperties", name);
+		assert.deepEqual(result.notCreated.d.properties, ["bodyValues"], name);
+		await untouched(name);
+	}
+
 	// Too many files are refused before any upload is read.
 	const reads = t.mock.method(env.BUCKET, "get");
 	const many = await create({
@@ -233,6 +256,7 @@ test("the flat form keeps working: Kite's Mac app, an empty draft and empty valu
 	for (const [name, body] of [
 		["no body properties", {}],
 		["empty lists", { textBody: [], htmlBody: [], attachments: [] }],
+		["only empty strings", { bodyValues: { t: { value: "" }, h: { value: "" } } }],
 		[
 			"empty values",
 			{ textBody: [PLAIN_PART], htmlBody: [HTML_PART], bodyValues: { t: { value: "" }, h: { value: "" } } },
@@ -241,6 +265,31 @@ test("the flat form keeps working: Kite's Mac app, an empty draft and empty valu
 		const { id: _id, ...draft } = stored(await create(body));
 		assert.deepEqual(draft, { text: null, html: null, files: [] }, name);
 	}
+	// Next to a named part, a value no part names is left alone.
+	assert.equal(stored(await create({ textBody: [PLAIN_PART], bodyValues })).html, null);
+});
+
+test("a file the HTML links to stays an attachment, and only a whole cid reference makes one inline", async (t) => {
+	const { upload, create, stored } = await fixture(t);
+	const { logo, report } = await files(upload);
+	const html = '<img src="CID:logo%40kite"><img src="cid:12"><a href="cid:doc">report</a>';
+	const draft = stored(
+		await create({
+			bodyStructure: multipart(
+				"mixed",
+				HTML_PART,
+				{ ...logo, disposition: "attachment" },
+				{ ...report, cid: "1" },
+				{ ...report, cid: "doc", name: "linked.pdf" },
+			),
+			bodyValues: { h: { value: html } },
+		}),
+	);
+	assert.deepEqual(draft.files, [
+		["linked.pdf", "application/pdf", "attachment", "doc"],
+		LOGO_ROW,
+		["report.pdf", "application/pdf", "attachment", "1"],
+	]);
 });
 
 test("a draft created with bodyStructure is sent with its text, HTML and files", async (t) => {

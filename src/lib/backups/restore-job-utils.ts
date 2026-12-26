@@ -20,6 +20,14 @@ const MAX_RESTORE_INTERRUPTIONS = 3;
 const RESTORE_STALL_MS = 2 * 60_000;
 /** Without progress for this long, the cron gives the job up so the safety backup can be restored. */
 const RESTORE_ABANDON_MS = 60 * 60_000;
+/**
+ * How long, and how often in a row, a restore that already changed the database waits for a backup file it cannot
+ * read: half an hour. Rolling back needs the same storage, so giving up at once helps nobody. The rollback then has
+ * the same wait of its own, an hour in all: when that one gives up too, the database stays half restored until
+ * somebody restores it by hand, so it must not find its time used up by the restore.
+ */
+export const RESTORE_WAIT_SECONDS = 60;
+export const MAX_RESTORE_WAITS = 30;
 /** Uploaded files older than this are removed by the cron; a restore reads its upload long before. */
 export const RESTORE_UPLOAD_MAX_AGE_MS = 24 * 60 * 60_000;
 /** A finished restore stays on the admin overview this long; one that needs recovery until it is resolved. */

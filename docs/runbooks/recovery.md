@@ -139,9 +139,17 @@ again. Mail apps that do not ask for Kite's own properties are not affected.
 1. Review the latest successful backup record in **Admin → Backups**, its
    selected groups, completion time and expected deployment retention setting.
    A cron configured in source does not prove it ran successfully in production.
+   A backup marked **incomplete** misses mail files: its row says how many and why,
+   and **Show missing files** names some. Prefer the last complete one, which Kite
+   keeps past its age for this, or use **Retry copying** first while the files are
+   still in storage.
 2. Inspect export failures before making a new snapshot. Table additions must
    appear in `BACKUP_TABLES` and exactly one backup table group, with foreign-key
    order preserved (`src/lib/backups/export.ts` and `table-groups.ts`).
+   During a storage outage, wait before restoring mail files: Kite writes nothing
+   while the store for Mail is out of reach, and says what did not come back. If
+   that store is lost for good, choose another store for Mail in **Admin →
+   Storage** and restore the mail files again.
 3. Preserve a pre-restore snapshot and object-storage recovery plan. Database
    JSON alone may not recover all message/attachment objects. Retain access to
    the applicable stored-secret encryption key through an approved secret store.

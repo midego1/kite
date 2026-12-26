@@ -43,6 +43,7 @@ import {
 	THAI_MAIL_TRANSLATED,
 	THREAD,
 } from "./demo-data";
+import { seedBackupDemo } from "./backup-demo-data";
 import { mockConnectedAccountAuthRecheck, mockForYou, mockForYouPreview } from "./demo-mocks";
 import { sampleMessage, startFakeImap } from "../../tests/support/fake-imap.mjs";
 import { startFakeGoogleOAuth } from "../../tests/support/fake-google-oauth.mjs";
@@ -662,6 +663,21 @@ function demoCalendarWeek() {
 }
 
 const SHOTS: Shot[] = [
+	{
+		// Admin → Backups: a backup made while the file storage was out of reach says what is not in it.
+		name: "2026-12-26-incomplete-backup-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await seedBackupDemo();
+			await page.goto("/backups?inbox=classic");
+			const heading = page.getByRole("heading", { name: "Backup history" });
+			await expect(page.getByText("incomplete", { exact: true }).first()).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			await heading.evaluate((node) => node.scrollIntoView({ block: "start" }));
+			return page;
+		},
+	},
 	{
 		// Settings → Inbox: the switch that keeps the last lists in this browser (off by default).
 		name: "2026-12-22-keep-mail-in-browser-light",

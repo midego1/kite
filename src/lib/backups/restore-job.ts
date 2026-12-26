@@ -1,7 +1,9 @@
 import { newId } from "@/lib/ids";
 import { createLogger } from "@/lib/logger.mjs";
+import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { getMigrationStatus } from "@/lib/migrations/service";
-import { bucketBackupSource } from "./backup-reader";
+import { getStorage } from "@/lib/storage";
+import { BackupUnreadableError, storedBackupSource } from "./backup-reader";
 import { prepareDatabaseRestore } from "./export";
 import { executeDatabaseRestore, RESTORE_START, resolveRestoreCursor } from "./restore-engine";
 import type { RestoreJob, RestoreJobMessage } from "./restore-job-types";
@@ -9,8 +11,10 @@ import { readRestoreJob, RestoreLeaseLostError, writeRestoreJob } from "./restor
 import {
 	interruptedRestorePatch,
 	isActiveRestore,
+	MAX_RESTORE_WAITS,
 	RESTORE_CHUNK_MS,
 	RESTORE_UPLOAD_MAX_AGE_MS,
+	RESTORE_WAIT_SECONDS,
 	restoreJobMessage,
 	restoreLeaseMs,
 	restoreMaintenanceAction,
@@ -59,10 +63,18 @@ async function finish(run: RestoreRun, patch: Partial<RestoreJob>): Promise<void
 }
 
 /** Releases the lease and queues the next step. */
-async function handOver(run: RestoreRun): Promise<void> {
+async function handOver(run: RestoreRun, patch: Partial<RestoreJob> = {}, delaySeconds?: number): Promise<void> {
 	const seq = run.job.seq + 1;
-	await save(run, { seq, lease: null });
-	await run.env.OUTBOUND_QUEUE.send(restoreJobMessage(run.job.id, seq));
+	await save(run, { ...patch, seq, lease: null });
+	await run.env.OUTBOUND_QUEUE.send(restoreJobMessage(run.job.id, seq), delaySeconds ? { delaySeconds } : undefined);
+}
+
+/**
+ * Whether a step that failed is worth waiting for: the database is half restored and the backup file cannot be read
+ * right now. The step goes on from its cursor, like one whose invocation died.
+ */
+function canWaitFor(run: RestoreRun, error: unknown): boolean {
+	return error instanceof BackupUnreadableError && run.job.changed && (run.job.waits ?? 0) < MAX_RESTORE_WAITS;
 }
 
 function strip({ source: _source, ...plan }: PreparedRestore): RestorePlan {
@@ -77,7 +89,11 @@ async function schemaFingerprint(db: D1Database): Promise<string> {
 	const row = await db
 		.prepare("SELECT count(*) AS count, max(name) AS last FROM d1_migrations")
 		.first<{ count: number; last: string | null }>()
-		.catch(() => null);
+		.catch((error: unknown) => {
+			// Any other failure says nothing about the schema, and must not pass for a change of it.
+			if (isNoSuchTableError(error)) return null;
+			throw error;
+		});
 	return row ? `${row.count}:${row.last ?? ""}` : "";
 }
 
@@ -87,10 +103,7 @@ async function validate(run: RestoreRun): Promise<void> {
 		if (status.pending.length || status.unknown.length)
 			throw new Error("Apply pending database migrations in the admin overview before restoring a backup.");
 		const schema = await schemaFingerprint(run.env.DB);
-		const prepared = await prepareDatabaseRestore(
-			run.env.DB,
-			await bucketBackupSource(run.env.BUCKET, run.job.source.key),
-		);
+		const prepared = await prepareDatabaseRestore(run.env.DB, await storedBackupSource(run.env, run.job.source.key));
 		const plan = { plan: strip(prepared), rowCount: prepared.rowCount, interruptions: 0, schema };
 		// A recovery restores the snapshot it carries and takes none of its own: the data now is the broken half.
 		if (run.job.recoveryOf)
@@ -129,7 +142,7 @@ async function writeChunk(run: RestoreRun, plan: RestorePlan, key: string): Prom
 	);
 	run.writer = writer;
 	const keep = [run.job.safety!, ...run.job.kept].map(createKeptBackupRecordStatement);
-	const source = await bucketBackupSource(env.BUCKET, key);
+	const source = await storedBackupSource(env, key);
 	return executeDatabaseRestore(env.DB, { ...plan, source }, { writer, keep, from, deadline: run.deadline });
 }
 
@@ -158,10 +171,10 @@ async function restore(run: RestoreRun): Promise<void> {
 	if ((await schemaFingerprint(run.env.DB)) !== run.job.schema) return schemaChanged(run);
 	try {
 		const next = await writeChunk(run, run.job.plan!, run.job.source.key);
-		if (next) await save(run, { cursor: { at: next, pending: null } });
+		if (next) await save(run, { cursor: { at: next, pending: null }, waits: 0 });
 		else await finish(run, { status: "completed", cursor: null, needsRecovery: false });
 	} catch (error) {
-		if (error instanceof RestoreLeaseLostError) throw error;
+		if (error instanceof RestoreLeaseLostError || canWaitFor(run, error)) throw error;
 		if (run.job.recoveryOf) return failRecovery(run, error);
 		// `changed` is saved before the first batch is sent. Until then nothing was written; after, even a batch
 		// that reported an error may have been committed with its answer lost, so only the rollback is safe.
@@ -170,32 +183,31 @@ async function restore(run: RestoreRun): Promise<void> {
 			return;
 		}
 		logger.warn("backup.restore_rolling_back", { restoreId: run.job.id, error });
-		await save(run, { status: "rolling_back", error: describe(error), cursor: null, interruptions: 0 });
+		await save(run, { status: "rolling_back", error: describe(error), cursor: null, interruptions: 0, waits: 0 });
 	}
 }
 
 async function rollBack(run: RestoreRun): Promise<void> {
 	const safety = run.job.safety!;
+	const schema = await schemaFingerprint(run.env.DB);
 	try {
-		const schema = await schemaFingerprint(run.env.DB);
 		if (!run.job.rollbackPlan || schema !== run.job.schema) {
 			// The restore's own preserved set: the half-restored database may have gained or lost storage rows.
 			// `merge: []` forces the cold storage tables to be wiped and replaced like any other, undoing any
 			// rows a merge added before the restore failed, rather than leaving a partial merge in place.
 			const preserved = run.job.plan?.preserved;
-			const prepared = await prepareDatabaseRestore(
-				run.env.DB,
-				await bucketBackupSource(run.env.BUCKET, safety.r2Key),
-				{ preserved: Array.isArray(preserved) ? preserved : [], merge: [] },
-			);
+			const prepared = await prepareDatabaseRestore(run.env.DB, await storedBackupSource(run.env, safety.r2Key), {
+				preserved: Array.isArray(preserved) ? preserved : [],
+				merge: [],
+			});
 			await save(run, { rollbackPlan: strip(prepared), schema, cursor: { at: RESTORE_START, pending: null } });
 			return;
 		}
 		const next = await writeChunk(run, run.job.rollbackPlan, safety.r2Key);
-		if (next) await save(run, { cursor: { at: next, pending: null } });
+		if (next) await save(run, { cursor: { at: next, pending: null }, waits: 0 });
 		else await finish(run, { status: "rolled_back", cursor: null });
 	} catch (error) {
-		if (error instanceof RestoreLeaseLostError) throw error;
+		if (error instanceof RestoreLeaseLostError || canWaitFor(run, error)) throw error;
 		logger.error("backup.restore_rollback_failed", { restoreId: run.job.id, error });
 		await finish(run, {
 			status: "failed",
@@ -257,7 +269,15 @@ export async function processRestoreMessage(
 		}
 		// At least one step per message, so a job always moves on, however short the chunk.
 		while (isActiveRestore(run.job)) {
-			await STEPS[run.job.status]!(run);
+			try {
+				await STEPS[run.job.status]!(run);
+			} catch (error) {
+				if (!(error instanceof BackupUnreadableError)) throw error;
+				const waits = (run.job.waits ?? 0) + 1;
+				logger.warn("backup.restore_waiting_for_storage", { restoreId: run.job.id, waits });
+				await handOver(run, { waits }, RESTORE_WAIT_SECONDS);
+				return;
+			}
 			if (isActiveRestore(run.job) && Date.now() >= run.deadline) {
 				await handOver(run);
 				return;
@@ -279,19 +299,25 @@ async function abandon(env: CloudflareEnv, job: RestoreJob, etag: string): Promi
 	});
 }
 
-/** Removes uploaded backup files a restore left behind, such as one whose request was cut off. */
+/**
+ * Removes uploaded backup files a restore left behind, such as one whose request was cut off, from every store they
+ * may be in: one uploaded while the Backups store was out of reach is in the default store.
+ */
 async function sweepUploads(env: CloudflareEnv, keepKey: string | null, now: number): Promise<number> {
 	let removed = 0;
-	let cursor: string | undefined;
-	do {
-		const page = await env.BUCKET.list({ prefix: `${BACKUP_UPLOAD_PREFIX}/`, cursor });
-		const stale = page.objects
-			.filter((object) => object.key !== keepKey && now - object.uploaded.getTime() > RESTORE_UPLOAD_MAX_AGE_MS)
-			.map((object) => object.key);
-		if (stale.length) await env.BUCKET.delete(stale);
-		removed += stale.length;
-		cursor = page.truncated ? page.cursor : undefined;
-	} while (cursor);
+	for (const store of (await getStorage(env)).deleteTargets("backups")) {
+		let cursor: string | undefined;
+		do {
+			const page = await store.bucket.list?.({ prefix: `${BACKUP_UPLOAD_PREFIX}/`, cursor });
+			if (!page) break;
+			const stale = page.objects
+				.filter((object) => object.key !== keepKey && now - object.uploaded.getTime() > RESTORE_UPLOAD_MAX_AGE_MS)
+				.map((object) => object.key);
+			if (stale.length) await store.bucket.delete(stale);
+			removed += stale.length;
+			cursor = page.truncated ? page.cursor : undefined;
+		} while (cursor);
+	}
 	return removed;
 }
 

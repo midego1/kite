@@ -8,7 +8,7 @@ import { Card, CardContent, CardTitleRow } from "@/components/ui/card";
 import { AdminBackupRestoreStatus } from "@/components/admin-backup-restore-status";
 import type { BackupHealth } from "@/lib/backups/health-types";
 import { BACKUP_HEALTH_QUERY, fetchBackupHealth } from "./admin-backup-health-query";
-import { formatBackupDuration } from "@/lib/backups/health-utils";
+import { formatBackupDuration, incompleteBackupText } from "@/lib/backups/health-utils";
 import { formatDatabaseBytes } from "@/lib/db/size-utils";
 import { formatUserDate } from "@/lib/time/utils";
 
@@ -56,6 +56,11 @@ export function AdminBackupHealthCard() {
 					<p role="alert" className={ERROR_TEXT_CLASS}>
 						The last backup failed {formatWhen(lastFailure.failedAt)}
 						{lastFailure.error ? `: ${lastFailure.error}` : "."}
+					</p>
+				)}
+				{!lastFailure && health.incomplete && (
+					<p role="alert" className={ERROR_TEXT_CLASS}>
+						The last backup is incomplete. {incompleteBackupText(health.incomplete)}
 					</p>
 				)}
 				{health.inProgress && <p className="text-neutral-500">A backup is running now.</p>}

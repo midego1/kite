@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { requireSessionAdmin } from "@/lib/api/auth";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
-import { deleteBackup } from "@/lib/backups/service";
+import { BackupBusyError, deleteBackup } from "@/lib/backups/service";
 import { getEnv } from "@/lib/cloudflare";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
 	const env = getEnv();
@@ -13,7 +14,9 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 		const deleted = await deleteBackup(env, id);
 		if (!deleted) return NextResponse.json({ error: "Backup not found" }, { status: 404 });
 		return NextResponse.json({ ok: true });
-	} catch {
-		return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+	} catch (error) {
+		if (error instanceof StorageOutOfReachError) return NextResponse.json({ error: error.message }, { status: 503 });
+		if (error instanceof BackupBusyError) return NextResponse.json({ error: error.message }, { status: 409 });
+		return NextResponse.json({ error: "Failed to delete backup" }, { status: 500 });
 	}
 }

@@ -2,7 +2,8 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { backups } from "@/db/schema/backups";
 import { selectRow } from "@/lib/db/pending-columns";
-import { isObjectsRunActive } from "./objects-utils";
+import { stopTryingAgain } from "./objects";
+import { isObjectsRunActive, isTryingAgain } from "./objects-utils";
 import { getMigrationStatus } from "@/lib/migrations/service";
 import { newId } from "@/lib/ids";
 import { writeBackupObject } from "./backup-writer";
@@ -60,14 +61,20 @@ async function assertMigrated(env: CloudflareEnv): Promise<void> {
 		throw new Error("Apply pending database migrations in the admin overview before restoring a backup.");
 }
 
+/** Refuses a restore that cannot start, and answers the last one with its version. */
+async function checkCanStart(env: CloudflareEnv, recovery: boolean) {
+	const current = await readRestoreJob(env.BUCKET);
+	assertCanStart(current?.job, recovery);
+	await assertMigrated(env);
+	return current;
+}
+
 /**
  * Records a restore job and queues it on the outbound queue, so the restore does not depend on the request
  * staying alive (processRestoreMessage in restore-job.ts runs it). Refuses while another restore is running.
  */
 async function startRestore(env: CloudflareEnv, request: RestoreRequest, id = newId("rst")): Promise<RestoreJob> {
-	const current = await readRestoreJob(env.BUCKET);
-	assertCanStart(current?.job, !!request.recovery);
-	await assertMigrated(env);
+	const current = await checkCanStart(env, !!request.recovery);
 	const now = new Date().toISOString();
 	const job: RestoreJob = {
 		version: RESTORE_JOB_VERSION,
@@ -120,7 +127,14 @@ export async function startStoredRestore(
 	backupId: string,
 	userId: string | null,
 ): Promise<RestoreJob | null> {
-	const backup = await selectRow(getDb(env), backups, eq(backups.id, backupId));
+	const load = () => selectRow(getDb(env), backups, eq(backups.id, backupId));
+	let backup = await load();
+	if (backup && isTryingAgain(backup)) {
+		// A restore that is refused leaves the copy trying again.
+		await checkCanStart(env, false);
+		await stopTryingAgain(env, backupId);
+		backup = await load();
+	}
 	if (!backup?.r2Key || backup.status !== "completed") return null;
 	// Its row is written back as it is now, so a copy or restore of its mail files must not be moving it meanwhile.
 	if (isObjectsRunActive(backup))

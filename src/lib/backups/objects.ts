@@ -73,7 +73,7 @@ export async function markBackupObjectsPending(env: CloudflareEnv, backupId: str
  * runner and the five-minute check never both start a copy; false when someone else already did.
  */
 export async function startBackupObjectsCopy(env: CloudflareEnv, backupId: string, startedAt: Date): Promise<boolean> {
-	const run = initialCopyRun(1);
+	const run = initialCopyRun(1, true);
 	const taken = await changed(
 		env,
 		`UPDATE backups SET objects_status = 'copying', objects_prefix = ?, objects_count = 0, objects_size = 0,

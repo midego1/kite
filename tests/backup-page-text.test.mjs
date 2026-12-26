@@ -231,7 +231,7 @@ test("the overview warns about an incomplete last backup, and a failed one comes
 	const asked = {
 		...aged("bak_1", 0),
 		objectsFailed: 2,
-		objectsCursor: '{"run":"copy","step":3,"exact":true,"unreachable":2}',
+		objectsCursor: '{"run":"copy","step":3,"exactAt":3,"unreachable":2}',
 	};
 	const summary = (overrides) =>
 		lib.summarizeBackupHealth({

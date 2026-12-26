@@ -36,6 +36,13 @@ await build({
 			export { createBackupRecord, deleteBackup, failStaleBackups, getBackupHealth, listBackups } from "./src/lib/backups/service.ts";
 			export { collectAlertSnapshot } from "./src/lib/alerts/snapshot.ts";
 			export { ALERT_POLICY, evaluateAlertRules, renderAlertEmail } from "./src/lib/alerts/rules-utils.ts";
+			export { objectClassOf } from "./src/lib/storage/object-classes-utils.ts";
+			export { newInboundRawKey } from "./src/lib/email/inbound.ts";
+			export { rawDraftKey } from "./src/lib/jmap/blobs.ts";
+			export { sentRawKey } from "./src/lib/external-accounts/submit-utils.ts";
+			export { externalRawKey } from "./src/lib/external-accounts/sync-utils.ts";
+			export { attachmentObjectKey } from "./src/lib/email/attachment-name-utils.ts";
+			export { htmlBodyObjectKey } from "./src/lib/email/bodies-utils.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export * as objectsRoute from "./src/app/api/backups/[id]/objects/route.ts";
 			export * as backupRoute from "./src/app/api/backups/[id]/route.ts";

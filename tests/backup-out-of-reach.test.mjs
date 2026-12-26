@@ -10,7 +10,7 @@ const text = (bytes) => new TextDecoder().decode(bytes);
 const forgetMark = (db, id) =>
 	db.db
 		.prepare(
-			"UPDATE backups SET objects_cursor = json_remove(objects_cursor, '$.exact', '$.unreachable', '$.sample') WHERE id = ?",
+			"UPDATE backups SET objects_cursor = json_remove(objects_cursor, '$.exactAt', '$.unreachable', '$.sample') WHERE id = ?",
 		)
 		.run(id);
 
@@ -481,8 +481,8 @@ function manifestFile(stores, id, name) {
 }
 
 test("an entry of the manifest that cannot be read never makes a backup complete", async (t) => {
-	const { env, stores, failing, row, listed, backUp, work } = await outageFixture(t);
-	failing.mail = (key) => key === rawKey(4);
+	const { env, db, stores, failing, row, listed, backUp, work } = await outageFixture(t);
+	failing.mail = (key) => key === rawKey(44);
 	const id = await backUp();
 	assert.equal(row(id).objects_failed, 1);
 	failing.mail = never;
@@ -490,10 +490,13 @@ test("an entry of the manifest that cannot be read never makes a backup complete
 	const damaged = part.read();
 	damaged.objects[0].size = "1";
 	part.write(damaged);
+	// Its mail is deleted since; for one that is still there the retry makes the entry again.
+	db.db.prepare("DELETE FROM messages WHERE raw_r2_key = ?").run(damaged.objects[0].key);
 	assert.equal(await lib.retryBackupObjectsCopy(env, id), true);
 	await work();
 	assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES - 1, 1], "the file it lost still counts");
 	assert.equal((await listed(id)).completeness, "incomplete");
+	assert.deepEqual(part.read().objects, [damaged.objects[0]], "and what the list said of it is still there");
 });
 
 test("a manifest that is damaged is not gone by: the retry starts over from the database", async (t) => {

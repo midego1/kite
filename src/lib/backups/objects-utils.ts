@@ -1,4 +1,4 @@
-import { objectClassOf } from "@/lib/storage/object-classes-utils";
+import { isMailObjectKey } from "@/lib/storage/object-classes-utils";
 import type {
 	BackupCompleteness,
 	BackupObjectsAgain,
@@ -40,6 +40,11 @@ export const AGAIN_PARTS_PER_MESSAGE = 40;
 /** How often, and how long, a restore waits for a storage that is out of reach before it goes on without it. */
 export const MAX_RESTORE_WAITS = 3;
 export const RESTORE_WAIT_SECONDS = 5 * 60;
+/** How often in a row, and how long, a copy waits when it cannot write or read its own list of files. */
+export const MAX_COPY_WAITS = 3;
+export const COPY_WAIT_SECONDS = 5 * 60;
+export const COPY_LIST_ERROR = "The list of copied files could not be written to the storage for backups";
+export const COPY_STEP_ERROR = "It went wrong several times in a row";
 /** Files named per kind (not copied, gone) as examples of what is missing. */
 const SAMPLE_SIZE = 10;
 
@@ -75,10 +80,12 @@ export function backupObjectsManifestPartKey(prefix: string, part: number): stri
 	return `${prefix}manifest/${String(part).padStart(6, "0")}.json`;
 }
 
-export function initialCopyRun(step: number): BackupObjectsCopyRun {
+/** A copy from the start; `fresh` for the first one of a backup, whose folder is still empty. */
+export function initialCopyRun(step: number, fresh = false): BackupObjectsCopyRun {
 	return {
 		run: "copy",
-		exact: true,
+		exactAt: step,
+		...(fresh ? { freshAt: step } : {}),
 		step,
 		source: BACKUP_OBJECT_SOURCES[0]!,
 		after: null,
@@ -88,6 +95,29 @@ export function initialCopyRun(step: number): BackupObjectsCopyRun {
 		missing: 0,
 		failed: 0,
 	};
+}
+
+export function isExactCopy(run: BackupObjectsCopyRun): boolean {
+	return run.exactAt === run.step;
+}
+
+/** The run at another step, free for the next delivery, with the marks that hold for it now. */
+export function moveCopyRun(run: BackupObjectsCopyRun, step: number): BackupObjectsCopyRun {
+	const mark = (at: number | undefined) => (at === run.step ? step : undefined);
+	return {
+		...run,
+		step,
+		leaseUntil: undefined,
+		waits: undefined,
+		exactAt: mark(run.exactAt),
+		freshAt: mark(run.freshAt),
+	};
+}
+
+/** How many manifest parts a copy wrote, as its row knows it; null when the cursor does not say. */
+export function manifestParts(run: BackupObjectsRun | null): number | null {
+	if (!run) return null;
+	return run.run === "copy" ? run.part - 1 : (run.parts ?? null);
 }
 
 /** The files a manifest part says are not in the backup, with the reason; `exact` as in `BackupObjectsMark`. */
@@ -114,15 +144,15 @@ export function addToSample(sample: MissingFile[] | undefined, more: MissingFile
 /** A new pass over the manifest parts, or null when every file is accounted for or the copy has tried enough. */
 export function nextAgain(run: BackupObjectsCopyRun): BackupObjectsAgain | null {
 	const tries = run.again?.tries ?? 0;
-	const open = run.failed > 0 || (!run.exact && run.missing > 0);
-	return open && tries < COPY_AGAIN_DELAYS_SECONDS.length ? startAgain(run, tries + 1) : null;
+	const open = run.failed > 0 || (!isExactCopy(run) && run.missing > 0);
+	return open && tries < COPY_AGAIN_DELAYS_SECONDS.length ? startAgain(isExactCopy(run), tries + 1) : null;
 }
 
-export function startAgain(run: BackupObjectsMark, tries: number): BackupObjectsAgain {
+export function startAgain(exact: boolean, tries: number): BackupObjectsAgain {
 	return {
 		tries,
 		part: 1,
-		...(run.exact ? {} : { recheck: true as const }),
+		...(exact ? {} : { recheck: true as const }),
 		count: 0,
 		size: 0,
 		missing: 0,
@@ -147,28 +177,88 @@ export function countAgainPart(again: BackupObjectsAgain, part: BackupObjectsMan
 	};
 }
 
+/** Every file the totals account for. */
+export function filesOf({ count, missing, failed }: { count: number; missing: number; failed: number }): number {
+	return count + missing + failed;
+}
+
 /**
- * The run once a pass has seen every part: its fresh totals replace the old ones. A pass only moves files from one
- * count to another, so when it accounts for fewer than the copy did, the manifest is damaged; what it no longer names
- * counts as failed, and the backup never ends up complete because its list got shorter.
+ * Files the copy counted that a pass over all parts did not find. A pass only moves files from one count to another,
+ * so with any of them the manifest is damaged.
+ */
+export function lostFiles(run: BackupObjectsCopyRun): number {
+	return Math.max(0, filesOf(run) - filesOf(run.again!));
+}
+
+/**
+ * The run once a pass has seen every part: its fresh totals replace the old ones. What the manifest no longer names
+ * counts as failed, so the backup never ends up complete because its list got shorter.
  */
 export function settleAgain(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
 	const { count, size, missing, unreachable, sample, recheck, ...again } = run.again!;
-	const lost = Math.max(0, run.count + run.missing + run.failed - (count + missing + again.failed));
-	const failed = again.failed + lost;
-	return { ...run, count, size, missing, failed, unreachable, sample, ...(recheck ? { exact: true as const } : {}) };
+	const failed = again.failed + lostFiles(run);
+	return { ...run, count, size, missing, failed, unreachable, sample, exactAt: recheck ? run.step : run.exactAt };
+}
+
+/** Lists the files of the database again, after the parts there are. */
+export function startRebuild(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
+	const { count, size, missing, failed, unreachable = 0, sample = [] } = run;
+	return {
+		...initialCopyRun(run.step),
+		part: run.part,
+		rebuild: {
+			parts: run.part - 1,
+			part: 1,
+			exact: isExactCopy(run),
+			tries: run.again?.tries ?? 0,
+			before: { count, size, missing, failed, unreachable, sample },
+		},
+	};
+}
+
+/** The run with the files of one more part in its totals. */
+export function addPart(
+	run: BackupObjectsCopyRun,
+	part: BackupObjectsManifestPart,
+	exact = true,
+): BackupObjectsCopyRun {
+	return {
+		...run,
+		count: run.count + part.objects.length,
+		size: run.size + part.objects.reduce((total, object) => total + object.size, 0),
+		missing: run.missing + part.missing.length,
+		failed: run.failed + part.failed.length,
+		unreachable: (run.unreachable ?? 0) + (part.unreachable?.length ?? 0),
+		sample: addToSample(run.sample, missingFilesOf(part, exact)),
+	};
+}
+
+/**
+ * What becomes of a copy that cannot write its list, however often it waited. Until every file was looked at once it
+ * has failed; after that the backup stays as it was, and Retry goes on.
+ */
+export function giveUpCopy(run: BackupObjectsCopyRun): { next: BackupObjectsCopyRun; failed: boolean } {
+	const next = { ...moveCopyRun(run, run.step + 1), again: undefined };
+	return { next, failed: !run.again && !run.rebuild };
 }
 
 /** What the copy knows about its missing files, also while or after a restore used the cursor. */
 export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
-	const { exact, unreachable, sample } = (run?.run === "restore" ? run.copy : run) ?? {};
-	return { ...(exact ? { exact } : {}), unreachable: unreachable ?? 0, sample: sample ?? [] };
+	if (run?.run !== "copy")
+		return { ...run?.copy, unreachable: run?.copy?.unreachable ?? 0, sample: run?.copy?.sample ?? [] };
+	const { rebuild } = run;
+	const { unreachable = 0, sample = [] } = rebuild?.before ?? run;
+	const exact = isExactCopy(run) && (rebuild?.exact ?? true);
+	return { ...(exact ? { exact } : {}), ...(rebuild ? { unsettled: true as const } : {}), unreachable, sample };
 }
 
-/** The copy looked at every file and only waits, or tries again, for those it could not copy. */
+/**
+ * The copy looked at every file and only waits, or tries again, for those it could not copy, or makes its list again.
+ * It can be stopped at any time: the backup is what it was, or more.
+ */
 export function isTryingAgain(backup: { objectsStatus: string | null; objectsCursor: string | null }): boolean {
 	const run = backup.objectsStatus === "copying" ? parseObjectsRun(backup.objectsCursor) : null;
-	return run?.run === "copy" && !!run.again;
+	return run?.run === "copy" && !!(run.again || run.rebuild);
 }
 
 /**
@@ -217,22 +307,12 @@ export function restoreResult(
  */
 export function advanceCopyRun(
 	run: BackupObjectsCopyRun,
-	batch: { lastId: string | null; exhausted: boolean; bytes: number; part: BackupObjectsManifestPart },
+	batch: { lastId: string | null; exhausted: boolean; part: BackupObjectsManifestPart },
 ): { next: BackupObjectsCopyRun; done: boolean } {
-	const { objects, missing, failed, unreachable = [] } = batch.part;
+	const { objects, missing, failed } = batch.part;
 	const wrotePart = objects.length + missing.length + failed.length > 0;
-	const totals: BackupObjectsCopyRun = {
-		...run,
-		leaseUntil: undefined,
-		step: run.step + 1,
-		part: run.part + (wrotePart ? 1 : 0),
-		count: run.count + objects.length,
-		size: run.size + batch.bytes,
-		missing: run.missing + missing.length,
-		failed: run.failed + failed.length,
-		unreachable: (run.unreachable ?? 0) + unreachable.length,
-		sample: addToSample(run.sample, missingFilesOf(batch.part, !!run.exact)),
-	};
+	const totals = moveCopyRun(addPart(run, batch.part, isExactCopy(run)), run.step + 1);
+	if (wrotePart) totals.part += 1;
 	if (!batch.exhausted) return { next: { ...totals, after: batch.lastId ?? run.after }, done: false };
 	const source = BACKUP_OBJECT_SOURCES[BACKUP_OBJECT_SOURCES.indexOf(run.source) + 1];
 	return source ? { next: { ...totals, source, after: null }, done: false } : { next: totals, done: true };
@@ -318,27 +398,27 @@ export function isStaleObjectsRun(
 }
 
 /**
- * A key a restore may write: a relative path in the Mail class with no empty, `.` or `..` segment, so a damaged or
+ * A key a restore may write: a relative path of a mail file with no empty, `.` or `..` segment, so a damaged or
  * edited manifest can never reach a backup, a Drive file or branding. `report..pdf` is a fine file name.
  */
-function isMailObjectKey(key: unknown): key is string {
+export function isRestorableKey(key: unknown): key is string {
 	if (typeof key !== "string" || !key || key.startsWith("/")) return false;
 	if (key.split("/").some((segment) => !segment || segment === "." || segment === "..")) return false;
-	return objectClassOf(key) === "mail";
+	return isMailObjectKey(key);
 }
 
 /**
- * A manifest part as read back for a restore. Entries that are not a mail object key are skipped and counted rather
- * than failing the part, and a key listed twice is restored once.
+ * A manifest part as read back. Entries that are not a mail object key do not fail the part: they come apart, as they
+ * were, so they can be counted and are still there when the part is written again. A key listed twice counts once.
  */
-export function parseBackupObjectsManifestPart(value: unknown): BackupObjectsManifestPart & { skipped: number } {
+export function parseBackupObjectsManifestPart(value: unknown): BackupObjectsManifestPart & { unread: unknown[] } {
 	const part = value as { objects?: unknown; missing?: unknown; failed?: unknown; unreachable?: unknown } | null;
 	if (!part || !Array.isArray(part.objects)) throw new Error("The mail file manifest is damaged");
 	const seen = new Set<string>();
 	const objects: BackupObjectsManifestPart["objects"] = [];
-	let skipped = 0;
+	const unread: unknown[] = [];
 	for (const item of part.objects as { key?: unknown; size?: unknown }[]) {
-		if (!item || !isMailObjectKey(item.key) || typeof item.size !== "number") skipped++;
+		if (!item || !isRestorableKey(item.key) || typeof item.size !== "number") unread.push(item);
 		else if (!seen.has(item.key)) {
 			seen.add(item.key);
 			objects.push({ key: item.key, size: item.size });
@@ -352,7 +432,7 @@ export function parseBackupObjectsManifestPart(value: unknown): BackupObjectsMan
 		missing: keys(part.missing),
 		failed: keys(part.failed),
 		...(unreachable.length ? { unreachable } : {}),
-		skipped,
+		unread,
 	};
 }
 

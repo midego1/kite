@@ -4,14 +4,17 @@ import { backups } from "@/db/schema/backups";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { selectRow } from "@/lib/db/pending-columns";
 import { getStorage } from "@/lib/storage";
+import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { locationAwareSources } from "@/lib/storage/migration";
-import { foundOrGone } from "@/lib/storage/out-of-reach";
+import { objectClassOf } from "@/lib/storage/object-classes-utils";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
 import { readRestoreJob } from "./restore-job-store";
 import { isActiveRestore } from "./restore-job-utils";
 import type {
 	BackupObjectsCopyMessage,
 	BackupObjectsManifest,
+	BackupObjectsManifestPart,
 	BackupObjectsMessage,
 	BackupObjectsRestoreMessage,
 	BackupObjectsRun,
@@ -110,19 +113,37 @@ async function findIn(stores: ObjectStore[], key: string): Promise<FoundObject |
 
 /**
  * Looks for `key` in every store of its class that can be used now, its cold location included. Null does not mean
- * that the file is gone: for that, call it inside `foundOrGone`.
+ * that the file is gone: for that, call it inside `foundOrGone`. It throws when one of those stores, or the database
+ * that knows the cold location, answers an error and no other store has the file.
  */
-export async function findObject(
-	env: CloudflareEnv,
-	objectClass: "mail" | "backups",
-	key: string,
-): Promise<FoundObject | null> {
+export async function findObject(env: CloudflareEnv, key: string): Promise<FoundObject | null> {
 	const storage = await getStorage(env);
-	return findIn(await locationAwareSources(env, storage, storage.readChain(objectClass), key), key);
+	return findIn(await locationAwareSources(env, storage, storage.readChain(objectClassOf(key)), key), key);
 }
 
-export async function putJson(env: CloudflareEnv, key: string, value: unknown): Promise<void> {
-	await env.BUCKET.put(key, JSON.stringify(value), { httpMetadata: { contentType: "application/json" } });
+/** The list of copied files could not be written. */
+export class ManifestWriteError extends Error {}
+
+/**
+ * Writes a file of the manifest to the store backups go to. While that store is out of reach the default store would
+ * take its place, and an older version left in the first one would be read again later; so only a file that was
+ * `neverWritten` may go there.
+ */
+export async function putManifestFile(
+	env: CloudflareEnv,
+	key: string,
+	value: BackupObjectsManifest | BackupObjectsManifestPart,
+	{ neverWritten = false } = {},
+): Promise<void> {
+	// One config for the question and the write, or the store could drop out in between.
+	const storage = await getStorage(env);
+	try {
+		if (!neverWritten && isActiveStoreAway(storage.config, "backups")) throw new StorageOutOfReachError();
+		const { bucket } = storage.storeForKey(key);
+		await bucket.put(key, JSON.stringify(value), { httpMetadata: { contentType: "application/json" } });
+	} catch (cause) {
+		throw new ManifestWriteError("The list of copied files could not be written", { cause });
+	}
 }
 
 /** A file of the manifest that is certainly gone or cannot be understood, so that reading it again helps nothing. */
@@ -140,14 +161,13 @@ async function readJson(env: CloudflareEnv, key: string): Promise<unknown> {
 	}
 }
 
-/** Every part names at least one file, so a manifest whose totals say otherwise cannot be gone by. */
+/** A manifest that names files in no part at all cannot be gone by. */
 function isManifest(value: unknown): value is BackupObjectsManifest {
 	const manifest = value as BackupObjectsManifest | null;
 	if (manifest?.format !== "kite-backup-objects") return false;
 	const { parts, objects, missing, failed } = manifest;
 	if (![parts, objects, missing, failed].every((count) => Number.isSafeInteger(count) && count >= 0)) return false;
-	const files = objects + missing + failed;
-	return parts <= files && (parts > 0 || files === 0);
+	return parts > 0 || objects + missing + failed === 0;
 }
 
 /** Null when there is certainly no usable manifest; throws when that cannot be told. */
@@ -171,7 +191,9 @@ export async function assertNoDatabaseRestore(env: CloudflareEnv): Promise<void>
 		throw new Error("The database is being restored. Wait for it to finish, then try again.");
 }
 
-export async function readManifestPart(env: CloudflareEnv, prefix: string, part: number) {
+export type ReadManifestPart = ReturnType<typeof parseBackupObjectsManifestPart>;
+
+export async function readManifestPart(env: CloudflareEnv, prefix: string, part: number): Promise<ReadManifestPart> {
 	const value = await readJson(env, backupObjectsManifestPartKey(prefix, part));
 	try {
 		return parseBackupObjectsManifestPart(value);

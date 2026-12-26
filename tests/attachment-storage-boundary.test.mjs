@@ -19,6 +19,7 @@ const DIRECT_READ_ALLOWLIST = new Set([ACCESSOR, JOB_BATCHES]);
 const OBJECT_COPIERS = [
 	"src/lib/backups/objects.ts",
 	"src/lib/backups/objects-copy.ts",
+	"src/lib/backups/objects-rebuild.ts",
 	"src/lib/storage/migration.ts",
 	"src/lib/storage/cold-orphans.ts",
 	"src/lib/storage/cold-sources.ts",

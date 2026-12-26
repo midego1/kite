@@ -1,20 +1,18 @@
 import { getStorage } from "@/lib/storage";
 import { createLogger } from "@/lib/logger.mjs";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
+import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { copyObject } from "@/lib/storage/migration";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
-import type {
-	BackupObjectsManifestPart,
-	BackupObjectsRestoreMessage,
-	BackupObjectsRestoreRun,
-	MissingFile,
-} from "./objects-types";
+import type { BackupObjectsRestoreMessage, BackupObjectsRestoreRun, MissingFile } from "./objects-types";
 import {
 	addToSample,
 	backupObjectCopyKey,
 	copyMark,
+	isRestorableKey,
 	isTryingAgain,
+	manifestParts,
 	MAX_RESTORE_WAITS,
 	parseObjectsRun,
 	RESTORE_WAIT_SECONDS,
@@ -32,6 +30,7 @@ import {
 	readManifestPart,
 	seconds,
 	type Backup,
+	type ReadManifestPart,
 } from "./objects-store";
 import { stopTryingAgain } from "./objects-copy";
 
@@ -67,7 +66,8 @@ export async function startBackupObjectsRestore(
 		restored: 0,
 		present: 0,
 		failed: 0,
-		parts: manifest.parts,
+		// The row knows of parts that were written after the manifest itself could no longer be.
+		parts: manifestParts(previous) ?? manifest.parts,
 		total: manifest.objects + manifest.missing + manifest.failed,
 		copy: copyMark(previous),
 	};
@@ -86,39 +86,46 @@ export async function startBackupObjectsRestore(
 }
 
 /**
- * Whether a file still exists, so that it is left alone. The store it would be written to is always asked itself, and
- * an error there counts: it may have dropped out of the search because it went out of reach a moment ago, and only
- * its own answer means that writing overwrites nothing.
+ * Whether a file still exists, so that it is left alone. Only a store that is out of reach is passed over; an error
+ * of any other one counts, or the backup's version would be written in front of an original that is still there. The
+ * store it would be written to is always asked itself: it may have dropped out of the search a moment ago.
  */
 async function isPresent(env: CloudflareEnv, target: ObjectStore, key: string): Promise<boolean> {
-	const found = await findObject(env, "mail", key).catch(() => null);
-	return !!found || !!(await target.bucket.head(key));
+	return !!(await findObject(env, key)) || !!(await target.bucket.head(key));
 }
 
 type Outcome = "restored" | "present" | "failed" | "unreachable" | "absent";
 
 /**
- * Puts one file back unless it is there. While the store mail is written to is out of reach the file may still be in
- * it, so nothing is written. An older store that is out of reach does not stop a restore: the file goes to the
+ * Puts one file back unless it is there. While the store it is written to is out of reach the file may still be in
+ * it, so nothing is written (synced mail is never in that store, so it does not wait for it). An older store that is out of reach does not stop a restore: the file goes to the
  * current one, which overwrites nothing, and an install that lost a store for good can still get its mail back.
  */
 async function restoreFile(env: CloudflareEnv, prefix: string, key: string): Promise<Outcome> {
 	const storage = await getStorage(env);
 	const target = storage.storeForKey(key);
-	const away = isActiveStoreAway(storage.config, "mail");
+	const away = objectClassOf(key) === "mail" && isActiveStoreAway(storage.config, "mail");
 	if (await isPresent(env, target, key)) return "present";
 	if (away) return "unreachable";
 	const copyKey = backupObjectCopyKey(prefix, key);
 	const copied = await foundOrGone(env, copyKey, async () => {
-		const source = await findObject(env, "backups", copyKey);
+		const source = await findObject(env, copyKey);
 		return source ? copyObject(source.store, source.head, target, copyKey, key) : null;
 	});
 	return copied === null ? "failed" : "restored";
 }
 
-/** A file the backup does not have: still in storage, gone, or not known while a store is out of reach. */
-async function lookForFile(env: CloudflareEnv, key: string): Promise<Outcome> {
-	return (await foundOrGone(env, key, () => findObject(env, "mail", key))) ? "present" : "absent";
+/**
+ * A file that is not in the backup by its own list. A copy that could not write its list any more may have copied it
+ * all the same, so that is looked for too; else the file is still in storage, gone, or not known while a store is out
+ * of reach.
+ */
+async function lookForFile(env: CloudflareEnv, prefix: string, key: string): Promise<Outcome> {
+	if (isRestorableKey(key)) {
+		const outcome = await restoreFile(env, prefix, key);
+		if (outcome !== "failed") return outcome;
+	}
+	return (await foundOrGone(env, key, () => findObject(env, key))) ? "present" : "absent";
 }
 
 const REASONS: Partial<Record<Outcome, MissingFile["why"]>> = {
@@ -131,9 +138,9 @@ async function restorePart(
 	env: CloudflareEnv,
 	run: BackupObjectsRestoreRun,
 	prefix: string,
-	part: BackupObjectsManifestPart & { skipped: number },
+	part: ReadManifestPart,
 ): Promise<BackupObjectsRestoreRun> {
-	const tally = { restored: 0, present: 0, failed: part.skipped, unreachable: 0, absent: 0 };
+	const tally = { restored: 0, present: 0, failed: part.unread.length, unreachable: 0, absent: 0 };
 	const lost: MissingFile[] = [];
 	const count = async (key: string, look: () => Promise<Outcome>) => {
 		let outcome: Outcome;
@@ -148,7 +155,7 @@ async function restorePart(
 		if (why) lost.push({ key, why });
 	};
 	for (const object of part.objects) await count(object.key, () => restoreFile(env, prefix, object.key));
-	for (const key of new Set([...part.failed, ...part.missing])) await count(key, () => lookForFile(env, key));
+	for (const key of new Set([...part.failed, ...part.missing])) await count(key, () => lookForFile(env, prefix, key));
 	return {
 		...run,
 		restored: run.restored + tally.restored,

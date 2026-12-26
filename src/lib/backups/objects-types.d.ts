@@ -23,6 +23,8 @@ export type BackupObjectsMark = {
 	 * also wrote a file down as missing when its storage was only out of reach.
 	 */
 	exact?: true;
+	/** The manifest is being made again, or that stopped halfway: a file can be named by an old and a new part. */
+	unsettled?: true;
 	/** How many of `failed` were out of reach. */
 	unreachable?: number;
 	/** A few of the files that are not in the backup, to name them. */
@@ -45,9 +47,41 @@ export type BackupObjectsAgain = CopyTotals & {
 	sample: MissingFile[];
 };
 
+/**
+ * A copy whose manifest turned out to be damaged lists the files of the database again, in new parts after the old
+ * ones, and then cuts each old part down to the files only it names (mail deleted since the backup).
+ */
+export type BackupObjectsRebuild = {
+	/** The old parts, and the one to cut down next once `walked`. */
+	parts: number;
+	part: number;
+	walked?: true;
+	/** Whether the old parts told a file that is gone from one that was out of reach. */
+	exact: boolean;
+	tries: number;
+	/** What the backup counted before, which its row says until the new list is done. */
+	before: CopyTotals & { sample: MissingFile[] };
+};
+
 export type BackupObjectsCopyRun = RunBase &
-	BackupObjectsMark & {
+	Omit<BackupObjectsMark, "exact" | "unsettled"> & {
 		run: "copy";
+		/**
+		 * The step up to which every step was run by code that tells a file that is gone from one that is out of reach;
+		 * the copy is `exact` only while this is its own step. An older release keeps what it does not know in the cursor
+		 * and only raises the step, so after a rollback, or beside it during a deploy, the mark no longer holds.
+		 */
+		exactAt?: number;
+		/**
+		 * The same for a first copy that has written every part once: while the Backups store is away its next part may
+		 * go to the default store, because no older one can be waiting in the store that is away.
+		 */
+		freshAt?: number;
+		/** How often in a row the step could not write or read the manifest. */
+		waits?: number;
+		rebuild?: BackupObjectsRebuild;
+		/** This retry has rebuilt the list already. */
+		rebuilt?: true;
 		source: BackupObjectSource;
 		/** The last row id handled from `source`, null at its start. */
 		after: string | null;

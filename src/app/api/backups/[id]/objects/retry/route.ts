@@ -5,8 +5,8 @@ import { retryBackupObjectsCopy } from "@/lib/backups/objects";
 import { getEnv } from "@/lib/cloudflare";
 
 /**
- * Owner only: copies the mail files of a backup again after the copy failed (from where it stopped) or finished with
- * files it could not copy (from the start, skipping files already copied).
+ * Owner only: goes on with a copy of the mail files that failed, from where it stopped, or tries the files again that
+ * a finished one could not copy.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
 	const env = getEnv();

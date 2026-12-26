@@ -22,7 +22,9 @@ const RESTORE_STALL_MS = 2 * 60_000;
 const RESTORE_ABANDON_MS = 60 * 60_000;
 /**
  * How long, and how often in a row, a restore that already changed the database waits for a backup file it cannot
- * read, half an hour in all. Rolling back would need the same storage, so giving up at once helps nobody.
+ * read: half an hour. Rolling back needs the same storage, so giving up at once helps nobody. The rollback then has
+ * the same wait of its own, an hour in all: when that one gives up too, the database stays half restored until
+ * somebody restores it by hand, so it must not find its time used up by the restore.
  */
 export const RESTORE_WAIT_SECONDS = 60;
 export const MAX_RESTORE_WAITS = 30;

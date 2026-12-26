@@ -82,7 +82,7 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 	let run = lib.initialCopyRun(1);
 	assert.deepEqual(run, {
 		run: "copy",
-		exact: true,
+		exactAt: 1,
 		step: 1,
 		source: "messages",
 		after: null,
@@ -97,7 +97,6 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 		{
 			lastId: "m50",
 			exhausted: false,
-			bytes: 1000,
 			part: {
 				objects: files(18),
 				missing: ["inbound/m.eml"],
@@ -108,13 +107,15 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 	));
 	assert.deepEqual(run, {
 		run: "copy",
-		exact: true,
+		exactAt: 2,
+		freshAt: undefined,
+		waits: undefined,
 		step: 2,
 		source: "messages",
 		after: "m50",
 		part: 2,
 		count: 18,
-		size: 1000,
+		size: 18,
 		missing: 1,
 		failed: 2,
 		unreachable: 1,
@@ -125,17 +126,16 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 		],
 		leaseUntil: undefined,
 	});
-	({ next: run } = lib.advanceCopyRun(run, { lastId: null, exhausted: true, bytes: 0, part: nothing }));
+	({ next: run } = lib.advanceCopyRun(run, { lastId: null, exhausted: true, part: nothing }));
 	assert.equal(run.source, "attachments");
 	assert.equal(run.part, 2);
 	({ next: run } = lib.advanceCopyRun(run, {
 		lastId: "a1",
 		exhausted: true,
-		bytes: 10,
 		part: { ...nothing, objects: files(1) },
 	}));
 	assert.equal(run.source, "bodies");
-	const last = lib.advanceCopyRun(run, { lastId: null, exhausted: true, bytes: 0, part: nothing });
+	const last = lib.advanceCopyRun(run, { lastId: null, exhausted: true, part: nothing });
 	assert.equal(last.done, true);
 	assert.equal(last.next.count, 19);
 });
@@ -211,8 +211,8 @@ test("a stale copy or restore is judged by its heartbeat", () => {
 	assert.equal(lib.isStaleObjectsRun({ objectsStatus: "copying", objectsUpdatedAt: null }, now), true);
 });
 
-test("restore keys are checked segment by segment; bad entries are skipped and counted, repeats restored once", () => {
-	const accepted = (key) => lib.parseBackupObjectsManifestPart({ objects: [{ key, size: 1 }] }).skipped === 0;
+test("restore keys are checked segment by segment; bad entries come apart as they were, repeats restored once", () => {
+	const accepted = (key) => lib.parseBackupObjectsManifestPart({ objects: [{ key, size: 1 }] }).unread.length === 0;
 	for (const key of ["attachments/report..pdf", "inbound/1-a.eml", "bodies/msg..1.html"])
 		assert.equal(accepted(key), true, key);
 	for (const key of [
@@ -243,7 +243,7 @@ test("restore keys are checked segment by segment; bad entries are skipped and c
 			objects: [{ key: "attachments/report..pdf", size: 3 }],
 			missing: ["inbound/y.eml"],
 			failed: ["inbound/z.eml"],
-			skipped: 3,
+			unread: [{ key: "drive/item", size: 1 }, { key: "inbound/x.eml" }, null],
 		},
 	);
 	assert.throws(() => lib.parseBackupObjectsManifestPart(null), /damaged/);

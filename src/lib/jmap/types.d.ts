@@ -22,7 +22,13 @@ export type JmapResponse = {
 export type JmapMethodError = { type: string; description?: string; [key: string]: unknown };
 
 /** RFC 8620 §5.3 SetError: why one object in a /set or /import call was rejected. */
-export type JmapSetError = { type: string; properties?: string[]; description?: string };
+export type JmapSetError = {
+	type: string;
+	properties?: string[];
+	description?: string;
+	/** `blobNotFound`: the blob ids of an `Email/set` create that are no uploads of the account (RFC 8621 §4.6). */
+	notFound?: string[];
+};
 
 /** What the enabled modules add to one JMAP request, merged from their `jmap_capability` and `jmap_method` descriptors. */
 export type JmapModuleSurface = {
@@ -80,6 +86,15 @@ export type AccessibleMailbox = {
 };
 
 export type EmailAddressObject = { name: string | null; email: string };
+
+/** A file an `Email/set` create names: an upload's blob id and what the client says about it. */
+export type DraftFile = { blobId?: string; name?: string; type?: string; disposition?: string; cid?: string };
+
+/**
+ * The body and files of an `Email/set` create. `structured`: they came from `bodyStructure`, where every file must be
+ * an upload; in the flat form a file that is none is left out.
+ */
+export type DraftContent = { text: string | null; html: string | null; files: DraftFile[]; structured: boolean };
 
 /** The columns a draft row is made of, shared by `Email/set` create and `Email/import`. */
 export type DraftRow = {

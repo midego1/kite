@@ -19,6 +19,7 @@ import { decodeBlobId } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { draftHeaders } from "./compose-utils";
+import { draftContent } from "./draft-body-utils";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
@@ -33,6 +34,7 @@ import { destroyEmails, recordEmailUpdate } from "./email-destroy";
 import { deleteUpload, readUpload, storeRawDraftMime } from "./blobs";
 import type {
 	Comparator,
+	DraftFile,
 	DraftRow,
 	EmailAddressObject,
 	Filter,
@@ -204,6 +206,28 @@ export const emailQueryChanges: JmapMethodHandler = async () => {
 	return { type: "cannotCalculateChanges" };
 };
 
+/** The uploads a draft's files name; `missing` holds the blob ids that are no upload of this account. */
+async function readDraftUploads(ctx: JmapContext, files: DraftFile[]) {
+	const uploads: AttachmentContent[] = [];
+	const missing = new Set<string>();
+	for (const part of files) {
+		const blob = part.blobId ? decodeBlobId(part.blobId) : null;
+		const upload = blob?.kind === "up" ? await readUpload(ctx, blob.id) : null;
+		if (!upload) {
+			if (part.blobId) missing.add(part.blobId);
+			continue;
+		}
+		uploads.push({
+			filename: part.name ?? upload.name ?? "attachment",
+			type: part.type ?? upload.type,
+			content: upload.content,
+			disposition: part.disposition === "inline" ? ("inline" as const) : ("attachment" as const),
+			contentId: part.cid ?? null,
+		});
+	}
+	return { uploads, missing: [...missing] };
+}
+
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
 async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
 	const target = resolveDraftsMailbox(value.mailboxIds, accessible);
@@ -212,6 +236,8 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	if (!from) return { error: { type: "invalidProperties", properties: ["from"] } };
 	const headers = draftHeaders(value, { strict: !!ctx.auth.app });
 	if ("error" in headers) return headers;
+	const content = draftContent(value);
+	if ("error" in content) return content;
 	let sender: { fromAddr: string; mailboxId: string };
 	try {
 		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, from, target.mailboxId));
@@ -227,11 +253,8 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 		Array.isArray(list)
 			? joinEmailAddressList((list as EmailAddressObject[]).map((item) => formatEmailAddress(item.email, item.name)))
 			: "";
-	const bodyValues = (value.bodyValues ?? {}) as Record<string, { value: string }>;
-	const partText = (parts: unknown) =>
-		Array.isArray(parts) && parts[0]?.partId ? (bodyValues[parts[0].partId]?.value ?? "") : "";
-	const text = partText(value.textBody);
-	const html = partText(value.htmlBody);
+	const { uploads, missing } = await readDraftUploads(ctx, content.files);
+	if (content.structured && missing.length) return { error: { type: "blobNotFound", notFound: missing } };
 	const id = await insertDraft(ctx, {
 		mailboxId: sender.mailboxId,
 		fromAddr: sender.fromAddr,
@@ -239,29 +262,14 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 		ccAddr: addressList(value.cc) || null,
 		bccAddr: addressList(value.bcc) || null,
 		subject: typeof value.subject === "string" ? value.subject : null,
-		textBody: text || null,
-		htmlBody: html || null,
+		textBody: content.text,
+		htmlBody: content.html,
 		inReplyTo: headers.inReplyTo,
 		references: headers.references.join(" ") || null,
 		providerMessageId: headers.messageId,
 		threadId: await replyThreadId(ctx.db, { mailboxId: sender.mailboxId, ...headers }),
 	});
 
-	const uploads: AttachmentContent[] = [];
-	for (const part of (value.attachments as
-		Array<{ blobId?: string; name?: string; type?: string; disposition?: string; cid?: string }> | undefined) ?? []) {
-		const blob = part.blobId ? decodeBlobId(part.blobId) : null;
-		if (!blob || blob.kind !== "up") continue;
-		const upload = await readUpload(ctx, blob.id);
-		if (!upload) continue;
-		uploads.push({
-			filename: part.name ?? upload.name ?? "attachment",
-			type: part.type ?? upload.type,
-			content: upload.content,
-			disposition: part.disposition === "inline" ? ("inline" as const) : ("attachment" as const),
-			contentId: part.cid ?? null,
-		});
-	}
 	if (uploads.length) {
 		try {
 			await storeMessageAttachments(ctx.env, id, uploads);

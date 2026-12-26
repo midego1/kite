@@ -196,6 +196,56 @@ test("a client continues from its state with Email, Thread, Mailbox and Identity
 	}
 });
 
+test("a draft a mail app creates with bodyStructure opens in the web app with its text (issue #673)", async ({
+	page,
+}) => {
+	const [[, listed]] = await responses([["Mailbox/get", { accountId, ids: null, properties: ["id", "role"] }, "m"]]);
+	const drafts = (listed.list as { id: string; role: string | null }[]).find((box) => box.role === "drafts")!.id;
+	const plain = uniqueToken("plain words");
+	const rich = uniqueToken("rich words");
+	const draft = (bodyStructure: Record<string, unknown>, bodyValues: Record<string, { value: string }>) => ({
+		mailboxIds: { [drafts]: true },
+		from: [{ email: SUPPORT_ADDRESS }],
+		to: [{ email: "someone@outside.test" }],
+		subject: uniqueToken("structured"),
+		bodyStructure,
+		bodyValues,
+	});
+	const [[, set]] = await responses([
+		[
+			"Email/set",
+			{
+				accountId,
+				create: {
+					text: draft({ type: "text/plain", partId: "t" }, { t: { value: plain } }),
+					both: draft(
+						{
+							type: "multipart/alternative",
+							subParts: [
+								{ type: "text/plain", partId: "t" },
+								{ type: "text/html", partId: "h" },
+							],
+						},
+						{ t: { value: rich }, h: { value: `<p><b>${rich}</b></p>` } },
+					),
+				},
+			},
+			"c",
+		],
+	]);
+	expect(set.notCreated, JSON.stringify(set)).toEqual({});
+	const created = set.created as { text: { id: string }; both: { id: string } };
+	try {
+		const editor = page.getByRole("textbox", { name: "Message body" });
+		await page.goto(`/drafts/${created.text.id}`);
+		await expect(editor).toContainText(plain);
+		await page.goto(`/drafts/${created.both.id}`);
+		await expect(editor.locator("b")).toHaveText(rich);
+	} finally {
+		await responses([["Email/set", { accountId, destroy: [created.text.id, created.both.id] }, "x"]]);
+	}
+});
+
 test("a capability outside the IETF JMAP namespace is still refused (upstream #155)", async () => {
 	const response = await call([...CORE, "https://example.com/apis/foobar"], [["Core/echo", {}, "e"]]);
 	expect(response.status()).toBe(400);

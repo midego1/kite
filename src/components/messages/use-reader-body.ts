@@ -6,8 +6,9 @@ import type { MessageTranslation } from "@/lib/agent/translation/translation-typ
 import type { EmailColourFacts } from "@/components/messages/email-html-frame-types";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
 import { collapseQuotedEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/quote-collapse-utils";
-import { getMessageBodyDisplay, resolveInlineAttachmentUrls } from "@/app/(dashboard)/inbox/[messageId]/utils";
+import { getMessageBodyDisplay } from "@/app/(dashboard)/inbox/[messageId]/utils";
 import type { MessageAttachment, MessageBodyDisplay } from "@/app/(dashboard)/inbox/[messageId]/types";
+import { createInlineFiles } from "./inline-files-utils";
 import { inlineAttachmentKey, parseInlineAttachmentKey } from "./reader-body-utils";
 
 export type ReaderBodyInput = {
@@ -28,6 +29,8 @@ export type ReaderBody = {
 	quotedHtml: string | null;
 	quotedColours: EmailColourFacts;
 	blockedRemoteImages: number;
+	/** The ids of the attachments whose pictures the body or its quoted history shows. */
+	shownFiles: ReadonlySet<string>;
 };
 
 /**
@@ -63,7 +66,7 @@ export function useReaderBody(input: ReaderBodyInput | null): ReaderBody | null 
 	const attachmentKey = inlineAttachmentKey(input?.attachments ?? []);
 	return useMemo(() => {
 		if (messageId === null) return null;
-		const attachments = parseInlineAttachmentKey(attachmentKey);
+		const inlineFiles = createInlineFiles(messageId, parseInlineAttachmentKey(attachmentKey));
 		const display = getMessageBodyDisplay(textBody, htmlBody, snippet, ownAddress);
 		const stats = { blockedRemoteImages: 0 };
 		const imageOptions = {
@@ -72,22 +75,31 @@ export function useReaderBody(input: ReaderBodyInput | null): ReaderBody | null 
 			proxyRemoteImagesFor: messageId,
 			linkify: true,
 			dropFontFamily,
+			inlineFiles,
 		};
 		const colours = emptyEmailColours();
 		const quotedColours = emptyEmailColours();
 		const html = collapseQuotedEmailHtml(
-			sanitizeEmailHtml(resolveInlineAttachmentUrls(display.htmlBody, messageId, attachments), {
+			sanitizeEmailHtml(display.htmlBody, {
 				...imageOptions,
 				colours,
 			}),
 		);
 		const quotedHtml = collapseQuotedEmailHtml(
-			sanitizeEmailHtml(resolveInlineAttachmentUrls(display.quotedHtml, messageId, attachments), {
+			sanitizeEmailHtml(display.quotedHtml, {
 				...imageOptions,
 				colours: quotedColours,
 			}),
 			true,
 		);
-		return { display, html, colours, quotedHtml, quotedColours, blockedRemoteImages: stats.blockedRemoteImages };
+		return {
+			display,
+			html,
+			colours,
+			quotedHtml,
+			quotedColours,
+			blockedRemoteImages: stats.blockedRemoteImages,
+			shownFiles: inlineFiles.shown,
+		};
 	}, [messageId, textBody, htmlBody, snippet, ownAddress, attachmentKey, blockRemoteImages, dropFontFamily]);
 }

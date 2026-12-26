@@ -2,6 +2,7 @@ import { readerFontStyles } from "@/components/font-assets-utils";
 import { wrappedRootDirection } from "@/lib/email/root-direction-utils";
 import { CELL_WRAP_STYLES } from "@/lib/email/word-wrap-utils";
 import type { EmailColourFacts, EmailFrameDocumentOptions } from "./email-html-frame-types";
+import { UNCAPPED_ATTRIBUTE } from "./picture-width-utils";
 
 /**
  * Received mail renders in an iframe with `sandbox` but without `allow-scripts`,
@@ -14,7 +15,9 @@ export const EMAIL_FRAME_SANDBOX = "allow-same-origin allow-popups allow-popups-
 const BASE_STYLES = [
 	"html{overflow-y:hidden;overflow-x:auto}",
 	'body{margin:0;padding:0;font-size:14px;line-height:1.5;overflow-wrap:anywhere;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}',
-	"img{max-width:100%;height:auto}",
+	"img{height:auto}",
+	// Off for the moment in which `holdPictureWidths` measures what the sender meant; as weak as a bare `img` rule.
+	`:where(:root:not([${UNCAPPED_ATTRIBUTE}])) img{max-width:100%}`,
 	"table{max-width:100%}",
 	CELL_WRAP_STYLES,
 	"ul{list-style:disc;padding-inline-start:1.5rem;margin:.25rem 0}",

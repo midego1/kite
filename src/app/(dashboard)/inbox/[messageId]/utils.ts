@@ -5,7 +5,7 @@ import { getDisplayNameForAddress } from "@/lib/contacts/utils";
 import { htmlToReadableText, splitRepliedEmailContent } from "@/lib/email/reply-content-utils";
 import { splitQuotedHtml } from "@/components/compose/rich-text-utils";
 import type { Message } from "@/hooks/types";
-import type { MessageAttachment, MessageBodyDisplay, MessageDetailResponse } from "./types";
+import type { MessageBodyDisplay, MessageDetailResponse } from "./types";
 import { isolateDirection } from "@/lib/bidi-utils";
 
 export async function fetchMessageDetail(messageId: string): Promise<MessageDetailResponse> {
@@ -79,20 +79,6 @@ export function getMessageBodyDisplay(
 
 export function getAttachmentUrl(messageId: string, attachmentId: string): string {
 	return `/api/messages/${messageId}/attachments/${attachmentId}?preview=1`;
-}
-
-export function resolveInlineAttachmentUrls(
-	htmlBody: string | null,
-	messageId: string,
-	attachments: Pick<MessageAttachment, "id" | "contentId">[],
-): string | null {
-	if (!htmlBody) return null;
-
-	return attachments.reduce((html, attachment) => {
-		if (!attachment.contentId) return html;
-		const contentId = attachment.contentId.replace(/^<|>$/g, "");
-		return html.replaceAll(`cid:${contentId}`, getAttachmentUrl(messageId, attachment.id));
-	}, htmlBody);
 }
 
 export function formatAttachmentSize(size: number): string {

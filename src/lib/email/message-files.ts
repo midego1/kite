@@ -32,8 +32,11 @@ export type MessageFile = { as: Omit<SharedAttachmentRow, "id" | "messageId"> } 
 
 type Statement = { sql: string; params: unknown[] };
 
-/** A message to insert with its files; `rawKey` is an object already written for it. */
-export type NewMessage = { insert: { toSQL(): Statement }; rawKey?: string | null };
+/**
+ * A message to insert with its files. `rawKey` is an object already written for it; `withoutLost` stores it without the
+ * files that are lost, for a caller that tells its writer which ones.
+ */
+export type NewMessage = { insert: { toSQL(): Statement }; rawKey?: string | null; withoutLost?: boolean };
 
 /** One try at placing the files: `ownObjects` writes every file's bytes again instead of naming a stored object. */
 type Run = { userId: string; ownObjects: boolean; ids: string[]; written: string[] };
@@ -98,7 +101,7 @@ async function placeFiles(
 		const content = await file.read();
 		placed.push(content && (await placeContent(env, run, row, content)));
 	}
-	const stored = !message || !placed.includes(null);
+	const stored = !message || !!message.withoutLost || !placed.includes(null);
 	const statements = [
 		...(message ? [message.insert.toSQL()] : []),
 		...placed.flatMap((file) => (file ? [file.insert] : [])),
@@ -125,8 +128,8 @@ async function removeNewMessage(env: CloudflareEnv, messageId: string): Promise<
  * written first and its rows inserted together, in one D1 batch (one transaction).
  *
  * With `message`, the message itself is inserted by the same batch, so it can never be seen, opened or sent with only
- * some of its files; when any file is gone, or anything fails, there is no message and no object is left. Without it the
- * files go on a message that exists, and one that is gone is left out for the caller to report.
+ * some of its files; when any file is gone (unless `withoutLost`), or anything fails, there is no message and no object
+ * is left. Without it the files go on a message that exists, and one that is gone is left out for the caller to report.
  */
 export async function attachFiles(
 	env: CloudflareEnv,
@@ -158,14 +161,14 @@ export async function attachFiles(
 }
 
 /**
- * Puts all of a message's attachments on another message of `userId` (a forward draft). An 'object' row's object is
+ * Inserts a new message of `userId` (a forward draft) with all attachments of another one, in one piece. An 'object' row's object is
  * shared rather than copied (`docs/specs/attachments-once.md` §5.3); deleting either message keeps it while the other
  * still names it. `missing` names the files that are no longer stored, which the forward goes without.
  */
-export async function copyMessageAttachments(
+export async function insertWithAttachmentsOf(
 	env: CloudflareEnv,
 	fromMessageId: string,
-	to: { messageId: string; userId: string },
+	to: { messageId: string; userId: string; insert: NewMessage["insert"] },
 ): Promise<{ attachments: AttachmentMetadata[]; missing: string[] }> {
 	const rows = await getDb(env)
 		.select(ATTACHMENT_ROW_COLUMNS)
@@ -180,7 +183,8 @@ export async function copyMessageAttachments(
 			contentId: source.contentId,
 		},
 	}));
-	const copies = await attachFiles(env, to, files);
+	const { messageId, userId, insert } = to;
+	const copies = await attachFiles(env, { messageId, userId, message: { insert, withoutLost: true } }, files);
 	return {
 		attachments: copies.filter((copy) => copy !== null),
 		missing: rows.filter((_, index) => !copies[index]).map((row) => row.filename),

@@ -252,15 +252,25 @@ Incoming mail that exceeds the attachment count or 25 MB decoded attachment limi
 A mail never leaves without one of its files. When the content of a file on a draft or a waiting message can no longer
 be read, the send stops, the error names every such file, and nothing goes to the provider:
 
-- `POST /api/send` answers 409 with `code` `ATTACHMENT_MISSING`; the draft stays. Remove the file or attach it again.
+- `POST /api/send` answers 409 with `code` `ATTACHMENT_MISSING` and the attachment ids in `missing`; the draft stays.
+  Remove the file or attach it again. The composer lists every file it names, a picture in the text too, so it can be
+  removed there.
 - `EmailSubmission/set` over JMAP answers `forbidden` with the same words in `description`; the draft stays.
 - A message that waited (scheduled, in its undo window, sent early with **Send now**, or retried for a connected
   account) becomes `failed`, with the `message.failed` webhook, and can be moved back to Drafts.
-- A draft of the assistant cannot be reviewed or confirmed until the file is back or removed; its approval stays open.
+- A draft of the assistant cannot be reviewed or confirmed until the file is back or removed; its approval stays open
+  and the review page names the file.
 
 A forward made in the web app goes on without such a file, because its writer can still act on it: `POST /api/drafts`
-lists the names in `draft.missingAttachments` and the composer says so. Storage that is only out of reach for the moment
-is not a lost file: a waiting message stays queued and is tried again.
+lists the names in `draft.missingAttachments` and the composer says so. The draft and the files it does carry are stored
+together: a forward that fails leaves no draft.
+
+Storage that is only out of reach is not a lost file: an object storage server that does not answer or whose name does
+not resolve, a store Kite may not contact, or a storage configuration that cannot be read. A file that is in none of the
+stores Kite can still use is then not known to be gone. `POST /api/send` and a forward answer an error (503 when the
+store itself is skipped) and change nothing. A waiting message stays `queued`: the queue tries it three more times,
+about ten seconds apart, and then **not again**. It keeps showing "Sending…" until its author takes it back to Drafts
+and sends it from there. A store the administrator removed counts as gone, so its files are lost.
 
 ### Bounced addresses
 

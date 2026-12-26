@@ -1,6 +1,7 @@
 import { attachFiles, type NewMessage } from "@/lib/email/message-files";
 import { MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE } from "@/lib/email/attachment-limits-utils";
 import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { findReadableAttachments, findReadableMessage, findUpload, readUpload } from "./blobs";
 import { fileType } from "./draft-body-utils";
 import { decodeBlobId } from "./ids";
@@ -46,13 +47,13 @@ async function messageBlob(ctx: JmapContext, id: string): Promise<Blob | typeof 
 	const row = await findReadableMessage(ctx, id);
 	if (!row) return null;
 	const { rawR2Key } = row;
-	const raw = rawR2Key ? await ctx.env.BUCKET.head(rawR2Key) : null;
+	const raw = rawR2Key ? await foundOrGone(ctx.env, rawR2Key, () => ctx.env.BUCKET.head(rawR2Key)) : null;
 	if (!rawR2Key || !raw) return NO_COPY;
 	return {
 		size: raw.size,
 		type: "message/rfc822",
 		name: `${row.id}.eml`,
-		read: async () => (await ctx.env.BUCKET.get(rawR2Key))?.arrayBuffer() ?? null,
+		read: async () => (await foundOrGone(ctx.env, rawR2Key, () => ctx.env.BUCKET.get(rawR2Key)))?.arrayBuffer() ?? null,
 	};
 }
 

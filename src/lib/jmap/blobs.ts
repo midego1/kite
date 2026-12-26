@@ -6,6 +6,7 @@ import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
 import { loadMessageBody } from "@/lib/email/bodies";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { LIMITS } from "./constants";
 import { decodeBlobId, uploadBlobId } from "./ids";
 import { listAccessibleMailboxIdSet } from "./access";
@@ -37,7 +38,8 @@ export async function storeUpload(ctx: JmapContext, body: ArrayBuffer, type: str
 
 export async function readUpload(ctx: JmapContext, uploadId: string) {
 	if (!isUploadId(uploadId)) return null;
-	const object = await ctx.env.BUCKET.get(uploadKey(ctx, uploadId));
+	const key = uploadKey(ctx, uploadId);
+	const object = await foundOrGone(ctx.env, key, () => ctx.env.BUCKET.get(key));
 	if (!object) return null;
 	return {
 		content: await object.arrayBuffer(),
@@ -49,7 +51,8 @@ export async function readUpload(ctx: JmapContext, uploadId: string) {
 /** What an upload is, without reading it. */
 export async function findUpload(ctx: JmapContext, uploadId: string) {
 	if (!isUploadId(uploadId)) return null;
-	const object = await ctx.env.BUCKET.head(uploadKey(ctx, uploadId));
+	const key = uploadKey(ctx, uploadId);
+	const object = await foundOrGone(ctx.env, key, () => ctx.env.BUCKET.head(key));
 	if (!object) return null;
 	return {
 		size: object.size,
@@ -139,8 +142,9 @@ export async function readBlob(
 	}
 	const row = await findReadableMessage(ctx, decoded.id);
 	if (!row) return null;
-	if (row.rawR2Key) {
-		const object = await ctx.env.BUCKET.get(row.rawR2Key);
+	const { rawR2Key } = row;
+	if (rawR2Key) {
+		const object = await foundOrGone(ctx.env, rawR2Key, () => ctx.env.BUCKET.get(rawR2Key));
 		if (object) return { body: object.body, type: "message/rfc822", name: `${row.id}.eml`, size: object.size };
 	}
 	// Outbound and imported mail keeps no raw copy; rebuild a minimal RFC 5322 message.

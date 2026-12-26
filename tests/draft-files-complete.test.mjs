@@ -20,10 +20,15 @@ await build({
 		contents: `
 			export { processOutboundQueue, sendEmail } from "./src/lib/email/send.ts";
 			export { cancelQueuedSend, sendQueuedNow } from "./src/lib/email/queued-send.ts";
-			export { confirmAgentSend, requestAgentSend } from "./src/lib/agent/approvals/utils.ts";
+			export { confirmAgentSend, getAgentSendRequest, requestAgentSend } from "./src/lib/agent/approvals/utils.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { POST as sendRoute } from "./src/app/api/send/route.ts";
 			export { POST as draftsRoute } from "./src/app/api/drafts/route.ts";
+			export { processInboundMessage } from "./src/lib/email/inbound.ts";
+			export { deleteMessageAttachment } from "./src/lib/email/attachments.ts";
+			export { sealSetting } from "./src/lib/security/secret-box.ts";
+			export { withStorage } from "./src/lib/storage/router.ts";
+			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "draft-files-entry.ts",
@@ -71,7 +76,9 @@ async function fixture(t) {
 	const queued = [];
 	env.APP_URL = ORIGIN;
 	env.OUTBOUND_QUEUE = { send: async (message) => void queued.push(message) };
+	const store = new Map();
 	t.mock.method(globalThis, "fetch", async (url, init) => {
+		if (new URL(url).host === STORE_HOST) return answerFromStore(store, new URL(url).pathname, init);
 		assert.equal(String(url), "https://api.resend.com/emails");
 		sent.push(JSON.parse(init.body));
 		return Response.json({ id: `resend-${sent.length}` });
@@ -124,8 +131,94 @@ async function fixture(t) {
 		files: base.count("message_attachments"),
 		objects: await base.objectKeys(),
 	});
-	return { ...base, bucket, sent, queued, all, files, uploads, draft, post, submit, status, state };
+	return { ...base, bucket, sent, queued, all, files, uploads, draft, post, submit, status, state, store };
 }
+
+const STORE_HOST = "files.example.net";
+
+/** An S3 store as far as a whole object goes: put, read, look and delete. */
+function answerFromStore(store, path, { method = "GET", body }) {
+	if (method === "PUT") store.set(path, new Uint8Array(body));
+	if (method === "DELETE") store.delete(path);
+	const found = store.get(path);
+	if (!found && method !== "DELETE") return new Response(method === "HEAD" ? null : NO_SUCH_KEY, { status: 404 });
+	return new Response(method === "GET" ? found : null, {
+		headers: { etag: '"1"', "content-length": String(found?.byteLength ?? 0) },
+	});
+}
+const NO_SUCH_KEY = "<Error><Code>NoSuchKey</Code><Message>No such key</Message></Error>";
+
+/**
+ * The same server with its mail in an S3 store: the real storage router, whose config finds the store's name with
+ * `RESOLVE_HOST`. `during(problem, run)` runs with the name not resolving, or the saved config unreadable.
+ */
+async function storeFixture(t) {
+	const base = await fixture(t);
+	const { env: raw, database, ctx, queued } = base;
+	let resolves = true;
+	raw.APP_ENCRYPTION_KEY = "invented-key-for-draft-files-tests";
+	raw.RESOLVE_HOST = async () => {
+		if (!resolves) throw new Error("getaddrinfo EAI_AGAIN");
+		return ["93.184.216.34"];
+	};
+	const credentials = await app.sealSetting(raw, JSON.stringify({ accessKeyId: "id", secretAccessKey: "invented" }));
+	database.db
+		.prepare(
+			`INSERT INTO storage_stores (id, name, provider, endpoint, region, bucket, addressing, credentials, created_at, updated_at)
+			 VALUES ('sto_mail', 'Mail', 'minio', '${STORE_HOST}', 'us-east-1', 'mail', 'path', ?, 1, 1)`,
+		)
+		.run(credentials);
+	database.db.exec("INSERT INTO storage_routes (object_class, store_id, updated_at) VALUES ('mail', 'sto_mail', 1)");
+	app.clearStorageConfigCache();
+	const env = app.withStorage(raw);
+	globalThis.__kiteNodeEnv = env;
+	ctx.env = env;
+	const during = async (problem, run) => {
+		const prepare = raw.DB.prepare.bind(raw.DB);
+		const unread = t.mock.method(raw.DB, "prepare", (sql) => {
+			if (problem === "config" && /from storage_stores/i.test(sql)) throw new Error("D1_ERROR: secret detail");
+			return prepare(sql);
+		});
+		resolves = problem !== "name";
+		app.clearStorageConfigCache();
+		try {
+			return await run();
+		} finally {
+			unread.mock.restore();
+			resolves = true;
+			app.clearStorageConfigCache();
+		}
+	};
+	/** A mail with one file that waits for its time, and what the queue does once that has come. */
+	const scheduled = async () => {
+		queued.length = 0;
+		const { messageId } = await app.sendEmail(env, {
+			userId: "owner",
+			mailboxId: "mbx",
+			from: "owner@example.com",
+			to: "to@example.net",
+			subject: "Later",
+			text: "Hi",
+			scheduledAt: new Date(Date.now() + 60_000),
+			attachments: [{ filename: "b.txt", type: "text/plain", content: bytes("second"), disposition: "attachment" }],
+		});
+		const message = queued.find(({ kind }) => kind === "email.scheduled");
+		const due = { ...message, scheduledAt: new Date(Date.now() - 1000).toISOString() };
+		const job = () => base.all("SELECT status FROM outbound_jobs WHERE message_id = ?", messageId)[0].status;
+		return { messageId, job, deliver: () => app.processOutboundQueue(env, due) };
+	};
+	return { ...base, env, during, scheduled };
+}
+
+const forwardOf = (id) => ({
+	mailboxId: "mbx",
+	from: "owner@example.com",
+	subject: "Fwd: Draft",
+	text: "See below",
+	forwardOfMessageId: id,
+});
+const WEB = { from: "owner@example.com", to: "to@example.net", subject: "Two files", text: "Hi", mailboxId: "mbx" };
+const OUT_OF_REACH = /The file storage cannot be reached right now/;
 
 /** Makes the bucket's `nth` write of a file fail (uploads and raw messages do not count). */
 function failNthFile(t, bucket, nth) {
@@ -262,16 +355,157 @@ test("a copy never points at a lost object: a draft over JMAP is refused, a forw
 	});
 	assert.deepEqual(await state(), before);
 
-	const forward = await post(app.draftsRoute, "/api/drafts", {
-		mailboxId: "mbx",
-		from: "owner@example.com",
-		subject: "Fwd: Draft",
-		text: "See below",
-		forwardOfMessageId: original.id,
-	});
+	const forward = await post(app.draftsRoute, "/api/drafts", forwardOf(original.id));
 	assert.equal(forward.status, 200, JSON.stringify(forward.body));
 	assert.deepEqual(forward.body.draft.missingAttachments, ["b.txt"]);
 	assert.deepEqual(Object.keys(files(forward.body.draft.id)), ["a.txt"]);
+});
+
+test("a web forward arrives with its files or not at all: nothing stays that could be sent without them", async (t) => {
+	const { draft, bucket, database, state, post, files, all } = await fixture(t);
+	const original = await draft();
+	const before = await state();
+	const forward = () => post(app.draftsRoute, "/api/drafts", forwardOf(original.id));
+
+	const head = t.mock.method(bucket, "head", async () => {
+		throw new Error("storage is down");
+	});
+	await assert.rejects(forward(), /storage is down/);
+	assert.deepEqual(await state(), before);
+	head.mock.restore();
+
+	database.db.exec(`CREATE TRIGGER refuse_b BEFORE INSERT ON message_attachments WHEN NEW.filename = 'b.txt'
+		BEGIN SELECT RAISE(ABORT, 'secret detail'); END`);
+	await assert.rejects(forward());
+	assert.deepEqual(await state(), before);
+	database.db.exec("DROP TRIGGER refuse_b");
+
+	const { status, body } = await forward();
+	assert.equal(status, 200, JSON.stringify(body));
+	assert.equal(body.draft.missingAttachments, undefined);
+	assert.deepEqual(Object.keys(files(body.draft.id)), ["a.txt", "b.txt"]);
+	assert.deepEqual(
+		all("SELECT status, subject, to_addr FROM messages WHERE id = ?", body.draft.id).map((row) => ({ ...row })),
+		[{ status: "draft", subject: "Fwd: Draft", to_addr: "" }],
+	);
+
+	// A message without files is forwarded as before.
+	database.db.prepare("DELETE FROM message_attachments WHERE message_id = ?").run(original.id);
+	const plain = await forward();
+	assert.deepEqual([plain.status, plain.body.draft.attachments], [200, []]);
+});
+
+for (const [problem, what] of [
+	["name", "a store whose name does not resolve"],
+	["config", "a storage config that cannot be read"],
+])
+	test(`${what} loses no file: a waiting mail waits, a send and a forward say so and work later`, async (t) => {
+		const { during, scheduled, draft, post, state, submit, create, files, sent, status, store } = await storeFixture(t);
+		const waiting = await scheduled();
+		const original = await draft();
+		assert.equal(store.size, 3, "the files are in the S3 store");
+		const forward = () => post(app.draftsRoute, "/api/drafts", forwardOf(original.id));
+		const send = () => post(app.sendRoute, "/api/send", { ...WEB, draftId: original.id });
+		const copy = () => create({ ...BODY, attachments: [{ blobId: `att~${original.files["b.txt"].id}` }] });
+		const before = await state();
+
+		await during(problem, async () => {
+			await assert.rejects(waiting.deliver(), OUT_OF_REACH);
+			assert.equal(waiting.job(), "queued");
+			for (const answer of [await forward(), await send()]) {
+				assert.equal(answer.status, 503);
+				assert.match(answer.body.error, OUT_OF_REACH);
+			}
+			assert.equal((await copy()).notCreated.d.type, "serverFail");
+			assert.notEqual((await submit(original.id)).notCreated.s, undefined);
+			assert.deepEqual(await state(), before);
+			assert.equal(sent.length, 0);
+		});
+
+		await waiting.deliver();
+		assert.equal(status(waiting.messageId), "sent");
+		assert.equal(sent[0].attachments.length, 1);
+		const forwarded = (await forward()).body.draft;
+		assert.equal(forwarded.missingAttachments, undefined);
+		assert.deepEqual(Object.keys(files(forwarded.id)), ["a.txt", "b.txt"]);
+		assert.deepEqual((await copy()).notCreated, {});
+		assert.equal((await send()).status, 200);
+		assert.equal(sent[1].attachments.length, 2);
+	});
+
+test("a file found elsewhere goes out while the store is out of reach", async (t) => {
+	const { during, scheduled, bucket, store, files, sent } = await storeFixture(t);
+	const waiting = await scheduled();
+	const { key } = files(waiting.messageId)["b.txt"];
+	await bucket.put(key, "second");
+	store.clear();
+	await during("name", waiting.deliver);
+	assert.equal(atob(sent[0].attachments[0].content), "second");
+});
+
+test("a store the admin removed keeps no mail waiting: its files are lost, by name", async (t) => {
+	const { scheduled, database, status, sent } = await storeFixture(t);
+	const waiting = await scheduled();
+	database.db.exec("DELETE FROM storage_routes; DELETE FROM storage_stores");
+	app.clearStorageConfigCache();
+	await assert.rejects(waiting.deliver(), LOST);
+	assert.deepEqual([status(waiting.messageId), waiting.job(), sent.length], ["failed", "failed", 0]);
+});
+
+test("a file recorded in a cold store that is out of reach is not lost either", async (t) => {
+	const { during, scheduled, database, store, files, sent } = await storeFixture(t);
+	const waiting = await scheduled();
+	const { key } = files(waiting.messageId)["b.txt"];
+	// The mail class is back on the default store; only the cold location still names the S3 store.
+	database.db.exec("DELETE FROM storage_routes");
+	database.db
+		.prepare(
+			"INSERT INTO object_locations (key, object_class, store_id, size, moved_at) VALUES (?, 'mail', 'sto_mail', 6, 1)",
+		)
+		.run(key);
+	assert.equal(store.size, 1);
+	await during("name", async () => {
+		await assert.rejects(waiting.deliver(), OUT_OF_REACH);
+		assert.equal(waiting.job(), "queued");
+	});
+	await waiting.deliver();
+	assert.equal(sent[0].attachments.length, 1);
+});
+
+test("received mail whose raw message is out of reach is tried again, not dropped", async (t) => {
+	const { env, during, all, store } = await storeFixture(t);
+	const rawR2Key = "inbound/1-late.eml";
+	const raw =
+		"From: maya@example.net\r\nTo: owner@example.com\r\nSubject: Late\r\nMessage-ID: <late@example.net>\r\n\r\nHello";
+	await env.BUCKET.put(rawR2Key, raw);
+	assert.equal(store.size, 1);
+	const deliver = () => app.processInboundMessage(env, { from: "maya@example.net", to: "owner@example.com", rawR2Key });
+	for (const problem of ["name", "config"]) await during(problem, () => assert.rejects(deliver(), OUT_OF_REACH));
+	await deliver();
+	assert.deepEqual(
+		all("SELECT subject, status FROM messages").map((row) => ({ ...row })),
+		[{ subject: "Late", status: "received" }],
+	);
+});
+
+test("a lost inline picture is named by its id, and the mail goes out once it is removed", async (t) => {
+	const { env, draft, bucket, database, post, sent } = await fixture(t);
+	const { id, files } = await draft();
+	const lost = files["b.txt"];
+	database.db
+		.prepare("UPDATE message_attachments SET disposition = 'inline', content_id = 'logo' WHERE id = ?")
+		.run(lost.id);
+	await bucket.delete(lost.key);
+	const send = () => post(app.sendRoute, "/api/send", { ...WEB, draftId: id });
+	const refused = await send();
+	assert.equal(refused.status, 409);
+	assert.deepEqual(refused.body.missing, [lost.id]);
+	assert.ok(await app.deleteMessageAttachment(env, id, lost.id));
+	assert.equal((await send()).status, 200);
+	assert.deepEqual(
+		sent[0].attachments.map(({ filename }) => filename),
+		["a.txt"],
+	);
 });
 
 test("a copy whose twin lost its object is made from the bytes the original message still has", async (t) => {
@@ -328,8 +562,7 @@ test("a send whose file is lost is stopped with the file's name and the draft st
 	assert.equal(s.type, "forbidden");
 	assert.match(s.description, LOST);
 
-	const web = { from: "owner@example.com", to: "to@example.net", subject: "Two files", text: "Hi", mailboxId: "mbx" };
-	const answer = await post(app.sendRoute, "/api/send", { ...web, draftId: id });
+	const answer = await post(app.sendRoute, "/api/send", { ...WEB, draftId: id });
 	assert.equal(answer.status, 409);
 	assert.equal(answer.body.code, "ATTACHMENT_MISSING");
 	assert.match(answer.body.error, LOST);
@@ -429,6 +662,9 @@ test("the assistant's draft: a lost file stops the review and the confirmed send
 	await bucket.delete(key);
 	await assert.rejects(app.confirmAgentSend(env, OWNER, approvalId), LOST);
 	await assert.rejects(app.requestAgentSend(env, OWNER, id, 1), LOST);
+	const review = await app.getAgentSendRequest(env, OWNER, approvalId);
+	assert.equal(review.stale, true);
+	assert.match(review.problem, LOST);
 	assert.equal(sent.length, 0);
 	assert.equal(status(id), "draft");
 	assert.equal(all("SELECT status FROM agent_send_approvals")[0].status, "pending");
@@ -559,25 +795,31 @@ test("a draft that is stored but cannot be read back is answered with its id, an
 	assert.deepEqual(Object.keys(imported.created.i), ["id"]);
 });
 
-test("a new state that cannot be read keeps the answers: what was stored is told, and the client looks again", async (t) => {
-	const { env, calls, email, count } = await fixture(t);
-	const prepare = env.DB.prepare.bind(env.DB);
-	const fail = async () => {
-		throw new Error("D1_ERROR: secret detail");
-	};
-	const failing = { bind: () => failing, run: fail, all: fail, raw: fail, first: fail };
-	const [[, { state }]] = await calls([["Email/get", { accountId: "owner", ids: [] }, "g"]]);
-	let failures = 0;
-	const buildState = t.mock.method(env.DB, "prepare", (sql) => {
-		// The first read of the change log once the draft is stored.
-		if (failures > 0 || !/^\s*(select|with).*mail_change/is.test(sql) || count("messages") === 0) return prepare(sql);
-		failures += 1;
-		return failing;
+/** The reads a new state is made from: the account's place in the change log, and the rows after the old state. */
+const STATE_READS = [
+	["where the log is", /from mail_change_state s left join json_each/i],
+	["the rows since", /from mail_changes\s+where.*limit 1000/is],
+];
+for (const [what, pattern] of STATE_READS)
+	test(`a new state that cannot be read (${what}) keeps the answers, and the client looks again`, async (t) => {
+		const { env, calls, email, count } = await fixture(t);
+		const prepare = env.DB.prepare.bind(env.DB);
+		const fail = async () => {
+			throw new Error("D1_ERROR: secret detail");
+		};
+		const failing = { bind: () => failing, run: fail, all: fail, raw: fail, first: fail };
+		const [[, { state }]] = await calls([["Email/get", { accountId: "owner", ids: [] }, "g"]]);
+		let failures = 0;
+		const broken = t.mock.method(env.DB, "prepare", (sql) => {
+			// Once: the session's own state at the end of the request reads the same.
+			if (failures > 0 || count("messages") === 0 || !pattern.test(sql)) return prepare(sql);
+			failures += 1;
+			return failing;
+		});
+		const [[method, result]] = await calls([["Email/set", { accountId: "owner", create: { d: email(BODY) } }, "c"]]);
+		broken.mock.restore();
+		assert.equal(method, "Email/set", JSON.stringify(result));
+		assert.equal(failures, 1);
+		assert.ok(result.created.d.id);
+		assert.deepEqual([result.oldState, result.newState], [state, state]);
 	});
-	const [[method, result]] = await calls([["Email/set", { accountId: "owner", create: { d: email(BODY) } }, "c"]]);
-	buildState.mock.restore();
-	assert.equal(method, "Email/set", JSON.stringify(result));
-	assert.equal(failures, 1);
-	assert.ok(result.created.d.id);
-	assert.deepEqual([result.oldState, result.newState], [state, state]);
-});

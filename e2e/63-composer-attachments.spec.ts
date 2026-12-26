@@ -1,8 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { deflateSync } from "node:zlib";
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
-import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
+import { E2E_PERSIST_DIR, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { createSignedInAccount, shareMailbox } from "./support/auto-read";
-import { apiContext, deliverInbound, setSendingSettings, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	setSendingSettings,
+	uniqueToken,
+	waitForMessage,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { chooseWindowOption, dockedComposer } from "./support/composer";
 
 // Attachments in the composer are chips that open: a click previews images (and PDFs, text) in the reader's
@@ -212,6 +220,75 @@ test("an attachment carried over by Forward opens from the forward composer", as
 	await page.getByRole("menuitem", { name: "Download" }).click();
 	expect((await download).suggestedFilename()).toBe(IMAGE_NAME);
 });
+
+/** The draft's inline picture is no longer in storage: its row names an object that is not there. */
+function loseInlinePicture(draftId: string) {
+	if (!/^msg_[\w-]+$/.test(draftId)) throw new Error(`Not a draft id: ${draftId}`);
+	const command = `UPDATE message_attachments SET r2_key = 'attachments/${draftId}/gone' WHERE message_id = '${draftId}' AND disposition = 'inline'`;
+	execFileSync(
+		"npx",
+		["wrangler", "d1", "execute", "DB", "--local", "--persist-to", E2E_PERSIST_DIR, "--command", command],
+		{ env: { ...process.env, CI: "1" }, stdio: "pipe" },
+	);
+}
+
+for (const design of ["classic", "glass"])
+	test(`a lost inline picture that stops a send can be removed, and the mail then goes out (${design})`, async ({
+		page,
+	}) => {
+		const api = await apiContext(STORAGE_STATE);
+		const subject = `Lost picture ${uniqueToken()}`;
+		const received = await deliverInbound(api, {
+			from: `"Inline Sender" <inline@outside.test>`,
+			to: SUPPORT_ADDRESS,
+			subject,
+			html: `<p>Our logo.</p><img src="cid:logo@e2e.test" alt="Logo">`,
+			related: true,
+			attachments: [
+				{
+					filename: "logo.png",
+					contentType: "image/png",
+					content: PNG,
+					disposition: "inline",
+					contentId: "logo@e2e.test",
+				},
+				{ filename: IMAGE_NAME, contentType: "image/png", content: PNG },
+			],
+		});
+		// This browser's own choice of design; nothing is saved to the account.
+		await page.addInitScript(() => localStorage.setItem("kite-layout-sync", "off"));
+		await page.goto(`/inbox/${received.id}?inbox=${design}`);
+		await expect(page.getByRole("heading", { level: 1, name: subject })).toBeVisible();
+		await waitForStartupScreen(page);
+		const created = page.waitForResponse(
+			(response) => new URL(response.url()).pathname === "/api/drafts" && response.request().method() === "POST",
+		);
+		await page.keyboard.press("f");
+		const { draft } = (await (await created).json()) as { draft: { id: string } };
+		const composer = dockedComposer(page);
+		await expect(chip(composer)).toBeVisible();
+		await expect(chip(composer, "logo.png")).toHaveCount(0);
+		loseInlinePicture(draft.id);
+
+		const to = composer.getByLabel("To", { exact: true });
+		await to.fill("receiver@e2e.test");
+		await to.press("Enter");
+		await composer.getByRole("button", { name: "Send", exact: true }).click();
+		await expect(page.getByText(/"logo\.png" can no longer be read/).first()).toBeVisible();
+		await expect(chip(composer)).toBeVisible();
+		await expect(chip(composer, "logo.png")).toBeVisible();
+		await composer.getByRole("button", { name: "More actions for logo.png" }).click();
+		await page.getByRole("menuitem", { name: "Remove" }).click();
+		await expect(chip(composer, "logo.png")).toHaveCount(0);
+
+		await composer.getByRole("button", { name: "Send", exact: true }).click();
+		const sent = await waitForMessage(api, subject, { status: "sent" });
+		const { attachments } = (await (await api.get(`/api/messages/${sent.id}`)).json()) as {
+			attachments: { filename: string }[];
+		};
+		expect(attachments.map(({ filename }) => filename)).toEqual([IMAGE_NAME]);
+		await api.dispose();
+	});
 
 test("the full composer shows the same chips for a forwarded file", async ({ page }) => {
 	const subject = await deliverOne("Attach popout", true);

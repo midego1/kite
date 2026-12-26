@@ -12,6 +12,7 @@ import { parseExternalRawKey } from "@/lib/external-accounts/sync-utils";
 import { recordFetchedMessage } from "@/lib/external-accounts/two-way-store";
 import { createLogger } from "@/lib/logger.mjs";
 import { externalAuthenticationResults } from "@/lib/spam/authentication-results-utils";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import type { InboundQueueMessage, InboundQueueSource } from "@/lib/email/inbound";
 
 const logger = createLogger("external-sync");
@@ -114,7 +115,7 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 		await env.BUCKET.delete(key);
 		return;
 	}
-	const object = await env.BUCKET.get(key);
+	const object = await foundOrGone(env, key, () => env.BUCKET.get(key));
 	if (!object) {
 		console.error(`Missing R2 object: ${key}`);
 		return;

@@ -4,6 +4,7 @@ import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { attachmentObjectKey } from "./attachment-name-utils";
 import { materializeMismatchedRaw, repairLostRawLocation, repairMissingObject } from "./attachment-repair";
@@ -153,14 +154,24 @@ async function openRawRow(env: CloudflareEnv, row: AttachmentRef, range: Attachm
 		const bytes = await repairLostRawLocation(env, row.id);
 		return bytes ? openedBytes(bytes, row, range) : null;
 	}
-	return location ? openRawAttachment(env.BUCKET, location, row, range) : null;
+	if (!location) return null;
+	return foundOrGone(env, location.rawKey, () => openRawAttachment(env.BUCKET, location, row, range));
 }
 
 /**
  * The object of an 'object' row; when it is missing, the lazy repair rebuilds the row from its message's raw (a
- * 'raw' row then, or its object put back) and it is read again. Null when it cannot be repaired.
+ * 'raw' row then, or its object put back) and it is read again. Null when it cannot be repaired; while a store that may
+ * hold the object is out of reach it throws instead (`foundOrGone`), so null always means the file is lost.
  */
-async function openObjectRow(
+function openObjectRow(
+	env: CloudflareEnv,
+	row: AttachmentRef,
+	range: AttachmentByteRange | undefined,
+): Promise<{ object: R2ObjectBody } | { repaired: OpenedAttachment } | null> {
+	return foundOrGone(env, row.r2Key, () => findOrRepairObject(env, row, range));
+}
+
+async function findOrRepairObject(
 	env: CloudflareEnv,
 	row: AttachmentRef,
 	range: AttachmentByteRange | undefined,
@@ -176,7 +187,10 @@ async function openObjectRow(
 	return restored ? { object: restored } : null;
 }
 
-/** An attachment's decoded bytes as a stream, or a range of them; null when its content is not in storage. */
+/**
+ * An attachment's decoded bytes as a stream, or a range of them; null when its content is lost. Storage that is out of
+ * reach throws.
+ */
 export async function openAttachment(
 	env: CloudflareEnv,
 	row: AttachmentRef,
@@ -211,7 +225,8 @@ export async function isAttachmentStored(env: CloudflareEnv, row: AttachmentRef)
 async function readRawRow(env: CloudflareEnv, row: AttachmentRef): Promise<ArrayBuffer | null> {
 	const location = await rawLocation(env, row.id);
 	if (location === LOST_LOCATION) return repairLostRawLocation(env, row.id);
-	const opened = location ? await openRawAttachment(env.BUCKET, location, row) : null;
+	const opened =
+		location && (await foundOrGone(env, location.rawKey, () => openRawAttachment(env.BUCKET, location, row)));
 	if (!location || !opened) return null;
 	const bytes = await new Response(opened.body).arrayBuffer();
 	const expected = { size: row.size, sha256: location.sha256 ?? null };

@@ -4,6 +4,7 @@ import { agentDraftMetadata, agentSendApprovals, contacts, messages } from "@/db
 import { getEmailAddressList } from "@/lib/email/address";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { MissingAttachmentError } from "@/lib/email/missing-attachment";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { sendEmail } from "@/lib/email/send";
 import { listedAddresses } from "@/lib/email/suppression";
@@ -165,6 +166,7 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 	if (!approval) throw new Error("Approval not found");
 	let current: AgentSendSnapshot | null = null;
 	let stale = false;
+	let problem: string | null = null;
 	if (approval.status === "pending") {
 		try {
 			const { draft, metadata } = await currentDraft(env, user, approval.draftId);
@@ -174,8 +176,10 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 				read.hash !== approval.payloadHash ||
 				!!(metadata.scheduledAt && metadata.scheduledAt.getTime() <= Date.now());
 			if (!stale) current = read.payload;
-		} catch {
+		} catch (error) {
 			stale = true;
+			// A lost file is named; the page shows it with the way out.
+			if (error instanceof MissingAttachmentError) problem = error.message;
 		}
 	}
 	return {
@@ -186,6 +190,7 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 		expiresAt: approval.expiresAt,
 		snapshot: current,
 		stale,
+		problem,
 		unfamiliarRecipients: current ? await unfamiliarRecipients(env, user.id, current) : [],
 		suppressedRecipients: current ? await suppressedRecipients(env, user.id, current) : [],
 	};

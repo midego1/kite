@@ -216,8 +216,8 @@ export async function storeMessageAttachments(
 
 /**
  * Attachments with their bytes, for handing a message's files to the send path (a draft, or a queued send when it is
- * delivered). Throws `MissingAttachmentError` naming every file whose content is not in storage: a mail never goes out
- * without one of its files.
+ * delivered). Throws `MissingAttachmentError` naming every file whose content is lost (storage that is out of reach is
+ * another error, worth another try): a mail never goes out without one of its files.
  */
 export async function loadMessageAttachmentContents(
 	env: CloudflareEnv,
@@ -229,11 +229,11 @@ export async function loadMessageAttachmentContents(
 		.from(messageAttachments)
 		.where(eq(messageAttachments.messageId, messageId));
 	const result: AttachmentContent[] = [];
-	const missing: string[] = [];
+	const missing: { id: string; filename: string }[] = [];
 	for (const row of rows) {
 		const content = await readCurrentAttachmentBytes(env, row);
 		if (content) result.push(storedAttachmentContent(row, content));
-		else missing.push(row.filename);
+		else missing.push({ id: row.id, filename: row.filename });
 	}
 	if (missing.length) {
 		log.error("attachment.send_stopped", { messageId, count: missing.length });

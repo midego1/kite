@@ -54,7 +54,7 @@ await build({
 				storeMessageAttachments,
 				storedAttachmentContent,
 			} from "./src/lib/email/attachments.ts";
-			export { copyMessageAttachments } from "./src/lib/email/message-files.ts";
+			export { insertWithAttachmentsOf } from "./src/lib/email/message-files.ts";
 			export { decodeBase64Content, normalizeAttachmentContent } from "./src/lib/email/attachment-content-utils.ts";
 			export { indexMimeParts, matchAttachmentsToParts } from "./src/lib/email/mime-index-utils.ts";
 			export { parseRawMime } from "./src/lib/email/parse.ts";
@@ -78,10 +78,11 @@ await build({
 });
 const m = await import(pathToFileURL(join(directory, "entry.mjs")).href);
 
-/** Forwards one message's files onto another, for the user the other belongs to. */
+/** Forwards one message's files onto another, for the user it belongs to; that one is there, so its insert does nothing. */
 async function copyFiles(env, from, to) {
 	const { userId } = await env.DB.prepare("SELECT user_id AS userId FROM messages WHERE id = ?").bind(to).first();
-	return (await m.copyMessageAttachments(env, from, { messageId: to, userId })).attachments;
+	const insert = { toSQL: () => ({ sql: "UPDATE messages SET read = read WHERE id = ?", params: [to] }) };
+	return (await m.insertWithAttachmentsOf(env, from, { messageId: to, userId, insert })).attachments;
 }
 
 const encoder = new TextEncoder();

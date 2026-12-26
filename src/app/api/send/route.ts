@@ -11,7 +11,7 @@ import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
-import { MissingAttachmentError } from "@/lib/email/missing-attachment";
+import { storedFileRefusal } from "@/lib/email/missing-attachment";
 import { userOwnsDraft } from "@/app/api/drafts/utils";
 import { isAiAssistedDraft, learnFromComposerSend } from "@/lib/agent/writing-style";
 import { PAST_SCHEDULE_MESSAGE, isPastScheduledSend, resolveComposerSendTime } from "@/lib/email/undo-send-utils";
@@ -53,9 +53,10 @@ export async function POST(request: Request) {
 		try {
 			attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
 		} catch (err) {
-			if (!(err instanceof MissingAttachmentError)) throw err;
 			// Nothing is sent and the draft stays: the composer shows which file to remove or attach again.
-			return NextResponse.json({ error: err.message, code: "ATTACHMENT_MISSING" }, { status: 409 });
+			const refusal = storedFileRefusal(err);
+			if (refusal) return refusal;
+			throw err;
 		}
 	}
 

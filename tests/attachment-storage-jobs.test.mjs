@@ -33,7 +33,7 @@ await build({
 				verifyAttachmentObjects,
 			} from "./src/lib/email/attachment-storage-report.ts";
 			export { storeMessageAttachments } from "./src/lib/email/attachments.ts";
-			export { copyMessageAttachments } from "./src/lib/email/message-files.ts";
+			export { insertWithAttachmentsOf } from "./src/lib/email/message-files.ts";
 			export { parseRawMime } from "./src/lib/email/parse.ts";
 			export {
 				isRawBackedMessage,
@@ -67,10 +67,11 @@ await build({
 });
 const m = await import(pathToFileURL(join(directory, "entry.mjs")).href);
 
-/** Forwards one message's files onto another, for the user the other belongs to. */
+/** Forwards one message's files onto another, for the user it belongs to; that one is there, so its insert does nothing. */
 async function copyFiles(env, from, to) {
 	const { userId } = await env.DB.prepare("SELECT user_id AS userId FROM messages WHERE id = ?").bind(to).first();
-	return (await m.copyMessageAttachments(env, from, { messageId: to, userId })).attachments;
+	const insert = { toSQL: () => ({ sql: "UPDATE messages SET read = read WHERE id = ?", params: [to] }) };
+	return (await m.insertWithAttachmentsOf(env, from, { messageId: to, userId, insert })).attachments;
 }
 const { utils } = m;
 

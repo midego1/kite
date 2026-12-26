@@ -258,6 +258,24 @@ for (const { runtime, outage, name } of SITUATIONS) {
 	});
 }
 
+test("reclaim counts a file it repaired before the store failed halfway a mail", async (t) => {
+	const kite = await withMail(t, "cloudflare");
+	kite.objects.remove(addAttachment(kite, kite.mail.id, "att-gone", "4000"));
+	// Its name and size find it in the message.
+	kite.database.db.exec("UPDATE message_attachments SET filename = 'q.txt' WHERE id = 'att-gone'");
+	kite.state.failingPath = `/mail/${addAttachment(kite, kite.mail.id, "att-later")}`;
+	assert.equal((await app.startAttachmentJob(kite.env, { id: "owner" }, { direction: "reclaim" })).ok, true);
+	const counts = async () => {
+		const { status, done, converted, unmatched, failed } = (await app.getAttachmentJobStatus(kite.env)).job;
+		return { status, done, converted, unmatched, failed };
+	};
+	await kite.advance(MINUTE);
+	assert.deepEqual(await counts(), { status: "running", done: 1, converted: 1, unmatched: 0, failed: 0 });
+	kite.state.failingPath = null;
+	await kite.advance(HOUR);
+	assert.deepEqual(await counts(), { status: "completed", done: 2, converted: 1, unmatched: 1, failed: 0 });
+});
+
 test("a request to the assistant that a restore brings back gets no second reply", async (t) => {
 	for (const runtime of ["node", "cloudflare"]) {
 		await t.test(runtime, async (t) => {
@@ -277,11 +295,19 @@ test("a request to the assistant that a restore brings back gets no second reply
 					`INSERT INTO assistant_email_requests (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
 				)
 				.run(...Object.values(queued));
-			await kite.advance(4 * DAY);
+			await kite.advance(24 * HOUR);
+			const ended = () => kite.all("SELECT status, reason FROM assistant_email_requests")[0];
+			for (let tries = 0; ended().status === "queued" && tries < 24; tries++) await kite.advance(10 * MINUTE);
+			assert.deepEqual(ended(), { status: "failed", reason: "raw_missing_no_reply" });
 			assert.equal(kite.state.sent.length, 1, "one answer, and nothing that contradicts it");
-			assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [
-				{ status: "failed", reason: "raw_missing" },
-			]);
+
+			// It sent nothing, so it does not use up the one "could not answer" reply of the hour.
+			await receive(kite, { to: "assistant@example.com", from: "owner@example.com", id: "two" });
+			await kite.consume(kite.take(kite.waiting[0]));
+			kite.state.objects.clear();
+			await kite.advance(10 * MINUTE);
+			assert.equal(kite.state.sent.length, 2);
+			assert.match(kite.state.sent[1].text, /no longer stored/);
 		});
 	}
 });

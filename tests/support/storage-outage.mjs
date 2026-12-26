@@ -192,7 +192,7 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 		await breathe();
 		if (url.host === STORE_HOST) {
 			state.storeRequests += 1;
-			if (state.outage) throw new TypeError("fetch failed: secret detail");
+			if (state.outage || state.failingPath === url.pathname) throw new TypeError("fetch failed: secret detail");
 			return answerFromStore(state.objects, url, init);
 		}
 		if (url.host === "api.resend.com") {

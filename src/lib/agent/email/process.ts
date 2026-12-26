@@ -546,8 +546,9 @@ export async function processAssistantEmailRequest(
 	if (!leased) return; // Already handled by another delivery, or pruned.
 	const { row: request, raw } = leased;
 	if (leftBehind && raw === null) {
-		// Answered since the backup this row came back from, or too old to say: a reply could contradict that answer.
-		await finishRequest(db, request.id, { status: "failed", reason: "raw_missing" });
+		// Answered since the backup this row came back from, or too old to say: a reply could contradict that answer. Its
+		// own reason, because `raw_missing` counts as the one reply of the hour (`endWithReplySlot`).
+		await finishRequest(db, request.id, { status: "failed", reason: "raw_missing_no_reply" });
 		return;
 	}
 	try {

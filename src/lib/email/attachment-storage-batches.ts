@@ -65,17 +65,20 @@ function getStored(env: CloudflareEnv, key: string) {
 
 /**
  * What a batch answers when `error` stopped it at an item: with storage out of reach, the items before it (`before`), so
- * the item is tried again and nothing is recorded about it; without any, the error itself, which makes the job wait and
- * try again (`runAttachmentStorageBatch`). Null for any other error, which only fails its item.
+ * the item is tried again. Of the item itself only the rows already converted are counted, which the next try no longer
+ * sees. Without any progress it throws the error itself, which makes the job wait and try again
+ * (`runAttachmentStorageBatch`). Null for any other error, which only fails its item.
  */
 function stoppedAtOutage(
 	error: unknown,
 	before: AttachmentStorageBatchResult,
+	result: AttachmentStorageBatchResult,
 	cursor: string | null,
 ): AttachmentStorageBatchResult | null {
 	if (!(error instanceof StorageOutOfReachError)) return null;
-	if (before.cursor === cursor) throw error;
-	return before;
+	const converted = result.converted - before.converted;
+	if (before.cursor === cursor && !converted) throw error;
+	return { ...before, converted: result.converted, done: before.done + converted };
 }
 
 function putAttachmentObject(env: CloudflareEnv, key: string, row: ObjectRow, content: ArrayBuffer) {
@@ -234,7 +237,7 @@ export async function runReclaimBatch(
 		try {
 			await reclaimMessage(env, message, result);
 		} catch (error) {
-			const stopped = stoppedAtOutage(error, before, cursor);
+			const stopped = stoppedAtOutage(error, before, result, cursor);
 			if (stopped) return stopped;
 			result.failed += 1;
 			result.lastError = describe(error);
@@ -374,7 +377,7 @@ async function runRowBatch(
 		try {
 			await run(row, result);
 		} catch (error) {
-			const stopped = stoppedAtOutage(error, before, cursor);
+			const stopped = stoppedAtOutage(error, before, result, cursor);
 			if (stopped) return stopped;
 			result.failed += 1;
 			result.lastError = describe(error);

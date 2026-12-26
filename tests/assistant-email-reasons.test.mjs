@@ -30,6 +30,7 @@ test("every known reason code reads as a plain sentence", () => {
 		"assistant_disabled",
 		"mailbox_unavailable",
 		"raw_missing",
+		"raw_missing_no_reply",
 		"mime_limit",
 		"mailbox_ai_off",
 		"external_provider_not_allowed",

@@ -6,29 +6,15 @@
  * elements and gets quadratically slower on deeply nested ones) and no pattern here can backtrack.
  */
 import { Tokenizer, type TokenizerCallbacks } from "htmlparser2";
+import { cidUrlIds } from "./cid-url-utils";
 
 /** Elements whose `src` puts the file on screen or plays it. */
 const SRC_ELEMENTS = new Set(["audio", "embed", "image", "img", "input", "source", "video"]);
 /** Each alternative starts with a different character, and a quoted reference ends at the next quote. */
 const CSS_URL = /url\(\s*(?:"(cid:[^"]*)"|'(cid:[^']*)'|(cid:[^\s"')]*))/gi;
-const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
-
-function percentDecoded(run: string): string {
-	try {
-		return decodeURIComponent(run);
-	} catch {
-		return run;
-	}
-}
-
 /** Adds the Content-ID a `cid:` URL names, as written and percent-decoded; anything else is left alone. */
 function addReference(found: Set<string>, value: string): void {
-	// Browsers ignore spaces around a URL and tabs and line breaks inside it; the scheme is in any case.
-	const url = value.trim().replace(/[\t\n\r]/g, "");
-	if (url.slice(0, 4).toLowerCase() !== "cid:") return;
-	const id = url.slice(4);
-	found.add(id);
-	found.add(id.replace(PERCENT_RUN, percentDecoded));
+	for (const id of cidUrlIds(value)) found.add(id);
 }
 
 function addStyleReferences(found: Set<string>, css: string): void {

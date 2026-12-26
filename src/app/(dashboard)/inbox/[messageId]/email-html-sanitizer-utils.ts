@@ -300,14 +300,47 @@ function styleQuoteIntroductions(root: Element): void {
 	}
 }
 
+/**
+ * Whether an image takes no room on screen: no size, or `display: none` on it or around it. `hidden` remembers the
+ * answer for every element asked about, so a body with many pictures is walked once.
+ */
+function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
+	if (["width", "height"].some((side) => image.getAttribute(side) === "0")) return true;
+	const path: Element[] = [];
+	let answer = false;
+	for (let element: Element | null = image; element; element = element.parentElement) {
+		const known = hidden.get(element);
+		answer = known ?? (hasInlineStyle(element) && element.style.display === "none");
+		if (known !== undefined || answer) break;
+		path.push(element);
+	}
+	for (const element of path) hidden.set(element, answer);
+	return answer;
+}
+
+/** Puts the address of the message's own file where a `cid:` reference names one, and returns the file. */
+function resolveInlineFile(element: Element, attribute: "href" | "src", options: SanitizeEmailHtmlOptions) {
+	if (!options.inlineFiles || options.forOutgoing) return undefined;
+	const value = element.getAttribute(attribute);
+	const file = value === null ? undefined : options.inlineFiles.find(value);
+	if (file) element.setAttribute(attribute, file.url);
+	return file;
+}
+
 /** Mail-specific rules on top of DOMPurify's output: URL policy, image blocking and CSS filtering. */
-function finishElement(element: Element, origin: string, options: SanitizeEmailHtmlOptions): void {
+function finishElement(
+	element: Element,
+	origin: string,
+	options: SanitizeEmailHtmlOptions,
+	hidden: Map<Element, boolean>,
+): void {
 	const tag = element.tagName.toLowerCase();
 	if (hasInlineStyle(element)) sanitizeStyle(element, options);
 	if (!options.forOutgoing && element.hasAttribute("nowrap") && !isShortCell(element))
 		element.removeAttribute("nowrap");
 
 	if (tag === "a") {
+		resolveInlineFile(element, "href", options);
 		const href = element.getAttribute("href");
 		if (!href || !isSafeLinkUrl(href, origin, options)) {
 			element.removeAttribute("href");
@@ -318,6 +351,7 @@ function finishElement(element: Element, origin: string, options: SanitizeEmailH
 	}
 
 	if (tag === "img") {
+		const file = resolveInlineFile(element, "src", options);
 		const src = element.getAttribute("src");
 		if (!src || !isSafeImageUrl(src, origin, options)) {
 			element.remove();
@@ -331,6 +365,7 @@ function finishElement(element: Element, origin: string, options: SanitizeEmailH
 		element.setAttribute("src", displayedImageUrl(src, origin, options));
 		element.setAttribute("loading", "lazy");
 		element.setAttribute("referrerpolicy", "no-referrer");
+		if (file?.drawable && !isNotDrawn(element, hidden)) options.inlineFiles!.shown.add(file.id);
 	}
 }
 
@@ -360,8 +395,9 @@ export function createEmailHtmlSanitizer(root: SanitizerWindow): EmailHtmlSaniti
 			? null
 			: rootDirection(body.getAttribute("dir"), body.ownerDocument?.documentElement?.getAttribute("dir"));
 		styleQuoteIntroductions(body);
+		const hidden = new Map<Element, boolean>();
 		for (const element of Array.from(body.querySelectorAll("*"))) {
-			finishElement(element, root.location.origin, options);
+			finishElement(element, root.location.origin, options, hidden);
 		}
 		if (!options.forOutgoing) markLongWords(body);
 		// Last, so the loop above never sees the new anchors: the linkifier only emits http, https

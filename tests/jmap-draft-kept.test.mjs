@@ -68,6 +68,12 @@ test("a refused create keeps the drafts the same call would destroy, and only th
 	assert.deepEqual([email.subject, email.bodyValues["1"].value], ["Old", "hi"]);
 	assert.equal(await file(email.attachments[0].blobId), "the report");
 
+	// Whatever the client calls the create: JSON.parse makes this an own property, as a request's body does.
+	const create = JSON.parse(`{"__proto__":${JSON.stringify(draft({ attachments: [GONE] }))}}`);
+	const odd = await set({ create, destroy: [old] });
+	assert.deepEqual(Object.keys(odd.notCreated), ["__proto__"]);
+	assert.deepEqual([odd.destroyed, Object.keys(odd.notDestroyed)], [[], [old]]);
+
 	// When the create succeeds the old version goes.
 	const replaced = await set({ create: { d: draft({ subject: "New" }) }, destroy: [old] });
 	assert.deepEqual([replaced.notCreated, replaced.destroyed, replaced.notDestroyed], [{}, [old], {}]);

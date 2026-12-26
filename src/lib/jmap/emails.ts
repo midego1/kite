@@ -247,7 +247,8 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 	const accessible = await listAccessibleMailboxIdSet(ctx);
 	const { writable, canChange } = emailWriteAccess(await listJmapMailboxes(ctx), ctx.auth.userId);
 	const created: Record<string, unknown> = {};
-	const notCreated: Record<string, unknown> = {};
+	// A map, so that a creation id such as `__proto__` still counts as a refusal and is answered.
+	const refused = new Map<string, unknown>();
 	const updated: Record<string, null> = {};
 	const notUpdated: Record<string, unknown> = {};
 	// An app token writes drafts with `mail:send` and moves, flags or deletes mail with `mail:organize`; keys may all.
@@ -260,7 +261,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 					error: createFailure(error),
 				}));
 		if ("error" in result) {
-			notCreated[creationId] = result.error;
+			refused.set(creationId, result.error);
 			continue;
 		}
 		ctx.createdIds[creationId] = result.id;
@@ -309,7 +310,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		destroyIds,
 		// Held mail leaves the Screener by a decision about its sender.
 		(row, mailboxId) => canChange(row, mailboxId) && gate.mayDestroy(row) && row.status !== SCREENING_STATUS,
-		Object.keys(notCreated).length > 0,
+		refused.size > 0,
 	);
 
 	const written = [...Object.values(created).map((item) => (item as { id: string }).id), ...Object.keys(updated)];
@@ -324,7 +325,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		created,
 		updated,
 		destroyed,
-		notCreated,
+		notCreated: Object.fromEntries(refused),
 		notUpdated,
 		notDestroyed,
 	};

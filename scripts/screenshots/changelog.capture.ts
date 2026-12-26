@@ -2719,7 +2719,63 @@ const SHOTS: Shot[] = [
 			return page;
 		},
 	},
+	{
+		// An earlier message of a conversation lists the picture its text does not show.
+		name: "2026-12-26-inline-pictures-listed",
+		theme: "light",
+		viewport: { width: 1280, height: 900 },
+		open: async (page) => {
+			const subject = "Floor plan for the studio";
+			await deliverFloorPlan(subject);
+			await page.goto("/inbox");
+			await page.getByRole("main").getByText(`Re: ${subject}`, { exact: true }).first().click();
+			const earlier = page.getByRole("region", { name: "Earlier messages in this conversation" });
+			await earlier.getByRole("button", { name: /Noor de Wit/ }).click();
+			await expect(earlier.locator("[data-attachment-chip]")).toHaveText(/floor-plan\.png/);
+			await expect(page.frameLocator('iframe[title="Message body"]').first().getByRole("img")).toBeVisible();
+			await page.mouse.move(0, 0);
+			return earlier;
+		},
+	},
 ];
+
+/** A two-message conversation whose first mail draws a signature logo and carries a floor plan its text does not show. */
+async function deliverFloorPlan(subject: string): Promise<void> {
+	const logo = await sharp(
+		Buffer.from(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="150" height="36"><rect width="150" height="36" rx="6" fill="#2f6f6a"/><text x="75" y="24" font-family="sans-serif" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">Field Studio</text></svg>',
+		),
+	)
+		.png()
+		.toBuffer();
+	const picture = (filename: string, contentId: string) => ({
+		filename,
+		contentType: "image/png",
+		content: logo,
+		disposition: "inline" as const,
+		contentId,
+	});
+	const api = await apiContext(STORAGE_STATE);
+	const first = `<floor-plan-${Date.now()}@fieldstudio.test>`;
+	const from = `"Noor de Wit" <noor@fieldstudio.test>`;
+	await deliverInbound(api, {
+		from,
+		to: SUPPORT_ADDRESS,
+		subject,
+		messageId: first,
+		html: '<p>Hi, here is the floor plan for the new studio. The desks are along the window side.</p><p>Noor</p><img src="cid:logo@fieldstudio.test" alt="Field Studio">',
+		related: true,
+		attachments: [picture("logo.png", "logo@fieldstudio.test"), picture("floor-plan.png", "plan@fieldstudio.test")],
+	});
+	await deliverInbound(api, {
+		from,
+		to: SUPPORT_ADDRESS,
+		subject: `Re: ${subject}`,
+		inReplyTo: first,
+		text: "Did the plan come through? Let me know if the meeting corner works for you.",
+	});
+	await api.dispose();
+}
 
 /** Opens a "Download all" demo mail and returns its attachments section. */
 async function openAttachmentsSection(page: Page, subject: string): Promise<Locator> {

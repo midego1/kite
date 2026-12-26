@@ -16,9 +16,9 @@ test("the jobs of ci.yml together run every task of check:mission exactly once",
 	const expand = (tasks) => tasks.flatMap((task) => expandTask(task, scripts)).sort();
 	const parts = [...yaml.matchAll(/^ {12}tasks: (.+)$/gm)].map((match) => match[1].split(" "));
 	assert.equal(parts.length, 3);
-	assert.match(yaml, /run: npm run quality:timings -- \$\{\{ matrix\.tasks \}\}\n/);
-	assert.match(yaml, /run: npm run quality:timings -- build:node\n/);
-	assert.match(yaml, /run: npm run quality:timings -- test:e2e:pair\n/);
+	assert.match(yaml, /^ {8}run: npm run quality:timings -- \$\{\{ matrix\.tasks \}\}$/m);
+	assert.match(yaml, /^ {8}run: npm run quality:timings -- build:node$/m);
+	assert.match(yaml, /^ {8}run: npm run quality:timings -- test:e2e:pair$/m);
 	// `bundles` only prepares the generated files the tests import.
 	const tasks = parts.flat().filter((task) => task !== "bundles");
 	assert.deepEqual(expand([...tasks, "build:node", "test:e2e"]), expand(DEFAULT_TASKS));
@@ -31,8 +31,8 @@ test("the E2E job name, matrix and E2E_PAIR agree on the number of shards", () =
 		shards,
 		Array.from({ length: shards.length }, (_, index) => index + 1),
 	);
-	assert.ok(yaml.includes(`name: E2E (shard \${{ matrix.shard }} of ${shards.length})\n`));
-	assert.ok(yaml.includes(`E2E_PAIR: \${{ matrix.shard }}/${shards.length}\n`));
+	assert.ok(yaml.includes(`\n    name: E2E (shard \${{ matrix.shard }} of ${shards.length})\n`));
+	assert.ok(yaml.includes(`\n          E2E_PAIR: \${{ matrix.shard }}/${shards.length}\n`));
 });
 
 test("release.yml checks that an existing release is a draft before editing it", () => {

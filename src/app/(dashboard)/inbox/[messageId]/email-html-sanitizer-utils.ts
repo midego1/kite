@@ -305,15 +305,19 @@ function isZero(size: string | null | undefined): boolean {
 }
 
 /**
- * Whether an image shows nothing: no size (the style wins over the attribute), or `display: none` or no opacity on it
- * or around it. `hidden` remembers the answer for every element asked about, so a body with many pictures is walked
+ * Whether an image shows nothing: no width (the style wins over the attribute), no height or largest width in its style,
+ * or `display: none` or no opacity on it or around it. A height attribute of 0 hides nothing: mail is drawn with
+ * `height: auto`. `hidden` remembers the answer for every element asked about, so a body with many pictures is walked
  * once.
  */
 function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
 	const style = hasInlineStyle(image) ? image.style : null;
-	if (isZero(style?.getPropertyValue("max-width"))) return true;
-	if (["width", "height"].some((side) => isZero(style?.getPropertyValue(side) || image.getAttribute(side))))
-		return true;
+	const sizes = [
+		style?.getPropertyValue("width") || image.getAttribute("width"),
+		style?.getPropertyValue("height"),
+		style?.getPropertyValue("max-width"),
+	];
+	if (sizes.some(isZero)) return true;
 	const path: Element[] = [];
 	let answer = false;
 	for (let element: Element | null = image; element; element = element.parentElement) {

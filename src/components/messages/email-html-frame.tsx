@@ -8,6 +8,7 @@ import { useGlassReadingType, useReaderFont } from "@/components/messages/use-re
 import { useT } from "@/lib/i18n/use-t";
 import { useDarkTheme } from "./use-dark-theme";
 import { buildEmailFrameDocument, EMAIL_FRAME_SANDBOX, emailFrameColorScheme } from "./email-html-frame-utils";
+import { holdPictureWidths } from "./picture-width-utils";
 import type { EmailHtmlFrameProps, RemoteImagesNoticeProps } from "./email-html-frame-types";
 
 export function EmailHtmlFrame({ html, colours, title, muted, original = false, className }: EmailHtmlFrameProps) {
@@ -67,7 +68,15 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 			observer.observe(doc.body ?? doc.documentElement);
 			// Quote toggles and late images change the height without resizing the frame.
 			doc.addEventListener("toggle", measure, true);
-			doc.addEventListener("load", measure, true);
+			doc.addEventListener("load", onPictureLoad, true);
+			holdPictureWidths(doc.images);
+			measure();
+		}
+
+		// A picture without a width of its own has one only once it has loaded.
+		function onPictureLoad(event: Event) {
+			const target = event.target as HTMLElement;
+			if (target.tagName === "IMG") holdPictureWidths([target as HTMLImageElement]);
 			measure();
 		}
 
@@ -78,6 +87,8 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 			attach();
 			const root = element?.contentDocument?.documentElement;
 			if (!root) return;
+			// Every picture is in by now, so the height read below is that of the pictures at their own size.
+			holdPictureWidths(element?.contentDocument?.images ?? []);
 			cancelAnimationFrame(pending.current);
 			const next = Math.ceil(root.scrollHeight);
 			flushSync(() => setHeight((current) => (current === next ? current : next)));

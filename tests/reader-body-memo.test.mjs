@@ -100,7 +100,14 @@ function readerInput(overrides = {}) {
 		snippet: "Item 0",
 		ownAddress: "me@example.test",
 		attachments: [
-			{ id: "att-logo", contentId: "<logo@example>", disposition: "inline", filename: "logo.png", type: "image/png" },
+			{
+				id: "att-logo",
+				contentId: "<logo@example>",
+				disposition: "inline",
+				filename: "logo.png",
+				type: "image/png",
+				size: 68,
+			},
 			{ id: "att-pdf", contentId: null, disposition: "attachment", filename: "invoice.pdf", type: "application/pdf" },
 		],
 		blockRemoteImages: true,
@@ -157,7 +164,7 @@ test("the attachment key only follows inline attachments", () => {
 	const key = inlineAttachmentKey(readerInput().attachments);
 	assert.equal(inlineAttachmentKey(readerInput().attachments), key);
 	assert.deepEqual(parseInlineAttachmentKey(key), [
-		{ id: "att-logo", contentId: "<logo@example>", type: "image/png", filename: "logo.png" },
+		{ id: "att-logo", contentId: "<logo@example>", type: "image/png", filename: "logo.png", size: 68 },
 	]);
 	assert.equal(inlineAttachmentKey([{ id: "att-pdf", contentId: null }]), "");
 	assert.deepEqual(parseInlineAttachmentKey(""), []);

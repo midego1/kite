@@ -56,7 +56,7 @@ async function print(html, files, { text = "Hello", attachmentIds, drawsImages }
 		id: attachmentIds?.[index] ?? `att-${index + 1}`,
 		filename: attachment.filename,
 		type: attachment.type,
-		size: 68,
+		size: files[index].size ?? 68,
 		disposition: attachment.disposition,
 		contentId: attachment.contentId,
 	}));
@@ -191,7 +191,7 @@ test("a file a picture cannot show is listed even when one points at it", async 
 // Mail that came in has no `cid:` links left (intake strips them); HTML stored without that pass still can.
 test("a link to a file opens it and does not count as showing it", () => {
 	const inlineFiles = createInlineFiles("m1", [
-		{ id: "att-1", contentId: "<logo@kite>", type: "image/png", filename: "logo.png" },
+		{ id: "att-1", contentId: "<logo@kite>", type: "image/png", filename: "logo.png", size: 68 },
 	]);
 	const html = sanitize('<a href="CID:logo%40kite">the scan</a>', { inlineFiles });
 	assert.match(html, /href="\/api\/messages\/m1\/attachments\/att-1\?preview=1"/);
@@ -252,4 +252,40 @@ test("a picture with no size or no opacity is listed, and the style wins over th
 test("the text PDF draws no picture, so it names every file", async () => {
 	const { listed } = await print('<p>Logo:</p><img src="cid:logo@kite">', [logo], { drawsImages: false });
 	assert.deepEqual(listed, ["logo.png"]);
+});
+
+test("a picture sent without a type of its own is drawn by its name, and then not listed", async () => {
+	for (const extension of ["png", "jpg", "JPEG", "gif", "webp"]) {
+		const file = { name: `image001.${extension}`, type: "application/octet-stream", contentId: "logo@kite" };
+		const result = await print('<img src="cid:logo@kite">', [file]);
+		assert.deepEqual(result.drawn, ["att-1"], extension);
+		assert.deepEqual(result.listed, [], extension);
+	}
+	const bare = createInlineFiles("m1", [
+		{ id: "att-1", contentId: "logo@kite", type: "", filename: "image001.png", size: 68 },
+	]);
+	assert.equal(bare.find("cid:logo@kite").drawable, true);
+	for (const file of [
+		{ name: "data.bin", type: "application/octet-stream" },
+		{ name: "page.png.html", type: "application/octet-stream" },
+		// A type that does say something is believed over the name.
+		{ name: "notes.png", type: "application/pdf" },
+	]) {
+		const { listed } = await print('<img src="cid:logo@kite">', [{ ...file, contentId: "logo@kite" }]);
+		assert.deepEqual(listed, [file.name], file.name);
+	}
+});
+
+test("an empty picture is listed: there is nothing to draw", async () => {
+	const { listed } = await print('<img src="cid:logo@kite">', [{ ...logo, size: 0 }]);
+	assert.deepEqual(listed, ["logo.png"]);
+});
+
+test("a height attribute of nothing does not hide a picture, which is drawn at its own height", async () => {
+	for (const attributes of ['height="0"', 'width="120" height="0"']) {
+		const { listed } = await print(`<img src="cid:logo@kite" ${attributes}>`, [logo]);
+		assert.deepEqual(listed, [], attributes);
+	}
+	const styled = await print('<img src="cid:logo@kite" style="height:0">', [logo]);
+	assert.deepEqual(styled.listed, ["logo.png"]);
 });

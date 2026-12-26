@@ -15,6 +15,7 @@ const file = (id, disposition, contentId = null, type = "image/png", filename = 
 	contentId,
 	type,
 	filename,
+	size: 68,
 });
 const files = [
 	file("sent", "attachment", "sent@x"),

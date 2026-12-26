@@ -1,6 +1,6 @@
 import type { MessageAttachment } from "@/app/(dashboard)/inbox/[messageId]/types";
 
-export type InlineAttachmentRef = Pick<MessageAttachment, "id" | "contentId" | "type" | "filename">;
+export type InlineAttachmentRef = Pick<MessageAttachment, "id" | "contentId" | "type" | "filename" | "size">;
 
 export type ListedAttachment = InlineAttachmentRef & Pick<MessageAttachment, "disposition">;
 

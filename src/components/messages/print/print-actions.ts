@@ -3,6 +3,7 @@
 import toast from "react-hot-toast";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
 import { formatUserDate } from "@/lib/time/utils";
+import { holdPictureWidths } from "../picture-width-utils";
 import { buildPrintDocument, pdfFileName, toPrintMessage } from "./print-document-utils";
 import type { ReaderPrint } from "./print-menu-types";
 import type { PrintDocumentInput, PrintSource } from "./print-types";
@@ -66,6 +67,8 @@ function printInFrame(html: string): Promise<void> {
 				// Focus goes back where it was, so the reader's keys keep working after the dialog.
 				const previous = document.activeElement;
 				try {
+					// Before the page is laid out for paper: a picture in a table keeps its size there too.
+					holdPictureWidths(view.document.images);
 					view.focus();
 					view.print();
 					resolve();

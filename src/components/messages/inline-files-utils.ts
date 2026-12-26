@@ -12,15 +12,18 @@ import type { InlineAttachmentRef, InlineFile, InlineFiles, ListedAttachment } f
 const PICTURE_TYPES =
 	/^image\/(?:png|x-png|jpe?g|pjpeg|gif|webp|avif|bmp|x-ms-bmp|svg\+xml|x-icon|vnd\.microsoft\.icon|apng)$/;
 
+/** Types that say nothing about the file; a browser goes by the bytes, so the name is what tells. */
+const UNSAID_TYPES = new Set(["", "application/octet-stream"]);
+const PICTURE_NAMES = /\.(?:png|jpe?g|gif|webp)$/i;
+
 /**
- * Whether an `<img>` can show the file at all: an image type a browser draws, with a name the download route serves
- * inline (a flagged one answers with a warning instead of the picture).
+ * Whether an `<img>` can show the file at all: it has bytes, it is a picture by its type (or by its name, where the
+ * type says nothing), and its name is not one the download route answers with a warning instead.
  */
-function canBeDrawn({ type, filename }: InlineAttachmentRef): boolean {
-	return (
-		PICTURE_TYPES.test(type.split(";", 1)[0].trim().toLowerCase()) &&
-		assessAttachmentRisk({ filename, type }).level === "ok"
-	);
+function canBeDrawn({ type, filename, size }: InlineAttachmentRef): boolean {
+	const essence = type.split(";", 1)[0].trim().toLowerCase();
+	const picture = UNSAID_TYPES.has(essence) ? PICTURE_NAMES.test(filename) : PICTURE_TYPES.test(essence);
+	return picture && size > 0 && assessAttachmentRisk({ filename, type }).level === "ok";
 }
 
 /** The message's files by the Content-IDs a reference can name; where two share one, the first has it. */

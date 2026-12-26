@@ -198,6 +198,13 @@ export function matchesExisting(
 	return head.etag === existing.etag;
 }
 
+/** The target store answered another ETag than the source has. The copy, with this `etag`, is still there. */
+export class CopyMismatchError extends Error {
+	constructor(readonly etag: string) {
+		super("The copy's ETag does not match the source; the target store may have altered the bytes");
+	}
+}
+
 /**
  * Copies one object with its metadata; large objects go part by part with ranged reads. The copy is written to
  * `targetKey`, which is `key` for a move between stores and another name for the copies full backups keep.
@@ -262,7 +269,7 @@ export async function copyObject(
 		// exact copy (same size, so its own copy step is skipped), recorded it and deleted its own source,
 		// making this the only copy left. Throwing without deleting leaves it for cleanup or the next mover to
 		// judge with the full picture, instead of trusting a size-only glance at a copy nothing here owns yet.
-		throw new Error("The copy's ETag does not match the source; the target store may have altered the bytes");
+		throw new CopyMismatchError(written.etag);
 	}
 	return object.size;
 }

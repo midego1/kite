@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
+import { insertFullBackups, removeBackupRows } from "./support/backups";
 import { apiContext, deliverInbound, readBackups, uniqueToken } from "./support/helpers";
 
 // These change the install's backup settings, so they run in order and put them back.
@@ -80,7 +81,7 @@ test("a full backup copies the mail files and restores them", async ({ page }) =
 	const row = page
 		.getByText(done.filename!, { exact: true })
 		.locator("xpath=ancestor::div[contains(@class, 'items-center')][1]");
-	await expect(row).toContainText(/With [\d,]+ mail files/);
+	await expect(row).toContainText(/With [\d,]+ mail files?,/);
 	await row.getByTitle("Restore mail files").click();
 	const confirm = page.getByRole("alertdialog", { name: "Restore the mail files of this backup?" });
 	const started = page.waitForResponse(
@@ -102,4 +103,49 @@ test("a full backup copies the mail files and restores them", async ({ page }) =
 	const removed = await api.delete(`/api/backups/${backupId}`);
 	expect(removed.ok(), await removed.text()).toBe(true);
 	await api.dispose();
+});
+
+test("an incomplete backup says so, names what is missing and warns before a restore", async ({ page }) => {
+	const id = "bak_e2e_incomplete";
+	insertFullBackups([
+		{
+			id,
+			daysAgo: "newest",
+			objects: { count: 40, bytes: 2_000_000, failed: 12, unreachable: 12, missing: 1 },
+			named: 1,
+		},
+	]);
+	try {
+		await page.goto("/backups");
+		const row = page
+			.getByText("Incomplete: 12 mail files are not in this backup. The file storage could not be reached.")
+			.locator("xpath=ancestor::div[contains(@class, 'items-center')][1]");
+		await expect(row.getByText("incomplete", { exact: true })).toBeVisible({ timeout: 60_000 });
+		await expect(row).toContainText("1 mail file was already gone from storage when this backup was made.");
+		await expect(row.getByTitle("Retry copying mail files")).toBeEnabled();
+
+		await row.getByRole("button", { name: "Show missing files" }).click();
+		const missing = page.getByRole("dialog", { name: "Missing mail files" });
+		await expect(missing.getByRole("heading", { name: "Not in this backup" })).toBeVisible();
+		await expect(missing.getByRole("listitem").first()).toContainText("The file storage could not be reached");
+		await page.keyboard.press("Escape");
+		await expect(missing).toHaveCount(0);
+
+		for (const [button, title] of [
+			["Restore this backup", "Restore this backup?"],
+			["Restore mail files", "Restore the mail files of this backup?"],
+		]) {
+			await row.getByTitle(button, { exact: true }).click();
+			const confirm = page.getByRole("alertdialog", { name: title });
+			await expect(confirm).toContainText("This backup is incomplete: 12 mail files are not in it.");
+			await expect(confirm).toContainText("and 11 more");
+			await confirm.getByRole("button", { name: "Cancel" }).click();
+			await expect(confirm).toHaveCount(0);
+		}
+
+		await page.goto("/admin");
+		await expect(page.getByText("The last backup is incomplete").first()).toBeVisible({ timeout: 60_000 });
+	} finally {
+		removeBackupRows([id]);
+	}
 });

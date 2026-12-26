@@ -213,6 +213,16 @@ export function mayBeOutOfReach(
 	});
 }
 
+/**
+ * Whether the store a class writes to is out of reach, so `activeStoreId` answers the default store in its place. An
+ * older store that is out of reach does not count: once the class has moved on, nothing has to wait for it.
+ */
+export function isActiveStoreAway(config: StorageConfig, objectClass: RoutableClass): boolean {
+	if (config.unread) return true;
+	const store = config.stores.get(config.routes.get(objectClass)?.storeId ?? DEFAULT_STORE_ID);
+	return !!store?.blocked && !store.sameAsBinding;
+}
+
 /** A delete reaches every store in the read chain, including objects written to default during a config outage. */
 export function deleteTargets(config: StorageConfig, objectClass: ObjectClass): string[] {
 	if (objectClass === "system") return [DEFAULT_STORE_ID];

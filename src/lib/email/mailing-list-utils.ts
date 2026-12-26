@@ -124,7 +124,7 @@ function decodeB(text: string): Uint8Array {
 }
 
 /** RFC 2047 encoded words in a header phrase, decoded; null when one cannot be (unknown charset, bad base64). */
-function decodeEncodedWords(value: string): string | null {
+export function decodeEncodedWords(value: string): string | null {
 	try {
 		// Whitespace between two adjacent encoded words is not part of the text (RFC 2047 §6.2).
 		const joined = value.replace(/(\?=)\s+(?==\?)/g, "$1");

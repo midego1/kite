@@ -13,8 +13,6 @@ type DraftFields = {
 };
 
 const ADDRESS_LISTS = ["from", "to", "cc", "bcc", "replyTo"] as const;
-/** The header fields Kite keeps as properties: a `header:` form of one would be a second answer nothing reads. */
-const KEPT_HEADERS = new Set(["from", "to", "cc", "bcc", "subject", "reply-to"]);
 
 const given = (value: unknown) => value !== undefined && value !== null;
 
@@ -26,7 +24,7 @@ function invalid(properties: string[], description: string): { error: JmapSetErr
  * An `EmailAddress[]` (RFC 8621 §4.1.2.3), or null when the value is not one. An entry with neither a name nor an
  * address, as a client sends for an empty row, says nothing and is left out.
  */
-function addresses(value: unknown): EmailAddressObject[] | null {
+export function addresses(value: unknown): EmailAddressObject[] | null {
 	if (!given(value)) return [];
 	if (!Array.isArray(value)) return null;
 	const list: EmailAddressObject[] = [];
@@ -45,22 +43,12 @@ const joined = (list: EmailAddressObject[]) =>
 
 const bare = (item: EmailAddressObject) => item.email.trim().toLowerCase();
 
-/** The `header:` properties that give a field Kite keeps as a property, in any form and case; null sets nothing. */
-function keptHeaderForms(value: Record<string, unknown>): string[] {
-	return Object.keys(value).filter((key) => {
-		const [prefix, name = ""] = key.split(":");
-		return prefix === "header" && KEPT_HEADERS.has(name.trim().toLowerCase()) && given(value[key]);
-	});
-}
-
 /**
  * The addresses, subject and flag of a create, or its refusal when one of them could not be kept as sent. Kite keeps no
  * Reply-To, so one is accepted only when it changes nothing: every address in it is the From address. A draft is
  * always `$seen`, as `Email/get` answers it. What is accepted without being kept is listed in docs/api.md.
  */
 export function draftFields(value: Record<string, unknown>): DraftFields | { error: JmapSetError } {
-	const headers = keptHeaderForms(value);
-	if (headers.length) return invalid(headers, "Give this field as its own property, not as a header: property");
 	const lists = {} as Record<(typeof ADDRESS_LISTS)[number], EmailAddressObject[]>;
 	for (const property of ADDRESS_LISTS) {
 		const list = addresses(value[property]);

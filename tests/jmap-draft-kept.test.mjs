@@ -147,12 +147,19 @@ test("a Reply-To is refused unless it is the From address", async (t) => {
 	for (const replyTo of [undefined, null, [], [own]]) await kept({ replyTo });
 });
 
-test("a header: form of a field Kite keeps is refused, and other headers still save", async (t) => {
+test("a header: form Kite cannot read whole is refused, and other headers still save", async (t) => {
 	const { kept, refused } = await fixture(t);
-	for (const name of ["From", "To", "Cc", "Bcc", "Subject", "Reply-To", "subject", "REPLY-TO"])
-		for (const form of ["", ":asText", ":asAddresses", ":asRaw:all"])
-			await refused({ [`header:${name}${form}`]: " x" }, [`header:${name}${form}`]);
-	await refused({ "header:To:asAddresses": [], "header:Subject": " x" }, ["header:To:asAddresses", "header:Subject"]);
+	for (const name of ["From", "To", "Cc", "Bcc", "Reply-To", "REPLY-TO"])
+		for (const form of ["", ":asRaw", ":asText", ":asGroupedAddresses"]) {
+			await refused({ [`header:${name}${form}`]: "owner@example.com" }, [`header:${name}${form}`]);
+			for (const nothing of [null, "", []]) await kept({ [`header:${name}${form}`]: nothing });
+		}
+	for (const key of ["To:asAddresses:all", "Subject:all", "Subject:asRaw:all", "In-Reply-To:asMessageIds:all"]) {
+		await refused({ [`header:${key}`]: [" x"] }, [`header:${key}`]);
+		await kept({ [`header:${key}`]: null });
+	}
+	await refused({ "header:Subject:asDate": "x" }, ["header:Subject:asDate"]);
+	await refused({ "header:To": "a@example.net", "header:Cc": "b@example.net" }, ["header:To", "header:Cc"]);
 	const email = await kept({
 		subject: "Kept",
 		"header:X-Mailer:asText": "Mail App 1.0",
@@ -210,16 +217,86 @@ test("the asMessageIds forms of In-Reply-To, References and Message-ID are read 
 	assert.deepEqual((await get(id)).references, ["a@y", "x@y"]);
 });
 
-test("another form of In-Reply-To or References is refused, and null in one gives nothing", async (t) => {
+test("raw and asText In-Reply-To, References and Message-ID are read as the ids in them", async (t) => {
 	const { kept, refused } = await fixture(t);
-	for (const name of ["In-Reply-To", "References", "references"])
-		for (const form of ["", ":asRaw", ":asText", ":asMessageIds:all"]) {
-			const key = `header:${name}${form}`;
-			await refused({ [key]: " <x@y>" }, [key]);
-			await refused({ inReplyTo: ["x@y"], references: ["x@y"], [key]: " <x@y>" }, [key]);
-			await kept({ [key]: null });
+	const ids = async (body) => {
+		const { inReplyTo, references, messageId } = await kept(body);
+		return [inReplyTo, references, messageId];
+	};
+	for (const form of ["", ":asRaw", ":asText"]) {
+		const [parent, chain, own] = ["In-Reply-To", "references", "Message-ID"].map((name) => `header:${name}${form}`);
+		assert.deepEqual(await ids({ [parent]: " <x@y>", [chain]: " <a@y>\r\n <x@y>", [own]: "<own@kite>" }), [
+			["x@y"],
+			["a@y", "x@y"],
+			["own@kite"],
+		]);
+		// The same ids beside the property are fine; others are refused.
+		assert.deepEqual(await ids({ [parent]: "<x@y>", inReplyTo: ["x@y"] }), [["x@y"], null, null]);
+		await refused({ inReplyTo: ["x@y"], [parent]: "<z@y>" }, ["inReplyTo", parent]);
+		await refused({ [chain]: "<x@y> <a@y>", references: ["a@y", "x@y"] }, [chain, "references"]);
+		// A value without an id gives nothing, as null does.
+		for (const nothing of [null, "", "x@y", "your mail of Monday"]) {
+			assert.deepEqual(await ids({ [parent]: nothing, [chain]: nothing }), [null, null, null]);
+			assert.deepEqual(await ids({ [parent]: nothing, inReplyTo: ["x@y"] }), [["x@y"], null, null]);
 		}
-	assert.equal((await kept({ "header:Message-ID": " <x@y>" })).messageId, null, "accepted without being kept");
+	}
+	assert.deepEqual(await ids({ "header:Message-ID:asDate": "x" }), [null, null, null], "Message-ID is never refused");
+});
+
+test("raw and asText Subject are read as the subject", async (t) => {
+	const { create, database, kept, refused } = await fixture(t);
+	const subject = async (body) => (await kept({ subject: undefined, ...body })).subject;
+	for (const [given, text, raw = text] of [
+		["Report", "Report"],
+		[" Report on\r\n this week ", "Report on this week"],
+		["=?utf-8?B?w5xiZXJibGljaw==?= today", "=?utf-8?B?w5xiZXJibGljaw==?= today", "Überblick today"],
+		["=?utf-8?Q?=C3=9Cber?=\r\n =?utf-8?Q?blick?=", "=?utf-8?Q?=C3=9Cber?= =?utf-8?Q?blick?=", "Überblick"],
+		["=?no-such-charset?Q?x?=", "=?no-such-charset?Q?x?="],
+	]) {
+		assert.equal(await subject({ "header:Subject:asText": given }), text);
+		for (const key of ["header:Subject", "header:subject:asRaw"]) assert.equal(await subject({ [key]: given }), raw);
+	}
+	assert.equal(await subject({ subject: "Report", "header:Subject": " Report" }), "Report");
+	assert.equal(await subject({ subject: "Report", "header:Subject": "" }), "Report");
+	assert.equal(await subject({ subject: "", "header:Subject": "Report" }), "Report");
+	await refused({ subject: "Report", "header:Subject": "Else" }, ["subject", "header:Subject"]);
+	await refused({ subject: undefined, "header:Subject": 7 }, ["header:Subject"]);
+	const { id } = (await create({ ...BODY, subject: undefined, "header:Subject": " " })).created.d;
+	const row = database.db.prepare("SELECT subject FROM messages WHERE id = ?").get(id);
+	assert.equal(row.subject, null, "a blank header is no subject, so the mail is sent as one without");
+});
+
+test("asAddresses forms are read as the property, and an empty list beside a filled one gives nothing", async (t) => {
+	const { kept, refused } = await fixture(t);
+	const [ann, bob] = [
+		{ name: "Ann", email: "ann@example.net" },
+		{ name: null, email: "bob@example.net" },
+	];
+	const own = { name: null, email: "owner@example.com" };
+	const email = await kept({
+		from: undefined,
+		to: undefined,
+		"header:From:asAddresses": [own],
+		"header:To:asAddresses": [ann, bob],
+		"header:cc:asAddresses": [bob],
+		"header:Bcc:asAddresses": [ann],
+		"header:Reply-To:asAddresses": [own],
+	});
+	assert.deepEqual([email.to, email.cc, email.bcc], [[ann, bob], [bob], [ann]]);
+	const key = "header:To:asAddresses";
+	for (const body of [
+		{ to: [ann], [key]: [ann] },
+		{ to: [], [key]: [ann] },
+		{ to: [ann], [key]: [] },
+	])
+		assert.deepEqual((await kept(body)).to, [ann]);
+	assert.deepEqual((await kept({ references: [], "header:References:asMessageIds": ["x@y"] })).references, ["x@y"]);
+	assert.deepEqual((await kept({ references: ["x@y"], "header:References:asMessageIds": [] })).references, ["x@y"]);
+	await refused({ to: [ann], [key]: [ann, bob] }, ["to", key]);
+	await refused({ to: [ann], [key]: "bob@example.net" }, ["to", key]);
+	await refused({ to: undefined, [key]: "bob@example.net" }, [key]);
+	await refused({ from: undefined, "header:From:asAddresses": [own, ann] }, ["header:From:asAddresses"]);
+	await refused({ "header:Reply-To:asAddresses": [ann] }, ["header:Reply-To:asAddresses"]);
 });
 
 /**

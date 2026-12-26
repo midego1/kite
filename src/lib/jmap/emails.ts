@@ -22,6 +22,7 @@ import { draftHeaders } from "./compose-utils";
 import { draftContent } from "./draft-body-utils";
 import { createFailure, draftFields } from "./draft-fields";
 import { resolveDraftFiles, storeDraftFiles } from "./draft-files";
+import { readHeaderForms } from "./header-forms";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
@@ -200,13 +201,16 @@ export const emailQueryChanges: JmapMethodHandler = async () => {
 };
 
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
-async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
+async function createDraft(ctx: JmapContext, sent: Record<string, unknown>, accessible: Set<string>) {
+	const forms = readHeaderForms(sent);
+	if ("error" in forms) return forms;
+	const { value, refusal } = forms;
 	const target = resolveDraftsMailbox(value.mailboxIds, accessible);
 	if ("error" in target) return target;
 	const fields = draftFields(value);
-	if ("error" in fields) return fields;
+	if ("error" in fields) return refusal(fields.error);
 	const headers = draftHeaders(value, { strict: !!ctx.auth.app });
-	if ("error" in headers) return headers;
+	if ("error" in headers) return refusal(headers.error);
 	const content = draftContent(value);
 	if ("error" in content) return content;
 	let sender: { fromAddr: string; mailboxId: string };

@@ -1,4 +1,5 @@
 ### Fixed
 
 - Forwarding a message from another mail app now keeps its attachments. Before, the forward could go out without them and without a warning.
-- When another mail app sends something Kite cannot save, such as a changed subject on an existing message or a text that is too long, Kite now tells the app instead of dropping it.
+- Kite now tells another mail app when it cannot save a draft as sent, such as one with a different reply address, two senders or a text that is too long, and when the app tries to change a message that already exists. A star set on a new draft is kept.
+- When another mail app replaces a draft and Kite refuses the new version, the earlier version is no longer deleted.

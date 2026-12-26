@@ -5,7 +5,7 @@ import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { createLogger } from "@/lib/logger.mjs";
 import { findReadableAttachments, findReadableMessage, findUpload, readUpload } from "./blobs";
-import { hasControlCharacter } from "./draft-body-utils";
+import { fileType } from "./draft-body-utils";
 import { decodeBlobId } from "./ids";
 import type { DraftContent, DraftFile, JmapContext, JmapSetError } from "./types";
 
@@ -31,8 +31,8 @@ type ResolvedFile = { blob: Blob; blobId: string; as: ReturnType<typeof namesFor
 function namesFor(file: DraftFile, blob: Blob) {
 	return {
 		filename: file.name ?? blob.name ?? "attachment",
-		// A sender chose the type of a received file; the client's own was checked when the create was read.
-		contentType: file.type ?? (hasControlCharacter(blob.type) ? "application/octet-stream" : blob.type),
+		// A sender chose the type of a received file; the client's own was read the same way.
+		contentType: file.type ?? fileType(blob.type),
 		disposition: file.disposition === "inline" ? ("inline" as const) : ("attachment" as const),
 		contentId: file.cid ?? null,
 	};

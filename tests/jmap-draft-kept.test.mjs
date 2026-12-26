@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { draftFixture, lib } from "./support/jmap-draft.mjs";
+
+/**
+ * What an `Email/set` create says besides its body, through the real processor on a migrated SQLite database: each
+ * property is kept, refused by name or on the list of docs/api.md of what is accepted without being kept; and a
+ * refused create never costs the draft it was to replace.
+ */
+const ACCOUNT = { accountId: "owner" };
+const BODY = { textBody: [{ partId: "t", type: "text/plain" }], bodyValues: { t: { value: "hi" } } };
+const GONE = { blobId: "up~upl_gone" };
+
+async function fixture(t) {
+	const base = await draftFixture(t);
+	const { calls, create, count, database, ctx, email } = base;
+	const set = async (args) => {
+		const [[method, result]] = await calls([["Email/set", { ...ACCOUNT, ...args }, "s"]]);
+		assert.equal(method, "Email/set", JSON.stringify(result));
+		return result;
+	};
+	const get = async (id, args = {}) =>
+		(await calls([["Email/get", { ...ACCOUNT, ids: [id], ...args }, "g"]]))[0][1].list[0];
+	/** The draft a create makes, as Email/get answers it. */
+	const kept = async (body) => {
+		const result = await create({ ...BODY, ...body });
+		assert.deepEqual(result.notCreated, {}, JSON.stringify(body));
+		return get(result.created.d.id);
+	};
+	/** A create that is refused on exactly `properties` and saves nothing. */
+	const refused = async (body, properties) => {
+		const before = count("messages");
+		const { d } = (await create({ ...BODY, ...body })).notCreated;
+		assert.deepEqual([d?.type, d?.properties], ["invalidProperties", properties], JSON.stringify(body));
+		assert.equal(count("messages"), before);
+	};
+	const received = (id) =>
+		database.db
+			.prepare(
+				`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, created_at)
+				VALUES (?, 'owner', 'mbx', 'inbound', 'Maya <maya@example.net>', 'owner@example.com', 'Report', 'See it', 'received', 1)`,
+			)
+			.run(id);
+	const file = async (blobId) => {
+		const blob = await lib.readBlob(ctx, blobId);
+		return blob && new Response(blob.body).text();
+	};
+	return { ...base, set, get, kept, refused, received, file, draft: (body) => email({ ...BODY, ...body }) };
+}
+
+test("a refused create keeps the drafts the same call would destroy, and only those", async (t) => {
+	const { upload, set, get, received, file, draft } = await fixture(t);
+	received("m-1");
+	const attachments = [{ blobId: await upload("the report", "text/plain", "report.txt") }];
+	const old = (await set({ create: { d: draft({ subject: "Old", attachments }) } })).created.d.id;
+	const result = await set({
+		create: { good: draft({ subject: "Good" }), d: draft({ subject: "New", attachments: [GONE] }) },
+		destroy: [old, "m-1", "msg_none"],
+	});
+	assert.deepEqual(result.notCreated, { d: { type: "blobNotFound", notFound: [GONE.blobId] } });
+	assert.deepEqual(Object.keys(result.created), ["good"]);
+	assert.deepEqual(result.destroyed, ["m-1"], "mail that is no draft goes to Trash as before");
+	assert.deepEqual(Object.keys(result.notDestroyed), [old, "msg_none"]);
+	assert.equal(result.notDestroyed.msg_none.type, "notFound");
+	assert.equal(result.notDestroyed[old].type, "forbidden");
+	assert.match(result.notDestroyed[old].description, /draft was kept because a create in the same call was refused/);
+	const email = await get(old, { fetchAllBodyValues: true });
+	assert.deepEqual([email.subject, email.bodyValues["1"].value], ["Old", "hi"]);
+	assert.equal(await file(email.attachments[0].blobId), "the report");
+
+	// When the create succeeds the old version goes.
+	const replaced = await set({ create: { d: draft({ subject: "New" }) }, destroy: [old] });
+	assert.deepEqual([replaced.notCreated, replaced.destroyed, replaced.notDestroyed], [{}, [old], {}]);
+	assert.equal(await get(old), undefined);
+});
+
+test("$flagged is kept from a create's keywords, and a draft is always $seen", async (t) => {
+	const { kept } = await fixture(t);
+	const flagged = { $draft: true, $seen: true, $flagged: true };
+	assert.deepEqual((await kept({ keywords: flagged })).keywords, flagged);
+	for (const keywords of [undefined, null, {}, { $draft: true }, { $seen: true, $flagged: false }, { $answered: true }])
+		assert.deepEqual((await kept({ keywords })).keywords, { $draft: true, $seen: true }, JSON.stringify(keywords));
+});
+
+test("a wrongly typed subject or address list is refused by name", async (t) => {
+	const { kept, refused } = await fixture(t);
+	for (const subject of [7, ["Report"], { value: "Report" }]) await refused({ subject }, ["subject"]);
+	for (const property of ["to", "cc", "bcc", "from"])
+		for (const value of [
+			"a@example.net",
+			{ email: "a@example.net" },
+			["a@example.net"],
+			[null],
+			[{ name: "Ann" }],
+			[{ name: "Ann", email: "" }],
+			[{ name: 1, email: "a@example.net" }],
+		])
+			await refused({ [property]: value }, [property]);
+	const email = await kept({
+		subject: null,
+		to: [{ name: "Ann, B.", email: "a@example.net" }, { email: "b@example.net" }, { name: "", email: "" }],
+		cc: null,
+		bcc: [],
+	});
+	assert.deepEqual(
+		[email.subject, email.to, email.cc, email.bcc],
+		[
+			null,
+			[
+				{ name: "Ann, B.", email: "a@example.net" },
+				{ name: null, email: "b@example.net" },
+			],
+			null,
+			null,
+		],
+	);
+});
+
+test("a second From address is refused", async (t) => {
+	const { refused } = await fixture(t);
+	await refused({ from: [{ email: "owner@example.com" }, { email: "second@example.com" }] }, ["from"]);
+	for (const from of [undefined, null, []]) await refused({ from }, ["from"]);
+});
+
+test("a Reply-To is refused unless it is the From address", async (t) => {
+	const { kept, refused } = await fixture(t);
+	const own = { name: "Owner", email: "Owner@Example.com" };
+	for (const replyTo of [
+		[{ email: "else@example.net" }],
+		[own, { email: "else@example.net" }],
+		"owner@example.com",
+		[{ name: "Owner" }],
+	])
+		await refused({ replyTo }, ["replyTo"]);
+	for (const replyTo of [undefined, null, [], [own]]) await kept({ replyTo });
+});
+
+test("a header: form of a field Kite keeps is refused, and other headers still save", async (t) => {
+	const { kept, refused } = await fixture(t);
+	for (const name of ["From", "To", "Cc", "Bcc", "Subject", "Reply-To", "subject", "REPLY-TO"])
+		for (const form of ["", ":asText", ":asAddresses", ":asRaw:all"])
+			await refused({ [`header:${name}${form}`]: " x" }, [`header:${name}${form}`]);
+	await refused({ "header:To:asAddresses": [], "header:Subject": " x" }, ["header:To:asAddresses", "header:Subject"]);
+	const email = await kept({
+		subject: "Kept",
+		"header:X-Mailer:asText": "Mail App 1.0",
+		"header:User-Agent:asText": "Mail App 1.0",
+		"header:Subject:asText": null,
+		headers: [{ name: "X-Mailer", value: "Mail App 1.0" }],
+		sender: [{ email: "owner@example.com" }],
+		sentAt: "2026-01-02T03:04:05Z",
+		receivedAt: "2026-01-02T03:04:05Z",
+		inReplyTo: ["first@example.net", "second@example.net"],
+		messageId: ["not an id"],
+		madeUp: true,
+	});
+	assert.deepEqual([email.subject, email.inReplyTo, email.messageId], ["Kept", ["first@example.net"], null]);
+});
+
+test("a create the database refuses leaves the others of its call answered", async (t) => {
+	const { env, set, count, draft } = await fixture(t);
+	const prepare = env.DB.prepare.bind(env.DB);
+	const failure = { inserts: 0, message: "" };
+	t.mock.method(env.DB, "prepare", (sql) => {
+		if (/^insert into "messages"/i.test(sql) && ++failure.inserts === 2) throw new Error(failure.message);
+		return prepare(sql);
+	});
+	for (const [message, expected] of [
+		["D1_ERROR: string or blob too big: SQLITE_TOOBIG", "tooLarge"],
+		["D1_ERROR: secret detail", "serverFail"],
+	]) {
+		Object.assign(failure, { inserts: 0, message });
+		const before = count("messages");
+		const result = await set({ create: { a: draft(), b: draft(), c: draft() } });
+		assert.deepEqual(Object.keys(result.created), ["a", "c"]);
+		assert.equal(result.notCreated.b.type, expected);
+		assert.doesNotMatch(result.notCreated.b.description, /D1|SQL|secret/);
+		assert.equal(count("messages"), before + 2);
+	}
+});
+
+test("the file part Email/get gives for a received file can be sent back, whatever its sender put in it", async (t) => {
+	const { env, database, received, get, create, file } = await fixture(t);
+	received("m-1");
+	const content = new TextEncoder().encode("abc").buffer;
+	const stored = { filename: "a.bin", type: "application/x\tX-Injected: 1", content, contentId: "a\tb@kite" };
+	await lib.storeMessageAttachments(env, "m-1", [stored], { validate: false });
+	database.db.prepare("UPDATE message_attachments SET filename = ?").run("a\u0001.bin");
+	const [part] = (await get("m-1")).attachments;
+	assert.deepEqual([part.name, part.type, part.cid], ["a\u0001.bin", stored.type, "a\tb@kite"]);
+	for (const body of [
+		{ attachments: [part] },
+		{ textBody: undefined, bodyStructure: { type: "multipart/mixed", subParts: [BODY.textBody[0], part] } },
+	]) {
+		const result = await create({ ...BODY, ...body });
+		assert.deepEqual(result.notCreated, {});
+		const [copy] = (await get(result.created.d.id)).attachments;
+		assert.deepEqual([copy.name, copy.type, copy.cid], ["a.bin", "application/octet-stream", "ab@kite"]);
+		assert.equal(await file(copy.blobId), "abc");
+	}
+});
+
+test("an update accepts an unchanged body value without its flags", async (t) => {
+	const { create, set, get } = await fixture(t);
+	const { id } = (await create(BODY)).created.d;
+	const update = (patch) => set({ update: { [id]: patch } });
+	for (const [index, patch] of [
+		{ bodyValues: { 1: { value: "hi" } } },
+		{ bodyValues: { 1: { value: "hi", isTruncated: false } } },
+		{ "bodyValues/1": { value: "hi" } },
+	].entries()) {
+		const flagged = index % 2 === 0;
+		const result = await update({ ...patch, "keywords/$flagged": flagged });
+		assert.deepEqual([result.updated, result.notUpdated], [{ [id]: null }, {}], JSON.stringify(patch));
+		assert.equal((await get(id)).keywords.$flagged ?? false, flagged);
+	}
+	for (const patch of [
+		{ bodyValues: { 1: { value: "ho" } } },
+		{ bodyValues: { 1: { value: "hi", isTruncated: true } } },
+		{ "bodyValues/1": { value: "ho" } },
+		{ bodyValues: [] },
+	])
+		assert.deepEqual((await update(patch)).notUpdated[id]?.properties, ["bodyValues"], JSON.stringify(patch));
+});

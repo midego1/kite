@@ -148,13 +148,8 @@ test("a refused create leaves no draft and no stored object behind", async (t) =
 		await untouched(name);
 	}
 
-	// A line break or control character in a file's strings, and entries that are no blob, in both forms.
+	// Strings of the wrong type, and entries that are no blob, in both forms.
 	for (const [name, file] of [
-		["a line break in the type", { ...report, type: "application/pdf\r\nX-Injected: 1" }],
-		["a line break in the cid", { ...report, cid: "a@kite>\nX-Injected: 1" }],
-		["a line break in the name", { ...report, name: "a.pdf\r\nX-Injected: 1" }],
-		["a DEL in the cid", { ...report, cid: "a\u007f" }],
-		["a C1 control in the type", { ...report, type: "application/pdf\u0085" }],
 		["a type that is no string", { ...report, type: { a: 1 } }],
 		["no blobId", { type: "application/pdf" }],
 		["text by partId", PLAIN_PART],

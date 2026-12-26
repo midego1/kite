@@ -8,8 +8,8 @@
 //! - **Saving** ([`replace_request`]) is create first: one request finds the drafts on Kite with this draft's
 //!   Message-ID and creates the new version; only once that version exists does a second ([`tidy_request`]) destroy
 //!   what the query found, plus the message of Kite's Drafts the draft took over. (One `Email/set` that created and
-//!   destroyed would run the destroy even when the create is refused, losing the version before.) The copies to
-//!   destroy are written into the draft's row with the new version's id, in one write, and stay there until Kite
+//!   destroyed would, on an older Kite, run the destroy even when the create is refused, losing the version before.)
+//!   The copies to destroy are written into the draft's row with the new version's id, in one write, and stay there until Kite
 //!   confirms each gone (destroyed, or not found); what it refuses is tried again with the outbox's backoff and at the
 //!   next start. A request whose answer was lost is simply made again, and whatever it left is found by the next
 //!   save's query. On a Kite without [`crate::jmap::DRAFT_MESSAGE_ID`] the copy last saved is destroyed by its id

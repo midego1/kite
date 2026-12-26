@@ -52,17 +52,20 @@ function optional(
 	return typeof value === "string" ? value : refuse(`A part's ${property} must be a string`, source);
 }
 
-/** Whether `value` holds a line break or another control character, which could add a header where it is sent. */
-export function hasControlCharacter(value: string): boolean {
-	return /\p{Cc}/u.test(value);
+/**
+ * A file's name or Content-ID, which ends up in a header of the message that is sent, without line breaks and other
+ * control characters: a received file may have them, and a client may send back the part `Email/get` gave it.
+ */
+function headerValue(part: Part, property: "cid" | "name", source: Source): string | undefined {
+	return optional(part, property, source)?.replace(/\p{Cc}/gu, "") || undefined;
 }
 
-/** A file's own string, which ends up in a header of the message that is sent. */
-function headerValue(part: Part, property: "type" | "cid" | "name", source: Source): string | undefined {
-	const value = optional(part, property, source);
-	if (value && hasControlCharacter(value))
-		refuse(`A file's ${property} cannot contain line breaks or other control characters`, source);
-	return value;
+/** `type/subtype` of RFC 2045 §5.1 tokens, then nothing or parameters, on one line. */
+const MEDIA_TYPE = /^[\w!#$%&'*+.^`{|}~-]+\/[\w!#$%&'*+.^`{|}~-]+[ ]*(?:;\P{Cc}*)?$/u;
+
+/** A file's media type as it can be sent: a malformed one, the client's or a received file's, says nothing. */
+export function fileType(type: string): string {
+	return MEDIA_TYPE.test(type) ? type : "application/octet-stream";
 }
 
 /** The media type without parameters, in lower case; a part without one is `text/plain` (RFC 2045 §5.2). */
@@ -116,12 +119,12 @@ function readText(part: Part, reading: Reading, bodies: Bodies): void {
 function draftFile(part: Part, source: Source): DraftFile {
 	if (typeof part.blobId !== "string" || !part.blobId || given(part.partId) || hasSubParts(part))
 		refuse("A file must be a blob given by blobId", source);
-	const type = headerValue(part, "type", source);
+	const type = optional(part, "type", source);
 	if (type && mediaType(part).startsWith("multipart/")) refuse("A file cannot be a multipart", source);
 	return {
 		blobId: part.blobId,
 		name: headerValue(part, "name", source),
-		type,
+		type: type && fileType(type),
 		disposition: optional(part, "disposition", source)?.toLowerCase(),
 		cid: headerValue(part, "cid", source),
 	};

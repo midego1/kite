@@ -47,6 +47,11 @@ function sameJson(a: unknown, b: unknown): boolean {
 	);
 }
 
+/** A client's body value with the flags it left out, which are false by default (RFC 8621 §4.1.4). */
+function withValueFlags(value: unknown): unknown {
+	return value && typeof value === "object" ? { isEncodingProblem: false, isTruncated: false, ...value } : value;
+}
+
 /** What a patch key points at in the email; undefined where there is nothing (never inside an array, RFC 8620 §5.3). */
 function valueAt(email: Record<string, unknown>, key: string): unknown {
 	return key.split("/").reduce<unknown>((value, token) => {
@@ -88,8 +93,9 @@ export async function refuseFixedProperties(
 	const unchanged = (key: string) => {
 		const value = patch[key];
 		// Email/get answers only the values it was asked to fetch, so a client may hold fewer than there are.
-		if (key === "bodyValues" && value && typeof value === "object")
-			return Object.entries(value).every(([id, body]) => sameJson(body, bodyValues[id]));
+		if (key === "bodyValues" && value && typeof value === "object" && !Array.isArray(value))
+			return Object.entries(value).every(([id, body]) => sameJson(withValueFlags(body), bodyValues[id]));
+		if (/^bodyValues\/[^/]+$/.test(key)) return sameJson(withValueFlags(value), valueAt(email, key));
 		return sameJson(value, valueAt(email, key));
 	};
 	const changed = keys.filter((key) => !unchanged(key));

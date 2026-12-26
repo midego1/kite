@@ -4,7 +4,6 @@ import { messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { buildSnippet, parseRawMime } from "@/lib/email/parse";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
-import { formatEmailAddress, joinEmailAddressList } from "@/lib/email/address";
 import { replyThreadId, resolveThreadId } from "@/lib/email/threading";
 import { storeMessageAttachments } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
@@ -20,6 +19,7 @@ import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } fro
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { draftHeaders } from "./compose-utils";
 import { draftContent } from "./draft-body-utils";
+import { createFailure, draftFields } from "./draft-fields";
 import { resolveDraftFiles, storeDraftFiles } from "./draft-files";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
@@ -34,15 +34,7 @@ import { refuseFixedProperties } from "./email-fixed";
 import { planEmailUpdate } from "./email-update";
 import { destroyEmails, recordEmailUpdate } from "./email-destroy";
 import { deleteUpload, readUpload, storeRawDraftMime } from "./blobs";
-import type {
-	Comparator,
-	DraftRow,
-	EmailAddressObject,
-	Filter,
-	JmapContext,
-	JmapMethodHandler,
-	JmapSetError,
-} from "./types";
+import type { Comparator, DraftRow, Filter, JmapContext, JmapMethodHandler, JmapSetError } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
 
@@ -210,15 +202,15 @@ export const emailQueryChanges: JmapMethodHandler = async () => {
 async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
 	const target = resolveDraftsMailbox(value.mailboxIds, accessible);
 	if ("error" in target) return target;
-	const from = (value.from as EmailAddressObject[] | undefined)?.[0]?.email;
-	if (!from) return { error: { type: "invalidProperties", properties: ["from"] } };
+	const fields = draftFields(value);
+	if ("error" in fields) return fields;
 	const headers = draftHeaders(value, { strict: !!ctx.auth.app });
 	if ("error" in headers) return headers;
 	const content = draftContent(value);
 	if ("error" in content) return content;
 	let sender: { fromAddr: string; mailboxId: string };
 	try {
-		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, from, target.mailboxId));
+		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, fields.from, target.mailboxId));
 	} catch (error) {
 		return {
 			error: {
@@ -227,19 +219,16 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 			},
 		};
 	}
-	const addressList = (list: unknown) =>
-		Array.isArray(list)
-			? joinEmailAddressList((list as EmailAddressObject[]).map((item) => formatEmailAddress(item.email, item.name)))
-			: "";
 	const resolved = await resolveDraftFiles(ctx, content);
 	if ("error" in resolved) return resolved;
 	const id = await insertDraft(ctx, {
 		mailboxId: sender.mailboxId,
 		fromAddr: sender.fromAddr,
-		toAddr: addressList(value.to),
-		ccAddr: addressList(value.cc) || null,
-		bccAddr: addressList(value.bcc) || null,
-		subject: typeof value.subject === "string" ? value.subject : null,
+		toAddr: fields.to,
+		ccAddr: fields.cc || null,
+		bccAddr: fields.bcc || null,
+		subject: fields.subject,
+		starred: fields.starred,
 		textBody: content.text,
 		htmlBody: content.html,
 		inReplyTo: headers.inReplyTo,
@@ -267,7 +256,9 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 	for (const [creationId, value] of Object.entries((args.create ?? {}) as Record<string, Record<string, unknown>>)) {
 		const result = gate.create
 			? { error: gate.create }
-			: await trackWrite(ctx, () => createDraft(ctx, value, writable));
+			: await trackWrite(ctx, () => createDraft(ctx, value, writable)).catch((error) => ({
+					error: createFailure(error),
+				}));
 		if ("error" in result) {
 			notCreated[creationId] = result.error;
 			continue;
@@ -311,8 +302,6 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		updated[id] = null;
 	}
 
-	// JMAP destroy is permanent; Kite keeps a trash, so destroy moves there
-	// and a second destroy from Trash deletes the row.
 	const destroyIds = (args.destroy ?? []) as string[];
 	const { destroyed, notDestroyed } = await destroyEmails(
 		ctx,
@@ -320,6 +309,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		destroyIds,
 		// Held mail leaves the Screener by a decision about its sender.
 		(row, mailboxId) => canChange(row, mailboxId) && gate.mayDestroy(row) && row.status !== SCREENING_STATUS,
+		Object.keys(notCreated).length > 0,
 	);
 
 	const written = [...Object.values(created).map((item) => (item as { id: string }).id), ...Object.keys(updated)];

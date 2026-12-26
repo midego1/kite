@@ -278,13 +278,13 @@ test("a mail app forwards an attachment by its blobId, and is told what Kite doe
 		const missing = "att~att_missing";
 		const create = {
 			missing: draft([{ blobId: file.blobId }, { blobId: missing }]),
-			control: draft([{ blobId: file.blobId, type: "text/plain\r\nX-Injected: 1" }]),
+			replyTo: { ...draft([]), replyTo: [{ email: "else@outside.test" }] },
 		};
 		const [[, refused]] = await responses([["Email/set", { accountId, create }, "c"]]);
 		expect(refused.created).toEqual({});
 		expect(refused.notCreated).toMatchObject({
 			missing: { type: "blobNotFound", notFound: [missing] },
-			control: { type: "invalidProperties", properties: ["attachments"] },
+			replyTo: { type: "invalidProperties", properties: ["replyTo"] },
 		});
 		expect(await draftIds()).toEqual([]);
 
@@ -305,6 +305,14 @@ test("a mail app forwards an attachment by its blobId, and is told what Kite doe
 			{ headers },
 		);
 		expect(await download.text()).toContain(content);
+
+		// Replaced in one call: the version before stays when the new one is refused.
+		const [[, replaced]] = await responses([
+			["Email/set", { accountId, create: { missing: create.missing }, destroy: [forward] }, "c"],
+		]);
+		expect(replaced.destroyed).toEqual([]);
+		expect(replaced.notDestroyed).toMatchObject({ [forward]: { type: "forbidden" } });
+		expect(await draftIds()).toEqual([forward]);
 
 		const patch = { subject: "Changed", "keywords/$flagged": true };
 		const [[, updated], [, after]] = await responses([

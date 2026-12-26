@@ -276,16 +276,13 @@ test("a textBody or htmlBody part that cannot be read is refused on that propert
 	}
 });
 
-test("a file in attachments that is no blob or holds a control character is refused, never left out", () => {
+test("a file in attachments that is no blob is refused, never left out", () => {
 	for (const attachments of [
 		"a",
 		[null],
 		[{ type: "application/pdf" }],
 		[{ ...FILE, partId: "t" }],
 		[{ ...FILE, type: "multipart/mixed" }],
-		[{ ...FILE, type: "a/b\r\nX: y" }],
-		[{ ...FILE, cid: "a\nb" }],
-		[{ ...FILE, name: "a\u0000.pdf" }],
 		[{ ...FILE, disposition: 1 }],
 	]) {
 		const { error } = draftContent({ attachments });
@@ -296,6 +293,29 @@ test("a file in attachments that is no blob or holds a control character is refu
 		);
 	}
 	assert.equal(draftContent({ attachments: Array.from({ length: 11 }, () => FILE) }).error.type, "tooLarge");
+});
+
+test("a file's name and cid lose control characters, and a malformed type is plain bytes", () => {
+	const bytes = "application/octet-stream";
+	for (const [name, part, expected] of [
+		[
+			"line breaks",
+			{ type: "a/b\r\nX: y", cid: "a\r\nX: y", name: "a\u0000.pdf\r\nX: y" },
+			[bytes, "aX: y", "a.pdfX: y"],
+		],
+		["DEL and C1", { type: "a/b\u0085", cid: "a\u007f", name: "\u0085a" }, [bytes, "a", "a"]],
+		["only control characters", { type: "\t", cid: "\n", name: "\u0001" }, [bytes, undefined, undefined]],
+		["no subtype", { type: "pdf" }, [bytes, "logo", "logo.png"]],
+		["a control character in a parameter", { type: "a/b; c=d\te" }, [bytes, "logo", "logo.png"]],
+		["well formed", { type: "Text/Calendar; method=REQUEST" }, ["Text/Calendar; method=REQUEST", "logo", "logo.png"]],
+		["a structured suffix", { type: "image/svg+xml" }, ["image/svg+xml", "logo", "logo.png"]],
+	]) {
+		const file = { ...IMAGE, ...part };
+		for (const value of [{ attachments: [file] }, { bodyStructure: mixed(PLAIN, file), bodyValues: VALUES }]) {
+			const [read] = draftContent(value).files;
+			assert.deepEqual([read.type, read.cid, read.name], expected, name);
+		}
+	}
 });
 
 test("text that no part names is refused when the named parts are empty, and so is a body over the import limits", () => {

@@ -74,10 +74,13 @@ function runCoverage(test, index) {
 
 async function runAll() {
 	const results = [];
-	let next = 0;
+	// Largest file first: a long one started near the end would run on alone while the other workers have nothing left.
+	const queue = tests
+		.map((test, index) => ({ index, size: fs.statSync(test).size }))
+		.sort((a, b) => b.size - a.size || a.index - b.index);
 	const worker = async () => {
-		while (next < tests.length) {
-			const index = next++;
+		while (queue.length) {
+			const { index } = queue.shift();
 			results[index] = await runCoverage(tests[index], index);
 		}
 	};

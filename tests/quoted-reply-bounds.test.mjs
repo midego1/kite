@@ -6,6 +6,7 @@ import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+import { environmentWithoutCoverage } from "./support/child-environment.mjs";
 
 // Reply parsing runs on every stored message and again in the reader. The large cases run in a child process with a
 // 128 MB heap, so a bound that stops working shows up as a failed child instead of slowing the whole test run.
@@ -73,10 +74,8 @@ console.log(JSON.stringify(out));
 `,
 );
 
-// Without coverage collection, which every child would inherit and which would have to fit in the same heap.
-const childEnv = Object.fromEntries(
-	Object.entries(process.env).filter(([name]) => name !== "NODE_V8_COVERAGE" && name !== "NODE_TEST_CONTEXT"),
-);
+// Without coverage collection, which would have to fit in the same heap.
+const childEnv = environmentWithoutCoverage();
 
 test("large reply chains are split within a 128 MB heap", () => {
 	const output = execFileSync(process.execPath, ["--max-old-space-size=128", worker], {

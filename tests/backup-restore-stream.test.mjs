@@ -181,7 +181,7 @@ test("pages cover exactly the requested range and never exceed the page size", a
 
 const MESSAGES = 3000;
 
-async function seededDatabase(t) {
+async function seededDatabase(t, messages = MESSAGES) {
 	const db = new lib.SqliteDatabase(":memory:");
 	t.after(() => db.db.close());
 	await lib.applyMigrations(db, join(root, "drizzle/migrations"));
@@ -194,7 +194,7 @@ async function seededDatabase(t) {
 		"INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, created_at) VALUES (?, 'owner', 'mailbox-a', 'inbound', 'a@outside.test', 'alex@example.com', ?, ?, 'received', ?)",
 	);
 	db.db.exec("BEGIN");
-	for (let index = 0; index < MESSAGES; index++)
+	for (let index = 0; index < messages; index++)
 		insert.run(`msg-${index}`, `Subject ${index} “quoted”`, `Body ${index} ${"x".repeat(index % 200)}`, index);
 	db.db.exec("COMMIT");
 	return db;
@@ -504,7 +504,8 @@ test("an uploaded backup is restored by the queued job, and the upload is remove
 });
 
 test("a restore runs in chunks across queue messages when its time is up", async (t) => {
-	const db = await seededDatabase(t);
+	// Every message reads the rest of the backup again, so the work grows with the square of the rows.
+	const db = await seededDatabase(t, 600);
 	const expected = messageDigest(db);
 	const files = bucket();
 	await files.put("backups/database/full.json", await lib.exportDatabaseRecords(db));

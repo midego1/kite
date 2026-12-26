@@ -100,8 +100,15 @@ function readerInput(overrides = {}) {
 		snippet: "Item 0",
 		ownAddress: "me@example.test",
 		attachments: [
-			{ id: "att-logo", contentId: "<logo@example>", disposition: "inline", filename: "logo.png" },
-			{ id: "att-pdf", contentId: null, disposition: "attachment", filename: "invoice.pdf" },
+			{
+				id: "att-logo",
+				contentId: "<logo@example>",
+				disposition: "inline",
+				filename: "logo.png",
+				type: "image/png",
+				size: 68,
+			},
+			{ id: "att-pdf", contentId: null, disposition: "attachment", filename: "invoice.pdf", type: "application/pdf" },
 		],
 		blockRemoteImages: true,
 		dropFontFamily: false,
@@ -128,6 +135,7 @@ test("the reader sanitizes a message once across re-renders and again only when 
 	await reader.render(readerInput({ blockRemoteImages: false }));
 	assert.equal(reader.parses, parsesAfterFirstRender * 2);
 	assert.equal(reader.body.blockedRemoteImages, 0);
+	assert.deepEqual([...reader.body.shownFiles], ["att-logo"]);
 	await reader.render(readerInput({ blockRemoteImages: false }));
 	assert.equal(reader.parses, parsesAfterFirstRender * 2);
 
@@ -135,6 +143,13 @@ test("the reader sanitizes a message once across re-renders and again only when 
 	await reader.render(readerInput({ messageId: "message-2", blockRemoteImages: false }));
 	assert.equal(reader.parses, parsesAfterFirstRender * 3);
 	assert.match(reader.body.html, /\/api\/messages\/message-2\/attachments\/att-logo/);
+
+	// A picture used only in the folded quote counts as shown.
+	const quoted = '<p>Thanks.</p><div class="kite-quote" data-kite-quote="1"><img src="cid:logo%40example"></div>';
+	await reader.render(readerInput({ htmlBody: quoted }));
+	assert.match(reader.body.quotedHtml, /\/api\/messages\/message-1\/attachments\/att-logo/);
+	assert.doesNotMatch(reader.body.html, /attachments/);
+	assert.deepEqual([...reader.body.shownFiles], ["att-logo"]);
 });
 
 test("a collapsed card renders no body and never sanitizes", async (t) => {
@@ -148,7 +163,9 @@ test("a collapsed card renders no body and never sanitizes", async (t) => {
 test("the attachment key only follows inline attachments", () => {
 	const key = inlineAttachmentKey(readerInput().attachments);
 	assert.equal(inlineAttachmentKey(readerInput().attachments), key);
-	assert.deepEqual(parseInlineAttachmentKey(key), [{ id: "att-logo", contentId: "<logo@example>" }]);
+	assert.deepEqual(parseInlineAttachmentKey(key), [
+		{ id: "att-logo", contentId: "<logo@example>", type: "image/png", filename: "logo.png", size: 68 },
+	]);
 	assert.equal(inlineAttachmentKey([{ id: "att-pdf", contentId: null }]), "");
 	assert.deepEqual(parseInlineAttachmentKey(""), []);
 	assert.notEqual(inlineAttachmentKey([{ id: "att-other", contentId: "<logo@example>" }]), key);

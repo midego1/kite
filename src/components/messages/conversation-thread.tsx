@@ -23,6 +23,7 @@ import { ClassicConversationLine } from "./classic-conversation-line";
 import { GlassConversationLine } from "./glass-conversation-line";
 import { ThreadMessageActions } from "./thread-message-actions";
 import { getConversationSender, partitionThread } from "./conversation-thread-utils";
+import { listedAttachments } from "./inline-files-utils";
 import { LinkifiedText } from "./linkified-text";
 import { useReaderBody, useTranslatedReaderBody, type ReaderBodyInput } from "./use-reader-body";
 import { useT } from "@/lib/i18n/use-t";
@@ -237,7 +238,6 @@ export function ConversationMessageCard({
 	// per-sender contact scan, and a thread can hold many distinct senders, so it runs only once,
 	// for the message actually open in the reader, not once per row of every thread rendered.
 	const senderAuthWarning = deriveSenderAuthWarning(message.spamSignals, null);
-	const attachments = message.attachments.filter((attachment) => attachment.disposition === "attachment");
 
 	// Collapsed cards render no body, so they never sanitize; an open one sanitizes once per message and setting.
 	const input = expanded
@@ -252,6 +252,7 @@ export function ConversationMessageCard({
 			}
 		: null;
 	const { body, translation } = useCardBody(message, input, availability);
+	const attachments = listedAttachments(message.attachments, body?.shownFiles ?? null, !!message.htmlBody);
 	function onToggle() {
 		const shouldExpand = !locallyExpanded;
 		setLocallyExpanded(shouldExpand);

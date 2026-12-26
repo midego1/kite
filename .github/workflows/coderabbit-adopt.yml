@@ -28,10 +28,10 @@ name: Review adopt
 # Run workflow → number.
 
 on:
+  # Every inline comment belongs to a review, so this one event covers them all; pull_request_review_comment
+  # would add a run per comment for the same collector.
   pull_request_review:
     types: [submitted]
-  pull_request_review_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       number:
@@ -41,7 +41,13 @@ on:
 permissions: {}
 
 concurrency:
-  group: coderabbit-adopt-${{ github.event.pull_request.number || inputs.number }}
+  # A run the condition below skips (a person's review or reply) gets a group of its own: only one run can wait
+  # in a group, so it would take the place of a waiting reviewer's run.
+  group: >-
+    coderabbit-adopt-${{ github.event.pull_request.number || inputs.number }}${{
+    !(github.event_name == 'workflow_dispatch' ||
+    github.actor == 'coderabbitai[bot]' || github.actor == 'greptile-apps[bot]') &&
+    format('-skipped-{0}', github.run_id) || '' }}
   # The two reviewers finish minutes apart. Queueing instead of cancelling lets the first run
   # finish its verdicts; the queued run then collects whatever is still unanswered.
   cancel-in-progress: false

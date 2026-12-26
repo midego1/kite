@@ -647,8 +647,8 @@ test("the mbox export fails visibly when a body cannot be read, and reads many b
 		insert.run(id, `bodies/${id}.html`, 1_790_001_000 + index);
 		bucket.objects.set(`bodies/${id}.html`, `<p>Bulk body ${id}</p>`);
 	}
-	const { mbox, textOnly } = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
-	assert.equal(textOnly, 0);
+	const { mbox, gone, unreadable } = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	assert.deepEqual([gone, unreadable], [0, 0]);
 	assert.equal(mbox.match(/^From MAILER-DAEMON/gm).length, 232);
 	assert.ok(mbox.includes("Revenue grew in every region"));
 	for (const id of ["bulk-000", "bulk-099", "bulk-100", "bulk-229"]) assert.ok(mbox.includes(`Bulk body ${id}`), id);

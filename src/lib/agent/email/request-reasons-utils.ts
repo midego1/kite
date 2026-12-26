@@ -10,7 +10,12 @@ const REASON_TEXT: Record<string, string> = {
 	mailbox_unavailable: "The mailbox for this request was no longer available to you.",
 	raw_missing: "The original message could no longer be read.",
 	raw_missing_no_reply: "The original message was no longer stored when Kite came back to it, so no reply was sent.",
+	raw_unreadable: "The file storage did not hand over the original message, so it could not be read.",
+	raw_unreadable_no_reply:
+		"The file storage did not hand over the original message when Kite came back to it, so no reply was sent.",
 	storage_unreachable: "The file storage could not be reached for a day, so the original message could not be read.",
+	storage_unreachable_no_reply:
+		"The file storage could not be reached when Kite came back to this request, so no reply was sent.",
 	stale: "Kite could not finish this request in time.",
 	mime_limit: "The original message was too large or complex to read.",
 	mailbox_ai_off: "AI is off for this mailbox.",

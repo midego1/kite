@@ -13,7 +13,7 @@ import { appComposeFacts, withAppCompose } from "./module-utils";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { processRequest, sessionState, validateRequest } from "./processor";
 import { buildSession } from "./session";
-import { OUT_OF_REACH_HEADERS, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { unreadableFileAnswer } from "@/lib/storage/out-of-reach";
 import { eventSource } from "./event-source";
 import type { JmapContext, JmapModuleSurface } from "./types";
 
@@ -43,8 +43,9 @@ async function downloadBlob(ctx: JmapContext, url: URL, download: RegExpMatchArr
 	try {
 		blob = await readBlob(ctx, decodeURIComponent(blobId));
 	} catch (error) {
-		if (!(error instanceof StorageOutOfReachError)) throw error;
-		return problemResponse("serverUnavailable", 503, error.message, {}, OUT_OF_REACH_HEADERS);
+		const unreadable = unreadableFileAnswer(error);
+		if (!unreadable) throw error;
+		return problemResponse("serverUnavailable", unreadable.status, unreadable.error, {}, unreadable.headers);
 	}
 	if (!blob) return new Response("Not found", { status: 404, headers: corsHeaders() });
 	const name = decodeURIComponent(rawName) || blob.name || "blob";

@@ -47,6 +47,7 @@ await build({
 			export { GET as publicDriveRoute } from "./src/app/api/public/drive/[token]/content/route.ts";
 			export { handleJmapRequest } from "./src/lib/jmap/handler.ts";
 			export { generateLinkToken, hashLinkToken } from "./src/lib/drive/link-utils.ts";
+			export { deleteStore } from "./src/lib/storage/stores.ts";
 			export { purgeDrive } from "./src/lib/drive/retention.ts";
 			export { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper.ts";
 			export { startAttachmentJob, getAttachmentJobStatus } from "./src/lib/email/attachment-storage-jobs.ts";
@@ -162,6 +163,9 @@ const breathe = () => new Promise((resolve) => setImmediate(() => setImmediate(r
  * `outage` is null, "blocked" (the store's name does not resolve, so the router leaves it out and answers null),
  * "network" (every request to it fails) or "config" (the saved stores cannot be read). `runtime` is "node" or
  * "cloudflare"; Cloudflare resolves no names itself, so there a store is blocked by an address Kite refuses.
+ *
+ * `state.refused` names objects a healthy store refuses for good, by path; `state.outageFrom` the one whose request
+ * starts an outage.
  */
 export async function outageFixture(t, { runtime = "node" } = {}) {
 	t.mock.timers.enable({ apis: ["Date"], now: START });
@@ -186,13 +190,20 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 			VALUES ('owner', 1, 20, 1);
 	`);
 
-	const state = { outage: null, objects: new Map(), sent: [], asked: 0, storeRequests: 0 };
+	const state = { outage: null, refused: new Map(), objects: new Map(), sent: [], asked: 0, storeRequests: 0 };
 	t.mock.method(globalThis, "fetch", async (input, init = {}) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		await breathe();
 		if (url.host === STORE_HOST) {
 			state.storeRequests += 1;
-			if (state.outage || state.failingPath === url.pathname) throw new TypeError("fetch failed: secret detail");
+			if (state.outageFrom === url.pathname) state.outage = "network";
+			if (state.outage) throw new TypeError("fetch failed: secret detail");
+			const refusal = state.refused.get(url.pathname);
+			if (refusal === "network") throw new TypeError("fetch failed: secret detail");
+			if (refusal && !(refusal.only && refusal.only !== (init.method ?? "GET")))
+				return new Response(`<Error><Code>${refusal.code}</Code><Message>No</Message></Error>`, {
+					status: refusal.status,
+				});
 			return answerFromStore(state.objects, url, init);
 		}
 		if (url.host === "api.resend.com") {
@@ -327,6 +338,7 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 				metadata: [],
 				at: new Date().toISOString(),
 			}),
+		refuse: (key, refusal = { status: 403, code: "InvalidObjectState" }) => state.refused.set(`/mail/${key}`, refusal),
 		has: (key) => state.objects.has(`/mail/${key}`),
 		remove: (key) => assert.ok(state.objects.delete(`/mail/${key}`), `${key} was there`),
 	};

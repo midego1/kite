@@ -1,4 +1,7 @@
-import { foundOrGone } from "@/lib/storage/out-of-reach";
+import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone, isStoreUnreachable, ObjectRefusedError } from "@/lib/storage/out-of-reach";
+
+const log = createLogger("mail");
 
 export const MAX_RAW_HEADER_BYTES = 64 * 1024;
 
@@ -97,4 +100,18 @@ export async function readRawHeaders(env: CloudflareEnv, rawR2Key: string | null
 	if (!object) return {};
 	const headers = parseRawHeaders(await object.arrayBuffer());
 	return Object.fromEntries([...headers].map(([name, values]) => [name, values[0] ?? ""]));
+}
+
+/** `readRawHeaders` for a reader that goes on without them, as for a message that is gone, when they cannot be read. */
+export async function rawHeadersIfReadable(
+	env: CloudflareEnv,
+	rawR2Key: string | null,
+): Promise<Record<string, string>> {
+	try {
+		return await readRawHeaders(env, rawR2Key);
+	} catch (error) {
+		if (!isStoreUnreachable(error) && !(error instanceof ObjectRefusedError)) throw error;
+		log.warn("raw.headers_unread", { error });
+		return {};
+	}
 }

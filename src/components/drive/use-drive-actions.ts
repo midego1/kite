@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import type { DriveItemDto } from "@/lib/drive/types";
-import { bulkItems, type BulkAction } from "./drive-api";
+import { bulkItems, deleteItemsForever, type BulkAction } from "./drive-api";
 import type { DriveDialog } from "./drive-types";
 import { attachmentNeedsReview, driveFileUrl, emailHref, folderHref, type DriveRowAction } from "./drive-utils";
 
@@ -27,6 +27,16 @@ export function useDriveActions(openDialog: (dialog: DriveDialog) => void, onCha
 	const router = useRouter();
 	const confirm = useConfirm();
 
+	const confirmLeaving = useCallback(
+		(reason: string) =>
+			confirm({
+				title: "Delete anyway?",
+				description: `${reason} If you delete now, what the storage did not delete stays there without showing in Drive. An administrator can find it in the audit log.`,
+				confirmLabel: "Delete anyway",
+			}),
+		[confirm],
+	);
+
 	const runBulk = useCallback(
 		async (items: DriveItemDto[], action: Exclude<BulkAction, "move">) => {
 			if (!items.length) return;
@@ -39,17 +49,16 @@ export function useDriveActions(openDialog: (dialog: DriveDialog) => void, onCha
 				if (!confirmed) return;
 			}
 			try {
-				const { count } = await bulkItems(
-					items.map((item) => item.id),
-					action,
-				);
-				toast.success(`${DONE[action]}: ${countText(count)}`);
+				const ids = items.map((item) => item.id);
+				const done = await (action === "delete" ? deleteItemsForever(ids, confirmLeaving) : bulkItems(ids, action));
+				if (!done) return;
+				toast.success(`${DONE[action]}: ${countText(done.count)}`);
 				onChanged();
 			} catch (error) {
 				toast.error(error instanceof Error ? error.message : "Something went wrong");
 			}
 		},
-		[confirm, onChanged],
+		[confirm, confirmLeaving, onChanged],
 	);
 
 	const open = useCallback(

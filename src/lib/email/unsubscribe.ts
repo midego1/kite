@@ -3,7 +3,7 @@ import type { MailingListHeaders } from "@/lib/email/mailing-list-types";
 import { pickUnsubscribeUrl, readMailingListHeaders } from "@/lib/email/mailing-list-utils";
 import { isUnsubscribeLoopbackAllowed } from "@/lib/email/one-click-unsubscribe-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, isStoreUnreachable } from "@/lib/storage/out-of-reach";
+import { foundOrGone, isStoreUnreachable, ObjectRefusedError } from "@/lib/storage/out-of-reach";
 import { completeRawHeaderValues, MAX_RAW_HEADER_BYTES, parseRawHeaders } from "@/lib/email/raw-headers";
 
 const log = createLogger("unsubscribe");
@@ -14,7 +14,7 @@ export function extractUnsubscribeUrlFromRaw(raw: ArrayBuffer): UnsubscribeUrl {
 
 /**
  * The list headers of a stored raw message (its first 64 KiB), or null when the object is gone. The reader asks for them
- * beside the message, so storage that is out of reach reads as null too: the message opens, without its unsubscribe.
+ * beside the message, so a raw message that cannot be read is null too: the message opens, without its unsubscribe.
  */
 export async function getMailingListHeadersFromRawR2Key(
 	env: CloudflareEnv,
@@ -22,13 +22,15 @@ export async function getMailingListHeadersFromRawR2Key(
 ): Promise<MailingListHeaders | null> {
 	if (!rawR2Key) return null;
 	const range = { offset: 0, length: MAX_RAW_HEADER_BYTES };
-	const raw = await env.BUCKET.get(rawR2Key, { range }).catch((error: unknown) => {
-		if (!isStoreUnreachable(error)) throw error;
+	let raw: ArrayBuffer | undefined;
+	try {
+		raw = await (await env.BUCKET.get(rawR2Key, { range }))?.arrayBuffer();
+	} catch (error) {
+		if (!isStoreUnreachable(error) && !(error instanceof ObjectRefusedError)) throw error;
 		log.warn("unsubscribe.headers_unreachable", { error });
-		return null;
-	});
+	}
 	if (!raw) return null;
-	return readMailingListHeaders(parseRawHeaders(await raw.arrayBuffer()), {
+	return readMailingListHeaders(parseRawHeaders(raw), {
 		allowLoopback: isUnsubscribeLoopbackAllowed(env.UNSUBSCRIBE_ALLOW_LOOPBACK, process.env.NODE_ENV),
 	});
 }

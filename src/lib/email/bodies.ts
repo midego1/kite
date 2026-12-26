@@ -5,7 +5,12 @@ import { messages } from "@/db/schema";
 import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import {
+	foundOrGone,
+	isStoreUnreachable,
+	ObjectRefusedError,
+	StorageOutOfReachError,
+} from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -24,6 +29,9 @@ const keyColumn = sql<string | null>`${messageBodyKeys}.${sql.identifier(KEY_COL
 
 type BodyRow = { id: string; htmlBody: string | null; textBody?: string | null };
 
+/** Why a message has only its text body: its HTML is no longer stored, or the store does not hand it over. */
+export type TextOnlyReason = "gone" | "unreadable";
+
 export type LoadBodiesOptions = {
 	/**
 	 * The reader reads `textBody || htmlToReadableText(htmlBody)` and nothing else of the HTML, so rows with a text
@@ -32,13 +40,14 @@ export type LoadBodiesOptions = {
 	 */
 	textFirst?: boolean;
 	/**
-	 * Throw `MessageBodyUnavailableError` when an object read fails, or the store that may hold the object is out of
-	 * reach, instead of showing the text body, for a reader whose output is kept (the mbox export). An object that is
-	 * gone (a restore without the bucket) still shows the text body, since reading again cannot bring it back.
+	 * Throw `MessageBodyUnavailableError` while the store that may hold the object is out of reach, instead of showing
+	 * the text body, for a reader whose output is kept (the mbox export). An object that is gone (a restore without the
+	 * bucket) still shows the text body, since waiting does not bring it back. One the store does not hand over shows it
+	 * only to a reader with `onTextOnly`, which says so; for any other it throws `ObjectRefusedError`.
 	 */
 	strict?: boolean;
-	/** Called with the id of each row whose object is gone, so a reader whose output is kept can say so. Needs `strict`. */
-	onGone?: (id: string) => void;
+	/** Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`. */
+	onTextOnly?: (id: string, why: TextOnlyReason) => void;
 	/**
 	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
 	 * Only ids among the rows that still have no HTML body are read.
@@ -78,35 +87,48 @@ export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Pr
 	}
 }
 
-async function readBody(env: CloudflareEnv, id: string, strict: boolean): Promise<string | null> {
+type ReadBody = { html: string } | TextOnlyReason;
+
+async function readBody(
+	env: CloudflareEnv,
+	id: string,
+	{ strict = false, onTextOnly }: LoadBodiesOptions,
+): Promise<ReadBody> {
 	const key = htmlBodyObjectKey(id);
-	try {
-		const read = () => env.BUCKET.get(key);
+	const read = () => env.BUCKET.get(key);
+	const readOnce = async (): Promise<ReadBody> => {
 		const object = await (strict ? foundOrGone(env, key, read) : read());
-		return object ? await object.text() : null;
+		return object ? { html: await object.text() } : "gone";
+	};
+	try {
+		// A body that breaks off on its way is read once more; when it breaks again while the store answers, it is this one.
+		return await readOnce().catch((error: unknown) => {
+			if (!strict || error instanceof StorageOutOfReachError || !isStoreUnreachable(error)) throw error;
+			return readOnce().catch((again: unknown) => {
+				throw again instanceof StorageOutOfReachError ? again : new ObjectRefusedError(again);
+			});
+		});
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
-		if (strict) throw new MessageBodyUnavailableError(id, { cause: error });
-		return null;
+		const refused = error instanceof ObjectRefusedError;
+		if (!strict || (refused && onTextOnly)) return "unreadable";
+		if (refused) throw error;
+		throw new MessageBodyUnavailableError(id, { cause: error });
 	}
 }
 
 /** The HTML bodies of `ids` by message id, a few object reads at a time; the first that fails a `strict` read ends it. */
-async function readBodies(
-	env: CloudflareEnv,
-	ids: string[],
-	{ strict = false, onGone }: LoadBodiesOptions,
-): Promise<Map<string, string>> {
+async function readBodies(env: CloudflareEnv, ids: string[], options: LoadBodiesOptions): Promise<Map<string, string>> {
 	const html = new Map<string, string>();
 	const queue = [...ids];
 	const worker = async () => {
 		for (let id = queue.shift(); id; id = queue.shift()) {
-			const body = await readBody(env, id, strict).catch((error: unknown) => {
+			const body = await readBody(env, id, options).catch((error: unknown) => {
 				queue.length = 0;
 				throw error;
 			});
-			if (body !== null) html.set(id, body);
-			else if (strict) onGone?.(id);
+			if (typeof body === "object") html.set(id, body.html);
+			else if (options.strict) options.onTextOnly?.(id, body);
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(BODY_READ_CONCURRENCY, queue.length) }, worker));

@@ -1,7 +1,12 @@
 import { and, asc, eq, gt, or, type SQL } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { messages } from "@/db/schema";
-import { countOffloadedBodies, loadMessageBodies, MessageBodyUnavailableError } from "@/lib/email/bodies";
+import {
+	countOffloadedBodies,
+	loadMessageBodies,
+	MessageBodyUnavailableError,
+	type TextOnlyReason,
+} from "@/lib/email/bodies";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { bodyBytesColumn, withStoredBodies } from "@/lib/messages/body-batches";
 import { quoteMboxBody } from "./mbox-quote-utils";
@@ -77,33 +82,37 @@ export class ExportUnavailableError extends Error {
 	}
 }
 
-/** Names a message whose formatted body is gone from storage, in the file itself. */
-const TEXT_ONLY_HEADER = "X-Kite-Body: text only, the formatted version is no longer stored";
+/** Names a message without its formatted body, and why, in the file itself. */
+const TEXT_ONLY_HEADERS: Record<TextOnlyReason, string> = {
+	gone: "X-Kite-Body: text only, the formatted version is no longer stored",
+	unreadable: "X-Kite-Body: text only, the formatted version could not be read from storage",
+};
 
 /**
- * The mailbox as an mbox file. An offloaded body that cannot be read fails the whole export
- * (`ExportUnavailableError`) rather than leaving that message as text in a file the user keeps. One that is gone from
- * storage cannot come back, so its message is exported as text, says so in a header and counts in `textOnly`.
+ * The mailbox as an mbox file. While the store of an offloaded body is out of reach the whole export fails
+ * (`ExportUnavailableError`) rather than leaving messages as text in a file the user keeps. One that is gone, or that
+ * the store does not hand over, does not come by waiting, so its message is exported as text, says so in a header and
+ * counts in `gone` or `unreadable`.
  */
 export async function exportMailboxToMbox(
 	env: CloudflareEnv,
 	mailboxId: string,
 	viewerId: string,
-): Promise<{ mbox: string; textOnly: number }> {
+): Promise<{ mbox: string; gone: number; unreadable: number }> {
 	const db = getDb(env);
 	// Drafts go along only for their author.
 	const scope = and(eq(messages.mailboxId, mailboxId), visibleDraftsCondition(viewerId));
 	const rows: StoredMessage[] = [];
 	// D1 fails a query whose result passes 50 MB, so the mailbox is read in pages of metadata, then the
 	// bodies of each page in byte-bounded batches, instead of one query holding every body.
-	const gone = new Set<string>();
-	const onGone = (id: string) => void gone.add(id);
+	const textOnly = new Map<string, TextOnlyReason>();
+	const onTextOnly = (id: string, why: TextOnlyReason) => void textOnly.set(id, why);
 	let after: Position = null;
 	while (true) {
 		const page: Awaited<ReturnType<typeof listPage>> = await listPage(db, scope, after);
 		const loaded = await withStoredBodies(db, page);
 		try {
-			rows.push(...(await loadMessageBodies(env, loaded, { strict: true, onGone })));
+			rows.push(...(await loadMessageBodies(env, loaded, { strict: true, onTextOnly })));
 		} catch (error) {
 			if (!(error instanceof MessageBodyUnavailableError)) throw error;
 			throw new ExportUnavailableError(await countOffloadedBodies(db, scopeAfter(scope, after)), { cause: error });
@@ -116,6 +125,7 @@ export async function exportMailboxToMbox(
 		.map((message) => {
 			const date = new Date(message.createdAt);
 			const body = message.htmlBody ?? message.textBody ?? "";
+			const why = textOnly.get(message.id);
 			const contentType = message.htmlBody ? "text/html" : "text/plain";
 			return [
 				getMboxFromLine(date),
@@ -137,7 +147,7 @@ export async function exportMailboxToMbox(
 				`Subject: ${escapeHeader(message.subject)}`,
 				`X-Kite-Direction: ${escapeHeader(message.direction)}`,
 				`X-Kite-Status: ${escapeHeader(message.status)}`,
-				...(gone.has(message.id) ? [TEXT_ONLY_HEADER] : []),
+				...(why ? [TEXT_ONLY_HEADERS[why]] : []),
 				"MIME-Version: 1.0",
 				`Content-Type: ${contentType}; charset=utf-8`,
 				"Content-Transfer-Encoding: 8bit",
@@ -147,5 +157,6 @@ export async function exportMailboxToMbox(
 			].join("\r\n");
 		})
 		.join("\r\n");
-	return { mbox, textOnly: gone.size };
+	const gone = [...textOnly.values()].filter((why) => why === "gone").length;
+	return { mbox, gone, unreadable: textOnly.size - gone };
 }

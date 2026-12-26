@@ -1,5 +1,5 @@
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
-import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { unreadableFileAnswer } from "@/lib/storage/out-of-reach";
 import type { DriveAnswer } from "./types";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -69,7 +69,8 @@ export async function answerDrive(
 		return await run();
 	} catch (error) {
 		if (error instanceof DriveRefusal) return fail(error.status, error.message, error.code);
-		if (error instanceof StorageOutOfReachError) return fail(503, error.message);
+		const unreadable = unreadableFileAnswer(error);
+		if (unreadable) return fail(unreadable.status, unreadable.error);
 		if (isNoSuchTableError(error)) return pendingAnswer();
 		throw error;
 	}

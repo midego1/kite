@@ -1,5 +1,9 @@
 import { authFetch } from "@/lib/auth/client";
-import { TEXT_ONLY_COUNT_HEADER, textOnlyExportMessage } from "@/lib/export/export-message-utils";
+import {
+	TEXT_ONLY_COUNT_HEADER,
+	textOnlyExportMessage,
+	UNREADABLE_COUNT_HEADER,
+} from "@/lib/export/export-message-utils";
 
 /** Downloads the export; answers what the file could not hold in full, or null when it is complete. */
 export async function exportMailbox(mailboxId: string, filename: string): Promise<string | null> {
@@ -19,5 +23,8 @@ export async function exportMailbox(mailboxId: string, filename: string): Promis
 	link.click();
 	link.remove();
 	URL.revokeObjectURL(url);
-	return textOnlyExportMessage(response.headers.get(TEXT_ONLY_COUNT_HEADER));
+	return textOnlyExportMessage(
+		response.headers.get(TEXT_ONLY_COUNT_HEADER),
+		response.headers.get(UNREADABLE_COUNT_HEADER),
+	);
 }

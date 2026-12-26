@@ -271,10 +271,13 @@ test("a request the agent queue refuses to take again is still answered, by the 
 	await kite.consume({ ...kite.waiting.shift(), attempts: 4 });
 	assert.equal(kite.waiting.length, 0);
 	kite.state.queueDown = null;
-	await kite.advance(DAY + 2 * HOUR, { cronEvery: 30 * MINUTE });
-	assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [
-		{ status: "failed", reason: "storage_unreachable" },
-	]);
+	await kite.advance(DAY, { cronEvery: 30 * MINUTE });
+	assert.equal(kite.state.sent.length, 0);
+	kite.setOutage(null);
+	await kite.advance(2 * HOUR, { cronEvery: 30 * MINUTE });
+	const [request] = kite.all("SELECT status, reason FROM assistant_email_requests");
+	assert.notEqual(request.status, "queued");
+	assert.doesNotMatch(request.reason ?? "", /storage_unreachable/);
 	assert.equal(kite.state.sent.length, 1);
 	assert.equal(kite.waiting.length, 0);
 });

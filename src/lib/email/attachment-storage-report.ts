@@ -1,6 +1,6 @@
 import { chunkArray } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
-import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { ATTACHMENT_OBJECT_ROWS_SQL, rawBackedMessagesSql } from "./attachment-storage-utils";
 import type {
 	AttachmentStorageCounts,
@@ -95,17 +95,18 @@ export async function verifyAttachmentObjects(env: CloudflareEnv): Promise<Attac
 		batch.forEach((row, index) => {
 			if (states[index] === "missing") missing.push({ key: row.key, messageIds: row.messageIds?.split(",") ?? [] });
 		});
-		checked += states.filter((state) => state !== "unreachable").length;
+		checked += states.filter((state) => state === "stored" || state === "missing").length;
 		if (states.includes("unreachable")) break;
 	}
 	return { checked, missing, unreachable: keys.length - checked };
 }
 
-async function objectState(env: CloudflareEnv, key: string): Promise<"stored" | "missing" | "unreachable"> {
+async function objectState(env: CloudflareEnv, key: string): Promise<"stored" | "missing" | "refused" | "unreachable"> {
 	try {
 		return (await foundOrGone(env, key, () => env.BUCKET.head(key))) ? "stored" : "missing";
 	} catch (error) {
 		if (error instanceof StorageOutOfReachError) return "unreachable";
+		if (error instanceof ObjectRefusedError) return "refused";
 		throw error;
 	}
 }

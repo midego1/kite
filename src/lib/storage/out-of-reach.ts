@@ -4,7 +4,7 @@ import { mayBeOutOfReach, type StorageConfig } from "./config-utils";
 import { RAW_ENV, rawEnvOf, type Proxied } from "./index";
 import { objectClassOf } from "./object-classes-utils";
 import { lookupObjectLocation } from "./object-locations";
-import type { ObjectClass } from "./types";
+import type { KiteBucket, ObjectClass } from "./types";
 
 /** An object was not found while a store that could hold it cannot be used, so it is not known to be gone. */
 export class StorageOutOfReachError extends Error {
@@ -15,6 +15,22 @@ export class StorageOutOfReachError extends Error {
 		super(options?.message ?? "The file storage cannot be reached right now. Try again in a moment.", options);
 		this.name = "StorageOutOfReachError";
 		const code = (options?.cause as { code?: unknown } | undefined)?.code;
+		if (code !== undefined) this.code = code;
+	}
+}
+
+/**
+ * The store answers, but does not hand over this one object: archived by a rule of the bucket, encrypted with a key that
+ * was disabled, a damaged file. Waiting does not help, so whoever reads it goes on without it and says so; it is never
+ * taken for gone either, and nothing is deleted because of it.
+ */
+export class ObjectRefusedError extends Error {
+	readonly code?: unknown;
+
+	constructor(cause: unknown) {
+		const code = (cause as { code?: unknown } | null)?.code;
+		super(`The file storage does not hand over this file${typeof code === "string" ? ` (${code})` : ""}.`, { cause });
+		this.name = "ObjectRefusedError";
 		if (code !== undefined) this.code = code;
 	}
 }
@@ -30,6 +46,7 @@ const PASSING_R2_CODES = new Set(["10001", "10043", "10054", "10058"]);
  */
 export function isStoreUnreachable(error: unknown): boolean {
 	if (error instanceof StorageOutOfReachError) return true;
+	if (error instanceof ObjectRefusedError) return false;
 	if (error instanceof AwsError) return error.status < 400 || error.status >= 500 || PASSING_STATUSES.has(error.status);
 	if (!(error instanceof Error)) return false;
 	const r2Code = /\((\d{5})\)/.exec(error.message)?.[1];
@@ -56,17 +73,103 @@ export async function reachStore<T>(run: () => Promise<T>): Promise<T> {
 	}
 }
 
+/** Statuses that are only ever about the store: it wants fewer requests or other keys. */
+const STORE_STATUSES = new Set([401, 408, 425, 429, 503]);
+
+/** Whether an error answers the question asked: a range that the object does not have. */
+const isRangeAnswer = (error: unknown) =>
+	(error instanceof AwsError && error.status === 416) || (error instanceof Error && /\(10039\)/.test(error.message));
+
+/**
+ * Whether the store itself answers: a lookup beside `key`, of an object that is not there. The same prefix, because a
+ * store's keys may be allowed on some prefixes only.
+ */
+async function answers(bucket: Pick<KiteBucket, "head">, key: string): Promise<boolean> {
+	try {
+		await bucket.head(`${key}.kite-check`);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Reads one object of one store, and tells what a failure is about. When the store itself does not answer either
+ * (`answers`), it throws `StorageOutOfReachError`. When it does, the read is tried once more, for a connection that was
+ * lost, and then throws `ObjectRefusedError`. A read that works costs nothing extra; one that fails, two requests at most.
+ */
+export async function reachObject<T>(
+	bucket: Pick<KiteBucket, "head">,
+	key: string,
+	read: () => Promise<T | null>,
+): Promise<T | null> {
+	try {
+		return await read();
+	} catch (error) {
+		const told = error instanceof StorageOutOfReachError || error instanceof ObjectRefusedError;
+		if (told || isRangeAnswer(error)) throw error;
+		const aboutTheStore = error instanceof AwsError && STORE_STATUSES.has(error.status);
+		if (aboutTheStore || !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
+	}
+	try {
+		return await read();
+	} catch (error) {
+		throw new ObjectRefusedError(error);
+	}
+}
+
+/**
+ * Deletes what `remove` deletes for `items` of one store, and returns those it could not with the first error. After a
+ * failure they are tried one by one while the store answers, so one object it refuses does not keep the others.
+ */
+export async function removeFromStore<T>(
+	bucket: Pick<KiteBucket, "head">,
+	items: T[],
+	keyOf: (item: T) => string,
+	remove: (items: T[]) => Promise<void>,
+): Promise<{ left: T[]; error?: unknown }> {
+	let error: unknown;
+	const tried = (some: T[]) =>
+		remove(some).then(
+			() => true,
+			(failure: unknown) => {
+				error ??= failure;
+				return false;
+			},
+		);
+	if (await tried(items)) return { left: [] };
+	const left: T[] = [];
+	for (const [index, item] of items.entries()) {
+		if (await tried([item])) continue;
+		left.push(item);
+		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...items.slice(index + 1)], error };
+	}
+	return { left, error };
+}
+
 /** When a client may ask again; a store that did not resolve is looked up again every few seconds. */
 const RETRY_AFTER_SECONDS = 30;
 
 /** An answer about storage that is out of reach is over soon, so no browser or cache may keep it. */
 export const OUT_OF_REACH_HEADERS = { "Retry-After": String(RETRY_AFTER_SECONDS), "Cache-Control": "no-store" };
 
-/** The 503 of a route that needed a file out of reach, or null for any other error. `text` for a route that serves text. */
+/** What a route says about a file it could not read: 503 to try again, 500 when that is no use; null for any other error. */
+export function unreadableFileAnswer(
+	error: unknown,
+): { status: 500 | 503; error: string; headers: Record<string, string> } | null {
+	if (error instanceof StorageOutOfReachError)
+		return { status: 503, error: error.message, headers: OUT_OF_REACH_HEADERS };
+	if (error instanceof ObjectRefusedError)
+		return { status: 500, error: error.message, headers: { "Cache-Control": "no-store" } };
+	return null;
+}
+
+/** The answer above as a response, or null for any other error. `text` for a route that serves text. */
 export function outOfReachResponse(error: unknown, as: "json" | "text" = "json"): Response | null {
-	if (!(error instanceof StorageOutOfReachError)) return null;
-	const init = { status: 503, headers: OUT_OF_REACH_HEADERS };
-	return as === "text" ? new Response(error.message, init) : Response.json({ error: error.message }, init);
+	const answer = unreadableFileAnswer(error);
+	if (!answer) return null;
+	const init = { status: answer.status, headers: answer.headers };
+	return as === "text" ? new Response(answer.error, init) : Response.json({ error: answer.error }, init);
 }
 
 /** Reads of one object while the config keeps changing under them; each is loaded at most every few seconds. */
@@ -87,8 +190,9 @@ export async function foundOrGone<T>(
 	read: () => Promise<T | null>,
 	storeId: string | null = null,
 ): Promise<T | null> {
-	// Without the router the binding is the only store there is.
-	if (!(env as Proxied)[RAW_ENV] || objectClassOf(key) === "system") return read();
+	// Without the router the binding is the only store there is; the router hands it the `system` keys as they are.
+	if (!(env as Proxied)[RAW_ENV]) return read();
+	if (objectClassOf(key) === "system") return reachObject(env.BUCKET, key, read);
 	const raw = rawEnvOf(env);
 	let config = await loadStorageConfig(raw);
 	for (let tries = 0; tries < MAX_READS; tries++) {

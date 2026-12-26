@@ -105,7 +105,7 @@ test("an export says what it could not read, and what is in the file as text onl
 			? route.fulfill({ status: 503, json: { error: "The mail storage cannot be reached right now." } })
 			: route.fulfill({
 					status: 200,
-					headers: { "Content-Type": "application/mbox", "X-Kite-Text-Only": "3" },
+					headers: { "Content-Type": "application/mbox", "X-Kite-Text-Only": "3", "X-Kite-Unreadable": "1" },
 					body: "From MAILER-DAEMON\n",
 				}),
 	);
@@ -118,6 +118,8 @@ test("an export says what it could not read, and what is in the file as text onl
 	const saved = page.waitForEvent("download");
 	await download.click();
 	await saved;
-	await expect(page.getByRole("main").getByRole("status")).toContainText("3 messages are in it as plain text only");
+	await expect(page.getByRole("main").getByRole("status")).toContainText(
+		"4 messages are in it as plain text only: the formatted version of 3 is no longer in storage, and that of 1 could not be read from it",
+	);
 	await expect(page.getByText("The mail storage cannot be reached right now.")).toHaveCount(0);
 });

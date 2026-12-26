@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import bcrypt from "bcryptjs";
-import { app, DAY, HOUR, MINUTE, outageFixture, receive } from "./support/storage-outage.mjs";
+import { app, DAY, HOUR, MINUTE, outageFixture, receive, waitingSend } from "./support/storage-outage.mjs";
 
 /**
  * A file that is out of reach is never taken for one that is gone: downloads, Drive, the mailbox export and everything
@@ -179,10 +179,11 @@ for (const { runtime, outage, name } of SITUATIONS) {
 	test(`Drive keeps every file it cannot reach, and removes it once it can (${name})`, async (t) => {
 		const kite = await withMail(t, runtime);
 		addAttachment(kite, kite.mail.id, "att-own");
-		addDriveItem(kite, "drv-folder", { folder: true, trashedAt: 1 });
+		const trashedAt = Math.floor((Date.now() - 31 * DAY) / 1000);
+		addDriveItem(kite, "drv-folder", { folder: true, trashedAt });
 		const inside = addDriveItem(kite, "drv-inside", { parentId: "drv-folder" });
-		const old = addDriveItem(kite, "drv-old", { trashedAt: 1 });
-		const chosen = addDriveItem(kite, "drv-chosen", { trashedAt: 1 });
+		const old = addDriveItem(kite, "drv-old", { trashedAt });
+		const chosen = addDriveItem(kite, "drv-chosen", { trashedAt });
 		const items = () => kite.all("SELECT id FROM drive_items ORDER BY id").map(({ id }) => id);
 		const before = items();
 		const removeChosen = () => kite.post(app.driveBulkRoute, { action: "delete", ids: ["drv-chosen"] });
@@ -192,7 +193,8 @@ for (const { runtime, outage, name } of SITUATIONS) {
 		// Only a store that is blocked, or whose settings are unknown, hides an object; a refused delete says so itself.
 		const refused = await removeChosen();
 		assert.equal(refused.status, 503, JSON.stringify(refused.body));
-		assert.match(refused.body.error, OUT_OF_REACH);
+		assert.match(refused.body.error, /did not delete 1 file/);
+		assert.equal(refused.body.code, "FILES_NOT_DELETED");
 		const unsaved = await save();
 		assert.equal(unsaved.status, 503, JSON.stringify(unsaved.body));
 		await app.purgeDrive(kite.env);
@@ -263,7 +265,7 @@ test("reclaim counts a file it repaired before the store failed halfway a mail",
 	kite.objects.remove(addAttachment(kite, kite.mail.id, "att-gone", "4000"));
 	// Its name and size find it in the message.
 	kite.database.db.exec("UPDATE message_attachments SET filename = 'q.txt' WHERE id = 'att-gone'");
-	kite.state.failingPath = `/mail/${addAttachment(kite, kite.mail.id, "att-later")}`;
+	kite.state.outageFrom = `/mail/${addAttachment(kite, kite.mail.id, "att-later")}`;
 	assert.equal((await app.startAttachmentJob(kite.env, { id: "owner" }, { direction: "reclaim" })).ok, true);
 	const counts = async () => {
 		const { status, done, converted, unmatched, failed } = (await app.getAttachmentJobStatus(kite.env)).job;
@@ -271,7 +273,8 @@ test("reclaim counts a file it repaired before the store failed halfway a mail",
 	};
 	await kite.advance(MINUTE);
 	assert.deepEqual(await counts(), { status: "running", done: 1, converted: 1, unmatched: 0, failed: 0 });
-	kite.state.failingPath = null;
+	kite.state.outageFrom = null;
+	kite.setOutage(null);
 	await kite.advance(HOUR);
 	assert.deepEqual(await counts(), { status: "completed", done: 2, converted: 1, unmatched: 1, failed: 0 });
 });
@@ -310,4 +313,257 @@ test("a request to the assistant that a restore brings back gets no second reply
 			assert.match(kite.state.sent[1].text, /no longer stored/);
 		});
 	}
+});
+
+test("a request to the assistant that a restore brings back during an outage gets no reply either", async (t) => {
+	const kite = await outageFixture(t);
+	await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
+	await kite.consume(kite.take(kite.waiting[0]));
+	kite.waiting.length = 0;
+	const old = Math.floor((Date.now() - 26 * HOUR) / 1000);
+	kite.database.db.prepare("UPDATE assistant_email_requests SET created_at = ?").run(old);
+	kite.setOutage("blocked");
+	await kite.advance(HOUR);
+	const [ended] = kite.all("SELECT status, reason FROM assistant_email_requests");
+	assert.deepEqual({ ...ended }, { status: "failed", reason: "storage_unreachable_no_reply" });
+	assert.equal(kite.state.sent.length, 0);
+});
+
+/** What a healthy store can answer for one object for ever. `both` it answers to every kind of request for it. */
+const REFUSALS = [
+	["archived", { status: 403, code: "InvalidObjectState", only: "GET" }],
+	["key disabled", { status: 400, code: "KMS.DisabledException" }],
+	["damaged", { status: 500, code: "InternalError" }],
+	["connection always lost", "network"],
+];
+
+for (const [name, refusal] of REFUSALS) {
+	test(`one object the store refuses for good does not stop the attachment jobs (${name})`, async (t) => {
+		const kite = await outageFixture(t, { runtime: "cloudflare" });
+		const mails = [];
+		for (const id of ["one", "two", "three"]) {
+			await receive(kite, { id });
+			await kite.consume(kite.take(kite.waiting[0]));
+		}
+		for (const mail of kite.all("SELECT id, raw_r2_key AS rawKey FROM messages ORDER BY id")) mails.push(mail);
+		const refusedCopy = addAttachment(kite, mails[0].id, "copy-0", "4000");
+		addAttachment(kite, mails[1].id, "copy-1", "4000");
+		addAttachment(kite, mails[2].id, "copy-2", "4000");
+		const run = async (direction) => {
+			assert.equal((await app.startAttachmentJob(kite.env, { id: "owner" }, { direction })).ok, true);
+			await kite.advance(20 * MINUTE);
+			const { status, converted, failed } = (await app.getAttachmentJobStatus(kite.env)).job;
+			return { status, converted, failed };
+		};
+		kite.objects.refuse(refusedCopy, refusal);
+		assert.deepEqual(await run("reclaim"), { status: "completed", converted: 2, failed: 1 });
+		assert.ok(kite.objects.has(refusedCopy), "nothing is deleted for it");
+
+		kite.state.refused.clear();
+		kite.objects.refuse(mails[0].rawKey, refusal);
+		// Five files are served from their message now; the one in the first message cannot be read.
+		assert.deepEqual(await run("materialize"), { status: "completed", converted: 4, failed: 1 });
+
+		const checked = await app.verifyAttachmentObjects(kite.env);
+		assert.deepEqual(checked.missing, []);
+		const file = await answerOf(await kite.get(app.originalRoute, { messageId: mails[0].id }));
+		assert.equal(file.status, 500, "trying again is no use");
+		assert.match(file.text, /does not hand over this file/);
+		assert.doesNotMatch(file.text, /secret detail/);
+	});
+
+	test(`one body the store refuses for good goes into the export as text, marked and counted (${name})`, async (t) => {
+		const kite = await outageFixture(t, { runtime: "cloudflare" });
+		const keys = Array.from({ length: 12 }, (_, index) => addImported(kite, `imported-${index}`));
+		kite.objects.refuse(keys[2], refusal);
+		kite.objects.remove(keys[7]);
+		const answer = await answerOf(await kite.get(app.exportRoute, {}, "?mailboxId=mbx"));
+		assert.equal(answer.status, 200, answer.text);
+		assert.equal(answer.text.match(/^From /gm).length, 12);
+		assert.equal(answer.text.match(/^X-Kite-Body: text only, .* could not be read from storage/gm).length, 1);
+		assert.equal(answer.text.match(/^X-Kite-Body: text only, .* is no longer stored/gm).length, 1);
+		assert.equal(answer.headers.get("x-kite-unreadable"), "1");
+		assert.equal(answer.headers.get("x-kite-text-only"), "1");
+	});
+}
+
+test("a connection lost once is read again, not taken for a refusal", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const key = addImported(kite, "imported");
+	kite.objects.refuse(key, "network");
+	const remaining = kite.state.refused.get.bind(kite.state.refused);
+	t.mock.method(kite.state.refused, "get", (path) => {
+		const refusal = remaining(path);
+		if (refusal) kite.state.refused.delete(path);
+		return refusal;
+	});
+	const answer = await answerOf(await kite.get(app.exportRoute, {}, "?mailboxId=mbx"));
+	assert.equal(answer.status, 200);
+	assert.equal(answer.headers.get("x-kite-unreadable"), null);
+	assert.match(answer.text, /<p>A long letter/);
+});
+
+/** A connected account whose recheck of the senders is running, with four messages whose raws are under `prefix`. */
+function addRecheck(kite, prefix) {
+	const { db } = kite.database;
+	const now = Math.floor(Date.now() / 1000);
+	db.prepare(
+		`INSERT INTO external_accounts (id, user_id, mailbox_id, label, address, preset, imap_host, imap_port, imap_security, username, sync_enabled, trust_auth_results, created_at, updated_at)
+		 VALUES ('acc', 'owner', 'mbx', 'Mine', 'me@gmail.com', 'gmail', 'imap.gmail.com', 993, 'tls', 'me@gmail.com', 0, 1, 1, 1)`,
+	).run();
+	for (let index = 0; index < 4; index++) {
+		const key = `${prefix}/${index}.eml`;
+		if (prefix === "imports") kite.objects.put(key, "Subject: Hi\r\n\r\nHello");
+		db.prepare(
+			`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, raw_r2_key, external_account_id, created_at)
+			 VALUES (?, 'owner', 'mbx', 'inbound', 'jan@example.net', 'me@gmail.com', 'Hi', 'received', ?, 'acc', ?)`,
+		).run(`synced-${index}`, key, now - 100 + index);
+	}
+	db.prepare(
+		"INSERT INTO external_account_auth_rechecks (account_id, status, since_at, started_at, updated_at) VALUES ('acc', 'running', 1, 1, 1)",
+	).run();
+}
+
+test("the sender recheck passes a message whose raw is refused, and ends", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	addRecheck(kite, "imports");
+	kite.objects.refuse("imports/1.eml");
+	await kite.advance(HOUR);
+	const [recheck] = kite.all("SELECT status, scanned FROM external_account_auth_rechecks");
+	assert.deepEqual({ ...recheck }, { status: "done", scanned: 4 });
+});
+
+test("the sender recheck waits while the default store, which holds synced mail, does not answer", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	addRecheck(kite, "external/acc/1");
+	for (let index = 0; index < 4; index++)
+		await kite.raw.BUCKET.put(`external/acc/1/${index}.eml`, "Subject: Hi\r\n\r\nHello");
+	const lost = async () => {
+		throw new Error("Network connection lost.");
+	};
+	const mocks = ["get", "head"].map((name) => t.mock.method(kite.raw.BUCKET, name, lost));
+	const state = () => ({ ...kite.all("SELECT status, scanned FROM external_account_auth_rechecks")[0] });
+	await kite.advance(HOUR);
+	assert.deepEqual(state(), { status: "running", scanned: 0 });
+	for (const mock of mocks) mock.mock.restore();
+	await kite.advance(2 * HOUR);
+	assert.deepEqual(state(), { status: "done", scanned: 4 });
+});
+
+test("a read that works asks the store once, and a refused one three times", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	await receive(kite);
+	await kite.consume(kite.take(kite.waiting[0]));
+	const [mail] = kite.all("SELECT id, raw_r2_key AS key FROM messages");
+	const ask = async () => {
+		kite.state.storeRequests = 0;
+		const { status } = await answerOf(await kite.get(app.originalRoute, { messageId: mail.id }));
+		return [status, kite.state.storeRequests];
+	};
+	assert.deepEqual(await ask(), [200, 1]);
+	kite.objects.refuse(mail.key);
+	assert.deepEqual(await ask(), [500, 3]);
+	kite.objects.refuse(mail.key, { status: 503, code: "SlowDown" });
+	assert.equal((await ask())[0], 503, "a store that wants fewer requests gets no further question");
+});
+
+test("a waiting mail with a file the store refuses for good fails at once and says why", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const send = await waitingSend(kite);
+	const [{ key }] = kite.all("SELECT r2_key AS key FROM message_attachments");
+	kite.objects.refuse(key);
+	await kite.advance(10 * MINUTE);
+	assert.equal(send.message(), "failed");
+	assert.match(send.job().error, /does not hand over this file/);
+	assert.equal(kite.state.sent.length, 0);
+});
+
+test("mail delivered again is stored while its earlier copy is refused", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	await receive(kite);
+	await kite.consume(kite.take(kite.waiting[0]));
+	const [{ key }] = kite.all("SELECT raw_r2_key AS key FROM messages");
+	kite.objects.refuse(key, { status: 403, code: "AccessDenied" });
+	await receive(kite);
+	await kite.advance(MINUTE);
+	assert.equal(kite.all("SELECT id FROM messages").length, 2);
+});
+
+for (const runtime of ["node", "cloudflare"]) {
+	test(`files on a store that never comes back can still be deleted, and then the store (${runtime})`, async (t) => {
+		const kite = await outageFixture(t, { runtime });
+		const { db } = kite.database;
+		const trashed = Math.floor((Date.now() - DAY) / 1000);
+		const chosen = addDriveItem(kite, "drv-chosen", { trashedAt: trashed });
+		addDriveItem(kite, "drv-later", { trashedAt: trashed });
+		addDriveItem(kite, "drv-upload");
+		db.prepare(
+			"UPDATE drive_items SET status = 'uploading', upload_id = 'up', upload_expires_at = ? WHERE id = 'drv-upload'",
+		).run(trashed);
+		db.exec("DELETE FROM storage_routes");
+		kite.setOutage("blocked");
+		const ids = () => kite.all("SELECT id FROM drive_items ORDER BY id").map(({ id }) => id);
+		const noted = () =>
+			kite
+				.all(
+					"SELECT actor_user_id AS actor, metadata FROM audit_logs WHERE action = 'drive.files_left_in_storage' ORDER BY rowid",
+				)
+				.map(({ actor, metadata }) => ({ actor, ...JSON.parse(metadata) }));
+		const removeStore = () => app.deleteStore(kite.env, { id: "owner" }, "sto_mail");
+
+		const body = { action: "delete", ids: ["drv-chosen"] };
+		const refused = await kite.post(app.driveBulkRoute, body);
+		assert.equal(refused.status, 503);
+		assert.equal(refused.body.code, "FILES_NOT_DELETED");
+		assert.deepEqual(noted(), []);
+		assert.equal((await kite.post(app.driveBulkRoute, { ...body, leaveFiles: true })).status, 200);
+		assert.deepEqual(ids(), ["drv-later", "drv-upload"]);
+		assert.deepEqual(noted(), [{ actor: "owner", storeId: "sto_mail", files: 1, objects: [chosen] }]);
+
+		await app.purgeDrive(kite.env);
+		assert.deepEqual(ids(), ["drv-later", "drv-upload"], "it waits for a while");
+		assert.match((await removeStore()).error, /2 Drive files are still on this store/);
+		await app.purgeDrive(kite.env, new Date(Date.now() + 15 * DAY));
+		assert.deepEqual(ids(), ["drv-later"], "the upload was due first");
+		await app.purgeDrive(kite.env, new Date(Date.now() + 45 * DAY));
+		assert.deepEqual(ids(), []);
+		assert.deepEqual(
+			noted().map(({ actor, objects }) => [actor, ...objects]),
+			[
+				["owner", "drive/drv-chosen"],
+				[null, "drive/drv-upload"],
+				[null, "drive/drv-later"],
+			],
+		);
+		assert.equal((await removeStore()).ok, true);
+	});
+}
+
+test("one Drive file the store refuses to delete does not keep the others", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const long = Math.floor((Date.now() - 31 * DAY) / 1000);
+	const keys = ["drv-a", "drv-b", "drv-c"].map((id) => addDriveItem(kite, id, { trashedAt: long }));
+	kite.objects.refuse(keys[1], { status: 403, code: "AccessDenied", only: "DELETE" });
+	await app.purgeDrive(kite.env);
+	assert.deepEqual(
+		kite.all("SELECT id FROM drive_items").map(({ id }) => id),
+		["drv-b"],
+	);
+	assert.ok(!kite.objects.has(keys[2]));
+});
+
+test("a mail is still read automatically when its storage goes away after delivery", async (t) => {
+	const kite = await outageFixture(t);
+	kite.database.db.exec(
+		"INSERT INTO mailbox_agent_settings (mailbox_id, autonomy, updated_at) VALUES ('mbx', 'suggest', 1)",
+	);
+	await receive(kite);
+	await kite.consume(kite.take(kite.waiting[0]));
+	assert.equal(kite.all("SELECT kind FROM agent_jobs WHERE kind = 'triage'").length, 1);
+	kite.database.db.exec(
+		`UPDATE messages SET spam_verdict = 'suspicious', spam_signals = '[{"id":"dmarc_failed","score":3},{"id":"url_malicious","score":5}]'`,
+	);
+	kite.setOutage("blocked");
+	await kite.advance(10 * MINUTE);
+	assert.equal(kite.all("SELECT kind FROM agent_suggestions WHERE kind = 'phishing'").length, 1);
 });

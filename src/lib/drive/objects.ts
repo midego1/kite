@@ -2,7 +2,7 @@ import { DEFAULT_STORE_ID, getStorage } from "@/lib/storage";
 import { endpointPolicyFor } from "@/lib/storage/config";
 import { endpointHostname, isLoopbackHostname } from "@/lib/storage/endpoint-utils";
 import { lookupObjectLocation } from "@/lib/storage/object-locations";
-import { foundOrGone, isStoreUnreachable, reachStore, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, isStoreUnreachable, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { KiteBucket, ObjectStore, StoreSigner } from "@/lib/storage/types";
 import { markDriveObjectsCold } from "./storage-hooks";
 import type { DriveRow } from "./types";
@@ -42,7 +42,8 @@ export function readDriveFile<T>(
 ): Promise<T | null> {
 	const key = item.objectKey;
 	if (!key) return Promise.resolve(null);
-	const readFrom = (store: ObjectStore | null) => (store ? reachStore(() => read(store, key)) : null);
+	const readFrom = (store: ObjectStore | null) =>
+		store ? reachObject(store.bucket, key, () => read(store, key)) : null;
 	return foundOrGone(
 		env,
 		key,
@@ -79,7 +80,8 @@ async function recoverDriveStore(
 	if (!location) return null;
 	const store = (await getStorage(env)).store(location.storeId);
 	if (!store) return null;
-	const head = await reachStore(() => store.bucket.head(item.objectKey!));
+	const key = item.objectKey;
+	const head = await reachObject(store.bucket, key, () => store.bucket.head(key));
 	if (!head) return null;
 	await markDriveObjectsCold(env, {
 		ids: [item.id],

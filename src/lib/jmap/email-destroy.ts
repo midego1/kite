@@ -10,13 +10,15 @@ type MessageRow = typeof messages.$inferSelect;
 /**
  * JMAP destroy is permanent; Kite keeps a trash, so destroy moves there and a second destroy from Trash deletes the
  * row. Either way it is a delete by the person behind the key, so two-way sync hears of it first: the row may not
- * exist afterwards.
+ * exist afterwards. With `keepDrafts` (a create in the same call was refused) no draft is deleted: a client replaces a
+ * draft by creating the new version and destroying the old one, which is then the only copy left.
  */
 export async function destroyEmails(
 	ctx: JmapContext,
 	rows: readonly MessageRow[],
 	ids: readonly string[],
 	canChange: (row: MessageRow, mailboxId: string) => boolean,
+	keepDrafts: boolean,
 ) {
 	const destroyed: string[] = [];
 	const notDestroyed: Record<string, unknown> = {};
@@ -29,6 +31,13 @@ export async function destroyEmails(
 		}
 		if (!canChange(row, row.mailboxId)) {
 			notDestroyed[id] = { type: "forbidden" };
+			continue;
+		}
+		if (keepDrafts && row.status === "draft") {
+			notDestroyed[id] = {
+				type: "forbidden",
+				description: "The draft was kept because a create in the same call was refused",
+			};
 			continue;
 		}
 		await recordDeletes(ctx.env, ctx.auth.user, [row]);

@@ -1,100 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import { bundleModules, root } from "./support/modules-bundle.mjs";
+import { draftFixture as fixture } from "./support/jmap-draft.mjs";
 
 /**
  * `Email/set` create through the real JMAP processor on a migrated SQLite database (issue #673): what a draft holds
  * after a create with `bodyStructure` or with `textBody`, `htmlBody` and `attachments`, what a refused create leaves
  * behind (nothing), and that the text reaches the sending provider through `EmailSubmission/set`.
  */
-const lib = await bundleModules(
-	"kite-jmap-draft-create-",
-	[
-		["SqliteDatabase", "server/runtime/sqlite-database.ts"],
-		["applyMigrations", "server/runtime/migrate.ts"],
-		["FileBucket", "server/runtime/file-bucket.ts"],
-		["getDb", "src/db/index.ts"],
-		["processRequest", "src/lib/jmap/processor.ts"],
-		["storeUpload", "src/lib/jmap/blobs.ts"],
-	],
-	// The processor reaches many gated utility files this test never calls; tests/jmap-draft-body-utils.test.mjs
-	// covers the reader of a draft's body.
-	{ sourcemap: false },
-);
 
-for (const level of ["info", "warn", "error"]) console[level] = () => {};
-
-const USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"];
-
-async function fixture(t) {
-	const database = new lib.SqliteDatabase(":memory:");
-	const directory = mkdtempSync(join(tmpdir(), "kite-jmap-draft-"));
-	t.after(() => {
-		database.db.close();
-		rmSync(directory, { recursive: true, force: true });
-	});
-	await lib.applyMigrations(database, join(root, "drizzle/migrations"));
-	database.db.exec(`
-		INSERT INTO users (id, email, password_hash, name, role, is_primary_admin, created_at) VALUES
-			('owner', 'owner@example.com', 'hash', 'Owner', 'admin', 1, 1),
-			('other', 'other@example.com', 'hash', 'Other', 'user', 0, 1);
-		INSERT INTO domains (id, user_id, hostname, zone_id, status, sending_provider, sending_enabled, created_at)
-			VALUES ('domain-1', 'owner', 'example.com', 'zone-1', 'active', 'resend', 1, 1);
-		INSERT INTO mailboxes (id, user_id, domain_id, local_part, type, created_at)
-			VALUES ('mbx', 'owner', 'domain-1', 'owner', 'personal', 1);
-	`);
-	const bucket = new lib.FileBucket(directory);
-	const env = { DB: database, BUCKET: bucket, KITE_RUNTIME: "node", RESEND_API_KEY: "re_test_only" };
-	const context = (userId) => ({
-		env,
-		db: lib.getDb(env),
-		auth: {
-			userId,
-			email: `${userId}@example.com`,
-			scopes: ["jmap"],
-			mailboxIds: null,
-			user: { id: userId, email: `${userId}@example.com`, role: userId === "owner" ? "admin" : "user" },
-		},
-		accountId: userId,
-		origin: "https://kite.test",
-		createdIds: {},
-	});
-	const ctx = context("owner");
-	const upload = async (content, type, name, userId = "owner") =>
-		(await lib.storeUpload(context(userId), new TextEncoder().encode(content).buffer, type, name)).blobId;
-	const calls = async (methodCalls) => (await lib.processRequest(ctx, { using: USING, methodCalls })).methodResponses;
-	const email = (body) => ({
-		mailboxIds: { "mbx~drafts": true },
-		from: [{ email: "owner@example.com" }],
-		to: [{ email: "recipient@example.net" }],
-		subject: "Draft",
-		...body,
-	});
-	const create = async (body) => {
-		const [[method, result]] = await calls([["Email/set", { accountId: "owner", create: { d: email(body) } }, "c"]]);
-		assert.equal(method, "Email/set", JSON.stringify(result));
-		return result;
-	};
-	const count = (table) => database.db.prepare(`SELECT count(*) AS total FROM ${table}`).get().total;
-	const stored = (result) => {
-		assert.deepEqual(result.notCreated, {});
-		const id = result.created.d.id;
-		const row = database.db.prepare("SELECT text_body AS text, html_body AS html FROM messages WHERE id = ?").get(id);
-		const files = database.db
-			.prepare(
-				"SELECT filename, content_type, disposition, content_id FROM message_attachments WHERE message_id = ? ORDER BY filename",
-			)
-			.all(id)
-			.map((file) => [file.filename, file.content_type, file.disposition, file.content_id]);
-		return { id, text: row.text, html: row.html, files };
-	};
-	const objectKeys = async () => (await bucket.list()).objects.map((object) => object.key).sort();
-	return { database, env, ctx, upload, calls, email, create, count, stored, objectKeys };
-}
-
+const MIB = 1024 * 1024;
 const TEXT = "Hello in plain text";
 const HTML = '<p>Hello in <b>HTML</b></p><img src="cid:logo@kite">';
 const PLAIN_PART = { type: "text/plain", partId: "t" };
@@ -161,13 +75,9 @@ test("a draft created with bodyStructure keeps its text, HTML and files in every
 });
 
 test("a refused create leaves no draft and no stored object behind", async (t) => {
-	const { env, database, upload, create, count, objectKeys } = await fixture(t);
+	const { env, upload, create, count, objectKeys } = await fixture(t);
 	const { logo, report } = await files(upload);
 	const theirs = await upload("theirs", "text/plain", "theirs.txt", "other");
-	// An attachment of a message the account can read is no upload of it either. Written in the flat form, so the
-	// setup does not depend on what is under test.
-	const kept = await create({ textBody: [PLAIN_PART], bodyValues, attachments: [report] });
-	const { id } = database.db.prepare("SELECT id FROM message_attachments WHERE message_id = ?").get(kept.created.d.id);
 	const before = { messages: count("messages"), files: count("message_attachments"), objects: await objectKeys() };
 	const untouched = async (name) =>
 		assert.deepEqual(
@@ -176,19 +86,17 @@ test("a refused create leaves no draft and no stored object behind", async (t) =
 			name,
 		);
 
-	const missing = ["up~upl_missing", theirs, `att~${id}`, "up~../owner"];
-	const notFound = await create({
-		bodyStructure: multipart(
-			"mixed",
-			PLAIN_PART,
-			report,
-			...[...missing, missing[0]].map((blobId) => ({ type: "text/plain", blobId })),
-		),
-		bodyValues,
-	});
-	assert.deepEqual(notFound.notCreated.d, { type: "blobNotFound", notFound: missing });
-	assert.deepEqual(notFound.created, {});
-	await untouched("blobNotFound");
+	const missing = ["up~upl_missing", theirs, "att~att_missing", "msg~msg_missing", "up~../owner", "nonsense"];
+	const parts = [...missing, missing[0]].map((blobId) => ({ type: "text/plain", blobId }));
+	for (const [name, body] of [
+		["bodyStructure", { bodyStructure: multipart("mixed", PLAIN_PART, report, ...parts) }],
+		["attachments", { textBody: [PLAIN_PART], attachments: [report, ...parts] }],
+	]) {
+		const notFound = await create({ ...body, bodyValues });
+		assert.deepEqual(notFound.notCreated.d, { type: "blobNotFound", notFound: missing }, name);
+		assert.deepEqual(notFound.created, {});
+		await untouched(name);
+	}
 
 	for (const [name, body, properties] of [
 		["two texts in a row", { bodyStructure: multipart("mixed", PLAIN_PART, HTML_PART) }, ["bodyStructure"]],
@@ -227,15 +135,54 @@ test("a refused create leaves no draft and no stored object behind", async (t) =
 		await untouched(name);
 	}
 
-	// Too many files are refused before any upload is read.
+	// Text beside named parts that are all empty would be lost too.
+	for (const [name, body] of [
+		["flat", { textBody: [PLAIN_PART], htmlBody: [HTML_PART] }],
+		["bodyStructure", { bodyStructure: multipart("alternative", PLAIN_PART, HTML_PART) }],
+	]) {
+		const result = await create({ ...body, bodyValues: { t: { value: "" }, h: { value: "" }, x: { value: TEXT } } });
+		assert.deepEqual(
+			[result.notCreated.d?.type, result.notCreated.d?.properties],
+			["invalidProperties", ["bodyValues"]],
+		);
+		await untouched(name);
+	}
+
+	// Strings of the wrong type, and entries that are no blob, in both forms.
+	for (const [name, file] of [
+		["a type that is no string", { ...report, type: { a: 1 } }],
+		["no blobId", { type: "application/pdf" }],
+		["text by partId", PLAIN_PART],
+	]) {
+		for (const [property, body] of [
+			["attachments", { textBody: [PLAIN_PART], attachments: [file] }],
+			["bodyStructure", { bodyStructure: multipart("mixed", PLAIN_PART, file) }],
+		]) {
+			const { d } = (await create({ ...body, bodyValues })).notCreated;
+			assert.deepEqual([d?.type, d?.properties], ["invalidProperties", [property]], `${name}: ${property}`);
+			await untouched(name);
+		}
+	}
+	assert.deepEqual((await create({ attachments: "a" })).notCreated.d?.properties, ["attachments"]);
+
+	// Too many files, or too much text, are refused before any upload is read.
 	const reads = t.mock.method(env.BUCKET, "get");
-	const many = await create({
-		bodyStructure: multipart("mixed", PLAIN_PART, ...Array.from({ length: 11 }, () => report)),
-		bodyValues,
-	});
-	assert.equal(many.notCreated.d?.type, "tooLarge");
+	const eleven = Array.from({ length: 11 }, () => report);
+	const long = (bytes) => `${"é".repeat(bytes / 2)}x`;
+	for (const [name, body] of [
+		["eleven files", { bodyStructure: multipart("mixed", PLAIN_PART, ...eleven) }],
+		["eleven attachments", { textBody: [PLAIN_PART], attachments: eleven }],
+		["text over 2 MiB", { textBody: [PLAIN_PART], bodyValues: { t: { value: long(2 * MIB) } } }],
+		["HTML over 4 MiB", { htmlBody: [HTML_PART], bodyValues: { h: { value: long(4 * MIB) } } }],
+		["text over 2 MiB in bodyStructure", { bodyStructure: PLAIN_PART, bodyValues: { t: { value: long(2 * MIB) } } }],
+	]) {
+		assert.equal((await create({ bodyValues, ...body })).notCreated.d?.type, "tooLarge", name);
+		await untouched(name);
+	}
 	assert.equal(reads.mock.callCount(), 0);
-	await untouched("eleven files");
+	const most = "x".repeat(2 * MIB);
+	const kept = await create({ textBody: [PLAIN_PART], bodyValues: { t: { value: most } } });
+	assert.equal(kept.created.d?.size, 2 * MIB, "exactly the limit is kept");
 });
 
 test("the flat form keeps working: Kite's Mac app, an empty draft and empty values", async (t) => {

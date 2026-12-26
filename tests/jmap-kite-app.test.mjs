@@ -151,7 +151,7 @@ test("a request gets urn:kite:app's mail only when it names the capability and i
 		const mailboxes = await call(ctx, "Mailbox/get", { ids: null, properties: ["id", "kite:color"] }, using);
 		assert.ok(mailboxes.list.every((mailbox) => !("kite:color" in mailbox)));
 		const set = await call(ctx, "Email/set", { update: { [id]: { "kite:snoozedUntil": null } } }, using);
-		assert.deepEqual(Object.keys(set.updated), [id], "an unknown property is left alone, as before");
+		assert.deepEqual(set.notUpdated[id]?.properties, ["kite:snoozedUntil"], "refused as any unknown property is");
 	}
 	assert.equal(
 		database.db.prepare("SELECT snoozed_until AS until FROM messages WHERE id = ?").get(id).until,

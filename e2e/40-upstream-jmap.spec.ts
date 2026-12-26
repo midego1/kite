@@ -246,6 +246,87 @@ test("a draft a mail app creates with bodyStructure opens in the web app with it
 	}
 });
 
+test("a mail app forwards an attachment by its blobId, and is told what Kite does not save", async () => {
+	const [[, listed]] = await responses([["Mailbox/get", { accountId, ids: null, properties: ["id", "role"] }, "m"]]);
+	const drafts = (listed.list as { id: string; role: string | null }[]).find((box) => box.role === "drafts")!.id;
+	const content = uniqueToken("quarterly numbers");
+	const subject = uniqueToken("forwarded");
+	const { id } = await deliverInbound(admin, {
+		from: `"Maya" <maya@outside.test>`,
+		to: SUPPORT_ADDRESS,
+		subject,
+		attachments: [{ filename: "report.txt", contentType: "text/plain", content }],
+	});
+	const destroy = [id];
+	try {
+		const [[, got]] = await responses([["Email/get", { accountId, ids: [id], properties: ["attachments"] }, "g"]]);
+		const [file] = (got.list as { attachments: { blobId: string }[] }[])[0].attachments;
+		const draft = (attachments: unknown[]) => ({
+			mailboxIds: { [drafts]: true },
+			from: [{ email: SUPPORT_ADDRESS }],
+			to: [{ email: "someone@outside.test" }],
+			subject: `Fwd: ${subject}`,
+			textBody: [{ partId: "t", type: "text/plain" }],
+			bodyValues: { t: { value: "Forwarded" } },
+			attachments,
+		});
+		const draftIds = async () => {
+			const filter = { inMailbox: drafts, subject };
+			const [[, query]] = await responses([["Email/query", { accountId, filter }, "q"]]);
+			return query.ids as string[];
+		};
+		const missing = "att~att_missing";
+		const create = {
+			missing: draft([{ blobId: file.blobId }, { blobId: missing }]),
+			replyTo: { ...draft([]), replyTo: [{ email: "else@outside.test" }] },
+		};
+		const [[, refused]] = await responses([["Email/set", { accountId, create }, "c"]]);
+		expect(refused.created).toEqual({});
+		expect(refused.notCreated).toMatchObject({
+			missing: { type: "blobNotFound", notFound: [missing] },
+			replyTo: { type: "invalidProperties", properties: ["replyTo"] },
+		});
+		expect(await draftIds()).toEqual([]);
+
+		const [[, set]] = await responses([
+			["Email/set", { accountId, create: { ok: draft([{ blobId: file.blobId }]) } }, "c"],
+		]);
+		expect(set.notCreated, JSON.stringify(set)).toEqual({});
+		const forward = (set.created as { ok: { id: string } }).ok.id;
+		destroy.push(forward);
+		expect(await draftIds()).toEqual([forward]);
+		const [[, stored]] = await responses([
+			["Email/get", { accountId, ids: [forward], properties: ["attachments"] }, "g"],
+		]);
+		const [copy] = (stored.list as { attachments: { blobId: string; name: string }[] }[])[0].attachments;
+		expect(copy.name).toBe("report.txt");
+		const download = await client.get(
+			`/jmap/download/${accountId}/${encodeURIComponent(copy.blobId)}/report.txt?type=text/plain`,
+			{ headers },
+		);
+		expect(await download.text()).toContain(content);
+
+		// Replaced in one call: the version before stays when the new one is refused.
+		const [[, replaced]] = await responses([
+			["Email/set", { accountId, create: { missing: create.missing }, destroy: [forward] }, "c"],
+		]);
+		expect(replaced.destroyed).toEqual([]);
+		expect(replaced.notDestroyed).toMatchObject({ [forward]: { type: "forbidden" } });
+		expect(await draftIds()).toEqual([forward]);
+
+		const patch = { subject: "Changed", "keywords/$flagged": true };
+		const [[, updated], [, after]] = await responses([
+			["Email/set", { accountId, update: { [id]: patch } }, "u"],
+			["Email/get", { accountId, ids: [id], properties: ["subject", "keywords"] }, "g"],
+		]);
+		expect(updated.notUpdated).toMatchObject({ [id]: { type: "invalidProperties", properties: ["subject"] } });
+		const [email] = after.list as { subject: string; keywords: Record<string, boolean> }[];
+		expect([email.subject, email.keywords.$flagged ?? false]).toEqual([subject, false]);
+	} finally {
+		await responses([["Email/set", { accountId, destroy }, "x"]]);
+	}
+});
+
 test("a capability outside the IETF JMAP namespace is still refused (upstream #155)", async () => {
 	const response = await call([...CORE, "https://example.com/apis/foobar"], [["Core/echo", {}, "e"]]);
 	expect(response.status()).toBe(400);

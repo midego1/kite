@@ -4,6 +4,7 @@ import { parseEmailAddressParts, splitEmailAddressList } from "@/lib/email/addre
 import { CELL_WRAP_STYLES } from "@/lib/email/word-wrap-utils";
 import { createInlineFiles, listedAttachments } from "../inline-files-utils";
 import type { PrintDocumentInput, PrintHeaderInput, PrintHeaderRow, PrintMessage, PrintSource } from "./print-types";
+import { UNCAPPED_ATTRIBUTE } from "../picture-width-utils";
 
 const FALLBACK_FILE_NAME = "Email";
 const MAX_FILE_NAME_LENGTH = 100;
@@ -138,7 +139,8 @@ const PRINT_STYLES = [
 	".print-attachments li{margin-inline-start:18px}",
 	".print-attachment-size{color:#525252}",
 	".print-body{border-top:1px solid #e5e5e5;padding-top:12px}",
-	".print-body img{max-width:100%;height:auto;break-inside:avoid}",
+	".print-body img{height:auto;break-inside:avoid}",
+	`:where(:root:not([${UNCAPPED_ATTRIBUTE}])) .print-body img{max-width:100%}`,
 	".print-body table{max-width:100%}",
 	".print-body tr{break-inside:avoid}",
 	".print-body ul{list-style:disc;padding-inline-start:1.5rem;margin:.25rem 0}",

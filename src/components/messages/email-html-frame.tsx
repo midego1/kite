@@ -37,13 +37,18 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 	);
 
 	const pendingFrame = useRef(0);
+	/** The `srcDoc` whose document has loaded; the iframe's own `onLoad` cannot come before it is listened for. */
+	const loaded = useRef<string | null>(null);
 
 	const measure = useCallback(() => {
 		// Resizing the iframe inside the observer callback triggers "ResizeObserver loop" errors.
 		cancelAnimationFrame(pendingFrame.current);
 		pendingFrame.current = requestAnimationFrame(() => {
-			const root = frame.current?.contentDocument?.documentElement;
+			const doc = frame.current?.contentDocument;
+			const root = doc?.documentElement;
 			if (!root) return;
+			// Before the height, which a picture that is held adds to.
+			holdPictureWidths(doc.images);
 			const next = Math.ceil(root.scrollHeight);
 			setHeight((current) => (current === next ? current : next));
 		});
@@ -54,30 +59,32 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 		if (!element) return;
 		let observer: ResizeObserver | null = null;
 		let observedDocument: Document | null = null;
+		let watching = 0;
 		const pending = pendingFrame;
 
 		function attach() {
 			const doc = element?.contentDocument;
-			if (!doc || doc === observedDocument) return;
+			// A document that has just arrived may not have its body yet: the next look finds it.
+			if (!doc?.body || doc === observedDocument) return;
 			observer?.disconnect();
 			observedDocument = doc;
 			// An observer from the frame's own realm keeps resize-loop notices out of the parent window.
 			const FrameResizeObserver =
 				(doc.defaultView as (Window & typeof globalThis) | null)?.ResizeObserver ?? ResizeObserver;
 			observer = new FrameResizeObserver(measure);
-			observer.observe(doc.body ?? doc.documentElement);
+			observer.observe(doc.body);
 			// Quote toggles and late images change the height without resizing the frame.
 			doc.addEventListener("toggle", measure, true);
-			doc.addEventListener("load", onPictureLoad, true);
-			holdPictureWidths(doc.images);
+			doc.addEventListener("load", measure, true);
 			measure();
 		}
 
-		// A picture without a width of its own has one only once it has loaded.
-		function onPictureLoad(event: Event) {
-			const target = event.target as HTMLElement;
-			if (target.tagName === "IMG") holdPictureWidths([target as HTMLImageElement]);
-			measure();
+		// A document's load waits for every picture, and it can only be listened to once it is there: look each
+		// frame until it has loaded, so one slow remote picture does not leave the others squeezed until then. The
+		// old document is still in the frame at first, so its own state says nothing about the new one.
+		function watch() {
+			attach();
+			if (loaded.current !== srcDoc) watching = requestAnimationFrame(watch);
 		}
 
 		// The message cannot be seen until the frame has its height. Once its document has loaded the height is
@@ -85,23 +92,26 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 		// must be.
 		function onLoad() {
 			attach();
-			const root = element?.contentDocument?.documentElement;
+			const doc = element?.contentDocument;
+			const root = doc?.documentElement;
 			if (!root) return;
-			// Every picture is in by now, so the height read below is that of the pictures at their own size.
-			holdPictureWidths(element?.contentDocument?.images ?? []);
+			cancelAnimationFrame(watching);
+			holdPictureWidths(doc.images);
 			cancelAnimationFrame(pending.current);
 			const next = Math.ceil(root.scrollHeight);
 			flushSync(() => setHeight((current) => (current === next ? current : next)));
 		}
 
 		element.addEventListener("load", onLoad);
-		attach();
+		watch();
 		return () => {
+			loaded.current = null;
 			element.removeEventListener("load", onLoad);
 			observer?.disconnect();
+			cancelAnimationFrame(watching);
 			cancelAnimationFrame(pending.current);
 		};
-	}, [measure]);
+	}, [measure, srcDoc]);
 
 	return (
 		<>
@@ -111,6 +121,9 @@ export function EmailHtmlFrame({ html, colours, title, muted, original = false, 
 				sandbox={EMAIL_FRAME_SANDBOX}
 				referrerPolicy="no-referrer"
 				srcDoc={srcDoc}
+				onLoad={() => {
+					loaded.current = srcDoc;
+				}}
 				style={{ height, colorScheme: scheme }}
 				className={cn("block w-full border-0 bg-transparent", dark && scheme === "light" && "rounded-lg", className)}
 			/>

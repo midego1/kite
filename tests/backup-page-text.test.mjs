@@ -22,6 +22,7 @@ await build({
 	},
 	outfile: join(directory, "entry.mjs"),
 	bundle: true,
+	sourcemap: "inline",
 	absWorkingDir: root,
 	platform: "node",
 	format: "esm",

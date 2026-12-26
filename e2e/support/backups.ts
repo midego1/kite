@@ -3,7 +3,8 @@ import { sql } from "./drive";
 /** A finished full backup of invented numbers, written straight into the database: a real one cannot meet an outage here. */
 export type FullBackupRow = {
 	id: string;
-	daysAgo: number;
+	/** Made at 02:00 UTC that many days ago; "newest" is a minute from now, after any backup another test made. */
+	daysAgo: number | "newest";
 	trigger?: "manual" | "scheduled";
 	size?: number;
 	objects: { count: number; bytes: number; missing?: number; failed?: number; unreachable?: number };
@@ -21,7 +22,7 @@ const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 function insertStatement(row: FullBackupRow): string {
 	const { count, bytes, missing = 0, failed = 0, unreachable = 0 } = row.objects;
-	const at = `(unixepoch() / 86400 - ${row.daysAgo}) * 86400 + 7200`;
+	const at = row.daysAgo === "newest" ? "unixepoch() + 60" : `(unixepoch() / 86400 - ${row.daysAgo}) * 86400 + 7200`;
 	const day = `strftime('%Y-%m-%d', ${at}, 'unixepoch')`;
 	const run = { run: "copy", step: 9, source: "bodies", after: null, part: 1, count, size: bytes, missing, failed };
 	const mark = row.old ? {} : { exact: true, unreachable };

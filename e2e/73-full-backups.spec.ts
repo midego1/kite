@@ -108,7 +108,12 @@ test("a full backup copies the mail files and restores them", async ({ page }) =
 test("an incomplete backup says so, names what is missing and warns before a restore", async ({ page }) => {
 	const id = "bak_e2e_incomplete";
 	insertFullBackups([
-		{ id, daysAgo: 0, objects: { count: 40, bytes: 2_000_000, failed: 12, unreachable: 12, missing: 1 }, named: 1 },
+		{
+			id,
+			daysAgo: "newest",
+			objects: { count: 40, bytes: 2_000_000, failed: 12, unreachable: 12, missing: 1 },
+			named: 1,
+		},
 	]);
 	try {
 		await page.goto("/backups");

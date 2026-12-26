@@ -6,9 +6,10 @@ integration, dashboard or alert destination is configured by these changes.
 
 ## Verification surfaces
 
-- PR validation: application/relay checks, build, local relay integration and
-  Chromium suite in the "Mission validation" job, and `npm run build:node` in the
-  parallel "Node build" job of `.github/workflows/ci.yml`. Verify the exact job
+- PR validation: application/relay checks, build and local relay integration
+  behind the "Mission validation" check, the Chromium suite behind "E2E", and
+  `npm run build:node` in the parallel "Node build" job of
+  `.github/workflows/ci.yml`. Verify the exact job
   name before making it a required check.
 - Advisory: `.github/workflows/pr-report.yml` summarizes security, quality,
   coverage and repository rules on each pull request. It is not a required check.

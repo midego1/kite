@@ -13,6 +13,7 @@ import { appComposeFacts, withAppCompose } from "./module-utils";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { processRequest, sessionState, validateRequest } from "./processor";
 import { buildSession } from "./session";
+import { OUT_OF_REACH_HEADERS, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { eventSource } from "./event-source";
 import type { JmapContext, JmapModuleSurface } from "./types";
 
@@ -32,6 +33,35 @@ const JSON_HEADERS = {
 	"Cache-Control": "no-store",
 	...corsHeaders(),
 };
+
+/** `/jmap/download/{accountId}/{blobId}/{name}`: 404 for a blob that is gone, 503 for one that is out of reach. */
+async function downloadBlob(ctx: JmapContext, url: URL, download: RegExpMatchArray): Promise<Response> {
+	const [, accountId, blobId, rawName] = download;
+	if (decodeURIComponent(accountId) !== ctx.accountId)
+		return new Response("Not found", { status: 404, headers: corsHeaders() });
+	let blob: Awaited<ReturnType<typeof readBlob>>;
+	try {
+		blob = await readBlob(ctx, decodeURIComponent(blobId));
+	} catch (error) {
+		if (!(error instanceof StorageOutOfReachError)) throw error;
+		return problemResponse("serverUnavailable", 503, error.message, {}, OUT_OF_REACH_HEADERS);
+	}
+	if (!blob) return new Response("Not found", { status: 404, headers: corsHeaders() });
+	const name = decodeURIComponent(rawName) || blob.name || "blob";
+	const type = url.searchParams.get("type") || blob.type;
+	return new Response(blob.body, {
+		headers: {
+			"Content-Type": type,
+			"Content-Length": String(blob.size),
+			"Content-Disposition": getContentDisposition(name, false),
+			"Cache-Control": "private, max-age=3600",
+			"Content-Security-Policy": "default-src 'none'; sandbox",
+			// The type comes from the client or the sender, so the browser must not sniff another one.
+			"X-Content-Type-Options": "nosniff",
+			...corsHeaders(),
+		},
+	});
+}
 
 /**
  * Entry point for every /jmap/* path and /.well-known/jmap. Returns null for
@@ -84,27 +114,7 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	}
 
 	const download = path.match(/^\/jmap\/download\/([^/]+)\/([^/]+)\/(.*)$/);
-	if (download && request.method === "GET") {
-		const [, accountId, blobId, rawName] = download;
-		if (decodeURIComponent(accountId) !== ctx.accountId)
-			return new Response("Not found", { status: 404, headers: corsHeaders() });
-		const blob = await readBlob(ctx, decodeURIComponent(blobId));
-		if (!blob) return new Response("Not found", { status: 404, headers: corsHeaders() });
-		const name = decodeURIComponent(rawName) || blob.name || "blob";
-		const type = url.searchParams.get("type") || blob.type;
-		return new Response(blob.body, {
-			headers: {
-				"Content-Type": type,
-				"Content-Length": String(blob.size),
-				"Content-Disposition": getContentDisposition(name, false),
-				"Cache-Control": "private, max-age=3600",
-				"Content-Security-Policy": "default-src 'none'; sandbox",
-				// The type comes from the client or the sender, so the browser must not sniff another one.
-				"X-Content-Type-Options": "nosniff",
-				...corsHeaders(),
-			},
-		});
-	}
+	if (download && request.method === "GET") return downloadBlob(ctx, url, download);
 
 	const upload = path.match(/^\/jmap\/upload\/([^/]+)$/);
 	if (upload && request.method === "POST") {

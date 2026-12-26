@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, or, type SQL } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { messages } from "@/db/schema";
-import { loadMessageBodies } from "@/lib/email/bodies";
+import { countOffloadedBodies, loadMessageBodies, MessageBodyUnavailableError } from "@/lib/email/bodies";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { bodyBytesColumn, withStoredBodies } from "@/lib/messages/body-batches";
 import { quoteMboxBody } from "./mbox-quote-utils";
@@ -34,8 +34,17 @@ function getMboxFromLine(date: Date): string {
 	return `From MAILER-DAEMON ${date.toUTCString()}`;
 }
 
+type Position = { createdAt: Date; id: string } | null;
+
+/** The part of `scope` after `after`, in the order of the export. */
+function scopeAfter(scope: SQL | undefined, after: Position): SQL | undefined {
+	if (!after) return scope;
+	const sameTime = and(eq(messages.createdAt, after.createdAt), gt(messages.id, after.id));
+	return and(scope, or(gt(messages.createdAt, after.createdAt), sameTime));
+}
+
 /** The next page of message metadata after `after`, oldest first. */
-function listPage(db: AppDatabase, scope: SQL | undefined, after: { createdAt: Date; id: string } | null) {
+function listPage(db: AppDatabase, scope: SQL | undefined, after: Position) {
 	return db
 		.select({
 			id: messages.id,
@@ -52,42 +61,58 @@ function listPage(db: AppDatabase, scope: SQL | undefined, after: { createdAt: D
 			bodyBytes: bodyBytesColumn,
 		})
 		.from(messages)
-		.where(
-			after
-				? and(
-						scope,
-						or(
-							gt(messages.createdAt, after.createdAt),
-							and(eq(messages.createdAt, after.createdAt), gt(messages.id, after.id)),
-						),
-					)
-				: scope,
-		)
+		.where(scopeAfter(scope, after))
 		.orderBy(asc(messages.createdAt), asc(messages.id))
 		.limit(LIST_PAGE);
 }
 
+/** The export was stopped because the Mail store cannot be reached; `unread` messages still had to be read from it. */
+export class ExportUnavailableError extends Error {
+	constructor(
+		readonly unread: number,
+		options?: { cause?: unknown },
+	) {
+		super("The mail storage cannot be reached", options);
+		this.name = "ExportUnavailableError";
+	}
+}
+
+/** Names a message whose formatted body is gone from storage, in the file itself. */
+const TEXT_ONLY_HEADER = "X-Kite-Body: text only, the formatted version is no longer stored";
+
 /**
  * The mailbox as an mbox file. An offloaded body that cannot be read fails the whole export
- * (`MessageBodyUnavailableError`) rather than leaving that message as text in a file the user keeps.
+ * (`ExportUnavailableError`) rather than leaving that message as text in a file the user keeps. One that is gone from
+ * storage cannot come back, so its message is exported as text, says so in a header and counts in `textOnly`.
  */
-export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string, viewerId: string): Promise<string> {
+export async function exportMailboxToMbox(
+	env: CloudflareEnv,
+	mailboxId: string,
+	viewerId: string,
+): Promise<{ mbox: string; textOnly: number }> {
 	const db = getDb(env);
 	// Drafts go along only for their author.
 	const scope = and(eq(messages.mailboxId, mailboxId), visibleDraftsCondition(viewerId));
 	const rows: StoredMessage[] = [];
 	// D1 fails a query whose result passes 50 MB, so the mailbox is read in pages of metadata, then the
 	// bodies of each page in byte-bounded batches, instead of one query holding every body.
-	let after: { createdAt: Date; id: string } | null = null;
+	const gone = new Set<string>();
+	const onGone = (id: string) => void gone.add(id);
+	let after: Position = null;
 	while (true) {
 		const page: Awaited<ReturnType<typeof listPage>> = await listPage(db, scope, after);
 		const loaded = await withStoredBodies(db, page);
-		rows.push(...(await loadMessageBodies(env, loaded, { strict: true })));
+		try {
+			rows.push(...(await loadMessageBodies(env, loaded, { strict: true, onGone })));
+		} catch (error) {
+			if (!(error instanceof MessageBodyUnavailableError)) throw error;
+			throw new ExportUnavailableError(await countOffloadedBodies(db, scopeAfter(scope, after)), { cause: error });
+		}
 		if (page.length < LIST_PAGE) break;
 		after = page[page.length - 1];
 	}
 
-	return rows
+	const mbox = rows
 		.map((message) => {
 			const date = new Date(message.createdAt);
 			const body = message.htmlBody ?? message.textBody ?? "";
@@ -112,6 +137,7 @@ export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string,
 				`Subject: ${escapeHeader(message.subject)}`,
 				`X-Kite-Direction: ${escapeHeader(message.direction)}`,
 				`X-Kite-Status: ${escapeHeader(message.status)}`,
+				...(gone.has(message.id) ? [TEXT_ONLY_HEADER] : []),
 				"MIME-Version: 1.0",
 				`Content-Type: ${contentType}; charset=utf-8`,
 				"Content-Transfer-Encoding: 8bit",
@@ -121,4 +147,5 @@ export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string,
 			].join("\r\n");
 		})
 		.join("\r\n");
+	return { mbox, textOnly: gone.size };
 }

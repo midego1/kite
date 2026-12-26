@@ -1,9 +1,11 @@
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { queryInChunks } from "@/db/chunk-utils";
+import { messages } from "@/db/schema";
 import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -30,11 +32,13 @@ export type LoadBodiesOptions = {
 	 */
 	textFirst?: boolean;
 	/**
-	 * Throw `MessageBodyUnavailableError` when an object read fails instead of showing the text body, for a reader
-	 * whose output is kept (the mbox export). An object that is gone (a restore without the bucket) still shows
-	 * the text body, since reading again cannot bring it back.
+	 * Throw `MessageBodyUnavailableError` when an object read fails, or the store that may hold the object is out of
+	 * reach, instead of showing the text body, for a reader whose output is kept (the mbox export). An object that is
+	 * gone (a restore without the bucket) still shows the text body, since reading again cannot bring it back.
 	 */
 	strict?: boolean;
+	/** Called with the id of each row whose object is gone, so a reader whose output is kept can say so. Needs `strict`. */
+	onGone?: (id: string) => void;
 	/**
 	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
 	 * Only ids among the rows that still have no HTML body are read.
@@ -43,12 +47,12 @@ export type LoadBodiesOptions = {
 };
 
 /** An offloaded HTML body could not be read from the Mail store; reading again may work. */
-export class MessageBodyUnavailableError extends Error {
+export class MessageBodyUnavailableError extends StorageOutOfReachError {
 	constructor(
 		readonly messageId: string,
 		options?: { cause?: unknown },
 	) {
-		super("A message body could not be read from the Mail store", options);
+		super({ ...options, message: "A message body could not be read from the Mail store" });
 		this.name = "MessageBodyUnavailableError";
 	}
 }
@@ -77,7 +81,8 @@ export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Pr
 async function readBody(env: CloudflareEnv, id: string, strict: boolean): Promise<string | null> {
 	const key = htmlBodyObjectKey(id);
 	try {
-		const object = await env.BUCKET.get(key);
+		const read = () => env.BUCKET.get(key);
+		const object = await (strict ? foundOrGone(env, key, read) : read());
 		return object ? await object.text() : null;
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
@@ -86,14 +91,22 @@ async function readBody(env: CloudflareEnv, id: string, strict: boolean): Promis
 	}
 }
 
-/** The HTML bodies of `ids` by message id, a few object reads at a time. */
-async function readBodies(env: CloudflareEnv, ids: string[], strict: boolean): Promise<Map<string, string>> {
+/** The HTML bodies of `ids` by message id, a few object reads at a time; the first that fails a `strict` read ends it. */
+async function readBodies(
+	env: CloudflareEnv,
+	ids: string[],
+	{ strict = false, onGone }: LoadBodiesOptions,
+): Promise<Map<string, string>> {
 	const html = new Map<string, string>();
 	const queue = [...ids];
 	const worker = async () => {
 		for (let id = queue.shift(); id; id = queue.shift()) {
-			const body = await readBody(env, id, strict);
+			const body = await readBody(env, id, strict).catch((error: unknown) => {
+				queue.length = 0;
+				throw error;
+			});
 			if (body !== null) html.set(id, body);
+			else if (strict) onGone?.(id);
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(BODY_READ_CONCURRENCY, queue.length) }, worker));
@@ -121,11 +134,26 @@ export async function loadMessageBodies<T extends BodyRow>(
 				candidates.map((row) => row.id),
 			);
 	if (ids.length === 0) return rows;
-	const html = await readBodies(env, ids, options.strict === true);
+	const html = await readBodies(env, ids, options);
 	return rows.map((row) => {
 		const body = row.htmlBody === null ? html.get(row.id) : undefined;
 		return body === undefined ? row : withoutDerivedText({ ...row, htmlBody: body }, body);
 	});
+}
+
+/** How many of the messages in `scope` have their HTML body in the Mail store; none before migration 0074. */
+export async function countOffloadedBodies(db: AppDatabase, scope: SQL | undefined): Promise<number> {
+	try {
+		// `keyColumn` is a column of the same table, so the query needs no join (which SQLite could not tell apart).
+		const [row] = await db
+			.select({ total: count() })
+			.from(messages)
+			.where(and(scope, isNotNull(keyColumn)));
+		return Number(row?.total ?? 0);
+	} catch (error) {
+		if (isMissingKeyColumn(error)) return 0;
+		throw error;
+	}
 }
 
 /** `loadMessageBodies` for one row. */

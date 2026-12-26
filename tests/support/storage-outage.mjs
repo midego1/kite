@@ -33,6 +33,24 @@ await build({
 			export { POST as undoRoute } from "./src/app/api/send/undo/route.ts";
 			export { POST as sendRoute } from "./src/app/api/send/route.ts";
 			export { POST as sendNowRoute } from "./src/app/api/messages/[messageId]/send-now/route.ts";
+			export { GET as originalRoute } from "./src/app/api/messages/[messageId]/original/route.ts";
+			export { GET as attachmentRoute } from "./src/app/api/messages/[messageId]/attachments/[attachmentId]/route.ts";
+			export { GET as zipRoute } from "./src/app/api/messages/[messageId]/attachments/zip/route.ts";
+			export { POST as unsubscribeRoute } from "./src/app/api/messages/[messageId]/unsubscribe/route.ts";
+			export { GET as messageRoute } from "./src/app/api/messages/[messageId]/route.ts";
+			export { GET as sharedFileRoute } from "./src/app/api/shared-files/[id]/route.ts";
+			export { GET as exportRoute } from "./src/app/api/export/messages/route.ts";
+			export { GET as driveFileRoute } from "./src/app/api/drive/files/[id]/content/route.ts";
+			export { GET as driveAttachmentRoute } from "./src/app/api/drive/attachments/[id]/content/route.ts";
+			export { POST as driveSaveRoute } from "./src/app/api/drive/attachments/[id]/save/route.ts";
+			export { POST as driveBulkRoute } from "./src/app/api/drive/items/bulk/route.ts";
+			export { GET as publicDriveRoute } from "./src/app/api/public/drive/[token]/content/route.ts";
+			export { handleJmapRequest } from "./src/lib/jmap/handler.ts";
+			export { generateLinkToken, hashLinkToken } from "./src/lib/drive/link-utils.ts";
+			export { purgeDrive } from "./src/lib/drive/retention.ts";
+			export { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper.ts";
+			export { startAttachmentJob, getAttachmentJobStatus } from "./src/lib/email/attachment-storage-jobs.ts";
+			export { verifyAttachmentObjects } from "./src/lib/email/attachment-storage-report.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "storage-outage-entry.ts",
@@ -45,7 +63,7 @@ await build({
 	target: "node24",
 	tsconfig: join(root, "tsconfig.json"),
 	packages: "external",
-	alias: { "next/server": "next/server.js" },
+	alias: { "next/server": "next/server.js", "next/navigation": "next/navigation.js" },
 	plugins: [
 		{
 			name: "stub-worker-runtime",
@@ -90,32 +108,62 @@ const ORIGIN = "https://kite.test";
 const STORE_HOST = "files.example.net";
 const NO_SUCH_KEY = "<Error><Code>NoSuchKey</Code><Message>No such key</Message></Error>";
 
-function answerFromStore(objects, path, { method = "GET", body, headers }) {
+/** ListObjectsV2 of the keys under a prefix, in one page. */
+function listFromStore(objects, { pathname, searchParams }) {
+	const base = `${pathname.replace(/\/$/, "")}/`;
+	const after = searchParams.get("start-after") ?? "";
+	const keys = [...objects.keys()].map((path) => path.slice(base.length)).sort();
+	const contents = keys
+		.filter((key) => key.startsWith(searchParams.get("prefix") ?? "") && key > after)
+		.map((key) => {
+			const { bytes, at } = objects.get(base + key);
+			return `<Contents><Key>${key}</Key><Size>${bytes.byteLength}</Size><ETag>"1"</ETag><LastModified>${at}</LastModified></Contents>`;
+		});
+	return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents.join("")}</ListBucketResult>`);
+}
+
+/** The answer to a `bytes=a-b` read of an object. */
+function rangeFromStore(bytes, range, headers) {
+	const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(range);
+	const part = bytes.slice(Number(from), to ? Number(to) + 1 : undefined);
+	const contentRange = `bytes ${from}-${Number(from) + part.byteLength - 1}/${bytes.byteLength}`;
+	const length = String(part.byteLength);
+	return new Response(part, {
+		status: 206,
+		headers: { ...headers, "content-length": length, "content-range": contentRange },
+	});
+}
+
+function answerFromStore(objects, url, { method = "GET", body, headers }) {
+	const path = url.pathname;
+	if (url.searchParams.has("list-type")) return listFromStore(objects, url);
 	if (method === "PUT") {
 		const sent = new Headers(headers);
 		const metadata = [...sent].filter(([name]) => name.startsWith("x-amz-meta-"));
-		objects.set(path, { bytes: new Uint8Array(body), metadata });
+		objects.set(path, { bytes: new Uint8Array(body), metadata, at: new Date().toISOString() });
 	}
 	if (method === "DELETE") objects.delete(path);
 	const found = objects.get(path);
 	if (!found && method !== "DELETE") return new Response(method === "HEAD" ? null : NO_SUCH_KEY, { status: 404 });
-	return new Response(method === "GET" ? found.bytes : null, {
-		headers: {
-			etag: '"1"',
-			"content-length": String(found?.bytes.byteLength ?? 0),
-			...Object.fromEntries(found?.metadata ?? []),
-		},
-	});
+	const answered = {
+		etag: '"1"',
+		"content-length": String(found?.bytes.byteLength ?? 0),
+		...Object.fromEntries(found?.metadata ?? []),
+	};
+	const range = new Headers(headers).get("range");
+	if (method === "GET" && range) return rangeFromStore(found.bytes, range, answered);
+	return new Response(method === "GET" ? found.bytes : null, { headers: answered });
 }
 
 /** Two pauses of the event loop, so work running side by side takes turns at every request. */
 const breathe = () => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
 
 /**
- * `outage` is null, "blocked" (the store's name does not resolve, so the router leaves it out and answers null) or
- * "network" (every request to it fails).
+ * `outage` is null, "blocked" (the store's name does not resolve, so the router leaves it out and answers null),
+ * "network" (every request to it fails) or "config" (the saved stores cannot be read). `runtime` is "node" or
+ * "cloudflare"; Cloudflare resolves no names itself, so there a store is blocked by an address Kite refuses.
  */
-export async function outageFixture(t) {
+export async function outageFixture(t, { runtime = "node" } = {}) {
 	t.mock.timers.enable({ apis: ["Date"], now: START });
 	const database = new app.SqliteDatabase(migrated);
 	const files = mkdtempSync(join(tmpdir(), "kite-storage-outage-"));
@@ -138,13 +186,14 @@ export async function outageFixture(t) {
 			VALUES ('owner', 1, 20, 1);
 	`);
 
-	const state = { outage: null, objects: new Map(), sent: [], asked: 0 };
+	const state = { outage: null, objects: new Map(), sent: [], asked: 0, storeRequests: 0 };
 	t.mock.method(globalThis, "fetch", async (input, init = {}) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		await breathe();
 		if (url.host === STORE_HOST) {
+			state.storeRequests += 1;
 			if (state.outage) throw new TypeError("fetch failed: secret detail");
-			return answerFromStore(state.objects, url.pathname, init);
+			return answerFromStore(state.objects, url, init);
 		}
 		if (url.host === "api.resend.com") {
 			const mail = JSON.parse(init.body);
@@ -172,13 +221,21 @@ export async function outageFixture(t) {
 			waiting.push({ id: `q${++nextId}`, name, body: structuredClone(body), attempts: 1, at });
 		},
 	});
+	const resolveHost = async () => {
+		if (state.outage === "blocked") throw new Error("getaddrinfo EAI_AGAIN");
+		return ["93.184.216.34"];
+	};
+	const prepare = database.prepare.bind(database);
+	t.mock.method(database, "prepare", (sql) => {
+		if (state.outage === "config" && /from storage_stores/i.test(sql)) throw new Error("D1_ERROR: secret detail");
+		return prepare(sql);
+	});
 	const raw = {
 		DB: database,
 		BUCKET: new app.FileBucket(files),
 		INBOUND_QUEUE: queue("kite-inbound"),
 		OUTBOUND_QUEUE: queue("kite-outbound"),
 		AGENT_QUEUE: queue("kite-agent"),
-		KITE_RUNTIME: "node",
 		APP_URL: ORIGIN,
 		APP_ENCRYPTION_KEY: "invented-key-for-storage-outage-tests",
 		RESEND_API_KEY: "re_test_only",
@@ -186,10 +243,7 @@ export async function outageFixture(t) {
 		AI_BASE_URL: "https://ai.example.net/v1",
 		AI_API_KEY: "test-key",
 		AI_MODEL: "test-model",
-		RESOLVE_HOST: async () => {
-			if (state.outage === "blocked") throw new Error("getaddrinfo EAI_AGAIN");
-			return ["93.184.216.34"];
-		},
+		...(runtime === "node" ? { KITE_RUNTIME: "node", RESOLVE_HOST: resolveHost } : {}),
 	};
 	const credentials = await app.sealSetting(raw, JSON.stringify({ accessKeyId: "id", secretAccessKey: "invented" }));
 	database.db
@@ -198,7 +252,9 @@ export async function outageFixture(t) {
 			 VALUES ('sto_mail', 'Mail', 'minio', '${STORE_HOST}', 'us-east-1', 'mail', 'path', ?, 1, 1)`,
 		)
 		.run(credentials);
-	database.db.exec("INSERT INTO storage_routes (object_class, store_id, updated_at) VALUES ('mail', 'sto_mail', 1)");
+	database.db.exec(
+		"INSERT INTO storage_routes (object_class, store_id, updated_at) VALUES ('mail', 'sto_mail', 1), ('drive', 'sto_mail', 1)",
+	);
 	app.clearStorageConfigCache();
 	t.after(() => app.clearStorageConfigCache());
 	const env = app.withStorage(raw);
@@ -211,6 +267,10 @@ export async function outageFixture(t) {
 
 	const setOutage = (outage) => {
 		state.outage = outage;
+		if (runtime === "cloudflare") {
+			const endpoint = outage === "blocked" ? "localhost" : STORE_HOST;
+			database.db.prepare("UPDATE storage_stores SET endpoint = ? WHERE id = 'sto_mail'").run(endpoint);
+		}
 		app.clearStorageConfigCache();
 	};
 	/** One delivery of a queue message to the Worker, with what Cloudflare does after `ack` or `retry`. */
@@ -257,7 +317,20 @@ export async function outageFixture(t) {
 		const response = await route(request, { params: Promise.resolve(params ?? {}) });
 		return { status: response.status, body: await response.json() };
 	};
-	return { database, raw, env, state, waiting, setOutage, consume, take, cron, advance, all, post };
+	const get = (route, params = {}, search = "", headers = {}) =>
+		route(new Request(`${ORIGIN}/api/test${search}`, { headers }), { params: Promise.resolve(params) });
+	/** An object of the store, by its key. */
+	const objects = {
+		put: (key, text) =>
+			state.objects.set(`/mail/${key}`, {
+				bytes: new TextEncoder().encode(text),
+				metadata: [],
+				at: new Date().toISOString(),
+			}),
+		has: (key) => state.objects.has(`/mail/${key}`),
+		remove: (key) => assert.ok(state.objects.delete(`/mail/${key}`), `${key} was there`),
+	};
+	return { database, raw, env, state, waiting, setOutage, consume, take, cron, advance, all, post, get, objects };
 }
 
 /** A mail with one file that goes out in a minute. */

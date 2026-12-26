@@ -2646,6 +2646,22 @@ const SHOTS: Shot[] = [
 		},
 	},
 	{
+		// A finished export says how many of its messages are in the file as text only.
+		name: "2026-12-26-export-text-only",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await page.route("**/api/export/messages?*", (route) =>
+				route.fulfill({ headers: { "X-Kite-Text-Only": "3" }, body: "From MAILER-DAEMON\n" }),
+			);
+			await page.goto("/settings/export");
+			await page.getByRole("button", { name: "Download .mbox" }).click();
+			await expect(page.getByRole("main").getByRole("status")).toContainText("3 messages");
+			await page.mouse.move(0, 0);
+			return page.getByRole("main");
+		},
+	},
+	{
 		// Admin in the new design: its menu and cards as glass over the same sky as the mail.
 		name: "2026-12-08-glass-admin",
 		theme: "light",

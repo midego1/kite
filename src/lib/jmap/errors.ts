@@ -29,10 +29,11 @@ export function problemResponse(
 	status: number,
 	detail: string,
 	extra: Record<string, unknown> = {},
+	headers: Record<string, string> = {},
 ): Response {
 	return new Response(JSON.stringify({ type: `urn:ietf:params:jmap:error:${type}`, status, detail, ...extra }), {
 		status,
-		headers: { "Content-Type": "application/problem+json", ...corsHeaders() },
+		headers: { "Content-Type": "application/problem+json", ...headers, ...corsHeaders() },
 	});
 }
 

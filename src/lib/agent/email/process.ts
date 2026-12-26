@@ -531,7 +531,7 @@ async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestR
 export async function processAssistantEmailRequest(
 	env: CloudflareEnv,
 	requestId: string,
-	{ final = false }: { final?: boolean } = {},
+	{ final = false, leftBehind = false }: { final?: boolean; leftBehind?: boolean } = {},
 ): Promise<void> {
 	const db = getDb(env);
 	let leased: Awaited<ReturnType<typeof leaseRequest>>;
@@ -539,12 +539,17 @@ export async function processAssistantEmailRequest(
 		leased = await leaseRequest(env, db, requestId);
 	} catch (error) {
 		if (!final || !env.AGENT_QUEUE) throw error;
-		await env.AGENT_QUEUE.send({ kind: "agent.assistant_email", requestId }, { delaySeconds: NEXT_ROUND_SECONDS });
+		await env.AGENT_QUEUE.send(requestMessage(requestId, leftBehind), { delaySeconds: NEXT_ROUND_SECONDS });
 		console.warn(`Assistant email: request ${requestId} waits for its message`, error);
 		return;
 	}
 	if (!leased) return; // Already handled by another delivery, or pruned.
 	const { row: request, raw } = leased;
+	if (leftBehind && raw === null) {
+		// Answered since the backup this row came back from, or too old to say: a reply could contradict that answer.
+		await finishRequest(db, request.id, { status: "failed", reason: "raw_missing" });
+		return;
+	}
 	try {
 		await runRequest(env, db, request, raw);
 	} finally {
@@ -558,7 +563,9 @@ const LEFT_BEHIND_AFTER_MS = SEND_WAIT_LIMIT_MS + 60 * 60_000;
 
 /**
  * Queues the requests again whose queue message was lost (the queue refused it), from the five-minute cron, so they
- * end with an answer or a reply that they could not be read. Another message for the same request does nothing.
+ * end with an answer or a reply that they could not be read. Another message for the same request does nothing. After a
+ * restore such a row can also be a request that was answered since the backup; its message is gone then, so `leftBehind`
+ * ends one without a message in silence.
  */
 export async function resumeLeftBehindRequests(env: CloudflareEnv, now = new Date()): Promise<void> {
 	const before = new Date(now.getTime() - LEFT_BEHIND_AFTER_MS);
@@ -567,13 +574,18 @@ export async function resumeLeftBehindRequests(env: CloudflareEnv, now = new Dat
 		.from(assistantEmailRequests)
 		.where(and(eq(assistantEmailRequests.status, "queued"), lt(assistantEmailRequests.createdAt, before)))
 		.limit(20);
-	for (const { id } of leftBehind) await env.AGENT_QUEUE?.send({ kind: "agent.assistant_email", requestId: id });
+	for (const { id } of leftBehind) await env.AGENT_QUEUE?.send(requestMessage(id, true));
+}
+
+type RequestMessage = { kind: "agent.assistant_email"; requestId: string; leftBehind?: true };
+
+/** `leftBehind` marks the message of `resumeLeftBehindRequests`, also when it is sent again to wait for storage. */
+function requestMessage(requestId: string, leftBehind: boolean): RequestMessage {
+	return { kind: "agent.assistant_email", requestId, ...(leftBehind ? { leftBehind } : {}) };
 }
 
 /** Whether a queue body is an `agent.assistant_email` message, so `processAgentQueueMessage` can dispatch it. */
-export function isAssistantEmailQueueMessage(
-	body: unknown,
-): body is { kind: "agent.assistant_email"; requestId: string } {
+export function isAssistantEmailQueueMessage(body: unknown): body is RequestMessage {
 	if (typeof body !== "object" || body === null) return false;
 	const { kind, requestId } = body as { kind?: unknown; requestId?: unknown };
 	return kind === "agent.assistant_email" && typeof requestId === "string";

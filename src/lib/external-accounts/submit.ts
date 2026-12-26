@@ -10,7 +10,7 @@ import { openImapSession } from "@/lib/imap/session";
 import { createLogger } from "@/lib/logger.mjs";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { SmtpReplyError } from "@/lib/smtp/errors";
-import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { submitMessage } from "@/lib/smtp/session";
 import type { SmtpLogin } from "@/lib/smtp/types";
 import { connectRefusal } from "./access";
@@ -307,7 +307,7 @@ async function appendToSent(
 	rawR2Key: string,
 	alreadyTriedId: string | null,
 ): Promise<"saved" | "present"> {
-	const object = await env.BUCKET.get(rawR2Key);
+	const object = await foundOrGone(env, rawR2Key, () => env.BUCKET.get(rawR2Key));
 	if (!object) throw new Error("The sent message is no longer stored");
 	const raw = new Uint8Array(await object.arrayBuffer());
 	const session = await withAccountCredential(

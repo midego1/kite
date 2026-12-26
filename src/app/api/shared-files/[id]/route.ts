@@ -2,9 +2,14 @@ import { getEnv } from "@/lib/cloudflare";
 import { getContentDisposition } from "@/lib/http/content-disposition-utils";
 import { findSharedFile } from "@/lib/email/shared-attachments";
 import { openAttachment } from "@/lib/email/attachment-storage";
+import { answeringOutOfReach } from "@/lib/storage/out-of-reach";
 import type { SharedFileParams } from "./types";
 
-export async function GET(_request: Request, { params }: SharedFileParams) {
+export async function GET(_request: Request, context: SharedFileParams) {
+	return answeringOutOfReach(() => serveSharedFile(context), "text");
+}
+
+async function serveSharedFile({ params }: SharedFileParams) {
 	const { id } = await params;
 	const env = getEnv();
 	const file = await findSharedFile(env, id);

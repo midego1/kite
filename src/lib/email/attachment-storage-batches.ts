@@ -4,6 +4,7 @@ import { messageAttachments } from "@/db/schema";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { newId } from "@/lib/ids";
 import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { freshAttachmentObjectKey } from "./attachment-name-utils";
 import { repairMissingObject } from "./attachment-repair";
 import { deleteUnreferencedObjects, readAttachmentBytes } from "./attachment-storage";
@@ -55,6 +56,26 @@ async function changes(env: CloudflareEnv, sql: string, params: unknown[]): Prom
 		.bind(...params)
 		.run();
 	return Number(result.meta?.changes ?? 0);
+}
+
+/** An object by its key; null only when it is gone, never while the store that may hold it is out of reach. */
+function getStored(env: CloudflareEnv, key: string) {
+	return foundOrGone(env, key, () => env.BUCKET.get(key));
+}
+
+/**
+ * What a batch answers when `error` stopped it at an item: with storage out of reach, the items before it (`before`), so
+ * the item is tried again and nothing is recorded about it; without any, the error itself, which makes the job wait and
+ * try again (`runAttachmentStorageBatch`). Null for any other error, which only fails its item.
+ */
+function stoppedAtOutage(
+	error: unknown,
+	before: AttachmentStorageBatchResult,
+	cursor: string | null,
+): AttachmentStorageBatchResult | null {
+	if (!(error instanceof StorageOutOfReachError)) return null;
+	if (before.cursor === cursor) throw error;
+	return before;
 }
 
 function putAttachmentObject(env: CloudflareEnv, key: string, row: ObjectRow, content: ArrayBuffer) {
@@ -155,7 +176,7 @@ function locate(raw: ArrayBuffer, present: { content: ArrayBuffer }[]): Map<numb
 async function reclaimMessage(env: CloudflareEnv, message: ReclaimMessage, result: AttachmentStorageBatchResult) {
 	const now = Date.now();
 	const rows = await reclaimRows(env, message.messageId);
-	const raw = await env.BUCKET.get(message.rawKey);
+	const raw = await getStored(env, message.rawKey);
 	result.done += rows.length;
 	if (!raw) {
 		await markChecked(
@@ -170,7 +191,7 @@ async function reclaimMessage(env: CloudflareEnv, message: ReclaimMessage, resul
 	const present: { row: ReclaimRow; content: ArrayBuffer }[] = [];
 	const leftAlone: string[] = [];
 	for (const row of rows) {
-		const object = await env.BUCKET.get(row.r2Key);
+		const object = await getStored(env, row.r2Key);
 		if (object) {
 			present.push({ row, content: await object.arrayBuffer() });
 			continue;
@@ -209,9 +230,12 @@ export async function runReclaimBatch(
 	const result = emptyBatch(cursor);
 	for (const message of batch) {
 		if (result.cursor !== cursor && Date.now() >= context.deadline) return result;
+		const before = { ...result };
 		try {
 			await reclaimMessage(env, message, result);
 		} catch (error) {
+			const stopped = stoppedAtOutage(error, before, cursor);
+			if (stopped) return stopped;
 			result.failed += 1;
 			result.lastError = describe(error);
 			log.warn("attachment.reclaim_failed", { messageId: message.messageId, error });
@@ -306,7 +330,7 @@ async function sharedRows(env: CloudflareEnv, cursor: string | null): Promise<Ob
 /** One shared row: a copy under a fresh key, then the row repointed while it still names the shared object. */
 async function unshareRow(env: CloudflareEnv, row: ObjectRow, result: AttachmentStorageBatchResult) {
 	const key = copyKey(row);
-	const object = await env.BUCKET.get(row.r2Key);
+	const object = await getStored(env, row.r2Key);
 	if (!object) {
 		result.failed += 1;
 		result.lastError = "A shared file's object is missing, so it could not be copied";
@@ -346,9 +370,12 @@ async function runRowBatch(
 	const result = emptyBatch(cursor);
 	for (const row of batch) {
 		if (result.cursor !== cursor && Date.now() >= context.deadline) return result;
+		const before = { ...result };
 		try {
 			await run(row, result);
 		} catch (error) {
+			const stopped = stoppedAtOutage(error, before, cursor);
+			if (stopped) return stopped;
 			result.failed += 1;
 			result.lastError = describe(error);
 			log.warn("attachment.storage_job_row_failed", { attachmentId: row.id, messageId: row.messageId, error });

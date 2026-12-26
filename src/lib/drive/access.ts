@@ -2,9 +2,11 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { inJsonArray, runInChunks } from "@/db/chunk-utils";
 import { driveItems, driveShares } from "@/db/schema/drive";
+import { DEFAULT_STORE_ID } from "@/lib/storage";
+import { reachStore, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { KiteBucket } from "@/lib/storage/types";
 import { DRIVE_MAX_DEPTH } from "./name-utils";
-import { bucketOfItem } from "./objects";
+import { abortMultipart, bucketOfItem } from "./objects";
 import { writeDriveChange } from "./revisions";
 import type { DriveRole, DriveRow } from "./types";
 
@@ -139,37 +141,84 @@ export async function withoutTrashedAncestors(env: CloudflareEnv, rows: DriveRow
 /**
  * Permanently removes items, their descendants and the stored objects. Each file is deleted from the
  * store its row names; rows go after their objects, so a failure leaves rows to retry rather than orphans.
+ * While a store with one of the files cannot be reached it throws `StorageOutOfReachError` and removes no row.
  */
 export async function deleteDriveItems(env: CloudflareEnv, roots: DriveRow[]): Promise<number> {
+	return (await removeDriveItems(env, roots, false)).count;
+}
+
+/**
+ * `deleteDriveItems` for the daily job, which goes on without the files of a store that cannot be reached: those rows
+ * and the folders above them stay for a later run and are in `kept`.
+ */
+export function deleteReachableDriveItems(env: CloudflareEnv, roots: DriveRow[]) {
+	return removeDriveItems(env, roots, true);
+}
+
+async function removeDriveItems(
+	env: CloudflareEnv,
+	roots: DriveRow[],
+	keepUnreachable: boolean,
+): Promise<{ count: number; kept: ReadonlySet<string> }> {
 	const db = getDb(env);
 	const descendants = await collectDriveDescendants(
 		db,
 		roots.filter((row) => row.kind === "folder").map((row) => row.id),
 	);
-	const all = [...new Map([...roots, ...descendants].map((row) => [row.id, row])).values()];
-	await deleteDriveObjects(env, all);
+	const byId = new Map([...roots, ...descendants].map((row) => [row.id, row]));
+	const kept = new Set<string>();
+	for (const file of await deleteDriveObjects(env, [...byId.values()], keepUnreachable))
+		for (let row: DriveRow | undefined = file; row && !kept.has(row.id); row = byId.get(row.parentId ?? ""))
+			kept.add(row.id);
 	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
 	// they are still there.
-	const ids = all.map((row) => row.id);
+	const ids = [...byId.keys()].filter((id) => !kept.has(id));
+	if (!ids.length) return { count: 0, kept };
 	await writeDriveChange(env, [db.delete(driveItems).where(inJsonArray(driveItems.id, ids))], {
 		items: roots.map((row) => row.id),
 		before: true,
 	});
-	return all.length;
+	return { count: ids.length, kept };
 }
 
-/** Aborts unfinished uploads and deletes stored files, each on the store its row names. */
-async function deleteDriveObjects(env: CloudflareEnv, rows: DriveRow[]): Promise<void> {
-	const byStore = new Map<KiteBucket, string[]>();
+/**
+ * Aborts unfinished uploads and deletes stored files, each on the store its row names. Every store is looked up before
+ * anything is deleted. The files of one that cannot be reached are returned with `keepUnreachable`; else it throws.
+ */
+async function deleteDriveObjects(env: CloudflareEnv, rows: DriveRow[], keepUnreachable: boolean): Promise<DriveRow[]> {
+	const byStore = new Map<string, DriveRow[]>();
 	for (const row of rows) {
-		const bucket = row.kind === "file" && row.objectKey ? await bucketOfItem(env, row) : null;
-		if (!bucket) continue;
-		if (row.status === "uploading" && row.uploadId && bucket.resumeMultipartUpload)
-			await bucket
-				.resumeMultipartUpload(row.objectKey!, row.uploadId)
-				.abort()
-				.catch(() => undefined);
-		byStore.set(bucket, [...(byStore.get(bucket) ?? []), row.objectKey!]);
+		if (row.kind !== "file" || !row.objectKey) continue;
+		const storeId = row.storeId ?? DEFAULT_STORE_ID;
+		byStore.set(storeId, [...(byStore.get(storeId) ?? []), row]);
 	}
-	for (const [bucket, keys] of byStore) await runInChunks(keys, (chunk) => bucket.delete(chunk), 500);
+	const unreachable: DriveRow[] = [];
+	const unlessUnreachable = async (files: DriveRow[], run: () => Promise<void>) => {
+		try {
+			await run();
+		} catch (error) {
+			if (!keepUnreachable || !(error instanceof StorageOutOfReachError)) throw error;
+			unreachable.push(...files);
+		}
+	};
+	const deletions: { files: DriveRow[]; bucket: KiteBucket }[] = [];
+	for (const files of byStore.values())
+		await unlessUnreachable(files, async () => {
+			const bucket = await bucketOfItem(env, files[0]);
+			if (bucket) deletions.push({ files, bucket });
+		});
+	for (const { files, bucket } of deletions)
+		await unlessUnreachable(files, () => reachStore(() => deleteFrom(bucket, files)));
+	return unreachable;
+}
+
+async function deleteFrom(bucket: KiteBucket, files: DriveRow[]): Promise<void> {
+	for (const file of files)
+		if (file.status === "uploading" && file.uploadId && bucket.resumeMultipartUpload)
+			await abortMultipart(bucket.resumeMultipartUpload(file.objectKey!, file.uploadId));
+	await runInChunks(
+		files.map((file) => file.objectKey!),
+		(chunk) => bucket.delete(chunk),
+		500,
+	);
 }

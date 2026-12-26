@@ -3,6 +3,7 @@ import { getEmailAddressList, normalizeEmailAddress } from "@/lib/email/address"
 import { MimeLimitError, parseRawMime } from "@/lib/email/parse";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import type { AgentToolContext } from "./types";
 import type { messages } from "@/db/schema";
 
@@ -12,8 +13,10 @@ export async function getReplyRecipients(
 	replyAll: boolean,
 ) {
 	let recipient = normalizeEmailAddress(context.replyTo ?? source.fromAddr);
-	if (source.rawR2Key && !context.replyTo) {
-		const object = await context.env.BUCKET.get(source.rawR2Key);
+	const rawKey = source.rawR2Key;
+	if (rawKey && !context.replyTo) {
+		// Its Reply-To decides who gets the answer, so a raw message that is out of reach stops the draft.
+		const object = await foundOrGone(context.env, rawKey, () => context.env.BUCKET.get(rawKey));
 		if (object) {
 			// The bounded parser: the stored raw message is whatever the sender wrote, and mail stored before the limits
 			// existed may be over them. Then the reply goes to the row's From.

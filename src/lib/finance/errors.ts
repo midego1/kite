@@ -1,5 +1,6 @@
 import { getEnv } from "@/lib/cloudflare";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { Refusal } from "./answer-utils";
 
 /** A decision the user's request cannot have, answered with its status instead of failing the call. */
@@ -45,5 +46,6 @@ export async function onFinanceTables<T>(run: () => Promise<T>): Promise<T> {
 }
 
 export function refusalOf(error: unknown): Refusal | null {
+	if (error instanceof StorageOutOfReachError) return { status: 503, error: error.message };
 	return error instanceof FinanceRefusal ? { status: error.status, error: error.message } : null;
 }

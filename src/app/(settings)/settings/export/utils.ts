@@ -1,6 +1,8 @@
 import { authFetch } from "@/lib/auth/client";
+import { TEXT_ONLY_COUNT_HEADER, textOnlyExportMessage } from "@/lib/export/export-message-utils";
 
-export async function exportMailbox(mailboxId: string, filename: string): Promise<void> {
+/** Downloads the export; answers what the file could not hold in full, or null when it is complete. */
+export async function exportMailbox(mailboxId: string, filename: string): Promise<string | null> {
 	const params = new URLSearchParams({ mailboxId });
 	const response = await authFetch(`/api/export/messages?${params.toString()}`);
 	if (!response.ok) {
@@ -17,4 +19,5 @@ export async function exportMailbox(mailboxId: string, filename: string): Promis
 	link.click();
 	link.remove();
 	URL.revokeObjectURL(url);
+	return textOnlyExportMessage(response.headers.get(TEXT_ONLY_COUNT_HEADER));
 }

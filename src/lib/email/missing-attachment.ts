@@ -1,4 +1,4 @@
-import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { outOfReachResponse } from "@/lib/storage/out-of-reach";
 
 /**
  * A send was stopped because the content of these files of the message can no longer be read from storage. The message is
@@ -25,6 +25,5 @@ export function storedFileRefusal(error: unknown): Response | null {
 		const missing = error.files.map(({ id }) => id);
 		return Response.json({ error: error.message, code: "ATTACHMENT_MISSING", missing }, { status: 409 });
 	}
-	if (error instanceof StorageOutOfReachError) return Response.json({ error: error.message }, { status: 503 });
-	return null;
+	return outOfReachResponse(error);
 }

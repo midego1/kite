@@ -85,9 +85,13 @@ export interface AttachmentReclaimCounts {
 	unmatched: { rows: number };
 }
 
-/** Referenced object keys looked up in storage, and the ones that were not there. */
+/**
+ * Referenced object keys looked up in storage, the ones that were not there, and how many could not be looked up because
+ * storage cannot be reached.
+ */
 export interface AttachmentObjectsVerification {
 	checked: number;
+	unreachable: number;
 	missing: { key: string; messageIds: string[] }[];
 }
 

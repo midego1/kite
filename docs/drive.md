@@ -90,3 +90,5 @@ The owner turns Drive off under **Admin → Modules**, or for one user under **A
 ## Where files live
 
 File contents are stored in the install's object storage under `drive/<id>` (the `BUCKET` R2 bucket on Cloudflare, the `blobs` folder of the data directory on Node and Docker), or in an S3-compatible store an admin chose for Drive under Admin → Storage. With such a store, downloads of 8 MiB or more open a five-minute signed link to the store; public links always go through Kite. Names, folders, shares and links are in the database. Database backups include that metadata but not the file contents, as with mail attachments; see [Privacy](privacy.md#what-is-stored-where) and [Operations](operations.md#drive-files).
+
+While that storage cannot be reached, opening or downloading a file answers "The file storage cannot be reached right now. Try again in a moment." (503), and nothing on it is deleted: **Delete forever** says the same, and trashed files whose time is up go on a later day.

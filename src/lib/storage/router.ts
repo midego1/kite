@@ -1,16 +1,20 @@
 import { getStorage, RAW_ENV, type Proxied, type StoragePlatformEnv } from "./index";
 import { objectClassOf } from "./object-classes-utils";
 import { deleteObjectLocations, lookupObjectLocation, lookupObjectLocations } from "./object-locations";
+import { reachStore } from "./out-of-reach";
 import type { KiteBucket, ObjectStore, Storage } from "./types";
 
 type MultipartOptions = Parameters<NonNullable<KiteBucket["createMultipartUpload"]>>[1];
 
-/** The first store in the chain that has the object; a failing store is skipped unless no later one has it. */
+/**
+ * The first store in the chain that has the object; a failing store is skipped unless no later one has it. One that
+ * could not be reached throws `StorageOutOfReachError`, so readers tell an outage from a file that is gone.
+ */
 async function firstHit<T>(chain: ObjectStore[], read: (store: ObjectStore) => Promise<T | null>): Promise<T | null> {
 	let failure: unknown;
 	for (const store of chain) {
 		try {
-			const found = await read(store);
+			const found = await reachStore(() => read(store));
 			if (found) return found;
 		} catch (error) {
 			failure ??= error;
@@ -56,7 +60,7 @@ async function readWithColdFallback<T>(
 		throw error;
 	}
 	const store = coldStoreOf(built, await lookupObjectLocation(env, key));
-	return store ? read(store) : null;
+	return store ? reachStore(() => read(store)) : null;
 }
 
 function requireMultipart(store: ObjectStore) {

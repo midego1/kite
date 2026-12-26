@@ -1,5 +1,6 @@
 import { chunkArray } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { ATTACHMENT_OBJECT_ROWS_SQL, rawBackedMessagesSql } from "./attachment-storage-utils";
 import type {
 	AttachmentStorageCounts,
@@ -77,7 +78,8 @@ export async function getReclaimCounts(env: CloudflareEnv): Promise<AttachmentRe
 
 /**
  * Looks up the newest referenced object keys in storage (a HEAD each, never the content) and reports the ones that are
- * missing with the messages that name them: a delete that removed an object another row still used shows up here.
+ * missing with the messages that name them: a delete that removed an object another row still used shows up here. While
+ * storage cannot be reached nothing is called missing: the look-up stops, and `unreachable` counts what it did not see.
  */
 export async function verifyAttachmentObjects(env: CloudflareEnv): Promise<AttachmentObjectsVerification> {
 	const { results } = await env.DB.prepare(
@@ -87,11 +89,23 @@ export async function verifyAttachmentObjects(env: CloudflareEnv): Promise<Attac
 		.all<{ key: string; messageIds: string | null }>();
 	const keys = results ?? [];
 	const missing: AttachmentObjectsVerification["missing"] = [];
+	let checked = 0;
 	for (const batch of chunkArray(keys, VERIFY_CONCURRENCY)) {
-		const found = await Promise.all(batch.map((row) => env.BUCKET.head(row.key)));
+		const states = await Promise.all(batch.map((row) => objectState(env, row.key)));
 		batch.forEach((row, index) => {
-			if (!found[index]) missing.push({ key: row.key, messageIds: row.messageIds?.split(",") ?? [] });
+			if (states[index] === "missing") missing.push({ key: row.key, messageIds: row.messageIds?.split(",") ?? [] });
 		});
+		checked += states.filter((state) => state !== "unreachable").length;
+		if (states.includes("unreachable")) break;
 	}
-	return { checked: keys.length, missing };
+	return { checked, missing, unreachable: keys.length - checked };
+}
+
+async function objectState(env: CloudflareEnv, key: string): Promise<"stored" | "missing" | "unreachable"> {
+	try {
+		return (await foundOrGone(env, key, () => env.BUCKET.head(key))) ? "stored" : "missing";
+	} catch (error) {
+		if (error instanceof StorageOutOfReachError) return "unreachable";
+		throw error;
+	}
 }

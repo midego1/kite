@@ -4,6 +4,7 @@ import { users } from "@/db/schema";
 import { driveItems, driveLinks } from "@/db/schema/drive";
 import { verifyPassword } from "@/lib/auth/password";
 import { getDriveChain, getDriveItem } from "./access";
+import { OUT_OF_REACH_HEADERS, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { streamDriveFile } from "./content";
 import { driveTablesReady } from "./errors";
 import {
@@ -136,7 +137,13 @@ export async function publicContent(
 	target: PublicTarget,
 	download: boolean,
 ): Promise<Response> {
-	const response = await streamDriveFile(env, request, target.item, download);
+	let response: Response;
+	try {
+		response = await streamDriveFile(env, request, target.item, download);
+	} catch (error) {
+		if (!(error instanceof StorageOutOfReachError)) throw error;
+		return publicJson({ error: error.message }, 503, OUT_OF_REACH_HEADERS);
+	}
 	if (response.ok && request.method !== "HEAD" && !request.headers.get("range")) await touch(env, target.link, true);
 	return response;
 }

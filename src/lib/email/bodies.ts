@@ -5,12 +5,7 @@ import { messages } from "@/db/schema";
 import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import {
-	foundOrGone,
-	isStoreUnreachable,
-	ObjectRefusedError,
-	StorageOutOfReachError,
-} from "@/lib/storage/out-of-reach";
+import { foundOrGone, ObjectRefusedError, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -95,19 +90,11 @@ async function readBody(
 	{ strict = false, onTextOnly }: LoadBodiesOptions,
 ): Promise<ReadBody> {
 	const key = htmlBodyObjectKey(id);
-	const read = () => env.BUCKET.get(key);
-	const readOnce = async (): Promise<ReadBody> => {
-		const object = await (strict ? foundOrGone(env, key, read) : read());
-		return object ? { html: await object.text() } : "gone";
-	};
+	const text = async () => (await env.BUCKET.get(key))?.text() ?? null;
 	try {
-		// A body that breaks off on its way is read once more; when it breaks again while the store answers, it is this one.
-		return await readOnce().catch((error: unknown) => {
-			if (!strict || error instanceof StorageOutOfReachError || !isStoreUnreachable(error)) throw error;
-			return readOnce().catch((again: unknown) => {
-				throw again instanceof StorageOutOfReachError ? again : new ObjectRefusedError(again);
-			});
-		});
+		// The text is part of the read, so a body that breaks off on its way is told from a store that went away too.
+		const html = await (strict ? foundOrGone(env, key, () => reachObject(env.BUCKET, key, text)) : text());
+		return html === null ? "gone" : { html };
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
 		const refused = error instanceof ObjectRefusedError;

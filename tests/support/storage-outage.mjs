@@ -164,7 +164,7 @@ const breathe = () => new Promise((resolve) => setImmediate(() => setImmediate(r
  * "network" (every request to it fails) or "config" (the saved stores cannot be read). `runtime` is "node" or
  * "cloudflare"; Cloudflare resolves no names itself, so there a store is blocked by an address Kite refuses.
  *
- * `state.refused` names objects a healthy store refuses for good, by path; `state.outageFrom` the one whose request
+ * `state.refused` names objects a healthy store refuses for good, by path (a function answers request by request); `state.outageFrom` the one whose request
  * starts an outage.
  */
 export async function outageFixture(t, { runtime = "node" } = {}) {
@@ -198,7 +198,8 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 			state.storeRequests += 1;
 			if (state.outageFrom === url.pathname) state.outage = "network";
 			if (state.outage) throw new TypeError("fetch failed: secret detail");
-			const refusal = state.refused.get(url.pathname);
+			const refused = state.refused.get(url.pathname);
+			const refusal = typeof refused === "function" ? refused() : refused;
 			if (refusal === "network") throw new TypeError("fetch failed: secret detail");
 			if (refusal && !(refusal.only && refusal.only !== (init.method ?? "GET")))
 				return new Response(`<Error><Code>${refusal.code}</Code><Message>No</Message></Error>`, {

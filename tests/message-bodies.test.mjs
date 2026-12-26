@@ -655,8 +655,14 @@ test("the mbox export fails visibly when a body cannot be read, and reads many b
 
 	const get = bucket.get;
 	bucket.get = async (key) => {
-		if (key === "bodies/bulk-150.html") throw new Error("store unreachable");
+		if (key === "bodies/bulk-150.html") throw new Error("this one is refused");
 		return get(key);
+	};
+	const partly = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	assert.deepEqual([partly.gone, partly.unreadable], [0, 1]);
+	const { head } = bucket;
+	bucket.head = async () => {
+		throw new Error("store unreachable");
 	};
 	await assert.rejects(m.exportMailboxToMbox(env, "mailbox-a", "owner"), (error) => {
 		assert.ok(error.cause instanceof m.MessageBodyUnavailableError);
@@ -664,6 +670,7 @@ test("the mbox export fails visibly when a body cannot be read, and reads many b
 		assert.equal(error.unread, 132, "the page it stopped in and everything after it");
 		return true;
 	});
+	bucket.head = head;
 	// The reader still shows the text body for the same failure.
 	bucket.get = async () => {
 		throw new Error("store unreachable");

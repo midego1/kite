@@ -2,7 +2,13 @@ import { DEFAULT_STORE_ID, getStorage } from "@/lib/storage";
 import { endpointPolicyFor } from "@/lib/storage/config";
 import { endpointHostname, isLoopbackHostname } from "@/lib/storage/endpoint-utils";
 import { lookupObjectLocation } from "@/lib/storage/object-locations";
-import { foundOrGone, isStoreUnreachable, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import {
+	foundOrGone,
+	isStoreUnreachable,
+	reachObject,
+	StorageOutOfReachError,
+	worstFailure,
+} from "@/lib/storage/out-of-reach";
 import type { KiteBucket, ObjectStore, StoreSigner } from "@/lib/storage/types";
 import { markDriveObjectsCold } from "./storage-hooks";
 import type { DriveRow } from "./types";
@@ -48,17 +54,21 @@ export function readDriveFile<T>(
 		env,
 		key,
 		async () => {
-			let outage: StorageOutOfReachError | null = null;
+			let failure: unknown = null;
 			try {
 				const found = await readFrom(await storeOfItem(env, item));
 				if (found) return found;
 			} catch (error) {
-				if (!(error instanceof StorageOutOfReachError)) throw error;
-				outage = error;
+				failure = error;
 			}
-			const recovered = await readFrom(await recoverDriveStore(env, item));
-			if (!recovered && outage) throw outage;
-			return recovered;
+			try {
+				const recovered = await readFrom(await recoverDriveStore(env, item));
+				if (recovered) return recovered;
+			} catch (error) {
+				failure = worstFailure(failure, error);
+			}
+			if (failure) throw failure;
+			return null;
 		},
 		item.storeId,
 	);

@@ -17,7 +17,7 @@ const MAX_PASSES = 20;
 /** How long the purge waits for storage it cannot reach, after an item's time is up. A store may never come back. */
 const GIVE_UP_AFTER_MS = 14 * 24 * 60 * 60_000;
 
-/** When the settings last changed: items a shorter retention makes due all at once are not overdue before that. */
+/** When the settings last changed: trash a shorter retention makes due all at once are not overdue before that. */
 async function settingsChangedAt(db: ReturnType<typeof getDb>): Promise<number> {
 	const [row] = await db.select({ at: driveSettings.updatedAt }).from(driveSettings).limit(1);
 	return row?.at.getTime() ?? 0;
@@ -42,19 +42,22 @@ export async function purgeDrive(env: CloudflareEnv, now = new Date()): Promise<
 	const giveUpBefore = now.getTime() - GIVE_UP_AFTER_MS;
 	const purge = async (rows: DriveRow[], dueAt: (row: DriveRow) => number) => {
 		if (!rows.length) return 0;
-		const changedAt = await settingsChangedAt(db);
+		const gone = new Set<string>();
 		let count = 0;
 		for (const giveUp of [false, true]) {
-			const some = rows.filter((row) => Math.max(dueAt(row), changedAt) <= giveUpBefore === giveUp);
+			const some = rows.filter((row) => !gone.has(row.id) && dueAt(row) <= giveUpBefore === giveUp);
 			if (!some.length) continue;
 			const removed = await purgeDriveItems(env, some, giveUp);
 			for (const id of removed.kept) kept.add(id);
+			// One may lie in a folder of the first group, which took it along.
+			for (const id of removed.removed) gone.add(id);
 			count += removed.count;
 		}
 		return count;
 	};
 	const retention = now.getTime() - cutoff.getTime();
-	const trashDue = (row: DriveRow) => (row.trashedAt?.getTime() ?? 0) + retention;
+	const changedAt = await settingsChangedAt(db);
+	const trashDue = (row: DriveRow) => Math.max((row.trashedAt?.getTime() ?? 0) + retention, changedAt);
 	const uploadDue = (row: DriveRow) =>
 		row.uploadExpiresAt?.getTime() ?? row.createdAt.getTime() + DRIVE_UPLOAD_RESUME_MS;
 	// In no fixed order, so items that have to wait do not take every pass of every run from the ones behind them.

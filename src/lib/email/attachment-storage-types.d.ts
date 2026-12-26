@@ -87,11 +87,12 @@ export interface AttachmentReclaimCounts {
 
 /**
  * Referenced object keys looked up in storage, the ones that were not there, and how many could not be looked up because
- * storage cannot be reached.
+ * storage cannot be reached, or because it refuses that one file.
  */
 export interface AttachmentObjectsVerification {
 	checked: number;
 	unreachable: number;
+	refused: number;
 	missing: { key: string; messageIds: string[] }[];
 }
 

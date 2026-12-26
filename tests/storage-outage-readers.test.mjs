@@ -240,10 +240,10 @@ for (const { runtime, outage, name } of SITUATIONS) {
 		assert.ok(objects.has(lone), "a file that is not in the message stays");
 		const file = await kite.get(app.attachmentRoute, { messageId: mail.id, attachmentId: "att-copy" });
 		assert.equal(await file.text(), "4000");
-		assert.deepEqual(await app.verifyAttachmentObjects(env), { checked: 1, missing: [], unreachable: 0 });
+		assert.deepEqual(await app.verifyAttachmentObjects(env), { checked: 1, missing: [], unreachable: 0, refused: 0 });
 		objects.remove(lone);
 		const gone = [{ key: lone, messageIds: [mail.id] }];
-		assert.deepEqual(await app.verifyAttachmentObjects(env), { checked: 1, missing: gone, unreachable: 0 });
+		assert.deepEqual(await app.verifyAttachmentObjects(env), { checked: 1, missing: gone, unreachable: 0, refused: 0 });
 	});
 
 	test(`a message still opens while its list headers are out of reach, and unsubscribe says to try again (${name})`, async (t) => {
@@ -566,4 +566,69 @@ test("a mail is still read automatically when its storage goes away after delive
 	kite.setOutage("blocked");
 	await kite.advance(10 * MINUTE);
 	assert.equal(kite.all("SELECT kind FROM agent_suggestions WHERE kind = 'phishing'").length, 1);
+});
+
+/** Answers `answers` one request after the other, then nothing special. */
+const inTurn =
+	(...answers) =>
+	() =>
+		answers.shift();
+
+test("a store that goes away between the two reads of a file is an outage, not a refusal", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const key = addImported(kite, "imported");
+	const ask = async () => (await answerOf(await kite.get(app.exportRoute, {}, "?mailboxId=mbx"))).status;
+	kite.objects.refuse(key, inTurn("network", { status: 503, code: "SlowDown" }));
+	assert.equal(await ask(), 503);
+	kite.state.refused.set(`/mail/${key}.kite-check`, inTurn(undefined, "network"));
+	kite.objects.refuse(key, inTurn("network", "network"));
+	assert.equal(await ask(), 503);
+	kite.state.refused.clear();
+	assert.equal(await ask(), 200);
+});
+
+test("a copy that is refused does not hide that another store, which may have the file, is away", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const key = addImported(kite, "imported");
+	kite.objects.refuse(key);
+	const lost = async () => {
+		throw new Error("Network connection lost.");
+	};
+	const mocks = ["get", "head"].map((name) => t.mock.method(kite.raw.BUCKET, name, lost));
+	const ask = async () => (await answerOf(await kite.get(app.exportRoute, {}, "?mailboxId=mbx"))).status;
+	assert.equal(await ask(), 503);
+	for (const mock of mocks) mock.mock.restore();
+	assert.equal(await ask(), 200);
+});
+
+test("a Drive file refused where its row says is still read from where a cold move left it", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const key = addDriveItem(kite, "drv-moved");
+	kite.objects.refuse(key);
+	const link = await addPublicLink(kite, "drv-moved");
+	const ask = async () => answerOf(await kite.get(app.publicDriveRoute, { token: link }));
+	assert.equal((await ask()).status, 500);
+	await kite.raw.BUCKET.put(key, "drive file");
+	kite.database.db
+		.prepare(
+			"INSERT INTO object_locations (key, object_class, store_id, size, moved_at) VALUES (?, 'drive', 'default', 10, 1)",
+		)
+		.run(key);
+	const answer = await ask();
+	assert.deepEqual([answer.status, answer.text], [200, "drive file"]);
+});
+
+test("the purge counts an item once, and a changed quota does not make an upload wait longer", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const ago = (days) => Math.floor((Date.now() - days * DAY) / 1000);
+	addDriveItem(kite, "drv-folder", { folder: true, trashedAt: ago(31) });
+	addDriveItem(kite, "drv-inside", { parentId: "drv-folder", trashedAt: ago(45) });
+	assert.equal((await app.purgeDrive(kite.env)).trashed, 2);
+	addDriveItem(kite, "drv-upload");
+	kite.database.db.exec(
+		`UPDATE drive_items SET status = 'uploading', upload_id = 'up', upload_expires_at = ${ago(15)} WHERE id = 'drv-upload'`,
+	);
+	kite.database.db.exec(`UPDATE drive_settings SET updated_at = ${ago(1)}`);
+	kite.setOutage("network");
+	assert.equal((await app.purgeDrive(kite.env)).uploads, 1);
 });

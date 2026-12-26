@@ -1,7 +1,7 @@
 import { getStorage, RAW_ENV, type Proxied, type StoragePlatformEnv } from "./index";
 import { objectClassOf } from "./object-classes-utils";
 import { deleteObjectLocations, lookupObjectLocation, lookupObjectLocations } from "./object-locations";
-import { reachObject } from "./out-of-reach";
+import { reachObject, worstFailure } from "./out-of-reach";
 import type { KiteBucket, ObjectStore, Storage } from "./types";
 
 type MultipartOptions = Parameters<NonNullable<KiteBucket["createMultipartUpload"]>>[1];
@@ -22,7 +22,7 @@ async function firstHit<T>(
 			const found = await reachObject(store.bucket, key, () => read(store));
 			if (found) return found;
 		} catch (error) {
-			failure ??= error;
+			failure = worstFailure(failure, error);
 		}
 	}
 	if (failure) throw failure;
@@ -60,9 +60,14 @@ async function readWithColdFallback<T>(
 		if (hit) return hit;
 	} catch (error) {
 		const store = coldStoreOf(built, await lookupObjectLocation(env, key));
-		const fallback = store ? await read(store).catch(() => null) : null;
-		if (fallback) return fallback;
-		throw error;
+		let failure = error;
+		try {
+			const fallback = store ? await reachObject(store.bucket, key, () => read(store)) : null;
+			if (fallback) return fallback;
+		} catch (coldError) {
+			failure = worstFailure(error, coldError);
+		}
+		throw failure;
 	}
 	const store = coldStoreOf(built, await lookupObjectLocation(env, key));
 	return store ? reachObject(store.bucket, key, () => read(store)) : null;

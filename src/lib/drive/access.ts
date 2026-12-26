@@ -179,7 +179,7 @@ async function removeDriveItems(
 	roots: DriveRow[],
 	undeletable: Undeletable,
 	actorUserId: string | null,
-): Promise<{ count: number; kept: ReadonlySet<string> }> {
+): Promise<{ count: number; kept: ReadonlySet<string>; removed: string[] }> {
 	const db = getDb(env);
 	const descendants = await collectDriveDescendants(
 		db,
@@ -200,12 +200,12 @@ async function removeDriveItems(
 	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
 	// they are still there.
 	const ids = [...byId.keys()].filter((id) => !kept.has(id));
-	if (!ids.length) return { count: 0, kept };
+	if (!ids.length) return { count: 0, kept, removed: [] };
 	await writeDriveChange(env, [db.delete(driveItems).where(inJsonArray(driveItems.id, ids))], {
 		items: roots.map((row) => row.id),
 		before: true,
 	});
-	return { count: ids.length, kept };
+	return { count: ids.length, kept, removed: ids };
 }
 
 const LEFT_FILES_PER_AUDIT_ROW = 100;

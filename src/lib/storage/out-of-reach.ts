@@ -93,10 +93,19 @@ async function answers(bucket: Pick<KiteBucket, "head">, key: string): Promise<b
 	}
 }
 
+/** A failure that needs no question to the store: already told apart, or an answer that is only ever about the store. */
+function asToldFailure(error: unknown): unknown {
+	if (error instanceof StorageOutOfReachError || error instanceof ObjectRefusedError || isRangeAnswer(error))
+		return error;
+	const aboutTheStore = error instanceof AwsError && STORE_STATUSES.has(error.status);
+	return aboutTheStore ? new StorageOutOfReachError({ cause: error }) : null;
+}
+
 /**
  * Reads one object of one store, and tells what a failure is about. When the store itself does not answer either
  * (`answers`), it throws `StorageOutOfReachError`. When it does, the read is tried once more, for a connection that was
- * lost, and then throws `ObjectRefusedError`. A read that works costs nothing extra; one that fails, two requests at most.
+ * lost, and then throws `ObjectRefusedError`; a second failure that is no clear refusal asks the store again first, as
+ * it may have gone away meanwhile. A read that works costs nothing extra; one that fails, three requests at most.
  */
 export async function reachObject<T>(
 	bucket: Pick<KiteBucket, "head">,
@@ -106,14 +115,17 @@ export async function reachObject<T>(
 	try {
 		return await read();
 	} catch (error) {
-		const told = error instanceof StorageOutOfReachError || error instanceof ObjectRefusedError;
-		if (told || isRangeAnswer(error)) throw error;
-		const aboutTheStore = error instanceof AwsError && STORE_STATUSES.has(error.status);
-		if (aboutTheStore || !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
+		const told = asToldFailure(error);
+		if (told) throw told;
+		if (!(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
 	}
 	try {
 		return await read();
 	} catch (error) {
+		const told = asToldFailure(error);
+		if (told) throw told;
+		const refusal = error instanceof AwsError && error.status >= 400 && error.status < 500;
+		if (!refusal && !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
 		throw new ObjectRefusedError(error);
 	}
 }
@@ -145,6 +157,11 @@ export async function removeFromStore<T>(
 		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...items.slice(index + 1)], error };
 	}
 	return { left, error };
+}
+
+/** The failure that counts of a file no store had: an outage, as the file may be there, before any other. */
+export function worstFailure(first: unknown, second: unknown): unknown {
+	return second instanceof StorageOutOfReachError ? second : (first ?? second);
 }
 
 /** When a client may ask again; a store that did not resolve is looked up again every few seconds. */

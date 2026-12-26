@@ -80,6 +80,7 @@ export async function getReclaimCounts(env: CloudflareEnv): Promise<AttachmentRe
  * Looks up the newest referenced object keys in storage (a HEAD each, never the content) and reports the ones that are
  * missing with the messages that name them: a delete that removed an object another row still used shows up here. While
  * storage cannot be reached nothing is called missing: the look-up stops, and `unreachable` counts what it did not see.
+ * `refused` counts files that are there but that the storage does not answer for.
  */
 export async function verifyAttachmentObjects(env: CloudflareEnv): Promise<AttachmentObjectsVerification> {
 	const { results } = await env.DB.prepare(
@@ -90,15 +91,17 @@ export async function verifyAttachmentObjects(env: CloudflareEnv): Promise<Attac
 	const keys = results ?? [];
 	const missing: AttachmentObjectsVerification["missing"] = [];
 	let checked = 0;
+	let refused = 0;
 	for (const batch of chunkArray(keys, VERIFY_CONCURRENCY)) {
 		const states = await Promise.all(batch.map((row) => objectState(env, row.key)));
 		batch.forEach((row, index) => {
 			if (states[index] === "missing") missing.push({ key: row.key, messageIds: row.messageIds?.split(",") ?? [] });
 		});
 		checked += states.filter((state) => state === "stored" || state === "missing").length;
+		refused += states.filter((state) => state === "refused").length;
 		if (states.includes("unreachable")) break;
 	}
-	return { checked, missing, unreachable: keys.length - checked };
+	return { checked, missing, unreachable: keys.length - checked - refused, refused };
 }
 
 async function objectState(env: CloudflareEnv, key: string): Promise<"stored" | "missing" | "refused" | "unreachable"> {

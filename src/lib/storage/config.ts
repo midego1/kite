@@ -1,6 +1,6 @@
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
-import { assertPublicHttpUrl } from "@/lib/security/outbound-url";
+import { assertPublicHttpUrl, HostUnresolvedError } from "@/lib/security/outbound-url";
 import { openSetting } from "@/lib/security/secret-box";
 import {
 	EMPTY_STORAGE_CONFIG,
@@ -34,7 +34,7 @@ const log = createLogger("storage");
  * @public Exercised by the unit tests.
  */
 export const CONFIG_TTL_MS = 30_000;
-/** After a failed read with nothing cached, the next request tries again this soon. */
+/** After a failed read, or while a store's host does not resolve, the config is read again this soon. */
 const FAILURE_RETRY_MS = 5_000;
 
 export type StorageEnv = Pick<CloudflareEnv, "DB"> &
@@ -90,7 +90,9 @@ export async function assertStoreEndpoint(
 	try {
 		await assertPublicHttpUrl(env, `https://${host.includes(":") ? `[${host}]` : host}/`);
 	} catch (error) {
-		throw new StorageEndpointError(error instanceof Error ? error.message : "The endpoint is not allowed");
+		throw new StorageEndpointError(error instanceof Error ? error.message : "The endpoint is not allowed", {
+			cause: error,
+		});
 	}
 }
 
@@ -101,7 +103,8 @@ async function guardStore(env: StorageEnv, store: StoreRecord): Promise<StoreRec
 	} catch (error) {
 		const blocked = error instanceof Error ? error.message : "The endpoint is not allowed";
 		log.warn("storage.store_blocked", { storeId: store.id, reason: blocked });
-		return { ...store, blocked };
+		const unresolved = error instanceof Error && error.cause instanceof HostUnresolvedError;
+		return { ...store, blocked, ...(unresolved ? { unresolved } : {}) };
 	}
 }
 
@@ -171,7 +174,7 @@ export async function readStorageConfig(env: StorageEnv): Promise<StorageConfig>
 /**
  * The storage config, cached for 30 s per isolate (one batched D1 read on the primary). When a read fails the last config this
  * isolate saw is used; with none, every class is on the default store, so inbound mail is never bounced by a
- * transient D1 error.
+ * transient D1 error. Both are marked `unread`, so an object that is not found is not taken for a lost one.
  */
 export function loadStorageConfig(env: StorageEnv): Promise<StorageConfig> {
 	const { entries } = sharedCache();
@@ -187,16 +190,17 @@ export function loadStorageConfig(env: StorageEnv): Promise<StorageConfig> {
 	next.value = readStorageConfig(withPrimaryDatabase(env)).then(
 		(config) => {
 			next.known = config;
+			if ([...config.stores.values()].some((store) => store.unresolved)) next.ttl = FAILURE_RETRY_MS;
 			return config;
 		},
 		(error: unknown) => {
+			next.ttl = FAILURE_RETRY_MS;
 			if (next.known) {
 				log.warn("storage.config_stale", { error });
-				return next.known;
+				return { ...next.known, unread: true };
 			}
 			log.error("storage.config_unavailable", { error });
-			next.ttl = FAILURE_RETRY_MS;
-			return EMPTY_STORAGE_CONFIG;
+			return { ...EMPTY_STORAGE_CONFIG, unread: true };
 		},
 	);
 	entries.set(databaseKey(env.DB), next);

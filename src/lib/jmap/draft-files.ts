@@ -1,15 +1,11 @@
-import { copyAttachments, storeMessageAttachments } from "@/lib/email/attachments";
+import { attachFiles, type NewMessage } from "@/lib/email/message-files";
 import { MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE } from "@/lib/email/attachment-limits-utils";
-import { isAttachmentStored } from "@/lib/email/attachment-storage";
 import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
-import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
-import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { findReadableAttachments, findReadableMessage, findUpload, readUpload } from "./blobs";
 import { fileType } from "./draft-body-utils";
 import { decodeBlobId } from "./ids";
 import type { DraftContent, DraftFile, JmapContext, JmapSetError } from "./types";
-
-const log = createLogger("jmap");
 
 /**
  * The files of an `Email/set` create (RFC 8620 §6: a create may name any blob of the account): an upload, an attachment
@@ -51,13 +47,13 @@ async function messageBlob(ctx: JmapContext, id: string): Promise<Blob | typeof 
 	const row = await findReadableMessage(ctx, id);
 	if (!row) return null;
 	const { rawR2Key } = row;
-	const raw = rawR2Key ? await ctx.env.BUCKET.head(rawR2Key) : null;
+	const raw = rawR2Key ? await foundOrGone(ctx.env, rawR2Key, () => ctx.env.BUCKET.head(rawR2Key)) : null;
 	if (!rawR2Key || !raw) return NO_COPY;
 	return {
 		size: raw.size,
 		type: "message/rfc822",
 		name: `${row.id}.eml`,
-		read: async () => (await ctx.env.BUCKET.get(rawR2Key))?.arrayBuffer() ?? null,
+		read: async () => (await foundOrGone(ctx.env, rawR2Key, () => ctx.env.BUCKET.get(rawR2Key)))?.arrayBuffer() ?? null,
 	};
 }
 
@@ -91,28 +87,9 @@ function sizeProblem(files: ResolvedFile[]): string | null {
 }
 
 /**
- * The files with their attachments as they are stored now, or the blob ids whose content is gone, which a download
- * answers 404 for. The check may repair a row, which changes where its content is, so the rows are read again after it.
- */
-async function storedFiles(ctx: JmapContext, files: ResolvedFile[]) {
-	const sources = new Map(files.flatMap(({ blob }) => ("source" in blob ? [[blob.source.id, blob.source]] : [])));
-	const stored: string[] = [];
-	for (const [id, source] of sources) if (await isAttachmentStored(ctx.env, source)) stored.push(id);
-	const rows = await findReadableAttachments(ctx, stored);
-	const missing = new Set<string>();
-	const current = files.map((file) => {
-		if (!("source" in file.blob)) return file;
-		const blob = attachmentBlob(rows.get(file.blob.source.id));
-		if (!blob) missing.add(file.blobId);
-		return blob ? { ...file, blob } : file;
-	});
-	return { files: current, missing: [...missing] };
-}
-
-/**
  * The files of a create, or why it is refused, before anything is written or any file is read. A blob the account may
- * not read answers `blobNotFound` as one that does not exist does. Sizes come before the check that the content is
- * still there, because that check may repair a file from its whole message.
+ * not read answers `blobNotFound` as one that does not exist does. Whether an attachment's content is still there is
+ * only known when it is stored (`storeDraft`).
  */
 export async function resolveDraftFiles(
 	ctx: JmapContext,
@@ -137,41 +114,24 @@ export async function resolveDraftFiles(
 	}
 	const tooLarge = sizeProblem(files);
 	if (tooLarge) return { error: { type: "tooLarge", description: tooLarge } };
-	const { files: stored, missing } = await storedFiles(ctx, files);
-	return missing.length ? { error: { type: "blobNotFound", notFound: missing } } : { files: stored };
+	return { files };
 }
 
-/** Stores one file on the draft; false when its content went away since it was found. */
-async function storeFile(ctx: JmapContext, messageId: string, { blob, as }: ResolvedFile): Promise<boolean> {
-	if ("source" in blob) {
-		// An attachment's object is shared, not read and written again, as the web's forward does.
-		const [copy] = await copyAttachments(ctx.env, messageId, [{ source: blob.source, as }]);
-		return !!copy;
-	}
-	const content = await blob.read();
-	if (!content) return false;
-	const { contentType, ...names } = as;
-	await storeMessageAttachments(ctx.env, messageId, [{ ...names, type: contentType, content }]);
-	return true;
-}
-
-/** Puts the files on the new draft in order, one in memory at a time. When one fails the draft goes with them. */
-export async function storeDraftFiles(
+/**
+ * Inserts the draft with its files in one piece (`attachFiles`): it exists only once every file is on it. A file whose
+ * content went away since it was found, or is no longer stored, refuses the draft, and nothing of it is left.
+ */
+export async function storeDraft(
 	ctx: JmapContext,
-	messageId: string,
+	draft: { id: string; insert: NewMessage["insert"] },
 	files: ResolvedFile[],
-): Promise<JmapSetError | null> {
-	let error: JmapSetError | null = null;
-	try {
-		for (const file of files) {
-			if (await storeFile(ctx, messageId, file)) continue;
-			error = { type: "blobNotFound", notFound: [file.blobId] };
-			break;
-		}
-	} catch (cause) {
-		log.error("jmap.draft_files_failed", { messageId, error: cause });
-		error = { type: "serverFail", description: "The files could not be stored" };
-	}
-	if (error) await deleteMessageWithObjects(ctx.env, ctx.db, messageId, null);
-	return error;
+): Promise<{ id: string } | { error: JmapSetError }> {
+	const stored = await attachFiles(
+		ctx.env,
+		{ messageId: draft.id, userId: ctx.auth.userId, message: { insert: draft.insert } },
+		// An attachment's object is shared, not read and written again, as the web's forward does.
+		files.map(({ blob, as }) => ({ as, ...("source" in blob ? { source: blob.source } : { read: blob.read }) })),
+	);
+	const missing = new Set(files.filter((_, index) => !stored[index]).map((file) => file.blobId));
+	return missing.size ? { error: { type: "blobNotFound", notFound: [...missing] } } : { id: draft.id };
 }

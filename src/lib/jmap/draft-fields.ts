@@ -82,12 +82,12 @@ function isRowTooBig(error: unknown): boolean {
 }
 
 /**
- * The SetError of a create the database or storage failed, so the other creates of the call are still answered. The
+ * The SetError of a create (or an import) the database or storage failed, so the other creates of the call are still answered. The
  * error is only logged: a database error's message carries the SQL and its bound values.
  */
-export function createFailure(error: unknown): JmapSetError {
+export function createFailure(error: unknown, method = "Email/set create"): JmapSetError {
 	if (isRowTooBig(error))
 		return { type: "tooLarge", description: "The message is larger than the database can hold as one draft" };
-	console.error("JMAP Email/set create failed", error);
+	console.error(`JMAP ${method} failed`, error);
 	return { type: "serverFail", description: "The draft could not be saved" };
 }

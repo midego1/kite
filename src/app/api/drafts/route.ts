@@ -9,7 +9,9 @@ import { requireSessionUser } from "@/lib/api/auth";
 import type { SessionUser } from "@/lib/auth/types";
 import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
-import { copyMessageAttachments } from "@/lib/email/attachments";
+import { insertWithAttachmentsOf } from "@/lib/email/message-files";
+import { storedFileRefusal } from "@/lib/email/missing-attachment";
+import type { AttachmentMetadata } from "@/lib/email/attachment-types";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { getDraftSender, readDraftPayload } from "./utils";
@@ -78,7 +80,7 @@ export async function POST(request: Request) {
 	const text = input.text ?? "";
 	const html = input.html ?? "";
 
-	await db.insert(messages).values({
+	const insert = db.insert(messages).values({
 		id: draftId,
 		userId: user.id,
 		mailboxId: sender.mailboxId,
@@ -98,7 +100,23 @@ export async function POST(request: Request) {
 		threadId: input.threadId || null,
 	});
 
+	let attachments: AttachmentMetadata[] = [];
+	let missing: string[] = [];
+	if (!forwardSourceId) await insert;
+	else {
+		try {
+			// The draft arrives with the files it forwards, or not at all.
+			const target = { messageId: draftId, userId: user.id, insert };
+			({ attachments, missing } = await insertWithAttachmentsOf(env, forwardSourceId, target));
+		} catch (err) {
+			const refusal = storedFileRefusal(err);
+			if (refusal) return refusal;
+			throw err;
+		}
+	}
 	await markAiAssistedDraft(db, draftId, input.aiAssisted);
-	const attachments = forwardSourceId ? await copyMessageAttachments(env, forwardSourceId, draftId) : [];
-	return NextResponse.json({ draft: { id: draftId, attachments } });
+	return NextResponse.json({
+		// Files of the original that are no longer stored, so the forward goes without them: the composer says which.
+		draft: { id: draftId, attachments, ...(missing.length ? { missingAttachments: missing } : {}) },
+	});
 }

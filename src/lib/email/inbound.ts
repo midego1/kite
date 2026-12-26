@@ -22,6 +22,7 @@ import { loadMessageVia } from "@/lib/external-accounts/via";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
 import { withDeliveredTo } from "@/lib/email/delivered-to-utils";
 import { receivedRawMetadata } from "@/lib/email/redelivery";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 
 /** Mail a connected account's sync fetched (spec §6.4), with the flags it had at the source. */
 export type InboundQueueSource = { kind: "external"; accountId: string; read: boolean; starred: boolean };
@@ -126,7 +127,8 @@ export async function processInboundMessage(
 		return;
 	}
 
-	const raw = await env.BUCKET.get(payload.rawR2Key);
+	// Out of reach throws, so the queue tries again instead of dropping the message.
+	const raw = await foundOrGone(env, payload.rawR2Key, () => env.BUCKET.get(payload.rawR2Key));
 	if (!raw) {
 		console.error(`Missing R2 object: ${payload.rawR2Key}`);
 		return;

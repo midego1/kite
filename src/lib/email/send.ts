@@ -13,6 +13,7 @@ import { formatMessageIdHeader, normalizeMessageId, parseMessageIdList } from "@
 import { createAuditLog } from "@/lib/mailboxes/audit";
 import { loadMessageAttachmentContents, storeMessageAttachments, validateAttachments } from "@/lib/email/attachments";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
+import { MissingAttachmentError } from "@/lib/email/missing-attachment";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
 import { prepareCloudflareAttachments } from "@/lib/email/cloud-attachment-utils";
@@ -241,6 +242,31 @@ async function deliverOrThrow(env: CloudflareEnv, delivery: PreparedDelivery): P
 }
 
 /**
+ * Records a claimed send that did not go out. Only the worker that still holds the send may mark it failed: after a
+ * stuck recovery or a cancel the message is a draft again and a late failure must not touch it. Both rows change or
+ * neither: a failed message whose job still says `sending` could not be taken back to Drafts.
+ */
+async function markSendFailed(env: CloudflareEnv, delivery: PreparedDelivery, error: string): Promise<void> {
+	const { input, messageId, jobId } = delivery;
+	const db = getDb(env);
+	const [[failedMessage]] = await db.batch([
+		db
+			.update(messages)
+			.set({ status: "failed" })
+			.where(and(eq(messages.id, messageId), eq(messages.status, "queued")))
+			.returning({ id: messages.id }),
+		db
+			.update(outboundJobs)
+			.set({ status: "failed", error, updatedAt: new Date() })
+			.where(and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, "sending"))),
+	]);
+	if (failedMessage)
+		await runPostDeliveryStep(`message.failed webhook for ${messageId}`, () =>
+			dispatchWebhooks(env, input.userId, "message.failed", { messageId, error }),
+		);
+}
+
+/**
  * Delivers a claimed send. Resolves to `taken_back` when the send was taken back before the provider call, so
  * nothing was delivered; `sent` once the provider accepted it, even if it had been taken back by then; `retrying`
  * when a connected account's server asked to try later and the job was queued again.
@@ -320,22 +346,7 @@ async function deliverEmail(
 		const error = err instanceof Error ? err.message : "Send failed";
 		// Only a 4xx from a connected account's server is tried again; anything that may have been delivered never is.
 		if (await requeueAfterRefusal(env, delivery, err)) return "retrying";
-		// Only the worker that still holds the send may mark it failed: after a stuck recovery or a cancel the
-		// message is a draft again and a late failure must not touch it.
-		const [failedMessage] = await db
-			.update(messages)
-			.set({ status: "failed" })
-			.where(and(eq(messages.id, messageId), eq(messages.status, "queued")))
-			.returning({ id: messages.id });
-		await db
-			.update(outboundJobs)
-			.set({ status: "failed", error, updatedAt: new Date() })
-			.where(and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, "sending")));
-		if (failedMessage) {
-			await runPostDeliveryStep(`message.failed webhook for ${messageId}`, () =>
-				dispatchWebhooks(env, input.userId, "message.failed", { messageId, error }),
-			);
-		}
+		await markSendFailed(env, delivery, error);
 		throw err;
 	}
 
@@ -533,19 +544,31 @@ async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput,
 
 /**
  * Claiming the job is the single gate shared with cancelQueuedSend and sendQueuedNow: whichever
- * conditional update wins decides whether the message goes out, is undone, or is sent early.
+ * conditional update wins decides whether the message goes out, is undone, or is sent early. A file that is no longer
+ * in storage fails the send for good, so its author reads which one and can take the message back to Drafts; any other
+ * error while reading leaves the job queued for a later try.
  */
 export async function claimAndDeliver(
 	env: CloudflareEnv,
 	delivery: PreparedDelivery,
 ): Promise<"sent" | "taken_back" | "retrying" | "not_claimed"> {
 	const db = getDb(env);
-	delivery.attachments = await loadMessageAttachmentContents(env, delivery.messageId);
+	let missing: MissingAttachmentError | null = null;
+	try {
+		delivery.attachments = await loadMessageAttachmentContents(env, delivery.messageId);
+	} catch (error) {
+		if (!(error instanceof MissingAttachmentError)) throw error;
+		missing = error;
+	}
 	const [claimed] = await db
 		.update(outboundJobs)
 		.set({ status: "sending", updatedAt: new Date() })
 		.where(and(eq(outboundJobs.id, delivery.jobId), eq(outboundJobs.status, "queued")))
 		.returning({ id: outboundJobs.id });
 	if (!claimed) return "not_claimed";
+	if (missing) {
+		await markSendFailed(env, delivery, missing.message);
+		throw missing;
+	}
 	return deliverEmail(env, delivery);
 }

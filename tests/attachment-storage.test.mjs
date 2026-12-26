@@ -48,13 +48,13 @@ await build({
 				ATTACHMENT_OBJECT_ROWS_SQL,
 			} from "./src/lib/email/attachment-storage-utils.ts";
 			export {
-				copyMessageAttachments,
 				deleteMessageAttachment,
 				listMessageAttachments,
 				loadMessageAttachmentContents,
 				storeMessageAttachments,
 				storedAttachmentContent,
 			} from "./src/lib/email/attachments.ts";
+			export { insertWithAttachmentsOf } from "./src/lib/email/message-files.ts";
 			export { decodeBase64Content, normalizeAttachmentContent } from "./src/lib/email/attachment-content-utils.ts";
 			export { indexMimeParts, matchAttachmentsToParts } from "./src/lib/email/mime-index-utils.ts";
 			export { parseRawMime } from "./src/lib/email/parse.ts";
@@ -77,6 +77,13 @@ await build({
 	logLevel: "silent",
 });
 const m = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+
+/** Forwards one message's files onto another, for the user it belongs to; that one is there, so its insert does nothing. */
+async function copyFiles(env, from, to) {
+	const { userId } = await env.DB.prepare("SELECT user_id AS userId FROM messages WHERE id = ?").bind(to).first();
+	const insert = { toSQL: () => ({ sql: "UPDATE messages SET read = read WHERE id = ?", params: [to] }) };
+	return (await m.insertWithAttachmentsOf(env, from, { messageId: to, userId, insert })).attachments;
+}
 
 const encoder = new TextEncoder();
 let counter = 0;
@@ -224,7 +231,7 @@ for (const migrated of [false, true]) {
 		const opened = await m.openAttachment(env, { ...stored, contentType: stored.type }, { range: { suffix: 7 } });
 		assert.equal(opened.size, 7);
 		assert.equal(await new Response(opened.body).text(), "fixture");
-		const [copy] = await m.copyMessageAttachments(env, "msg-in", "msg-draft");
+		const [copy] = await copyFiles(env, "msg-in", "msg-draft");
 		const copyKey = keyOf(env.DB, copy.id);
 		// After 0088 a forward names the original's object; before it keys are unique, so the bytes are copied.
 		if (migrated) assert.equal(copyKey, stored.r2Key);
@@ -295,7 +302,7 @@ test("a 'raw' row is served by decoding its exact range of the raw message", asy
 		rows.map((row) => row.content),
 	);
 	// Forwarding a raw row writes a decoded object of its own, so the draft never depends on the raw.
-	const copies = await m.copyMessageAttachments(env, "msg-in", "msg-draft");
+	const copies = await copyFiles(env, "msg-in", "msg-draft");
 	const drafted = database.db
 		.prepare("SELECT r2_key, storage FROM message_attachments WHERE message_id = 'msg-draft'")
 		.all();
@@ -393,7 +400,10 @@ test("a raw: row restored into a database without 0088 reads as not stored inste
 	const row = { id: "att-new", r2Key: "raw:att-new", size: 3, contentType: "application/pdf" };
 	assert.equal(await m.openAttachment(env, row), null);
 	assert.equal(await m.readAttachmentBytes(env, row), null);
-	assert.deepEqual(await m.loadMessageAttachmentContents(env, "msg-in"), []);
+	await assert.rejects(
+		silenced(() => m.loadMessageAttachmentContents(env, "msg-in")),
+		/its file "a\.pdf" can no longer be read/,
+	);
 });
 
 test("utils: sliceByteStream cancels its source once the range is complete", async () => {
@@ -534,9 +544,9 @@ test("forwarding a 'raw' row twice stores its bytes once per user", async () => 
 		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, created_at)
 			VALUES ('msg-draft-2', 'owner', 'mailbox-a', 'outbound', 'support@example.com', 'reader@example.com', 'Fwd', 'draft', 1);
 	`);
-	const first = await m.copyMessageAttachments(env, "msg-in", "msg-draft");
-	const second = await m.copyMessageAttachments(env, "msg-in", "msg-draft-2");
-	const other = await m.copyMessageAttachments(env, "msg-in", "msg-other-draft");
+	const first = await copyFiles(env, "msg-in", "msg-draft");
+	const second = await copyFiles(env, "msg-in", "msg-draft-2");
+	const other = await copyFiles(env, "msg-in", "msg-other-draft");
 	assert.equal(first.length, rows.length);
 	assert.deepEqual(
 		keysOf(database, "msg-draft-2"),
@@ -574,7 +584,7 @@ test("permanent delete removes rows first and keeps objects other messages name"
 	const [original] = await m.storeMessageAttachments(env, "msg-in", [
 		{ filename: "a.txt", type: "text/plain", content: encoder.encode("original").buffer },
 	]);
-	const [forwarded] = await m.copyMessageAttachments(env, "msg-in", "msg-draft");
+	const [forwarded] = await copyFiles(env, "msg-in", "msg-draft");
 	assert.equal(keyOf(database, forwarded.id), original.r2Key);
 	const deletable = (id) => ({ id, mailboxId: "mailbox-a", rawR2Key: "inbound/1-msg.eml", status: "trash" });
 
@@ -615,7 +625,7 @@ for (const migrated of [false, true]) {
 		const [original] = await m.storeMessageAttachments(env, "msg-in", [
 			{ filename: "a.txt", type: "text/plain", content: encoder.encode("12345").buffer },
 		]);
-		await m.copyMessageAttachments(env, "msg-in", "msg-draft");
+		await copyFiles(env, "msg-in", "msg-draft");
 		const raw = migrated
 			? await rawFixture(env, database, "related inside alternative inside mixed, with an inline cid image")
 			: [];
@@ -649,7 +659,7 @@ test("ATTACHMENT_SHARING=off makes sends and forwards write their own copies", a
 	const [original] = await m.storeMessageAttachments(env, "msg-in", [
 		{ filename: "a.txt", type: "text/plain", content: encoder.encode("own copy").buffer },
 	]);
-	const [forwarded] = await m.copyMessageAttachments(env, "msg-in", "msg-draft");
+	const [forwarded] = await copyFiles(env, "msg-in", "msg-draft");
 	assert.notEqual(keyOf(database, forwarded.id), original.r2Key);
 	const [sent] = await m.storeMessageAttachments(
 		env,
@@ -659,8 +669,8 @@ test("ATTACHMENT_SHARING=off makes sends and forwards write their own copies", a
 	assert.notEqual(sent.r2Key, keyOf(database, forwarded.id));
 	const raws = await rawFixture(env, database, "related inside alternative inside mixed, with an inline cid image");
 	database.db.exec("DELETE FROM message_attachments WHERE message_id IN ('msg-draft', 'msg-sent')");
-	const first = await m.copyMessageAttachments(env, "msg-in", "msg-draft");
-	const second = await m.copyMessageAttachments(env, "msg-in", "msg-sent");
+	const first = await copyFiles(env, "msg-in", "msg-draft");
+	const second = await copyFiles(env, "msg-in", "msg-sent");
 	assert.equal(first.length, raws.length + 1);
 	const firstKeys = new Set(keysOf(database, "msg-draft"));
 	assert.ok(
@@ -681,7 +691,7 @@ test("a forward that fails part way removes its copies, never the original's fil
 		return put(...args);
 	};
 	await assert.rejects(
-		silenced(() => m.copyMessageAttachments(env, "msg-in", "msg-draft")),
+		silenced(() => copyFiles(env, "msg-in", "msg-draft")),
 		/storage down/,
 	);
 	bucket.put = put;

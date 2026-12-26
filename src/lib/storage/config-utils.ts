@@ -28,6 +28,8 @@ export type StoreRecord = {
 	source: "database" | "environment";
 	/** Why the endpoint guard refuses this store under the current flags; a blocked store is never contacted. */
 	blocked: string | null;
+	/** Blocked only because its host did not resolve, so the config is read again soon. */
+	unresolved?: true;
 };
 
 export type RouteRecord = { objectClass: RoutableClass; storeId: string; previousStoreId: string | null };
@@ -35,6 +37,8 @@ export type RouteRecord = { objectClass: RoutableClass; storeId: string; previou
 export type StorageConfig = {
 	stores: ReadonlyMap<string, StoreRecord>;
 	routes: ReadonlyMap<RoutableClass, RouteRecord>;
+	/** The saved config could not be read: this is the last known one, or none, so a store may be missing from it. */
+	unread?: true;
 };
 
 export const EMPTY_STORAGE_CONFIG: StorageConfig = { stores: new Map(), routes: new Map() };
@@ -189,6 +193,24 @@ export function readChain(config: StorageConfig, objectClass: ObjectClass): stri
 	const route = config.routes.get(objectClass);
 	const chain = [route?.storeId, route?.previousStoreId, DEFAULT_STORE_ID].filter((id) => isUsableStore(config, id));
 	return [...new Set(chain)];
+}
+
+/**
+ * Whether an object no store had may still exist: the config could not be read, or a store its class reads from, or the
+ * one its recorded cold location names, is blocked. A store the config no longer has was removed, so nothing waits for it.
+ */
+export function mayBeOutOfReach(
+	config: StorageConfig,
+	objectClass: ObjectClass,
+	coldStoreId: string | null = null,
+): boolean {
+	if (objectClass === "system") return false;
+	if (config.unread) return true;
+	const route = config.routes.get(objectClass);
+	return [route?.storeId, route?.previousStoreId, coldStoreId].some((id) => {
+		const store = id ? config.stores.get(id) : undefined;
+		return !!store?.blocked && !store.sameAsBinding;
+	});
 }
 
 /** A delete reaches every store in the read chain, including objects written to default during a config outage. */

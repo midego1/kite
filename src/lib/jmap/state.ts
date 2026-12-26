@@ -34,8 +34,14 @@ export async function getMailboxState(ctx: JmapContext, emailState?: string): Pr
 
 /**
  * A set method's newState: `oldState` moved past the method's own writes only (`readStateAfterWrites`), each named
- * `<type>:<object id>` as the log names it (`email:<message id>`, `folder:<folder id>`).
+ * `<type>:<object id>` as the log names it (`email:<message id>`, `folder:<folder id>`). When it cannot be read the
+ * writes stand and must still be answered, so it is the old state: /changes then reports them again.
  */
 export async function stateAfterWrites(ctx: JmapContext, oldState: string, own: Iterable<string>): Promise<string> {
-	return (await readStateAfterWrites(ctx, oldState, new Set(own))) ?? currentEmailState(ctx);
+	try {
+		return (await readStateAfterWrites(ctx, oldState, new Set(own))) ?? (await currentEmailState(ctx));
+	} catch (error) {
+		console.error("The JMAP state after a set method could not be read", error);
+		return oldState;
+	}
 }

@@ -68,7 +68,7 @@ import type {
 	ComposeThreading,
 } from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
-import { refusedAttachments } from "./compose-attachment-utils";
+import { listedAttachments, refusedAttachments } from "./compose-attachment-utils";
 import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
@@ -287,7 +287,7 @@ export function ComposeForm({
 				const stored = splitStoredDraftHtml(draft.htmlBody, draft.textBody);
 				setHtml(stored.body);
 				setQuotedHtml(stored.quoted);
-				setStoredAttachments(draft.attachments?.filter((item) => item.disposition === "attachment") ?? []);
+				setStoredAttachments(listedAttachments(draft.attachments));
 				setLoadedDraftMailboxId(draft.mailboxId);
 				setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
 			})
@@ -394,7 +394,7 @@ export function ComposeForm({
 		resetComposer();
 		outgoing?.leaves(currentDraftId);
 
-		let data: SentAnswer & { error?: string; code?: string; addresses?: unknown };
+		let data: SentAnswer & { error?: string; code?: string; addresses?: unknown; missing?: string[] };
 		let ok = false;
 		let status = 0;
 		try {
@@ -413,7 +413,7 @@ export function ComposeForm({
 			const left = outgoing?.refused() ?? { draftId: sent.draftId, kept: false };
 			restoreComposer(snapshot, left.draftId, left.kept);
 			setAttachments(withoutAttachmentIds(sent.attachments, storedUploads));
-			void loadStoredAttachments(left.draftId);
+			void loadStoredAttachments(left.draftId, data.missing);
 			setScheduledAt(sent.scheduledAt);
 			// An address that bounced or complained before: asked once, then sent again with it confirmed.
 			const listed = suppressedAddresses(status, data);
@@ -485,7 +485,9 @@ export function ComposeForm({
 				snapshot?: ReviewSnapshot;
 				unfamiliarRecipients?: string[];
 				error?: string;
+				missing?: string[];
 			};
+			if (result.missing) await loadStoredAttachments(draftId, result.missing);
 			if (!response.ok || !result.approvalId || !result.snapshot)
 				throw new Error(result.error || t("Could not create review"));
 			setAgentReview({
@@ -594,14 +596,15 @@ export function ComposeForm({
 		setToast(message);
 	}
 
-	async function loadStoredAttachments(id: string | null) {
+	/** `lost`: files a refused send named, which are listed even when inline, so they can be removed. */
+	async function loadStoredAttachments(id: string | null, lost?: string[]) {
 		if (!id) {
 			setStoredAttachments([]);
 			return;
 		}
 		try {
 			const draft = await fetchDraft(id);
-			setStoredAttachments(draft.attachments?.filter((item) => item.disposition === "attachment") ?? []);
+			setStoredAttachments(listedAttachments(draft.attachments, lost));
 		} catch {
 			setStoredAttachments([]);
 		}

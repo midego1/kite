@@ -243,20 +243,23 @@ async function deliverOrThrow(env: CloudflareEnv, delivery: PreparedDelivery): P
 
 /**
  * Records a claimed send that did not go out. Only the worker that still holds the send may mark it failed: after a
- * stuck recovery or a cancel the message is a draft again and a late failure must not touch it.
+ * stuck recovery or a cancel the message is a draft again and a late failure must not touch it. Both rows change or
+ * neither: a failed message whose job still says `sending` could not be taken back to Drafts.
  */
 async function markSendFailed(env: CloudflareEnv, delivery: PreparedDelivery, error: string): Promise<void> {
 	const { input, messageId, jobId } = delivery;
 	const db = getDb(env);
-	const [failedMessage] = await db
-		.update(messages)
-		.set({ status: "failed" })
-		.where(and(eq(messages.id, messageId), eq(messages.status, "queued")))
-		.returning({ id: messages.id });
-	await db
-		.update(outboundJobs)
-		.set({ status: "failed", error, updatedAt: new Date() })
-		.where(and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, "sending")));
+	const [[failedMessage]] = await db.batch([
+		db
+			.update(messages)
+			.set({ status: "failed" })
+			.where(and(eq(messages.id, messageId), eq(messages.status, "queued")))
+			.returning({ id: messages.id }),
+		db
+			.update(outboundJobs)
+			.set({ status: "failed", error, updatedAt: new Date() })
+			.where(and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, "sending"))),
+	]);
 	if (failedMessage)
 		await runPostDeliveryStep(`message.failed webhook for ${messageId}`, () =>
 			dispatchWebhooks(env, input.userId, "message.failed", { messageId, error }),

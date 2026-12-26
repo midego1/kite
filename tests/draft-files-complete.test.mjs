@@ -27,6 +27,7 @@ await build({
 			export { processInboundMessage } from "./src/lib/email/inbound.ts";
 			export { deleteMessageAttachment } from "./src/lib/email/attachments.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
+			export { foundOrGone } from "./src/lib/storage/out-of-reach.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 		`,
@@ -470,6 +471,36 @@ test("a file recorded in a cold store that is out of reach is not lost either", 
 	});
 	await waiting.deliver();
 	assert.equal(sent[0].attachments.length, 1);
+});
+
+test("a store that was out of reach only during the read does not make its file lost", async (t) => {
+	const { env, during } = await storeFixture(t);
+	await env.BUCKET.put("inbound/kept.eml", "kept");
+	let reads = 0;
+	const read = (failing) => () => {
+		const get = () => env.BUCKET.get("inbound/kept.eml");
+		// The config is loaded with the name not resolving, and again once it does: healthy before and after.
+		return ++reads <= failing ? during("name", get) : get();
+	};
+	assert.equal(await (await app.foundOrGone(env, "inbound/kept.eml", read(1))).text(), "kept");
+	assert.equal(reads, 2);
+	reads = 0;
+	await assert.rejects(app.foundOrGone(env, "inbound/kept.eml", read(9)), OUT_OF_REACH);
+	assert.equal(reads, 3);
+	assert.equal(await app.foundOrGone(env, "inbound/none.eml", () => env.BUCKET.get("inbound/none.eml")), null);
+});
+
+test("a lost file's failure is recorded whole or not at all, so the mail can always be taken back", async (t) => {
+	const { env, scheduled, database, store, status } = await storeFixture(t);
+	const waiting = await scheduled();
+	store.clear();
+	database.db.exec(`CREATE TRIGGER refuse_failed BEFORE UPDATE ON outbound_jobs WHEN NEW.status = 'failed'
+		BEGIN SELECT RAISE(ABORT, 'secret detail'); END`);
+	await assert.rejects(waiting.deliver());
+	assert.deepEqual([status(waiting.messageId), waiting.job()], ["queued", "sending"]);
+	database.db.exec("DROP TRIGGER refuse_failed; UPDATE outbound_jobs SET updated_at = 1");
+	assert.equal((await app.cancelQueuedSend(env, "owner", waiting.messageId)).ok, true);
+	assert.equal(status(waiting.messageId), "draft");
 });
 
 test("received mail whose raw message is out of reach is tried again, not dropped", async (t) => {

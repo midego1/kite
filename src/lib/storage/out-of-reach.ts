@@ -12,13 +12,17 @@ export class StorageOutOfReachError extends Error {
 	}
 }
 
+/** Reads of one object while the config keeps changing under them; each is loaded at most every few seconds. */
+const MAX_READS = 3;
+
 /**
  * Runs a read of `key` that answers null when the object is gone, and throws `StorageOutOfReachError` instead when that
  * is not certain (`mayBeOutOfReach`). `env.BUCKET` itself answers null then, because most readers can go on without
  * the object; one that would record it as lost, or go on without a file, reads through this.
  *
- * The config is looked at before and after the read, so one that recovers meanwhile does not vouch for a miss the
- * earlier one caused. It is the router's cached config: a read that finds its object costs nothing more.
+ * A miss counts only when the config was the same before and after the read, so it is the one the router read with;
+ * when it was loaded again meanwhile, the read is repeated. It is the router's cached config: a read that finds its
+ * object costs nothing more.
  */
 export async function foundOrGone<T>(
 	env: CloudflareEnv,
@@ -28,12 +32,18 @@ export async function foundOrGone<T>(
 	// Without the router the binding is the only store there is.
 	if (!(env as Proxied)[RAW_ENV] || objectClassOf(key) === "system") return read();
 	const raw = rawEnvOf(env);
-	const before = await loadStorageConfig(raw);
-	const found = await read();
-	if (found !== null) return found;
-	for (const config of new Set([before, await loadStorageConfig(raw)]))
-		if (await isOutOfReach(env, config, key)) throw new StorageOutOfReachError();
-	return null;
+	let config = await loadStorageConfig(raw);
+	for (let tries = 0; tries < MAX_READS; tries++) {
+		const found = await read();
+		if (found !== null) return found;
+		const after = await loadStorageConfig(raw);
+		if (after === config) {
+			if (await isOutOfReach(env, config, key)) throw new StorageOutOfReachError();
+			return null;
+		}
+		config = after;
+	}
+	throw new StorageOutOfReachError();
 }
 
 async function isOutOfReach(env: CloudflareEnv, config: StorageConfig, key: string): Promise<boolean> {

@@ -80,7 +80,11 @@ test("a Content-ID matches in capitals, percent-encoded and in angle brackets; t
 		[...shown.querySelectorAll("img")].map((image) => image.getAttribute("src")),
 		[url("a"), url("b"), ""],
 	);
-	assert.equal(editorPictureHtml(shown, pictures), saved);
+	// Saved by the file's own Content-ID, however the text wrote it.
+	assert.equal(
+		editorPictureHtml(shown, pictures),
+		'<img src="cid:Plan.One@Studio"><img src="cid:room%20two@studio"><img src="cid:../../other">',
+	);
 	// Without a draft there is no address to show, and nothing is asked for.
 	assert.equal(composerPictures(null, files), null);
 	assert.match(displayedPictureHtml('<img src="cid:Plan.One@Studio">', null), /<img src="" data-kite-cid=/);
@@ -139,4 +143,96 @@ test("a forwarded quote keeps naming its pictures, and the reader still drops un
 
 	assert.match(sanitize(original, { keepCid: true }), /<img src="cid:plan@x" alt="Plan"[^>]*>$/);
 	assert.doesNotMatch(sanitize(original), /<img/);
+});
+
+/** Every `<img>` of some HTML as [name, value] pairs, to see exactly what came out. */
+function images(html) {
+	return [...editor(html).querySelectorAll("img")].map((image) =>
+		[...image.attributes].map(({ name, value }) => [name, value]),
+	);
+}
+
+/** An image as a browser holds it, with any text in either attribute. */
+function held(reference, src) {
+	const element = window.document.createElement("div");
+	const image = element.appendChild(window.document.createElement("img"));
+	if (reference !== null) image.setAttribute("data-kite-cid", reference);
+	if (src !== null) image.setAttribute("src", src);
+	return element;
+}
+
+const HOSTILE = [
+	"javascript:alert(1)",
+	"JaVaScRiPt:alert(1)",
+	" java\tscript:alert(1)",
+	"data:text/html,<script>alert(1)</script>",
+	"data:image/svg+xml,<svg onload=alert(1)>",
+	"https://tracker.example/pixel.png",
+	"//tracker.example/pixel.png",
+	"cid%3Aplan@x",
+	"xcid:plan@x",
+	'"><script>alert(1)</script>',
+];
+
+test("the way back writes nothing but a cid: address into src, whatever the page holds", () => {
+	const pictures = composerPictures("draft", [file("a", "plan@x")]);
+	for (const value of HOSTILE) {
+		// In the editor's note: never written, so the image keeps the address it had; the note goes.
+		for (const src of ["", url("a"), "cid:plan@x"]) {
+			const expected = src === "" ? "" : "cid:plan@x";
+			assert.deepEqual(
+				images(editorPictureHtml(held(value, src), pictures)),
+				[[["src", expected]]],
+				`${value} / ${src}`,
+			);
+		}
+		// In src, with a good note: the note's picture comes back.
+		assert.deepEqual(images(editorPictureHtml(held("cid:plan@x", value), pictures)), [[["src", "cid:plan@x"]]], value);
+	}
+});
+
+test("a cid: address is built anew: quotes, markup, capitals, entities and unknown ids stay one inert address", () => {
+	const pictures = composerPictures("draft", [file("a", "Plan@x")]);
+	const cases = [
+		["CID:Plan@x", "cid:Plan@x"],
+		["  cId:Plan@x\n", "cid:Plan@x"],
+		["c\tid:Plan@x", "cid:Plan@x"],
+		["cid:Plan%40x", "cid:Plan@x"],
+		['cid:"><img src=x onerror=alert(1)>', "cid:%22%3E%3Cimg%20src=x%20onerror=alert(1)%3E"],
+		["cid:javascript:alert(1)", "cid:javascript:alert(1)"],
+		["cid:%22%20onerror=%22x", "cid:%22%20onerror=%22x"],
+		["cid:other@elsewhere", "cid:other@elsewhere"],
+		["cid:../../api/messages/other", "cid:../../api/messages/other"],
+		["cid:\uD800", "cid:%EF%BF%BD"],
+	];
+	for (const [value, expected] of cases)
+		// From the note and from src, with the draft's files and without (before they load, and Write with Kite).
+		for (const element of [held(value, ""), held(null, value)])
+			for (const files of [pictures, null]) {
+				const clone = element.cloneNode(true);
+				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", expected]]], value);
+			}
+	// Entities are the parser's to decode: the same rules then apply to what they spell.
+	const spelled = '<img src="cid&#58;Plan&#64;x"><img data-kite-cid="&#106;avascript:alert(1)" src="">';
+	assert.deepEqual(images(editorPictureHtml(editor(spelled), pictures)), [[["src", "cid:Plan@x"]], [["src", ""]]]);
+});
+
+test("a forwarded mail, a reopened draft and the folded quote bring no note or script address of their own", () => {
+	const hostile =
+		'<img src="javascript:alert(1)"><img src="data:text/html,x">' +
+		'<img src="https://tracker.example/p.png" data-kite-cid="cid:plan@x">' +
+		'<img src="cid:plan@x" data-kite-cid="javascript:alert(1)" onerror="alert(1)">';
+	const pictures = composerPictures("draft", [file("a", "plan@x")]);
+	// A forward's quote (keepCid) and a draft as it is opened again (forOutgoing) are both sanitized first.
+	for (const options of [{ keepCid: true }, { forOutgoing: true }]) {
+		const clean = sanitize(hostile, options);
+		assert.doesNotMatch(clean, /javascript:|data:text|data-kite-cid|onerror/);
+		// The folded quote and the preview show the draft's own file or what was there, never the other way round.
+		const sources = images(displayedPictureHtml(clean, pictures)).map((attributes) => new Map(attributes).get("src"));
+		assert.deepEqual(sources, ["https://tracker.example/p.png", url("a")]);
+		// Opened, shown, saved and opened again: the same text each time.
+		const saved = editorPictureHtml(editor(displayedPictureHtml(clean, pictures)), pictures);
+		assert.equal(editorPictureHtml(editor(displayedPictureHtml(saved, pictures)), pictures), saved);
+		assert.match(saved, /src="cid:plan@x"/);
+	}
 });

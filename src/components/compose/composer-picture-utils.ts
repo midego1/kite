@@ -13,6 +13,16 @@ import type { ComposerPictureFile, ComposerPictures } from "./composer-picture-t
 const REFERENCE = "data-kite-cid";
 const HAS_IMAGE = /<img\b/i;
 
+/**
+ * A `cid:` address built from a Content-ID alone: the scheme is written here and everything that is not plainly part
+ * of an id is percent-encoded, so text read from the page never becomes an address as it stands.
+ */
+function cidReference(contentId: string): string {
+	// A lone half of a surrogate pair has no encoding and would throw.
+	const encoded = encodeURIComponent(contentId.replace(/\p{Surrogate}/gu, "\uFFFD"));
+	return `cid:${encoded.replace(/%(?:24|26|2B|2C|2F|3A|3B|3D|40)/g, decodeURIComponent)}`;
+}
+
 /** Only the draft's own files, by ids Kite made: a reference is nothing but a key to look one of them up with. */
 export function composerPictures(
 	draftId: string | null,
@@ -29,8 +39,7 @@ export function composerPictures(
 	for (const file of named) {
 		const id = (file.contentId ?? "").replace(/^<|>$/g, "");
 		const found = find(`cid:${id}`);
-		if (found?.id === file.id)
-			references.set(found.url, `cid:${id.replace(/[\s"'<>%]/g, (character) => encodeURIComponent(character))}`);
+		if (found?.id === file.id) references.set(found.url, cidReference(id));
 	}
 	return {
 		find,
@@ -48,10 +57,21 @@ function inertContent(document: Document, html: string): HTMLTemplateElement {
 	return template;
 }
 
-/** The `cid:` reference an image stands for, whether it is showing its file or not. */
+/** What an image holds as its `cid:` reference, whether it is showing its file or not. */
 function referenceOf(image: Element): string | null {
-	const kept = image.getAttribute(REFERENCE) ?? image.getAttribute("src");
-	return kept !== null && cidUrlIds(kept).length ? kept : null;
+	for (const kept of [image.getAttribute(REFERENCE), image.getAttribute("src")])
+		if (kept !== null && cidUrlIds(kept).length) return kept;
+	return null;
+}
+
+/** The address an image is saved and sent with, when it stands for a `cid:` picture: always built anew. */
+function savedReference(image: Element, pictures: ComposerPictures | null): string | undefined {
+	const held = referenceOf(image);
+	if (held === null) return pictures?.referenceFor(image.getAttribute("src") ?? "");
+	const file = pictures?.find(held);
+	// A file of this message names itself; without one the id is all there is, percent-decoded.
+	const own = file && pictures?.referenceFor(file.url);
+	return own ?? cidReference(cidUrlIds(held).pop() ?? "");
 }
 
 /** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */
@@ -69,10 +89,10 @@ export function showPictures(root: Element | DocumentFragment, pictures: Compose
 /** The way back: every image names its file by `cid:` again. For detached or inert content only. */
 export function restorePictureReferences(root: Element | DocumentFragment, pictures: ComposerPictures | null): void {
 	for (const image of Array.from(root.querySelectorAll("img"))) {
-		const reference = referenceOf(image) ?? pictures?.referenceFor(image.getAttribute("src") ?? "");
-		if (!reference) continue;
-		image.setAttribute("src", reference);
+		const reference = savedReference(image, pictures);
+		// The editor's own note never leaves the screen, whatever it holds.
 		image.removeAttribute(REFERENCE);
+		if (reference) image.setAttribute("src", reference);
 	}
 }
 

@@ -268,9 +268,11 @@ together: a forward that fails leaves no draft.
 Storage that is only out of reach is not a lost file: an object storage server that does not answer or whose name does
 not resolve, a store Kite may not contact, or a storage configuration that cannot be read. A file that is in none of the
 stores Kite can still use is then not known to be gone. `POST /api/send` and a forward answer an error (503 when the
-store itself is skipped) and change nothing. A waiting message stays `queued`: the queue tries it three more times,
-about ten seconds apart, and then **not again**. It keeps showing "Sending…" until its author takes it back to Drafts
-and sends it from there. A store the administrator removed counts as gone, so its files are lost.
+store itself is skipped) and change nothing. A waiting message stays `queued` and goes out by
+itself once the storage is back: after four quick tries Kite tries again every five minutes, and less often the longer
+it lasts, up to once an hour. Its author can still take it back to Drafts meanwhile. After 24 hours it becomes `failed`
+with a text that says so and the `message.failed` webhook, and is not sent later: its author moves it to Drafts and sends it
+again. A store the administrator removed counts as gone, so its files are lost.
 
 ### Bounced addresses
 

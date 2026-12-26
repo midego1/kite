@@ -169,6 +169,14 @@ test("send states come from the newest outbound job, and only the author is told
 	assert.equal(teammate.get(failed).own, false);
 });
 
+test("a send whose outcome is not known any more says so and offers nothing", () => {
+	const state = { status: "queued", scheduledAt: null, cancellable: false, inFlight: false, own: true };
+	const label = app.getSendStateLabel({ ...state, outcomeUnknown: true }, "2026-01-01T00:00:00Z", String);
+	assert.deepEqual(label, { kind: "stuck", text: "Not known if sent" });
+	assert.equal(app.getSendBannerActions({ ...state, outcomeUnknown: true }), null);
+	assert.equal(app.getSendBannerActions({ ...state, stuckMinutes: 11 }), "stuck");
+});
+
 test("Sending… is the undo hold, Scheduled · is a later time, Failed to send is a failure", () => {
 	const now = Date.parse("2026-10-30T08:00:00Z");
 	const created = "2026-10-30T08:00:00Z";

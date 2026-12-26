@@ -8,15 +8,20 @@ import { isStyleBackfillMessage, processStyleBackfill } from "./writing-style";
 
 /**
  * Runs an `agent.draft`, `agent.triage`, `agent.line_summary`, `agent.style_backfill`, `agent.assistant_email` or
- * `search.embed` queue body; false means the body is something else, such as an IMAP import.
+ * `search.embed` queue body; false means the body is something else, such as an IMAP import. `final` says the queue will
+ * not try this delivery again.
  */
-export async function processAgentQueueMessage(env: CloudflareEnv, body: unknown): Promise<boolean> {
+export async function processAgentQueueMessage(
+	env: CloudflareEnv,
+	body: unknown,
+	delivery: { final?: boolean } = {},
+): Promise<boolean> {
 	if (isStyleBackfillMessage(body)) {
 		await processStyleBackfill(env, body);
 		return true;
 	}
 	if (isAssistantEmailQueueMessage(body)) {
-		await processAssistantEmailRequest(env, body.requestId);
+		await processAssistantEmailRequest(env, body.requestId, delivery);
 		return true;
 	}
 	if (isSearchEmbedMessage(body)) {

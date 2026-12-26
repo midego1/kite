@@ -58,11 +58,16 @@ export function validateAttachments(attachments: AttachmentContent[]): void {
 }
 
 /**
- * Attachments this isolate read from a stored 'object' row, mapped to that row's id. Only server code that loaded a row
- * it may read adds to it (`storedAttachmentContent`), and a request body cannot reach it, so a client-supplied
- * `storageId` never makes a send share another row's object.
+ * Attachments this isolate read from a stored 'object' row, mapped to that row's id and key. Only server code that
+ * loaded a row it may read adds to it (`storedAttachmentContent`), and a request body cannot reach it, so a
+ * client-supplied `storageId` never makes a send share another row's object.
  */
-const storedSources = new WeakMap<AttachmentContent, string>();
+const storedSources = new WeakMap<AttachmentContent, { id: string; r2Key: string }>();
+
+/** The stored 'object' row these bytes were read from, if any. */
+export function storedSourceOf(attachment: AttachmentContent): { id: string; r2Key: string } | undefined {
+	return storedSources.get(attachment);
+}
 
 /**
  * An attachment's bytes read from `row`, remembered as coming from it so storing it again (a send from a draft, the
@@ -80,7 +85,7 @@ export function storedAttachmentContent(
 		disposition: row.disposition,
 		contentId: row.contentId,
 	};
-	if (!isRawAttachmentKey(row.r2Key)) storedSources.set(attachment, row.id);
+	if (!isRawAttachmentKey(row.r2Key)) storedSources.set(attachment, { id: row.id, r2Key: row.r2Key });
 	return attachment;
 }
 
@@ -161,7 +166,7 @@ async function storeOneAttachment(
 	// A file read from a stored row (a draft being sent) names that row's object; the bytes are written only when the
 	// source has gone meanwhile or keys cannot be shared yet.
 	const source = run.sharing ? storedSources.get(attachment) : undefined;
-	const shared = source ? await shareAttachmentObject(env, row, source) : null;
+	const shared = source ? await shareAttachmentObject(env, row, source.id) : null;
 	const digest = run.digests ? sha256 : undefined;
 	if (shared) return { ...storedMetadata(row, shared.size), r2Key: shared.r2Key };
 	const r2Key = await putAttachmentObject(env, row, attachment.content);

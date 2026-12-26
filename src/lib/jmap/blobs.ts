@@ -1,10 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { messageAttachments, messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
-import { openAttachment } from "@/lib/email/attachment-storage";
+import { ATTACHMENT_ROW_COLUMNS, openAttachment } from "@/lib/email/attachment-storage";
+import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
 import { loadMessageBody } from "@/lib/email/bodies";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { LIMITS } from "./constants";
 import { decodeBlobId, uploadBlobId } from "./ids";
 import { listAccessibleMailboxIdSet } from "./access";
@@ -36,10 +38,24 @@ export async function storeUpload(ctx: JmapContext, body: ArrayBuffer, type: str
 
 export async function readUpload(ctx: JmapContext, uploadId: string) {
 	if (!isUploadId(uploadId)) return null;
-	const object = await ctx.env.BUCKET.get(uploadKey(ctx, uploadId));
+	const key = uploadKey(ctx, uploadId);
+	const object = await foundOrGone(ctx.env, key, () => ctx.env.BUCKET.get(key));
 	if (!object) return null;
 	return {
 		content: await object.arrayBuffer(),
+		type: object.httpMetadata?.contentType ?? "application/octet-stream",
+		name: object.customMetadata?.name ?? null,
+	};
+}
+
+/** What an upload is, without reading it. */
+export async function findUpload(ctx: JmapContext, uploadId: string) {
+	if (!isUploadId(uploadId)) return null;
+	const key = uploadKey(ctx, uploadId);
+	const object = await foundOrGone(ctx.env, key, () => ctx.env.BUCKET.head(key));
+	if (!object) return null;
+	return {
+		size: object.size,
 		type: object.httpMetadata?.contentType ?? "application/octet-stream",
 		name: object.customMetadata?.name ?? null,
 	};
@@ -51,18 +67,19 @@ export async function deleteUpload(ctx: JmapContext, uploadId: string): Promise<
 	await ctx.env.BUCKET.delete(uploadKey(ctx, uploadId));
 }
 
+/** Where an imported draft keeps its exact bytes. */
+export const rawDraftKey = (messageId: string) => `drafts/${messageId}.eml`;
+
 /**
  * Keep the exact MIME an imported message arrived as, mirroring the `inbound/`
  * copy the mail pipeline stores, so `readBlob` serves the client its own bytes
  * back instead of the rebuilt minimal message.
  */
-export async function storeRawDraftMime(ctx: JmapContext, messageId: string, raw: ArrayBuffer): Promise<string> {
-	const key = `drafts/${messageId}.eml`;
-	await ctx.env.BUCKET.put(key, raw, {
+export async function storeRawDraftMime(ctx: JmapContext, messageId: string, raw: ArrayBuffer): Promise<void> {
+	await ctx.env.BUCKET.put(rawDraftKey(messageId), raw, {
 		httpMetadata: { contentType: "message/rfc822" },
 		customMetadata: { userId: ctx.auth.userId, messageId },
 	});
-	return key;
 }
 
 /** Held Screener mail stays out of JMAP until its sender is approved. */
@@ -77,17 +94,40 @@ function isReadableRow<T extends { mailboxId: string | null; status: string; use
 }
 
 /**
+ * The attachments among `ids` on messages the account may read, by id. One it may not read is left out exactly as one
+ * that does not exist, so callers cannot tell them apart. At most 90 ids (D1's cap on bound parameters).
+ */
+export async function findReadableAttachments(ctx: JmapContext, ids: string[]): Promise<Map<string, AttachmentRow>> {
+	if (ids.length === 0) return new Map();
+	const accessible = await listAccessibleMailboxIdSet(ctx);
+	const rows = await ctx.db
+		.select({
+			attachment: ATTACHMENT_ROW_COLUMNS,
+			message: { mailboxId: messages.mailboxId, status: messages.status, userId: messages.userId },
+		})
+		.from(messageAttachments)
+		.innerJoin(messages, eq(messageAttachments.messageId, messages.id))
+		.where(inArray(messageAttachments.id, ids));
+	const readable = rows.filter((row) => isReadableRow(row.message, accessible, ctx.auth.userId));
+	return new Map(readable.map((row) => [row.attachment.id, row.attachment]));
+}
+
+/** The message `id` when the account may read it; null otherwise and when it does not exist. */
+export async function findReadableMessage(ctx: JmapContext, id: string) {
+	const [row] = await ctx.db.select().from(messages).where(eq(messages.id, id)).limit(1);
+	return isReadableRow(row, await listAccessibleMailboxIdSet(ctx), ctx.auth.userId) ? row : null;
+}
+
+/**
  * Resolve a blob id to bytes the account may read: an attachment on one of
  * its messages, the raw MIME of one of its messages, or its own upload.
  */
-
 export async function readBlob(
 	ctx: JmapContext,
 	blobId: string,
 ): Promise<{ body: ReadableStream | ArrayBuffer; type: string; name: string | null; size: number } | null> {
 	const decoded = decodeBlobId(blobId);
 	if (!decoded) return null;
-	const accessible = await listAccessibleMailboxIdSet(ctx);
 
 	if (decoded.kind === "up") {
 		const upload = await readUpload(ctx, decoded.id);
@@ -96,33 +136,15 @@ export async function readBlob(
 			: null;
 	}
 	if (decoded.kind === "att") {
-		const [row] = await ctx.db
-			.select({
-				id: messageAttachments.id,
-				r2Key: messageAttachments.r2Key,
-				filename: messageAttachments.filename,
-				type: messageAttachments.contentType,
-				size: messageAttachments.size,
-				mailboxId: messages.mailboxId,
-				status: messages.status,
-				userId: messages.userId,
-			})
-			.from(messageAttachments)
-			.innerJoin(messages, eq(messageAttachments.messageId, messages.id))
-			.where(eq(messageAttachments.id, decoded.id))
-			.limit(1);
-		if (!isReadableRow(row, accessible, ctx.auth.userId)) return null;
-		const file = await openAttachment(ctx.env, { id: row.id, r2Key: row.r2Key, size: row.size, contentType: row.type });
-		return file ? { body: file.body, type: row.type, name: row.filename, size: file.size } : null;
+		const row = (await findReadableAttachments(ctx, [decoded.id])).get(decoded.id);
+		const file = row ? await openAttachment(ctx.env, row) : null;
+		return row && file ? { body: file.body, type: row.contentType, name: row.filename, size: file.size } : null;
 	}
-	const [row] = await ctx.db
-		.select()
-		.from(messages)
-		.where(and(eq(messages.id, decoded.id)))
-		.limit(1);
-	if (!isReadableRow(row, accessible, ctx.auth.userId)) return null;
-	if (row.rawR2Key) {
-		const object = await ctx.env.BUCKET.get(row.rawR2Key);
+	const row = await findReadableMessage(ctx, decoded.id);
+	if (!row) return null;
+	const { rawR2Key } = row;
+	if (rawR2Key) {
+		const object = await foundOrGone(ctx.env, rawR2Key, () => ctx.env.BUCKET.get(rawR2Key));
 		if (object) return { body: object.body, type: "message/rfc822", name: `${row.id}.eml`, size: object.size };
 	}
 	// Outbound and imported mail keeps no raw copy; rebuild a minimal RFC 5322 message.

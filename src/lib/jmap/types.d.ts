@@ -26,7 +26,7 @@ export type JmapSetError = {
 	type: string;
 	properties?: string[];
 	description?: string;
-	/** `blobNotFound`: the blob ids of an `Email/set` create that are no uploads of the account (RFC 8621 §4.6). */
+	/** `blobNotFound`: the blob ids of an `Email/set` create that name no blob the account may read (RFC 8621 §4.6). */
 	notFound?: string[];
 };
 
@@ -88,11 +88,11 @@ export type AccessibleMailbox = {
 export type EmailAddressObject = { name: string | null; email: string };
 
 /** A file an `Email/set` create names: an upload's blob id and what the client says about it. */
-export type DraftFile = { blobId?: string; name?: string; type?: string; disposition?: string; cid?: string };
+export type DraftFile = { blobId: string; name?: string; type?: string; disposition?: string; cid?: string };
 
 /**
- * The body and files of an `Email/set` create. `structured`: they came from `bodyStructure`, where every file must be
- * an upload; in the flat form a file that is none is left out.
+ * The body and files of an `Email/set` create. `structured`: they came from `bodyStructure`, which a refused file then
+ * names instead of `attachments`.
  */
 export type DraftContent = { text: string | null; html: string | null; files: DraftFile[]; structured: boolean };
 

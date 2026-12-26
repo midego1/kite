@@ -16,7 +16,7 @@ const lib = await bundleModules("kite-storage-router-", [
 	["getStorage, rawEnvOf, storageConnectOrigins", "src/lib/storage/index.ts"],
 	["assertStoreEndpoint, clearStorageConfigCache, loadStorageConfig, CONFIG_TTL_MS", "src/lib/storage/config.ts"],
 	[
-		"readChain, deleteTargets, activeStoreId, routesUsingStore, keyHint, parseCredentials, environmentStore, environmentClasses, mergeEnvironmentRoutes, storeRecordFromRow",
+		"readChain, mayBeOutOfReach, deleteTargets, activeStoreId, routesUsingStore, keyHint, parseCredentials, environmentStore, environmentClasses, mergeEnvironmentRoutes, storeRecordFromRow",
 		"src/lib/storage/config-utils.ts",
 	],
 	["objectClassOf, driveItemIdFromObjectKey", "src/lib/storage/object-classes-utils.ts"],
@@ -376,6 +376,26 @@ test("the endpoint guard resolves the bucket-qualified host for virtual addressi
 	assert.equal((await lib.loadStorageConfig(env)).stores.get("sto_virtual").blocked, null);
 });
 
+test("a store whose name does not resolve is looked for again after 5 seconds, not 30", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+	let resolves = false;
+	const env = await fixture(t, {
+		stores: [{ id: "sto_mail", bucket: "kite-mail", endpoint: "s3.example.com" }],
+		routes: [["mail", "sto_mail"]],
+		extraEnv: {
+			STORAGE_ALLOW_INSECURE_ENDPOINT: undefined,
+			RESOLVE_HOST: async () => (resolves ? ["93.184.216.34"] : []),
+		},
+	});
+	const blocked = async () => (await lib.loadStorageConfig(env)).stores.get("sto_mail").blocked;
+	assert.match(await blocked(), /Could not resolve/);
+	resolves = true;
+	t.mock.timers.tick(4_000);
+	assert.match(await blocked(), /Could not resolve/);
+	t.mock.timers.tick(2_000);
+	assert.equal(await blocked(), null);
+});
+
 test("the read chain, delete targets and active store skip unusable stores", () => {
 	const store = (id, extra = {}) => [id, { id, blocked: null, sameAsBinding: false, ...extra }];
 	const config = {
@@ -398,6 +418,18 @@ test("the read chain, delete targets and active store skip unusable stores", () 
 	assert.equal(lib.activeStoreId(config, "drive"), "default");
 	assert.equal(lib.activeStoreId(config, "mail"), "sto_b");
 	assert.equal(lib.activeStoreId(config, "system"), "default");
+	// Only a blocked store that a miss could be in leaves it open: not a removed one, nor one of another class.
+	const missing = (objectClass, cold) => lib.mayBeOutOfReach(config, objectClass, cold);
+	assert.deepEqual(
+		[missing("mail"), missing("drive"), missing("backups"), missing("system")],
+		[false, true, false, false],
+	);
+	assert.deepEqual(
+		[missing("mail", "sto_blocked"), missing("mail", "sto_gone"), missing("mail", "sto_a")],
+		[true, false, false],
+	);
+	const unread = { ...config, unread: true };
+	assert.deepEqual([lib.mayBeOutOfReach(unread, "mail"), lib.mayBeOutOfReach(unread, "system")], [true, false]);
 	assert.deepEqual(lib.readChain(config, "backups"), ["default"]);
 	assert.deepEqual(lib.readChain(config, "system"), ["default"]);
 	assert.deepEqual(lib.deleteTargets(config, "system"), ["default"]);

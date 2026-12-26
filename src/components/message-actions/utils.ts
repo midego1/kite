@@ -22,6 +22,7 @@ import type {
 	TrashSenderRuleInput,
 } from "./types";
 import { ArchiveIcon, InboxIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
+import toast from "react-hot-toast";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { t } from "@/lib/i18n/translator";
 
@@ -281,8 +282,11 @@ export async function createForwardDraft({ mailboxId, ownAddress, message, bodyT
 			forwardOfMessageId: message.id,
 		}),
 	});
-	const data = (await response.json()) as { draft?: { id: string }; error?: string };
+	const data = (await response.json()) as { draft?: { id: string; missingAttachments?: string[] }; error?: string };
 	if (!response.ok || !data.draft) throw new Error(data.error ?? t("Unable to start forward"));
+	const missing = data.draft.missingAttachments ?? [];
+	if (missing.length)
+		toast.error(t("Not in this forward, because they are no longer stored: {names}", { names: missing.join(", ") }));
 	return data.draft.id;
 }
 

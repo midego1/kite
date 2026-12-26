@@ -11,6 +11,7 @@ import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { storedFileRefusal } from "@/lib/email/missing-attachment";
 import { userOwnsDraft } from "@/app/api/drafts/utils";
 import { isAiAssistedDraft, learnFromComposerSend } from "@/lib/agent/writing-style";
 import { PAST_SCHEDULE_MESSAGE, isPastScheduledSend, resolveComposerSendTime } from "@/lib/email/undo-send-utils";
@@ -49,7 +50,14 @@ export async function POST(request: Request) {
 			.where(eq(agentDraftMetadata.draftId, draftId))
 			.limit(1);
 		if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
-		attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
+		try {
+			attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
+		} catch (err) {
+			// Nothing is sent and the draft stays: the composer shows which file to remove or attach again.
+			const refusal = storedFileRefusal(err);
+			if (refusal) return refusal;
+			throw err;
+		}
 	}
 
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);

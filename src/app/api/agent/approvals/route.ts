@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getEnv } from "@/lib/cloudflare";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { requestAgentSend } from "@/lib/agent/approvals/utils";
+import { storedFileRefusal } from "@/lib/email/missing-attachment";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 
 const schema = z.object({ draftId: z.string().min(1), expectedRevision: z.number().int().positive() });
@@ -16,9 +17,9 @@ export async function POST(request: Request) {
 	try {
 		return Response.json(await requestAgentSend(env, user, parsed.data.draftId, parsed.data.expectedRevision));
 	} catch (error) {
-		return Response.json(
-			{ error: error instanceof Error ? error.message : "Could not create approval" },
-			{ status: 409 },
+		return (
+			storedFileRefusal(error) ??
+			Response.json({ error: error instanceof Error ? error.message : "Could not create approval" }, { status: 409 })
 		);
 	}
 }

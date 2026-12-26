@@ -2,6 +2,7 @@ import type { MessageAttachment } from "@/app/(dashboard)/inbox/[messageId]/type
 import { getAttachmentFileUrl, getAttachmentPreviewKind } from "@/components/message-attachment-viewer-utils";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import type { ComposeAttachmentEntry, ComposeAttachmentNotice } from "./compose-attachment-types";
+import type { ComposeStoredAttachment } from "./types";
 import { t } from "@/lib/i18n/translator";
 
 /** Cloudflare's limit for a general email message, and the room kept for headers and the body (cloud-attachment-utils.ts). */
@@ -109,4 +110,15 @@ export function attachmentNoticeText(notice: ComposeAttachmentNotice, cloudThres
 		: t(
 				"Cloudflare limits general email messages to 5 MiB including encoding. Together these files are close to that, so some may be sent as 30-day R2 download links.",
 			);
+}
+
+/**
+ * The files of a draft the composer lists. An inline one belongs to the text and is left out, except when it is `lost`:
+ * a refused send names it, and only what is listed can be removed.
+ */
+export function listedAttachments(
+	attachments: ComposeStoredAttachment[] | undefined,
+	lost: readonly string[] = [],
+): ComposeStoredAttachment[] {
+	return attachments?.filter(({ id, disposition }) => disposition === "attachment" || lost.includes(id)) ?? [];
 }

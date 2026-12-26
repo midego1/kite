@@ -5,6 +5,7 @@ import { sha256Hex } from "@/lib/aws/sigv4";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { newId } from "@/lib/ids";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { freshAttachmentObjectKey } from "./attachment-name-utils";
 import {
 	ATTACHMENT_OBJECT_ROWS_SQL,
@@ -92,8 +93,10 @@ async function sourceFromRaw(
 	env: CloudflareEnv,
 	row: RepairableAttachment,
 ): Promise<{ raw: ArrayBuffer; content: ArrayBuffer } | null> {
-	if (!row.rawKey) return null;
-	const object = await env.BUCKET.get(row.rawKey);
+	const { rawKey } = row;
+	if (!rawKey) return null;
+	// Out of reach is not gone: it throws, so the row is not remembered as beyond repair.
+	const object = await foundOrGone(env, rawKey, () => env.BUCKET.get(rawKey));
 	if (!object) return null;
 	const raw = await object.arrayBuffer();
 	try {

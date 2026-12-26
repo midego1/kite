@@ -693,6 +693,7 @@
 	"Unable to load original message": "تعذّر تحميل الرسالة الأصلية",
 	"Unable to snooze message": "تعذّر تأجيل الرسالة",
 	"Unable to start forward": "تعذّر بدء إعادة التوجيه",
+	"Not in this forward, because they are no longer stored: {names}": "لم تُضمَّن في هذه الرسالة المُعاد توجيهها لأنها لم تعد محفوظة: {names}",
 	"Unable to update selected messages": "تعذّر تحديث الرسائل المحددة",
 	"Unable to update star": "تعذّر تحديث النجمة",
 	"Unarchive": "إلغاء الأرشفة",

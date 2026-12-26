@@ -74,14 +74,18 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node scripts/changed-areas.mjs HEAD^1
 
-  mission-validation:
-    name: Mission validation
+  mission-parts:
+    # What `npm run check:mission` runs, less build:node and test:e2e (their own jobs below), over three jobs side by
+    # side: one after another they took 16 to 28 minutes. tests/ci-workflows.test.mjs fails when a task is in none of
+    # the jobs or in two. `bundles` writes the generated files the tests import; in the static part typecheck does that.
+    name: Mission validation (${{ matrix.part }})
     needs: changes
     # Runs when the changes job could not tell (it failed), so a broken check never skips the web jobs.
     if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Boat bills per runner start (the $20 plan allows 12 starts a minute, 60 an
-    # hour, 200 a day and 277 h of boat-large a month), so only this job uses it by
-    # default: on every run whose actor rules hold below. Mission validation took a
+    # hour, 200 a day and 277 h of boat-large a month; the three parts are three
+    # starts), so only this job uses it by default: on every run whose actor rules
+    # hold below. Before the split, Mission validation took a
     # median 842 s on ubuntu-latest; the Boat figure (417 s) rests on only 3 jobs,
     # and this change's own run took 508 s with a cache-miss npm ci.
     # Boat runs jobs of a public repo only for its allowed GitHub users and never
@@ -99,8 +103,18 @@ jobs:
     # unset). Only boat-small, boat and boat-large fit the plan; a typo makes Boat
     # refuse the job.
     runs-on: ${{ (vars.BOAT_CI != 'off' && contains(fromJSON('["midego1"]'), github.actor) && github.triggering_actor == github.actor && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.user.login == github.actor))) && (vars.BOAT_RUNNER || 'boat-large') || 'ubuntu-latest' }}
-    # The same steps take from 16 to 31 minutes, depending on the hosted runner.
-    timeout-minutes: 40
+    # The longest part (coverage) takes from 7 to about 13 minutes, depending on the hosted runner.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: static
+            tasks: typecheck typecheck:relay lint quality:check docs:check build quality:report test:relay:integration
+          - part: tests
+            tasks: bundles test
+          - part: coverage
+            tasks: bundles test:coverage
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -123,10 +137,8 @@ jobs:
         with:
           path: node_modules
           key: ${{ steps.node-modules.outputs.cache-primary-key }}
-      - name: Run the worker validation contract (e2e runs in the sharded E2E jobs)
-        run: npm run check:mission
-        env:
-          MISSION_SKIP_TASKS: build:node,test:e2e
+      - name: Run this part of the worker validation contract
+        run: npm run quality:timings -- ${{ matrix.tasks }}
       - name: Summarize timings and coverage
         if: always()
         run: node scripts/quality/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
@@ -134,20 +146,44 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mission-validation-evidence
+          name: mission-validation-evidence-${{ matrix.part }}
           path: test-results/
           retention-days: 14
 
+  mission-validation:
+    # The required check for the three parts above; it works like the E2E gate below.
+    name: Mission validation
+    needs: [changes, mission-parts]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to have succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          WEB: ${{ needs.changes.outputs.web }}
+          PARTS_RESULT: ${{ needs.mission-parts.result }}
+        run: |
+          if [ "$CHANGES_RESULT" = "success" ] && [ "$WEB" = "false" ] && [ "$PARTS_RESULT" = "skipped" ]; then
+            echo "Only the Mac app changed; Mission validation had nothing to check."
+            exit 0
+          fi
+          if [ "$PARTS_RESULT" != "success" ]; then
+            echo "::error::The Mission validation parts finished as '$PARTS_RESULT', not 'success'."
+            exit 1
+          fi
+          echo "All Mission validation parts succeeded."
+
   e2e:
     # The suite runs one test at a time against a shared database, about three hours
-    # of tests in all. Each job runs two slices of 24 side by side
+    # of tests in all. Each job runs two slices of 28 side by side
     # (scripts/quality/e2e-pair.mjs), because a slice mostly waits on the app, not
     # the CPU; each slice starts its own dev server and database and is planned from
     # e2e/timings.json so every slice takes about as long (scripts/quality/e2e-shard.mjs).
     # Public repositories get standard runners for free; the job count is the only
     # knob, kept low enough that a pull request's jobs fit the account's concurrent-job limit.
     # The count is in the job name, the matrix and E2E_PAIR below; change all three together.
-    name: E2E (shard ${{ matrix.shard }} of 12)
+    name: E2E (shard ${{ matrix.shard }} of 14)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Stays on ubuntu-latest: measured on boat-large the shards took 718-896 s against
@@ -158,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -198,7 +234,7 @@ jobs:
       - name: Run two end-to-end slices side by side
         run: npm run quality:timings -- test:e2e:pair
         env:
-          E2E_PAIR: ${{ matrix.shard }}/12
+          E2E_PAIR: ${{ matrix.shard }}/14
       - name: Summarize timings and flaky tests
         if: always()
         run: node scripts/quality/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
@@ -213,7 +249,7 @@ jobs:
           retention-days: 14
 
   e2e-gate:
-    # The twelve shards are not required checks one by one (a matrix has no stable single name);
+    # The fourteen shards are not required checks one by one (a matrix has no stable single name);
     # this one job is. `if: always()` makes it run when a shard fails or is cancelled instead of
     # being skipped, and a skipped required check counts as passing, so every result other than
     # success fails it. The one exception: the changes job found that only the Mac app changed,

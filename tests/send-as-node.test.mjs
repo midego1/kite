@@ -434,6 +434,23 @@ test("a retry queued before the deploy (attempt 2, the undo window's time on its
 	assert.equal(fakes.smtp.messages.length, 1);
 });
 
+test("a retry whose file is gone from storage stops: nothing is submitted and the message can go back to Drafts", async (t) => {
+	const fakes = await servers(t);
+	const { env, db, queued, bucket } = await setup(t, fakes);
+	await connectKnown(env);
+	fakes.smtp.failNext("data", 451, "4.3.0 Try again later");
+	const content = new TextEncoder().encode("report").buffer;
+	const attachments = [{ filename: "report.txt", type: "text/plain", content, disposition: "attachment" }];
+	const { messageId } = await send(env, { attachments });
+	const retry = queued.find(({ message }) => message.kind === "email.scheduled").message;
+	const { key } = db.db.prepare("SELECT r2_key AS key FROM message_attachments WHERE message_id = ?").get(messageId);
+	assert.ok(bucket.objects.delete(key));
+	assert.match(await rejection(runDueRetry(env, db, messageId, retry)), /"report\.txt" can no longer be read/);
+	assert.equal(fakes.smtp.messages.length, 0);
+	assert.equal(messageRow(db, messageId).status, "failed");
+	assert.deepEqual(await cancelQueuedSend(env, "owner", messageId), { ok: true, draftId: messageId });
+});
+
 test("a refusal after Send now is thrown, marks the message failed and can be edited again", async (t) => {
 	const fakes = await servers(t);
 	const { env, db } = await setup(t, fakes);

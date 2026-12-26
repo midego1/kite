@@ -83,11 +83,14 @@ export function draftFields(value: Record<string, unknown>): DraftFields | { err
 	};
 }
 
-/** Whether the database refused a row for its size: a D1 row holds at most 2 MB. */
+/**
+ * Whether the database refused a row for its size: a D1 row holds at most 2 MB. Only the innermost cause says so in
+ * its own words: Drizzle's message around it repeats the bound values, so a subject could say it too.
+ */
 function isRowTooBig(error: unknown): boolean {
-	for (let cause = error; cause; cause = (cause as { cause?: unknown }).cause)
-		if (/SQLITE_TOOBIG|string or blob too big/i.test(String(cause))) return true;
-	return false;
+	let cause = error;
+	while ((cause as { cause?: unknown } | null)?.cause) cause = (cause as { cause: unknown }).cause;
+	return /SQLITE_TOOBIG|string or blob too big/i.test(String(cause));
 }
 
 /**

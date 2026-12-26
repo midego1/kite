@@ -74,6 +74,12 @@ test("a refused create keeps the drafts the same call would destroy, and only th
 	assert.deepEqual(Object.keys(odd.notCreated), ["__proto__"]);
 	assert.deepEqual([odd.destroyed, Object.keys(odd.notDestroyed)], [[], [old]]);
 
+	// A create under such an id that succeeds is answered too.
+	const made = await set({ create: JSON.parse(`{"__proto__":${JSON.stringify(draft({ subject: "Odd" }))}}`) });
+	assert.deepEqual([Object.keys(made.created), made.notCreated], [["__proto__"], {}]);
+	const [[, { id: oddId }]] = Object.entries(made.created);
+	assert.equal((await get(oddId)).subject, "Odd");
+
 	// When the create succeeds the old version goes.
 	const replaced = await set({ create: { d: draft({ subject: "New" }) }, destroy: [old] });
 	assert.deepEqual([replaced.notCreated, replaced.destroyed, replaced.notDestroyed], [{}, [old], {}]);
@@ -161,6 +167,96 @@ test("a header: form of a field Kite keeps is refused, and other headers still s
 		madeUp: true,
 	});
 	assert.deepEqual([email.subject, email.inReplyTo, email.messageId], ["Kept", ["first@example.net"], null]);
+});
+
+test("the asMessageIds forms of In-Reply-To, References and Message-ID are read as the property", async (t) => {
+	const { create, database, get, kept, received, refused } = await fixture(t);
+	received("m-1");
+	database.db.exec("UPDATE messages SET provider_message_id = '<x@y>', thread_id = 'thr-1' WHERE id = 'm-1'");
+	const row = async (body) => {
+		const result = await create({ ...BODY, ...body });
+		assert.deepEqual(result.notCreated, {}, JSON.stringify(body));
+		return {
+			...database.db
+				.prepare(
+					`SELECT in_reply_to AS parent, references_header AS chain, thread_id AS thread, provider_message_id AS own
+					FROM messages WHERE id = ?`,
+				)
+				.get(result.created.d.id),
+		};
+	};
+	const [parent, chain, own] = ["In-Reply-To", "References", "Message-ID"].map((n) => `header:${n}:asMessageIds`);
+	const reply = { parent: "x@y", chain: "a@y x@y", thread: "thr-1", own: "<own@kite>" };
+	const properties = { inReplyTo: ["x@y"], references: ["a@y", "x@y"], messageId: ["own@kite"] };
+	const headers = { [parent]: ["x@y"], [chain]: ["a@y", "x@y"], [own]: ["own@kite"] };
+	assert.deepEqual(await row(properties), reply);
+	assert.deepEqual(await row(headers), reply);
+	assert.deepEqual(await row({ [parent.toLowerCase()]: ["x@y"] }), { ...reply, chain: null, own: null });
+	assert.deepEqual(await row({ [chain]: ["x@y"] }), { parent: null, chain: "x@y", thread: "thr-1", own: null });
+	// Given both ways: the same ids are fine and null gives nothing, whichever of the two it is.
+	assert.deepEqual(await row({ ...headers, ...properties }), reply);
+	const nothing = (keys) => Object.fromEntries(keys.map((key) => [key, null]));
+	assert.deepEqual(await row({ ...headers, ...nothing(Object.keys(properties)) }), reply);
+	assert.deepEqual(await row({ ...properties, ...nothing(Object.keys(headers)) }), reply);
+	for (const [property, header] of [
+		["inReplyTo", parent],
+		["references", chain],
+		["messageId", own],
+	]) {
+		await refused({ [property]: ["x@y"], [header]: ["z@y"] }, [property, header]);
+		await refused({ [header]: ["x@y"], [property]: ["x@y", "z@y"] }, [header, property]);
+	}
+	const { id } = await kept(headers);
+	assert.deepEqual((await get(id)).references, ["a@y", "x@y"]);
+});
+
+test("another form of In-Reply-To or References is refused, and null in one gives nothing", async (t) => {
+	const { kept, refused } = await fixture(t);
+	for (const name of ["In-Reply-To", "References", "references"])
+		for (const form of ["", ":asRaw", ":asText", ":asMessageIds:all"]) {
+			const key = `header:${name}${form}`;
+			await refused({ [key]: " <x@y>" }, [key]);
+			await refused({ inReplyTo: ["x@y"], references: ["x@y"], [key]: " <x@y>" }, [key]);
+			await kept({ [key]: null });
+		}
+	assert.equal((await kept({ "header:Message-ID": " <x@y>" })).messageId, null, "accepted without being kept");
+});
+
+/**
+ * Makes every statement `matching` finds fail with `message` when it runs, as D1 does, so Drizzle wraps the error in one
+ * that repeats the SQL and its bound values; and collects what is logged.
+ */
+function failStatement(t, env, matching, message) {
+	const prepare = env.DB.prepare.bind(env.DB);
+	const fail = () => Promise.reject(new Error(message));
+	const failing = { bind: () => failing, run: fail, all: fail, raw: fail, first: fail };
+	t.mock.method(env.DB, "prepare", (sql) => (matching.test(sql) ? failing : prepare(sql)));
+	return t.mock.method(console, "error", () => {}).mock;
+}
+
+test("a failing query while the sender is checked answers serverFail without its SQL, and is logged", async (t) => {
+	const { env, create, count } = await fixture(t);
+	const stranger = (await create({ ...BODY, from: [{ email: "else@example.net" }] })).notCreated.d;
+	assert.deepEqual(stranger, {
+		type: "forbidden",
+		description: "Sender address does not match the selected mailbox",
+	});
+	const log = failStatement(t, env, /inner join "domains".*where "mailboxes"."id" = \?/is, "D1_ERROR: secret detail");
+	assert.deepEqual((await create(BODY)).notCreated.d, {
+		type: "serverFail",
+		description: "The draft could not be saved",
+	});
+	assert.equal(log.callCount(), 1);
+	assert.equal(count("messages"), 0);
+});
+
+test("a subject that quotes the size error does not turn another failure into tooLarge", async (t) => {
+	const { env, create } = await fixture(t);
+	const log = failStatement(t, env, /^insert into "messages"/i, "D1_ERROR: Network connection lost.");
+	const { d } = (await create({ ...BODY, subject: "string or blob too big: SQLITE_TOOBIG" })).notCreated;
+	assert.equal(d.type, "serverFail");
+	assert.equal(log.callCount(), 1);
+	assert.match(String(log.calls[0].arguments[1]), /string or blob too big/, "the test needs the value in the message");
 });
 
 test("a create the database refuses leaves the others of its call answered", async (t) => {

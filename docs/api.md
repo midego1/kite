@@ -316,11 +316,12 @@ The rest holds for both forms:
 
 - **Addresses and subject.** `subject` that is not a string, `from`, `to`, `cc` or `bcc` that is not a list of addresses (each with a string `email`), and more than one address in `from` answer `invalidProperties` naming the property. Kite keeps no Reply-To: `replyTo` may be left out, null, empty or the From address, and any other address answers `invalidProperties` on `replyTo`.
 - **`header:` properties** of From, To, Cc, Bcc, Subject and Reply-To, in any form (`header:Subject:asText`), answer `invalidProperties`: give the property instead.
+- **`messageId`, `inReplyTo` and `references`** may each be given as `header:Message-ID:asMessageIds`, `header:In-Reply-To:asMessageIds` and `header:References:asMessageIds` instead, which are read as the property itself. A field given both ways with different ids answers `invalidProperties` naming both. Any other form of In-Reply-To or References (`header:References`, `header:In-Reply-To:asText`) with a value answers `invalidProperties`, because without it a reply would start a new conversation.
 - **`keywords`**: `$flagged` is kept, and a draft is always `$seen` and `$draft`.
 
 A create that is refused, or that fails on the server, is answered in `notCreated` and does not stop the others in the call.
 
-Accepted, but not kept: every other `header:` property (`X-Mailer`, `User-Agent`, and also `Message-ID`, `In-Reply-To`, `References` and `Date`, which have their own properties), `headers`, `sender`, `sentAt`, `receivedAt`, the display name in `from` (Kite sends with the mailbox's own), other keywords, a second `inReplyTo`, and any property Kite does not know. An invalid `messageId` is ignored too, except from an [app token](app-sign-in.md), which gets `invalidProperties`.
+Accepted, but not kept: every other `header:` property (`X-Mailer`, `User-Agent`, `Date`, and forms of `Message-ID` other than `asMessageIds`), `headers`, `sender`, `sentAt`, `receivedAt`, the display name in `from` (Kite sends with the mailbox's own), other keywords, a second `inReplyTo`, an `inReplyTo` or `references` that is not a list of strings, and any property Kite does not know. An invalid `messageId` is ignored too, except from an [app token](app-sign-in.md), which gets `invalidProperties`.
 
 A draft does not keep a part's `location` (Content-Location), `language` or own `headers`, the parameters of a text part's `type` (such as a charset), or, next to a body part that holds text, values in `bodyValues` that no part names.
 

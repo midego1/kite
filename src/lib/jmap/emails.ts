@@ -4,6 +4,7 @@ import { messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { buildSnippet, parseRawMime } from "@/lib/email/parse";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
+import { SenderRefusedError } from "@/lib/email/sender-errors";
 import { replyThreadId, resolveThreadId } from "@/lib/email/threading";
 import { storeMessageAttachments } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
@@ -212,12 +213,9 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	try {
 		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, fields.from, target.mailboxId));
 	} catch (error) {
-		return {
-			error: {
-				type: "forbidden",
-				description: error instanceof Error ? error.message : "Cannot send from that address",
-			},
-		};
+		// Any other error is the server's own (`createFailure`): a failed query's message carries its SQL.
+		if (!(error instanceof SenderRefusedError)) throw error;
+		return { error: { type: "forbidden", description: error.message } };
 	}
 	const resolved = await resolveDraftFiles(ctx, content);
 	if ("error" in resolved) return resolved;
@@ -246,8 +244,8 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 	if (args.ifInState && args.ifInState !== oldState) return { type: "stateMismatch" };
 	const accessible = await listAccessibleMailboxIdSet(ctx);
 	const { writable, canChange } = emailWriteAccess(await listJmapMailboxes(ctx), ctx.auth.userId);
-	const created: Record<string, unknown> = {};
-	// A map, so that a creation id such as `__proto__` still counts as a refusal and is answered.
+	// Maps, so that a creation id such as `__proto__` is still answered, and still counts as a refusal.
+	const created = new Map<string, { id: string }>();
 	const refused = new Map<string, unknown>();
 	const updated: Record<string, null> = {};
 	const notUpdated: Record<string, unknown> = {};
@@ -266,9 +264,10 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		}
 		ctx.createdIds[creationId] = result.id;
 		const [row] = await loadMessages(ctx, [result.id]);
-		created[creationId] = row
-			? buildEmailObject(row, [], { fetchBodies: false, maxBodyValueBytes: 0 })
-			: { id: result.id };
+		created.set(
+			creationId,
+			row ? buildEmailObject(row, [], { fetchBodies: false, maxBodyValueBytes: 0 }) : { id: result.id },
+		);
 	}
 
 	const updates = Object.entries((args.update ?? {}) as Record<string, Record<string, unknown>>);
@@ -313,7 +312,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		refused.size > 0,
 	);
 
-	const written = [...Object.values(created).map((item) => (item as { id: string }).id), ...Object.keys(updated)];
+	const written = [...[...created.values()].map((item) => item.id), ...Object.keys(updated)];
 	return {
 		accountId: ctx.accountId,
 		oldState,
@@ -322,7 +321,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 			oldState,
 			[...written, ...destroyed].map((id) => `email:${id}`),
 		),
-		created,
+		created: Object.fromEntries(created),
 		updated,
 		destroyed,
 		notCreated: Object.fromEntries(refused),

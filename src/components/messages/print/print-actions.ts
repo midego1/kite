@@ -21,9 +21,13 @@ const PRINT_DATE: Intl.DateTimeFormatOptions = {
 	minute: "2-digit",
 };
 
-function printDocumentInput(sources: PrintSource[]): PrintDocumentInput {
+function printDocumentInput(sources: PrintSource[], drawsImages = true): PrintDocumentInput {
 	const messages = sources.map((source) =>
-		toPrintMessage(source, { sanitize: sanitizeEmailHtml, formatDate: (value) => formatUserDate(value, PRINT_DATE) }),
+		toPrintMessage(source, {
+			sanitize: sanitizeEmailHtml,
+			formatDate: (value) => formatUserDate(value, PRINT_DATE),
+			drawsImages,
+		}),
 	);
 	return { title: messages[0]?.subject ?? "", messages };
 }
@@ -108,7 +112,7 @@ function saveFile(bytes: Uint8Array, fileName: string) {
 export async function downloadMessagesPdf(sources: PrintSource[]): Promise<void> {
 	if (!sources.length) return;
 	try {
-		const input = printDocumentInput(sources);
+		const input = printDocumentInput(sources, false);
 		const { buildMessagePdf } = await import("./message-pdf");
 		const pdf = buildMessagePdf(input);
 		saveFile(pdf.bytes, pdfFileName(input.title));

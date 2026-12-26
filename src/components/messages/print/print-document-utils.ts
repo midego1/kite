@@ -61,11 +61,16 @@ export function printHeaderRows(input: PrintHeaderInput): PrintHeaderRow[] {
 /**
  * One message as Print shows it: the whole body through the reader's sanitizer with the quoted history left
  * unfolded (nothing is folded into a toggle), remote images blocked unless the reader shows them, and the names and
- * sizes of its attachments and of the inline files the body does not show.
+ * sizes of its attachments and of the inline files the body does not show. With `drawsImages` off (the text PDF) no
+ * picture is shown, so every file is named.
  */
 export function toPrintMessage(
 	source: PrintSource,
-	{ sanitize, formatDate }: { sanitize: EmailHtmlSanitizer; formatDate: (value: string) => string },
+	{
+		sanitize,
+		formatDate,
+		drawsImages = true,
+	}: { sanitize: EmailHtmlSanitizer; formatDate: (value: string) => string; drawsImages?: boolean },
 ): PrintMessage {
 	const attachments = source.attachments ?? [];
 	const inlineFiles = createInlineFiles(source.id, attachments);
@@ -87,7 +92,7 @@ export function toPrintMessage(
 			bcc: source.bccAddr,
 			date: formatDate(source.createdAt),
 		}),
-		attachments: listedAttachments(attachments, inlineFiles.shown).map((attachment) => ({
+		attachments: listedAttachments(attachments, drawsImages ? inlineFiles.shown : new Set()).map((attachment) => ({
 			filename: attachment.filename,
 			size: formatAttachmentSize(attachment.size),
 		})),

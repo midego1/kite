@@ -36,7 +36,7 @@ function part({ name, type = "image/png", contentId, disposition = "inline" }) {
 }
 
 /** The message as Kite stores it, then as it prints it: which files the body draws and which are listed. */
-async function print(html, files, { text = "Hello", attachmentIds } = {}) {
+async function print(html, files, { text = "Hello", attachmentIds, drawsImages } = {}) {
 	const body = html === null ? ["Content-Type: text/plain", "", text] : ["Content-Type: text/html", "", html];
 	const raw = [
 		"From: sender@outside.test",
@@ -72,7 +72,7 @@ async function print(html, files, { text = "Hello", attachmentIds } = {}) {
 			attachments,
 			blockRemoteImages: true,
 		},
-		{ sanitize, formatDate: (value) => value },
+		{ sanitize, formatDate: (value) => value, drawsImages },
 	);
 	const document = new window.DOMParser().parseFromString(message.html ?? "", "text/html");
 	return {
@@ -235,4 +235,21 @@ test("large hostile bodies are resolved in one pass", async () => {
 	}
 	// Each of these takes minutes when the work grows with the square of the size.
 	assert.ok(performance.now() - started < 30_000);
+});
+
+test("a picture with no size or no opacity is listed, and the style wins over the size attribute", async () => {
+	for (const attributes of ['style="width:0"', 'style="max-width:0px"', 'style="opacity:0"', 'width="0"']) {
+		const { listed } = await print(`<img src="cid:logo@kite" ${attributes}>`, [logo]);
+		assert.deepEqual(listed, ["logo.png"], attributes);
+	}
+	const around = await print('<div style="opacity:0"><img src="cid:logo@kite"></div>', [logo]);
+	assert.deepEqual(around.listed, ["logo.png"]);
+	const wide = await print('<img src="cid:logo@kite" width="0" style="width:160px">', [logo]);
+	assert.deepEqual(wide.drawn, ["att-1"]);
+	assert.deepEqual(wide.listed, []);
+});
+
+test("the text PDF draws no picture, so it names every file", async () => {
+	const { listed } = await print('<p>Logo:</p><img src="cid:logo@kite">', [logo], { drawsImages: false });
+	assert.deepEqual(listed, ["logo.png"]);
 });

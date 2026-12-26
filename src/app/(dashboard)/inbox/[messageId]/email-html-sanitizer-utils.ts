@@ -300,17 +300,25 @@ function styleQuoteIntroductions(root: Element): void {
 	}
 }
 
+function isZero(size: string | null | undefined): boolean {
+	return !!size && Number.parseFloat(size) === 0;
+}
+
 /**
- * Whether an image takes no room on screen: no size, or `display: none` on it or around it. `hidden` remembers the
- * answer for every element asked about, so a body with many pictures is walked once.
+ * Whether an image shows nothing: no size (the style wins over the attribute), or `display: none` or no opacity on it
+ * or around it. `hidden` remembers the answer for every element asked about, so a body with many pictures is walked
+ * once.
  */
 function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
-	if (["width", "height"].some((side) => image.getAttribute(side) === "0")) return true;
+	const style = hasInlineStyle(image) ? image.style : null;
+	if (isZero(style?.getPropertyValue("max-width"))) return true;
+	if (["width", "height"].some((side) => isZero(style?.getPropertyValue(side) || image.getAttribute(side))))
+		return true;
 	const path: Element[] = [];
 	let answer = false;
 	for (let element: Element | null = image; element; element = element.parentElement) {
 		const known = hidden.get(element);
-		answer = known ?? (hasInlineStyle(element) && element.style.display === "none");
+		answer = known ?? (hasInlineStyle(element) && (element.style.display === "none" || isZero(element.style.opacity)));
 		if (known !== undefined || answer) break;
 		path.push(element);
 	}

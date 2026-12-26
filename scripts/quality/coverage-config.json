@@ -56,6 +56,7 @@
 		"src/lib/email/attachment-name-utils.ts",
 		"src/lib/email/attachment-zip-utils.ts",
 		"src/lib/email/cid-reference-utils.ts",
+		"src/lib/email/cid-url-utils.ts",
 		"src/lib/zip/zip-stream-utils.ts",
 		"src/components/download-all-attachments-utils.ts",
 		"src/lib/email/attachment-storage-utils.ts",

@@ -38,6 +38,8 @@ export type RestoreJob = {
 	cursor: RestoreCursor | null;
 	/** Invocations of the current phase that died without finishing. */
 	interruptions: number;
+	/** Times in a row the job waited for a storage it could not read the backup from. */
+	waits?: number;
 	rowCount: number;
 	error: string | null;
 	/** True once a batch may have been committed: from then on a failure needs the rollback. */

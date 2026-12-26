@@ -1,3 +1,4 @@
+import type { BackupObjectsView } from "@/lib/backups/objects-types";
 import type { BackupTableGroupId } from "@/lib/backups/types";
 
 export type BackupScheduleType = "daily" | "weekly" | "monthly";
@@ -18,7 +19,7 @@ export type BackupSettings = {
 
 export type BackupObjectsStatus = "pending" | "copying" | "completed" | "failed" | "restoring";
 
-export type BackupItem = {
+export type BackupItem = BackupObjectsView & {
 	id: string;
 	status: BackupStatus;
 	trigger: "manual" | "scheduled" | "pre-restore" | "pre-migration";

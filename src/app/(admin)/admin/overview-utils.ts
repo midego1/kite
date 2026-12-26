@@ -1,3 +1,4 @@
+import { incompleteBackupText } from "@/lib/backups/health-utils";
 import {
 	DIRECT_UPLOADS_REMINDER_TITLE,
 	DIRECT_UPLOADS_WHY,
@@ -45,6 +46,15 @@ function backupItems(backups: OverviewData["backups"]): AttentionItem[] {
 			tone: "error",
 			title: "The last backup failed",
 			detail: backups.lastFailure.error ?? undefined,
+			href: "/backups",
+			hrefLabel: "Open Backups",
+		});
+	else if (backups.incomplete)
+		items.push({
+			id: "backup-incomplete",
+			tone: "warning",
+			title: "The last backup is incomplete",
+			detail: incompleteBackupText(backups.incomplete),
 			href: "/backups",
 			hrefLabel: "Open Backups",
 		});

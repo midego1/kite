@@ -1,8 +1,10 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { backups } from "@/db/schema/backups";
 import { selectRows } from "@/lib/db/pending-columns";
 import { createLogger } from "@/lib/logger.mjs";
+import { getStorage } from "@/lib/storage";
+import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { writeBackupObject } from "./backup-writer";
 import { streamDatabaseRecords } from "./export";
 import {
@@ -12,7 +14,7 @@ import {
 	queueBackupObjectsDelete,
 	startBackupObjectsCopy,
 } from "./objects";
-import { isObjectsRunActive } from "./objects-utils";
+import { planRetention } from "./retention-utils";
 import { createScheduledBackupIfDue, failBackupRecord, getBackupSettings } from "./service";
 import { BACKUP_PREFIX, createBackupFilename } from "./utils";
 
@@ -90,16 +92,18 @@ export async function runScheduledDatabaseBackup(env: CloudflareEnv, now: Date):
 	await deleteExpiredBackups(env);
 }
 
+/**
+ * Removes the backups past the retention limit, except the few `planRetention` keeps. Nothing is removed while the
+ * store backups are in is out of reach: the rows would go and their files stay behind, so the next run does it.
+ */
 export async function deleteExpiredBackups(env: CloudflareEnv): Promise<number> {
 	const settings = await getBackupSettings(env);
 	if (!settings?.retentionEnabled) return 0;
-
-	const cutoff = new Date(Date.now() - settings.retentionDays * 86_400_000);
+	if (isActiveStoreAway((await getStorage(env)).config, "backups")) return 0;
 	const db = getDb(env);
-	const expired = (
-		await selectRows(db, backups, and(lt(backups.createdAt, cutoff), inArray(backups.status, ["completed", "failed"])))
-	).filter((backup) => !isObjectsRunActive(backup));
-	for (const backup of expired) {
+	const rows = await selectRows(db, backups);
+	const { expired } = planRetention(rows, settings, new Date());
+	for (const backup of rows.filter((row) => expired.includes(row.id))) {
 		if (backup.r2Key) await env.BUCKET.delete(backup.r2Key);
 		await db.delete(backups).where(eq(backups.id, backup.id));
 		await queueBackupObjectsDelete(env, backup.objectsPrefix);

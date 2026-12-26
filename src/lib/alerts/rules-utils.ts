@@ -19,6 +19,7 @@ const DATABASE_ALERT_PERCENT = 90;
 
 export const RULE_LABELS: Record<AlertRuleId, { name: string; path: string }> = {
 	backup_failed: { name: "Failed backups", path: "/backups" },
+	backup_incomplete: { name: "Incomplete backups (mail files could not be copied)", path: "/backups" },
 	outbound_failed: { name: "Failed outbound sends in the last hour", path: "/admin" },
 	outbound_stuck: { name: "Outbound messages stuck in the queue", path: "/admin" },
 	inbound_given_up: { name: "Received messages Kite could not deliver and stopped trying", path: "/admin" },
@@ -39,6 +40,7 @@ export const RULE_LABELS: Record<AlertRuleId, { name: string; path: string }> = 
 
 export const RULE_ORDER: AlertRuleId[] = [
 	"backup_failed",
+	"backup_incomplete",
 	"outbound_failed",
 	"outbound_stuck",
 	"inbound_given_up",
@@ -58,6 +60,10 @@ export function evaluateAlertRules(
 	if (snapshot.failedBackups.length > 0) {
 		const ids = snapshot.failedBackups.map((backup) => backup.id).sort();
 		alerts.push({ rule: "backup_failed", fingerprint: ids.join(","), count: ids.length });
+	}
+	if (snapshot.incompleteBackups?.length) {
+		const ids = [...snapshot.incompleteBackups].sort();
+		alerts.push({ rule: "backup_incomplete", fingerprint: ids.join(","), count: ids.length });
 	}
 	if (snapshot.outboundFailed >= policy.outboundFailedThreshold) {
 		alerts.push({ rule: "outbound_failed", fingerprint: "active", count: snapshot.outboundFailed });

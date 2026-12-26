@@ -18,6 +18,17 @@ export function objectClassOf(key: string): ObjectClass {
 	return "system";
 }
 
+/**
+ * Synced mail of connected accounts (`externalRawKey`). It is mail to a backup, but not of the Mail class: these
+ * files were always written to the default store, and that is where they are read.
+ */
+const SYNCED_MAIL_PREFIX = "external/";
+
+/** Whether a key names a file of mail, in whichever store it is kept. */
+export function isMailObjectKey(key: string): boolean {
+	return objectClassOf(key) === "mail" || key.startsWith(SYNCED_MAIL_PREFIX);
+}
+
 const DRIVE_KEY_PREFIX = "drive/";
 
 /**

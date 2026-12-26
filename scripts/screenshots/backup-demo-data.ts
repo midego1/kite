@@ -1,0 +1,40 @@
+import { insertFullBackups, removeBackupRows } from "../../e2e/support/backups";
+import { STORAGE_STATE } from "../../e2e/support/constants";
+import { apiContext } from "../../e2e/support/helpers";
+
+const MB = 1_000_000;
+
+/** Backups of an invented install whose file storage was out of reach for a few nights. */
+export async function seedBackupDemo(): Promise<void> {
+	const api = await apiContext(STORAGE_STATE);
+	const { settings } = (await (await api.get("/api/backups")).json()) as { settings: Record<string, unknown> };
+	await api.put("/api/backups", {
+		data: { ...settings, enabled: true, includeObjects: true, retentionEnabled: true, retentionDays: 14 },
+	});
+	await api.dispose();
+	const all = { count: 1840, bytes: 214 * MB };
+	// A capture that is tried again would insert the same ids twice.
+	removeBackupRows(["bak_demo_0", "bak_demo_1", "bak_demo_3", "bak_demo_20"]);
+	insertFullBackups([
+		{
+			id: "bak_demo_0",
+			daysAgo: 0,
+			objects: { count: 1528, bytes: 171 * MB, failed: 312, unreachable: 312, missing: 2 },
+			named: 4,
+		},
+		{ id: "bak_demo_1", daysAgo: 1, objects: { count: 1838, bytes: 213 * MB, failed: 2 }, named: 2 },
+		{
+			id: "bak_demo_3",
+			daysAgo: 3,
+			trigger: "manual",
+			objects: { count: 1836, bytes: 213 * MB, missing: 4 },
+			old: true,
+		},
+		{
+			id: "bak_demo_20",
+			daysAgo: 20,
+			objects: { ...all, missing: 2 },
+			restore: { restored: 12, present: 1516, failed: 0, unreachable: 312, finishedAt: "2026-12-24T09:00:00.000Z" },
+		},
+	]);
+}

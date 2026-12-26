@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/auth/client";
-import type { BackupObjectsRestoreResult } from "@/lib/backups/objects-types";
+import type { BackupMissingFiles, BackupObjectsRestoreResult } from "@/lib/backups/objects-types";
 import { formatUserDate } from "@/lib/time/utils";
 import type { BackupHealth } from "@/lib/backups/health-types";
 import type { RestoreSummary } from "@/lib/backups/restore-job-types";
@@ -63,6 +63,16 @@ export async function restoreBackupObjects(id: string): Promise<void> {
 	const response = await authFetch(`/api/backups/${id}/objects`, { method: "POST" });
 	const data = (await response.json()) as { error?: string };
 	if (!response.ok) throw new Error(data.error ?? "Failed to restore the mail files");
+}
+
+/** Some of the files a backup does not have, or its last restore did not bring back, by name. */
+export async function fetchMissingFiles(id: string): Promise<BackupMissingFiles> {
+	const response = await authFetch(`/api/backups/${encodeURIComponent(id)}/objects`, {
+		signal: AbortSignal.timeout(10_000),
+	});
+	const data = (await response.json()) as BackupMissingFiles & { error?: string };
+	if (!response.ok) throw new Error(data.error ?? "Failed to load the missing files");
+	return data;
 }
 
 /** Copies the mail files of a backup again after the copy failed or missed files. */

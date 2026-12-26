@@ -269,48 +269,32 @@ async function copyObjectAttachment(
 	return content.byteLength;
 }
 
+/** A stored attachment to put on another message, and what its copy is called there. */
+export type AttachmentCopy = { source: AttachmentRow; as: Omit<SharedAttachmentRow, "id" | "messageId"> };
+
 /**
- * Puts a message's attachments on another message (a forward draft). An 'object' row's object is shared rather than
- * copied (`docs/specs/attachments-once.md` §5.3); deleting the draft keeps it, because the original still names it.
+ * Puts stored attachments on another message (a forward draft, a JMAP draft that names their blobs), in order; null
+ * for one whose content is no longer stored. An 'object' row's object is shared rather than copied
+ * (`docs/specs/attachments-once.md` §5.3); deleting either message keeps it while the other still names it. The
+ * caller has checked that the user may read each source.
  */
-export async function copyMessageAttachments(
+export async function copyAttachments(
 	env: CloudflareEnv,
-	fromMessageId: string,
 	toMessageId: string,
-): Promise<AttachmentMetadata[]> {
-	const db = getDb(env);
-	const rows = await db
-		.select(ATTACHMENT_ROW_COLUMNS)
-		.from(messageAttachments)
-		.where(eq(messageAttachments.messageId, fromMessageId));
-	const copied: AttachmentMetadata[] = [];
+	copies: AttachmentCopy[],
+): Promise<(AttachmentMetadata | null)[]> {
+	const copied: (AttachmentMetadata | null)[] = [];
 	const ids: string[] = [];
 	const written: string[] = [];
 	try {
-		for (const source of rows) {
-			const row: SharedAttachmentRow = {
-				id: newId("att"),
-				messageId: toMessageId,
-				// Rows stored before names were sanitised keep theirs; the copy gets a clean one.
-				filename: sanitizeFilename(source.filename),
-				contentType: source.contentType,
-				disposition: source.disposition,
-				contentId: source.contentId,
-			};
+		for (const { source, as } of copies) {
+			// Rows stored before names were sanitised keep theirs; the copy gets a clean one.
+			const row = { ...as, id: newId("att"), messageId: toMessageId, filename: sanitizeFilename(as.filename) };
 			ids.push(row.id);
 			const size = isRawAttachmentKey(source.r2Key)
 				? await copyRawAttachment(env, source, row, written)
 				: await copyObjectAttachment(env, source, row, written);
-			if (size === null) continue;
-			copied.push({
-				id: row.id,
-				messageId: toMessageId,
-				filename: row.filename,
-				type: row.contentType,
-				size,
-				disposition: row.disposition,
-				contentId: row.contentId,
-			});
+			copied.push(size === null ? null : storedMetadata(row, size));
 		}
 	} catch (error) {
 		// A forward that fails part way leaves the draft without any of the copies, as a failed store does.
@@ -318,6 +302,28 @@ export async function copyMessageAttachments(
 		throw error;
 	}
 	return copied;
+}
+
+/** Puts all of a message's attachments on another message (a forward draft); one no longer stored is left out. */
+export async function copyMessageAttachments(
+	env: CloudflareEnv,
+	fromMessageId: string,
+	toMessageId: string,
+): Promise<AttachmentMetadata[]> {
+	const rows = await getDb(env)
+		.select(ATTACHMENT_ROW_COLUMNS)
+		.from(messageAttachments)
+		.where(eq(messageAttachments.messageId, fromMessageId));
+	const copies = rows.map((source) => ({
+		source,
+		as: {
+			filename: source.filename,
+			contentType: source.contentType,
+			disposition: source.disposition,
+			contentId: source.contentId,
+		},
+	}));
+	return (await copyAttachments(env, toMessageId, copies)).filter((copy) => copy !== null);
 }
 
 /** Attachments with their bytes, for handing a draft's files to the send path. */

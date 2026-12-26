@@ -412,6 +412,10 @@ fn run(
 			}
 			settle(store, client, context, action, id, discarding)?;
 		}
+		Saved::LostUpload => {
+			store.forget_blobs(id)?;
+			refuse(store, context, action, &draft, LOST_UPLOAD)?;
+		}
 		Saved::Refused(_)
 			if draft.sending != Sending::Waiting && from_refused(&answers) && own_from(store, context, &draft)? =>
 		{
@@ -441,7 +445,8 @@ fn refuse(
 	Ok(())
 }
 
-/// Kite saved a draft without a file it was uploaded before (the upload is gone): each file goes up again.
+/// Kite no longer has a file that was uploaded before (it refused the draft, or an older Kite saved it without the
+/// file): each file goes up again.
 pub const LOST_UPLOAD: &str =
 	"Kite no longer had an attachment of this draft. It is uploaded again with the next save.";
 
@@ -1019,7 +1024,7 @@ fn copies_query(mailbox: &str, message_id: &str) -> Call {
 }
 
 /// One save's first request: the copies on Kite found by the Message-ID (when Kite keeps it), then the new version
-/// created, and with files, the files the new copy holds (Kite leaves out an upload it no longer has). Nothing is
+/// created, and with files, the files the new copy holds (an older Kite leaves out an upload it no longer has). Nothing is
 /// destroyed here: that waits for the create ([`tidy_request`]).
 pub fn replace_request(draft: &Draft, files: &[Attachment], supports: bool) -> Vec<Call> {
 	let mut calls = Vec::new();
@@ -1095,6 +1100,8 @@ pub enum Saved {
 	/// The new copy's id, the copies the query found before it (to destroy now; None when the query failed or was
 	/// not asked), and whether it holds every file.
 	Created { server_id: String, found: Option<Vec<String>>, complete: bool },
+	/// Kite no longer has a file the draft names, and saved nothing.
+	LostUpload,
 	/// Kite refused the draft: why, in its words. Nothing was destroyed.
 	Refused(String),
 }
@@ -1121,6 +1128,7 @@ pub fn judge_save(answers: &[Answer], files: usize) -> Saved {
 		return Saved::Created { server_id: id.to_string(), found, complete };
 	}
 	match set.args.pointer("/notCreated/d") {
+		Some(error) if error.get("type").and_then(Value::as_str) == Some("blobNotFound") => Saved::LostUpload,
 		Some(error) => Saved::Refused(describe(error)),
 		None => Saved::Refused("Kite did not save the draft".into()),
 	}

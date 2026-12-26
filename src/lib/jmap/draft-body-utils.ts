@@ -14,10 +14,13 @@
  */
 import { MAX_ATTACHMENT_COUNT } from "@/lib/email/attachment-limits-utils";
 import { shownContentIds } from "@/lib/email/cid-reference-utils";
+import { MAX_DECODED_TEXT_BYTES } from "@/lib/email/mime-body-utils";
 import type { DraftContent, DraftFile, JmapSetError } from "./types";
 
 type Part = Record<string, unknown>;
 type Bodies = { text?: string; html?: string };
+/** The property of the create a part came from, which a refusal names. */
+type Source = "bodyStructure" | "attachments";
 /** A file as the structure names it, and whether it sits in a multipart/related. */
 type Placed = DraftFile & { related: boolean };
 type Reading = { bodyValues: Part; files: Placed[] };
@@ -28,8 +31,8 @@ class Refusal extends Error {
 	}
 }
 
-function refuse(description: string): never {
-	throw new Refusal({ type: "invalidProperties", properties: ["bodyStructure"], description });
+function refuse(description: string, property: string = "bodyStructure"): never {
+	throw new Refusal({ type: "invalidProperties", properties: [property], description });
 }
 
 function asPart(value: unknown): Part | null {
@@ -39,10 +42,27 @@ function asPart(value: unknown): Part | null {
 const given = (value: unknown) => value !== undefined && value !== null;
 
 /** A client string: undefined when absent or empty; anything else that is not a string refuses the draft. */
-function optional(part: Part, property: "type" | "disposition" | "cid" | "name"): string | undefined {
+function optional(
+	part: Part,
+	property: "type" | "disposition" | "cid" | "name",
+	source: Source = "bodyStructure",
+): string | undefined {
 	const value = part[property];
 	if (!given(value) || value === "") return undefined;
-	return typeof value === "string" ? value : refuse(`A part's ${property} must be a string`);
+	return typeof value === "string" ? value : refuse(`A part's ${property} must be a string`, source);
+}
+
+/** Whether `value` holds a line break or another control character, which could add a header where it is sent. */
+export function hasControlCharacter(value: string): boolean {
+	return /\p{Cc}/u.test(value);
+}
+
+/** A file's own string, which ends up in a header of the message that is sent. */
+function headerValue(part: Part, property: "type" | "cid" | "name", source: Source): string | undefined {
+	const value = optional(part, property, source);
+	if (value && hasControlCharacter(value))
+		refuse(`A file's ${property} cannot contain line breaks or other control characters`, source);
+	return value;
 }
 
 /** The media type without parameters, in lower case; a part without one is `text/plain` (RFC 2045 §5.2). */
@@ -92,20 +112,25 @@ function readText(part: Part, reading: Reading, bodies: Bodies): void {
 	bodies[key] = body.value;
 }
 
-function readFile(part: Part, related: boolean, reading: Reading): void {
+/** A file part, in either form: a blob, never text by `partId`. */
+function draftFile(part: Part, source: Source): DraftFile {
 	if (typeof part.blobId !== "string" || !part.blobId || given(part.partId) || hasSubParts(part))
-		refuse("A file must be an uploaded blob given by blobId");
-	const type = optional(part, "type");
-	if (type && mediaType(part).startsWith("multipart/")) refuse("A file cannot be a multipart");
-	if (reading.files.length === MAX_ATTACHMENT_COUNT) tooManyFiles();
-	reading.files.push({
+		refuse("A file must be a blob given by blobId", source);
+	const type = headerValue(part, "type", source);
+	if (type && mediaType(part).startsWith("multipart/")) refuse("A file cannot be a multipart", source);
+	return {
 		blobId: part.blobId,
-		name: optional(part, "name"),
+		name: headerValue(part, "name", source),
 		type,
-		disposition: optional(part, "disposition")?.toLowerCase(),
-		cid: optional(part, "cid"),
-		related,
-	});
+		disposition: optional(part, "disposition", source)?.toLowerCase(),
+		cid: headerValue(part, "cid", source),
+	};
+}
+
+function readFile(part: Part, related: boolean, reading: Reading): void {
+	const file = draftFile(part, "bodyStructure");
+	if (reading.files.length === MAX_ATTACHMENT_COUNT) tooManyFiles();
+	reading.files.push({ ...file, related });
 }
 
 /** `multipart/alternative`: plain text, then HTML, which may bring its inline images when `images` allows it. */
@@ -165,7 +190,7 @@ function readStructure(value: Record<string, unknown>): DraftContent {
 	} else {
 		readContent(root, reading, bodies);
 	}
-	const shown = shownContentIds(bodies.html ?? "");
+	const shown = reading.files.some((file) => file.cid) ? shownContentIds(bodies.html ?? "") : new Set<string>();
 	return {
 		text: bodies.text || null,
 		html: bodies.html || null,
@@ -177,16 +202,19 @@ function readStructure(value: Record<string, unknown>): DraftContent {
 /** A `textBody` or `htmlBody` that names no part. */
 const namesNothing = (list: unknown) => !given(list) || (Array.isArray(list) && list.length === 0);
 
-/** Text in `bodyValues` while no property names a part for it: a create that would lose it. */
-function refuseUnnamedText(value: Record<string, unknown>): void {
-	if (!namesNothing(value.textBody) || !namesNothing(value.htmlBody)) return;
+/** Text in `bodyValues` while the draft would hold none, so no property names a part for it: it would be lost. */
+function refuseUnnamedText(value: Record<string, unknown>, content: DraftContent): void {
+	if (content.text || content.html) return;
 	const entries = value.bodyValues && typeof value.bodyValues === "object" ? Object.values(value.bodyValues) : [];
 	if (entries.map((entry) => asPart(entry)?.value ?? entry).some((text) => typeof text === "string" && text))
-		throw new Refusal({
-			type: "invalidProperties",
-			properties: ["bodyValues"],
-			description: "No textBody, htmlBody or bodyStructure names the text in bodyValues",
-		});
+		refuse("No textBody, htmlBody or bodyStructure names the text in bodyValues", "bodyValues");
+}
+
+/** A body `Email/import` would refuse too, by the same limits (`parsedDraftFrom`). */
+function refuseLongText(content: DraftContent): void {
+	const over = (text: string | null, max: number) => !!text && new TextEncoder().encode(text).byteLength > max;
+	if (over(content.text, MAX_DECODED_TEXT_BYTES.plain) || over(content.html, MAX_DECODED_TEXT_BYTES.html))
+		throw new Refusal({ type: "tooLarge", description: "The message body is longer than a draft can hold" });
 }
 
 /** `textBody` or `htmlBody`: nothing, or one part whose value is in `bodyValues`. */
@@ -195,25 +223,35 @@ function flatBody(value: Record<string, unknown>, property: "textBody" | "htmlBo
 	if (namesNothing(list)) return null;
 	const part = Array.isArray(list) && list.length === 1 ? asPart(list[0]) : null;
 	const body = part ? bodyValue(part, asPart(value.bodyValues) ?? {}) : undefined;
-	if (!body)
-		throw new Refusal({
-			type: "invalidProperties",
-			properties: [property],
-			description: `${property} takes one part, with a partId whose value is in bodyValues`,
-		});
+	if (!body) refuse(`${property} takes one part, with a partId whose value is in bodyValues`, property);
 	return body.value || null;
+}
+
+/** `attachments`: every entry a blob, so none is left out of the draft unseen. */
+function flatFiles(list: unknown): DraftFile[] {
+	if (!given(list)) return [];
+	if (!Array.isArray(list)) refuse("attachments must be a list", "attachments");
+	if (list.length > MAX_ATTACHMENT_COUNT) tooManyFiles();
+	return list.map((item) =>
+		draftFile(asPart(item) ?? refuse("Every file must be an object", "attachments"), "attachments"),
+	);
+}
+
+function readFlat(value: Record<string, unknown>): DraftContent {
+	return {
+		text: flatBody(value, "textBody"),
+		html: flatBody(value, "htmlBody"),
+		files: flatFiles(value.attachments),
+		structured: false,
+	};
 }
 
 export function draftContent(value: Record<string, unknown>): DraftContent | { error: JmapSetError } {
 	try {
-		if (given(value.bodyStructure)) return readStructure(value);
-		refuseUnnamedText(value);
-		return {
-			text: flatBody(value, "textBody"),
-			html: flatBody(value, "htmlBody"),
-			files: (value.attachments ?? []) as DraftFile[],
-			structured: false,
-		};
+		const content = given(value.bodyStructure) ? readStructure(value) : readFlat(value);
+		refuseUnnamedText(value, content);
+		refuseLongText(content);
+		return content;
 	} catch (error) {
 		if (error instanceof Refusal) return { error: error.setError };
 		throw error;

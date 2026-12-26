@@ -242,13 +242,14 @@ test("the flat form keeps an empty draft and its files as before", () => {
 			JSON.stringify(value),
 		);
 	}
-	const attachments = [{ blobId: "att~x" }];
-	assert.deepEqual(draftContent({ textBody: [PLAIN], htmlBody: [HTML], bodyValues: VALUES, attachments }), {
+	const file = { blobId: "att~x", name: "a.pdf", type: "application/pdf", disposition: "attachment", cid: "a" };
+	assert.deepEqual(draftContent({ textBody: [PLAIN], htmlBody: [HTML], bodyValues: VALUES, attachments: [file] }), {
 		text: T,
 		html: H,
-		files: attachments,
+		files: [file],
 		structured: false,
 	});
+	assert.equal(draftContent({ attachments: [{ blobId: "att~x" }] }).files[0].blobId, "att~x");
 	// A numeric partId names its value, and a partId is read when a blobId comes with it.
 	assert.equal(draftContent({ textBody: [{ partId: 1 }], bodyValues: { 1: { value: "one" } } }).text, "one");
 	assert.equal(draftContent({ textBody: [{ ...PLAIN, blobId: "up~upl_x" }], bodyValues: VALUES }).text, T);
@@ -273,4 +274,42 @@ test("a textBody or htmlBody part that cannot be read is refused on that propert
 			assert.deepEqual(error.properties, [property], name);
 		}
 	}
+});
+
+test("a file in attachments that is no blob or holds a control character is refused, never left out", () => {
+	for (const attachments of [
+		"a",
+		[null],
+		[{ type: "application/pdf" }],
+		[{ ...FILE, partId: "t" }],
+		[{ ...FILE, type: "multipart/mixed" }],
+		[{ ...FILE, type: "a/b\r\nX: y" }],
+		[{ ...FILE, cid: "a\nb" }],
+		[{ ...FILE, name: "a\u0000.pdf" }],
+		[{ ...FILE, disposition: 1 }],
+	]) {
+		const { error } = draftContent({ attachments });
+		assert.deepEqual(
+			[error?.type, error?.properties],
+			["invalidProperties", ["attachments"]],
+			JSON.stringify(attachments),
+		);
+	}
+	assert.equal(draftContent({ attachments: Array.from({ length: 11 }, () => FILE) }).error.type, "tooLarge");
+});
+
+test("text that no part names is refused when the named parts are empty, and so is a body over the import limits", () => {
+	const empty = { t: { value: "" }, h: { value: "" }, x: { value: "Lost" } };
+	for (const value of [{ textBody: [PLAIN], htmlBody: [HTML] }, { bodyStructure: alternative(PLAIN, HTML) }])
+		assert.deepEqual(draftContent({ ...value, bodyValues: empty }).error.properties, ["bodyValues"]);
+	// Beside a part that holds something it is left alone.
+	assert.equal(draftContent({ textBody: [PLAIN], bodyValues: { ...VALUES, x: { value: "Extra" } } }).text, T);
+	const text = "x".repeat(2 * 1024 * 1024);
+	assert.equal(draftContent({ textBody: [PLAIN], bodyValues: { t: { value: text } } }).text.length, text.length);
+	assert.equal(draftContent({ textBody: [PLAIN], bodyValues: { t: { value: `${text}x` } } }).error.type, "tooLarge");
+	assert.equal(draftContent({ htmlBody: [HTML], bodyValues: { h: { value: `${text}x` } } }).error, undefined);
+	assert.equal(
+		draftContent({ htmlBody: [HTML], bodyValues: { h: { value: `${text}${text}x` } } }).error.type,
+		"tooLarge",
+	);
 });

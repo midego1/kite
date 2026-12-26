@@ -20,6 +20,7 @@ import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } fro
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { draftHeaders } from "./compose-utils";
 import { draftContent } from "./draft-body-utils";
+import { resolveDraftFiles, storeDraftFiles } from "./draft-files";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
 import { inJmapEmailScope, type JmapEmailScope } from "./email-scope-utils";
@@ -29,12 +30,12 @@ import { kiteEmailValues } from "./kite";
 import { KITE_EMAIL_PROPERTIES, kiteFilterKey, mentionsScreening, requestedKiteProperties } from "./kite-utils";
 import { listAccessibleMailboxIdSet, listJmapMailboxes } from "./access";
 import { emailWriteAccess } from "./email-access";
+import { refuseFixedProperties } from "./email-fixed";
 import { planEmailUpdate } from "./email-update";
 import { destroyEmails, recordEmailUpdate } from "./email-destroy";
 import { deleteUpload, readUpload, storeRawDraftMime } from "./blobs";
 import type {
 	Comparator,
-	DraftFile,
 	DraftRow,
 	EmailAddressObject,
 	Filter,
@@ -42,7 +43,6 @@ import type {
 	JmapMethodHandler,
 	JmapSetError,
 } from "./types";
-import type { AttachmentContent } from "@/lib/email/attachment-types";
 
 type MessageRow = typeof messages.$inferSelect;
 
@@ -206,28 +206,6 @@ export const emailQueryChanges: JmapMethodHandler = async () => {
 	return { type: "cannotCalculateChanges" };
 };
 
-/** The uploads a draft's files name; `missing` holds the blob ids that are no upload of this account. */
-async function readDraftUploads(ctx: JmapContext, files: DraftFile[]) {
-	const uploads: AttachmentContent[] = [];
-	const missing = new Set<string>();
-	for (const part of files) {
-		const blob = part.blobId ? decodeBlobId(part.blobId) : null;
-		const upload = blob?.kind === "up" ? await readUpload(ctx, blob.id) : null;
-		if (!upload) {
-			if (part.blobId) missing.add(part.blobId);
-			continue;
-		}
-		uploads.push({
-			filename: part.name ?? upload.name ?? "attachment",
-			type: part.type ?? upload.type,
-			content: upload.content,
-			disposition: part.disposition === "inline" ? ("inline" as const) : ("attachment" as const),
-			contentId: part.cid ?? null,
-		});
-	}
-	return { uploads, missing: [...missing] };
-}
-
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
 async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
 	const target = resolveDraftsMailbox(value.mailboxIds, accessible);
@@ -253,8 +231,8 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 		Array.isArray(list)
 			? joinEmailAddressList((list as EmailAddressObject[]).map((item) => formatEmailAddress(item.email, item.name)))
 			: "";
-	const { uploads, missing } = await readDraftUploads(ctx, content.files);
-	if (content.structured && missing.length) return { error: { type: "blobNotFound", notFound: missing } };
+	const resolved = await resolveDraftFiles(ctx, content);
+	if ("error" in resolved) return resolved;
 	const id = await insertDraft(ctx, {
 		mailboxId: sender.mailboxId,
 		fromAddr: sender.fromAddr,
@@ -270,17 +248,8 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 		threadId: await replyThreadId(ctx.db, { mailboxId: sender.mailboxId, ...headers }),
 	});
 
-	if (uploads.length) {
-		try {
-			await storeMessageAttachments(ctx.env, id, uploads);
-		} catch (error) {
-			await ctx.db.delete(messages).where(eq(messages.id, id));
-			return {
-				error: { type: "tooLarge", description: error instanceof Error ? error.message : "Attachments rejected" },
-			};
-		}
-	}
-	return { id };
+	const error = await storeDraftFiles(ctx, id, resolved.files);
+	return error ? { error } : { id };
 }
 
 export const emailSet: JmapMethodHandler = async (ctx, args) => {
@@ -329,6 +298,11 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 		const plan = planEmailUpdate(row, patch, accessible, !!ctx.kite);
 		if ("error" in plan) {
 			notUpdated[id] = plan.error;
+			continue;
+		}
+		const refusal = await refuseFixedProperties(ctx, row, patch);
+		if (refusal) {
+			notUpdated[id] = refusal;
 			continue;
 		}
 		const set = plan.set;

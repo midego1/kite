@@ -5,6 +5,7 @@ import { messageExternalAccounts } from "@/db/schema/external-accounts";
 import { PRIVATE_STATUSES } from "@/lib/messages/draft-privacy-utils";
 import { completeRawHeaderValueLists } from "@/lib/email/raw-headers";
 import { normalizeMessageId } from "@/lib/email/thread-lookup";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import {
 	FINGERPRINT_METADATA,
 	fingerprintInput,
@@ -87,7 +88,9 @@ export async function redeliveryOf(
 	let fingerprint: string | null = null;
 	for (const candidate of candidates) {
 		if (!candidate.rawR2Key) continue;
-		const head = await env.BUCKET.head(candidate.rawR2Key);
+		// Out of reach throws: whether this is a repeat is only known once the earlier copy can be read.
+		const { rawR2Key } = candidate;
+		const head = await foundOrGone(env, rawR2Key, () => env.BUCKET.head(rawR2Key));
 		const metadata = head?.customMetadata ?? {};
 		if (metadata.from !== input.from || metadata.to !== input.to) continue;
 		// Raw objects stored before fingerprints were kept are read and fingerprinted here.
@@ -97,7 +100,7 @@ export async function redeliveryOf(
 		// A message without a Date is never taken for a retry.
 		if (fingerprint === NO_FINGERPRINT) return null;
 		if (!stored) {
-			const object = await env.BUCKET.get(candidate.rawR2Key);
+			const object = await foundOrGone(env, rawR2Key, () => env.BUCKET.get(rawR2Key));
 			if (!object) continue;
 			stored = await redeliveryFingerprint(await object.arrayBuffer());
 		}

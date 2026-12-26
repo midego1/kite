@@ -25,3 +25,6 @@ export function inboundQueuePayloadTooLarge(payload: unknown): boolean {
 	}
 	return Math.max(wide, encoder.encode(json).byteLength) > INBOUND_QUEUE_PAYLOAD_LIMIT_BYTES;
 }
+
+/** The audit row of received mail Kite stopped trying to deliver; the operational alert counts these. */
+export const RECEIVE_GIVEN_UP_ACTION = "email.receive_given_up";

@@ -29,6 +29,7 @@ const {
 	processOutboundQueue,
 	cancelQueuedSend,
 	sendQueuedNow,
+	runOutboundQueueMessage,
 	processAppendSent,
 	parseRawMime,
 } = await bundleModules("kite-send-as-node-", [
@@ -45,6 +46,7 @@ const {
 	["listSendIdentities", "src/lib/external-accounts/identities.ts"],
 	["sendEmail, processOutboundQueue", "src/lib/email/send.ts"],
 	["cancelQueuedSend, sendQueuedNow", "src/lib/email/queued-send.ts"],
+	["runOutboundQueueMessage", "src/lib/email/outbound-queue.ts"],
 	["processAppendSent", "src/lib/external-accounts/submit.ts"],
 	["parseRawMime", "src/lib/email/parse.ts"],
 ]);
@@ -449,6 +451,34 @@ test("a retry whose file is gone from storage stops: nothing is submitted and th
 	assert.equal(fakes.smtp.messages.length, 0);
 	assert.equal(messageRow(db, messageId).status, "failed");
 	assert.deepEqual(await cancelQueuedSend(env, "owner", messageId), { ok: true, draftId: messageId });
+});
+
+test("a waiting send whose copy cannot be stored is not submitted, waits, and goes out once the storage is back", async (t) => {
+	const fakes = await servers(t);
+	const { env, db, queued, bucket } = await setup(t, fakes);
+	await connectKnown(env);
+	const { messageId } = await send(env, { scheduledAt: new Date(Date.now() + 30_000) });
+	const { message } = queued.splice(0)[0];
+	const due = { ...message, scheduledAt: new Date(Date.now() - 1000).toISOString() };
+	const put = t.mock.method(bucket, "put", async () => {
+		throw new Error("storage is down");
+	});
+	assert.deepEqual(await sendQueuedNow(env, "owner", messageId), { ok: false, reason: "held" });
+	await assert.rejects(runOutboundQueueMessage(env, due, { final: false }), /cannot be reached right now/);
+	assert.equal(queued.length, 0);
+	await runOutboundQueueMessage(env, due, { final: true });
+	assert.deepEqual(queued, [{ message: due, options: { delaySeconds: 300 } }]);
+	assert.deepEqual([messageRow(db, messageId).status, jobRow(db, messageId).status], ["queued", "queued"]);
+	assert.equal(fakes.smtp.messages.length, 0);
+
+	// A send that did not wait answers its caller instead.
+	assert.match(await rejection(send(env)), /cannot be reached right now/);
+
+	put.mock.restore();
+	await runOutboundQueueMessage(env, due, { final: false });
+	await runOutboundQueueMessage(env, due, { final: false });
+	assert.equal(messageRow(db, messageId).status, "sent");
+	assert.equal(fakes.smtp.messages.length, 1);
 });
 
 test("a refusal after Send now is thrown, marks the message failed and can be edited again", async (t) => {

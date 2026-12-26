@@ -4,18 +4,15 @@ import { routeTemplate } from "./src/lib/metrics-route-utils";
 import { createLogger } from "./src/lib/logger.mjs";
 
 import vinextHandler from "vinext/server/fetch-handler";
-import {
-	newInboundRawKey,
-	processInboundMessage,
-	storeRawToR2,
-	type InboundQueueMessage,
-} from "./src/lib/email/inbound";
+import { newInboundRawKey, storeRawToR2, type InboundQueueMessage } from "./src/lib/email/inbound";
 import { enqueueOrDiscard } from "./src/lib/email/inbound-enqueue";
+import { runInboundQueueMessage } from "./src/lib/email/inbound-queue";
+import { failOverdueSends, runOutboundQueueMessage } from "./src/lib/email/outbound-queue";
 import {
 	INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON,
 	inboundQueuePayloadTooLarge,
 } from "./src/lib/email/inbound-queue-utils";
-import { processOutboundQueue, type OutboundQueueMessage } from "./src/lib/email/send";
+import type { OutboundQueueMessage } from "./src/lib/email/send";
 import {
 	describeQueueMessage,
 	isFinalQueueAttempt,
@@ -258,10 +255,11 @@ export default {
 		for (const msg of batch.messages) {
 			const started = performance.now();
 			const version = env.CF_VERSION_METADATA?.id ?? "";
+			const final = isFinalQueueAttempt(msg.attempts);
 			try {
 				if (isInboundQueueMessage(msg.body)) {
-					await processInboundMessage(env, msg.body, { finalAttempt: isFinalQueueAttempt(msg.attempts) });
-				} else if (await processAgentQueueMessage(env, msg.body)) {
+					await runInboundQueueMessage(env, msg.body, { final });
+				} else if (await processAgentQueueMessage(env, msg.body, { final })) {
 					// Draft and triage jobs both run through the agent dispatcher.
 				} else if (await processExternalAccountMessage(env, msg.body)) {
 					// A connected account's check or write-back (core, so it runs whatever modules are on).
@@ -288,7 +286,7 @@ export default {
 					msg.body !== null &&
 					(msg.body as { kind?: unknown }).kind === "email.scheduled"
 				) {
-					await processOutboundQueue(env, msg.body as OutboundQueueMessage);
+					await runOutboundQueueMessage(env, msg.body as OutboundQueueMessage, { final });
 				} else {
 					throw new Error("Unknown queue message type");
 				}
@@ -358,6 +356,10 @@ export default {
 					.catch((error) => logger.error("backup.stale_recover_failed", { error }))
 					.then(() => runOperationalAlerts(env, now))
 					.catch((error) => logger.error("alerts.evaluation_failed", { error })),
+			);
+			// Mail that still waits a day after its time is marked failed, so its author learns that it did not go out.
+			ctx.waitUntil(
+				failOverdueSends(env, now).catch((error) => logger.error("outbound.overdue_check_failed", { error })),
 			);
 			// One audit row per MCP tool call: pruned in bounded batches every five minutes so heavy use cannot outgrow it.
 			ctx.waitUntil(

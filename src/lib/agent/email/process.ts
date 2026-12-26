@@ -6,7 +6,9 @@ import { assistantAddresses, assistantEmailRequests } from "@/db/schema/assistan
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { newId } from "@/lib/ids";
 import { MimeLimitError, parseRawMime } from "@/lib/email/parse";
+import { SEND_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
 import { agentSystemPrompt } from "../system-prompt-utils";
 import { readMailboxAgentSettingsRow } from "../auto-read/mailbox-settings";
@@ -42,16 +44,44 @@ const EMAIL_CONTEXT_PARAGRAPH =
 
 type RequestRow = typeof assistantEmailRequests.$inferSelect;
 
-/** Takes the request if it is still `queued`; null for anything else (already running, finished, or gone). */
-async function leaseRequest(db: AppDatabase, requestId: string): Promise<RequestRow | null> {
+/** The request's message: its bytes, null when they are gone, or storage that stayed out of reach for a day. */
+type RequestRaw = ArrayBuffer | null | "unreachable";
+
+/** Seconds until a request whose message cannot be read is tried again, after the queue's own quick tries. */
+const NEXT_ROUND_SECONDS = 5 * 60;
+
+/** Reads the message. A failure throws, for a later try, until the request has waited `SEND_WAIT_LIMIT_MS`. */
+async function readRequestRaw(env: CloudflareEnv, row: RequestRow): Promise<RequestRaw> {
+	const key = row.rawR2Key;
+	if (!key) return null;
+	try {
+		const object = await foundOrGone(env, key, () => env.BUCKET.get(key));
+		return object ? await object.arrayBuffer() : null;
+	} catch (error) {
+		if (Date.now() - row.createdAt.getTime() < SEND_WAIT_LIMIT_MS) throw error;
+		console.error(`Assistant email: gave up reading request ${row.id}`, error);
+		return "unreachable";
+	}
+}
+
+/**
+ * Takes the request if it is still `queued`; null for anything else (already running, finished, or gone). Its message
+ * is read first, so a request that cannot be read now keeps waiting, untouched, with its raw object.
+ */
+async function leaseRequest(
+	env: CloudflareEnv,
+	db: AppDatabase,
+	requestId: string,
+): Promise<{ row: RequestRow; raw: RequestRaw } | null> {
 	const [row] = await db.select().from(assistantEmailRequests).where(eq(assistantEmailRequests.id, requestId)).limit(1);
 	if (!row || row.status !== "queued") return null;
+	const raw = await readRequestRaw(env, row);
 	const claimed = await db
 		.update(assistantEmailRequests)
 		.set({ status: "running" })
 		.where(and(eq(assistantEmailRequests.id, requestId), eq(assistantEmailRequests.status, "queued")))
 		.returning({ id: assistantEmailRequests.id });
-	return claimed.length ? row : null;
+	return claimed.length ? { row, raw } : null;
 }
 
 /** Whether a "could not answer" reply already went to this user within the hourly cap (spec §7). */
@@ -255,14 +285,15 @@ type EligibleRequest = {
 };
 
 /**
- * Re-checks spec §5.3's conditions at job start, since time has passed since intake, and reads the raw MIME this
- * function owns from here on. Null means the run already ended (refused, failed, or a reply already sent); the
- * caller returns without doing anything else.
+ * Re-checks spec §5.3's conditions at job start, since time has passed since intake, and parses the raw MIME. Null
+ * means the run already ended (refused, failed, or a reply already sent); the caller returns without doing anything
+ * else.
  */
 async function loadEligibleRequest(
 	env: CloudflareEnv,
 	db: AppDatabase,
 	request: RequestRow,
+	raw: RequestRaw,
 ): Promise<EligibleRequest | null> {
 	const [user] = await db.select().from(users).where(eq(users.id, request.userId)).limit(1);
 	if (!user || user.disabled) {
@@ -298,13 +329,15 @@ async function loadEligibleRequest(
 		return null;
 	}
 
-	const object = request.rawR2Key ? await env.BUCKET.get(request.rawR2Key) : null;
-	if (!object) {
-		await finishRequest(db, request.id, { status: "failed", reason: "raw_missing" });
+	if (raw === null || raw === "unreachable") {
+		const [reason, why] = raw
+			? ["storage_unreachable", "its file storage could not be reached for a day"]
+			: ["raw_missing", "your message is no longer stored"];
+		await refuse(env, db, request, "failed", reason, `Kite could not answer: ${why}. Please send it again.`);
 		return null;
 	}
 	try {
-		return { user, mailboxId, parsed: await parseRawMime(await object.arrayBuffer()) };
+		return { user, mailboxId, parsed: await parseRawMime(raw) };
 	} catch (error) {
 		if (error instanceof MimeLimitError) {
 			await finishRequest(db, request.id, { status: "failed", reason: "mime_limit" });
@@ -445,8 +478,8 @@ async function runModelTurn(
 	}
 }
 
-async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestRow): Promise<void> {
-	const eligible = await loadEligibleRequest(env, db, request);
+async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestRow, raw: RequestRaw): Promise<void> {
+	const eligible = await loadEligibleRequest(env, db, request, raw);
 	if (!eligible) return;
 	const conversationId = await resolveConversation(
 		db,
@@ -474,13 +507,29 @@ async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestR
  * only — never the model's own text. Every model step goes through `selectAutoReadModel`, which re-checks the
  * external-provider opt-in and (through `getAgentModel`'s `gated()` wrapper) the "No AI for this mailbox" switch,
  * so this path can never reach a provider for a mailbox that has turned AI off.
+ *
+ * A request that cannot be read yet stays `queued`: the queue tries it again, and the last of its tries (`final`)
+ * queues it once more for later. Once it is taken nothing repeats it, because the reply may have gone out.
  */
-export async function processAssistantEmailRequest(env: CloudflareEnv, requestId: string): Promise<void> {
+export async function processAssistantEmailRequest(
+	env: CloudflareEnv,
+	requestId: string,
+	{ final = false }: { final?: boolean } = {},
+): Promise<void> {
 	const db = getDb(env);
-	const request = await leaseRequest(db, requestId);
-	if (!request) return; // Already handled by another delivery, or pruned.
+	let leased: Awaited<ReturnType<typeof leaseRequest>>;
 	try {
-		await runRequest(env, db, request);
+		leased = await leaseRequest(env, db, requestId);
+	} catch (error) {
+		if (!final || !env.AGENT_QUEUE) throw error;
+		await env.AGENT_QUEUE.send({ kind: "agent.assistant_email", requestId }, { delaySeconds: NEXT_ROUND_SECONDS });
+		console.warn(`Assistant email: request ${requestId} waits for its message`, error);
+		return;
+	}
+	if (!leased) return; // Already handled by another delivery, or pruned.
+	const { row: request, raw } = leased;
+	try {
+		await runRequest(env, db, request, raw);
 	} finally {
 		if (request.rawR2Key)
 			await env.BUCKET.delete(request.rawR2Key).catch((error) => console.error("Assistant email raw delete", error));

@@ -85,7 +85,8 @@ export type CancelQueuedSendResult = { ok: true; draftId: string } | { ok: false
 /**
  * Take back a message still waiting in the outbound queue and turn it into a draft again. A message whose
  * send failed is taken back the same way, to be edited and sent again, and so is one whose delivery has been
- * claimed for longer than `STUCK_SENDING_AFTER_MS` (nothing retries it; its job is marked failed). Only the
+ * claimed for longer than `STUCK_SENDING_AFTER_MS` (nothing retries it; its job is marked failed), or that has no job
+ * after that time (left by a send that broke off before Kite stored both together). Only the
  * author can, and only while they still have send or manage access to the mailbox. The job and the message
  * change in one batch, so a cancelled job can never leave a queued message behind, or the other way round.
  */
@@ -96,7 +97,12 @@ export async function cancelQueuedSend(
 ): Promise<CancelQueuedSendResult> {
 	const db = getDb(env);
 	const [message] = await db
-		.select({ id: messages.id, status: messages.status, mailboxId: messages.mailboxId })
+		.select({
+			id: messages.id,
+			status: messages.status,
+			mailboxId: messages.mailboxId,
+			createdAt: messages.createdAt,
+		})
 		.from(messages)
 		.where(
 			and(
@@ -133,7 +139,7 @@ export async function cancelQueuedSend(
 						lte(outboundJobs.updatedAt, stuckBefore),
 					),
 				);
-		} else if (job?.status !== "queued") {
+		} else if (job ? job.status !== "queued" : message.createdAt > stuckBefore) {
 			return { ok: false, reason: "too_late" };
 		}
 	}

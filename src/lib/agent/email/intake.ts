@@ -11,7 +11,9 @@ import type { InboundQueueMessage } from "@/lib/email/inbound";
 import { MimeLimitError, parseRawMime } from "@/lib/email/parse";
 import { parseRecipientAddress } from "@/lib/email/recipient-address";
 import { findSenderMailbox, isAssistantAddressTaken, isInstallDomain } from "@/lib/email/routing";
+import { SEND_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { newId } from "@/lib/ids";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { analyzeAuthentication } from "@/lib/spam/analyzers/authentication";
 import {
 	hasAssistantLoopHeader,
@@ -107,7 +109,51 @@ async function requestsToday(db: AppDatabase, now: Date, userId?: string): Promi
 	return row?.n ?? 0;
 }
 
-type ParsedMail = Awaited<ReturnType<typeof parseRawMime>>;
+type RequestMail = Pick<
+	Awaited<ReturnType<typeof parseRawMime>>,
+	"fromAddr" | "date" | "messageId" | "inReplyTo" | "subject"
+>;
+
+/**
+ * The request as its header map gives it, for a message that is gone from storage or could not be read for a day: it
+ * passes the same guards, so its sender still gets the answer that it could not be read
+ * (`processAssistantEmailRequest`) instead of silence.
+ */
+function mailFromHeaders(payload: InboundQueueMessage): RequestMail {
+	const header = headerLookup(payload.headers);
+	const subject = header("subject");
+	return {
+		fromAddr: header("from") ?? payload.from,
+		date: new Date(header("date") ?? Number.NaN),
+		messageId: header("message-id"),
+		inReplyTo: header("in-reply-to"),
+		// An encoded word is only readable once it is decoded.
+		subject: subject?.includes("=?") ? null : subject,
+	};
+}
+
+/**
+ * The parsed message, or null for one that is too large or over the MIME limits. Storage that cannot be read throws, for
+ * a later try, until the message has waited `SEND_WAIT_LIMIT_MS`.
+ */
+async function readRequestMail(env: CloudflareEnv, payload: InboundQueueMessage): Promise<RequestMail | null> {
+	let raw: ArrayBuffer;
+	try {
+		const object = await foundOrGone(env, payload.rawR2Key, () => env.BUCKET.get(payload.rawR2Key));
+		if (!object) return mailFromHeaders(payload);
+		raw = await object.arrayBuffer();
+	} catch (error) {
+		if (Date.now() - (payload.waitingSince ?? Date.now()) < SEND_WAIT_LIMIT_MS) throw error;
+		return mailFromHeaders(payload);
+	}
+	if (raw.byteLength > MAX_REQUEST_BYTES) return null;
+	try {
+		return await parseRawMime(raw);
+	} catch (error) {
+		if (error instanceof MimeLimitError) return null;
+		throw error;
+	}
+}
 
 /**
  * Size, MIME parsing, every loop/auto-reply/sender guard of §6, authentication (§5.2) and the replay window
@@ -118,21 +164,11 @@ async function parseAndGuard(
 	env: CloudflareEnv,
 	db: AppDatabase,
 	payload: InboundQueueMessage,
-): Promise<{ parsed: ParsedMail; fromAddress: string } | null> {
+): Promise<{ parsed: RequestMail; fromAddress: string } | null> {
 	if (isEmptyEnvelopeSender(payload.from)) return null;
 
-	const object = await env.BUCKET.get(payload.rawR2Key);
-	if (!object) return null; // Nothing to clean up; the object is already gone.
-	const raw = await object.arrayBuffer();
-	if (raw.byteLength > MAX_REQUEST_BYTES) return null;
-
-	let parsed: ParsedMail;
-	try {
-		parsed = await parseRawMime(raw);
-	} catch (error) {
-		if (error instanceof MimeLimitError) return null;
-		throw error;
-	}
+	const parsed = await readRequestMail(env, payload);
+	if (!parsed) return null;
 
 	const header = headerLookup(payload.headers);
 	if (hasAssistantLoopHeader(payload.from, payload.headers)) return null;
@@ -149,7 +185,8 @@ async function parseAndGuard(
 	const signals = analyzeAuthentication(payload.authenticationResults, fromParsed?.domain ?? "");
 	if (!authPassedFromSignals(signals)) return null;
 
-	if (!isWithinReplayWindow(parsed.date, new Date())) return null;
+	// A request that waited for the storage is as old as it was when it came in, not a replay.
+	if (!isWithinReplayWindow(parsed.date, new Date(payload.waitingSince ?? Date.now()))) return null;
 
 	return { parsed, fromAddress };
 }
@@ -173,6 +210,34 @@ async function findFollowUpParent(
 	return parent?.conversationId && parent.mailboxId
 		? { conversationId: parent.conversationId, mailboxId: parent.mailboxId }
 		: null;
+}
+
+/**
+ * Whether an earlier try of this same queue message already stored the request, whose raw object is therefore in use.
+ * Its own queue message may never have been sent, so it is sent again; a second one does nothing, because the request
+ * is taken once.
+ */
+async function resumeAccepted(
+	env: CloudflareEnv,
+	db: AppDatabase,
+	userId: string,
+	messageId: string,
+	rawR2Key: string,
+): Promise<boolean> {
+	const [row] = await db
+		.select({ id: assistantEmailRequests.id })
+		.from(assistantEmailRequests)
+		.where(
+			and(
+				eq(assistantEmailRequests.userId, userId),
+				eq(assistantEmailRequests.providerMessageId, messageId),
+				eq(assistantEmailRequests.rawR2Key, rawR2Key),
+			),
+		)
+		.limit(1);
+	if (!row) return false;
+	await env.AGENT_QUEUE?.send({ kind: "agent.assistant_email", requestId: row.id });
+	return true;
 }
 
 /** Whether `address` is itself an assistant address of this install (never answered, to avoid a reply loop). */
@@ -242,10 +307,11 @@ export async function acceptAssistantRequest(
 
 	const authorized = await authorizeSender(env, db, fromAddress);
 	if (!authorized) return drop();
-	if (!(await withinLimits(env, db, authorized.userId, authorized.dailyLimit))) return drop();
-
 	const messageId = normalizeMessageId(parsed.messageId);
 	if (!messageId) return drop();
+	// Before the limits, which count the request itself by now.
+	if (await resumeAccepted(env, db, authorized.userId, messageId, payload.rawR2Key)) return;
+	if (!(await withinLimits(env, db, authorized.userId, authorized.dailyLimit))) return drop();
 
 	// A follow-up's quoted earlier answer carries the parent's mailbox and continues its conversation (§8.5); every
 	// other check above still applies to it, same as a fresh request.
@@ -271,7 +337,10 @@ export async function acceptAssistantRequest(
 		})
 		.onConflictDoNothing()
 		.returning({ id: assistantEmailRequests.id });
-	if (inserted.length === 0) return drop(); // Section 7: the same Message-ID was already seen for this user.
+	if (inserted.length === 0) {
+		if (await resumeAccepted(env, db, authorized.userId, messageId, payload.rawR2Key)) return;
+		return drop(); // Section 7: the same Message-ID was already seen for this user.
+	}
 
 	await env.AGENT_QUEUE?.send({ kind: "agent.assistant_email", requestId });
 }

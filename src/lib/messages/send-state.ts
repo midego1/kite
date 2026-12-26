@@ -12,7 +12,7 @@ import { FAILED_SEND_STATUS, PENDING_SEND_STATUS, STUCK_SENDING_AFTER_MS, type S
  */
 export async function loadSendStates(
 	db: AppDatabase,
-	rows: readonly { id: string; status: string; userId: string }[],
+	rows: readonly { id: string; status: string; userId: string; createdAt: Date }[],
 	viewerId: string,
 	now = Date.now(),
 ): Promise<Map<string, SendState>> {
@@ -43,7 +43,7 @@ export async function loadSendStates(
 type OutboundJobRow = { status: string; updatedAt: Date | null; scheduledAt: Date | null; error: string | null };
 
 function describeSendState(
-	row: { status: string; userId: string },
+	row: { status: string; userId: string; createdAt: Date },
 	job: OutboundJobRow | undefined,
 	viewerId: string,
 	now: number,
@@ -51,7 +51,9 @@ function describeSendState(
 	const queued = row.status === PENDING_SEND_STATUS;
 	const own = row.userId === viewerId;
 	const inFlight = queued && job?.status === "sending";
-	const sendingFor = inFlight && job?.updatedAt ? now - job.updatedAt.getTime() : 0;
+	// A queued message without a job is being stored, or was left behind and can only be taken back.
+	const since = inFlight ? job.updatedAt : queued && !job ? row.createdAt : null;
+	const sendingFor = since ? now - since.getTime() : 0;
 	return {
 		status: queued ? PENDING_SEND_STATUS : FAILED_SEND_STATUS,
 		scheduledAt: job?.scheduledAt ? job.scheduledAt.toISOString() : null,

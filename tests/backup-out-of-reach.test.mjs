@@ -389,6 +389,41 @@ test("restoring the database waits out an outage it meets halfway, instead of ro
 	assert.ok(Date.now() - from >= 10 * MINUTE);
 });
 
+test("restoring the database: a backup file the store refuses halfway is not waited for, and everything goes back", async (t) => {
+	const { env, db, failing, backUp, work, queue } = await outageFixture(t);
+	const id = await backUp();
+	db.db.exec("DELETE FROM messages WHERE id = 'msg-11'");
+	await lib.startStoredRestore(env, id, "owner");
+	for (let step = 0; step < 3; step++) await lib.processRestoreMessage(env, queue.shift().body, { chunkMs: 0 });
+	const { source, changed } = (await lib.readRestoreJob(env.BUCKET)).job;
+	assert.equal(changed, true);
+	const from = Date.now();
+	failing.backups = (key) => key === source.key;
+	await work();
+	const { job } = await lib.readRestoreJob(env.BUCKET);
+	assert.deepEqual([job.status, job.needsRecovery], ["rolled_back", false], job.error);
+	assert.match(job.error, /does not hand over this file/);
+	assert.equal(Date.now(), from, "without waiting");
+	assert.equal(db.db.prepare("SELECT id FROM messages WHERE id = 'msg-11'").get(), undefined);
+});
+
+test("restoring mail files: a part of the list, or a copy, that the store refuses costs only its own files", async (t) => {
+	const { env, stores, failing, backUp, row, work } = await outageFixture(t);
+	const id = await backUp();
+	const part = manifestFile(stores, id, "manifest/000001.json").read().objects.length;
+	stores.mail.clear();
+	failing.backups = (key) => key.endsWith("manifest/000001.json") || key.endsWith(`/files/${rawKey(44)}`);
+	assert.equal(await lib.startBackupObjectsRestore(env, id), "started");
+	const from = Date.now();
+	await work();
+	const result = JSON.parse(row(id).objects_restore);
+	assert.deepEqual(
+		[result.restored, result.failed, result.unreachable ?? 0, result.interrupted ?? false],
+		[FILES - part - 1, part + 1, 0, false],
+	);
+	assert.equal(Date.now(), from, "without waiting");
+});
+
 test("restoring the database: an outage that lasts ends the restore, and one before it changed anything at once", async (t) => {
 	const { env, down, backUp, work } = await outageFixture(t);
 	const id = await backUp();

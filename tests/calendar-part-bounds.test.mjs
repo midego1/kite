@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import PostalMime from "postal-mime";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+import { environmentWithoutCoverage } from "./support/child-environment.mjs";
 
 // postal-mime decodes a calendar part whole into a string to store it as UTF-8. Over the limit, the part stays a plain
 // attachment instead. The large cases run in a child process with a 64 MB heap: the two-byte one needed about 112 MB.
@@ -89,10 +90,8 @@ console.log(JSON.stringify(out));
 `,
 );
 
-// Without coverage collection, which every child would inherit and which would have to fit in the same heap.
-const childEnv = Object.fromEntries(
-	Object.entries(process.env).filter(([name]) => name !== "NODE_V8_COVERAGE" && name !== "NODE_TEST_CONTEXT"),
-);
+// Without coverage collection, which would have to fit in the same heap.
+const childEnv = environmentWithoutCoverage();
 
 test("24 MB calendar parts, also two bytes per character, are kept as attachments within a 64 MB heap", () => {
 	const output = execFileSync(process.execPath, ["--max-old-space-size=64", worker], {

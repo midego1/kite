@@ -13,7 +13,8 @@ jobs:
   report:
     name: PR report
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The same steps take from 9 to about 16 minutes, depending on the hosted runner.
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -55,7 +56,8 @@ jobs:
           if npm run quality:duplicates; then status=pass; else status=fail; fi
           printf '{"status":"%s"}\n' "$status" > test-results/quality/duplicates.json
       - name: Coverage summary
-        run: npm run test:coverage || true
+        # The tests bundle the generated migration and changelog files; without them the gate stops and reports nothing.
+        run: npm run bundles && npm run test:coverage || true
       - name: Build the report
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

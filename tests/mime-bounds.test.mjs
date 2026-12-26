@@ -6,6 +6,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+import { environmentWithoutCoverage } from "./support/child-environment.mjs";
 
 // Hostile MIME (Mailflare #214) is parsed in a child process with a 128 MB heap, so a bound that stops working
 // shows up as a crash or a timeout instead of slowing the whole test run.
@@ -257,14 +258,10 @@ await build({
 });
 
 /**
- * The child's environment without coverage collection. A coverage run (`node --experimental-test-coverage`, c8) sets
- * `NODE_V8_COVERAGE`, which every child inherits, so the 128 MB limit would also have to hold the instrumentation's
- * code and counters. Measuring the parser, not the instrumentation, keeps the limit meaningful; the child bundle
- * covers no gated file.
+ * Without coverage collection, whose code and counters the 128 MB limit would also have to hold. Measuring the parser,
+ * not the instrumentation, keeps the limit meaningful; the child bundle covers no gated file.
  */
-const childEnv = Object.fromEntries(
-	Object.entries(process.env).filter(([name]) => name !== "NODE_V8_COVERAGE" && name !== "NODE_TEST_CONTEXT"),
-);
+const childEnv = environmentWithoutCoverage();
 
 test("hostile MIME is refused cheaply and legitimate mail still parses, inside a 128 MB heap", () => {
 	const run = (mode) =>

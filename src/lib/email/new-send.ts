@@ -11,6 +11,8 @@ type NewSend = {
 	messageId: string;
 	jobId: string;
 	userId: string;
+	/** Null for an immediate send, which its caller holds the claim on from the start. */
+	scheduledAt: Date | null;
 	insert: NewMessage["insert"];
 	/** The job's insert, made once every attachment has its `storageId`. */
 	jobRow(): NewMessage["insert"];
@@ -18,16 +20,21 @@ type NewSend = {
 };
 
 /**
- * Removes a send that still waits, and its message only when the job is this send's own (a caller may choose the
- * message id). One batch, so neither stays without the other. False when the job no longer waits: nothing is removed.
+ * Removes a send while its job is in `status` (still waiting, unless the insert of an immediate one is rolled back), and its message only when the job is this send's own (a caller may choose the
+ * message id). One batch, so neither stays without the other. False when the job moved on: nothing is removed.
  */
-async function removeWaitingSend(env: CloudflareEnv, messageId: string, jobId: string): Promise<boolean> {
+async function removeSendIn(
+	status: "queued" | "sending",
+	env: CloudflareEnv,
+	messageId: string,
+	jobId: string,
+): Promise<boolean> {
 	const db = getDb(env);
-	const waiting = and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, "queued"));
-	const own = db.select({ id: outboundJobs.messageId }).from(outboundJobs).where(waiting);
+	const job = and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, status));
+	const own = db.select({ id: outboundJobs.messageId }).from(outboundJobs).where(job);
 	const [, removed] = await db.batch([
 		db.delete(messages).where(and(eq(messages.id, messageId), inArray(messages.id, own))),
-		db.delete(outboundJobs).where(waiting).returning({ id: outboundJobs.id }),
+		db.delete(outboundJobs).where(job).returning({ id: outboundJobs.id }),
 	]);
 	return removed.length > 0;
 }
@@ -37,14 +44,14 @@ async function removeWaitingSend(env: CloudflareEnv, messageId: string, jobId: s
  * sent or taken back. Gives each attachment the id of its stored row.
  */
 export async function storeNewSend(env: CloudflareEnv, send: NewSend): Promise<void> {
-	const { messageId, jobId, userId, insert, jobRow, attachments } = send;
+	const { messageId, jobId, userId, scheduledAt, insert, jobRow, attachments } = send;
 	const message: NewMessage = {
 		insert,
 		also: (files) => {
 			files.forEach((file, index) => (attachments[index].storageId = file?.id));
 			return [jobRow()];
 		},
-		discard: async () => void (await removeWaitingSend(env, messageId, jobId)),
+		discard: async () => void (await removeSendIn(scheduledAt ? "queued" : "sending", env, messageId, jobId)),
 	};
 	const files = attachments.map((attachment) => ({
 		as: {
@@ -73,7 +80,7 @@ export async function dropNewSend(
 	let takenOver = false;
 	await runPostDeliveryStep(`removal of the refused send ${messageId}`, async () => {
 		const attachmentKeys = await messageAttachmentKeys(env, [messageId]);
-		takenOver = !(await removeWaitingSend(env, messageId, jobId));
+		takenOver = !(await removeSendIn("queued", env, messageId, jobId));
 		if (!takenOver) await deleteUnreferencedObjects(env, { attachmentKeys });
 	});
 	return takenOver ? "taken-over" : "dropped";

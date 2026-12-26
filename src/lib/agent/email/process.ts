@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, or } from "drizzle-orm";
+import { and, eq, gt, inArray, lt, ne, notExists, or } from "drizzle-orm";
 import { generateText, stepCountIs } from "ai";
 import { getDb, type AppDatabase } from "@/db";
 import { agentChatMessages, agentConversations, domains, messages, users } from "@/db/schema";
@@ -87,26 +87,33 @@ async function leaseRequest(
 /** The reasons of a request whose message could not be read. */
 const UNREAD_REASONS = ["storage_unreachable", "raw_missing"];
 
-/** Whether a "could not answer" reply already went to this user within the hourly cap (spec §7). */
-async function couldNotAnswerRecently(db: AppDatabase, userId: string, excludingRequestId: string): Promise<boolean> {
-	const since = new Date(Date.now() - COULD_NOT_ANSWER_COOLDOWN_MS);
-	// Several requests that waited for the same outage end together: one reply says so.
-	const answeredWithRefusal = and(
-		eq(assistantEmailRequests.userId, userId),
-		or(eq(assistantEmailRequests.status, "refused"), inArray(assistantEmailRequests.reason, UNREAD_REASONS)),
-	);
-	const [recent] = await db
+/**
+ * Ends the request and takes the user's one "could not answer" reply of the hour (spec §7) in one statement, so
+ * requests that end at the same moment, as after an outage, send one reply between them. False when it was taken.
+ */
+async function endWithReplySlot(
+	db: AppDatabase,
+	request: RequestRow,
+	outcome: { status: "refused" | "failed"; reason: string },
+): Promise<boolean> {
+	const now = new Date();
+	const recentReply = db
 		.select({ id: assistantEmailRequests.id })
 		.from(assistantEmailRequests)
-		.where(answeredWithRefusal)
-		.orderBy(assistantEmailRequests.createdAt)
-		.limit(50);
-	if (!recent) return false;
-	const rows = await db
-		.select({ id: assistantEmailRequests.id, completedAt: assistantEmailRequests.completedAt })
-		.from(assistantEmailRequests)
-		.where(answeredWithRefusal);
-	return rows.some((row) => row.id !== excludingRequestId && row.completedAt && row.completedAt > since);
+		.where(
+			and(
+				eq(assistantEmailRequests.userId, request.userId),
+				ne(assistantEmailRequests.id, request.id),
+				gt(assistantEmailRequests.completedAt, new Date(now.getTime() - COULD_NOT_ANSWER_COOLDOWN_MS)),
+				or(eq(assistantEmailRequests.status, "refused"), inArray(assistantEmailRequests.reason, UNREAD_REASONS)),
+			),
+		);
+	const taken = await db
+		.update(assistantEmailRequests)
+		.set({ ...outcome, rawR2Key: null, completedAt: now })
+		.where(and(eq(assistantEmailRequests.id, request.id), notExists(recentReply)))
+		.returning({ id: assistantEmailRequests.id });
+	return taken.length > 0;
 }
 
 async function finishRequest(
@@ -173,7 +180,7 @@ async function refuse(
 	reason: string,
 	note: string,
 ): Promise<void> {
-	if (await couldNotAnswerRecently(db, request.userId, request.id)) {
+	if (!(await endWithReplySlot(db, request, { status, reason }))) {
 		await finishRequest(db, request.id, { status, reason });
 		return;
 	}

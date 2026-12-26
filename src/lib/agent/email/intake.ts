@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { domains, mailboxes, users } from "@/db/schema";
 import { assistantEmailRequests, assistantSenderAddresses } from "@/db/schema/assistant-email";
@@ -99,11 +99,19 @@ async function defaultContextMailboxId(db: AppDatabase, userId: string): Promise
 	return mailbox?.id ?? null;
 }
 
-async function requestsToday(db: AppDatabase, now: Date, userId?: string): Promise<number> {
-	const where = userId
-		? and(eq(assistantEmailRequests.userId, userId), gte(assistantEmailRequests.createdAt, utcMidnight(now)))
-		: gte(assistantEmailRequests.createdAt, utcMidnight(now));
-	const [row] = await db.select({ n: count() }).from(assistantEmailRequests).where(where);
+/** The requests of the UTC day `at` is in. */
+async function requestsOnDay(db: AppDatabase, at: Date, userId?: string): Promise<number> {
+	const midnight = utcMidnight(at);
+	const [row] = await db
+		.select({ n: count() })
+		.from(assistantEmailRequests)
+		.where(
+			and(
+				userId ? eq(assistantEmailRequests.userId, userId) : undefined,
+				gte(assistantEmailRequests.createdAt, midnight),
+				lt(assistantEmailRequests.createdAt, new Date(midnight.getTime() + 24 * 60 * 60_000)),
+			),
+		);
 	return row?.n ?? 0;
 }
 
@@ -277,12 +285,17 @@ async function authorizeSender(
 	return { userId: user.id, mailboxId: mapped.mailboxId, dailyLimit: aiSettings.assistantEmail.dailyLimit };
 }
 
-/** Burst and daily limits (§7); true means within them. */
-async function withinLimits(env: CloudflareEnv, db: AppDatabase, userId: string, dailyLimit: number): Promise<boolean> {
+/** Burst and daily limits (§7), the latter for the day the request came in; true means within them. */
+async function withinLimits(
+	env: CloudflareEnv,
+	db: AppDatabase,
+	userId: string,
+	dailyLimit: number,
+	cameIn: Date,
+): Promise<boolean> {
 	if (!(await allowAgentRequest(env, `assistant-email:${userId}`))) return false;
-	const now = new Date();
-	if ((await requestsToday(db, now, userId)) >= dailyLimit) return false;
-	return (await requestsToday(db, now)) < INSTALL_DAILY_LIMIT;
+	if ((await requestsOnDay(db, cameIn, userId)) >= dailyLimit) return false;
+	return (await requestsOnDay(db, cameIn)) < INSTALL_DAILY_LIMIT;
 }
 
 /**
@@ -308,9 +321,11 @@ export async function acceptAssistantRequest(
 	if (!authorized) return drop();
 	const messageId = normalizeMessageId(parsed.messageId);
 	if (!messageId) return drop();
+	// A request that waited for the storage keeps the day and the deadline of when it came in.
+	const cameIn = new Date(payload.waitingSince ?? Date.now());
 	// Before the limits, which count the request itself by now.
 	if (await resumeAccepted(env, db, authorized.userId, messageId, payload.rawR2Key)) return;
-	if (!(await withinLimits(env, db, authorized.userId, authorized.dailyLimit))) return drop();
+	if (!(await withinLimits(env, db, authorized.userId, authorized.dailyLimit, cameIn))) return drop();
 
 	// A follow-up's quoted earlier answer carries the parent's mailbox and continues its conversation (§8.5); every
 	// other check above still applies to it, same as a fresh request.
@@ -333,8 +348,7 @@ export async function acceptAssistantRequest(
 			fromAddr: fromAddress,
 			subject: parsed.subject?.slice(0, MAX_SUBJECT_CHARS) ?? null,
 			status: "queued",
-			// A request that waited for the storage keeps the deadline it had when it came in.
-			...(payload.waitingSince === undefined ? {} : { createdAt: new Date(payload.waitingSince) }),
+			createdAt: cameIn,
 		})
 		.onConflictDoNothing()
 		.returning({ id: assistantEmailRequests.id });

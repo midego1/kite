@@ -31,7 +31,7 @@ async function takeBackSend(messageId: string): Promise<string | null> {
 /** A send that broke off, or one so old that Kite cannot say any more what became of it. */
 function stuckText(state: SendState, label: string): string {
 	return state.outcomeUnknown
-		? "Kite no longer knows whether this message was sent. Check with the recipient before sending it again."
+		? t("Kite no longer knows whether this message was sent. Check with the recipient before sending it again.")
 		: `${label}. It may or may not have been delivered. Move it to Drafts to edit it, and check with the recipient before sending it again.`;
 }
 

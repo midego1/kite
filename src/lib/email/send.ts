@@ -206,7 +206,7 @@ export async function sendEmail(
 			}),
 			scheduledAt,
 		});
-	await storeNewSend(env, { messageId, jobId, userId: input.userId, insert, jobRow, attachments });
+	await storeNewSend(env, { messageId, jobId, userId: input.userId, scheduledAt, insert, jobRow, attachments });
 
 	const delivery: PreparedDelivery = {
 		input: { ...input, attachments: undefined },

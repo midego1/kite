@@ -379,3 +379,34 @@ test("a request that could not be measured when it came in is measured before it
 	]);
 	assert.equal(kite.state.sent.length, 0);
 });
+
+test("requests that end at the same moment send one reply between them", async (t) => {
+	const kite = await outageFixture(t);
+	const request = { to: "assistant@example.com", from: "owner@example.com" };
+	for (const id of ["one", "two", "three"]) {
+		await receive(kite, { ...request, id });
+		await kite.consume(kite.waiting.pop());
+	}
+	kite.setOutage("network");
+	t.mock.timers.setTime(Date.now() + DAY + MINUTE);
+	await Promise.all(kite.waiting.splice(0).map(kite.consume));
+	assert.deepEqual(kite.all("SELECT DISTINCT status FROM assistant_email_requests"), [{ status: "failed" }]);
+	assert.equal(kite.state.sent.length, 1);
+});
+
+test("requests that waited past midnight still count for the limit of the day they came in", async (t) => {
+	const kite = await outageFixture(t);
+	kite.database.db.exec("UPDATE user_ai_settings SET assistant_email_daily_limit = 1");
+	const request = { to: "assistant@example.com", from: "owner@example.com" };
+	await receive(kite, { ...request, id: "one" });
+	await receive(kite, { ...request, id: "two" });
+	kite.setOutage("network");
+	await kite.advance(20 * HOUR);
+	kite.setOutage(null);
+	await kite.advance(2 * HOUR);
+	assert.equal(kite.all("SELECT id FROM assistant_email_requests").length, 1);
+	assert.equal(kite.state.sent.length, 1);
+	await receive(kite, { ...request, id: "today" });
+	await kite.advance(MINUTE);
+	assert.equal(kite.state.sent.length, 2, "today's limit is untouched");
+});

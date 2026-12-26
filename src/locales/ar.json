@@ -659,6 +659,7 @@
 	"This message is from the mailing list {list}.": "هذه الرسالة من القائمة البريدية {list}.",
 	"This message is in {language}.": "هذه الرسالة باللغة: {language}.",
 	"This message is long, so not all of it was translated. The rest is unchanged.": "هذه الرسالة طويلة، فلم تُترجم كلها. يبقى الباقي دون تغيير.",
+	"Kite no longer knows whether this message was sent. Check with the recipient before sending it again.": "لم يعد Kite يعرف ما إذا كانت هذه الرسالة قد أُرسلت. تحقّق من المستلِم قبل إرسالها مرة أخرى.",
 	"This message was not sent.": "لم تُرسل هذه الرسالة.",
 	"This message was not sent: {error}": "لم تُرسل هذه الرسالة: {error}",
 	"This sender couldn't be fully verified": "تعذّر التحقق من هذا المُرسِل بالكامل",

@@ -63,6 +63,18 @@ test("a send that could not be stored whole leaves nothing that waits for ever, 
 	});
 });
 
+test("an immediate send that could not be stored leaves nothing, also when only the answer was lost", async (t) => {
+	await atEveryFault(t, async (t, kite, fail) => {
+		const fault = fail();
+		const result = await waitingSend(kite, { scheduledAt: undefined }).catch(() => null);
+		fault.restore();
+		if (!result && kite.state.sent.length === 0)
+			assert.deepEqual(kite.all("SELECT id FROM messages WHERE status = 'queued'"), []);
+		assert.ok(kite.state.sent.length <= 1);
+		return fault.reached();
+	});
+});
+
 test("received mail is delivered once and whole, whichever statement of its delivery fails", async (t) => {
 	await atEveryFault(t, async (t, kite, fail) => {
 		await receive(kite);

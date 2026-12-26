@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { generateText, stepCountIs } from "ai";
 import { getDb, type AppDatabase } from "@/db";
 import { agentChatMessages, agentConversations, domains, messages, users } from "@/db/schema";
@@ -84,20 +84,28 @@ async function leaseRequest(
 	return claimed.length ? { row, raw } : null;
 }
 
+/** The reasons of a request whose message could not be read. */
+const UNREAD_REASONS = ["storage_unreachable", "raw_missing"];
+
 /** Whether a "could not answer" reply already went to this user within the hourly cap (spec §7). */
 async function couldNotAnswerRecently(db: AppDatabase, userId: string, excludingRequestId: string): Promise<boolean> {
 	const since = new Date(Date.now() - COULD_NOT_ANSWER_COOLDOWN_MS);
+	// Several requests that waited for the same outage end together: one reply says so.
+	const answeredWithRefusal = and(
+		eq(assistantEmailRequests.userId, userId),
+		or(eq(assistantEmailRequests.status, "refused"), inArray(assistantEmailRequests.reason, UNREAD_REASONS)),
+	);
 	const [recent] = await db
 		.select({ id: assistantEmailRequests.id })
 		.from(assistantEmailRequests)
-		.where(and(eq(assistantEmailRequests.userId, userId), eq(assistantEmailRequests.status, "refused")))
+		.where(answeredWithRefusal)
 		.orderBy(assistantEmailRequests.createdAt)
 		.limit(50);
 	if (!recent) return false;
 	const rows = await db
 		.select({ id: assistantEmailRequests.id, completedAt: assistantEmailRequests.completedAt })
 		.from(assistantEmailRequests)
-		.where(and(eq(assistantEmailRequests.userId, userId), eq(assistantEmailRequests.status, "refused")));
+		.where(answeredWithRefusal);
 	return rows.some((row) => row.id !== excludingRequestId && row.completedAt && row.completedAt > since);
 }
 

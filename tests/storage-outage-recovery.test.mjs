@@ -132,7 +132,7 @@ test("a very long outage: the sender of a request reads that it could not be ans
 			await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
 			if (accepted) await kite.consume(kite.take(kite.waiting[0]));
 			kite.setOutage("network");
-			await kite.advance(3 * DAY, { cronEvery: 6 * HOUR });
+			await kite.advance(DAY + 2 * HOUR, { cronEvery: 6 * HOUR });
 			const reason = "storage_unreachable";
 			assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [{ status: "failed", reason }]);
 			assert.equal(kite.state.sent.length, 1);
@@ -192,4 +192,65 @@ test("a send that broke off before this version, without a job, can be taken bac
 	await kite.advance(MINUTE + SECOND);
 	assert.equal((await kite.post(app.undoRoute, { messageId: "orphan" })).status, 200);
 	assert.deepEqual(kite.all("SELECT status FROM messages"), [{ status: "draft" }]);
+});
+
+test("storage that is back just after the limit does not send the mail: it is marked failed", async (t) => {
+	const kite = await outageFixture(t);
+	const mail = await waitingSend(kite);
+	const [message] = kite.waiting.splice(0);
+	t.mock.timers.setTime(message.at + DAY + MINUTE);
+	await kite.consume(message);
+	assert.equal(kite.state.sent.length, 0);
+	assert.deepEqual([mail.message(), mail.job().status], ["failed", "failed"]);
+});
+
+test("a send whose queue message is refused leaves nothing, unless Send now was faster", async (t) => {
+	const kite = await outageFixture(t);
+	kite.state.queueDown = (name) => name === "kite-outbound";
+	await assert.rejects(waitingSend(kite), /Queue send failed/);
+	for (const table of ["messages", "outbound_jobs", "message_attachments"])
+		assert.deepEqual(kite.all(`SELECT id FROM ${table}`), [], table);
+	assert.equal(kite.state.objects.size, 0);
+
+	const { send } = kite.raw.OUTBOUND_QUEUE;
+	kite.raw.OUTBOUND_QUEUE.send = async (...args) => {
+		const [{ id }] = kite.all("SELECT id FROM messages");
+		assert.equal((await kite.post(app.sendNowRoute, {}, { messageId: id })).status, 200);
+		return send(...args);
+	};
+	const mail = await waitingSend(kite);
+	assert.equal(mail.message(), "sent");
+	assert.equal(kite.state.sent.length, 1);
+});
+
+test("received mail that cannot be queued again is reported, and giving up waits until it is written down", async (t) => {
+	const kite = await outageFixture(t);
+	const reports = () => kite.all("SELECT id FROM audit_logs WHERE action = 'email.receive_given_up'").length;
+	await receive(kite);
+	const [message] = kite.waiting.splice(0);
+	kite.setOutage("network");
+	kite.state.queueDown = () => true;
+	await kite.consume({ ...message, attempts: 4 });
+	assert.equal(reports(), 1);
+
+	kite.state.queueDown = null;
+	const late = { ...message, attempts: 4, body: { ...message.body, waitingSince: Date.now() - 7 * DAY } };
+	kite.database.db.exec(`CREATE TRIGGER no_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, 'no'); END`);
+	await kite.consume(late);
+	assert.equal(kite.waiting.length, 1, "one more round");
+	kite.database.db.exec("DROP TRIGGER no_audit");
+	await kite.advance(2 * HOUR);
+	assert.equal(reports(), 2);
+	assert.equal(kite.waiting.length, 0);
+});
+
+test("two requests that end with the same outage get one reply", async (t) => {
+	const kite = await outageFixture(t);
+	const request = { to: "assistant@example.com", from: "owner@example.com" };
+	await receive(kite, { ...request, id: "one" });
+	await receive(kite, { ...request, id: "two" });
+	kite.setOutage("network");
+	await kite.advance(DAY + 2 * HOUR, { cronEvery: 6 * HOUR });
+	assert.deepEqual(kite.all("SELECT DISTINCT status FROM assistant_email_requests"), [{ status: "failed" }]);
+	assert.equal(kite.state.sent.length, 1);
 });

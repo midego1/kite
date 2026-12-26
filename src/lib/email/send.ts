@@ -224,8 +224,7 @@ export async function sendEmail(
 		try {
 			await enqueueScheduledDelivery(env, delivery, scheduledAt);
 		} catch (error) {
-			await dropNewSend(env, messageId, jobId);
-			throw error;
+			if ((await dropNewSend(env, messageId, jobId)) === "dropped") throw error;
 		}
 		return { messageId, scheduled: true };
 	}
@@ -373,7 +372,10 @@ async function deliverEmail(
 				and(
 					eq(messages.id, messageId),
 					// Already written when the answer to the first try was lost.
-					or(eq(messages.status, "queued"), eq(messages.providerMessageId, response.messageId)),
+					or(
+						eq(messages.status, "queued"),
+						and(eq(messages.status, "sent"), eq(messages.providerMessageId, response.messageId)),
+					),
 				),
 			)
 			.returning({ id: messages.id });

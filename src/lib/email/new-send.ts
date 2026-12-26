@@ -17,14 +17,19 @@ type NewSend = {
 	attachments: AttachmentContent[];
 };
 
-/** Removes a send's job, and the message only when that job is this send's own (a caller may choose the message id). */
-async function removeSend(env: CloudflareEnv, messageId: string, jobId: string): Promise<void> {
+/**
+ * Removes a send that still waits, and its message only when the job is this send's own (a caller may choose the
+ * message id). One batch, so neither stays without the other. False when the job no longer waits: nothing is removed.
+ */
+async function removeWaitingSend(env: CloudflareEnv, messageId: string, jobId: string): Promise<boolean> {
 	const db = getDb(env);
-	const own = db.select({ id: outboundJobs.messageId }).from(outboundJobs).where(eq(outboundJobs.id, jobId));
-	await db.batch([
+	const waiting = and(eq(outboundJobs.id, jobId), eq(outboundJobs.status, "queued"));
+	const own = db.select({ id: outboundJobs.messageId }).from(outboundJobs).where(waiting);
+	const [, removed] = await db.batch([
 		db.delete(messages).where(and(eq(messages.id, messageId), inArray(messages.id, own))),
-		db.delete(outboundJobs).where(eq(outboundJobs.id, jobId)),
+		db.delete(outboundJobs).where(waiting).returning({ id: outboundJobs.id }),
 	]);
+	return removed.length > 0;
 }
 
 /**
@@ -39,7 +44,7 @@ export async function storeNewSend(env: CloudflareEnv, send: NewSend): Promise<v
 			files.forEach((file, index) => (attachments[index].storageId = file?.id));
 			return [jobRow()];
 		},
-		discard: () => removeSend(env, messageId, jobId),
+		discard: async () => void (await removeWaitingSend(env, messageId, jobId)),
 	};
 	const files = attachments.map((attachment) => ({
 		as: {
@@ -55,14 +60,21 @@ export async function storeNewSend(env: CloudflareEnv, send: NewSend): Promise<v
 }
 
 /**
- * Removes a stored send whose queue message could not be sent: its caller is told that it failed, so nothing may stay
- * that could still go out. When that fails too, the job goes nowhere without its queue message; it can be cancelled,
- * and is marked failed after a day.
+ * Removes a stored send whose queue message could not be sent, so nothing stays that could still go out after its
+ * caller was told that it failed. Answers `taken-over` when somebody was faster (Send now, undo): then the send is
+ * theirs, nothing is removed, and it did not fail. When the removal fails, the job goes nowhere without its queue
+ * message; it can be cancelled, and is marked failed after a day.
  */
-export async function dropNewSend(env: CloudflareEnv, messageId: string, jobId: string): Promise<void> {
+export async function dropNewSend(
+	env: CloudflareEnv,
+	messageId: string,
+	jobId: string,
+): Promise<"dropped" | "taken-over"> {
+	let takenOver = false;
 	await runPostDeliveryStep(`removal of the refused send ${messageId}`, async () => {
 		const attachmentKeys = await messageAttachmentKeys(env, [messageId]);
-		await removeSend(env, messageId, jobId);
-		await deleteUnreferencedObjects(env, { attachmentKeys });
+		takenOver = !(await removeWaitingSend(env, messageId, jobId));
+		if (!takenOver) await deleteUnreferencedObjects(env, { attachmentKeys });
 	});
+	return takenOver ? "taken-over" : "dropped";
 }

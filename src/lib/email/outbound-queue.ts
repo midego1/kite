@@ -42,6 +42,8 @@ export async function runOutboundQueueMessage(
 	{ final }: { final: boolean },
 ): Promise<void> {
 	try {
+		// Late already (a server that was off, or storage back just after the limit): it fails here too, never goes out.
+		if (await failOverdueSends(env, new Date(), message.jobId)) return;
 		await processOutboundQueue(env, message);
 	} catch (error) {
 		if (!final || !(await mayStillWait(env, message.jobId))) throw error;
@@ -52,12 +54,13 @@ export async function runOutboundQueueMessage(
 }
 
 /**
- * Marks mail still waiting `SEND_WAIT_LIMIT_MS` past its time as failed, from the five-minute cron, so its author reads
- * that it did not go out and can take it back to Drafts. It never sends: a job whose queue message was lost long ago,
- * or that a caller was told had failed, must not go out unexpectedly. Only a job nobody claimed changes, together with
- * its message, so a delivery that claims it at the same moment wins or finds it settled.
+ * Marks mail still waiting `SEND_WAIT_LIMIT_MS` past its time as failed, from the five-minute cron (or `jobId`
+ * alone, when its queue message comes), so its author reads that it did not go out and can take it back to Drafts. It
+ * never sends: a job whose queue message was lost long ago, or that a caller was told had failed, must not go out
+ * unexpectedly. Only a job nobody claimed changes, together with its message, so a delivery that claims it at the same
+ * moment wins or finds it settled.
  */
-export async function failOverdueSends(env: CloudflareEnv, now = new Date()): Promise<number> {
+export async function failOverdueSends(env: CloudflareEnv, now = new Date(), jobId?: string): Promise<number> {
 	const db = getDb(env);
 	const dueBefore = Math.floor((now.getTime() - SEND_WAIT_LIMIT_MS) / 1000);
 	const overdue = await db
@@ -71,6 +74,7 @@ export async function failOverdueSends(env: CloudflareEnv, now = new Date()): Pr
 		.where(
 			and(
 				eq(outboundJobs.status, "queued"),
+				jobId ? eq(outboundJobs.id, jobId) : undefined,
 				sql`coalesce(${outboundJobs.scheduledAt}, ${outboundJobs.createdAt}) <= ${dueBefore}`,
 			),
 		)

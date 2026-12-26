@@ -6,12 +6,17 @@ import { createAuditLog } from "@/lib/mailboxes/audit";
 
 const log = createLogger("inbound");
 
-async function recordGivenUp(env: CloudflareEnv, payload: InboundQueueMessage, error: unknown): Promise<void> {
+/** Whether an administrator will be told; the alert counts the audit rows. */
+async function recordGivenUp(env: CloudflareEnv, payload: InboundQueueMessage, error: unknown): Promise<boolean> {
 	log.error("inbound.given_up", { rawR2Key: payload.rawR2Key, error });
-	await createAuditLog(env, {
-		action: RECEIVE_GIVEN_UP_ACTION,
-		metadata: { to: payload.to, rawR2Key: payload.rawR2Key },
-	}).catch((failure: unknown) => log.error("inbound.given_up_unrecorded", { error: failure }));
+	try {
+		const metadata = { to: payload.to, rawR2Key: payload.rawR2Key };
+		await createAuditLog(env, { action: RECEIVE_GIVEN_UP_ACTION, metadata });
+		return true;
+	} catch (failure) {
+		log.error("inbound.given_up_unrecorded", { error: failure });
+		return false;
+	}
 }
 
 /**
@@ -36,17 +41,20 @@ export async function runInboundQueueMessage(
 			waiting: final && firstRound,
 		});
 	} catch (error) {
-		if (outOfTime) {
-			if (final) await recordGivenUp(env, payload, error);
-			throw error;
-		}
+		// Given up only once that is written down; otherwise one more round follows.
+		if (outOfTime && (!final || (await recordGivenUp(env, payload, error)))) throw error;
 		if (firstRound && !final) throw error;
 		const delaySeconds = nextRoundDelaySeconds(waited);
-		// When this fails too, the error goes to the queue, which tries this delivery again while it still may.
-		await env.INBOUND_QUEUE.send(
-			{ ...payload, waitingSince: payload.waitingSince ?? Date.now() },
-			{ contentType: "json", delaySeconds },
-		);
+		try {
+			await env.INBOUND_QUEUE.send(
+				{ ...payload, waitingSince: payload.waitingSince ?? Date.now() },
+				{ contentType: "json", delaySeconds },
+			);
+		} catch (refused) {
+			// The queue tries this delivery again while it still may; after that nobody would hear of the message.
+			if (final && !outOfTime) await recordGivenUp(env, payload, refused);
+			throw refused;
+		}
 		log.warn("inbound.waiting", { rawR2Key: payload.rawR2Key, delaySeconds, error });
 	}
 }

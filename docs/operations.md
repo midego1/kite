@@ -140,7 +140,7 @@ A cron trigger (`*/5 * * * *`) runs the alert check in the Worker; Node/Docker r
 | ------------------- | ------------------------------------------------------------------- |
 | Failed sends        | 5 or more outbound jobs failed in the last 60 minutes               |
 | Stuck outbound jobs | any job has been queued for over 30 minutes or sending for over 15 |
-| Received mail Kite gave up on | any received message could not be delivered after six days of trying ([below](#when-the-file-storage-cannot-be-reached)) |
+| Received mail Kite gave up on | any received message could not be delivered after six days of trying, or could not be queued again ([below](#when-the-file-storage-cannot-be-reached)) |
 | Exhausted webhooks  | any webhook delivery ran out of retries in the last 60 minutes      |
 | Failed backups      | any backup failed in the last 60 minutes                            |
 | Email relay header signature | the email relay sent a request without a header signature, or with a wrong one, in the last 60 minutes: its mail arrives, but sender authentication counts as unknown until the relay is updated (or `INBOUND_WEBHOOK_SECRET` matches) |
@@ -369,7 +369,7 @@ The handler deletes the raw object it wrote when the queue send fails, so a retr
 
 Work that waits for the Mail store goes on by itself, once, when the store is back. The queue tries a message four times within about half a minute; the last of those tries queues it again for later (`src/lib/email/queue-wait-utils.ts`: after five minutes, then a quarter of the time it has waited, at most an hour). It goes by any error, not only the storage's.
 
-- **Received mail** is tried for six days (`runInboundQueueMessage`, log `inbound.waiting`), a day less than the raw message is kept. Then Kite stops, logs `inbound.given_up`, writes the audit row `email.receive_given_up` with the raw object's key and raises the alert "Received messages Kite could not deliver after six days of trying"; the raw object can be recovered until the daily sweep removes it. The sender is not told, because their server handed the message over. New mail during an outage that cannot be stored at all is refused as temporary, as above.
+- **Received mail** is tried for six days (`runInboundQueueMessage`, log `inbound.waiting`), a day less than the raw message is kept. Then Kite stops, logs `inbound.given_up`, writes the audit row `email.receive_given_up` with the raw object's key and raises the alert "Received messages Kite could not deliver and stopped trying"; the raw object can be recovered until the daily sweep removes it. The sender is not told, because their server handed the message over. New mail during an outage that cannot be stored at all is refused as temporary, as above.
 
   | Way in | Before | Now |
   | --- | --- | --- |

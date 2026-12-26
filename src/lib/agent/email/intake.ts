@@ -334,6 +334,8 @@ export async function acceptAssistantRequest(
 			fromAddr: fromAddress,
 			subject: parsed.subject?.slice(0, MAX_SUBJECT_CHARS) ?? null,
 			status: "queued",
+			// A request that waited for the storage keeps the deadline it had when it came in.
+			...(payload.waitingSince === undefined ? {} : { createdAt: new Date(payload.waitingSince) }),
 		})
 		.onConflictDoNothing()
 		.returning({ id: assistantEmailRequests.id });

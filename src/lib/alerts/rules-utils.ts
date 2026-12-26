@@ -21,7 +21,7 @@ export const RULE_LABELS: Record<AlertRuleId, { name: string; path: string }> = 
 	backup_failed: { name: "Failed backups", path: "/backups" },
 	outbound_failed: { name: "Failed outbound sends in the last hour", path: "/admin" },
 	outbound_stuck: { name: "Outbound messages stuck in the queue", path: "/admin" },
-	inbound_given_up: { name: "Received messages Kite could not deliver after six days of trying", path: "/admin" },
+	inbound_given_up: { name: "Received messages Kite could not deliver and stopped trying", path: "/admin" },
 	webhook_exhausted: { name: "Webhook deliveries that ran out of retries", path: "/webhooks" },
 	relay_signature: {
 		name: "Email relay requests without a valid header signature (update the relay)",

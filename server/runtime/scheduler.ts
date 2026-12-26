@@ -5,6 +5,7 @@ import { runRestoreMaintenance } from "@/lib/backups/restore-job";
 import { failStaleBackups } from "@/lib/backups/service";
 import { runAgentMaintenance } from "@/lib/agent/maintenance";
 import { runTrashRetention } from "@/lib/email/trash-retention";
+import { resumeLeftBehindRequests } from "@/lib/agent/email/process";
 import { failOverdueSends } from "@/lib/email/outbound-queue";
 import { sweepOrphanedRawMail } from "@/lib/email/raw-sweeper";
 import {
@@ -55,6 +56,7 @@ export function startScheduler(env: CloudflareEnv) {
 				.catch((error) => logger.error("alerts.evaluation_failed", { error }));
 			// Mail that still waits a day after its time, matching worker.ts.
 			failOverdueSends(env, now).catch((error) => logger.error("outbound.overdue_check_failed", { error }));
+			resumeLeftBehindRequests(env, now).catch((error) => logger.error("assistant_email.resume_failed", { error }));
 			runModuleCronTasks(env, "*/5 * * * *", now).catch((error) => logger.error("modules.cron_failed", { error }));
 			runStorageMigrationMaintenance(env, now).catch((error) =>
 				logger.error("storage.migration_maintenance_failed", { error }),

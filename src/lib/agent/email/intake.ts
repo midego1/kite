@@ -113,7 +113,7 @@ type RequestMail = Pick<
 >;
 
 /**
- * The request as its header map gives it, for a message that is gone from storage or could not be read for a day: it
+ * The request as its header map gives it, for a message that could not be read for a day: it
  * passes the same guards, so its sender still gets the answer that it could not be read
  * (`processAssistantEmailRequest`) instead of silence.
  */
@@ -131,14 +131,15 @@ function mailFromHeaders(payload: InboundQueueMessage): RequestMail {
 }
 
 /**
- * The parsed message, or null for one that is too large or over the MIME limits. Storage that cannot be read throws, for
+ * The parsed message, or null for one that is too large, over the MIME limits, or gone: a second delivery of a request
+ * that was dropped finds its object deleted, and stays as silent as the first. Storage that cannot be read throws, for
  * a later try, until the message has waited `SEND_WAIT_LIMIT_MS`.
  */
 async function readRequestMail(env: CloudflareEnv, payload: InboundQueueMessage): Promise<RequestMail | null> {
 	let raw: ArrayBuffer;
 	try {
 		const object = await foundOrGone(env, payload.rawR2Key, () => env.BUCKET.get(payload.rawR2Key));
-		if (!object) return mailFromHeaders(payload);
+		if (!object) return null;
 		raw = await object.arrayBuffer();
 	} catch (error) {
 		if (Date.now() - (payload.waitingSince ?? Date.now()) < SEND_WAIT_LIMIT_MS) throw error;

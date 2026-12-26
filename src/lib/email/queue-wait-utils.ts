@@ -24,3 +24,6 @@ const LONGEST_WAIT_SECONDS = 60 * 60;
 export function nextRoundDelaySeconds(waitedMs: number): number {
 	return Math.min(LONGEST_WAIT_SECONDS, Math.max(SHORTEST_WAIT_SECONDS, Math.ceil(waitedMs / 4000)));
 }
+
+/** The longest a queue holds a message; a later send is queued again when it comes. */
+export const MAX_QUEUE_DELAY_SECONDS = 24 * 60 * 60;

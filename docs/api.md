@@ -271,7 +271,7 @@ stores Kite can still use is then not known to be gone. `POST /api/send` and a f
 store itself is skipped) and change nothing. A waiting message stays `queued` and goes out by
 itself once the storage is back: after four quick tries Kite tries again every five minutes, and less often the longer
 it lasts, up to once an hour. Its author can still take it back to Drafts meanwhile. After 24 hours it becomes `failed`
-with the reason and the `message.failed` webhook, and is not sent later: its author moves it to Drafts and sends it
+with a text that says so and the `message.failed` webhook, and is not sent later: its author moves it to Drafts and sends it
 again. A store the administrator removed counts as gone, so its files are lost.
 
 ### Bounced addresses

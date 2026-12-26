@@ -77,7 +77,7 @@ test("a very long outage: a waiting mail fails with a clear text, and goes back 
 	assert.equal(mail.job().status, "failed");
 	const [row] = kite.all("SELECT id, status, user_id AS userId FROM messages");
 	const states = await app.loadSendStates(app.getDb(kite.env), [{ ...row, createdAt: new Date() }], "owner");
-	assert.match(states.get(mail.messageId).error, /within 24 hours.*did not go out/);
+	assert.match(states.get(mail.messageId).error, /within 24 hours.*Check whether it arrived/);
 
 	// Nothing goes out later without its author, and the edited copy goes out once.
 	kite.setOutage(null);
@@ -143,19 +143,16 @@ test("a very long outage: the sender of a request reads that it could not be ans
 });
 
 test("a request whose message is really gone ends, and its sender is told", async (t) => {
-	for (const accepted of [false, true]) {
-		await t.test(accepted ? "after it was accepted" : "before it was accepted", async (t) => {
-			const kite = await outageFixture(t);
-			await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
-			if (accepted) await kite.consume(kite.take(kite.waiting[0]));
-			kite.state.objects.clear();
-			await kite.advance(MINUTE);
-			const reason = "raw_missing";
-			assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [{ status: "failed", reason }]);
-			assert.equal(kite.state.sent.length, 1);
-			assert.match(kite.state.sent[0].text, /no longer stored/);
-		});
-	}
+	const kite = await outageFixture(t);
+	await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
+	await kite.consume(kite.take(kite.waiting[0]));
+	kite.state.objects.clear();
+	await kite.advance(MINUTE);
+	assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [
+		{ status: "failed", reason: "raw_missing" },
+	]);
+	assert.equal(kite.state.sent.length, 1);
+	assert.match(kite.state.sent[0].text, /no longer stored/);
 });
 
 test("a request whose queue message could not be sent is picked up by the next try, also at the daily limit", async (t) => {
@@ -192,6 +189,121 @@ test("a send that broke off before this version, without a job, can be taken bac
 	await kite.advance(MINUTE + SECOND);
 	assert.equal((await kite.post(app.undoRoute, { messageId: "orphan" })).status, 200);
 	assert.deepEqual(kite.all("SELECT status FROM messages"), [{ status: "draft" }]);
+});
+
+test("a mail that went out but stayed queued is never offered as unsent once its job is cleaned up", async (t) => {
+	const kite = await outageFixture(t);
+	const mail = await waitingSend(kite);
+	await kite.advance(2 * MINUTE);
+	assert.equal(kite.state.sent.length, 1);
+	// What a failed write of the sent state left behind before it was tried twice.
+	kite.database.db.exec("UPDATE messages SET status = 'queued'");
+	const undo = () => kite.post(app.undoRoute, { messageId: mail.messageId });
+	assert.deepEqual([(await undo()).status, (await undo()).body.error], [409, "The message has already been sent"]);
+
+	const state = async () => {
+		const [row] = kite.all("SELECT id, status, user_id AS userId, created_at AS at FROM messages");
+		const rows = [{ ...row, createdAt: new Date(row.at * 1000) }];
+		return (await app.loadSendStates(app.getDb(kite.env), rows, "owner")).get(row.id);
+	};
+	// Whatever the hour of the cleanup, no moment comes at which a missing job reads as "never sent".
+	for (let day = 1; day <= 33; day++) {
+		t.mock.timers.setTime(Date.now() + DAY);
+		globalThis.__testCookies = { ep_session: { value: await app.createSession(kite.env, "owner") } };
+		await app.runDatabasePruning(kite.env, new Date());
+		const answer = await undo();
+		assert.equal(answer.status, 409, `day ${day}`);
+		if (mail.job()) continue;
+		assert.match(answer.body.error, /no longer knows whether/);
+		assert.equal((await state()).outcomeUnknown, true);
+	}
+	assert.equal(mail.job(), undefined, "the cleanup removed the job");
+	assert.equal(mail.message(), "queued");
+});
+
+test("a mail left without a job can be taken back only while a finished job would still be there", async (t) => {
+	const kite = await outageFixture(t);
+	const orphan = (id, age) =>
+		kite.database.db
+			.prepare(
+				`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, status, read, created_at)
+				 VALUES (?, 'owner', 'mbx', 'outbound', 'owner@example.com', 'to@example.net', 'queued', 1, ?)`,
+			)
+			.run(id, Math.floor((Date.now() - age) / 1000));
+	orphan("young", 28 * DAY);
+	orphan("old", 29 * DAY + MINUTE);
+	assert.equal((await kite.post(app.undoRoute, { messageId: "young" })).status, 200);
+	assert.equal((await kite.post(app.undoRoute, { messageId: "old" })).status, 409);
+});
+
+test("a late mail whose message already went out is not reported as failed", async (t) => {
+	const kite = await outageFixture(t);
+	const mail = await waitingSend(kite);
+	kite.waiting.splice(0);
+	kite.database.db.exec(`
+		INSERT INTO webhooks (id, user_id, url, secret, events, enabled, created_at)
+			VALUES ('hook', 'owner', 'https://hooks.example.net/kite', 'invented', '["message.failed"]', 1, 1);
+		UPDATE messages SET status = 'sent';
+	`);
+	await kite.advance(DAY + HOUR);
+	assert.deepEqual([mail.message(), mail.job().status], ["sent", "failed"]);
+	assert.deepEqual(kite.all("SELECT id FROM webhook_deliveries"), []);
+});
+
+test("a waiting mail the queue refuses to take again fails at once", async (t) => {
+	const kite = await outageFixture(t);
+	const mail = await waitingSend(kite);
+	const [message] = kite.waiting.splice(0);
+	kite.setOutage("network");
+	kite.state.queueDown = () => true;
+	t.mock.timers.setTime(message.at);
+	await kite.consume({ ...message, attempts: 4 });
+	assert.deepEqual([mail.message(), mail.job().status], ["failed", "failed"]);
+	assert.match(mail.job().error, /could not plan another try/);
+});
+
+test("a request the agent queue refuses to take again is still answered, by the cron", async (t) => {
+	const kite = await outageFixture(t);
+	await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
+	await kite.consume(kite.waiting.shift());
+	kite.setOutage("network");
+	kite.state.queueDown = (name) => name === "kite-agent";
+	await kite.consume({ ...kite.waiting.shift(), attempts: 4 });
+	assert.equal(kite.waiting.length, 0);
+	kite.state.queueDown = null;
+	await kite.advance(DAY + 2 * HOUR, { cronEvery: 30 * MINUTE });
+	assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [
+		{ status: "failed", reason: "storage_unreachable" },
+	]);
+	assert.equal(kite.state.sent.length, 1);
+	assert.equal(kite.waiting.length, 0);
+});
+
+test("a second delivery of a request that was dropped as too large stays silent", async (t) => {
+	const kite = await outageFixture(t);
+	await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
+	const [message] = kite.waiting.splice(0);
+	const [stored] = kite.state.objects.values();
+	stored.bytes = new Uint8Array(1024 * 1024 + 1).fill(10);
+	await kite.consume(message);
+	assert.equal(kite.state.objects.size, 0);
+	await kite.consume(message);
+	await kite.advance(HOUR);
+	assert.deepEqual(kite.all("SELECT id FROM assistant_email_requests"), []);
+	assert.equal(kite.state.sent.length, 0);
+});
+
+test("a mail that waited for a rule that now only forwards is reported to an administrator", async (t) => {
+	const kite = await outageFixture(t);
+	kite.database.db.exec(`
+		INSERT INTO routing_rules (id, user_id, domain_id, scope, pattern, match_field, match_operator, action, forward_to, keep_copy, priority, created_at)
+			VALUES ('fwd', 'owner', 'domain-1', 'domain', 'bare@example.com', 'recipient', 'exact', 'forward', 'elsewhere@partner.test', 0, 5, 1);
+	`);
+	await receive(kite);
+	const [message] = kite.waiting.splice(0);
+	await kite.consume({ ...message, body: { ...message.body, to: "bare@example.com", waitingSince: Date.now() } });
+	assert.equal(kite.all("SELECT id FROM audit_logs WHERE action = 'email.receive_given_up'").length, 1);
+	assert.equal(kite.state.objects.size, 1);
 });
 
 test("storage that is back just after the limit does not send the mail: it is marked failed", async (t) => {

@@ -7,6 +7,7 @@ import vinextHandler from "vinext/server/fetch-handler";
 import { newInboundRawKey, storeRawToR2, type InboundQueueMessage } from "./src/lib/email/inbound";
 import { enqueueOrDiscard } from "./src/lib/email/inbound-enqueue";
 import { runInboundQueueMessage } from "./src/lib/email/inbound-queue";
+import { resumeLeftBehindRequests } from "./src/lib/agent/email/process";
 import { failOverdueSends, runOutboundQueueMessage } from "./src/lib/email/outbound-queue";
 import {
 	INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON,
@@ -360,6 +361,9 @@ export default {
 			// Mail that still waits a day after its time is marked failed, so its author learns that it did not go out.
 			ctx.waitUntil(
 				failOverdueSends(env, now).catch((error) => logger.error("outbound.overdue_check_failed", { error })),
+			);
+			ctx.waitUntil(
+				resumeLeftBehindRequests(env, now).catch((error) => logger.error("assistant_email.resume_failed", { error })),
 			);
 			// One audit row per MCP tool call: pruned in bounded batches every five minutes so heavy use cannot outgrow it.
 			ctx.waitUntil(

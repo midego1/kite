@@ -1,7 +1,8 @@
 import { and, eq, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages, outboundJobs } from "@/db/schema";
-import { isJobClaimed, releaseJobClaim } from "@/lib/email/job-claim";
+import { giveBackJobClaim, isJobClaimed } from "@/lib/email/job-claim";
+import { MAX_QUEUE_DELAY_SECONDS } from "@/lib/email/queue-wait-utils";
 import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
 import { dispatchWebhooks } from "@/lib/email/webhooks";
@@ -73,7 +74,6 @@ export type SendEmailInput = {
 type OutboundJobPayload = SendEmailInput & { externalAccountId?: string | null };
 
 const MAX_RECIPIENTS = 50;
-const MAX_QUEUE_DELAY_SECONDS = 24 * 60 * 60;
 
 export type PreparedDelivery = {
 	input: SendEmailInput;
@@ -92,6 +92,8 @@ export type PreparedDelivery = {
 	attempt: number;
 	/** Read back from a queued job (scheduled, held for Undo, or retried): the list is checked again before delivery. */
 	queued?: true;
+	/** Its time, when Send now took it ahead of its queue message (`giveBackJobClaim`). */
+	requeueFor?: Date;
 };
 
 function toRecipientList(value: string | string[] | undefined): string[] {
@@ -343,7 +345,7 @@ async function deliverEmail(
 		record("failed");
 		const error = err instanceof Error ? err.message : "Send failed";
 		// Only thrown before the provider is reached: a send that waited goes on waiting for the storage.
-		if (delivery.queued && err instanceof StorageOutOfReachError && (await releaseJobClaim(db, jobId))) throw err;
+		if (delivery.queued && err instanceof StorageOutOfReachError && (await giveBackJobClaim(env, delivery))) throw err;
 		// Only a 4xx from a connected account's server is tried again; anything that may have been delivered never is.
 		if (await requeueAfterRefusal(env, delivery, err)) return "retrying";
 		await markSendFailed(env, delivery, error);

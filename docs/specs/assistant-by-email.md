@@ -198,7 +198,7 @@ The attacker can send any mail to the assistant address, may control or have phi
 
 `agent_conversations` is not altered (its whole-row reads would break before the migration); the panel knows a conversation came by email by joining `assistant_email_requests.conversation_id`.
 
-**Storage out of reach:** the raw is read before the request is taken, so an outage leaves the row `queued` and the raw in place, and the queue message is sent again until the request is 24 hours old; then it fails with `storage_unreachable` and one reply. A raw that is really gone fails with `raw_missing` and one reply.
+**Storage out of reach:** the raw is read before the request is taken, so an outage leaves the row `queued` and the raw in place, and the queue message is sent again until the request is 24 hours old; then it fails with `storage_unreachable` and one reply. A raw that is gone once the request was accepted fails with `raw_missing` and one reply; one that is gone at intake is dropped silently, because a dropped request deletes its raw and may be delivered twice.
 
 **Retention:** the raw request object is deleted after processing (and by `pruning.ts` after 7 days if a job never finished); request rows are deleted after 30 days, like conversations.
 

@@ -3,6 +3,8 @@ import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { acceptAssistantRequest } from "@/lib/agent/email/intake";
+import { createAuditLog } from "@/lib/mailboxes/audit";
+import { RECEIVE_GIVEN_UP_ACTION } from "@/lib/email/inbound-queue-utils";
 import { resolveInboundAddress } from "@/lib/email/routing";
 import { getMessageContactNames } from "@/lib/contacts/service";
 import { findSpoofedSenderContact } from "@/lib/contacts/spoofed-sender";
@@ -115,6 +117,9 @@ export async function processInboundMessage(
 			console.error(
 				`Forward ${payload.to} -> ${decision.forwardTo} failed and the rule has no mailbox; raw kept at ${payload.rawR2Key}`,
 			);
+			// Nothing forwards it any more: an administrator is told while the raw object is kept.
+			const metadata = { to: payload.to, rawR2Key: payload.rawR2Key };
+			await createAuditLog(env, { action: RECEIVE_GIVEN_UP_ACTION, metadata });
 			return;
 		}
 		console.error(`Forward ${payload.to} -> ${decision.forwardTo} failed; delivering to the rule's mailbox`);

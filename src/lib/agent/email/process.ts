@@ -1,4 +1,4 @@
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, lt, or } from "drizzle-orm";
 import { generateText, stepCountIs } from "ai";
 import { getDb, type AppDatabase } from "@/db";
 import { agentChatMessages, agentConversations, domains, messages, users } from "@/db/schema";
@@ -544,6 +544,23 @@ export async function processAssistantEmailRequest(
 		if (request.rawR2Key)
 			await env.BUCKET.delete(request.rawR2Key).catch((error) => console.error("Assistant email raw delete", error));
 	}
+}
+
+/** An hour past the day a request waits, when one with a queue message of its own has ended. */
+const LEFT_BEHIND_AFTER_MS = SEND_WAIT_LIMIT_MS + 60 * 60_000;
+
+/**
+ * Queues the requests again whose queue message was lost (the queue refused it), from the five-minute cron, so they
+ * end with an answer or a reply that they could not be read. Another message for the same request does nothing.
+ */
+export async function resumeLeftBehindRequests(env: CloudflareEnv, now = new Date()): Promise<void> {
+	const before = new Date(now.getTime() - LEFT_BEHIND_AFTER_MS);
+	const leftBehind = await getDb(env)
+		.select({ id: assistantEmailRequests.id })
+		.from(assistantEmailRequests)
+		.where(and(eq(assistantEmailRequests.status, "queued"), lt(assistantEmailRequests.createdAt, before)))
+		.limit(20);
+	for (const { id } of leftBehind) await env.AGENT_QUEUE?.send({ kind: "agent.assistant_email", requestId: id });
 }
 
 /** Whether a queue body is an `agent.assistant_email` message, so `processAgentQueueMessage` can dispatch it. */

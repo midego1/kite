@@ -29,6 +29,7 @@ await build({
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
+			export { runDatabasePruning } from "./src/lib/maintenance/pruning.ts";
 			export { POST as undoRoute } from "./src/app/api/send/undo/route.ts";
 			export { POST as sendRoute } from "./src/app/api/send/route.ts";
 			export { POST as sendNowRoute } from "./src/app/api/messages/[messageId]/send-now/route.ts";

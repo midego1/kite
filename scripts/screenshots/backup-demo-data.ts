@@ -1,4 +1,4 @@
-import { insertFullBackups } from "../../e2e/support/backups";
+import { insertFullBackups, removeBackupRows } from "../../e2e/support/backups";
 import { STORAGE_STATE } from "../../e2e/support/constants";
 import { apiContext } from "../../e2e/support/helpers";
 
@@ -13,6 +13,8 @@ export async function seedBackupDemo(): Promise<void> {
 	});
 	await api.dispose();
 	const all = { count: 1840, bytes: 214 * MB };
+	// A capture that is tried again would insert the same ids twice.
+	removeBackupRows(["bak_demo_0", "bak_demo_1", "bak_demo_3", "bak_demo_20"]);
 	insertFullBackups([
 		{
 			id: "bak_demo_0",

@@ -143,8 +143,8 @@ test("a restore warns before it starts and names what it knows", () => {
 	const short = backup({ completeness: "incomplete", objectsFailed: 7, objectsUnreachable: 7, objectsMissing: 1 });
 	const files = {
 		copy: [
-			...Array.from({ length: 6 }, (_, index) => ({ key: `k${index}`, why: "unreachable", name: `Email "${index}"` })),
-			{ key: "g", why: "gone", name: "plan.pdf" },
+			...Array.from({ length: 6 }, (_, index) => ({ id: `${index}`, why: "unreachable", name: `Email "${index}"` })),
+			{ id: "6", why: "gone", name: "plan.pdf" },
 		],
 		restore: [],
 	};
@@ -159,6 +159,8 @@ test("a restore warns before it starts and names what it knows", () => {
 		lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 2 }), null),
 		/^This backup may be incomplete: 2 mail files were not found/,
 	);
+	const doubt = { copy: [{ id: "0", why: "unknown", name: "plan.pdf" }], restore: [] };
+	assert.match(lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 1 }), doubt), /\n• plan\.pdf$/);
 	assert.match(lib.restoreWarning(backup({ objectsStatus: "failed" }), null), /stopped before it finished/);
 });
 
@@ -257,5 +259,9 @@ test("the overview warns about an incomplete last backup, and a failed one comes
 	assert.equal(
 		lib.incompleteBackupText({ notCopied: 1, unreachable: 0, copyFailed: false }),
 		"1 mail file is not in it.",
+	);
+	assert.equal(
+		lib.incompleteBackupText({ notCopied: 3, unreachable: 1, copyFailed: false }),
+		"3 mail files are not in it, 1 of them because the file storage could not be reached.",
 	);
 });

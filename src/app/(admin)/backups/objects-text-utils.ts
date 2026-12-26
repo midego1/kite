@@ -1,4 +1,5 @@
 import type { BackupMissingFiles, NamedMissingFile } from "@/lib/backups/objects-types";
+import { wasNotFound } from "@/lib/backups/objects-utils";
 import type { BackupItem } from "./types";
 import { formatBackupSize, getStatusClass, parseObjectsRestore } from "./utils";
 
@@ -130,8 +131,8 @@ export function restoreWarning(backup: BackupItem, files: BackupMissingFiles | n
 	const failed = backup.objectsFailed ?? 0;
 	const missing = backup.objectsMissing ?? 0;
 	const named = files?.copy ?? [];
-	const notCopied = named.filter((file) => file.why !== "gone");
-	const gone = named.filter((file) => file.why === "gone");
+	const notCopied = named.filter((file) => !wasNotFound(file));
+	const notFound = named.filter(wasNotFound);
 	const parts: string[] = [];
 	if (failed)
 		parts.push(
@@ -139,7 +140,7 @@ export function restoreWarning(backup: BackupItem, files: BackupMissingFiles | n
 		);
 	if (missing)
 		parts.push(
-			`${backup.completeness === "unknown" ? `This backup may be incomplete: ${unknownText(missing)}` : goneText(missing)}${examples(gone, missing)}`,
+			`${backup.completeness === "unknown" ? `This backup may be incomplete: ${unknownText(missing)}` : goneText(missing)}${examples(notFound, missing)}`,
 		);
 	return parts.join("\n\n") || null;
 }

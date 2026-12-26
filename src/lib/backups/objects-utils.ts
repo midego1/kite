@@ -90,20 +90,25 @@ export function initialCopyRun(step: number): BackupObjectsCopyRun {
 	};
 }
 
-/** The files a manifest part says are not in the backup, with the reason. */
-export function missingFilesOf(part: BackupObjectsManifestPart): MissingFile[] {
+/** The files a manifest part says are not in the backup, with the reason; `exact` as in `BackupObjectsMark`. */
+export function missingFilesOf(part: BackupObjectsManifestPart, exact: boolean): MissingFile[] {
 	const unreachable = new Set(part.unreachable);
 	return [
 		...part.failed.map((key) => ({ key, why: unreachable.has(key) ? ("unreachable" as const) : ("failed" as const) })),
-		...part.missing.map((key) => ({ key, why: "gone" as const })),
+		...part.missing.map((key) => ({ key, why: exact ? ("gone" as const) : ("unknown" as const) })),
 	];
+}
+
+/** Whether storage did not have the file, for certain or not, rather than that copying it went wrong. */
+export function wasNotFound(file: { why: MissingFile["why"] }): boolean {
+	return file.why === "gone" || file.why === "unknown";
 }
 
 /** Keeps the first few of each kind, so files that are gone never crowd out the ones that could not be copied. */
 export function addToSample(sample: MissingFile[] | undefined, more: MissingFile[]): MissingFile[] {
 	const all = [...(sample ?? []), ...more];
-	const gone = all.filter((file) => file.why === "gone").slice(0, SAMPLE_SIZE);
-	return [...all.filter((file) => file.why !== "gone").slice(0, SAMPLE_SIZE), ...gone];
+	const notFound = all.filter(wasNotFound).slice(0, SAMPLE_SIZE);
+	return [...all.filter((file) => !wasNotFound(file)).slice(0, SAMPLE_SIZE), ...notFound];
 }
 
 /** A new pass over the manifest parts, or null when every file is accounted for or the copy has tried enough. */
@@ -137,13 +142,20 @@ export function countAgainPart(again: BackupObjectsAgain, part: BackupObjectsMan
 		missing: again.missing + part.missing.length,
 		failed: again.failed + part.failed.length,
 		unreachable: again.unreachable + (part.unreachable?.length ?? 0),
-		sample: addToSample(again.sample, missingFilesOf(part)),
+		// A pass over a copy that is not exact has just looked for its missing files again.
+		sample: addToSample(again.sample, missingFilesOf(part, true)),
 	};
 }
 
-/** The run once a pass has seen every part: its fresh totals replace the old ones. */
+/**
+ * The run once a pass has seen every part: its fresh totals replace the old ones. A pass only moves files from one
+ * count to another, so when it accounts for fewer than the copy did, the manifest is damaged; what it no longer names
+ * counts as failed, and the backup never ends up complete because its list got shorter.
+ */
 export function settleAgain(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
-	const { count, size, missing, failed, unreachable, sample, recheck } = run.again!;
+	const { count, size, missing, unreachable, sample, recheck, ...again } = run.again!;
+	const lost = Math.max(0, run.count + run.missing + run.failed - (count + missing + again.failed));
+	const failed = again.failed + lost;
 	return { ...run, count, size, missing, failed, unreachable, sample, ...(recheck ? { exact: true as const } : {}) };
 }
 
@@ -219,7 +231,7 @@ export function advanceCopyRun(
 		missing: run.missing + missing.length,
 		failed: run.failed + failed.length,
 		unreachable: (run.unreachable ?? 0) + unreachable.length,
-		sample: addToSample(run.sample, missingFilesOf(batch.part)),
+		sample: addToSample(run.sample, missingFilesOf(batch.part, !!run.exact)),
 	};
 	if (!batch.exhausted) return { next: { ...totals, after: batch.lastId ?? run.after }, done: false };
 	const source = BACKUP_OBJECT_SOURCES[BACKUP_OBJECT_SOURCES.indexOf(run.source) + 1];

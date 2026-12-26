@@ -79,7 +79,7 @@ test("an outage for the whole run: the backup says it is incomplete, how much an
 	const { status, body } = await request(lib.objectsRoute.GET, "GET", id);
 	assert.equal(status, 200);
 	assert.equal(body.copy.length, 10);
-	assert.deepEqual(body.copy[0], { key: rawKey(0), why: "unreachable", name: 'Email "Subject 0"' });
+	assert.deepEqual(body.copy[0], { id: "0", why: "unreachable", name: 'Email "Subject 0"' });
 	assert.equal(body.copy[1].name, "A file of mail in another person's mailbox", "no subject of somebody else's mail");
 	assert.equal((await request(lib.objectsRoute.GET, "GET", "bak_none")).status, 404);
 });
@@ -167,7 +167,7 @@ test("a file that is really gone stays missing, counted apart, and does not make
 	assert.deepEqual(await alerts(), []);
 	assert.equal(await lib.retryBackupObjectsCopy(env, id), false, "looking again would find nothing");
 	const { body } = await request(lib.objectsRoute.GET, "GET", id);
-	assert.deepEqual(body.copy, [{ key: rawKey(7), why: "gone", name: 'Email "Subject 7"' }]);
+	assert.deepEqual(body.copy, [{ id: "0", why: "gone", name: 'Email "Subject 7"' }]);
 });
 
 test("gone, unreadable and out of reach are told apart in one backup", async (t) => {
@@ -188,10 +188,10 @@ test("gone, unreadable and out of reach are told apart in one backup", async (t)
 	assert.deepEqual([row(id).objects_missing, row(id).objects_failed], [1, 2]);
 	assert.equal((await listed(id)).objectsUnreachable, 1);
 	const { body } = await request(lib.objectsRoute.GET, "GET", id);
-	assert.deepEqual(Object.fromEntries(body.copy.map((file) => [file.key, file.why])), {
-		[rawKey(3)]: "gone",
-		[rawKey(4)]: "failed",
-		[rawKey(5)]: "unreachable",
+	assert.deepEqual(Object.fromEntries(body.copy.map((file) => [file.name, file.why])), {
+		'Email "Subject 3"': "gone",
+		'Email "Subject 4"': "failed",
+		'Email "Subject 5"': "unreachable",
 	});
 });
 
@@ -216,18 +216,22 @@ test("Retry copies what a backup is short of from its own list, so mail deleted 
 });
 
 test("an old backup with missing files is neither taken for complete nor kept for ever; Retry settles it", async (t) => {
-	const { env, db, stores, setTime, backUp, work, listed, row } = await outageFixture(t);
-	stores.mail.delete(rawKey(1));
+	const { env, db, stores, setTime, backUp, work, listed, row, request } = await outageFixture(t);
+	stores.mail.delete(rawKey(2));
 	const old = await backUp();
 	forgetMark(db, old);
 	assert.equal((await listed(old)).completeness, "unknown");
+	const named = async () => (await request(lib.objectsRoute.GET, "GET", old)).body.copy;
+	assert.deepEqual(await named(), [{ id: "0", why: "unknown", name: 'Email "Subject 2"' }], "not said to be gone");
 	assert.deepEqual(await lib.getBackupHealth(env).then((health) => health.incomplete), null, "no alarm on a guess");
 	setTime(START + 20 * DAY);
 	await lib.deleteExpiredBackups(env);
 	assert.equal((await listed(old))?.kept, "unknown", "nothing newer is known to be complete");
 
+	globalThis.__testCookies = { ep_session: { value: await lib.createSession(env, "owner") } };
 	assert.equal(await lib.retryBackupObjectsCopy(env, old), true);
 	await work();
+	assert.equal((await named())[0].why, "gone", "now it is known");
 	assert.equal((await listed(old)).completeness, "complete", "the file is really gone, so this is all there was");
 	assert.deepEqual([row(old).objects_missing, row(old).objects_count], [1, FILES - 1]);
 
@@ -465,4 +469,135 @@ test("a copy that only waits to try again does not hold up a restore, a delete o
 	const fifth = await waiting();
 	assert.equal((await listed(fifth)).completeness, "incomplete");
 	assert.ok(await lib.startStoredRestore(env, fifth, "owner"), "nor the restore of the database");
+});
+
+/** The manifest file of a backup whose key ends in `name`, read and written as JSON. */
+function manifestFile(stores, id, name) {
+	const key = [...stores.backups.keys()].find((key) => key.includes(`-${id}/`) && key.endsWith(name));
+	return {
+		read: () => JSON.parse(text(stores.backups.get(key))),
+		write: (value) => stores.backups.set(key, new TextEncoder().encode(JSON.stringify(value))),
+	};
+}
+
+test("an entry of the manifest that cannot be read never makes a backup complete", async (t) => {
+	const { env, stores, failing, row, listed, backUp, work } = await outageFixture(t);
+	failing.mail = (key) => key === rawKey(4);
+	const id = await backUp();
+	assert.equal(row(id).objects_failed, 1);
+	failing.mail = never;
+	const part = manifestFile(stores, id, "manifest/000001.json");
+	const damaged = part.read();
+	damaged.objects[0].size = "1";
+	part.write(damaged);
+	assert.equal(await lib.retryBackupObjectsCopy(env, id), true);
+	await work();
+	assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES - 1, 1], "the file it lost still counts");
+	assert.equal((await listed(id)).completeness, "incomplete");
+});
+
+test("a manifest that is damaged is not gone by: the retry starts over from the database", async (t) => {
+	for (const [name, value] of [
+		["only its format", { format: "kite-backup-objects" }],
+		["no parts for its files", { format: "kite-backup-objects", parts: 0, objects: 40, missing: 0, failed: 1 }],
+	]) {
+		await t.test(name, async (t) => {
+			const { env, stores, failing, row, listed, backUp, work } = await outageFixture(t);
+			failing.mail = (key) => key === rawKey(4);
+			const id = await backUp();
+			manifestFile(stores, id, "/manifest.json").write(value);
+			assert.equal(await lib.retryBackupObjectsCopy(env, id), true);
+			await work();
+			assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES - 1, 1]);
+			assert.equal((await listed(id)).completeness, "incomplete", "the file still cannot be read");
+			failing.mail = never;
+			manifestFile(stores, id, "/manifest.json").write(value);
+			assert.equal(await lib.retryBackupObjectsCopy(env, id), true);
+			await work();
+			assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES, 0]);
+			assert.equal((await listed(id)).completeness, "complete");
+		});
+	}
+});
+
+test("no answer holds the storage key of a file, which can name an attachment the viewer may not see", async (t) => {
+	const { env, db, stores, failing, backUp, work, request } = await outageFixture(t);
+	const secret = "attachments/msg-01/att-2/salaries.pdf";
+	stores.mail.set(secret, new TextEncoder().encode("%PDF"));
+	db.db
+		.prepare(
+			"INSERT INTO message_attachments (id, message_id, filename, content_type, size, r2_key, created_at) VALUES ('att-2', 'msg-01', 'salaries.pdf', 'application/pdf', 4, ?, 1)",
+		)
+		.run(secret);
+	failing.mail = (key) => key === secret;
+	const id = await backUp();
+	failing.mail = never;
+	stores.mail.delete(secret);
+	assert.equal(await lib.startBackupObjectsRestore(env, id), "started");
+	await work();
+	const { body } = await request(lib.objectsRoute.GET, "GET", id);
+	const hidden = "A file of mail in another person's mailbox";
+	assert.deepEqual(body, {
+		copy: [{ id: "0", why: "failed", name: hidden }],
+		restore: [{ id: "0", why: "gone", name: hidden }],
+	});
+	const list = await request(lib.backupsRoute.GET, "GET", id);
+	assert.equal(list.status, 200);
+	assert.equal(JSON.parse(list.body.backups[0].objectsRestore).absent, 1);
+	assert.doesNotMatch(JSON.stringify(list.body), /salaries/);
+});
+
+test("a delete or restore that is refused leaves the copy trying again by itself", async (t) => {
+	const { env, down, row, listed, backUp, work } = await outageFixture(t);
+	down.mail = between(START, START + 4 * MINUTE);
+	const id = await backUp(START + MINUTE);
+	const waiting = async () => (await listed(id)).objectsWaiting;
+	assert.equal(await waiting(), true);
+	down.backups = always;
+	lib.clearStorageConfigCache();
+	await assert.rejects(lib.deleteBackup(env, id), /cannot be reached right now/);
+	assert.equal(await waiting(), true, "after a delete");
+	await assert.rejects(lib.startBackupObjectsRestore(env, id), /cannot be reached right now/);
+	assert.equal(await waiting(), true, "after a restore of its files");
+	down.backups = never;
+	lib.clearStorageConfigCache();
+	const job = { status: "failed", needsRecovery: true };
+	await env.BUCKET.put("system/backup-restore.json", JSON.stringify(job));
+	await assert.rejects(lib.startStoredRestore(env, id, "owner"), /could not be rolled back/);
+	assert.equal(await waiting(), true, "after a restore of the database");
+	await work();
+	assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES, 0]);
+});
+
+test("mail files are not copied again or restored while the database is being restored", async (t) => {
+	const { env, down, row, backUp, work } = await outageFixture(t);
+	down.mail = always;
+	const id = await backUp();
+	down.mail = never;
+	lib.clearStorageConfigCache();
+	await lib.startStoredRestore(env, id, "owner");
+	const before = row(id);
+	await assert.rejects(lib.retryBackupObjectsCopy(env, id), /database is being restored/);
+	await assert.rejects(lib.startBackupObjectsRestore(env, id), /database is being restored/);
+	assert.deepEqual(row(id), before);
+	await work();
+	assert.equal((await lib.readRestoreJob(env.BUCKET)).job.status, "completed");
+	assert.equal(await lib.retryBackupObjectsCopy(env, id), true, "afterwards they are");
+	await work();
+	assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES, 0]);
+});
+
+test("the list names the last complete backup however many failed ones are newer", async (t) => {
+	const { env, db, setTime, backUp, listed } = await outageFixture(t);
+	const good = await backUp();
+	db.db.exec("UPDATE backup_settings SET include_objects = 0");
+	setTime(START + DAY);
+	const plain = await backUp();
+	db.db.exec(`UPDATE backup_settings SET include_objects = 1;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1100)
+		INSERT INTO backups (id, status, "trigger", created_at) SELECT 'bak_failed_' || i, 'failed', 'manual', ${Math.floor((START + 8 * DAY) / 1000)} + i FROM n;`);
+	setTime(START + 9 * DAY);
+	assert.equal((await listed(good))?.kept, "complete");
+	assert.equal((await listed(plain))?.kept, "database");
+	assert.equal((await lib.listBackups(env)).length, 102);
 });

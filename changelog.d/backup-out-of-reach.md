@@ -1,6 +1,6 @@
 ### Changed
 
-- Kite never deletes your last complete backup because of its age while every newer one is incomplete or failed ([how long backups are kept](https://github.com/midego1/kite/blob/main/docs/operations.md#retention-for-new-installs)).
+- While mail files are included, Kite never deletes your last complete backup because of its age as long as every newer one is incomplete or failed ([how long backups are kept](https://github.com/midego1/kite/blob/main/docs/operations.md#retention-for-new-installs)).
 
 ### Fixed
 

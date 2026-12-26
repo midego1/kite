@@ -66,8 +66,12 @@ function incompleteBackup(row: BackupHealthObjectsRow | null): BackupHealth["inc
 export function incompleteBackupText(incomplete: NonNullable<BackupHealth["incomplete"]>): string {
 	if (incomplete.copyFailed) return "Copying its mail files stopped before it finished.";
 	const files = `${incomplete.notCopied.toLocaleString()} mail ${incomplete.notCopied === 1 ? "file is" : "files are"}`;
-	const away = incomplete.unreachable > 0;
-	return `${files} not in it${away ? " because the file storage could not be reached" : ""}.`;
+	const { notCopied, unreachable } = incomplete;
+	const why = "because the file storage could not be reached";
+	if (unreachable <= 0) return `${files} not in it.`;
+	return unreachable < notCopied
+		? `${files} not in it, ${unreachable.toLocaleString()} of them ${why}.`
+		: `${files} not in it ${why}.`;
 }
 
 /** "850 ms", "12 s", "3 min 5 s", "1 h 2 min". */

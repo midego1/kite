@@ -8,7 +8,7 @@ import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { queueBackupObjectsDelete, startPendingBackupObjectsCopies, stopTryingAgain } from "./objects";
-import type { BackupObjectsView } from "./objects-types";
+import type { BackupObjectsRestoreResult, BackupObjectsView } from "./objects-types";
 import {
 	backupCompleteness,
 	copyMark,
@@ -36,16 +36,25 @@ export async function getBackupSettings(env: CloudflareEnv) {
 		: undefined;
 }
 
-/** The backups the list shows, and how far back it looks for older ones that retention keeps. */
+/** The backups the list shows, next to the few older ones that retention keeps. */
 const LISTED_BACKUPS = 100;
-const SEARCHED_BACKUPS = 1000;
+
+/** The stored result without its examples: they hold storage keys, and `listMissingFiles` names them. */
+function withoutSample(restore: string | null): string | null {
+	if (!restore) return restore;
+	try {
+		return JSON.stringify({ ...(JSON.parse(restore) as BackupObjectsRestoreResult), sample: undefined });
+	} catch {
+		return null;
+	}
+}
 
 /** The newest backups, and any older one that retention keeps, each with what it is known to hold. */
 export async function listBackups(env: CloudflareEnv) {
-	const [rows, settings] = await Promise.all([
-		selectRows(getDb(env), backups, undefined, SEARCHED_BACKUPS, desc(backups.createdAt)),
-		getBackupSettings(env),
-	]);
+	const settings = await getBackupSettings(env);
+	// All of them while there is a limit, as `deleteExpiredBackups` does: what is kept, and why, depends on every row.
+	const limit = settings?.retentionEnabled ? undefined : LISTED_BACKUPS;
+	const rows = await selectRows(getDb(env), backups, undefined, limit, desc(backups.createdAt));
 	const kept = settings?.retentionEnabled ? planRetention(rows, settings, new Date()).kept : new Map<string, never>();
 	return rows
 		.filter((row, index) => index < LISTED_BACKUPS || kept.has(row.id))
@@ -56,7 +65,7 @@ export async function listBackups(env: CloudflareEnv) {
 				objectsWaiting: isTryingAgain({ ...row, objectsCursor }),
 				kept: kept.get(row.id) ?? null,
 			};
-			return { ...row, ...view };
+			return { ...row, objectsRestore: withoutSample(row.objectsRestore), ...view };
 		});
 }
 
@@ -197,8 +206,7 @@ export class BackupBusyError extends Error {}
 
 export async function deleteBackup(env: CloudflareEnv, id: string): Promise<boolean> {
 	const db = getDb(env);
-	await stopTryingAgain(env, id);
-	const backup = await selectRow(db, backups, eq(backups.id, id));
+	let backup = await selectRow(db, backups, eq(backups.id, id));
 	if (!backup) return false;
 	// An unfinished backup may still be writing to R2, so it is kept; an
 	// interrupted one is never going to finish and can be removed like a failed
@@ -206,11 +214,17 @@ export async function deleteBackup(env: CloudflareEnv, id: string): Promise<bool
 	if (backup.status === "queued" || backup.status === "running") {
 		if (!isStaleBackup(backup, new Date())) throw new BackupBusyError("A backup in progress cannot be deleted");
 	}
-	if (isObjectsRunActive(backup) && !isStaleObjectsRun(backup, new Date()))
-		throw new BackupBusyError("Wait until the mail files of this backup are copied or restored");
 	// The delete would skip that store without a word, and nothing would name the files left in it any more.
 	if ((backup.r2Key || backup.objectsPrefix) && isActiveStoreAway((await getStorage(env)).config, "backups"))
 		throw new StorageOutOfReachError();
+	// After the refusals above, so a delete that is refused leaves the copy trying again.
+	if (isTryingAgain(backup)) {
+		await stopTryingAgain(env, id);
+		backup = await selectRow(db, backups, eq(backups.id, id));
+		if (!backup) return false;
+	}
+	if (isObjectsRunActive(backup) && !isStaleObjectsRun(backup, new Date()))
+		throw new BackupBusyError("Wait until the mail files of this backup are copied or restored");
 	if (backup.r2Key) await env.BUCKET.delete(backup.r2Key);
 	await db.delete(backups).where(eq(backups.id, id));
 	await queueBackupObjectsDelete(env, backup.objectsPrefix);

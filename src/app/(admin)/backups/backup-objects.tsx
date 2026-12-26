@@ -114,6 +114,7 @@ const REASONS: Record<NamedMissingFile["why"], string> = {
 	unreachable: "The file storage could not be reached",
 	failed: "Could not be read or copied",
 	gone: "Not in storage",
+	unknown: "Not found: gone, or out of reach at the time",
 };
 
 function MissingFilesList({ title, files }: { title: string; files: NamedMissingFile[] }) {
@@ -123,7 +124,7 @@ function MissingFilesList({ title, files }: { title: string; files: NamedMissing
 			<h3 className="text-sm font-medium text-neutral-900">{title}</h3>
 			<ul className="divide-y divide-neutral-200">
 				{files.map((file) => (
-					<li key={file.key} className="py-2">
+					<li key={file.id} className="py-2">
 						<p className="break-words text-sm text-neutral-900">{file.name}</p>
 						<p className="text-xs text-neutral-500">{REASONS[file.why]}</p>
 					</li>

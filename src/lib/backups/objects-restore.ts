@@ -14,12 +14,14 @@ import {
 	addToSample,
 	backupObjectCopyKey,
 	copyMark,
+	isTryingAgain,
 	MAX_RESTORE_WAITS,
 	parseObjectsRun,
 	RESTORE_WAIT_SECONDS,
 	restoreResult,
 } from "./objects-utils";
 import {
+	assertNoDatabaseRestore,
 	changed,
 	claimStep,
 	enqueue,
@@ -44,12 +46,19 @@ export async function startBackupObjectsRestore(
 	env: CloudflareEnv,
 	backupId: string,
 ): Promise<"started" | "busy" | "none"> {
-	await stopTryingAgain(env, backupId);
-	const backup = await loadBackup(env, backupId);
+	let backup = await loadBackup(env, backupId);
 	if (!backup?.objectsPrefix || !backup.objectsStatus || backup.objectsStatus === "failed") return "none";
-	if (backup.objectsStatus !== "completed") return "busy";
+	await assertNoDatabaseRestore(env);
+	const waiting = isTryingAgain(backup);
+	if (backup.objectsStatus !== "completed" && !waiting) return "busy";
 	const manifest = await readManifest(env, backup.objectsPrefix);
 	if (!manifest) throw new Error("The mail files of this backup could not be found");
+	// Only now that nothing refuses the restore, so one that cannot start leaves the copy trying again.
+	if (waiting) {
+		await stopTryingAgain(env, backupId);
+		backup = await loadBackup(env, backupId);
+		if (backup?.objectsStatus !== "completed") return "busy";
+	}
 	const previous = parseObjectsRun(backup.objectsCursor);
 	const run: BackupObjectsRestoreRun = {
 		run: "restore",

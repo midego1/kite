@@ -10,10 +10,10 @@ type RunBase = { step: number; leaseUntil?: number };
 
 /**
  * Why a file is not in a backup, or did not come back from one: `unreachable` (the storage was out of reach, so the
- * file may well exist), `failed` (reading or writing it failed) or `gone` (every store it can be in answered that it
- * is not there).
+ * file may well exist), `failed` (reading or writing it failed), `gone` (every store it can be in answered that it is
+ * not there) or `unknown` (written down as missing by a copy that is not `exact`, so gone or out of reach).
  */
-export type MissingFileReason = "unreachable" | "failed" | "gone";
+export type MissingFileReason = "unreachable" | "failed" | "gone" | "unknown";
 export type MissingFile = { key: string; why: MissingFileReason };
 
 /** What a copy knows about the files that are not in the backup. */
@@ -150,8 +150,12 @@ export type BackupObjectsView = {
 	kept: "complete" | "unknown" | "database" | null;
 };
 
-/** `GET /api/backups/[id]/objects`: files that are not in the backup, and that its last restore did not bring back. */
-export type NamedMissingFile = MissingFile & { name: string };
+/**
+ * `GET /api/backups/[id]/objects`: files that are not in the backup, and that its last restore did not bring back.
+ * Never their storage key, which can hold the file name of an attachment the viewer may not see; `id` only tells
+ * the entries of one answer apart.
+ */
+export type NamedMissingFile = { id: string; name: string; why: MissingFileReason };
 export type BackupMissingFiles = { copy: NamedMissingFile[]; restore: NamedMissingFile[] };
 
 /** A rough size of the objects a full backup would copy, from the database alone. */

@@ -24,12 +24,16 @@ function parseRestoreSample(value: string | null): MissingFile[] {
 
 /** The copy's own examples, or, for a backup from before it kept any, the first ones its manifest names. */
 async function copySample(env: CloudflareEnv, backup: Backup): Promise<MissingFile[]> {
-	let sample = copyMark(parseObjectsRun(backup.objectsCursor)).sample ?? [];
+	const mark = copyMark(parseObjectsRun(backup.objectsCursor));
+	let sample = mark.sample ?? [];
 	if (sample.length || !backup.objectsPrefix || !(backup.objectsFailed || backup.objectsMissing)) return sample;
 	try {
 		const parts = (await readManifest(env, backup.objectsPrefix))?.parts ?? 0;
 		for (let part = 1; part <= Math.min(parts, SEARCHED_PARTS) && !sample.length; part++)
-			sample = addToSample(sample, missingFilesOf(await readManifestPart(env, backup.objectsPrefix, part)));
+			sample = addToSample(
+				sample,
+				missingFilesOf(await readManifestPart(env, backup.objectsPrefix, part), !!mark.exact),
+			);
 	} catch (error) {
 		// The counts are known without it; only the names stay out.
 		log.warn("backup.missing_names_unavailable", { backupId: backup.id, error });
@@ -97,6 +101,10 @@ export async function listMissingFiles(
 	const restore = parseRestoreSample(backup.objectsRestore);
 	const names = await namesOf(env, viewer, [...new Set([...copy, ...restore].map((file) => file.key))]);
 	const named = (files: MissingFile[]): NamedMissingFile[] =>
-		files.map((file) => ({ ...file, name: names.get(file.key) ?? "A file of mail that is no longer in Kite" }));
+		files.map(({ key, why }, index) => ({
+			id: String(index),
+			name: names.get(key) ?? "A file of mail that is no longer in Kite",
+			why,
+		}));
 	return { copy: named(copy), restore: named(restore) };
 }

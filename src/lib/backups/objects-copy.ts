@@ -29,6 +29,7 @@ import {
 	startAgain,
 } from "./objects-utils";
 import {
+	assertNoDatabaseRestore,
 	beforeBodyColumn,
 	BODY_KEY_COLUMN,
 	changed,
@@ -142,6 +143,7 @@ async function againStep(env: CloudflareEnv, run: BackupObjectsCopyRun, prefix: 
 	let again = run.again!;
 	const parts = run.part - 1;
 	for (let reads = 0; again.part <= parts && reads < AGAIN_PARTS_PER_MESSAGE; reads++) {
+		// Entries that cannot be read drop out here and are counted as failed when the pass ends (`settleAgain`).
 		const { skipped: _skipped, ...part } = await readManifestPart(env, prefix, again.part);
 		const wanted = again.recheck ? [...part.failed, ...part.missing] : part.failed;
 		if (!wanted.length) {
@@ -265,7 +267,7 @@ async function retryRun(env: CloudflareEnv, backup: Backup): Promise<BackupObjec
 	const totals = { missing: backup.objectsMissing ?? 0, failed: backup.objectsFailed ?? 0 };
 	if (backup.objectsStatus !== "completed" || !(totals.failed || (!mark.exact && totals.missing))) return null;
 	const manifest = backup.objectsPrefix ? await readManifest(env, backup.objectsPrefix) : null;
-	// Without its manifest the copy cannot say what it is short of, so it starts over from the database.
+	// Without a usable manifest the copy cannot say what it is short of, so it starts over from the database.
 	if (!manifest) return initialCopyRun(step);
 	return {
 		...initialCopyRun(step),
@@ -289,6 +291,7 @@ export async function retryBackupObjectsCopy(env: CloudflareEnv, backupId: strin
 	const backup = await loadBackup(env, backupId);
 	const next = backup ? await retryRun(env, backup) : null;
 	if (!backup || !next) return false;
+	await assertNoDatabaseRestore(env);
 	// A copy that failed before it started has no folder yet: it gets the one it would have had.
 	const prefix =
 		backup.objectsPrefix ?? backupObjectsPrefix(backup.id, backup.startedAt ?? backup.createdAt ?? new Date());

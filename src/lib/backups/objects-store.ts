@@ -7,6 +7,8 @@ import { getStorage } from "@/lib/storage";
 import { locationAwareSources } from "@/lib/storage/migration";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
+import { readRestoreJob } from "./restore-job-store";
+import { isActiveRestore } from "./restore-job-utils";
 import type {
 	BackupObjectsCopyMessage,
 	BackupObjectsManifest,
@@ -138,9 +140,35 @@ async function readJson(env: CloudflareEnv, key: string): Promise<unknown> {
 	}
 }
 
+/** Every part names at least one file, so a manifest whose totals say otherwise cannot be gone by. */
+function isManifest(value: unknown): value is BackupObjectsManifest {
+	const manifest = value as BackupObjectsManifest | null;
+	if (manifest?.format !== "kite-backup-objects") return false;
+	const { parts, objects, missing, failed } = manifest;
+	if (![parts, objects, missing, failed].every((count) => Number.isSafeInteger(count) && count >= 0)) return false;
+	const files = objects + missing + failed;
+	return parts <= files && (parts > 0 || files === 0);
+}
+
+/** Null when there is certainly no usable manifest; throws when that cannot be told. */
 export async function readManifest(env: CloudflareEnv, prefix: string): Promise<BackupObjectsManifest | null> {
-	const manifest = (await readJson(env, backupObjectsManifestKey(prefix))) as BackupObjectsManifest | null;
-	return manifest?.format === "kite-backup-objects" ? manifest : null;
+	try {
+		const manifest = await readJson(env, backupObjectsManifestKey(prefix));
+		return isManifest(manifest) ? manifest : null;
+	} catch (error) {
+		if (error instanceof ManifestDamagedError) return null;
+		throw error;
+	}
+}
+
+/**
+ * A restore of the database writes the row of the backup it restores back as it was when it started, so a copy or
+ * restore of mail files started meanwhile would be lost halfway.
+ */
+export async function assertNoDatabaseRestore(env: CloudflareEnv): Promise<void> {
+	const restore = await readRestoreJob(env.BUCKET);
+	if (restore && isActiveRestore(restore.job))
+		throw new Error("The database is being restored. Wait for it to finish, then try again.");
 }
 
 export async function readManifestPart(env: CloudflareEnv, prefix: string, part: number) {

@@ -9,7 +9,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import type { SessionUser } from "@/lib/auth/types";
 import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
-import { copyMessageAttachments } from "@/lib/email/attachments";
+import { copyMessageAttachments } from "@/lib/email/message-files";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { getDraftSender, readDraftPayload } from "./utils";
@@ -99,6 +99,11 @@ export async function POST(request: Request) {
 	});
 
 	await markAiAssistedDraft(db, draftId, input.aiAssisted);
-	const attachments = forwardSourceId ? await copyMessageAttachments(env, forwardSourceId, draftId) : [];
-	return NextResponse.json({ draft: { id: draftId, attachments } });
+	const { attachments, missing } = forwardSourceId
+		? await copyMessageAttachments(env, forwardSourceId, { messageId: draftId, userId: user.id })
+		: { attachments: [], missing: [] };
+	return NextResponse.json({
+		// Files of the original that are no longer stored, so the forward goes without them: the composer says which.
+		draft: { id: draftId, attachments, ...(missing.length ? { missingAttachments: missing } : {}) },
+	});
 }

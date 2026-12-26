@@ -64,18 +64,19 @@ export async function deleteUpload(ctx: JmapContext, uploadId: string): Promise<
 	await ctx.env.BUCKET.delete(uploadKey(ctx, uploadId));
 }
 
+/** Where an imported draft keeps its exact bytes. */
+export const rawDraftKey = (messageId: string) => `drafts/${messageId}.eml`;
+
 /**
  * Keep the exact MIME an imported message arrived as, mirroring the `inbound/`
  * copy the mail pipeline stores, so `readBlob` serves the client its own bytes
  * back instead of the rebuilt minimal message.
  */
-export async function storeRawDraftMime(ctx: JmapContext, messageId: string, raw: ArrayBuffer): Promise<string> {
-	const key = `drafts/${messageId}.eml`;
-	await ctx.env.BUCKET.put(key, raw, {
+export async function storeRawDraftMime(ctx: JmapContext, messageId: string, raw: ArrayBuffer): Promise<void> {
+	await ctx.env.BUCKET.put(rawDraftKey(messageId), raw, {
 		httpMetadata: { contentType: "message/rfc822" },
 		customMetadata: { userId: ctx.auth.userId, messageId },
 	});
-	return key;
 }
 
 /** Held Screener mail stays out of JMAP until its sender is approved. */

@@ -224,3 +224,16 @@ test("the classic toolbar has no Forward of its own", async ({ browser }) => {
 	).toBeVisible();
 	await page.context().close();
 });
+
+test("a forward says which files of the original are no longer stored", async ({ browser }) => {
+	const page = await openMessageAt(browser, { width: 1440 });
+	// Losing an object needs the bucket itself (tests/draft-files-complete.test.mjs does that): only the answer is changed.
+	await page.route("**/api/drafts", async (route) => {
+		const response = await route.fetch();
+		const { draft } = (await response.json()) as { draft: { id: string } };
+		await route.fulfill({ response, json: { draft: { ...draft, missingAttachments: ["plan.pdf"] } } });
+	});
+	await toolbar(page).getByRole("button", { name: "Forward", exact: true }).click();
+	await expect(page.getByText("Not in this forward, because they are no longer stored: plan.pdf")).toBeVisible();
+	await page.context().close();
+});

@@ -693,6 +693,7 @@
 	"Unable to load original message": "Origineel bericht kon niet worden geladen",
 	"Unable to snooze message": "Bericht kon niet worden uitgesteld",
 	"Unable to start forward": "Doorsturen kon niet worden gestart",
+	"Not in this forward, because they are no longer stored: {names}": "Niet in dit doorgestuurde bericht, omdat ze niet meer zijn opgeslagen: {names}",
 	"Unable to update selected messages": "Geselecteerde berichten konden niet worden bijgewerkt",
 	"Unable to update star": "Ster kon niet worden bijgewerkt",
 	"Unarchive": "Uit archief halen",

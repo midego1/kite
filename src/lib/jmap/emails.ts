@@ -6,8 +6,8 @@ import { buildSnippet, parseRawMime } from "@/lib/email/parse";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { SenderRefusedError } from "@/lib/email/sender-errors";
 import { replyThreadId, resolveThreadId } from "@/lib/email/threading";
-import { storeMessageAttachments } from "@/lib/email/attachments";
-import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
+import { validateAttachments } from "@/lib/email/attachments";
+import { attachFiles } from "@/lib/email/message-files";
 import { canOffloadHtmlBodies, loadMessageBodies } from "@/lib/email/bodies";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
@@ -21,7 +21,7 @@ import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } f
 import { draftHeaders } from "./compose-utils";
 import { draftContent } from "./draft-body-utils";
 import { createFailure, draftFields } from "./draft-fields";
-import { resolveDraftFiles, storeDraftFiles } from "./draft-files";
+import { resolveDraftFiles, storeDraft } from "./draft-files";
 import { readHeaderForms } from "./header-forms";
 import { filterToSql, mailboxRefCondition, sortToSql } from "./email-query";
 import { integerArgument, queryEmailPage } from "./email-query-page";
@@ -35,7 +35,7 @@ import { emailWriteAccess } from "./email-access";
 import { refuseFixedProperties } from "./email-fixed";
 import { planEmailUpdate } from "./email-update";
 import { destroyEmails, recordEmailUpdate } from "./email-destroy";
-import { deleteUpload, readUpload, storeRawDraftMime } from "./blobs";
+import { deleteUpload, rawDraftKey, readUpload, storeRawDraftMime } from "./blobs";
 import type { Comparator, DraftRow, Filter, JmapContext, JmapMethodHandler, JmapSetError } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
@@ -43,10 +43,9 @@ type MessageRow = typeof messages.$inferSelect;
 /** Email properties built from the bodies; anything else reads only the row, so offloaded HTML is not fetched. */
 const BODY_PROPERTIES = new Set(["size", "bodyStructure", "bodyValues", "textBody", "htmlBody"]);
 
-/** Insert a draft and return its id. Drafts are outbound mail that has not been sent. */
-async function insertDraft(ctx: JmapContext, row: DraftRow): Promise<string> {
-	const id = newId("msg");
-	await ctx.db.insert(messages).values({
+/** The insert of a draft, run with those of its files. Drafts are outbound mail that has not been sent. */
+function draftInsert(ctx: JmapContext, id: string, row: DraftRow) {
+	return ctx.db.insert(messages).values({
 		id,
 		userId: ctx.auth.userId,
 		mailboxId: row.mailboxId,
@@ -69,7 +68,36 @@ async function insertDraft(ctx: JmapContext, row: DraftRow): Promise<string> {
 		rawR2Key: row.rawR2Key ?? null,
 		...(row.createdAt ? { createdAt: row.createdAt } : {}),
 	});
-	return id;
+}
+
+/** The sender of a new draft, or its refusal. Any other error is the server's own: its message may carry SQL. */
+async function draftSender(
+	ctx: JmapContext,
+	from: string,
+	mailboxId: string,
+): Promise<{ sender: { fromAddr: string; mailboxId: string } } | { error: JmapSetError }> {
+	try {
+		return { sender: await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, from, mailboxId)) };
+	} catch (error) {
+		if (!(error instanceof SenderRefusedError)) throw error;
+		return { error: { type: "forbidden", description: error.message } };
+	}
+}
+
+/**
+ * A draft just stored, as the answer describes it; null when it cannot be read back. It exists all the same, so the
+ * caller answers its id: as a failure, a client would make it again.
+ */
+async function readStoredDraft(ctx: JmapContext, id: string, withFiles: boolean) {
+	try {
+		const [row] = await loadMessages(ctx, [id]);
+		if (!row) return null;
+		const files = withFiles ? (await loadAttachmentsByMessage(ctx, [id])).get(id) : undefined;
+		return buildEmailObject(row, files ?? [], { fetchBodies: false, maxBodyValueBytes: 0 });
+	} catch (error) {
+		console.error(`The new draft ${id} could not be read back`, error);
+		return null;
+	}
 }
 
 async function scope(ctx: JmapContext, options: { held?: boolean } = {}) {
@@ -201,7 +229,11 @@ export const emailQueryChanges: JmapMethodHandler = async () => {
 };
 
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
-async function createDraft(ctx: JmapContext, sent: Record<string, unknown>, accessible: Set<string>) {
+async function createDraft(
+	ctx: JmapContext,
+	sent: Record<string, unknown>,
+	accessible: Set<string>,
+): Promise<{ id: string } | { error: JmapSetError }> {
 	const forms = readHeaderForms(sent);
 	if ("error" in forms) return forms;
 	const { value, refusal } = forms;
@@ -213,17 +245,13 @@ async function createDraft(ctx: JmapContext, sent: Record<string, unknown>, acce
 	if ("error" in headers) return refusal(headers.error);
 	const content = draftContent(value);
 	if ("error" in content) return content;
-	let sender: { fromAddr: string; mailboxId: string };
-	try {
-		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, fields.from, target.mailboxId));
-	} catch (error) {
-		// Any other error is the server's own (`createFailure`): a failed query's message carries its SQL.
-		if (!(error instanceof SenderRefusedError)) throw error;
-		return { error: { type: "forbidden", description: error.message } };
-	}
+	const allowed = await draftSender(ctx, fields.from, target.mailboxId);
+	if ("error" in allowed) return allowed;
+	const { sender } = allowed;
 	const resolved = await resolveDraftFiles(ctx, content);
 	if ("error" in resolved) return resolved;
-	const id = await insertDraft(ctx, {
+	const id = newId("msg");
+	const insert = draftInsert(ctx, id, {
 		mailboxId: sender.mailboxId,
 		fromAddr: sender.fromAddr,
 		toAddr: fields.to,
@@ -238,9 +266,7 @@ async function createDraft(ctx: JmapContext, sent: Record<string, unknown>, acce
 		providerMessageId: headers.messageId,
 		threadId: await replyThreadId(ctx.db, { mailboxId: sender.mailboxId, ...headers }),
 	});
-
-	const error = await storeDraftFiles(ctx, id, resolved.files);
-	return error ? { error } : { id };
+	return storeDraft(ctx, { id, insert }, resolved.files);
 }
 
 export const emailSet: JmapMethodHandler = async (ctx, args) => {
@@ -267,11 +293,7 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 			continue;
 		}
 		ctx.createdIds[creationId] = result.id;
-		const [row] = await loadMessages(ctx, [result.id]);
-		created.set(
-			creationId,
-			row ? buildEmailObject(row, [], { fetchBodies: false, maxBodyValueBytes: 0 }) : { id: result.id },
-		);
+		created.set(creationId, (await readStoredDraft(ctx, result.id, false)) ?? { id: result.id });
 	}
 
 	const updates = Object.entries((args.update ?? {}) as Record<string, Record<string, unknown>>);
@@ -373,20 +395,19 @@ async function importEmail(
 	const draftFrom = parsedDraftFrom(parsed);
 	if ("error" in draftFrom) return draftFrom;
 
-	let sender: { fromAddr: string; mailboxId: string };
 	try {
-		sender = await getAuthorizedSenderAddress(ctx.env, jmapSender(ctx.auth, draftFrom.fromAddr, target.mailboxId));
+		validateAttachments(parsed.attachments);
 	} catch (error) {
-		return {
-			error: {
-				type: "forbidden",
-				description: error instanceof Error ? error.message : "Cannot send from that address",
-			},
-		};
+		return { error: { type: "tooLarge", description: (error as Error).message } };
 	}
+	const allowed = await draftSender(ctx, draftFrom.fromAddr, target.mailboxId);
+	if ("error" in allowed) return allowed;
+	const { sender } = allowed;
 
 	const flags = importFlags(value.keywords);
-	const id = await insertDraft(ctx, {
+	const id = newId("msg");
+	const rawKey = rawDraftKey(id);
+	const insert = draftInsert(ctx, id, {
 		mailboxId: sender.mailboxId,
 		fromAddr: sender.fromAddr,
 		toAddr: parsed.toAddr ?? "",
@@ -408,24 +429,19 @@ async function importEmail(
 			references: parsed.references,
 		}),
 		createdAt: parseReceivedAt(value.receivedAt) ?? parsed.date ?? new Date(),
+		rawR2Key: rawKey,
 	});
 
-	// Nothing may be left half-imported, so the row and the bytes go together.
-	let rawR2Key: string | null = null;
-	try {
-		rawR2Key = await storeRawDraftMime(ctx, id, upload.content);
-		await ctx.db.update(messages).set({ rawR2Key }).where(eq(messages.id, id));
-		if (parsed.attachments.length) await storeMessageAttachments(ctx.env, id, parsed.attachments);
-	} catch (error) {
-		try {
-			await deleteMessageWithObjects(ctx.env, ctx.db, id, rawR2Key);
-		} catch (cleanupError) {
-			console.error(`Failed to clean up rejected Email/import draft ${id}`, cleanupError);
-		}
-		return {
-			error: { type: "tooLarge", description: error instanceof Error ? error.message : "Attachments rejected" },
-		};
-	}
+	// The bytes first, then the row with all its files, so a message is never half imported.
+	await storeRawDraftMime(ctx, id, upload.content);
+	await attachFiles(
+		ctx.env,
+		{ messageId: id, userId: ctx.auth.userId, message: { insert, rawKey } },
+		parsed.attachments.map(({ content, type, filename, disposition, contentId }) => ({
+			as: { filename, contentType: type, disposition: disposition ?? "attachment", contentId: contentId ?? null },
+			read: async () => content,
+		})),
+	);
 	// The bytes belong to the message now, so release the upload.
 	try {
 		await deleteUpload(ctx, blob.id);
@@ -447,23 +463,19 @@ export const emailImport: JmapMethodHandler = async (ctx, args) => {
 	const notCreated: Record<string, unknown> = {};
 
 	for (const [creationId, value] of Object.entries(emails)) {
-		const result = await trackWrite(ctx, () => importEmail(ctx, value ?? {}, writable));
+		const result = await trackWrite(ctx, () => importEmail(ctx, value ?? {}, writable)).catch((error) => ({
+			error: createFailure(error, "Email/import"),
+		}));
 		if ("error" in result) {
 			notCreated[creationId] = result.error;
 			continue;
 		}
 		ctx.createdIds[creationId] = result.id;
-		const [row] = await loadMessages(ctx, [result.id]);
-		if (!row) {
-			notCreated[creationId] = { type: "serverFail", description: "The imported message could not be read back" };
-			continue;
-		}
 		// The same values Email/get would answer, so the client can act on them straight away.
-		const object = buildEmailObject(row, (await loadAttachmentsByMessage(ctx, [row.id])).get(row.id) ?? [], {
-			fetchBodies: false,
-			maxBodyValueBytes: 0,
-		});
-		created[creationId] = { id: object.id, blobId: object.blobId, threadId: object.threadId, size: object.size };
+		const object = await readStoredDraft(ctx, result.id, true);
+		created[creationId] = object
+			? { id: object.id, blobId: object.blobId, threadId: object.threadId, size: object.size }
+			: { id: result.id };
 	}
 
 	const written = Object.values(created).map((item) => `email:${(item as { id: string }).id}`);

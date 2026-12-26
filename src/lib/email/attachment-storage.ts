@@ -5,6 +5,7 @@ import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { sha256Hex } from "@/lib/aws/sigv4";
+import { attachmentObjectKey } from "./attachment-name-utils";
 import { materializeMismatchedRaw, repairLostRawLocation, repairMissingObject } from "./attachment-repair";
 import {
 	ATTACHMENT_OBJECT_ROWS_SQL,
@@ -236,6 +237,21 @@ export async function readAttachmentBytes(
 }
 
 /**
+ * `readAttachmentBytes`, read once more when the row was repointed meanwhile (a repair, or the admin storage job turning
+ * an object into a 'raw' row), so a file is only reported missing when its current row cannot be read either.
+ */
+export async function readCurrentAttachmentBytes(env: CloudflareEnv, row: AttachmentRef): Promise<ArrayBuffer | null> {
+	const content = await readAttachmentBytes(env, row);
+	if (content) return content;
+	const [current] = await getDb(env)
+		.select(ATTACHMENT_ROW_COLUMNS)
+		.from(messageAttachments)
+		.where(eq(messageAttachments.id, row.id))
+		.limit(1);
+	return current && current.r2Key !== row.r2Key ? readAttachmentBytes(env, current) : null;
+}
+
+/**
  * The row a share inserts: everything but the key and the size, which come from the source row in the same statement.
  * `created_at` is in seconds, as Drizzle's `timestamp` mode stores it.
  */
@@ -277,30 +293,78 @@ async function insertShared(env: CloudflareEnv, statement: string, params: unkno
 const placeholders = (count: number) => Array.from({ length: count }, () => "?").join(", ");
 
 /**
- * Inserts the row of an object written for it. It names only columns every schema has (plus `sha256` when known, retried
- * without it before migration 0088), so a deploy running ahead of the migration costs one statement per attachment.
+ * The statement that inserts the row of a stored object. It names only columns every schema has, plus `sha256` when
+ * known. With `sharedFrom` the object is the one of that 'object' row, read in the statement itself: when the row no
+ * longer names it, the key is NULL, which the column refuses, so the statement (and the batch it is in) fails instead
+ * of naming an object that may be gone (`docs/specs/attachments-once.md` invariant 5).
+ */
+export function attachmentObjectInsert(
+	row: SharedAttachmentRow,
+	object: { r2Key: string; size: number; sha256?: string; sharedFrom?: string },
+): { sql: string; params: unknown[] } {
+	const key = object.sharedFrom
+		? `(SELECT r2_key FROM message_attachments WHERE id = ? AND r2_key = ? AND ${ATTACHMENT_OBJECT_ROWS_SQL})`
+		: "?";
+	const fixed = [...sharedRowParams(row), object.size];
+	return {
+		sql: `INSERT INTO message_attachments (${SHARED_COLUMNS}${object.sha256 ? ", sha256" : ""})
+			VALUES (${placeholders(fixed.length)}, ${key}${object.sha256 ? ", ?" : ""})`,
+		params: [
+			...fixed,
+			...(object.sharedFrom ? [object.sharedFrom] : []),
+			object.r2Key,
+			...(object.sha256 ? [object.sha256] : []),
+		],
+	};
+}
+
+/**
+ * Whether a batch with `attachmentObjectInsert` rows failed because an object cannot be named (its row is gone, or keys
+ * are unique before migration 0088) or a storage column does not exist yet. Copies that write their own objects, without
+ * a digest, then still work.
+ */
+export function needsOwnObjects(error: unknown): boolean {
+	return (
+		/constraint failed: message_attachments\.r2_key/i.test(String((error as Error)?.message ?? error)) ||
+		!!missingColumnFromError(error)
+	);
+}
+
+/** Writes `content` as a new object for `row`; the key is unique to the row, so nobody else names it. */
+export async function putAttachmentObject(
+	env: CloudflareEnv,
+	row: SharedAttachmentRow,
+	content: ArrayBuffer,
+): Promise<string> {
+	const r2Key = attachmentObjectKey(row.messageId, row.id);
+	await env.BUCKET.put(r2Key, content, {
+		httpMetadata: { contentType: row.contentType },
+		customMetadata: { filename: row.filename, messageId: row.messageId },
+	});
+	return r2Key;
+}
+
+/**
+ * Inserts the row of an object written for it, retried without its digest before migration 0088, so a deploy running
+ * ahead of the migration costs one statement per attachment.
  */
 export async function insertObjectAttachmentRow(
 	env: CloudflareEnv,
 	row: SharedAttachmentRow,
 	object: { r2Key: string; size: number; sha256?: string },
 ): Promise<void> {
-	const params = [...sharedRowParams(row), object.size, object.r2Key];
-	if (object.sha256) {
-		try {
-			await env.DB.prepare(
-				`INSERT INTO message_attachments (${SHARED_COLUMNS}, sha256) VALUES (${placeholders(params.length + 1)})`,
-			)
-				.bind(...params, object.sha256)
-				.run();
-			return;
-		} catch (error) {
-			if (!missingColumnFromError(error)) throw error;
-		}
+	const insert = async (stored: typeof object) => {
+		const { sql, params } = attachmentObjectInsert(row, stored);
+		await env.DB.prepare(sql)
+			.bind(...params)
+			.run();
+	};
+	try {
+		await insert(object);
+	} catch (error) {
+		if (!object.sha256 || !missingColumnFromError(error)) throw error;
+		await insert({ ...object, sha256: undefined });
 	}
-	await env.DB.prepare(`INSERT INTO message_attachments (${SHARED_COLUMNS}) VALUES (${placeholders(params.length)})`)
-		.bind(...params)
-		.run();
 }
 
 /**
@@ -357,27 +421,30 @@ export function shareAttachmentObject(
 	);
 }
 
+/** Whether an 'object' row's object is in storage; false for a 'raw' row, which has none to share. */
+export async function hasOwnObject(env: CloudflareEnv, row: AttachmentRef): Promise<boolean> {
+	return !isRawAttachmentKey(row.r2Key) && !!(await env.BUCKET.head(row.r2Key));
+}
+
 /**
- * Inserts `row` naming an existing object with the same decoded bytes (`sha256`, `size`) that belongs to a message of
- * the same user as `row.messageId`, so content is never linked between accounts (spec §6). Used for a forwarded 'raw'
- * row, which has no object to share; null when there is none.
+ * An 'object' row of the same user with the same decoded bytes (`sha256`, `size`) whose object is in storage, so content
+ * is never linked between accounts (spec §6). Used for the copy of a file that has no object to share; null when there is
+ * none, or when the one found lost its object.
  */
-export function shareAttachmentObjectByDigest(
+export async function findStoredTwin(
 	env: CloudflareEnv,
-	row: SharedAttachmentRow,
+	userId: string,
 	digest: { sha256: string; size: number },
-): Promise<{ r2Key: string; size: number } | null> {
-	return insertShared(
-		env,
-		`INSERT INTO message_attachments (${SHARED_COLUMNS}, sha256)
-			SELECT ?, ?, ?, ?, ?, ?, ?, a.size, a.r2_key, a.sha256
+): Promise<{ id: string; r2Key: string } | null> {
+	const twin = await env.DB.prepare(
+		`SELECT a.id, a.r2_key AS r2Key
 			FROM message_attachments a JOIN messages m ON m.id = a.message_id AND ${ATTACHMENT_OBJECT_ROWS_SQL}
-			WHERE a.sha256 = ? AND a.size = ? AND a.storage = 'object'
-				AND m.user_id = (SELECT user_id FROM messages WHERE id = ?)
-			LIMIT 1
-			RETURNING r2_key AS r2Key, size`,
-		[...sharedRowParams(row), digest.sha256, digest.size, row.messageId],
-	);
+			WHERE a.sha256 = ? AND a.size = ? AND a.storage = 'object' AND m.user_id = ?
+			LIMIT 1`,
+	)
+		.bind(digest.sha256, digest.size, userId)
+		.first<{ id: string; r2Key: string }>();
+	return twin && (await env.BUCKET.head(twin.r2Key)) ? twin : null;
 }
 
 /** The candidate keys that rows still name; read after the deleted rows are gone. */

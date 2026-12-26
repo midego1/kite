@@ -298,7 +298,7 @@ test("too large, or failing while it is stored: refused before a read, or undone
 		throw new Error("storage is down: secret detail");
 	});
 	const failed = await create(FORMS[0][1]({ blobId: good.blobId }, { blobId: upload.blobId }));
-	assert.deepEqual(failed.notCreated.d, { type: "serverFail", description: "The files could not be stored" });
+	assert.deepEqual(failed.notCreated.d, { type: "serverFail", description: "The draft could not be saved" });
 	put.mock.restore();
 	assert.deepEqual(await snapshot(), start);
 	// The upload goes away between the check and the read.

@@ -327,6 +327,57 @@ test("a mail app forwards an attachment by its blobId, and is told what Kite doe
 	}
 });
 
+test("a mail app creates a reply with header: fields, and one that contradicts its property is refused", async () => {
+	const [[, listed]] = await responses([["Mailbox/get", { accountId, ids: null, properties: ["id", "role"] }, "m"]]);
+	const drafts = (listed.list as { id: string; role: string | null }[]).find((box) => box.role === "drafts")!.id;
+	const token = uniqueToken("header-forms");
+	const { id } = await deliverInbound(admin, {
+		from: `"Maya" <maya@outside.test>`,
+		to: SUPPORT_ADDRESS,
+		subject: token,
+	});
+	const destroy = [id];
+	try {
+		const properties = ["subject", "messageId", "inReplyTo", "references", "threadId"];
+		type Email = Record<"messageId" | "inReplyTo" | "references", string[]> & { subject: string; threadId: string };
+		const read = async (emailId: string) => {
+			const [[, got]] = await responses([["Email/get", { accountId, ids: [emailId], properties }, "g"]]);
+			return (got.list as Email[])[0];
+		};
+		const parent = await read(id);
+		const [parentId] = parent.messageId;
+		const reply = {
+			mailboxIds: { [drafts]: true },
+			from: [{ email: SUPPORT_ADDRESS }],
+			to: [{ email: "maya@outside.test" }],
+			textBody: [{ partId: "t", type: "text/plain" }],
+			bodyValues: { t: { value: "Thanks" } },
+			"header:Subject:asText": `Re: ${token}`,
+			"header:In-Reply-To": ` <${parentId}>`,
+			"header:References:asMessageIds": [parentId],
+		};
+		const create = { ok: reply, other: { ...reply, subject: "Something else" } };
+		const [[, set]] = await responses([["Email/set", { accountId, create }, "c"]]);
+		destroy.push(...Object.values(set.created as Record<string, { id: string }>).map((email) => email.id));
+		expect(Object.keys(set.created as object), JSON.stringify(set)).toEqual(["ok"]);
+		expect(set.notCreated).toMatchObject({
+			other: { type: "invalidProperties", properties: ["subject", "header:Subject:asText"] },
+		});
+		expect(await read(destroy[1])).toMatchObject({
+			subject: `Re: ${token}`,
+			inReplyTo: [parentId],
+			references: [parentId],
+			threadId: parent.threadId,
+		});
+		const [[, query]] = await responses([
+			["Email/query", { accountId, filter: { inMailbox: drafts, subject: token } }, "q"],
+		]);
+		expect(query.ids).toEqual([destroy[1]]);
+	} finally {
+		await responses([["Email/set", { accountId, destroy }, "x"]]);
+	}
+});
+
 test("a capability outside the IETF JMAP namespace is still refused (upstream #155)", async () => {
 	const response = await call([...CORE, "https://example.com/apis/foobar"], [["Core/echo", {}, "e"]]);
 	expect(response.status()).toBe(400);

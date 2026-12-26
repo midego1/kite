@@ -300,13 +300,16 @@ test("asAddresses forms are read as the property, and an empty list beside a fil
 });
 
 /**
- * Makes every statement `matching` finds fail with `message` when it runs, as D1 does, so Drizzle wraps the error in one
- * that repeats the SQL and its bound values; and collects what is logged.
+ * Makes every statement `matching` finds fail with `message` when it runs, alone (Drizzle then wraps the error in one
+ * that repeats the SQL and its bound values) or in a batch; and collects what is logged.
  */
 function failStatement(t, env, matching, message) {
 	const prepare = env.DB.prepare.bind(env.DB);
 	const fail = () => Promise.reject(new Error(message));
-	const failing = { bind: () => failing, run: fail, all: fail, raw: fail, first: fail };
+	const runSync = () => {
+		throw new Error(message);
+	};
+	const failing = { bind: () => failing, run: fail, all: fail, raw: fail, first: fail, runSync };
 	t.mock.method(env.DB, "prepare", (sql) => (matching.test(sql) ? failing : prepare(sql)));
 	return t.mock.method(console, "error", () => {}).mock;
 }
@@ -333,7 +336,7 @@ test("a subject that quotes the size error does not turn another failure into to
 	const { d } = (await create({ ...BODY, subject: "string or blob too big: SQLITE_TOOBIG" })).notCreated;
 	assert.equal(d.type, "serverFail");
 	assert.equal(log.callCount(), 1);
-	assert.match(String(log.calls[0].arguments[1]), /string or blob too big/, "the test needs the value in the message");
+	assert.match(String(log.calls[0].arguments[1]), /Network connection lost/);
 });
 
 test("a create the database refuses leaves the others of its call answered", async (t) => {

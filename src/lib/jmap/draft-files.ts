@@ -61,33 +61,21 @@ async function messageBlob(ctx: JmapContext, id: string): Promise<Blob | typeof 
 	};
 }
 
-/** The stored attachments among `ids`, by id; one whose content is gone is left out, as a download answers 404. */
-async function attachmentBlobs(ctx: JmapContext, ids: string[]): Promise<Map<string, Blob>> {
-	const stored: string[] = [];
-	for (const [id, row] of await findReadableAttachments(ctx, ids)) {
-		if (await isAttachmentStored(ctx.env, row)) stored.push(id);
-	}
-	// Read again: the check may have repaired a row, which changes where its content is.
-	const rows = await findReadableAttachments(ctx, stored);
-	return new Map(
-		Array.from(rows, ([id, source]) => [
-			id,
-			{ size: source.size, type: source.contentType, name: source.filename, source },
-		]),
-	);
+function attachmentBlob(source: AttachmentRow | undefined): Blob | null {
+	return source ? { size: source.size, type: source.contentType, name: source.filename, source } : null;
 }
 
-/** Every blob the files name, by blob id, without reading any into memory. */
+/** Every blob the files name, by blob id, from rows and object metadata alone. */
 async function findBlobs(ctx: JmapContext, blobIds: string[]) {
 	const decoded = blobIds.map((blobId) => ({ blobId, ref: decodeBlobId(blobId) }));
-	const attachments = await attachmentBlobs(
+	const attachments = await findReadableAttachments(
 		ctx,
 		decoded.flatMap(({ ref }) => (ref?.kind === "att" ? [ref.id] : [])),
 	);
 	const found = new Map<string, Blob | typeof NO_COPY>();
 	for (const { blobId, ref } of decoded) {
 		let blob: Blob | typeof NO_COPY | null = null;
-		if (ref?.kind === "att") blob = attachments.get(ref.id) ?? null;
+		if (ref?.kind === "att") blob = attachmentBlob(attachments.get(ref.id));
 		else if (ref?.kind === "up") blob = await uploadBlob(ctx, ref.id);
 		else if (ref) blob = await messageBlob(ctx, ref.id);
 		if (blob) found.set(blobId, blob);
@@ -103,8 +91,28 @@ function sizeProblem(files: ResolvedFile[]): string | null {
 }
 
 /**
+ * The files with their attachments as they are stored now, or the blob ids whose content is gone, which a download
+ * answers 404 for. The check may repair a row, which changes where its content is, so the rows are read again after it.
+ */
+async function storedFiles(ctx: JmapContext, files: ResolvedFile[]) {
+	const sources = new Map(files.flatMap(({ blob }) => ("source" in blob ? [[blob.source.id, blob.source]] : [])));
+	const stored: string[] = [];
+	for (const [id, source] of sources) if (await isAttachmentStored(ctx.env, source)) stored.push(id);
+	const rows = await findReadableAttachments(ctx, stored);
+	const missing = new Set<string>();
+	const current = files.map((file) => {
+		if (!("source" in file.blob)) return file;
+		const blob = attachmentBlob(rows.get(file.blob.source.id));
+		if (!blob) missing.add(file.blobId);
+		return blob ? { ...file, blob } : file;
+	});
+	return { files: current, missing: [...missing] };
+}
+
+/**
  * The files of a create, or why it is refused, before anything is written or any file is read. A blob the account may
- * not read answers `blobNotFound` as one that does not exist does.
+ * not read answers `blobNotFound` as one that does not exist does. Sizes come before the check that the content is
+ * still there, because that check may repair a file from its whole message.
  */
 export async function resolveDraftFiles(
 	ctx: JmapContext,
@@ -128,7 +136,9 @@ export async function resolveDraftFiles(
 		files.push({ blob, blobId: file.blobId, as: namesFor(file, blob) });
 	}
 	const tooLarge = sizeProblem(files);
-	return tooLarge ? { error: { type: "tooLarge", description: tooLarge } } : { files };
+	if (tooLarge) return { error: { type: "tooLarge", description: tooLarge } };
+	const { files: stored, missing } = await storedFiles(ctx, files);
+	return missing.length ? { error: { type: "blobNotFound", notFound: missing } } : { files: stored };
 }
 
 /** Stores one file on the draft; false when its content went away since it was found. */

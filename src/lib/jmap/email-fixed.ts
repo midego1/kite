@@ -1,6 +1,9 @@
 import type { messages } from "@/db/schema";
 import { loadMessageBodies } from "@/lib/email/bodies";
+import { listJmapMailboxes } from "./access";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
+import { kiteEmailValues } from "./kite";
+import { KITE_EMAIL_PROPERTIES, requestedKiteProperties } from "./kite-utils";
 import { unescapePointerToken } from "./pointer-utils";
 import type { JmapContext, JmapSetError } from "./types";
 
@@ -44,6 +47,31 @@ function sameJson(a: unknown, b: unknown): boolean {
 	);
 }
 
+/** What a patch key points at in the email; undefined where there is nothing (never inside an array, RFC 8620 §5.3). */
+function valueAt(email: Record<string, unknown>, key: string): unknown {
+	return key.split("/").reduce<unknown>((value, token) => {
+		if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+		const name = unescapePointerToken(token);
+		return Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : undefined;
+	}, email);
+}
+
+/** The email as `Email/get` answers it, with the `header:` and, with urn:kite:app, `kite:` properties of `names`. */
+async function currentEmail(ctx: JmapContext, row: MessageRow, names: string[]): Promise<Record<string, unknown>> {
+	const [full] = await loadMessageBodies(ctx.env, [row]);
+	const attachments = await loadAttachmentsByMessage(ctx, [row.id]);
+	const wanted = requestedKiteProperties(KITE_EMAIL_PROPERTIES, names, !!ctx.kite);
+	const kite = wanted.size
+		? await kiteEmailValues(ctx, [row], attachments, wanted, await listJmapMailboxes(ctx))
+		: undefined;
+	const headers = names.filter((name) => name.startsWith("header:"));
+	return {
+		...buildEmailObject(full, attachments.get(row.id) ?? [], { fetchBodies: true, maxBodyValueBytes: 0 }),
+		...Object.fromEntries(headers.map((name) => [name, resolveHeaderProperty(row, name)])),
+		...kite?.get(row.id),
+	};
+}
+
 /**
  * The refusal of a patch that names properties an update cannot write, or null. A client may send back the whole email
  * it read (RFC 8620 §5.3), so a property with the value it already has is fine.
@@ -55,20 +83,14 @@ export async function refuseFixedProperties(
 ): Promise<JmapSetError | null> {
 	const keys = fixedPatchKeys(patch, !!ctx.kite);
 	if (!keys.length) return null;
-	const [full] = await loadMessageBodies(ctx.env, [row]);
-	const attachments = (await loadAttachmentsByMessage(ctx, [row.id])).get(row.id) ?? [];
-	const email: Record<string, unknown> = buildEmailObject(full, attachments, {
-		fetchBodies: true,
-		maxBodyValueBytes: 0,
-	});
+	const email = await currentEmail(ctx, row, [...new Set(keys.map(patchedProperty))]);
 	const bodyValues = email.bodyValues as Record<string, unknown>;
 	const unchanged = (key: string) => {
 		const value = patch[key];
-		if (key.startsWith("header:")) return sameJson(value, resolveHeaderProperty(row, key));
 		// Email/get answers only the values it was asked to fetch, so a client may hold fewer than there are.
 		if (key === "bodyValues" && value && typeof value === "object")
 			return Object.entries(value).every(([id, body]) => sameJson(body, bodyValues[id]));
-		return Object.hasOwn(email, key) && sameJson(value, email[key]);
+		return sameJson(value, valueAt(email, key));
 	};
 	const changed = keys.filter((key) => !unchanged(key));
 	return changed.length ? fixedPropertiesError(changed) : null;

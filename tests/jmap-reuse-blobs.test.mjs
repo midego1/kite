@@ -280,6 +280,14 @@ test("too large, or failing while it is stored: refused before a read, or undone
 			assert.deepEqual(await snapshot(), before);
 		}
 	}
+	// Even when the file is gone and would have to be repaired from its message first.
+	const heads = t.mock.method(member.env.BUCKET, "head");
+	assert.equal(
+		(await create(FORMS[0][1]({ blobId: large.blobId }, { blobId: large.blobId }))).notCreated.d?.type,
+		"tooLarge",
+	);
+	assert.equal(heads.mock.callCount(), 0);
+	heads.mock.restore();
 	assert.equal(reads.mock.callCount(), 0);
 	reads.mock.restore();
 
@@ -391,6 +399,19 @@ test("the whole email sent back with a new keyword, a flag, a move and a snooze 
 		auth: { ...member.auth, scopes: [], app: { keyId: "g", scopes: ["mail:read", "mail:organize", "mail:send"] } },
 		modules: KITE_APP,
 	};
+	// A path, or a kite: property, with the value it has.
+	await update({ "bodyValues/1/value": "See the report.", "keywords/$seen": true });
+	assert.equal(row().read, 1);
+	const withKite = [...USING, "urn:kite:app"];
+	const kiteProperties = ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"];
+	const [seen] = (await call(app, "Email/get", { ids: [id], properties: kiteProperties }, withKite)).list;
+	assert.equal(seen["kite:noteCount"], 0);
+	await update({ ...seen, "keywords/$seen": null }, app, withKite);
+	assert.equal(row().read, 0);
+	const changed = { "kite:noteCount": 3, "keywords/$seen": true };
+	const refused = await call(app, "Email/set", { update: { [id]: changed } }, withKite);
+	assert.deepEqual(refused.notUpdated[id].properties, ["kite:noteCount"]);
+	assert.equal(row().read, 0);
 	const until = new Date(Math.floor(Date.now() / 1000) * 1000 + 86_400_000);
 	await update({ "kite:snoozedUntil": until.toISOString() }, app, [...USING, "urn:kite:app"]);
 	assert.equal(row().snoozed_until, until.getTime() / 1000);

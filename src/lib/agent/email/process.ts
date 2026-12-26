@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, inArray, lt, ne, notExists, or } from "drizzle-orm";
 import { generateText, stepCountIs } from "ai";
 import { getDb, type AppDatabase } from "@/db";
 import { agentChatMessages, agentConversations, domains, messages, users } from "@/db/schema";
@@ -6,7 +6,9 @@ import { assistantAddresses, assistantEmailRequests } from "@/db/schema/assistan
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { newId } from "@/lib/ids";
 import { MimeLimitError, parseRawMime } from "@/lib/email/parse";
+import { SEND_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
 import { agentSystemPrompt } from "../system-prompt-utils";
 import { readMailboxAgentSettingsRow } from "../auto-read/mailbox-settings";
@@ -23,7 +25,7 @@ import { buildEmailChatTools } from "./email-tools";
 import { createNonce, markUntrustedLinks, stripDelimiters, wrapUntrusted } from "../untrusted-utils";
 import { agentStepSettings, AGENT_STEP_LIMIT_FALLBACK, clampAgentMaxSteps } from "../step-limit-utils";
 import { serializeAgentToolOutput } from "../tool-history-utils";
-import { stripQuotedReplyText } from "./guards-utils";
+import { MAX_REQUEST_BYTES, stripQuotedReplyText } from "./guards-utils";
 import { absoluteAppUrl, assistantConversationPath, assistantReplyBody, type AssistantReplyLink } from "./reply-utils";
 import type { AgentToolContext } from "../types";
 
@@ -42,33 +44,76 @@ const EMAIL_CONTEXT_PARAGRAPH =
 
 type RequestRow = typeof assistantEmailRequests.$inferSelect;
 
-/** Takes the request if it is still `queued`; null for anything else (already running, finished, or gone). */
-async function leaseRequest(db: AppDatabase, requestId: string): Promise<RequestRow | null> {
+/** The request's message: its bytes, null when they are gone, or storage that stayed out of reach for a day. */
+type RequestRaw = ArrayBuffer | null | "unreachable";
+
+/** Seconds until a request whose message cannot be read is tried again, after the queue's own quick tries. */
+const NEXT_ROUND_SECONDS = 5 * 60;
+
+/** Reads the message. A failure throws, for a later try, until the request has waited `SEND_WAIT_LIMIT_MS`. */
+async function readRequestRaw(env: CloudflareEnv, row: RequestRow): Promise<RequestRaw> {
+	const key = row.rawR2Key;
+	if (!key) return null;
+	try {
+		const object = await foundOrGone(env, key, () => env.BUCKET.get(key));
+		return object ? await object.arrayBuffer() : null;
+	} catch (error) {
+		if (Date.now() - row.createdAt.getTime() < SEND_WAIT_LIMIT_MS) throw error;
+		console.error(`Assistant email: gave up reading request ${row.id}`, error);
+		return "unreachable";
+	}
+}
+
+/**
+ * Takes the request if it is still `queued`; null for anything else (already running, finished, or gone). Its message
+ * is read first, so a request that cannot be read now keeps waiting, untouched, with its raw object.
+ */
+async function leaseRequest(
+	env: CloudflareEnv,
+	db: AppDatabase,
+	requestId: string,
+): Promise<{ row: RequestRow; raw: RequestRaw } | null> {
 	const [row] = await db.select().from(assistantEmailRequests).where(eq(assistantEmailRequests.id, requestId)).limit(1);
 	if (!row || row.status !== "queued") return null;
+	const raw = await readRequestRaw(env, row);
 	const claimed = await db
 		.update(assistantEmailRequests)
 		.set({ status: "running" })
 		.where(and(eq(assistantEmailRequests.id, requestId), eq(assistantEmailRequests.status, "queued")))
 		.returning({ id: assistantEmailRequests.id });
-	return claimed.length ? row : null;
+	return claimed.length ? { row, raw } : null;
 }
 
-/** Whether a "could not answer" reply already went to this user within the hourly cap (spec §7). */
-async function couldNotAnswerRecently(db: AppDatabase, userId: string, excludingRequestId: string): Promise<boolean> {
-	const since = new Date(Date.now() - COULD_NOT_ANSWER_COOLDOWN_MS);
-	const [recent] = await db
+/** The reasons of a request whose message could not be read. */
+const UNREAD_REASONS = ["storage_unreachable", "raw_missing"];
+
+/**
+ * Ends the request and takes the user's one "could not answer" reply of the hour (spec §7) in one statement, so
+ * requests that end at the same moment, as after an outage, send one reply between them. False when it was taken.
+ */
+async function endWithReplySlot(
+	db: AppDatabase,
+	request: RequestRow,
+	outcome: { status: "refused" | "failed"; reason: string },
+): Promise<boolean> {
+	const now = new Date();
+	const recentReply = db
 		.select({ id: assistantEmailRequests.id })
 		.from(assistantEmailRequests)
-		.where(and(eq(assistantEmailRequests.userId, userId), eq(assistantEmailRequests.status, "refused")))
-		.orderBy(assistantEmailRequests.createdAt)
-		.limit(50);
-	if (!recent) return false;
-	const rows = await db
-		.select({ id: assistantEmailRequests.id, completedAt: assistantEmailRequests.completedAt })
-		.from(assistantEmailRequests)
-		.where(and(eq(assistantEmailRequests.userId, userId), eq(assistantEmailRequests.status, "refused")));
-	return rows.some((row) => row.id !== excludingRequestId && row.completedAt && row.completedAt > since);
+		.where(
+			and(
+				eq(assistantEmailRequests.userId, request.userId),
+				ne(assistantEmailRequests.id, request.id),
+				gt(assistantEmailRequests.completedAt, new Date(now.getTime() - COULD_NOT_ANSWER_COOLDOWN_MS)),
+				or(eq(assistantEmailRequests.status, "refused"), inArray(assistantEmailRequests.reason, UNREAD_REASONS)),
+			),
+		);
+	const taken = await db
+		.update(assistantEmailRequests)
+		.set({ ...outcome, rawR2Key: null, completedAt: now })
+		.where(and(eq(assistantEmailRequests.id, request.id), notExists(recentReply)))
+		.returning({ id: assistantEmailRequests.id });
+	return taken.length > 0;
 }
 
 async function finishRequest(
@@ -135,7 +180,7 @@ async function refuse(
 	reason: string,
 	note: string,
 ): Promise<void> {
-	if (await couldNotAnswerRecently(db, request.userId, request.id)) {
+	if (!(await endWithReplySlot(db, request, { status, reason }))) {
 		await finishRequest(db, request.id, { status, reason });
 		return;
 	}
@@ -255,14 +300,15 @@ type EligibleRequest = {
 };
 
 /**
- * Re-checks spec §5.3's conditions at job start, since time has passed since intake, and reads the raw MIME this
- * function owns from here on. Null means the run already ended (refused, failed, or a reply already sent); the
- * caller returns without doing anything else.
+ * Re-checks spec §5.3's conditions at job start, since time has passed since intake, and parses the raw MIME. Null
+ * means the run already ended (refused, failed, or a reply already sent); the caller returns without doing anything
+ * else.
  */
 async function loadEligibleRequest(
 	env: CloudflareEnv,
 	db: AppDatabase,
 	request: RequestRow,
+	raw: RequestRaw,
 ): Promise<EligibleRequest | null> {
 	const [user] = await db.select().from(users).where(eq(users.id, request.userId)).limit(1);
 	if (!user || user.disabled) {
@@ -298,13 +344,17 @@ async function loadEligibleRequest(
 		return null;
 	}
 
-	const object = request.rawR2Key ? await env.BUCKET.get(request.rawR2Key) : null;
-	if (!object) {
-		await finishRequest(db, request.id, { status: "failed", reason: "raw_missing" });
+	if (raw === null || raw === "unreachable") {
+		const [reason, why] = raw
+			? ["storage_unreachable", "its file storage could not be reached for a day"]
+			: ["raw_missing", "your message is no longer stored"];
+		await refuse(env, db, request, "failed", reason, `Kite could not answer: ${why}. Please send it again.`);
 		return null;
 	}
 	try {
-		return { user, mailboxId, parsed: await parseRawMime(await object.arrayBuffer()) };
+		// Not measured at intake when the storage was out of reach then.
+		if (raw.byteLength > MAX_REQUEST_BYTES) throw new MimeLimitError("The request is too large.");
+		return { user, mailboxId, parsed: await parseRawMime(raw) };
 	} catch (error) {
 		if (error instanceof MimeLimitError) {
 			await finishRequest(db, request.id, { status: "failed", reason: "mime_limit" });
@@ -445,8 +495,8 @@ async function runModelTurn(
 	}
 }
 
-async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestRow): Promise<void> {
-	const eligible = await loadEligibleRequest(env, db, request);
+async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestRow, raw: RequestRaw): Promise<void> {
+	const eligible = await loadEligibleRequest(env, db, request, raw);
 	if (!eligible) return;
 	const conversationId = await resolveConversation(
 		db,
@@ -474,17 +524,50 @@ async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestR
  * only — never the model's own text. Every model step goes through `selectAutoReadModel`, which re-checks the
  * external-provider opt-in and (through `getAgentModel`'s `gated()` wrapper) the "No AI for this mailbox" switch,
  * so this path can never reach a provider for a mailbox that has turned AI off.
+ *
+ * A request that cannot be read yet stays `queued`: the queue tries it again, and the last of its tries (`final`)
+ * queues it once more for later. Once it is taken nothing repeats it, because the reply may have gone out.
  */
-export async function processAssistantEmailRequest(env: CloudflareEnv, requestId: string): Promise<void> {
+export async function processAssistantEmailRequest(
+	env: CloudflareEnv,
+	requestId: string,
+	{ final = false }: { final?: boolean } = {},
+): Promise<void> {
 	const db = getDb(env);
-	const request = await leaseRequest(db, requestId);
-	if (!request) return; // Already handled by another delivery, or pruned.
+	let leased: Awaited<ReturnType<typeof leaseRequest>>;
 	try {
-		await runRequest(env, db, request);
+		leased = await leaseRequest(env, db, requestId);
+	} catch (error) {
+		if (!final || !env.AGENT_QUEUE) throw error;
+		await env.AGENT_QUEUE.send({ kind: "agent.assistant_email", requestId }, { delaySeconds: NEXT_ROUND_SECONDS });
+		console.warn(`Assistant email: request ${requestId} waits for its message`, error);
+		return;
+	}
+	if (!leased) return; // Already handled by another delivery, or pruned.
+	const { row: request, raw } = leased;
+	try {
+		await runRequest(env, db, request, raw);
 	} finally {
 		if (request.rawR2Key)
 			await env.BUCKET.delete(request.rawR2Key).catch((error) => console.error("Assistant email raw delete", error));
 	}
+}
+
+/** An hour past the day a request waits, when one with a queue message of its own has ended. */
+const LEFT_BEHIND_AFTER_MS = SEND_WAIT_LIMIT_MS + 60 * 60_000;
+
+/**
+ * Queues the requests again whose queue message was lost (the queue refused it), from the five-minute cron, so they
+ * end with an answer or a reply that they could not be read. Another message for the same request does nothing.
+ */
+export async function resumeLeftBehindRequests(env: CloudflareEnv, now = new Date()): Promise<void> {
+	const before = new Date(now.getTime() - LEFT_BEHIND_AFTER_MS);
+	const leftBehind = await getDb(env)
+		.select({ id: assistantEmailRequests.id })
+		.from(assistantEmailRequests)
+		.where(and(eq(assistantEmailRequests.status, "queued"), lt(assistantEmailRequests.createdAt, before)))
+		.limit(20);
+	for (const { id } of leftBehind) await env.AGENT_QUEUE?.send({ kind: "agent.assistant_email", requestId: id });
 }
 
 /** Whether a queue body is an `agent.assistant_email` message, so `processAgentQueueMessage` can dispatch it. */

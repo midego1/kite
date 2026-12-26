@@ -659,6 +659,7 @@
 	"This message is from the mailing list {list}.": "Dit bericht komt van de mailinglijst {list}.",
 	"This message is in {language}.": "Dit bericht is in het {language}.",
 	"This message is long, so not all of it was translated. The rest is unchanged.": "Dit bericht is lang, dus niet alles is vertaald. De rest is ongewijzigd.",
+	"Kite no longer knows whether this message was sent. Check with the recipient before sending it again.": "Kite weet niet meer of dit bericht is verzonden. Vraag het na bij de ontvanger voordat je het opnieuw verstuurt.",
 	"This message was not sent.": "Dit bericht is niet verzonden.",
 	"This message was not sent: {error}": "Dit bericht is niet verzonden: {error}",
 	"This sender couldn't be fully verified": "Deze afzender kon niet volledig worden geverifieerd",

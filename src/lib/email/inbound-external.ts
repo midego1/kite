@@ -56,23 +56,28 @@ async function noteOnAccount(env: CloudflareEnv, accountId: string, message: str
  * Mail store and the account's cursor moved back so a later check fetches it again; one whose account is gone is
  * removed. Then it is delivered exactly as received mail is, with a Message-ID check against the mailbox first; mail
  * from the provider's Spam folder always lands in Spam.
- * `finalAttempt` says the queue will not retry this delivery again, so a failure is noted on the account.
+ * `finalAttempt` says this delivery is not tried again, and `waiting` that the first quick tries are over and Kite goes
+ * on trying; a failure is noted on the account either way.
  */
 export async function processExternalInbound(
 	env: CloudflareEnv,
 	payload: InboundQueueMessage,
 	source: InboundQueueSource,
-	options: { finalAttempt?: boolean } = {},
+	options: { finalAttempt?: boolean; waiting?: boolean } = {},
 ): Promise<void> {
 	try {
 		await deliverExternal(env, payload, source);
 	} catch (error) {
-		if (options.finalAttempt && (await externalAccountTablesReady(env)))
-			await noteOnAccount(
-				env,
-				source.accountId,
-				"Kite could not deliver a synced message after several tries; it is still at the provider.",
-			).catch(() => undefined);
+		const note = options.finalAttempt
+			? "Kite could not deliver a synced message after several tries; it is still at the provider."
+			: options.waiting
+				? "Kite could not deliver a synced message yet and keeps trying; it is still at the provider."
+				: null;
+		// Never in the way of the error itself, which is what makes the queue try again.
+		if (note)
+			await externalAccountTablesReady(env)
+				.then((ready) => (ready ? noteOnAccount(env, source.accountId, note) : undefined))
+				.catch(() => undefined);
 		throw error;
 	}
 }

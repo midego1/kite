@@ -18,6 +18,7 @@ export type AuditAction =
 	| "auth.login"
 	| "auth.logout"
 	| "email.send"
+	| "email.receive_given_up"
 	| "email.read"
 	| "email.delete"
 	| "folder.create"

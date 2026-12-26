@@ -17,11 +17,12 @@ import {
 	isDocumentPath,
 } from "@/lib/security/headers";
 import { storageConnectOrigins } from "@/lib/storage";
-import { processInboundMessage } from "@/lib/email/inbound";
+import { runInboundQueueMessage } from "@/lib/email/inbound-queue";
 import { processAgentQueueMessage } from "@/lib/agent/queue";
 import { dispatchModuleQueueMessage } from "@/lib/modules/background";
 import { processExternalAccountMessage } from "@/lib/external-accounts/sync";
-import { processOutboundQueue, type OutboundQueueMessage } from "@/lib/email/send";
+import { runOutboundQueueMessage } from "@/lib/email/outbound-queue";
+import type { OutboundQueueMessage } from "@/lib/email/send";
 import { processWebhookRetry, type WebhookRetryMessage } from "@/lib/email/webhooks";
 import { processMailboxPurge } from "@/lib/mailboxes/delete";
 import { isMailboxPurgeMessage } from "@/lib/mailboxes/delete-utils";
@@ -75,10 +76,10 @@ async function main() {
 	const trustProxy = isTrustProxyEnabled(process.env.TRUST_PROXY);
 
 	runtime.inboundQueue.setConsumer(async (body, delivery) => {
-		if (isInboundQueueMessage(body)) await processInboundMessage(env, body, { finalAttempt: delivery.final });
+		if (isInboundQueueMessage(body)) await runInboundQueueMessage(env, body, delivery);
 		else await dispatchModuleQueueMessage(env, "inbound", body);
 	});
-	runtime.outboundQueue.setConsumer(async (body) => {
+	runtime.outboundQueue.setConsumer(async (body, delivery) => {
 		if (isWebhookRetryMessage(body)) await processWebhookRetry(env, body as WebhookRetryMessage);
 		else if (isMailboxPurgeMessage(body)) await processMailboxPurge(env, body);
 		else if (isBackupRunMessage(body)) await runDatabaseBackup(env, body.backupId);
@@ -90,10 +91,10 @@ async function main() {
 		else if (isAppendSentMessage(body)) await processAppendSent(env, body);
 		else if ((await dispatchModuleQueueMessage(env, "outbound", body)).handled) {
 			// A module's own message kind, routed through the registry.
-		} else await processOutboundQueue(env, body as OutboundQueueMessage);
+		} else await runOutboundQueueMessage(env, body as OutboundQueueMessage, delivery);
 	});
-	runtime.agentQueue.setConsumer(async (body) => {
-		if (await processAgentQueueMessage(env, body)) return;
+	runtime.agentQueue.setConsumer(async (body, delivery) => {
+		if (await processAgentQueueMessage(env, body, delivery)) return;
 		if (await processExternalAccountMessage(env, body)) return;
 		await dispatchModuleQueueMessage(env, "agent", body);
 	});

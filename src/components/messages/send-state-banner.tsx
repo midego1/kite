@@ -7,6 +7,7 @@ import { CalendarClock, CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { authFetch } from "@/lib/auth/client";
 import type { Message } from "@/hooks/types";
+import type { SendState } from "@/lib/messages/send-state-utils";
 import { formatSendTime, getMessageSendLabel, getSendBannerActions } from "./send-state-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { t } from "@/lib/i18n/translator";
@@ -25,6 +26,13 @@ async function takeBackSend(messageId: string): Promise<string | null> {
 	}
 	window.dispatchEvent(new Event("kite:messages-changed"));
 	return data.draftId;
+}
+
+/** A send that broke off, or one so old that Kite cannot say any more what became of it. */
+function stuckText(state: SendState, label: string): string {
+	return state.outcomeUnknown
+		? t("Kite no longer knows whether this message was sent. Check with the recipient before sending it again.")
+		: `${label}. It may or may not have been delivered. Move it to Drafts to edit it, and check with the recipient before sending it again.`;
 }
 
 /**
@@ -64,8 +72,7 @@ export function SendStateBanner({ message }: { message: Pick<Message, "id" | "se
 		text = state.error
 			? t("This message was not sent: {error}", { error: state.error })
 			: t("This message was not sent.");
-	else if (stuck)
-		text = `${label.text}. It may or may not have been delivered. Move it to Drafts to edit it, and check with the recipient before sending it again.`;
+	else if (stuck) text = stuckText(state, label.text);
 	else if (label.kind === "sending") text = "This message is being sent.";
 	else text = `This message is scheduled to be sent on ${formatSendTime(state.scheduledAt!)}.`;
 	const regionName = failed

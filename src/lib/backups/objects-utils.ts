@@ -11,6 +11,7 @@ import type {
 	BackupObjectsRestoreRun,
 	BackupObjectsRun,
 	MissingFile,
+	RefusedCopies,
 } from "./objects-types";
 
 const BACKUP_OBJECTS_PREFIX = "backups/objects";
@@ -242,14 +243,40 @@ export function giveUpCopy(run: BackupObjectsCopyRun): { next: BackupObjectsCopy
 	return { next, failed: !run.again && !run.rebuild };
 }
 
+/** Refused copies one backup remembers by name; its row holds them. */
+const MAX_REFUSED = 200;
+
+export function refuseCopy(refused: RefusedCopies | undefined, key: string): RefusedCopies {
+	if (refused === true || refused?.includes(key)) return refused;
+	return refused && refused.length >= MAX_REFUSED ? true : [...(refused ?? []), key];
+}
+
+/** Once a later copy was accepted, which replaced the refused one. */
+export function acceptCopy(refused: RefusedCopies | undefined, key: string): RefusedCopies | undefined {
+	if (refused === true || !refused?.includes(key)) return refused;
+	const left = refused.filter((other) => other !== key);
+	return left.length ? left : undefined;
+}
+
+/** Whether what lies in the backup's folder for `key` may not be used; `listed` when a part names it as copied. */
+export function isRefusedCopy(refused: RefusedCopies | undefined, key: string, listed: boolean): boolean {
+	return refused === true ? !listed : !!refused?.includes(key);
+}
+
 /** What the copy knows about its missing files, also while or after a restore used the cursor. */
 export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 	if (run?.run !== "copy")
 		return { ...run?.copy, unreachable: run?.copy?.unreachable ?? 0, sample: run?.copy?.sample ?? [] };
-	const { rebuild } = run;
+	const { rebuild, refused } = run;
 	const { unreachable = 0, sample = [] } = rebuild?.before ?? run;
 	const exact = isExactCopy(run) && (rebuild?.exact ?? true);
-	return { ...(exact ? { exact } : {}), ...(rebuild ? { unsettled: true as const } : {}), unreachable, sample };
+	return {
+		...(exact ? { exact } : {}),
+		...(rebuild ? { unsettled: true as const } : {}),
+		unreachable,
+		sample,
+		refused,
+	};
 }
 
 /**

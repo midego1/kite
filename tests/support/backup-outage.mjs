@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +37,7 @@ await build({
 			export { createBackupRecord, deleteBackup, failStaleBackups, getBackupHealth, listBackups } from "./src/lib/backups/service.ts";
 			export { collectAlertSnapshot } from "./src/lib/alerts/snapshot.ts";
 			export { ALERT_POLICY, evaluateAlertRules, renderAlertEmail } from "./src/lib/alerts/rules-utils.ts";
+			export { refuseCopy } from "./src/lib/backups/objects-utils.ts";
 			export { objectClassOf } from "./src/lib/storage/object-classes-utils.ts";
 			export { newInboundRawKey } from "./src/lib/email/inbound.ts";
 			export { rawDraftKey } from "./src/lib/jmap/blobs.ts";
@@ -107,7 +109,7 @@ const NOWHERE = "cold.files.example.net";
 const NO_SUCH_KEY = "<Error><Code>NoSuchKey</Code><Message>No such key</Message></Error>";
 
 /** An S3 bucket as far as whole objects, ranges, looks, deletes and lists go. */
-async function answer(objects, url, init) {
+async function answer(objects, url, init, etagOf) {
 	const [, bucket, ...rest] = url.pathname.split("/");
 	assert.ok(bucket);
 	const key = rest.map(decodeURIComponent).join("/");
@@ -128,7 +130,7 @@ async function answer(objects, url, init) {
 	if (!found) return new Response(method === "HEAD" ? null : NO_SUCH_KEY, { status: 404 });
 	const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("range") ?? "");
 	const body = range ? found.slice(Number(range[1]), Number(range[2]) + 1) : found;
-	const headers = { etag: '"1"', "content-length": String(body.byteLength) };
+	const headers = { etag: `"${etagOf(found)}"`, "content-length": String(body.byteLength) };
 	if (range) headers["content-range"] = `bytes ${range[1]}-${range[2]}/${found.byteLength}`;
 	return new Response(method === "GET" ? body : null, { status: range ? 206 : 200, headers });
 }
@@ -146,6 +148,10 @@ export async function outageFixture(t, { settings = "" } = {}) {
 	/** `down[name](now)`: the store's name does not resolve; `failing[name](key, method)`: the store answers 500. */
 	const down = { mail: () => false, backups: () => false };
 	const failing = { mail: () => false, backups: () => false };
+	/** `etags[name](bytes)`: what the store says of an object. */
+	const etags = { mail: () => "1", backups: () => "1" };
+	/** `altering[name](key)`: the store keeps other bytes of the same length than it was sent. */
+	const altering = { mail: () => false, backups: () => false };
 	const writes = [];
 	const queue = [];
 	const files = new lib.FileBucket(mkdtempSync(join(scratch, "files-")));
@@ -171,7 +177,9 @@ export async function outageFixture(t, { settings = "" } = {}) {
 		if (failing[name](key, init?.method ?? "GET"))
 			return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
 		if (init?.method === "PUT") writes.push(`${name}/${key}`);
-		return answer(stores[name], url, init);
+		if (init?.method !== "PUT" || !altering[name](key)) return answer(stores[name], url, init, etags[name]);
+		const sent = new Uint8Array(await new Response(init.body).arrayBuffer());
+		return answer(stores[name], url, { ...init, body: sent.fill(88) }, etags[name]);
 	});
 	const credentials = await lib.sealSetting(raw, JSON.stringify({ accessKeyId: "id", secretAccessKey: "invented" }));
 	for (const [host, name] of Object.entries(HOSTS)) {
@@ -280,9 +288,11 @@ export async function outageFixture(t, { settings = "" } = {}) {
 	};
 	const copied = (id) => [...stores.backups.keys()].filter((key) => key.includes(`-${id}/files/`));
 	return {
-		...{ env, raw, db, stores, files, down, failing, queue, writes, originals },
+		...{ env, raw, db, stores, files, down, failing, etags, altering, queue, writes, originals },
 		...{ setTime, work, rows, row, listed, backUp, nights, request, alerts, copied },
 	};
 }
 
+/** The ETag of a store that hashes what it holds. */
+export const md5 = (bytes) => createHash("md5").update(bytes).digest("hex");
 export const rawKey = (index) => `inbound/${String(index).padStart(2, "0")}.eml`;

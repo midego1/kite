@@ -34,18 +34,24 @@ async function namedInDatabase(env: CloudflareEnv, keys: string[]): Promise<Set<
 
 const keyOf = (entry: unknown) => (entry as { key?: unknown } | null)?.key;
 
-/** What an old part says that nothing else does: its files of mail that is no longer in the database. */
+/** `<kind>/<rest>`, like every mail file; what is not even that names no file. */
+const namesFile = (entry: unknown) => /^[a-z][\w-]*\/./.test(String(keyOf(entry)));
+
+/**
+ * What an old part says that nothing else does: its files of mail that is no longer in the database. An entry that
+ * names no file goes; when a file is lost with it, the new list is one short (`mergeStep`).
+ */
 async function onlyHere(env: CloudflareEnv, part: ReadManifestPart): Promise<ReadManifestPart> {
 	const keys = [...part.objects.map((object) => object.key), ...part.missing, ...part.failed];
-	const unread = part.unread.map(keyOf).filter((key) => typeof key === "string");
-	const named = await namedInDatabase(env, [...keys, ...unread]);
+	const unread = part.unread.filter(namesFile);
+	const named = await namedInDatabase(env, [...keys, ...unread.map((entry) => keyOf(entry) as string)]);
 	const left = (list: string[]) => list.filter((key) => !named.has(key));
 	return {
 		objects: part.objects.filter((object) => !named.has(object.key)),
 		missing: left(part.missing),
 		failed: left(part.failed),
 		unreachable: left(part.unreachable ?? []),
-		unread: part.unread.filter((entry) => !named.has(keyOf(entry) as string)),
+		unread: unread.filter((entry) => !named.has(keyOf(entry) as string)),
 	};
 }
 

@@ -29,7 +29,14 @@ export type BackupObjectsMark = {
 	unreachable?: number;
 	/** A few of the files that are not in the backup, to name them. */
 	sample?: MissingFile[];
+	/**
+	 * Files whose copy was refused, as its bytes were not those of the original, and could not be removed from the
+	 * backup's folder for certain. `true` when there were too many to remember: then no copy counts that no part names.
+	 */
+	refused?: RefusedCopies;
 };
+
+export type RefusedCopies = string[] | true;
 
 type CopyTotals = { count: number; size: number; missing: number; failed: number; unreachable: number };
 

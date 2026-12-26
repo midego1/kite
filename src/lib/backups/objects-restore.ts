@@ -2,7 +2,6 @@ import { getStorage } from "@/lib/storage";
 import { createLogger } from "@/lib/logger.mjs";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
-import { copyObject } from "@/lib/storage/migration";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
 import type { BackupObjectsRestoreMessage, BackupObjectsRestoreRun, MissingFile } from "./objects-types";
@@ -10,6 +9,7 @@ import {
 	addToSample,
 	backupObjectCopyKey,
 	copyMark,
+	isRefusedCopy,
 	isRestorableKey,
 	isTryingAgain,
 	manifestParts,
@@ -22,6 +22,7 @@ import {
 	assertNoDatabaseRestore,
 	changed,
 	claimStep,
+	copyVerified,
 	enqueue,
 	findObject,
 	loadBackup,
@@ -101,28 +102,29 @@ type Outcome = "restored" | "present" | "failed" | "unreachable" | "absent";
  * it, so nothing is written (synced mail is never in that store, so it does not wait for it). An older store that is out of reach does not stop a restore: the file goes to the
  * current one, which overwrites nothing, and an install that lost a store for good can still get its mail back.
  */
-async function restoreFile(env: CloudflareEnv, prefix: string, key: string): Promise<Outcome> {
+async function restoreFile(env: CloudflareEnv, prefix: string, key: string, refused = false): Promise<Outcome> {
 	const storage = await getStorage(env);
 	const target = storage.storeForKey(key);
 	const away = objectClassOf(key) === "mail" && isActiveStoreAway(storage.config, "mail");
 	if (await isPresent(env, target, key)) return "present";
 	if (away) return "unreachable";
+	if (refused) return "failed";
 	const copyKey = backupObjectCopyKey(prefix, key);
 	const copied = await foundOrGone(env, copyKey, async () => {
 		const source = await findObject(env, copyKey);
-		return source ? copyObject(source.store, source.head, target, copyKey, key) : null;
+		return source ? copyVerified(source, target, copyKey, key) : null;
 	});
 	return copied === null ? "failed" : "restored";
 }
 
 /**
  * A file that is not in the backup by its own list. A copy that could not write its list any more may have copied it
- * all the same, so that is looked for too; else the file is still in storage, gone, or not known while a store is out
+ * all the same, so that is looked for too, unless it was `refused`; else the file is still in storage, gone, or not known while a store is out
  * of reach.
  */
-async function lookForFile(env: CloudflareEnv, prefix: string, key: string): Promise<Outcome> {
+async function lookForFile(env: CloudflareEnv, prefix: string, key: string, refused: boolean): Promise<Outcome> {
 	if (isRestorableKey(key)) {
-		const outcome = await restoreFile(env, prefix, key);
+		const outcome = await restoreFile(env, prefix, key, refused);
 		if (outcome !== "failed") return outcome;
 	}
 	return (await foundOrGone(env, key, () => findObject(env, key))) ? "present" : "absent";
@@ -154,8 +156,13 @@ async function restorePart(
 		const why = REASONS[outcome];
 		if (why) lost.push({ key, why });
 	};
-	for (const object of part.objects) await count(object.key, () => restoreFile(env, prefix, object.key));
-	for (const key of new Set([...part.failed, ...part.missing])) await count(key, () => lookForFile(env, prefix, key));
+	const { exact, refused } = run.copy ?? {};
+	for (const { key } of part.objects)
+		await count(key, () => restoreFile(env, prefix, key, isRefusedCopy(refused, key, true)));
+	// Before refused copies were remembered, a file that failed may have left one behind.
+	const suspect = new Set(exact ? [] : part.failed);
+	for (const key of new Set([...part.failed, ...part.missing]))
+		await count(key, () => lookForFile(env, prefix, key, suspect.has(key) || isRefusedCopy(refused, key, false)));
 	return {
 		...run,
 		restored: run.restored + tally.restored,

@@ -2,7 +2,7 @@ import { getStorage } from "@/lib/storage";
 import { createLogger } from "@/lib/logger.mjs";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
-import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
 import type { BackupObjectsRestoreMessage, BackupObjectsRestoreRun, MissingFile } from "./objects-types";
 import {
@@ -184,7 +184,8 @@ type RestoreProgress = { next: BackupObjectsRestoreRun; done: boolean; interrupt
 
 /**
  * One manifest part. While a storage the restore needs is out of reach it waits a few times; after that it goes on
- * and counts what it cannot reach, and ends when it cannot even read what the backup holds.
+ * and counts what it cannot reach, and ends when it cannot even read what the backup holds. A part that is damaged, or
+ * that the store refuses for good, costs only the files it names.
  */
 async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, prefix: string): Promise<RestoreProgress> {
 	const { config } = await getStorage(env);
@@ -204,7 +205,7 @@ async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, pre
 		if (run.part <= parts) next = await restorePart(env, run, prefix, await readManifestPart(env, prefix, run.part));
 	} catch (error) {
 		log.warn("backup.manifest_part_unreadable", { prefix, part: run.part, error });
-		if (!(error instanceof ManifestDamagedError)) {
+		if (!(error instanceof ManifestDamagedError || error instanceof ObjectRefusedError)) {
 			if (canWait) return wait();
 			const unreachable = (run.unreachable ?? 0) + notReached(run);
 			return { next: { ...run, unreachable }, done: true, interrupted: true };

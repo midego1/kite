@@ -1,5 +1,6 @@
 import { getEnv } from "@/lib/cloudflare";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
+import { unreadableFileAnswer } from "@/lib/storage/out-of-reach";
 import type { Refusal } from "./answer-utils";
 
 /** A decision the user's request cannot have, answered with its status instead of failing the call. */
@@ -45,5 +46,7 @@ export async function onFinanceTables<T>(run: () => Promise<T>): Promise<T> {
 }
 
 export function refusalOf(error: unknown): Refusal | null {
+	const unreadable = unreadableFileAnswer(error);
+	if (unreadable) return { status: unreadable.status, error: unreadable.error };
 	return error instanceof FinanceRefusal ? { status: error.status, error: error.message } : null;
 }

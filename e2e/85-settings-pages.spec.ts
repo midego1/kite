@@ -97,3 +97,29 @@ test.describe("on a phone", () => {
 		}
 	});
 });
+
+test("an export says what it could not read, and what is in the file as text only", async ({ page }) => {
+	let answer = 503;
+	await page.route("**/api/export/messages?*", (route) =>
+		answer === 503
+			? route.fulfill({ status: 503, json: { error: "The mail storage cannot be reached right now." } })
+			: route.fulfill({
+					status: 200,
+					headers: { "Content-Type": "application/mbox", "X-Kite-Text-Only": "3", "X-Kite-Unreadable": "1" },
+					body: "From MAILER-DAEMON\n",
+				}),
+	);
+	await page.goto("/settings/export");
+	const download = page.getByRole("button", { name: "Download .mbox" });
+	await download.click();
+	await expect(page.getByText("The mail storage cannot be reached right now.")).toBeVisible();
+
+	answer = 200;
+	const saved = page.waitForEvent("download");
+	await download.click();
+	await saved;
+	await expect(page.getByRole("main").getByRole("status")).toContainText(
+		"4 messages are in it as plain text only: the formatted version of 3 is no longer in storage, and that of 1 could not be read from it",
+	);
+	await expect(page.getByText("The mail storage cannot be reached right now.")).toHaveCount(0);
+});

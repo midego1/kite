@@ -322,7 +322,11 @@ const READERS = [
 			return database.db.prepare("SELECT classification, training_tokens, reputation_keys FROM spam_feedback").all();
 		},
 	},
-	{ name: "mbox export", html: true, run: ({ env }) => m.exportMailboxToMbox(env, "mailbox-a", "owner") },
+	{
+		name: "mbox export",
+		html: true,
+		run: async ({ env }) => (await m.exportMailboxToMbox(env, "mailbox-a", "owner")).mbox,
+	},
 	{
 		name: "summaries (the model's prompt)",
 		html: false,
@@ -643,21 +647,30 @@ test("the mbox export fails visibly when a body cannot be read, and reads many b
 		insert.run(id, `bodies/${id}.html`, 1_790_001_000 + index);
 		bucket.objects.set(`bodies/${id}.html`, `<p>Bulk body ${id}</p>`);
 	}
-	const mbox = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	const { mbox, gone, unreadable } = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	assert.deepEqual([gone, unreadable], [0, 0]);
 	assert.equal(mbox.match(/^From MAILER-DAEMON/gm).length, 232);
 	assert.ok(mbox.includes("Revenue grew in every region"));
 	for (const id of ["bulk-000", "bulk-099", "bulk-100", "bulk-229"]) assert.ok(mbox.includes(`Bulk body ${id}`), id);
 
 	const get = bucket.get;
 	bucket.get = async (key) => {
-		if (key === "bodies/bulk-150.html") throw new Error("store unreachable");
+		if (key === "bodies/bulk-150.html") throw new Error("this one is refused");
 		return get(key);
 	};
+	const partly = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	assert.deepEqual([partly.gone, partly.unreadable], [0, 1]);
+	const { head } = bucket;
+	bucket.head = async () => {
+		throw new Error("store unreachable");
+	};
 	await assert.rejects(m.exportMailboxToMbox(env, "mailbox-a", "owner"), (error) => {
-		assert.ok(error instanceof m.MessageBodyUnavailableError);
-		assert.equal(error.messageId, "bulk-150");
+		assert.ok(error.cause instanceof m.MessageBodyUnavailableError);
+		assert.equal(error.cause.messageId, "bulk-150");
+		assert.equal(error.unread, 132, "the page it stopped in and everything after it");
 		return true;
 	});
+	bucket.head = head;
 	// The reader still shows the text body for the same failure.
 	bucket.get = async () => {
 		throw new Error("store unreachable");

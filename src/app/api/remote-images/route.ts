@@ -9,6 +9,7 @@ import {
 } from "@/lib/remote-images/fetch-utils";
 import { canProxyMessageImage } from "@/lib/remote-images/message-access";
 import { allowRemoteImageRequest } from "@/lib/remote-images/rate-limit";
+import { outOfReachResponse } from "@/lib/storage/out-of-reach";
 import { outboundFetch } from "@/lib/security/outbound-fetch";
 import { assertPublicHttpUrl, OutboundUrlError } from "@/lib/security/outbound-url";
 
@@ -73,6 +74,7 @@ export async function GET(request: Request) {
 		return new Response(image.body, { headers: { ...IMAGE_HEADERS, "Content-Type": image.contentType } });
 	} catch (error) {
 		if (error instanceof RemoteImageError) return failure(error.message, error.status);
-		return failure("Could not fetch remote image", 502);
+		// The message's body is needed to know whether it shows this image.
+		return outOfReachResponse(error) ?? failure("Could not fetch remote image", 502);
 	}
 }

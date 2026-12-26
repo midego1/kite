@@ -187,7 +187,7 @@ async function triage(env: CloudflareEnv, db: AppDatabase, job: AgentJobRow): Pr
 	const prepared = await prepareTriage(env, db, job);
 	if (prepared.skip !== null) return { skip: prepared.skip };
 	const { install, source, mailbox, settings, reviewer, access } = prepared;
-	const context = await loadTriageContext(env, source, mailbox.userId);
+	const context = await loadTriageContext(env, source, mailbox.userId, { lastTry: isLastAttempt(job) });
 	const wantLine = (await lineGateFor(db, { settings, source, mailbox, facts: context.facts })) === null;
 	// Mail a program sent is only let in for the steps that opted in to it; only a module hint can ask the model.
 	const stepsOnly = isAutoSubmitted(context.headers);

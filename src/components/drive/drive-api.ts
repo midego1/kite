@@ -61,6 +61,23 @@ export function bulkItems(ids: string[], action: BulkAction, parentId?: string |
 	});
 }
 
+/**
+ * Deletes items forever. When the storage does not delete a file, `confirmLeaving` is asked with the server's words
+ * whether to go on and leave it there; null when the answer is no.
+ */
+export async function deleteItemsForever(
+	ids: string[],
+	confirmLeaving: (reason: string) => Promise<boolean>,
+): Promise<{ count: number } | null> {
+	try {
+		return await bulkItems(ids, "delete");
+	} catch (error) {
+		if (!(error instanceof DriveRequestError) || error.code !== "FILES_NOT_DELETED") throw error;
+		if (!(await confirmLeaving(error.message))) return null;
+		return driveRequest("/api/drive/items/bulk", { method: "POST", body: { ids, action: "delete", leaveFiles: true } });
+	}
+}
+
 /** `acknowledge`: the user ticked the risk warning of a flagged file, which the server otherwise refuses with 409. */
 export function saveAttachment(attachmentId: string, parentId: string | null, acknowledge = false) {
 	return driveRequest<{ item: DriveItemDto }>(

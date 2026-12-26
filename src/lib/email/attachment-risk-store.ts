@@ -1,3 +1,4 @@
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { readAttachmentBytes } from "./attachment-storage";
 import {
 	assessAttachmentRisk,
@@ -23,7 +24,8 @@ async function readRange(
 
 /**
  * Name-based risk plus, for a ZIP, the names inside it: read from its central directory with two bounded range
- * requests (the last 64 KiB, then at most 1 MiB of directory), never extracted. Used before a download.
+ * requests (the last 64 KiB, then at most 1 MiB of directory), never extracted. Used before a download. Storage that is
+ * out of reach throws: it says nothing about the file, and a warning would make a copy skip it for good.
  */
 export async function assessStoredAttachment(
 	env: CloudflareEnv,
@@ -43,8 +45,23 @@ export async function assessStoredAttachment(
 			? await readRange(env, attachment, { offset: located.offset, length: located.size })
 			: null;
 		return mergeRisks(byName, inspectZipDirectory(located, located.size === 0 ? new Uint8Array(0) : directory));
-	} catch {
+	} catch (error) {
+		if (error instanceof StorageOutOfReachError) throw error;
 		return mergeRisks(byName, { level: "warning", reasons: ["This archive could not be checked."] });
+	}
+}
+
+/** `assessStoredAttachment` for a file whose content is already open; its unread body is cancelled when that fails. */
+export async function assessOpenedAttachment(
+	env: CloudflareEnv,
+	attachment: StoredAttachment,
+	file: { body: ReadableStream },
+): Promise<AttachmentRisk> {
+	try {
+		return await assessStoredAttachment(env, attachment);
+	} catch (error) {
+		await file.body.cancel().catch(() => undefined);
+		throw error;
 	}
 }
 
@@ -78,7 +95,7 @@ export async function attachmentDownloadGate(
 	const params = new URL(request.url).searchParams;
 	const riskRequested = params.get("risk") === "1";
 	if (servesInline(attachment, inline) && !riskRequested) return null;
-	const risk = await assessStoredAttachment(env, attachment);
+	const risk = await assessOpenedAttachment(env, attachment, object);
 	if (riskRequested) {
 		await object.body.cancel().catch(() => undefined);
 		return Response.json(risk, { headers: NO_STORE });

@@ -24,7 +24,7 @@ import { supersedeOlderReplies } from "@/lib/agent/auto-read/suggestion-lifecycl
 import { approveSentRecipients } from "@/lib/screener/release";
 import { recordMetric } from "@/lib/metrics.mjs";
 import { isNodeRuntime } from "@/lib/runtime";
-import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { assertWithinProviderLimit } from "@/lib/external-accounts/submit-utils";
 import { recordConnectedSend, requeueAfterRefusal, submissionFor } from "@/lib/email/send-connected";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
@@ -559,20 +559,20 @@ async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput,
 /**
  * Claiming the job is the single gate shared with cancelQueuedSend and sendQueuedNow: whichever
  * conditional update wins decides whether the message goes out, is undone, or is sent early. A file that is no longer
- * in storage fails the send for good, so its author reads which one and can take the message back to Drafts; any other
- * error while reading leaves the job queued for a later try (`runOutboundQueueMessage`).
+ * in storage, or that the storage refuses for good, fails the send, so its author reads why and can take the message back
+ * to Drafts; any other error while reading leaves the job queued for a later try (`runOutboundQueueMessage`).
  */
 export async function claimAndDeliver(
 	env: CloudflareEnv,
 	delivery: PreparedDelivery,
 ): Promise<"sent" | "taken_back" | "retrying" | "not_claimed"> {
 	const db = getDb(env);
-	let missing: MissingAttachmentError | null = null;
+	let unreadable: Error | null = null;
 	try {
 		delivery.attachments = await loadMessageAttachmentContents(env, delivery.messageId);
 	} catch (error) {
-		if (!(error instanceof MissingAttachmentError)) throw error;
-		missing = error;
+		if (!(error instanceof MissingAttachmentError || error instanceof ObjectRefusedError)) throw error;
+		unreadable = error;
 	}
 	const [claimed] = await db
 		.update(outboundJobs)
@@ -580,9 +580,9 @@ export async function claimAndDeliver(
 		.where(and(eq(outboundJobs.id, delivery.jobId), eq(outboundJobs.status, "queued")))
 		.returning({ id: outboundJobs.id });
 	if (!claimed) return "not_claimed";
-	if (missing) {
-		await markSendFailed(env, delivery, missing.message);
-		throw missing;
+	if (unreadable) {
+		await markSendFailed(env, delivery, unreadable.message);
+		throw unreadable;
 	}
 	return deliverEmail(env, delivery);
 }

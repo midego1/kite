@@ -7,7 +7,7 @@ import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { messageHtmlReferencesImage } from "./message-urls-utils";
 
-/** True only when `user` can read the message and its stored HTML shows `imageUrl`. */
+/** True only when `user` can read the message and its stored HTML shows `imageUrl`; a body out of reach throws. */
 export async function canProxyMessageImage(
 	env: CloudflareEnv,
 	user: Pick<SessionUser, "id" | "role">,
@@ -30,6 +30,6 @@ export async function canProxyMessageImage(
 	if (!row?.mailboxId || isHiddenDraft(row, user.id)) return false;
 	const access = await getMailboxAccessLevel(db, user, row.mailboxId);
 	if (!access?.canRead) return false;
-	const { htmlBody } = await loadMessageBody(env, row);
+	const { htmlBody } = await loadMessageBody(env, row, { strict: true });
 	return !!htmlBody && messageHtmlReferencesImage(htmlBody, imageUrl, base);
 }

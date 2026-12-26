@@ -274,6 +274,19 @@ it lasts, up to once an hour. Its author can still take it back to Drafts meanwh
 with a text that says so and the `message.failed` webhook, and is not sent later: its author moves it to Drafts and sends it
 again. A store the administrator removed counts as gone, so its files are lost.
 
+### Files that are out of reach
+
+While the file storage cannot be reached, every route that hands out a stored file (an attachment, **Download all**, the
+original source, a shared file, Drive and its public links, `/jmap/download`) answers 503 with "The file storage cannot
+be reached right now. Try again in a moment.", `Retry-After` in seconds and `Cache-Control: no-store`. A 404 means that
+the file is really gone, and a 500 with "The file storage does not hand over this file" and `Cache-Control: no-store`
+that the storage works but refuses this one file (archived by a bucket rule, a disabled encryption key), so asking again
+does not help. Deleting Drive items forever answers 503 `FILES_NOT_DELETED` when the storage did not delete all of their
+files; the same request with `leaveFiles` (`true` in the body of `POST /api/drive/items/bulk`, `?leaveFiles=1` on
+`DELETE /api/drive/items/<id>`) removes them from Drive all the same. `GET /api/export/messages` answers 503 `BODY_UNAVAILABLE` with the number of messages it still
+had to read in `unread`; on a finished export the header `X-Kite-Text-Only` counts the messages whose HTML is gone from
+storage and `X-Kite-Unreadable` those whose HTML the storage refuses; both are in the file as text.
+
 ### Bounced addresses
 
 Kite keeps a list per user of addresses that mail must not go to without asking (migration 0116, ported from the idea

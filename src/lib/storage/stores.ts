@@ -334,7 +334,11 @@ export async function deleteStore(env: StoresEnv, actor: Actor, id: string): Pro
 	const routed = routesUsingStore(config, id);
 	if (routed.length) return fail(409, `Still used for ${routed.join(", ")}; switch those to another store first`);
 	const driveFiles = (await callStorageHook<{ count: number }>("drive", "countOnStore", { storeId: id }))?.count ?? 0;
-	if (driveFiles > 0) return fail(409, `${driveFiles} Drive files are still on this store; migrate them first`);
+	if (driveFiles > 0)
+		return fail(
+			409,
+			`${driveFiles} Drive files are still on this store; migrate them first, or delete them from Drive and its trash`,
+		);
 	const coldReference = await coldReferenceBlocking(env, id);
 	if (coldReference) return fail(409, coldReference);
 	const [migration] = await getDb(env)

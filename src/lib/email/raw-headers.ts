@@ -1,3 +1,8 @@
+import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone, isStoreUnreachable, ObjectRefusedError } from "@/lib/storage/out-of-reach";
+
+const log = createLogger("mail");
+
 export const MAX_RAW_HEADER_BYTES = 64 * 1024;
 
 /** The header block within the first `limit` bytes, and whether it ends there (or the message does). */
@@ -84,11 +89,29 @@ function parseHeaderBlock(block: string): Map<string, string[]> {
 	return headers;
 }
 
-/** The stored raw message's headers (first value of each), or an empty record when it is gone. */
+/**
+ * The stored raw message's headers (first value of each), or an empty record when it is gone. Storage that is out of
+ * reach throws: what is decided from the headers (a list, an automatic reply) would otherwise be decided without them.
+ */
 export async function readRawHeaders(env: CloudflareEnv, rawR2Key: string | null): Promise<Record<string, string>> {
 	if (!rawR2Key) return {};
-	const object = await env.BUCKET.get(rawR2Key, { range: { offset: 0, length: MAX_RAW_HEADER_BYTES } });
+	const range = { offset: 0, length: MAX_RAW_HEADER_BYTES };
+	const object = await foundOrGone(env, rawR2Key, () => env.BUCKET.get(rawR2Key, { range }));
 	if (!object) return {};
 	const headers = parseRawHeaders(await object.arrayBuffer());
 	return Object.fromEntries([...headers].map(([name, values]) => [name, values[0] ?? ""]));
+}
+
+/** `readRawHeaders` for a reader that goes on without them, as for a message that is gone, when they cannot be read. */
+export async function rawHeadersIfReadable(
+	env: CloudflareEnv,
+	rawR2Key: string | null,
+): Promise<Record<string, string>> {
+	try {
+		return await readRawHeaders(env, rawR2Key);
+	} catch (error) {
+		if (!isStoreUnreachable(error) && !(error instanceof ObjectRefusedError)) throw error;
+		log.warn("raw.headers_unread", { error });
+		return {};
+	}
 }

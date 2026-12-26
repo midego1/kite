@@ -1,19 +1,28 @@
 import { getStorage, RAW_ENV, type Proxied, type StoragePlatformEnv } from "./index";
 import { objectClassOf } from "./object-classes-utils";
 import { deleteObjectLocations, lookupObjectLocation, lookupObjectLocations } from "./object-locations";
+import { reachObject, worstFailure } from "./out-of-reach";
 import type { KiteBucket, ObjectStore, Storage } from "./types";
 
 type MultipartOptions = Parameters<NonNullable<KiteBucket["createMultipartUpload"]>>[1];
 
-/** The first store in the chain that has the object; a failing store is skipped unless no later one has it. */
-async function firstHit<T>(chain: ObjectStore[], read: (store: ObjectStore) => Promise<T | null>): Promise<T | null> {
+/**
+ * The first store in the chain that has the object; a failing store is skipped unless no later one has it. One that
+ * could not be reached throws `StorageOutOfReachError` and one that refuses only this object `ObjectRefusedError`, so
+ * readers tell both from a file that is gone (`reachObject`).
+ */
+async function firstHit<T>(
+	chain: ObjectStore[],
+	key: string,
+	read: (store: ObjectStore) => Promise<T | null>,
+): Promise<T | null> {
 	let failure: unknown;
 	for (const store of chain) {
 		try {
-			const found = await read(store);
+			const found = await reachObject(store.bucket, key, () => read(store));
 			if (found) return found;
 		} catch (error) {
-			failure ??= error;
+			failure = worstFailure(failure, error);
 		}
 	}
 	if (failure) throw failure;
@@ -47,16 +56,21 @@ async function readWithColdFallback<T>(
 	read: (store: ObjectStore) => Promise<T | null>,
 ): Promise<T | null> {
 	try {
-		const hit = await firstHit(built.readChain(objectClass), read);
+		const hit = await firstHit(built.readChain(objectClass), key, read);
 		if (hit) return hit;
 	} catch (error) {
 		const store = coldStoreOf(built, await lookupObjectLocation(env, key));
-		const fallback = store ? await read(store).catch(() => null) : null;
-		if (fallback) return fallback;
-		throw error;
+		let failure = error;
+		try {
+			const fallback = store ? await reachObject(store.bucket, key, () => read(store)) : null;
+			if (fallback) return fallback;
+		} catch (coldError) {
+			failure = worstFailure(error, coldError);
+		}
+		throw failure;
 	}
 	const store = coldStoreOf(built, await lookupObjectLocation(env, key));
-	return store ? read(store) : null;
+	return store ? reachObject(store.bucket, key, () => read(store)) : null;
 }
 
 function requireMultipart(store: ObjectStore) {

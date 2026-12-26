@@ -2,9 +2,14 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
-import { MessageBodyUnavailableError } from "@/lib/email/bodies";
-import { exportMailboxToMbox } from "@/lib/export/mbox";
+import { ExportUnavailableError, exportMailboxToMbox } from "@/lib/export/mbox";
+import {
+	TEXT_ONLY_COUNT_HEADER,
+	unreadExportMessage,
+	UNREADABLE_COUNT_HEADER,
+} from "@/lib/export/export-message-utils";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { OUT_OF_REACH_HEADERS } from "@/lib/storage/out-of-reach";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -19,22 +24,24 @@ export async function GET(request: Request) {
 		return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
 	}
 
-	let mbox: string;
+	let exported: Awaited<ReturnType<typeof exportMailboxToMbox>>;
 	try {
-		mbox = await exportMailboxToMbox(env, mailboxId, user.id);
+		exported = await exportMailboxToMbox(env, mailboxId, user.id);
 	} catch (failure) {
-		if (!(failure instanceof MessageBodyUnavailableError)) throw failure;
+		if (!(failure instanceof ExportUnavailableError)) throw failure;
 		return NextResponse.json(
-			{ error: "Some messages could not be read from mail storage. Try the export again.", code: "BODY_UNAVAILABLE" },
-			{ status: 503 },
+			{ error: unreadExportMessage(failure.unread), code: "BODY_UNAVAILABLE", unread: failure.unread },
+			{ status: 503, headers: OUT_OF_REACH_HEADERS },
 		);
 	}
 	const address = `${access.mailbox.localPart}.mbox`;
-	return new Response(mbox, {
+	return new Response(exported.mbox, {
 		headers: {
 			"Content-Type": "application/mbox; charset=utf-8",
 			"Content-Disposition": `attachment; filename="${address}"`,
 			"Cache-Control": "no-store",
+			...(exported.gone ? { [TEXT_ONLY_COUNT_HEADER]: String(exported.gone) } : {}),
+			...(exported.unreadable ? { [UNREADABLE_COUNT_HEADER]: String(exported.unreadable) } : {}),
 		},
 	});
 }

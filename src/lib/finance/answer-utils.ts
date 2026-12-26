@@ -12,7 +12,7 @@ import type { SubscriptionEvent, SubscriptionPayload } from "./types";
 export type AnswerOption = "track" | "record" | "mark_urgent";
 
 /** A refusal the answer service and the actions return instead of throwing. */
-export type Refusal = { status: 400 | 403 | 404 | 409; error: string };
+export type Refusal = { status: 400 | 403 | 404 | 409 | 500 | 503; error: string };
 
 const OPTION_EVENTS: Record<AnswerOption, readonly SubscriptionEvent[]> = {
 	track: ["new", "trial", "renewal", "price_change"],

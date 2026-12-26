@@ -20,8 +20,9 @@ type NewSend = {
 };
 
 /**
- * Removes a send while its job is in `status` (still waiting, unless the insert of an immediate one is rolled back), and its message only when the job is this send's own (a caller may choose the
- * message id). One batch, so neither stays without the other. False when the job moved on: nothing is removed.
+ * Removes a send while its job is in `status` (still waiting, unless the insert of an immediate one is rolled back), and
+ * its message only when the job is this send's own (a caller may choose the message id). One batch, so neither stays
+ * without the other. False when the job moved on: nothing is removed.
  */
 async function removeSendIn(
 	status: "queued" | "sending",

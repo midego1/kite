@@ -8,7 +8,7 @@ import { newId } from "@/lib/ids";
 import { MimeLimitError, parseRawMime } from "@/lib/email/parse";
 import { SEND_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
-import { foundOrGone } from "@/lib/storage/out-of-reach";
+import { foundOrGone, ObjectRefusedError } from "@/lib/storage/out-of-reach";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
 import { agentSystemPrompt } from "../system-prompt-utils";
 import { readMailboxAgentSettingsRow } from "../auto-read/mailbox-settings";
@@ -44,8 +44,8 @@ const EMAIL_CONTEXT_PARAGRAPH =
 
 type RequestRow = typeof assistantEmailRequests.$inferSelect;
 
-/** The request's message: its bytes, null when they are gone, or storage that stayed out of reach for a day. */
-type RequestRaw = ArrayBuffer | null | "unreachable";
+/** The request's message: its bytes, null when they are gone, refused by the store, or out of reach for a day. */
+type RequestRaw = ArrayBuffer | null | "refused" | "unreachable";
 
 /** Seconds until a request whose message cannot be read is tried again, after the queue's own quick tries. */
 const NEXT_ROUND_SECONDS = 5 * 60;
@@ -58,6 +58,7 @@ async function readRequestRaw(env: CloudflareEnv, row: RequestRow): Promise<Requ
 		const object = await foundOrGone(env, key, () => env.BUCKET.get(key));
 		return object ? await object.arrayBuffer() : null;
 	} catch (error) {
+		if (error instanceof ObjectRefusedError) return "refused";
 		if (Date.now() - row.createdAt.getTime() < SEND_WAIT_LIMIT_MS) throw error;
 		console.error(`Assistant email: gave up reading request ${row.id}`, error);
 		return "unreachable";
@@ -84,8 +85,13 @@ async function leaseRequest(
 	return claimed.length ? { row, raw } : null;
 }
 
-/** The reasons of a request whose message could not be read. */
-const UNREAD_REASONS = ["storage_unreachable", "raw_missing"];
+/** Why a message could not be read: the reason kept on the request, and what its sender is told. */
+const UNREAD = {
+	unreachable: ["storage_unreachable", "its file storage could not be reached for a day"],
+	refused: ["raw_unreadable", "your message could not be read from its file storage"],
+	gone: ["raw_missing", "your message is no longer stored"],
+} as const;
+const UNREAD_REASONS = Object.values(UNREAD).map(([reason]) => reason);
 
 /**
  * Ends the request and takes the user's one "could not answer" reply of the hour (spec §7) in one statement, so
@@ -344,10 +350,8 @@ async function loadEligibleRequest(
 		return null;
 	}
 
-	if (raw === null || raw === "unreachable") {
-		const [reason, why] = raw
-			? ["storage_unreachable", "its file storage could not be reached for a day"]
-			: ["raw_missing", "your message is no longer stored"];
+	if (!(raw instanceof ArrayBuffer)) {
+		const [reason, why] = UNREAD[raw ?? "gone"];
 		await refuse(env, db, request, "failed", reason, `Kite could not answer: ${why}. Please send it again.`);
 		return null;
 	}
@@ -531,7 +535,7 @@ async function runRequest(env: CloudflareEnv, db: AppDatabase, request: RequestR
 export async function processAssistantEmailRequest(
 	env: CloudflareEnv,
 	requestId: string,
-	{ final = false }: { final?: boolean } = {},
+	{ final = false, leftBehind = false }: { final?: boolean; leftBehind?: boolean } = {},
 ): Promise<void> {
 	const db = getDb(env);
 	let leased: Awaited<ReturnType<typeof leaseRequest>>;
@@ -539,14 +543,18 @@ export async function processAssistantEmailRequest(
 		leased = await leaseRequest(env, db, requestId);
 	} catch (error) {
 		if (!final || !env.AGENT_QUEUE) throw error;
-		await env.AGENT_QUEUE.send({ kind: "agent.assistant_email", requestId }, { delaySeconds: NEXT_ROUND_SECONDS });
+		await env.AGENT_QUEUE.send(requestMessage(requestId, leftBehind), { delaySeconds: NEXT_ROUND_SECONDS });
 		console.warn(`Assistant email: request ${requestId} waits for its message`, error);
 		return;
 	}
 	if (!leased) return; // Already handled by another delivery, or pruned.
 	const { row: request, raw } = leased;
 	try {
-		await runRequest(env, db, request, raw);
+		// Answered since the backup this row came back from, or too old to say: a reply could contradict that answer. Its
+		// own reasons, because the others count as the one reply of the hour (`endWithReplySlot`).
+		if (leftBehind && !(raw instanceof ArrayBuffer))
+			await finishRequest(db, request.id, { status: "failed", reason: `${UNREAD[raw ?? "gone"][0]}_no_reply` });
+		else await runRequest(env, db, request, raw);
 	} finally {
 		if (request.rawR2Key)
 			await env.BUCKET.delete(request.rawR2Key).catch((error) => console.error("Assistant email raw delete", error));
@@ -558,7 +566,9 @@ const LEFT_BEHIND_AFTER_MS = SEND_WAIT_LIMIT_MS + 60 * 60_000;
 
 /**
  * Queues the requests again whose queue message was lost (the queue refused it), from the five-minute cron, so they
- * end with an answer or a reply that they could not be read. Another message for the same request does nothing.
+ * end with an answer or a reply that they could not be read. Another message for the same request does nothing. After a
+ * restore such a row can also be a request that was answered since the backup, so `leftBehind` ends one whose message
+ * cannot be read in silence.
  */
 export async function resumeLeftBehindRequests(env: CloudflareEnv, now = new Date()): Promise<void> {
 	const before = new Date(now.getTime() - LEFT_BEHIND_AFTER_MS);
@@ -567,13 +577,18 @@ export async function resumeLeftBehindRequests(env: CloudflareEnv, now = new Dat
 		.from(assistantEmailRequests)
 		.where(and(eq(assistantEmailRequests.status, "queued"), lt(assistantEmailRequests.createdAt, before)))
 		.limit(20);
-	for (const { id } of leftBehind) await env.AGENT_QUEUE?.send({ kind: "agent.assistant_email", requestId: id });
+	for (const { id } of leftBehind) await env.AGENT_QUEUE?.send(requestMessage(id, true));
+}
+
+type RequestMessage = { kind: "agent.assistant_email"; requestId: string; leftBehind?: true };
+
+/** `leftBehind` marks the message of `resumeLeftBehindRequests`, also when it is sent again to wait for storage. */
+function requestMessage(requestId: string, leftBehind: boolean): RequestMessage {
+	return { kind: "agent.assistant_email", requestId, ...(leftBehind ? { leftBehind } : {}) };
 }
 
 /** Whether a queue body is an `agent.assistant_email` message, so `processAgentQueueMessage` can dispatch it. */
-export function isAssistantEmailQueueMessage(
-	body: unknown,
-): body is { kind: "agent.assistant_email"; requestId: string } {
+export function isAssistantEmailQueueMessage(body: unknown): body is RequestMessage {
 	if (typeof body !== "object" || body === null) return false;
 	const { kind, requestId } = body as { kind?: unknown; requestId?: unknown };
 	return kind === "agent.assistant_email" && typeof requestId === "string";

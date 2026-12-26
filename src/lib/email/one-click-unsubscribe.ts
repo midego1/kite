@@ -10,7 +10,7 @@ import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 
-type OneClickUnsubscribeResult =
+export type OneClickUnsubscribeResult =
 	| { kind: "done" }
 	| { kind: "not_found" }
 	| { kind: "forbidden" }

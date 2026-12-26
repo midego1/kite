@@ -373,8 +373,12 @@ test("a failing default store does not stop a cold-moved key from being read thr
 	const headed = await routed.head("inbound/old.eml");
 	assert.ok(headed);
 
-	// A key that truly is not anywhere still surfaces the real error, not a silent miss.
-	await assert.rejects(routed.get("inbound/nowhere.eml"), /simulated default store outage/);
+	// A key that truly is not anywhere still surfaces the outage, not a silent miss.
+	await assert.rejects(routed.get("inbound/nowhere.eml"), (error) => {
+		assert.equal(error.name, "StorageOutOfReachError");
+		assert.match(error.cause.message, /simulated default store outage/);
+		return true;
+	});
 });
 
 test("deleting a key whose store cannot be reached right now keeps the location record instead of losing track of it", async (t) => {

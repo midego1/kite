@@ -6,6 +6,7 @@ import { storageMigrations } from "@/db/schema/storage";
 import { restoreBlocksMigrations } from "@/lib/backups/restore-job-store";
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
+import { mayMissObjects } from "@/lib/storage/out-of-reach";
 import { ACTIVE_MIGRATION_STATUSES } from "@/lib/storage/migration-utils";
 import {
 	dueRawObjects,
@@ -21,15 +22,18 @@ import {
 
 const logger = createLogger("raw-sweeper");
 
+type RawSweepBlock = "storage_unreachable" | "storage_migration" | "restore";
+
 export type RawSweepResult =
-	| { skipped: "storage_migration" | "restore" }
-	| { skipped: null; scanned: number; removed: number; after: string | null };
+	{ skipped: RawSweepBlock } | { skipped: null; scanned: number; removed: number; after: string | null };
 
 /**
  * A Mail-class storage migration copies objects between stores and lists only one of them; a restore replaces the
- * `messages` rows the reference check reads. Both make an object look unreferenced that is not, so the sweep waits.
+ * `messages` rows the reference check reads. Both make an object look unreferenced that is not, so the sweep waits. It
+ * also waits for a Mail store that cannot be used: the listing would be another store's, and move the saved position.
  */
-async function sweepBlockedBy(env: CloudflareEnv): Promise<"storage_migration" | "restore" | null> {
+async function sweepBlockedBy(env: CloudflareEnv): Promise<RawSweepBlock | null> {
+	if (await mayMissObjects(env, "mail")) return "storage_unreachable";
 	try {
 		const [running] = await getDb(env)
 			.select({ id: storageMigrations.id })

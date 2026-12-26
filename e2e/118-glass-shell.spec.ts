@@ -1,7 +1,15 @@
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
-import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { STORAGE_STATE, VERSION_ROUTE } from "./support/constants";
+import { expectReadableStates } from "./support/button-contrast";
+import {
+	apiContext,
+	deliverInbound,
+	setSendingSettings,
+	suppressMailboxTour,
+	uniqueToken,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { turnScreenerOff } from "./support/screener";
 
 // The glass design's shared shell: one frame for every signed-in page, with the Settings panels and their menu, the
@@ -164,6 +172,81 @@ test("a menu, a dialog and a toast are glass", async ({ browser }) => {
 	expect(await style(toast, "backdrop-filter")).toContain("blur");
 	await toast.getByRole("button", { name: "Undo" }).click();
 	expect(errors).toEqual([]);
+	await page.context().close();
+});
+
+/**
+ * The notice's buttons in every state, in both designs, all styles, light and dark. A look is attributes on the page and
+ * nothing else, so one notice shows them all before it runs out.
+ */
+async function expectReadableInEveryLook(notice: Locator, buttons: string[]) {
+	for (const design of ["glass", "classic"])
+		for (const look of ["kite", "lavender", "classic"])
+			for (const theme of ["dark", "light"]) {
+				await notice.page().evaluate(
+					([designNow, lookNow, themeNow]) => {
+						const root = document.documentElement;
+						if (designNow === "glass") root.dataset.design = "glass";
+						else delete root.dataset.design;
+						root.dataset.style = lookNow;
+						root.classList.toggle("dark", themeNow === "dark");
+						root.classList.toggle("light", themeNow === "light");
+					},
+					[design, look, theme],
+				);
+				for (const name of buttons)
+					await expectReadableStates(
+						notice.getByRole("button", { name }),
+						`${name} in the ${design} design, ${look} style, ${theme}`,
+					);
+			}
+}
+
+test("the sending bar's buttons are readable in every state, in light and dark", async ({ browser }) => {
+	await setSendingSettings(user.api, { previewEnabled: false, undoSeconds: 30 });
+	const { page, errors } = await openPage(browser);
+	await page.goto("/inbox");
+	await waitForStartupScreen(page);
+	await page.keyboard.press("c");
+	const to = page.getByLabel("To", { exact: true });
+	await to.fill("lena@outside.test");
+	await to.press("Enter");
+	await page.getByLabel("Subject").fill(`${subject} held`);
+	await page.getByRole("textbox", { name: "Message body" }).fill("Held until it is taken back.");
+	await page.locator("[data-compose-sheet]").getByRole("button", { name: "Send", exact: true }).click();
+	const bar = page.getByRole("status").filter({ hasText: /Sending in \d+s/ });
+	await expect(bar).toBeVisible();
+
+	await expectReadableInEveryLook(bar, ["Undo", "Send now"]);
+	await bar.getByRole("button", { name: "Undo" }).click();
+	await expect(page.getByLabel("Subject")).toHaveValue(`${subject} held`);
+	expect(errors).toEqual([]);
+	await page.context().close();
+	await setSendingSettings(user.api, { undoSeconds: 0 });
+});
+
+test('Reload and the X of "Kite was updated" are readable in every state, in light and dark', async ({ browser }) => {
+	const { page, errors } = await openPage(browser);
+	const version = { current: "deploy-1", requests: 0 };
+	await page.route(VERSION_ROUTE, (route) => {
+		version.requests += 1;
+		return route.fulfill({ json: { version: version.current } });
+	});
+	await page.clock.install();
+	// Settings has no message list, so the notice is a toast there.
+	await openSettings(page);
+	await waitForStartupScreen(page);
+	await expect.poll(() => version.requests).toBeGreaterThan(0);
+	version.current = "deploy-2";
+	await page.clock.fastForward("01:01");
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	const notice = page.locator(".kite-toast").filter({ hasText: "Kite was updated" });
+	await expect(notice).toBeVisible();
+	await expectReadableInEveryLook(notice, ["Reload", "Dismiss"]);
+	await notice.getByRole("button", { name: "Dismiss" }).click();
+	await expect(notice).toHaveCount(0);
+	expect(errors).toEqual([]);
+	await page.unrouteAll({ behavior: "wait" });
 	await page.context().close();
 });
 

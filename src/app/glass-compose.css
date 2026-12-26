@@ -252,6 +252,12 @@
 	--glass-text-neutral-500: var(--on-dark-2);
 }
 
+/* The fill under the pointer of the X in "Kite was updated". In light the classic one is near white, and so is the X on
+   this dark surface; the dark theme's own fill already goes with it. */
+:root[data-design="glass"]:not(.dark) .kite-toast {
+	--color-neutral-100: rgb(255 255 255 / 0.16);
+}
+
 :root[data-design="glass"] .kite-toast[role="alert"] {
 	border-color: oklch(0.74 0.15 27) !important;
 }
@@ -267,6 +273,20 @@
 
 :root[data-design="glass"] .kite-toast .kite-toast-action:hover:not(:disabled) {
 	background: oklch(1 0 0 / 0.24);
+}
+
+:root[data-design="glass"] .kite-toast .kite-toast-action:active:not(:disabled) {
+	background: oklch(1 0 0 / 0.06);
+}
+
+/* The dark Kite style makes a primary white with a dark label (globals.css), here too, so under the pointer this one
+   dims to the design's own soft white: on smoke that dark label could not be read. */
+:root.dark[data-design="glass"][data-style="kite"] .kite-toast .kite-toast-action:hover:not(:disabled) {
+	background: var(--on-dark-2);
+}
+
+:root.dark[data-design="glass"][data-style="kite"] .kite-toast .kite-toast-action:active:not(:disabled) {
+	background: oklch(0.76 0.04 268);
 }
 
 :root[data-design="glass"] .kite-toast :focus-visible {

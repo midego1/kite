@@ -58,6 +58,17 @@ test("a percentage picture follows its column, and is held only when the column 
 	assert.deepEqual(floors('<table><tr><td width="90"><img style="width:100%"></td></tr></table>'), [
 		`min(90px, ${whole})`,
 	]);
+	assert.deepEqual(floors('<table><tr><td width="120"><img style="width:50%"></td></tr></table>'), [
+		`min(calc(120px * 0.5), ${whole})`,
+	]);
+});
+
+test("the sender's largest width holds, also as a percentage", () => {
+	const capped = (cell) => floors(`<table><tr><td ${cell}><img width="120" style="max-width:50%"></td></tr></table>`);
+	assert.deepEqual(capped('width="200"'), [`min(120px, calc(200px * 0.5), ${whole})`]);
+	assert.deepEqual(capped(""), [`min(120px, calc(120px * 0.5), ${whole})`]);
+	// All of the column is no limit of its own.
+	assert.deepEqual(floors(cells('<img width="120" style="max-width:100%">')), [`min(120px, ${whole})`]);
 });
 
 test("the columns of a table share the view, through nested tables, and empty columns do not count", () => {
@@ -76,6 +87,20 @@ test("the columns of a table share the view, through nested tables, and empty co
 	// A cell over two of the columns claims both.
 	const banner = '<table><tr><td colspan="2"><img width="600"></td></tr><tr><td>a</td><td>b</td></tr></table>';
 	assert.deepEqual(floors(banner), [`min(600px, ${whole})`]);
+	// Two cells over two columns each are four columns, half of the view each.
+	const spanned =
+		'<table><tr><td colspan="2"><img width="600"></td><td colspan="2"><img width="600"></td></tr></table>';
+	assert.deepEqual(floors(spanned), Array(2).fill(`min(600px, ${part(2)})`));
+});
+
+test("pictures side by side divide the table's width, a text column beside one does not", () => {
+	const two = '<table width="200"><tr><td><img width="200"></td><td><img width="200"></td></tr></table>';
+	assert.deepEqual(
+		floors(two),
+		Array(2).fill("min(200px, calc(min((100vw - 24px) * 0.5000, 200px * 0.5000) - 1px - 1px - 2px))"),
+	);
+	const beside = '<table width="300"><tr><td><img width="200"></td><td>Noor de Wit</td></tr></table>';
+	assert.deepEqual(floors(beside), ["min(200px, calc(min((100vw - 24px) * 0.5000, 300px) - 1px - 1px - 2px))"]);
 });
 
 test("a picture outside a table, or with a minimum of its own, is left alone", () => {

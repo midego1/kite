@@ -13,8 +13,8 @@ const VIEW_MARGIN = "24px";
 /** What a browser puts around a cell when the mail says nothing. */
 const DEFAULT_PADDING = "1px";
 const CELL_SPACING = "2px";
-/** Filled columns per table, counted once: a message's table does not change after it is drawn. */
-const columns = new WeakMap<HTMLTableElement, number>();
+/** Columns per table, counted once: a message's table does not change after it is drawn. */
+const columns = new WeakMap<HTMLTableElement, { filled: number; pictured: number }>();
 
 /** A style length or a `width="120"` attribute as a CSS length; null for a percentage, `auto` or nothing. */
 function length(style: string, attribute: string | null): string | null {
@@ -23,14 +23,23 @@ function length(style: string, attribute: string | null): string | null {
 	return pixels ? `${pixels[1]}px` : null;
 }
 
-function isPercentage(image: HTMLImageElement): boolean {
-	return (image.style.width || image.getAttribute("width") || "").includes("%");
+/** `50%` as 0.5; null for anything that is not a percentage. */
+function fraction(value: string | null): number | null {
+	return value?.trim().endsWith("%") ? Number.parseFloat(value) / 100 : null;
+}
+
+function times(width: string, part: number): string {
+	return part === 1 ? width : `calc(${width} * ${part})`;
 }
 
 /** The width the picture would have if nothing squeezed it; null when that is not known (yet). */
 function ownWidth(image: HTMLImageElement, cell: HTMLTableCellElement): string | null {
 	// A percentage follows the column, so only a column with a size of its own says how wide the picture is meant to be.
-	if (isPercentage(image)) return length(cell.style.width, cell.getAttribute("width"));
+	const percentage = fraction(image.style.width || image.getAttribute("width"));
+	if (percentage !== null) {
+		const column = length(cell.style.width, cell.getAttribute("width"));
+		return column ? times(column, percentage) : null;
+	}
 	const width = length(image.style.width, image.getAttribute("width"));
 	if (width) return width;
 	const { naturalWidth, naturalHeight } = image;
@@ -40,25 +49,39 @@ function ownWidth(image: HTMLImageElement, cell: HTMLTableCellElement): string |
 	return height ? `calc(${height} * ${naturalWidth / naturalHeight})` : `${naturalWidth}px`;
 }
 
-function isFilled(cell: HTMLTableCellElement): boolean {
-	return cell.querySelector("img") !== null || /\S/.test(cell.textContent ?? "");
+/**
+ * The sender's largest width, which the floor may not pass (`min-width` would win over it). A percentage below 100 is
+ * taken of the column where that has a width, else of the picture's own, as a column sized by its picture does.
+ */
+function largestWidth(image: HTMLImageElement, cell: HTMLTableCellElement, own: string): string | null {
+	const percentage = fraction(image.style.maxWidth);
+	if (percentage === null) return length(image.style.maxWidth, null);
+	return percentage < 1 ? times(length(cell.style.width, cell.getAttribute("width")) ?? own, percentage) : null;
 }
 
-/** The columns of a table that hold anything in some row. Spacer columns, empty all the way down, do not count. */
-function filledColumns(table: HTMLTableElement): number {
-	let count = columns.get(table);
-	if (count !== undefined) return count;
+/**
+ * The columns of a table that hold anything in some row, and those that hold a picture. Spacer columns, empty all the
+ * way down, do not count.
+ */
+function tableColumns(table: HTMLTableElement): { filled: number; pictured: number } {
+	let counted = columns.get(table);
+	if (counted) return counted;
 	const filled = new Set<number>();
+	const pictured = new Set<number>();
 	for (const row of Array.from(table.rows)) {
 		let at = 0;
 		for (const cell of Array.from(row.cells)) {
-			if (isFilled(cell)) filled.add(at);
-			at += cell.colSpan;
+			const picture = cell.querySelector("img") !== null;
+			const anything = picture || /\S/.test(cell.textContent ?? "");
+			for (let end = at + cell.colSpan; at < end; at += 1) {
+				if (anything) filled.add(at);
+				if (picture) pictured.add(at);
+			}
 		}
 	}
-	count = Math.max(1, filled.size);
-	columns.set(table, count);
-	return count;
+	counted = { filled: Math.max(1, filled.size), pictured: Math.max(1, pictured.size) };
+	columns.set(table, counted);
+	return counted;
 }
 
 /** A cell's padding on one side, as the mail writes it (its style, else the table's `cellpadding`). */
@@ -67,8 +90,8 @@ function padding(style: string, table: HTMLTableElement): string {
 }
 
 /**
- * The width a picture's cell can count on: its part of the view by the table's columns, at most the table's own width,
- * less the padding, through nested tables from the outside in.
+ * The width a picture's cell can count on: its part of the view by the table's columns, at most its part of the table's
+ * own width among the columns with pictures, less the padding, through nested tables from the outside in.
  */
 function room(cell: HTMLTableCellElement): string {
 	const cells: HTMLTableCellElement[] = [];
@@ -78,11 +101,14 @@ function room(cell: HTMLTableCellElement): string {
 	for (const at of cells) {
 		const table = at.closest("table");
 		if (!table) continue;
-		const part = Math.min(1, at.colSpan / filledColumns(table));
+		const { filled, pictured } = tableColumns(table);
+		const part = Math.min(1, at.colSpan / filled);
 		const columnsRoom = part < 1 ? `(${room}) * ${part.toFixed(4)}` : room;
 		// A table with a width of its own holds its pictures to it, so one without a size does not push it wider.
 		const width = length(table.style.width, table.getAttribute("width"));
-		room = `${width ? `min(${columnsRoom}, ${width})` : columnsRoom} - ${padding(at.style.paddingLeft, table)} - ${padding(at.style.paddingRight, table)} - ${CELL_SPACING}`;
+		const share = Math.min(1, at.colSpan / pictured);
+		const tableRoom = width && (share < 1 ? `${width} * ${share.toFixed(4)}` : width);
+		room = `${tableRoom ? `min(${columnsRoom}, ${tableRoom})` : columnsRoom} - ${padding(at.style.paddingLeft, table)} - ${padding(at.style.paddingRight, table)} - ${CELL_SPACING}`;
 	}
 	return `calc(${room})`;
 }
@@ -98,7 +124,7 @@ export function holdPictureWidths(images: Iterable<HTMLImageElement>): void {
 		if (!cell) continue;
 		const width = ownWidth(image, cell);
 		if (!width) continue;
-		const limit = length(image.style.maxWidth, null);
+		const limit = largestWidth(image, cell, width);
 		image.style.minWidth = `min(${[width, limit, room(cell)].filter(Boolean).join(", ")})`;
 	}
 }

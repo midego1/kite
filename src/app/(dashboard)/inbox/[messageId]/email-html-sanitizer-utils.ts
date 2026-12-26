@@ -317,7 +317,8 @@ function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
 		style?.getPropertyValue("height"),
 		style?.getPropertyValue("max-width"),
 	];
-	if (sizes.some(isZero)) return true;
+	// On a picture `display: contents` is `display: none`; around one it is not.
+	if (sizes.some(isZero) || style?.display === "contents") return true;
 	const path: Element[] = [];
 	let answer = false;
 	for (let element: Element | null = image; element; element = element.parentElement) {

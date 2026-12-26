@@ -238,12 +238,20 @@ test("large hostile bodies are resolved in one pass", async () => {
 });
 
 test("a picture with no size or no opacity is listed, and the style wins over the size attribute", async () => {
-	for (const attributes of ['style="width:0"', 'style="max-width:0px"', 'style="opacity:0"', 'width="0"']) {
+	for (const attributes of [
+		'style="width:0"',
+		'style="max-width:0px"',
+		'style="opacity:0"',
+		'width="0"',
+		'style="display:contents"',
+	]) {
 		const { listed } = await print(`<img src="cid:logo@kite" ${attributes}>`, [logo]);
 		assert.deepEqual(listed, ["logo.png"], attributes);
 	}
 	const around = await print('<div style="opacity:0"><img src="cid:logo@kite"></div>', [logo]);
 	assert.deepEqual(around.listed, ["logo.png"]);
+	const unwrapped = await print('<div style="display:contents"><img src="cid:logo@kite"></div>', [logo]);
+	assert.deepEqual(unwrapped.listed, []);
 	const wide = await print('<img src="cid:logo@kite" width="0" style="width:160px">', [logo]);
 	assert.deepEqual(wide.drawn, ["att-1"]);
 	assert.deepEqual(wide.listed, []);

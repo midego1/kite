@@ -25,7 +25,7 @@ import { buildEmailChatTools } from "./email-tools";
 import { createNonce, markUntrustedLinks, stripDelimiters, wrapUntrusted } from "../untrusted-utils";
 import { agentStepSettings, AGENT_STEP_LIMIT_FALLBACK, clampAgentMaxSteps } from "../step-limit-utils";
 import { serializeAgentToolOutput } from "../tool-history-utils";
-import { stripQuotedReplyText } from "./guards-utils";
+import { MAX_REQUEST_BYTES, stripQuotedReplyText } from "./guards-utils";
 import { absoluteAppUrl, assistantConversationPath, assistantReplyBody, type AssistantReplyLink } from "./reply-utils";
 import type { AgentToolContext } from "../types";
 
@@ -345,6 +345,8 @@ async function loadEligibleRequest(
 		return null;
 	}
 	try {
+		// Not measured at intake when the storage was out of reach then.
+		if (raw.byteLength > MAX_REQUEST_BYTES) throw new MimeLimitError("The request is too large.");
 		return { user, mailboxId, parsed: await parseRawMime(raw) };
 	} catch (error) {
 		if (error instanceof MimeLimitError) {

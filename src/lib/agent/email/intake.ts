@@ -21,13 +21,11 @@ import {
 	isEmptyEnvelopeSender,
 	isNonRepliableSender,
 	isWithinReplayWindow,
+	MAX_REQUEST_BYTES,
 	normalizedFromAddress,
 	normalizeMessageId,
 	senderHeaderNamesOther,
 } from "./guards-utils";
-
-/** A request this install will act on costs nothing beyond a Worker invocation until this point. */
-const MAX_REQUEST_BYTES = 1024 * 1024;
 
 /** The install-wide daily cap (spec §7), so a misconfigured address cannot run up cost. */
 const INSTALL_DAILY_LIMIT = 500;

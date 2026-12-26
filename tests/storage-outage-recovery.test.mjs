@@ -254,3 +254,16 @@ test("two requests that end with the same outage get one reply", async (t) => {
 	assert.deepEqual(kite.all("SELECT DISTINCT status FROM assistant_email_requests"), [{ status: "failed" }]);
 	assert.equal(kite.state.sent.length, 1);
 });
+
+test("a request that could not be measured when it came in is measured before it is read", async (t) => {
+	const kite = await outageFixture(t);
+	await receive(kite, { to: "assistant@example.com", from: "owner@example.com" });
+	await kite.consume(kite.waiting.shift());
+	const [stored] = kite.state.objects.values();
+	stored.bytes = new Uint8Array(1024 * 1024 + 1).fill(10);
+	await kite.advance(HOUR);
+	assert.deepEqual(kite.all("SELECT status, reason FROM assistant_email_requests"), [
+		{ status: "failed", reason: "mime_limit" },
+	]);
+	assert.equal(kite.state.sent.length, 0);
+});

@@ -215,9 +215,9 @@ function isSafeLinkUrl(value: string, origin: string, options: SanitizeEmailHtml
 
 function isLocalImageUrl(value: string, options: SanitizeEmailHtmlOptions): boolean {
 	if (!options.forOutgoing && value.startsWith("/api/messages/")) return true;
-	// An imported draft names its inline attachments by Content-ID; dropping the reference would
-	// lose the image on the next autosave. cid: never fetches anything.
-	if (options.forOutgoing && /^cid:[^\s"'<>]+$/i.test(value)) return true;
+	// An imported draft names its inline attachments by Content-ID, and so does a forwarded quote; dropping the
+	// reference would lose the image. cid: never fetches anything.
+	if ((options.forOutgoing || options.keepCid) && /^cid:[^\s"'<>]+$/i.test(value)) return true;
 	return /^data:image\/(?:gif|jpeg|png|webp);base64,/i.test(value);
 }
 
@@ -310,7 +310,7 @@ function isZero(size: string | null | undefined): boolean {
  * `height: auto`. `hidden` remembers the answer for every element asked about, so a body with many pictures is walked
  * once.
  */
-function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
+export function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
 	const style = hasInlineStyle(image) ? image.style : null;
 	const sizes = [
 		style?.getPropertyValue("width") || image.getAttribute("width"),

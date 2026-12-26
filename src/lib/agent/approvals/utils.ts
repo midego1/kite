@@ -5,6 +5,7 @@ import { getEmailAddressList } from "@/lib/email/address";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { MissingAttachmentError } from "@/lib/email/missing-attachment";
+import { settleInlineFiles } from "@/lib/email/inline-picture-utils";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { sendEmail } from "@/lib/email/send";
 import { listedAddresses } from "@/lib/email/suppression";
@@ -229,6 +230,7 @@ export async function confirmAgentSend(
 		.returning({ id: agentSendApprovals.id });
 	if (!claimed.length) return getAgentSendRequest(env, user, approvalId);
 	try {
+		settleInlineFiles(current.files, draft.htmlBody);
 		const result = await sendEmail(env, {
 			userId: user.id,
 			mailboxId: draft.mailboxId!,

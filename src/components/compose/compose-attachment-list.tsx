@@ -15,6 +15,7 @@ export function ComposeAttachmentList({
 	draftId,
 	localAttachments,
 	storedAttachments,
+	pictureSizes,
 	cloudThresholdBytes,
 	cloudLinks,
 	onRemoveLocal,
@@ -61,29 +62,32 @@ export function ComposeAttachmentList({
 		else onRemoveLocal(removed.id);
 	}
 
-	if (entries.length === 0) return null;
-
+	// The pictures in the text travel with the mail too, so they count towards its size.
 	const notice = cloudLinks
 		? attachmentNotice(
-				entries.map((entry) => (entry.kind === "stored" ? entry.stored.size : entry.file.size)),
+				[...pictureSizes, ...entries.map((entry) => (entry.kind === "stored" ? entry.stored.size : entry.file.size))],
 				cloudThresholdBytes,
 			)
 		: null;
 
+	if (entries.length === 0 && !notice) return null;
+
 	return (
 		<div>
-			<div
-				ref={list}
-				role="list"
-				aria-label={t("Attachments")}
-				className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto overflow-y-hidden px-3 py-2"
-			>
-				{entries.map((entry) => (
-					<div key={entryKey(entry)} role="listitem" className="flex shrink-0 max-w-full">
-						<ComposeAttachmentChip entry={entry} draftId={draftId} onPreview={setViewing} onRemove={remove} />
-					</div>
-				))}
-			</div>
+			{entries.length > 0 && (
+				<div
+					ref={list}
+					role="list"
+					aria-label={t("Attachments")}
+					className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto overflow-y-hidden px-3 py-2"
+				>
+					{entries.map((entry) => (
+						<div key={entryKey(entry)} role="listitem" className="flex shrink-0 max-w-full">
+							<ComposeAttachmentChip entry={entry} draftId={draftId} onPreview={setViewing} onRemove={remove} />
+						</div>
+					))}
+				</div>
+			)}
 			{notice && (
 				<p className="px-3 pb-2 text-xs text-amber-700">{attachmentNoticeText(notice, cloudThresholdBytes)}</p>
 			)}

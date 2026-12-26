@@ -267,7 +267,8 @@ for (const design of ["classic", "glass"])
 		const { draft } = (await (await created).json()) as { draft: { id: string } };
 		const composer = dockedComposer(page);
 		await expect(chip(composer)).toBeVisible();
-		await expect(chip(composer, "logo.png")).toHaveCount(0);
+		// The logo only shows in the folded quote, so it is listed: it goes along with the forward.
+		await expect(chip(composer, "logo.png")).toBeVisible();
 		loseInlinePicture(draft.id);
 
 		const to = composer.getByLabel("To", { exact: true });

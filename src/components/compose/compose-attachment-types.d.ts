@@ -9,6 +9,8 @@ export interface ComposeAttachmentListProps {
 	draftId: string | null;
 	localAttachments: ComposeAttachment[];
 	storedAttachments: ComposeStoredAttachment[];
+	/** The sizes of the stored files the text shows as pictures, which are not listed but are sent. */
+	pictureSizes: number[];
 	/** The size limits the notice under the chips is based on. */
 	cloudThresholdBytes: number;
 	/** False when the From domain sends through Resend or SES, which take big files directly: no link notice then. */

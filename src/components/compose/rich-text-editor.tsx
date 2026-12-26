@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, FormEvent, KeyboardEvent } from "react";
 import {
 	Bold,
@@ -34,6 +34,9 @@ import {
 } from "./rich-text-direction-utils";
 import type { ParagraphDirection } from "./rich-text-direction-utils";
 import { ComposeToolButton } from "./compose-tool-button";
+import { EDITOR_DRAG_TYPE } from "./compose-drop-utils";
+import { displayedPictureHtml, editorPictureHtml, removeGonePictures, showPictures } from "./composer-picture-utils";
+import { usePictureLoading } from "./use-picture-loading";
 import type { RichTextEditorProps, ToolbarCommand } from "./rich-text-editor-types";
 import { useT } from "@/lib/i18n/use-t";
 import type { MessageKey } from "@/lib/i18n/i18n-types";
@@ -119,6 +122,7 @@ export function RichTextEditor({
 	toolbarStart,
 	toolbarEnd,
 	footerContent,
+	pictures,
 }: RichTextEditorProps) {
 	const t = useT();
 	const glass = useGlass();
@@ -135,18 +139,29 @@ export function RichTextEditor({
 	// browser extension added attributes since, so rewriting it would only move the caret to the start.
 	const lastEmitted = useRef<string | null>(null);
 
+	const pictureFiles = pictures?.files ?? null;
+	const shownQuote = useMemo(
+		() => (quotedHtml ? displayedPictureHtml(quotedHtml, pictureFiles) : ""),
+		[quotedHtml, pictureFiles],
+	);
+	usePictureLoading(editorRef, pictures);
+
 	// Keep the DOM in step with the value without resetting the caret on every keystroke.
 	useEffect(() => {
 		const element = editorRef.current;
-		if (!element || (lastEmitted.current !== null && value === lastEmitted.current)) return;
-		lastEmitted.current = null;
-		if (element.innerHTML !== value) {
-			element.innerHTML = value;
-			// Text that arrives from a template, a draft or the assistant flows from the right straight away too.
-			wrapLooseRuns(element);
-			applyAutoDirection(element);
+		if (!element) return;
+		if (lastEmitted.current === null || value !== lastEmitted.current) {
+			lastEmitted.current = null;
+			if (editorPictureHtml(element, pictureFiles) !== value) {
+				element.innerHTML = displayedPictureHtml(value, pictureFiles);
+				// Text that arrives from a template, a draft or the assistant flows from the right straight away too.
+				wrapLooseRuns(element);
+				applyAutoDirection(element);
+			}
 		}
-	}, [value]);
+		// The files can arrive, or change, after the text that names them; only the pictures' addresses are touched.
+		showPictures(element, pictureFiles);
+	}, [value, pictureFiles]);
 
 	useEffect(() => {
 		function refresh() {
@@ -171,8 +186,11 @@ export function RichTextEditor({
 	// is sent that way. Only attributes change, so the caret and the undo history stay where they are.
 	function emit() {
 		const element = editorRef.current;
-		if (element) applyAutoDirection(element);
-		const output = element?.innerHTML ?? "";
+		if (element) {
+			applyAutoDirection(element);
+			if (pictures) removeGonePictures(element, pictureFiles, pictures.gone);
+		}
+		const output = element ? editorPictureHtml(element, pictureFiles) : "";
 		lastEmitted.current = output;
 		onChange(output);
 	}
@@ -321,6 +339,7 @@ export function RichTextEditor({
 					onInput={onInput}
 					onBlur={emit}
 					onPaste={onPaste}
+					onDragStart={(event) => event.dataTransfer.setData(EDITOR_DRAG_TYPE, "1")}
 					onKeyDown={onKeyDown}
 					className={cn(
 						"email-body composer-body reading-text max-w-none grow shrink-0 px-4 py-3 text-sm text-neutral-900 outline-none",
@@ -343,7 +362,7 @@ export function RichTextEditor({
 						{showQuoted && (
 							<div
 								className="email-body mt-2 max-w-none border-s-2 border-neutral-200 ps-3 text-sm text-neutral-600"
-								dangerouslySetInnerHTML={{ __html: quotedHtml }}
+								dangerouslySetInnerHTML={{ __html: shownQuote }}
 							/>
 						)}
 					</div>

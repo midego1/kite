@@ -2,7 +2,7 @@
 
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useRef, useState } from "react";
-import { ArrowDownToLine, Eye, MoreVertical, Trash2 } from "lucide-react";
+import { ArrowDownToLine, Eye, MoreVertical, Trash2, X } from "lucide-react";
 import { useObjectUrl } from "@/components/use-object-url";
 import { getAttachmentVisual } from "@/components/message-attachment-card-utils";
 import { getAttachmentPreviewKind } from "@/components/message-attachment-viewer-utils";
@@ -39,8 +39,8 @@ async function downloadLocalFile(file: File) {
 
 /**
  * One composer attachment as Zero's chip: a thumbnail for images or a coloured type icon, the name with its
- * extension kept visible, the size, and a "…" menu. Clicking the chip previews what the viewer can show and downloads
- * the rest, like the reader's attachment cards.
+ * extension kept visible, the size, a "…" menu and a cross that takes the file off the message. Clicking the chip
+ * previews what the viewer can show and downloads the rest, like the reader's attachment cards.
  */
 export function ComposeAttachmentChip({ entry, draftId, onPreview, onRemove }: ComposeAttachmentChipProps) {
 	const t = useT();
@@ -123,7 +123,7 @@ export function ComposeAttachmentChip({ entry, draftId, onPreview, onRemove }: C
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger
 					aria-label={t("More actions for {filename}", { filename: attachment.filename })}
-					className="me-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-500 outline-none hover:bg-neutral-200 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-600 data-[state=open]:bg-neutral-200"
+					className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-500 outline-none hover:bg-neutral-200 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-600 data-[state=open]:bg-neutral-200"
 				>
 					<MoreVertical className="h-4 w-4" aria-hidden="true" />
 				</DropdownMenu.Trigger>
@@ -169,6 +169,14 @@ export function ComposeAttachmentChip({ entry, draftId, onPreview, onRemove }: C
 					</DropdownMenu.Content>
 				</DropdownMenu.Portal>
 			</DropdownMenu.Root>
+			<button
+				type="button"
+				onClick={() => onRemove(entry)}
+				aria-label={t("Remove {filename}", { filename: attachment.filename })}
+				className="me-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-500 outline-none hover:bg-neutral-200 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-blue-600"
+			>
+				<X className="h-4 w-4" aria-hidden="true" />
+			</button>
 		</div>
 	);
 }

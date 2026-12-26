@@ -356,7 +356,7 @@ test("a mail app creates a reply with header: fields, and one that contradicts i
 			"header:In-Reply-To": ` <${parentId}>`,
 			"header:References:asMessageIds": [parentId],
 		};
-		const create = { ok: reply, other: { ...reply, subject: "Something else" } };
+		const create = { ok: reply, other: { subject: "Something else", ...reply } };
 		const [[, set]] = await responses([["Email/set", { accountId, create }, "c"]]);
 		destroy.push(...Object.values(set.created as Record<string, { id: string }>).map((email) => email.id));
 		expect(Object.keys(set.created as object), JSON.stringify(set)).toEqual(["ok"]);

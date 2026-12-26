@@ -3,6 +3,8 @@ import type { InlineFiles } from "@/components/messages/inline-files-types";
 
 export type SanitizeEmailHtmlOptions = {
 	forOutgoing?: boolean;
+	/** Keep `cid:` image references as they are, for quoting a message whose files go along (a forward). */
+	keepCid?: boolean;
 	/** Drop images fetched from other hosts; they can be used as read-tracking pixels. */
 	blockRemoteImages?: boolean;
 	/** Incremented once per remote image dropped by `blockRemoteImages`. */

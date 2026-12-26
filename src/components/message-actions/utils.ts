@@ -257,7 +257,8 @@ export function buildForwardHtml(
 	];
 	if (message.ccAddr) lines.push(`Cc: ${message.ccAddr}`);
 	const header = `<div>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
-	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml) : textToHtml(bodyText);
+	// The forward takes the original's files along, so its pictures keep naming them.
+	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { keepCid: true }) : textToHtml(bodyText);
 	return wrapQuotedHtml(`${header}${original ?? ""}`);
 }
 

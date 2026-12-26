@@ -1,0 +1,141 @@
+/**
+ * Pictures in the text of a message being written. A draft and the sent mail name such a picture by its Content-ID
+ * (`cid:`), which a browser cannot load, so on screen the image points at the draft's own file and keeps the reference
+ * in `data-kite-cid`. Everything that leaves the screen goes back to `cid:`.
+ *
+ * HTML is only ever parsed into a `<template>`, whose content loads nothing.
+ */
+import { isNotDrawn } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer-utils";
+import { createInlineFiles } from "@/components/messages/inline-files-utils";
+import { cidUrlIds } from "@/lib/email/cid-url-utils";
+import type { ComposerPictureFile, ComposerPictures } from "./composer-picture-types";
+
+const REFERENCE = "data-kite-cid";
+const HAS_IMAGE = /<img\b/i;
+
+/** Only the draft's own files, by ids Kite made: a reference is nothing but a key to look one of them up with. */
+export function composerPictures(
+	draftId: string | null,
+	files: readonly ComposerPictureFile[],
+): ComposerPictures | null {
+	if (!draftId) return null;
+	const named = files.filter((file) => file.contentId);
+	if (!named.length) return null;
+	const { find } = createInlineFiles(
+		draftId,
+		named.map((file) => ({ ...file, contentId: file.contentId ?? null })),
+	);
+	const references = new Map<string, string>();
+	for (const file of named) {
+		const id = (file.contentId ?? "").replace(/^<|>$/g, "");
+		const found = find(`cid:${id}`);
+		if (found?.id === file.id)
+			references.set(found.url, `cid:${id.replace(/[\s"'<>%]/g, (character) => encodeURIComponent(character))}`);
+	}
+	return {
+		find,
+		// Matched by its end, since a browser that moves a picture may write the address in full.
+		referenceFor: (src) => {
+			for (const [url, reference] of references) if (src.endsWith(url)) return reference;
+			return undefined;
+		},
+	};
+}
+
+function inertContent(document: Document, html: string): HTMLTemplateElement {
+	const template = document.createElement("template");
+	template.innerHTML = html;
+	return template;
+}
+
+/** The `cid:` reference an image stands for, whether it is showing its file or not. */
+function referenceOf(image: Element): string | null {
+	const kept = image.getAttribute(REFERENCE) ?? image.getAttribute("src");
+	return kept !== null && cidUrlIds(kept).length ? kept : null;
+}
+
+/** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */
+export function showPictures(root: Element | DocumentFragment, pictures: ComposerPictures | null): void {
+	for (const image of Array.from(root.querySelectorAll("img"))) {
+		const reference = referenceOf(image);
+		if (reference === null) continue;
+		const file = pictures?.find(reference);
+		const src = file?.drawable ? file.url : "";
+		if (image.getAttribute(REFERENCE) !== reference) image.setAttribute(REFERENCE, reference);
+		if (image.getAttribute("src") !== src) image.setAttribute("src", src);
+	}
+}
+
+/** The way back: every image names its file by `cid:` again. For detached or inert content only. */
+export function restorePictureReferences(root: Element | DocumentFragment, pictures: ComposerPictures | null): void {
+	for (const image of Array.from(root.querySelectorAll("img"))) {
+		const reference = referenceOf(image) ?? pictures?.referenceFor(image.getAttribute("src") ?? "");
+		if (!reference) continue;
+		image.setAttribute("src", reference);
+		image.removeAttribute(REFERENCE);
+	}
+}
+
+/** What the editor holds, as it is saved and sent. */
+export function editorPictureHtml(element: HTMLElement, pictures: ComposerPictures | null): string {
+	if (!element.querySelector("img")) return element.innerHTML;
+	const template = inertContent(element.ownerDocument, element.innerHTML);
+	restorePictureReferences(template.content, pictures);
+	return template.innerHTML;
+}
+
+/** Saved HTML as it is put on screen: in the editor, the folded quote and the preview. */
+export function displayedPictureHtml(html: string, pictures: ComposerPictures | null): string {
+	if (!HAS_IMAGE.test(html)) return html;
+	const template = inertContent(document, html);
+	showPictures(template.content, pictures);
+	return template.innerHTML;
+}
+
+/**
+ * The files the text shows: named by an image that is drawn there and whose picture loads. Every other file of the
+ * draft belongs in the attachment list, so nothing goes out unseen.
+ */
+export function picturesInText(
+	html: string,
+	pictures: ComposerPictures | null,
+	broken: ReadonlySet<string>,
+): Set<string> {
+	const shown = new Set<string>();
+	if (!pictures || !HAS_IMAGE.test(html)) return shown;
+	const hidden = new Map<Element, boolean>();
+	for (const image of Array.from(inertContent(document, html).content.querySelectorAll("img"))) {
+		const file = pictures.find(image.getAttribute("src") ?? "");
+		if (file?.drawable && !broken.has(file.id) && !isNotDrawn(image, hidden)) shown.add(file.id);
+	}
+	return shown;
+}
+
+/** The HTML without the images that show one of these files; the same string when it has none. */
+export function withoutPicture(html: string, pictures: ComposerPictures | null, fileId: string): string {
+	if (!pictures || !HAS_IMAGE.test(html)) return html;
+	const template = inertContent(document, html);
+	const images = Array.from(template.content.querySelectorAll("img")).filter(
+		(image) => pictures.find(image.getAttribute("src") ?? "")?.id === fileId,
+	);
+	if (!images.length) return html;
+	for (const image of images) image.remove();
+	return template.innerHTML;
+}
+
+/**
+ * Takes out the images whose file was removed from the message, which undo can bring back to the editor. One that
+ * another file answers stays.
+ */
+export function removeGonePictures(
+	root: Element | DocumentFragment,
+	pictures: ComposerPictures | null,
+	gone: ReadonlySet<string>,
+): void {
+	if (!gone.size) return;
+	for (const image of Array.from(root.querySelectorAll("img"))) {
+		const reference = referenceOf(image);
+		if (reference === null || pictures?.find(reference)) continue;
+		if (cidUrlIds(reference).some((id) => gone.has(id.trim()))) image.remove();
+	}
+}

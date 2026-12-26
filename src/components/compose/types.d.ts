@@ -22,6 +22,8 @@ export type ComposeStoredAttachment = {
 	size: number;
 	type: string;
 	disposition: "attachment" | "inline";
+	/** What the text names a picture by (`cid:`); null for an upload. */
+	contentId?: string | null;
 };
 
 /** Headers a reply draft carries so the sent message joins its conversation. */

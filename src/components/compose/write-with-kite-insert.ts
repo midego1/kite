@@ -1,4 +1,5 @@
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
+import { displayedPictureHtml, editorPictureHtml } from "./composer-picture-utils";
 import { hasMeaningfulHtml } from "./rich-text-utils";
 import type { WriteWithKiteComposer, WriteWithKiteSelection } from "./write-with-kite-types";
 import { composeTextToHtml, replaceBody, splitSignature, withOriginalBelow } from "./write-with-kite-utils";
@@ -52,9 +53,9 @@ export function insertComposeText(input: InsertInput): string {
 		const current = window.getSelection();
 		current?.removeAllRanges();
 		current?.addRange(selection.range);
-		// The editor reports the new HTML on the input event this fires.
-		document.execCommand("insertHTML", false, html);
-		return editor.innerHTML;
+		// The editor reports the new HTML on the input event this fires, and shows the pictures it names.
+		document.execCommand("insertHTML", false, displayedPictureHtml(html, null));
+		return editorPictureHtml(editor, null);
 	}
 	const body = splitSignature(composer.html).body;
 	// A new email replaces the body only while it holds nothing, not even an image; a rewrite replaces the text it was.

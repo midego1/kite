@@ -12,6 +12,7 @@ import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { storedFileRefusal } from "@/lib/email/missing-attachment";
+import { settleInlineFiles } from "@/lib/email/inline-picture-utils";
 import { userOwnsDraft } from "@/app/api/drafts/utils";
 import { isAiAssistedDraft, learnFromComposerSend } from "@/lib/agent/writing-style";
 import { PAST_SCHEDULE_MESSAGE, isPastScheduledSend, resolveComposerSendTime } from "@/lib/email/undo-send-utils";
@@ -59,6 +60,9 @@ export async function POST(request: Request) {
 			throw err;
 		}
 	}
+
+	// A picture the text shows goes inline; every other file goes as an attachment, so none arrives unseen.
+	settleInlineFiles(attachments, parsed.data.html);
 
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);
 	try {
